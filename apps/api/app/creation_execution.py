@@ -638,6 +638,7 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
             or not math.isfinite(montage.duration_seconds) or montage.duration_seconds <= 0):
         raise ValueError("当前故事板尚未确认或与文案不一致")
     presenter = bool(montage.presenter_share_target or any(clip.person_render_id for clip in montage.clips))
+    manual_source = None
     if source_mode:
         if presenter or montage.cues or montage.narration_audio_path is not None or montage.audio_timeline is None:
             raise ValueError("原片任务的故事板或原声音轨契约不一致")
@@ -647,10 +648,12 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
             raise ValueError("采用的源视频修订已变化，请重新核对素材")
         from app.source_policy import knowledge_item_readable
         from app.materials.contracts import material_usage_eligibility
+        from app.creation.source_task_use_case import resolve_adopted_manual_source
+        manual_source = resolve_adopted_manual_source(repository, task, creation_plan, actor, connection=conn)
         if not isinstance(actor, CreationExecutionActor) or not knowledge_item_readable(
             user_id=actor.user_id or actor.member_id, local_diagnostic=False,
             visibility=source_asset.visibility, owner_user_id=source_asset.owner_user_id
-        ) or not material_usage_eligibility(source_asset, purpose="manual").eligible:
+        ) or (manual_source is None and not material_usage_eligibility(source_asset, purpose="manual").eligible):
             raise PermissionError("采用的源视频已不可用于当前成员的制作")
         source_path = repository.resolve_workspace_media_reference(
             task.workspace_id, source_input["source_ref"], require_registered=True, connection=conn)
@@ -754,7 +757,9 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
                 raise ValueError("人物镜头版本、授权或输出已失效")
             source = resolve_presenter_output(render)
         else:
-            source = repository.resolve_clip_media_reference(task.workspace_id, clip.asset_id, clip.source_path, connection=conn)
+            source = manual_source.video(clip) if manual_source is not None else None
+            if source is None:
+                source = repository.resolve_clip_media_reference(task.workspace_id, clip.asset_id, clip.source_path, connection=conn)
         if not source.is_file() or source.stat().st_size <= 0:
             raise ValueError("当前镜头源文件不可用")
         sources.append(source)

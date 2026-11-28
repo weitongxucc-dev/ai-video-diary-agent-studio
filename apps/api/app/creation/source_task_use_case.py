@@ -1,6 +1,7 @@
 """Adopt a source-video range or verify the same source's revised binding."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 import hashlib
@@ -54,6 +55,97 @@ class SourceTaskIdentityUnavailable(RuntimeError):
 
 
 _BINDING_PROOF_FIELDS = {"asset_updated_at", "file_signature"}
+MANUAL_SCENE_PROOF = "manual_scene_proof"
+
+
+def _manual_scene_proof(repository, conn, asset, reader, *, start, end, preserve_audio):
+    if (not knowledge_item_readable(user_id=reader, local_diagnostic=False,
+            visibility=asset.visibility, owner_user_id=asset.owner_user_id)
+            or material_usage_eligibility(asset, purpose="manual").status != "processing"):
+        return None
+    return repository.scene_records.manual_source_proof(
+        conn, asset, start_seconds=start, end_seconds=end, preserve_audio=preserve_audio)
+
+
+@dataclass(frozen=True)
+class AdoptedManualSource:
+    workspace_id: str
+    task_id: str
+    asset_id: str
+    reference: str
+    path: Path
+    start_seconds: float
+    end_seconds: float
+    preserve_audio: bool
+    sha256: str
+
+    def window_binding(self):
+        return {"sha256": self.sha256, "start_seconds": self.start_seconds, "end_seconds": self.end_seconds}
+
+    def _require_range(self, start, end):
+        if not self.start_seconds <= start < end <= self.end_seconds:
+            raise PermissionError("使用区间超出用户已采用的原片窗")
+
+    def video(self, clip):
+        if clip.asset_id != self.asset_id and clip.source_path != self.reference:
+            return None
+        if clip.asset_id != self.asset_id or clip.source_path != self.reference or clip.segment_id:
+            raise PermissionError("镜头不属于用户已采用的原片")
+        self._require_range(clip.source_start_seconds, clip.source_end_seconds)
+        return self.path
+
+    def audio(self, clips):
+        ranges = [clip for clip in clips if clip.source_ref == self.reference]
+        if not ranges:
+            return None
+        if not self.preserve_audio:
+            raise PermissionError("用户未采用该原片的声音")
+        for clip in ranges:
+            self._require_range(clip.source_start_ms / 1000, clip.source_end_ms / 1000)
+        return self.path
+
+
+def resolve_adopted_manual_source(repository, task, plan, actor, *, connection=None) -> AdoptedManualSource | None:
+    """Resolve a single durable manual adoption for the same current task and actor."""
+    source = plan.source_media or {}
+    adoption = source.get(MANUAL_SCENE_PROOF)
+    if adoption is None:
+        return None
+    if not isinstance(actor, CreationExecutionActor):
+        raise PermissionError("复核未完成语义分析的原片需要原采用成员")
+    reader = actor.user_id or actor.member_id
+    authority = {"kind": "manual_action", "member_id": reader}
+    if (task.workspace_id != actor.workspace_id or task.plan_id != plan.id or plan.creation_task_id != task.id
+            or task.owner_user_id != reader or plan.owner_user_id != reader
+            or adoption.get("actor") != actor.identity_payload()
+            or (plan.adoption or {}).get("authorization_source") != authority
+            or (plan.adoption or {}).get("kind") != "manual"):
+        raise PermissionError("当前任务或成员与原片采用证明不一致")
+    with repository._connect() if connection is None else nullcontext(connection) as conn:
+        SourceTaskUseCase._member(conn, actor)
+        event = repository.execution_records.get_task_event(task.workspace_id,
+            SourceTaskUseCase._event_id(adoption["request_id"], actor), connection=conn)
+        if (event.task_id != task.id or event.event_type != "source_task_created"
+                or event.payload.get("source") != authority or event.payload["receipt"].get("source_media") != source):
+            raise PermissionError("原片采用没有对应用户操作回执")
+        asset = repository.get_asset(task.workspace_id, source["asset_id"], connection=conn)
+        if asset.updated_at.isoformat() != source["asset_updated_at"]:
+            raise ValueError("采用的源视频修订已变化，请重新核对素材")
+        start, end = source["source_start_seconds"], source["source_end_seconds"]
+        proof = _manual_scene_proof(repository, conn, asset, reader, start=start, end=end,
+                                    preserve_audio=source["preserve_audio"])
+        if proof is None or proof != adoption["structural"]:
+            raise PermissionError("原片使用权限、范围或来源检查点已变化")
+        reference = source["source_ref"]
+        registered = repository.workspace_media_reference_for_asset(task.workspace_id, asset.id, connection=conn)
+        path = repository.resolve_workspace_media_reference(task.workspace_id, reference,
+                                                            require_registered=True, connection=conn)
+        if (reference != registered or path != Path(asset.path)
+                or proof["file_signature"] != source["file_signature"]
+                or repository.material_source_files.material_copy_revision(path.stat()) != source["file_signature"]):
+            raise ValueError("采用的源视频文件已变化，请重新核对素材")
+    return AdoptedManualSource(task.workspace_id, task.id, asset.id, reference, path, start, end,
+                               source["preserve_audio"], proof["sha256"])
 
 
 def _same_source_selection(original, current):
@@ -327,7 +419,13 @@ class SourceTaskUseCase:
         eligibility = material_usage_eligibility(asset, purpose="automatic" if source is not None
             and source.get("selected_asset_id") != asset.id else "manual",
             expected_asset_version=command.expected_asset_updated_at)
-        if not eligibility.eligible:
+        scene_proof = None
+        if not eligibility.eligible and source is None and eligibility.status == "processing":
+            with self.repository._connect() as conn:
+                scene_proof = _manual_scene_proof(self.repository, conn, asset, reader,
+                    start=command.source_start_seconds, end=command.source_end_seconds,
+                    preserve_audio=command.preserve_audio)
+        if not eligibility.eligible and scene_proof is None:
             raise SourceTaskConflict(eligibility.reason)
         if (asset.media_type != "video" or asset.duration_seconds is None
                 or not math.isfinite(asset.duration_seconds) or asset.duration_seconds <= 0):
@@ -342,6 +440,8 @@ class SourceTaskUseCase:
                 or datetime.fromtimestamp(observed.st_mtime, timezone.utc) != asset.modified_at):
             raise SourceTaskConflict("源视频文件与原资产修订不一致")
         signature = self.repository.material_source_files.material_copy_revision(observed)
+        if scene_proof is not None and scene_proof["file_signature"] != signature:
+            raise SourceTaskConflict("原片签名与场景检查点不一致")
         verdict = self.verify_identity(actor)
         if verdict == "unknown":
             raise SourceTaskIdentityUnavailable("成员或设备身份暂不可核实，未创建原声任务")
@@ -357,6 +457,10 @@ class SourceTaskUseCase:
             "source_ref": reference, "source_start_seconds": command.source_start_seconds,
             "source_end_seconds": command.source_end_seconds, "aspect_ratio": command.aspect_ratio,
             "preserve_audio": command.preserve_audio, "file_signature": signature}
+        if scene_proof is not None:
+            source_media[MANUAL_SCENE_PROOF] = {
+                "request_id": request_id, "actor": actor.identity_payload(), "structural": scene_proof,
+            }
         plan = CreationPlan(id=plan_id, workspace_id=actor.workspace_id, goal=command.name.strip(),
             name=command.name.strip(), target_count=1, language="zh-CN", aspect_ratio=command.aspect_ratio,
             duration_target_seconds=duration, lipsync_quality="high", lipsync_model_id=LATENTSYNC_16_MODEL_ID,
@@ -401,8 +505,14 @@ class SourceTaskUseCase:
                 (actor.workspace_id, asset.id)).fetchone()
             claim = conn.execute("SELECT workspace_id FROM workspace_media_references WHERE reference=?",
                 (reference,)).fetchone()
+            self._member(conn, actor)
             if current is None or tuple(current) != asset_facts or claim is None or claim[0] != actor.workspace_id:
                 raise SourceTaskConflict("源视频的修订、权限或登记在采用前已变化")
+            if scene_proof is not None and (_manual_scene_proof(self.repository, conn, asset, reader,
+                        start=command.source_start_seconds, end=command.source_end_seconds,
+                        preserve_audio=command.preserve_audio) != scene_proof
+                    or self.repository.material_source_files.material_copy_revision(path.stat()) != signature):
+                raise SourceTaskConflict("原片权限、签名或场景检查点在采用前已变化")
             self.repository.plan_records.insert_confirmed_creation_plan(conn, plan, task)
             self.repository.montage_plan_adoption.save_creation_task_montage_plan(
                 actor.workspace_id, task_id, montage_id, payload, connection=conn, expected_current_version_id=None)

@@ -319,10 +319,24 @@ def valid_delivery(repository, store, task, version, plan, *, metadata, render_c
             sidecar = completed_sidecar(repository, store, job, leaf, connection=conn)
         if (sidecar.id if sidecar is not None else None) != saved['subtitle_artifact_id']:
             return False
-    original = CreationExecutionActor.from_event(task.workspace_id,
-        repository.execution_records.get_task_event(task.workspace_id, f'event_{job.id}_start').payload)
+    start = repository.execution_records.get_task_event(task.workspace_id, f'event_{job.id}_start')
+    original = CreationExecutionActor.from_event(task.workspace_id, start.payload)
     actual_plan = creation_task_montage_plan_from_payload(plan)
-    files, _images = metadata.picture_renderer.qualified_picture_sources(task.workspace_id, task, actual_plan, [actual_plan], original)
+    from app.creation.source_task_use_case import resolve_adopted_manual_source
+    with repository.execution_inputs.creation_execution_read() as conn:
+        creation_plan = repository.plan_records.read_creation_plan(conn, task.workspace_id, task.plan_id)
+        manual = resolve_adopted_manual_source(repository, task, creation_plan, original, connection=conn)
+        options = {}
+        if manual is not None:
+            source = leaf['sources'].get(manual.reference)
+            if (start.task_id != task.id or start.job_id != job.id
+                    or start.payload.get('input_digest') != job.input_digest
+                    or source is None or source.get('manual_window') != manual.window_binding()
+                    or source['path'] != str(manual.path)):
+                return False
+            options = {'manual_source': manual}
+        files, _images = metadata.picture_renderer.qualified_picture_sources(
+            task.workspace_id, task, actual_plan, [actual_plan], original, connection=conn, **options)
     if json.loads(json.dumps(files)) != leaf['qualified_files']:
         return False
     for source in leaf['sources'].values():

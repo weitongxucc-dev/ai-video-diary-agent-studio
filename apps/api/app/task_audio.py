@@ -72,15 +72,37 @@ class TaskAudio:
 
     def mix_facts(self, workspace_id, task_id, timeline, duration_seconds, *, actor,
                   normalize_voice_sources, budget, apply_master=True, assembly_job_id=None, connection=None,
-                  output_sample_count=None):
+                  output_sample_count=None, manual_source=None, assembly_sources=None):
         sources = self._mix_sources(workspace_id, task_id, timeline, actor=actor, budget=budget,
-            assembly_job_id=assembly_job_id, connection=connection)
+            assembly_job_id=assembly_job_id, connection=connection, manual_source=manual_source,
+            assembly_sources=assembly_sources)
         resources = audio_mix_resources(sources['inputs'], [timeline], duration_seconds,
             normalize_voice_sources=normalize_voice_sources, budget=budget, apply_master=apply_master,
             output_sample_count=output_sample_count)
         return {'sources': sources['sources'], 'resources': resources}
 
-    def _mix_sources(self, workspace_id, task_id, timeline, *, actor, budget, assembly_job_id=None, connection=None):
+    def _manual_render_source(self, job, actor, *, connection=None):
+        from app.creation.source_task_use_case import resolve_adopted_manual_source
+        with self.repository.execution_inputs.creation_execution_read() if connection is None else nullcontext(connection) as conn:
+            task = self.repository.task_records.get_creation_task(job.workspace_id, job.task_id, connection=conn)
+            plan = self.repository.plan_records.read_creation_plan(conn, job.workspace_id, task.plan_id)
+            return resolve_adopted_manual_source(self.repository, task, plan, actor, connection=conn)
+
+    def _render_graph_source(self, workspace_id, task_id, reference, timeline, *, actor, connection, manual_source,
+                             assembly_sources=None):
+        if manual_source is not None and reference == manual_source.reference:
+            if (manual_source.workspace_id, manual_source.task_id) != (workspace_id, task_id):
+                raise PermissionError("原声音轨采用不属于当前任务")
+            path = manual_source.audio(clip for track in timeline.tracks for clip in track.clips)
+            if path is None:
+                raise PermissionError("原声音轨缺少当前采用区间")
+            return path
+        if assembly_sources is not None and reference in assembly_sources:
+            return self.artifact_store.resolve_file(reference)
+        return self.source(workspace_id, task_id, reference, actor=actor, connection=connection)
+
+    def _mix_sources(self, workspace_id, task_id, timeline, *, actor, budget, assembly_job_id=None, connection=None,
+                     manual_source=None, assembly_sources=None):
         """Freeze authorized current source content without declaring a whole-work decode."""
         if budget is None:
             raise ValueError("CPU 音频处理预算尚未标定，未启动媒体")
@@ -91,7 +113,8 @@ class TaskAudio:
         inputs, files = [], []
         records = {record.logical_ref: record for record in self.repository.execution_records.list_artifact_records(workspace_id, task_id, connection=connection)}
         for reference in dict.fromkeys(clip.source_ref for track in timeline.tracks for clip in track.clips):
-            path = self.source(workspace_id, task_id, reference, actor=actor, connection=connection).resolve()
+            path = self._render_graph_source(workspace_id, task_id, reference, timeline, actor=actor,
+                connection=connection, manual_source=manual_source, assembly_sources=assembly_sources).resolve()
             stat = path.stat()
             if stat.st_size <= 0 or stat.st_size > budget.max_input_bytes:
                 raise ValueError("音轨源文件为空或超出已标定输入字节上限")
@@ -103,6 +126,8 @@ class TaskAudio:
             if any(getattr(after, field) != getattr(stat, field) for field in
                    ("st_size", "st_mtime_ns", "st_ctime_ns", "st_ino", "st_dev")):
                 raise ValueError("音轨来源在读取摘要期间发生变化")
+            if manual_source is not None and reference == manual_source.reference and digest.hexdigest() != manual_source.sha256:
+                raise ValueError("原声音轨与用户采用摘要不一致")
             record = records.get(reference)
             if record is not None:
                 producer = self.repository.job_records.get_job_run(workspace_id, record.producer_job_id, connection=connection)
@@ -152,8 +177,11 @@ class TaskAudio:
             montage.narration_linkage_created_audio_timeline])
         if binding.payload['graph_digest'] != graph_digest:
             raise ValueError('本次重新输出的音轨或逻辑时钟已变化')
+        manual_source = self._manual_render_source(job, actor, connection=connection)
         for source in binding.payload['sources']:
-            path = self.source(job.workspace_id, job.task_id, source['reference'], actor=actor, connection=connection).resolve()
+            path = self._render_graph_source(job.workspace_id, job.task_id, source['reference'],
+                montage.audio_timeline or effective_audio_timeline(montage), actor=actor,
+                connection=connection, manual_source=manual_source).resolve()
             if str(path) != source['path']:
                 raise ValueError('本次重新输出的原音频引用已变化')
             observed = path.stat()
@@ -181,7 +209,8 @@ class TaskAudio:
         if type(output_sample_count) is not int or output_sample_count <= 0:
             raise ValueError('本次重新输出尚未封存实际画面采样时钟')
         sources = self._mix_sources(job.workspace_id, job.task_id, montage.audio_timeline,
-            actor=actor, budget=budget, connection=connection)
+            actor=actor, budget=budget, connection=connection,
+            manual_source=self._manual_render_source(job, actor, connection=connection))
         refs = {clip.source_ref for track in montage.audio_timeline.tracks if not track.muted
             for clip in track.clips if not clip.muted}
         hashes = {item['reference']:item['sha256'] for item in sources['sources'] if item['reference'] in refs}
@@ -260,7 +289,8 @@ class TaskAudio:
             if not prepare:
                 raise ValueError('原音频组装清单尚未准备，未启动成片')
             sources = self._mix_sources(job.workspace_id, job.task_id, montage.audio_timeline,
-                actor=actor, budget=budget, connection=connection)
+                actor=actor, budget=budget, connection=connection,
+                manual_source=self._manual_render_source(job, actor, connection=connection))
             refs = {clip.source_ref for _, clip in audible}
             manifest = plan_audio_assembly(montage.audio_timeline, round(montage.duration_seconds * 1000),
                 workspace_id=job.workspace_id, task_id=job.task_id, producer_job_id=job.id,
@@ -315,11 +345,54 @@ class TaskAudio:
                 or transform.parameters.get('output_sample_count') != manifest.output_sample_count):
             raise ValueError('统一master未完整完成，不能作为成片输入')
         sources = self._mix_sources(job.workspace_id, job.task_id, montage.audio_timeline,
-            actor=actor, budget=budget, connection=connection)
+            actor=actor, budget=budget, connection=connection,
+            manual_source=self._manual_render_source(job, actor, connection=connection))
         expected = dict(manifest.source_hashes)
         if any(item['sha256'] != expected[item['reference']] for item in sources['sources'] if item['reference'] in expected):
             raise ValueError('原音轨输入已变化，不能重用旧master')
         return manifest, record
+
+    def _manual_assembly_sources(self, job, manifest, unit_ids, *, actor, manual_source, connection=None):
+        """Verify the exact published dependency chain before resolving derived audio."""
+        if manual_source is None or manual_source.reference not in dict(manifest.source_hashes):
+            return None
+        manifest.validate_scope(job.workspace_id, job.task_id, job.id)
+        if dict(manifest.source_hashes)[manual_source.reference] != manual_source.sha256:
+            raise ValueError('音频组装与原片采用摘要不一致')
+        units = {unit.id: unit for unit in manifest.units}
+        pending, visited, references = list(unit_ids), set(), set()
+        while pending:
+            unit_id = pending.pop()
+            if unit_id in visited:
+                continue
+            visited.add(unit_id)
+            unit = units[unit_id]
+            manifest.validate_unit(unit)
+            record = self.repository.execution_records.get_artifact_record(job.workspace_id,
+                f'artifact_audio_assembly_{unit_id}', connection=connection)
+            transform = self.repository.lineage_records.get_transform_run(job.workspace_id,
+                f'transform_audio_assembly_{unit_id}', connection=connection)
+            if ((record.task_id, record.producer_job_id, record.logical_ref, record.kind)
+                    != (job.task_id, job.id, unit.output_ref(job.task_id), 'audio_assembly_fragment')
+                    or (transform.task_id, transform.job_id, transform.input_digest, transform.status,
+                        transform.transform_type) != (job.task_id, job.id, unit_id, 'succeeded', 'audio_assembly')
+                    or record.input_refs != list(unit.input_refs) or transform.input_refs != list(unit.input_refs)
+                    or transform.output_refs != [record.logical_ref]
+                    or transform.parameters.get('manifest_digest') != manifest.digest
+                    or transform.parameters.get('output_sample_count') != manifest.output_sample_count):
+                raise ValueError('原声音频衍生输入缺少同作业、同清单的发布证明')
+            references.add(record.logical_ref)
+            derived_refs = {units[dependency].output_ref(job.task_id) for dependency in unit.dependencies}
+            graph = unit.graph
+            for clip in (clip for track in graph.tracks for clip in track.clips):
+                if clip.source_ref in derived_refs:
+                    if not 0 <= clip.source_start_ms < clip.source_end_ms <= manifest.duration_ms:
+                        raise ValueError('音频衍生片段超出原清单时钟')
+                else:
+                    self._render_graph_source(job.workspace_id, job.task_id, clip.source_ref, graph,
+                        actor=actor, connection=connection, manual_source=manual_source)
+            pending.extend(unit.dependencies)
+        return references
 
     def prepared_master_facts(self, job, montage, *, actor, connection=None, manifest_event_id=None, require_done=False):
         """Read the sealed master and its original producer receipt, without mixing or media probes."""
@@ -361,7 +434,11 @@ class TaskAudio:
             if producer is None:
                 raise ValueError('唯一音频master没有原请求与原generation的完成消耗回执')
             self.validate_source_access(job.workspace_id, job.task_id, record.logical_ref, actor, connection=conn)
-            self.validate_material_use(job.workspace_id, job.task_id, record.logical_ref, connection=conn)
+            manual = self._manual_render_source(job, actor, connection=conn)
+            sources = self._manual_assembly_sources(job, manifest, [unit.id], actor=actor,
+                manual_source=manual, connection=conn)
+            if sources is None:
+                self.validate_material_use(job.workspace_id, job.task_id, record.logical_ref, connection=conn)
         path = self.artifact_store.resolve_file(record.logical_ref)
         info = path.stat()
         if not stat.S_ISREG(info.st_mode):
@@ -384,14 +461,18 @@ class TaskAudio:
         if prepared is None:
             return self.mix_facts(job.workspace_id, job.task_id, montage.audio_timeline,
                 montage.duration_seconds, actor=actor, budget=budget,
-                normalize_voice_sources=montage.narration_linkage_created_audio_timeline, connection=connection)
+                normalize_voice_sources=montage.narration_linkage_created_audio_timeline, connection=connection,
+                manual_source=self._manual_render_source(job, actor, connection=connection))
         manifest, record = prepared
+        manual = self._manual_render_source(job, actor, connection=connection)
+        sources = self._manual_assembly_sources(job, manifest, [manifest.final.id], actor=actor,
+            manual_source=manual, connection=connection)
         graph = AudioTimeline(tracks=[TimelineAudioTrack(id='master', name='已完成统一master', role='original',
             clips=[TimelineAudioClip(id='master-clip', name='统一master', source_ref=record.logical_ref,
                 source_start_ms=0, source_end_ms=manifest.duration_ms, timeline_start_ms=0)])])
         facts = self.mix_facts(job.workspace_id, job.task_id, graph, montage.duration_seconds,
             actor=actor, budget=budget, normalize_voice_sources=False, assembly_job_id=job.id, connection=connection,
-            output_sample_count=manifest.output_sample_count)
+            output_sample_count=manifest.output_sample_count, assembly_sources=sources)
         facts['resources']['prepared_master'] = {'manifest_digest': manifest.digest,
             'artifact_id': record.id, 'logical_ref': record.logical_ref, 'sha256': record.sha256}
         return facts
@@ -416,10 +497,14 @@ class TaskAudio:
                     or transform.job_id != record.producer_job_id
                     or transform.parameters.get('output_sample_count') != manifest.output_sample_count):
                 raise ValueError('浮点上游缺少同任务完整变换回执')
+        manual = self._manual_render_source(job, actor, connection=connection)
+        sources = self._manual_assembly_sources(job, manifest, unit.dependencies, actor=actor,
+            manual_source=manual, connection=connection)
         facts = self.mix_facts(workspace_id, task_id, unit.graph, manifest.duration_ms / 1000,
             actor=actor, normalize_voice_sources=unit.normalize_voice_sources, budget=budget,
             apply_master=unit.master, assembly_job_id=job_id, connection=connection,
-            output_sample_count=manifest.output_sample_count)
+            output_sample_count=manifest.output_sample_count,
+            manual_source=manual, assembly_sources=sources)
         original_hashes = dict(manifest.source_hashes)
         if any(source['sha256'] != original_hashes[source['reference']] for source in facts['sources']
                 if source['reference'] in original_hashes):
@@ -470,8 +555,12 @@ class TaskAudio:
             output = Path(directory) / 'mix.wav'
             if on_render_started is not None:
                 on_render_started()
+            manual_source = self._manual_render_source(job, actor)
+            sources = self._manual_assembly_sources(job, manifest, unit.dependencies, actor=actor,
+                manual_source=manual_source)
             render_audio_mix(unit.graph, manifest.duration_ms / 1000,
-                lambda ref: self.source(workspace_id, task_id, ref, actor=actor), output,
+                lambda ref: self._render_graph_source(workspace_id, task_id, ref, unit.graph, actor=actor,
+                    connection=None, manual_source=manual_source, assembly_sources=sources), output,
                 scheduler=context.scheduler, grant=context.grant, cancel_event=context.cancel_event,
                 deadline_monotonic=context.deadline_monotonic, max_output_bytes=context.max_output_bytes,
                 threads=context.threads, normalize_voice_sources=unit.normalize_voice_sources,
