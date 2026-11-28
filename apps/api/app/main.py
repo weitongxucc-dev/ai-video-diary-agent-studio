@@ -5965,6 +5965,9 @@ def _device_preparation_service(kind="cpu"):
         from app.montage_resource_preparation import MontageResourcePreparation
         return MontageResourcePreparation(repository=production_repo,
             montage_stage=_montage_stage_use_case(), task_authorizations=_task_authorizations_for_goal(), **arguments)
+    if kind == "scene_window":
+        from app.scene_window_preparation import SceneWindowPreparation
+        return SceneWindowPreparation(repository=production_repo, **arguments)
     raise ValueError("未知设备准备类型")
 
 
@@ -5985,6 +5988,9 @@ def _device_preparation_application(*, kind="cpu", request_id=None, actor=None):
     if kind == "presenter":
         from app.presenter_resource_preparation import PresenterPreparationShape
         shape_factories[kind] = PresenterPreparationShape
+    if kind == "scene_window":
+        from app.scene_window_preparation import SceneWindowPreparationShape
+        shape_factories[kind] = SceneWindowPreparationShape
 
     def bind(service, budget, scope):
         runtime, _ = bind_device_runtime(
