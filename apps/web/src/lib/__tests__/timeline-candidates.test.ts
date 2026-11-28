@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CreationPlanApiError, creationPlanRequest } from "../api/creation-transport";
 import {
   confirmTimelineCandidateAdoption, prepareTimelineCandidateAdoption, readTimelineCandidate, readTimelineCandidatePreview,
+  readLatestTimelineCandidatePreview, readLatestWholeTimelineCandidatePreview,
   saveTimelineCandidateCrop, submitTimelineCandidatePreview,
 } from "../api/timeline-candidates";
 import type { TimelineCandidateDetail, TimelineCandidatePreview } from "../api/timeline-candidates";
@@ -147,10 +148,33 @@ describe("candidate version requests", () => {
         request_id: "request-a", clip_id: "clip", expected_timeline_version_id: "a13", expected_timeline_sequence: 13, with_audio: true,
       }),
     });
-    await expect(readTimelineCandidatePreview(b, pending)).rejects.toThrow("预览回执与所选候选、版本或镜头不一致");
+    await expect(readTimelineCandidatePreview(b, pending)).rejects.toThrow("预览回执与所选候选、版本或预览范围不一致");
     await expect(readTimelineCandidatePreview(a, pending)).resolves.toEqual(done);
-    await expect(readTimelineCandidatePreview(a, pending)).rejects.toThrow("原预览的声音状态无法核对");
-    await expect(readTimelineCandidatePreview(a, pending)).rejects.toThrow("预览回执与所选候选、版本或镜头不一致");
+    await expect(readTimelineCandidatePreview(a, pending)).rejects.toThrow("原预览的声音或时间范围无法核对");
+    await expect(readTimelineCandidatePreview(a, pending)).rejects.toThrow("预览回执与所选候选、版本或预览范围不一致");
     expect(request.mock.calls.map(([url]) => url)).toEqual([`${aPath}/previews`, path, path, path]);
+  });
+
+  it("checks the whole candidate scope and keeps it separate from individual clips", async () => {
+    const detail = candidate("A", "a13", .35);
+    detail.version.clips.push({ id: "second", fit_mode: "fit", crop_x: .5, crop_y: .5 });
+    const path = `${aPath}/versions/a13/previews/job-a`;
+    const pending: TimelineCandidatePreview = {
+      task_id: "work", candidate_id: "A", version_id: "a13", clip_id: null, job_id: "job-a",
+      whole_candidate: true, clip_count: 2, status: "queued", result_url: path, video_url: null, silent: false,
+      width_px: 1920, height_px: 1080, timeline_start_seconds: 0, timeline_end_seconds: 3,
+      source_start_seconds: null, source_end_seconds: null, waiting_reason: null, failure_reason: null,
+    };
+    request.mockResolvedValueOnce(pending).mockResolvedValueOnce({ preview: pending })
+      .mockResolvedValueOnce({ preview: pending }).mockResolvedValueOnce({ ...pending, timeline_end_seconds: 2 });
+    await expect(submitTimelineCandidatePreview(a, detail, null, "request-a")).resolves.toEqual(pending);
+    expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toEqual({
+      request_id: "request-a", whole_candidate: true, with_audio: true,
+      expected_timeline_version_id: "a13", expected_timeline_sequence: 13,
+    });
+    await expect(readLatestWholeTimelineCandidatePreview(a, detail.version)).resolves.toEqual(pending);
+    expect(request.mock.calls[1][0]).toBe(`${aPath}/versions/a13/previews?sequence=13&whole_candidate=true`);
+    await expect(readLatestTimelineCandidatePreview(a, detail.version, "clip")).rejects.toThrow("预览范围不一致");
+    await expect(readTimelineCandidatePreview(a, pending)).rejects.toThrow("时间范围无法核对");
   });
 });
