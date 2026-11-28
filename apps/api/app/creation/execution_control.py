@@ -204,30 +204,44 @@ class CreationExecutionControl:
         self.segments = segments
         self.render_capacity = render_capacity
 
-    def preview(self, workspace_id: str, task_id: str, *, actor_for=None) -> dict[str, object]:
+    def _preview_facts(self, workspace_id: str, task_id: str, *, actor: CreationExecutionActor | None = None):
         from app.creation.execution_input import validate_execution_relationships
+        reader = self.repository.execution_inputs
+        with reader.creation_execution_read() as connection:
+            snapshot = reader.read_creation_execution_snapshot(workspace_id, task_id, connection=connection)
+            task, plan, script = snapshot.task, snapshot.plan, snapshot.script_header
+            validate_execution_relationships(task, script, plan)
+            dimensions, operation, montage = render_target(self.repository, task, plan, connection=connection)
+            source = plan.source_media
+            timeline = montage.audio_timeline if montage is not None else None
+            # Sealing checks declared source files even when the original audio is muted.
+            has_original = source is not None and timeline is not None and any(
+                clip.source_ref == source["source_ref"]
+                for track in timeline.tracks if track.role == "original" for clip in track.clips)
+            original_unknown = source is not None and source["preserve_audio"] and timeline is None
+            size = None
+            if has_original and operation == "cpu_render" and actor is not None and self.render_stage is not None:
+                size = source_audio_bytes(self.repository, task, source,
+                    audio=self.render_stage.metadata.audio_service, actor=actor, connection=connection)
+        return snapshot, dimensions, operation, has_original, original_unknown, size
+
+    def preview(self, workspace_id: str, task_id: str, *, actor_for=None) -> dict[str, object]:
         try:
-            reader = self.repository.execution_inputs
-            with reader.creation_execution_read() as connection:
-                snapshot = reader.read_creation_execution_snapshot(workspace_id, task_id, connection=connection)
-                task, plan, script = snapshot.task, snapshot.plan, snapshot.script_header
-                validate_execution_relationships(task, script, plan)
-                (width, height), operation, montage = render_target(self.repository, task, plan, connection=connection)
-                source = plan.source_media
-                timeline = montage.audio_timeline if montage is not None else None
-                # Sealing checks declared source files even when the original audio is muted.
-                has_original = source is not None and timeline is not None and any(
-                    clip.source_ref == source["source_ref"]
-                    for track in timeline.tracks if track.role == "original" for clip in track.clips)
-                original_unknown = source is not None and source["preserve_audio"] and timeline is None
-                size = None
-                if has_original and operation == "cpu_render" and actor_for is not None and self.render_stage is not None:
-                    size = source_audio_bytes(self.repository, task, source,
-                        audio=self.render_stage.metadata.audio_service, actor=actor_for(), connection=connection)
+            facts = self._preview_facts(workspace_id, task_id)
+            _, _, operation, has_original, _, _ = facts
+            if has_original and operation == "cpu_render" and actor_for is not None and self.render_stage is not None:
+                # The actor lookup can read the same database on another connection.
+                # Resolve it after releasing the first snapshot, then re-read all
+                # preview facts together before checking the source.
+                actor = actor_for()
+                if actor is not None:
+                    facts = self._preview_facts(workspace_id, task_id, actor=actor)
         except KeyError as exc:
             raise ExecutionControlRejected(status_code=404, detail="创作任务或确认对象不存在") from exc
         except ValueError as exc:
             raise ExecutionControlRejected(status_code=409, detail=str(exc)) from exc
+        snapshot, (width, height), operation, has_original, original_unknown, size = facts
+        task, plan, script = snapshot.task, snapshot.plan, snapshot.script_header
         narration_artifact = (
             self.repository.narration_artifacts.get_narration_artifact(workspace_id, task.narration_cache_key)
             if task.narration_cache_key
