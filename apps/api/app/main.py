@@ -2725,6 +2725,8 @@ def _assistant_conversation_for_request(request: Request, conversation_id: str) 
 
 
 def _conversation_http_adapter():
+    from app.assistant.turn_video_probe import TurnVideoProbe
+
     return ConversationHTTPAdapter(
         conversations_for=lambda: conversation_repo,
         workspace_for=current_workspace_id, member_for=_content_identity_http_adapter().assistant_member,
@@ -2738,6 +2740,8 @@ def _conversation_http_adapter():
         segment_for=_segment_production_use_case, restore_for=_timeline_restore_use_case,
         input_context=lambda request, context, reference: _task_turn_http_adapter().input_context(request, context, reference),
         preflight=_creation_plan_preflight_http_adapter().preflight, render_plan=_creation_task_response_adapter().creation_plan_preview_response,
+        turn_video_probe=TurnVideoProbe(conversation_repo, _verify_creation_identity),
+        video_runtime_for=_creation_runtime,
     )
 
 
@@ -6021,6 +6025,8 @@ def _build_device_components(*, repository: ProductionRepository):
     没标定就抛 ``HostBudgetUncalibrated``，由调用方明确报不可用。
     """
     from app.device_runtime import OwnerRegistration
+    from app.assistant.turn_video_probe import OWNER_TYPE as TURN_VIDEO_PROBE_OWNER, TurnVideoProbe
+    from app.conversation_repository import ConversationRepository
     from app.material_ingestion import (
         MaterialHashOwnerVerifier, MaterialHashUnitExecutor,
     )
@@ -6077,6 +6083,9 @@ def _build_device_components(*, repository: ProductionRepository):
     cover.task_authorizations = task_authorizations
     task_media.task_authorizations = task_authorizations
     registrations = {
+        TURN_VIDEO_PROBE_OWNER: TurnVideoProbe(
+            ConversationRepository(repository.database_path, initialize=False), _verify_creation_identity
+        ).registration(),
         QUALITY_KIND: quality_check_registration(quality),
         "creation_job": creation_job_registration(
             repository,

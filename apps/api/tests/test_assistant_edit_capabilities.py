@@ -198,6 +198,215 @@ def test_first_turn_pdf_uses_owned_draft_and_original_request(captured_runtime, 
     assert client.get(path).json()["turns"][1]["turn_pdf"] is None
 
 
+def test_first_turn_video_freezes_verified_range_without_tool_authority(captured_runtime, monkeypatch, tmp_path):
+    import base64
+    import hashlib
+    from uuid import uuid4
+
+    from fastapi.testclient import TestClient
+
+    import app.main as main
+    from app.assistant.turn_video_probe import OWNER_TYPE, TurnVideoProbe
+    from app.device_runtime import build_device_runtime
+    from app.granted_subprocess import GrantedCommandResult
+    from app.host_resource_probes import HostBudget, HostProcessProbe, HostResourceProbe
+    from app.member_permits import MemberDeviceAccess
+    from app.production import ProductionRepository
+    from tests.host_memory_boundary import IsolatedMemoryMonitor
+    from app.conversation_repository import ConversationRepository
+    from app.local_members import LocalMemberService
+    from app.source_repository import SourceRepository
+
+    _, calls = captured_runtime
+    database = tmp_path / "assistant.sqlite3"
+    members = LocalMemberService(tmp_path / "members.sqlite3")
+    owner, token = members.join(members.create_invite_code(), "Video QA")
+    members.set_role(owner.member_id, "owner")
+    foreign, foreign_token = members.join(members.create_invite_code(), "Other QA")
+    ProductionRepository(database, tmp_path)
+    monkeypatch.setattr(main, "conversation_repo", ConversationRepository(database))
+    monkeypatch.setattr(main, "local_members_service", members)
+    monkeypatch.setattr(main, "source_repository", SourceRepository(tmp_path / "sources.sqlite3"))
+    monkeypatch.setattr(main, "current_workspace_id", lambda request: request.headers.get("X-Test-Workspace", main.LEGACY_WORKSPACE_ID))
+    client = TestClient(main.app, headers={"X-Local-Member-Token": token})
+    foreign_client = TestClient(main.app, headers={"X-Local-Member-Token": foreign_token})
+    conversations = "/api/assistant/conversations"
+    scope = {"scope_kind": "home", "scope_id": f"draft:{uuid4()}"}
+    draft = client.post(f"{conversations}/current", json=scope).json()
+    other = client.post(conversations, json=scope).json()
+    foreign_draft = foreign_client.post(conversations, json=scope).json()
+    path = f"{conversations}/{draft['id']}"
+    assert client.post(f"{path}/resume").status_code == 200
+    message = "用这段视频的已知范围规划开场。"
+    saved = client.patch(path, json={"draft_text": message, "expected_draft_version": draft["draft_version"]}).json()
+
+    # This marker is intentionally not playable. Only the injected port issues
+    # presentation facts in this test. Browser playback uses a separate sample.
+    original = b"\x00\x00\x00\x18ftypisom" + b"synthetic-original-video-qa"
+    digest = hashlib.sha256(original).hexdigest()
+    upload = {
+        "filename": "QA-original.mp4", "content_base64": base64.b64encode(original).decode(),
+        "client_request_id": str(uuid4()), "expected_reference_version": 0, "start_ms": 250, "end_ms": 1250,
+    }
+    probe_calls = []
+
+    def run_probe(scheduler, grant, *, path, tool, cancel_event):
+        scheduler.assert_grant(grant)
+        data = path.read_bytes()
+        probe_calls.append((grant.owner_id, data))
+        if data != original:
+            return GrantedCommandResult(1, b"", b"invalid")
+        return GrantedCommandResult(0, json.dumps({"format": {"tags": {"major_brand": "isom"}}, "streams": [
+            {"codec_type": "video", "codec_name": "h264", "start_pts": 0, "nb_frames": "60",
+             "disposition": {"attached_pic": 0}, "time_base": "1/15360", "duration_ts": 30720,
+             "width": 1280, "height": 720},
+            {"codec_type": "audio", "codec_name": "aac", "start_pts": 0},
+        ]}).encode(), b"")
+
+    probe = TurnVideoProbe(main.conversation_repo, main._verify_creation_identity, run_probe=run_probe)
+    monkeypatch.setattr(TurnVideoProbe, "availability", staticmethod(lambda: None))
+    runtime = build_device_runtime(database_path=database, device_lock_path=tmp_path / "queue.lock",
+        registrations={OWNER_TYPE: probe.registration()}, device_access=MemberDeviceAccess(members),
+        resources=HostResourceProbe(database, disk_paths=(tmp_path,),
+            budget=HostBudget(100, 64 * 1024**2, None, 0, None, 4 * 1024**2, 0.02),
+            memory_monitor=IsolatedMemoryMonitor()), processes=HostProcessProbe())
+    starts = []
+    monkeypatch.setattr(main, "_creation_runtime", lambda: (starts.append(True), runtime)[1])
+    assert client.get(f"{path}/turn-video").json() == {"available": True, "reason": None, "probe": None}
+    assert not starts
+    assert client.post(f"{path}/turn-video", json={**upload, "duration_ms": 2000}).status_code == 422
+    assert client.post(f"{path}/turn-video", json={**upload, "content_base64": "bm90LW1lZGlh"}).status_code == 422
+    assert not starts and not probe_calls
+
+    def submit(payload):
+        response = client.post(f"{path}/turn-video", json=payload)
+        assert response.status_code == 202, response.text
+        relative = f"{path}/turn-video/probes/{payload['client_request_id']}"
+        return relative, response.json()
+
+    invalid_mp4 = base64.b64encode(original[:12]).decode()
+    invalid, invalid_request = submit({**upload, "client_request_id": str(uuid4()), "content_base64": invalid_mp4})
+    assert invalid_request["state"] == "waiting"
+    assert runtime.run_once()
+    assert client.get(invalid).json()["state"] == "failed"
+    assert client.post(f"{invalid}/attach").status_code == 409
+    assert client.get(path).json()["draft_text"] == message
+
+    receipt_path, submitted = submit(upload)
+    assert submitted["state"] == "waiting"
+    assert client.get(f"{path}/turn-video").json()["probe"] == submitted
+    assert client.post(f"{receipt_path}/attach").status_code == 409
+    assert submit(upload)[1] == submitted and len(starts) == 2
+    assert runtime.run_once()
+    assert probe_calls[-1] == (upload["client_request_id"], original)
+    assert client.get(receipt_path).json()["state"] == "done"
+    assert len(starts) == 2
+    assert foreign_client.get(receipt_path).status_code == 404
+    assert client.get(receipt_path.replace(draft['id'], other['id'])).status_code == 404
+    attached = client.post(f"{receipt_path}/attach")
+    assert attached.status_code == 200, attached.text
+    assert client.post(f"{receipt_path}/attach").json() == attached.json()
+    selection = attached.json()["selected_reference"]
+    source, = selection["items"]
+    version = attached.json()["reference_version"]
+    assert source == {
+        "kind": "turn_video", "attachment_id": digest, "label": "QA-original.mp4",
+        "size_bytes": len(original), "duration_ms": 2000, "width": 1280, "height": 720,
+        "has_audio": True, "start_ms": 250, "end_ms": 1250,
+        "verification_status": "file_and_video_track_verified", "analysis_status": "not_analyzed",
+    }
+    assert client.post(f"{path}/turn-video", json={**upload, "end_ms": 2001}).status_code == 409
+    preview = f"{path}/turn-video/{digest}"
+    assert TestClient(main.app).get(preview).status_code == 403
+    assert foreign_client.get(preview).status_code == 404
+    assert client.get(preview, headers={"X-Test-Workspace": "other"}).status_code == 404
+    assert client.get(f"{conversations}/{other['id']}/turn-video/{digest}").status_code == 404
+    assert client.patch(f"{path}/reference", json={
+        "expected_reference_version": version, "selected_reference": {**source, "start_ms": 0},
+    }).status_code == 409
+    foreign_path = f"{conversations}/{foreign_draft['id']}/turn-video"
+    foreign_upload = {**upload, "client_request_id": str(uuid4())}
+    assert foreign_client.post(foreign_path, json=foreign_upload).status_code == 202
+    assert runtime.run_once()
+    members.remove_member(foreign.member_id)
+    assert foreign_client.post(f"{foreign_path}/probes/{foreign_upload['client_request_id']}/attach").status_code == 401
+    assert main.conversation_repo.get(foreign_draft["id"], main.LEGACY_WORKSPACE_ID, foreign.member_id)["reference_version"] == 0
+
+    late_path, _ = submit({**upload, "client_request_id": str(uuid4()), "expected_reference_version": version})
+    assert runtime.run_once()
+    assert client.get(late_path).json()["state"] == "done"
+    newer_path, _ = submit({**upload, "client_request_id": str(uuid4()),
+                            "expected_reference_version": version, "start_ms": 500})
+    assert client.get(late_path).json()["state"] == "superseded"
+    assert client.post(f"{late_path}/attach").status_code == 409
+    assert runtime.run_once()
+    assert client.get(newer_path).json()["state"] == "done"
+    removed = client.patch(f"{path}/reference", json={"expected_reference_version": version, "selected_reference": None})
+    assert removed.status_code == 200
+    assert client.post(f"{receipt_path}/attach").status_code == 409
+    assert client.get(newer_path).json()["state"] == "superseded"
+    assert client.post(f"{newer_path}/attach").status_code == 409
+    assert client.get(preview).status_code == 404
+    receipt_path, _ = submit({**upload, "client_request_id": str(uuid4()),
+                              "expected_reference_version": removed.json()["reference_version"]})
+    assert runtime.run_once()
+    attached = client.post(f"{receipt_path}/attach")
+    assert attached.status_code == 200, attached.text
+    version = attached.json()["reference_version"]
+    assert runtime.stop(2)
+    assert client.get("/api/source-items").json()["items"] == []
+    assert client.get("/api/knowledge-items").json()["items"] == []
+
+    monkeypatch.setattr(main, "conversation_repo", ConversationRepository(database))
+    assert client.get(path).json()["selected_reference"] == selection
+    media = client.get(preview)
+    assert media.content == original and media.headers["cache-control"] == "no-store"
+    request = {"conversation_id": draft["id"], "message": message, "client_request_id": str(uuid4()),
+               "expected_draft_version": saved["draft_version"], "expected_reference_version": version}
+    stored = next(candidate for candidate in (tmp_path / "originals").rglob(digest)
+                  if candidate.parent.name == probe.store._files.scope(main.LEGACY_WORKSPACE_ID,
+                      probe.store._scope(owner.member_id, draft["id"])))
+    stored.write_bytes(b"!" * len(original))
+    assert client.get(preview).status_code == 409
+    assert client.post("/api/assistant/plan/turn", json=request).status_code == 409
+    assert client.get(f"{path}/requests/{request['client_request_id']}").status_code == 404
+    assert not calls and client.get(path).json()["draft_text"] == message
+    stored.write_bytes(original)
+
+    sent = client.post("/api/assistant/plan/turn", json=request)
+    assert sent.status_code == 200, sent.text
+    turn_id = sent.json()["turn_id"]
+    call, = calls
+    prompt = json.loads(call["message"])["systemPrompt"]
+    assert '"analysis_status": "not_analyzed"' in prompt
+    assert '"start_ms": 250' in prompt and '"end_ms": 1250' in prompt and digest in prompt
+    assert upload["content_base64"] not in prompt and str(stored) not in prompt
+    assert "QA-original.mp4" not in prompt
+    assert "turn_video" not in call["env"]["AI_VIDEO_DIARY_AGENT_SELECTED_REFERENCES"]
+    assert not any(digest in str(value) for value in call["env"].values())
+    receipt = client.get(f"{path}/requests/{request['client_request_id']}").json()
+    assert receipt["turn_id"] == turn_id and receipt["request_context"]["selected_reference"] == selection
+    history = client.get(path).json()
+    assert history["selected_reference"] is None and history["reference_version"] == version + 1
+    assert history["turns"][0]["turn_video"] == source
+    assert client.get(preview).status_code == 404
+    assert client.get(preview, params={"turn_id": turn_id}).content == original
+    assert client.post("/api/assistant/plan/turn", json=request).json()["turn_id"] == turn_id
+    assert len(calls) == 1
+    assert client.get(f"{path}/turn-video").json()["available"] is False
+    assert client.post(f"{receipt_path}/attach").status_code == 409
+
+    next_message = "另写一句开场。"
+    next_draft = client.patch(path, json={"draft_text": next_message,
+        "expected_draft_version": history["draft_version"]}).json()
+    next_turn = client.post("/api/assistant/plan/turn", json={**request, "message": next_message,
+        "client_request_id": str(uuid4()), "expected_draft_version": next_draft["draft_version"],
+        "expected_reference_version": history["reference_version"]})
+    assert next_turn.status_code == 200, next_turn.text
+    assert digest not in json.loads(calls[1]["message"])["systemPrompt"]
+    assert client.get(path).json()["turns"][1]["turn_video"] is None
+
+
 def test_one_conversation_refreshes_material_task_capabilities_and_trusted_objects(captured_runtime):
     settings, calls = captured_runtime
     common = {"workspace_id": "workspace-current", "conversation_id": "conversation-current", "caller_user_id": "member-current"}

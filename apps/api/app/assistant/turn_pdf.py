@@ -8,6 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.assistant.turn_attachments import PDF_KIND
 from app.knowledge_file_store import (
     KnowledgeFileStore, KnowledgeOriginalIntegrityError, KnowledgeOriginalUnavailable,
 )
@@ -18,7 +19,6 @@ MAX_PDF_BYTES = 2 * 1024 * 1024
 MAX_PDF_PAGES = 24
 MAX_PDF_TEXT_BYTES = 16 * 1024
 MAX_PDF_BASE64 = 4 * ((MAX_PDF_BYTES + 2) // 3)
-PDF_KIND = "turn_pdf"
 
 
 class AssistantTurnPdfReference(BaseModel):
@@ -37,23 +37,6 @@ class TurnPdfUpload(BaseModel):
     filename: str = Field(min_length=1, max_length=180)
     content_base64: str = Field(min_length=4, max_length=MAX_PDF_BASE64)
     expected_reference_version: int = Field(ge=0)
-
-
-def reference_items(reference: dict | None) -> list[dict]:
-    if reference is None:
-        return []
-    return reference["items"] if reference["kind"] == "selection" else [reference]
-
-
-def pdf_reference(reference: dict | None) -> dict | None:
-    return next((item for item in reference_items(reference) if item["kind"] == PDF_KIND), None)
-
-
-def without_pdf(reference: dict | None) -> dict | None:
-    if pdf_reference(reference) is None:
-        return reference
-    items = [item for item in reference_items(reference) if item["kind"] != PDF_KIND]
-    return {"kind": "selection", "items": items} if items else None
 
 
 class TurnPdfError(Exception):

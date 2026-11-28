@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from app.assistant.turn_attachments import ATTACHMENT_KINDS
 from app.audio_timeline import effective_audio_timeline
 from app.creation.contracts import CreationTask, SubtitleTrack, TimelineVersion
 from app.montage import creation_task_montage_plan_from_payload
@@ -25,7 +26,7 @@ def reference_identity(reference: dict) -> tuple:
         return kind, reference["profile_id"]
     if kind == "knowledge":
         return kind, reference["knowledge_item_id"], reference.get("locator")
-    if kind == "turn_pdf":
+    if kind in ATTACHMENT_KINDS:
         return kind, reference["attachment_id"]
     return kind, reference["task_id"], reference["object_id"]
 

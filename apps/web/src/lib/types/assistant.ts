@@ -246,6 +246,7 @@ export type AssistantConversationTurn = {
     events: AssistantTurnActivity["events"];
     result: Record<string, unknown> | null;
     turn_pdf?: AssistantTurnPdfReference | null;
+    turn_video?: AssistantTurnVideoReference | null;
     created_at: string;
     updated_at: string;
 };
@@ -340,9 +341,30 @@ export type AssistantTurnPdfReference = {
     size_bytes: number;
     page_count: number;
 };
-export type AssistantSavedReference = AssistantReferenceItem | AssistantTimelineReference | AssistantTurnPdfReference | {
+export type AssistantVideoRange = { start_ms: number; end_ms: number };
+export type AssistantVideoProbe = AssistantVideoRange & {
+    id: string;
+    request_id: string;
+    filename: string;
+    state: "waiting" | "blocked" | "granted" | "yield_requested" | "done" | "cancelled" | "failed" | "superseded" | "attached";
+    reason: string | null;
+};
+export type AssistantTurnVideoReference = AssistantVideoRange & {
+    kind: "turn_video";
+    attachment_id: string;
+    label: string;
+    size_bytes: number;
+    duration_ms: number;
+    width: number;
+    height: number;
+    has_audio: boolean;
+    verification_status: "file_and_video_track_verified";
+    analysis_status: "not_analyzed";
+};
+export type AssistantTurnAttachment = AssistantTurnPdfReference | AssistantTurnVideoReference;
+export type AssistantSavedReference = AssistantReferenceItem | AssistantTimelineReference | AssistantTurnAttachment | {
     kind: "selection";
-    items: (AssistantReferenceItem | AssistantTimelineReference | AssistantTurnPdfReference)[];
+    items: (AssistantReferenceItem | AssistantTimelineReference | AssistantTurnAttachment)[];
 };
 export type AssistantConversationReferenceState = {
     selected_reference: AssistantSavedReference | null;

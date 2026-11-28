@@ -1,8 +1,8 @@
 import type { MaterialAssistantSelection } from "./types";
-import type { AssistantReferenceItem, AssistantSavedReference, AssistantTimelineReference, AssistantTurnPdfReference } from "./types/assistant";
+import type { AssistantReferenceItem, AssistantSavedReference, AssistantTimelineReference, AssistantTurnAttachment } from "./types/assistant";
 
 type NavigableAssistantReference = AssistantReferenceItem | AssistantTimelineReference;
-export type SelectedAssistantReference = NavigableAssistantReference | AssistantTurnPdfReference;
+export type SelectedAssistantReference = NavigableAssistantReference | AssistantTurnAttachment;
 export const ASSISTANT_SELECTION_EVENT = "yaohe:assistant-selection";
 export const ASSISTANT_LOCATE_REFERENCE_EVENT = "yaohe:assistant-locate-reference";
 export function assistantReferenceItems(value: AssistantSavedReference | null | undefined): SelectedAssistantReference[] {
@@ -12,7 +12,7 @@ export function assistantReferenceKey(value: SelectedAssistantReference): string
   if (value.kind === "material") return `material:${value.selection.asset_id}:${value.selection.scope === "segment" ? value.selection.segment_id : ""}`;
   if ("profile_id" in value) return `${value.kind}:${value.profile_id}`;
   if (value.kind === "knowledge") return `knowledge:${value.knowledge_item_id}:${value.locator ?? ""}`;
-  if (value.kind === "turn_pdf") return `turn_pdf:${value.attachment_id}`;
+  if (value.kind === "turn_pdf" || value.kind === "turn_video") return `${value.kind}:${value.attachment_id}`;
   return `${value.kind}:${value.task_id}:${value.object_id}`;
 }
 export function referenceAssistantSelection(items: SelectedAssistantReference[], additive = false) {

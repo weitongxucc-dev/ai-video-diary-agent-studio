@@ -11,12 +11,12 @@ import { useWorkbenchTarget } from "./workbench/WorkbenchTarget";
 import { ASSISTANT_SELECTION_EVENT, assistantReferenceItems, assistantReferenceKey, type SelectedAssistantReference, ASSISTANT_MATERIAL_REFERENCE_EVENT, ASSISTANT_PROFILE_REFERENCE_EVENT, ASSISTANT_KNOWLEDGE_REFERENCE_EVENT, type AssistantKnowledgeReference, type AssistantMaterialReference, type AssistantProfileReference } from "@/lib/assistant-reference";
 
 import { getAssistantConversationReference, saveAssistantConversationReference } from "@/lib/api";
-import { attachAssistantTurnPdf } from "@/lib/api/assistant";
+import { attachAssistantTurnPdf, attachAssistantTurnVideo } from "@/lib/api/assistant";
 import { preflightReturnUrl, validDraftId } from "@/lib/preflight-draft";
-import type { AssistantConversationScope, AssistantSavedReference } from "@/lib/types";
+import type { AssistantConversationReferenceState, AssistantConversationScope, AssistantSavedReference } from "@/lib/types";
 
 const draftScopePrefix = "draft:";
-const ReferenceStatusContext = createContext<{pending:boolean;reason:string|null;pdfUploading?:boolean;cancel?:()=>void;readAgain?:()=>void}>({pending:false,reason:null});
+const ReferenceStatusContext = createContext<{pending:boolean;reason:string|null;attachmentUploading?:boolean;cancel?:()=>void;readAgain?:()=>void}>({pending:false,reason:null});
 export function useAssistantReferenceStatus() { return useContext(ReferenceStatusContext); }
 
 const MaterialReferenceContext = createContext<{ reference: AssistantMaterialReference | null; setReference: (value: AssistantMaterialReference | null) => void } | null>(null);
@@ -28,7 +28,7 @@ export function useAssistantProfileReference() { return useContext(ProfileRefere
 const KnowledgeReferenceContext = createContext<{reference:AssistantKnowledgeReference|null;setReference:(value:AssistantKnowledgeReference|null)=>void}|null>(null);
 export function useAssistantKnowledgeReference() { return useContext(KnowledgeReferenceContext); }
 
-const SelectionContext = createContext<{items:SelectedAssistantReference[];version:number|undefined;select:(items:SelectedAssistantReference[],additive?:boolean)=>void;remove:(item:SelectedAssistantReference)=>void;attachPdf?:(file:File)=>Promise<void>}|null>(null);
+const SelectionContext = createContext<{items:SelectedAssistantReference[];version:number|undefined;select:(items:SelectedAssistantReference[],additive?:boolean)=>void;remove:(item:SelectedAssistantReference)=>void;attachPdf?:(file:File)=>Promise<void>;attachVideo?:(probeId:string)=>Promise<void>}|null>(null);
 export function useAssistantSelection() { return useContext(SelectionContext); }
 
 type ReferenceSelection = {
@@ -97,7 +97,7 @@ function MemberConversation({ children }: { children: ReactNode }) {
   const referenceRevision = useRef(0);
   const versions = useRef(new Map<string,number>());
   const queues = useRef(new Map<string, Promise<unknown>>());
-  const pdfUploads = useRef(new Set<string>());
+  const attachmentUploads = useRef(new Set<string>());
   const pendingBeforeLoad = useRef<{scopeKey:string;value:AssistantSavedReference|null}|null>(null);
   const showReference = useCallback((conversationId: string | null, value: AssistantSavedReference | null,
     pending: boolean, reason: string | null = null) => {
@@ -105,7 +105,7 @@ function MemberConversation({ children }: { children: ReactNode }) {
   }, [scopeKey]);
   const selectReference = useCallback((value:AssistantSavedReference|null) => {
     const id = activeId.current;
-    if (id && pdfUploads.current.has(id)) return;
+    if (id && attachmentUploads.current.has(id)) return;
     // Events can arrive in the same React batch (for example cross-page handoff).
     // The next selection must compose with the optimistic selection immediately.
     itemsRef.current=assistantReferenceItems(value);
@@ -137,18 +137,18 @@ function MemberConversation({ children }: { children: ReactNode }) {
       }
     });
   }, [scopeKey, showReference]);
-  const attachPdf = useCallback(async (file: File) => {
+  const saveAttachment = useCallback(async (submit: (conversationId: string, version: number) => Promise<AssistantConversationReferenceState>) => {
     const id = activeId.current;
     const version = id ? versions.current.get(id) : undefined;
-    if (!id || version === undefined || reference.pending || pdfUploads.current.has(id)) {
+    if (!id || version === undefined || reference.pending || attachmentUploads.current.has(id)) {
       throw new Error("引用正在恢复，请稍后添加附件。");
     }
     explicitReferenceId.current = id;
     const revision = ++referenceRevision.current;
     const previous = reference.value;
-    pdfUploads.current.add(id);
+    attachmentUploads.current.add(id);
     showReference(id, previous, true, reference.reason);
-    const operation = attachAssistantTurnPdf(id, file, version);
+    const operation = submit(id, version);
     queues.current.set(id, operation);
     try {
       const result = await operation;
@@ -163,9 +163,10 @@ function MemberConversation({ children }: { children: ReactNode }) {
       }
       throw cause;
     } finally {
-      pdfUploads.current.delete(id);
+      attachmentUploads.current.delete(id);
     }
   }, [readReferenceAgain, reference.pending, reference.reason, reference.value, showReference]);
+  const canAttach = scope.scope_kind === "home" && state.conversation?.turns.length === 0;
   const serverReferenceVersion = state.conversation?.reference_version;
   const serverReference = useRef(state.conversation?.selected_reference);
   serverReference.current = state.conversation?.selected_reference;
@@ -244,8 +245,9 @@ function MemberConversation({ children }: { children: ReactNode }) {
     window.addEventListener(ASSISTANT_MATERIAL_REFERENCE_EVENT, receive);
     return () => window.removeEventListener(ASSISTANT_MATERIAL_REFERENCE_EVENT, receive);
   }, [selectMaterial]);
-  return <AssistantConversationContext.Provider value={{...state,resume}}><ReferenceStatusContext.Provider value={{pending:reference.pending,reason:reference.reason,pdfUploading:!!conversationId && pdfUploads.current.has(conversationId),cancel:()=>selectReference(null),readAgain:readReferenceAgain}}>
-    <SelectionContext.Provider value={{items,version:conversationId ? versions.current.get(conversationId) : undefined,select:selectItems,remove:removeItem,attachPdf:scope.scope_kind === "home" && state.conversation?.turns.length === 0 ? attachPdf : undefined}}><MaterialReferenceContext.Provider value={{reference:materialReference,setReference:selectMaterial}}>
+  return <AssistantConversationContext.Provider value={{...state,resume}}><ReferenceStatusContext.Provider value={{pending:reference.pending,reason:reference.reason,attachmentUploading:!!conversationId && attachmentUploads.current.has(conversationId),cancel:()=>selectReference(null),readAgain:readReferenceAgain}}>
+    <SelectionContext.Provider value={{items,version:conversationId ? versions.current.get(conversationId) : undefined,select:selectItems,remove:removeItem,attachPdf:canAttach ? file => saveAttachment((id, version) => attachAssistantTurnPdf(id, file, version)) : undefined,
+      attachVideo:canAttach ? probeId => saveAttachment(id => attachAssistantTurnVideo(id, probeId)) : undefined}}><MaterialReferenceContext.Provider value={{reference:materialReference,setReference:selectMaterial}}>
       <ProfileReferenceContext.Provider value={{reference:profileReference,setReference:selectProfile}}>
         <KnowledgeReferenceContext.Provider value={{reference:knowledgeReference,setReference:selectKnowledge}}>{children}</KnowledgeReferenceContext.Provider>
       </ProfileReferenceContext.Provider>

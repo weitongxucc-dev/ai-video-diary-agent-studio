@@ -322,33 +322,45 @@ class ConversationRepository:
 
     def save_reference(self, conversation_id: str, workspace_id: str, member_id: str,
                        reference: dict | None, expected_reference_version: int, *,
-                       new_turn_pdf: tuple[dict, bytes] | None = None) -> dict | None:
+                       new_turn_attachment: tuple[dict, bytes] | None = None,
+                       connection: sqlite3.Connection | None = None) -> dict | None:
+        from contextlib import nullcontext
         from app.assistant.references import normalize_selection
-        from app.assistant.turn_pdf import PDF_KIND, TurnPdfStore, pdf_reference, reference_items, without_pdf
+        from app.assistant.turn_attachments import PDF_KIND, attachment_items, reference_items, without_attachments
+        from app.assistant.turn_pdf import TurnPdfStore
+        from app.assistant.turn_video import AssistantTurnVideoReference, TurnVideoStore
 
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with (self._connect() if connection is None else nullcontext(connection)) as conn:
+            if connection is None:
+                conn.execute("BEGIN IMMEDIATE")
+            elif not connection.in_transaction:
+                raise ValueError("附件引用须在所属写入事务内保存")
             row = conn.execute("SELECT * FROM assistant_conversations WHERE id=? AND workspace_id=? AND member_id=?", (conversation_id, workspace_id, member_id)).fetchone()
             if row is None:
                 return None
             if row["reference_version"] != expected_reference_version:
                 raise ConversationReferenceVersionConflict("引用已在其他位置更新，请重新读取这段对话后选择或取消；没有覆盖较新引用。")
             current = self._conversation(row)["selected_reference"]
-            if new_turn_pdf is not None:
+            if new_turn_attachment is not None:
                 if row["scope_kind"] != "home" or conn.execute(
                     "SELECT 1 FROM assistant_conversation_turns WHERE conversation_id=? LIMIT 1", (conversation_id,)
                 ).fetchone():
-                    raise ConversationReferenceVersionConflict("本地 PDF 只能添加到新创作对话的第一轮。")
-                items = reference_items(without_pdf(current))
+                    raise ConversationReferenceVersionConflict("本地附件只能添加到新创作对话的第一轮。")
+                attachment, data = new_turn_attachment
+                items = reference_items(without_attachments(current, {attachment["kind"]}))
                 if len(items) >= 32:
                     raise ConversationReferenceVersionConflict("本轮引用已满，请先移除一项引用。")
-                attachment, data = new_turn_pdf
-                TurnPdfStore(self.database_path).put(workspace_id, member_id, conversation_id, attachment, data)
+                if attachment["kind"] == PDF_KIND:
+                    TurnPdfStore(self.database_path).put(workspace_id, member_id, conversation_id, attachment, data)
+                else:
+                    video = AssistantTurnVideoReference.model_validate(attachment)
+                    TurnVideoStore(self.database_path).put(workspace_id, member_id, conversation_id, video, data)
                 reference = {"kind": "selection", "items": [*items, attachment]}
             else:
-                attachments = [item for item in reference_items(reference) if item["kind"] == PDF_KIND]
-                if attachments and attachments != [pdf_reference(current)]:
-                    raise ConversationReferenceVersionConflict("PDF 必须通过当前草稿的附件入口添加。")
+                attachments = attachment_items(reference)
+                if (len({item["kind"] for item in attachments}) != len(attachments)
+                        or any(item not in attachment_items(current) for item in attachments)):
+                    raise ConversationReferenceVersionConflict("本地附件及其范围必须通过当前草稿的附件入口添加。")
             reference = normalize_selection(reference)
             conn.execute("UPDATE assistant_conversations SET selected_reference_json=?, reference_version=reference_version+1, updated_at=? WHERE id=? AND workspace_id=? AND member_id=?",
                          (json.dumps(reference,ensure_ascii=False) if reference is not None else None,_now(),conversation_id,workspace_id,member_id))
@@ -784,7 +796,7 @@ class ConversationRepository:
         The boolean is true only for the call that inserted the durable turn; a replay
         must return the existing turn without launching its business tools again.
         """
-        from app.assistant.turn_pdf import pdf_reference, without_pdf
+        from app.assistant.turn_attachments import attachment_items, without_attachments
 
         self._validate_draft_request(client_request_id, expected_draft_version)
         context_json = json.dumps(request_context or {}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -840,7 +852,7 @@ class ConversationRepository:
                 if (request_context or {}).get("selected_reference") != current["selected_reference"]:
                     raise ConversationReferenceVersionConflict("已核验引用与保存引用不一致，本轮没有发送。")
             elif ((request_context or {}).get("selected_reference") is not None
-                  or pdf_reference(current["selected_reference"]) is not None):
+                  or attachment_items(current["selected_reference"])):
                 raise ConversationReferenceVersionConflict("发送引用需要明确引用版本，本轮没有发送。")
             if current["draft_version"] != expected_draft_version:
                 raise ConversationDraftVersionConflict(current)
@@ -852,17 +864,17 @@ class ConversationRepository:
             ).fetchone()
             if running is not None:
                 raise ConversationTurnAlreadyRunning("此对话已有正在运行的助手轮次。")
-            attachment = pdf_reference(current["selected_reference"])
-            if attachment is not None and (conversation["scope_kind"] != "home"
+            attachments = attachment_items(current["selected_reference"])
+            if attachments and (conversation["scope_kind"] != "home"
                     or (request_context or {}).get("kind") != "home"):
-                raise ConversationReferenceVersionConflict("本地 PDF 只能随新创作对话的第一轮发送。")
+                raise ConversationReferenceVersionConflict("本地附件只能随新创作对话的第一轮发送。")
             self._invalidate_conversation_goals(conn, conversation_id, "new_user_instruction")
             sequence_row = conn.execute(
                 "SELECT COALESCE(MAX(sequence),0)+1 AS sequence FROM assistant_conversation_turns WHERE conversation_id=?",
                 (conversation_id,),
             ).fetchone()
-            if attachment is not None and int(sequence_row["sequence"]) != 1:
-                raise ConversationReferenceVersionConflict("本地 PDF 只能随新创作对话的第一轮发送。")
+            if attachments and int(sequence_row["sequence"]) != 1:
+                raise ConversationReferenceVersionConflict("本地附件只能随新创作对话的第一轮发送。")
             turn_id = str(uuid4())
             now = _now()
             conn.execute(
@@ -884,8 +896,8 @@ class ConversationRepository:
                 if row is None:
                     return None, False
                 raise ConversationDraftVersionConflict(self._conversation(row))
-            if attachment is not None:
-                remaining = without_pdf(current["selected_reference"])
+            if attachments:
+                remaining = without_attachments(current["selected_reference"])
                 conn.execute(
                     "UPDATE assistant_conversations SET selected_reference_json=?, reference_version=reference_version+1 "
                     "WHERE id=? AND workspace_id=? AND member_id=?",
@@ -2416,8 +2428,15 @@ class ConversationRepository:
                  "result": json.loads(row["result_json"]) if row["result_json"] else None}
                 for row in rows]
 
-    def turn_pdf_sources(self, conversation_id: str, workspace_id: str, member_id: str) -> dict:
-        from app.assistant.turn_pdf import pdf_reference
+    def has_turns(self, conversation_id: str) -> bool:
+        with self._connect() as conn:
+            return conn.execute(
+                "SELECT 1 FROM assistant_conversation_turns WHERE conversation_id=? LIMIT 1",
+                (conversation_id,),
+            ).fetchone() is not None
+
+    def turn_attachment_sources(self, conversation_id: str, workspace_id: str, member_id: str) -> dict:
+        from app.assistant.turn_attachments import attachment_items
 
         with self._connect() as conn:
             row = conn.execute(
@@ -2428,8 +2447,8 @@ class ConversationRepository:
             ).fetchone()
         if row is None:
             return {}
-        attachment = pdf_reference(json.loads(row["request_context_json"]).get("selected_reference"))
-        return {row["id"]: attachment} if attachment else {}
+        attachments = attachment_items(json.loads(row["request_context_json"]).get("selected_reference"))
+        return {row["id"]: {item["kind"]: item for item in attachments}} if attachments else {}
 
 
     def consumed_turn_request_context(self, turn_id, conversation_id, workspace_id, member_id):

@@ -4,7 +4,7 @@ import sqlite3
 from app.materials.discovery_store import DISCOVERY_SCHEMA
 
 
-PRODUCTION_SCHEMA_VERSION = 31
+PRODUCTION_SCHEMA_VERSION = 32
 
 
 # The local_members schema is also self-provisioned by app.local_members so a
@@ -1086,6 +1086,24 @@ _MIGRATIONS: tuple[tuple[int, str], ...] = (
         """,
     ),
     (31, ""),
+    (32, """
+        CREATE TABLE assistant_turn_video_probes (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            member_id TEXT NOT NULL,
+            conversation_id TEXT NOT NULL,
+            reference_version INTEGER NOT NULL,
+            actor_identity_json TEXT NOT NULL,
+            input_json TEXT NOT NULL,
+            input_digest TEXT NOT NULL,
+            request_id TEXT UNIQUE,
+            checkpoint_json TEXT,
+            attached_reference_version INTEGER,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX idx_assistant_turn_video_probes_draft
+            ON assistant_turn_video_probes(workspace_id, member_id, conversation_id, reference_version);
+    """),
 )
 
 
