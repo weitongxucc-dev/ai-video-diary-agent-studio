@@ -68,8 +68,14 @@ class PicturePreviewRenderer:
         return output
 
 
-    def validate_material_use(self, workspace_id, plan, *, connection=None):
+    def validate_material_use(self, workspace_id, plan, *, connection=None, manual_source=None):
         # Validate before cache reuse as well as inside the actual renderer.
+        if manual_source is not None:
+            if (workspace_id, plan.task_id) != (manual_source.workspace_id, manual_source.task_id):
+                raise PermissionError("原片采用不属于当前成片")
+            extended, _ = extend_dissolve_sources(plan.clips)
+            for clip in extended:
+                manual_source.video(clip)
         for clip in plan.clips:
             if not clip.person_render_id:
                 try:
@@ -83,6 +89,8 @@ class PicturePreviewRenderer:
             if not track.muted:
                 for clip in track.clips:
                     if not clip.muted:
+                        if manual_source is not None and manual_source.audio((clip,)) is not None:
+                            continue
                         audio_service.validate_material_use(workspace_id, plan.task_id, clip.source_ref,
                             connection=connection)
 
@@ -209,7 +217,7 @@ class PicturePreviewRenderer:
         context.check()
 
 
-    def audio_mix_sources(self, workspace_id, plan, context):
+    def audio_mix_sources(self, workspace_id, plan, context, *, manual_source=None):
         context.check()
         actor = CreationExecutionActor.from_event(workspace_id,
             self.repository.execution_records.get_task_event(workspace_id, f"event_{context.grant.owner_id}_start").payload)
@@ -232,7 +240,7 @@ class PicturePreviewRenderer:
         else:
             facts = self.audio.mix_facts(workspace_id, plan.task_id, plan.audio_timeline, plan.duration_seconds,
                 actor=actor, normalize_voice_sources=plan.narration_linkage_created_audio_timeline,
-                budget=context.scheduler.resources.budget.cpu_audio)
+                budget=context.scheduler.resources.budget.cpu_audio, manual_source=manual_source)
         if "audio_mix_candidates" in resources:
             key = media_digest([plan.audio_timeline.model_dump(), plan.duration_seconds,
                 plan.narration_linkage_created_audio_timeline])
@@ -255,9 +263,14 @@ class PicturePreviewRenderer:
         job_staging_path: Path | None = None,
         subtitle_tracks: list[SubtitleTrack] | None = None,
         render_context: CpuRenderGrantContext | None = None,
+        manual_source=None,
     ):
         if render_context is not None and job_staging_path is None:
             raise ValueError("受许可成片必须写入任务暂存目录")
+        if manual_source is not None:
+            if render_context is None:
+                raise PermissionError("原片采用只用于正式受许可成片")
+            self.validate_material_use(workspace_id, plan, manual_source=manual_source)
         original_references = [clip.source_path for clip in plan.clips]
         original_ranges = [
             (clip.source_start_seconds, clip.source_end_seconds) for clip in plan.clips
@@ -291,11 +304,10 @@ class PicturePreviewRenderer:
                     if clip.source_end_seconds > (render.duration_seconds or 0.0) + .001:
                         raise ValueError("人物口型源片段不足以覆盖当前镜头")
                     continue
-                resolved_source_path = self.repository.resolve_clip_media_reference(
-                    workspace_id,
-                    clip.asset_id,
-                    clip.source_path,
-                )
+                resolved_source_path = manual_source.video(clip) if manual_source is not None else None
+                if resolved_source_path is None:
+                    resolved_source_path = self.repository.resolve_clip_media_reference(
+                        workspace_id, clip.asset_id, clip.source_path)
                 if not resolved_source_path.is_file() or resolved_source_path.stat().st_size == 0:
                     raise MediaAuthorityError(
                         reason="clip_media_unavailable",
@@ -322,7 +334,8 @@ class PicturePreviewRenderer:
                 if render_context is None:
                     raise PermissionError("成片音轨处理必须持有当前设备许可")
                 with bounded_audio_context(render_context) as audio_context:
-                    audio_facts, source_paths = self.audio_mix_sources(workspace_id, plan, audio_context)
+                    adopted = {"manual_source": manual_source} if manual_source is not None else {}
+                    audio_facts, source_paths = self.audio_mix_sources(workspace_id, plan, audio_context, **adopted)
                     audio_resources = audio_facts["resources"]
                     audio_options = {"scheduler": audio_context.scheduler, "grant": audio_context.grant,
                         "cancel_event": audio_context.cancel_event,
@@ -337,7 +350,7 @@ class PicturePreviewRenderer:
                             lambda reference: source_paths[reference], mixed_audio,
                             normalize_voice_sources=audio_resources["normalize_voice_sources"], **audio_options)
                     audio_context.check()
-                    if self.audio_mix_sources(workspace_id, plan, audio_context)[0] != audio_facts:
+                    if self.audio_mix_sources(workspace_id, plan, audio_context, **adopted)[0] != audio_facts:
                         raise ValueError("混音期间音频来源或许可发生变化")
                 narration_audio_path = mixed_audio
             render_options = (
@@ -374,7 +387,8 @@ class PicturePreviewRenderer:
         (output.parent / "preview.mp4").replace(output)
 
 
-    def qualified_picture_sources(self, workspace_id, task, plan, picture_candidates, actor, *, connection=None):
+    def qualified_picture_sources(self, workspace_id, task, plan, picture_candidates, actor, *, connection=None,
+                                  manual_source=None):
         task_id = task.id
         if any(clip.visual_effects.get('beauty_strength') or clip.visual_effects.get('skin_exposure')
                 for candidate in picture_candidates for clip in candidate.clips):
@@ -385,18 +399,20 @@ class PicturePreviewRenderer:
             fact = [reference, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
             if fact not in files:
                 files.append(fact)
-        self.validate_material_use(workspace_id, plan, connection=connection)
+        self.validate_material_use(workspace_id, plan, connection=connection, manual_source=manual_source)
         for clip in plan.clips:
             if clip.person_render_id:
                 from app.creation.person_stage_use_case import adopted_person_render_source
                 cue = next((item for item in plan.cues if item.id == clip.cue_id), None)
                 path = adopted_person_render_source(self.repository, task, clip, cue, self.person_path)
             else:
-                asset = self.repository.get_asset(workspace_id, clip.asset_id, connection=connection)
-                if not content_readable(user_id=actor.user_id or actor.member_id, local_diagnostic=False, visibility=asset.visibility, owner_user_id=asset.owner_user_id):
-                    raise PermissionError('当前成员不能读取镜头素材')
-                path = self.repository.resolve_clip_media_reference(workspace_id, clip.asset_id, clip.source_path,
-                    connection=connection)
+                path = manual_source.video(clip) if manual_source is not None else None
+                if path is None:
+                    asset = self.repository.get_asset(workspace_id, clip.asset_id, connection=connection)
+                    if not content_readable(user_id=actor.user_id or actor.member_id, local_diagnostic=False, visibility=asset.visibility, owner_user_id=asset.owner_user_id):
+                        raise PermissionError('当前成员不能读取镜头素材')
+                    path = self.repository.resolve_clip_media_reference(workspace_id, clip.asset_id, clip.source_path,
+                        connection=connection)
             remember(clip.source_path, path)
         for reference in dict.fromkeys((item['source_ref'] for candidate in picture_candidates for item in candidate.graphic_overlays if item.get('kind') == 'image')):
             item = graphic_source_facts(self.repository, self.store, workspace_id, task_id, reference,

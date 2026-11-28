@@ -153,6 +153,54 @@ class MaterialSceneRecordStore:
             int(row["size_bytes"]), window, unit_key,
         )
 
+    def manual_source_proof(self, conn, asset, *, start_seconds, end_seconds, preserve_audio):
+        """Read the completed structural checks for one explicit original range."""
+        if asset.analysis_status != "blocked" or not asset.segments:
+            return None
+        current = conn.execute(
+            """SELECT attempted_digest, size_bytes, mtime_ns, ctime_ns, inode
+               FROM material_ingestion_files WHERE workspace_id=? AND file_path=?""",
+            (asset.workspace_id, asset.path),
+        ).fetchone()
+        if current is None or not isinstance(current["attempted_digest"], str):
+            return None
+        sha256 = current["attempted_digest"]
+        source = self._material_scene_source(conn, asset.workspace_id, asset.id, sha256)
+        if source is None:
+            return None
+        row, facts, probe_ref = source
+        if (not 0 <= start_seconds < end_seconds <= facts.duration_seconds
+                or facts.duration_seconds > SCENE_LOGICAL_WINDOW_SECONDS
+                or (preserve_audio and not any(stream.kind == "audio" for stream in facts.streams))):
+            return None
+        video = next(stream for stream in facts.streams if stream.kind == "video")
+        if video.codec != "h264" or "mp4" not in facts.format_name.split(","):
+            return None
+        window, = scene_windows(facts.duration_seconds)
+        unit_key = scene_unit_key(sha256, probe_ref, video.index, window)
+        checkpoint = conn.execute(
+            """SELECT stage_input_digest, result_json, result_ref
+               FROM material_analysis_checkpoints
+               WHERE workspace_id=? AND asset_id=? AND source_sha256=?
+                 AND provisional_revision=? AND unit_key=?""",
+            (asset.workspace_id, asset.id, sha256, row["provisional_revision"], unit_key),
+        ).fetchone()
+        completed = conn.execute(
+            """SELECT 1 FROM device_work_requests
+               WHERE workspace_id=? AND owner_type='material_asset' AND owner_id=?
+                 AND input_digest=? AND unit_key=? AND state='done' AND checkpoint_ref=?""",
+            (asset.workspace_id, asset.id, sha256, unit_key, f"material_scene:{asset.id}:{window.start_seconds:.3f}"),
+        ).fetchone()
+        if not completed or checkpoint is None or not self._valid_scene_checkpoint(checkpoint, unit_key, window):
+            return None
+        return {
+            "kind": "manual_source_scene_proof_v1", "sha256": sha256,
+            "provisional_revision": row["provisional_revision"],
+            "probe_result_ref": probe_ref, "scene_result_ref": checkpoint["result_ref"],
+            "file_signature": {key: str(current[key]) for key in ("size_bytes", "mtime_ns", "ctime_ns", "inode")},
+            "duration_seconds": facts.duration_seconds,
+        }
+
     def pending_material_scene_windows(self) -> list[MaterialSceneCandidate]:
         """Replay missing windows from the metadata fact; completed windows stay durable."""
         pending: list[MaterialSceneCandidate] = []

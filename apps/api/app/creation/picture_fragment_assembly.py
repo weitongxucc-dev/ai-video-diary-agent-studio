@@ -12,6 +12,7 @@ from app.creation.assembly_manifest import PictureAssemblyWindow, iter_picture_w
 from app.creation.contracts import ArtifactRecord, DependencyEdge, TaskEvent, TransformRun
 from app.creation.picture_fragment_layers import PictureFrameLayer, picture_fragment_recipe, picture_window_layers
 from app.creation.picture_leaf_reuse import file_identity as _identity, picture_basis, picture_history, read_leaf
+from app.creation.source_task_use_case import resolve_adopted_manual_source
 from app.graphic_overlays import validate_overlays
 from app.graphic_sources import graphic_source_facts
 from app.models import utc_now
@@ -44,9 +45,12 @@ class PictureFragmentAssembly:
             job.workspace_id, job.task_id, connection=connection))
         if any(clip.person_render_id for clip in montage.clips):
             raise ValueError('人物片段尚未接入此硬切窗口生产路径')
-        self.renderer.validate_material_use(job.workspace_id, montage, connection=connection)
+        plan = (self.repository.plan_records.get_creation_plan(job.workspace_id, task.plan_id) if connection is None
+            else self.repository.plan_records.read_creation_plan(connection, job.workspace_id, task.plan_id))
+        manual_source = resolve_adopted_manual_source(self.repository, task, plan, actor, connection=connection)
+        options = {'manual_source': manual_source} if manual_source is not None else {}
         files, _graphics = self.renderer.qualified_picture_sources(job.workspace_id, task, montage, [montage], actor,
-            connection=connection)
+            connection=connection, **options)
         current_version = self.repository.timeline_records.get_timeline_version(job.workspace_id,
             task.current_timeline_version_id, connection=connection) if task.current_timeline_version_id else None
         tracks = self.metadata.current_subtitle_tracks(job.workspace_id, task, current_version=current_version,
@@ -66,9 +70,12 @@ class PictureFragmentAssembly:
                 graphic['source_ref'] = facts['path']
         sources = {}
         for clip in montage.clips:
+            adopted = manual_source is not None and manual_source.video(clip) is not None
             path = self.repository.resolve_workspace_media_reference(job.workspace_id, clip.source_path,
                 require_registered=True, connection=connection)
             sources[clip.source_path] = {'path': str(path), 'file_identity': _identity(path)}
+            if adopted:
+                sources[clip.source_path]['manual_window'] = manual_source.window_binding()
         sidecar = (subtitle_schedule([replace(track, style={**track.style, 'enabled': True}) for track in tracks],
             montage.duration_seconds) if tracks is not None else captions)
         return task, montage, captions, graphics, sources, image_facts, files, schedule_srt(sidecar)
@@ -130,13 +137,15 @@ class PictureFragmentAssembly:
                 'overlay_count': overlay_count, 'template_count': template_count, 'graphics': graphics_count, 'captions': caption_count}
             if independent_sidecar:
                 unit['source_ref'] = window.clip.source_path
-                unit['reuse_basis'] = self._basis(job, window, layers, recipe, connection=connection)
+                unit['reuse_basis'] = self._basis(job, window, layers, recipe, source=source, connection=connection)
             if unit.get('reuse_basis') is not None and (old := previous_units.get(recipe['digest'])) is not None:
                 candidate = old.get('reuse') or {'origin_version_id': previous[0], 'unit_id': old['id'],
                     'artifact_id': old['artifact_id']}
                 try:
                     reference, _ = read_leaf(self.repository, self.store, job, candidate, unit['reuse_basis'],
                         source, connection=connection, selecting=old.get('reuse') is None)
+                    if 'manual_window' in source and reference['source_sha256'] != source['manual_window']['sha256']:
+                        raise ValueError('历史叶片未使用本次采用的原片内容')
                 except (KeyError, ValueError, FileNotFoundError):
                     pass  # No frozen binding yet: the current window can be produced normally.
                 else:
@@ -192,7 +201,7 @@ class PictureFragmentAssembly:
             pass  # Missing or incompatible old proof is not a reusable input.
         return None
 
-    def _basis(self, job, window, layers, recipe, *, connection):
+    def _basis(self, job, window, layers, recipe, *, connection, source=None):
         clip = window.clip
         # Only optional evidence for registered library media. Presenter and
         # derived sources keep their own production/authorization paths.
@@ -202,8 +211,11 @@ class PictureFragmentAssembly:
             asset = self.repository.get_asset(job.workspace_id, clip.asset_id, connection=connection)
         except KeyError:
             return None
-        return picture_basis(window, layers, recipe, asset, threads=self.budget.max_threads,
+        basis = picture_basis(window, layers, recipe, asset, threads=self.budget.max_threads,
             backend_identity=self.packet.budget.backend_identity if self.packet.budget is not None else None)
+        if basis is not None and source is not None and 'manual_window' in source:
+            basis['manual_window'] = source['manual_window']
+        return basis
 
     @staticmethod
     def _window_and_layers(unit):
@@ -220,7 +232,7 @@ class PictureFragmentAssembly:
         except KeyError:
             return None
         payload = event.payload
-        task, _montage, captions, _graphics, sources, images, files, subtitle_text = self._inputs(job, actor, connection=connection)
+        task, montage, captions, _graphics, sources, images, files, subtitle_text = self._inputs(job, actor, connection=connection)
         if (stored_render_scope(payload) != (render_generation_fields(current_render_generation(self.repository, job, connection=connection)) or None)
                 or payload['digest'] != media_digest({key: value for key, value in payload.items() if key != 'digest'})
                 or payload['job_id'] != job.id or payload['task_id'] != job.task_id or payload['input_digest'] != job.input_digest
@@ -230,7 +242,12 @@ class PictureFragmentAssembly:
                 or payload.get('subtitle_text', subtitle_text) != subtitle_text
                 or payload['picture_recipe'] != self.packet.recipe(job, connection=connection)):
             raise ValueError('原画面窗口身份、授权来源或实际字幕已变化')
+        manual = any('manual_window' in source for source in sources.values())
         for unit in payload['units']:
+            if manual:
+                clip = PictureAssemblyWindow(**unit['window']).clip
+                if clip not in montage.clips or unit['source'] != sources[clip.source_path]:
+                    raise ValueError('画面窗口超出原采用范围或来源已变化')
             if unit.get('reuse') is not None:
                 self._reused(job, unit, connection=connection)
         return payload
@@ -277,10 +294,12 @@ class PictureFragmentAssembly:
 
     def _reused(self, job, unit, *, connection):
         window, layers = self._window_and_layers(unit)
-        basis = self._basis(job, window, layers, unit['recipe'], connection=connection)
-        if basis != unit['reuse_basis']:
+        source = unit['source']
+        basis = self._basis(job, window, layers, unit['recipe'], source=source, connection=connection)
+        if (basis != unit['reuse_basis'] or ('manual_window' in source
+                and unit['reuse']['source_sha256'] != source['manual_window']['sha256'])):
             raise ValueError('已封存复用叶片的当前源版本或渲染条件已变化')
-        read_leaf(self.repository, self.store, job, unit['reuse'], basis, unit['source'], connection=connection)
+        read_leaf(self.repository, self.store, job, unit['reuse'], basis, source, connection=connection)
 
     def packet_bindings(self, job, *, actor, connection):
         manifest = self.manifest(job, actor=actor, connection=connection)
@@ -299,7 +318,8 @@ class PictureFragmentAssembly:
             raise ValueError('画面窗口实际层配方与原许可不一致')
         unit = next(item for item in manifest['units'] if item['id'] == request.resources['picture_fragment_unit'])
         window, layers = self._window_and_layers(unit)
-        if unit.get('reuse_basis') is not None and self._basis(job, window, layers, unit['recipe'], connection=None) != unit['reuse_basis']:
+        if unit.get('reuse_basis') is not None and self._basis(job, window, layers, unit['recipe'],
+                source=unit['source'], connection=None) != unit['reuse_basis']:
             raise ValueError('叶片原执行后端、字体或素材版本已变化')
         logical, directory, publication_file = self._layout(job, unit)
         if directory.exists() or publication_file.exists():
@@ -338,6 +358,8 @@ class PictureFragmentAssembly:
                         or (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns) !=
                            (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
                     raise ValueError('原画面来源在完整SHA期间已变化')
+            if (manual := unit['source'].get('manual_window')) is not None and digest.hexdigest() != manual['sha256']:
+                raise ValueError('原画面来源内容与用户采用摘要不一致')
             context.check()
             if manifest['images']:
                 montage = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(job.workspace_id, job.task_id))
@@ -379,7 +401,7 @@ class PictureFragmentAssembly:
                 publication_guard(conn)
                 self.manifest(job, actor=actor, connection=conn)
                 if unit.get('reuse_basis') is not None and self._basis(job, window, layers,
-                        unit['recipe'], connection=conn) != unit['reuse_basis']:
+                        unit['recipe'], source=unit['source'], connection=conn) != unit['reuse_basis']:
                     raise ValueError('叶片生产期间原后端、字体或素材版本已变化')
                 self.repository.execution_records.create_artifact_record(record, connection=conn)
                 self.repository.lineage_records.create_transform_run(transform, connection=conn)

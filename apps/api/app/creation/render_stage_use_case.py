@@ -21,7 +21,8 @@ from app.creation.contracts import (
 )
 from app.creation.editing.metadata_use_case import InvalidMontage
 from app.creation.transactions import clone_subtitle_track as _clone_subtitle_track, clone_cover_asset as _clone_cover_asset
-from app.creation_execution import CpuRenderGrantContext
+from app.creation_execution import CpuRenderGrantContext, CreationExecutionActor
+from app.creation.source_task_use_case import MANUAL_SCENE_PROOF, resolve_adopted_manual_source
 from app.media.picture_preview import PicturePreviewRejected
 from app.models import utc_now
 from app.montage import CreationTaskMontagePlan, creation_task_montage_plan_from_payload, creation_task_montage_plan_to_payload, _validate_rendered_media
@@ -99,6 +100,23 @@ class RenderStageUseCase:
         self.video_job_runner = video_job_runner
         self.settings = settings
 
+    def _manual_source_for_render(self, task, creation_plan, context):
+        if MANUAL_SCENE_PROOF not in (creation_plan.source_media or {}):
+            return {}
+        if (context is None or context.grant.workspace_id != task.workspace_id
+                or context.grant.owner_type != "creation_job" or not context.grant.unit_key.startswith("render:")):
+            raise PermissionError("原片采用仅限当前任务的正式成片许可")
+        job = self.repository.job_records.get_job_run(task.workspace_id, context.grant.owner_id)
+        start = self.repository.execution_records.get_task_event(task.workspace_id, f"event_{job.id}_start")
+        if job.task_id != task.id or start.task_id != task.id:
+            raise PermissionError("成片许可不属于原片采用任务")
+        actor = CreationExecutionActor.from_event(task.workspace_id, start.payload)
+        verdict = context.task_authorization_verdict(actor, task.id)
+        if (self.metadata.picture_renderer.verify_identity(actor) if verdict is None else verdict) != "ready":
+            raise PermissionError("当前成片成员许可不可核验")
+        context.check()
+        return {"manual_source": resolve_adopted_manual_source(self.repository, task, creation_plan, actor)}
+
     def render(
         self,
         workspace_id: str, task_id: str, *, render_context: CpuRenderGrantContext | None = None,
@@ -132,8 +150,9 @@ class RenderStageUseCase:
         ):
             raise RenderRejected(status_code=409, detail="本机人像效果尚无受许可执行路径，请先移除该效果")
         try:
-            self.metadata.picture_renderer.validate_material_use(workspace_id,plan)
-        except ValueError as exc:
+            adopted = self._manual_source_for_render(task, creation_plan, render_context)
+            self.metadata.picture_renderer.validate_material_use(workspace_id, plan, **adopted)
+        except (ValueError, PermissionError) as exc:
             raise RenderRejected(status_code=409,detail=str(exc)) from exc
         active_subtitle_tracks = self.current_subtitle_tracks(workspace_id, task, montage=plan)
         active_version = (
@@ -375,6 +394,7 @@ class RenderStageUseCase:
                             job_staging_path=Path(staging),
                             subtitle_tracks=active_subtitle_tracks if active_subtitle_tracks or explicit_subtitles else None,
                             **({"render_context": render_context} if render_context is not None else {}),
+                            **adopted,
                         )
                         rendered = plan
                         rendered.status = rendered_variant.status
@@ -760,7 +780,9 @@ class RenderStageUseCase:
             ):
                 return False
             path = self.metadata.artifact_store.resolve_file(ref)
-            self.metadata.picture_renderer.validate_material_use(workspace_id, input_plan)
+            creation_plan = self.repository.plan_records.get_creation_plan(workspace_id, task.plan_id)
+            adopted = self._manual_source_for_render(task, creation_plan, render_context)
+            self.metadata.picture_renderer.validate_material_use(workspace_id, input_plan, **adopted)
             if render_context is not None:
                 render_context.scheduler.assert_grant(render_context.grant)
             published = self.metadata.artifact_store.describe(ref)
@@ -841,13 +863,14 @@ class RenderStageUseCase:
         except PicturePreviewRejected as exc:
             raise RenderRejected(status_code=exc.status_code, detail=exc.detail) from exc
 
-    def render_montage(self, workspace_id, plan, narration_audio_path, *, job_staging_path=None, subtitle_tracks=None, render_context=None):
+    def render_montage(self, workspace_id, plan, narration_audio_path, *, job_staging_path=None, subtitle_tracks=None, render_context=None, manual_source=None):
         original_requirement = plan.duration_requirement
         task = self.repository.task_records.get_creation_task(workspace_id, plan.task_id)
         plan.duration_requirement = DurationRequirement.for_output(
             self.repository.plan_records.get_creation_plan(workspace_id, task.plan_id), plan).payload()
         try:
-            return self.metadata.picture_renderer.render_montage(workspace_id, plan, narration_audio_path, job_staging_path=job_staging_path, subtitle_tracks=subtitle_tracks, render_context=render_context)
+            adopted = {"manual_source": manual_source} if manual_source is not None else {}
+            return self.metadata.picture_renderer.render_montage(workspace_id, plan, narration_audio_path, job_staging_path=job_staging_path, subtitle_tracks=subtitle_tracks, render_context=render_context, **adopted)
         except PicturePreviewRejected as exc:
             raise RenderRejected(status_code=exc.status_code, detail=exc.detail) from exc
         finally:
