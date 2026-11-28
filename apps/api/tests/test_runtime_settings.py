@@ -355,6 +355,7 @@ def test_runtime_settings_HTTP_reports_incomplete_secret_restoration(tmp_path, m
     import subprocess
     from pathlib import Path
     from app import workspace_settings
+    from workspace_secret_test_fixtures import security_command
     workspace_id = "incomplete-save-test"
     env_path = tmp_path / "device.env"
     monkeypatch.setattr(main_module, "runtime_env_path", env_path)
@@ -363,10 +364,11 @@ def test_runtime_settings_HTTP_reports_incomplete_secret_restoration(tmp_path, m
     monkeypatch.setattr(main_module, "_activate_runtime_reload", lambda *args: pytest.fail("failed save cannot activate"))
     workspace_settings.save_workspace_secret(workspace_id, "llm_api_key", "synthetic-before")
     security = workspace_settings._run_security
-    def refuse_restore(arguments):
-        if arguments[0] == "add-generic-password" and arguments[arguments.index("-w") + 1] == "synthetic-before":
+    def refuse_restore(arguments, *, command_input=None):
+        command = security_command(arguments, command_input)
+        if command[0] == "add-generic-password" and command[command.index("-w") + 1] == "synthetic-before":
             return subprocess.CompletedProcess(arguments, 36, "", "synthetic restore denied")
-        return security(arguments)
+        return security(arguments, command_input=command_input)
     monkeypatch.setattr(workspace_settings, "_run_security", refuse_restore)
     replace = env_files.os.replace
     def refuse_device(source, target):
