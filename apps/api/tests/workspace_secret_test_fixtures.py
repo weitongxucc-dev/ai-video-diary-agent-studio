@@ -1,3 +1,4 @@
+import shlex
 import subprocess
 
 import pytest
@@ -6,6 +7,13 @@ import pytest
 # 普通用例不该碰这台机器的登录钥匙串：Linux CI 上也没有 `security`。这里统一把
 # 工作区配置根指向临时目录，并把钥匙串调用换成内存实现；需要真实系统安全存储
 # 实证的用例单独自建临时钥匙串，只在 macOS 上跑。
+
+
+def security_command(arguments, command_input):
+    if command_input is None:
+        return arguments
+    assert arguments == ["-i"]
+    return shlex.split(command_input)
 
 
 class _InMemorySecretTool:
@@ -21,14 +29,16 @@ class _InMemorySecretTool:
 
         return value_of("-a"), value_of("-s")
 
-    def run(self, arguments: list[str]) -> "subprocess.CompletedProcess[str]":
-        verb = arguments[0]
-        account, service = self._item(arguments)
+    def run(self, arguments: list[str], *, command_input: str | None = None) -> "subprocess.CompletedProcess[str]":
+        command = security_command(arguments, command_input)
+        verb = command[0]
+        account, service = self._item(command)
         if self.locked:
             return _completed(arguments, 36, "", f"security: {verb}: User interaction is not allowed.")
         if verb == "add-generic-password":
-            self.items[(account, service)] = value = arguments[arguments.index("-w") + 1]
-            return _completed(arguments, 0, value, "")
+            assert command_input is not None
+            self.items[(account, service)] = command[command.index("-w") + 1]
+            return _completed(arguments, 0, "", "")
         if verb == "find-generic-password":
             if (account, service) not in self.items:
                 return _not_found(arguments, verb)

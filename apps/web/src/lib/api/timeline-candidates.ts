@@ -66,7 +66,6 @@ export type TimelineCandidatePreview = {
   task_id: string;
   candidate_id: string;
   version_id: string;
-  clip_id: string;
   job_id: string;
   status: "queued" | "running" | "interrupted" | "succeeded" | "failed" | "cancelled" | "stale";
   result_url: string;
@@ -76,11 +75,12 @@ export type TimelineCandidatePreview = {
   height_px: number;
   timeline_start_seconds: number;
   timeline_end_seconds: number;
-  source_start_seconds: number;
-  source_end_seconds: number;
   waiting_reason: string | null;
   failure_reason: string | null;
-};
+} & (
+  { clip_id: string; whole_candidate?: never; clip_count?: never; source_start_seconds: number; source_end_seconds: number }
+  | { clip_id: null; whole_candidate: true; clip_count: number; source_start_seconds: null; source_end_seconds: null }
+);
 
 function candidateCollectionPath(taskId: string) {
   return `/api/creation-tasks/${encodeURIComponent(taskId)}/timeline/candidates`;
@@ -172,15 +172,21 @@ function candidatePreviewPath(target: TimelineCandidateTarget, versionId: string
 }
 
 function requirePreview(
-  target: TimelineCandidateTarget, versionId: string, clipId: string,
+  target: TimelineCandidateTarget, versionId: string, clipId: string | null,
   preview: TimelineCandidatePreview, jobId: string,
 ) {
   const path = candidatePreviewPath(target, versionId, jobId);
   if (preview.task_id !== target.taskId || preview.candidate_id !== target.candidateId
       || preview.version_id !== versionId || preview.clip_id !== clipId
       || preview.job_id !== jobId || typeof preview.silent !== "boolean" || preview.result_url !== path
+      || (clipId === null
+        ? preview.whole_candidate !== true || preview.silent || !Number.isInteger(preview.clip_count)
+          || preview.clip_count < 2 || preview.timeline_start_seconds !== 0
+          || !(preview.timeline_end_seconds > 0 && preview.timeline_end_seconds <= 5)
+          || preview.source_start_seconds !== null || preview.source_end_seconds !== null
+        : preview.whole_candidate !== undefined)
       || preview.video_url !== (preview.status === "succeeded" ? `${path}/video` : null)) {
-    throw new Error("预览回执与所选候选、版本或镜头不一致。");
+    throw new Error("预览回执与所选候选、版本或预览范围不一致。");
   }
 }
 
@@ -258,25 +264,29 @@ export async function saveTimelineCandidateCrop(
 }
 
 export async function submitTimelineCandidatePreview(
-  target: TimelineCandidateTarget, candidate: TimelineCandidateDetail, clipId: string, requestId: string,
+  target: TimelineCandidateTarget, candidate: TimelineCandidateDetail, clipId: string | null, requestId: string,
   withAudio = true,
 ) {
   requireTarget(target, candidate);
   const version = candidate.version;
-  if (version.id !== candidate.head_version_id || !version.clips.some((clip) => clip.id === clipId)) {
-    throw new Error("请重新读取候选并选择该版本中的镜头。");
+  if (version.id !== candidate.head_version_id
+      || (clipId === null ? version.clips.length < 2 : !version.clips.some((clip) => clip.id === clipId))) {
+    throw new Error("请重新读取候选并核对预览范围。");
   }
   const preview = await creationPlanRequest<TimelineCandidatePreview>(`${candidatePath(target)}/previews`, {
     method: "POST",
     body: JSON.stringify({
       request_id: requestId,
-      clip_id: clipId,
+      ...(clipId === null ? { whole_candidate: true } : { clip_id: clipId }),
       expected_timeline_version_id: version.id,
       expected_timeline_sequence: version.sequence,
       ...(withAudio ? { with_audio: true } : {}),
     }),
   });
   requirePreview(target, version.id, clipId, preview, preview.job_id);
+  if (preview.whole_candidate && preview.clip_count !== version.clips.length) {
+    throw new Error("整段预览的镜头数与候选版本不一致。");
+  }
   return preview;
 }
 
@@ -288,26 +298,48 @@ export async function readTimelineCandidatePreview(
     candidatePreviewPath(target, original.version_id, original.job_id), { signal },
   );
   requirePreview(target, original.version_id, original.clip_id, preview, original.job_id);
-  if (preview.silent !== original.silent) throw new Error("原预览的声音状态无法核对。");
+  if (preview.silent !== original.silent || preview.clip_count !== original.clip_count
+      || preview.timeline_start_seconds !== original.timeline_start_seconds
+      || preview.timeline_end_seconds !== original.timeline_end_seconds) throw new Error("原预览的声音或时间范围无法核对。");
   return preview;
 }
 
-export async function readLatestTimelineCandidatePreview(
-  target: TimelineCandidateTarget, version: TimelineCandidateVersion, clipId: string, signal?: AbortSignal,
+async function readLatestPreview(
+  target: TimelineCandidateTarget, version: TimelineCandidateVersion, clipId: string | null, signal?: AbortSignal,
 ) {
-  const query = new URLSearchParams({ sequence: String(version.sequence), clip_id: clipId });
+  const query = new URLSearchParams({ sequence: String(version.sequence),
+    ...(clipId === null ? { whole_candidate: "true" } : { clip_id: clipId }) });
   const { preview } = await creationPlanRequest<{ preview: TimelineCandidatePreview | null }>(
     `${candidatePath(target)}/versions/${encodeURIComponent(version.id)}/previews?${query}`, { signal },
   );
-  if (preview) requirePreview(target, version.id, clipId, preview, preview.job_id);
+  if (preview) {
+    requirePreview(target, version.id, clipId, preview, preview.job_id);
+    if (preview.whole_candidate && preview.clip_count !== version.clips.length) {
+      throw new Error("整段预览的镜头数与候选版本不一致。");
+    }
+  }
   return preview;
+}
+
+export function readLatestTimelineCandidatePreview(
+  target: TimelineCandidateTarget, version: TimelineCandidateVersion, clipId: string, signal?: AbortSignal,
+) {
+  return readLatestPreview(target, version, clipId, signal);
+}
+
+export function readLatestWholeTimelineCandidatePreview(
+  target: TimelineCandidateTarget, version: TimelineCandidateVersion, signal?: AbortSignal,
+) {
+  return readLatestPreview(target, version, null, signal);
 }
 
 export async function cancelTimelineCandidatePreview(target: TimelineCandidateTarget, original: TimelineCandidatePreview) {
   requirePreview(target, original.version_id, original.clip_id, original, original.job_id);
   const preview = await creationPlanRequest<TimelineCandidatePreview>(`${original.result_url}/cancel`, { method: "POST" });
   requirePreview(target, original.version_id, original.clip_id, preview, original.job_id);
-  if (preview.silent !== original.silent) throw new Error("原预览的声音状态无法核对。");
+  if (preview.silent !== original.silent || preview.clip_count !== original.clip_count
+      || preview.timeline_start_seconds !== original.timeline_start_seconds
+      || preview.timeline_end_seconds !== original.timeline_end_seconds) throw new Error("原预览的声音或时间范围无法核对。");
   return preview;
 }
 

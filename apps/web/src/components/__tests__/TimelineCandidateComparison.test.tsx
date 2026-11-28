@@ -21,12 +21,13 @@ it("saves two shots on one candidate and adopts the reviewed pair with one repla
     clips: [{ ...first.clips[0], crop_x: .8, crop_y: .4 }, first.clips[1]] };
   const binding = { task_id: "work", candidate_id: "b", candidate_version_id: "b15", candidate_sequence: 15,
     base_version_id: base.id, base_sequence: base.sequence, all_crops: true as const };
-  const selection = { ...binding, selection_digest: "digest", changes: [
+  const selection: Extract<api.TimelineCandidateAdoptionSelection, { all_crops: true }> = {
+    ...binding, selection_digest: "digest", changes: [
     { clip_id: "clip", clip_number: 1, before: { fit_mode: "fill", crop_x: .5, crop_y: .5 },
       after: { fit_mode: "fill", crop_x: .8, crop_y: .4 } },
     { clip_id: "clip-2", clip_number: 2, before: { fit_mode: "fill", crop_x: .5, crop_y: .5 },
       after: { fit_mode: "fill", crop_x: .65, crop_y: .5 } },
-  ] } satisfies api.TimelineCandidateAdoptionSelection;
+  ] };
   const result = { ...binding, changes: selection.changes,
     result_version_id: "formal13", result_sequence: 13, operation_id: "operation" };
   vi.spyOn(api, "listTimelineCandidates").mockResolvedValue(details);
@@ -79,4 +80,47 @@ it("saves two shots on one candidate and adopts the reviewed pair with one repla
   expect(confirm.mock.calls[1]).toEqual(confirm.mock.calls[0]);
   expect(within(screen.getByRole("region", { name: "候选 A" })).getByLabelText("水平位置（%）")).toHaveValue(35);
   expect(second.getByRole("status")).toHaveTextContent("已采用为正式第 13 版");
+});
+
+it("generates the full audible preview only on request and keeps it available when selecting another shot", async () => {
+  const base = { id: "v12", sequence: 12 };
+  const candidate: api.TimelineCandidateDetail = {
+    id: "a", workspace_id: "local", task_id: "work", base_version_id: base.id, head_version_id: "a13",
+    version: { id: "a13", parent_version_id: base.id, sequence: 13, clips: [
+      { id: "clip", fit_mode: "fill", crop_x: .35, crop_y: .5 },
+      { id: "clip-2", fit_mode: "fill", crop_x: .8, crop_y: .5 },
+    ] },
+  };
+  const result: api.TimelineCandidatePreview = {
+    task_id: "work", candidate_id: "a", version_id: "a13", job_id: "job-a", clip_id: null,
+    whole_candidate: true, clip_count: 2, status: "succeeded", silent: false,
+    result_url: "/result", video_url: "/result/video", width_px: 1920, height_px: 1080,
+    timeline_start_seconds: 0, timeline_end_seconds: 3, source_start_seconds: null, source_end_seconds: null,
+    waiting_reason: null, failure_reason: null,
+  };
+  vi.spyOn(api, "listTimelineCandidates").mockResolvedValue([candidate]);
+  vi.spyOn(api, "readTimelineCandidate").mockResolvedValue(candidate);
+  const latest = vi.spyOn(api, "readLatestTimelineCandidatePreview").mockResolvedValue(null);
+  const latestWhole = vi.spyOn(api, "readLatestWholeTimelineCandidatePreview").mockResolvedValue(null);
+  const submit = vi.spyOn(api, "submitTimelineCandidatePreview").mockResolvedValue(result);
+  const download = vi.spyOn(api, "readTimelineCandidatePreviewVideo");
+  render(<TimelineCandidateComparison taskId="work" base={base} clipId="clip" clipNumber={1}
+    currentFormalId={base.id} onAdopted={vi.fn()} />);
+  const side = within(await screen.findByRole("region", { name: "候选 A" }));
+  const scope = await side.findByRole("combobox", { name: "预览范围" });
+  fireEvent.change(scope, { target: { value: "candidate" } });
+  const start = side.getByRole("button", { name: "生成整段有声预览" });
+  await waitFor(() => expect(start).toBeEnabled());
+  expect(latestWhole).toHaveBeenLastCalledWith({ taskId: "work", candidateId: "a" }, candidate.version, expect.any(AbortSignal));
+  expect(submit).not.toHaveBeenCalled();
+  expect(side.queryByRole("button", { name: "生成静音预览" })).toBeNull();
+  fireEvent.click(start);
+  expect(await side.findByRole("status")).toHaveTextContent("整段 0.00–3.00 秒 · 2 个镜头 · 含当前音轨");
+  expect(submit).toHaveBeenCalledWith({ taskId: "work", candidateId: "a" }, candidate, null, expect.any(String), true);
+  fireEvent.change(side.getByRole("combobox", { name: "编辑镜头" }), { target: { value: "clip-2" } });
+  expect(side.getByRole("button", { name: "打开整段预览" })).toBeEnabled();
+  expect(download).not.toHaveBeenCalled();
+  fireEvent.change(scope, { target: { value: "clip" } });
+  expect(await side.findByRole("button", { name: "生成静音预览" })).toBeInTheDocument();
+  expect(latest).toHaveBeenLastCalledWith({ taskId: "work", candidateId: "a" }, candidate.version, "clip-2", expect.any(AbortSignal));
 });

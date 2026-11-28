@@ -4,7 +4,7 @@ import { useContext, useEffect, useRef, useState, type Dispatch, type FormEvent,
 import {
   cancelTimelineCandidatePreview, confirmTimelineCandidateAdoption, forkTimelineCandidate, listTimelineCandidates,
   prepareTimelineCandidateAdoption, readLatestTimelineCandidatePreview,
-  readTimelineCandidate, readTimelineCandidatePreview, readTimelineCandidatePreviewVideo,
+  readLatestWholeTimelineCandidatePreview, readTimelineCandidate, readTimelineCandidatePreview, readTimelineCandidatePreviewVideo,
   saveTimelineCandidateCrop, submitTimelineCandidatePreview,
   type TimelineCandidateAdoptionResult, type TimelineCandidateAdoptionSelection,
   type TimelineCandidateCropChange, type TimelineCandidateDetail, type TimelineCandidatePreview, type TimelineCandidateSummary,
@@ -32,14 +32,18 @@ function pending(preview: TimelineCandidatePreview | null) {
 }
 
 function previewStatus(preview: TimelineCandidatePreview) {
-  if (preview.waiting_reason === "declared_resources_exceed_budget") return "此镜头超出当前设备预览档的资源上限。";
+  if (preview.waiting_reason === "declared_resources_exceed_budget") return "所选预览范围超出当前设备的资源上限。";
   if (preview.waiting_reason === "resource_unknown") return "暂时无法核实设备资源，预览仍在等待。";
   if (preview.waiting_reason === "resource_busy") return "当前设备资源尚未满足要求，预览仍在等待。";
   switch (preview.status) {
     case "queued": return "等待生成短预览。";
     case "interrupted": return "预览已中断，等待恢复。";
-    case "running": return "正在生成镜头预览。";
-    case "succeeded": return `作品 ${preview.timeline_start_seconds.toFixed(2)}–${preview.timeline_end_seconds.toFixed(2)} 秒 · 原片 ${preview.source_start_seconds.toFixed(2)}–${preview.source_end_seconds.toFixed(2)} 秒 · ${preview.silent ? "静音" : "含当前音轨"}`;
+    case "running": return "正在生成预览。";
+    case "succeeded": {
+      const range = `${preview.timeline_start_seconds.toFixed(2)}–${preview.timeline_end_seconds.toFixed(2)} 秒`;
+      if (preview.whole_candidate) return `整段 ${range} · ${preview.clip_count} 个镜头 · 含当前音轨`;
+      return `作品 ${range} · 原片 ${preview.source_start_seconds.toFixed(2)}–${preview.source_end_seconds.toFixed(2)} 秒 · ${preview.silent ? "静音" : "含当前音轨"}`;
+    }
     case "cancelled": return "预览请求已取消。";
     case "stale": return "此预览已过期，请读取候选当前版本。";
     case "failed": return preview.failure_reason === "result_invalid" ? "原预览文件已失效。" : "短预览生成失败。";
@@ -75,7 +79,7 @@ function CandidateVideo({ side, preview, target }: {
   if (!source || source.jobId !== preview.job_id) return <p role="status">正在读取预览画面…</p>;
   return <WorkspaceVideo className={styles.video} src={source.url} width={preview.width_px} height={preview.height_px}
     controls playsInline muted={preview.silent} preload="none"
-    aria-label={`候选 ${side} 的镜头${preview.silent ? "静音" : "有声"}预览`}
+    aria-label={`候选 ${side} 的${preview.whole_candidate ? "整段有声" : `镜头${preview.silent ? "静音" : "有声"}`}预览`}
     onError={() => setError("无法播放此候选画面，请重新打开预览。")} />;
 }
 
@@ -94,6 +98,8 @@ function CandidateEdit({ side, taskId, candidateId, initialClipId, openJobId, on
 }) {
   const visible = useContext(MediaVisibilityContext);
   const [clipId, setClipId] = useState(initialClipId);
+  const [wholeCandidate, setWholeCandidate] = useState(false);
+  const previewClipId = wholeCandidate ? null : clipId;
   const [detail, setDetail] = useState<TimelineCandidateDetail | null>(null);
   const [preview, setPreview] = useState<TimelineCandidatePreview | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -105,6 +111,7 @@ function CandidateEdit({ side, taskId, candidateId, initialClipId, openJobId, on
   const [prepared, setPrepared] = useState<{ selection: TimelineCandidateAdoptionSelection; requestId: string } | null>(null);
   const confirmationHeading = useRef<HTMLParagraphElement>(null);
   const request = useRef<{ id: string; key: string } | null>(null);
+  const previewRequests = useRef(new Map<string, string>());
   const target = { taskId, candidateId };
 
   useEffect(() => {
@@ -123,12 +130,16 @@ function CandidateEdit({ side, taskId, candidateId, initialClipId, openJobId, on
     const controller = new AbortController();
     setPreview(null);
     setReadingPreview(true);
-    void readLatestTimelineCandidatePreview({ taskId, candidateId }, detail.version, clipId, controller.signal)
+    const target = { taskId, candidateId };
+    const latest = previewClipId === null
+      ? readLatestWholeTimelineCandidatePreview(target, detail.version, controller.signal)
+      : readLatestTimelineCandidatePreview(target, detail.version, previewClipId, controller.signal);
+    void latest
       .then((result) => { if (!controller.signal.aborted) setPreview(result); })
       .catch((cause: unknown) => { if (!controller.signal.aborted) setError(message(cause)); })
       .finally(() => { if (!controller.signal.aborted) setReadingPreview(false); });
     return () => controller.abort();
-  }, [taskId, candidateId, detail, clipId, reload, visible]);
+  }, [taskId, candidateId, detail, previewClipId, reload, visible]);
 
   useEffect(() => {
     if (!visible || !preview || !pending(preview) || action) return;
@@ -164,6 +175,7 @@ function CandidateEdit({ side, taskId, candidateId, initialClipId, openJobId, on
       onVideo((active) => active === preview?.job_id ? null : active);
       setPreview(null);
       setDetail(current);
+      previewRequests.current.clear();
       setSaved(current.head_version_id === result.savedVersion.id);
       if (current.head_version_id !== result.savedVersion.id) setError("候选已有更新，已读取最新版本。");
       request.current = null;
@@ -176,16 +188,16 @@ function CandidateEdit({ side, taskId, candidateId, initialClipId, openJobId, on
 
   async function startPreview(withAudio: boolean) {
     if (!detail || action || adopting) return;
-    const key = `preview:${detail.head_version_id}:${clipId}:${withAudio}`;
-    const id = request.current?.key === key ? request.current.id : crypto.randomUUID();
-    request.current = { key, id };
+    const key = JSON.stringify([detail.head_version_id, previewClipId, withAudio]);
+    const id = previewRequests.current.get(key) ?? crypto.randomUUID();
+    previewRequests.current.set(key, id);
     setAction("preview");
     setError(null);
     try {
-      const result = await submitTimelineCandidatePreview(target, detail, clipId, id, withAudio);
+      const result = await submitTimelineCandidatePreview(target, detail, previewClipId, id, withAudio);
       onVideo((active) => active === preview?.job_id ? null : active);
       setPreview(result);
-      request.current = null;
+      previewRequests.current.delete(key);
     } catch (cause) {
       setError(message(cause));
     } finally {
@@ -279,8 +291,10 @@ function CandidateEdit({ side, taskId, candidateId, initialClipId, openJobId, on
       <select value={clipId} disabled={dirty || action !== null || adopting} onChange={(event) => {
         onVideo((active) => active === preview?.job_id ? null : active);
         setClipId(event.target.value);
-        setPreview(null);
-        setReadingPreview(true);
+        if (!wholeCandidate) {
+          setPreview(null);
+          setReadingPreview(true);
+        }
         setError(null);
         setSaved(false);
       }}>
@@ -311,18 +325,31 @@ function CandidateEdit({ side, taskId, candidateId, initialClipId, openJobId, on
           {dirty ? <Button variant="ghost" type="reset" disabled={action !== null || adopting}>放弃未保存裁切</Button> : null}
         </div>
       </form>
+      {detail.version.clips.length > 1 ? <label>预览范围
+        <select value={wholeCandidate ? "candidate" : "clip"} disabled={action !== null || adopting} onChange={(event) => {
+          onVideo((active) => active === preview?.job_id ? null : active);
+          setWholeCandidate(event.target.value === "candidate");
+          setPreview(null);
+          setReadingPreview(true);
+          setError(null);
+        }}>
+          <option value="clip">所选镜头</option>
+          <option value="candidate">整段候选</option>
+        </select>
+      </label> : null}
+      {wholeCandidate ? <p className={styles.meta}>从头播放全部 {detail.version.clips.length} 个镜头和音轨。支持 5 秒以内的素材切镜。</p> : null}
       <div className={styles.actions}>
         {(preview?.status !== "succeeded" || preview.silent) && !pending(preview)
           ? <Button type="button" disabled={action !== null || adopting || dirty || readingPreview} onClick={() => void startPreview(true)}>
-            {action === "preview" ? "正在提交…" : "生成有声预览"}
+            {action === "preview" ? "正在提交…" : wholeCandidate ? "生成整段有声预览" : "生成有声预览"}
           </Button> : null}
-        {preview?.status !== "succeeded" && !pending(preview)
+        {!wholeCandidate && preview?.status !== "succeeded" && !pending(preview)
           ? <Button variant="outline" type="button" disabled={action !== null || adopting || dirty || readingPreview}
             onClick={() => void startPreview(false)}>生成静音预览</Button> : null}
         {preview && pending(preview) ? <Button variant="outline" disabled={action !== null || adopting} onClick={() => void cancelPreview()}>取消预览请求</Button> : null}
         {preview?.status === "succeeded" ? <Button variant="outline" disabled={adopting} aria-expanded={openJobId === preview.job_id}
           onClick={() => onVideo(openJobId === preview.job_id ? null : preview.job_id)}>
-          {openJobId === preview.job_id ? "收起画面" : "打开预览画面"}
+          {openJobId === preview.job_id ? "收起画面" : wholeCandidate ? "打开整段预览" : "打开预览画面"}
         </Button> : null}
       </div>
       {preview ? <p className={styles.meta} role="status">{previewStatus(preview)}</p> : null}
@@ -407,7 +434,7 @@ export function TimelineCandidateComparison({ taskId, clipId, clipNumber, base, 
   }
 
   return <div className={styles.comparison}>
-    <p className={styles.meta}>默认镜头 {clipNumber} · 最多预览 5 秒，仅比较镜头画面与该区间音轨。</p>
+    <p className={styles.meta}>默认镜头 {clipNumber} · 最多预览 5 秒，可选择单个镜头或整段候选。</p>
     {error ? <div role="alert" className={styles.error}>{error}{" "}
       <Button variant="ghost" onClick={() => { setError(null); setReload((value) => value + 1); }}>重新读取</Button>
     </div> : null}

@@ -22,13 +22,14 @@ class CandidateClipPreviewTarget:
     candidate_id: str
     version_id: str
     sequence: int
-    clip_id: str
+    clip_id: str | None
 
 
 @dataclass(frozen=True)
 class CandidateClipPreviewCommand(CandidateClipPreviewTarget):
     request_id: str
     with_audio: bool = False
+    whole_candidate: bool = False
 
 
 class ClipPreviewUnavailable(ValueError):
@@ -142,6 +143,17 @@ class ClipPreviewUseCase:
             montage = version.snapshot["montage"]
             plan = creation_task_montage_plan_from_payload(montage)
             original = creation_task_montage_plan_from_payload(baseline.snapshot["montage"])
+            if command.whole_candidate:
+                if command.clip_id is not None or not command.with_audio:
+                    raise ClipPreviewConflict("整段候选预览需要完整范围和音轨")
+                from app.creation.editing.candidate_preview_audio import seal_whole_candidate_picture
+                facts, resources = seal_whole_candidate_picture(
+                    self, task, actor, version, plan, baseline, original, connection=conn)
+                facts.update(base_version_id=version.id, candidate_id=candidate.id,
+                    formal_base_version_id=baseline.id)
+                return facts, resources
+            if command.clip_id is None:
+                raise ClipPreviewConflict("候选预览缺少镜头范围")
             clip = next((item for item in plan.clips if item.id == command.clip_id), None)
             before = next((item for item in original.clips if item.id == command.clip_id), None)
             if clip is None or before is None:

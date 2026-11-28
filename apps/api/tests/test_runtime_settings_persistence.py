@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from app import env_files, runtime_settings as runtime, workspace_settings as workspace
+from workspace_secret_test_fixtures import security_command
 
 
 WS = 'persistence-fixture'
@@ -91,10 +92,11 @@ def test_second_secret_save_failure_restores_first_new_key(tmp_path, monkeypatch
     workspace.save_workspace_secret(WS, 'deepseek_api_key', 'synthetic-old-fallback')
     before = secret_state(workspace_secrets_tool_double)
     real_security = workspace._run_security
-    def refuse_second(arguments):
-        if arguments[0] == 'add-generic-password' and arguments[arguments.index('-s') + 1].endswith('.deepseek_api_key'):
+    def refuse_second(arguments, *, command_input=None):
+        command = security_command(arguments, command_input)
+        if command[0] == 'add-generic-password' and command[command.index('-s') + 1].endswith('.deepseek_api_key'):
             return subprocess.CompletedProcess(arguments, 36, '', 'synthetic second writer refusal')
-        return real_security(arguments)
+        return real_security(arguments, command_input=command_input)
     monkeypatch.setattr(workspace, '_run_security', refuse_second)
     with pytest.raises(workspace.WorkspaceSecretStoreError):
         runtime.apply_runtime_settings_save(WS, env_path, {'llm_api_key': 'synthetic-new-one',
@@ -112,10 +114,10 @@ def test_provider_delete_later_refusal_restores_prior_key_and_success_preserves_
     workspace.save_workspace_secret('unrelated', 'llm_api_key', 'synthetic-other')
     before = secret_state(workspace_secrets_tool_double), file_state(workspace.workspace_config_path(WS))
     real_security = workspace._run_security
-    def refuse_later_delete(arguments):
+    def refuse_later_delete(arguments, *, command_input=None):
         if arguments[0] == 'delete-generic-password' and arguments[arguments.index('-s') + 1].endswith('.llm_api_key'):
             return subprocess.CompletedProcess(arguments, 36, '', 'synthetic later deletion refusal')
-        return real_security(arguments)
+        return real_security(arguments, command_input=command_input)
     monkeypatch.setattr(workspace, '_run_security', refuse_later_delete)
     callbacks = []
     with pytest.raises(workspace.WorkspaceSecretStoreError):
@@ -142,10 +144,11 @@ def test_restore_refusal_retains_original_failure_recovers_other_owner_and_inval
         return real_replace(source, target)
     monkeypatch.setattr(env_files.os, 'replace', refuse_device)
     real_security = workspace._run_security
-    def refuse_restore(arguments):
-        if arguments[0] == 'add-generic-password' and arguments[arguments.index('-w') + 1] == 'synthetic-old':
+    def refuse_restore(arguments, *, command_input=None):
+        command = security_command(arguments, command_input)
+        if command[0] == 'add-generic-password' and command[command.index('-w') + 1] == 'synthetic-old':
             return subprocess.CompletedProcess(arguments, 36, '', 'synthetic concrete restore refusal')
-        return real_security(arguments)
+        return real_security(arguments, command_input=command_input)
     monkeypatch.setattr(workspace, '_run_security', refuse_restore)
     with pytest.raises(runtime.RuntimeSettingsSaveError) as caught:
         runtime.apply_runtime_settings_save(WS, env_path, payload)
@@ -250,9 +253,9 @@ def test_failed_secret_writer_with_unconfirmed_effect_is_explicit_incomplete_rec
     env_path, config_path, payload = seed(tmp_path, monkeypatch)
     before_files = file_state(env_path), file_state(config_path)
     real_security = workspace._run_security
-    def mutate_then_deny(arguments):
-        result = real_security(arguments)
-        if arguments[0] == 'add-generic-password':
+    def mutate_then_deny(arguments, *, command_input=None):
+        result = real_security(arguments, command_input=command_input)
+        if command_input is not None:
             return subprocess.CompletedProcess(arguments, 36, '', 'synthetic unconfirmed writer result')
         return result
     monkeypatch.setattr(workspace, '_run_security', mutate_then_deny)

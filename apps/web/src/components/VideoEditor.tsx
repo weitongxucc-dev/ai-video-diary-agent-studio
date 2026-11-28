@@ -365,7 +365,7 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
     onEdit={onEditSubtitle && timelineSubtitleTrack ? id => onEditSubtitle(id, timelineSubtitleTrack.id) : undefined} />;
   const previewTools = <div className={ui.monitorTools} role="group" aria-label="预览工具">
     <IconButton label={storyboardOpen ? "收起镜头列表" : "展开镜头列表"} aria-expanded={storyboardOpen} onClick={() => setStoryboardOpen(open => !open)}><ListVideo /></IconButton>
-    {panel.openQuickInspector ? <IconButton label="编辑镜头参数" onClick={panel.openQuickInspector}><SlidersHorizontal /></IconButton> : null}
+    {panel.openQuickInspector ? <IconButton label="编辑镜头参数" onClick={event => panel.openQuickInspector?.(event.currentTarget)}><SlidersHorizontal /></IconButton> : null}
     {onPreview ? <CanvasControls ratio={aspectRatio} fitMode={canvasFitMode} versionId={versionId} editError={editError} busy={busy} onPreview={onPreview} onDraftChange={onDraftChange} /> : null}
     {montage.output_url ? <IconButton className={ui.iconButton} label="全屏预览" onClick={() => { void videoRef.current?.requestFullscreen(); }} type="button"><Maximize size={16} /></IconButton> : null}
     {!toolbarHost ? renderAction : null}
