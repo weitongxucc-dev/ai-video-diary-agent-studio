@@ -34,7 +34,7 @@ from app.device_resource_volumes import sample_write_volumes
 from app.device_scheduler import RecoveryBlocked, SubmissionIntent, SchedulePolicy, VerifiedWork, cancel_ungranted_preparation
 from app.device_runtime import OwnerRegistration
 from app.host_memory import MemoryPolicy, sample_host_memory
-from app.host_resource_probes import HostBudget, CpuRenderBudget, CpuAudioBudget, RuntimeCpuPolicy, Y4M_SERIAL_PICTURE_FORMAT
+from app.host_resource_probes import HostBudget, CpuRenderBudget, CpuAudioBudget, RuntimeCpuPolicy, Y4M_SERIAL_PICTURE_FORMAT, SCENE_PREPARATION_UNIT
 from app.granted_subprocess import run_granted_command, GrantedCommandError, GrantedCommandTimeout
 from app.media_execution.adapter import FfmpegAdapter
 from app.media_execution.contracts import MediaExecutionError
@@ -222,7 +222,7 @@ def request_kind(*, database_path, request_id, actor, cpu_queue_cancel=False):
     if row[:3] != (OWNER_TYPE, actor.workspace_id, actor.member_id):
         raise PermissionError('Preparation request belongs to another owner, workspace or member')
     kinds = {'cpu-prepare:v1': 'cpu', 'narration-prepare:v1': 'narration', 'montage-prepare:v1': 'montage',
-             'presenter-prepare:v1': 'presenter'}
+             'presenter-prepare:v1': 'presenter', SCENE_PREPARATION_UNIT: 'scene_window'}
     if row[3] not in kinds:
         raise ValueError('Unknown device preparation execution unit')
     return kinds[row[3]]

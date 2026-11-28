@@ -123,6 +123,14 @@ class CpuRenderBudget:
             raise ValueError("未知的串行画面中间格式")
 
 
+SCENE_PREPARATION_UNIT = "scene-window-prepare:v1"
+
+
+def scene_resources_digest(resources: Mapping[str, object]) -> str:
+    return hashlib.sha256(json.dumps(resources, sort_keys=True, separators=(",", ":"),
+                                    allow_nan=False).encode()).hexdigest()
+
+
 @dataclass(frozen=True)
 class SceneWindowBudget:
     """Calibrated cap for one timed FFmpeg source-window decode."""
@@ -143,6 +151,9 @@ class SceneWindowBudget:
     runtime_sample_seconds: float
     additional_memory_bytes: int
     additional_disk_bytes: int
+    bound_request_id: str | None = None
+    bound_resources_digest: str | None = None
+    bootstrap_plan_id: str | None = None
 
     def __post_init__(self) -> None:
         rates = (self.max_source_frame_rate_fps, self.max_scan_seconds,
@@ -162,6 +173,14 @@ class SceneWindowBudget:
         if (self.additional_memory_bytes < self.max_process_rss_bytes
                 or self.runtime_sample_seconds > 0.25):
             raise ValueError("Scene process monitor needs reserved memory and a bounded sample interval")
+        if (self.bound_request_id is not None and self.bootstrap_plan_id is not None
+                or (self.bound_resources_digest is None) != (
+                    self.bound_request_id is None and self.bootstrap_plan_id is None)
+                or any(value is not None and re.fullmatch(r"[0-9a-f]{32}", value) is None
+                       for value in (self.bound_request_id, self.bootstrap_plan_id))
+                or self.bound_resources_digest is not None
+                    and re.fullmatch(r"[0-9a-f]{64}", self.bound_resources_digest) is None):
+            raise ValueError("Scene preparation must bind one request or bootstrap plan and exact resources")
 
 
 @dataclass(frozen=True)
@@ -1932,7 +1951,24 @@ class HostResourceProbe:
         return (work.owner_type == "creation_job" and work.owner_id.startswith("job_media_")
                 and work.unit_key == f"task_media:{work.input_digest}")
 
+    def _scene_scope_matches(self, work, resources) -> bool:
+        scene = self.budget.scene_window
+        prepare = getattr(work, "owner_type", None) == "device_preparation"
+        if scene is None or scene.bound_resources_digest is None:
+            return not prepare
+        if scene.bootstrap_plan_id is not None:
+            matches = (prepare and work.unit_key == SCENE_PREPARATION_UNIT
+                       and work.owner_id == scene.bootstrap_plan_id)
+        else:
+            request_id = work.request_id if isinstance(work, Grant) else work.id
+            matches = (work.owner_type == "material_asset" and work.unit_key.startswith("scene-window:v1:")
+                       and request_id == scene.bound_request_id)
+        return matches and scene_resources_digest(resources) == scene.bound_resources_digest
+
     def admit(self, request: WorkRequest) -> HostResourceDecision:
+        if (request.resources.get("kind") == "material_scene_window"
+                and not self._scene_scope_matches(request, request.resources)):
+            return HostResourceDecision(None, {}, {}, "scene_preparation_scope_mismatch")
         if request.resources.get("kind") == "task_video_cut" and not self._cut_owner_matches(request):
             return HostResourceDecision(False, dict(request.resources), {}, "cut_owner_invalid")
         if (request.resources.get('kind') in DELIVERY_KINDS
@@ -1981,6 +2017,9 @@ class HostResourceProbe:
                      grant.unit_key, grant.input_digest, grant.attempt_number, grant.generation),
                 ).fetchone()
             resources = json.loads(row[0]) if row else None
+            if (isinstance(resources, dict) and resources.get("kind") == "material_scene_window"
+                    and not self._scene_scope_matches(grant, resources)):
+                return None
             if (isinstance(resources, dict) and resources.get("kind") == "task_video_cut"
                     and not self._cut_owner_matches(grant)):
                 return None
