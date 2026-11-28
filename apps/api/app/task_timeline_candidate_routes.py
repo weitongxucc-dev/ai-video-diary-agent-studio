@@ -35,8 +35,15 @@ class CandidateCropRequest(_VersionBinding):
 
 class CandidatePreviewRequest(_VersionBinding):
     request_id: UUID
-    clip_id: str = Field(min_length=1, max_length=120)
+    clip_id: str | None = Field(default=None, min_length=1, max_length=120)
+    whole_candidate: bool = False
     with_audio: bool = False
+
+    @model_validator(mode="after")
+    def require_scope(self):
+        if self.whole_candidate == (self.clip_id is not None):
+            raise ValueError("请选择一个镜头或整段候选")
+        return self
 
 
 class CandidateAdoptionRequest(_VersionBinding):
@@ -152,16 +159,21 @@ def build_task_timeline_candidate_router(*, repository_for, access_for, preview_
         task, _member_id = access_for()(task_id, request, write=True)
         actor = actor_for()(request, task.workspace_id)
         command = CandidateClipPreviewCommand(str(candidate_id), payload.expected_timeline_version_id,
-            payload.expected_timeline_sequence, payload.clip_id, str(payload.request_id), payload.with_audio)
+            payload.expected_timeline_sequence, payload.clip_id, str(payload.request_id),
+            payload.with_audio or payload.whole_candidate, payload.whole_candidate)
         with _candidate_errors():
             result = preview_for().submit(actor, task_id, command, runtime_for())
         return JSONResponse(status_code=202, content=result)
 
     @router.get("/{candidate_id}/versions/{version_id}/previews")
     def latest_timeline_candidate_preview(task_id: str, candidate_id: UUID, version_id: str, request: Request,
-                                          sequence: int = Query(ge=1), clip_id: str = Query(min_length=1, max_length=120)):
+                                          sequence: int = Query(ge=1),
+                                          clip_id: str | None = Query(default=None, min_length=1, max_length=120),
+                                          whole_candidate: bool = False):
         task, _member_id = access_for()(task_id, request)
         actor = actor_for()(request, task.workspace_id)
+        if whole_candidate == (clip_id is not None):
+            raise HTTPException(422, "请选择一个镜头或整段候选")
         target = CandidateClipPreviewTarget(str(candidate_id), version_id, sequence, clip_id)
         with _candidate_errors():
             return {"preview": preview_for().latest(media_for(), actor, task_id, target)}

@@ -25,6 +25,8 @@ class TimelineCandidatePreviewUseCase:
         arguments = asdict(command)
         if not command.with_audio:
             del arguments["with_audio"]
+        if not command.whole_candidate:
+            del arguments["whole_candidate"]
         job = media.submit(runtime, actor, task_id, CANDIDATE_CLIP_PREVIEW, {
             "candidate": arguments,
         }, CANDIDATE_CLIP_PREVIEW)
@@ -37,7 +39,8 @@ class TimelineCandidatePreviewUseCase:
                 or CreationExecutionActor.from_event(job.workspace_id, event) != actor):
             raise KeyError(job_id)
         target = CandidateClipPreviewCommand(**event["arguments"]["candidate"])
-        if (target.candidate_id, target.version_id) != (candidate_id, version_id):
+        if ((target.candidate_id, target.version_id) != (candidate_id, version_id)
+                or target.whole_candidate != (target.clip_id is None)):
             raise KeyError(job_id)
         verdict = media._read_access(job, event, actor, connection=connection)
         if verdict != "ready":
@@ -109,10 +112,11 @@ class TimelineCandidatePreviewUseCase:
                      AND json_extract(e.payload_json,'$.member_id')=?
                      AND json_extract(e.payload_json,'$.arguments.candidate.candidate_id')=?
                      AND json_extract(e.payload_json,'$.arguments.candidate.version_id')=?
-                     AND json_extract(e.payload_json,'$.arguments.candidate.clip_id')=?
+                     AND json_extract(e.payload_json,'$.arguments.candidate.clip_id') IS ?
+                     AND coalesce(json_extract(e.payload_json,'$.arguments.candidate.whole_candidate'), 0)=?
                    ORDER BY j.created_at DESC, j.id DESC LIMIT 1""",
                 (actor.workspace_id, task_id, CANDIDATE_CLIP_PREVIEW, actor.member_id,
-                 target.candidate_id, target.version_id, target.clip_id),
+                 target.candidate_id, target.version_id, target.clip_id, int(target.clip_id is None)),
             ).fetchone()
         return None if row is None else self.read(media, actor, task_id, target.candidate_id, target.version_id, row["id"])
 
@@ -147,7 +151,11 @@ class TimelineCandidatePreviewUseCase:
                     if admission is not None and admission.payload.get("admission_reason") == "declared_resources_exceed_budget":
                         waiting_reason = "declared_resources_exceed_budget"
         facts, resources = event["input_facts"], event["resources"]
-        if resources["silent"]:
+        if target.clip_id is None:
+            start, end = (frame / DELIVERY_FRAME_RATE for frame in facts["window_frames"])
+            scope = {"whole_candidate": True, "clip_count": resources["clip_count"],
+                "source_start_seconds": None, "source_end_seconds": None}
+        elif resources["silent"]:
             clip = MontageClip(**facts["candidates"][0])
             start = clip.timeline_start_seconds
             end = start + resources["duration_seconds"]
@@ -156,13 +164,14 @@ class TimelineCandidatePreviewUseCase:
             clip = MontageClip(**facts["picture_input"]["plan"]["clips"][0])
             start, end = (frame / DELIVERY_FRAME_RATE for frame in facts["window_frames"])
             source_end = clip.source_end_seconds
+        if target.clip_id is not None:
+            scope = {"source_start_seconds": clip.source_start_seconds, "source_end_seconds": source_end}
         return {"job_id": job.id, "task_id": task_id, "candidate_id": candidate_id, "version_id": version_id,
-            "clip_id": clip.id, "status": status, "result_url": url, "video_url": video_url, "silent": resources["silent"],
+            "clip_id": target.clip_id, "status": status, "result_url": url, "video_url": video_url, "silent": resources["silent"],
             "waiting_reason": waiting_reason, "failure_reason": failure_reason,
             "width_px": event["resources"]["width_px"], "height_px": event["resources"]["height_px"],
             "timeline_start_seconds": start, "timeline_end_seconds": end,
-            "source_start_seconds": clip.source_start_seconds,
-            "source_end_seconds": source_end}
+            **scope}
 
     def video(self, media, actor, task_id, candidate_id, version_id, job_id):
         job, _event, target = self._bound_job(media, actor, task_id, candidate_id, version_id, job_id)

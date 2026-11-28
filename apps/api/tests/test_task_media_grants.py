@@ -516,7 +516,8 @@ def test_picture_preview_uses_parent_grant_and_real_media_renderer(tmp_path, mon
     runtime.stop(0)
 
 
-def _visual_scope_case(tmp_path, monkeypatch, *, fade_out=0, lock_first=True, source_filter="color=blue:s=64x64:r=30:d=6"):
+def _visual_scope_case(tmp_path, monkeypatch, *, fade_out=0, lock_first=True,
+                       source_filter="color=blue:s=64x64:r=30:d=6", short_candidate=False):
     import json
     import subprocess
     from dataclasses import asdict
@@ -552,11 +553,11 @@ def _visual_scope_case(tmp_path, monkeypatch, *, fade_out=0, lock_first=True, so
         with repo._connect() as conn:
             repo._claim_workspace_media_reference(conn, workspace_id='local', reference=reference)
     clips, at = [], 0
-    for index in range(21):
-        length = 6 if index == 1 else 1
+    for index in range(2 if short_candidate else 21):
+        length = (2 if short_candidate else 6) if index == 1 else 1
         clips.append(MontageClip(f'clip_{index}', f'cue_{index}', 'asset', 'asset-segment', references[0],
             0, length, at, at+length, 1, [], False, locked=lock_first and index == 0,
-            transition_in_seconds=.2 if index == 1 else 0,
+            transition_in_seconds=.2 if index == 1 and not short_candidate else 0,
             visual_effects={'fade_out_seconds':fade_out} if index == 1 else {}))
         at += length
     graph = AudioTimeline(tracks=[TimelineAudioTrack(id='voice', name='voice', role='narration', locked=True,
@@ -565,7 +566,8 @@ def _visual_scope_case(tmp_path, monkeypatch, *, fade_out=0, lock_first=True, so
     plan = CreationTaskMontagePlan('montage', 'local', 'task', 'script', 'scope fixture', 'ready',
         [NarrationCue(f'cue_{index}', f'section_{index}', '', clip.timeline_end_seconds-clip.timeline_start_seconds)
          for index, clip in enumerate(clips)], clips, at, 0, aspect_ratio='1:1', audio_timeline=graph, narration_audio_path=references[1],
-        graphic_overlays=[{'kind':'text', 'id':'in-window', 'text':'fixture', 'start_seconds':2, 'end_seconds':3, 'font_family':'Arial'},
+        graphic_overlays=[] if short_candidate else [
+                          {'kind':'text', 'id':'in-window', 'text':'fixture', 'start_seconds':2, 'end_seconds':3, 'font_family':'Arial'},
                           {'kind':'text', 'id':'outside', 'text':'outside', 'start_seconds':9, 'end_seconds':10, 'font_family':'Arial'}])
     payload = creation_task_montage_plan_to_payload(plan)
     with repo._connect() as conn:
@@ -592,7 +594,8 @@ def _visual_scope_case(tmp_path, monkeypatch, *, fade_out=0, lock_first=True, so
         engine='synthetic-fixture', parameters={'timeline_version_id':'timeline'})
     track = SubtitleTrack('subtitles', 'local', 'task', 'timeline', 'en-US', None,
         {'font_family':'Arial', 'font_size':32, 'enabled':True},
-        [SubtitleCue('inside', None, 'inside', 2, 3), SubtitleCue('outside', None, 'outside', 9, 10)],
+        [SubtitleCue('inside', None, 'inside', 2, 3)] + (
+            [] if short_candidate else [SubtitleCue('outside', None, 'outside', 9, 10)]),
         'timeline', None, subtitle_ref, transform_id, 'valid')
     repo.subtitle_records.create_subtitle_track(track)
     service = TaskAudio(repo, store, tmp_path/'temp', picture_renderer=main._picture_preview_renderer().render_picture_input)
@@ -633,6 +636,11 @@ def test_audible_candidate_seals_only_the_selected_window_and_rechecks_audio(tmp
         })
         assert edited.status_code == 200, edited.text
         version = edited.json()["version"]
+        unsupported = client.post(f"{root}/{candidate}/previews", json={
+            "expected_timeline_version_id": version["id"], "expected_timeline_sequence": version["sequence"],
+            "request_id": str(uuid4()), "whole_candidate": True,
+        })
+        assert unsupported.status_code == 409 and "5 秒" in unsupported.json()["detail"]
         request = {"expected_timeline_version_id": version["id"], "expected_timeline_sequence": version["sequence"],
             "request_id": str(uuid4()), "clip_id": "clip_1", "with_audio": True}
         submitted = client.post(f"{root}/{candidate}/previews", json=request)
@@ -663,6 +671,74 @@ def test_audible_candidate_seals_only_the_selected_window_and_rechecks_audio(tmp
         stale = client.get(receipt["result_url"])
         assert stale.status_code == 200 and stale.json()["status"] == "stale"
         assert stale.json()["video_url"] is None
+    finally:
+        runtime.stop(0)
+        client.close()
+
+
+def test_whole_candidate_replays_only_its_complete_picture_and_audio(tmp_path, monkeypatch):
+    from uuid import uuid4
+
+    main, repo, _actor, media, runtime, client, original, track, _store = _visual_scope_case(
+        tmp_path, monkeypatch, lock_first=False, short_candidate=True)
+    root = "/api/creation-tasks/task/timeline/candidates"
+    candidate = str(uuid4())
+    path = f"{root}/{candidate}"
+    binding = {"expected_timeline_version_id": "timeline", "expected_timeline_sequence": 1}
+    try:
+        assert client.post(root, json={**binding, "candidate_id": candidate}).status_code == 200
+        for index, x in enumerate((.35, .8)):
+            edited = client.post(f"{path}/edits/exact", json={
+                **binding, "request_id": str(uuid4()), "operation_type": "ChangeCrop",
+                "clip_id": f"clip_{index}", "fit_mode": "fill", "crop_x": x, "crop_y": .5,
+            })
+            assert edited.status_code == 200, edited.text
+            version = edited.json()["version"]
+            binding = {"expected_timeline_version_id": version["id"], "expected_timeline_sequence": version["sequence"]}
+        request = {**binding, "request_id": str(uuid4()), "whole_candidate": True}
+        assert client.post(f"{path}/previews", json={**request, "clip_id": "clip_0"}).status_code == 422
+        submitted = client.post(f"{path}/previews", json=request)
+        assert submitted.status_code == 202, submitted.text
+        receipt = submitted.json()
+        assert receipt["whole_candidate"] and receipt["clip_count"] == 2 and not receipt["silent"]
+        assert (receipt["timeline_start_seconds"], receipt["timeline_end_seconds"]) == (0, 3)
+        assert receipt["clip_id"] is receipt["source_start_seconds"] is receipt["source_end_seconds"] is None
+        assert client.post(f"{path}/previews", json=request).json() == receipt
+        assert client.post(f"{path}/previews", json={
+            **binding, "request_id": request["request_id"], "clip_id": "clip_0",
+        }).status_code == 409
+        latest = f"{path}/versions/{version['id']}/previews"
+        params = {"sequence": version["sequence"]}
+        assert client.get(latest, params={**params, "whole_candidate": True}).json()["preview"] == receipt
+        assert client.get(latest, params={**params, "clip_id": "clip_0"}).json()["preview"] is None
+
+        _job, event = media.read("local", receipt["job_id"])
+        facts, resources = event["input_facts"], event["resources"]
+        assert facts["window_frames"] == [0, 90] and facts["formal_base_version_id"] == "timeline"
+        assert resources["kind"] == "creation_render" and resources["duration_seconds"] == 3
+        assert resources["audio_mix"]["input_count"] == 1
+        picture = facts["picture_input"]
+        assert [clip["crop_x"] for clip in picture["plan"]["clips"]] == [.35, .8]
+        assert [(clip["timeline_start_seconds"], clip["timeline_end_seconds"])
+            for clip in picture["plan"]["clips"]] == [(0, 1), (1, 3)]
+        audio, = picture["plan"]["audio_timeline"]["tracks"][0]["clips"]
+        assert (audio["timeline_start_ms"], audio["source_end_ms"]) == (0, 3000)
+        assert picture["subtitle_tracks"][0]["id"] == track.id
+        assert repo.get_creation_task_montage_plan("local", "task") == original
+        with repo._connect() as conn:
+            assert conn.execute("SELECT count(*) FROM device_work_requests").fetchone()[0] == 1
+        assert client.get(f"/api/creation-tasks/task/media-jobs/{receipt['job_id']}").status_code == 404
+
+        budget = main._device_host_budget()
+        with monkeypatch.context() as smaller:
+            smaller.setattr(main, "_device_host_budget",
+                lambda: replace(budget, cpu_render=replace(budget.cpu_render, max_clip_count=1)))
+            blocked = client.post(f"{path}/previews", json={**request, "request_id": str(uuid4())})
+            assert blocked.status_code == 409 and "预览范围" in blocked.json()["detail"]
+        video = repo.video_library_path / "source.mp4"
+        video.write_bytes(video.read_bytes() + b"\x00")
+        assert client.get(receipt["result_url"]).json()["status"] == "stale"
+        assert client.get(receipt["result_url"] + "/video").status_code == 409
     finally:
         runtime.stop(0)
         client.close()
