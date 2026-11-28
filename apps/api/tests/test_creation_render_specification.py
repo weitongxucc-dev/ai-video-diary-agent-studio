@@ -1,15 +1,23 @@
 """The production preview verifies saved canvas limits without running media."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import hashlib
 import json
+import sqlite3
+from threading import Event
+from time import monotonic, sleep
 from types import SimpleNamespace
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 import pytest
 
-from app import main
+from app import main, workspace_settings
 from app.artifact_store import ArtifactStore
+from app.conversation_repository import ConversationRepository
+from app.creation import execution_control
 from app.creation.render_specification import render_target
 from app.device_resource_configuration import backend_identity, current_device_identity
 from app.host_resource_probes import CpuAudioBudget
@@ -115,6 +123,105 @@ def test_render_target_uses_adopted_montage_and_keeps_ambiguous_budget_unknown(s
         assert size == (1920, 1080) and operation is None
 
 
+def test_preview_releases_its_snapshot_without_waiting_on_a_draft_commit(source_case, tmp_path, monkeypatch):
+    case = source_case
+    task, _ = prepared_source(case)
+    conversations = ConversationRepository(case.repo.database_path)
+    monkeypatch.setattr(main, "settings", replace(main.settings, device_resource_profile_path=""))
+    monkeypatch.setattr(main, "auth_context", SimpleNamespace(enabled=False))
+    monkeypatch.setattr(main, "local_members_service", case.members)
+    monkeypatch.setattr(main, "production_repo", case.repo)
+    monkeypatch.setattr(main, "conversation_repo", conversations)
+    monkeypatch.setattr(main, "artifact_store", ArtifactStore(tmp_path / "artifacts"))
+    monkeypatch.setattr(workspace_settings, "read_workspace_secret", lambda *_: None)
+    monkeypatch.setattr(main, "_creation_runtime", lambda: pytest.fail("metadata reads cannot start the runtime"))
+    with closing(case.repo._connect()) as conn:
+        token, = conn.execute("SELECT token FROM local_members WHERE member_id=?", (case.actor.member_id,)).fetchone()
+    client = TestClient(main.app, headers={"X-Local-Member-Token": token}, raise_server_exceptions=False)
+    scope = {"scope_kind": "task", "scope_id": task.id}
+    current_response = client.post("/api/assistant/conversations/current", json=scope)
+    assert current_response.status_code == 200
+    draft_path = f"/api/assistant/conversations/{current_response.json()['id']}"
+    preview_path = f"/api/creation-tasks/{task.id}/execution/preview"
+
+    snapshot_read, commit_attempted, pending_observed = Event(), Event(), Event()
+    render_target = execution_control.render_target
+    conversation_connect = conversations._connect
+
+    def observed_target(*args, **kwargs):
+        target = render_target(*args, **kwargs)
+        assert kwargs["connection"].in_transaction
+        snapshot_read.set()
+        assert pending_observed.wait(10)
+        return target
+
+    def traced_connect():
+        conn = conversation_connect()
+        conn.set_trace_callback(lambda sql: commit_attempted.set() if sql == "COMMIT" else None)
+        return conn
+
+    monkeypatch.setattr(execution_control, "render_target", observed_target)
+    monkeypatch.setattr(conversations, "_connect", traced_connect)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        preview = pool.submit(client.get, preview_path)
+        try:
+            assert snapshot_read.wait(5)
+            draft = pool.submit(client.patch, draft_path, json={
+                "draft_text": "切换前保留这条草稿", "expected_draft_version": current_response.json()["draft_version"],
+                "draft_write_id": str(uuid4()),
+            })
+            assert commit_attempted.wait(5)
+            # An independent reader proves the real writer is pending. Only this
+            # test observer uses a zero wait; both HTTP connections keep their defaults.
+            deadline = monotonic() + 2
+            with closing(sqlite3.connect(case.repo.database_path, timeout=0)) as observer:
+                while True:
+                    try:
+                        observer.execute("SELECT id FROM creation_tasks").fetchall()
+                    except sqlite3.OperationalError as exc:
+                        assert exc.sqlite_errorcode == sqlite3.SQLITE_BUSY
+                        break
+                    assert monotonic() < deadline, "draft writer did not block new reads"
+                    sleep(0.01)
+            assert not draft.done()
+        finally:
+            pending_observed.set()
+        response, saved = preview.result(timeout=10), draft.result(timeout=10)
+    assert response.status_code == 200, response.text
+    assert response.json()["source_audio_input"] == {"status": "unknown"}
+    assert saved.status_code == 200, saved.text
+    resumed = client.post("/api/assistant/conversations/current", json=scope).json()
+    assert resumed["id"] == current_response.json()["id"]
+    assert resumed["draft_version"] == current_response.json()["draft_version"] + 1
+    assert resumed["draft_text"] == "切换前保留这条草稿"
+
+
+@pytest.mark.parametrize(("preserve_audio", "has_render_stage", "actor_reads"), [
+    (False, True, 0),
+    (True, False, 0),
+    (True, True, 1),
+])
+def test_preview_consults_identity_only_for_applicable_original_audio(
+    source_case, preserve_audio, has_render_stage, actor_reads,
+):
+    case = source_case
+    case.command = replace(case.command, preserve_audio=preserve_audio)
+    task, _ = prepared_source(case)
+    reads = []
+
+    def unavailable_identity():
+        reads.append(True)
+        return None
+
+    control = execution_control.CreationExecutionControl(
+        case.repo, None, object() if has_render_stage else None, case.verify)
+    data = control.preview(task.workspace_id, task.id, actor_for=unavailable_identity)
+
+    assert len(reads) == actor_reads
+    assert data["requirements"]["can_continue"] is True
+    assert data.get("source_audio_input") == ({"status": "unknown"} if preserve_audio else None)
+
+
 @pytest.mark.parametrize(("source_bytes", "condition", "verified"), [
     (25_290_553, "current", True),
     (1_162_731, "current", True),
@@ -168,9 +275,13 @@ def test_execution_preview_compares_the_complete_authorized_original_audio_sourc
     monkeypatch.setattr(main, "_creation_runtime", forbidden)
     monkeypatch.setattr(main, "_device_operation_budget", forbidden)
     monkeypatch.setattr(ModelCatalog, "status", forbidden)
+    member_id = case.actor.member_id
+    if condition == "other_actor":
+        case.repo.task_records.set_creation_task_visibility("local", task.id, "shared")
+        member_id = case.members.add_member("other reader").member_id
     with case.repo._connect() as conn:
-        token, = conn.execute("SELECT token FROM local_members WHERE member_id=?", (case.actor.member_id,)).fetchone()
-    headers = {} if condition == "other_actor" else {"X-Local-Member-Token": token}
+        token, = conn.execute("SELECT token FROM local_members WHERE member_id=?", (member_id,)).fetchone()
+    headers = {"X-Local-Member-Token": token}
     db_before = database_snapshot(case.repo)
     archives_before = {file.relative_to(tmp_path): file.read_bytes() for file in tmp_path.rglob("*.json")}
 
