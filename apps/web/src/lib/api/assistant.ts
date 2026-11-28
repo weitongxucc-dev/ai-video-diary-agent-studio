@@ -3,7 +3,8 @@ import { isLocalAuthMode } from "../auth/routing";
 import type { WorkspaceAssistantPlanTurnResponse, AssistantStreamEvent, AssistantConversation, AssistantConversationScope, AssistantCapabilities, AssistantTurnTrace } from '../types/assistant';
 import type { MaterialAssistantSelection, MaterialAssistantTurnResponse } from '../types/materials';
 import { creationPlanRequest, assistantStreamRequest } from './creation-transport';
-import type { AssistantInputReceipt } from '../types/assistant';
+import type { AssistantInputReceipt, AssistantVideoProbe, AssistantVideoRange } from '../types/assistant';
+import { API_BASE, authorizedFetch } from './transport';
 
 export async function enqueueAssistantInput(conversationId: string, input: {
     client_request_id: string; target_turn_id: string; message: string; mode: "steer" | "follow_up";
@@ -89,24 +90,73 @@ export function getAssistantConversationReference(conversationId: string): Promi
     return creationPlanRequest(`/api/assistant/conversations/${encodeURIComponent(conversationId)}/reference`);
 }
 
+function attachmentBase64(file: File) {
+    return new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(",", 2)[1]);
+        reader.onerror = () => reject(new Error("无法读取所选文件，请重新选择。"));
+        reader.readAsDataURL(file);
+    });
+}
+
 export async function attachAssistantTurnPdf(conversationId: string, file: File, expectedReferenceVersion: number) {
     if (file.size === 0 || file.size > 2 * 1024 * 1024 || !/\.pdf$/i.test(file.name)) {
         throw new Error("请选择非空的 PDF 文件，大小不超过 2 MiB。");
     }
-    const contentBase64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result).split(",", 2)[1]);
-        reader.onerror = () => reject(new Error("无法读取所选 PDF，请重新选择。"));
-        reader.readAsDataURL(file);
-    });
     return creationPlanRequest<import("../types").AssistantConversationReferenceState>(
         `/api/assistant/conversations/${encodeURIComponent(conversationId)}/turn-pdf`, {
             method: "POST",
             body: JSON.stringify({
-                filename: file.name, content_base64: contentBase64,
+                filename: file.name, content_base64: await attachmentBase64(file),
                 expected_reference_version: expectedReferenceVersion,
             }),
         });
+}
+
+export function getAssistantTurnVideoAvailability(conversationId: string, signal: AbortSignal) {
+    return creationPlanRequest<{available: boolean; reason: string | null; probe: AssistantVideoProbe | null}>(
+        `/api/assistant/conversations/${encodeURIComponent(conversationId)}/turn-video`, { signal },
+    );
+}
+
+export async function submitAssistantTurnVideo(conversationId: string, file: File, expectedReferenceVersion: number,
+    range: AssistantVideoRange, requestId: string, signal: AbortSignal) {
+    if (!file.size || file.size > 4 * 1024 * 1024 || !/\.mp4$/i.test(file.name)) {
+        throw new Error("请选择不超过 4 MiB 的 MP4 文件。");
+    }
+    return creationPlanRequest<AssistantVideoProbe>(
+        `/api/assistant/conversations/${encodeURIComponent(conversationId)}/turn-video`, {
+            method: "POST", signal,
+            body: JSON.stringify({
+                filename: file.name, content_base64: await attachmentBase64(file),
+                client_request_id: requestId, expected_reference_version: expectedReferenceVersion, ...range,
+            }),
+        });
+}
+
+export function getAssistantVideoProbe(conversationId: string, probeId: string, signal: AbortSignal) {
+    return creationPlanRequest<AssistantVideoProbe>(
+        `/api/assistant/conversations/${encodeURIComponent(conversationId)}/turn-video/probes/${encodeURIComponent(probeId)}`,
+        { signal, cache: "no-store" },
+    );
+}
+
+export function attachAssistantTurnVideo(conversationId: string, probeId: string) {
+    return creationPlanRequest<import("../types").AssistantConversationReferenceState>(
+        `/api/assistant/conversations/${encodeURIComponent(conversationId)}/turn-video/probes/${encodeURIComponent(probeId)}/attach`,
+        { method: "POST" },
+    );
+}
+
+export async function getAssistantTurnVideo(conversationId: string, attachmentId: string, turnId: string | undefined, signal: AbortSignal) {
+    const query = turnId ? `?turn_id=${encodeURIComponent(turnId)}` : "";
+    const path = `/api/assistant/conversations/${encodeURIComponent(conversationId)}/turn-video/${encodeURIComponent(attachmentId)}${query}`;
+    const response = await authorizedFetch(`${API_BASE}${path}`, { signal });
+    if (!response.ok) {
+        const {detail} = await response.json() as {detail?: string};
+        throw new Error(detail ?? "本轮视频暂不可读取。");
+    }
+    return response.blob();
 }
 
 export function getAssistantTurnPdf(conversationId: string, attachmentId: string, turnId?: string, signal?: AbortSignal) {

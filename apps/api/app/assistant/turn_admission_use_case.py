@@ -12,7 +12,9 @@ import json
 from types import SimpleNamespace
 
 from app.assistant.references import AssistantReferenceConflict, timeline_object_refs
-from app.assistant.turn_pdf import TurnPdfError, TurnPdfStore, pdf_reference, without_pdf
+from app.assistant.turn_attachments import PDF_KIND, attachment_items, without_attachments
+from app.assistant.turn_pdf import TurnPdfError, TurnPdfStore
+from app.assistant.turn_video import AssistantTurnVideoReference, TurnVideoError, TurnVideoStore
 from app.conversation_repository import (
     ConversationDraftVersionConflict, ConversationReferenceVersionConflict,
     ConversationTurnAlreadyRunning, ConversationTurnObjectRefsUnverifiable, ConversationTurnRequestConflict,
@@ -167,23 +169,29 @@ class TurnAdmissionUseCase:
             if conversation["reference_version"] != expected_reference_version:
                 raise TurnRejected(409, "选中引用已变化，请重新读取后再发送。")
             saved = conversation["selected_reference"]
-            other = without_pdf(saved)
+            other = without_attachments(saved)
             reference = yield ValidateReference(other)
-            if attachment := pdf_reference(saved):
+            if attachments := attachment_items(saved):
                 if scope_kind != "home" or request_context.get("kind") != "home":
-                    raise TurnRejected(409, "本地 PDF 只能随新创作对话的第一轮发送。")
+                    raise TurnRejected(409, "本地附件只能随新创作对话的第一轮发送。")
                 if reference != other:
                     raise TurnRejected(409, "选中引用已变化，请重新核对后再发送。")
-                try:
-                    pages = TurnPdfStore(self._conversations_for().database_path).pages(
-                        workspace_id, member_id, conversation_id, attachment)
-                except TurnPdfError as exc:
-                    raise TurnRejected(exc.status_code, str(exc)) from exc
-                text = "\n\n".join(page["text"] for page in pages)
-                if ((yield CleanText(text, workspace_id)) != text or
-                        (yield CleanText(attachment["label"], workspace_id)) != attachment["label"]):
-                    raise TurnRejected(422, "PDF 名称或正文包含密钥或口令，请处理后重新选择。")
-                pdf_evidence = {**attachment, "pages": pages}
+                database = self._conversations_for().database_path
+                for attachment in attachments:
+                    if (yield CleanText(attachment["label"], workspace_id)) != attachment["label"]:
+                        raise TurnRejected(422, "附件名称包含密钥或口令，请处理后重新选择。")
+                    try:
+                        if attachment["kind"] == PDF_KIND:
+                            pages = TurnPdfStore(database).pages(workspace_id, member_id, conversation_id, attachment)
+                            text = "\n\n".join(page["text"] for page in pages)
+                            if (yield CleanText(text, workspace_id)) != text:
+                                raise TurnRejected(422, "PDF 正文包含密钥或口令，请处理后重新选择。")
+                            pdf_evidence = {**attachment, "pages": pages}
+                        else:
+                            video = AssistantTurnVideoReference.model_validate(attachment)
+                            TurnVideoStore(database).read(workspace_id, member_id, conversation_id, video)
+                    except (TurnPdfError, TurnVideoError) as exc:
+                        raise TurnRejected(exc.status_code, str(exc)) from exc
                 reference = saved
         if expected_reference_version is not None:
             request_context = {**request_context, "selected_reference": reference,

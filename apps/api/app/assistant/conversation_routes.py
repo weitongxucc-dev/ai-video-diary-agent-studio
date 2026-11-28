@@ -7,13 +7,14 @@ from __future__ import annotations
 
 from uuid import UUID
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from app.assistant.inputs import AssistantInputConflict
-from app.assistant.turn_pdf import (
-    MAX_PDF_BASE64, TurnPdfError, TurnPdfStore, TurnPdfUpload,
-    pdf_reference, reference_items, without_pdf,
+from app.assistant.turn_attachments import PDF_KIND, VIDEO_KIND, attachment_items, reference_items, without_attachments
+from app.assistant.turn_pdf import MAX_PDF_BASE64, TurnPdfError, TurnPdfStore, TurnPdfUpload
+from app.assistant.turn_video import (
+    MAX_VIDEO_BASE64, AssistantTurnVideoReference, TurnVideoError, TurnVideoStore, TurnVideoUpload,
 )
 from app.conversation_repository import (
     ConversationDraftVersionConflict, ConversationReferenceVersionConflict,
@@ -56,6 +57,7 @@ class ConversationHTTPAdapter:
                  input_context,
                  preflight,
                  render_plan,
+                 turn_video_probe=None, video_runtime_for=None,
                  ):
         self._conversations_for = conversations_for
         self._workspace_for = workspace_for
@@ -72,6 +74,8 @@ class ConversationHTTPAdapter:
         self._input_context = input_context
         self._preflight = preflight
         self._render_plan = render_plan
+        self._turn_video_probe = turn_video_probe
+        self._video_runtime_for = video_runtime_for
 
     def history(self, row: dict, request: Request) -> dict:
         turns = self._conversations_for().list_turns(row['id'])
@@ -105,10 +109,10 @@ class ConversationHTTPAdapter:
             lambda value: self._clean_text(value, row['workspace_id']))
         turns = [public_history_turn(turn, redact) for turn in turns]
         if turns:
-            sources = self._conversations_for().turn_pdf_sources(row['id'], row['workspace_id'], row['member_id'])
+            sources = self._conversations_for().turn_attachment_sources(row['id'], row['workspace_id'], row['member_id'])
             for turn in turns:
-                if source := sources.get(turn['id']):
-                    turn['turn_pdf'] = {**source, 'label': redact(source['label'])}
+                for kind, source in sources.get(turn['id'], {}).items():
+                    turn[kind] = {**source, 'label': redact(source['label'])}
         return {**row, 'turns': turns}
 
     def current(self, request: Request, payload: AssistantConversationCurrentRequest):
@@ -193,11 +197,15 @@ class ConversationHTTPAdapter:
         reference = row['selected_reference']
         reason = None
         try:
-            self._validate_reference(request, without_pdf(reference))
-            if attachment := pdf_reference(reference):
-                TurnPdfStore(self._conversations_for().database_path).read(
-                    row['workspace_id'], row['member_id'], row['id'], attachment)
-        except TurnPdfError as exc:
+            self._validate_reference(request, without_attachments(reference))
+            for attachment in attachment_items(reference):
+                owner = (row['workspace_id'], row['member_id'], row['id'])
+                database = self._conversations_for().database_path
+                if attachment['kind'] == PDF_KIND:
+                    TurnPdfStore(database).read(*owner, attachment)
+                else:
+                    TurnVideoStore(database).read(*owner, AssistantTurnVideoReference.model_validate(attachment))
+        except (TurnPdfError, TurnVideoError) as exc:
             reason = str(exc)
         except HTTPException as exc:
             if exc.status_code not in (404, 409):
@@ -212,11 +220,9 @@ class ConversationHTTPAdapter:
     def save_reference(self, conversation_id: str, request: Request, payload: AssistantConversationReferenceRequest):
         workspace_id, member_id, _row = self._owned_conversation(request, conversation_id)
         reference = payload.selected_reference.model_dump(mode='json', exclude_none=True) if payload.selected_reference else None
-        if attachment := pdf_reference(reference):
-            if sum(item['kind'] == attachment['kind'] for item in reference_items(reference)) != 1:
-                raise HTTPException(409, '每轮只支持一份本地 PDF。')
-            others = self._validate_reference(request, without_pdf(reference))
-            reference = {'kind': 'selection', 'items': [*reference_items(others), attachment]}
+        if attachments := attachment_items(reference):
+            others = self._validate_reference(request, without_attachments(reference))
+            reference = {'kind': 'selection', 'items': [*reference_items(others), *attachments]}
         else:
             reference = self._validate_reference(request, reference)
         try:
@@ -238,7 +244,7 @@ class ConversationHTTPAdapter:
             if self._clean_text(text, workspace_id) != text or self._clean_text(payload.filename, workspace_id) != payload.filename:
                 raise HTTPException(422, 'PDF 名称或正文包含密钥或口令，请处理后重新选择。')
             saved = repository.save_reference(conversation_id, workspace_id, member_id, None,
-                payload.expected_reference_version, new_turn_pdf=(attachment, data))
+                payload.expected_reference_version, new_turn_attachment=(attachment, data))
         except KnowledgeFileError as exc:
             raise HTTPException(422, self._clean_text(str(exc), workspace_id)) from exc
         except TurnPdfError as exc:
@@ -249,20 +255,83 @@ class ConversationHTTPAdapter:
             raise HTTPException(404, '对话不存在或当前成员无权访问。')
         return self.reference_response(request, saved)
 
-    def preview_pdf(self, conversation_id: str, attachment_id: str, turn_id: UUID | None, request: Request):
+    def _bound_attachment(self, conversation_id: str, attachment_id: str, turn_id: UUID | None, kind: str, request: Request):
         workspace_id, member_id, row = self._owned_conversation(request, conversation_id)
         repository = self._conversations_for()
-        attachment = (repository.turn_pdf_sources(conversation_id, workspace_id, member_id).get(str(turn_id))
-                      if turn_id else pdf_reference(row['selected_reference']))
+        if turn_id:
+            attachment = repository.turn_attachment_sources(conversation_id, workspace_id, member_id).get(str(turn_id), {}).get(kind)
+        else:
+            attachment = next((item for item in attachment_items(row['selected_reference']) if item['kind'] == kind), None)
         if not attachment or attachment["attachment_id"] != attachment_id:
             raise HTTPException(404, '当前草稿或轮次没有这份附件。')
+        return workspace_id, member_id, attachment
+
+    def preview_pdf(self, conversation_id: str, attachment_id: str, turn_id: UUID | None, request: Request):
+        workspace_id, member_id, attachment = self._bound_attachment(conversation_id, attachment_id, turn_id, PDF_KIND, request)
         try:
-            pages = TurnPdfStore(repository.database_path).pages(workspace_id, member_id, conversation_id, attachment)
+            pages = TurnPdfStore(self._conversations_for().database_path).pages(workspace_id, member_id, conversation_id, attachment)
         except TurnPdfError as exc:
             raise HTTPException(exc.status_code, str(exc)) from exc
         return JSONResponse({'pages': [
             {**page, 'text': self._clean_text(page['text'], workspace_id)} for page in pages
         ]}, headers={'Cache-Control': 'no-store'})
+
+    def video_availability(self, conversation_id: str, request: Request):
+        workspace_id, member_id, row = self._owned_conversation(request, conversation_id)
+        probe = self._turn_video_probe
+        if row['scope_kind'] != 'home' or self._conversations_for().has_turns(conversation_id):
+            reason = '本地视频只能添加到新创作对话的第一轮。'
+        else:
+            reason = probe.availability() if probe else '本机的会话视频核验尚未接通。'
+        pending = None
+        if reason is None:
+            actor = self._require_actor(request, workspace_id)
+            pending = probe.status((workspace_id, member_id, conversation_id), actor)
+        return JSONResponse({'available': reason is None, 'reason': reason, 'probe': pending},
+                            headers={'Cache-Control': 'no-store'})
+
+    def require_video_upload(self, conversation_id: str, request: Request):
+        workspace_id, member_id, _row = self._owned_conversation(request, conversation_id)
+        if self._turn_video_probe is None or self._video_runtime_for is None:
+            raise HTTPException(503, '本机的会话视频核验尚未接通。')
+        return (workspace_id, member_id, conversation_id), self._require_actor(request, workspace_id)
+
+    def submit_video(self, conversation_id: str, request: Request, payload: TurnVideoUpload):
+        owner, actor = self.require_video_upload(conversation_id, request)
+        if self._clean_text(payload.filename, owner[0]) != payload.filename:
+            raise HTTPException(422, '视频名称不能包含密钥或口令。')
+        try:
+            result = self._turn_video_probe.start(owner, payload, actor, self._video_runtime_for)
+        except TurnVideoError as exc:
+            raise HTTPException(exc.status_code, str(exc)) from None
+        return JSONResponse(result, status_code=202, headers={'Cache-Control': 'no-store'})
+
+    def video_probe_status(self, conversation_id: str, probe_id: UUID, request: Request):
+        owner, actor = self.require_video_upload(conversation_id, request)
+        try:
+            status = self._turn_video_probe.status(owner, actor, str(probe_id))
+        except TurnVideoError as exc:
+            raise HTTPException(exc.status_code, str(exc)) from None
+        return JSONResponse(status, headers={'Cache-Control': 'no-store'})
+
+    def attach_probed_video(self, conversation_id: str, probe_id: UUID, request: Request):
+        owner, actor = self.require_video_upload(conversation_id, request)
+        try:
+            saved = self._turn_video_probe.attach(owner, actor, str(probe_id))
+        except TurnVideoError as exc:
+            raise HTTPException(exc.status_code, str(exc)) from None
+        return self.reference_response(request, saved)
+
+    def preview_video(self, conversation_id: str, attachment_id: str, turn_id: UUID | None, request: Request):
+        workspace_id, member_id, attachment = self._bound_attachment(conversation_id, attachment_id, turn_id, VIDEO_KIND, request)
+        try:
+            reference = AssistantTurnVideoReference.model_validate(attachment)
+            data = TurnVideoStore(self._conversations_for().database_path).read(workspace_id, member_id, conversation_id, reference)
+        except TurnVideoError as exc:
+            raise HTTPException(exc.status_code, str(exc)) from exc
+        return Response(data, media_type='video/mp4', headers={
+            'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+        })
 
     def update(self, conversation_id: str, request: Request, payload: AssistantConversationUpdateRequest):
         workspace_id, member_id, _row = self._owned_conversation(request, conversation_id)
@@ -317,11 +386,11 @@ class ConversationHTTPAdapter:
         else:
             if conversation['reference_version'] != payload.expected_reference_version:
                 raise HTTPException(status_code=409, detail='选中引用已变化，请重新读取后发送。')
-            if pdf_reference(conversation['selected_reference']) or (
-                self._conversations_for().turn_pdf_sources(conversation_id, workspace_id, member_id)
+            if attachment_items(conversation['selected_reference']) or (
+                self._conversations_for().turn_attachment_sources(conversation_id, workspace_id, member_id)
                 .get(str(payload.target_turn_id))
             ):
-                raise HTTPException(409, '含本地 PDF 的首轮结束后，请另发一轮补充要求。草稿已保留。')
+                raise HTTPException(409, '含本地附件的首轮结束后，请另发一轮补充要求。草稿已保留。')
             reference = self._validate_reference(request, conversation['selected_reference'])
             context = self._input_context(request, context, reference)
             context['expected_reference_version'] = payload.expected_reference_version
@@ -401,6 +470,38 @@ def build_conversation_router(adapter_for):
     @router.get('/api/assistant/conversations/{conversation_id}/turn-pdf/{attachment_id}')
     def preview_turn_pdf(conversation_id: str, attachment_id: str, request: Request, turn_id: UUID | None = None):
         return adapter_for().preview_pdf(conversation_id, attachment_id, turn_id, request)
+
+    @router.get('/api/assistant/conversations/{conversation_id}/turn-video')
+    def turn_video_availability(conversation_id: str, request: Request):
+        return adapter_for().video_availability(conversation_id, request)
+
+    @router.post('/api/assistant/conversations/{conversation_id}/turn-video', status_code=202)
+    async def attach_turn_video(conversation_id: str, request: Request):
+        adapter = adapter_for()
+        await run_in_threadpool(adapter.require_video_upload, conversation_id, request)
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > MAX_VIDEO_BASE64 + 4096:
+                raise HTTPException(413, '本轮视频原片不能超过 4 MiB。')
+            body.extend(chunk)
+        try:
+            payload = TurnVideoUpload.model_validate_json(body)
+        except ValidationError:
+            raise HTTPException(422, '请选择不超过 4 MiB 的 MP4 和有效片段范围。') from None
+        return await run_in_threadpool(adapter.submit_video, conversation_id, request, payload)
+
+    @router.get('/api/assistant/conversations/{conversation_id}/turn-video/probes/{probe_id}')
+    def turn_video_probe_status(conversation_id: str, probe_id: UUID, request: Request):
+        return adapter_for().video_probe_status(conversation_id, probe_id, request)
+
+    @router.post('/api/assistant/conversations/{conversation_id}/turn-video/probes/{probe_id}/attach',
+                 response_model=AssistantConversationReferenceResponse)
+    def attach_probed_video(conversation_id: str, probe_id: UUID, request: Request):
+        return adapter_for().attach_probed_video(conversation_id, probe_id, request)
+
+    @router.get('/api/assistant/conversations/{conversation_id}/turn-video/{attachment_id}')
+    def preview_turn_video(conversation_id: str, attachment_id: str, request: Request, turn_id: UUID | None = None):
+        return adapter_for().preview_video(conversation_id, attachment_id, turn_id, request)
 
     @router.patch('/api/assistant/conversations/{conversation_id}', response_model=AssistantConversationResponse)
     def update_assistant_conversation(conversation_id: str, request: Request, payload: AssistantConversationUpdateRequest):
