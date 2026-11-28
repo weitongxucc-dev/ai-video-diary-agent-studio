@@ -7,8 +7,11 @@
 
 from __future__ import annotations
 
-import shutil
+import ctypes
+import os
+import secrets
 import subprocess
+import sys
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -24,34 +27,56 @@ from app.runtime_settings import (
 )
 
 
-macos = pytest.mark.skipif(shutil.which("security") is None, reason="系统安全存储只在 macOS 上可用")
+macos = pytest.mark.skipif(sys.platform != "darwin", reason="系统安全存储只在 macOS 上可用")
+real_security = module._run_security
+
 
 @pytest.fixture
 def real_keychain(tmp_path, monkeypatch):
-    """本单自建的临时钥匙串：真实系统安全存储实证，用完删掉。"""
-    if shutil.which("security") is None:
+    """Create an explicit file keychain without changing any search list."""
+    if sys.platform != "darwin":
         pytest.skip("系统安全存储只在 macOS 上可用")
-    keychain_path = tmp_path / "wil165-test.keychain"
-    created = subprocess.run(
-        ["security", "create-keychain", "-p", "wil165-test", str(keychain_path)],
-        text=True, capture_output=True, check=False,
+    keychain_path = tmp_path / 'test "workspace" keychain.keychain'
+    security = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security")
+    foundation = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    security.SecKeychainCreate.argtypes = [
+        ctypes.c_char_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_bool,
+        ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+    ]
+    security.SecKeychainCreate.restype = ctypes.c_int32
+    security.SecKeychainDelete.argtypes = [ctypes.c_void_p]
+    security.SecKeychainDelete.restype = ctypes.c_int32
+    foundation.CFRelease.argtypes = [ctypes.c_void_p]
+    foundation.CFRelease.restype = None
+
+    def search_state():
+        results = [subprocess.run(["/usr/bin/security", *args], capture_output=True, check=True)
+                   for args in (("list-keychains",), ("list-keychains", "-d", "system"),
+                                ("default-keychain",), ("login-keychain",))]
+        return [result.stdout for result in results]
+
+    before = search_state()
+    password = secrets.token_urlsafe(32).encode()
+    handle = ctypes.c_void_p()
+    status = security.SecKeychainCreate(
+        os.fsencode(keychain_path), len(password), password, False, None, ctypes.byref(handle),
     )
-    if created.returncode != 0:
-        pytest.skip("无法创建临时钥匙串")
-    monkeypatch.setattr(module, "_run_security", _real_security)
+    if status != 0:
+        pytest.skip(f"无法创建临时钥匙串（OSStatus {status}）")
+    monkeypatch.setattr(module, "_run_security", real_security)
     monkeypatch.setenv(module._KEYCHAIN_ENV, str(keychain_path))
     with module._lock:
         module._secret_cache.clear()
     try:
-        yield tmp_path
+        assert search_state() == before
+        yield keychain_path
     finally:
-        subprocess.run(["security", "delete-keychain", str(keychain_path)], check=False)
+        status = security.SecKeychainDelete(handle)
+        foundation.CFRelease(handle)
         with module._lock:
             module._secret_cache.clear()
-
-
-def _real_security(arguments: list[str]) -> "subprocess.CompletedProcess[str]":
-    return subprocess.run(["security", *arguments], text=True, capture_output=True, check=False)
+        assert status == 0
+        assert search_state() == before
 
 
 @macos
@@ -186,11 +211,41 @@ def test_snapshot_update_keeps_earlier_fields():
 
 
 @macos
-def test_settings_routes_scope_reads_and_writes_to_the_request_workspace(real_keychain):
-    """同一套保存路由，两个工作区各自读回自己的配置和密钥。"""
+def test_settings_routes_scope_reads_and_writes_to_the_request_workspace(real_keychain, monkeypatch, caplog):
+    """Observe real security writes without putting the canary in any process argument."""
     import app.main as main_module
     from app.auth import AuthPrincipal
     from app.schemas import RuntimeSettingsUpdateRequest
+
+    previous = secrets.token_urlsafe(24)
+    replacement = secrets.token_urlsafe(24) + ' "quoted" \\ $'
+    secret_values = (previous, replacement)
+    real_run = subprocess.run
+    observed_writes = []
+
+    def observe_security(arguments, *args, **kwargs):
+        if arguments != ["/usr/bin/security", "-i"]:
+            return real_run(arguments, *args, **kwargs)
+        with subprocess.Popen(
+            arguments, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8",
+        ) as child:
+            try:
+                argv = real_run(
+                    ["/bin/ps", "-ww", "-p", str(child.pid), "-o", "command="],
+                    text=True, capture_output=True, check=True,
+                ).stdout.strip()
+                assert argv == "/usr/bin/security -i"
+                stdout, stderr = child.communicate(kwargs["input"], timeout=15)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait()
+        assert all(value not in stdout + stderr for value in secret_values)
+        observed_writes.append(argv)
+        return subprocess.CompletedProcess(arguments, child.returncode, stdout, stderr)
+
+    monkeypatch.setattr(subprocess, "run", observe_security)
 
     def call(workspace_id, payload):
         request = SimpleNamespace(
@@ -204,12 +259,26 @@ def test_settings_routes_scope_reads_and_writes_to_the_request_workspace(real_ke
             request, RuntimeSettingsUpdateRequest(**payload)
         )
 
-    call("ws-a", {"llm_provider": "minimax", "llm_api_key": "key-a", "llm_model": "MiniMax-M3"})
+    # Seed the existing entry shape using the original security command,
+    # delivered through the same private pipe even for test setup.
+    args = ["add-generic-password", "-a", "ws-a", "-s", module._service_name("ws-a", "llm_api_key"),
+            "-w", previous, "-U", str(real_keychain)]
+    assert real_security(["-i"], command_input=module._security_input_line(args)).returncode == 0
+    assert module.read_workspace_secret("ws-a", "llm_api_key") == previous
+    saved = call("ws-a", {"llm_provider": "minimax", "llm_api_key": replacement, "llm_model": "MiniMax-M3"})
     call("ws-b", {"llm_provider": "deepseek"})
 
     assert module.load_workspace_config("ws-a")["llm_model"] == "MiniMax-M3"
     assert module.load_workspace_config("ws-b") == {"llm_provider": "deepseek"}
+    assert module.read_workspace_secret("ws-a", "llm_api_key") == replacement
     assert module.read_workspace_secret("ws-b", "llm_api_key") is None
+    assert len(observed_writes) == 2
+    snapshot = module.workspace_config_path("ws-a").read_text(encoding="utf-8")
+    configured = next(item for item in saved.settings if item.name == "LLM_API_KEY")
+    assert configured.configured and configured.secret and configured.value == "已填写"
+    assert all(value not in snapshot + caplog.text for value in secret_values)
+    call("ws-a", {"llm_key_action": "delete"})
+    assert module.read_workspace_secret("ws-a", "llm_api_key") is None
 
 
 def test_settings_route_reports_a_refused_keychain_instead_of_success(monkeypatch):
@@ -270,17 +339,25 @@ def test_delete_leaves_another_workspace_and_other_keys_alone(real_keychain):
     assert module.read_workspace_secret("ws-a", "llm_api_key") is None
 
 
-def test_secret_write_failure_is_never_read_as_success(monkeypatch):
+@pytest.mark.parametrize("returncode", [0, 44])
+def test_secret_write_failure_is_never_read_as_success(monkeypatch, returncode):
     monkeypatch.setattr(
         module, "_run_security",
-        lambda arguments: subprocess.CompletedProcess(
-            arguments, 44, "",
+        lambda arguments, **_: subprocess.CompletedProcess(
+            arguments, returncode, "",
             "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.",
         ),
     )
 
     with pytest.raises(module.WorkspaceSecretStoreError):
         module.save_workspace_secret("ws-a", "llm_api_key", "key-a")
+
+
+@pytest.mark.parametrize("value", ["line\nanother command", "with\rreturn", "with\0nul", "x" * 4096])
+def test_unrepresentable_secret_does_not_reach_keychain(monkeypatch, value):
+    monkeypatch.setattr(module, "_run_security", lambda *_args, **_kwargs: pytest.fail("invalid keychain command was sent"))
+    with pytest.raises(module.WorkspaceSecretStoreError):
+        module.prepare_workspace_secret_changes("ws-a", {"llm_api_key": value})
 
 
 def test_topic_route_snapshot_reads_the_requesting_workspace():
@@ -421,7 +498,7 @@ def test_secret_store_failure_never_falls_back_to_plaintext(monkeypatch):
 
     monkeypatch.setattr(
         module, "_run_security",
-        lambda arguments: subprocess.CompletedProcess(arguments, 1, "", "security: SecKeychainItemCreateFromContent failed"),
+        lambda arguments, **_: subprocess.CompletedProcess(arguments, 1, "", "security: SecKeychainItemCreateFromContent failed"),
     )
     with pytest.raises(module.WorkspaceSecretStoreError):
         module.save_workspace_secret("ws-a", "llm_api_key", "rotated-key")

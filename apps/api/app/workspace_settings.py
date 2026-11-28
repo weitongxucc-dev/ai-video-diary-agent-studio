@@ -5,10 +5,10 @@
 1. 工作区配置快照：非密钥字段（provider / base_url / model 等）存到每个工作区
    自己的 JSON 文件，不再共用一份全局 .env。
 2. 文字服务密钥：LLM 与旧 DeepSeek 两把密钥放进系统钥匙串（macOS `security`），
-   条目名按工作区分开。没有明文兜底：钥匙串写失败就是失败，绝不退回 dotenv。
+   条目名按工作区分开，写入通过私有 stdin 传值。钥匙串写失败时不写入 dotenv。
 
 旧全局 .env 里已有的明文密钥不在这单范围内：它们没有工作区归属，不自动分配、
-不复制、不清除。真实钥匙串与登录钥匙串只在测试里用本单自建的临时钥匙串。
+不复制、不清除。测试使用明确指定的临时钥匙串。
 """
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ WORKSPACE_CONFIG_FIELDS = (
 _CONFIG_ROOT_ENV = "AI_VIDEO_DIARY_WORKSPACE_CONFIG_ROOT"
 _KEYCHAIN_ENV = "AI_VIDEO_DIARY_KEYCHAIN_PATH"
 _SERVICE_PREFIX = "ai-video-diary.workspace-secret"
+_SECURITY_INPUT_BUFFER = 4096
 
 # `security` 用 44 报「钥匙串里没这条」，这和「钥匙串锁了/拒绝访问」是两件事：
 # 前者是正常的「没存过」，后者必须报出来，不能装作没有。
@@ -81,11 +82,13 @@ def _keychain_args() -> list[str]:
     return [keychain] if keychain else []
 
 
-def _run_security(arguments: list[str]) -> subprocess.CompletedProcess[str]:
+def _run_security(arguments: list[str], *, command_input: str | None = None) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
-            ["security", *arguments],
-            text=True, capture_output=True, check=False,
+            ["/usr/bin/security", *arguments],
+            input=command_input, text=True, capture_output=True, check=False,
+            encoding="utf-8" if command_input is not None else None,
+            errors="replace" if command_input is not None else None,
         )
     except OSError as exc:  # security 不存在说明不是 macOS 桌面环境
         raise WorkspaceSecretStoreError("系统钥匙串不可用，密钥没有保存。") from exc
@@ -103,19 +106,32 @@ def _require_store(result: subprocess.CompletedProcess[str], action: str) -> Non
 
 
 def _require_write(result: subprocess.CompletedProcess[str], action: str) -> None:
-    """写入没有「本来就不存在」这回事：任何非零结果都是写入失败，必须失败。"""
-    if result.returncode == 0:
+    """An interactive command can diagnose failure even when the process exits zero."""
+    if result.returncode == 0 and not result.stdout and not result.stderr:
         return
     raise WorkspaceSecretStoreError(f"密钥{action}失败：系统钥匙串拒绝了这次写入。")
 
 
-def save_workspace_secret(workspace_id: str, field: str, value: str) -> None:
-    """把一把密钥写进系统钥匙串。失败即抛错，调用方不得退回明文。"""
-    if field not in WORKSPACE_SECRET_FIELDS:
-        raise ValueError(f"不是本单范围内的文字服务密钥：{field}")
+def _security_input_line(arguments: list[str]) -> str:
+    # security -i parses a single line with its own quotes and backslash
+    # escapes. Never let a field terminate the command or overflow its buffer.
+    if any(any(char in argument for char in "\r\n\0") for argument in arguments):
+        raise WorkspaceSecretStoreError("钥匙串写入参数包含换行或空字符，密钥没有保存。")
+    quoted = ['"' + argument.replace("\\", "\\\\").replace('"', '\\"') + '"' for argument in arguments]
+    line = " ".join(quoted) + "\n"
+    try:
+        size = len(line.encode("utf-8"))
+    except UnicodeEncodeError:
+        raise WorkspaceSecretStoreError("钥匙串写入参数编码无效，密钥没有保存。") from None
+    if size >= _SECURITY_INPUT_BUFFER:
+        raise WorkspaceSecretStoreError("钥匙串写入参数超过系统长度限制，密钥没有保存。")
+    return line
+
+
+def _secret_write_line(workspace_id: str, field: str, value: str) -> str:
     if not value.strip():
         raise WorkspaceSecretStoreError("密钥内容为空，没有保存。")
-    result = _run_security([
+    return _security_input_line([
         "add-generic-password",
         "-a", workspace_id,
         "-s", _service_name(workspace_id, field),
@@ -123,8 +139,15 @@ def save_workspace_secret(workspace_id: str, field: str, value: str) -> None:
         "-U",
         *_keychain_args(),
     ])
-    if result.returncode != 0:
-        _require_write(result, "保存")
+
+
+def save_workspace_secret(workspace_id: str, field: str, value: str) -> None:
+    """把一把密钥写进系统钥匙串。失败即抛错，调用方不得退回明文。"""
+    if field not in WORKSPACE_SECRET_FIELDS:
+        raise ValueError(f"不是本单范围内的文字服务密钥：{field}")
+    command = _secret_write_line(workspace_id, field, value)
+    result = _run_security(["-i"], command_input=command)
+    _require_write(result, "保存")
     with _lock:
         _secret_cache.pop((workspace_id, field), None)
 
@@ -352,11 +375,17 @@ def prepare_workspace_secret_changes(workspace_id: str, updates: dict[str, str |
     for name, value in updates.items():
         if name not in WORKSPACE_SECRET_FIELDS:
             raise ValueError(f"不是本单范围内的文字服务密钥：{name}")
-        if value is not None and not value.strip():
-            raise WorkspaceSecretStoreError("密钥内容为空，没有保存。")
+        if value is not None:
+            _secret_write_line(workspace_id, name, value)
     with _lock:
         cached = {name: _secret_cache.get((workspace_id, name)) for name in updates}
     originals = {name: read_workspace_secret_fresh(workspace_id, name, recoverable=True) for name in updates}
+    for name, original in originals.items():
+        if original is not None:
+            try:
+                _secret_write_line(workspace_id, name, original)
+            except WorkspaceSecretStoreError as exc:
+                raise WorkspaceSecretStoreError("无法确认可恢复的原密钥，配置未保存。") from exc
     return PreparedWorkspaceSecrets(workspace_id, originals, cached, dict(updates))
 
 
