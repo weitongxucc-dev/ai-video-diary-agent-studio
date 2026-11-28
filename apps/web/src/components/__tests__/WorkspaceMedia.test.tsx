@@ -104,6 +104,27 @@ it("closes the dock without losing drafts, releases hidden media and returns key
   expect(screen.getByLabelText("未保存说明")).toHaveValue("保留的草稿");
 });
 
+it("keeps focus on the next timeline object when its selection closes the inspector", () => {
+  function EditDock() {
+    const [open, setOpen] = useState(false);
+    return <>
+      <button onClick={() => setOpen(true)}>编辑镜头参数</button>
+      <button onClick={() => setOpen(false)}>定位镜头 2</button>
+      <WorkspaceInspector title="镜头 01" open={open} onClose={() => setOpen(false)}>裁剪起点</WorkspaceInspector>
+    </>;
+  }
+  render(<EditDock />);
+  const opener = screen.getByRole("button", { name: "编辑镜头参数" });
+  opener.focus();
+  fireEvent.click(opener);
+  expect(screen.getByRole("heading", { name: "镜头 01" })).toHaveFocus();
+  const nextClip = screen.getByRole("button", { name: "定位镜头 2" });
+  nextClip.focus();
+  fireEvent.click(nextClip);
+  expect(screen.queryByRole("complementary", { name: "镜头 01" })).not.toBeInTheDocument();
+  expect(nextClip).toHaveFocus();
+});
+
 it("returns focus to the resource row once its portal list becomes visible", async () => {
   function ResourceList({ hidden, opener }: { hidden: boolean; opener: RefObject<HTMLButtonElement | null> }) {
     const region = useRef<HTMLDivElement>(null);

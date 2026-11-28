@@ -15,7 +15,7 @@ export const WorkspacePanelContext = createContext<{
   inspectorOpen: boolean; resourceOpen: boolean; conversationFocused: boolean; revealTaskPanel: () => void;
   resourceInspectorOpen?: boolean;
   openResourceInspector?: (opener?: HTMLElement) => void;
-  openQuickInspector?: () => void;
+  openQuickInspector?: (opener: HTMLElement) => void;
 }>({ inspectorOpen: false, resourceOpen: false, conversationFocused: false, revealTaskPanel: () => {} });
 export const WorkbenchRegistry = createContext<{ register: (page: Omit<WorkspacePage, "open">) => void; forget: (id: string) => void } | null>(null);
 export const WorkspacePageContext = createContext<WorkspacePageSlot | null>(null);

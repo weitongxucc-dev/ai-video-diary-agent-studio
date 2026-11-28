@@ -26,7 +26,13 @@ export function WorkspaceInspector({ title, open, onClose, children, manageHref,
     }
     const target = returnFocus.current;
     returnFocus.current = null;
-    if (!target?.isConnected) return;
+    // A non-modal inspector can close because the user selected another object.
+    // Keep that control focused, including while waiting for a resource portal to unhide.
+    const canReturnFocus = () => {
+      const focused = document.activeElement;
+      return focused === document.body || node.current?.contains(focused);
+    };
+    if (!target?.isConnected || !canReturnFocus()) return;
     if (!target.closest("[hidden]")) {
       target.focus({ preventScroll: true });
       return;
@@ -34,10 +40,10 @@ export function WorkspaceInspector({ title, open, onClose, children, manageHref,
     // The resource list portal finishes unhiding in its own layout effect.
     if (!opener) return;
     const frame = requestAnimationFrame(() => {
-      if (target.isConnected && !target.closest("[hidden]")) target.focus({ preventScroll: true });
+      if (target.isConnected && !target.closest("[hidden]") && canReturnFocus()) target.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
-  }, [open, opener]);
+  }, [open, opener, node]);
   return <aside ref={node} hidden={!open} className={styles.inspectorDock} aria-label={title} onKeyDown={event => {
     if (open && event.key === "Escape" && !event.defaultPrevented && !document.fullscreenElement) { event.stopPropagation(); onClose(); }
   }}>

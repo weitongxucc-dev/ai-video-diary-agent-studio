@@ -46,10 +46,11 @@ vi.mock("@/lib/api", () => ({
 }));
 
 
-import { WorkbenchAssistantTargetContext, WorkspacePanelContext } from "../workbench/context";
+import { WorkbenchAssistantTargetContext, WorkspacePageContext, WorkspacePanelContext } from "../workbench/context";
+import { EditorDockProvider, useEditorDockHost } from "../workbench/EditorDock";
 import { getCurrentAssistantConversation } from "@/lib/api";
 import { CREATION_TASKS_CHANGED_EVENT } from "../creation-task/task-list-facts";
-function QuickInspectorLauncher() { const panel = useContext(WorkspacePanelContext); return <button onClick={panel.openQuickInspector}>编辑镜头参数</button>; }
+function QuickInspectorLauncher() { const panel = useContext(WorkspacePanelContext); return <button onClick={event => panel.openQuickInspector?.(event.currentTarget)}>编辑镜头参数</button>; }
 
 import { AppShell, AppShellFrame } from "@/components/AppShell";
 import { closeHelpPanel, toggleHelpPanel } from "@/lib/helpPanel";
@@ -210,6 +211,34 @@ describe("AppShell", () => {
     expect(screen.getByRole("complementary", { name: "镜头详情" })).toHaveTextContent("完整镜头属性");
     expect(screen.getByRole("complementary",{name:"镜头详情"})).toHaveTextContent("采用参数提案");
     expect(screen.getByText("已有对话草稿")).toBeVisible();
+  });
+
+  it("returns from docked full details to the original quick inspector launcher", () => {
+    function EditorHost() {
+      const host = useEditorDockHost("auxiliary");
+      return <><QuickInspectorLauncher/><div ref={host}/></>;
+    }
+    const page = { id: "/tasks/a", href: "/tasks/a", active: true, updateShell: vi.fn(), viewState: new Map() };
+    render(<EditorDockProvider activePageId={page.id}>
+      <WorkspacePageContext.Provider value={page}>
+        <AppShellFrame editorLayout conversation={<p>已有对话草稿</p>} inspector={<p>完整镜头属性</p>} inspectorTitle="镜头详情"
+          quickInspector={openDetails => <button onClick={openDetails}>打开镜头详情</button>}>
+          <EditorHost/>
+        </AppShellFrame>
+      </WorkspacePageContext.Provider>
+    </EditorDockProvider>);
+    const launcher = screen.getByRole("button", { name: "编辑镜头参数" });
+    launcher.focus();
+    fireEvent.click(launcher);
+    const transfer = screen.getByRole("button", { name: "打开镜头详情" });
+    transfer.focus();
+    fireEvent.click(transfer);
+    const details = screen.getByRole("complementary", { name: "镜头详情" });
+    expect(within(details).getByRole("heading")).toHaveFocus();
+    const close = within(details).getByRole("button", { name: "关闭属性面板" });
+    close.focus();
+    fireEvent.click(close);
+    expect(launcher).toHaveFocus();
   });
 
   it("retains editor panel widths and collapse state after remount, within bounds", () => {
