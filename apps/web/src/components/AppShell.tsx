@@ -280,6 +280,8 @@ export function AppShellFrame({
   const standalone = ["/settings", "/health", "/onboarding", "/privacy", "/terms", "/members", "/profile", "/learning", "/sources"].some(route => pathname === route || pathname.startsWith(`${route}/`));
   const router = useRouter();
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const quickInspectorOpener = useRef<HTMLElement | null>(null);
+  const detailsOpener = useRef<HTMLElement | null>(null);
   const [resourceDetailsOpen, setResourceDetailsOpen] = useState(false);
   const resourceDetailsOpener = useRef<HTMLElement | null>(null);
   const resourceInspectorOpenKey = resourcePanel?.inspectorOpenKey;
@@ -348,14 +350,23 @@ export function AppShellFrame({
     if (inspectorConfirmationKey && !quickOpen) setDetailsOpen(true);
   }, [inspectorConfirmationKey, quickOpen]);
   useEffect(() => {
-    if (inspectorOpenKey) { setQuickOpen(false); setDetailsOpen(true); }
+    if (inspectorOpenKey) { detailsOpener.current = null; setQuickOpen(false); setDetailsOpen(true); }
   }, [inspectorOpenKey]);
   const editorAuxiliaryHost = useActiveEditorDock("auxiliary");
   const quickAvailable = editorLayout && Boolean(quickInspector);
   const dockInspector = active && !standalone && Boolean(providedInspector) && detailsOpen && !quickOpen && !workspaceHidden;
   const dockQuickInspector = active && quickOpen && quickAvailable && !workspaceHidden;
   const revealTaskPanel = useCallback(() => { setDetailsOpen(false); setConversationFocused(false); onReleaseResourcePane?.(); }, [onReleaseResourcePane]);
-  const openQuickInspector = useCallback(() => { setDetailsOpen(false); setQuickOpen(true); }, []);
+  const openQuickInspector = useCallback((opener: HTMLElement) => {
+    quickInspectorOpener.current = opener;
+    setDetailsOpen(false);
+    setQuickOpen(true);
+  }, []);
+  const openDetailsFromQuickInspector = () => {
+    detailsOpener.current = quickInspectorOpener.current;
+    setQuickOpen(false);
+    setDetailsOpen(true);
+  };
   const focusConversation = editingPaneNeedsRoom && conversationFocused && !chat.hidden;
   const inspectorOpen = dockInspector || dockQuickInspector;
   const resourceInspectorOpen = active && Boolean(resourcePanel?.inspector) && resourceDetailsOpen;
@@ -511,7 +522,7 @@ export function AppShellFrame({
             {editorLayout ? <WorkspaceLayoutMenu conversationHidden={!chatVisible} workspaceHidden={workspaceHidden} onConversation={toggleConversation} onWorkspace={panels.toggleWorkspace}/> : null}
             {toolbarActions}
             <IconButton label="搜索" shortcut="⌘ K" aria-expanded={searchOpen} onClick={() => { setSearchParentId(undefined); setSearchOpen(true); }}><Search size={16} /></IconButton>
-            {providedInspector ? <IconButton label="查看详情" description={detailsOpen ? "收起属性面板" : "查看当前对象属性"} aria-pressed={detailsOpen} onClick={() => { setQuickOpen(false); setDetailsOpen(value => !value); }}><PanelRight size={16} /></IconButton> : null}
+            {providedInspector ? <IconButton label="查看详情" description={detailsOpen ? "收起属性面板" : "查看当前对象属性"} aria-pressed={detailsOpen} onClick={event => { detailsOpener.current = event.currentTarget; setQuickOpen(false); setDetailsOpen(value => !value); }}><PanelRight size={16} /></IconButton> : null}
             {navigationCollapsed ? <><Button variant="ghost" type="button" aria-label="切换明暗主题" title="切换明暗主题" className="shell-icon-button" onClick={toggleTheme}><SunMoon size={16}/></Button><Link aria-label="设备设置" title="设备设置" className="shell-icon-button" href="/settings"><Settings size={16}/></Link></> : null}
             {!localAuthMode ? (
               <form action="/auth/signout" method="post">
@@ -597,12 +608,15 @@ export function AppShellFrame({
             </MediaVisibility></div>
             {panels.canResizeConversation ? <div className={`${editorShell.separator} ${editorShell.chatSeparator}`} {...panels.separator("right")} /> : null}
           </section>
-          <main ref={mainNode} onPlayCapture={event => { if (!mainVisible && event.target instanceof HTMLMediaElement) event.target.pause(); }} className="desktop-main-scroll" data-scroll-region="main-y" onClick={event => { if (event.target instanceof Element && event.target.closest("[data-open-details]")) { setQuickOpen(false); setDetailsOpen(true); } }}>
+          <main ref={mainNode} onPlayCapture={event => { if (!mainVisible && event.target instanceof HTMLMediaElement) event.target.pause(); }} className="desktop-main-scroll" data-scroll-region="main-y" onClick={event => {
+            const opener = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-open-details]") : null;
+            if (opener) { detailsOpener.current = opener; setQuickOpen(false); setDetailsOpen(true); }
+          }}>
             {!workspaceReady ? <div className={editorShell.bootNotice}><p role="status">{workspaceBoot.message}</p>{workspaceBoot.href ? <Link href={workspaceBoot.href}>{workspaceBoot.href === '/onboarding' ? '完成首次设置' : '登录账号'}</Link> : null}{workspaceBoot.retry ? <Button variant="outline" onClick={workspaceBoot.retry}>重新核验</Button> : null}</div> : null}
             <MediaVisibility visible={mainVisible}>{children}</MediaVisibility>
           </main>
-          {providedInspector && !standalone ? (editorAuxiliaryHost ? createPortal(<WorkspaceInspector open={dockInspector} title={inspectorTitle} onClose={() => setDetailsOpen(false)}>{providedInspector}{dockInspector ? inspectorConfirmation : null}</WorkspaceInspector>, editorAuxiliaryHost) : !hasLeftResourcePanel ? <WorkspaceInspector open={dockInspector} title={inspectorTitle} onClose={() => setDetailsOpen(false)}>{providedInspector}{dockInspector ? inspectorConfirmation : null}</WorkspaceInspector> : null) : null}
-          {quickInspector && editorAuxiliaryHost ? createPortal(<WorkspaceInspector open={dockQuickInspector} title={quickInspectorLabel ?? "镜头参数"} onClose={() => setQuickOpen(false)}>{dockQuickInspector ? quickInspector(() => { setQuickOpen(false); setDetailsOpen(true); }) : null}{dockQuickInspector ? inspectorConfirmation : null}</WorkspaceInspector>, editorAuxiliaryHost) : null}
+          {providedInspector && !standalone ? (editorAuxiliaryHost ? createPortal(<WorkspaceInspector open={dockInspector} title={inspectorTitle} opener={detailsOpener} onClose={() => setDetailsOpen(false)}>{providedInspector}{dockInspector ? inspectorConfirmation : null}</WorkspaceInspector>, editorAuxiliaryHost) : !hasLeftResourcePanel ? <WorkspaceInspector open={dockInspector} title={inspectorTitle} opener={detailsOpener} onClose={() => setDetailsOpen(false)}>{providedInspector}{dockInspector ? inspectorConfirmation : null}</WorkspaceInspector> : null) : null}
+          {quickInspector && editorAuxiliaryHost ? createPortal(<WorkspaceInspector open={dockQuickInspector} title={quickInspectorLabel ?? "镜头参数"} opener={quickInspectorOpener} onClose={() => setQuickOpen(false)}>{dockQuickInspector ? quickInspector(openDetailsFromQuickInspector) : null}{dockQuickInspector ? inspectorConfirmation : null}</WorkspaceInspector>, editorAuxiliaryHost) : null}
         </div>
 
       </section>
@@ -616,7 +630,7 @@ export function AppShellFrame({
         {detailsOpen && !quickOpen ? inspectorConfirmation : null}
       </HomeCardDialog> : null}
       {dockQuickInspector && quickInspector && !editorAuxiliaryHost ? <HomeCardDialog kind="detail" title={quickInspectorLabel ?? "镜头参数"} onClose={() => setQuickOpen(false)}>
-        {quickInspector(() => { setQuickOpen(false); setDetailsOpen(true); })}
+        {quickInspector(openDetailsFromQuickInspector)}
         {inspectorConfirmation}
       </HomeCardDialog> : null}
       {active ? <HelpPanel /> : null}
