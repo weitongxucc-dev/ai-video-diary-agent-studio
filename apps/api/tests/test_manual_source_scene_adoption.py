@@ -1,5 +1,7 @@
 """A typed checkpoint fixture exercises the persisted source proof without decoding."""
 from dataclasses import replace
+from datetime import timedelta
+import hashlib
 from pathlib import Path
 from uuid import uuid4
 
@@ -9,7 +11,8 @@ from app.artifact_store import ArtifactStore
 from app.creation.assembly_manifest import plan_audio_assembly
 from app.creation.contracts import ArtifactRecord, JobRun, TransformRun
 from app.creation.source_task_use_case import (
-    SourceTaskCommand, SourceTaskConflict, SourceTaskUseCase, resolve_adopted_manual_source,
+    SourceRevisionRecoveryCommand, SourceTaskCommand, SourceTaskConflict, SourceTaskUseCase,
+    resolve_adopted_manual_source,
 )
 from app.creation_execution import CreationExecutionActor
 from app.device_scheduler import DeviceScheduler
@@ -17,6 +20,7 @@ from app.local_members import LocalMemberService
 from app.material_ingestion import MaterialHashOwnerVerifier, MaterialIngestionService
 from app.material_probe import parse_ffprobe_output
 from app.material_scene import SceneWindowFacts
+from app.materials.discovery_store import DiscoveryStore
 from app.media.picture_preview import PicturePreviewRenderer
 from app.models import utc_now
 from app.montage import creation_task_montage_plan_from_payload
@@ -92,6 +96,38 @@ def test_manual_adoption_binds_same_current_authority_checkpoints_and_ranges(ana
         resolve_adopted_manual_source(repo, task, plan, actor)
 
 
+def test_ready_source_returns_to_normal_render_validation_after_revision_recovery(analysed_source):
+    repo, path, actor, case, command = analysed_source
+    receipt = case.create(command, actor)
+    task = repo.task_records.get_creation_task("local", receipt["task_id"])
+    plan = repo.plan_records.get_creation_plan("local", task.plan_id)
+    version = repo.timeline_records.get_timeline_version("local", task.current_timeline_version_id)
+    asset = repo.get_asset("local", command.asset_id)
+    signature = path.stat()
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    DiscoveryStore(repo._connect).save_receipt("local", actor.member_id, digest, {
+        "path": str(path), "asset_id": asset.id,
+        "revision": [signature.st_dev, signature.st_ino, signature.st_size, signature.st_mtime_ns,
+                     signature.st_ctime_ns],
+    })
+    ready = replace(asset, analysis_status="ready", updated_at=asset.updated_at + timedelta(seconds=1))
+    repo._save_asset(ready)
+    with pytest.raises(ValueError, match="修订已变化"):
+        resolve_adopted_manual_source(repo, task, plan, actor)
+    unverified_plan = replace(plan, source_media={
+        **plan.source_media, "asset_updated_at": ready.updated_at.isoformat(),
+    })
+    with pytest.raises(PermissionError, match="复核绑定"):
+        resolve_adopted_manual_source(repo, task, unverified_plan, actor)
+
+    recovery = SourceRevisionRecoveryCommand(str(uuid4()), version.id, version.sequence, asset.id,
+        asset.updated_at, ready.updated_at)
+    assert case.recover_revision(task.id, recovery, actor)["status"] == "recovered"
+    recovered_plan = repo.plan_records.get_creation_plan("local", plan.id)
+    assert resolve_adopted_manual_source(repo, task, recovered_plan, actor) is None
+    assert case.read(command.request_id, actor) == receipt
+
+
 def test_picture_and_derived_audio_require_the_original_manual_source(analysed_source, tmp_path, monkeypatch):
     repo, path, actor, case, command = analysed_source
     receipt = case.create(command, actor)
@@ -154,7 +190,6 @@ def test_manual_adoption_does_not_bypass_current_source_constraints(analysed_sou
             else:
                 conn.execute("DELETE FROM local_members WHERE member_id=?", (actor.member_id,))
     else:
-        from datetime import timedelta
         command = replace(command, expected_asset_updated_at=command.expected_asset_updated_at - timedelta(seconds=1))
     with pytest.raises((SourceTaskConflict, PermissionError, ValueError)):
         case.create(command, actor, source=source)

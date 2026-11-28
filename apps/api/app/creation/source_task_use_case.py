@@ -106,7 +106,7 @@ class AdoptedManualSource:
 
 
 def resolve_adopted_manual_source(repository, task, plan, actor, *, connection=None) -> AdoptedManualSource | None:
-    """Resolve a single durable manual adoption for the same current task and actor."""
+    """Resolve a durable manual exception, or leave ready sources to normal validation."""
     source = plan.source_media or {}
     adoption = source.get(MANUAL_SCENE_PROOF)
     if adoption is None:
@@ -126,11 +126,24 @@ def resolve_adopted_manual_source(repository, task, plan, actor, *, connection=N
         event = repository.execution_records.get_task_event(task.workspace_id,
             SourceTaskUseCase._event_id(adoption["request_id"], actor), connection=conn)
         if (event.task_id != task.id or event.event_type != "source_task_created"
-                or event.payload.get("source") != authority or event.payload["receipt"].get("source_media") != source):
+                or event.payload.get("source") != authority):
+            raise PermissionError("原片采用没有对应用户操作回执")
+        original = event.payload["receipt"].get("source_media")
+        if not isinstance(original, dict):
             raise PermissionError("原片采用没有对应用户操作回执")
         asset = repository.get_asset(task.workspace_id, source["asset_id"], connection=conn)
         if asset.updated_at.isoformat() != source["asset_updated_at"]:
             raise ValueError("采用的源视频修订已变化，请重新核对素材")
+        if asset.analysis_status == "ready":
+            readable = knowledge_item_readable(user_id=reader, local_diagnostic=False,
+                visibility=asset.visibility, owner_user_id=asset.owner_user_id)
+            if (not material_usage_eligibility(asset, purpose="manual", readable=readable).eligible
+                    or not source_task_binding_matches(conn, workspace_id=task.workspace_id, task_id=task.id,
+                        plan_id=plan.id, member_id=reader, source_event_id=event.id, original=original, current=source)):
+                raise PermissionError("已就绪原片的采用或复核绑定不可核验")
+            return None
+        if original != source:
+            raise PermissionError("原片采用没有对应用户操作回执")
         start, end = source["source_start_seconds"], source["source_end_seconds"]
         proof = _manual_scene_proof(repository, conn, asset, reader, start=start, end=end,
                                     preserve_audio=source["preserve_audio"])
