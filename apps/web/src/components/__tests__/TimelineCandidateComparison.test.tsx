@@ -21,7 +21,8 @@ it("saves two shots on one candidate and adopts the reviewed pair with one repla
     clips: [{ ...first.clips[0], crop_x: .8, crop_y: .4 }, first.clips[1]] };
   const binding = { task_id: "work", candidate_id: "b", candidate_version_id: "b15", candidate_sequence: 15,
     base_version_id: base.id, base_sequence: base.sequence, all_crops: true as const };
-  const selection: api.TimelineCandidateAdoptionSelection = { ...binding, selection_digest: "digest", changes: [
+  const selection: Extract<api.TimelineCandidateAdoptionSelection, { all_crops: true }> = {
+    ...binding, selection_digest: "digest", changes: [
     { clip_id: "clip", clip_number: 1, before: { fit_mode: "fill", crop_x: .5, crop_y: .5 },
       after: { fit_mode: "fill", crop_x: .8, crop_y: .4 } },
     { clip_id: "clip-2", clip_number: 2, before: { fit_mode: "fill", crop_x: .5, crop_y: .5 },
