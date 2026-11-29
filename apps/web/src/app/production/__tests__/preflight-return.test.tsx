@@ -1,10 +1,10 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { WorkspacePageContext } from "@/components/workbench/context";
 import { beforeEach, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ form: vi.fn(), templates: vi.fn() }));
 vi.mock("@/components/AppShell", () => ({ AppShell: ({ children }: { children: React.ReactNode }) => <main>{children}</main> }));
 vi.mock("@/components/workbench/WorkspaceRoute", () => ({ WorkspaceRoute: ({ children }: { children: React.ReactNode }) => children }));
-vi.mock("@/components/workbench/WorkbenchCreationDraftForm", () => ({ WorkbenchCreationDraftForm: (props: unknown) => { mocks.form(props); return <p>绑定表单</p>; } }));
+vi.mock("@/components/workbench/WorkbenchCreationDraftForm", () => ({ WorkbenchCreationDraftForm: (props: unknown) => { mocks.form(props); return <label>绑定表单<input aria-label="草稿目标" /></label>; } }));
 vi.mock("@/lib/api.server", () => ({ getProductionFoundation: vi.fn().mockResolvedValue(null), listCreationTasks: vi.fn().mockResolvedValue({ items: [], total_count: 0 }), listVideoTemplates: mocks.templates }));
 import ProductionPage from "@/app/production/page";
 const draftId = "12345678-1234-4123-8123-123456789abc";
@@ -84,6 +84,36 @@ it("keeps an account draft unavailable while its retained tab rechecks access, t
     complete(Response.json({ detail: "版本不可读" }, { status: 404 }));
     expect(await screen.findByRole("alert")).toHaveTextContent("无法读取所选模板版本");
     expect(screen.queryByText("绑定表单")).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([401, 503])("preserves unsaved inputs on a %i response and unlocks after a successful retry", async status => {
+  const template = { id: "fixed-template", version: 3, name: "固定版本" };
+  mocks.templates.mockResolvedValue({ items: [template] });
+  const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({}, { status }))
+    .mockResolvedValueOnce(Response.json(template));
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    const route = await ProductionPage({ searchParams: Promise.resolve({
+      new: "1", draft_id: draftId, template_id: template.id, template_version: "3",
+    }) });
+    const slot = { id: draftId, href: "/production", updateShell: vi.fn(), viewState: new Map() };
+    const tab = (active: boolean) => <WorkspacePageContext.Provider value={{ ...slot, active }}>{route}</WorkspacePageContext.Provider>;
+    const view = render(tab(true));
+    const input = screen.getByRole("textbox", { name: "草稿目标" });
+    fireEvent.change(input, { target: { value: "保留尚未保存的目标" } });
+    view.rerender(tab(false));
+    view.rerender(tab(true));
+    const retry = await screen.findByRole("button", { name: "重新读取模板版本" });
+    expect(input).toBeInTheDocument();
+    expect(input).not.toBeVisible();
+    expect(input.closest("[inert]")).not.toBeNull();
+    fireEvent.click(retry);
+    const restored = await screen.findByRole("textbox", { name: "草稿目标" });
+    expect(restored).toHaveValue("保留尚未保存的目标");
+    expect(restored.closest("[inert]")).toBeNull();
   } finally {
     vi.unstubAllGlobals();
   }
