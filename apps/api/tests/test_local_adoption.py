@@ -416,3 +416,21 @@ def test_maintenance_metadata_final_stat_fault_rolls_back_rows_and_receipt_schem
         LocalAdoptionMaintenance.apply_local_adoption(repo.database_path, repo.video_library_path,
             member_id=arguments['member_id'], manifest=manifest, manifest_sha256=_local_adoption_digest(manifest))
     assert state['changed_after_writes'] and dump(repo) == before
+
+
+def test_asset_only_adoption_preserves_all_voice_records(legacy):
+    repo, _ = legacy
+    with repo._connect() as conn:
+        voices = list(map(tuple, conn.execute("SELECT * FROM versioned_voice_profiles")))
+        assets = conn.execute("SELECT count(*) FROM material_assets").fetchone()[0]
+    manifest = plan(repo, asset_ids=["asset_0"], voice_id=None, voice_version=None, new_voice_version=None)
+    result = apply(repo, manifest)
+    assert result["asset_ids"] == ["asset_0"] and "voice_id" not in result
+    assert apply(repo, manifest) == result
+    with repo._connect() as conn:
+        assert list(map(tuple, conn.execute("SELECT * FROM versioned_voice_profiles"))) == voices
+        assert conn.execute("SELECT count(*) FROM material_assets").fetchone()[0] == assets
+    assert repo.get_asset("local", "asset_0").owner_user_id == OWNER
+    assert repo.get_asset("local", "asset_1").owner_user_id is None
+    with pytest.raises(ValueError, match="new_voice_version_required"):
+        plan(repo, asset_ids=["asset_1"], voice_version=None)
