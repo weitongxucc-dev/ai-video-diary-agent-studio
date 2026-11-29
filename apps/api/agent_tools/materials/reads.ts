@@ -2,8 +2,9 @@ import type {MaterialSelection, MaterialAsset, Segment, MaterialPage, MaterialTo
 import type {ToolRegistrar} from '../diary/contracts.ts';
 import {materialText, fileName} from './projections.ts';
 
-export function registerMaterialReads(pi: ToolRegistrar, {request, boundSelection, selectedObject, verifyVersion, projection}: {
+export function registerMaterialReads(pi: ToolRegistrar, {request, searchCutsForInput, boundSelection, selectedObject, verifyVersion, projection}: {
   request: MaterialToolsContext['request']; boundSelection: () => MaterialSelection;
+  searchCutsForInput?: MaterialToolsContext['searchCutsForInput'];
   selectedObject: (asset: MaterialAsset, target: MaterialSelection) => MaterialAsset | Segment;
   verifyVersion: (asset: MaterialAsset, target: MaterialSelection) => void;
   projection: (asset: MaterialAsset, target: MaterialSelection) => Record<string, unknown>;
@@ -42,20 +43,27 @@ export function registerMaterialReads(pi: ToolRegistrar, {request, boundSelectio
   pi.registerTool({
     name: "search_material_library",
     label: "检索可见素材",
-    description: "按短关键词查找已登记文件和分析进度，包括尚未分析的素材。服务端在分页前检索文件名、标签及已有文字，只返回文件与状态摘要。用户委托按片段证据从库中自主选片时，使用find_evidence_cuts直接回读少量已分析区间。",
+    description: "按关键词查找已登记文件和分析进度，包括尚未分析的素材。首页委托首屏没有可展示文件时，同时按这句查询回读少量匹配的视频片段，见 segment_evidence。文件匹配总数单独保留。",
     parameters: { type: "object", additionalProperties: false, properties: {
       query: { type: "string", minLength: 1, maxLength: 120 },
       offset: { type: "integer", minimum: 0 }, limit: { type: "integer", minimum: 1, maximum: 8 },
     }, required: ["query"] },
     execute: async (_id: string, params: { query: string; offset?: number; limit?: number }) => {
+      const searchCuts = searchCutsForInput?.();
       const page = await read(`/api/production/materials?q=${encodeURIComponent(params.query)}&limit=${params.limit ?? 8}&offset=${params.offset ?? 0}`) as MaterialPage;
-      return result({ matches: page.assets.filter(asset => asset.use_state !== "excluded").map(asset => ({ asset_ref: `asset:${asset.id}`, file_name: fileName(asset),
+      const matches = page.assets.filter(asset => asset.use_state !== "excluded").map(asset => ({ asset_ref: `asset:${asset.id}`, file_name: fileName(asset),
         media_type: asset.media_type, duration_seconds: asset.duration_seconds, analysis_status: asset.analysis_status,
-        use_state: asset.use_state, user_tags: asset.user_tags })),
+        use_state: asset.use_state, user_tags: asset.user_tags }));
+      const segmentEvidence = page.offset === 0 && !matches.length && searchCuts ? await searchCuts(params.query) : undefined;
+      return result({matches,
         total_count: page.total_count, total_count_scope: "服务端可见文件匹配总数，含不使用条目；不是可用候选数量",
-        excluded_count_on_page: page.assets.filter(asset => asset.use_state === "excluded").length,
+        excluded_count_on_page: page.assets.length - matches.length,
         offset: page.offset, limit: page.limit, has_more: page.has_more,
-        source: "当前成员可见素材库文字检索，已剔除本页不使用内容", instruction: "返回文件候选，零匹配只说明此次文件搜索没有命中。自主选片请用find_evidence_cuts按实际片段核对内容和用途；改素材标签仍须用户明确选中对象。" });
+        source: "当前成员可见素材库文字检索，已剔除本页不使用内容",
+        ...(segmentEvidence ? {segment_evidence: segmentEvidence} : {}),
+        instruction: segmentEvidence
+          ? "文件查询见 matches 和 total_count。片段查询见 segment_evidence。按当前委托比较已回读的 candidates，采用时可直接向 create_evidence_source_task 提交其中的 evidence_ref。"
+          : "返回文件候选，零匹配只说明此次文件搜索没有命中。自主选片可用 find_evidence_cuts 回读片段证据。改素材标签仍须用户明确选中对象。" });
     },
   });
   pi.registerTool({

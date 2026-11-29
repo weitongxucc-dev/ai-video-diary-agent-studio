@@ -1,12 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createDiaryTools} from '../diary_tools.ts';
 import {registerSourceTasks} from '../diary/source-tasks.ts';
+import {createEvidenceCutReader} from '../materials/evidence-cuts.ts';
 import {BusinessRequestError, BusinessResultUnknown} from '../diary/transport.ts';
 import {createTaskContext} from '../diary/task-context.ts';
 
 function setup(request, source = {turnId: 'original-turn', inputId: 'original-input'}) {
   const tools = {};
-  registerSourceTasks({registerTool: tool => tools[tool.name] = tool}, {request, readActionSource: () => source});
+  const readActionSource = () => source;
+  registerSourceTasks({registerTool: tool => tools[tool.name] = tool}, {
+    request, readActionSource, evidenceCuts: createEvidenceCutReader(request, readActionSource),
+  });
   return {tools, source};
 }
 const params = {asset_id: 'video', name: '原片', aspect_ratio: '16:9', preserve_audio: true};
@@ -225,6 +230,119 @@ test('candidate evidence reads each exact asset revision and returns a small div
   assert.deepEqual(result.details.candidates.map(item => item.segment_id), ['first', 'second', 'third']);
   assert.equal(result.details.candidates[0].expected_asset_updated_at, asset.updated_at);
   assert.equal(result.details.candidates[0].description, '已登记的有界描述');
+});
+
+function homeTools(t, respond) {
+  const environment = {AI_VIDEO_DIARY_AGENT_API_BASE: 'http://fixture.invalid',
+    AI_VIDEO_DIARY_AGENT_TURN_ID: 'original-turn', AI_VIDEO_DIARY_AGENT_INPUT_ID: 'original-input'};
+  t.mock.method(globalThis, 'fetch', (url, init) => respond(new URL(url), init, environment));
+  const tools = {};
+  createDiaryTools(environment).register({registerTool: tool => tools[tool.name] = tool});
+  return tools;
+}
+
+test('home file search returns independently qualified, already-read cuts on a file miss', async t => {
+  const filePage = {assets: [], total_count: 0, offset: 0, limit: 8, has_more: false};
+  const make = (id, use_state = 'available', match_tier = 'partial') => ({
+    details: {source: {media_type: 'video'}, match_tier},
+    authorization: {status: 'needs_confirmation', use_state},
+    readback: {asset_id: id, segment_id: `seg-${id}`, version: asset.updated_at, segment_version: 3},
+  });
+  const rows = [make('sound'), make('wide', 'not_for_publish'),
+    make('restricted', 'not_for_automation'), make('duration-only', 'available', 'structural')];
+  const queries = [], reads = [], writes = [];
+  const tools = homeTools(t, (url, init) => {
+    if (url.pathname === '/api/production/materials') return Response.json(filePage);
+    if (url.pathname === '/api/creation-candidates/search') {
+      queries.push(url.searchParams.get('q'));
+      return Response.json({schema: 'candidate-discovery/v1', domains: {material: {status: 'matched',
+        total_count: rows.length, candidates: rows, truncated: false, qualification_message: '按已保存的文字匹配。'}}});
+    }
+    if (url.pathname.endsWith('/evidence')) {
+      const id = url.pathname.split('/').at(-2);
+      assert.equal(url.searchParams.get('expected_updated_at'), asset.updated_at);
+      assert.equal(url.searchParams.get('segment_id'), `seg-${id}`);
+      reads.push(id);
+      return Response.json({asset_id: id, updated_at: asset.updated_at, file_name: id, audio_present: id === 'sound',
+        items: [{id: `seg-${id}`, segment_version: 3, start_seconds: 0, end_seconds: 3,
+          description: `镜头 ${id}`, corrected_transcript: '', visual: {summary: '', sample_times: []}}]});
+    }
+    if (url.pathname.endsWith('/input')) return Response.json(null);
+    assert.equal(url.pathname, '/api/source-tasks');
+    assert.equal(init.method, 'POST');
+    const body = JSON.parse(init.body);
+    writes.push(body);
+    return Response.json({task_id: 'saved-task', request_id: body.request_id});
+  });
+  const phrasings = ['技术开放日现场', '技术中心 现场演示 开放日'];
+  let candidates;
+  for (const query of phrasings) {
+    const result = await tools.search_material_library.execute('browse', {query});
+    const details = JSON.parse(result.content[0].text);
+    assert.deepEqual(details.matches, []);
+    assert.equal(details.total_count, 0);
+    const found = details.segment_evidence;
+    assert.equal(found.discovery_status, 'matched');
+    assert.equal(found.qualification_message, '按已保存的文字匹配。');
+    assert.equal(found.returned_count, 2);
+    assert.deepEqual(found.candidates.map(cut => [cut.asset_id, cut.segment_version, cut.match_tier,
+      cut.use_state, cut.authorization_status]), [
+      ['sound', 3, 'partial', 'available', 'needs_confirmation'],
+      ['wide', 3, 'partial', 'not_for_publish', 'needs_confirmation'],
+    ]);
+    candidates = found.candidates;
+  }
+  assert.deepEqual(queries, phrasings);
+  assert.deepEqual(reads, ['sound', 'wide', 'sound', 'wide']);
+  assert.equal(writes.length, 0);
+  const receipt = await tools.create_evidence_source_task.execute('adopt', {name: '开放日', aspect_ratio: '16:9',
+    duration_range_seconds: null, delivery_intent: 'save_only', cuts: [...candidates].reverse().map(cut => ({
+      evidence_ref: cut.evidence_ref, preserve_audio: cut.audio_present, reason: cut.description,
+    }))});
+  assert.equal(receipt.details.receipt.task_id, 'saved-task');
+  assert.deepEqual(writes[0].cuts.map(cut => [cut.asset_id, cut.segment_id, cut.segment_version,
+    cut.expected_asset_updated_at, cut.start_ms, cut.end_ms, cut.preserve_audio]), [
+    ['wide', 'seg-wide', 3, asset.updated_at, 0, 3000, false],
+    ['sound', 'seg-sound', 3, asset.updated_at, 0, 3000, true],
+  ]);
+});
+
+test('a file miss preserves empty, unavailable, failed and superseded evidence searches', async t => {
+  const tools = homeTools(t, (url, _init, env) => {
+    const query = url.searchParams.get('q');
+    if (url.pathname === '/api/production/materials') {
+      if (query === 'new input') env.AI_VIDEO_DIARY_AGENT_INPUT_ID = 'next-input';
+      const offset = Number(url.searchParams.get('offset'));
+      const assets = query === 'file' && !offset ? [{id: 'file', use_state: 'available', file_name: 'file.mp4'}] : [];
+      return Response.json({assets, total_count: query === 'file' ? 1 : 0, offset, limit: 8, has_more: false});
+    }
+    assert.equal(url.pathname, '/api/creation-candidates/search');
+    if (query === 'denied') return Response.json({detail: '读取权限不足'}, {status: 403});
+    assert.ok(['empty', 'unknown'].includes(query));
+    return Response.json({schema: 'candidate-discovery/v1', domains: {material: {status: query,
+      reason: query === 'unknown' ? 'reference_unavailable_or_changed' : null,
+      truncated: query === 'unknown' ? null : false, candidates: []}}});
+  });
+  for (const offset of [0, 8]) {
+    const {details} = await tools.search_material_library.execute('file-page', {query: 'file', offset});
+    assert.equal(details.total_count, 1);
+    assert.equal(details.matches.length, offset === 0 ? 1 : 0);
+    assert.ok(!('segment_evidence' in details));
+  }
+  for (const query of ['empty', 'unknown']) {
+    const {details} = await tools.search_material_library.execute('search', {query});
+    assert.equal(details.total_count, 0);
+    assert.deepEqual(details.segment_evidence.candidates, []);
+    assert.equal(details.segment_evidence.discovery_status, query);
+    assert.equal(details.segment_evidence.returned_count, 0);
+    assert.equal(details.segment_evidence.truncated, query === 'unknown' ? null : false);
+  }
+  const denied = await tools.search_material_library.execute('search', {query: 'denied'});
+  assert.equal(denied.isError, true);
+  assert.equal(denied.details.failure.error, 'http_403');
+  const stale = await tools.search_material_library.execute('search', {query: 'new input'});
+  assert.equal(stale.isError, true);
+  assert.match(stale.details.failure.reason, /用户输入已变化/);
 });
 
 test('whole evidence references repair the observed 16.233s proposal without guessing seconds or editing original sound', async () => {
