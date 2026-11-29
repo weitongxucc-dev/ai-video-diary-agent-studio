@@ -115,7 +115,12 @@ test('an evidence cut preserves the order and revisions of the original input af
   }));
   const params = {name: '现场回顾', aspect_ratio: '9:16', cuts, duration_range_seconds: [2, 3]};
   const first = setup(request).tools.create_evidence_source_task;
-  await assert.rejects(first.execute('submit', {...params, duration_range_seconds: [1, 2.5]}), /2.7 秒/);
+  await assert.rejects(first.execute('submit', {...params, duration_range_seconds: [1, 2.5]}), error => {
+    assert.equal(error.businessFailure.submission_effect, 'not_submitted');
+    assert.match(error.businessFailure.reason, /2.7 秒/);
+    assert.match(error.businessFailure.repair_action, /缩短至少 200 毫秒/);
+    return true;
+  });
   assert.equal(posts, 0);
   await assert.rejects(first.execute('submit', params), BusinessResultUnknown);
   await assert.rejects(first.execute('reordered', {...params, cuts: [...cuts].reverse()}), /原参数/);

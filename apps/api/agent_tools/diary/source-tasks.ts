@@ -167,12 +167,6 @@ export function registerSourceTasks(pi: ToolRegistrar, {request, readActionSourc
     }, required: ['name', 'aspect_ratio', 'cuts', 'duration_range_seconds'], additionalProperties: false},
     execute: async (_id: string, params: EvidenceSelection) => {
       const original = locator();
-      if (params.duration_range_seconds) {
-        const [lower, upper] = params.duration_range_seconds;
-        const total = params.cuts.reduce((sum, cut) => sum + cut.end_ms - cut.start_ms, 0) / 1000;
-        if (total < lower || total > upper)
-          throw new Error(`所选片段合计 ${total} 秒，超出约定 ${lower}–${upper} 秒。请调整区间后再提交。`);
-      }
       const paramsKey = evidenceCutKey(params);
       let attempt = attempts.get(original.input);
       if (attempt && attempt.paramsKey !== paramsKey)
@@ -181,7 +175,21 @@ export function registerSourceTasks(pi: ToolRegistrar, {request, readActionSourc
       if (!attempt) {
         attempt = {paramsKey, payload: (async () => {
           const saved = await request(`/api/source-tasks/${original.requestId}/input`);
-          if (saved === null) return {...params, request_id: original.requestId};
+          if (saved === null) {
+            if (params.duration_range_seconds) {
+              const [lower, upper] = params.duration_range_seconds;
+              const totalMs = params.cuts.reduce((sum, cut) => sum + (cut.end_ms - cut.start_ms), 0);
+              if (totalMs < lower * 1000 || totalMs > upper * 1000) {
+                const reason = `所选片段合计 ${totalMs / 1000} 秒，超出约定 ${lower}–${upper} 秒。`;
+                const change = totalMs > upper * 1000 ? `缩短至少 ${Math.ceil(totalMs - upper * 1000)} 毫秒` :
+                  `延长至少 ${Math.ceil(lower * 1000 - totalMs)} 毫秒`;
+                throw new RequestNotSubmitted(reason, {reason, error: 'source_duration_mismatch', stage: 'source_creation',
+                  submission_effect: 'not_submitted', request_id: original.requestId,
+                  repair_action: `请在已回读的证据范围内自行调整区间，合计${change}，然后用 create_evidence_source_task 重新提交。`});
+              }
+            }
+            return {...params, request_id: original.requestId};
+          }
           const payload = saved.payload;
           if (payload.request_id !== original.requestId || !Array.isArray(payload.cuts)
               || evidenceCutKey(payload) !== paramsKey)
