@@ -2941,6 +2941,7 @@ describe("CreationTaskWorkspace", () => {
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
     const review = within(await screen.findByRole("tabpanel", { name: "成片检查" }));
     const detail = await review.findByText(/当前目标：30 秒/);
+    expect(detail).toHaveTextContent("原目标：未知");
     expect(detail).toHaveTextContent(`时间线时长：${timeline_seconds} 秒`);
     expect(detail).toHaveTextContent("成片视频时长未测量");
     if (status === "mismatch") {

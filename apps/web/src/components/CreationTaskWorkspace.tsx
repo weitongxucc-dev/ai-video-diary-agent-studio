@@ -517,7 +517,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   const durationRange = duration?.target_range_seconds;
   const durationText = (seconds: number | null | undefined) => seconds == null ? "未知" : `${Number(seconds.toFixed(3))} 秒`;
   const durationDetails = (videoSeconds: number | null) => [
-    ...(originalDuration != null ? [`原目标：${durationText(originalDuration)}`] : []),
+    `原目标：${durationText(originalDuration)}`,
     `当前目标：${durationText(duration?.target_seconds)}`,
     ...(durationRange ? [`约定范围：${durationText(durationRange[0])}–${durationText(durationRange[1])}`] : []),
     `时间线时长：${durationText(duration?.timeline_seconds)}`,
