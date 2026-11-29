@@ -227,6 +227,70 @@ test('candidate evidence reads each exact asset revision and returns a small div
   assert.equal(result.details.candidates[0].description, '已登记的有界描述');
 });
 
+test('whole evidence references repair the observed 16.233s proposal without guessing seconds or editing original sound', async () => {
+  const observed = [
+    {assetId: 'spoken-asset', segmentId: 'spoken', start: 0, end: 12, audio: true, samples: [1.8, 6, 10.2]},
+    {assetId: 'picture-asset', segmentId: 'wide', start: 12.2, end: 16.433, audio: false, samples: [12.835, 14.316, 15.798]},
+  ];
+  let frozen, posts = 0;
+  const request = async (path, init) => {
+    if (path.startsWith('/api/creation-candidates/search')) return {
+      schema: 'candidate-discovery/v1', domains: {material: {candidates: observed.map(row => ({
+        readback: {asset_id: row.assetId, version: asset.updated_at, segment_id: row.segmentId, segment_version: 1},
+        authorization: {use_state: 'available'}, details: {source: {media_type: 'video'}, match_tier: 'text'},
+      })), truncated: false}},
+    };
+    if (path.includes('/evidence')) {
+      const row = observed.find(item => path.includes(item.assetId));
+      return {asset_id: row.assetId, updated_at: asset.updated_at, audio_present: row.audio, file_name: row.assetId,
+        items: [{id: row.segmentId, segment_version: 1, start_seconds: row.start, end_seconds: row.end,
+          description: '已读片段', corrected_transcript: '', visual: {status: 'ready', summary: '', sample_times: row.samples}}]};
+    }
+    if (path.endsWith('/input'))
+      return frozen && path.includes(frozen.request_id) ? {payload: frozen} : null;
+    const payload = JSON.parse(init.body);
+    if (frozen) assert.deepEqual(payload, frozen);
+    frozen = payload;
+    if (++posts === 1) throw new TypeError('response lost after receiving proposal');
+    return {request_id: frozen.request_id, task_id: 'evidence-task'};
+  };
+  const {tools, source} = setup(request);
+  const {details} = await tools.find_evidence_cuts.execute('find', {query: '活动回顾'});
+  const [spoken, wide] = details.candidates;
+  assert.deepEqual([[spoken.start_ms, spoken.end_ms], [wide.start_ms, wide.end_ms]], [[0, 12000], [12200, 16433]]);
+  assert.deepEqual(wide.sample_times_ms, [12835, 14316, 15798]);
+  assert.ok(!('source_end_seconds' in wide));
+  const params = {name: '活动回顾', aspect_ratio: '9:16', duration_range_seconds: [10, 16],
+    delivery_intent: 'render_adopted', cuts: [
+      {evidence_ref: spoken.evidence_ref, preserve_audio: true, reason: '完整发言'},
+      {evidence_ref: wide.evidence_ref, preserve_audio: false, reason: '场地画面'},
+    ]};
+  const wrongUnits = observed.map(row => ({asset_id: row.assetId, segment_id: row.segmentId, segment_version: 1,
+    expected_asset_updated_at: asset.updated_at, start_ms: row.start, end_ms: row.end,
+    preserve_audio: row.audio, reason: '错误填写秒数'}));
+  await assert.rejects(tools.create_evidence_source_task.execute('wrong units', {...params, cuts: wrongUnits}),
+    error => error.businessFailure.submission_effect === 'not_submitted' && /整数毫秒/.test(error.message));
+  await assert.rejects(tools.create_evidence_source_task.execute('essential ending', {...params,
+    cuts: [params.cuts[0], {...params.cuts[1], lock_end: true}],
+  }), error => error.businessFailure.submission_effect === 'not_submitted' && /233 毫秒/.test(error.businessFailure.repair_action));
+  assert.equal(posts, 0);
+  await assert.rejects(tools.create_evidence_source_task.execute('create', params), BusinessResultUnknown);
+  assert.deepEqual(frozen.cuts.map(({start_ms, end_ms, minimum_end_ms, preserve_audio}) => [
+    start_ms, end_ms, minimum_end_ms, preserve_audio,
+  ]), [[0, 12000, undefined, true], [12200, 16433, 15832, false]]);
+  assert.deepEqual(frozen.cuts.map(cut => cut.asset_id), ['spoken-asset', 'picture-asset']);
+  const reopened = setup(request).tools;
+  await assert.rejects(reopened.create_evidence_source_task.execute('changed lock', {...params,
+    cuts: [params.cuts[0], {...params.cuts[1], lock_end: true}],
+  }), /持久输入/);
+  const replay = await reopened.create_evidence_source_task.execute('recover', params);
+  assert.equal(replay.details.receipt.task_id, 'evidence-task');
+  source.inputId = 'next-human-input';
+  await assert.rejects(tools.create_evidence_source_task.execute('stale ref', params), error =>
+    error.businessFailure.submission_effect === 'not_submitted' && /本轮未回读/.test(error.message));
+  assert.equal(posts, 2);
+});
+
 test('source task context keeps editor stage and projects the host execution route without inventing script or narration',async()=>{
   const paths=[];
   const requirements={task_kind:'source_video_edit',next_required_stage:'render',

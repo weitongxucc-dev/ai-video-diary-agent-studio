@@ -368,8 +368,12 @@ def _require_evidence_in_shortened_cut(asset, segment, proposed, adopted):
     speech = asset.speech_analysis
     # Keep timed evidence already inside the proposal, including any part of a
     # speech observation at the original end. Semantic selection stays with Pi.
-    drops_sample = visual is not None and visual.status == "ready" and any(
-        adopted.end_ms / 1000 <= seconds < proposed.end_ms / 1000 for seconds in visual.sample_times)
+    drops_sample = False
+    if visual is not None and visual.status == "ready":
+        visual_times = [*visual.sample_times,
+            *(seconds for fact in visual.facts for seconds in fact.get("sample_times", [])),
+            *(frame["timestamp_seconds"] for frame in visual.ocr_frames)]
+        drops_sample = any(adopted.end_ms / 1000 <= seconds < proposed.end_ms / 1000 for seconds in visual_times)
     cuts_speech = speech is not None and speech.status == "ready" and any(
         item.start_ms < proposed.end_ms and item.end_ms > adopted.end_ms
         for item in speech.observations)
