@@ -27,6 +27,7 @@ import { Tabs, TabsContent } from "./ui/tabs";
 import { Button } from "./ui/button";
 import { MediaVisibility } from "./ui/media-visibility";
 import { EditingStatusTray } from "./creation-task/EditingStatusTray";
+import { AdoptedSourceClips } from "./creation-task/AdoptedSourceClips";
 import { SourceRevisionRecovery } from "./creation-task/SourceRevisionRecovery";
 import { sameSourceRevision, type SourceRevisionRecoveryReceipt } from "@/lib/api/source-revision-recovery";
 import { TaskViewNavigation } from "./creation-task/TaskViewNavigation";
@@ -263,7 +264,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       return "past";
     const bound = current.plan.source_media;
     const recovered = next.plan.source_media;
-    if (!bound || !recovered || bound.asset_id !== receipt.asset_id || recovered.asset_id !== bound.asset_id
+    if (!bound || !recovered || "selections" in bound || "selections" in recovered
+      || bound.asset_id !== receipt.asset_id || recovered.asset_id !== bound.asset_id
       || recovered.source_ref !== bound.source_ref || recovered.source_start_seconds !== bound.source_start_seconds
       || recovered.source_end_seconds !== bound.source_end_seconds || recovered.aspect_ratio !== bound.aspect_ratio
       || recovered.preserve_audio !== bound.preserve_audio
@@ -2453,6 +2455,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         {executionError ? <TaskIssue stage={task.stage} reason={executionError.code === "device_budget_unavailable" ? "这台设备还没有完成制作资源标定，暂时不能开始制作。" : executionError.message} impact={executionError.impact} repair={executionError.repairAction} code={executionError.code}>{executionError.code === "device_budget_unavailable" ? <><Link href="/health">检查运行情况</Link><details className={styles.traceDetails}><summary>制作资源诊断</summary><p>{executionError.message}</p></details></> : null}{task.confirmed_script_id || workspace.plan.source_media ? <button className={styles.secondaryButton} disabled={busy !== null} onClick={() => void changeExecution(executionController.recheckRequirements)} type="button">{workspace.plan.source_media ? "重新核对原片制作要求" : "重新核对文案和制作要求"}</button> : null}</TaskIssue> : null}
         {!error && !executionError && task.stage_status === "failed" && activeView === task.stage && (task.stage_reason || task.stage_impact) ? <TaskIssue stage={task.stage} reason={task.stage_reason} impact={task.stage_impact} repair={task.stage_repair_action} label={`${stageLabels[activeView]}失败`} /> : null}
         {workspace.plan.source_media && task.current_timeline_version_id && task.timeline_sequence > 0 ?
+          "selections" in workspace.plan.source_media ?
+          <AdoptedSourceClips key={task.id} clips={workspace.plan.source_media.selections} /> :
           <SourceRevisionRecovery key={task.id} taskId={task.id} planId={task.plan_id}
             versionId={task.current_timeline_version_id} sequence={task.timeline_sequence} source={workspace.plan.source_media}
             memberScope={editRequestRecoveryReady ? editorMemberTaskScope : null}

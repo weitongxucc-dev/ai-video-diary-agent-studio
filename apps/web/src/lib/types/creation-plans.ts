@@ -82,7 +82,7 @@ export type CreationPlanPresenterSelection = {
     voice_version: string;
 };
 export type CreationPlanPreview = Omit<CreationPlanInput, "selected_voice"> & {
-    source_media?: SourceMediaSelection | null;
+    source_media?: SourceMedia | null;
     presenter_selection?: CreationPlanPresenterSelection | null;
     updated_at?: string | null;
     template_settings?: VideoTemplateSettings;
@@ -120,6 +120,24 @@ export type SourceMediaSelection = {
     preserve_audio: boolean;
     file_signature: { size_bytes: string; mtime_ns: string; ctime_ns: string; inode: string };
 };
+export type AdoptedSourceClip = {
+    asset_id: string;
+    file_name: string;
+    asset_updated_at: string;
+    segment_id: string;
+    segment_version: number;
+    source_start_seconds: number;
+    source_end_seconds: number;
+    preserve_audio: boolean;
+    reason: string;
+};
+
+export type SourceMedia = SourceMediaSelection | {
+    selections: AdoptedSourceClip[];
+    aspect_ratio: SourceMediaSelection["aspect_ratio"];
+    preserve_audio: boolean;
+};
+
 export type CreationPlan = CreationPlanPreview & {
     id: string;
     workspace_id: string;

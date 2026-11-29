@@ -52,7 +52,7 @@ export type SourceTaskReceipt = {
     task_id: string;
     montage_plan_id: string;
     timeline_version_id: string;
-    source_media: import('./creation-plans').SourceMediaSelection;
+    source_media: import('./creation-plans').SourceMedia;
 };
 export type CreationTaskTopicRoutePreflight = {
     provider_kind: string;

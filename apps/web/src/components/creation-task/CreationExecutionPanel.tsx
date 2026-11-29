@@ -15,7 +15,7 @@ import { executionStageLabels } from './execution-labels';
 import { CreationPlanApiError } from "@/lib/api";
 import { getCreationTaskScriptSections } from "@/lib/api/creation-tasks";
 import type { CreationTaskScriptSectionWindow } from "@/lib/types/creation-tasks";
-import type { SourceMediaSelection } from "@/lib/types/creation-plans";
+import type { SourceMedia } from "@/lib/types/creation-plans";
 import { formatSourceMediaRanges } from "./source-media-ranges";
 
 function SourceAudioInput({ input }: {
@@ -99,7 +99,7 @@ function ExecutionScriptWindow({ preview, onStale }: {
 }
 
 export function CreationExecutionPanel({ taskStage, taskReason, sourceMedia, voice, availableVoices, template, compositionDurationSeconds, preview, execution, busy, visualDecision, visualBusy = false, visualError, visualReadRequired = false, onReadVisualDecision, onAdoptVisualDecision, onCloseVisualDecision, storyboard, onRegenerateStoryboard, onReadStoryboard, compact = false, onStart, onResume, onCancel, onOpenMontage, onRefreshPreview }: {
-    sourceMedia?: SourceMediaSelection | null;
+    sourceMedia?: SourceMedia | null;
     taskReason: string | null;
     taskStage: WorkspaceState["task"]["stage"];
     voice: WorkspaceState["plan"]["selected_voice"];
@@ -211,16 +211,18 @@ export function CreationExecutionPanel({ taskStage, taskReason, sourceMedia, voi
     const resumeAction = resumable ? <Button className="modern-primary-button" disabled={busy || previewStale || !preview?.requirements.can_continue} onClick={onResume} type="button">
         {sourceMedia ? needsOutput ? "重新输出当前剪辑" : "继续原片制作" : needsOutput ? "确认以上文案和要求，仅重新输出当前剪辑" : "确认以上文案和要求，继续制作"}
     </Button> : null;
+    const mixedSourceAudio = sourceMedia && "selections" in sourceMedia && sourceMedia.preserve_audio
+        && sourceMedia.selections.some(clip => !clip.preserve_audio);
     const content = <section aria-label="连续制作" className={styles.workSection}>
     <div className={styles.operationHeading}><h2>{job ? "连续制作" : "制作要求"}</h2><span className={styles.stateBadge}>{statusText}</span></div>
     {needsOutput ? <p>{sourceMedia ? "沿用当前原片与剪辑，重新输出当前时间线。" : "沿用有效配音和故事板，重新输出当前时间线。"}</p> : null}
     {(!job || resumable || waitingForUser) && preview ? <>
-      {sourceMedia ? <p>沿用原片 {formatSourceMediaRanges(sourceMedia)}的当前剪辑。</p> : <ExecutionScriptWindow key={previewKey} preview={preview} onStale={setStalePreview}/>}
+      {sourceMedia ? <p>{"selections" in sourceMedia ? `按采用顺序制作 ${sourceMedia.selections.length} 个片段。` : `沿用原片 ${formatSourceMediaRanges(sourceMedia)}的当前剪辑。`}</p> : <ExecutionScriptWindow key={previewKey} preview={preview} onStale={setStalePreview}/>}
       {previewStale ? <p role="status">制作前览已过期，请重新核对文案和制作要求。{onRefreshPreview ? <Button variant="outline" disabled={busy} onClick={onRefreshPreview}>重新核对文案和制作要求</Button> : null}</p> : null}
       <section className={styles.executionRequirements} aria-label="这次制作要求">
         <p>画幅 {preview.requirements.aspect_ratio} · 目标时长 {preview.requirements.duration_target_seconds} 秒 · {preview.requirements.presenter_selection ? "指定单段出镜" : `露脸目标 ${preview.requirements.presenter_share_target}%`}</p>
         {!previewStale && preview.render_specification ? <RenderSpecification specification={preview.render_specification} sourceAudioInput={preview.source_audio_input} /> : null}
-        {sourceMedia ? <p>{sourceMedia.preserve_audio ? "保留原声" : "不使用原声音轨"}</p> : <p>口型：{preview.requirements.lipsync_quality === "high" ? "高精度" : "较快档"} · {preview.narration_source?.source_kind === "recorded"
+        {sourceMedia ? <p>{mixedSourceAudio ? "部分片段保留原声" : sourceMedia.preserve_audio ? "保留原声" : "不使用原声音轨"}</p> : <p>口型：{preview.requirements.lipsync_quality === "high" ? "高精度" : "较快档"} · {preview.narration_source?.source_kind === "recorded"
                 ? `配音来源：本人录音 · 已采用 · ${preview.narration_source.duration_seconds.toFixed(1)} 秒`
                 : preview.narration_source?.source_kind === "generated"
                     ? `配音来源：已生成 · ${preview.narration_source.duration_seconds.toFixed(1)} 秒`

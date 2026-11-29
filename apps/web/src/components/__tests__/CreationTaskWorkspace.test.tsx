@@ -488,6 +488,33 @@ function queueStatus(status: NonNullable<CreationExecutionStatus["job"]>["status
     status_updated_at: "2026-10-07T00:00:00Z", video_ready: false, cover_status: "pending", cover_message: null };
 }
 
+it("shows each adopted clip with its own evidence and original audio setting", async () => {
+  const task: CreationTask = { ...baseTask, stage: "montage", current_timeline_version_id: "source-version",
+    timeline_sequence: 1, confirmed_script_id: null };
+  const initial = workspace(task);
+  const clip = { asset_id: "a", file_name: "铭牌.mp4", asset_updated_at: task.updated_at, segment_id: "label",
+    segment_version: 2, source_start_seconds: 1, source_end_seconds: 3, preserve_audio: true, reason: "铭牌上的型号吻合" };
+  initial.plan.source_media = { aspect_ratio: "16:9", preserve_audio: true, selections: [
+    clip, { ...clip, asset_id: "b", file_name: "操作.mp4", segment_id: "switch", segment_version: 4,
+      source_start_seconds: 6, source_end_seconds: 9, preserve_audio: false, reason: "画面展示开关位置" },
+  ] };
+  mocks.getWorkspace.mockResolvedValue(initial);
+  renderTaskSubject(<CreationTaskWorkspace initialWorkspace={initial} initialTopics={null} initialTasks={[task]} />);
+  const summary = await screen.findByText("查看已采用的 2 个片段");
+  fireEvent.click(summary);
+  const panel = within(summary.closest("details")!);
+  const items = panel.getAllByRole("listitem");
+  expect(items[0]).toHaveTextContent("铭牌.mp4");
+  expect(items[0]).toHaveTextContent("1–3 秒 · 保留原声");
+  expect(items[1]).toHaveTextContent("操作.mp4");
+  expect(items[1]).toHaveTextContent("6–9 秒 · 不使用原声");
+  expect(items[1]).toHaveTextContent("画面展示开关位置");
+  fireEvent.click(within(items[1]).getByText("采用时的来源"));
+  expect(within(items[1]).getByText("switch")).toBeVisible();
+  expect(within(items[1]).getByText("4")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "核对原片来源" })).not.toBeInTheDocument();
+});
+
 it("opens and renders an original-media task without inventing script, narration or analyzed segment", async () => {
   const task: CreationTask = { ...baseTask, stage: "montage", stage_status: "waiting_for_user", status: "waiting_for_user",
     selected_topic_id: null, confirmed_script_id: null, narration_cache_key: null,
