@@ -1,4 +1,5 @@
 """Runtime settings and onboarding HTTP; original persistence and reload lifecycle remain host-owned."""
+from typing import Literal
 from fastapi import APIRouter
 import os
 from fastapi import HTTPException, Request
@@ -20,14 +21,15 @@ def build_runtime_settings_router(*, workspace_for, settings_for, auth_for, comp
         return RuntimeHealthResponse.model_validate(health_for()(workspace_settings_for()(workspace_id), workspace_id))
 
     @router.get('/api/setup/preflight', response_model=SetupPreflightResponse)
-    def get_setup_preflight() -> SetupPreflightResponse:
+    def get_setup_preflight(scope: Literal["workspace", "all"] = "all") -> SetupPreflightResponse:
         """Run a native setup preflight and return a stable consumable structure.
 
     Returns overall ready|blocked with per-check details including
     status, summary, impact, repair_action, and optional settings_target.
     Never leaks secrets or absolute sensitive content.
     """
-        return SetupPreflightResponse.model_validate(setup_for()(settings_for()))
+        check = storage_preflight_for() if scope == "workspace" else setup_for()
+        return SetupPreflightResponse.model_validate(check(settings_for()))
 
     @router.post('/api/onboarding/complete', response_model=OnboardingCompletionResponse)
     def complete_onboarding(request: Request) -> OnboardingCompletionResponse:
