@@ -179,12 +179,12 @@ class GoalReadinessUseCase:
         if source is None:
             return None
         actual = self.read_execution(business,goal,actor,job_id=source["job_id"])
-        duration_target = None
+        duration_requirement = None
         if goal.get("creation_adoption"):
             montage = creation_task_montage_plan_from_payload(version.snapshot["montage"])
-            duration_target = DurationRequirement.for_output(self.read_plan(task), montage).target_seconds
+            duration_requirement = DurationRequirement.for_output(self.read_plan(task), montage)
         checkpoint = owner.completed_output(observation, output, version, source, actual,
-            goal=goal, duration_target_seconds=duration_target)
+            goal=goal, duration_requirement=duration_requirement)
         if checkpoint is not None:
             checkpoint["unavailable"] = [{"scope": item["scope"], "reason": self.safe_text(item["reason"], task.workspace_id)}
                 for item in checkpoint["unavailable"]]

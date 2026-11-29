@@ -811,7 +811,7 @@ def test_consumed_input_observes_existing_job_then_resumes_without_starting_agai
 
 
 @pytest.mark.parametrize("mutation", [
-    "none", "watched_input", "older_goal_locator", "source_trimmed", "scripted_short",
+    "none", "watched_input", "older_goal_locator", "source_trimmed", "scripted_short", "agreed_range",
     "hash", "version", "missing_base_sequence", "preview", "foreign_task", "foreign_goal", "no_video", "pending", "unknown",
 ])
 def test_bounded_checkpoint_requires_same_goal_current_final_hash_and_no_pending(monkeypatch, mutation, tmp_path):
@@ -899,7 +899,7 @@ def test_bounded_checkpoint_requires_same_goal_current_final_hash_and_no_pending
     task=SimpleNamespace(workspace_id='workspace',id='task')
     version=SimpleNamespace(id='final',workspace_id='workspace',task_id='task',sequence=2,parent_version_id='base',snapshot={
         'creation_render_request_id':'render-request','render_input_timeline_version_id':'base'})
-    if mutation in {'source_trimmed', 'scripted_short'}:
+    if mutation in {'source_trimmed', 'scripted_short', 'agreed_range'}:
         from dataclasses import asdict
         from app.montage import CreationTaskMontagePlan
         version.snapshot['montage'] = asdict(CreationTaskMontagePlan(
@@ -908,10 +908,12 @@ def test_bounded_checkpoint_requires_same_goal_current_final_hash_and_no_pending
             script_title='现场', status='ready', cues=[], clips=[], duration_seconds=15.64,
             low_confidence_clip_count=0))
         goal['creation_adoption'] = {'source': {}}
-        result['media'] = {'duration_seconds': 15.633333}
+        result['media'] = {'duration_seconds': 25, 'video_duration_seconds': 15.633333, 'video_frame_rate': '30/1'}
+        agreed_range = (14, 18) if mutation == 'agreed_range' else None
         monkeypatch.setattr(main, '_goal_readiness_plan', lambda _: SimpleNamespace(
             source_media={'source_start_seconds': 0, 'source_end_seconds': 16},
-            duration_target_seconds=16))
+            duration_target_seconds=16, duration_mode='approximate' if agreed_range else 'exact',
+            duration_range_seconds=agreed_range))
     checkpoint=main._goal_readiness_use_case().output_checkpoint(goal,{'phase':'observation','status':'succeeded'},
         {'media_job':{'job_id':'observation','status':'succeeded','result':result}},task,version,None,business)
     if mutation == 'none':
@@ -924,7 +926,7 @@ def test_bounded_checkpoint_requires_same_goal_current_final_hash_and_no_pending
         assert main._goal_readiness_use_case().output_checkpoint(goal,
             {'phase': 'execution', 'status': 'succeeded'},
             {'observations': {'observations': [saved_observation]}}, task, version, None, business) is None
-    if mutation in {'none','watched_input','older_goal_locator','source_trimmed','scripted_short'}:
+    if mutation in {'none','watched_input','older_goal_locator','source_trimmed','scripted_short','agreed_range'}:
         assert checkpoint is not None
         assert checkpoint['scope']=='production_and_output_observation' and checkpoint['sha256']==output['sha256']
         assert (checkpoint['job_id'], checkpoint['observation_job_id'], checkpoint['timeline_version_id']) == (
@@ -933,6 +935,10 @@ def test_bounded_checkpoint_requires_same_goal_current_final_hash_and_no_pending
         assert checkpoint['unavailable']==result['unavailable']
         if mutation in {'source_trimmed', 'scripted_short'}:
             assert checkpoint['delivery_duration']['target_duration_seconds'] == (15.64 if mutation == 'source_trimmed' else 16)
+        if mutation == 'agreed_range':
+            duration = checkpoint['delivery_duration']
+            assert duration['target_duration_seconds'] == 16 and duration['agreed_range_seconds'] == [14, 18]
+            assert duration['actual_duration_seconds'] == 15.633333 and duration['status'] == 'matched'
     else:
         assert checkpoint is None
     expected = conversations.get_task_goal(turn['id'])

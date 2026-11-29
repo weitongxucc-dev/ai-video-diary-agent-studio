@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from fractions import Fraction
 import json
 import math
 import logging
@@ -922,7 +923,7 @@ class GoalResultProjection:
 
     @staticmethod
     def completed_output(observation, output, version, source, actual, *, goal=None,
-                         duration_target_seconds=None):
+                         duration_requirement=None):
         if (actual["job"]["status"] != "succeeded" or not actual["video_ready"]
                 or source["input_digest"] != actual["job"]["input_digest"]):
             return None
@@ -939,12 +940,17 @@ class GoalResultProjection:
             def measured(value):
                 return float(value) if type(value) in {int, float} and math.isfinite(value) and value > 0 else None
 
-            target = measured(duration_target_seconds)
-            actual_duration = measured(observation["result"].get("media", {}).get("duration_seconds"))
-            tolerance = 1 / 30  # One frame on the current 30 fps output clock.
+            media = observation["result"].get("media", {})
+            actual_duration = measured(media.get("video_duration_seconds"))
+            frame_rate = media.get("video_frame_rate")
+            target = duration_requirement.target_seconds if duration_requirement else None
+            agreed_range = duration_requirement.agreed_range if duration_requirement else None
+            assessment = duration_requirement.assess(actual_duration, frame_rate) if duration_requirement else "unknown"
+            tolerance = (float(1 / Fraction(str(frame_rate)))
+                         if assessment != "unknown" and agreed_range is None else None)
             delta = target - actual_duration if target is not None and actual_duration is not None else None
-            status = ("unverified" if delta is None else "matched" if abs(delta) <= tolerance + 1e-9
-                      else "short" if delta > 0 else "long")
+            status = ("unverified" if assessment == "unknown" else "matched" if assessment == "met"
+                      else "short" if actual_duration < (agreed_range[0] if agreed_range else target) else "long")
             repair = {
                 "unverified": "先核对原目标与当前成片的输出观察回执，取得真实视频时长；不能用时间线或配音估计值宣布完成。",
                 "short": "调用read_current_task、read_task_edit_capabilities回读当前时间线、音频和实际可用编辑能力，并核对真实素材范围；依据差额自主修订，再渲染并观察。配音结束后的画面留白不延长字幕，素材不足须说明，不能循环、补帧或擅自变速。",
@@ -953,6 +959,7 @@ class GoalResultProjection:
             }[status]
             checkpoint["delivery_duration"] = {"scope": "original_creation_delivery", "status": status,
                 "target_duration_seconds": target, "actual_duration_seconds": actual_duration,
+                "agreed_range_seconds": list(agreed_range) if agreed_range is not None else None,
                 "delta_seconds": round(delta, 6) if delta is not None else None, "tolerance_seconds": tolerance,
                 "repair_action": repair}
             if status != "matched":

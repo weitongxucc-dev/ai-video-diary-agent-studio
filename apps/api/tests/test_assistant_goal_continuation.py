@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 
 from app.assistant_goal_continuation import GoalContinuationService, GoalResultProjection
+from app.creation.duration_requirement import DurationRequirement
 from app.conversation_repository import ConversationRepository
 
 
@@ -432,21 +433,21 @@ def observed_delivery():
     """Declared observation metadata; no model, media execution or ffprobe."""
     return {"observation": {"receipt": {"job_id": "observation:one"}, "result": {
                 "measurement_scope": "actual_output_bounded_frames",
-                "media": {"duration_seconds": 25.36}, "unavailable": []}},
+                "media": {"video_duration_seconds": 25.36, "video_frame_rate": "30/1"}, "unavailable": []}},
             "output": {"sha256": "a" * 64}, "version": SimpleNamespace(id="version:one", sequence=1),
             "source": {"input_digest": "render-input"}, "actual": {
                 "job": {"id": "execution:one", "status": "succeeded", "input_digest": "render-input"},
                 "video_ready": True},
-            "goal": {"creation_adoption": {"source": {}}}, "duration_target_seconds": 30}
+            "goal": {"creation_adoption": {"source": {}}}, "duration_requirement": DurationRequirement(30)}
 
 
 @pytest.mark.parametrize("duration,status,delta", [
     (25.36, "short", 4.64), (32, "long", -2),
-    (30, "matched", 0), (30 - 1 / 30, "matched", 1 / 30),
-    (30 + 1 / 30, "matched", -1 / 30), (30 - 2 / 30, "short", 2 / 30),
+    (30, "matched", 0), (29.967, "matched", .033),
+    (30.033, "matched", -.033), (30 - 2 / 30, "short", 2 / 30),
 ])
 def test_original_creation_output_must_meet_target_on_actual_output_clock(observed_delivery, duration, status, delta):
-    observed_delivery["observation"]["result"]["media"]["duration_seconds"] = duration
+    observed_delivery["observation"]["result"]["media"]["video_duration_seconds"] = duration
     checkpoint = GoalResultProjection.completed_output(**observed_delivery)
     assert checkpoint["status"] == ("completed" if status == "matched" else "incomplete")
     assert checkpoint["sha256"] == "a" * 64 and checkpoint["job_id"] == "execution:one"
@@ -458,9 +459,9 @@ def test_original_creation_output_must_meet_target_on_actual_output_clock(observ
         assert "edit_operations" not in fact  # Availability is read from the actual capability owner.
 
 
-@pytest.mark.parametrize("media", [{}, {"duration_seconds": None}, {"duration_seconds": "30"},
-    {"duration_seconds": False}, {"duration_seconds": 0}, {"duration_seconds": -1},
-    {"duration_seconds": float("nan")}, {"duration_seconds": float("inf")}])
+@pytest.mark.parametrize("media", [{}, {"duration_seconds": 30, "video_frame_rate": "30/1"},
+    *[{"video_duration_seconds": value, "video_frame_rate": "30/1"}
+      for value in (None, "30", False, 0, -1, float("nan"), float("inf"))]])
 def test_creation_cannot_substitute_plan_or_timeline_for_unmeasured_output(observed_delivery, media):
     observed_delivery["observation"]["result"]["media"] = media
     observed_delivery["version"].snapshot = {"montage": {"duration_seconds": 30}}
@@ -473,11 +474,23 @@ def test_creation_cannot_substitute_plan_or_timeline_for_unmeasured_output(obser
 
 
 def test_creation_cannot_claim_duration_verified_without_target(observed_delivery):
-    observed_delivery["duration_target_seconds"] = None
+    observed_delivery["duration_requirement"] = None
     checkpoint = GoalResultProjection.completed_output(**observed_delivery)
     assert checkpoint["status"] == "incomplete"
     assert checkpoint["delivery_duration"]["actual_duration_seconds"] == 25.36
     assert checkpoint["delivery_duration"]["target_duration_seconds"] is None
+
+
+@pytest.mark.parametrize("duration, status", [(26, "matched"), (24.99, "short"), (33.01, "long")])
+def test_original_creation_output_uses_the_explicit_delivery_range(observed_delivery, duration, status):
+    observed_delivery["duration_requirement"] = DurationRequirement(30, "approximate", (25, 33))
+    observed_delivery["observation"]["result"]["media"]["video_duration_seconds"] = duration
+    checkpoint = GoalResultProjection.completed_output(**observed_delivery)
+    duration_fact = checkpoint["delivery_duration"]
+    assert duration_fact["status"] == status
+    assert duration_fact["agreed_range_seconds"] == [25, 33]
+    assert duration_fact["tolerance_seconds"] is None
+    assert checkpoint["status"] == ("completed" if status == "matched" else "incomplete")
 
 
 @pytest.mark.parametrize("goal", [
@@ -487,14 +500,14 @@ def test_creation_cannot_claim_duration_verified_without_target(observed_deliver
 ])
 def test_later_shortening_goal_does_not_inherit_creation_plan_duration(observed_delivery, goal):
     observed_delivery["goal"] = goal
-    observed_delivery["observation"]["result"]["media"]["duration_seconds"] = 20
+    observed_delivery["observation"]["result"]["media"]["video_duration_seconds"] = 20
     checkpoint = GoalResultProjection.completed_output(**observed_delivery)
     assert checkpoint["status"] == "completed" and "delivery_duration" not in checkpoint
 
 
 @pytest.mark.parametrize("changed", ["job_status", "video_ready", "digest"])
 def test_duration_match_cannot_replace_original_output_provenance(observed_delivery, changed):
-    observed_delivery["observation"]["result"]["media"]["duration_seconds"] = 30
+    observed_delivery["observation"]["result"]["media"]["video_duration_seconds"] = 30
     if changed == "job_status":
         observed_delivery["actual"]["job"]["status"] = "failed"
     elif changed == "video_ready":
