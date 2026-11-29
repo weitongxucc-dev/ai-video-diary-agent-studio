@@ -1919,7 +1919,10 @@ def _wrap_subtitle_text(text: str, *, max_chars: int) -> list[str]:
                 remaining.rfind("！", 0, max_chars + 1),
                 remaining.rfind(" ", 0, max_chars + 1),
             )
-            if split_at < max_chars // 2:
+            # A short prefix can precede a long English word that fits on its
+            # own line. Keep the word intact when a prior break is available.
+            cuts_word = re.fullmatch(r"[A-Za-z0-9]{2}", remaining[max_chars - 1:max_chars + 1])
+            if split_at < 0 or (split_at < max_chars // 2 and not cuts_word):
                 split_at = max_chars
             else:
                 split_at += 1

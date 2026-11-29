@@ -19,7 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageDraw
 from starlette.requests import Request
 
 import app.main as main_module
@@ -341,6 +341,20 @@ def test_subtitle_layout_wraps_to_safe_width_without_resetting_font_size():
     assert font.size == 72
     assert len(lines) > 2
     assert all(font.getbbox(line, stroke_width=3)[2] <= 880 for line in lines)
+
+
+def test_english_subtitle_wrap_preserves_words_and_explicit_lines():
+    text = "Check the electromagnetic interlock before startup.\nKeep dry."
+    # Set the actual pixel width just below the end of the long word.
+    draw = ImageDraw.Draw(Image.new("L", (1, 1)))
+    font = _subtitle_font(80)
+    box = draw.textbbox((0, 0), "Check the electromagneti", font=font, stroke_width=3)
+    safe_width = box[2] - box[0]
+    _, lines = _subtitle_font_and_lines(text, {"font_size": 80}, size=(safe_width + 200, 1920))
+    assert lines[0] == "Check the"
+    assert lines[1].startswith("electromagnetic")
+    assert lines[-1] == "Keep dry."
+    assert " ".join(lines) == text.replace("\n", " ")
 
 
 def test_subtitle_font_reports_missing_confirmed_family():

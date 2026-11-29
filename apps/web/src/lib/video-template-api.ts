@@ -27,9 +27,12 @@ async function templateRequest(path: string, input?: unknown) {
   if (!response.ok) throw new VideoTemplateRequestError(response.status,typeof value.detail === 'string' ? value.detail : '模板操作未完成，请核对版本与来源');
   return value;
 }
+export async function readVideoTemplateCatalog(): Promise<VideoTemplate[]> {
+  const catalog = await templateRequest('/api/video-templates');
+  return catalog.items;
+}
 export async function readVisualTemplates(): Promise<VideoTemplate[]> {
-  const value = await templateRequest('/api/video-templates');
-  return value.items.filter((item: VideoTemplate) => item.settings.kind === 'visual_component');
+  return (await readVideoTemplateCatalog()).filter(item => item.settings.kind === 'visual_component');
 }
 export async function readVideoTemplateVersion(id:string,version:number):Promise<VideoTemplate> {
   return templateRequest(`/api/video-templates/${encodeURIComponent(id)}?version=${version}`);
