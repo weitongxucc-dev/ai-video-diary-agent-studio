@@ -176,6 +176,20 @@ describe("DesktopVoiceRecorder", () => {
     expect(trackStop).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps the previous take available when reopening the microphone is denied", async () => {
+    const { getUserMedia } = microphone();
+    const submit = vi.fn();
+    render(<DesktopVoiceRecorder onRecorded={submit} onCancel={vi.fn()} />);
+    await beginRecording();
+    fireEvent.click(screen.getByRole("button", { name: "停止录音" }));
+    getUserMedia.mockRejectedValueOnce(new DOMException("denied", "NotAllowedError"));
+    fireEvent.click(screen.getByRole("button", { name: "重新录音" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("没有麦克风权限");
+    expect(screen.getByLabelText("试听本次录音")).toHaveAttribute("src", "blob:voice-preview");
+    fireEvent.click(screen.getByRole("button", { name: "使用录音" }));
+    await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+  });
+
   it("keeps the preview when the parent rejects the recording", async () => {
     microphone();
     render(<DesktopVoiceRecorder onRecorded={vi.fn().mockRejectedValue(new Error("任务未准备好"))} onCancel={vi.fn()} />);

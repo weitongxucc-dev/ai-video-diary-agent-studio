@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Mic, RotateCcw, Square, X } from "lucide-react";
+import type { CreationTaskRecording } from "@/lib/types";
+import { WorkspaceAudio } from "./workbench/WorkspaceMedia";
 import styles from "./DesktopVoiceRecorder.module.css";
 
 export type RecordedVoiceMetadata = {
@@ -12,6 +14,8 @@ export type RecordedVoiceMetadata = {
 
 export type DesktopVoiceRecorderProps = {
   scriptText?: string;
+  currentTake?: CreationTaskRecording;
+  timelineSeconds?: number;
   purpose?: "material-notes" | "voice-sample";
   onRecorded: (blob: Blob, metadata: RecordedVoiceMetadata) => void | Promise<void>;
   onCancel: () => void;
@@ -37,7 +41,7 @@ function recordingOptions(): MediaRecorderOptions | undefined {
   return supported ? { mimeType: supported } : undefined;
 }
 
-export function DesktopVoiceRecorder({ scriptText, purpose, onRecorded, onCancel }: DesktopVoiceRecorderProps) {
+export function DesktopVoiceRecorder({ scriptText, currentTake, timelineSeconds, purpose, onRecorded, onCancel }: DesktopVoiceRecorderProps) {
   const materialNotes = purpose === "material-notes";
   const voiceSample = purpose === "voice-sample";
   const [phase, setPhase] = useState<Phase>("idle");
@@ -128,9 +132,7 @@ export function DesktopVoiceRecorder({ scriptText, purpose, onRecorded, onCancel
 
   async function start() {
     if (phase !== "idle" && phase !== "review") return;
-    clearPreview();
     setError(null);
-    setElapsedMs(0);
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
       setError("当前环境不能使用麦克风录音。请在支持录音的浏览器或桌面版中打开。");
       return;
@@ -157,7 +159,7 @@ export function DesktopVoiceRecorder({ scriptText, purpose, onRecorded, onCancel
         releaseRecorder();
         if (mountedRef.current) {
           setError(recordingError((event as Event & { error?: Error }).error));
-          setPhase("idle");
+          setPhase(previewUrlRef.current ? "review" : "idle");
         }
       };
       recorder.onstop = () => {
@@ -168,12 +170,12 @@ export function DesktopVoiceRecorder({ scriptText, purpose, onRecorded, onCancel
         if (!mountedRef.current || request !== requestRef.current) return;
         if (!requested) {
           setError("录音意外中断，请检查麦克风后重录。");
-          setPhase("idle");
+          setPhase(previewUrlRef.current ? "review" : "idle");
           return;
         }
         if (!blob.size) {
           setError("没有录到声音，请检查麦克风后重试。");
-          setPhase("idle");
+          setPhase(previewUrlRef.current ? "review" : "idle");
           return;
         }
         const url = URL.createObjectURL(blob);
@@ -196,13 +198,15 @@ export function DesktopVoiceRecorder({ scriptText, purpose, onRecorded, onCancel
           countdownTimerRef.current = null;
           try {
             recorder.start();
+            clearPreview();
+            setElapsedMs(0);
             startedAtRef.current = Date.now();
             setPhase("recording");
             tickRef.current = setInterval(() => setElapsedMs(Date.now() - startedAtRef.current), 250);
           } catch (cause) {
             releaseRecorder();
             setError(recordingError(cause));
-            setPhase("idle");
+            setPhase(previewUrlRef.current ? "review" : "idle");
           }
         }, 1000);
       };
@@ -217,7 +221,7 @@ export function DesktopVoiceRecorder({ scriptText, purpose, onRecorded, onCancel
       if (request === requestRef.current) releaseRecorder();
       if (mountedRef.current && request === requestRef.current) {
         setError(recordingError(cause));
-        setPhase("idle");
+        setPhase(previewUrlRef.current ? "review" : "idle");
       }
     }
   }
@@ -275,11 +279,16 @@ export function DesktopVoiceRecorder({ scriptText, purpose, onRecorded, onCancel
   const busy = phase === "requesting" || phase === "countdown" || phase === "stopping" || phase === "submitting";
   return <section aria-label="电脑录音" className={styles.recorder}>
     <div className={styles.heading}><div><span className={styles.eyebrow}>本机麦克风</span><h2>{voiceSample ? "录制我的声音样本" : materialNotes ? "为已入库素材补口述说明" : "为这条视频录音"}</h2></div><button aria-label={phase === "submitted" ? "关闭录音" : "取消录音"} className={styles.iconButton} disabled={phase === "submitting"} onClick={cancel} type="button"><X size={16} /></button></div>
+    {currentTake && phase === "idle" ? <div>
+      <p className={styles.help}>已采用的旁白 · {(currentTake.duration_ms / 1000).toFixed(2)} 秒{currentTake.created_at && <> · {new Date(currentTake.created_at).toLocaleString()}</>}</p>
+      <WorkspaceAudio aria-label="试听已采用的旁白" controls preload="none" src={currentTake.audio_url} />
+    </div> : null}
+    {timelineSeconds !== undefined ? <p className={styles.help}>本片时长 {timelineSeconds.toFixed(2)} 秒。请按整片时长录制，试听后点击“使用录音”采用为旁白。</p> : null}
     {voiceSample ? <p className={styles.help}>用于可复用的声音档案。请按参考文字自然朗读，保持安静、单人说话，录制 1–120 秒。试听后再提交到本机服务；不会用作当前视频配音。</p> : null}
-    {scriptText ? <p className={styles.script}>{scriptText}</p> : <p className={styles.help}>{voiceSample ? "录完先试听，确认后提交到本机声音采样任务。" : materialNotes ? "录完先试听，再转为可编辑文字；核对后另行保存本素材说明。麦克风或转写不可用时可直接输入文字。" : "录完先试听，确认后再交给当前任务。"}</p>}
+    {scriptText ? <p className={styles.script}>{scriptText}</p> : timelineSeconds !== undefined ? null : <p className={styles.help}>{voiceSample ? "录完先试听，确认后提交到本机声音采样任务。" : materialNotes ? "录完先试听，再转为可编辑文字；核对后另行保存本素材说明。麦克风或转写不可用时可直接输入文字。" : "录完先试听，确认后再交给当前任务。"}</p>}
     {devices.length > 1 ? <div className={styles.devices} role="group" aria-label="选择麦克风"><span>录音设备</span><div><button aria-pressed={!deviceId} className={styles.deviceButton} disabled={phase === "recording" || busy || phase === "submitted"} onClick={() => setDeviceId("")} type="button">系统默认</button>{devices.map((device, index) => <button aria-pressed={deviceId === device.deviceId} className={styles.deviceButton} disabled={phase === "recording" || busy || phase === "submitted"} key={device.deviceId || index} onClick={() => setDeviceId(device.deviceId)} type="button">{device.label || `麦克风 ${index + 1}`}</button>)}</div></div> : null}
-    <div aria-live="polite" className={styles.state}>{phase === "requesting" ? "正在连接麦克风…" : phase === "countdown" ? `${countdown} 秒后开始录音` : phase === "recording" ? `正在录音 · ${Math.floor(elapsedMs / 1000)} 秒` : phase === "stopping" ? "正在整理录音…" : phase === "submitting" ? (materialNotes ? "正在转为文字，请等待结果…" : "正在保存录音，请等待结果…") : phase === "review" || phase === "submitted" ? `已录制 ${elapsedMs < 1000 ? "不足 1 秒" : `${Math.round(elapsedMs / 1000)} 秒`}` : "麦克风将在开始后启用"}</div>
-    {previewUrl ? <audio aria-label="试听本次录音" controls onError={() => setError("试听失败，请重新录音。")} preload="metadata" src={previewUrl} /> : null}
+    <div aria-live="polite" className={styles.state}>{phase === "requesting" ? "正在连接麦克风…" : phase === "countdown" ? `${countdown} 秒后开始录音` : phase === "recording" ? `正在录音 · ${Math.floor(elapsedMs / 1000)} 秒` : phase === "stopping" ? "正在整理录音…" : phase === "submitting" ? (materialNotes ? "正在转为文字，请等待结果…" : "正在保存录音，请等待结果…") : phase === "review" || phase === "submitted" ? `已录制 ${elapsedMs < 1000 ? "不足 1 秒" : `${(elapsedMs / 1000).toFixed(2)} 秒`}` : "麦克风将在开始后启用"}</div>
+    {previewUrl && (phase === "review" || phase === "submitting" || phase === "submitted") ? <audio aria-label="试听本次录音" controls onError={() => setError("试听失败，请重新录音。")} preload="metadata" src={previewUrl} /> : null}
     {voiceSample && phase === "review" && previewUrl ? <p className={styles.help}>录音暂存本页，尚未发送。<a href={previewUrl} download={`声音样本.${recording?.metadata.mimeType.includes("mp4") ? "m4a" : recording?.metadata.mimeType.includes("ogg") ? "ogg" : "webm"}`}>另存录音到电脑</a></p> : null}
     {error ? <p className={styles.error} role="alert">{error}</p> : null}
     {phase === "submitted" ? <p className={styles.notice} role="status">{voiceSample ? "声音样本已由主机接收；声音生成状态请查看采样回执。" : materialNotes ? "口述已转为文字草稿，请核对后保存本素材说明。" : "录音已交给当前任务，保存结果以任务提示为准。"}</p> : null}

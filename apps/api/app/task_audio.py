@@ -88,6 +88,21 @@ class TaskAudio:
             plan = self.repository.plan_records.read_creation_plan(conn, job.workspace_id, task.plan_id)
             return resolve_adopted_manual_source(self.repository, task, plan, actor, connection=conn)
 
+    def recording_edit_source(self, workspace_id, task_id, reference, graphs, *, actor, connection=None):
+        if reference.startswith("workspace://"):
+            from app.creation.source_task_use_case import resolve_adopted_manual_source
+            with self.repository.execution_inputs.creation_execution_read() if connection is None else nullcontext(connection) as conn:
+                task = self.repository.task_records.get_creation_task(workspace_id, task_id, connection=conn)
+                plan = self.repository.plan_records.read_creation_plan(conn, workspace_id, task.plan_id)
+                if plan.source_media and plan.source_media["source_ref"] == reference:
+                    source = resolve_adopted_manual_source(self.repository, task, plan, actor, connection=conn)
+                    if source is not None:
+                        path = source.audio(clip for graph in graphs for track in graph.tracks for clip in track.clips)
+                        if path is None:
+                            raise PermissionError("当前旁白编辑缺少原片采用区间")
+                        return path
+        return self.source(workspace_id, task_id, reference, actor=actor, connection=connection)
+
     def _render_graph_source(self, workspace_id, task_id, reference, timeline, *, actor, connection, manual_source,
                              assembly_sources=None):
         if manual_source is not None and reference == manual_source.reference:
@@ -634,9 +649,22 @@ class TaskAudio:
                 job = self.repository.job_records.get_job_run(workspace_id, record.producer_job_id, connection=connection)
                 if job.kind == TASK_MEDIA_KIND:
                     event = self.repository.execution_records.get_task_event(workspace_id, f"event_{job.id}_start", connection=connection)
-                    if CreationExecutionActor.from_event(workspace_id, event.payload) != actor:
+                    if (event.job_id != job.id or event.task_id != task_id
+                            or CreationExecutionActor.from_event(workspace_id, event.payload) != actor):
                         raise PermissionError("当前成员不能读取此音频产物")
                 pending.extend(record.input_refs)
+
+    def recording_binding(self, task):
+        """Bind a take to the confirmed script or to the original-video montage."""
+        if task.confirmed_script_id:
+            digest = self.repository.script_records.confirmed_creation_task_script_digest(
+                task.workspace_id, task.id, task.confirmed_script_id)
+            if digest:
+                return {"script_id": task.confirmed_script_id, "script_digest": digest,
+                        "montage_plan_id": task.montage_plan_id}
+        elif task.scenario == "source_video_edit" and task.montage_plan_id and task.current_timeline_version_id:
+            return {"script_id": None, "script_digest": None, "montage_plan_id": task.montage_plan_id}
+        raise ValueError("当前确认文案已变化，或没有可录旁白的原片剪辑")
 
     def recording(self, workspace_id: str, task_id: str, reference: str,
                   *, verify_digest: bool = False, actor=None, context=None) -> tuple[ArtifactRecord, int]:
@@ -651,9 +679,7 @@ class TaskAudio:
         task = self.repository.task_records.get_creation_task(workspace_id, task_id)
         saved_script_id = transform.parameters.get("script_id")
         saved_script_digest = transform.parameters.get("script_digest")
-        current_script_digest = self.repository.script_records.confirmed_creation_task_script_digest(
-            workspace_id, task_id, task.confirmed_script_id,
-        )
+        binding = self.recording_binding(task)
         saved_montage_id = transform.parameters.get("montage_plan_id")
         if (job.task_id != task_id or job.kind not in {"task_recording", TASK_MEDIA_KIND} or job.status != "succeeded"
                 or transform.transform_type != "task_recording" or transform.task_id != task_id
@@ -663,8 +689,8 @@ class TaskAudio:
                     and saved_montage_id != task.montage_plan_id)
                 or type(duration_ms) is not int or duration_ms <= 0):
             raise ValueError("电脑录音尚未完整保存")
-        if (not task.confirmed_script_id or saved_script_id != task.confirmed_script_id
-                or not current_script_digest or saved_script_digest != current_script_digest):
+        if (saved_script_id != binding["script_id"] or saved_script_digest != binding["script_digest"]
+                or (not saved_script_id and saved_montage_id != binding["montage_plan_id"])):
             raise ValueError("当前确认文案已变化，不能采用旧录音；请为当前文案重新录制")
         path = self.source(workspace_id, task_id, reference, actor=actor)
         if path.stat().st_size != record.size_bytes:

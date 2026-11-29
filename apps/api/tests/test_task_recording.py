@@ -445,27 +445,25 @@ def test_recording_rejects_wrong_version_duration_and_container(recording_task):
     assert repo.get_creation_task_montage_plan("local", task_id)["audio_timeline"] is None
 
 
-def test_recording_stays_blocked_in_scheduled_mode(recording_task, monkeypatch):
+def test_scheduled_recording_uses_device_job_before_confirm(recording_task, monkeypatch):
     repo, task_id, version_id, client = recording_task
-    saved = client.post(f"/api/creation-tasks/{task_id}/audio/recordings",
-                        files={"audio": ("voice.wav", wav_bytes(), "audio/wav")}).json()
-    preview = client.post(f"/api/creation-tasks/{task_id}/audio/preview", json={
-        "base_version_id": version_id, "action": "replace_narration",
-        "target_id": "audio-narration-main", "values": {"source_ref": saved["source_ref"]}})
-    assert preview.status_code == 200, preview.text
-    proposal_id = preview.json()["proposal"]["id"]
     monkeypatch.setattr(main_module, "creation_execution_mode", "scheduled")
-    response = client.request("POST", f"/api/creation-tasks/{task_id}/audio/recordings", files={"audio": ("scheduled.wav", wav_bytes(.8), "audio/wav")})
-    assert response.status_code == 202
-    assert repo.job_records.get_job_run("local", response.json()["job_id"]).status == "queued"
-    assert client.media_runtime.run_once()
-    assert repo.job_records.get_job_run("local", response.json()["job_id"]).status == "succeeded"
-    assert client.post(f"/api/creation-tasks/{task_id}/audio/preview", json={
+    route = f"/api/creation-tasks/{task_id}"
+    saved = client.post(route + "/audio/recordings",
+                        files={"audio": ("scheduled.wav", wav_bytes(), "audio/wav")}).json()
+    preview = client.request("POST", route + "/audio/preview", json={
         "base_version_id": version_id, "action": "replace_narration",
-        "target_id": "audio-narration-main", "values": {"source_ref": saved["source_ref"]}}).status_code == 503
-    assert client.post(f"/api/creation-tasks/{task_id}/edits/{proposal_id}/confirm",
-                       json={}).status_code == 503
+        "target_id": "audio-narration", "values": {"source_ref": saved["source_ref"]}})
+    assert preview.status_code == 202, preview.text
+    job_id = preview.json()["job_id"]
+    assert repo.job_records.get_job_run("local", job_id).status == "queued"
+    assert client.media_runtime.run_once()
+    assert repo.job_records.get_job_run("local", job_id).status == "succeeded"
+    result = repo.execution_records.get_task_event("local", f"event_{job_id}_result").payload["result"]
     assert repo.task_records.get_creation_task("local", task_id).current_timeline_version_id == version_id
+    confirmed = client.post(route + "/edits/" + result["proposal"]["id"] + "/confirm", json={})
+    assert confirmed.status_code == 200, confirmed.text
+    assert client.get(route + "/audio/recordings").json()["items"][0]["applied"]
 
 
 @pytest.mark.parametrize("change", ["track_locked", "clip_locked", "split", "moved", "same_source"])
@@ -628,7 +626,7 @@ def test_volume_edit_keeps_subtitle_track_valid(recording_task):
     shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
     reason="FFmpeg/ffprobe unavailable",
 )
-def test_browser_webm_recording_keeps_audio_container_and_reloads(recording_task, tmp_path):
+def test_browser_webm_recording_keeps_audio_container_and_reloads(recording_task, tmp_path, monkeypatch):
     _repo, task_id, _version, client = recording_task
     media = tmp_path / "microphone.webm"
     subprocess.run(["ffmpeg", "-v", "error", "-threads", "1", "-f", "lavfi", "-i",
@@ -637,6 +635,7 @@ def test_browser_webm_recording_keeps_audio_container_and_reloads(recording_task
     uploaded = client.post(f"/api/creation-tasks/{task_id}/audio/recordings",
                            files={"audio": (media.name, media.read_bytes(), "audio/webm")})
     assert uploaded.status_code == 200, uploaded.text
+    monkeypatch.setattr(main_module, "_creation_runtime", lambda: pytest.fail("playback must not acquire a device"))
     audio = client.get(uploaded.json()["audio_url"])
     assert audio.status_code == 200 and audio.headers["content-type"] == "audio/webm"
     assert audio.content == media.read_bytes()

@@ -109,19 +109,21 @@ def build_task_audio_router(*, catalog_for, submit_for, workspace_for, task_for,
             raise http_error_type_for()(status_code=exc.status_code, detail=exc.detail) from exc
         return narration_for()(task, record)
 
-    def _require_task_media_artifact(record, request):
+    def _require_task_media_artifact(record, actor):
         job = records_for().job_records.get_job_run(record.workspace_id, record.producer_job_id)
         if job.kind != media_kind_for():
             return
-        actor = actor_for()(request, record.workspace_id)
+        if job.task_id != record.task_id or job.status != 'succeeded' or not outputs_for()().published_outputs_current(job):
+            raise KeyError(record.id)
+        # Fixed ingress files use the original actor and lineage checks in TaskAudio.source.
+        if record.kind in {'audio_source', 'task_recording'}:
+            return
         runtime = runtime_for()()
         media = runtime.registrations['creation_job'].owner.task_media
         original, event = media.read(record.workspace_id, job.id)
         if actor_type_for().from_event(record.workspace_id, event) != actor or media.verify_identity(actor) != 'ready':
             raise KeyError(record.id)
-        if original.status != 'succeeded' or not outputs_for()().published_outputs_current(original):
-            raise KeyError(record.id)
-        if record.kind not in {'audio_source', 'task_recording'} and media.check(original, event, actor) != 'ready':
+        if media.check(original, event, actor) != 'ready':
             raise KeyError(record.id)
 
     @router.get('/api/creation-tasks/{task_id}/audio/artifacts/{artifact_id}')
@@ -132,8 +134,9 @@ def build_task_audio_router(*, catalog_for, submit_for, workspace_for, task_for,
             record = records_for().execution_records.get_artifact_record(workspace_id, artifact_id)
             if record.task_id != task_id:
                 raise KeyError(artifact_id)
-            _require_task_media_artifact(record, request)
-            path = audio_for()().source(workspace_id, task_id, record.logical_ref, actor=actor_for()(request, workspace_id))
+            actor = actor_for()(request, workspace_id)
+            _require_task_media_artifact(record, actor)
+            path = audio_for()().source(workspace_id, task_id, record.logical_ref, actor=actor)
         except (KeyError, ValueError, FileNotFoundError, PermissionError) as exc:
             raise http_error_type_for()(status_code=404, detail='当前任务的音频不存在') from exc
         audio_media_types = {'.wav': 'audio/wav', '.webm': 'audio/webm', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.mp4': 'audio/mp4'}
