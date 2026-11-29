@@ -21,6 +21,18 @@ def test_selection_keeps_one_cas_store_and_survives_restart(tmp_path):
         normalize_selection({"kind": "selection", "items": [item, {**item, "version": "new"}]})
 
 
+def test_same_source_supports_distinct_ranges_without_rebinding_a_range():
+    material = {"kind": "material", "label": "原片", "selection": {
+        "scope": "asset", "asset_id": "source", "expected_updated_at": "first",
+    }}
+    first = {**material, "source_window": {"start_ms": 1500, "end_ms": 2600, "preserve_audio": True}}
+    second = {**material, "source_window": {"start_ms": 250, "end_ms": 1000, "preserve_audio": True}}
+    assert normalize_selection({"kind": "selection", "items": [first, second, first]})["items"] == [first, second]
+    stale = {**second, "selection": {**material["selection"], "expected_updated_at": "next"}}
+    with pytest.raises(AssistantReferenceConflict):
+        normalize_selection({"kind": "selection", "items": [first, second, stale]})
+
+
 def test_timeline_reference_uses_actual_object_bounds_and_never_rebinds():
     task = SimpleNamespace(id="t", workspace_id="w", current_timeline_version_id="v")
     timeline = SimpleNamespace(id="v", workspace_id="w", task_id="t", snapshot={"montage": {

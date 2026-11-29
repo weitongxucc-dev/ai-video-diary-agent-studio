@@ -81,3 +81,20 @@ test('MCP failed conversation submit returns original locator and query never re
   assert.equal(f.calls.filter(c=>c.method==='POST').length,1);
   assert.equal(f.calls[0].body.expected_draft_version,2);
 });
+
+test('MCP uses the shared original cut query and cancels only its explicit job',async t=>{
+  const path = '/api/creation-tasks/task_a/media-jobs', locator = `${path}?request_id=${uuid}`;
+  const job = {job_id:'cut_job',status:'queued',operation:'ffmpeg_execution',result_kind:'media_output',
+    result_url:`${path}/cut_job`,base_version_id:'version_a',result:null};
+  const f = await fixture(t,call=>call.path===locator
+    ? {data:{request_id:uuid,items:[job],submitted_input:{base_version_id:'version_a',asset_id:'asset_a',
+      start_seconds:0,duration_seconds:1,preparation_request_id:'a'.repeat(32)}}}
+    : {data:{...job,status:'cancelled'}});
+  const listed = (await f.client.listTools()).tools;
+  assert.equal(listed.find(tool=>tool.name==='job_request').annotations.readOnlyHint,true);
+  const saved = await f.call('job_request',{task_id:'task_a',request_id:uuid});
+  assert.equal(saved.structuredContent.code,3);
+  assert.equal(saved.structuredContent.data.job_id,'cut_job');
+  assert.equal((await f.call('job_cancel',{task_id:'task_a',job_id:'cut_job'})).structuredContent.data.status,'cancelled');
+  assert.deepEqual(f.calls.map(({method,path: route})=>[method,route]),[['GET',locator],['POST',`${path}/cut_job/cancel`]]);
+});

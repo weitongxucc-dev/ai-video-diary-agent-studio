@@ -286,6 +286,18 @@ def test_stale_bound_cut_reads_only_its_verified_published_identity(tmp_path, mo
             assert output_ref not in response.text and str(tmp_path) not in response.text
 
         read(published)
+        by_request = f"/api/creation-tasks/{task_id}/media-jobs?request_id={plan.request_id}"
+        recovered = client.get(by_request)
+        assert recovered.status_code == 200, recovered.text
+        assert recovered.json() == {"request_id": plan.request_id, "next_cursor": None,
+            "items": [client.get(url).json()], "submitted_input": {
+                "base_version_id": base.id, "asset_id": asset.id, "start_seconds": .25,
+                "duration_seconds": 1., "preparation_request_id": prep_id}}
+        assert str(source) not in recovered.text and str(tmp_path) not in recovered.text
+        missing = client.get(by_request.replace(plan.request_id, "00000000-0000-4000-8000-000000000000"))
+        assert missing.status_code == 404
+        assert client.get(by_request, headers={"X-Local-Member-Token": other_token}).json() == missing.json()
+        assert client.get(by_request.replace('/task/', '/other/')).status_code == 404
         assert client.get(f"{url}/outputs/1").status_code == 409
         assert client.get(url.replace("/task/", "/other/")).status_code == 404
         assert client.get(url, headers={"X-Local-Member-Token": other_token}).status_code == 404
@@ -312,6 +324,7 @@ def test_stale_bound_cut_reads_only_its_verified_published_identity(tmp_path, mo
             read(published)
             repo.set_asset_visibility(ws, asset.id, "private")
             assert client.get(url).status_code == 404
+            assert client.get(by_request).status_code == 404
             assert client.get(f"{url}/outputs/1").status_code == 404
         assert repo.task_records.get_creation_task(ws, task_id).current_timeline_version_id == later.id
         assert repo.timeline_records.get_timeline_version(ws, child.id) == child

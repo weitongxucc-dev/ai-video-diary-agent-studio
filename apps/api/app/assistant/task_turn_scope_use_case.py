@@ -120,7 +120,8 @@ class TaskTurnScopeUseCase:
             if stage == "review" and (montage.status != "rendered" or not montage.output_path):
                 raise TaskTurnScopeRejected(status_code=409, detail="当前任务没有可查看的成片")
             refs = {f"clip:{clip.id}" for clip in montage.clips}
-            if stage in {"montage", "review"}:
+            selected_kinds = {ref.partition(":")[0] for ref in selection.selected_object_refs}
+            if stage in {"montage", "review"} or selected_kinds & {"overlay", "audio", "narration"}:
                 refs.update(f"overlay:{overlay['id']}" for overlay in montage.graphic_overlays)
                 audio = effective_audio_timeline(montage)
                 refs.update(f"audio:{track.id}" for track in audio.tracks)
@@ -129,9 +130,11 @@ class TaskTurnScopeUseCase:
                     refs.update(f"narration:{segment.id}" for segment in self.read_segments(
                         workspace_id, task.id, task.confirmed_script_id,
                     ) if segment.status == "ready")
-            else:
-                if version is None:
-                    raise TaskTurnScopeRejected(status_code=409, detail="当前任务没有可修改的字幕时间线")
+            needs_subtitles = stage == "subtitle_cover" or not selected_kinds.isdisjoint({"cue", "subtitle-track"})
+            needs_covers = stage == "subtitle_cover" or "cover" in selected_kinds
+            if (needs_subtitles or needs_covers) and version is None:
+                raise TaskTurnScopeRejected(status_code=409, detail="当前任务没有可修改的字幕时间线")
+            if needs_subtitles:
                 try:
                     current_tracks = self.read_subtitles(
                         workspace_id, task, current_version=version, montage=montage,
@@ -144,6 +147,7 @@ class TaskTurnScopeUseCase:
                     raise TaskTurnScopeRejected(status_code=409, detail="当前任务没有可修改的字幕")
                 refs.update(f"subtitle-track:{track.id}" for track in tracks)
                 refs.update(f"cue:{cue.id}" for track in tracks for cue in track.cues)
+            if needs_covers:
                 covers = self.read_covers(
                     workspace_id, task.id, timeline_version_id=version.id,
                 )

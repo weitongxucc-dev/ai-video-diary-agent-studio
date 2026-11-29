@@ -10,6 +10,7 @@ import {
 import type { SourceMediaSelection } from "@/lib/types/creation-plans";
 import { Button } from "../ui/button";
 import { errorDetails } from "./request-errors";
+import { formatSourceMediaRanges } from "./source-media-ranges";
 import styles from "./SourceRevisionRecovery.module.css";
 
 type Attempt = { planId: string; input: SourceRevisionRecoveryInput };
@@ -219,7 +220,7 @@ export function SourceRevisionRecovery({ taskId, planId, versionId, sequence, so
             {currentObservation ? <>
                 <dl className={styles.facts}>
                     <div><dt>原片素材</dt><dd>{currentObservation.name}</dd></div>
-                    <div><dt>原片区间</dt><dd>{source.source_start_seconds}–{source.source_end_seconds} 秒</dd></div>
+                    <div><dt>原片区间</dt><dd>{formatSourceMediaRanges(source)}</dd></div>
                     <div><dt>当前作品版本</dt><dd>第 {sequence} 版</dd></div>
                     <div><dt>作品绑定修订</dt><dd><time dateTime={source.asset_updated_at}>{source.asset_updated_at}</time></dd></div>
                     <div><dt>当前登记修订</dt><dd><time dateTime={currentObservation.revision}>{currentObservation.revision}</time></dd></div>

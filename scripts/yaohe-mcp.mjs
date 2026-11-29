@@ -61,6 +61,10 @@ export function createMcpServer(configPath) {
     task_id:objectId},true,(api,p)=>command(api,['execution','preview',p.task_id]));
   register('job_inspect','按原作业ID读取结果，不切换到最新作业。',{
     task_id:objectId,job_id:objectId},true,(api,p)=>command(api,['job','inspect',p.task_id,p.job_id]));
+  register('job_request','按原提交UUID读取截取作业，不安排设备执行。',{
+    task_id:objectId,request_id:requestId},true,(api,p)=>command(api,['job','request',p.task_id,p.request_id]));
+  register('job_cancel','取消明确的原媒体作业并读取取消结果。',{
+    task_id:objectId,job_id:objectId},false,(api,p)=>command(api,['job','cancel',p.task_id,p.job_id]));
 
   register('conversation_create','显式创建一个会话，不创建视频。响应丢失时不自动重发。',{
     scope_kind:z.enum(['home','material','task']),scope_id:objectId.optional(),title:z.string().max(200).optional()},false,

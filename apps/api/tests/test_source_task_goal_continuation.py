@@ -19,8 +19,10 @@ from app.assistant.task_business_adapter import TaskBusinessAdapter
 from app.assistant_goal_continuation import GoalContinuationService
 from app.conversation_repository import ConversationRepository
 from app.creation.task_authorization import TaskAuthorizationUseCase
+from app.creation.source_task_use_case import SourceTaskConflict
 from app.creation_execution import CreationExecutionActor
 from app.knowledge_files import KnowledgeSection
+from app.montage import creation_task_montage_plan_from_payload
 from app.schemas import WorkspaceAssistantPlanTurnRequest
 from app.source_repository import SourceRepository
 from app.source_types import KnowledgeItem
@@ -63,6 +65,41 @@ def goal_case(source_case):  # noqa: F811 (shared metadata-only source fixture)
 def complete(case):
     case.conversations.finish_turn(case.turn['id'], 'completed', '原片任务已保存。',
         result={'kind': 'source_task', 'receipt': case.receipt})
+
+
+def test_fixed_source_windows_commit_in_reference_order_and_replay(goal_case):
+    case = goal_case
+    member = case.actor.member_id
+    chat = case.conversations.create('local', member, 'home', 'source-windows')
+    message = '将我选中的两个区间按引用顺序接起来并保留原声。'
+    selection = {'scope': 'asset', 'asset_id': case.asset.id,
+        'expected_updated_at': case.asset.updated_at.isoformat()}
+    ranges = [(4250, 6000), (500, 1250)]
+    refs = [{'kind': 'material', 'selection': selection, 'source_window': {
+        'start_ms': left, 'end_ms': right, 'preserve_audio': True}} for left, right in ranges]
+    draft = case.conversations.save_draft(chat['id'], 'local', member, message, 0)
+    turn, _ = case.conversations.create_turn_idempotent(chat['id'], 'local', member, message, str(uuid4()),
+        draft['draft_version'], request_context={'kind': 'home', 'target_snapshot': {'selected_references': refs}})
+    command = replace(case.command, request_id=str(uuid4()), source_start_seconds=.5, source_end_seconds=6)
+    body = json.loads(json.dumps(asdict(command), default=lambda value: value.isoformat()))
+    source, guard = SourceTaskBinding(case.conversations).prepare(turn['id'], None, case.actor, command.request_id, body)
+    with pytest.raises(SourceTaskConflict, match='区间'):
+        case.use_case.create(replace(command, source_start_seconds=0), case.actor, source=source, write_guard=guard)
+    receipt = case.use_case.create(command, case.actor, source=source, write_guard=guard)
+    assert case.use_case.create(command, case.actor, source=source, write_guard=guard) == receipt
+    assert case.use_case.read(command.request_id, case.actor) == receipt
+    version = case.repo.timeline_records.get_timeline_version('local', receipt['timeline_version_id'])
+    montage = version.snapshot['montage']
+    assert montage['duration_seconds'] == 2.5
+    assert [(item['source_start_seconds'], item['source_end_seconds'], item['timeline_start_seconds'])
+        for item in montage['clips']] == [(4.25, 6, 0), (.5, 1.25, 1.75)]
+    audio = montage['audio_timeline']['tracks'][0]['clips']
+    assert [(item['source_start_ms'], item['source_end_ms'], item['timeline_start_ms'])
+        for item in audio] == [(4250, 6000, 0), (500, 1250, 1750)]
+    assert receipt['source_media']['source_windows'] == [{'start_ms': left, 'end_ms': right} for left, right in ranges]
+    edit_bounds = [case.repo.clip_sources.resolve('local', receipt['task_id'], clip, {}, user_id=member,
+        local_diagnostic=False) for clip in creation_task_montage_plan_from_payload(montage).clips]
+    assert [(item.start_seconds, item.end_seconds) for item in edit_bounds] == [(4.25, 6), (.5, 1.25)]
 
 
 def test_source_adoption_keeps_only_consumed_material_references(goal_case):

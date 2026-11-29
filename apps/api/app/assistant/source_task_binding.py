@@ -35,15 +35,18 @@ class SourceTaskBinding:
             CreationIntentUseCase.reject_discussion_only_input(message)
         except ValueError as exc:
             raise SourceTaskConflict(str(exc)) from exc
-        windows = [item for item in context.get("target_snapshot", {}).get("selected_references", [])
-                   if item.get("kind") == "material" and item.get("source_window")]
+        windows = [
+            {**item["source_window"], "asset_id": item["selection"]["asset_id"],
+             "asset_updated_at": item["selection"]["expected_updated_at"]}
+            for item in context.get("target_snapshot", {}).get("selected_references", [])
+            if item.get("kind") == "material" and item.get("source_window")
+        ]
         if len(windows) > 1:
-            raise SourceTaskConflict("请明确本次用来创建作品的一个原片区间")
-        frozen = {}
-        if windows:
-            item = windows[0]
-            frozen = {"selected_window": {**item["source_window"], "asset_id": item["selection"]["asset_id"],
-                       "asset_updated_at": item["selection"]["expected_updated_at"]}}
+            if len({(item["asset_id"], item["asset_updated_at"], item["preserve_audio"]) for item in windows}) != 1:
+                raise SourceTaskConflict("一次原片区间剪辑只能使用同一版本的原片和同一种原声设置")
+            frozen = {"selected_windows": windows}
+        else:
+            frozen = {"selected_window": windows[0]} if windows else {}
         return {**frozen, "kind": "conversation_input", "workspace_id": actor.workspace_id, "member_id": member_id,
             "conversation_id": row["conversation_id"], "turn_id": turn_id,
             "input_id": input_id, "request_id": request_id,

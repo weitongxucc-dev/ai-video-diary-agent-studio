@@ -16,6 +16,7 @@ import { CreationPlanApiError } from "@/lib/api";
 import { getCreationTaskScriptSections } from "@/lib/api/creation-tasks";
 import type { CreationTaskScriptSectionWindow } from "@/lib/types/creation-tasks";
 import type { SourceMediaSelection } from "@/lib/types/creation-plans";
+import { formatSourceMediaRanges } from "./source-media-ranges";
 
 function SourceAudioInput({ input }: {
     input: NonNullable<CreationExecutionPreview["source_audio_input"]>;
@@ -214,7 +215,7 @@ export function CreationExecutionPanel({ taskStage, taskReason, sourceMedia, voi
     <div className={styles.operationHeading}><h2>{job ? "连续制作" : "制作要求"}</h2><span className={styles.stateBadge}>{statusText}</span></div>
     {needsOutput ? <p>{sourceMedia ? "沿用当前原片与剪辑，重新输出当前时间线。" : "沿用有效配音和故事板，重新输出当前时间线。"}</p> : null}
     {(!job || resumable || waitingForUser) && preview ? <>
-      {sourceMedia ? <p>沿用原片 {sourceMedia.source_start_seconds}–{sourceMedia.source_end_seconds} 秒的当前剪辑。</p> : <ExecutionScriptWindow key={previewKey} preview={preview} onStale={setStalePreview}/>}
+      {sourceMedia ? <p>沿用原片 {formatSourceMediaRanges(sourceMedia)}的当前剪辑。</p> : <ExecutionScriptWindow key={previewKey} preview={preview} onStale={setStalePreview}/>}
       {previewStale ? <p role="status">制作前览已过期，请重新核对文案和制作要求。{onRefreshPreview ? <Button variant="outline" disabled={busy} onClick={onRefreshPreview}>重新核对文案和制作要求</Button> : null}</p> : null}
       <section className={styles.executionRequirements} aria-label="这次制作要求">
         <p>画幅 {preview.requirements.aspect_ratio} · 目标时长 {preview.requirements.duration_target_seconds} 秒 · {preview.requirements.presenter_selection ? "指定单段出镜" : `露脸目标 ${preview.requirements.presenter_share_target}%`}</p>

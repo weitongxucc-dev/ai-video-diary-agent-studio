@@ -131,6 +131,29 @@ export async function submitSourceClipCut(taskId: string, input: SourceClipCutIn
     return job;
 }
 
+export async function readSourceClipCutRequest(taskId: string, input: SourceClipCutInput, signal: AbortSignal): Promise<TaskMediaJob | null> {
+    const query = new URLSearchParams({ request_id: input.request_id });
+    let receipt: { request_id: string; items: TaskMediaJob[]; submitted_input: {
+        base_version_id: string; asset_id: string; start_seconds: number; duration_seconds: number; preparation_request_id: string | null;
+    } };
+    try {
+        receipt = await creationPlanRequest(`${taskMediaPath(taskId)}?${query}`, { signal });
+    } catch (cause) {
+        if (cause instanceof CreationPlanApiError && cause.status === 404) return null;
+        throw cause;
+    }
+    const saved = receipt?.submitted_input;
+    if (receipt?.request_id !== input.request_id || !Array.isArray(receipt.items) || receipt.items.length !== 1
+        || !saved || saved.base_version_id !== input.base_version_id || saved.asset_id !== input.asset_id
+        || saved.start_seconds !== input.start_seconds || saved.duration_seconds !== input.end_seconds - input.start_seconds
+        || saved.preparation_request_id !== input.preparation_request_id || !receipt.items[0]?.job_id) {
+        throw new Error("截取回执与原请求不一致，原截取请求已保留。");
+    }
+    const job = receipt.items[0];
+    requireSourceClipCutJob(taskId, job, input.base_version_id);
+    return job;
+}
+
 export function retryCreationTaskMediaJob(taskId: string, jobId: string): Promise<TaskMediaJob> {
     return creationPlanRequest(`${taskMediaPath(taskId, jobId)}/retry`, { method: "POST" });
 }

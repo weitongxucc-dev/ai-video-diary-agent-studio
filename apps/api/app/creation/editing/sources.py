@@ -1,6 +1,7 @@
 """Original source facts, rechecked at the repository's direct-edit commit boundary."""
 from app.audio_timeline import AudioEditRequest, apply_audio_edit, effective_audio_timeline
 from app.creation.editing.picture import EditConflict
+from app.creation.source_task_use_case import adopted_source_window
 from app.montage import creation_task_montage_plan_from_payload
 from dataclasses import asdict, replace
 from datetime import datetime
@@ -52,11 +53,12 @@ class EditClipSourceReader:
         if not eligibility.eligible:
             raise self._conflict_error(f'{eligibility.status}：{eligibility.reason}；{eligibility.repair_action}')
         start, end = source['source_start_seconds'], source['source_end_seconds']
+        bounds = adopted_source_window(source, clip['source_start_seconds'], clip['source_end_seconds'])
         if (asset.media_type != 'video'
                 or asset.duration_seconds is None or not math.isfinite(asset.duration_seconds)
                 or not 0 <= start < end <= asset.duration_seconds
                 or not all(math.isfinite(value) for value in (clip['source_start_seconds'], clip['source_end_seconds']))
-                or not start <= clip['source_start_seconds'] < clip['source_end_seconds'] <= end):
+                or bounds is None):
             raise self._conflict_error('原片资产修订或选定区间已失效')
         reference = self._asset_reference(workspace_id, asset.id, connection=connection)
         claim = connection.execute('SELECT workspace_id FROM workspace_media_references WHERE reference=?',
@@ -72,7 +74,7 @@ class EditClipSourceReader:
         if asset.updated_at.isoformat() != source['asset_updated_at']:
             raise SourceRevisionRecoveryRequired('原片素材修订已变化，请先复核原片绑定。')
         # Retained original audio must not acquire a separate picture-only speed.
-        selection = ClipSourceSelection(start, end, source['preserve_audio'], asset.id, None, reference, clip['role'])
+        selection = ClipSourceSelection(*bounds, source['preserve_audio'], asset.id, None, reference, clip['role'])
         return selection, source, asset, observed
 
     def _require_eligible_segment(self, asset, segment, workspace_id, *, automation_only):

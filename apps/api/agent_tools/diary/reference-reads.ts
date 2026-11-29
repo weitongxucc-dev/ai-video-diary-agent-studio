@@ -24,7 +24,10 @@ export function registerReferenceRead(pi:ToolRegistrar,request:BusinessRequest,r
           scope:selection.scope,assetId:selection.asset_id,segmentId:selection.segment_id,
           expectedUpdatedAt:selection.expected_updated_at,expectedSegmentUpdatedAt:selection.expected_segment_updated_at,
         }});
-        return tools.get("read_selected_material").execute(callId,{});
+        const result = await tools.get("read_selected_material").execute(callId,{});
+        if (!item.source_window || result.isError) return result;
+        const details = {...result.details, source_window: item.source_window};
+        return {content:[{type:"text",text:JSON.stringify(details)}],details};
       } else {
         const workspace=await request(`/api/creation-tasks/${encodeURIComponent(item.task_id)}`);
         if(workspace.task?.id!==item.task_id || workspace.task.current_timeline_version_id!==item.version)

@@ -88,6 +88,38 @@ class BoundMediaSubmission:
         return cls(request_id, base_version_id, asset_id, start, end, preparation_request_id)
 
 
+def _find_bound_media_submission(connection, workspace_id, task_id, request_id):
+    """Find the persisted cut submission used by both replay and original-request readback."""
+    return connection.execute(
+        "SELECT job_id, payload_json FROM task_events WHERE workspace_id=? AND task_id=? "
+        "AND event_type='task_media_submitted' AND json_extract(payload_json, '$.operation')=? "
+        "AND json_extract(payload_json, '$.arguments.edit_plan.request_id')=? "
+        "ORDER BY created_at DESC LIMIT 1",
+        (workspace_id, task_id, FFMPEG_OPERATION, request_id),
+    ).fetchone()
+
+
+def read_bound_media_submission(repository, actor, task_id, request_id):
+    with repository._connect() as connection:
+        row = _find_bound_media_submission(connection, actor.workspace_id, task_id, request_id)
+    if row is None:
+        raise KeyError(request_id)
+    event = json.loads(row["payload_json"])
+    if CreationExecutionActor.from_event(actor.workspace_id, event) != actor or event["result_kind"] != "media_output":
+        raise KeyError(request_id)
+    arguments = event["arguments"]
+    plan = arguments["edit_plan"]
+    operations = plan["operations"]
+    if len(operations) != 1 or operations[0]["operation"] != "cut":
+        raise KeyError(request_id)
+    options = operations[0]["options"]
+    return row["job_id"], {
+        "base_version_id": plan["base_version_id"], "asset_id": options["asset_id"],
+        "start_seconds": options["start"], "duration_seconds": options["duration"],
+        "preparation_request_id": arguments.get("preparation_request_id"),
+    }
+
+
 class TaskMediaSubmissionUseCase:
     def __init__(self, repository, *, task_media, task_authorizations=None):
         self.repository = repository
@@ -205,13 +237,7 @@ class TaskMediaSubmissionUseCase:
             raise TaskMediaSubmissionRejected(403, str(exc)) from exc
 
     def _recorded_cut(self, actor, task_id, command, options, connection):
-        row = connection.execute(
-            "SELECT job_id, payload_json FROM task_events WHERE workspace_id=? AND task_id=? "
-            "AND event_type='task_media_submitted' AND json_extract(payload_json, '$.operation')=? "
-            "AND json_extract(payload_json, '$.arguments.edit_plan.request_id')=? "
-            "ORDER BY created_at DESC LIMIT 1",
-            (actor.workspace_id, task_id, FFMPEG_OPERATION, command.request_id),
-        ).fetchone()
+        row = _find_bound_media_submission(connection, actor.workspace_id, task_id, command.request_id)
         if row is None:
             return None
         event = json.loads(row["payload_json"])

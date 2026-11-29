@@ -213,6 +213,15 @@ def source_task_binding_matches(conn, *, workspace_id, task_id, plan_id, member_
     return False
 
 
+def adopted_source_window(source, start, end):
+    """A clip must stay inside one adopted window, including after a split."""
+    windows = source.get("source_windows")
+    bounds = ((item["start_ms"] / 1000, item["end_ms"] / 1000) for item in windows) if windows else (
+        (source["source_start_seconds"], source["source_end_seconds"]),
+    )
+    return next(((left, right) for left, right in bounds if left <= start < end <= right), None)
+
+
 class SourceTaskUseCase:
     def __init__(self, repository, verify_identity):
         self.repository = repository
@@ -301,7 +310,7 @@ class SourceTaskUseCase:
                 or montage.get("script_id") is not None or not clips
                 or any(clip.get("asset_id") != asset.id or clip.get("source_path") != source["source_ref"]
                     or clip.get("segment_id") is not None or clip.get("person_render_id")
-                    or not start <= clip["source_start_seconds"] < clip["source_end_seconds"] <= end
+                    or adopted_source_window(source, clip["source_start_seconds"], clip["source_end_seconds"]) is None
                     for clip in clips)):
             raise SourceTaskConflict("当前作品的原片区间无法复核")
         reference = repo.workspace_media_reference_for_asset(workspace_id, asset.id, connection=conn)
@@ -434,19 +443,23 @@ class SourceTaskUseCase:
             visibility=asset.visibility, owner_user_id=asset.owner_user_id)
         if not readable:
             raise PermissionError("当前成员无权采用所选源视频")
-        window = source.get("selected_window") if source else None
-        if window and (source.get("kind") != "conversation_input" or write_guard is None
-                or window["asset_id"] != asset.id
-                or datetime.fromisoformat(window["asset_updated_at"].replace("Z", "+00:00")) != asset.updated_at
-                or window["start_ms"] / 1000 != command.source_start_seconds
-                or window["end_ms"] / 1000 != command.source_end_seconds
-                or window["preserve_audio"] != command.preserve_audio):
-            raise SourceTaskConflict("请求与当前输入已固定的原片、修订、区间或声音选择不一致")
-        eligibility = material_usage_eligibility(asset, purpose="automatic" if source is not None and not window
+        single_window = (source or {}).get("selected_window")
+        multiple_windows = (source or {}).get("selected_windows", [])
+        windows = multiple_windows or ([single_window] if single_window else [])
+        if windows:
+            if (source.get("kind") != "conversation_input" or write_guard is None
+                    or any(item["asset_id"] != asset.id
+                           or datetime.fromisoformat(item["asset_updated_at"].replace("Z", "+00:00")) != asset.updated_at
+                           or not 0 <= item["start_ms"] < item["end_ms"]
+                           or item["preserve_audio"] != command.preserve_audio for item in windows)
+                    or min(item["start_ms"] for item in windows) / 1000 != command.source_start_seconds
+                    or max(item["end_ms"] for item in windows) / 1000 != command.source_end_seconds):
+                raise SourceTaskConflict("请求与当前输入已固定的原片、修订、区间或声音选择不一致")
+        eligibility = material_usage_eligibility(asset, purpose="automatic" if source is not None and not windows
             and source.get("selected_asset_id") != asset.id else "manual",
             expected_asset_version=command.expected_asset_updated_at)
         scene_proof = None
-        if not eligibility.eligible and (source is None or window) and eligibility.status == "processing":
+        if not eligibility.eligible and (source is None or single_window) and eligibility.status == "processing":
             with self.repository._connect() as conn:
                 scene_proof = _manual_scene_proof(self.repository, conn, asset, reader,
                     start=command.source_start_seconds, end=command.source_end_seconds,
@@ -479,10 +492,24 @@ class SourceTaskUseCase:
         task_id, plan_id = f"task_source_{key}", f"plan_source_{key}"
         montage_id, version_id = f"montage_source_{key}", f"timeline_source_{key}"
         duration = command.source_end_seconds - command.source_start_seconds
+        spans = [(command.source_start_seconds, command.source_end_seconds, 0.0, duration)]
+        if multiple_windows:
+            position_ms = 0
+            spans = []
+            for item in multiple_windows:
+                start_ms, end_ms = item["start_ms"], item["end_ms"]
+                next_position_ms = position_ms + end_ms - start_ms
+                spans.append((start_ms / 1000, end_ms / 1000, position_ms / 1000, next_position_ms / 1000))
+                position_ms = next_position_ms
+            duration = position_ms / 1000
         source_media = {"asset_id": asset.id, "asset_updated_at": asset.updated_at.isoformat(),
             "source_ref": reference, "source_start_seconds": command.source_start_seconds,
             "source_end_seconds": command.source_end_seconds, "aspect_ratio": command.aspect_ratio,
             "preserve_audio": command.preserve_audio, "file_signature": signature}
+        if multiple_windows:
+            source_media["source_windows"] = [
+                {"start_ms": item["start_ms"], "end_ms": item["end_ms"]} for item in multiple_windows
+            ]
         if scene_proof is not None:
             source_media[MANUAL_SCENE_PROOF] = {
                 "request_id": request_id, "actor": actor.identity_payload(), "structural": scene_proof,
@@ -492,7 +519,8 @@ class SourceTaskUseCase:
             duration_target_seconds=duration, lipsync_quality="high", lipsync_model_id=LATENTSYNC_16_MODEL_ID,
             knowledge_references=[], source_references=[], selected_voice=None,
             pronunciation_references=[], approved_asset_count=1, approved_clip_count=0,
-            material_rule_summary="用户明确选择的原视频区间；未进行自动选片或语义分析。",
+            material_rule_summary="按用户选择的顺序采用同一原片的区间；未进行自动选片或语义分析。" if multiple_windows
+                else "用户明确选择的原视频区间；未进行自动选片或语义分析。",
             model_snapshot=[], confirmation_points=[], blockers=[], preflight_fingerprint=fingerprint,
             owner_user_id=reader, source_media=source_media,
             adoption={"kind": "delegated_system" if source is not None else "manual",
@@ -504,16 +532,18 @@ class SourceTaskUseCase:
         audio = AudioTimeline(tracks=[])
         if command.preserve_audio:
             audio = AudioTimeline(tracks=[TimelineAudioTrack(id="audio-original", name="原声", role="original",
-                clips=[TimelineAudioClip(id="audio-source", source_ref=reference, name=asset.file_name,
-                    source_start_ms=round(command.source_start_seconds * 1000),
-                    source_end_ms=round(command.source_end_seconds * 1000), timeline_start_ms=0)])])
+                clips=[TimelineAudioClip(id="audio-source" if not multiple_windows else f"audio-source-{index}",
+                    source_ref=reference, name=asset.file_name, source_start_ms=round(start * 1000),
+                    source_end_ms=round(end * 1000), timeline_start_ms=round(position * 1000))
+                    for index, (start, end, position, _) in enumerate(spans, 1)])])
         montage = CreationTaskMontagePlan(id=montage_id, workspace_id=actor.workspace_id, task_id=task_id,
             script_id=None, script_title="", status="ready", cues=[],
-            clips=[MontageClip(id="clip-source", cue_id=None, asset_id=asset.id, segment_id=None,
-                source_path=reference, source_start_seconds=command.source_start_seconds,
-                source_end_seconds=command.source_end_seconds, timeline_start_seconds=0,
-                timeline_end_seconds=duration, match_score=0, match_reasons=["用户明确选择原片区间"],
-                needs_confirmation=False, role="a_roll", manually_selected=True, fit_mode="fit")],
+            clips=[MontageClip(id="clip-source" if not multiple_windows else f"clip-source-{index}",
+                cue_id=None, asset_id=asset.id, segment_id=None, source_path=reference, source_start_seconds=start,
+                source_end_seconds=end, timeline_start_seconds=position, timeline_end_seconds=next_position,
+                match_score=0, match_reasons=["用户明确选择原片区间"],
+                needs_confirmation=False, role="a_roll", manually_selected=True, fit_mode="fit")
+                for index, (start, end, position, next_position) in enumerate(spans, 1)],
             duration_seconds=duration, low_confidence_clip_count=0, aspect_ratio=command.aspect_ratio,
             audio_timeline=with_resource_audio_tracks(audio))
         payload = creation_task_montage_plan_to_payload(montage)
