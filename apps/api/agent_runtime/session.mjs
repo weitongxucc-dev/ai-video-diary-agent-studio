@@ -14,7 +14,7 @@ const resources = dirname(fileURLToPath(import.meta.url));
  * definitions are installed only with task-bound host operations, never local defaults.
  */
 export async function openCreationSession({ modulePath, cwd, sessionDir, sessionId,
-  modelId, modelProvider, taskContext, systemPrompt, extensionPath, tools, customTools = [], extensionFactories = [], businessCall, nativeCall, nativeEnabled=false }) {
+  modelId, modelProvider, taskContext, systemPrompt, extensionPath, tools, customTools = [], extensionFactories = [], businessCall, nativeCall, instrumentRuntime, nativeEnabled=false }) {
   const packageRoot = dirname(dirname(modulePath));
   const installed = JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8"));
   if (installed.version !== PI_VERSION) {
@@ -65,6 +65,7 @@ ${nativeEnabled?'原生工具通过当前任务宿主执行。先读 open_task_w
     authPath: join(cwd, "auth.json"), modelsPath: join(cwd, "models.json"),
     allowModelNetwork: false,
   });
+  instrumentRuntime?.(modelRuntime);
   const runtimeProvider = modelProvider === "anthropic" ? "anthropic" : "ai-video-diary";
   let model = modelRuntime.getModel(runtimeProvider, modelId);
   if (!model) throw new Error("当前视频创作模型没有加载；未选择其他服务。");

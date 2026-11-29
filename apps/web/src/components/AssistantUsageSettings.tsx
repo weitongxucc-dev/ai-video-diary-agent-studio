@@ -8,6 +8,7 @@ import type { AssistantConversationScope } from "@/lib/types/assistant";
 import { useLocalMemberIdentity } from "@/hooks/useLocalMemberIdentity";
 import { AssistantTurnDiagnostics, publicExecutionText } from "./AssistantTurnExecutionRecord";
 import { useWorkspaceBoot } from "./WorkspaceBootContext";
+import { ModelUsageOverview } from "./ModelUsageOverview";
 import "./AssistantConversation.css";
 
 export function AssistantUsageSettings() {
@@ -27,6 +28,7 @@ function UsageSelection() {
   const selectId = useId();
   const [kind, setKind] = useState<AssistantConversationScope["scope_kind"]>("home");
   return <>
+    <ModelUsageOverview/>
     <label htmlFor={selectId}>对话范围 <select id={selectId} value={kind} onChange={event => setKind(event.target.value as typeof kind)}>
       <option value="home">工作区对话（含草稿）</option>
       <option value="task">作品对话</option>

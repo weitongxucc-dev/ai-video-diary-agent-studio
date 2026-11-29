@@ -2606,7 +2606,15 @@ class MaterialAssistantSelectionRequest(BaseModel):
         return self
 
 
+class AssistantSourceWindow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    start_ms: int = Field(ge=0, strict=True)
+    end_ms: int = Field(gt=0, strict=True)
+    preserve_audio: bool = Field(strict=True)
+
+
 class AssistantSavedMaterialReference(BaseModel):
+    source_window: AssistantSourceWindow | None = None
     model_config = ConfigDict(extra="forbid")
     kind: Literal["material"]
     label: str = Field(min_length=1, max_length=240)

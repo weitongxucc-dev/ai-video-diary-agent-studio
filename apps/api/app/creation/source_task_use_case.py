@@ -114,12 +114,17 @@ def resolve_adopted_manual_source(repository, task, plan, actor, *, connection=N
     if not isinstance(actor, CreationExecutionActor):
         raise PermissionError("复核未完成语义分析的原片需要原采用成员")
     reader = actor.user_id or actor.member_id
-    authority = {"kind": "manual_action", "member_id": reader}
+    plan_adoption = plan.adoption or {}
+    delegated = plan_adoption.get("kind") == "delegated_system"
+    authority = plan_adoption.get("authorization_source") if delegated else {"kind": "manual_action", "member_id": reader}
+    if delegated and (not isinstance(authority, dict) or authority.get("kind") != "conversation_input"
+            or not authority.get("selected_window") or authority.get("member_id") != reader):
+        raise PermissionError("缺少原回合已采用的原片区间")
     if (task.workspace_id != actor.workspace_id or task.plan_id != plan.id or plan.creation_task_id != task.id
             or task.owner_user_id != reader or plan.owner_user_id != reader
             or adoption.get("actor") != actor.identity_payload()
             or (plan.adoption or {}).get("authorization_source") != authority
-            or (plan.adoption or {}).get("kind") != "manual"):
+            or plan_adoption.get("kind") not in {"manual", "delegated_system"}):
         raise PermissionError("当前任务或成员与原片采用证明不一致")
     with repository._connect() if connection is None else nullcontext(connection) as conn:
         SourceTaskUseCase._member(conn, actor)
@@ -429,11 +434,19 @@ class SourceTaskUseCase:
             visibility=asset.visibility, owner_user_id=asset.owner_user_id)
         if not readable:
             raise PermissionError("当前成员无权采用所选源视频")
-        eligibility = material_usage_eligibility(asset, purpose="automatic" if source is not None
+        window = source.get("selected_window") if source else None
+        if window and (source.get("kind") != "conversation_input" or write_guard is None
+                or window["asset_id"] != asset.id
+                or datetime.fromisoformat(window["asset_updated_at"].replace("Z", "+00:00")) != asset.updated_at
+                or window["start_ms"] / 1000 != command.source_start_seconds
+                or window["end_ms"] / 1000 != command.source_end_seconds
+                or window["preserve_audio"] != command.preserve_audio):
+            raise SourceTaskConflict("请求与当前输入已固定的原片、修订、区间或声音选择不一致")
+        eligibility = material_usage_eligibility(asset, purpose="automatic" if source is not None and not window
             and source.get("selected_asset_id") != asset.id else "manual",
             expected_asset_version=command.expected_asset_updated_at)
         scene_proof = None
-        if not eligibility.eligible and source is None and eligibility.status == "processing":
+        if not eligibility.eligible and (source is None or window) and eligibility.status == "processing":
             with self.repository._connect() as conn:
                 scene_proof = _manual_scene_proof(self.repository, conn, asset, reader,
                     start=command.source_start_seconds, end=command.source_end_seconds,

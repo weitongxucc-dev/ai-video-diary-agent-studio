@@ -1,15 +1,17 @@
 import { randomUUID } from "node:crypto";
 
+import { measuredTokens, modelAttempts } from "./model-attempts.mjs";
+
 const QUEUE_STATUSES = new Set(["queued", "dequeued", "consumed", "cancelled", "pending", "running", "completed"]);
 
 /** This invocation's results only; restoring SDK history never replays receipts. */
-export function createSessionResult(sessionId, provider = null, model = null) {
+export function createSessionResult(sessionId, provider = null, model = null, publishAttempt) {
   const result = {type:"creation_session_result", protocol:1, owner:"pi-coding-agent-sdk",
     session_id:sessionId, provider, model, status:"failed", answer:"", tool_results:[],
     provider_usage:null, usage_status:"unknown", trace_events:[]};
-  const usageKeys = ["input", "output", "cacheRead", "cacheWrite", "totalTokens"];
   const usageSeen = new WeakSet();
   const invocationId = randomUUID();
+  const attempts = modelAttempts(invocationId, provider, publishAttempt);
   const eventIds = new Map();
   let traceStep = 0;
   let messageStarted = null;
@@ -41,12 +43,8 @@ export function createSessionResult(sessionId, provider = null, model = null) {
     return refs;
   }
   function recordUsage(usage) {
-    if (!usage || typeof usage !== "object") return;
-    const values = Object.fromEntries(usageKeys
-      .filter(key => Number.isInteger(usage[key]) && usage[key] >= 0)
-      .map(key => [key, usage[key]]));
-    // Pi initializes usage to zero before receipt of provider accounting.
-    if (!Object.values(values).some(value => value > 0)) return;
+    const values = measuredTokens(usage);
+    if (!values) return;
     result.provider_usage ??= {};
     for (const [key, value] of Object.entries(values)) result.provider_usage[key] =
       (result.provider_usage[key] ?? 0) + value;
@@ -65,6 +63,7 @@ export function createSessionResult(sessionId, provider = null, model = null) {
     return details;
   }
   return {
+    instrumentRuntime: attempts.instrument,
     observe(event) {
       if (!event || typeof event !== "object") return;
       const eventType = event.type;
@@ -147,6 +146,6 @@ export function createSessionResult(sessionId, provider = null, model = null) {
       }
       if (event.type === "agent_settled") result.status = "settled";
     },
-    value:()=>{ const {_cost, ...publicResult} = result; return {...publicResult, usage_details:usageDetails()}; },
+    value:()=>{ const {_cost, ...publicResult} = result; return {...publicResult, model_attempts: attempts.rows, usage_details:usageDetails()}; },
   };
 }

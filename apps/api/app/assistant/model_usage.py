@@ -1,0 +1,96 @@
+"""Public, receipt-only model accounting. Field allowlists exclude provider payloads."""
+import json
+import math
+import re
+
+TOKEN_FIELDS = ('input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens')
+STATUSES = ('succeeded', 'failed', 'interrupted', 'unknown')
+
+
+def _model(value):
+    return value if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}', value) else None
+
+
+def _natural(value):
+    return value if type(value) is int and 0 <= value <= 2**53 - 1 else None
+
+
+def _attempt_id(value):
+    return value if isinstance(value, str) and re.fullmatch(r'[0-9a-f-]{36}:[1-9][0-9]*', value) else None
+
+
+def measured_tokens(value):
+    if isinstance(value, dict):
+        counts = {key: value[key] for key in TOKEN_FIELDS if _natural(value.get(key)) is not None}
+        if any(counts.values()):
+            return counts
+    return None
+
+
+def public_attempts(raw):
+    rows = {}
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict) or not (identity := _attempt_id(item.get('id'))):
+            continue
+        cost = item.get('estimated_usd')
+        status = item.get('http_status')
+        rows[identity] = {'id': identity, 'retry_of': _attempt_id(item.get('retry_of')),
+            'connection': _model(item.get('connection')), 'provider': _model(item.get('provider')), 'model': _model(item.get('model')),
+            'response_model': _model(item.get('response_model')),
+            'status': item.get('status') if item.get('status') in STATUSES else 'unknown',
+            'provider_usage': measured_tokens(item.get('provider_usage')),
+            'estimated_usd': cost if type(cost) in (int, float) and math.isfinite(cost) and cost > 0 else None,
+            'http_status': status if type(status) is int and 100 <= status <= 599 else None,
+            **{key: _natural(item.get(key)) for key in ('started_at_ms', 'first_text_ms', 'latency_ms')}}
+    return list(rows.values())
+
+
+def report_usage(turns, scope_visible, group_by, selected, offset, limit):
+    groups, details, seen = {}, [], set()
+    count = 0
+    visible = {}
+
+    def allowed(kind, identity):
+        key = kind, identity
+        if key not in visible:
+            visible[key] = scope_visible(kind, identity)
+        return visible[key]
+
+    for turn in turns:
+        if not allowed(turn['scope_kind'], turn['scope_id']):
+            continue
+        task = turn['scope_id'] if turn['scope_kind'] == 'task' else turn['adopted_task']
+        if task and not allowed('task', task):
+            continue
+        dimensions = {'day': turn['created_at'][:10], 'task': task, 'conversation': turn['conversation_id']}
+        rows = public_attempts(json.loads(turn['attempts'] or '[]'))
+        if not rows and turn['attempts'] is None:
+            historical = measured_tokens(json.loads(turn['provider_usage'] or 'null')) if turn['usage_status'] == 'known' else None
+            rows = [{'id': None, 'provider': _model(turn['provider']), 'model': _model(turn['model']),
+                     'provider_usage': historical}]
+        for row in reversed(rows):
+            identity = row['id']
+            if identity:
+                if identity in seen:
+                    continue
+                seen.add(identity)
+            key = {**dimensions, 'provider': row['provider'], 'model': row['model'], 'connection': row.get('connection')}[group_by]
+            group = groups.setdefault(key, {'key': key, 'attempts': 0, 'measured': 0, 'succeeded': 0,
+                'latency_samples': 0, 'latency_sum_ms': 0, 'historical_turns': 0, 'tokens': {}, 'historical_tokens': {}})
+            if identity:
+                group['attempts'] += 1
+                group['measured'] += int(row['provider_usage'] is not None)
+                group['succeeded'] += int(row['status'] == 'succeeded')
+                if row['latency_ms'] is not None:
+                    group['latency_samples'] += 1
+                    group['latency_sum_ms'] += row['latency_ms']
+            else:
+                group['historical_turns'] += 1
+            totals = group['tokens'] if identity else group['historical_tokens']
+            for field, tokens in (row['provider_usage'] or {}).items():
+                totals[field] = totals.get(field, 0) + tokens
+            if selected is None or (selected or None) == key:
+                if offset <= count < offset + limit:
+                    details.append({**row, **dimensions, 'turn_id': turn['turn_id'], 'sequence': turn['sequence']})
+                count += 1
+    return {'groups': list(groups.values()), 'details': details, 'count': count}

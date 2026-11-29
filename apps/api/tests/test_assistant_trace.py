@@ -322,3 +322,53 @@ def test_sdk_usage_receipt_survives_business_projection_success_and_failure():
         read_sdk_result(json.dumps({**result, 'status': 'failed', 'answer': '', 'failure': 'synthetic error'}))
     assert caught.value.runtime_receipt['usage_details'] == receipt['usage_details']
     assert caught.value.runtime_receipt['provider_usage'] == {'input': 2, 'output': 1}
+
+
+def test_usage_report_scopes_replay_historical_and_partial_usage(tmp_path):
+    from app.assistant.model_usage import report_usage
+    repo = ConversationRepository(tmp_path/'report.sqlite')
+    identity = 'e3a3e884-638c-43ec-bb48-582076b64495:1'
+    attempt = {'id': identity, 'model': 'observed', 'provider':'deepseek', 'status':'interrupted',
+               'latency_ms':14, 'provider_usage':{'input':3,'output':1,'cacheRead':2,'totalTokens':6}}
+    def save(member, kind, scope, result):
+        chat = repo.create('w', member, kind, scope)
+        draft = repo.save_draft(chat['id'], 'w', member, 'private message', 0)
+        turn, _ = repo.create_turn_idempotent(chat['id'],'w',member,'private message',chat['id'],draft['draft_version'])
+        repo.finish_turn(turn['id'],'completed',result=result)
+    save('m','task','visible',{'model_attempts':[attempt,attempt], 'usage_status':'known','provider_usage':{'totalTokens':6}})
+    save('m','home','home',{'model':'observed','usage_status':'known','provider_usage':{'totalTokens':22}})
+    save('m','task','revoked',{'usage_status':'known','provider_usage':{'totalTokens':100}})
+    save('other','home','home',{'usage_status':'known','provider_usage':{'totalTokens':200}})
+    rows = repo.usage_turns('w','m','2000','2100')
+    report = report_usage(rows, lambda _, scope: scope!='revoked', 'model', 'observed', 0, 1)
+    group, = report['groups']
+    assert (group['attempts'],group['succeeded'],group['measured'],group['latency_samples'])==(1,0,1,1)
+    assert group['tokens']['totalTokens']==6 and group['historical_tokens']['totalTokens']==22
+    assert report['count']==2 and len(report['details'])==1 and 'private message' not in str(report)
+
+
+def test_stopped_turn_preserves_scoped_attempt_through_late_receipt(tmp_path):
+    import json
+    from app.conversation_repository import ConversationRepository
+
+    repo = ConversationRepository(tmp_path / 'usage.sqlite')
+    chat = repo.create('workspace', 'member', 'home', 'home')
+    draft = repo.save_draft(chat['id'], 'workspace', 'member', 'consult', 0)
+    turn, _ = repo.create_turn_idempotent(chat['id'], 'workspace', 'member', 'consult',
+                                          chat['id'], draft['draft_version'])
+    receipt = {'id': 'e3a3e884-638c-43ec-bb48-582076b64495:1', 'status': 'unknown'}
+    def store(member, row):
+        repo.record_model_attempt('workspace', member, chat['id'], turn['id'], row)
+    store('member', receipt)
+    repo.finish_turn(turn['id'], 'stopped', result={'reason': 'user_stop'})
+    final = {**receipt, 'status': 'interrupted', 'http_status': 200}
+    store('member', final)
+    store('member', final)
+    store('another-member', {**final, 'status': 'succeeded'})
+    saved = repo.get_turn(turn['id'])
+    assert saved['status'] == 'stopped'
+    result = json.loads(saved['result_json'])
+    assert result['reason'] == 'user_stop'
+    row, = result['model_attempts']
+    assert (row['id'], row['status'], row['http_status'], row['provider_usage']) == (
+        receipt['id'], 'interrupted', 200, None)

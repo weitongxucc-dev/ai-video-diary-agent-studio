@@ -55,11 +55,11 @@ def pi_runtime_checks() -> list[dict]:
     return runtime_checks(_extension_path(), _pi_executable)
 
 def _run_pi_streaming(cmd: list[str], *, message: str, env: dict[str, str], cwd: Path,
-    timeout_seconds: int, on_event, turn_id: str | None = None, keep_turn_control: bool = False, input_handler=None, business_handler=None, native_handler=None, source_binding=None,
+    timeout_seconds: int, on_event, turn_id: str | None = None, keep_turn_control: bool = False, input_handler=None, business_handler=None, native_handler=None, source_binding=None, attempt_sink=None,
 ) -> subprocess.CompletedProcess[str]:
     return run_pi_streaming(cmd, message=message, env=env, cwd=cwd, timeout_seconds=timeout_seconds,
         on_event=on_event, turn_id=turn_id, keep_turn_control=keep_turn_control, control=_turn_control,
-        terminate=_terminate_process_group, projector_factory=_PiStreamProjector, business_event_lines=_business_event_lines, input_handler=input_handler, business_handler=business_handler,native_handler=native_handler,source_binding=source_binding)
+        terminate=_terminate_process_group, projector_factory=_PiStreamProjector, business_event_lines=_business_event_lines, input_handler=input_handler, business_handler=business_handler,native_handler=native_handler,source_binding=source_binding,attempt_sink=attempt_sink)
 
 def _read_task_before_pi(extension: Path, env: dict[str, str], cwd: Path, *, business_handler=None, source_binding=None) -> dict:
     return read_task_before_pi(extension, env, cwd, run_process=_run_pi_streaming,
@@ -240,9 +240,17 @@ def _run_turn(
     input_handler=None,
     business_handler=None, native_handler=None, source_binding=None,
 ) -> tuple[str, dict | None]:
+    from functools import partial
+    from app.conversation_repository import ConversationRepository
+    process = _run_pi_streaming
+    if turn_id and caller_user_id and session_key and session_key.startswith("conversation:"):
+        owner = ConversationRepository(settings.database_path, initialize=False)
+        sink = partial(owner.record_model_attempt, workspace_id, caller_user_id,
+                       session_key.removeprefix("conversation:"), turn_id)
+        process = partial(process, attempt_sink=sink)
     return run_turn(settings, check_runtime=pi_runtime_checks, find_pi=_pi_executable,
         extension=_extension_path(), configure_model=_configured_model, agent_root=_agent_root,
-        read_task=_read_task_before_pi, read_memory=_read_memory_before_pi, run_process=_run_pi_streaming,
+        read_task=_read_task_before_pi, read_memory=_read_memory_before_pi, run_process=process,
         record_service=_record_service, parse_result=read_sdk_result, classify_output=_classify_output,
         sessions=_session_control, control=_turn_control,
         workspace_id=workspace_id, task_id=task_id, message=message, stage=stage, selected_refs=selected_refs,

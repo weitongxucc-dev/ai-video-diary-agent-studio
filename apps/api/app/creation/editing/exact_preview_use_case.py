@@ -698,7 +698,6 @@ class ExactPreviewUseCase:
                 values = payload.action_values()
                 values.pop('operation_type')
                 if (source is None or not source.get('request_id') or not source.get('expected_timeline_version_id')
-                        or source.get('assistant_turn_id')
                         or any(values.get(key) is None for key in EXACT_EDIT_FIELDS[payload.operation_type])):
                     raise EditPreviewRejected(422, '请明确填写首条字幕，并绑定当前版本和保存请求')
                 command = metadata_edit_command(task, identity, payload.operation_type,

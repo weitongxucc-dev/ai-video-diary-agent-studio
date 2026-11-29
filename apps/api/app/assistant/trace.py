@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from app.assistant.model_usage import public_attempts
+
 import hashlib
 import math
 import re
@@ -125,6 +127,8 @@ def runtime_receipt_fields(value: object) -> dict:
     for key in ('provider', 'model'):
         if not _identity(fields.get(key)):
             fields.pop(key, None)
+    if 'model_attempts' in value:
+        fields['model_attempts'] = public_attempts(value['model_attempts'])
     if 'usage_details' in fields:
         fields['usage_details'] = project_usage_details(fields)
     return fields
@@ -133,7 +137,13 @@ def runtime_receipt_fields(value: object) -> dict:
 def append_runtime_receipt(first: dict, following: dict) -> dict:
     if first.get('session_id') and following.get('session_id') and first['session_id'] != following['session_id']:
         return {**first, 'provider_usage': None, 'usage_status': 'unknown', 'usage_details': None}
+    saved = {row['id']: row for row in first.get('model_attempts', [])}
+    incoming = following.get('model_attempts', [])
+    if incoming and all(saved.get(row['id']) == row for row in incoming):
+        return first
     merged = {**first, **following}
+    if 'model_attempts' in merged:
+        merged['model_attempts'] = public_attempts(first.get('model_attempts', []) + following.get('model_attempts', []))
     left, right = first.get('provider_usage'), following.get('provider_usage')
     status = first.get('usage_status')
     if status in {'known', 'estimated'} and status == following.get('usage_status') and left and right:
@@ -436,5 +446,6 @@ def project_turn_trace(turn: dict, *, before: int | None = None, limit: int = 20
         'duration_ms': runtime_duration,
         'failure_class': runtime_failure,
         'retry_count': retries,
+        'model_attempts': public_attempts(result.get('model_attempts')),
         'usage_ledger': turn.get('usage_ledger') if isinstance(turn.get('usage_ledger'), dict) else None,
     }

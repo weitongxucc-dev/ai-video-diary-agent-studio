@@ -166,3 +166,30 @@ test("Anthropic Messages stream events use the same redacted usage receipt", () 
   assert.equal(value.usage_details.latency_ms, 325);
   assert.equal(value.usage_details.estimated_cost, null);
 });
+
+test("SDK transport retries, interrupted 200 streams and unknown billing remain distinct", async () => {
+  const result = createSessionResult("invocation", "deepseek", "requested");
+  const model = {id:"requested",api:"openai-completions",baseUrl:"https://example.test/v1"};
+  let finish;
+  const done = new Promise(resolve => {finish = resolve;});
+  let request;
+  const runtime = {streamSimple(_model, _context, options) { request = options; return {result:()=>done}; }};
+  result.instrumentRuntime(runtime);
+  let calls = 0;
+  runtime.streamSimple(model, {}, {fetch: async ()=>new Response(null,{status:++calls === 1 ? 429 : 200})});
+  await request.fetch("https://example.test/v1/chat/completions");
+  await request.fetch("https://example.test/v1/chat/completions");
+  await request.onProviderStreamEvent({model:"declared", choices:[{delta:{content:"private response"}}]},model);
+  finish({stopReason:"error",usage:{input:4,output:1,cacheRead:2,totalTokens:7}});
+  await done;
+  const rows = result.value().model_attempts;
+  assert.equal(rows.length,2);
+  assert.equal(rows[0].status,"failed");
+  assert.equal(rows[0].provider_usage,null);
+  assert.equal(rows[1].retry_of,rows[0].id);
+  assert.equal(rows[1].status,"interrupted");
+  assert.equal(rows[1].response_model,"declared");
+  assert.equal(rows[1].provider_usage.totalTokens,7);
+  assert.deepEqual(result.value().model_attempts,rows);
+  assert.doesNotMatch(JSON.stringify(rows), /private response|example.test/);
+});

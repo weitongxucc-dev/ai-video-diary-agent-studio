@@ -195,3 +195,21 @@ def test_manual_adoption_does_not_bypass_current_source_constraints(analysed_sou
         case.create(command, actor, source=source)
     with repo._connect() as conn:
         assert conn.execute("SELECT count(*) FROM creation_tasks").fetchone()[0] == 0
+
+
+def test_consumed_source_window_cannot_change_sound_range_or_revision(analysed_source):
+    repo, path, actor, case, command = analysed_source
+    source = {'kind':'conversation_input', 'member_id':actor.member_id,
+        'selected_window':{'asset_id':command.asset_id,'asset_updated_at':command.expected_asset_updated_at.isoformat(),
+            'start_ms':250,'end_ms':2500,'preserve_audio':True}}
+    for changed in (replace(command, source_start_seconds=0), replace(command, preserve_audio=False),
+                    replace(command, expected_asset_updated_at=command.expected_asset_updated_at + timedelta(seconds=1))):
+        with pytest.raises(SourceTaskConflict):
+            case.create(changed, actor, source=source, write_guard=lambda conn: None)
+    with pytest.raises(SourceTaskConflict):
+        case.create(command, actor, source=source)
+    receipt = case.create(command, actor, source=source, write_guard=lambda conn: None)
+    task = repo.task_records.get_creation_task('local',receipt['task_id'])
+    plan = repo.plan_records.get_creation_plan('local',task.plan_id)
+    assert plan.adoption['kind']=='delegated_system'
+    assert resolve_adopted_manual_source(repo,task,plan,actor).path==path

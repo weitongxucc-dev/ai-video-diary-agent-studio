@@ -104,7 +104,7 @@ class _PhaseDeadlines:
 def run_pi_streaming(
     cmd: list[str], *, message: str, env: dict[str, str], cwd: Path,
     timeout_seconds: int, on_event, control: TurnControl, terminate, projector_factory, business_event_lines, turn_id: str | None = None, keep_turn_control: bool = False, input_handler=None,
-    business_handler=None, native_handler=None, source_binding=None,
+    business_handler=None, native_handler=None, source_binding=None, attempt_sink=None,
 ) -> subprocess.CompletedProcess[str]:
     business_bridge=business_handler is not None
     if native_handler is not None:
@@ -249,8 +249,12 @@ def run_pi_streaming(
 
     def consume(line: str, *, cancelling: bool = False) -> None:
         nonlocal current_binding
-        output_lines.append(line)
         event = decode(line)
+        if event is not None and event.get("type") == "diary_model_attempt":
+            if attempt_sink is not None:
+                attempt_sink(event.get("attempt"))
+            return
+        output_lines.append(line)
         if event is None:
             return
         kind = event.get("type")
