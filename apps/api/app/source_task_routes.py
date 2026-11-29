@@ -35,6 +35,7 @@ class EvidenceCutRequest(BaseModel):
     end_ms: int = Field(gt=0, strict=True)
     preserve_audio: bool = Field(strict=True)
     reason: str = Field(min_length=1, max_length=500)
+    minimum_end_ms: int | None = Field(default=None, gt=0, strict=True)
 
 
 class EvidenceSourceTaskRequest(BaseModel):

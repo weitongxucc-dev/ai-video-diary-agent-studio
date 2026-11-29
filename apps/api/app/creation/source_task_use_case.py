@@ -4,6 +4,8 @@ from __future__ import annotations
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
+from fractions import Fraction
+from functools import cached_property
 import hashlib
 import json
 import math
@@ -48,6 +50,15 @@ class EvidenceCut:
     end_ms: int
     preserve_audio: bool
     reason: str
+    minimum_end_ms: int | None = None
+
+    def __post_init__(self):
+        if self.minimum_end_ms is None:
+            return
+        if self.preserve_audio:
+            raise ValueError("保留原声的镜头不能授权自动缩短")
+        if not self.start_ms + 34 <= self.minimum_end_ms <= self.end_ms:
+            raise ValueError("可缩短的镜头至少保留一帧，且最早结束点必须在原建议内")
 
 
 @dataclass(frozen=True)
@@ -59,11 +70,33 @@ class EvidenceSourceTaskCommand:
     duration_range_seconds: tuple[float, float] | None = None
 
     def __post_init__(self):
-        if self.duration_range_seconds is not None:
-            lower, _ = self.duration_range_seconds
-            agreement = DurationRequirement(lower, "approximate", self.duration_range_seconds)
-            total = sum(cut.end_ms - cut.start_ms for cut in self.cuts) / 1000
-            agreement.require(total, 30, source="所选片段合计")
+        # Resolve the proposal before the route freezes the consumed input.
+        _ = self.adopted_cuts
+
+    @cached_property
+    def adopted_cuts(self):
+        if self.duration_range_seconds is None:
+            return self.cuts
+        lower, upper = self.duration_range_seconds
+        agreement = DurationRequirement(lower, "approximate", self.duration_range_seconds)
+        proposed_ms = sum(cut.end_ms - cut.start_ms for cut in self.cuts)
+        excess_ms = proposed_ms - int(Fraction(str(upper)) * 1000)
+        if excess_ms <= 0:
+            agreement.require(proposed_ms / 1000, 30, source="所选片段合计")
+            return self.cuts
+        adopted = list(self.cuts)
+        for index in reversed(range(len(adopted))):
+            cut = adopted[index]
+            if cut.minimum_end_ms is not None:
+                shortened_ms = min(excess_ms, cut.end_ms - cut.minimum_end_ms)
+                adopted[index] = replace(cut, end_ms=cut.end_ms - shortened_ms)
+                excess_ms -= shortened_ms
+            if excess_ms == 0:
+                break
+        if excess_ms:
+            agreement.require(proposed_ms / 1000, 30, source="所选片段合计")
+        agreement.require(sum(cut.end_ms - cut.start_ms for cut in adopted) / 1000, 30, source="缩短后片段合计")
+        return tuple(adopted)
 
 
 @dataclass(frozen=True)
@@ -320,6 +353,22 @@ def resolve_evidence_source(repository, workspace_id, reader, source, *, connect
     if "file_signature" in source and (ref != source["source_ref"] or signature != source["file_signature"]):
         raise SourceTaskConflict("已采用的原片文件或登记已变化")
     return asset, segment, ref, path, signature
+
+
+def _require_evidence_in_shortened_cut(asset, segment, proposed, adopted):
+    if proposed.end_ms == adopted.end_ms:
+        return
+    visual = segment.understanding
+    speech = asset.speech_analysis
+    # Keep timed evidence already inside the proposal, including any part of a
+    # speech observation at the original end. Semantic selection stays with Pi.
+    drops_sample = visual is not None and visual.status == "ready" and any(
+        adopted.end_ms / 1000 <= seconds < proposed.end_ms / 1000 for seconds in visual.sample_times)
+    cuts_speech = speech is not None and speech.status == "ready" and any(
+        item.start_ms < proposed.end_ms and item.end_ms > adopted.end_ms
+        for item in speech.observations)
+    if drops_sample or cuts_speech:
+        raise SourceTaskConflict("自动缩短会移除原建议内的画面或语音证据，未采用区间")
 
 
 class SourceTaskUseCase:
@@ -687,7 +736,8 @@ class SourceTaskUseCase:
             raise SourceTaskConflict("自主选片需要本轮原始委托，且不能覆盖用户已固定的原片选择")
         request_id = str(UUID(command.request_id))
         inputs = {"request_id": request_id, "name": command.name, "aspect_ratio": command.aspect_ratio,
-            "cuts": [{**asdict(cut), "expected_asset_updated_at": cut.expected_asset_updated_at.isoformat()}
+            "cuts": [{**{key: value for key, value in asdict(cut).items() if value is not None},
+                      "expected_asset_updated_at": cut.expected_asset_updated_at.isoformat()}
                      for cut in command.cuts]}
         if command.duration_range_seconds is not None:
             inputs["duration_range_seconds"] = list(command.duration_range_seconds)
@@ -704,21 +754,27 @@ class SourceTaskUseCase:
                 or any(not 0 <= cut.start_ms < cut.end_ms or not cut.reason.strip() for cut in command.cuts)):
             raise ValueError("自主选片需要每个镜头的有效区间和依据")
         reader = actor.user_id or actor.member_id
-        bindings = []
+        bindings, adjusted = [], []
         with self.repository._connect() as conn:
             conn.execute("BEGIN")
             previous = self._receipt(conn, request_id, actor)
             if previous is not None:
                 return replay(previous)
             self._member(conn, actor)
-            for index, cut in enumerate(command.cuts, 1):
+            for index, (proposed, cut) in enumerate(zip(command.cuts, command.adopted_cuts, strict=True), 1):
                 binding = {"source_adoption_id": f"adoption-{index}",
                     "asset_id": cut.asset_id, "asset_updated_at": cut.expected_asset_updated_at.isoformat(),
                     "segment_id": cut.segment_id, "segment_version": cut.segment_version,
-                    "source_start_seconds": cut.start_ms / 1000, "source_end_seconds": cut.end_ms / 1000,
+                    "source_start_seconds": cut.start_ms / 1000, "source_end_seconds": proposed.end_ms / 1000,
                     "preserve_audio": cut.preserve_audio, "reason": cut.reason.strip()}
                 asset, segment, ref, _, signature = resolve_evidence_source(
                     self.repository, actor.workspace_id, reader, binding, connection=conn)
+                if proposed.end_ms != cut.end_ms:
+                    _require_evidence_in_shortened_cut(asset, segment, proposed, cut)
+                    binding["source_end_seconds"] = cut.end_ms / 1000
+                    adjusted.append({"source_adoption_id": binding["source_adoption_id"],
+                        "source_start_ms": cut.start_ms, "proposed_end_ms": proposed.end_ms,
+                        "minimum_end_ms": proposed.minimum_end_ms, "adopted_end_ms": cut.end_ms})
                 start, end = binding["source_start_seconds"], binding["source_end_seconds"]
                 visual = segment.understanding
                 channels = [kind for kind, has_evidence in (
@@ -749,7 +805,7 @@ class SourceTaskUseCase:
         task_id, plan_id = f"task_source_{key}", f"plan_source_{key}"
         montage_id, version_id = f"montage_source_{key}", f"timeline_source_{key}"
         clips, original, position = [], [], 0
-        for index, (cut, binding) in enumerate(zip(command.cuts, bindings), 1):
+        for index, (cut, binding) in enumerate(zip(command.adopted_cuts, bindings, strict=True), 1):
             end = position + cut.end_ms - cut.start_ms
             clips.append(MontageClip(id=f"clip-source-{index}", cue_id=None, asset_id=cut.asset_id,
                 segment_id=cut.segment_id, source_path=binding["source_ref"],
@@ -764,6 +820,12 @@ class SourceTaskUseCase:
                     timeline_start_ms=position))
             position = end
         source_media = {"selections": bindings, "preserve_audio": bool(original), "aspect_ratio": command.aspect_ratio}
+        if adjusted:
+            proposed_ms = sum(cut.end_ms - cut.start_ms for cut in command.cuts)
+            source_media["duration_adjustment"] = {
+                "proposed_ms": proposed_ms, "adopted_ms": position, "shortened_ms": proposed_ms - position,
+                "adjusted_cuts": adjusted,
+            }
         plan = CreationPlan(id=plan_id, workspace_id=actor.workspace_id, goal=command.name.strip(),
             name=command.name.strip(), target_count=1, language="zh-CN", aspect_ratio=command.aspect_ratio,
             duration_target_seconds=position / 1000,

@@ -133,6 +133,60 @@ test('an evidence cut preserves the order and revisions of the original input af
   assert.deepEqual(frozen.cuts, cuts);
 });
 
+test('overlong evidence can mark its own silent tail on the same request and replay the original proposal', async () => {
+  const cuts = [
+    {asset_id: 'main', expected_asset_updated_at: asset.updated_at, segment_id: 'spoken', segment_version: 2,
+      start_ms: 0, end_ms: 8000, preserve_audio: true, reason: '保留完整介绍'},
+    {asset_id: 'room', expected_asset_updated_at: asset.updated_at, segment_id: 'wide', segment_version: 3,
+      start_ms: 500, end_ms: 8733, preserve_audio: false, reason: '场地总览'},
+  ];
+  const proposed = {name: '场地短片', aspect_ratio: '16:9', duration_range_seconds: [10, 16], cuts};
+  let frozen, receipt, posts = 0, rejectedId;
+  const request = async (path, init) => {
+    if (path.endsWith('/input')) return frozen ? {payload: frozen} : null;
+    if (!init) {
+      assert.equal(path, `/api/source-tasks/${rejectedId}`);
+      return receipt;
+    }
+    const body = JSON.parse(init.body);
+    assert.equal(body.request_id, rejectedId);
+    if (frozen) assert.deepEqual(body, frozen);
+    frozen = body;
+    receipt = {request_id: body.request_id, task_id: 'evidence-task', source_media: {
+      duration_adjustment: {proposed_ms: 16233, adopted_ms: 16000, shortened_ms: 233},
+    }};
+    if (++posts === 1) throw new TypeError('lost response after commit');
+    return receipt;
+  };
+  const {tools} = setup(request);
+  await assert.rejects(tools.create_evidence_source_task.execute('proposal', proposed), error => {
+    assert.equal(error.businessFailure.submission_effect, 'not_submitted');
+    assert.match(error.businessFailure.repair_action, /缩短至少 233 毫秒.*minimum_end_ms/);
+    rejectedId = error.businessFailure.request_id;
+    return true;
+  });
+  await assert.rejects(tools.create_evidence_source_task.execute('spoken-tail', {...proposed,
+    cuts: [{...cuts[0], minimum_end_ms: 7700}, cuts[1]],
+  }), /只能用于静音镜头/);
+  await assert.rejects(tools.create_evidence_source_task.execute('too-little', {...proposed,
+    cuts: [cuts[0], {...cuts[1], minimum_end_ms: 8600}],
+  }), error => error.businessFailure.submission_effect === 'not_submitted');
+  assert.equal(posts, 0);
+  const authorized = {...proposed, cuts: [cuts[0], {...cuts[1], minimum_end_ms: 8400}]};
+  await assert.rejects(tools.create_evidence_source_task.execute('adequate', authorized), error =>
+    error instanceof BusinessResultUnknown && error.businessFailure.request_id === rejectedId);
+  assert.deepEqual(frozen, {...authorized, request_id: rejectedId});
+  assert.deepEqual((await tools.read_source_task.execute('read')).details.receipt, receipt);
+  const reopened = setup(request).tools.create_evidence_source_task;
+  await assert.rejects(reopened.execute('changed-bound', {...authorized,
+    cuts: [cuts[0], {...cuts[1], minimum_end_ms: 8300}],
+  }), /持久输入/);
+  assert.equal(posts, 1);
+  const replay = await reopened.execute('replay', authorized);
+  assert.deepEqual(replay.details.receipt, receipt);
+  assert.equal(posts, 2);
+});
+
 test('candidate evidence reads each exact asset revision and returns a small diverse set', async () => {
   const make = (asset_id, segment_id, use_state = 'available') => ({
     details: {source: {media_type: 'video'}, match_tier: 'text'},
