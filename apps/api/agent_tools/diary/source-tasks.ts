@@ -179,9 +179,10 @@ export function registerSourceTasks(pi: ToolRegistrar, {request, readActionSourc
             if (params.duration_range_seconds) {
               const [lower, upper] = params.duration_range_seconds;
               const totalMs = params.cuts.reduce((sum, cut) => sum + (cut.end_ms - cut.start_ms), 0);
-              if (totalMs < lower * 1000 || totalMs > upper * 1000) {
-                const reason = `所选片段合计 ${totalMs / 1000} 秒，超出约定 ${lower}–${upper} 秒。`;
-                const change = totalMs > upper * 1000 ? `缩短至少 ${Math.ceil(totalMs - upper * 1000)} 毫秒` :
+              const seconds = totalMs / 1000;
+              if (seconds < lower || seconds > upper) {
+                const reason = `所选片段合计 ${seconds} 秒，超出约定 ${lower}–${upper} 秒。`;
+                const change = seconds > upper ? `缩短至少 ${Math.ceil(totalMs - upper * 1000)} 毫秒` :
                   `延长至少 ${Math.ceil(lower * 1000 - totalMs)} 毫秒`;
                 throw new RequestNotSubmitted(reason, {reason, error: 'source_duration_mismatch', stage: 'source_creation',
                   submission_effect: 'not_submitted', request_id: original.requestId,
