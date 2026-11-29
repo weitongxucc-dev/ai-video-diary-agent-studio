@@ -1,5 +1,6 @@
 """Source video uses real FFmpeg, the same queue and verified output publication."""
 from array import array
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import hashlib
 from types import SimpleNamespace
@@ -12,10 +13,16 @@ import pytest
 
 import app.main as main
 from app.artifact_store import ArtifactStore
+from app.assistant.source_task_binding import SourceTaskBinding
+from app.assistant.task_business import TaskBusiness
+from app.assistant_goal_continuation import GoalContinuationService, GoalResultProjection
+from app.conversation_repository import ConversationRepository
 from app.creation.editing.metadata_use_case import default_subtitle_style
+from app.creation.execution_control import CreationExecutionControl
 from app.creation.render_result_provenance import rendered_version_provenance
 from app.creation.source_task_use_case import EvidenceCut, EvidenceSourceTaskCommand, SourceTaskCommand, SourceTaskUseCase
-from app.creation_execution import CreationJobUnitExecutor, submit_creation_stage
+from app.creation.task_authorization import TaskAuthorizationUseCase
+from app.creation_execution import CreationExecutionActor, CreationJobUnitExecutor, submit_creation_stage
 from app.host_resource_probes import CpuAudioBudget, CpuRenderBudget, HostBudget, HostResourceProbe
 from app.materials.contracts import MaterialAsset, MaterialSegment
 from app.montage import _resolve_subtitle_font
@@ -38,8 +45,8 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
             pytest.skip(str(exc))
     repo, _, _, _, actor, execution, owner, scheduler, _, members = _render_version_fixture(tmp_path, source_seconds=4)
     store = ArtifactStore(tmp_path / 'source-artifacts')
-    settings = SimpleNamespace(video_output_path=str(tmp_path/'source-output'),
-        video_inbox_path=str(tmp_path/'library'), effective_temporary_root_path=tmp_path/'source-temp',
+    settings = replace(main.settings, video_output_path=str(tmp_path/'source-output'),
+        video_inbox_path=str(tmp_path/'library'), temporary_root_path=str(tmp_path/'source-temp'),
         native_portrait_worker_path=None, native_ocr_worker_path=None)
     monkeypatch.setattr(main, 'production_repo', repo)
     monkeypatch.setattr(main, 'artifact_store', store)
@@ -61,10 +68,22 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
         with repo._connect() as conn:
             repo._claim_workspace_media_reference(conn, workspace_id='local',
                 reference=repo.workspace_media_reference_for_asset('local', other_source.id, connection=conn))
-        receipt = source_case.create_evidence_cut(EvidenceSourceTaskCommand(str(uuid4()), '证据双原片', '16:9', (
+        command = EvidenceSourceTaskCommand(str(uuid4()), '证据双原片', '16:9', (
             EvidenceCut(asset.id, asset.updated_at, 'segment_1', 1, 0, 1000, True, '保留一秒原声'),
             EvidenceCut(other_source.id, other_source.updated_at, 'other-clip', 1, 2300, 3300, False, '选用红色画面'),
-        )), actor, source={'kind': 'conversation_input', 'member_id': actor.member_id}, write_guard=lambda _: None)
+        ), duration_range_seconds=(2, 3), delivery_intent='render_adopted')
+        auth = TaskAuthorizationUseCase(repo, lambda identity: owner.verify_identity(
+            CreationExecutionActor.from_event(identity['workspace_id'], identity)))
+        conversations = ConversationRepository(repo.database_path, task_goal_input_authorized=auth.adopted_goal_input_valid)
+        chat = conversations.create('local', actor.member_id, 'home', 'direct-output')
+        instruction = '帮我从两个机位剪一条 2 到 3 秒的横屏回顾，留点现场原声，剪好直接导出。'
+        draft = conversations.save_draft(chat['id'], 'local', actor.member_id, instruction, 0)
+        home_turn, _ = conversations.create_turn_idempotent(chat['id'], 'local', actor.member_id, instruction,
+            str(uuid4()), draft['draft_version'], request_context={'kind': 'home', 'target_snapshot': {}})
+        payload = json.loads(json.dumps(asdict(command), default=lambda value: value.isoformat()))
+        source, guard = SourceTaskBinding(conversations).prepare(home_turn['id'], None, actor, command.request_id, payload)
+        receipt = source_case.create_evidence_cut(command, actor, source=source, write_guard=guard)
+        conversations.finish_turn(home_turn['id'], 'completed', '选段已保存。', result={'kind': 'source_task', 'receipt': receipt})
     else:
         receipt = source_case.create(SourceTaskCommand(str(uuid4()), asset.id, asset.updated_at, 0, 2,
             '原片真实音轨', '16:9', preserve_audio), actor)
@@ -132,8 +151,46 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
     try:
         snapshot = repo.execution_inputs.read_creation_execution_snapshot('local', task_id)
         assert snapshot.script_header is None
-        job = execution.start('local', task_id, None, snapshot.input_digest, actor=actor)
-        request_id = submit_creation_stage(execution, scheduler, job, actor)
+        if edit == 'evidence':
+            task = snapshot.task
+            auth.ensure(task, actor, interactive=True)
+            owner.task_authorizations = auth
+            runtime = SimpleNamespace(scheduler=scheduler, registrations={'creation_job': SimpleNamespace(owner=owner)},
+                                      wake=lambda: None)
+            control = CreationExecutionControl(repo, execution, main._render_stage_use_case(), owner.verify_identity)
+            business = TaskBusiness(repo, conversations, auth, runtime=lambda: runtime, execution=control,
+                workspace_facts=None, script_context=None, script_case=None, script_facts=None,
+                generate_topics=None, topic_facts=None, edit_capabilities=None, script_capabilities=None,
+                tool_capabilities=None, material_facts=None, observation_facts=None, observe_output=None,
+                request_result=None, media_result=None, record_adoption=None)
+            monkeypatch.setattr(main, 'conversation_repo', conversations)
+            monkeypatch.setattr(main, '_task_business', lambda: business)
+            monkeypatch.setattr(main, '_goal_readiness_observations', lambda *_: {})
+            def forbidden_model(*_args, **_kwargs):
+                pytest.fail('已完成内容决策的原片委托无需再次调用模型')
+            monkeypatch.setattr(main, 'run_task_turn', forbidden_model)
+            projection = GoalResultProjection(repo, conversations)
+            service = GoalContinuationService(conversations, verify_current_goal=main._goal_readiness_use_case().verify,
+                run_goal_turn=main._task_turn_http_adapter().run_goal)
+            source_event, = [event for event in repo.execution_records.list_task_events('local', task_id)
+                             if event.event_type == 'source_task_created']
+            goal_id, = service.register_source_task(home_turn['id'], 'local', actor.member_id,
+                source_event, task, snapshot.plan)
+            auth.bind_business_context(task, actor, conversations.get_task_goal(goal_id), memory={})
+            assert service.reconcile() == 1
+            assert service.reconcile() == 0
+            saved_goal = conversations.get_task_goal(goal_id)
+            assert saved_goal['status'] == 'waiting_result'
+            pending_turn = conversations.get_turn(saved_goal['current_turn_id'])
+            assert '成片已生成' not in pending_turn['assistant_text']
+            job = execution.latest('local', task_id)
+            assert pending_turn['result']['response']['execution_status']['job']['id'] == job.id
+            assert not pending_turn['result']['response']['execution_status']['video_ready']
+            request, = repo.job_records.active_creation_request_ids('local', job.id)
+            request_id = request['id']
+        else:
+            job = execution.start('local', task_id, None, snapshot.input_digest, actor=actor)
+            request_id = submit_creation_stage(execution, scheduler, job, actor)
         deadline = time.monotonic()+scheduler.resources.io_window_seconds+2
         grant = scheduler.pick_and_grant()
         while grant is None and time.monotonic() < deadline:
@@ -149,6 +206,18 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
         assert finished.status == 'succeeded', finished.failure_reason
         task = repo.task_records.get_creation_task('local', task_id)
         assert task.confirmed_script_id is None and task.narration_cache_key is None and task.output_ready
+        if edit == 'evidence':
+            assert projection.project_execution_results(read_authorized_execution=main._read_authorized_assistant_execution,
+                observe=service.observe_business_result) == 1
+            assert service.reconcile() == 1 and service.reconcile() == 0
+            reopened = ConversationRepository(repo.database_path)
+            saved_goal = reopened.get_task_goal(goal_id)
+            assert saved_goal['status'] == 'production_completed'
+            assert saved_goal['production_result']['timeline_version_id'] == task.current_timeline_version_id
+            result = reopened.get_turn(saved_goal['current_turn_id'])
+            assert result['result']['response']['execution_status']['job']['id'] == job.id
+            assert '成片已生成' in result['assistant_text']
+            assert len(business.execution_sources(saved_goal)) == 1
         montage = repo.get_creation_task_montage_plan('local', task_id)
         assert montage['script_id'] is None and montage['cues'] == []
         if other_source is not None:
@@ -167,6 +236,14 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
             assert (clip['asset_id'], clip['segment_id']) == (replacement.id, 'replacement-range')
             assert (clip['source_start_seconds'], clip['source_end_seconds']) == (1, 3)
         output = store.resolve_file(montage['output_path'])
+        if edit == 'evidence':
+            version = repo.timeline_records.get_timeline_version('local', task.current_timeline_version_id)
+            assert version.parent_version_id == receipt['timeline_version_id']
+            assert rendered_version_provenance(repo, version)['job_id'] == job.id
+            record, = [item for item in repo.execution_records.list_artifact_records('local', task_id)
+                       if item.kind == 'rendered_video']
+            assert record.logical_ref == montage['output_path']
+            assert record.sha256 == hashlib.sha256(output.read_bytes()).hexdigest()
         if replacement is not None:
             rendered = repo.timeline_records.get_timeline_version('local', task.current_timeline_version_id)
             assert rendered.parent_version_id == applied.result_version_id

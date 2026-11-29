@@ -14,10 +14,12 @@ from fastapi import HTTPException
 import app.main as main
 from app.artifact_store import ArtifactStore
 from app.assistant import home_plan_turn_use_case as home_plan
+from app.assistant.adopted_source_delivery import adopted_source_delivery_action
 from app.assistant.failures import AssistantUnavailable
 from app.assistant.home_plan_http_adapter import HomePlanTurnHTTPAdapter
 from app.assistant.source_task_binding import SourceTaskBinding
 from app.assistant.task_business_adapter import TaskBusinessAdapter
+from app.assistant.task_business_errors import TaskBusinessRejected
 from app.assistant_goal_continuation import GoalContinuationService
 from app.conversation_repository import ConversationRepository
 from app.creation.clip_preview import ClipPreviewUseCase
@@ -40,7 +42,7 @@ from test_source_task_use_case import source_case as source_case  # noqa: F401
 
 
 @pytest.fixture
-def goal_case(source_case):  # noqa: F811 (shared metadata-only source fixture)
+def goal_case(source_case, request):  # noqa: F811 (shared metadata-only source fixture)
     case = source_case
     case.authorizations = TaskAuthorizationUseCase(case.repo, lambda identity: case.verify(
         CreationExecutionActor.from_event(identity['workspace_id'], identity)))
@@ -48,14 +50,17 @@ def goal_case(source_case):  # noqa: F811 (shared metadata-only source fixture)
         task_goal_input_authorized=case.authorizations.adopted_goal_input_valid)
     member = case.actor.member_id
     case.chat = case.conversations.create('local', member, 'home', 'home')
-    case.message = '把当前选中的原视频保留原声，继续制作成片。'
+    case.message, delivery_intent = getattr(request, 'param', ('把当前选中的原视频保留原声，继续制作成片。', None))
     case.home_context = {'kind': 'home', 'target_snapshot': {'material_selection': {'asset_id': case.asset.id}}}
     draft = case.conversations.save_draft(case.chat['id'], 'local', member, case.message, 0)
     case.turn, _ = case.conversations.create_turn_idempotent(case.chat['id'], 'local', member,
         case.message, str(uuid4()), draft['draft_version'], request_context=case.home_context)
+    case.command = replace(case.command, delivery_intent=delivery_intent)
+    payload = json.loads(json.dumps(asdict(case.command), default=lambda value: value.isoformat()))
+    if delivery_intent is None:
+        del payload['delivery_intent']
     case.source, guard = SourceTaskBinding(case.conversations).prepare(
-        case.turn['id'], None, case.actor, case.command.request_id,
-        json.loads(json.dumps(asdict(case.command), default=lambda value: value.isoformat())))
+        case.turn['id'], None, case.actor, case.command.request_id, payload)
     case.receipt = case.use_case.create(case.command, case.actor, source=case.source, write_guard=guard)
     case.task = case.repo.task_records.get_creation_task('local', case.receipt['task_id'])
     case.plan = case.repo.plan_records.get_creation_plan('local', case.task.plan_id)
@@ -574,6 +579,38 @@ def test_source_adoption_continues_once_without_a_creation_request_or_fake_messa
         assert connection.execute('SELECT count(*) FROM creation_task_scripts').fetchone()[0] == 0
         messages = [row[0] for row in connection.execute('SELECT user_message FROM assistant_conversation_turns WHERE conversation_id=?', (case.chat['id'],)) if row[0]]
     assert messages == [case.message]
+
+
+@pytest.mark.parametrize('goal_case,expected_intent', [
+    (('帮我从至少两个机位剪一条 10 到 16 秒的科大管院工业软件 AI 测评活动竖屏回顾，留点现场原声，剪好直接导出。',
+      'render_adopted'), 'render_adopted'),
+    (('帮我从两个机位剪活动回顾，先加好英文字幕，再导出。', 'pending_edits'), 'pending_edits'),
+    (('帮我选好两个机位的画面，先不要导出。', 'save_only'), 'save_only'),
+    (('帮我选出两个有现场原声的机位。', None), None),
+], indirect=['goal_case'])
+def test_source_delivery_uses_the_original_frozen_decision(goal_case, expected_intent, monkeypatch):
+    case = goal_case
+    complete(case)
+    goal_id, = register(case)
+    reopened = ConversationRepository(case.repo.database_path)
+    goal = reopened.get_task_goal(goal_id)
+    event, = reopened.get_turn(goal_id)['events']
+    assert goal['original_instruction'] == case.message
+    assert adopted_source_delivery_action(case.repo, reopened, goal, event) == expected_intent
+    assert adopted_source_delivery_action(case.repo, reopened, goal, {**event, 'source_task_event_id': 'other-adoption'}) is None
+    assert adopted_source_delivery_action(case.repo, reopened, {**goal, 'revision': 1}, event) is None
+    if expected_intent in {'pending_edits', 'save_only'}:
+        monkeypatch.setattr(main, 'production_repo', case.repo)
+        monkeypatch.setattr(main, 'conversation_repo', reopened)
+        monkeypatch.setattr(main, '_task_authorizations_for_goal', lambda *_: case.authorizations)
+        business = main._task_business()
+        def forbidden_runtime():
+            pytest.fail('延期交付不能装配制作运行时')
+        monkeypatch.setattr(business, 'runtime', forbidden_runtime)
+        with pytest.raises(TaskBusinessRejected, match='须等修改实际保存|原委托要求先保留作品'):
+            business.execute_creation('start_creation_execution', {}, case.actor, case.task, goal,
+                {'raw_command': case.message}, None)
+        assert case.repo.job_records.list_job_runs('local', case.task.id) == []
 
 
 @pytest.mark.parametrize('changed', ['event_id', 'receipt', 'source', 'plan_adoption', 'source_media_pair'])

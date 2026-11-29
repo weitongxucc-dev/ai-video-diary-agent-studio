@@ -39,8 +39,8 @@ _turn_stop_events = _turn_control.stop_events
 def request_stop_turn(turn_id: str) -> bool:
     return _turn_control.request_stop(turn_id)
 
-def register_turn_control(turn_id: str) -> None:
-    _turn_control.register(turn_id)
+def register_turn_control(turn_id: str):
+    return _turn_control.register(turn_id)
 
 def forget_turn_control(turn_id: str) -> None:
     _turn_control.forget(turn_id)

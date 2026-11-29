@@ -178,13 +178,14 @@ class TurnControl:
     def stop_events(self):
         return MappingProxyType(self._events)
 
-    def register(self, turn_id: str) -> None:
+    def register(self, turn_id: str) -> threading.Event:
         with self._guard:
             if self._shutdown_requested:
                 raise AssistantStopped("应用正在退出，未接收新的助手执行")
             if turn_id in self._callbacks:
                 raise AssistantProcessReleaseError("本轮宿主业务回调尚未确认释放，不能覆盖原执行登记。")
-            self._events[turn_id] = threading.Event()
+            event = self._events[turn_id] = threading.Event()
+            return event
 
     def forget(self, turn_id: str) -> None:
         with self._guard:
