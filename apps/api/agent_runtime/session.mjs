@@ -33,7 +33,9 @@ export async function openCreationSession({ modulePath, cwd, sessionDir, session
   process.env.AI_VIDEO_DIARY_AGENT_NATIVE_TOOLS=nativeTools.map(tool=>tool.name).join(',');
   const settingsManager = sdk.SettingsManager.inMemory({
     steeringMode: "one-at-a-time", followUpMode: "one-at-a-time",
-    retry: { enabled: false },
+    // Retry a transient provider request once. Replaying an entire Agent turn
+    // could repeat a business action that the host has already committed.
+    retry: { enabled: false, provider: { maxRetries: 1 } },
   });
   let currentTaskContext = taskContext;
   const taskContextExtension = agent => agent.on('context', event => {

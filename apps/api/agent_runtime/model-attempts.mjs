@@ -48,8 +48,13 @@ export function modelAttempts(invocationId, provider, publish = () => {}) {
       const connection = createHash("sha256").update(target.origin + target.pathname.replace(/\/+$/, "")).digest("hex").slice(0, 20);
       const transport = options.fetch ?? globalThis.fetch;
       let current;
+      let retryAllowed = false;
       const stream = streamSimple(model, context, {...options,
         fetch: async (request, init) => {
+          // Without an explicit retryable rejection the provider may already
+          // have accepted a paid request. Preserve its sole attempt for lookup.
+          if (current && !retryAllowed) throw new Error("上次模型请求缺少可重试的拒绝回执，未自动重发。");
+          retryAllowed = false;
           const now = Date.now();
           const previous = current;
           current = {id: `${invocationId}:${rows.length + 1}`, provider, model: model.id,
@@ -63,6 +68,7 @@ export function modelAttempts(invocationId, provider, publish = () => {}) {
             const response = await transport(request, init);
             attempt.http_status = response.status;
             if (!response.ok) {
+              retryAllowed = response.status === 429 || response.headers.get("x-should-retry") === "true";
               attempt.status = "failed";
               attempt.latency_ms = Date.now() - now;
             }

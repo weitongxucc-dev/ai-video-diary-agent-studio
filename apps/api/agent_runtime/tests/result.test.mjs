@@ -224,3 +224,20 @@ test("Anthropic stream keeps input and cumulative output receipts before settlem
   assert.equal(receipts.at(-1).status, "interrupted");
   assert.deepEqual(receipts.at(-1).provider_usage, {input:9,output:5,cacheRead:3});
 });
+
+
+test("an unacknowledged model request cannot send a second paid request", async () => {
+  const result = createSessionResult("unknown", "deepseek", "requested");
+  let request, calls = 0;
+  const runtime = {streamSimple(_model, _context, options) {
+    request = options;
+    return {result: () => new Promise(() => {})};
+  }};
+  result.instrumentRuntime(runtime);
+  const model = {id:"requested",api:"openai-completions",baseUrl:"https://example.test"};
+  runtime.streamSimple(model, {}, {fetch:async () => { calls++; throw new Error("connection lost"); }});
+  await assert.rejects(request.fetch(model.baseUrl), /connection lost/);
+  await assert.rejects(request.fetch(model.baseUrl), /未自动重发/);
+  assert.equal(calls, 1);
+  assert.equal(result.value().model_attempts.length, 1);
+});
