@@ -60,11 +60,22 @@ jobs:
 
       - name: Install FFmpeg
         run: |
-          # Keep package downloads on Ubuntu's HTTPS archive, outside the Azure mirror.
-          # New runner images select mirrors through this file rather than a direct URI.
-          printf '%s\n' 'https://archive.ubuntu.com/ubuntu' | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
-          sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources
-          sudo apt-get update
+          . /etc/os-release
+          for mirror in https://archive.ubuntu.com/ubuntu https://mirrors.mit.edu/ubuntu; do
+            if curl --fail --silent --show-error --location --max-time 8 \
+                "$mirror/dists/$VERSION_CODENAME-security/InRelease" --output /dev/null; then
+              break
+            fi
+            mirror=''
+          done
+          if [[ -z "$mirror" ]]; then
+            echo 'Ubuntu archive and fallback mirror are unavailable' >&2
+            exit 1
+          fi
+          # Preserve the runner's suites, components and Ubuntu signing keyring.
+          printf '%s\n' "$mirror" | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
+          sudo sed -i "s|http://azure.archive.ubuntu.com/ubuntu|$mirror|g" /etc/apt/sources.list.d/ubuntu.sources
+          sudo apt-get -o APT::Update::Error-Mode=any update
           sudo apt-get install --yes ffmpeg fonts-noto-cjk
 
       - name: Install Python dependencies
