@@ -184,12 +184,20 @@ node scripts/yaohe.mjs request query TASK APPLY_UUID --phase apply
 ## 作业读取、有限等待和取消
 
 ```bash
+node scripts/yaohe.mjs job submit TASK --file cut.json --request-id UUID
+node scripts/yaohe.mjs job request TASK UUID
 node scripts/yaohe.mjs job inspect TASK JOB
 node scripts/yaohe.mjs job wait TASK JOB --timeout-seconds 30
 node scripts/yaohe.mjs job cancel TASK JOB
 ```
 
-沿任务的 `/media-jobs/JOB` 读取；取消沿 `/media-jobs/JOB/cancel`。等待默认 30 秒，可设置正数且至多 300 秒，只轮询 GET，不调用模型、提交后续动作或改变设备排队。期限到达仍排队或运行时返回待完成状态；成功状态缺少结果时返回未知。取消回执为 `cancelled` 时表示取消命令完成；它不表示媒体处理成功。
+`job submit` 沿任务的 `/media-jobs` 提交原片截取。`cut.json` 提供实际读到的 `base_version_id`、绑定的 `asset_id`、源时间的 `start_seconds` 和 `end_seconds`，以及已核对的 `preparation_request_id`。源时间以秒计。准备回执编号为 32 位小写十六进制，提交 UUID 由调用方明确提供。受理返回 `job_id`，排队和运行时的退出码为 3。
+
+`job request` 沿 `/media-jobs?request_id=UUID` 只读核对原提交，返回匹配的作业及原参数。提交响应丢失时，CLI 只执行一次该查询。回执与原参数一致时返回原作业和 `recovered:true`。查无可核验回执时返回未知（退出码 4），保留原请求定位。CLI 不自动重发。确需重新提交时，由用户显式沿用原 UUID 和原参数，服务端核对内容并复用已受理的作业。
+
+`inspect` 和 `wait` 沿 `/media-jobs/JOB` 读取。等待默认 30 秒，可设置正数且至多 300 秒，只轮询原作业。到期仍排队或运行时返回待完成（3），成功回执缺少结果时返回未知（4）。
+
+`cancel` 沿 `/media-jobs/JOB/cancel` 发出一次取消。响应丢失时，CLI 只读取一次该作业。只有核验为 `cancelled` 才报告取消完成（0）。仍无法核验时保留原作业定位并返回未知（4）。stdio MCP 提供 `job_request`、`job_inspect` 和 `job_cancel`，复用同一个业务入口。
 
 ## 成片下载
 

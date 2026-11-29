@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { taskMediaJobMatchesContext } from "@/lib/api/task-media";
+import { taskMediaJobMatchesContext, type SourceClipCutInput } from "@/lib/api/task-media";
 import type { TaskMediaJob } from "@/lib/types";
 import { SourceClipCut, type SourceClipCutTarget } from "../creation-task/SourceClipCut";
 
@@ -117,7 +117,7 @@ it("reconciles a lost cut receipt with the same request, then reopens the publis
   expect(original).toEqual({ request_id: expect.any(String), base_version_id: "base", asset_id: "source-asset",
     start_seconds: 1.25, end_seconds: 2.25, preparation_request_id: preparationId });
   fireEvent.click(screen.getByRole("button", { name: "核对原提交" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("暂未读到原截取回执");
+  await screen.findByText("暂未读到原截取回执。");
   expect(lookups).toBe(1);
   expect(submissions).toBe(1);
   first.unmount();
@@ -176,6 +176,96 @@ it("reconciles a lost cut receipt with the same request, then reopens the publis
     start_seconds: 2, end_seconds: 3, preparation_request_id: preparationId });
   expect(nextInput.request_id).not.toBe(original?.request_id);
 });
+
+const originalVersionPath = "/api/creation-tasks/work/timeline/versions/base";
+
+it("explicitly resubmits an undelivered cut with the same UUID and every original field", async () => {
+  let original: SourceClipCutInput | undefined;
+  const accepted: SourceClipCutInput[] = [];
+  const traffic: string[] = [];
+  const media = vi.fn((path: string, init?: RequestInit) => {
+    if (path === mediaPath && init?.method === "POST") {
+      const input = JSON.parse(init.body as string) as SourceClipCutInput;
+      traffic.push("POST");
+      if (!original) {
+        original = input;
+        return Promise.reject(new Error("connection lost before API received the request"));
+      }
+      expect(input).toEqual(original);
+      accepted.push(input);
+      return json(audioCutJob, 202);
+    }
+    if (path === `${mediaPath}?request_id=${original?.request_id}`) {
+      traffic.push(init?.method ?? "GET");
+      expect(accepted).toHaveLength(0);
+      return json({ detail: "任务媒体作业不存在" }, 404);
+    }
+    if (path === originalVersionPath) return json({ task_id: "work", version: { id: "base", sequence: 12, is_current: true } });
+    if (path === jobPath) return json({ ...audioCutJob, status: "succeeded", result: {
+      request_id: original?.request_id, base_version_id: "base", timeline_version_id: version.id,
+      output_refs: ["artifact:mp4"], output_urls: [`${jobPath}/outputs/1`],
+    } });
+    throw new Error(`Unexpected request ${path}`);
+  });
+  mockRequests(media);
+  renderCut();
+  await verifyPreparation();
+  await screen.findByText(/已核对这份准备回执/);
+  fireEvent.click(screen.getByRole("button", { name: "截取并保存" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("本地服务未接通");
+  expect(screen.queryByRole("button", { name: "按原请求重新提交" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "核对原提交" }));
+  const resubmit = await screen.findByRole("button", { name: "按原请求重新提交" });
+  await waitFor(() => expect(resubmit).toBeEnabled());
+  expect(traffic).toEqual(["POST", "GET"]);
+  expect(accepted).toHaveLength(0);
+  fireEvent.click(resubmit);
+  await screen.findByText(/MP4 已保存.*第 13 版/);
+  expect(traffic).toEqual(["POST", "GET", "GET", "POST"]);
+  expect(accepted).toEqual([original]);
+});
+
+it.each(["existing job", "failed read", "different input", "different version", "different member"])(
+  "does not resubmit when the last lookup finds %s", async scenario => {
+    const request = "12345678-1234-4234-8234-123456789abc";
+    const input: SourceClipCutInput = { request_id: request, base_version_id: "base", asset_id: target.assetId,
+      start_seconds: 1.25, end_seconds: 2.25, preparation_request_id: preparationId };
+    localStorage.setItem(`yaohe:source-clip-cut:v1:${actorScope}:work`, JSON.stringify({ input,
+      sourceName: target.sourceName, clipNumber: target.clipNumber, baseSequence: target.baseSequence }));
+    let lookups = 0;
+    const media = vi.fn((path: string) => {
+      if (path === `${mediaPath}?request_id=${request}`) {
+        if (++lookups === 1 || scenario === "different version" || scenario === "different member") {
+          return json({ detail: "任务媒体作业不存在" }, 404);
+        }
+        if (scenario === "failed read") return json({ detail: "截取服务暂不可用" }, 503);
+        return json({ request_id: request, items: [audioCutJob], submitted_input: {
+          base_version_id: "base", asset_id: input.asset_id, start_seconds: 1.25,
+          duration_seconds: scenario === "different input" ? 1.5 : 1, preparation_request_id: preparationId,
+        } });
+      }
+      if (path === jobPath) return json({ ...audioCutJob, status: "cancelled" });
+      if (path === originalVersionPath) return json({ task_id: "work", version: {
+        id: "base", sequence: 12, is_current: scenario !== "different version",
+      } });
+      throw new Error(`Unexpected request ${path}`);
+    });
+    const originalFetch = mockRequests(media);
+    if (scenario === "different member") {
+      vi.stubGlobal("fetch", (path: string, init?: RequestInit) => path === preparationPath && lookups === 2
+        ? json({ actor_scope: "other-member" }) : originalFetch(path, init));
+    }
+    renderCut();
+    const resubmit = await screen.findByRole("button", { name: "按原请求重新提交" });
+    await waitFor(() => expect(resubmit).toBeEnabled());
+    fireEvent.click(resubmit);
+    if (scenario === "existing job") await screen.findByText("原截取作业已取消。");
+    else await screen.findByRole("alert");
+    expect(lookups).toBe(2);
+    expect(media.mock.calls.some(([path]) => path === mediaPath)).toBe(false);
+    expect(screen.queryByRole("button", { name: "按原请求重新提交" })).not.toBeInTheDocument();
+  },
+);
 
 it("keeps an unverified original receipt when its job is stale", async () => {
   const media = vi.fn((path: string) => {

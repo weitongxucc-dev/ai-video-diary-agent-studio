@@ -131,7 +131,7 @@ export async function submitSourceClipCut(taskId: string, input: SourceClipCutIn
     return job;
 }
 
-export async function readSourceClipCutRequest(taskId: string, input: SourceClipCutInput, signal: AbortSignal): Promise<TaskMediaJob> {
+export async function readSourceClipCutRequest(taskId: string, input: SourceClipCutInput, signal: AbortSignal): Promise<TaskMediaJob | null> {
     const query = new URLSearchParams({ request_id: input.request_id });
     let receipt: { request_id: string; items: TaskMediaJob[]; submitted_input: {
         base_version_id: string; asset_id: string; start_seconds: number; duration_seconds: number; preparation_request_id: string | null;
@@ -139,9 +139,7 @@ export async function readSourceClipCutRequest(taskId: string, input: SourceClip
     try {
         receipt = await creationPlanRequest(`${taskMediaPath(taskId)}?${query}`, { signal });
     } catch (cause) {
-        if (cause instanceof CreationPlanApiError && cause.status === 404) {
-            throw new Error("暂未读到原截取回执。请稍后再次核对原提交。");
-        }
+        if (cause instanceof CreationPlanApiError && cause.status === 404) return null;
         throw cause;
     }
     const saved = receipt?.submitted_input;

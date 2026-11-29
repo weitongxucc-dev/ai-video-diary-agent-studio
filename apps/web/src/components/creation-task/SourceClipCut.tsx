@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 
 import { getCreationTaskTimelineVersion } from "@/lib/api/creation-tasks";
 import { CreationPlanApiError } from "@/lib/api/creation-transport";
@@ -62,9 +62,16 @@ function readAttempt(key: string): Attempt | null {
   return saved;
 }
 
+function sameCutInput(saved: SourceClipCutInput, original: SourceClipCutInput): boolean {
+  return saved.request_id === original.request_id && saved.base_version_id === original.base_version_id
+    && saved.asset_id === original.asset_id && saved.start_seconds === original.start_seconds
+    && saved.end_seconds === original.end_seconds && saved.preparation_request_id === original.preparation_request_id;
+}
+
 function rememberCutJob(key: string, original: Attempt, jobId: string): Attempt | null {
   const saved = readAttempt(key);
-  if (!saved || saved.input.request_id !== original.input.request_id || (saved.jobId && saved.jobId !== jobId)) return null;
+  if (!saved || !sameCutInput(saved.input, original.input) || saved.baseSequence !== original.baseSequence
+      || (saved.jobId && saved.jobId !== jobId)) return null;
   const received = { ...saved, jobId };
   localStorage.setItem(key, JSON.stringify(received));
   return received;
@@ -134,6 +141,7 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished }: 
   const [scopeRevision, setScopeRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [recovering, setRecovering] = useState(false);
+  const [missingRequestId, setMissingRequestId] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [start, setStart] = useState(String(target.start));
   const [end, setEnd] = useState(String(target.end));
@@ -147,10 +155,24 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished }: 
   const callbacks = useRef({ onJob, onPublished });
   callbacks.current = { onJob, onPublished };
 
+  const lookupOriginal = useCallback(async (original: Attempt, actorScope: string, signal: AbortSignal) => {
+    const key = storageKey(actorScope, taskId);
+    const job = await readSourceClipCutRequest(taskId, original.input, signal);
+    signal.throwIfAborted();
+    const saved = job ? rememberCutJob(key, original, job.job_id) : readAttempt(key);
+    if (!saved || !sameCutInput(saved.input, original.input) || saved.baseSequence !== original.baseSequence) {
+      throw new Error("另一窗口已更新原截取记录，请关闭后重新打开。");
+    }
+    setAttempt(saved);
+    if (!saved.jobId) setMissingRequestId(original.input.request_id);
+    return saved;
+  }, [taskId]);
+
   useEffect(() => {
     const controller = new AbortController();
     lifetime.current = controller.signal;
     const signal = controller.signal;
+    setMissingRequestId(null);
     void getDeviceResourceStatus(signal).then(async current => {
       if (signal.aborted) return;
       const key = storageKey(current.actor_scope, taskId);
@@ -159,14 +181,11 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished }: 
       setScope(current.actor_scope);
       if (!saved || saved.jobId) return;
       setRecovering(true);
-      const value = await readSourceClipCutRequest(taskId, saved.input, signal);
-      signal.throwIfAborted();
-      const received = rememberCutJob(key, saved, value.job_id);
-      if (received) setAttempt(received);
+      await lookupOriginal(saved, current.actor_scope, signal);
     }).catch(cause => { if (!signal.aborted) setFailure(failureMessage(cause)); })
       .finally(() => { if (!signal.aborted) setRecovering(false); });
     return () => controller.abort();
-  }, [taskId, scopeRevision]);
+  }, [taskId, lookupOriginal, scopeRevision]);
 
   const jobId = attempt?.jobId;
   const originalInput = attempt?.input;
@@ -270,16 +289,21 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished }: 
     });
   }
 
-  async function submit(original: Attempt, actorScope: string, signal: AbortSignal) {
+  async function submit(original: Attempt, actorScope: string, signal: AbortSignal, resubmit = false) {
     const key = storageKey(actorScope, taskId);
     const existing = readAttempt(key);
-    if (existing?.jobId || existing && existing.input.request_id !== original.input.request_id) {
+    if (resubmit && (!existing || !sameCutInput(existing.input, original.input)
+        || existing.baseSequence !== original.baseSequence)) {
+      throw new Error("本机保存的原截取请求已变化，请关闭后重新打开。");
+    }
+    if (existing?.jobId || existing && !sameCutInput(existing.input, original.input)) {
       setAttempt(existing);
       return;
     }
+    if (latestVersionId.current !== original.input.base_version_id) throw new Error("作品版本已变化，无法重新提交原截取。");
     // Save before any write so a lost response or a reopened workbench can use the exact same input.
-    localStorage.setItem(key, JSON.stringify(original));
-    setAttempt(original);
+    if (!existing) localStorage.setItem(key, JSON.stringify(original));
+    setAttempt(existing ?? original);
     try {
       const value = await submitSourceClipCut(taskId, original.input);
       // The request can finish after this dialog has closed.
@@ -318,6 +342,32 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished }: 
     void run((actorScope, signal) => submit(original, actorScope, signal));
   }
 
+  const originalMissing = attempt !== null && !attempt.jobId && missingRequestId === attempt.input.request_id;
+  const canResubmit = originalMissing && current && baseVersionId === attempt.input.base_version_id
+    && target.baseSequence === attempt.baseSequence && target.assetId === attempt.input.asset_id
+    && target.clipNumber === attempt.clipNumber && attempt.input.start_seconds >= target.start
+    && attempt.input.end_seconds <= target.end;
+
+  function checkOriginal(original: Attempt, resubmit: boolean) {
+    setMissingRequestId(null);
+    void run(async (actorScope, signal) => {
+      const saved = await lookupOriginal(original, actorScope, signal);
+      if (!resubmit || saved.jobId) return;
+      // A missing receipt can race a committed submission, so retain the original UUID and exact input.
+      setMissingRequestId(null);
+      const detail = await getCreationTaskTimelineVersion(taskId, original.input.base_version_id);
+      if (detail.task_id !== taskId || detail.version.id !== original.input.base_version_id
+          || detail.version.sequence !== original.baseSequence || detail.version.is_current !== true) {
+        throw new Error("作品版本已变化，无法重新提交原截取。");
+      }
+      signal.throwIfAborted();
+      const device = await getDeviceResourceStatus(signal);
+      signal.throwIfAborted();
+      if (device.actor_scope !== actorScope) throw new Error("当前设备或成员已变化，请关闭后重新打开截取。");
+      await submit(original, actorScope, signal, true);
+    });
+  }
+
   const taskBusy = job && ["queued", "running", "interrupted"].includes(job.status);
   const originalRetry = job && ["failed", "cancelled"].includes(job.status) && job.failure_reason !== "result_invalid"
     && currentVersionId === job.base_version_id;
@@ -338,7 +388,8 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished }: 
       <p>原片 {attempt.input.start_seconds}–{attempt.input.end_seconds} 秒</p>
       <p role="status">{savedVersion ? `MP4 已保存到作品，登记于第 ${savedVersion.sequence} 版。`
         : previousPublication ? `原截取已登记于第 ${previousPublication.sequence} 版，当前作品版本已变化。`
-        : job ? cutStatus(job) : attempt.jobId ? "正在读取原截取作业…" : recovering ? "正在核对原截取提交…" : "原请求尚未取得队列回执。"}</p>
+        : job ? cutStatus(job) : attempt.jobId ? "正在读取原截取作业…" : recovering ? "正在核对原截取提交…"
+        : originalMissing ? "暂未读到原截取回执。" : "原请求尚未取得队列回执。"}</p>
       {job?.status === "failed" && job.failure_reason && job.failure_reason !== "result_invalid" ? <p>原因：{job.failure_reason}</p> : null}
       {job?.repair_action ? <p>{job.repair_action}</p> : null}
       {job?.resource_wait ? <details><summary>设备等待条件</summary><p>{job.resource_wait.summary}</p>
@@ -347,12 +398,10 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished }: 
       {savedVersion && !savedCurrent ? <p>作品当前版本已变化，请从历史核对原登记版本。</p> : null}
       {savedCurrent && attempt.jobId ? <CutOutput taskId={taskId} jobId={attempt.jobId} clipNumber={attempt.clipNumber} /> : null}
       <div className={styles.actions}>
-        {!attempt.jobId ? <Button type="button" variant="outline" disabled={busy || recovering} onClick={() => void run(async (actorScope, signal) => {
-          const value = await readSourceClipCutRequest(taskId, attempt.input, signal);
-          signal.throwIfAborted();
-          const received = rememberCutJob(storageKey(actorScope, taskId), attempt, value.job_id);
-          if (received) setAttempt(received);
-        })}>核对原提交</Button> : null}
+        {!attempt.jobId ? <Button type="button" variant="outline" disabled={busy || recovering}
+          onClick={() => checkOriginal(attempt, false)}>核对原提交</Button> : null}
+        {canResubmit ? <Button type="button" disabled={busy || recovering}
+          onClick={() => checkOriginal(attempt, true)}>按原请求重新提交</Button> : null}
         {attempt.jobId && failure ? <Button variant="outline" disabled={busy} onClick={() => {
           setFailure(null); setReadRevision(value => value + 1);
         }}>重读原作业</Button> : null}
