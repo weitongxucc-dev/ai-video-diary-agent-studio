@@ -9,7 +9,6 @@ import pytest
 
 from app.local_members import LocalMember, LocalMembersError, LocalMemberService
 import app.local_members as local_members
-from app.database_migrations import LOCAL_MEMBERS_TABLE_DDL
 
 
 def _service(tmp_path) -> LocalMemberService:
@@ -456,12 +455,14 @@ def test_concurrent_join_reserves_only_one_seat(tmp_path):
 def test_constructor_migrates_legacy_tokens_and_reads_under_another_writer(tmp_path, existing_token_column):
     database = tmp_path / "legacy.sqlite3"
     with sqlite3.connect(database) as conn:
-        conn.executescript(LOCAL_MEMBERS_TABLE_DDL)
+        conn.execute("CREATE TABLE local_members (member_id TEXT PRIMARY KEY, name TEXT, role TEXT, created_at TEXT)")
         conn.execute("INSERT INTO local_members VALUES ('legacy', '旧成员', 'member', '2020-01-01')")
         if existing_token_column:
             conn.execute("ALTER TABLE local_members ADD COLUMN token TEXT")
             conn.execute("INSERT INTO local_members VALUES ('stable', '已有令牌', 'member', '2020-01-01', 'stable-token')")
     service = LocalMemberService(database)
+    assert all(member.onboarding_complete for member in service.list_members())
+    assert not service.add_member("新用户").onboarding_complete
     # Migration commits at construction, before any normal read or scheduler lock.
     with sqlite3.connect(database) as conn:
         token = conn.execute("SELECT token FROM local_members WHERE member_id='legacy'").fetchone()[0]

@@ -8,6 +8,7 @@ export type LocalMemberIdentityState = {
   token: string | null;
   role: LocalMemberRole | null;
   ready: boolean;
+  onboardingComplete: boolean | null;
   error: string | null;
   /**
    * 手动重新拉取身份（例如加入空间、令牌刚落盘之后）。
@@ -41,7 +42,7 @@ export function requestLocalMemberIdentityRefresh(): void {
  */
 export function useLocalMemberIdentity(): LocalMemberIdentityState {
   const localAuthMode = isLocalAuthMode();
-  const [state, setState] = useState<Omit<LocalMemberIdentityState, "refresh">>({ token: null, role: null, ready: !localAuthMode, error: null });
+  const [state, setState] = useState<Omit<LocalMemberIdentityState, "refresh">>({ token: null, role: null, onboardingComplete: null, ready: !localAuthMode, error: null });
   const mountedRef = useRef(false);
 
   const load = useCallback(async () => {
@@ -49,10 +50,10 @@ export function useLocalMemberIdentity(): LocalMemberIdentityState {
     try {
       const identity: LocalMemberIdentity = await ensureLocalMemberIdentity();
       if (!mountedRef.current) return;
-      setState({ token: identity.member_token, role: identity.role, ready: true, error: null });
+      setState({ token: identity.member_token, role: identity.role, onboardingComplete: identity.onboarding_complete, ready: true, error: null });
     } catch (cause: unknown) {
       if (!mountedRef.current) return;
-      setState({ token: null, role: null, ready: true, error: cause instanceof Error ? cause.message : "本地成员身份读取失败" });
+      setState({ token: null, role: null, onboardingComplete: null, ready: true, error: cause instanceof Error ? cause.message : "本地成员身份读取失败" });
     }
   }, []);
 
@@ -72,5 +73,5 @@ export function useLocalMemberIdentity(): LocalMemberIdentityState {
 
   return localAuthMode
     ? { ...state, refresh }
-    : { token: null, role: null, ready: true, error: null, refresh };
+    : { token: null, role: null, onboardingComplete: null, ready: true, error: null, refresh };
 }

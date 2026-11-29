@@ -1,5 +1,6 @@
 import { buttonClassName } from "@/components/ui/button-styles";
 import Link from "next/link";
+import { isLocalAuthMode } from "@/lib/auth/routing";
 import { completeOnboardingAction } from "./actions";
 import { AppShell } from "@/components/AppShell";
 import { PixelButton } from "@/components/PixelPrimitives";
@@ -167,7 +168,9 @@ export default async function OnboardingPage({ searchParams }: OnboardingPagePro
                 ? `可以进入工作台。${snapshot.attentionCount > 0 ? ` ${snapshot.attentionCount} 项增强能力不会影响进入，可以稍后完成。` : ""}`
                 : "请只处理上方「工作区存储」中的阻断项，然后重新检查。"}
             </span>
-            {snapshot.ready ? (
+            {snapshot.ready && isLocalAuthMode() ? (
+              <Link className={buttonClassName({ variant: "default" })} href="/">进入工作台</Link>
+            ) : snapshot.ready ? (
               <form action={completeOnboardingAction}>
                 <PixelButton type="submit" variant="primary">
                   进入工作台

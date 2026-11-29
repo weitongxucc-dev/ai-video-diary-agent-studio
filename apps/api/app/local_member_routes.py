@@ -46,6 +46,7 @@ class MemberWithTokenResponse(MemberResponse):
     """Join/whoami response: the only places a member's bearer token is exposed."""
 
     member_token: str
+    onboarding_complete: bool
 
 
 def _member_response(member) -> MemberResponse:
@@ -64,6 +65,7 @@ def _member_with_token_response(member, token: str) -> MemberWithTokenResponse:
         role=member.role,
         created_at=member.created_at,
         member_token=token,
+        onboarding_complete=member.onboarding_complete,
     )
 
 

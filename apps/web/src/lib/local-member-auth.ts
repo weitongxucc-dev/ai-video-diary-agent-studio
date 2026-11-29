@@ -31,6 +31,7 @@ export type LocalMemberIdentity = {
   role: LocalMemberRole;
   created_at: string;
   member_token: string;
+  onboarding_complete: boolean;
 };
 
 function storage(): Storage | null {

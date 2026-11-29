@@ -5,6 +5,7 @@ import { usePathname } from 'next/navigation';
 import { isLocalAuthMode, isPublicAuthPath } from '@/lib/auth/routing';
 import { createClient } from '@/lib/supabase/client';
 import { readWorkspaceSession, type WorkspaceSessionSnapshot } from '@/app/auth/workspace-session';
+import { LocalFirstVisit } from '@/app/welcome/LocalFirstVisit';
 import { AssistantConversationProvider } from './AssistantConversationProvider';
 import { Workbench } from './workbench/Workbench';
 import { WorkbenchTargetProvider } from './workbench/WorkbenchTarget';
@@ -17,7 +18,8 @@ function ReadyWorkbench({ children }: { children: ReactNode }) {
 export function WorkspaceSessionBoundary({ children }: { children: ReactNode }) {
   const pathname = usePathname() ?? '';
   if (isLocalAuthMode()) {
-    return isPublicAuthPath(pathname) ? children : <ReadyWorkbench>{children}</ReadyWorkbench>;
+    if (isPublicAuthPath(pathname) || pathname === '/welcome') return children;
+    return <LocalFirstVisit pathname={pathname}><ReadyWorkbench>{children}</ReadyWorkbench></LocalFirstVisit>;
   }
   return <FormalWorkspaceSession pathname={pathname}>{children}</FormalWorkspaceSession>;
 }

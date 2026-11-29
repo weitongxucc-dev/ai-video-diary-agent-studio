@@ -4,6 +4,8 @@ import { buttonClassName } from "@/components/ui/button-styles";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { isLocalAuthMode } from "@/lib/auth/routing";
+import { ensureLocalMemberIdentity } from "@/lib/local-member-auth";
 import { completeOnboarding } from "@/lib/api/runtime";
 import { MaterialDiscoveryPanel } from "@/components/material-library/MaterialDiscoveryPanel";
 import { VoiceSamplingSetup } from "@/components/voice-sampling";
@@ -21,33 +23,38 @@ export default function WelcomePage() {
   const [step, setStep] = useState<Step>("welcome");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [workspaceId, setWorkspaceId] = useState<string | null>(null);
+  const [progressKey, setProgressKey] = useState<string | null>(null);
   const [consent, setConsent] = useState(false);
 
   async function initialize(skip: boolean) {
     setBusy(true); setError("");
     try {
+      const member = isLocalAuthMode() ? await ensureLocalMemberIdentity() : null;
       const result = await completeOnboarding();
       if (!result.completed) throw new Error("工作区尚未完成初始化，请重试。");
-      setWorkspaceId(result.workspace_id);
-      if (skip) { router.replace("/"); router.refresh(); return; }
-      const saved = localStorage.getItem(`welcome-step:${result.workspace_id}`);
+      const key = member ? `welcome-step:${result.workspace_id}:${member.member_id}` : `welcome-step:${result.workspace_id}`;
+      setProgressKey(key);
+      if (skip) {
+        localStorage.removeItem(key);
+        router.replace("/"); router.refresh(); return;
+      }
+      const saved = localStorage.getItem(key);
       setStep(steps.some(item => item.id === saved && item.id !== "welcome") ? saved as Step : "materials");
     } catch (e) { setError(e instanceof Error ? e.message : "无法打开工作区，请检查原存储位置后重试。"); }
     finally { setBusy(false); }
   }
   function go(next: Step) {
     setStep(next);
-    if (workspaceId) localStorage.setItem(`welcome-step:${workspaceId}`, next);
+    if (progressKey) localStorage.setItem(progressKey, next);
   }
   function finish() {
-    if (workspaceId) localStorage.removeItem(`welcome-step:${workspaceId}`);
+    if (progressKey) localStorage.removeItem(progressKey);
     router.replace("/"); router.refresh();
   }
 
   return <main className={styles.page}>
     <header><span className="section-kicker">曜核</span><h1>{step === "welcome" ? "从你的第一条视频开始" : "按你的需要设置"}</h1><p>素材、声音、人物和偏好都可以稍后补齐。已保存的内容会保留。</p></header>
-    <nav aria-label="首次设置步骤" className={styles.steps}>{steps.map(item => <button key={item.id} type="button" aria-current={step === item.id ? "step" : undefined} disabled={!workspaceId || busy} onClick={() => go(item.id)}>{item.title}</button>)}</nav>
+    <nav aria-label="首次设置步骤" className={styles.steps}>{steps.map(item => <button key={item.id} type="button" aria-current={step === item.id ? "step" : undefined} disabled={!progressKey || busy} onClick={() => go(item.id)}>{item.title}</button>)}</nav>
     {error ? <div role="alert" className={styles.error}><p>{error}</p><Link href="/onboarding">检查工作区存储</Link></div> : null}
     <section className={styles.stage}>
       {step === "welcome" ? <>
