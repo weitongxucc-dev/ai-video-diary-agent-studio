@@ -338,7 +338,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       ?? null,
   );
   const [selectedNarrationSegmentId, setSelectedNarrationSegmentId] = useWorkspaceViewState<string | null>("task.selectedNarrationSegmentId", null);
-  useEditorPosition(editorMemberTaskScope, workspace, workbenchPage?.active !== false, {
+  const keepCurrentEditorPosition = useEditorPosition(editorMemberTaskScope, workspace, workbenchPage?.active !== false, {
     view: activeView, playhead: audioPlayhead, audioId: selectedAudioId, clipId: selectedClipId,
     overlayId: selectedOverlayId, cueId: selectedCueId, subtitleTrackId: activeSubtitleTrackId,
     narrationId: selectedNarrationSegmentId, coverSelected: selectedCover,
@@ -711,6 +711,11 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     }
   }, [waitingTitleReplay]);
 
+  function handlePlaybackInteraction() {
+    keepCurrentEditorPosition();
+    interruptTitleReplay();
+  }
+
   function changeEditorDraft(changed: boolean) {
     markReplayEditorInteraction();
     setEditorDraft(changed);
@@ -1007,6 +1012,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   }
 
   function selectOverlay(id: string|null, movePlayhead = true) {
+    keepCurrentEditorPosition();
     changeEditorDraft(false); setSelectedOverlayId(id); setSelectedAudioId(null);
     if (id) setSelectedCueId(null);
     const item=workspace.montage?.graphic_overlays?.find(value=>value.id===id);
@@ -1014,6 +1020,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   }
 
   function selectClip(clipId: string, movePlayhead = true) {
+    keepCurrentEditorPosition();
     interruptTitleReplay();
     if(selectedOverlayId){setEditorDraft(false);invalidateEditPreview();}
     setSelectedOverlayId(null);
@@ -1055,6 +1062,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   }
 
   function selectCue(cueId: string) {
+    keepCurrentEditorPosition();
     setSelectedAudioId(null);
     setSelectedOverlayId(null);
     if (selectedCueId !== cueId || selectedClipId || selectedNarrationSegmentId || selectedAudioId) invalidateEditPreview();
@@ -1073,6 +1081,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   }
 
   function selectNarrationSegment(segmentId: string) {
+    keepCurrentEditorPosition();
     if (selectedNarrationSegmentId !== segmentId || selectedClipId || selectedCueId) invalidateEditPreview();
     setSelectedClipId(null);
     setSelectedCueId(null);
@@ -1081,6 +1090,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   }
 
   function selectCover() {
+    keepCurrentEditorPosition();
     if (!selectedCover || selectedClipId || selectedCueId || selectedNarrationSegmentId) invalidateEditPreview();
     setSelectedClipId(null);
     setSelectedCueId(null);
@@ -1089,6 +1099,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   }
 
   function selectSubtitleTrack(trackId: string) {
+    keepCurrentEditorPosition();
     if (activeSubtitleTrackId !== trackId) invalidateEditPreview();
     setActiveSubtitleTrackId(trackId);
     setSelectedCueId(null);
@@ -1096,6 +1107,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   }
 
   function openView(view: WorkspaceView) {
+    keepCurrentEditorPosition();
     if (view === activeView) return;
     if (activeView === "subtitle_cover") setSubtitleFocusRequest(0);
     setSavingTemplate(false);
@@ -1452,6 +1464,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   }
 
   function selectAudio(id: string, time?: number) {
+    keepCurrentEditorPosition();
     interruptTitleReplay();
     setSelectedOverlayId(null);
     setSelectedCueId(null);
@@ -1466,6 +1479,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
 
   function seekTimeline(seconds: number) {
     if (!Number.isFinite(seconds)) return;
+    keepCurrentEditorPosition();
     interruptTitleReplay();
     const duration = currentWorkspace.current.montage?.duration_seconds ?? 0;
     seconds = Math.max(0, Math.min(seconds, duration));
@@ -2018,12 +2032,16 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
 
   const hasReviewOutput = task.output_ready && workspace.montage?.status === "rendered" && Boolean(workspace.montage.output_url);
   const reviewPane = !hasReviewOutput ? "prepare" : reviewChoice?.taskId === task.id ? reviewChoice.pane : "result";
+  function selectReviewPane(pane: "prepare" | "result") {
+    keepCurrentEditorPosition();
+    setReviewChoice({ taskId: task.id, pane });
+  }
   const reviewTabKey = (event: React.KeyboardEvent<HTMLButtonElement>) => {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
     if (!hasReviewOutput) return;
     const pane = event.key === "Home" ? "prepare" : event.key === "End" ? "result" : reviewPane === "prepare" ? "result" : "prepare";
-    setReviewChoice({ taskId: task.id, pane });
+    selectReviewPane(pane);
     document.getElementById(`review-${pane}-${task.id}`)?.focus();
   };
 
@@ -2403,7 +2421,10 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
               return isCurrentTask() && published.current_timeline_version_id === versionId ? published.timeline_sequence : null;
             }} />
         </HomeCardDialog> : null}
-      <Tabs value={activeView} onValueChange={value => { const view = value as WorkspaceView; if (canOpenStage(view, workspace)) openEditingView(view); }} onChangeCapture={() => { navigationReadRevision.current += 1; }} data-editor-workspace="" data-active-view={activeView} className={[hasTimeline ? `${editorUi.workspace} ${styles.timelineWorkspace}` : styles.workspace, activeView === "subtitle_cover" ? styles.subtitleWorkspace : ""].filter(Boolean).join(" ")}>
+      <Tabs value={activeView} onValueChange={(value, details) => {
+        const view = value as WorkspaceView;
+        if (details.reason === "none" && canOpenStage(view, workspace)) openEditingView(view);
+      }} onChangeCapture={() => { navigationReadRevision.current += 1; }} data-editor-workspace="" data-active-view={activeView} className={[hasTimeline ? `${editorUi.workspace} ${styles.timelineWorkspace}` : styles.workspace, activeView === "subtitle_cover" ? styles.subtitleWorkspace : ""].filter(Boolean).join(" ")}>
         {workbenchPage?.active && editPreview && !localConfirmation ? <EditPreviewCard key={editPreview.proposal.id}
           preview={editPreview} busy={busy} compact command={previewCommand} kind="modal" onCancel={invalidateEditPreview}
           onConfirm={() => void confirmEdit()}
@@ -2412,7 +2433,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
           onSelectionPreview={indices => void reviseCompoundSelection(indices)} /> : null}
         <TaskViewNavigation editingActions={<>{isEditor ? (!hasTimeline ? timelineActions : undefined) : selectedReferenceAction}{localEditResultAction}</>}
           workspace={workspace} execution={execution} activeView={activeView} onOpen={openEditingView} onLocateStage={openCurrentStage} />
-        {workspace.montage ? <div className={styles.persistentStage}><VideoEditingStage replayStatus={replayStatus} onReplayInterruption={interruptTitleReplay} replayRequest={titleReplayRequest} replayPermissionRef={replayPermissionRef} titleReplay={visibleLocalEdit?.kind === "title" ? { ...visibleLocalEdit.replay, mediaReady: titlePublicationReady } : undefined} seekRequest={timelineFocus?.versionId === task.current_timeline_version_id ? timelineFocus : undefined} audioSelection={selectedAudioTrack ? { id: selectedAudioId!, seconds: selectedAudioClip ? selectedAudioClip.timeline_start_ms / 1000 : undefined } : undefined} selectedSubtitle={selectedEditContext?.kind === "cue" && activeSubtitleTrack ? { cueId: selectedEditContext.id, trackId: activeSubtitleTrack.id } : undefined} onSelectSubtitle={selectTimelineCue} onEditSubtitle={(id, trackId) => { const message = locateSavedEdit(workspace, { kind: "subtitle", id, trackId }); if (message) setNotice(message); }} timelineActions={timelineActions} editError={error?.message} selectedOverlayId={selectedOverlayId} onSelectOverlay={selectOverlay} onDraftChange={() => markReplayEditorInteraction()} busy={busy !== null} onPreview={input=>previewExactEdit(input)} audioTracks={workspace.montage.audio_timeline ? subtitleTrack => <AudioTimelineTracks sharedTimeScale subtitleTrack={subtitleTrack} onListenPosition={positionAudioListen} key={`${task.id}:${task.current_timeline_version_id}`} taskId={task.id} versionId={task.current_timeline_version_id} audioTimeline={workspace.montage!.audio_timeline!} durationSeconds={workspace.montage!.duration_seconds} selectedId={selectedAudioId} playhead={audioPlayhead} onSelect={selectAudio} onPreview={input=>void previewAudio(input)} busy={busy !== null} /> : undefined} taskId={task.id} versionId={task.current_timeline_version_id} narrationCacheKey={task.narration_cache_key} montage={workspace.montage} planAspectRatio={workspace.plan.aspect_ratio} subtitleTracks={workspace.subtitle_tracks} selectedId={selectedClipId} onSelect={selectClip} onPosition={updatePlayhead} videoRef={montageVideoRef} initialTime={playheadRef.current ?? 0} renderAction={replayProductionAction} /></div> : null}
+        {workspace.montage ? <div className={styles.persistentStage}><VideoEditingStage replayStatus={replayStatus} onReplayInterruption={handlePlaybackInteraction} replayRequest={titleReplayRequest} replayPermissionRef={replayPermissionRef} titleReplay={visibleLocalEdit?.kind === "title" ? { ...visibleLocalEdit.replay, mediaReady: titlePublicationReady } : undefined} seekRequest={timelineFocus?.versionId === task.current_timeline_version_id ? timelineFocus : undefined} audioSelection={selectedAudioTrack ? { id: selectedAudioId!, seconds: selectedAudioClip ? selectedAudioClip.timeline_start_ms / 1000 : undefined } : undefined} selectedSubtitle={selectedEditContext?.kind === "cue" && activeSubtitleTrack ? { cueId: selectedEditContext.id, trackId: activeSubtitleTrack.id } : undefined} onSelectSubtitle={selectTimelineCue} onEditSubtitle={(id, trackId) => { const message = locateSavedEdit(workspace, { kind: "subtitle", id, trackId }); if (message) setNotice(message); }} timelineActions={timelineActions} editError={error?.message} selectedOverlayId={selectedOverlayId} onSelectOverlay={selectOverlay} onDraftChange={() => markReplayEditorInteraction()} busy={busy !== null} onPreview={input=>previewExactEdit(input)} audioTracks={workspace.montage.audio_timeline ? subtitleTrack => <AudioTimelineTracks sharedTimeScale subtitleTrack={subtitleTrack} onListenPosition={positionAudioListen} key={`${task.id}:${task.current_timeline_version_id}`} taskId={task.id} versionId={task.current_timeline_version_id} audioTimeline={workspace.montage!.audio_timeline!} durationSeconds={workspace.montage!.duration_seconds} selectedId={selectedAudioId} playhead={audioPlayhead} onSelect={selectAudio} onPreview={input=>void previewAudio(input)} busy={busy !== null} /> : undefined} taskId={task.id} versionId={task.current_timeline_version_id} narrationCacheKey={task.narration_cache_key} montage={workspace.montage} planAspectRatio={workspace.plan.aspect_ratio} subtitleTracks={workspace.subtitle_tracks} selectedId={selectedClipId} onSelect={selectClip} onPosition={updatePlayhead} videoRef={montageVideoRef} initialTime={playheadRef.current ?? 0} renderAction={replayProductionAction} /></div> : null}
         <EditorPaneMount docked={hasTimeline && !isEditor} hidden={auxiliaryHidden} homeClassName={styles.taskPaneHome} mountClassName={hasTimeline && !isEditor ? styles.taskPaneDock : styles.taskPaneHome}><EditingStatusTray actionLabel={error || executionError ? "查看原因" : localConfirmation ? "查看修改" : execution?.job?.status === "running" || execution?.job?.status === "queued" ? "查看进度" : task.output_ready ? "检查成片" : "制作与检查"} revealReason={detailsRevealReason} compact={hasTimeline && isEditor} attention={Boolean(error || executionError || task.stage_status === "failed" || task.stage_status === "waiting_for_user" || localConfirmation || pendingMetadataSave || pendingTimelineRestore)} status={error ? "修改未完成" : executionError ? "制作未完成" : (pendingMetadataSave || pendingTimelineRestore ? "操作结果待核对" : execution?.job?.status === "running" ? "后台制作中" : execution?.job?.status === "queued" ? "制作已排队" : localConfirmation ? "修改方案待确认" : task.stage_status === "failed" ? task.stage_reason ?? "制作未完成" : creationTaskShortStatus(task.stage_status, task.stage))}>
         <MediaVisibility visible={!auxiliaryHidden}><TabsContent value={activeView} hidden={auxiliaryHidden} className={hasTimeline ? [styles.auxiliaryBody, isEditor ? styles.editingAuxiliary : ""].filter(Boolean).join(" ") : styles.workspaceBody}>
         <header className={hasTimeline ? styles.stageRuntime : styles.stageHeading} data-timeline-version={task.timeline_sequence}>
@@ -2469,7 +2490,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         {task.confirmed_script_id && ["narration", "montage", "review"].includes(activeView) ? <><Button variant="ghost" aria-haspopup="dialog" aria-expanded={segmentsOpen} onClick={()=>setSegmentsOpen(true)}>分段产物与修改</Button><HomeCardDialog kind="detail" title="分段产物与修改" open={segmentsOpen} onClose={()=>setSegmentsOpen(false)}><SegmentProductionPanel key={task.id} taskId={task.id}
           onAdopted={()=>refresh(true,next=>currentTaskId.current===task.id && next.task.id===task.id)}/></HomeCardDialog></> : null}
         {activeView === "review" ? <div className={styles.reviewTabs} role="tablist" aria-label="成片工作区">
-          {([ ["prepare", "制作准备"], ["result", "成片检查"] ] as const).map(([pane, label]) => <button key={pane} id={`review-${pane}-${task.id}`} role="tab" disabled={pane === "result" && !hasReviewOutput} aria-selected={reviewPane === pane} aria-controls={`review-panel-${pane}-${task.id}`} tabIndex={reviewPane === pane ? 0 : -1} onKeyDown={reviewTabKey} onClick={() => setReviewChoice({ taskId: task.id, pane })} type="button">{label}</button>)}
+          {([ ["prepare", "制作准备"], ["result", "成片检查"] ] as const).map(([pane, label]) => <button key={pane} id={`review-${pane}-${task.id}`} role="tab" disabled={pane === "result" && !hasReviewOutput} aria-selected={reviewPane === pane} aria-controls={`review-panel-${pane}-${task.id}`} tabIndex={reviewPane === pane ? 0 : -1} onKeyDown={reviewTabKey} onClick={() => selectReviewPane(pane)} type="button">{label}</button>)}
         </div> : null}
         <div className={activeView === "review" ? styles.reviewPane : styles.flowContents} role={activeView === "review" ? "tabpanel" : undefined} id={`review-panel-prepare-${task.id}`} aria-labelledby={activeView === "review" ? `review-prepare-${task.id}` : undefined} hidden={activeView === "review" && reviewPane !== "prepare"}>
         {activeView === "review" && hasSavedTimeline(workspace) && !hasReviewOutput ? <Button variant="outline" type="button" aria-haspopup="dialog" aria-expanded={historyOpen} onClick={() => setHistoryOpen(true)}>查看历史版本</Button> : null}

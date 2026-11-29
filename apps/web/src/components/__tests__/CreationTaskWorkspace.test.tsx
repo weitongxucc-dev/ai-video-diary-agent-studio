@@ -2467,7 +2467,7 @@ describe("CreationTaskWorkspace", () => {
       match_reasons: [], needs_confirmation: false, role: "b_roll", locked: false, manually_selected: false,
     }];
     mocks.getWorkspace.mockResolvedValue(initial);
-    const open = (value = initial) => renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={value} />);
+    const open = (value = initial) => render(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={value} />);
     const subtitle = () => screen.getByRole("button", { name: "定位字幕：真实运行不是口号" });
     const ruler = () => screen.getByRole("slider", { name: "时间线播放位置" });
     const positionKey = (member: string) => `editor-position:${JSON.stringify([initial.task.workspace_id, initial.task.id, member])}`;
@@ -2482,6 +2482,13 @@ describe("CreationTaskWorkspace", () => {
     await waitFor(() => expect(subtitle()).toHaveAttribute("aria-pressed", "true"));
     expect(ruler()).toHaveAttribute("aria-valuenow", "1");
     reopened.unmount();
+
+    const movedPlayhead = open();
+    fireEvent.change(screen.getByRole("slider", { name: "成片播放位置" }), { target: { value: "2" } });
+    await waitFor(() => expect(JSON.parse(localStorage.getItem(positionKey("member-1"))!)).toMatchObject({ playhead: 2 }));
+    expect(ruler()).toHaveAttribute("aria-valuenow", "2");
+    expect(subtitle()).toHaveAttribute("aria-pressed", "false");
+    movedPlayhead.unmount();
 
     mocks.memberId = "member-other";
     const otherMember = open();

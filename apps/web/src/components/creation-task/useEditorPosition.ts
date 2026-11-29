@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CreationTaskWorkspace } from "@/lib/types";
 import { canOpenStage, type WorkspaceView } from "./stage-navigation";
 
@@ -53,13 +53,17 @@ export function useEditorPosition(
 ) {
   const key = memberTaskScope && `editor-position:${memberTaskScope}`;
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const hasFreshPosition = useRef(false);
   const currentRestore = useRef(restore);
   currentRestore.current = restore;
   const versionId = workspace.task.current_timeline_version_id;
   useLayoutEffect(() => {
     if (!key || !versionId || key === loadedKey) return;
-    const saved = readPosition(key, workspace);
-    if (saved) currentRestore.current(saved);
+    // Member identity can arrive after the user has already navigated or sought.
+    if (!hasFreshPosition.current) {
+      const saved = readPosition(key, workspace);
+      if (saved) currentRestore.current(saved);
+    }
     setLoadedKey(key);
   }, [key, loadedKey, versionId, workspace]);
 
@@ -69,4 +73,6 @@ export function useEditorPosition(
     try { window.localStorage.setItem(key, snapshot); }
     catch { /* View preferences are optional when browser storage is disabled. */ }
   }, [active, key, loadedKey, snapshot, versionId]);
+
+  return useCallback(() => { hasFreshPosition.current = true; }, []);
 }

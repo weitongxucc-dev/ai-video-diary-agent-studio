@@ -361,6 +361,7 @@ function useElectronSave(saveRenderedVideo: ReturnType<typeof vi.fn>) {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   sessionStorage.clear();
   vi.spyOn(taskMediaApi, "readCreationTaskNativeOperations").mockImplementation(async taskId => ({ task_id: taskId, items: [], total_count: 0, truncated: false, offset: 0 }));
   mocks.getWorkspace.mockResolvedValue(reviewWorkspace());
@@ -382,6 +383,22 @@ afterEach(() => {
 });
 
 describe("CreationTaskWorkspace 输出页原生保存反馈", () => {
+  it("keeps an explicit output-page navigation when the saved editor view arrives with member identity", async () => {
+    const positionKey = `editor-position:${JSON.stringify(["local", "task-1", "member-1"])}`;
+    localStorage.setItem(positionKey, JSON.stringify({ versionId: "timeline-version-1", view: "montage", playhead: 6 }));
+    const saveRenderedVideo = vi.fn().mockResolvedValue({ saved: true, fileName: "成片.mp4" });
+    useElectronSave(saveRenderedVideo);
+
+    render(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={reviewWorkspace()} />);
+    fireEvent.click(screen.getByRole("button", { name: "制作进度" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^检查与输出：/ }));
+
+    await waitFor(() => expect(JSON.parse(localStorage.getItem(positionKey)!)).toMatchObject({ view: "review" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存到本地" }));
+    expect(await screen.findByText("已保存：成片.mp4")).toBeVisible();
+    expect(saveRenderedVideo).toHaveBeenCalledWith("task-1", "timeline-version-1");
+  });
+
   it("保存失败时在输出页显示未保存状态、原因和可执行下一步", async () => {
     const saveRenderedVideo = vi.fn().mockResolvedValue({
       saved: false,
