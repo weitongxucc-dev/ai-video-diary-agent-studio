@@ -47,6 +47,20 @@ def test_source_selection_uses_real_clip_audio_cover_and_playhead_boundaries(sco
         'subtitle_cover', ['cover:cover'])
 
 
+@pytest.mark.parametrize("stage", ["montage", "subtitle_cover"])
+def test_mixed_editor_selection_uses_current_task_and_track_version(scope_case, stage):
+    case = scope_case
+    track = SimpleNamespace(id="en", task_id=case.task.id, status="valid",
+        timeline_version_id=case.task.current_timeline_version_id, cues=[SimpleNamespace(id="opening")])
+    scope = replace(case.scope, read_subtitles=lambda *args, **kwargs: [track])
+    refs = ["clip:clip-source", "audio:audio-source", "cue:opening", "subtitle-track:en"]
+    assert scope.resolve("local", case.task, TaskTurnSelection(stage, refs, 1000)) == (stage, refs)
+    track.timeline_version_id = "superseded"
+    with pytest.raises(TaskTurnScopeRejected) as rejected:
+        scope.resolve("local", case.task, TaskTurnSelection(stage, refs, 1000))
+    assert rejected.value.status_code == 422
+
+
 @pytest.mark.parametrize('mutation', ['plan_owner', 'plan_task', 'unconfirmed', 'missing_timeline', 'wrong_version_task', 'mixed_script'])
 def test_source_task_requires_its_confirmed_owner_plan_and_current_timeline(scope_case, mutation):
     case = scope_case
