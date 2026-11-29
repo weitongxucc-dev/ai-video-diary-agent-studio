@@ -223,6 +223,49 @@ class ConversationRepository:
         assert created is not None
         return self._conversation(created)
 
+    def record_model_attempt(self, workspace_id, member_id, conversation_id, turn_id, receipt):
+        from app.assistant.model_usage import public_attempts
+        incoming = public_attempts([receipt])
+        if not incoming:
+            return
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("""SELECT t.result_json FROM assistant_conversation_turns t
+                JOIN assistant_conversations c ON c.id=t.conversation_id
+                WHERE c.id=? AND c.workspace_id=? AND c.member_id=? AND t.id=?""",
+                (conversation_id, workspace_id, member_id, turn_id)).fetchone()
+            if row is None:
+                return
+            result = json.loads(row['result_json'] or '{}')
+            result['model_attempts'] = public_attempts([*result.get('model_attempts', []), *incoming])
+            conn.execute("UPDATE assistant_conversation_turns SET result_json=? WHERE id=?",
+                         (json.dumps(result, ensure_ascii=False), turn_id))
+
+    def usage_turns(self, workspace_id, member_id, start, end):
+        """Select accounting fields only, never conversation text or tool output."""
+        with self._connect() as conn:
+            rows = conn.execute("""
+                SELECT c.id conversation_id, c.scope_kind, c.scope_id, t.id turn_id,
+                       t.sequence, t.created_at, json_extract(t.result_json,'$.provider') provider,
+                       json_extract(t.result_json,'$.model') model, json_extract(t.result_json,'$.usage_status') usage_status,
+                       json_extract(t.result_json,'$.provider_usage') provider_usage,
+                       json_extract(t.result_json,'$.model_attempts') attempts,
+                       COALESCE((SELECT r.scope_id FROM assistant_conversation_request_receipts r
+                         WHERE r.turn_id=t.id AND r.workspace_id=c.workspace_id AND r.member_id=c.member_id
+                           AND r.scope_kind='task' AND r.outcome='consumed' LIMIT 1),
+                         (SELECT CASE WHEN count(DISTINCT json_extract(child.result_json,'$.goal_continuation.task_id'))=1
+                           THEN max(json_extract(child.result_json,'$.goal_continuation.task_id')) END
+                          FROM assistant_conversation_turns child WHERE child.conversation_id=c.id
+                           AND json_extract(child.result_json,'$.kind')='creation_task_adopted'
+                           AND json_extract(child.result_json,'$.goal_continuation.creation_adoption.turn_id')=t.id)) adopted_task
+                FROM assistant_conversations c JOIN assistant_conversation_turns t ON t.conversation_id=c.id
+                WHERE c.workspace_id=? AND c.member_id=? AND t.sequence>0
+                  AND (json_type(t.result_json,'$.model_attempts')='array'
+                       OR json_type(t.result_json,'$.usage_status')='text')
+                  AND t.created_at>=? AND t.created_at<? ORDER BY t.created_at DESC, t.id
+            """, (workspace_id, member_id, start, end)).fetchall()
+        return [dict(row) for row in rows]
+
     def list_for_scope(self, workspace_id: str, member_id: str, scope_kind: str, scope_id: str) -> list[dict]:
         with self._connect() as conn:
             if scope_kind == "home" and scope_id == "home":
@@ -2225,6 +2268,9 @@ class ConversationRepository:
     @staticmethod
     def _preserve_execution_result(previous: dict, incoming: dict, *, input_id: str | None = None) -> dict:
         result = dict(incoming)
+        if previous.get('model_attempts'):
+            from app.assistant.model_usage import public_attempts
+            result['model_attempts'] = public_attempts(previous['model_attempts'] + result.get('model_attempts', []))
         window = previous.get('response', {}).get('script_window_request')
         if window and window.get('input_id') == input_id:
             response = result.get('response', {})

@@ -10,6 +10,7 @@ import { useWorkbenchTarget } from "../workbench/WorkbenchTarget";
 import { Button } from "./button";
 import { Popover, PopoverContent, PopoverTrigger, PopoverTitle, PopoverClose } from "./popover";
 import { ReferencePreview } from "./reference-preview";
+import { SourceWindowPicker } from "./source-window-picker";
 import { TurnVideoPicker } from "./turn-video-picker";
 
 export function ReferencePicker({conversationId, open, onOpenChange, onAdded}: {
@@ -85,7 +86,13 @@ export function ReferencePicker({conversationId, open, onOpenChange, onAdded}: {
       {loading?<p role="status">正在读取素材…</p>:error?<p role="alert">{error}<Button variant="ghost" onClick={()=>setRevision(value=>value+1)}>重试</Button></p>:<ul className="assistant-reference-list">{assets.map(asset=><li key={asset.id}><Button variant="ghost" className="assistant-reference-locate" disabled={Boolean(pdfAttempt && !pdfAttempt.error)} onClick={()=>{
         selection.select([{kind:"material",label:asset.file_name,selection:{scope:"asset",asset_id:asset.id,expected_updated_at:asset.updated_at}}],true);
         onAdded();onOpenChange(false);
-      }}><ReferencePreview assetId={asset.id} mediaType={asset.media_type}/><span>{asset.file_name}<small>{asset.media_type === "audio" ? "音频" : asset.media_type === "image" ? "图片" : "视频"} · 整条素材</small></span></Button></li>)}</ul>}
+      }}><ReferencePreview assetId={asset.id} mediaType={asset.media_type}/><span>{asset.file_name}<small>{asset.media_type === "audio" ? "音频" : asset.media_type === "image" ? "图片" : "视频"} · 整条素材</small></span></Button>
+        {!targetId && asset.media_type === "video" && asset.duration_seconds ? <SourceWindowPicker
+          duration={asset.duration_seconds} disabled={referenceStatus.pending} onSelect={window => {
+            selection.select([{kind:"material", label:`${asset.file_name} · ${window.start_ms / 1000}–${window.end_ms / 1000} 秒`,
+              selection:{scope:"asset",asset_id:asset.id,expected_updated_at:asset.updated_at},source_window:window}],true);
+            onAdded(); onOpenChange(false);
+          }}/> : null}</li>)}</ul>}
       {!loading&&!error&&!assets.length?<p>没有找到素材。</p>:null}
       </div>
       <nav className="assistant-reference-links"><Link href={workspaceNavigationHref("/library", Boolean(targetId))} onClick={()=>onOpenChange(false)}>完整素材库与片段</Link><Link href={workspaceNavigationHref("/knowledge", Boolean(targetId))} onClick={()=>onOpenChange(false)}>引用资料</Link><Link href="/profiles" onClick={()=>onOpenChange(false)}>人物与声音</Link></nav>

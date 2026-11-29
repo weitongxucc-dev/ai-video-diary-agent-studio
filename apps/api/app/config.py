@@ -442,6 +442,8 @@ class Settings:
     def effective_llm_api_key(self) -> str | None:
         if self.llm_api_key:
             owner = (self.llm_api_key_provider or "").strip().lower()
+            if not owner and self.effective_llm_provider == "deepseek" and self.deepseek_api_key:
+                return self.deepseek_api_key
             if not owner or owner == self.effective_llm_provider:
                 return self.llm_api_key
         if self.effective_llm_provider == "deepseek":

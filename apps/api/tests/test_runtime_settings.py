@@ -434,3 +434,12 @@ def test_conversation_dependencies_do_not_disable_direct_model_features(tmp_path
     assert gates["generate-script"]["available"]
     assert "isolated-synthetic-key" not in str(health)
     assert pi_runtime_checks()[0]["fix_command"] == "npm install -g @earendil-works/pi-coding-agent@1.5.2"
+
+
+def test_dedicated_deepseek_credential_precedes_unbound_legacy_key():
+    from dataclasses import replace
+    from app.config import Settings
+    settings = Settings(llm_provider="deepseek", llm_api_key="legacy", deepseek_api_key="dedicated")
+    assert settings.effective_llm_api_key == "dedicated"
+    assert replace(settings, llm_api_key_provider="deepseek").effective_llm_api_key == "legacy"
+    assert replace(settings, llm_api_key_provider="minimax").effective_llm_api_key == "dedicated"

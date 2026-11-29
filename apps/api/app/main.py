@@ -2763,6 +2763,10 @@ def _validate_saved_assistant_reference(request: Request, reference: dict | None
         raise HTTPException(status_code=422, detail="引用名称不能包含密钥或口令。")
     if reference["kind"] == "material":
         selection, _asset = _assistant_material_selection_snapshot(request, reference["selection"])
+        window = reference.get("source_window")
+        if window and (selection["scope"] != "asset" or _asset.media_type != "video"
+                or not _asset.duration_seconds or not 0 <= window["start_ms"] < window["end_ms"] <= _asset.duration_seconds * 1000):
+            raise HTTPException(422, "原片选区须在当前视频的实际时长内。")
         # Store identity and fixed revisions; actual segment ranges remain server-owned.
         reference = {**reference, "selection":{key:value for key,value in selection.items() if key not in ("start_seconds","end_seconds")}}
     elif reference["kind"] == "knowledge":

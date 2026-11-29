@@ -312,6 +312,7 @@ export type AssistantTurnTrace = {
 export type AssistantReferenceItem = {
     kind: "material";
     selection: MaterialAssistantSelection;
+    source_window?: {start_ms: number; end_ms: number; preserve_audio: boolean} | null;
     label: string;
 } | {
     kind: "person" | "voice";

@@ -35,7 +35,16 @@ class SourceTaskBinding:
             CreationIntentUseCase.reject_discussion_only_input(message)
         except ValueError as exc:
             raise SourceTaskConflict(str(exc)) from exc
-        return {"kind": "conversation_input", "workspace_id": actor.workspace_id, "member_id": member_id,
+        windows = [item for item in context.get("target_snapshot", {}).get("selected_references", [])
+                   if item.get("kind") == "material" and item.get("source_window")]
+        if len(windows) > 1:
+            raise SourceTaskConflict("请明确本次用来创建作品的一个原片区间")
+        frozen = {}
+        if windows:
+            item = windows[0]
+            frozen = {"selected_window": {**item["source_window"], "asset_id": item["selection"]["asset_id"],
+                       "asset_updated_at": item["selection"]["expected_updated_at"]}}
+        return {**frozen, "kind": "conversation_input", "workspace_id": actor.workspace_id, "member_id": member_id,
             "conversation_id": row["conversation_id"], "turn_id": turn_id,
             "input_id": input_id, "request_id": request_id,
             "selected_asset_id": (context.get("target_snapshot", {}).get("material_selection") or {}).get("asset_id"),

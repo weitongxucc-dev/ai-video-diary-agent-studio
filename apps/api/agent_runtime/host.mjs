@@ -115,11 +115,12 @@ if (input.factMode) {
     process.exitCode = 1;
   } finally { lines.close(); }
 } else {
+const result = createSessionResult(input.sessionId, input.modelProvider, input.modelId,
+  attempt => emit({type:"diary_model_attempt", attempt}));
 let rebindTools;
 const inputExtension = creationInputExtension({ ask, getSession: () => session, rebind: environment => rebindTools({ ...process.env, ...environment }) });
 ({ session, rebindTools } = await openCreationSession({ ...input, businessCall,
-  nativeCall:input.nativeEnabled?callBusiness:undefined,extensionFactories: input.inputEnabled ? [inputExtension] : [] }));
-const result = createSessionResult(input.sessionId, input.modelProvider, input.modelId);
+  nativeCall:input.nativeEnabled?callBusiness:undefined,instrumentRuntime:result.instrumentRuntime, extensionFactories:input.inputEnabled ? [inputExtension] : [] }));
 let authorizationRefusal = false;
 function finalResult() {
   const collected = result.value();
