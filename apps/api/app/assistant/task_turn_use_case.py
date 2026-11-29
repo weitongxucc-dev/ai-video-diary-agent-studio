@@ -376,8 +376,10 @@ class TaskAssistantTurnUseCase:
                     'conversation_id': goal['conversation_id'], 'turn_id': turn_id, 'goal_revision': str(goal.get('revision', 0)),
                     'input_id': goal.get('source_input_id'), 'input_turn_id': goal.get('source_input_turn_id'),
                     'task_version': fresh['task_version']}
-                delivery_action = adopted_source_delivery_action(
-                    business.production, self._conversations_for(), goal, claim['event'])
+                delivery_action = None
+                if (goal.get('creation_adoption') or {}).get('kind') == 'source_task':
+                    delivery_action = adopted_source_delivery_action(
+                        business.production, self._conversations_for(), goal, claim['event'])
                 if delivery_action == "render_adopted":
                     reply, preview = continue_adopted_source(business, binding, claim['event'], stopped)
                     yield from self.finish_goal(business, claim, reply, preview)
