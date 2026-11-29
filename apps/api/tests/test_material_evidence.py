@@ -3,6 +3,7 @@ from dataclasses import replace
 import pytest
 
 from app.materials.assets import MaterialAssetStore
+from app.materials.contracts import MaterialSegment
 from app.media_observations import MaterialSpeechAnalysis, SubtitleSegment
 from test_material_asset_store import database as asset_database, _asset, _insert
 
@@ -19,6 +20,7 @@ def test_source_evidence_pages_filter_before_transfer_and_keep_correction_separa
     original.segments[0].version = 3
     original.segments[0].source_revision = {"mtime_ns": "123"}
     original.segments[0].analysis_version = "run-2"
+    original.segments.append(MaterialSegment("overlap", original.id, 1.5, 2.5, description="并列的观察来源"))
     original.speech_analysis = MaterialSpeechAnalysis("ready", "a" * 64, "local-model",
         [SubtitleSegment(i * 1000, (i + 1) * 1000, f"ASR {i}") for i in range(100)],
         word_observations=[SubtitleSegment(1500, 1800, "原识别词")], timing_granularity="word", audio_present=True)
@@ -30,6 +32,8 @@ def test_source_evidence_pages_filter_before_transfer_and_keep_correction_separa
     assert segment['corrected_transcript'] == original.segments[0].transcript
     assert (segment['segment_version'], segment['source_revision'], segment['analysis_version']) == (
         3, {"mtime_ns": "123"}, "run-2")
+    fixed = store.read_evidence('workspace-a', 'asset', segment_id="overlap", limit=1, **common)
+    assert [(part["id"], part["description"]) for part in fixed["items"]] == [("overlap", "并列的观察来源")]
     page = store.read_evidence('workspace-a', 'asset', kind='speech', start_seconds=1.2, end_seconds=4,
         offset=1, limit=1, **common)
     assert page['items'] == [{'source_index': 2, 'start_ms': 2000, 'end_ms': 3000, 'text': 'ASR 2'}]

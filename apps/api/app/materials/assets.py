@@ -798,8 +798,8 @@ class MaterialAssetStore:
                 return asset
             segment.usage_count += 1
             segment.last_used_at = used_at
-            segment.updated_at = used_at
-            asset.updated_at = utc_now()
+            # Usage records have their own clock. Rendering a clip cannot
+            # advance the source revision that authorized the same render.
             self._write_asset(conn, asset)
         return asset
 

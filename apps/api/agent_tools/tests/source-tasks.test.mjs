@@ -126,6 +126,36 @@ test('an evidence cut preserves the order and revisions of the original input af
   assert.deepEqual(frozen.cuts, cuts);
 });
 
+test('candidate evidence reads each exact asset revision and returns a small diverse set', async () => {
+  const make = (asset_id, segment_id, use_state = 'available') => ({
+    details: {source: {media_type: 'video'}, match_tier: 'text'},
+    authorization: {use_state}, readback: {asset_id, segment_id, version: asset.updated_at, segment_version: 2},
+  });
+  const paths = [];
+  const {tools} = setup(async path => {
+    if (path.startsWith('/api/creation-candidates/search')) return {
+      schema: 'candidate-discovery/v1',
+      domains: {material: {candidates: [
+        make('report', 'first'), make('report', 'third'), make('camera', 'second'),
+        make('reference-only', 'not-a-cut', 'reference_only'),
+      ], truncated: false}},
+    };
+    const url = new URL(path, 'http://test');
+    const assetId = url.pathname.split('/').at(-2);
+    const segment = url.searchParams.get('segment_id');
+    assert.equal(url.searchParams.get('expected_updated_at'), asset.updated_at);
+    paths.push(assetId);
+    return {asset_id: assetId, updated_at: asset.updated_at, file_name: `${assetId}.mp4`, audio_present: true,
+      items: [{id: segment, segment_version: 2, start_seconds: 2, end_seconds: 4,
+        description: '已登记的有界描述', corrected_transcript: '', visual: {summary: '', sample_times: []}}]};
+  });
+  const result = await tools.find_evidence_cuts.execute('lookup', {query: '活动'});
+  assert.deepEqual(paths, ['report', 'camera', 'report']);
+  assert.deepEqual(result.details.candidates.map(item => item.segment_id), ['first', 'second', 'third']);
+  assert.equal(result.details.candidates[0].expected_asset_updated_at, asset.updated_at);
+  assert.equal(result.details.candidates[0].description, '已登记的有界描述');
+});
+
 test('source task context keeps editor stage and projects the host execution route without inventing script or narration',async()=>{
   const paths=[];
   const requirements={task_kind:'source_video_edit',next_required_stage:'render',

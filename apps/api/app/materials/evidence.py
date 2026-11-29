@@ -20,11 +20,12 @@ class MaterialEvidenceReader:
 
     def read(self, workspace_id, asset_id, *, member_id, local_diagnostic=False,
              expected_updated_at=None, start_seconds=0, end_seconds=None,
-             kind="segments", offset=0, limit=10):
+             kind="segments", offset=0, limit=10, segment_id=None):
         if (kind not in {"segments", "speech", "words"} or type(offset) is not int or offset < 0
                 or type(limit) is not int or not 1 <= limit <= 20
                 or not math.isfinite(start_seconds) or start_seconds < 0
-                or end_seconds is not None and (not math.isfinite(end_seconds) or end_seconds <= start_seconds)):
+                or end_seconds is not None and (not math.isfinite(end_seconds) or end_seconds <= start_seconds)
+                or segment_id is not None and (kind != "segments" or not segment_id)):
             raise ValueError("素材证据窗口无效")
         fields = ("id", "updated_at", "file_name", "duration_seconds", "media_type", "use_state",
                   "owner_user_id", "user_description", "upload_context", "user_tags", "analysis_status")
@@ -63,6 +64,9 @@ class MaterialEvidenceReader:
             values = (workspace_id, asset_id, start_seconds * scale,
                       end_seconds * scale if end_seconds is not None else None,
                       end_seconds * scale if end_seconds is not None else None)
+            if segment_id is not None:
+                where += " AND json_extract(e.value,'$.id')=?"
+                values += (segment_id,)
             query = f"FROM material_assets a,json_each(a.payload,'$.{array}') e WHERE a.workspace_id=? AND a.id=? AND {where}"
             total = conn.execute("SELECT count(*) " + query, values).fetchone()[0]
             rows = conn.execute("SELECT e.key,e.value " + query + " ORDER BY CAST(e.key AS INTEGER) LIMIT ? OFFSET ?",

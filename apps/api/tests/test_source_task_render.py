@@ -155,6 +155,11 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
             first, second = montage['clips']
             assert (first['asset_id'], second['asset_id']) == (asset.id, other_source.id)
             assert (second['source_start_seconds'], second['source_end_seconds']) == (2.3, 3.3)
+            for source in (asset, other_source):
+                current = repo.get_asset('local', source.id)
+                assert current.updated_at == source.updated_at
+                assert current.segments[0].updated_at == source.segments[0].updated_at
+                assert current.segments[0].usage_count == source.segments[0].usage_count + 1
         elif replacement is None:
             assert all(clip['segment_id'] is None for clip in montage['clips'])
         else:
