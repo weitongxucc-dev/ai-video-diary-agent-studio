@@ -86,13 +86,13 @@ class AudioEditUseCase:
             service = self.audio
             edit = payload
             if payload.action == 'replace_narration':
-                if self.execution_mode == 'scheduled':
-                    raise AudioEditRejected(status_code=503, detail='电脑录音校验尚未接入整机许可')
                 if set(payload.values) != {'source_ref'} or any((clip.person_render_id for clip in plan.clips)):
                     raise ValueError('人物口型或附加参数不能随整条旁白录音替换保留')
                 source_ref = payload.values['source_ref']
                 if not isinstance(source_ref, str):
                     raise ValueError('请选择当前任务已保存的电脑录音')
+                if self.execution_mode == 'scheduled' and context is None:
+                    raise TaskMediaRequired('audio_probe')
                 recording, measured_ms = service.recording(workspace_id, task_id, source_ref, verify_digest=True, actor=actor, context=context)
                 recording_stat = self.audio.artifact_store.resolve_file(recording.logical_ref).stat()
                 recording_file_signature = [recording_stat.st_size, recording_stat.st_mtime_ns, recording_stat.st_ctime_ns]
@@ -101,16 +101,20 @@ class AudioEditUseCase:
                     raise ValueError('录音时长与当前画面不符，请重录到接近整片时长')
                 edit = payload.model_copy(update={'values': {'source_ref': source_ref, 'source_end_ms': duration_ms}})
                 after = apply_audio_edit(before, edit, duration_ms)
-                original_ref = next((clip.source_ref for track in before.tracks if track.role == 'narration' for clip in track.clips))
-                service.source(workspace_id, task_id, original_ref, actor=actor)
-                if original_ref.startswith('narration://artifact/'):
-                    if original_ref != self.repository.narration_artifacts.narration_artifact_reference(task.narration_cache_key or ''):
-                        raise ValueError('当前旁白引用与任务版本不一致，请刷新后重试')
-                    before_url = f'/api/creation-tasks/{task_id}/narration/audio'
-                else:
-                    original = next((record for record in self.repository.execution_records.list_artifact_records(workspace_id, task_id) if record.logical_ref == original_ref))
-                    before_url = f'/api/creation-tasks/{task_id}/audio/artifacts/{original.id}'
-                preview_media = {'before': {'ref': original_ref, 'label': '当前旁白', 'detail': '当前版本的完整旁白', 'audio_url': before_url}, 'after': {'ref': source_ref, 'label': '本次电脑录音', 'detail': '确认后替换整条旁白；画面时长不变', 'audio_url': f'/api/creation-tasks/{task_id}/audio/artifacts/{recording.id}'}}
+                original_ref = next((clip.source_ref for track in before.tracks if track.role == 'narration' for clip in track.clips), None)
+                previous = {'ref': f'timeline:{payload.base_version_id}', 'label': '当前音轨', 'detail': '当前作品尚无旁白'}
+                if original_ref:
+                    service.source(workspace_id, task_id, original_ref, actor=actor)
+                    if original_ref.startswith('narration://artifact/'):
+                        if original_ref != self.repository.narration_artifacts.narration_artifact_reference(task.narration_cache_key or ''):
+                            raise ValueError('当前旁白引用与任务版本不一致，请刷新后重试')
+                        before_url = f'/api/creation-tasks/{task_id}/narration/audio'
+                    else:
+                        original = next(record for record in self.repository.execution_records.list_artifact_records(workspace_id, task_id) if record.logical_ref == original_ref)
+                        before_url = f'/api/creation-tasks/{task_id}/audio/artifacts/{original.id}'
+                    previous = {'ref': original_ref, 'label': '当前旁白', 'detail': '当前版本的完整旁白', 'audio_url': before_url}
+                preview_media = {'before': previous, 'after': {'ref': source_ref, 'label': '本次电脑录音',
+                    'detail': '确认后用作整条旁白；画面时长不变', 'audio_url': f'/api/creation-tasks/{task_id}/audio/artifacts/{recording.id}'}}
                 start = 0.0
             else:
                 after = apply_audio_edit(before, payload, round(plan.duration_seconds * 1000))
@@ -130,20 +134,19 @@ class AudioEditUseCase:
         if self.repository.task_records.get_creation_task(workspace_id, task_id).current_timeline_version_id != payload.base_version_id:
             raise AudioEditRejected(status_code=409, detail='试听生成期间时间线发生变化，请重新预览')
         base = self.montage_edits.ensure_montage_base(workspace_id, task, plan, source=source)
-        intent = self.repository.edit_records.create_edit_intent(EditIntent(id=f'intent_{uuid4().hex}', workspace_id=workspace_id, task_id=task_id, raw_command=payload.raw_command, context_stage='montage', selected_object_refs=[f'audio:{payload.target_id}'], playhead_ms=round(start * 1000), intent_type='edit_audio', scope={'kind': 'audio', 'target_id': payload.target_id}, constraints={'preserve_video': True, 'audio_source_facts': self.source_facts(task, before, after, actor)}, confidence=1, status='interpreted'), source=source)
+        intent = self.repository.edit_records.create_edit_intent(EditIntent(id=f'intent_{uuid4().hex}', workspace_id=workspace_id, task_id=task_id, raw_command=payload.raw_command, context_stage='montage', selected_object_refs=[f'audio:{payload.target_id}'], playhead_ms=round(start * 1000), intent_type='edit_audio', scope={'kind': 'audio', 'target_id': payload.target_id}, constraints={'preserve_video': True, 'audio_source_facts': self.source_facts(task, before, after, actor, recording=payload.action == "replace_narration")}, confidence=1, status='interpreted'), source=source)
         labels = {'add': '添加音频片段', 'update': '修改音频片段', 'delete': '删除音频片段（保留时间空隙）', 'split': '分割音频片段', 'duplicate': '复制音频片段', 'track': '修改音轨设置', 'replace_narration': '用本机录音替换整条旁白'}
-        summary = labels[payload.action]
+        summary = '采用本机录音为首条旁白' if payload.action == 'replace_narration' and not original_ref else labels[payload.action]
         if payload.action == 'add' and any((track.id == payload.target_id and track.role == 'original' for track in before.tracks)):
             summary = '添加原声，与现有音轨混合；画面和配音不变'
         proposal = self.repository.edit_records.create_edit_proposal(EditProposal(id=f'proposal_{uuid4().hex}', workspace_id=workspace_id, task_id=task_id, intent_id=intent.id, summary=summary, target_refs=[f'audio:{payload.target_id}'], operation={'operation_type': 'EditAudioTimeline', 'payload': {'base_version_id': base.id, 'audio_timeline': after.model_dump(), 'edit': edit.model_dump(), 'expected_audio_timeline': before.model_dump(), **({'recording_duration_ms': measured_ms, 'recording_sha256': recording.sha256, 'recording_file_signature': recording_file_signature} if payload.action == 'replace_narration' else {})}}, invalidated_refs=logical_montage_output_refs(plan), preview=preview_media, external_effects=['新录音使用原画面与字幕时轴；确认后旧成片失效，需核对字幕与重新渲染。'] if payload.action == 'replace_narration' else []))
         return AudioEditPreviewResult(intent, proposal)
 
-    def source_facts(self, task, before, after, actor):
+    def source_facts(self, task, before, after, actor, *, recording=False, connection=None):
         command = EditCommand(task.workspace_id,task.id,self.identity(actor),task.current_timeline_version_id,
             'EditAudioTimeline',{'base_version_id':task.current_timeline_version_id})
         verifier = EditSourceVerifier(self.repository,identity=command.actor_identity,audio_service=self.audio,audio_actor=actor)
-        facts = {item['reference']:item for graph in (before,after) for item in verifier.audio_facts(command,graph)}
-        return [facts[key] for key in sorted(facts)]
+        return verifier.audio_facts(command, before, after, recording=recording, connection=connection)
 
     def confirm(self, task, proposal, actor, source=None):
         payload = proposal.operation['payload']
@@ -185,8 +188,6 @@ class AudioEditUseCase:
             proposal_source_command=command,proposal_source_verifier=guard)
 
     def verify_recording(self, task, plan, payload, edit, after, actor):
-        if self.execution_mode == 'scheduled':
-            raise AudioEditRejected(503,'电脑录音校验尚未接入整机许可')
         if any(clip.person_render_id for clip in plan.clips):
             raise ValueError('当前人物口型依赖旧配音，请先移除或重做口型')
         source_ref=edit.values.get('source_ref')
@@ -278,11 +279,13 @@ class AudioEditUseCase:
         before=effective_audio_timeline(plan)
         graphs=[before]
         original=(operation=='command_edit_preview' and re.fullmatch(r'(?:提取|添加|保留)(?:(?:当前|这个|所选)镜头的?)?原声[。！]?',arguments['payload']['raw_command'].strip()) is not None)
+        recording_edit = False
         if not original:
             edit=self.edit_from_arguments(task,operation,arguments)
             if edit.base_version_id!=task.current_timeline_version_id:
                 raise ValueError('时间线已变化，请重新安排当前要求')
-            if edit.action=='replace_narration':
+            recording_edit = edit.action == 'replace_narration'
+            if recording_edit:
                 edit=edit.model_copy(update={'values':{**edit.values,'source_end_ms':round(plan.duration_seconds*1000)}})
             graphs.append(apply_audio_edit(before,edit,round(plan.duration_seconds*1000)))
         uses=Counter()
@@ -291,12 +294,15 @@ class AudioEditUseCase:
             for ref,count in audible.items():
                 uses[ref]=max(uses.get(ref,0),count)
         references=set(uses)
+        if recording_edit:
+            references.add(edit.values['source_ref'])
         if original:
             _plan,clip,_track,_start,_end,reference=self.original_inputs(task,arguments['payload'])
             references.add(reference)
         files,inputs=[],[]
         for ref in sorted(references):
-            path=self.audio.source(workspace_id,task_id,ref,actor=actor)
+            path = (self.audio.recording_edit_source(workspace_id, task_id, ref, graphs, actor=actor) if recording_edit
+                    else self.audio.source(workspace_id, task_id, ref, actor=actor))
             stat=path.stat()
             files.append([ref,stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns])
             inputs.append({'reference':ref,'path':str(path.resolve()),'size_bytes':stat.st_size,'uses':uses.get(ref,1),
@@ -350,8 +356,9 @@ class AudioEditSourceGuard:
         after=creation_task_montage_plan_from_payload(after_payload)
         current=creation_task_montage_plan_from_payload(self.case.repository.get_creation_task_montage_plan(
             command.workspace_id,command.task_id,connection=connection))
-        if self.case.source_facts(self.task,effective_audio_timeline(current),after.audio_timeline,self.actor) != self.expected:
+        edit = AudioEditRequest.model_validate(self.proposal.operation['payload']['edit'])
+        if self.case.source_facts(self.task, effective_audio_timeline(current), after.audio_timeline, self.actor,
+                recording=edit.action == 'replace_narration', connection=connection) != self.expected:
             raise EditConflict('预览后的音频来源或许可已变化，请重新预览')
-        edit=AudioEditRequest.model_validate(self.proposal.operation['payload']['edit'])
         if edit.action=='replace_narration':
             self.case.verify_recording(self.task,current,self.proposal.operation['payload'],edit,after.audio_timeline,self.actor)

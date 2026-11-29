@@ -103,7 +103,7 @@ class AudioIngressUseCase:
 
     def list_recordings(self, task, *, outputs):
         workspace_id, task_id = task.workspace_id, task.id
-        if not task.confirmed_script_id:
+        if not task.confirmed_script_id and task.scenario != "source_video_edit":
             return {"items": []}
         service = self.task_audio
         current_narration_refs = set()
@@ -285,17 +285,18 @@ class AudioIngressUseCase:
         raw = event['arguments']['audio']
         audio = StagedAudioInput(raw['staged_input'], raw['filename'], raw['size_bytes'], raw['sha256'])
         task = self.repository.task_records.get_creation_task(workspace_id, task_id)
-        if task.stage not in {'narration', 'montage', 'review'} or not task.confirmed_script_id:
-            raise AudioIngressRejected(status_code=409, detail='请先确认当前任务文案，再保存电脑录音')
-        script_digest = self.repository.script_records.confirmed_creation_task_script_digest(workspace_id, task.id, task.confirmed_script_id)
-        if script_digest is None:
-            raise AudioIngressRejected(status_code=409, detail='当前文案未确认或已经变化，不能保存为本任务录音')
+        if task.stage not in {'narration', 'montage', 'review'}:
+            raise AudioIngressRejected(409, '请先确认文案或打开原片剪辑，再保存电脑录音')
+        try:
+            binding = self.task_audio.recording_binding(task)
+        except ValueError as exc:
+            raise AudioIngressRejected(409, str(exc)) from exc
         suffix = Path(audio.filename or '').suffix.lower()
         if suffix not in {'.webm', '.mp4', '.m4a', '.ogg', '.wav'}:
             raise AudioIngressRejected(status_code=422, detail='当前录音格式不可用，请使用 WebM、MP4、Ogg 或 WAV')
         try:
             service = self.task_audio
-            record = service.publish(workspace_id, task_id, kind='task_recording', parameters={'script_id': task.confirmed_script_id, 'script_digest': script_digest, 'montage_plan_id': task.montage_plan_id}, input_refs=[], operation='upload', media_input={'staged_input': audio.staged_input, 'sha256': audio.source_sha256}, suffix=suffix, execution=(context, job, event, actor))
+            record = service.publish(workspace_id, task_id, kind='task_recording', parameters=binding, input_refs=[], operation='upload', media_input={'staged_input': audio.staged_input, 'sha256': audio.source_sha256}, suffix=suffix, execution=(context, job, event, actor))
             duration_ms = round(service.probe(service.source(workspace_id, task_id, record.logical_ref, actor=actor), context=context) * 1000)
         except ValueError as exc:
             raise AudioIngressRejected(status_code=422, detail=f'电脑录音未保存：{exc}') from exc

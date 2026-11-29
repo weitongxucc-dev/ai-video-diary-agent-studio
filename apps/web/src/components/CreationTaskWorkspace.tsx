@@ -364,7 +364,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   }, []);
   useEffect(() => {
     let active = true;
-    if (!workspace.task.confirmed_script_id) {
+    if (!workspace.task.confirmed_script_id && workspace.task.scenario !== "source_video_edit") {
       setRecordings([]);
       setRecordingsError(null);
       return () => { active = false; };
@@ -378,7 +378,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       if (active) setRecordingsError(cause instanceof Error ? cause.message : "无法读取本任务已保存的录音。");
     });
     return () => { active = false; };
-  }, [workspace.task.id, workspace.task.confirmed_script_id, workspace.task.stage]);
+  }, [workspace.task.id, workspace.task.confirmed_script_id, workspace.task.scenario, workspace.task.current_timeline_version_id, workspace.task.stage]);
   const task = workspace.task;
   const confirmedScript = workspace.scripts.find(script => script.id === task.confirmed_script_id);
   const presenterSelection = workspace.plan.presenter_selection;
@@ -2347,6 +2347,15 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   return (
     <AppShell editingPane={hasTimeline && !isEditor ? activeView : undefined} closeBlockedReason={recordingOpen ? "录音窗口仍打开，请先保存或结束录音，再关闭作品页签。" : undefined} assistantContext={taskAssistantProps} inspectorOpenKey={resultInspectorRequest ? `edit-result:${resultInspectorRequest}` : undefined} inspectorConfirmation={inspectorConfirmation} inspectorConfirmationKey={localConfirmation ? editPreview?.proposal.id : undefined} conversation={conversation} creationTasks={shellTasks} inspector={inspector} quickInspector={quickInspector} quickInspectorKey={quickInspector ? clipDraftKey : undefined} quickInspectorLabel={quickInspector ? `镜头 ${String(selectedClipIndex + 1).padStart(2, "0")} 快速编辑` : undefined} editorLayout={hasTimeline} toolbar={<div className={editorUi.toolbarTitle}><h1>{task.name}</h1><span aria-label="当前作品版本">{task.current_timeline_version_id ? `作品版本 #${task.timeline_sequence}` : "作品版本尚未建立"}</span></div>}
       toolbarActions={<><TaskSaveState busy={busy !== null} pending={Boolean(editPreview)} dirty={Boolean(editorDraft || quickInspector && clipDraftChanged)} saved={isEditor} /><TaskOutputActions shareOpen={sharingOpen} onShare={() => setSharingOpen(true)} onSave={isEditor ? () => { void saveVideo(); } : undefined} busy={busy !== null} canSave={Boolean(task.output_ready && workspace.montage?.output_url)} /></>} inspectorTitle={isEditor ? selectedOverlay ? selectedEditContext?.label : selectedAudioTrack ? selectedAudioClip?.name ?? selectedAudioTrack.name : `镜头 ${String(selectedClipIndex + 1).padStart(2, "0")}` : activeView === "subtitle_cover" ? "当前选择" : "任务详情"} workspaceStatus={workspaceStatus}>
+      {recordingOpen ? <HomeCardDialog title="电脑录音" onClose={() => setRecordingOpen(false)}>
+        {confirmedScript ? <><p>录音提词：以下按页显示已确认文案，不是全文载入。</p><ConfirmedScriptView script={confirmedScript}/></> : null}
+        {recordingsError ? <p role="alert">{recordingsError}</p> : null}
+        <DesktopVoiceRecorder
+          currentTake={recordings.find(take => workspace.montage?.audio_timeline?.tracks.some(track =>
+            track.role === "narration" && track.clips.some(clip => clip.source_ref === take.source_ref)))}
+          timelineSeconds={workspace.montage?.duration_seconds}
+          onRecorded={submitRecordedVoice} onCancel={() => setRecordingOpen(false)} />
+      </HomeCardDialog> : null}
       <HomeCardDialog kind="config" open={sharingOpen} title="任务与方案共享" onClose={() => setSharingOpen(false)}>{sharingControls}</HomeCardDialog>
       <HomeCardDialog kind="detail" title="历史时间线版本" open={historyOpen} onClose={() => setHistoryOpen(false)} footer={<button type="button" onClick={() => setHistoryOpen(false)}>收起历史版本</button>}>
         <TimelineVersionHistory taskId={task.id} open={historyOpen} currentVersionId={task.current_timeline_version_id} restoreBusy={busy!==null || Boolean(pendingTimelineRestore)} onRestore={(operationId,redo)=>void undoTimeline(redo,operationId)} />
@@ -2559,7 +2568,6 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         </PrepareMaterialsView> : null}
         {activeView === "person" ? <PersonStageView busy={busy !== null} onGenerate={generatePersonRender} onOpenNarration={() => openView("narration")} onSelect={selectNarrationSegment} selectedSegmentId={selectedNarrationSegmentId} narration={workspace.narration} renders={workspace.person_renders} selectedPerson={workspace.plan.selected_person} lipsyncQuality={workspace.plan.lipsync_quality} presenterShareTarget={workspace.plan.presenter_share_target ?? workspace.montage?.presenter_share_target ?? null} presenterShareActual={workspace.montage?.presenter_share_actual} capability={workspace.person_render_capability} portraitAvailable={workspace.portrait_available} /> : null}
         {activeView === "publish" ? <PublishStageView ready={Boolean(workspace.montage?.output_url)} onOpenReview={() => openView("review")} /> : null}
-        {recordingOpen ? <HomeCardDialog title="电脑录音" onClose={() => setRecordingOpen(false)}>{workspace.scripts.filter(script => script.id === task.confirmed_script_id).map(script => <div key={script.id}><p>录音提词：以下按页显示已确认文案，不是全文载入。</p><ConfirmedScriptView script={script}/></div>)}<DesktopVoiceRecorder onRecorded={submitRecordedVoice} onCancel={() => setRecordingOpen(false)} /></HomeCardDialog> : null}
         </TabsContent></MediaVisibility></EditingStatusTray></EditorPaneMount>
       </Tabs>
     </AppShell>

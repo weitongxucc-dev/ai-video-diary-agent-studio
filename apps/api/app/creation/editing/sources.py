@@ -188,7 +188,7 @@ class EditSourceVerifier:
             edit = action['audio_edit']
             after = apply_audio_edit(graph, AudioEditRequest(base_version_id=command.base_version_id,
                 action=edit['action'], target_id=edit['target_id'], values=edit['values']), round(plan.duration_seconds*1000))
-            return self.audio_facts(command, graph, after)
+            return self.audio_facts(command, graph, after, recording=edit["action"] == "replace_narration", connection=connection)
         if action['operation_type'] == 'EditCompoundTimeline' and clip_ids is None:
             plan = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(
                 command.workspace_id, command.task_id, connection=connection))
@@ -207,10 +207,15 @@ class EditSourceVerifier:
             expected_replacement_version=datetime.fromisoformat(sealed_version) if sealed_version is not None else None,
             connection=connection)
 
-    def audio_facts(self, command, *graphs):
+    def audio_facts(self, command, *graphs, recording=False, connection=None):
         facts = []
         for reference in sorted({clip.source_ref for graph in graphs for track in graph.tracks for clip in track.clips}):
-            stat = self.audio_service.source(command.workspace_id, command.task_id, reference, actor=self.audio_actor).stat()
+            if recording:
+                path = self.audio_service.recording_edit_source(command.workspace_id, command.task_id, reference, graphs,
+                    actor=self.audio_actor, connection=connection)
+            else:
+                path = self.audio_service.source(command.workspace_id, command.task_id, reference, actor=self.audio_actor)
+            stat = path.stat()
             facts.append({'reference':reference, 'size':stat.st_size, 'mtime_ns':stat.st_mtime_ns,
                 'ctime_ns':stat.st_ctime_ns, 'inode':stat.st_ino, 'device':stat.st_dev})
         return facts

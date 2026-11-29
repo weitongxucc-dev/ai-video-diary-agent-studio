@@ -152,6 +152,11 @@ def apply_audio_edit(timeline: AudioTimeline, edit: AudioEditRequest, duration_m
                      *, new_clip_id: str | None = None) -> AudioTimeline:
     result = timeline.model_copy(deep=True)
     track = next((item for item in result.tracks if item.id == edit.target_id or any(clip.id == edit.target_id for clip in item.clips)), None)
+    if edit.action == "replace_narration" and edit.target_id == "audio-narration" and track is None:
+        if any(item.role == "narration" for item in result.tracks):
+            raise ValueError("请选择当前旁白轨")
+        track = TimelineAudioTrack(id=edit.target_id, name="配音", role="narration")
+        result.tracks.insert(0, track)
     if track is None:
         raise ValueError("所选音轨或音频片段不存在")
     if track.locked and not (edit.action == "track" and edit.values == {"locked": False}):
@@ -160,12 +165,19 @@ def apply_audio_edit(timeline: AudioTimeline, edit: AudioEditRequest, duration_m
         if edit.target_id != track.id or not edit.values.keys() <= {"gain_db", "muted", "locked", "duck_under_voice", "name"}:
             raise ValueError("音轨设置参数无效")
         result.tracks[result.tracks.index(track)] = TimelineAudioTrack.model_validate({**track.model_dump(), **edit.values})
+    elif edit.action == "replace_narration" and edit.target_id == track.id and not track.clips:
+        if (track.role != "narration" or set(edit.values) != {"source_ref", "source_end_ms"}
+                or type(edit.values["source_end_ms"]) is not int or edit.values["source_end_ms"] != duration_ms):
+            raise ValueError("首次旁白必须加入整条旁白轨并与成片等长")
+        track.clips.append(TimelineAudioClip(id="audio-narration-main", name="本机录音",
+            source_ref=edit.values["source_ref"], source_start_ms=0, source_end_ms=duration_ms, timeline_start_ms=0))
     elif edit.action == "add":
         if edit.target_id != track.id:
             raise ValueError("请先选择要加入的音轨")
         track.clips.append(TimelineAudioClip.model_validate({**edit.values, "id": new_clip_id or f"audio-{uuid4().hex[:16]}"}))
     else:
-        clip = next((item for item in track.clips if item.id == edit.target_id), None)
+        clip = (track.clips[0] if edit.action == "replace_narration" and edit.target_id == track.id and len(track.clips) == 1
+                else next((item for item in track.clips if item.id == edit.target_id), None))
         if clip is None:
             raise ValueError("请先选择音频片段")
         if clip.locked and not (edit.action == "update" and edit.values == {"locked": False}):

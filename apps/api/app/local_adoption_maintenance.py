@@ -46,7 +46,7 @@ class LocalAdoptionMaintenance:
     def plan_local_adoption(
         cls, database_path: str | Path, video_library_path: str | Path, *,
         member_id: str, operation_id: str, asset_ids: list[str],
-        voice_id: str, voice_version: str, new_voice_version: str,
+        voice_id: str | None = None, voice_version: str | None = None, new_voice_version: str | None = None,
         authorization_basis: str,
     ) -> dict:
         """Explicit read-only maintenance plan, with no startup provisioning."""
@@ -87,11 +87,12 @@ class LocalAdoptionMaintenance:
                     if receipt["manifest_sha256"] != manifest_sha256:
                         raise ValueError("local_adoption_operation_conflict")
                     return json.loads(receipt["result_json"])
+            voice = manifest.get("voice") or {}
             current, originals = _local_adoption_plan(repository, conn,
                 member_id=member_id, operation_id=manifest["operation_id"],
                 asset_ids=[item["id"] for item in manifest["assets"]],
-                voice_id=manifest["voice"]["id"], voice_version=manifest["voice"]["version"],
-                new_voice_version=manifest["voice"]["new_version"],
+                voice_id=voice.get("id"), voice_version=voice.get("version"),
+                new_voice_version=voice.get("new_version"),
                 authorization_basis=manifest["authorization_basis"])
             if current != manifest:
                 raise ValueError("local_adoption_inputs_changed")
@@ -108,36 +109,39 @@ class LocalAdoptionMaintenance:
                 if reference["before_sha256"] is None:
                     conn.execute("INSERT INTO workspace_media_references(reference,workspace_id,updated_at) VALUES (?,'local',?)",
                                  (reference["reference"], now))
-            source = current["voice"]["source"]
-            # The new source is generated from the verified WAV facts, never an external body.
-            source_asset = MaterialAsset(id=source["id"], workspace_id="local",
-                file_name=Path(originals["voice_path"]).name, path=originals["voice_path"],
-                size_bytes=source["file_revision"]["size_bytes"],
-                modified_at=datetime.fromtimestamp(source["file_revision"]["mtime_ns"] / 1e9),
-                media_type="audio", duration_seconds=source["duration_seconds"],
-                owner_user_id=member_id, visibility="private", created_at=utc_now(), updated_at=utc_now())
-            source_payload = _json_payload(source_asset)
-            repository._material_assets.insert_local_voice_source_asset(conn, source_asset, source_payload, now)
-            after.append({"id": source_asset.id, "workspace_id": "local", "file_path": source_asset.path,
-                          "payload": source_payload, "visibility": "private", "updated_at": now})
-            # Preserve every historical field; v1 stays byte-for-byte in its original row.
-            voice_payload = json.loads(originals["voice"]["payload"])
-            voice_payload.update(version=current["voice"]["new_version"], owner_user_id=member_id,
-                                 visibility="private", reference=asdict(ProfileReference(asset_id=source_asset.id)))
-            serialized_voice = json.dumps(voice_payload, ensure_ascii=False)
-            conn.execute("INSERT INTO versioned_voice_profiles(workspace_id,id,version,payload,created_at) VALUES ('local',?,?,?,?)",
-                         (current["voice"]["id"], current["voice"]["new_version"], serialized_voice, now))
+            files = list(current["assets"])
+            result = {"operation_id": current["operation_id"], "workspace_id": "local", "member_id": member_id,
+                      "manifest_sha256": manifest_sha256, "asset_ids": [item["id"] for item in current["assets"]],
+                      "applied_at": now}
+            private_snapshot = {"before": originals, "after_assets": after, "approved_manifest": current}
+            if voice:
+                source = current["voice"]["source"]
+                # The new source is generated from the verified WAV facts, never an external body.
+                source_asset = MaterialAsset(id=source["id"], workspace_id="local",
+                    file_name=Path(originals["voice_path"]).name, path=originals["voice_path"],
+                    size_bytes=source["file_revision"]["size_bytes"],
+                    modified_at=datetime.fromtimestamp(source["file_revision"]["mtime_ns"] / 1e9),
+                    media_type="audio", duration_seconds=source["duration_seconds"],
+                    owner_user_id=member_id, visibility="private", created_at=utc_now(), updated_at=utc_now())
+                source_payload = _json_payload(source_asset)
+                repository._material_assets.insert_local_voice_source_asset(conn, source_asset, source_payload, now)
+                after.append({"id": source_asset.id, "workspace_id": "local", "file_path": source_asset.path,
+                              "payload": source_payload, "visibility": "private", "updated_at": now})
+                # Preserve every historical field; v1 stays byte-for-byte in its original row.
+                voice_payload = json.loads(originals["voice"]["payload"])
+                voice_payload.update(version=current["voice"]["new_version"], owner_user_id=member_id,
+                                     visibility="private", reference=asdict(ProfileReference(asset_id=source_asset.id)))
+                serialized_voice = json.dumps(voice_payload, ensure_ascii=False)
+                conn.execute("INSERT INTO versioned_voice_profiles(workspace_id,id,version,payload,created_at) VALUES ('local',?,?,?,?)",
+                             (current["voice"]["id"], current["voice"]["new_version"], serialized_voice, now))
+                files.append(source)
+                result.update(voice_id=voice["id"], voice_version=voice["new_version"], voice_source_asset_id=source_asset.id)
+                private_snapshot["after_voice_payload"] = serialized_voice
             # Files are outside SQLite. Recheck after all writes, immediately before the commit.
-            for item in [*current["assets"], source]:
+            for item in files:
                 path = repository._workspace_media_references.resolve_workspace_media_reference("local", item["reference"])
                 if _local_adoption_file_revision(path) != item["file_revision"]:
                     raise ValueError("local_adoption_file_changed")
-            result = {"operation_id": current["operation_id"], "workspace_id": "local", "member_id": member_id,
-                      "manifest_sha256": manifest_sha256, "asset_ids": [item["id"] for item in current["assets"]],
-                      "voice_id": current["voice"]["id"], "voice_version": current["voice"]["new_version"],
-                      "voice_source_asset_id": source_asset.id, "applied_at": now}
-            private_snapshot = {"before": originals, "after_assets": after,
-                                "after_voice_payload": serialized_voice, "approved_manifest": current}
             conn.execute("INSERT INTO local_adoption_receipts VALUES (?,'local',?,?,?,?,?)",
                          (current["operation_id"], member_id, manifest_sha256,
                           json.dumps(private_snapshot, ensure_ascii=False), json.dumps(result, ensure_ascii=False), now))
@@ -186,7 +190,8 @@ def _local_adoption_plan(repository, conn, *, member_id, operation_id, asset_ids
         raise ValueError("local_adoption_operation_id_invalid")
     if not authorization_basis.strip() or not asset_ids or len(asset_ids) != len(set(asset_ids)):
         raise ValueError("local_adoption_explicit_selection_and_consent_required")
-    if not voice_id or not voice_version or not new_voice_version or voice_version == new_voice_version:
+    voice_requested = any(value is not None for value in (voice_id, voice_version, new_voice_version))
+    if voice_requested and (not voice_id or not voice_version or not new_voice_version or voice_version == new_voice_version):
         raise ValueError("local_adoption_new_voice_version_required")
     member, binding = _local_adoption_target(repository, conn, member_id)
     root = repository.video_library_path.resolve()
@@ -243,6 +248,15 @@ def _local_adoption_plan(repository, conn, *, member_id, operation_id, asset_ids
             "target_owner_user_id": member_id, "target_visibility": "private"})
         originals["assets"].append(dict(row))
 
+    manifest = {"format": "local-adoption/v1", "operation_id": operation_id, "workspace_id": "local",
+        "member_id": member_id, "member_sha256": _local_adoption_digest(member),
+        "database_identity": _local_adoption_database_identity(repository),
+        "media_root": str(root), "root_binding_sha256": _local_adoption_digest(binding),
+        "authorization_basis": authorization_basis, "assets": assets,
+        "references": [references[key] for key in sorted(references)]}
+    if not voice_requested:
+        return manifest, originals
+
     voice_row = repository._profile_records._voice_version_row(conn, "local", voice_id, voice_version)
     latest = repository._profile_records._latest_voice_version_row(conn, "local", voice_id)
     if voice_row is None or latest["version"] != voice_version:
@@ -275,17 +289,12 @@ def _local_adoption_plan(repository, conn, *, member_id, operation_id, asset_ids
     if repository._material_assets._asset_id_existence_row(conn, source_id):
         raise ValueError("local_adoption_voice_source_id_exists")
     originals.update(voice=dict(voice_row), voice_path=str(path), authorizations=authorization_rows)
-    manifest = {"format": "local-adoption/v1", "operation_id": operation_id, "workspace_id": "local",
-        "member_id": member_id, "member_sha256": _local_adoption_digest(member),
-        "database_identity": _local_adoption_database_identity(repository),
-        "media_root": str(root), "root_binding_sha256": _local_adoption_digest(binding),
-        "authorization_basis": authorization_basis, "assets": assets,
-        "references": [references[key] for key in sorted(references)],
-        "voice": {"id": voice_id, "version": voice_version, "new_version": new_voice_version,
+    manifest["references"] = [references[key] for key in sorted(references)]
+    manifest["voice"] = {"id": voice_id, "version": voice_version, "new_version": new_voice_version,
             "row_sha256": _local_adoption_digest(dict(voice_row)),
             "payload_sha256": hashlib.sha256(voice_row["payload"].encode()).hexdigest(),
             "created_at": voice_row["created_at"], "authorization_sha256": _local_adoption_digest(authorization_rows),
             "target_owner_user_id": member_id, "target_visibility": "private",
             "source": {"id": source_id, "reference": voice.reference_audio_path,
-                       "file_revision": revision, "duration_seconds": duration}}}
+                       "file_revision": revision, "duration_seconds": duration}}
     return manifest, originals

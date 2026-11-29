@@ -49,8 +49,8 @@ function StaticGraphicOverlayEditor({taskId,versionId,items,duration,busy,onPrev
   start_seconds:0,end_seconds:Math.min(3,duration),x:.5,y:.5,width:.3,opacity:1});};
  async function load(){try{setSources(await getCreationTaskGraphicSources(taskId));}catch(cause){setError(cause instanceof Error?cause.message:"读取图片失败");}}
  async function upload(file:File){setWorking(true);setError(null);try{const source=await importCreationTaskGraphic(taskId,file);setSources(current=>[...current,source]);choose(source);}catch(cause){setError(cause instanceof Error?cause.message:"图片导入失败");}finally{setWorking(false);}}
- const numbers:{key:"start_seconds"|"end_seconds"|"x"|"y"|"width";label:string;min:number;max:number;step:number}[]=[
-  {key:"start_seconds",label:"开始（秒）",min:0,max:duration,step:.1},{key:"end_seconds",label:"结束（秒）",min:.04,max:duration,step:.01},
+ const numbers:{key:"start_seconds"|"end_seconds"|"x"|"y"|"width";label:string;min:number;max:number;step:number|"any"}[]=[
+  {key:"start_seconds",label:"开始（秒）",min:0,max:duration,step:"any"},{key:"end_seconds",label:"结束（秒）",min:.04,max:duration,step:"any"},
   {key:"x",label:"水平中心（0–1）",min:0,max:1,step:.01},{key:"y",label:"垂直中心（0–1）",min:0,max:1,step:.01},
   {key:"width",label:"最大宽度（画幅比例）",min:.05,max:1,step:.05}];
  return <details open={selectedId?true:undefined} className={ui.propertySection} onToggle={event=>{if(event.currentTarget.open)void load();}}><summary>图文叠加</summary>
@@ -69,8 +69,8 @@ function StaticGraphicOverlayEditor({taskId,versionId,items,duration,busy,onPrev
     <label className={ui.field}>作用说明（可省）<input aria-label="箭头作用说明" maxLength={64} value={draft.purpose} disabled={disabled} onChange={event=>change({purpose:event.target.value})}/></label>
     <label className={ui.field}>指向 X（0–1）<input aria-label="指向 X（0–1）" required type="number" min={0} max={1} step={.01} value={Number.isFinite(draft.x)?draft.x:""} disabled={disabled} onChange={event=>change({x:event.target.value===""?Number.NaN:event.target.value===""?Number.NaN:Number(event.target.value)})}/></label>
     <label className={ui.field}>指向 Y（0–1）<input aria-label="指向 Y（0–1）" required type="number" min={0} max={1} step={.01} value={Number.isFinite(draft.y)?draft.y:""} disabled={disabled} onChange={event=>change({y:event.target.value===""?Number.NaN:event.target.value===""?Number.NaN:Number(event.target.value)})}/></label>
-    <label className={ui.field}>开始（秒）<input aria-label="开始（秒）" required type="number" min={0} max={duration} step={.1} value={draft.start_seconds} disabled={disabled} onChange={event=>change({start_seconds:event.target.value===""?Number.NaN:Number(event.target.value)})}/></label>
-    <label className={ui.field}>结束（秒）<input aria-label="结束（秒）" required type="number" min={.04} max={duration} step={.01} value={draft.end_seconds} disabled={disabled} onChange={event=>change({end_seconds:event.target.value===""?Number.NaN:Number(event.target.value)})}/></label>
+    <label className={ui.field}>开始（秒）<input aria-label="开始（秒）" required type="number" min={0} max={duration} step="any" value={draft.start_seconds} disabled={disabled} onChange={event=>change({start_seconds:event.target.value===""?Number.NaN:Number(event.target.value)})}/></label>
+    <label className={ui.field}>结束（秒）<input aria-label="结束（秒）" required type="number" min={.04} max={duration} step="any" value={draft.end_seconds} disabled={disabled} onChange={event=>change({end_seconds:event.target.value===""?Number.NaN:Number(event.target.value)})}/></label>
     <label className={ui.field}>标注角<AppSelect aria-label="标注角" value={draft.position} disabled={disabled} onValueChange={newValue =>change({position:newValue as ArrowOverlay["position"]},true)}>{arrowPositions.map(option=><AppSelectOption key={option.value} value={option.value}>{option.label}</AppSelectOption>)}</AppSelect></label>
     <label className={ui.field}>颜色（#RRGGBB）<input aria-label="箭头颜色（#RRGGBB）" maxLength={7} placeholder="#FFFFFF" value={draft.color} disabled={disabled} onChange={event=>change({color:event.target.value},true)}/></label>
    </>:<label className={ui.field}>标题文字<textarea aria-label="标题文字" maxLength={200} value={draft.text} disabled={disabled} onChange={event=>change({text:event.target.value})}/></label>}

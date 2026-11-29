@@ -28,9 +28,9 @@ def main(argv: list[str] | None = None) -> int:
         if command == "dry-run":
             sub.add_argument("--operation-id", required=True)
             sub.add_argument("--asset-id", action="append", required=True)
-            sub.add_argument("--voice-id", required=True)
-            sub.add_argument("--voice-version", required=True)
-            sub.add_argument("--new-voice-version", required=True)
+            sub.add_argument("--voice-id")
+            sub.add_argument("--voice-version")
+            sub.add_argument("--new-voice-version")
             sub.add_argument("--authorization-basis", required=True)
         else:
             sub.add_argument("--manifest-sha256", required=True)

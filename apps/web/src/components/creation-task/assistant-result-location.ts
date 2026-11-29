@@ -24,10 +24,17 @@ export function persistedTitleReplayInput(conversation: AssistantConversation | 
   message: string, result: CreationTaskAssistantTurnResponse, intent: TitleReplayIntent) {
   if (conversation?.id !== conversationId || conversation.workspace_id !== task.workspace_id
     || conversation.scope_kind !== "task" || conversation.scope_id !== task.id) return;
-  const turn = conversation.turns.at(-1);
-  if (!turn || turn.id !== result.turn_id || turn.status !== "completed" || turn.user_message !== message
-    || turn.events.some(event => event.type === "assistant_input"
-      && ["consumed", "completed", "interrupted"].includes(event.status))) return;
+  const index = conversation.turns.findIndex(turn => turn.id === result.turn_id);
+  const turn = conversation.turns[index];
+  if (!turn || turn.status !== "completed" || turn.user_message !== message) return;
+  const successors = conversation.turns.slice(index + 1);
+  // A saved edit can start its own background continuation before the client reads the receipt.
+  if (successors.some(next => intent !== "after-title-edit" || next.user_message !== ""
+    || next.status === "stopped" || next.status === "failed"
+    || !next.events.some(event => event.type === "goal_continuation_started"
+      && event.original_turn_id === turn.id))) return;
+  if ([turn, ...successors].some(item => item.events.some(event => event.type === "assistant_input"
+    && ["consumed", "completed", "interrupted"].includes(event.status)))) return;
   const persisted = assistantTaskTurnResult(turn)?.response;
   if (persisted?.turn_id !== turn.id) return;
   const origin = { turnId: turn.id, conversationId };

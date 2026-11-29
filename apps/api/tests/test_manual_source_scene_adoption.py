@@ -137,6 +137,12 @@ def test_picture_and_derived_audio_require_the_original_manual_source(analysed_s
     proof = resolve_adopted_manual_source(repo, task, plan, actor)
     store = ArtifactStore(tmp_path / "outputs")
     audio = TaskAudio(repo, store, tmp_path)
+    graph = montage.audio_timeline
+    assert audio.recording_edit_source("local", task.id, proof.reference, [graph], actor=actor) == path
+    outside = graph.model_copy(deep=True)
+    outside.tracks[0].clips[0].source_start_ms = 0
+    with pytest.raises(PermissionError, match="区间"):
+        audio.recording_edit_source("local", task.id, proof.reference, [graph, outside], actor=actor)
     renderer = PicturePreviewRenderer(repo, store, audio, None, None, verify_identity=lambda _: "ready",
         presenter_model_ids={}, output_root=tmp_path, portrait_worker_path=tmp_path, temporary_root=tmp_path)
     with pytest.raises(ValueError, match="processing"):
