@@ -9,7 +9,11 @@ export function assistantReferenceItems(value: AssistantSavedReference | null | 
   return !value ? [] : value.kind === "selection" ? value.items : [value];
 }
 export function assistantReferenceKey(value: SelectedAssistantReference): string {
-  if (value.kind === "material") return `material:${value.selection.asset_id}:${value.selection.scope === "segment" ? value.selection.segment_id : ""}`;
+  if (value.kind === "material") {
+    const source = `material:${value.selection.asset_id}:${value.selection.scope === "segment" ? value.selection.segment_id : ""}`;
+    const window = value.source_window;
+    return window ? `${source}:${window.start_ms}:${window.end_ms}` : source;
+  }
   if ("profile_id" in value) return `${value.kind}:${value.profile_id}`;
   if (value.kind === "knowledge") return `knowledge:${value.knowledge_item_id}:${value.locator ?? ""}`;
   if (value.kind === "turn_pdf" || value.kind === "turn_video") return `${value.kind}:${value.attachment_id}`;

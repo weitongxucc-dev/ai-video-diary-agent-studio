@@ -1,7 +1,7 @@
 """Selection identity and timeline bounds; authorization stays with the caller.
 
-All ranges are timeline milliseconds, never source-file offsets. The supplied
-task, version and subtitle tracks must already be read through trusted access.
+Timeline references use timeline milliseconds. Material windows use source
+milliseconds. Supplied timeline objects must already be read through trusted access.
 """
 from __future__ import annotations
 
@@ -21,7 +21,9 @@ def reference_identity(reference: dict) -> tuple:
     kind = reference["kind"]
     if kind == "material":
         item = reference["selection"]
-        return kind, item["asset_id"], item.get("segment_id")
+        window = reference.get("source_window")
+        bounds = (window["start_ms"], window["end_ms"]) if window else None
+        return kind, item["asset_id"], item.get("segment_id"), bounds
     if kind in {"person", "voice"}:
         return kind, reference["profile_id"]
     if kind == "knowledge":

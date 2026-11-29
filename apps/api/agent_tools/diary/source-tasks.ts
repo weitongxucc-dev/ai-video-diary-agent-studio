@@ -33,7 +33,7 @@ export function registerSourceTasks(pi: ToolRegistrar, {request, readActionSourc
       }
     }});
   pi.registerTool({name: 'create_source_task', label: '从原片创建作品',
-    description: '用户要求用已导入视频继续剪辑时，读取实际资产并从明确原片区间创建一个可编辑任务。当用户引用中有 source_window，按其毫秒起止换算成秒并沿用 preserve_audio，直接提交，由宿主核对原片版本和实际场景检查点。语义分析待完成或此前无选区遭拒不能判定本次已选区间不可用。整片不传区间则使用实际完整时长；保留原声无需选题、知识库或生成声音。只讨论不创建，已有任务不可另建；一个已消费输入只绑定一个原片请求，未知先read_source_task。',
+    description: '用户要求用已导入视频继续剪辑时，先回读固定引用。一个原片区间按 source_window 的毫秒起止换算成秒。同一已就绪原片有多个固定区间，且用户要求依引用顺序剪接时，传最早起点、最晚终点和统一 preserve_audio，宿主按固定引用顺序只采用各区间，间隔不入片。不得混用不同资产、版本或保留原声设置。单区间可核对实际场景检查点。整片不传区间则使用实际完整时长；保留原声无需生成声音。只讨论不创建，已有任务不可另建；未知先read_source_task。',
     parameters: {type: 'object', properties: {
       asset_id: {type: 'string', minLength: 1}, name: {type: 'string', minLength: 1, maxLength: 200},
       aspect_ratio: {type: 'string', enum: ['9:16', '16:9', '1:1']}, preserve_audio: {type: 'boolean'},
