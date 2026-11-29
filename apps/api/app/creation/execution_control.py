@@ -48,7 +48,6 @@ def _duration_consistency(repository, task: CreationTask, plan: CreationPlan) ->
     rendered file, so an unknown file measurement remains unknown instead of
     being inferred from the timeline.
     """
-    requirement = DurationRequirement.from_plan(plan)
     original_target = None
     adjustment_event_id = None
     duration_events = [
@@ -74,9 +73,8 @@ def _duration_consistency(repository, task: CreationTask, plan: CreationPlan) ->
     montage = (version.snapshot or {}).get("montage") if version else None
     timeline = montage.get("duration_seconds") if isinstance(montage, dict) else None
     timeline_seconds = float(timeline) if isinstance(timeline, (int, float)) else None
-    if timeline_seconds is not None and plan.source_media is not None and montage.get("script_id") is None:
-        # Original-video selection owns the input range; the edited timeline owns the output clock.
-        requirement = DurationRequirement(timeline_seconds)
+    script_id = montage.get("script_id") if isinstance(montage, dict) else None
+    requirement = DurationRequirement.for_timeline(plan, script_id, timeline_seconds)
     target = float(requirement.target_seconds)
     target_adjusted = original_target is not None and abs(original_target - target) > 1e-9
     assessment = requirement.assess(timeline_seconds, 30)
