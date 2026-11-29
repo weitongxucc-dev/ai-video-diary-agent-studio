@@ -92,7 +92,7 @@ def test_direct_draft_native_preview_confirm_and_original_result(tmp_path,monkey
     assert TASK_MEDIA_CONTEXT.get() is None and runtime.stop(1)
 
 
-def test_exact_command_and_original_audio_share_original_job_and_recording_block(tmp_path,monkeypatch,granted_media):
+def test_exact_command_and_original_audio_share_original_job_and_reject_unchanged_narration(tmp_path,monkeypatch,granted_media):
     repo,actor,media,runtime,client,base,graph,path,calls=edit_state(tmp_path,monkeypatch)
     payload={'operation_type':'EditAudioTimeline','audio_edit':{'action':'update','target_id':graph.tracks[0].clips[0].id,
         'values':{'gain_db':-2}},'request_id':str(uuid4()),'expected_timeline_version_id':base.id,'expected_timeline_sequence':base.sequence}
@@ -142,6 +142,8 @@ def test_exact_command_and_original_audio_share_original_job_and_recording_block
     assert repo.task_records.get_creation_task('local','task').current_timeline_version_id==next_base.id
     monkeypatch.setattr(main,'creation_execution_mode','scheduled')
     blocked=client.post('/api/creation-tasks/task/audio/preview',json={'base_version_id':next_base.id,'action':'replace_narration',
-        'target_id':graph.tracks[0].clips[0].id,'values':{'source_ref':'artifacts/task/fixture-voice.wav'}})
-    assert blocked.status_code==503 and blocked.json()['detail']=='电脑录音校验尚未接入整机许可'
+        'target_id':graph.tracks[0].clips[0].id,'values':{'source_ref':graph.tracks[0].clips[0].source_ref}})
+    assert blocked.status_code == 422, blocked.text
+    assert '整条旁白' in blocked.json()['detail']
+    assert repo.task_records.get_creation_task('local', 'task').current_timeline_version_id == next_base.id
     assert TASK_MEDIA_CONTEXT.get() is None and runtime.stop(1)
