@@ -3,6 +3,11 @@ import {typedRequestId} from './request-identity.ts';
 import {BusinessRequestError, BusinessResultUnknown, RequestNotSubmitted} from './transport.ts';
 import {materialText, utcVersion} from '../materials/projections.ts';
 
+const deliveryIntents = ['render_adopted', 'pending_edits', 'save_only'] as const;
+type DeliveryIntent = (typeof deliveryIntents)[number];
+const deliveryIntentParam = {type: 'string', enum: [...deliveryIntents], description:
+  '按原用户完整委托填写。render_adopted：用户明确要出片，已采用粗剪即为要出片的内容，无额外待做编辑。pending_edits：仍有用户要求的字幕、图层或其他修改待执行，完成后按原委托决定是否出片。save_only：用户明确只保存作品或暂不出片。意图不明确时省略。'};
+
 type EvidenceCut = {
   asset_id: string; expected_asset_updated_at: string; segment_id: string; segment_version: number;
   start_ms: number; end_ms: number; preserve_audio: boolean; reason: string; minimum_end_ms?: number;
@@ -10,10 +15,12 @@ type EvidenceCut = {
 
 type EvidenceSelection = {
   name: string; aspect_ratio: string; cuts: EvidenceCut[]; duration_range_seconds?: [number, number] | null;
+  delivery_intent?: DeliveryIntent;
 };
 
 function evidenceCutKey(params: EvidenceSelection) {
-  return JSON.stringify(['evidence', params.name, params.aspect_ratio, params.duration_range_seconds ?? null, params.cuts.map(cut =>
+  return JSON.stringify(['evidence', params.name, params.aspect_ratio, params.duration_range_seconds ?? null,
+    params.delivery_intent ?? null, params.cuts.map(cut =>
     [cut.asset_id, utcVersion(cut.expected_asset_updated_at), cut.segment_id, cut.segment_version,
       cut.start_ms, cut.end_ms, cut.preserve_audio, cut.reason, cut.minimum_end_ms ?? null])]);
 }
@@ -57,8 +64,12 @@ export function registerSourceTasks(pi: ToolRegistrar, {request, readActionSourc
       requestId: typedRequestId(undefined, source.turnId, `source-task:${source.inputId ?? source.turnId}`)};
   }
   const render = (receipt: any) => {
+    const delivery = receipt.delivery_intent === 'render_adopted' ? '宿主会核对原委托与已采用版本，再走正式出片和质检。'
+      : receipt.delivery_intent === 'pending_edits' ? '宿主会把完整原委托接续到该作品，先执行已要求的修改，再按原委托处理出片。'
+      : receipt.delivery_intent === 'save_only' ? '向用户回报作品已保存。原委托要求暂不出片。'
+      : '宿主会把原要求接续到该作品，后续按原委托和设备许可执行。';
     const details = {kind: 'source_task_created', receipt,
-      instruction: '这是已持久创建的原片任务回执，尚不是成片。首页本回合回报此回执后结束；宿主会把原要求自动接续到此任务，届时提供镜头、图层、制作及检查工具，不需用户再次确认。不要在首页搜索无关图片工具代替任务编辑或要求用户重新下制作指令。后续沿此任务、原素材和设备许可执行。'};
+      instruction: `原片作品已持久保存。首页本回合回报此回执后结束。${delivery} 当前回执只证明已保存的作品与时间线。`};
     return {content: [{type: 'text', text: JSON.stringify(details)}], details};
   };
   async function submit(original: ReturnType<typeof locator>, payload: Record<string, unknown>) {
@@ -140,12 +151,13 @@ export function registerSourceTasks(pi: ToolRegistrar, {request, readActionSourc
       asset_id: {type: 'string', minLength: 1}, name: {type: 'string', minLength: 1, maxLength: 200},
       aspect_ratio: {type: 'string', enum: ['9:16', '16:9', '1:1']}, preserve_audio: {type: 'boolean'},
       source_start_seconds: {type: 'number', minimum: 0}, source_end_seconds: {type: 'number', exclusiveMinimum: 0},
+      delivery_intent: deliveryIntentParam,
     }, required: ['asset_id', 'name', 'aspect_ratio', 'preserve_audio'], additionalProperties: false},
     execute: async (_id: string, params: {asset_id: string; name: string; aspect_ratio: string; preserve_audio: boolean;
-      source_start_seconds?: number; source_end_seconds?: number}) => {
+      source_start_seconds?: number; source_end_seconds?: number; delivery_intent?: DeliveryIntent}) => {
       const original = locator();
       const paramsKey = JSON.stringify([params.asset_id, params.name, params.aspect_ratio, params.preserve_audio,
-        params.source_start_seconds ?? 0, params.source_end_seconds ?? null]);
+        params.source_start_seconds ?? 0, params.source_end_seconds ?? null, params.delivery_intent ?? null]);
       let attempt = attempts.get(original.input);
       if (attempt && attempt.paramsKey !== paramsKey) throw new Error('原片请求已绑定原参数，先查询原结果，不能用同UUID改绑另一区间或要求');
       if (hasPreview() && !attempt) throw new Error('本轮已有新建或修改动作，先核对原结果，未另建原片任务');
@@ -156,6 +168,7 @@ export function registerSourceTasks(pi: ToolRegistrar, {request, readActionSourc
             const saved = frozen.payload;
             if (saved.request_id !== original.requestId || saved.asset_id !== params.asset_id || saved.name !== params.name
                 || saved.aspect_ratio !== params.aspect_ratio || saved.preserve_audio !== params.preserve_audio
+                || (saved.delivery_intent ?? null) !== (params.delivery_intent ?? null)
                 || saved.source_start_seconds !== (params.source_start_seconds ?? 0)
                 || params.source_end_seconds !== undefined && saved.source_end_seconds !== params.source_end_seconds)
               throw new Error('原片请求已有持久输入，不能改绑新的参数；先查询原回执');
@@ -182,6 +195,7 @@ export function registerSourceTasks(pi: ToolRegistrar, {request, readActionSourc
     parameters: {type: 'object', properties: {
       name: {type: 'string', minLength: 1, maxLength: 200},
       aspect_ratio: {type: 'string', enum: ['9:16', '16:9', '1:1']},
+      delivery_intent: deliveryIntentParam,
       duration_range_seconds: {type: ['array', 'null'], minItems: 2, maxItems: 2, items: {type: 'number', exclusiveMinimum: 0},
         description: '用户明确要求的总时长上下限（秒）。原样填写这次明确给出的范围；未指定范围时传 null。'},
       cuts: {type: 'array', minItems: 1, maxItems: 12, items: {type: 'object', properties: {

@@ -12,6 +12,7 @@ import math
 import os
 from pathlib import Path
 import stat
+from typing import Literal
 from uuid import UUID
 
 from app.lipsync_models import LATENTSYNC_16_MODEL_ID
@@ -28,6 +29,9 @@ from app.montage import CreationTaskMontagePlan, MontageClip, creation_task_mont
 from app.source_policy import knowledge_item_readable
 
 
+SourceTaskDeliveryIntent = Literal["render_adopted", "pending_edits", "save_only"]
+
+
 @dataclass(frozen=True)
 class SourceTaskCommand:
     request_id: str
@@ -38,6 +42,7 @@ class SourceTaskCommand:
     name: str
     aspect_ratio: str
     preserve_audio: bool
+    delivery_intent: SourceTaskDeliveryIntent | None = None
 
 
 @dataclass(frozen=True)
@@ -68,6 +73,7 @@ class EvidenceSourceTaskCommand:
     aspect_ratio: str
     cuts: tuple[EvidenceCut, ...]
     duration_range_seconds: tuple[float, float] | None = None
+    delivery_intent: SourceTaskDeliveryIntent | None = None
 
     def __post_init__(self):
         # Resolve the proposal before the route freezes the consumed input.
@@ -387,6 +393,8 @@ class SourceTaskUseCase:
         payload = creation_task_montage_plan_to_payload(montage)
         receipt = {"request_id": request_id, "status": "created", "plan_id": plan.id, "task_id": task.id,
                    "montage_plan_id": montage.id, "timeline_version_id": version_id, "source_media": plan.source_media}
+        if "delivery_intent" in inputs:
+            receipt["delivery_intent"] = inputs["delivery_intent"]
         self.repository.plan_records.insert_confirmed_creation_plan(conn, plan, task)
         self.repository.montage_plan_adoption.save_creation_task_montage_plan(task.workspace_id, task.id, montage.id,
             payload, connection=conn, expected_current_version_id=None)
@@ -578,6 +586,10 @@ class SourceTaskUseCase:
         request_id = str(UUID(command.request_id))
         inputs = {**asdict(command), "request_id": request_id,
                   "expected_asset_updated_at": command.expected_asset_updated_at.isoformat()}
+        if command.delivery_intent is None:
+            del inputs["delivery_intent"]
+        elif source is None or source.get("kind") != "conversation_input" or write_guard is None:
+            raise SourceTaskConflict("交付意图需要本轮已消费的创作委托")
         authority = source if source is not None else {"kind": "manual_action", "member_id": actor.user_id or actor.member_id}
         fingerprint = hashlib.sha256(json.dumps({"inputs": inputs, "source": authority},
             sort_keys=True, ensure_ascii=False).encode()).hexdigest()
@@ -741,6 +753,8 @@ class SourceTaskUseCase:
                      for cut in command.cuts]}
         if command.duration_range_seconds is not None:
             inputs["duration_range_seconds"] = list(command.duration_range_seconds)
+        if command.delivery_intent is not None:
+            inputs["delivery_intent"] = command.delivery_intent
         fingerprint = hashlib.sha256(json.dumps({"inputs": inputs, "source": source},
             sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 

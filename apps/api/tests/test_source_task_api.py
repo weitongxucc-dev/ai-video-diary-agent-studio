@@ -1,5 +1,7 @@
 """Source creation uses the actual HTTP boundary and isolated persistent owner."""
 from dataclasses import asdict, replace
+import hashlib
+import json
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -20,11 +22,22 @@ def test_source_task_http_replay_roundtrip_and_boundary_validation(source_case, 
     monkeypatch.setattr(main, "_verify_creation_identity", s.verify)
     client = TestClient(main.app)
     payload = asdict(s.command)
+    del payload["delivery_intent"]
     payload["expected_asset_updated_at"] = s.command.expected_asset_updated_at.isoformat()
+    unbound = client.post("/api/source-tasks", json={**payload, "delivery_intent": "render_adopted"})
+    assert unbound.status_code == 409 and "本轮已消费" in unbound.text
     response = client.post("/api/source-tasks", json=payload)
     assert response.status_code == 201, response.text
     receipt = response.json()
+    assert "delivery_intent" not in receipt
     task = s.repo.task_records.get_creation_task("local", receipt["task_id"])
+    event, = s.repo.execution_records.list_task_events("local", task.id)
+    original_inputs = {**payload, "source_start_seconds": float(payload["source_start_seconds"]),
+        "source_end_seconds": float(payload["source_end_seconds"])}
+    original_digest = hashlib.sha256(json.dumps({"inputs": original_inputs, "source": {
+        "kind": "manual_action", "member_id": s.actor.member_id}},
+        sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    assert event.payload["input_digest"] == original_digest
     plan = s.repo.plan_records.get_creation_plan("local", task.plan_id)
     assert plan.source_media == receipt["source_media"]
     assert plan.duration_target_seconds == 9.25 and task.confirmed_script_id is None
@@ -51,8 +64,12 @@ def test_source_task_http_identity_unavailable_does_not_create(source_case, monk
     assert not s.repo.task_records.list_creation_tasks("local")
 
 
-@pytest.mark.parametrize("blocker", [None, "visual_sample", "speech_observation", "out_of_bounds", "fixed_source"])
-def test_overlong_evidence_source_adjusts_only_the_authorized_tail(source_case, monkeypatch, blocker):
+@pytest.mark.parametrize(("blocker", "intent"), [
+    (None, "render_adopted"), (None, "pending_edits"), (None, "save_only"),
+    ("visual_sample", "render_adopted"), ("speech_observation", "render_adopted"),
+    ("out_of_bounds", "render_adopted"), ("fixed_source", "render_adopted"),
+])
+def test_overlong_evidence_source_adjusts_only_the_authorized_tail(source_case, monkeypatch, blocker, intent):
     case = source_case
     segment = MaterialSegment("wide", case.asset.id, .5, 8.6 if blocker == "out_of_bounds" else 8.9,
         description="场地全景", version=4,
@@ -68,7 +85,11 @@ def test_overlong_evidence_source_adjusts_only_the_authorized_tail(source_case, 
     monkeypatch.setattr(main, "_verify_creation_identity", case.verify)
     member = case.actor.member_id
     chat = conversations.create("local", member, "home", "home")
-    message = "选有依据的讲解和场地画面，按原顺序剪成 10–16 秒的短片。"
+    message = "选有依据的讲解和场地画面，按原顺序剪成 10–16 秒的短片。" + {
+        "render_adopted": "直接出可播放成片。",
+        "pending_edits": "补一条标题字幕，做好后再出片。",
+        "save_only": "只保存草稿，暂不出片。",
+    }[intent]
     draft = conversations.save_draft(chat["id"], "local", member, message, 0)
     context = {"kind": "home", "target_snapshot": {}}
     if blocker == "fixed_source":
@@ -84,7 +105,7 @@ def test_overlong_evidence_source_adjusts_only_the_authorized_tail(source_case, 
     ]
     request_id = str(uuid4())
     payload = {"request_id": request_id, "name": "场地短片", "aspect_ratio": "16:9",
-        "cuts": cuts, "duration_range_seconds": [10, 16]}
+        "cuts": cuts, "duration_range_seconds": [10, 16], "delivery_intent": intent}
     client = TestClient(main.app)
     endpoint = f"/api/source-tasks?assistant_turn_id={turn['id']}"
     readback = f"/api/source-tasks/{request_id}"
@@ -93,6 +114,9 @@ def test_overlong_evidence_source_adjusts_only_the_authorized_tail(source_case, 
     assert client.get(readback + "/input").json() is None
     assert client.get(readback).status_code == 404
     proposal = {**payload, "cuts": [cuts[0], {**cuts[1], "minimum_end_ms": 8400}]}
+    assert client.post("/api/source-tasks", json=proposal).status_code == 409
+    assert client.post(endpoint, json={**proposal, "delivery_intent": "publish"}).status_code == 422
+    assert client.get(readback + "/input").json() is None
     response = client.post(endpoint, json=proposal)
     if blocker:
         assert response.status_code == 409, response.text
@@ -104,11 +128,15 @@ def test_overlong_evidence_source_adjusts_only_the_authorized_tail(source_case, 
 
     assert response.status_code == 201, response.text
     receipt = response.json()
+    assert receipt["delivery_intent"] == intent
     expected_adjustment = {"proposed_ms": 16233, "adopted_ms": 16000, "shortened_ms": 233,
         "adjusted_cuts": [{"source_adoption_id": "adoption-2", "source_start_ms": 500,
             "proposed_end_ms": 8733, "minimum_end_ms": 8400, "adopted_end_ms": 8500}]}
     assert receipt["source_media"]["duration_adjustment"] == expected_adjustment
-    assert client.get(readback + "/input").json()["payload"]["cuts"] == [
+    frozen = client.get(readback + "/input").json()
+    assert frozen["payload"]["delivery_intent"] == receipt["delivery_intent"]
+    assert frozen["source"]["message_digest"] == hashlib.sha256(message.encode()).hexdigest()
+    assert frozen["payload"]["cuts"] == [
         {**cut, "expected_asset_updated_at": asset.updated_at.isoformat().replace("+00:00", "Z")}
         for cut in proposal["cuts"]]
     assert client.get(readback).json() == receipt
@@ -124,9 +152,14 @@ def test_overlong_evidence_source_adjusts_only_the_authorized_tail(source_case, 
     assert (preserved["source_start_ms"], preserved["source_end_ms"], preserved["timeline_start_ms"]) == (0, 8000, 0)
     event, = case.repo.execution_records.list_task_events("local", task.id)
     assert event.payload["inputs"]["cuts"] == proposal["cuts"]
+    assert event.payload["inputs"]["delivery_intent"] == receipt["delivery_intent"]
+    assert event.payload["source"] == frozen["source"]
+    assert receipt["timeline_version_id"] == version.id
     assert event.payload["receipt"] == receipt
     case.path.unlink()
     assert client.post(endpoint, json=proposal).json() == receipt
+    changed_intent = "render_adopted" if intent == "save_only" else "save_only"
+    assert client.post(endpoint, json={**proposal, "delivery_intent": changed_intent}).status_code == 409
     assert client.post(endpoint, json={**proposal, "cuts": [cuts[0],
         {**cuts[1], "minimum_end_ms": 8350}]}).status_code == 409
     assert len(case.repo.task_records.list_creation_tasks("local")) == 1

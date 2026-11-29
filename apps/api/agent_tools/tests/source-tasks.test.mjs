@@ -68,6 +68,7 @@ test('a missing receipt stays unknown and an input change during source read can
 });
 
 test('unknown source input cannot be rebound and survives a new tool runtime', async () => {
+  const original = {...params, delivery_intent: 'save_only'};
   let frozen, posts = 0;
   const request = async (path, init) => {
     if (path.endsWith('/input')) return frozen ? {payload: frozen} : null;
@@ -78,23 +79,28 @@ test('unknown source input cannot be rebound and survives a new tool runtime', a
       frozen = body;
       posts++;
       if (posts === 1) throw new TypeError('lost original response');
-      return {request_id: frozen.request_id, task_id: 'same-task'};
+      return {request_id: frozen.request_id, task_id: 'same-task', delivery_intent: frozen.delivery_intent};
     }
     return {request_id: frozen.request_id, task_id: 'same-task'};
   };
   const first = setup(request);
-  await assert.rejects(first.tools.create_source_task.execute('first', params), BusinessResultUnknown);
-  await assert.rejects(first.tools.create_source_task.execute('changed', {...params, preserve_audio: false}), /原参数/);
+  await assert.rejects(first.tools.create_source_task.execute('first', original), BusinessResultUnknown);
+  await assert.rejects(first.tools.create_source_task.execute('changed', {...original, preserve_audio: false}), /原参数/);
+  await assert.rejects(first.tools.create_source_task.execute('changed-intent', {...original, delivery_intent: 'render_adopted'}), /原参数/);
   assert.equal(posts, 1);
   const reopened = setup(async (path, init) => {
     assert.ok(!path.startsWith('/api/production/materials/'), 'recovery must not substitute a new asset revision');
     return request(path, init);
   });
-  assert.equal((await reopened.tools.create_source_task.execute('resume', params)).details.receipt.task_id, 'same-task');
+  await assert.rejects(reopened.tools.create_source_task.execute('changed-intent', params), /持久输入/);
+  const resumed = (await reopened.tools.create_source_task.execute('resume', original)).details;
+  assert.equal(resumed.receipt.task_id, 'same-task');
+  assert.equal(resumed.receipt.delivery_intent, 'save_only');
+  assert.match(resumed.instruction, /暂不出片/);
   first.source.inputId = 'new-input';
-  const original = await first.tools.read_source_task.execute('read-old', {request_id: frozen.request_id});
-  assert.equal(original.details.receipt.task_id, 'same-task');
-  assert.equal(original.details.receipt.request_id, frozen.request_id);
+  const readback = await first.tools.read_source_task.execute('read-old', {request_id: frozen.request_id});
+  assert.equal(readback.details.receipt.task_id, 'same-task');
+  assert.equal(readback.details.receipt.request_id, frozen.request_id);
 });
 
 test('an evidence cut preserves the order and revisions of the original input after a lost reply', async () => {
@@ -106,14 +112,15 @@ test('an evidence cut preserves the order and revisions of the original input af
     if (frozen) assert.deepEqual(body, frozen);
     frozen = body;
     if (++posts === 1) throw new TypeError('response lost');
-    return {task_id: 'evidence-task', request_id: body.request_id};
+    return {task_id: 'evidence-task', request_id: body.request_id, delivery_intent: body.delivery_intent};
   };
   const cuts = ['second-camera', 'original-report'].map((id, index) => ({
     asset_id: id, expected_asset_updated_at: '2026-11-29T11:00:00.123456+00:00',
     segment_id: `segment-${index}`, segment_version: 2, start_ms: 50, end_ms: 1400,
     preserve_audio: Boolean(index), reason: '对应实际片段证据',
   }));
-  const params = {name: '现场回顾', aspect_ratio: '9:16', cuts, duration_range_seconds: [2, 3]};
+  const params = {name: '现场回顾', aspect_ratio: '9:16', cuts, duration_range_seconds: [2, 3],
+    delivery_intent: 'pending_edits'};
   const first = setup(request).tools.create_evidence_source_task;
   await assert.rejects(first.execute('submit', {...params, duration_range_seconds: [1, 2.5]}), error => {
     assert.equal(error.businessFailure.submission_effect, 'not_submitted');
@@ -127,9 +134,12 @@ test('an evidence cut preserves the order and revisions of the original input af
   const reopened = setup(request).tools.create_evidence_source_task;
   const changed = {...cuts[0], expected_asset_updated_at: '2026-11-29T11:00:00.123457Z'};
   await assert.rejects(reopened.execute('changed-revision', {...params, cuts: [changed, cuts[1]]}), /持久输入/);
+  await assert.rejects(reopened.execute('changed-intent', {...params, delivery_intent: 'render_adopted'}), /持久输入/);
   assert.equal(posts, 1);
   const recovered = await reopened.execute('replay', params);
   assert.equal(recovered.details.receipt.task_id, 'evidence-task');
+  assert.equal(recovered.details.receipt.delivery_intent, 'pending_edits');
+  assert.match(recovered.details.instruction, /先执行已要求的修改/);
   assert.deepEqual(frozen.cuts, cuts);
 });
 
