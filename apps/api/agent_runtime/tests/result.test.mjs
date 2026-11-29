@@ -189,7 +189,7 @@ test("SDK transport retries, interrupted 200 streams and unknown billing remain 
   assert.equal(receipt.response_model, "declared");
   assert.deepEqual(receipt.provider_usage, {input:4,output:1,cacheRead:2,totalTokens:7});
   assert.doesNotMatch(JSON.stringify(receipts), /private response|example.test/);
-  finish({stopReason:"error"});
+  finish({stopReason:"error", usage:{input:2,output:1,totalTokens:3}});
   await done;
   const rows = result.value().model_attempts;
   assert.equal(rows.length,2);

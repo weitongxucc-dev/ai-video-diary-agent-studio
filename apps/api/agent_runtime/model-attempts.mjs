@@ -96,7 +96,11 @@ export function modelAttempts(invocationId, provider, publish = () => {}) {
         const reason = message.stopReason;
         current.latency_ms ??= Date.now() - current.started_at_ms;
         current.response_model ??= message.responseModel ?? null;
-        current.provider_usage = measuredTokens(message.usage) ?? current.provider_usage;
+        // A stream callback may interrupt after the provider sent its latest
+        // usage, before Pi applied that chunk to the terminal message.
+        const finalUsage = measuredTokens(message.usage);
+        if (reason !== "aborted" && reason !== "error") current.provider_usage = finalUsage ?? current.provider_usage;
+        else current.provider_usage ??= finalUsage;
         const cost = message.usage?.cost;
         if (Number.isFinite(cost?.total) && cost.total > 0 && cost.totalFromProvider !== true)
           current.estimated_usd = cost.total;
