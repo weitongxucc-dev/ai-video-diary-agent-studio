@@ -776,7 +776,7 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
         elif evidence_sources:
             binding = evidence_window_for_clip(evidence_sources, clip)
             if binding is None:
-                raise PermissionError("镜头超出已采用的原片区间")
+                raise PermissionError("无法唯一核实镜头采用的证据区间，或镜头已超出该区间")
             source = evidence_paths[binding["source_ref"]]
         else:
             source = manual_source.video(clip) if manual_source is not None else None

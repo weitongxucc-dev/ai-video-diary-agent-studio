@@ -64,7 +64,7 @@ CLIP_SETTING_OPERATIONS = frozenset({'ChangeCrop', 'ChangeClipSpeed', 'SetClipLo
 CLIP_METADATA_OPERATIONS = CLIP_SETTING_OPERATIONS | {'ReplaceClip', 'TrimClip', 'SplitClip', 'ReorderClip'}
 
 
-def split_clip_picture(plan, clip_id, split_time_seconds):
+def split_clip_picture(plan, clip_id, split_time_seconds, *, resolve_source):
     edited = deepcopy(plan)
     clip = next((item for item in edited.clips if item.id == clip_id), None)
     if clip is None:
@@ -76,6 +76,8 @@ def split_clip_picture(plan, clip_id, split_time_seconds):
         raise ValueError('分割点须在镜头内，两侧至少保留0.04秒。')
     effects = VisualEffects.model_validate(clip.visual_effects)
     source_at = round(clip.source_start_seconds + (at-clip.timeline_start_seconds)*clip_playback_rate(clip), 3)
+    if plan.script_id is None and clip.segment_id is not None and clip.source_adoption_id is None:
+        clip.source_adoption_id = resolve_source(clip, {}).source_adoption_id
     second = replace(clip, id=f'clip_{uuid4().hex[:12]}', source_start_seconds=source_at,
         timeline_start_seconds=at, transition_in_seconds=0)
     if effects.fade_in_seconds or effects.fade_out_seconds:
@@ -118,7 +120,7 @@ def apply_clip_patch(plan, clip_id, values, *, resolve_source, link_reordered):
     if plan.status == 'rendering':
         raise ClipPreviewConflict('rendering montage cannot be edited')
     if values.get('split_time_seconds') is not None:
-        return split_clip_picture(plan, clip_id, values['split_time_seconds']), None, None
+        return split_clip_picture(plan, clip_id, values['split_time_seconds'], resolve_source=resolve_source), None, None
     edited = deepcopy(plan)
     clip = next((item for item in edited.clips if item.id == clip_id), None)
     if clip is None:
@@ -138,11 +140,14 @@ def apply_clip_patch(plan, clip_id, values, *, resolve_source, link_reordered):
     end = start+duration*rate
     if start < source.start_seconds-1e-6 or end > source.end_seconds+1e-6:
         raise ValueError(f'当前镜头需保留 {duration:.1f} 秒，裁剪起点须在 {source.start_seconds:.1f}–{max(source.start_seconds,source.end_seconds-duration*rate):.1f} 秒之间。')
+    source_window = round(start, 3), round(end, 3)
     if replacing:
         clip.asset_id, clip.segment_id, clip.source_path = source.asset_id, source.segment_id, source.reference
         clip.role, clip.match_reasons, clip.match_score = source.role, ['由用户替换', '当前工作区可用素材'], 1.
         clip.manually_selected, clip.person_render_id = True, None
-    clip.source_start_seconds, clip.source_end_seconds = round(start, 3), round(end, 3)
+    if replacing or source_window != (clip.source_start_seconds, clip.source_end_seconds):
+        clip.source_adoption_id = source.source_adoption_id
+    clip.source_start_seconds, clip.source_end_seconds = source_window
     for key in ('locked', 'fit_mode', 'crop_x', 'crop_y'):
         if values.get(key) is not None:
             setattr(clip, key, values[key])

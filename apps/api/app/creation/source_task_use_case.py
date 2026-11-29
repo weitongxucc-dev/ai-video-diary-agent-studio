@@ -259,11 +259,29 @@ def source_selections(source):
     return source["selections"] if "selections" in source else (source,)
 
 
+def evidence_adoption_id(binding):
+    if "source_adoption_id" in binding:
+        return binding["source_adoption_id"]
+    # A uniquely matched legacy binding can be retained through later splits
+    # without editing the immutable adoption plan or relying on its order.
+    digest = hashlib.sha256(json.dumps(binding, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return f"legacy-{digest}"
+
+
 def evidence_window_for_clip(selections, clip):
-    return next((binding for binding in selections
+    adoption_id = getattr(clip, "source_adoption_id", None)
+    if adoption_id is None:
+        candidates = [binding for binding in selections if "source_adoption_id" not in binding]
+    else:
+        candidates = [binding for binding in selections if evidence_adoption_id(binding) == adoption_id]
+        if len(candidates) != 1:
+            return None
+    matches = [binding for binding in candidates
         if (clip.asset_id, clip.segment_id, clip.source_path) ==
             (binding["asset_id"], binding["segment_id"], binding["source_ref"])
-        and adopted_source_window(binding, clip.source_start_seconds, clip.source_end_seconds) is not None), None)
+        and clip.role == ("a_roll" if binding["preserve_audio"] else "b_roll")
+        and adopted_source_window(binding, clip.source_start_seconds, clip.source_end_seconds) is not None]
+    return matches[0] if len(matches) == 1 else None
 
 
 def _media_signature(repository, path, asset):
@@ -693,8 +711,9 @@ class SourceTaskUseCase:
             if previous is not None:
                 return replay(previous)
             self._member(conn, actor)
-            for cut in command.cuts:
-                binding = {"asset_id": cut.asset_id, "asset_updated_at": cut.expected_asset_updated_at.isoformat(),
+            for index, cut in enumerate(command.cuts, 1):
+                binding = {"source_adoption_id": f"adoption-{index}",
+                    "asset_id": cut.asset_id, "asset_updated_at": cut.expected_asset_updated_at.isoformat(),
                     "segment_id": cut.segment_id, "segment_version": cut.segment_version,
                     "source_start_seconds": cut.start_ms / 1000, "source_end_seconds": cut.end_ms / 1000,
                     "preserve_audio": cut.preserve_audio, "reason": cut.reason.strip()}
@@ -737,7 +756,8 @@ class SourceTaskUseCase:
                 source_start_seconds=binding["source_start_seconds"], source_end_seconds=binding["source_end_seconds"],
                 timeline_start_seconds=position / 1000, timeline_end_seconds=end / 1000,
                 match_score=0, match_reasons=[binding["reason"]], needs_confirmation=False,
-                role="a_roll" if cut.preserve_audio else "b_roll", fit_mode="fit"))
+                role="a_roll" if cut.preserve_audio else "b_roll", fit_mode="fit",
+                source_adoption_id=binding["source_adoption_id"]))
             if cut.preserve_audio:
                 original.append(TimelineAudioClip(id=f"audio-source-{index}", source_ref=binding["source_ref"],
                     name=binding["file_name"], source_start_ms=cut.start_ms, source_end_ms=cut.end_ms,

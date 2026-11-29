@@ -1,7 +1,7 @@
 """Original source facts, rechecked at the repository's direct-edit commit boundary."""
 from app.audio_timeline import AudioEditRequest, apply_audio_edit, effective_audio_timeline
 from app.creation.editing.picture import EditConflict
-from app.creation.source_task_use_case import adopted_source_window, evidence_window_for_clip
+from app.creation.source_task_use_case import adopted_source_window, evidence_adoption_id, evidence_window_for_clip
 from app.montage import creation_task_montage_plan_from_payload
 from dataclasses import asdict, replace
 from datetime import datetime
@@ -117,11 +117,14 @@ class EditClipSourceReader:
             selections = self._evidence_bindings(workspace_id, task_id, connection=conn)
         if selections:
             binding = evidence_window_for_clip(selections, clip)
-            if replacing or binding is None:
+            if replacing:
                 raise self._conflict_error("镜头操作超出本作品已采用的证据片段")
+            if binding is None:
+                raise self._conflict_error("无法唯一核实镜头采用的证据区间，或镜头已超出该区间")
             self._check_evidence_version(binding, asset, segment)
             return ClipSourceSelection(binding["source_start_seconds"], binding["source_end_seconds"],
-                binding["preserve_audio"], asset.id, segment.id, binding["source_ref"], clip.role)
+                binding["preserve_audio"], asset.id, segment.id, binding["source_ref"], clip.role,
+                evidence_adoption_id(binding))
         speech = effective_segment_usage_role(asset, segment) == "a_roll"
         return ClipSourceSelection(segment.start_seconds, segment.end_seconds, speech,
             asset.id, segment.id, self._asset_reference(workspace_id, asset.id),
@@ -194,18 +197,25 @@ class EditClipSourceReader:
             reference = self._asset_reference(workspace_id, asset_id, connection=connection)
             path = self._resolve_reference(workspace_id, asset_id, reference, connection=connection)
             stat = path.stat()
+            fact = {"asset_id":asset_id, "segment_id":segment_id, "reference":reference,
+                "modified_at":asset.modified_at.isoformat(), "start_seconds":segment.start_seconds,
+                "end_seconds":segment.end_seconds, "size":stat.st_size, "mtime_ns":stat.st_mtime_ns,
+                "ctime_ns":stat.st_ctime_ns, "inode":stat.st_ino, "device":stat.st_dev}
             if selections:
+                fact["adopted_windows"] = []
                 for clip in material_clips:
                     if (clip["asset_id"], clip["segment_id"]) != (asset_id, segment_id):
                         continue
                     binding = evidence_window_for_clip(selections, SimpleNamespace(**clip))
-                    if binding is None or MaterialSourceFileAccess.material_copy_revision(stat) != binding["file_signature"]:
-                        raise self._conflict_error("已采用的原片区间或文件已变化")
+                    if binding is None:
+                        raise self._conflict_error("无法唯一核实镜头采用的证据区间，或镜头已超出该区间")
+                    if MaterialSourceFileAccess.material_copy_revision(stat) != binding["file_signature"]:
+                        raise self._conflict_error("已采用的原片文件已变化")
                     self._check_evidence_version(binding, asset, segment)
-            facts.append({"asset_id":asset_id, "segment_id":segment_id, "reference":reference,
-                "modified_at":asset.modified_at.isoformat(), "start_seconds":segment.start_seconds,
-                "end_seconds":segment.end_seconds, "size":stat.st_size, "mtime_ns":stat.st_mtime_ns,
-                "ctime_ns":stat.st_ctime_ns, "inode":stat.st_ino, "device":stat.st_dev})
+                    fact["adopted_windows"].append({"clip_id": clip["id"], "source_adoption_id": evidence_adoption_id(binding),
+                        "start_seconds": binding["source_start_seconds"], "end_seconds": binding["source_end_seconds"],
+                        "preserve_audio": binding["preserve_audio"]})
+            facts.append(fact)
         return facts
 
 
