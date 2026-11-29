@@ -1158,6 +1158,20 @@ def test_material_reference_keeps_workspace_creation_and_exact_tag_target(monkey
     assert {"prepare_creation_window", "preview_creation_plan", "update_selected_material_tags"} <= set(seen["tool_names"].split(","))
 
 
+def test_home_evidence_continuation_stays_off_when_multiple_materials_are_selected(monkeypatch, tmp_path):
+    seen = {}
+    monkeypatch.setattr(pi_module, "_run_turn", lambda settings, **kwargs: (seen.update(kwargs) or "收到", None))
+    run_plan_turn(
+        Settings(model_root_path=str(tmp_path)), workspace_id="w", conversation_id="c",
+        message="从已选素材自主选片建视频", home_evidence_continuation=True,
+        selected_references=[
+            {"kind": "material", "selection": {"scope": "asset", "asset_id": "first"}},
+            {"kind": "material", "selection": {"scope": "asset", "asset_id": "second"}},
+        ],
+    )
+    assert seen["continuation_policy"] is None
+
+
 @pytest.mark.parametrize('status',['saved','confirmed','unknown','failed','not_submitted','rejected'])
 def test_script_window_projection_keeps_original_facts_and_discards_raw_candidate(status):
     request_id=str(uuid4())

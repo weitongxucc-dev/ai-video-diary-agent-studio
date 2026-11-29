@@ -46,6 +46,7 @@ def run_turn(
     keep_turn_control: bool = False,
     turn_id: str | None = None,
     continuation_context: dict[str, object] | None = None,
+    continuation_policy: dict[str, object] | None = None,
     selected_references: list[dict] | None = None,
     input_handler=None,
     business_handler=None,
@@ -176,6 +177,7 @@ def run_turn(
             "controlEnabled": True,
             "businessEnabled": business_handler is not None,
             "nativeEnabled": native_handler is not None,
+            "continuationPolicy": continuation_policy,
         }, ensure_ascii=False) + "\n"
         result = run_process(
             cmd, message=model_message, env=env, cwd=runtime_root,

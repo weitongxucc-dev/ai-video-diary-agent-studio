@@ -2,6 +2,10 @@ import { createInterface } from "node:readline";
 import { openCreationSession } from "./session.mjs";
 import { creationInputExtension } from "./input-delivery.mjs";
 import { createSessionResult } from "./result.mjs";
+import {
+  homeEvidenceContinuationDecision,
+  homeEvidenceContinuationMessage,
+} from "./home-evidence-continuation.mjs";
 import { pathToFileURL } from "node:url";
 
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -22,6 +26,7 @@ let inputClosed = false;
 let session;
 let abortRequested = false;
 let abortRun;
+let continuationAttempted = false;
 function abortSession() {
   abortRequested = true;
   // Release an input checkpoint that cannot complete during cancellation.
@@ -147,6 +152,29 @@ try {
     if (abortRequested) await abortSession();
     else await session.prompt(input.message, { source: "rpc" });
     if (inputExtension.getFailure()) throw inputExtension.getFailure();
+    const continuation = homeEvidenceContinuationDecision({
+      policy: input.continuationPolicy,
+      inputEnabled: input.inputEnabled === true,
+      abortRequested,
+      consumedInputId: inputExtension.getLastConsumedInputId(),
+      inputFailure: inputExtension.getFailure(),
+      toolResults: result.value().tool_results,
+      continuationAttempted,
+    });
+    if (continuation.run) {
+      continuationAttempted = true;
+      await session.sendCustomMessage({
+        customType: "home_evidence_continuation",
+        content: homeEvidenceContinuationMessage(continuation.candidateCount),
+        display: false,
+        details: {
+          kind: "home_evidence_continuation",
+          candidate_count: continuation.candidateCount,
+          max_turns: 1,
+        },
+      }, { triggerTurn: true });
+      if (inputExtension.getFailure()) throw inputExtension.getFailure();
+    }
   } catch (error) {
     if (!authorizationRefusal) {
       emit({...result.value(), status: "failed", input_id: inputExtension.getLastConsumedInputId() ?? originalInputId});
