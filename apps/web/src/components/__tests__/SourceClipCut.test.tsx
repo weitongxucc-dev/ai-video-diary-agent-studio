@@ -69,6 +69,8 @@ it.each([
 it("reconciles a lost cut receipt with the same request, then reopens the published output by GET", async () => {
   let original: Record<string, unknown> | undefined;
   let submissions = 0;
+  let lookups = 0;
+  let canReadReceipt = false;
   let publishedHeadAdvanced = false;
   const media = vi.fn((path: string, init?: RequestInit) => {
     if (path === mediaPath && init?.method === "POST") {
@@ -79,8 +81,17 @@ it("reconciles a lost cut receipt with the same request, then reopens the publis
       }
       if (publishedHeadAdvanced) return json({ ...audioCutJob, job_id: "next-cut", result_url: `${mediaPath}/next-cut`,
         base_version_id: "advanced" }, 202);
-      expect(input).toEqual(original);
-      return json(audioCutJob, 202);
+      throw new Error("an unknown original request must not be resubmitted");
+    }
+    if (path.startsWith(`${mediaPath}?request_id=`)) {
+      expect(path).toBe(`${mediaPath}?request_id=${original?.request_id}`);
+      expect(init?.method ?? "GET").toBe("GET");
+      lookups++;
+      if (!canReadReceipt) return json({ detail: "任务媒体作业不存在" }, 404);
+      return json({ request_id: original?.request_id, items: [audioCutJob], submitted_input: {
+        base_version_id: original?.base_version_id, asset_id: original?.asset_id, start_seconds: 1.25,
+        duration_seconds: 1, preparation_request_id: preparationId,
+      } });
     }
     if (path === jobPath && publishedHeadAdvanced) return json({ ...audioCutJob, status: "stale" });
     if (path === jobPath) return json({ ...audioCutJob, status: "succeeded", result: {
@@ -105,15 +116,20 @@ it("reconciles a lost cut receipt with the same request, then reopens the publis
   expect(await screen.findByRole("alert")).toHaveTextContent("本地服务未接通");
   expect(original).toEqual({ request_id: expect.any(String), base_version_id: "base", asset_id: "source-asset",
     start_seconds: 1.25, end_seconds: 2.25, preparation_request_id: preparationId });
+  fireEvent.click(screen.getByRole("button", { name: "核对原提交" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("暂未读到原截取回执");
+  expect(lookups).toBe(1);
+  expect(submissions).toBe(1);
   first.unmount();
+  canReadReceipt = true;
 
   const onPublished = vi.fn().mockResolvedValue(version.sequence);
   const second = renderCut(version.id, onPublished);
   expect(submissions).toBe(1);
-  fireEvent.click(await screen.findByRole("button", { name: "核对原提交" }));
   await screen.findByText(/MP4 已保存.*第 13 版/);
   expect(onPublished).toHaveBeenCalledExactlyOnceWith(version.id, expect.any(AbortSignal));
-  expect(submissions).toBe(2);
+  expect(submissions).toBe(1);
+  expect(lookups).toBe(2);
   second.unmount();
 
   const changed = renderCut("unrelated-version", vi.fn().mockResolvedValue(null));
@@ -126,7 +142,7 @@ it("reconciles a lost cut receipt with the same request, then reopens the publis
   vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL: () => "blob:original-cut", revokeObjectURL }));
   const reopened = renderCut(version.id);
   const open = await screen.findByRole("button", { name: "打开截取文件" });
-  expect(submissions).toBe(2);
+  expect(submissions).toBe(1);
   expect(media.mock.calls.some(([path]) => path.endsWith("/outputs/1"))).toBe(false);
   fireEvent.click(open);
   const video = await screen.findByLabelText("已保存的截取片段");
@@ -149,11 +165,11 @@ it("reconciles a lost cut receipt with the same request, then reopens the publis
   expect(media.mock.calls.filter(([path]) => path.endsWith("/outputs/1"))).toHaveLength(1);
   fireEvent.click(screen.getByRole("button", { name: "截取另一段" }));
   expect(await screen.findByText("镜头 3 · next.mp4 · 作品第 14 版")).toBeInTheDocument();
-  expect(submissions).toBe(2);
+  expect(submissions).toBe(1);
   await verifyPreparation();
   await screen.findByText(/已核对这份准备回执/);
   fireEvent.click(screen.getByRole("button", { name: "截取并保存" }));
-  await waitFor(() => expect(submissions).toBe(3));
+  await waitFor(() => expect(submissions).toBe(2));
   const nextPost = media.mock.calls.filter(([path]) => path === mediaPath).at(-1)![1];
   const nextInput = JSON.parse(nextPost?.body as string);
   expect(nextInput).toEqual({ request_id: expect.any(String), base_version_id: "advanced", asset_id: "next-source",

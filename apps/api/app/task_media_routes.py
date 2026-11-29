@@ -1,11 +1,13 @@
 """Task-media job HTTP adapters; persistence and scheduling remain with their original owners."""
+from uuid import UUID
+
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from app.creation.media_result_use_case import MediaResultRejected
 from app.creation_execution import CreationExecutionActor
 from app.device_resource_status import preparation_error_detail
-from app.task_media_submission_use_case import TaskMediaSubmissionRejected
+from app.task_media_submission_use_case import TaskMediaSubmissionRejected, read_bound_media_submission
 
 
 def _public_job(media, task_id, job_id, actor):
@@ -39,9 +41,20 @@ def build_task_media_router(*, workspace_for, actor_for, task_for, list_for, rea
             raise HTTPException(status_code=503, detail=detail) from exc
 
     @router.get('/api/creation-tasks/{task_id}/media-jobs')
-    def list_task_media_jobs(task_id: str, request: Request, cursor: str | None=None, limit: int=20):
+    def list_task_media_jobs(task_id: str, request: Request, cursor: str | None=None, limit: int=20,
+                             request_id: UUID | None=None):
         actor = actor_for()(request, workspace_for()(request))
         task = task_for()(actor.workspace_id, task_id)
+        if request_id is not None:
+            if cursor is not None:
+                raise HTTPException(status_code=422, detail='原请求查询不能使用分页位置')
+            try:
+                job_id, submitted_input = read_bound_media_submission(repository_for(), actor, task.id, str(request_id))
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail='任务媒体作业不存在') from exc
+            job = read_for()(task_id, job_id, request)
+            return {'request_id': str(request_id), 'items': [job], 'next_cursor': None,
+                    'submitted_input': submitted_input}
         try:
             return list_for()(task, actor, cursor=cursor, limit=limit)
         except KeyError as exc:

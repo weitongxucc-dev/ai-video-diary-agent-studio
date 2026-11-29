@@ -858,3 +858,65 @@ test('run trace keeps unknown turn results and invalid trace data nonzero',async
   const malformed=await f.cli('run','trace',TRACE_TURN);
   assert.equal(malformed.code,4,malformed.output);
 });
+
+test('lost cut submission only reads back the original UUID and cut parameters',async t=>{
+  const path = `${PREFIX}/media-jobs`, locator = `${path}?request_id=${REQUEST}`;
+  const input = {base_version_id:'original',asset_id:'asset',start_seconds:.25,end_seconds:1.25,
+    preparation_request_id:'a'.repeat(32)};
+  const job = {job_id:'cut_job',status:'queued',operation:'ffmpeg_execution',result_kind:'media_output',
+    result_url:`${path}/cut_job`,base_version_id:'original',result:null};
+  const saved = {base_version_id:'original',asset_id:'asset',start_seconds:.25,duration_seconds:1,
+    preparation_request_id:input.preparation_request_id};
+  let observed = saved;
+  const f = await fixture(t,(call,res)=>{
+    if (call.method === 'POST') return res.destroy();
+    if (observed === null) return absent(res);
+    return send(res,200,{request_id:REQUEST,items:[job],next_cursor:null,submitted_input:observed});
+  });
+  const file = join(f.directory,'cut.json');
+  await writeFile(file,JSON.stringify(input));
+  const submit = () => f.cli('job','submit',TASK,'--file',file,'--request-id',REQUEST);
+  const recovered = await submit();
+  assert.equal(recovered.code,3);
+  assert.equal(recovered.json.recovered,true);
+  assert.equal(recovered.json.data.job_id,'cut_job');
+  assert.deepEqual(f.calls.map(({method,url})=>[method,url]),[['POST',path],['GET',locator]]);
+  assert.deepEqual(f.calls[0].body,{...input,request_id:REQUEST});
+  const read = await f.cli('job','request',TASK,REQUEST);
+  assert.equal(read.json.submitted,false);
+  assert.equal(read.json.data.job_id,'cut_job');
+  observed = {...saved,duration_seconds:1.25};
+  const wrong = await submit();
+  assert.equal(wrong.code,1);
+  assert.equal(wrong.json.data,undefined);
+  observed = null;
+  const unknown = await submit();
+  assert.equal(unknown.code,4);
+  assert.equal(unknown.json.request_locator,locator);
+  assert.deepEqual(f.calls.slice(-4).map(({method,url})=>[method,url]),
+    [['POST',path],['GET',locator],['POST',path],['GET',locator]]);
+});
+
+test('lost media cancellation reconciles only a cancelled original job',async t=>{
+  const path = `${PREFIX}/media-jobs/job_1`;
+  let status = 'cancelled', loseResponse = true;
+  const f = await fixture(t,(call,res)=>call.method === 'POST' && loseResponse ? res.destroy()
+    : send(res,200,{job_id:'job_1',status,result:status === 'succeeded' ? {output:'registered'} : null}));
+  const cancel = () => f.cli('job','cancel',TASK,'job_1');
+  const result = await cancel();
+  assert.equal(result.code,0);
+  assert.equal(result.json.recovered,true);
+  assert.equal(result.json.data.status,'cancelled');
+  status = 'running';
+  const unknown = await cancel();
+  assert.equal(unknown.code,4);
+  assert.equal(unknown.json.data.status,'running');
+  assert.deepEqual(f.calls.map(({method,url})=>[method,url]),
+    [['POST',`${path}/cancel`],['GET',path],['POST',`${path}/cancel`],['GET',path]]);
+  status = 'succeeded';
+  loseResponse = false;
+  const completed = await cancel();
+  assert.equal(completed.code,1);
+  assert.equal(completed.json.data.status,'succeeded');
+  assert.equal(f.calls.at(-1).method,'POST');
+});
