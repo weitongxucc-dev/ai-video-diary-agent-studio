@@ -15,8 +15,8 @@ export function getRuntimeHealth(): Promise<RuntimeHealth> {
 export function getSetupStatus(): Promise<SetupStatus> {
     return request<SetupStatus>("/api/is_setup");
 }
-export function getSetupPreflight(): Promise<SetupPreflightResponse> {
-    return request<SetupPreflightResponse>("/api/setup/preflight");
+export function getSetupPreflight(scope?: "workspace"): Promise<SetupPreflightResponse> {
+    return request<SetupPreflightResponse>(scope ? "/api/setup/preflight?scope=workspace" : "/api/setup/preflight");
 }
 export function completeOnboarding(): Promise<OnboardingCompletionResponse> {
     return request<OnboardingCompletionResponse>("/api/onboarding/complete", {

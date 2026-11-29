@@ -23,14 +23,20 @@ type Props = {
     mediaLinkImport: ReactNode;
 };
 export function MaterialIntakePanel({ intake, intakeError, intakeBusy, busy, importBusy, importResult, onRefresh, onBind, onLocalImport, onScan, onConfirmCopy, mediaLinkImport }: Props) {
+    const directoryNeedsRepair = intake?.binding_available && intake.configured_directory
+        && intake.directory_state !== "ready" && intake.directory_state !== "changed";
     return (<section className={styles.intakePanel} aria-label="素材自动接入">
           <div className={styles.intakeHeading}>
             <strong>素材自动接入</strong>
-            <span>{intake ? directoryStateLabel[intake.directory_state] : "正在核对目录"}</span>
+            <span role="status">{intake ? directoryStateLabel[intake.directory_state] : "正在核对目录"}</span>
           </div>
           {intakeError ? (<p className={styles.intakeError} role="alert">{intakeError}
               <Button variant="outline" disabled={intakeBusy !== null} onClick={onRefresh} type="button">重新检查</Button>
             </p>) : null}
+          {directoryNeedsRepair && intake ? (<div className={styles.intakeRow}>
+              <p className={styles.intakeDescription}>{intake.directory_message} {intake.repair_action}</p>
+              {!intakeError ? <Button variant="outline" disabled={intakeBusy !== null} onClick={onRefresh} type="button">重新检查目录</Button> : null}
+            </div>) : null}
           {!intake ? (<p className={styles.intakeDescription}>{intakeError ? "暂时无法确认目录状态，请重新检查。" : "正在确认素材目录与当前工作区的关系…"}</p>) : !intake.binding_available ? (<p className={styles.intakeDescription}>该目录已接入其他工作区。请切换到所属工作区处理，当前工作区不能直接接入。</p>) : intake.directory_state === "changed" ? (<>
               <p className={styles.intakeDescription}>素材目录状态已变化。请到<Link href="/settings">设置</Link>核对后再继续；工作区归属不会自动更改。</p>
               <details className={styles.intakeDetails}>
@@ -44,7 +50,6 @@ export function MaterialIntakePanel({ intake, intakeError, intakeBusy, busy, imp
                 <details className={styles.intakeDetails}>
                   <summary>查看接入位置和检查结果</summary>
                   <code>{intake.configured_directory}</code>
-                  {intake.directory_state !== "ready" ? <p>{intake.directory_message} {intake.repair_action ?? ""}</p> : null}
                 </details>
               </div>
               <button className={styles.intakePrimary} disabled={intakeBusy !== null || intake.directory_state !== "ready"} onClick={onBind} type="button">
@@ -57,7 +62,6 @@ export function MaterialIntakePanel({ intake, intakeError, intakeBusy, busy, imp
                   <details className={styles.intakeDetails}>
                     <summary>查看目录位置和检查结果</summary>
                     <code>{intake.bound_directory ?? "未记录"}</code>
-                    {intake.directory_state !== "ready" ? <p>{intake.directory_message} {intake.repair_action ?? ""}</p> : null}
                   </details>
                 </div>
                 {intake.directory_state === "ready" ? (<span className={styles.intakeRow}>

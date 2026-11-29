@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS local_members (
     member_id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('owner', 'member')),
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    onboarding_complete INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -634,7 +635,7 @@ _MIGRATIONS: tuple[tuple[int, str], ...] = (
     # against a bare database lacking those tables. SQLite has no ADD COLUMN IF
     # NOT EXISTS and static SQL cannot PRAGMA-guard, so a plain ALTER here would
     # collide on a re-open or crash the standalone chain. The columns are added
-    # by PRAGMA-guarded ensures in app.local_members._ensure_token_column and in
+    # by PRAGMA-guarded ensures in app.local_members._ensure_member_columns and in
     # production_schema.initialize_production_schema instead.
     (
         13,

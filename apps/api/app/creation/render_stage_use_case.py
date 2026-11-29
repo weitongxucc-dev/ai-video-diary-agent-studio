@@ -129,9 +129,8 @@ class RenderStageUseCase:
         except KeyError as exc:
             raise RenderRejected(status_code=404, detail="creation task montage plan not found") from exc
         creation_plan = self.repository.plan_records.get_creation_plan(workspace_id, task.plan_id)
-        requirement = DurationRequirement.for_output(creation_plan, plan)
         try:
-            requirement.require(plan.duration_seconds, 30)
+            DurationRequirement.require_timeline(creation_plan, plan)
         except DurationConflict as exc:
             raise RenderRejected(status_code=409, detail=str(exc)) from exc
         if any(clip.needs_confirmation for clip in plan.clips) or plan.status not in {"ready", "rendering", "rendered", "failed"}:

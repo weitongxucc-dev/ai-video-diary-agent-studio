@@ -5,6 +5,8 @@ import json
 import re
 
 from app.creation.contracts import TaskEvent
+from app.creation.duration_requirement import DurationRequirement
+from app.montage import creation_task_montage_plan_from_payload
 from app.device_scheduler import RecoveryBlocked, SchedulePolicy, SubmissionIntent
 
 
@@ -21,7 +23,6 @@ def _pending_render_event(job, actor, version_id, script_id, unit_key, generatio
 
 def _settled_presenter_attempt(repository, render_stage, conn, task, request_row):
     from app.creation.render_stage_use_case import render_input_digest_for, render_input_for_version
-    from app.montage import creation_task_montage_plan_from_payload
 
     if not task.current_timeline_version_id:
         raise RecoveryBlocked('原人物成片缺少已确认时间线')
@@ -197,6 +198,9 @@ def rerender_current(execution, job, actor, scheduler, *, write_guard=None):
         if (not progressive or previous is None
                 or previous['input_timeline_version_id'] == version_id):
             return False
+    version = repository.timeline_records.get_timeline_version(job.workspace_id, version_id)
+    montage = creation_task_montage_plan_from_payload(version.snapshot["montage"])
+    DurationRequirement.require_timeline(_plan, montage)
     if not progressive:
         with repository._connect() as reader:
             key, _resources = owner.render_facts(reader, task, _plan, actor=actor)

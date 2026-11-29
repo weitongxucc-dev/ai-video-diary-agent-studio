@@ -2927,20 +2927,27 @@ describe("CreationTaskWorkspace", () => {
   });
 
   it.each([
-    { status: "mismatch", target_range_seconds: null, timeline_seconds: 31.5 },
-    { status: "aligned", target_range_seconds: [29, 31], timeline_seconds: 30.5 },
-  ])("shows the current timeline duration and agreement when $status", async ({ status, target_range_seconds, timeline_seconds }) => {
+    { status: "mismatch", target_range_seconds: null, timeline_seconds: 31.5, rendered: true },
+    { status: "mismatch", target_range_seconds: null, timeline_seconds: 31.5, rendered: false },
+    { status: "aligned", target_range_seconds: [29, 31], timeline_seconds: 30.5, rendered: true },
+  ])("shows the current timeline duration and agreement when $status (rendered $rendered)", async ({ status, target_range_seconds, timeline_seconds, rendered }) => {
     const initial = workspaceWithCover();
+    if (!rendered) {
+      initial.task.output_ready = false;
+      initial.montage!.status = "ready";
+      initial.montage!.output_url = null;
+    }
     initial.plan.duration_target_seconds = 30;
     initial.montage!.duration_seconds = timeline_seconds;
     mocks.getWorkspace.mockResolvedValue(initial);
-    mocks.getExecution.mockResolvedValue({ ...queueStatus(null), video_ready: true, duration_consistency: {
+    mocks.getExecution.mockResolvedValue({ ...queueStatus(null), video_ready: rendered, duration_consistency: {
       status, original_target_seconds: null, target_seconds: 30, target_range_seconds, timeline_seconds,
       timeline_version_id: initial.task.current_timeline_version_id, target_adjusted: false, adjustment_event_id: null,
     } });
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
-    const review = within(await screen.findByRole("tabpanel", { name: "成片检查" }));
-    const detail = await review.findByText(/当前目标：30 秒/);
+    const detail = await screen.findByText(/当前目标：30 秒/);
+    expect(detail).toBeVisible();
+    expect(detail).toHaveTextContent("原目标：未知");
     expect(detail).toHaveTextContent(`时间线时长：${timeline_seconds} 秒`);
     expect(detail).toHaveTextContent("成片视频时长未测量");
     if (status === "mismatch") {

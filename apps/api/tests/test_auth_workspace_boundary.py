@@ -614,11 +614,16 @@ def test_onboarding_completion_persists_only_after_ready_preflight(
 
 
 def test_local_onboarding_completion_uses_local_workspace(monkeypatch, tmp_path):
-    local_settings = Settings(deepseek_api_key="sk-test")
+    from app.local_members import LocalMemberService
+
+    local_settings = Settings(database_path=str(tmp_path / "local-onboarding.sqlite"))
     local_auth_context = SupabaseAuthContext(local_settings)
     local_repo = EpisodeRepository(database_path=tmp_path / "local-onboarding.sqlite")
     monkeypatch.setattr(main_module, "auth_context", local_auth_context)
     monkeypatch.setattr(main_module, "settings", local_settings)
+    members = LocalMemberService(local_settings.database_path)
+    _, token = members.join(members.create_invite_code(), "新成员")
+    monkeypatch.setattr(main_module, "local_members_service", members)
     monkeypatch.setattr(main_module, "repo", local_repo)
     monkeypatch.setattr(
         main_module,
@@ -626,7 +631,16 @@ def test_local_onboarding_completion_uses_local_workspace(monkeypatch, tmp_path)
         lambda current_settings: {"overall": "ready", "checks": []},
     )
 
-    response = TestClient(main_module.app).post("/api/onboarding/complete")
+    client = TestClient(main_module.app)
+    headers = {"X-Local-Member-Token": token}
+    assert not client.get("/api/members/whoami", headers=headers).json()["onboarding_complete"]
+    assert client.post("/api/onboarding/complete").status_code == 401
+    assert client.post("/api/onboarding/complete", headers={"X-Local-Member-Token": "invalid"}).status_code == 401
+    response = client.post("/api/onboarding/complete", headers=headers)
+    assert client.get("/api/members/whoami", headers=headers).json()["onboarding_complete"]
+    assert not members.whoami(None)[0].onboarding_complete
+    assert LocalMemberService(local_settings.database_path).whoami(token)[0].onboarding_complete
+
 
     assert response.status_code == 200
     assert response.json() == {

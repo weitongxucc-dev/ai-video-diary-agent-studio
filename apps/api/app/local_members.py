@@ -33,6 +33,7 @@ class LocalMember:
     name: str
     role: str
     created_at: str
+    onboarding_complete: bool = False
 
 
 _VALID_ROLES = ("owner", "member")
@@ -45,7 +46,7 @@ def _utc_now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def _ensure_token_column(conn: sqlite3.Connection) -> None:
+def _ensure_member_columns(conn: sqlite3.Connection) -> None:
     """Give every member a stable bearer token for the local member header.
 
     The token column intentionally lives outside the static DDL and migration
@@ -57,6 +58,10 @@ def _ensure_token_column(conn: sqlite3.Connection) -> None:
     columns = {
         str(row["name"]) for row in conn.execute("PRAGMA table_info(local_members)")
     }
+    if "onboarding_complete" not in columns:
+        # Members in a pre-welcome roster retain their existing workbench entry.
+        conn.execute("ALTER TABLE local_members ADD COLUMN onboarding_complete INTEGER NOT NULL DEFAULT 0")
+        conn.execute("UPDATE local_members SET onboarding_complete = 1")
     if "token" not in columns:
         conn.execute("ALTER TABLE local_members ADD COLUMN token TEXT")
     conn.execute(
@@ -116,6 +121,7 @@ def _member_from_row(row: sqlite3.Row) -> LocalMember:
         name=row["name"],
         role=row["role"],
         created_at=row["created_at"],
+        onboarding_complete=bool(row["onboarding_complete"]),
     )
 
 
@@ -127,7 +133,8 @@ class LocalMemberService:
         # Ordinary reads must not acquire a second writer during identity checks.
         with closing(_open(self._database_path)) as conn, conn:
             conn.executescript(LOCAL_MEMBERS_TABLE_DDL + "\n" + LOCAL_MEMBERS_SEED_DDL)
-            _ensure_token_column(conn)
+            conn.execute("BEGIN IMMEDIATE")
+            _ensure_member_columns(conn)
         # One-time join codes are deliberately in-memory: they are cheap, local,
         # and reset when the process restarts.
         self._invite_codes: set[str] = set()
@@ -135,7 +142,7 @@ class LocalMemberService:
     def list_members(self) -> list[LocalMember]:
         with _open(self._database_path) as conn:
             rows = conn.execute(
-                "SELECT member_id, name, role, created_at FROM local_members "
+                "SELECT member_id, name, role, created_at, onboarding_complete FROM local_members "
                 "ORDER BY created_at ASC, member_id ASC"
             ).fetchall()
         return [_member_from_row(row) for row in rows]
@@ -201,7 +208,7 @@ class LocalMemberService:
                 (role, member_id),
             )
             updated = conn.execute(
-                "SELECT member_id, name, role, created_at FROM local_members "
+                "SELECT member_id, name, role, created_at, onboarding_complete FROM local_members "
                 "WHERE member_id = ?",
                 (member_id,),
             ).fetchone()
@@ -261,16 +268,26 @@ class LocalMemberService:
                 row = self._row_for_token(conn, token)
             else:
                 row = conn.execute(
-                    "SELECT member_id, name, role, created_at, token FROM local_members "
+                    "SELECT member_id, name, role, created_at, token, onboarding_complete FROM local_members "
                     "WHERE role = 'owner' ORDER BY created_at ASC, member_id ASC LIMIT 1"
                 ).fetchone()
                 assert row is not None  # the seed owner always exists
         return _member_from_row(row), str(row["token"])
 
+    def complete_onboarding(self, token: str) -> None:
+        if not token:
+            raise LocalMembersError("invalid", "请先读取当前本机成员身份")
+        with closing(_open(self._database_path)) as conn, conn:
+            updated = conn.execute(
+                "UPDATE local_members SET onboarding_complete = 1 WHERE token = ?", (token,),
+            )
+            if updated.rowcount != 1:
+                raise LocalMembersError("invalid", "成员凭据无效")
+
     @staticmethod
     def _row_for_token(conn: sqlite3.Connection, token: str) -> sqlite3.Row:
         row = conn.execute(
-            "SELECT member_id, name, role, created_at, token FROM local_members "
+            "SELECT member_id, name, role, created_at, token, onboarding_complete FROM local_members "
             "WHERE token = ?",
             (token,),
         ).fetchone()

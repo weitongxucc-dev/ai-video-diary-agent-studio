@@ -517,13 +517,13 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   const durationRange = duration?.target_range_seconds;
   const durationText = (seconds: number | null | undefined) => seconds == null ? "未知" : `${Number(seconds.toFixed(3))} 秒`;
   const durationDetails = (videoSeconds: number | null) => [
-    ...(originalDuration != null ? [`原目标：${durationText(originalDuration)}`] : []),
+    ...(duration?.status === "mismatch" ? ["时间线时长未满足交付约定"] : []),
+    `原目标：${durationText(originalDuration)}`,
     `当前目标：${durationText(duration?.target_seconds)}`,
     ...(durationRange ? [`约定范围：${durationText(durationRange[0])}–${durationText(durationRange[1])}`] : []),
     `时间线时长：${durationText(duration?.timeline_seconds)}`,
     videoSeconds == null ? "成片视频时长未测量" : `成片视频时长：${durationText(videoSeconds)}`,
     ...(originalDuration != null ? ["已按旁白时长调整目标"] : []),
-    ...(duration?.status === "mismatch" ? ["时间线时长未满足交付约定"] : []),
   ].join(" · ");
   const reviewChecks = [
     { title: "字幕", ready: zhSubtitleVisible || enSubtitleVisible, detail: subtitleSummary },
@@ -2403,6 +2403,9 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
             onPreview={input => void previewExactEdit(input)} onDraftChange={() => changeEditorDraft(true)} />}
             selectedRefs={selectedCommandRefs} restoreBusy={busy !== null} onRestoreMedia={candidate => void restoreMediaPreview(candidate)} recoveredMedia={recoveredMedia?.taskId === task.id && (recoveredMedia.job.result_kind === "media_output" ? taskMediaJobMatchesContext(recoveredMedia.job, task.current_timeline_version_id, []) : recoveredMedia.job.base_version_id === task.current_timeline_version_id) ? recoveredMedia : null} mediaJob={pendingMediaJob?.taskId === task.id ? pendingMediaJob.value : null} onCancelMedia={() => void cancelMediaPreview()} showLiveStatus={!execution?.job || !["queued", "running"].includes(execution.job.status)} key={task.id} task={task} taskId={task.id} pendingEditJobId={pendingLocalEdit?.taskId === task.id ? pendingLocalEdit.jobId : null} onEditSettled={localEditSettled} refreshToken={`${execution?.job?.id ?? "none"}:${execution?.job?.status ?? "none"}:${execution?.stages.length ?? 0}:${sourceCutJobKey}`} />
         </header>
+        {!hasReviewOutput && (isEditor || activeView === "review") && duration?.status === "mismatch" ? (
+          <p className={styles.durationWarning} role="status"><strong>时长说明：</strong>{durationDetails(null)}</p>
+        ) : null}
         {notice ? <div className={isEditor ? editorUi.feedback : styles.notice} role="status">{!pendingMetadataSave ? <CheckCircle2 size={17} aria-hidden /> : null}{notice}</div> : null}
         {pendingMetadataSave?.taskId === task.id ? <div role="status">保存结果待核对。原输入已保留，不会重复提交。<Button variant="outline" disabled={busy !== null} onClick={() => void queryMetadataSave()}>查询原保存结果</Button><details><summary>保存请求详情</summary><p>原请求：{pendingMetadataSave.input.request_id}</p></details></div> : null}
         {pendingTimelineRestore?.taskId===task.id ? <p role="status">撤销或重做请求等待核对。<Button variant="outline" disabled={busy!==null} onClick={()=>void queryTimelineRestore()}>查询原撤销重做结果</Button></p> : null}

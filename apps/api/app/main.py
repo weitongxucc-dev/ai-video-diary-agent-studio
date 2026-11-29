@@ -5159,6 +5159,7 @@ def _runtime_settings_http_router(route_names):
         settings_for=lambda: settings,
         auth_for=lambda: auth_context,
         workspace_settings_for=lambda: _workspace_settings_for,
+        complete_local_onboarding=lambda request: local_members_service.complete_onboarding(_local_member_token(request)),
         health_for=lambda: runtime_health,
         setup_for=lambda: setup_preflight,
         storage_preflight_for=lambda: workspace_preflight,

@@ -766,6 +766,9 @@ it("names a read-only directory and offers a repair instead of binding it", asyn
   expect(await screen.findByText("目录不可写")).toBeInTheDocument();
   expect(screen.getByText(/检查磁盘是否以只读方式挂载/)).toBeInTheDocument();
   expect(screen.getByRole("button", { name:"确认接入" })).toBeDisabled();
+  vi.mocked(getMaterialIntakeStatus).mockResolvedValue(intakeReady);
+  fireEvent.click(screen.getByRole("button", { name: "重新检查目录" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "确认接入" })).toBeEnabled());
 });
 
 it("keeps failed intake visible and retries the selected asset", async () => {
