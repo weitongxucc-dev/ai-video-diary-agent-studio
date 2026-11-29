@@ -49,6 +49,29 @@ def database(case):
         return tuple(conn.iterdump())
 
 
+def test_scripted_reopen_rejects_duration_drift_before_device_planning(tmp_path):
+    from app.creation.duration_requirement import DurationConflict
+    from test_creation_execution import _render_version_fixture
+
+    repo, task_id, script_id, digest, actor, execution, owner, scheduler, base, _ = _render_version_fixture(tmp_path, source_seconds=2)
+    job = execution.start('local', task_id, script_id, digest, actor=actor)
+    with repo._connect() as conn:
+        conn.execute("UPDATE job_runs SET status='succeeded' WHERE id=?", (job.id,))
+    job = repo.job_records.get_job_run('local', job.id)
+    montage = repo.get_creation_task_montage_plan('local', task_id)
+    montage.update(duration_seconds=2, clips=[*montage['clips'],
+        {**montage['clips'][0], 'id': 'duplicate', 'timeline_start_seconds': 1, 'timeline_end_seconds': 2}])
+    repo.montage_plan_adoption.save_creation_task_montage_plan('local', task_id, montage['id'], montage)
+    repo.timeline_records.create_timeline_version(replace(base, id='edited', parent_version_id=base.id,
+        sequence=2, snapshot={'montage': montage}))
+    owner.cpu_render_limits = None
+
+    with pytest.raises(DurationConflict):
+        execution.rerender_current(job, actor, scheduler)
+    assert repo.job_records.get_job_run('local', job.id) == job
+    assert repo.job_records.list_creation_job_request_states('local', job.id) == []
+
+
 @pytest.mark.parametrize('denied', [False, True])
 def test_progressive_reopen_commits_scope_and_real_first_unit_atomically(reopened, monkeypatch, denied):
     case = reopened

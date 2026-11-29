@@ -111,6 +111,7 @@
 .evidenceList article strong { font-size: 13px; font-weight: 500; }
 .evidenceList article small { color: var(--text-3); font-size: 12px; }
 .evidenceList > p { margin: 0; color: var(--text-3); font-size: 12px; }
+.durationWarning { margin: 0; color: var(--warning); }
 .scriptCopy { color: var(--text-1) !important; font-size: 13px !important; white-space: pre-wrap; }
 .audioPreview { width: min(100%, 640px); margin-top: 8px; }
 .narrationSegments { display: grid; gap: 8px; margin-top: 12px; }

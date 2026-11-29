@@ -45,6 +45,10 @@ class DurationRequirement:
             return cls(montage.duration_seconds)
         return cls.from_plan(plan)
 
+    @classmethod
+    def require_timeline(cls, plan, montage):
+        cls.for_output(plan, montage).require(montage.duration_seconds, 30, source="当前时间线")
+
     def assess(self, video_duration, frame_rate):
         if video_duration is None or frame_rate is None:
             return "unknown"
@@ -59,11 +63,15 @@ class DurationRequirement:
         lower, upper = self.agreed_range
         return "met" if Fraction(str(lower)) <= duration <= Fraction(str(upper)) else "mismatch"
 
-    def require(self, video_duration, frame_rate):
+    def require(self, video_duration, frame_rate, *, source="成片视频轨"):
         result = self.assess(video_duration, frame_rate)
-        if result != "met":
-            raise DurationConflict(f"视频交付时长未满足约定：目标 {self.target_seconds:g} 秒，"
-                                   f"实际 {video_duration} 秒（{result}）；请调整合法镜头与节奏或明确修改约定。")
+        if result == "unknown":
+            raise DurationConflict(f"{source}的时长或帧率未知，无法核对交付约定。")
+        if result == "mismatch":
+            agreement = (f"约定范围 {self.agreed_range[0]:g}–{self.agreed_range[1]:g} 秒"
+                         if self.agreed_range else f"目标 {self.target_seconds:g} 秒")
+            raise DurationConflict(f"{source}为 {video_duration} 秒，未满足交付约定（{agreement}）。"
+                                   "请调整剪辑或明确修改时长要求。")
 
     def payload(self):
         return {"target_seconds": self.target_seconds, "mode": self.mode, "agreed_range": self.agreed_range}
