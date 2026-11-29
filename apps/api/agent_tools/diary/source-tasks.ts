@@ -68,10 +68,20 @@ export function registerSourceTasks(pi: ToolRegistrar, {request, readActionSourc
         const item = assetEvidence.items?.find((part: any) => part.id === segment_id && part.segment_version === segment_version);
         if (!item || assetEvidence.asset_id !== asset_id) throw new Error('候选片段已变化，请重新搜索后回查');
         const text = (value: string, limit: number) => materialText(value).slice(0, limit);
+        let speech: any[] = [];
+        if (!item.corrected_transcript && assetEvidence.speech_status === 'ready' && assetEvidence.audio_present) {
+          const clipSpeech = await request(`/api/production/materials/${encodeURIComponent(asset_id)}/evidence`
+            + `?kind=speech&expected_updated_at=${encodeURIComponent(version)}&limit=3`
+            + `&start_seconds=${item.start_seconds}&end_seconds=${item.end_seconds}`);
+          speech = clipSpeech.items.map((part: any) => ({
+            start_ms: part.start_ms, end_ms: part.end_ms, text: text(part.text, 120),
+          }));
+        }
         return {asset_id, expected_asset_updated_at: assetEvidence.updated_at, segment_id, segment_version,
           file_name: text(assetEvidence.file_name, 160), source_start_seconds: item.start_seconds,
           source_end_seconds: item.end_seconds, audio_present: assetEvidence.audio_present,
           description: text(item.description, 300), transcript: text(item.corrected_transcript, 300),
+          speech,
           observation: text(item.visual.summary, 240), sample_times: item.visual.sample_times,
           match_tier: candidate.details.match_tier};
       }));
