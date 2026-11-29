@@ -60,6 +60,16 @@ it("reads the actual material only on demand and treats equivalent UTC revisions
     expect(fetcher).not.toHaveBeenCalled();
 });
 
+it.each([
+    { windows: [{ start_ms: 0, end_ms: 4000 }, { start_ms: 12000, end_ms: 16500 }], label: "0–4 秒、12–16.5 秒" },
+    { windows: [{ start_ms: 12000, end_ms: 16500 }, { start_ms: 0, end_ms: 4000 }], label: "12–16.5 秒、0–4 秒" },
+])("reads the selected source windows in the saved order ($label)", async ({ windows, label }) => {
+    render(<SourceRevisionRecovery {...props} source={{ ...source, source_end_seconds: 16.5, source_windows: windows }} />);
+    check();
+    expect(await screen.findByText(label)).toBeVisible();
+    expect(screen.queryByText("0–16.5 秒")).not.toBeInTheDocument();
+});
+
 it("submits the two exact microsecond revisions only after confirmation and waits for workspace readback", async () => {
     fetcher.mockImplementation(async (_url, init) => Response.json(receipt(JSON.parse(String(init?.body)))));
     props.onRecovered.mockResolvedValueOnce("unverified");

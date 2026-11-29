@@ -115,6 +115,7 @@ export type SourceMediaSelection = {
     source_ref: string;
     source_start_seconds: number;
     source_end_seconds: number;
+    source_windows?: { start_ms: number; end_ms: number }[];
     aspect_ratio: "9:16" | "16:9" | "1:1";
     preserve_audio: boolean;
     file_signature: { size_bytes: string; mtime_ns: string; ctime_ns: string; inode: string };
