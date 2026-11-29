@@ -17,6 +17,8 @@ import draftStyles from "@/components/CreateProductionTaskForm.module.css";
 import { WorkbenchCreationDraftForm } from "@/components/workbench/WorkbenchCreationDraftForm";
 import { CreationWorkbenchEmptyState } from "@/components/workbench/CreationWorkbenchEmptyState";
 import { WorkspaceRoute } from "@/components/workbench/WorkspaceRoute";
+import { MemberTemplateDraft } from "@/components/MemberTemplates";
+import { isLocalAuthMode } from "@/lib/auth/routing";
 import { NEW_VIDEO_HREF } from "@/lib/preflight-draft-url";
 import { ScheduledTasksWorkspace } from "@/components/ScheduledTasksWorkspace";
 import { getProductionFoundation, listCreationTasks, listVideoTemplates } from "@/lib/api.server";
@@ -128,13 +130,23 @@ export default async function ProductionPage({
     if (!isUuid(params.draft_id)) return <WorkspaceRoute label="新建视频"><AppShell><p role="alert">新建视频地址无效。<Link href={NEW_VIDEO_HREF}>新建视频</Link></p></AppShell></WorkspaceRoute>;
     if (hasReplyOrigin && !replyOrigin) return <WorkspaceRoute label="新建视频"><AppShell><section role="alert"><h1>回复来源无法识别</h1><p>请从已完成的首页回复重新选择。</p></section></AppShell></WorkspaceRoute>;
     let template = null;
-    if (params.template_id || params.template_version) {
+    const hasTemplatePin = Boolean(params.template_id || params.template_version);
+    if (hasTemplatePin && !isLocalAuthMode()) {
       const templates = await listVideoTemplates().catch(() => null);
       template = templates?.items.find((item) => item.id === params.template_id && item.version === Number(params.template_version)) ?? null;
       if (!template) return <WorkspaceRoute label="新建视频"><AppShell><section role="alert"><p>无法读取所选模板版本，请返回模板页重新选择。</p><Link href="/templates">返回视频模板</Link></section></AppShell></WorkspaceRoute>;
     }
-    const hasKnowledgePin = Boolean(params.knowledge_item_id && params.knowledge_version);
-    const agentFirst = !initialGoal && !template && !hasKnowledgePin && !replyOrigin;
+    const initialKnowledgePin = params.knowledge_item_id && params.knowledge_version
+      ? { knowledge_item_id: params.knowledge_item_id, version: params.knowledge_version } : null;
+    const agentFirst = !initialGoal && !hasTemplatePin && !initialKnowledgePin && !replyOrigin;
+    const draftProps = {
+      autoFocus: params.draft_start === "1" && !initialGoal,
+      initialGoal,
+      initialKnowledgePin,
+      draftId: params.draft_id,
+      draftStart: params.draft_start === "1",
+      replyOrigin,
+    };
     return (
       <WorkspaceRoute label="新建视频">
         <AppShell creationTasks={creationTasks}>
@@ -144,15 +156,10 @@ export default async function ProductionPage({
                 <h1>新建视频</h1>
                 <Link href="/production">返回任务列表</Link>
               </header>
-              <WorkbenchCreationDraftForm
-                autoFocus={params.draft_start === "1" && !initialGoal}
-                initialGoal={initialGoal}
-                initialKnowledgePin={params.knowledge_item_id && params.knowledge_version ? { knowledge_item_id: params.knowledge_item_id, version: params.knowledge_version } : null}
-                draftId={params.draft_id}
-                draftStart={params.draft_start === "1"}
-                replyOrigin={replyOrigin}
-                template={template}
-              />
+              {hasTemplatePin
+                ? <MemberTemplateDraft key={JSON.stringify([params.draft_id, params.template_id, params.template_version])}
+                    templateId={params.template_id} version={Number(params.template_version)} initial={template ?? undefined} {...draftProps} />
+                : <WorkbenchCreationDraftForm {...draftProps} template={template} />}
             </section>
           </div>}
         </AppShell>
