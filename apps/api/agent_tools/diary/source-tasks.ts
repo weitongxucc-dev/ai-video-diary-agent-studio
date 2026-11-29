@@ -2,6 +2,17 @@ import type {ActionSource, BusinessRequest, ToolRegistrar} from './contracts.ts'
 import {typedRequestId} from './request-identity.ts';
 import {BusinessRequestError, BusinessResultUnknown, RequestNotSubmitted} from './transport.ts';
 
+type EvidenceCut = {
+  asset_id: string; expected_asset_updated_at: string; segment_id: string; segment_version: number;
+  start_ms: number; end_ms: number; preserve_audio: boolean; reason: string;
+};
+
+function evidenceCutKey(params: {name: string; aspect_ratio: string; cuts: EvidenceCut[]}) {
+  return JSON.stringify(['evidence', params.name, params.aspect_ratio, params.cuts.map(cut =>
+    [cut.asset_id, cut.expected_asset_updated_at.replace(/\+00:00$/, 'Z'), cut.segment_id, cut.segment_version,
+      cut.start_ms, cut.end_ms, cut.preserve_audio, cut.reason])]);
+}
+
 export function registerSourceTasks(pi: ToolRegistrar, {request, readActionSource, taskId, hasPreview = () => false, markPreview = () => {}}: {
   request: BusinessRequest; readActionSource: () => ActionSource; taskId?: string;
   hasPreview?: () => boolean; markPreview?: () => void;
@@ -18,6 +29,19 @@ export function registerSourceTasks(pi: ToolRegistrar, {request, readActionSourc
       instruction: '这是已持久创建的原片任务回执，尚不是成片。首页本回合回报此回执后结束；宿主会把原要求自动接续到此任务，届时提供镜头、图层、制作及检查工具，不需用户再次确认。不要在首页搜索无关图片工具代替任务编辑或要求用户重新下制作指令。后续沿此任务、原素材和设备许可执行。'};
     return {content: [{type: 'text', text: JSON.stringify(details)}], details};
   };
+  async function submit(original: ReturnType<typeof locator>, payload: Record<string, unknown>) {
+    if (locator().input !== original.input) throw new Error('用户输入已变化，没有提交旧原片请求');
+    try {
+      markPreview();
+      return render(await request(`/api/source-tasks?assistant_turn_id=${encodeURIComponent(original.turnId)}`,
+        {method: 'POST', body: JSON.stringify(payload)}));
+    } catch (error) {
+      if (error instanceof BusinessRequestError || error instanceof RequestNotSubmitted) throw error;
+      throw new BusinessResultUnknown({error: 'source_task_result_unknown', stage: 'source_creation',
+        submission_effect: 'unknown', request_id: original.requestId, query_url: `/api/source-tasks/${original.requestId}`,
+        reason: '原片创建结果待核对，保留原请求；不能另建作品冒充重试。', repair_action: '调用read_source_task核对原回执。'});
+    }
+  }
   pi.registerTool({name: 'read_source_task', label: '核对原片任务',
     description: '回读本轮原片创建的固定请求；未知结果先查这里，不换请求身份重建作品。404仅表示当前尚无已提交回执。',
     parameters: {type: 'object', properties: {request_id: {type: 'string', format: 'uuid',
@@ -72,16 +96,44 @@ export function registerSourceTasks(pi: ToolRegistrar, {request, readActionSourc
       let payload;
       try { payload = await attempt.payload; }
       catch (error) { if (attempts.get(original.input) === attempt) attempts.delete(original.input); throw error; }
-      if (locator().input !== original.input) throw new Error('用户输入已变化，没有提交旧原片请求');
-      try {
-        markPreview();
-        return render(await request(`/api/source-tasks?assistant_turn_id=${encodeURIComponent(original.turnId)}`,
-          {method: 'POST', body: JSON.stringify(payload)}));
-      } catch (error) {
-        if (error instanceof BusinessRequestError || error instanceof RequestNotSubmitted) throw error;
-        throw new BusinessResultUnknown({error: 'source_task_result_unknown', stage: 'source_creation',
-          submission_effect: 'unknown', request_id: original.requestId, query_url: `/api/source-tasks/${original.requestId}`,
-          reason: '原片创建结果待核对，保留原请求；不能另建作品冒充重试。', repair_action: '调用read_source_task核对原回执。'});
+      return submit(original, payload);
+    }});
+
+  pi.registerTool({name: 'create_evidence_source_task', label: '按证据选片建作品',
+    description: '仅用于首页已明确委托制作的自主选片。按最终成片顺序传入原片区间，可跨资产。逐条照抄read_material_evidence返回的asset_id、updated_at、片段id和segment_version；区间用毫秒且落在该片段内，reason写业务目标与原片证据的联系。preserve_audio仅在需要且该原片有声轨时使用；不必生成配音。用户已固定原片区间时使用create_source_task。',
+    parameters: {type: 'object', properties: {
+      name: {type: 'string', minLength: 1, maxLength: 200},
+      aspect_ratio: {type: 'string', enum: ['9:16', '16:9', '1:1']},
+      cuts: {type: 'array', minItems: 1, maxItems: 12, items: {type: 'object', properties: {
+        asset_id: {type: 'string', minLength: 1}, expected_asset_updated_at: {type: 'string', minLength: 1},
+        segment_id: {type: 'string', minLength: 1}, segment_version: {type: 'integer', minimum: 1},
+        start_ms: {type: 'integer', minimum: 0}, end_ms: {type: 'integer', minimum: 1},
+        preserve_audio: {type: 'boolean'}, reason: {type: 'string', minLength: 1, maxLength: 500},
+      }, required: ['asset_id', 'expected_asset_updated_at', 'segment_id', 'segment_version', 'start_ms',
+        'end_ms', 'preserve_audio', 'reason'], additionalProperties: false}},
+    }, required: ['name', 'aspect_ratio', 'cuts'], additionalProperties: false},
+    execute: async (_id: string, params: {name: string; aspect_ratio: string; cuts: EvidenceCut[]}) => {
+      const original = locator();
+      const paramsKey = evidenceCutKey(params);
+      let attempt = attempts.get(original.input);
+      if (attempt && attempt.paramsKey !== paramsKey)
+        throw new Error('原片请求已绑定原参数，不能改绑其他资产或区间');
+      if (hasPreview() && !attempt) throw new Error('本轮已有新建或修改动作，先核对原结果，未另建原片任务');
+      if (!attempt) {
+        attempt = {paramsKey, payload: (async () => {
+          const saved = await request(`/api/source-tasks/${original.requestId}/input`);
+          if (saved === null) return {...params, request_id: original.requestId};
+          const payload = saved.payload;
+          if (payload.request_id !== original.requestId || !Array.isArray(payload.cuts)
+              || evidenceCutKey(payload) !== paramsKey)
+            throw new Error('原片请求已有持久输入，不能改绑新的参数；先查询原回执');
+          return payload;
+        })()};
+        attempts.set(original.input, attempt);
       }
+      let payload;
+      try { payload = await attempt.payload; }
+      catch (error) { if (attempts.get(original.input) === attempt) attempts.delete(original.input); throw error; }
+      return submit(original, payload);
     }});
 }

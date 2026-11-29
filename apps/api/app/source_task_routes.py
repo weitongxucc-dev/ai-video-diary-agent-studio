@@ -7,7 +7,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from typing import Literal
 
 from app.creation.source_task_use_case import (
-    SourceRevisionRecoveryCommand, SourceTaskCommand, SourceTaskConflict, SourceTaskIdentityUnavailable,
+    EvidenceCut, EvidenceSourceTaskCommand, SourceRevisionRecoveryCommand, SourceTaskCommand,
+    SourceTaskConflict, SourceTaskIdentityUnavailable,
 )
 from app.creation.request_workflow_use_case import CreationRequestWorkflowRejected
 
@@ -24,6 +25,26 @@ class SourceTaskRequest(BaseModel):
     preserve_audio: bool = Field(strict=True)
 
 
+class EvidenceCutRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    asset_id: str = Field(min_length=1, max_length=120)
+    expected_asset_updated_at: AwareDatetime
+    segment_id: str = Field(min_length=1, max_length=120)
+    segment_version: int = Field(ge=1, strict=True)
+    start_ms: int = Field(ge=0, strict=True)
+    end_ms: int = Field(gt=0, strict=True)
+    preserve_audio: bool = Field(strict=True)
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class EvidenceSourceTaskRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: UUID
+    name: str = Field(min_length=1, max_length=200)
+    aspect_ratio: Literal["9:16", "16:9", "1:1"]
+    cuts: list[EvidenceCutRequest] = Field(min_length=1, max_length=12)
+
+
 class SourceRevisionRecoveryRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_id: UUID
@@ -38,13 +59,18 @@ def build_source_task_router(*, actor_for, case_for, origin_for, input_for):
     router = APIRouter()
 
     @router.post("/api/source-tasks", status_code=201)
-    def create_source_task(request: Request, payload: SourceTaskRequest, assistant_turn_id: UUID | None = None):
+    def create_source_task(request: Request, payload: SourceTaskRequest | EvidenceSourceTaskRequest,
+                           assistant_turn_id: UUID | None = None):
         actor = actor_for(request)
         values = payload.model_dump()
         values["request_id"] = str(payload.request_id)
         try:
             source, guard = origin_for(request, assistant_turn_id, actor, values["request_id"], payload.model_dump(mode="json"))
-            return case_for().create(SourceTaskCommand(**values), actor, source=source, write_guard=guard)
+            case = case_for()
+            if isinstance(payload, EvidenceSourceTaskRequest):
+                values["cuts"] = tuple(EvidenceCut(**cut) for cut in values["cuts"])
+                return case.create_evidence_cut(EvidenceSourceTaskCommand(**values), actor, source=source, write_guard=guard)
+            return case.create(SourceTaskCommand(**values), actor, source=source, write_guard=guard)
         except CreationRequestWorkflowRejected as exc:
             raise HTTPException(exc.status_code, exc.detail) from exc
         except SourceTaskIdentityUnavailable as exc:

@@ -1,13 +1,14 @@
 """Original source facts, rechecked at the repository's direct-edit commit boundary."""
 from app.audio_timeline import AudioEditRequest, apply_audio_edit, effective_audio_timeline
 from app.creation.editing.picture import EditConflict
-from app.creation.source_task_use_case import adopted_source_window
+from app.creation.source_task_use_case import adopted_source_window, evidence_window_for_clip
 from app.montage import creation_task_montage_plan_from_payload
 from dataclasses import asdict, replace
 from datetime import datetime
 import math
 import sqlite3
 import stat as file_stat
+from types import SimpleNamespace
 from app.creation.contracts import ClipSourceSelection
 from app.source_policy import knowledge_item_readable as _content_readable
 from app.materials.contracts import material_usage_eligibility, effective_segment_usage_role
@@ -84,6 +85,13 @@ class EditClipSourceReader:
         if not self._segment_eligible(asset, segment, workspace_id, automation_only=automation_only):
             raise self._conflict_error("素材片段当前不可用，请检查来源、范围和使用限制")
 
+    def _evidence_bindings(self, workspace_id, task_id, *, connection):
+        task = self._read_task(workspace_id, task_id, connection=connection)
+        if task.scenario != "source_video_edit":
+            return []
+        plan = self._read_plan(workspace_id, task.plan_id, connection=connection)
+        return (plan.source_media or {}).get("selections", [])
+
     def resolve(self, workspace_id, task_id, clip, values, *, user_id, local_diagnostic):
         replacing = values.get("asset_id") is not None or values.get("segment_id") is not None
         if clip.person_render_id and not replacing:
@@ -105,10 +113,25 @@ class EditClipSourceReader:
         if segment is None:
             raise KeyError("material segment not found")
         self._require_eligible_segment(asset, segment, workspace_id, automation_only=bool(values.get("automation_only")))
+        with self._connection_factory() as conn:
+            selections = self._evidence_bindings(workspace_id, task_id, connection=conn)
+        if selections:
+            binding = evidence_window_for_clip(selections, clip)
+            if replacing or binding is None:
+                raise self._conflict_error("镜头操作超出本作品已采用的证据片段")
+            self._check_evidence_version(binding, asset, segment)
+            return ClipSourceSelection(binding["source_start_seconds"], binding["source_end_seconds"],
+                binding["preserve_audio"], asset.id, segment.id, binding["source_ref"], clip.role)
         speech = effective_segment_usage_role(asset, segment) == "a_roll"
         return ClipSourceSelection(segment.start_seconds, segment.end_seconds, speech,
             asset.id, segment.id, self._asset_reference(workspace_id, asset.id),
             "a_roll" if speech else "b_roll")
+
+    def _check_evidence_version(self, binding, asset, segment):
+        if (asset.updated_at.isoformat() != binding["asset_updated_at"]
+                or segment.version != binding["segment_version"]
+                or not material_usage_eligibility(asset, segment, purpose="automatic").eligible):
+            raise self._conflict_error("素材或证据片段修订已变化，请重新核对")
 
     def facts(self, workspace_id: str, task_id: str, *, clip_ids: list[str],
                                replacement: tuple[str, str] | None, user_id: str | None,
@@ -129,6 +152,9 @@ class EditClipSourceReader:
         if len(clips) != len(clip_ids):
             raise KeyError("当前任务镜头不存在")
         material_clips = [clip for clip in clips if not clip.get('person_render_id')]
+        selections = self._evidence_bindings(workspace_id, task_id, connection=connection)
+        if selections and replacement is not None:
+            raise self._conflict_error("镜头操作超出本作品已采用的证据片段")
         source_facts = {}
         for clip in material_clips:
             if clip['segment_id'] is None:
@@ -168,6 +194,14 @@ class EditClipSourceReader:
             reference = self._asset_reference(workspace_id, asset_id, connection=connection)
             path = self._resolve_reference(workspace_id, asset_id, reference, connection=connection)
             stat = path.stat()
+            if selections:
+                for clip in material_clips:
+                    if (clip["asset_id"], clip["segment_id"]) != (asset_id, segment_id):
+                        continue
+                    binding = evidence_window_for_clip(selections, SimpleNamespace(**clip))
+                    if binding is None or MaterialSourceFileAccess.material_copy_revision(stat) != binding["file_signature"]:
+                        raise self._conflict_error("已采用的原片区间或文件已变化")
+                    self._check_evidence_version(binding, asset, segment)
             facts.append({"asset_id":asset_id, "segment_id":segment_id, "reference":reference,
                 "modified_at":asset.modified_at.isoformat(), "start_seconds":segment.start_seconds,
                 "end_seconds":segment.end_seconds, "size":stat.st_size, "mtime_ns":stat.st_mtime_ns,

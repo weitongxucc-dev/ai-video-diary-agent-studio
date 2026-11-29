@@ -18,6 +18,7 @@ from app.creation_execution import (CreationExecutionActor, CreationJobUnitExecu
 from app.creation.render_stage_use_case import RenderRejected
 from app.creation.duration_requirement import DurationRequirement
 from app.creation.render_specification import render_target, source_audio_bytes
+from app.creation.source_task_use_case import source_selections
 from app.creation.render_reopen import continue_failed_presenter_render
 from app.creation.contracts import TaskEvent, JobRun
 from app.creation.task_authorization import TaskAuthorizationDenied
@@ -215,14 +216,18 @@ class CreationExecutionControl:
             source = plan.source_media
             timeline = montage.audio_timeline if montage is not None else None
             # Sealing checks declared source files even when the original audio is muted.
-            has_original = source is not None and timeline is not None and any(
-                clip.source_ref == source["source_ref"]
-                for track in timeline.tracks if track.role == "original" for clip in track.clips)
+            indexed = {binding["source_ref"]: binding for binding in source_selections(source)}
+            original_inputs = [indexed[clip.source_ref] for track in timeline.tracks if track.role == "original"
+                               for clip in track.clips if clip.source_ref in indexed] if timeline is not None else []
+            has_original = bool(original_inputs)
             original_unknown = source is not None and source["preserve_audio"] and timeline is None
             size = None
             if has_original and operation == "cpu_render" and actor is not None and self.render_stage is not None:
-                size = source_audio_bytes(self.repository, task, source,
+                sizes = [source_audio_bytes(self.repository, task, binding,
                     audio=self.render_stage.metadata.audio_service, actor=actor, connection=connection)
+                    for binding in original_inputs]
+                if all(value is not None for value in sizes):
+                    size = sum(sizes)
         return snapshot, dimensions, operation, has_original, original_unknown, size
 
     def preview(self, workspace_id: str, task_id: str, *, actor_for=None) -> dict[str, object]:

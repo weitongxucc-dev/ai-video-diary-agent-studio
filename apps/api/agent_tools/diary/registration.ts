@@ -3,7 +3,7 @@ import type {ToolRegistrar, ActionSource} from './contracts.ts';
 
 const inputBoundActions = new Set([
   'import_audio_resource','read_audio_resource_request','read_audio_resource_import','read_audio_resource_history',
-  'create_source_task', 'read_source_task',
+  'create_source_task', 'create_evidence_source_task', 'read_source_task',
   'save_visual_template', 'update_visual_template',
   'apply_typed_edit', 'preview_typed_edit', 'preview_media_script', 'preview_media_script_tool',
   'continue_task_quality_check', 'observe_task_output', 'save_media_script_tool', 'update_media_script_tool', 'revoke_media_script_tool',

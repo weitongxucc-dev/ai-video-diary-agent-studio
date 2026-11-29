@@ -100,6 +100,9 @@ class MaterialEvidenceReader:
             if kind == "segments":
                 visual = value.get("understanding") or {}
                 item = {key: value.get(key) for key in ("id", "start_seconds", "end_seconds", "review_status", "usage_role", "user_tags")}
+                item.update(segment_version=value.get("version", 1),
+                    source_revision=value.get("source_revision", {}),
+                    analysis_version=value.get("analysis_version", ""))
                 item.update(description=bounded(value.get("description"), f"{value['id']}.description"),
                     corrected_transcript=bounded(value.get("transcript"), f"{value['id']}.transcript"),
                     visual=visual_evidence(visual, value['id']))
@@ -108,7 +111,8 @@ class MaterialEvidenceReader:
                         "text": bounded(value["text"], f"{kind}.{entry['key']}.text")}
             items.append(item)
         return {"asset_id": asset_id, "updated_at": row["updated_at"], "file_name": row["file_name"],
-            "media_type": row["media_type"], "duration_seconds": row["duration_seconds"], "use_state": row["use_state"],
+            "media_type": row["media_type"], "duration_seconds": row["duration_seconds"],
+            "use_state": row["use_state"], "analysis_status": row["analysis_status"],
             "user_description": bounded(row["user_description"], "user_description"),
             "upload_context": bounded(row["upload_context"], "upload_context"),
             "speech_status": row["speech_status"] or "not_recorded", "speech_model_id": row["speech_model_id"],

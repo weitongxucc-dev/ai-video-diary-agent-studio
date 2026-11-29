@@ -97,6 +97,35 @@ test('unknown source input cannot be rebound and survives a new tool runtime', a
   assert.equal(original.details.receipt.request_id, frozen.request_id);
 });
 
+test('an evidence cut preserves the order and revisions of the original input after a lost reply', async () => {
+  let frozen, posts = 0;
+  const request = async (path, init) => {
+    if (path.endsWith('/input')) return frozen ? {payload: frozen} : null;
+    assert.match(path, /assistant_turn_id=original-turn/);
+    const body = JSON.parse(init.body);
+    if (frozen) assert.deepEqual(body, frozen);
+    frozen = body;
+    if (++posts === 1) throw new TypeError('response lost');
+    return {task_id: 'evidence-task', request_id: body.request_id};
+  };
+  const cuts = ['second-camera', 'original-report'].map((id, index) => ({
+    asset_id: id, expected_asset_updated_at: '2026-11-29T11:00:00.123456+00:00',
+    segment_id: `segment-${index}`, segment_version: 2, start_ms: 50, end_ms: 1400,
+    preserve_audio: Boolean(index), reason: '对应实际片段证据',
+  }));
+  const params = {name: '现场回顾', aspect_ratio: '9:16', cuts};
+  const first = setup(request).tools.create_evidence_source_task;
+  await assert.rejects(first.execute('submit', params), BusinessResultUnknown);
+  await assert.rejects(first.execute('reordered', {...params, cuts: [...cuts].reverse()}), /原参数/);
+  const reopened = setup(request).tools.create_evidence_source_task;
+  const changed = {...cuts[0], expected_asset_updated_at: '2026-11-29T11:00:00.123457Z'};
+  await assert.rejects(reopened.execute('changed-revision', {...params, cuts: [changed, cuts[1]]}), /持久输入/);
+  assert.equal(posts, 1);
+  const recovered = await reopened.execute('replay', params);
+  assert.equal(recovered.details.receipt.task_id, 'evidence-task');
+  assert.deepEqual(frozen.cuts, cuts);
+});
+
 test('source task context keeps editor stage and projects the host execution route without inventing script or narration',async()=>{
   const paths=[];
   const requirements={task_kind:'source_video_edit',next_required_stage:'render',
