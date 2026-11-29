@@ -329,7 +329,7 @@ class TurnAdmissionUseCase:
             raise TurnRejected(404, "对话轮次不存在。")
         if turn["status"] == "failed":
             failure = turn.get("result") or {}
-            raise TurnRejected(503, failure.get("message", "上一轮已失败，请检查后明确重试。"))
+            raise TurnRejected(failure.get("status_code", 503), failure.get("message", "上一轮已失败，请检查后明确重试。"))
         if turn["status"] in {"completed", "stopped"}:
             stored = turn.get("result")
             response = stored.get("response") if isinstance(stored, dict) else None

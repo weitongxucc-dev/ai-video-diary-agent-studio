@@ -2680,6 +2680,7 @@ def _home_plan_turn_use_case():
     return home_plan.HomePlanTurnUseCase(
         get_turn=conversation_repo.get_turn,
         finish_turn=conversation_repo.finish_turn,
+        fail_unadopted_source_turn=conversation_repo.fail_unadopted_source_turn,
         find_request_by_key=production_repo.creation_requests.find_creation_request_by_key)
 
 

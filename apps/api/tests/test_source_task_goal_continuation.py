@@ -455,7 +455,8 @@ def failure_adapter(case, *, created=True):
         content_reader_for=lambda: lambda request, ws: (case.actor.member_id, False),
         creation_request_or_404_for=forbidden, creation_request_response_for=forbidden,
         home_plan_turn_use_case_for=lambda: lambda: home_plan.HomePlanTurnUseCase(
-            case.conversations.get_turn, case.conversations.finish_turn, forbidden),
+            case.conversations.get_turn, case.conversations.finish_turn, forbidden,
+            case.conversations.fail_unadopted_source_turn),
         local_member_token_for=lambda: lambda request: None,
         register_adopted_creation_goals_for=lambda: reconcile,
         task_turn_http_adapter_for=lambda: lambda: admission,

@@ -294,6 +294,8 @@ def run_pi_streaming(
                 input_options=({"cancel_event":stop_event,"deadline_monotonic":time.monotonic()+min(120,max(0,phases.remaining(time.monotonic())))}
                     if business_bridge else {})
                 result = input_handler(event["phase"], event.get("input_id"), event.get("mode"),**input_options)
+                if event["phase"] == "consume" and result:
+                    projector.consume_input(event["input_id"])
                 if business_bridge and event["phase"] == "consume" and result:
                     # Only the repository-backed host callback can advance a
                     # goal binding. This private field is never sent to JS.

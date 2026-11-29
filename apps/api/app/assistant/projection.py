@@ -10,6 +10,7 @@ from app.assistant.catalogue import _PI_TOOL_LABELS, SCRIPT_WINDOW_TOOL_OPERATIO
 
 from app.assistant.business_failure import _safe_business_failure
 from app.assistant.script_window_receipts import project_script_window_request
+from app.assistant.source_task_result import SOURCE_TASK_CREATE_TOOLS, source_task_failure_message
 
 
 def _sdk_parameter_failure(tool_name: str, result: dict) -> dict | None:
@@ -71,6 +72,8 @@ def _safe_tool_result_summary(tool_name: str, result: object, failed: bool) -> s
                 return "本机渲染尚未完成资源标定，未开始制作；诊断项：" + "、".join(missing)
         details = result.get("details") if isinstance(result, dict) else None
         failure = _safe_business_failure(details.get("failure")) if isinstance(details, dict) else {}
+        if tool_name in SOURCE_TASK_CREATE_TOOLS:
+            return source_task_failure_message(failure)
         if failure.get("reason"):
             return failure["reason"] + (" 下一步：" + failure["repair_action"] if failure.get("repair_action") else "")
         return "这一步没有完成；请以页面显示的任务状态和错误提示为准。"
@@ -466,6 +469,13 @@ class _PiStreamProjector:
         self._calls: dict[str, tuple[int, str, str | None, str | None]] = {}
         self._next_id = 0
         self._saw_text_delta = False
+        self._input_id = None
+        self._awaiting_source_receipt = False
+
+    def consume_input(self, input_id):
+        self._input_id = input_id
+        self._awaiting_source_receipt = False
+        self._saw_text_delta = False
 
     def project(self, line: str) -> dict[str, object] | None:
         try:
@@ -503,6 +513,9 @@ class _PiStreamProjector:
             elif status == 'cancelled':
                 projected['failure_origin'] = 'sdk_abort'
             return _safe_compaction_event(projected)
+        if self._awaiting_source_receipt and event_type in {"message_update", "message_end"}:
+            # Keep tool activity live. The home host publishes the verified reply.
+            return None
         if event_type == "message_update":
             update = event.get("assistantMessageEvent")
             if isinstance(update, dict) and update.get("type") == "text_delta":
@@ -569,6 +582,9 @@ class _PiStreamProjector:
             label = _PI_TOOL_LABELS[name]
             failed = bool(event.get("isError"))
             details = (event.get("result") or {}).get("details") or {}
+            if (failed and name in SOURCE_TASK_CREATE_TOOLS
+                    and (self._input_id is None or self._input_id == details.get("invocation_input_id"))):
+                self._awaiting_source_receipt = True
             summary_result = event.get("result")
             failure = details.get("failure") if isinstance(details.get("failure"), dict) else None
             unknown = failure is not None and failure.get("submission_effect") == "unknown"
