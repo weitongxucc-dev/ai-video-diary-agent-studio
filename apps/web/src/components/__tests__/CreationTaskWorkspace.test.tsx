@@ -2111,6 +2111,16 @@ describe("CreationTaskWorkspace", () => {
           mocks.getWorkspace.mockResolvedValue(publishedResponse ? published : next);
           if (publishedResponse) mocks.getExecution.mockResolvedValue(renderReceipt);
           else if (manualProduction) {
+            // The edit receipt may already have launched a business continuation when the client reads it.
+            vi.mocked(getAssistantConversation).mockImplementationOnce(async id => {
+              const conversation = mocks.assistantConversations.get(id)!;
+              const root = conversation.turns.at(-1)!;
+              const continuation: typeof root = { ...root, id: "background-turn", sequence: root.sequence + 1,
+                user_message: "", assistant_text: "", status: "running", result: null,
+                events: [{ type: "goal_continuation_started", source_kind: "business_event",
+                  original_turn_id: root.id, source_turn_id: root.id, event_id: "edit-saved" }] };
+              return { ...conversation, turns: [...conversation.turns, continuation] };
+            });
             mocks.previewExecution.mockResolvedValue(queuePreview());
             mocks.getExecution.mockResolvedValue({ ...renderReceipt, video_ready: false, output_version: undefined });
           } else if (runningProduction || failedProduction) {

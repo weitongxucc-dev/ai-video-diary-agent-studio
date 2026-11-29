@@ -7,8 +7,10 @@ it("applies a real title draft, then selects existing metadata for editing or de
  const preview=vi.fn();
  render(<GraphicOverlayEditor taskId="task" items={[{id:"title",text:"旧标题",start_seconds:0,end_seconds:2,x:.5,y:.15,width:.8,font_size:64,font_family:"PingFang SC",color:"#FFFFFF"}]} duration={6} busy={false} onPreview={preview} onDraftChange={vi.fn()}/>);
  fireEvent.change(screen.getByLabelText("标题文字"),{target:{value:"新标题"}});
+ fireEvent.change(screen.getByLabelText("开始（秒）"),{target:{value:"1.25"}});
+ fireEvent.change(screen.getByLabelText("结束（秒）"),{target:{value:"2.375"}});
  fireEvent.click(screen.getByRole("button",{name:"保存标题草稿",hidden:true}));
- expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({operation_type:"EditGraphicOverlay",overlay_action:"add",graphic_overlay:expect.objectContaining({text:"新标题",start_seconds:0,end_seconds:3})}));
+ expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({operation_type:"EditGraphicOverlay",overlay_action:"add",graphic_overlay:expect.objectContaining({text:"新标题",start_seconds:1.25,end_seconds:2.375})}));
  fireEvent.click(screen.getByRole("button",{name:"标题1 · 旧标题",hidden:true}));
  fireEvent.change(screen.getByLabelText("标题字号"),{target:{value:"96"}});
  fireEvent.click(screen.getByRole("button",{name:"保存标题草稿",hidden:true}));
@@ -44,9 +46,11 @@ it("starts an arrow draft with contract defaults and submits kind arrow",()=>{
  fireEvent.change(screen.getByLabelText("箭头名称"),{target:{value:"电源按钮"}});
  fireEvent.change(screen.getByLabelText("指向 X（0–1）"),{target:{value:"0.3"}});
  fireEvent.change(screen.getByLabelText("指向 Y（0–1）"),{target:{value:"0.4"}});
+ fireEvent.change(screen.getByLabelText("开始（秒）"),{target:{value:"1.25"}});
+ fireEvent.change(screen.getByLabelText("结束（秒）"),{target:{value:"2.375"}});
  fireEvent.click(screen.getByRole("button",{name:"保存箭头草稿",hidden:true}));
  expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({operation_type:"EditGraphicOverlay",overlay_action:"add",
-  graphic_overlay:expect.objectContaining({kind:"arrow",name:"电源按钮",purpose:"",x:.3,y:.4,position:"right-top",color:"#FFFFFF",start_seconds:0,end_seconds:3})}));
+  graphic_overlay:expect.objectContaining({kind:"arrow",name:"电源按钮",purpose:"",x:.3,y:.4,position:"right-top",color:"#FFFFFF",start_seconds:1.25,end_seconds:2.375})}));
 });
 
 it("keeps arrow submission invalid while coordinates are missing",()=>{
