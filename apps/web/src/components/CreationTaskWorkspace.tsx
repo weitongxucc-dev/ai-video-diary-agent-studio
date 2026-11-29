@@ -13,6 +13,7 @@ import type { AuditionVoice } from "./creation-task/DeliveryVoiceSample";
 import { ScriptWindowStart } from "./creation-task/ScriptWindowEditor";
 import { useScriptGenerationRequest } from "./creation-task/useScriptGenerationRequest";
 import { TopicSelection } from "./creation-task/TopicSelection";
+import { useEditorPosition } from "./creation-task/useEditorPosition";
 import { useCreationExecution } from "./creation-task/useCreationExecution";
 import type { TaskMediaJob, TaskMediaResultMap, CreationTaskNarrationVoiceSelectionRequest } from "@/lib/types";
 import { confirmProvidedCreationTaskTopic, getAssistantScriptContext, getCreationTaskNarrationVoiceSelection, saveCreationTaskPresenterSelection } from "@/lib/api/creation-tasks";
@@ -144,7 +145,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   const [pendingTimelineRestore, setPendingTimelineRestore] = useState<PendingTimelineRestore | null>(null);
   const pendingTimelineRestoreRef = useRef<PendingTimelineRestore | null>(null);
   const editRequestScope = useRef<string | null>(null);
-  const [sourceRevisionMemberScope, setSourceRevisionMemberScope] = useState<string | null>(null);
+  const [editorMemberTaskScope, setEditorMemberTaskScope] = useState<string | null>(null);
   const restoredIdentityScope = useRef<string | undefined>(undefined);
   const [editRequestRecoveryReady, setEditRequestRecoveryReady] = useState(false);
   const editRequestRecoveryError = useRef<ReturnType<typeof errorDetails> | null>(null);
@@ -163,7 +164,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       editRequestRecoveryError.current = null;
       const previousScope = editRequestScope.current;
       editRequestScope.current = nextScope;
-      setSourceRevisionMemberScope(memberId ? JSON.stringify([workspace.task.workspace_id, workspace.task.id, memberId]) : null);
+      setEditorMemberTaskScope(memberId ? JSON.stringify([workspace.task.workspace_id, workspace.task.id, memberId]) : null);
       const restoredScope = JSON.stringify([subtitleStoragePrefix, memberId]);
       if (restoredIdentityScope.current !== undefined && restoredIdentityScope.current !== restoredScope) {
         setError(null); setNotice(null);
@@ -337,6 +338,25 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       ?? null,
   );
   const [selectedNarrationSegmentId, setSelectedNarrationSegmentId] = useWorkspaceViewState<string | null>("task.selectedNarrationSegmentId", null);
+  useEditorPosition(editorMemberTaskScope, workspace, workbenchPage?.active !== false, {
+    view: activeView, playhead: audioPlayhead, audioId: selectedAudioId, clipId: selectedClipId,
+    overlayId: selectedOverlayId, cueId: selectedCueId, subtitleTrackId: activeSubtitleTrackId,
+    narrationId: selectedNarrationSegmentId, coverSelected: selectedCover,
+  }, saved => {
+    if (saved.view) setActiveView(saved.view);
+    if (saved.playhead !== undefined) {
+      playheadRef.current = saved.playhead;
+      setAudioPlayhead(saved.playhead);
+      setTimelineFocus({ versionId: workspace.task.current_timeline_version_id, seconds: saved.playhead });
+    }
+    setSelectedAudioId(saved.audioId ?? null);
+    setSelectedClipId(saved.clipId ?? null);
+    setSelectedOverlayId(saved.overlayId ?? null);
+    setSelectedCueId(saved.cueId ?? null);
+    if (saved.subtitleTrackId) setActiveSubtitleTrackId(saved.subtitleTrackId);
+    setSelectedNarrationSegmentId(saved.narrationId ?? null);
+    setSelectedCover(saved.coverSelected ?? false);
+  });
   const [editPreview, setEditPreviewState] = useState<CreationTaskEditPreviewResponse | null>(null);
   type DraftInput = { taskId: string; conversationId: string | undefined; text: string };
   const previewInputOwner = useRef<{ proposalId: string; input: DraftInput } | null>(null);
@@ -990,8 +1010,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     changeEditorDraft(false); setSelectedOverlayId(id); setSelectedAudioId(null);
     if (id) setSelectedCueId(null);
     const item=workspace.montage?.graphic_overlays?.find(value=>value.id===id);
-    if(item && movePlayhead){const time=(item.start_seconds+item.end_seconds)/2;playheadRef.current=time;
-      if(montageVideoRef.current){montageVideoRef.current.pause();montageVideoRef.current.currentTime=time;}}
+    if (item && movePlayhead) positionAudioListen((item.start_seconds + item.end_seconds) / 2);
   }
 
   function selectClip(clipId: string, movePlayhead = true) {
@@ -2415,7 +2434,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         {workspace.plan.source_media && task.current_timeline_version_id && task.timeline_sequence > 0 ?
           <SourceRevisionRecovery key={task.id} taskId={task.id} planId={task.plan_id}
             versionId={task.current_timeline_version_id} sequence={task.timeline_sequence} source={workspace.plan.source_media}
-            memberScope={editRequestRecoveryReady ? sourceRevisionMemberScope : null}
+            memberScope={editRequestRecoveryReady ? editorMemberTaskScope : null}
             active={workbenchPage?.active ?? true} disabled={busy !== null || pendingTimelineRestore !== null}
             onRecovered={readRecoveredSource} /> : null}
         {activeView === "narration" && confirmedScript && workspace.plan.updated_at &&

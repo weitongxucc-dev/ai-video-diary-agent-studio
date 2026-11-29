@@ -2458,6 +2458,50 @@ describe("CreationTaskWorkspace", () => {
     reopened.unmount();
   });
 
+  it("restores a subtitle and playhead after remount, scoped to member and current timeline", async () => {
+    const initial = subtitleCoverWorkspace();
+    initial.montage!.clips = [{
+      id: "clip-1", cue_id: "cue-1", asset_id: "asset-1", segment_id: "segment-1",
+      source_reference: "workspace://clip.mp4", source_start_seconds: 0, source_end_seconds: 4,
+      timeline_start_seconds: 0, timeline_end_seconds: 4, match_score: .9,
+      match_reasons: [], needs_confirmation: false, role: "b_roll", locked: false, manually_selected: false,
+    }];
+    mocks.getWorkspace.mockResolvedValue(initial);
+    const open = (value = initial) => renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={value} />);
+    const subtitle = () => screen.getByRole("button", { name: "定位字幕：真实运行不是口号" });
+    const ruler = () => screen.getByRole("slider", { name: "时间线播放位置" });
+    const positionKey = (member: string) => `editor-position:${JSON.stringify([initial.task.workspace_id, initial.task.id, member])}`;
+    const first = open();
+    fireEvent.click(getWorkspaceViewControl(/^视频剪辑：/));
+    await clickAndSettle(await screen.findByRole("button", { name: "定位字幕：真实运行不是口号" }));
+    fireEvent.keyDown(ruler(), { key: "ArrowRight" });
+    await waitFor(() => expect(ruler()).toHaveAttribute("aria-valuenow", "1"));
+    first.unmount();
+
+    const reopened = open();
+    await waitFor(() => expect(subtitle()).toHaveAttribute("aria-pressed", "true"));
+    expect(ruler()).toHaveAttribute("aria-valuenow", "1");
+    reopened.unmount();
+
+    mocks.memberId = "member-other";
+    const otherMember = open();
+    fireEvent.click(getWorkspaceViewControl(/^视频剪辑：/));
+    await waitFor(() => expect(localStorage.getItem(positionKey("member-other"))).not.toBeNull());
+    expect(subtitle()).toHaveAttribute("aria-pressed", "false");
+    expect(ruler()).toHaveAttribute("aria-valuenow", "0");
+    otherMember.unmount();
+
+    mocks.memberId = "member-1";
+    const next = { ...initial, task: { ...initial.task, current_timeline_version_id: "timeline-version-7" },
+      subtitle_tracks: initial.subtitle_tracks.map(track => ({ ...track, timeline_version_id: "timeline-version-7" })) };
+    mocks.getWorkspace.mockResolvedValue(next);
+    open(next);
+    fireEvent.click(getWorkspaceViewControl(/^视频剪辑：/));
+    await waitFor(() => expect(JSON.parse(localStorage.getItem(positionKey("member-1"))!)).toMatchObject({versionId: "timeline-version-7"}));
+    expect(subtitle()).toHaveAttribute("aria-pressed", "false");
+    expect(ruler()).toHaveAttribute("aria-valuenow", "0");
+  });
+
   it.each(["subtitle", "shot"] as const)("quotes the timeline subtitle and can review the fixed cue with the %s selected", async (selection) => {
     mocks.withReferenceProvider = true;
     mocks.realShell = true;
