@@ -168,7 +168,8 @@ test("Anthropic Messages stream events use the same redacted usage receipt", () 
 });
 
 test("SDK transport retries, interrupted 200 streams and unknown billing remain distinct", async () => {
-  const result = createSessionResult("invocation", "deepseek", "requested");
+  const receipts = [];
+  const result = createSessionResult("invocation", "deepseek", "requested", row => receipts.push(structuredClone(row)));
   const model = {id:"requested",api:"openai-completions",baseUrl:"https://example.test/v1"};
   let finish;
   const done = new Promise(resolve => {finish = resolve;});
@@ -180,7 +181,15 @@ test("SDK transport retries, interrupted 200 streams and unknown billing remain 
   await request.fetch("https://example.test/v1/chat/completions");
   await request.fetch("https://example.test/v1/chat/completions");
   await request.onProviderStreamEvent({model:"declared", choices:[{delta:{content:"private response"}}]},model);
-  finish({stopReason:"error",usage:{input:4,output:1,cacheRead:2,totalTokens:7}});
+  await request.onProviderStreamEvent({choices:[], usage:{
+    prompt_tokens:6, prompt_cache_hit_tokens:2, completion_tokens:1, total_tokens:7,
+  }}, model);
+  const receipt = receipts.at(-1);
+  assert.equal(receipt.http_status, 200);
+  assert.equal(receipt.response_model, "declared");
+  assert.deepEqual(receipt.provider_usage, {input:4,output:1,cacheRead:2,totalTokens:7});
+  assert.doesNotMatch(JSON.stringify(receipts), /private response|example.test/);
+  finish({stopReason:"error"});
   await done;
   const rows = result.value().model_attempts;
   assert.equal(rows.length,2);
@@ -192,4 +201,26 @@ test("SDK transport retries, interrupted 200 streams and unknown billing remain 
   assert.equal(rows[1].provider_usage.totalTokens,7);
   assert.deepEqual(result.value().model_attempts,rows);
   assert.doesNotMatch(JSON.stringify(rows), /private response|example.test/);
+});
+
+
+test("Anthropic stream keeps input and cumulative output receipts before settlement", async () => {
+  const receipts = [];
+  const result = createSessionResult("invocation", "anthropic", "requested", row => receipts.push(structuredClone(row)));
+  const model = {id:"requested", api:"anthropic-messages", baseUrl:"https://example.test"};
+  let request, finish;
+  const done = new Promise(resolve => {finish = resolve;});
+  const runtime = {streamSimple(_model, _context, options) { request = options; return {result:()=>done}; }};
+  result.instrumentRuntime(runtime);
+  runtime.streamSimple(model, {}, {fetch:async () => new Response(null,{status:200})});
+  await request.fetch(model.baseUrl);
+  await request.onProviderStreamEvent({type:"message_start", message:{model:"declared",
+    usage:{input_tokens:9, cache_read_input_tokens:3}}}, model);
+  await request.onProviderStreamEvent({type:"message_delta", usage:{output_tokens:2}}, model);
+  await request.onProviderStreamEvent({type:"message_delta", usage:{output_tokens:5}}, model);
+  assert.deepEqual(receipts.at(-1).provider_usage, {input:9,output:5,cacheRead:3});
+  finish({stopReason:"aborted"});
+  await done;
+  assert.equal(receipts.at(-1).status, "interrupted");
+  assert.deepEqual(receipts.at(-1).provider_usage, {input:9,output:5,cacheRead:3});
 });
