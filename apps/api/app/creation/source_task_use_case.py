@@ -14,6 +14,7 @@ from uuid import UUID
 
 from app.lipsync_models import LATENTSYNC_16_MODEL_ID
 from app.audio_timeline import AudioTimeline, TimelineAudioClip, TimelineAudioTrack, with_resource_audio_tracks
+from app.creation.duration_requirement import DurationRequirement
 from app.creation.contracts import CreationTask, TaskEvent, TimelineVersion
 from app.creation.plan_contracts import CreationPlan
 from app.creation_execution import CreationExecutionActor
@@ -55,6 +56,14 @@ class EvidenceSourceTaskCommand:
     name: str
     aspect_ratio: str
     cuts: tuple[EvidenceCut, ...]
+    duration_range_seconds: tuple[float, float] | None = None
+
+    def __post_init__(self):
+        if self.duration_range_seconds is not None:
+            lower, _ = self.duration_range_seconds
+            agreement = DurationRequirement(lower, "approximate", self.duration_range_seconds)
+            total = sum(cut.end_ms - cut.start_ms for cut in self.cuts) / 1000
+            agreement.require(total, 30, source="所选片段合计")
 
 
 @dataclass(frozen=True)
@@ -662,6 +671,8 @@ class SourceTaskUseCase:
         inputs = {"request_id": request_id, "name": command.name, "aspect_ratio": command.aspect_ratio,
             "cuts": [{**asdict(cut), "expected_asset_updated_at": cut.expected_asset_updated_at.isoformat()}
                      for cut in command.cuts]}
+        if command.duration_range_seconds is not None:
+            inputs["duration_range_seconds"] = list(command.duration_range_seconds)
         fingerprint = hashlib.sha256(json.dumps({"inputs": inputs, "source": source},
             sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
@@ -735,7 +746,9 @@ class SourceTaskUseCase:
         source_media = {"selections": bindings, "preserve_audio": bool(original), "aspect_ratio": command.aspect_ratio}
         plan = CreationPlan(id=plan_id, workspace_id=actor.workspace_id, goal=command.name.strip(),
             name=command.name.strip(), target_count=1, language="zh-CN", aspect_ratio=command.aspect_ratio,
-            duration_target_seconds=position / 1000, lipsync_quality="high", lipsync_model_id=LATENTSYNC_16_MODEL_ID,
+            duration_target_seconds=position / 1000,
+            duration_mode="approximate" if command.duration_range_seconds is not None else "exact",
+            duration_range_seconds=command.duration_range_seconds, lipsync_quality="high", lipsync_model_id=LATENTSYNC_16_MODEL_ID,
             knowledge_references=[], source_references=[], selected_voice=None, pronunciation_references=[],
             approved_asset_count=len({cut.asset_id for cut in command.cuts}), approved_clip_count=len(clips),
             material_rule_summary="按委托目标和固定片段证据选用原片。",

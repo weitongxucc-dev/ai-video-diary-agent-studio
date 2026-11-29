@@ -43,6 +43,7 @@ class EvidenceSourceTaskRequest(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     aspect_ratio: Literal["9:16", "16:9", "1:1"]
     cuts: list[EvidenceCutRequest] = Field(min_length=1, max_length=12)
+    duration_range_seconds: tuple[float, float] | None = None
 
 
 class SourceRevisionRecoveryRequest(BaseModel):
@@ -65,12 +66,18 @@ def build_source_task_router(*, actor_for, case_for, origin_for, input_for):
         values = payload.model_dump()
         values["request_id"] = str(payload.request_id)
         try:
-            source, guard = origin_for(request, assistant_turn_id, actor, values["request_id"], payload.model_dump(mode="json"))
-            case = case_for()
             if isinstance(payload, EvidenceSourceTaskRequest):
                 values["cuts"] = tuple(EvidenceCut(**cut) for cut in values["cuts"])
-                return case.create_evidence_cut(EvidenceSourceTaskCommand(**values), actor, source=source, write_guard=guard)
-            return case.create(SourceTaskCommand(**values), actor, source=source, write_guard=guard)
+                # Reject an out-of-range proposal before freezing the user's request.
+                command = EvidenceSourceTaskCommand(**values)
+            else:
+                command = SourceTaskCommand(**values)
+            source, guard = origin_for(request, assistant_turn_id, actor, values["request_id"],
+                                       payload.model_dump(mode="json", exclude_none=True))
+            case = case_for()
+            if isinstance(command, EvidenceSourceTaskCommand):
+                return case.create_evidence_cut(command, actor, source=source, write_guard=guard)
+            return case.create(command, actor, source=source, write_guard=guard)
         except CreationRequestWorkflowRejected as exc:
             raise HTTPException(exc.status_code, exc.detail) from exc
         except SourceTaskIdentityUnavailable as exc:

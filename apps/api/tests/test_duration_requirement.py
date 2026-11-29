@@ -11,6 +11,15 @@ from app.subtitle_schedule import narration_schedule
 from test_task_montage_duration_policy import task_inputs as task_inputs  # noqa: F401
 
 
+def test_adopted_sources_with_a_delivery_range_use_it_for_final_output():
+    plan = SimpleNamespace(source_media={"selections": []}, duration_target_seconds=14,
+                           duration_mode="approximate", duration_range_seconds=(10, 16))
+    montage = SimpleNamespace(script_id=None, duration_seconds=15.5)
+    requirement = DurationRequirement.for_output(plan, montage)
+    assert requirement.assess(15.5, 30) == "met"
+    assert requirement.assess(16.233, 30) == "mismatch"
+
+
 def test_goal_duration_is_independent_of_execution_window():
     from pydantic import ValidationError
     from app.schemas import (CreationPlanDefaultsRequest, CreationRequestDeliveryRequirements,

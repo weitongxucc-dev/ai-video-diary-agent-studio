@@ -8,8 +8,12 @@ type EvidenceCut = {
   start_ms: number; end_ms: number; preserve_audio: boolean; reason: string;
 };
 
-function evidenceCutKey(params: {name: string; aspect_ratio: string; cuts: EvidenceCut[]}) {
-  return JSON.stringify(['evidence', params.name, params.aspect_ratio, params.cuts.map(cut =>
+type EvidenceSelection = {
+  name: string; aspect_ratio: string; cuts: EvidenceCut[]; duration_range_seconds?: [number, number] | null;
+};
+
+function evidenceCutKey(params: EvidenceSelection) {
+  return JSON.stringify(['evidence', params.name, params.aspect_ratio, params.duration_range_seconds ?? null, params.cuts.map(cut =>
     [cut.asset_id, utcVersion(cut.expected_asset_updated_at), cut.segment_id, cut.segment_version,
       cut.start_ms, cut.end_ms, cut.preserve_audio, cut.reason])]);
 }
@@ -151,6 +155,8 @@ export function registerSourceTasks(pi: ToolRegistrar, {request, readActionSourc
     parameters: {type: 'object', properties: {
       name: {type: 'string', minLength: 1, maxLength: 200},
       aspect_ratio: {type: 'string', enum: ['9:16', '16:9', '1:1']},
+      duration_range_seconds: {type: ['array', 'null'], minItems: 2, maxItems: 2, items: {type: 'number', exclusiveMinimum: 0},
+        description: '用户明确要求的总时长上下限（秒）。原样填写这次明确给出的范围；未指定范围时传 null。'},
       cuts: {type: 'array', minItems: 1, maxItems: 12, items: {type: 'object', properties: {
         asset_id: {type: 'string', minLength: 1}, expected_asset_updated_at: {type: 'string', minLength: 1},
         segment_id: {type: 'string', minLength: 1}, segment_version: {type: 'integer', minimum: 1},
@@ -158,9 +164,15 @@ export function registerSourceTasks(pi: ToolRegistrar, {request, readActionSourc
         preserve_audio: {type: 'boolean'}, reason: {type: 'string', minLength: 1, maxLength: 500},
       }, required: ['asset_id', 'expected_asset_updated_at', 'segment_id', 'segment_version', 'start_ms',
         'end_ms', 'preserve_audio', 'reason'], additionalProperties: false}},
-    }, required: ['name', 'aspect_ratio', 'cuts'], additionalProperties: false},
-    execute: async (_id: string, params: {name: string; aspect_ratio: string; cuts: EvidenceCut[]}) => {
+    }, required: ['name', 'aspect_ratio', 'cuts', 'duration_range_seconds'], additionalProperties: false},
+    execute: async (_id: string, params: EvidenceSelection) => {
       const original = locator();
+      if (params.duration_range_seconds) {
+        const [lower, upper] = params.duration_range_seconds;
+        const total = params.cuts.reduce((sum, cut) => sum + cut.end_ms - cut.start_ms, 0) / 1000;
+        if (total < lower || total > upper)
+          throw new Error(`所选片段合计 ${total} 秒，超出约定 ${lower}–${upper} 秒。请调整区间后再提交。`);
+      }
       const paramsKey = evidenceCutKey(params);
       let attempt = attempts.get(original.input);
       if (attempt && attempt.paramsKey !== paramsKey)

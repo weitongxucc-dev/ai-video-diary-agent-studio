@@ -129,7 +129,7 @@ def test_evidence_cuts_publish_one_ordered_task_and_seal_every_source(goal_case)
                  for asset, left, right, sound, reason in [
                      (assets[1], 3000, 5500, False, '实地操作展示业务过程'),
                      (assets[0], 1500, 4000, True, '设备铭牌核对型号')])
-    command = EvidenceSourceTaskCommand(str(uuid4()), '证据首版', '16:9', cuts)
+    command = EvidenceSourceTaskCommand(str(uuid4()), '证据首版', '16:9', cuts, duration_range_seconds=(4, 6))
     body = json.loads(json.dumps(asdict(command), default=lambda timestamp: timestamp.isoformat()))
     source, guard = SourceTaskBinding(case.conversations).prepare(turn['id'], None, case.actor, command.request_id, body)
     with pytest.raises(SourceTaskConflict, match='原始委托'):
@@ -138,12 +138,16 @@ def test_evidence_cuts_publish_one_ordered_task_and_seal_every_source(goal_case)
         case.use_case.create_evidence_cut(replace(command, cuts=(replace(cuts[0], segment_version=2), cuts[1])),
             case.actor, source=source, write_guard=guard)
     with pytest.raises(SourceTaskConflict, match='超出固定证据片段'):
-        case.use_case.create_evidence_cut(replace(command, cuts=(replace(cuts[0], end_ms=8000), cuts[1])),
+        case.use_case.create_evidence_cut(replace(command, cuts=(replace(cuts[0], end_ms=8000, start_ms=5500), cuts[1])),
             case.actor, source=source, write_guard=guard)
     assert case.use_case.read(command.request_id, case.actor) is None
+    with pytest.raises(ValueError, match="未满足交付约定"):
+        replace(command, duration_range_seconds=(2, 4))
     receipt = case.use_case.create_evidence_cut(command, case.actor, source=source, write_guard=guard)
     assert case.use_case.create_evidence_cut(command, case.actor, source=source, write_guard=guard) == receipt
     assert case.use_case.read(command.request_id, case.actor) == receipt
+    plan = case.repo.plan_records.get_creation_plan('local', receipt['plan_id'])
+    assert plan.duration_mode == "approximate" and tuple(plan.duration_range_seconds) == (4, 6)
     saved = receipt['source_media']['selections']
     assert [(item['asset_id'], item['segment_version'], item['reason']) for item in saved] == [
         (cut.asset_id, 3, cut.reason) for cut in cuts]

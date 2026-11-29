@@ -41,7 +41,8 @@ class DurationRequirement:
         # Source selection records an input interval, not an independent promise
         # to pad that interval back after an adopted ripple edit. The versioned
         # montage owns its edited output clock; scripted Plans keep their promise.
-        if plan.source_media is not None and montage.script_id is None:
+        if (plan.source_media is not None and montage.script_id is None
+                and getattr(plan, "duration_range_seconds", None) is None):
             return cls(montage.duration_seconds)
         return cls.from_plan(plan)
 

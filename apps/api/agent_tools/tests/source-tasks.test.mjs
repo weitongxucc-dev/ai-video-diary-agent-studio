@@ -113,8 +113,10 @@ test('an evidence cut preserves the order and revisions of the original input af
     segment_id: `segment-${index}`, segment_version: 2, start_ms: 50, end_ms: 1400,
     preserve_audio: Boolean(index), reason: '对应实际片段证据',
   }));
-  const params = {name: '现场回顾', aspect_ratio: '9:16', cuts};
+  const params = {name: '现场回顾', aspect_ratio: '9:16', cuts, duration_range_seconds: [2, 3]};
   const first = setup(request).tools.create_evidence_source_task;
+  await assert.rejects(first.execute('submit', {...params, duration_range_seconds: [1, 2.5]}), /2.7 秒/);
+  assert.equal(posts, 0);
   await assert.rejects(first.execute('submit', params), BusinessResultUnknown);
   await assert.rejects(first.execute('reordered', {...params, cuts: [...cuts].reverse()}), /原参数/);
   const reopened = setup(request).tools.create_evidence_source_task;
