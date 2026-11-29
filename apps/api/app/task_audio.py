@@ -94,7 +94,7 @@ class TaskAudio:
             with self.repository.execution_inputs.creation_execution_read() if connection is None else nullcontext(connection) as conn:
                 task = self.repository.task_records.get_creation_task(workspace_id, task_id, connection=conn)
                 plan = self.repository.plan_records.read_creation_plan(conn, workspace_id, task.plan_id)
-                if plan.source_media and plan.source_media["source_ref"] == reference:
+                if (plan.source_media or {}).get("source_ref") == reference:
                     source = resolve_adopted_manual_source(self.repository, task, plan, actor, connection=conn)
                     if source is not None:
                         path = source.audio(clip for graph in graphs for track in graph.tracks for clip in track.clips)

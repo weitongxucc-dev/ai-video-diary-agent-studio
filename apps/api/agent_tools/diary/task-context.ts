@@ -40,6 +40,11 @@ export function createTaskContext({request, taskId, stage, selectedRefs, playhea
     const narrationSegments = allNarration.slice(0, 24).map(narrationFacts);
     const metadata = (value: unknown, limit = 180) => typeof value === "string" ? value.slice(0, limit) : null;
     const plan = task.plan;
+    const sourceSelection = (source: Record<string, any>) => ({
+      asset_id: source.asset_id, asset_updated_at: source.asset_updated_at,
+      source_start_seconds: source.source_start_seconds, source_end_seconds: source.source_end_seconds,
+      preserve_audio: source.preserve_audio, source_file_size_bytes: source.file_signature?.size_bytes ?? null,
+    });
     const knowledgeReferences = plan?.knowledge_references || [];
     const sourceReferences = plan?.source_references || [];
     const profile = (value: Record<string, unknown> | null | undefined) => value ? {
@@ -85,12 +90,13 @@ export function createTaskContext({request, taskId, stage, selectedRefs, playhea
       available_voices_truncated: (task.available_voices || []).length > 24,
       plan: plan ? {
         id: plan.id, updated_at: plan.updated_at,
-        source_media: plan.source_media ? {
-          asset_id: plan.source_media.asset_id, asset_updated_at: plan.source_media.asset_updated_at,
-          source_start_seconds: plan.source_media.source_start_seconds, source_end_seconds: plan.source_media.source_end_seconds,
+        source_media: !plan.source_media ? null : Array.isArray(plan.source_media.selections) ? {
           aspect_ratio: plan.source_media.aspect_ratio, preserve_audio: plan.source_media.preserve_audio,
-          source_file_size_bytes: plan.source_media.file_signature?.size_bytes ?? null,
-        } : null,
+          selections: plan.source_media.selections.map((source: Record<string, any>) => ({
+            ...sourceSelection(source), file_name: metadata(source.file_name), segment_id: source.segment_id,
+            segment_version: source.segment_version, reason: metadata(source.reason, 500),
+          })),
+        } : {...sourceSelection(plan.source_media), aspect_ratio: plan.source_media.aspect_ratio},
         creation_intent: plan.creation_intent ? {kind: plan.creation_intent.kind, source: plan.creation_intent.source,
           topic_title: plan.creation_intent.topic_title,
           protected_body_digest: plan.creation_intent.final_script?.body_digest} : null,

@@ -339,10 +339,13 @@ class GoalContinuationService:
             adoption=plan.get('adoption') or {}
             original=goal['creation_adoption']
             if original.get('kind') == 'source_task':
+                from app.creation.source_task_use_case import source_selections
+
                 if not self.repo._source_task_adoption_current(conn, original, workspace_id, member_id, task.id):
                     return {'status': 'blocked', 'reason': '原片任务采用出处已变化，没有恢复其他来源'}
                 selected_asset = (human_context.get('target_snapshot', {}).get('material_selection') or {}).get('asset_id')
-                if selected_asset is not None and selected_asset != plan['source_media']['asset_id']:
+                if selected_asset is not None and all(selected_asset != binding['asset_id']
+                        for binding in source_selections(plan['source_media'])):
                     return {'status': 'blocked', 'reason': '当前输入选择了原任务范围外的源视频，未扩大后台授权'}
             elif (adoption.get('plan_id')!=task.plan_id or adoption.get('request_id')!=original['request_id'] or adoption.get('window_id')!=original['window_id']
                     or adoption.get('kind')!='delegated_system' or adoption.get('member_id')!=member_id

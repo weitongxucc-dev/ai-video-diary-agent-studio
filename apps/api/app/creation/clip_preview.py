@@ -68,16 +68,25 @@ class ClipPreviewUseCase:
         before, after = prepare_clip_edit(plan, command)
         for clip, candidate in zip(before, after, strict=True):
             _source, asset = self.authorized_source(actor, task, clip)
-            if asset is not None:
+            if command.operation_type != "ChangeClipSpeed":
+                continue
+            changes_speed = abs(command.values["playback_rate"] - 1) > .001
+            if task.scenario == "source_video_edit" and clip.segment_id is not None:
+                selection = self.repository.clip_sources.resolve(actor.workspace_id, task.id, clip, {},
+                    user_id=actor.user_id or actor.member_id, local_diagnostic=False)
+                if selection.is_speech and changes_speed:
+                    raise ClipPreviewConflict("保留原声的镜头不能只改变画面速度；请先调整音轨。")
+                if not selection.start_seconds <= candidate.source_start_seconds < candidate.source_end_seconds <= selection.end_seconds:
+                    raise ClipPreviewConflict("变速后的源片段超出该镜头采用的证据区间")
+            elif asset is not None:
                 segment = next((item for item in asset.segments if item.id == clip.segment_id), None)
-                if command.operation_type == "ChangeClipSpeed":
-                    if segment is None or not material_segment_eligible(asset, segment, actor.workspace_id):
-                        raise ClipPreviewConflict("素材片段当前不可用，请检查来源、范围和使用限制")
-                    if abs(command.values["playback_rate"] - 1) > .001 and effective_segment_usage_role(asset, segment) == "a_roll":
-                        raise ClipPreviewConflict("人物口型镜头不能只改变画面速度；请调整配音后重新对口型。")
-                    if candidate.source_start_seconds < segment.start_seconds - 1e-6 or candidate.source_end_seconds > segment.end_seconds + 1e-6:
-                        raise ValueError("变速后的源片段超出当前可用素材区间")
-            if command.operation_type == "ChangeClipSpeed" and clip.person_render_id and abs(command.values["playback_rate"] - 1) > .001:
+                if segment is None or not material_segment_eligible(asset, segment, actor.workspace_id):
+                    raise ClipPreviewConflict("素材片段当前不可用，请检查来源、范围和使用限制")
+                if changes_speed and effective_segment_usage_role(asset, segment) == "a_roll":
+                    raise ClipPreviewConflict("人物口型镜头不能只改变画面速度；请调整配音后重新对口型。")
+                if candidate.source_start_seconds < segment.start_seconds - 1e-6 or candidate.source_end_seconds > segment.end_seconds + 1e-6:
+                    raise ValueError("变速后的源片段超出当前可用素材区间")
+            if clip.person_render_id and changes_speed:
                 raise ClipPreviewConflict("人物口型镜头不能只改变画面速度；请调整配音后重新对口型。")
         return task, version, plan, before, after
 

@@ -20,11 +20,12 @@ class MaterialEvidenceReader:
 
     def read(self, workspace_id, asset_id, *, member_id, local_diagnostic=False,
              expected_updated_at=None, start_seconds=0, end_seconds=None,
-             kind="segments", offset=0, limit=10):
+             kind="segments", offset=0, limit=10, segment_id=None):
         if (kind not in {"segments", "speech", "words"} or type(offset) is not int or offset < 0
                 or type(limit) is not int or not 1 <= limit <= 20
                 or not math.isfinite(start_seconds) or start_seconds < 0
-                or end_seconds is not None and (not math.isfinite(end_seconds) or end_seconds <= start_seconds)):
+                or end_seconds is not None and (not math.isfinite(end_seconds) or end_seconds <= start_seconds)
+                or segment_id is not None and (kind != "segments" or not segment_id)):
             raise ValueError("素材证据窗口无效")
         fields = ("id", "updated_at", "file_name", "duration_seconds", "media_type", "use_state",
                   "owner_user_id", "user_description", "upload_context", "user_tags", "analysis_status")
@@ -63,6 +64,9 @@ class MaterialEvidenceReader:
             values = (workspace_id, asset_id, start_seconds * scale,
                       end_seconds * scale if end_seconds is not None else None,
                       end_seconds * scale if end_seconds is not None else None)
+            if segment_id is not None:
+                where += " AND json_extract(e.value,'$.id')=?"
+                values += (segment_id,)
             query = f"FROM material_assets a,json_each(a.payload,'$.{array}') e WHERE a.workspace_id=? AND a.id=? AND {where}"
             total = conn.execute("SELECT count(*) " + query, values).fetchone()[0]
             rows = conn.execute("SELECT e.key,e.value " + query + " ORDER BY CAST(e.key AS INTEGER) LIMIT ? OFFSET ?",
@@ -100,6 +104,9 @@ class MaterialEvidenceReader:
             if kind == "segments":
                 visual = value.get("understanding") or {}
                 item = {key: value.get(key) for key in ("id", "start_seconds", "end_seconds", "review_status", "usage_role", "user_tags")}
+                item.update(segment_version=value.get("version", 1),
+                    source_revision=value.get("source_revision", {}),
+                    analysis_version=value.get("analysis_version", ""))
                 item.update(description=bounded(value.get("description"), f"{value['id']}.description"),
                     corrected_transcript=bounded(value.get("transcript"), f"{value['id']}.transcript"),
                     visual=visual_evidence(visual, value['id']))
@@ -108,7 +115,8 @@ class MaterialEvidenceReader:
                         "text": bounded(value["text"], f"{kind}.{entry['key']}.text")}
             items.append(item)
         return {"asset_id": asset_id, "updated_at": row["updated_at"], "file_name": row["file_name"],
-            "media_type": row["media_type"], "duration_seconds": row["duration_seconds"], "use_state": row["use_state"],
+            "media_type": row["media_type"], "duration_seconds": row["duration_seconds"],
+            "use_state": row["use_state"], "analysis_status": row["analysis_status"],
             "user_description": bounded(row["user_description"], "user_description"),
             "upload_context": bounded(row["upload_context"], "upload_context"),
             "speech_status": row["speech_status"] or "not_recorded", "speech_model_id": row["speech_model_id"],

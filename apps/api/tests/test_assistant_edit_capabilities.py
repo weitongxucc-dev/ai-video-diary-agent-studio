@@ -431,7 +431,7 @@ def test_one_conversation_refreshes_material_task_capabilities_and_trusted_objec
         contexts.append(current)
     assert contexts[0]["scope_kind"] == "home" and contexts[0]["task_id"] is None
     assert "preview_edit" not in contexts[0]["tool_names"]
-    assert "read_material_evidence" not in contexts[0]["tool_names"]
+    assert {"read_material_evidence", "create_evidence_source_task"} <= set(contexts[0]["tool_names"])
     assert contexts[1]["scope_kind"] == "task" and contexts[1]["task_id"] == "task-current"
     assert "preview_edit" not in contexts[1]["tool_names"]
     assert {"preview_typed_edit", "read_clip_candidates", "read_material_evidence", "read_selected_material",
@@ -451,7 +451,7 @@ def test_one_conversation_refreshes_material_task_capabilities_and_trusted_objec
     assert contexts[2]["material_selection"] is None
     assert "read_selected_material" not in contexts[2]["tool_names"]
     assert "read_clip_candidates" not in contexts[2]["tool_names"]
-    assert "read_material_evidence" not in contexts[2]["tool_names"]
+    assert "read_material_evidence" in contexts[2]["tool_names"]
     assert json.loads(calls[1]["env"]["AI_VIDEO_DIARY_AGENT_MATERIAL_SELECTION"]) == TOOL_SELECTION
     assert calls[1]["env"]["AI_VIDEO_DIARY_AGENT_USER_INSTRUCTION"] == original
     task_input = json.loads(json.loads(calls[1]["message"])["message"].split("本轮输入（JSON）：\n", 1)[1])

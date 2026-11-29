@@ -38,11 +38,16 @@ class DurationRequirement:
 
     @classmethod
     def for_output(cls, plan, montage):
+        return cls.for_timeline(plan, montage.script_id, montage.duration_seconds)
+
+    @classmethod
+    def for_timeline(cls, plan, script_id, duration_seconds):
         # Source selection records an input interval, not an independent promise
         # to pad that interval back after an adopted ripple edit. The versioned
         # montage owns its edited output clock; scripted Plans keep their promise.
-        if plan.source_media is not None and montage.script_id is None:
-            return cls(montage.duration_seconds)
+        if (duration_seconds is not None and plan.source_media is not None and script_id is None
+                and getattr(plan, "duration_range_seconds", None) is None):
+            return cls(duration_seconds)
         return cls.from_plan(plan)
 
     @classmethod

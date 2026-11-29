@@ -117,6 +117,7 @@ class MontageClip:
     fade_envelope_rate: float = 1
     fade_envelope_offset_frames: float = 0
     fade_envelope_duration_frames: float | None = None
+    source_adoption_id: str | None = None
 
 
 @dataclass
@@ -2140,6 +2141,9 @@ def creation_task_montage_plan_to_payload(
     plan: CreationTaskMontagePlan,
 ) -> dict[str, object]:
     payload = asdict(plan)
+    for clip in payload["clips"]:
+        if clip["source_adoption_id"] is None:
+            del clip["source_adoption_id"]
     payload["audio_timeline"] = plan.audio_timeline.model_dump() if plan.audio_timeline else None
     return json.loads(json.dumps(payload, ensure_ascii=False, default=_json_default))
 

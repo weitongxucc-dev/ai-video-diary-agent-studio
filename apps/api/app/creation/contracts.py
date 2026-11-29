@@ -346,6 +346,7 @@ class ClipSourceSelection:
     segment_id: str | None = None
     reference: str | None = None
     role: str | None = None
+    source_adoption_id: str | None = None
 
 
 @dataclass(frozen=True)

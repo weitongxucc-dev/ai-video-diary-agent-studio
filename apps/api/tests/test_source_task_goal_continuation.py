@@ -1,6 +1,7 @@
 """Real source adoption and conversation scope; no model or media execution."""
 import copy
 from dataclasses import asdict, replace
+from datetime import datetime
 import json
 from threading import Event
 from time import monotonic
@@ -11,6 +12,7 @@ import pytest
 from fastapi import HTTPException
 
 import app.main as main
+from app.artifact_store import ArtifactStore
 from app.assistant import home_plan_turn_use_case as home_plan
 from app.assistant.failures import AssistantUnavailable
 from app.assistant.home_plan_http_adapter import HomePlanTurnHTTPAdapter
@@ -18,15 +20,22 @@ from app.assistant.source_task_binding import SourceTaskBinding
 from app.assistant.task_business_adapter import TaskBusinessAdapter
 from app.assistant_goal_continuation import GoalContinuationService
 from app.conversation_repository import ConversationRepository
+from app.creation.clip_preview import ClipPreviewUseCase
+from app.creation.editing.clips import ClipPreviewCommand, ClipPreviewConflict
+from app.creation.editing.metadata_use_case import MetadataEditUseCase
 from app.creation.task_authorization import TaskAuthorizationUseCase
-from app.creation.source_task_use_case import SourceTaskConflict
-from app.creation_execution import CreationExecutionActor
+from app.creation.source_task_use_case import EvidenceCut, EvidenceSourceTaskCommand, SourceTaskConflict
+from app.creation_execution import CpuRenderLimits, CreationExecutionActor, cpu_render_facts
 from app.knowledge_files import KnowledgeSection
+from app.materials.contracts import MaterialSegment
 from app.montage import creation_task_montage_plan_from_payload
+from app.production import TimelineVersionConflict
 from app.schemas import WorkspaceAssistantPlanTurnRequest
 from app.source_repository import SourceRepository
 from app.source_types import KnowledgeItem
+from app.task_audio import TaskAudio
 from test_source_revision_recovery import prepare_recovery
+from test_source_task_edit_sources import montage, resolve, save, source_facts
 from test_source_task_use_case import source_case as source_case  # noqa: F401
 
 
@@ -100,6 +109,190 @@ def test_fixed_source_windows_commit_in_reference_order_and_replay(goal_case):
     edit_bounds = [case.repo.clip_sources.resolve('local', receipt['task_id'], clip, {}, user_id=member,
         local_diagnostic=False) for clip in creation_task_montage_plan_from_payload(montage).clips]
     assert [(item.start_seconds, item.end_seconds) for item in edit_bounds] == [(4.25, 6), (.5, 1.25)]
+
+
+def test_evidence_cuts_publish_one_ordered_task_and_seal_every_source(goal_case):
+    case = goal_case
+    member = case.actor.member_id
+    second_path = case.path.with_name('second.mp4')
+    second_path.write_bytes(b'declared second metadata fixture')
+    assets = [case.repo._save_asset(replace(case.asset,
+        id=key, file_name=path.name, path=str(path), size_bytes=path.stat().st_size,
+        modified_at=datetime.fromtimestamp(path.stat().st_mtime, case.asset.modified_at.tzinfo),
+        segments=[MaterialSegment(f'{key}-segment', key, 1., 7.,
+                                 description=description, version=3, analysis_version='recorded')]))
+        for key, path, description in [(case.asset.id, case.path, '设备铭牌'),
+                                      ('second', second_path, '实地操作')]]
+    with case.repo._connect() as conn:
+        for asset in assets:
+            case.repo._claim_workspace_media_reference(conn, workspace_id='local',
+                reference=case.repo.workspace_media_reference_for_asset('local', asset.id, connection=conn))
+    chat = case.conversations.create('local', member, 'home', 'evidence-cuts')
+    message = '找有来源的设备铭牌与实际操作镜头，剪成一条视频。'
+    draft = case.conversations.save_draft(chat['id'], 'local', member, message, 0)
+    turn, _ = case.conversations.create_turn_idempotent(chat['id'], 'local', member, message, str(uuid4()),
+        draft['draft_version'], request_context={'kind': 'home', 'target_snapshot': {}})
+    cuts = tuple(EvidenceCut(asset.id, asset.updated_at, asset.segments[0].id, 3, left, right, sound, reason)
+                 for asset, left, right, sound, reason in [
+                     (assets[1], 3000, 5500, False, '实地操作展示业务过程'),
+                     (assets[0], 1500, 4000, True, '设备铭牌核对型号')])
+    command = EvidenceSourceTaskCommand(str(uuid4()), '证据首版', '16:9', cuts, duration_range_seconds=(4, 6))
+    body = json.loads(json.dumps(asdict(command), default=lambda timestamp: timestamp.isoformat()))
+    source, guard = SourceTaskBinding(case.conversations).prepare(turn['id'], None, case.actor, command.request_id, body)
+    with pytest.raises(SourceTaskConflict, match='原始委托'):
+        case.use_case.create_evidence_cut(command, case.actor)
+    with pytest.raises(SourceTaskConflict, match='修订'):
+        case.use_case.create_evidence_cut(replace(command, cuts=(replace(cuts[0], segment_version=2), cuts[1])),
+            case.actor, source=source, write_guard=guard)
+    with pytest.raises(SourceTaskConflict, match='超出固定证据片段'):
+        case.use_case.create_evidence_cut(replace(command, cuts=(replace(cuts[0], end_ms=8000, start_ms=5500), cuts[1])),
+            case.actor, source=source, write_guard=guard)
+    assert case.use_case.read(command.request_id, case.actor) is None
+    with pytest.raises(ValueError, match="未满足交付约定"):
+        replace(command, duration_range_seconds=(2, 4))
+    receipt = case.use_case.create_evidence_cut(command, case.actor, source=source, write_guard=guard)
+    assert case.use_case.create_evidence_cut(command, case.actor, source=source, write_guard=guard) == receipt
+    assert case.use_case.read(command.request_id, case.actor) == receipt
+    plan = case.repo.plan_records.get_creation_plan('local', receipt['plan_id'])
+    assert plan.duration_mode == "approximate" and tuple(plan.duration_range_seconds) == (4, 6)
+    saved = receipt['source_media']['selections']
+    assert [(item['asset_id'], item['segment_version'], item['reason']) for item in saved] == [
+        (cut.asset_id, 3, cut.reason) for cut in cuts]
+    version = case.repo.timeline_records.get_timeline_version('local', receipt['timeline_version_id'])
+    montage = version.snapshot['montage']
+    assert [(item['asset_id'], item['source_start_seconds'], item['source_end_seconds'], item['timeline_start_seconds'])
+        for item in montage['clips']] == [(assets[1].id, 3, 5.5, 0), (assets[0].id, 1.5, 4, 2.5)]
+    audio, = montage['audio_timeline']['tracks'][0]['clips']
+    assert (audio['source_ref'], audio['source_start_ms'], audio['timeline_start_ms']) == (case.reference, 1500, 2500)
+    edited = case.repo.clip_sources.resolve('local', receipt['task_id'],
+        creation_task_montage_plan_from_payload(montage).clips[0], {}, user_id=member, local_diagnostic=False)
+    assert (edited.start_seconds, edited.end_seconds) == (3, 5.5)
+    task = case.repo.task_records.get_creation_task('local', receipt['task_id'])
+    plan = case.repo.plan_records.get_creation_plan('local', task.plan_id)
+    event, = case.repo.execution_records.list_task_events('local', task.id)
+    case.conversations.finish_turn(turn['id'], 'completed', '已采用两段原片。',
+                                   result={'kind': 'source_task', 'receipt': receipt})
+    assert case.service.register_source_task(turn['id'], 'local', member, event, task, plan)
+
+
+def publish_repeated_evidence(case, ranges, tmp_path, monkeypatch, *, legacy):
+    asset = case.repo._save_asset(replace(case.asset, segments=[MaterialSegment(
+        'repeated-segment', case.asset.id, 1, 7, description='同段原片证据', version=3)]))
+    cuts = tuple(EvidenceCut(asset.id, asset.updated_at, asset.segments[0].id, 3, start, end, keep_audio,
+        f'采用镜头 {index}') for index, (start, end, keep_audio) in enumerate(ranges, 1))
+    command = EvidenceSourceTaskCommand(str(uuid4()), '重复使用同段原片', '16:9', cuts)
+    member = case.actor.member_id
+    chat = case.conversations.create('local', member, 'home', 'overlapping-evidence')
+    message = '从同一段素材选多个镜头。'
+    draft = case.conversations.save_draft(chat['id'], 'local', member, message, 0)
+    turn, _ = case.conversations.create_turn_idempotent(chat['id'], 'local', member, message, str(uuid4()),
+        draft['draft_version'], request_context={'kind': 'home', 'target_snapshot': {}})
+    body = json.loads(json.dumps(asdict(command), default=lambda timestamp: timestamp.isoformat()))
+    source, guard = SourceTaskBinding(case.conversations).prepare(turn['id'], None, case.actor, command.request_id, body)
+    with monkeypatch.context() as writer:
+        if legacy:
+            publish = case.use_case._publish
+
+            def publish_without_identity(conn, plan, task, montage, version_id, **kwargs):
+                for binding in plan.source_media['selections']:
+                    del binding['source_adoption_id']
+                for clip in montage.clips:
+                    clip.source_adoption_id = None
+                return publish(conn, plan, task, montage, version_id, **kwargs)
+
+            writer.setattr(case.use_case, '_publish', publish_without_identity)
+        case.receipt = case.use_case.create_evidence_cut(command, case.actor, source=source, write_guard=guard)
+    assert case.use_case.create_evidence_cut(command, case.actor, source=source, write_guard=guard) == case.receipt
+    case.task = case.repo.task_records.get_creation_task('local', case.receipt['task_id'])
+    case.identity = {'member_id': member, 'local_diagnostic': False}
+    store = ArtifactStore(tmp_path / 'outputs')
+    case.editor = MetadataEditUseCase(case.repo, store, output_root=tmp_path / 'outputs',
+        audio_service=TaskAudio(case.repo, store, tmp_path / 'temporary'))
+    return case
+
+
+def evidence_render_facts(case):
+    task = case.repo.task_records.get_creation_task('local', case.task.id)
+    plan = case.repo.plan_records.get_creation_plan('local', case.task.plan_id)
+    with case.repo.execution_inputs.creation_execution_read() as conn:
+        return cpu_render_facts(case.repo, conn, task, plan, CpuRenderLimits(1024 * 1024, 1, 30),
+            actor=case.actor, audio_mix_facts=lambda *_args, **_kwargs: {'sources': [], 'resources': {}})
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_nested_evidence_cuts_keep_their_own_audio_and_trim_bounds(goal_case, tmp_path, monkeypatch, legacy):
+    case = publish_repeated_evidence(goal_case, [(1000, 7000, True), (2000, 4000, False)],
+        tmp_path, monkeypatch, legacy=legacy)
+    initial = montage(case)
+    audible, quiet = initial.clips
+    outer, inner = (resolve(case, clip) for clip in (audible, quiet))
+    assert (outer.start_seconds, outer.end_seconds, outer.is_speech) == (1, 7, True)
+    assert (inner.start_seconds, inner.end_seconds, inner.is_speech) == (2, 4, False)
+    assert outer.source_adoption_id != inner.source_adoption_id
+    if not legacy:
+        assert [audible.source_adoption_id, quiet.source_adoption_id] == [
+            binding['source_adoption_id'] for binding in case.receipt['source_media']['selections']]
+    original_track = initial.audio_timeline.tracks[0]
+    retained, = original_track.clips
+    assert (retained.source_start_ms, retained.source_end_ms, retained.timeline_start_ms) == (1000, 7000, 0)
+
+    preview = ClipPreviewUseCase(case.repo, resolve_presenter_source=None, budget=None)
+
+    def prepare_speed(clip, rate):
+        return preview.prepare(case.actor, ClipPreviewCommand(case.task.id, case.task.current_timeline_version_id,
+            'ChangeClipSpeed', [clip.id], {'playback_rate': rate}, '镜头变速'))
+
+    assert prepare_speed(quiet, .5)[-1][0].source_end_seconds == 3
+    with pytest.raises(ClipPreviewConflict, match='该镜头采用的证据区间'):
+        prepare_speed(quiet, 1.5)
+    with pytest.raises(ClipPreviewConflict, match='保留原声'):
+        prepare_speed(audible, .5)
+    with pytest.raises(ValueError, match='裁剪起点'):
+        save(case, 'TrimClip', clip_id=quiet.id, source_start_seconds=1.5)
+    saved = save(case, 'SplitClip', clip_id=quiet.id, split_time_seconds=7)
+    version = case.repo.timeline_records.get_timeline_version('local', saved.operation.result_version_id)
+    left, right = creation_task_montage_plan_from_payload(version.snapshot['montage']).clips[1:]
+    assert [(part.source_start_seconds, part.source_end_seconds) for part in (left, right)] == [(2, 3), (3, 4)]
+    assert left.source_adoption_id == right.source_adoption_id == inner.source_adoption_id
+    with pytest.raises(ValueError, match='裁剪起点'):
+        save(case, 'TrimClip', clip_id=right.id, source_start_seconds=3.25)
+    save(case, 'TrimClip', clip_id=right.id, source_start_seconds=2.25)
+    final = montage(case)
+    assert final.clips[-1].source_adoption_id == inner.source_adoption_id
+    assert not resolve(case, final.clips[-1]).is_speech and final.audio_timeline.tracks[0] == original_track
+    windows = source_facts(case)[0]['adopted_windows']
+    assert [(item['clip_id'], item['source_adoption_id'], item['preserve_audio']) for item in windows] == [
+        (audible.id, outer.source_adoption_id, True), (left.id, inner.source_adoption_id, False),
+        (right.id, inner.source_adoption_id, False)]
+    assert evidence_render_facts(case)[1]['clip_count'] == 3
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_same_audio_overlap_requires_adoption_identity(goal_case, tmp_path, monkeypatch, legacy):
+    case = publish_repeated_evidence(goal_case, [(1000, 7000, False), (1500, 2500, True), (4000, 7000, False)],
+        tmp_path, monkeypatch, legacy=legacy)
+    outer, _, inner = montage(case).clips
+    unique = resolve(case, outer)
+    if legacy:
+        with pytest.raises(TimelineVersionConflict, match='无法唯一核实'):
+            save(case, 'TrimClip', clip_id=inner.id, source_start_seconds=3)
+        with pytest.raises(PermissionError, match='无法唯一核实'):
+            evidence_render_facts(case)
+    else:
+        with pytest.raises(ValueError, match='裁剪起点'):
+            save(case, 'TrimClip', clip_id=inner.id, source_start_seconds=3)
+
+    saved = save(case, 'SplitClip', clip_id=outer.id, split_time_seconds=3)
+    new_outer_end = saved.montage.clips[1]
+    assert (new_outer_end.source_start_seconds, new_outer_end.source_end_seconds) == (4, 7)
+    assert new_outer_end.source_adoption_id == unique.source_adoption_id
+    assert resolve(case, new_outer_end) == unique
+    if legacy:
+        with pytest.raises(TimelineVersionConflict, match='无法唯一核实'):
+            resolve(case, inner)
+    else:
+        assert resolve(case, inner).source_adoption_id != unique.source_adoption_id
+        assert evidence_render_facts(case)[1]['clip_count'] == 4
 
 
 def test_source_adoption_keeps_only_consumed_material_references(goal_case):

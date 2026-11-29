@@ -14,7 +14,7 @@ import app.main as main
 from app.artifact_store import ArtifactStore
 from app.creation.editing.metadata_use_case import default_subtitle_style
 from app.creation.render_result_provenance import rendered_version_provenance
-from app.creation.source_task_use_case import SourceTaskCommand, SourceTaskUseCase
+from app.creation.source_task_use_case import EvidenceCut, EvidenceSourceTaskCommand, SourceTaskCommand, SourceTaskUseCase
 from app.creation_execution import CreationJobUnitExecutor, submit_creation_stage
 from app.host_resource_probes import CpuAudioBudget, CpuRenderBudget, HostBudget, HostResourceProbe
 from app.materials.contracts import MaterialAsset, MaterialSegment
@@ -27,7 +27,9 @@ from test_creation_execution import _render_version_fixture
 from test_host_resource_probes import _render_budget
 
 
-@pytest.mark.parametrize('edit,preserve_audio', [('', True), ('ripple', True), ('', False), ('replace', True), ('subtitle', True)])
+@pytest.mark.parametrize('edit,preserve_audio', [
+    ('', True), ('ripple', True), ('', False), ('replace', True), ('subtitle', True), ('evidence', True),
+])
 def test_source_video_renders_requested_sound_without_script_or_narration(tmp_path, monkeypatch, edit, preserve_audio):
     if edit == 'subtitle':
         try:
@@ -45,8 +47,27 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
     monkeypatch.setattr(main, 'settings', settings)
     monkeypatch.setattr(main, 'local_members_service', members)
     asset = repo.get_asset('local', 'asset_1')
-    receipt = SourceTaskUseCase(repo, lambda current: 'ready' if current == actor else 'unauthorized').create(
-        SourceTaskCommand(str(uuid4()), asset.id, asset.updated_at, 0, 2, '原片真实音轨', '16:9', preserve_audio), actor)
+    source_case = SourceTaskUseCase(repo, lambda current: 'ready' if current == actor else 'unauthorized')
+    other_source = None
+    if edit == 'evidence':
+        path = tmp_path/'library'/'second-source.mp4'
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=red:size=160x90:rate=30',
+            '-t', '4', '-pix_fmt', 'yuv420p', str(path)], check=True, capture_output=True)
+        info = path.stat()
+        other_source = repo._save_asset(MaterialAsset('second', 'local', path.name, str(path), info.st_size,
+            datetime.fromtimestamp(info.st_mtime, timezone.utc), duration_seconds=4, analysis_status='ready',
+            owner_user_id=actor.member_id, segments=[MaterialSegment('other-clip', 'second', 2, 4,
+                description='红色取景，无音轨')]))
+        with repo._connect() as conn:
+            repo._claim_workspace_media_reference(conn, workspace_id='local',
+                reference=repo.workspace_media_reference_for_asset('local', other_source.id, connection=conn))
+        receipt = source_case.create_evidence_cut(EvidenceSourceTaskCommand(str(uuid4()), '证据双原片', '16:9', (
+            EvidenceCut(asset.id, asset.updated_at, 'segment_1', 1, 0, 1000, True, '保留一秒原声'),
+            EvidenceCut(other_source.id, other_source.updated_at, 'other-clip', 1, 2300, 3300, False, '选用红色画面'),
+        )), actor, source={'kind': 'conversation_input', 'member_id': actor.member_id}, write_guard=lambda _: None)
+    else:
+        receipt = source_case.create(SourceTaskCommand(str(uuid4()), asset.id, asset.updated_at, 0, 2,
+            '原片真实音轨', '16:9', preserve_audio), actor)
     task_id = receipt['task_id']
     expected_duration = 2
     replacement = None
@@ -130,7 +151,16 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
         assert task.confirmed_script_id is None and task.narration_cache_key is None and task.output_ready
         montage = repo.get_creation_task_montage_plan('local', task_id)
         assert montage['script_id'] is None and montage['cues'] == []
-        if replacement is None:
+        if other_source is not None:
+            first, second = montage['clips']
+            assert (first['asset_id'], second['asset_id']) == (asset.id, other_source.id)
+            assert (second['source_start_seconds'], second['source_end_seconds']) == (2.3, 3.3)
+            for source in (asset, other_source):
+                current = repo.get_asset('local', source.id)
+                assert current.updated_at == source.updated_at
+                assert current.segments[0].updated_at == source.segments[0].updated_at
+                assert current.segments[0].usage_count == source.segments[0].usage_count + 1
+        elif replacement is None:
             assert all(clip['segment_id'] is None for clip in montage['clips'])
         else:
             clip, = montage['clips']
@@ -164,6 +194,10 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
             '-ac', '1', '-ar', '16000', '-f', 's16le', '-'], check=True, capture_output=True).stdout
         peak = max(abs(value) for value in array('h', decoded))
         assert peak > 500 if preserve_audio else peak == 0
+        if other_source is not None:
+            pixel = subprocess.run(['ffmpeg', '-v', 'error', '-ss', '1.50', '-i', str(output), '-frames:v', '1',
+                '-vf', 'scale=1:1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-'], check=True, capture_output=True).stdout
+            assert len(pixel) == 3 and pixel[0] > 180 and max(pixel[1:]) < 60
         subtitle_text = store.resolve_file(montage['subtitle_path']).read_text().strip()
         if edit == 'subtitle':
             rendered = repo.timeline_records.get_timeline_version('local', task.current_timeline_version_id)

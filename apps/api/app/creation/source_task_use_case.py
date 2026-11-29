@@ -14,9 +14,11 @@ from uuid import UUID
 
 from app.lipsync_models import LATENTSYNC_16_MODEL_ID
 from app.audio_timeline import AudioTimeline, TimelineAudioClip, TimelineAudioTrack, with_resource_audio_tracks
+from app.creation.duration_requirement import DurationRequirement
 from app.creation.contracts import CreationTask, TaskEvent, TimelineVersion
 from app.creation.plan_contracts import CreationPlan
 from app.creation_execution import CreationExecutionActor
+from app.material_speech import speech_text_for_range
 from app.materials.contracts import material_usage_eligibility
 from app.materials.source_files import MaterialSourceFileAccess
 from app.models import utc_now
@@ -34,6 +36,34 @@ class SourceTaskCommand:
     name: str
     aspect_ratio: str
     preserve_audio: bool
+
+
+@dataclass(frozen=True)
+class EvidenceCut:
+    asset_id: str
+    expected_asset_updated_at: datetime
+    segment_id: str
+    segment_version: int
+    start_ms: int
+    end_ms: int
+    preserve_audio: bool
+    reason: str
+
+
+@dataclass(frozen=True)
+class EvidenceSourceTaskCommand:
+    request_id: str
+    name: str
+    aspect_ratio: str
+    cuts: tuple[EvidenceCut, ...]
+    duration_range_seconds: tuple[float, float] | None = None
+
+    def __post_init__(self):
+        if self.duration_range_seconds is not None:
+            lower, _ = self.duration_range_seconds
+            agreement = DurationRequirement(lower, "approximate", self.duration_range_seconds)
+            total = sum(cut.end_ms - cut.start_ms for cut in self.cuts) / 1000
+            agreement.require(total, 30, source="所选片段合计")
 
 
 @dataclass(frozen=True)
@@ -222,6 +252,76 @@ def adopted_source_window(source, start, end):
     return next(((left, right) for left, right in bounds if left <= start < end <= right), None)
 
 
+def source_selections(source):
+    """Enumerate the persisted ordered source bindings, including legacy plans."""
+    if not source:
+        return ()
+    return source["selections"] if "selections" in source else (source,)
+
+
+def evidence_adoption_id(binding):
+    if "source_adoption_id" in binding:
+        return binding["source_adoption_id"]
+    # A uniquely matched legacy binding can be retained through later splits
+    # without editing the immutable adoption plan or relying on its order.
+    digest = hashlib.sha256(json.dumps(binding, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return f"legacy-{digest}"
+
+
+def evidence_window_for_clip(selections, clip):
+    adoption_id = getattr(clip, "source_adoption_id", None)
+    if adoption_id is None:
+        candidates = [binding for binding in selections if "source_adoption_id" not in binding]
+    else:
+        candidates = [binding for binding in selections if evidence_adoption_id(binding) == adoption_id]
+        if len(candidates) != 1:
+            return None
+    matches = [binding for binding in candidates
+        if (clip.asset_id, clip.segment_id, clip.source_path) ==
+            (binding["asset_id"], binding["segment_id"], binding["source_ref"])
+        and clip.role == ("a_roll" if binding["preserve_audio"] else "b_roll")
+        and adopted_source_window(binding, clip.source_start_seconds, clip.source_end_seconds) is not None]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _media_signature(repository, path, asset):
+    observed = path.stat()
+    if (not stat.S_ISREG(observed.st_mode) or observed.st_size <= 0
+            or observed.st_size != asset.size_bytes
+            or datetime.fromtimestamp(observed.st_mtime, timezone.utc) != asset.modified_at):
+        raise SourceTaskConflict("源视频文件与原资产修订不一致")
+    return repository.material_source_files.material_copy_revision(observed)
+
+
+def resolve_evidence_source(repository, workspace_id, reader, source, *, connection):
+    """Check the adopted revision, segment, rights and actual file at use."""
+    asset = repository.get_asset(workspace_id, source["asset_id"], connection=connection)
+    if not knowledge_item_readable(user_id=reader, local_diagnostic=False,
+            visibility=asset.visibility, owner_user_id=asset.owner_user_id):
+        raise PermissionError("当前成员无权采用所选源视频")
+    segment = next((item for item in asset.segments if item.id == source["segment_id"]), None)
+    if (asset.updated_at != datetime.fromisoformat(source["asset_updated_at"])
+            or segment is None or segment.version != source["segment_version"]):
+        raise SourceTaskConflict("素材或证据片段修订已变化，请重新核对")
+    eligibility = material_usage_eligibility(asset, segment, purpose="automatic")
+    if not eligibility.eligible:
+        raise SourceTaskConflict(eligibility.reason)
+    start, end = source["source_start_seconds"], source["source_end_seconds"]
+    if (asset.media_type != "video" or asset.duration_seconds is None
+            or not segment.start_seconds <= start < end <= min(segment.end_seconds, asset.duration_seconds)):
+        raise SourceTaskConflict("所选区间超出固定证据片段或源视频时长")
+    if source["preserve_audio"] and asset.speech_analysis is not None and asset.speech_analysis.audio_present is False:
+        raise SourceTaskConflict("该原片无音轨，不能选择保留原声")
+    ref = repository.workspace_media_reference_for_asset(workspace_id, asset.id, connection=connection)
+    path = repository.resolve_workspace_media_reference(workspace_id, ref, require_registered=True, connection=connection)
+    signature = _media_signature(repository, path, asset)
+    if segment.source_revision and segment.source_revision != signature:
+        raise SourceTaskConflict("证据片段与当前原片文件修订不一致")
+    if "file_signature" in source and (ref != source["source_ref"] or signature != source["file_signature"]):
+        raise SourceTaskConflict("已采用的原片文件或登记已变化")
+    return asset, segment, ref, path, signature
+
+
 class SourceTaskUseCase:
     def __init__(self, repository, verify_identity):
         self.repository = repository
@@ -233,6 +333,21 @@ class SourceTaskUseCase:
         value = [identity, str(UUID(request_id))]
         key = hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
         return f"source_task_{key}"
+
+    def _publish(self, conn, plan, task, montage, version_id, *, event_id, request_id, inputs, source):
+        payload = creation_task_montage_plan_to_payload(montage)
+        receipt = {"request_id": request_id, "status": "created", "plan_id": plan.id, "task_id": task.id,
+                   "montage_plan_id": montage.id, "timeline_version_id": version_id, "source_media": plan.source_media}
+        self.repository.plan_records.insert_confirmed_creation_plan(conn, plan, task)
+        self.repository.montage_plan_adoption.save_creation_task_montage_plan(task.workspace_id, task.id, montage.id,
+            payload, connection=conn, expected_current_version_id=None)
+        self.repository.timeline_records.create_timeline_version(TimelineVersion(version_id, task.workspace_id,
+            task.id, None, 1, {"montage": payload, "subtitle_track_ids": []}, None),
+            connection=conn, expected_current_version_id=None)
+        self.repository.execution_records.append_task_event(TaskEvent(event_id, task.workspace_id, task.id,
+            None, "source_task_created", {"input_digest": plan.preflight_fingerprint, "inputs": inputs,
+                "source": source, "receipt": receipt}), connection=conn)
+        return receipt
 
     @staticmethod
     def _member(conn, actor):
@@ -281,7 +396,8 @@ class SourceTaskUseCase:
         plan = repo.plan_records.read_creation_plan(conn, workspace_id, task.plan_id)
         if task.owner_user_id != member_id or plan.owner_user_id != member_id:
             raise PermissionError("只有原作品所有者可以复核原片绑定")
-        if plan.creation_task_id != task.id or task.confirmed_script_id is not None or plan.source_media is None:
+        if (plan.creation_task_id != task.id or task.confirmed_script_id is not None or plan.source_media is None
+                or "selections" in plan.source_media):
             raise SourceTaskConflict("当前作品缺少可复核的原片绑定")
         if task.current_timeline_version_id != command.expected_timeline_version_id:
             raise SourceTaskConflict("时间线已变化，请重新打开作品后复核")
@@ -473,12 +589,7 @@ class SourceTaskUseCase:
             raise ValueError("所选区间超过源视频的已登记真实时长")
         reference = self.repository.workspace_media_reference_for_asset(actor.workspace_id, asset.id)
         path = self.repository.resolve_workspace_media_reference(actor.workspace_id, reference, require_registered=True)
-        observed = path.stat()
-        if (not stat.S_ISREG(observed.st_mode) or observed.st_size <= 0
-                or observed.st_size != asset.size_bytes
-                or datetime.fromtimestamp(observed.st_mtime, timezone.utc) != asset.modified_at):
-            raise SourceTaskConflict("源视频文件与原资产修订不一致")
-        signature = self.repository.material_source_files.material_copy_revision(observed)
+        signature = _media_signature(self.repository, path, asset)
         if scene_proof is not None and scene_proof["file_signature"] != signature:
             raise SourceTaskConflict("原片签名与场景检查点不一致")
         verdict = self.verify_identity(actor)
@@ -546,9 +657,6 @@ class SourceTaskUseCase:
                 for index, (start, end, position, next_position) in enumerate(spans, 1)],
             duration_seconds=duration, low_confidence_clip_count=0, aspect_ratio=command.aspect_ratio,
             audio_timeline=with_resource_audio_tracks(audio))
-        payload = creation_task_montage_plan_to_payload(montage)
-        receipt = {"request_id": request_id, "status": "created", "plan_id": plan_id, "task_id": task_id,
-                   "montage_plan_id": montage_id, "timeline_version_id": version_id, "source_media": source_media}
         with self.repository._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             previous = self._receipt(conn, request_id, actor)
@@ -569,13 +677,123 @@ class SourceTaskUseCase:
                         preserve_audio=command.preserve_audio) != scene_proof
                     or self.repository.material_source_files.material_copy_revision(path.stat()) != signature):
                 raise SourceTaskConflict("原片权限、签名或场景检查点在采用前已变化")
-            self.repository.plan_records.insert_confirmed_creation_plan(conn, plan, task)
-            self.repository.montage_plan_adoption.save_creation_task_montage_plan(
-                actor.workspace_id, task_id, montage_id, payload, connection=conn, expected_current_version_id=None)
-            self.repository.timeline_records.create_timeline_version(TimelineVersion(version_id, actor.workspace_id,
-                task_id, None, 1, {"montage": payload, "subtitle_track_ids": []}, None),
-                connection=conn, expected_current_version_id=None)
-            self.repository.execution_records.append_task_event(TaskEvent(event_id, actor.workspace_id, task_id,
-                None, "source_task_created", {"input_digest": fingerprint, "inputs": inputs,
-                    "source": authority, "receipt": receipt}), connection=conn)
-        return receipt
+            return self._publish(conn, plan, task, montage, version_id,
+                event_id=event_id, request_id=request_id, inputs=inputs, source=authority)
+
+    def create_evidence_cut(self, command: EvidenceSourceTaskCommand, actor: CreationExecutionActor, *,
+                            source=None, write_guard=None):
+        if (source is None or source.get("kind") != "conversation_input" or write_guard is None
+                or any(source.get(key) for key in ("selected_window", "selected_windows", "selected_asset_id"))):
+            raise SourceTaskConflict("自主选片需要本轮原始委托，且不能覆盖用户已固定的原片选择")
+        request_id = str(UUID(command.request_id))
+        inputs = {"request_id": request_id, "name": command.name, "aspect_ratio": command.aspect_ratio,
+            "cuts": [{**asdict(cut), "expected_asset_updated_at": cut.expected_asset_updated_at.isoformat()}
+                     for cut in command.cuts]}
+        if command.duration_range_seconds is not None:
+            inputs["duration_range_seconds"] = list(command.duration_range_seconds)
+        fingerprint = hashlib.sha256(json.dumps({"inputs": inputs, "source": source},
+            sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+        def replay(event):
+            if event.payload["input_digest"] != fingerprint:
+                raise SourceTaskConflict("原请求 UUID 已绑定其他源视频、区间或采用来源")
+            return event.payload["receipt"]
+
+        if (not command.name.strip() or command.aspect_ratio not in {"9:16", "16:9", "1:1"}
+                or not 1 <= len(command.cuts) <= 12
+                or any(not 0 <= cut.start_ms < cut.end_ms or not cut.reason.strip() for cut in command.cuts)):
+            raise ValueError("自主选片需要每个镜头的有效区间和依据")
+        reader = actor.user_id or actor.member_id
+        bindings = []
+        with self.repository._connect() as conn:
+            conn.execute("BEGIN")
+            previous = self._receipt(conn, request_id, actor)
+            if previous is not None:
+                return replay(previous)
+            self._member(conn, actor)
+            for index, cut in enumerate(command.cuts, 1):
+                binding = {"source_adoption_id": f"adoption-{index}",
+                    "asset_id": cut.asset_id, "asset_updated_at": cut.expected_asset_updated_at.isoformat(),
+                    "segment_id": cut.segment_id, "segment_version": cut.segment_version,
+                    "source_start_seconds": cut.start_ms / 1000, "source_end_seconds": cut.end_ms / 1000,
+                    "preserve_audio": cut.preserve_audio, "reason": cut.reason.strip()}
+                asset, segment, ref, _, signature = resolve_evidence_source(
+                    self.repository, actor.workspace_id, reader, binding, connection=conn)
+                start, end = binding["source_start_seconds"], binding["source_end_seconds"]
+                visual = segment.understanding
+                channels = [kind for kind, has_evidence in (
+                    ("segment_description", segment.description.strip()),
+                    ("segment_transcript", segment.transcript.strip()),
+                    ("visual_sample", visual is not None and visual.status == "ready"
+                        and any(start <= seconds < end for seconds in visual.sample_times)),
+                    ("speech_observation", speech_text_for_range(asset.speech_analysis, start, end)),
+                ) if has_evidence]
+                if not channels:
+                    raise SourceTaskConflict("所选区间缺少可回查的片段描述、画面或语音证据")
+                binding.update(asset_updated_at=asset.updated_at.isoformat(), file_name=asset.file_name,
+                    source_ref=ref, file_signature=signature, evidence={
+                    "analysis_version": segment.analysis_version,
+                    "source_revision": segment.source_revision,
+                    "source_start_seconds": segment.start_seconds, "source_end_seconds": segment.end_seconds,
+                    "channels": channels,
+                })
+                bindings.append(binding)
+        verdict = self.verify_identity(actor)
+        if verdict == "unknown":
+            raise SourceTaskIdentityUnavailable("成员或设备身份暂不可核实，未创建原声任务")
+        if verdict != "ready":
+            raise PermissionError("当前成员或设备身份尚未核实，未创建原声任务")
+
+        event_id = self._event_id(request_id, actor)
+        key = event_id.removeprefix("source_task_")
+        task_id, plan_id = f"task_source_{key}", f"plan_source_{key}"
+        montage_id, version_id = f"montage_source_{key}", f"timeline_source_{key}"
+        clips, original, position = [], [], 0
+        for index, (cut, binding) in enumerate(zip(command.cuts, bindings), 1):
+            end = position + cut.end_ms - cut.start_ms
+            clips.append(MontageClip(id=f"clip-source-{index}", cue_id=None, asset_id=cut.asset_id,
+                segment_id=cut.segment_id, source_path=binding["source_ref"],
+                source_start_seconds=binding["source_start_seconds"], source_end_seconds=binding["source_end_seconds"],
+                timeline_start_seconds=position / 1000, timeline_end_seconds=end / 1000,
+                match_score=0, match_reasons=[binding["reason"]], needs_confirmation=False,
+                role="a_roll" if cut.preserve_audio else "b_roll", fit_mode="fit",
+                source_adoption_id=binding["source_adoption_id"]))
+            if cut.preserve_audio:
+                original.append(TimelineAudioClip(id=f"audio-source-{index}", source_ref=binding["source_ref"],
+                    name=binding["file_name"], source_start_ms=cut.start_ms, source_end_ms=cut.end_ms,
+                    timeline_start_ms=position))
+            position = end
+        source_media = {"selections": bindings, "preserve_audio": bool(original), "aspect_ratio": command.aspect_ratio}
+        plan = CreationPlan(id=plan_id, workspace_id=actor.workspace_id, goal=command.name.strip(),
+            name=command.name.strip(), target_count=1, language="zh-CN", aspect_ratio=command.aspect_ratio,
+            duration_target_seconds=position / 1000,
+            duration_mode="approximate" if command.duration_range_seconds is not None else "exact",
+            duration_range_seconds=command.duration_range_seconds, lipsync_quality="high", lipsync_model_id=LATENTSYNC_16_MODEL_ID,
+            knowledge_references=[], source_references=[], selected_voice=None, pronunciation_references=[],
+            approved_asset_count=len({cut.asset_id for cut in command.cuts}), approved_clip_count=len(clips),
+            material_rule_summary="按委托目标和固定片段证据选用原片。",
+            model_snapshot=[], confirmation_points=[], blockers=[], preflight_fingerprint=fingerprint,
+            owner_user_id=reader, source_media=source_media,
+            selected_material_asset_ids=list(dict.fromkeys(cut.asset_id for cut in command.cuts)),
+            adoption={"kind": "delegated_system", "operator": "system", "member_id": reader,
+                      "version": fingerprint, "authorization_source": source})
+        task = CreationTask(task_id, actor.workspace_id, plan_id, plan.name, "source_video_edit",
+            stage="montage", stage_status="waiting_for_user", status="waiting_for_user",
+            recovery_point="montage", owner_user_id=reader)
+        audio = AudioTimeline(tracks=[TimelineAudioTrack(id="audio-original", name="原声", role="original",
+            clips=original)] if original else [])
+        montage = CreationTaskMontagePlan(id=montage_id, workspace_id=actor.workspace_id, task_id=task_id,
+            script_id=None, script_title="", status="ready", cues=[], clips=clips,
+            duration_seconds=position / 1000, low_confidence_clip_count=0, aspect_ratio=command.aspect_ratio,
+            audio_timeline=with_resource_audio_tracks(audio))
+        with self.repository._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            previous = self._receipt(conn, request_id, actor)
+            if previous is not None:
+                return replay(previous)
+            write_guard(conn)
+            self._member(conn, actor)
+            for binding in bindings:
+                resolve_evidence_source(self.repository, actor.workspace_id, reader, binding, connection=conn)
+            return self._publish(conn, plan, task, montage, version_id,
+                event_id=event_id, request_id=request_id, inputs=inputs, source=source)

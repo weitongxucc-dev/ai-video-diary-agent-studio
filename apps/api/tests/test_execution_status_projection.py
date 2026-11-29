@@ -77,10 +77,11 @@ def test_duration_consistency_marks_explicit_target_adjustment():
     (30.5, "aligned"),
     (31.1, "mismatch"),
 ])
-def test_duration_consistency_uses_agreed_range(seconds, status):
+@pytest.mark.parametrize("source_media", [None, {"selections": []}])
+def test_duration_consistency_uses_agreed_range(seconds, status, source_media):
     task = SimpleNamespace(workspace_id="local", id="task", current_timeline_version_id="timeline")
     plan = SimpleNamespace(
-        duration_target_seconds=30, duration_mode="approximate", duration_range_seconds=(29, 31), source_media=None,
+        duration_target_seconds=30, duration_mode="approximate", duration_range_seconds=(29, 31), source_media=source_media,
     )
     version = SimpleNamespace(id="timeline", snapshot={"montage": {"duration_seconds": seconds}})
     repository = SimpleNamespace(

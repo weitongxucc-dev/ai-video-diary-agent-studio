@@ -42,7 +42,7 @@ export function registerMaterialReads(pi: ToolRegistrar, {request, boundSelectio
   pi.registerTool({
     name: "search_material_library",
     label: "检索可见素材",
-    description: "按文字在当前成员可见库检索素材候选，包括尚未分析的素材；由服务端在分页前检索文件名、标签及已有文字证据。只返回少量文件与状态摘要及真实匹配总数，不表示已适合成片，不自动选择或修改。",
+    description: "按短关键词查找已登记文件和分析进度，包括尚未分析的素材。服务端在分页前检索文件名、标签及已有文字，只返回文件与状态摘要。用户委托按片段证据从库中自主选片时，使用find_evidence_cuts直接回读少量已分析区间。",
     parameters: { type: "object", additionalProperties: false, properties: {
       query: { type: "string", minLength: 1, maxLength: 120 },
       offset: { type: "integer", minimum: 0 }, limit: { type: "integer", minimum: 1, maximum: 8 },
@@ -55,7 +55,7 @@ export function registerMaterialReads(pi: ToolRegistrar, {request, boundSelectio
         total_count: page.total_count, total_count_scope: "服务端可见文件匹配总数，含不使用条目；不是可用候选数量",
         excluded_count_on_page: page.assets.filter(asset => asset.use_state === "excluded").length,
         offset: page.offset, limit: page.limit, has_more: page.has_more,
-        source: "当前成员可见素材库文字检索，已剔除本页不使用内容", instruction: "返回的是文件候选，不是用途结论；零匹配不等于空库，空库须通过库状态核实。不使用条目不外发内容，总计不能当可用候选数量。其他使用限制仍保持，不能因检索命中自动选片；需要阅读内容或修改时请用户明确选择对象。" });
+        source: "当前成员可见素材库文字检索，已剔除本页不使用内容", instruction: "返回文件候选，零匹配只说明此次文件搜索没有命中。自主选片请用find_evidence_cuts按实际片段核对内容和用途；改素材标签仍须用户明确选中对象。" });
     },
   });
   pi.registerTool({

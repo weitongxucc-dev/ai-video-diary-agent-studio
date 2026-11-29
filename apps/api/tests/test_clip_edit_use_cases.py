@@ -310,7 +310,9 @@ def test_split_does_not_include_distant_stable_sources_due_to_ordinal_shift():
     clips=[MontageClip(name,name,'asset',name,'workspace://source.mp4',start,end,start,end,1,[],False)
         for name,start,end in [('A',0,2),('B',2,4),('distant',4,6)]]
     plan=CreationTaskMontagePlan('plan','local','task','script','scope','ready',[],clips,6,0)
-    split=split_clip_picture(plan,'A',1)
+    def unexpected_source_read(*args):
+        pytest.fail("An ordinary scripted split should not read evidence adoptions")
+    split=split_clip_picture(plan,'A',1,resolve_source=unexpected_source_read)
     assert affected_source_clip_ids(plan,split)==('A','B')
     assert split.clips[-1]==plan.clips[-1]
     moved=reorder_picture(plan,['B','A','distant'])

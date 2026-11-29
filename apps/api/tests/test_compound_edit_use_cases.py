@@ -191,6 +191,7 @@ def test_injected_wrong_empty_source_scope_cannot_adopt_actual_picture_change(li
     from fastapi.testclient import TestClient
 
     repo, task, plan, track, identity, verifier = linked_state
+    stored_clips = repo.get_creation_task_montage_plan("local", "task")["clips"]
     client = TestClient(main.app)
     ready = client.post("/api/creation-tasks/task/edits/preview?draft=true", json={
         "raw_command": "当前镜头亮一点，同时配音小一点", "context_stage": "montage",
@@ -210,4 +211,4 @@ def test_injected_wrong_empty_source_scope_cannot_adopt_actual_picture_change(li
     assert repo.task_records.get_creation_task("local", "task").current_timeline_version_id == "linked-base"
     assert repo.edit_records.get_edit_proposal("local", bad_proposal.id).status == "proposed"
     assert repo.edit_records.list_edit_operations("local", "task") == []
-    assert repo.get_creation_task_montage_plan("local", "task")["clips"] == [asdict(clip) for clip in plan.clips]
+    assert repo.get_creation_task_montage_plan("local", "task")["clips"] == stored_clips

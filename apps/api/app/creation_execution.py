@@ -638,27 +638,44 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
             or not math.isfinite(montage.duration_seconds) or montage.duration_seconds <= 0):
         raise ValueError("当前故事板尚未确认或与文案不一致")
     presenter = bool(montage.presenter_share_target or any(clip.person_render_id for clip in montage.clips))
-    manual_source = None
+    manual_source, evidence_sources = None, ()
     if source_mode:
         if presenter or montage.cues or montage.narration_audio_path is not None or montage.audio_timeline is None:
             raise ValueError("原片任务的故事板或原声音轨契约不一致")
-        source_input = creation_plan.source_media
-        source_asset = repository.get_asset(task.workspace_id, source_input["asset_id"], connection=conn)
-        if source_asset.updated_at.isoformat() != source_input["asset_updated_at"]:
-            raise ValueError("采用的源视频修订已变化，请重新核对素材")
         from app.source_policy import knowledge_item_readable
         from app.materials.contracts import material_usage_eligibility
-        from app.creation.source_task_use_case import resolve_adopted_manual_source
-        manual_source = resolve_adopted_manual_source(repository, task, creation_plan, actor, connection=conn)
-        if not isinstance(actor, CreationExecutionActor) or not knowledge_item_readable(
-            user_id=actor.user_id or actor.member_id, local_diagnostic=False,
-            visibility=source_asset.visibility, owner_user_id=source_asset.owner_user_id
-        ) or (manual_source is None and not material_usage_eligibility(source_asset, purpose="manual").eligible):
-            raise PermissionError("采用的源视频已不可用于当前成员的制作")
-        source_path = repository.resolve_workspace_media_reference(
-            task.workspace_id, source_input["source_ref"], require_registered=True, connection=conn)
-        if repository.material_source_files.material_copy_revision(source_path.stat()) != source_input["file_signature"]:
-            raise ValueError("采用的源视频文件已变化，请重新核对素材")
+        from app.creation.source_task_use_case import (
+            evidence_window_for_clip, resolve_adopted_manual_source, resolve_evidence_source,
+        )
+        if not isinstance(actor, CreationExecutionActor):
+            raise PermissionError("采用的源视频需要当前制作成员")
+        source_input = creation_plan.source_media
+        reader = actor.user_id or actor.member_id
+        if "selections" in source_input:
+            evidence_sources = source_input["selections"]
+            evidence_paths = {binding["source_ref"]: resolve_evidence_source(repository, task.workspace_id, reader,
+                binding, connection=conn)[3] for binding in evidence_sources}
+            for track in montage.audio_timeline.tracks:
+                for clip in track.clips:
+                    if clip.source_ref in evidence_paths and not any(
+                            clip.source_ref == binding["source_ref"] and binding["preserve_audio"]
+                            and binding["source_start_seconds"] <= clip.source_start_ms / 1000
+                            < clip.source_end_ms / 1000 <= binding["source_end_seconds"]
+                            for binding in evidence_sources):
+                        raise PermissionError("音轨超出已采用的原声区间")
+        else:
+            source_asset = repository.get_asset(task.workspace_id, source_input["asset_id"], connection=conn)
+            if source_asset.updated_at.isoformat() != source_input["asset_updated_at"]:
+                raise ValueError("采用的源视频修订已变化，请重新核对素材")
+            manual_source = resolve_adopted_manual_source(repository, task, creation_plan, actor, connection=conn)
+            if not knowledge_item_readable(user_id=reader, local_diagnostic=False,
+                    visibility=source_asset.visibility, owner_user_id=source_asset.owner_user_id
+            ) or (manual_source is None and not material_usage_eligibility(source_asset, purpose="manual").eligible):
+                raise PermissionError("采用的源视频已不可用于当前成员的制作")
+            source_path = repository.resolve_workspace_media_reference(
+                task.workspace_id, source_input["source_ref"], require_registered=True, connection=conn)
+            if repository.material_source_files.material_copy_revision(source_path.stat()) != source_input["file_signature"]:
+                raise ValueError("采用的源视频文件已变化，请重新核对素材")
     person_inputs = {}
     if presenter:
         if presenter_limits is None or resolve_presenter_output is None:
@@ -756,6 +773,11 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
                     or clip.source_end_seconds > render.duration_seconds + .001):
                 raise ValueError("人物镜头版本、授权或输出已失效")
             source = resolve_presenter_output(render)
+        elif evidence_sources:
+            binding = evidence_window_for_clip(evidence_sources, clip)
+            if binding is None:
+                raise PermissionError("无法唯一核实镜头采用的证据区间，或镜头已超出该区间")
+            source = evidence_paths[binding["source_ref"]]
         else:
             source = manual_source.video(clip) if manual_source is not None else None
             if source is None:

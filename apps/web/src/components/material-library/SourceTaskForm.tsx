@@ -81,7 +81,7 @@ export function SourceTaskForm({ asset, onCreated }: { asset: MaterialAsset; onC
       const receipt = query ? await getSourceTaskRequest(input.request_id) : await createSourceTask(input);
       if (scope.current !== key || operation.current !== token) return;
       const source = receipt.source_media;
-      if (receipt.request_id !== input.request_id || source.asset_id !== input.asset_id
+      if (receipt.request_id !== input.request_id || "selections" in source || source.asset_id !== input.asset_id
         || source.source_start_seconds !== input.source_start_seconds || source.source_end_seconds !== input.source_end_seconds
         || source.aspect_ratio !== input.aspect_ratio || source.preserve_audio !== input.preserve_audio) {
         throw new Error("返回结果与原片范围或制作要求不一致，请继续核对原创建结果。");
