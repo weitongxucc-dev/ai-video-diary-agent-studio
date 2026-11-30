@@ -15,6 +15,7 @@ import {registerVisualTemplateTools} from './visual-template-tools.ts';
 import {registerMaterialCandidates} from './material-candidates.ts';
 import {registerCreationPlans} from './creation-plans.ts';
 import {registerSourceTasks} from './source-tasks.ts';
+import {createEvidenceCutReader} from '../materials/evidence-cuts.ts';
 import {registerTaskReads} from './task-reads.ts';
 import {registerObservationTools} from './observation-tools.ts';
 import {registerPreviewJobReader} from './preview-job-reader.ts';
@@ -104,13 +105,15 @@ export function createDiaryTools(environment: Record<string, string | undefined>
       typedRequestId, getScriptToolCapabilities, getDeclaredCapabilities: () => declarations.initialScriptToolCapabilities, readMediaScriptToolCapabilities, markPreview});
     registerEditControls(pi, {request, taskId, selectedTaskVersion, isTaskRead, verifyTaskVersion, readActionSource,
       hasPreview, markPreview, hasCreationAction, hasEditControlWrite, markEditControlWrite, releaseNotSubmittedEditControl, markTaskRead, typedRequestId});
+    const evidenceCuts = createEvidenceCutReader(request, readActionSource);
     registerWorkspaceTools(pi, {request, taskId, stage, selectedRefs, selectedProfile, selectedKnowledge,
-      isTaskRead, verifyTaskVersion, getEditCapabilities, readMaterialSelection, readActionSource});
+      isTaskRead, verifyTaskVersion, getEditCapabilities, readMaterialSelection, readActionSource,
+      searchCutsForInput: !taskId && !stage && readActionSource().turnId ? evidenceCuts.forCurrentInput : undefined});
     registerVisualTemplateTools(pi,{request,readActionSource,typedRequestId});
     preferences.register(pi);
     registerMaterialCandidates(pi, {request});
     registerCreationPlans(pi, {request, readActionSource, hasPreview, markPreview});
-    registerSourceTasks(pi, {request, readActionSource, taskId, hasPreview, markPreview});
+    registerSourceTasks(pi, {request, readActionSource, evidenceCuts, taskId, hasPreview, markPreview});
     registerTaskReads(pi, {request, taskId, readCurrentTaskFacts, readTaskEditCapabilities, markTaskRead, verifyTaskVersion});
     if (taskId) {
       registerDirectEdit(pi,{request,taskId,selectedTaskVersion,isTaskRead,readActionSource,typedRequestId,

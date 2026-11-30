@@ -39,8 +39,8 @@ _turn_stop_events = _turn_control.stop_events
 def request_stop_turn(turn_id: str) -> bool:
     return _turn_control.request_stop(turn_id)
 
-def register_turn_control(turn_id: str) -> None:
-    _turn_control.register(turn_id)
+def register_turn_control(turn_id: str):
+    return _turn_control.register(turn_id)
 
 def forget_turn_control(turn_id: str) -> None:
     _turn_control.forget(turn_id)
@@ -165,6 +165,7 @@ def run_plan_turn(
     selected_references: list[dict] | None = None,
     input_handler=None,
     material_selection: dict | None = None,
+    home_evidence_continuation: bool = False,
 ) -> tuple[str, dict | None]:
     materials = [item["selection"] for item in (selected_references or []) if item["kind"] == "material"]
     selection = materials[0] if len(materials) == 1 else material_selection if not materials else None
@@ -183,6 +184,8 @@ def run_plan_turn(
         preview_kind="plan_preview", session_key=f"conversation:{conversation_id}", turn_id=turn_id, profile_reference=profile_reference, knowledge_reference=knowledge_reference,
         creation_request=creation_request, material_selection=_material_tool_selection(selection),
         keep_turn_control=keep_turn_control, selected_references=selected_references, input_handler=input_handler,
+        continuation_policy=({"kind": "home_evidence_source_task", "maxTurns": 1}
+                             if home_evidence_continuation and not materials and selection is None else None),
     )
 
 
@@ -236,6 +239,7 @@ def _run_turn(
     keep_turn_control: bool = False,
     turn_id: str | None = None,
     continuation_context: dict[str, object] | None = None,
+    continuation_policy: dict[str, object] | None = None,
     selected_references: list[dict] | None = None,
     input_handler=None,
     business_handler=None, native_handler=None, source_binding=None,
@@ -259,4 +263,5 @@ def _run_turn(
         session_key=session_key, on_event=on_event, material_selection=material_selection,
         profile_reference=profile_reference, knowledge_reference=knowledge_reference, task_version=task_version,
         creation_request=creation_request, keep_turn_control=keep_turn_control, turn_id=turn_id,
-        continuation_context=continuation_context, selected_references=selected_references, input_handler=input_handler,business_handler=business_handler,native_handler=native_handler,source_binding=source_binding)
+        continuation_context=continuation_context, continuation_policy=continuation_policy,
+        selected_references=selected_references, input_handler=input_handler,business_handler=business_handler,native_handler=native_handler,source_binding=source_binding)

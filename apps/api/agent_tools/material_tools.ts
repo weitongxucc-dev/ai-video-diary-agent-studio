@@ -8,7 +8,7 @@ export type {MaterialSelection, MaterialAsset, MaterialToolsContext} from './mat
 
 export function registerMaterialTools(pi: ToolRegistrar, context: MaterialToolsContext): void {
   const {scopeLabel, boundSelection, selectedObject, verifyVersion, projection, advanceVersion} = createMaterialSelection(context.selection);
-  const {request} = context;
-  registerMaterialReads(pi, {request, boundSelection, selectedObject, verifyVersion, projection});
+  const {request, searchCutsForInput} = context;
+  registerMaterialReads(pi, {request, searchCutsForInput, boundSelection, selectedObject, verifyVersion, projection});
   registerMaterialTagCommands(pi, {request, scopeLabel, boundSelection, selectedObject, verifyVersion, projection, advanceVersion});
 }

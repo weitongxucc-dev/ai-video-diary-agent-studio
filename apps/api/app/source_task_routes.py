@@ -8,7 +8,7 @@ from typing import Literal
 
 from app.creation.source_task_use_case import (
     EvidenceCut, EvidenceSourceTaskCommand, SourceRevisionRecoveryCommand, SourceTaskCommand,
-    SourceTaskConflict, SourceTaskIdentityUnavailable,
+    SourceTaskConflict, SourceTaskDeliveryIntent, SourceTaskIdentityUnavailable,
 )
 from app.creation.request_workflow_use_case import CreationRequestWorkflowRejected
 
@@ -23,6 +23,7 @@ class SourceTaskRequest(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     aspect_ratio: Literal["9:16", "16:9", "1:1"]
     preserve_audio: bool = Field(strict=True)
+    delivery_intent: SourceTaskDeliveryIntent | None = None
 
 
 class EvidenceCutRequest(BaseModel):
@@ -35,6 +36,7 @@ class EvidenceCutRequest(BaseModel):
     end_ms: int = Field(gt=0, strict=True)
     preserve_audio: bool = Field(strict=True)
     reason: str = Field(min_length=1, max_length=500)
+    minimum_end_ms: int | None = Field(default=None, gt=0, strict=True)
 
 
 class EvidenceSourceTaskRequest(BaseModel):
@@ -44,6 +46,7 @@ class EvidenceSourceTaskRequest(BaseModel):
     aspect_ratio: Literal["9:16", "16:9", "1:1"]
     cuts: list[EvidenceCutRequest] = Field(min_length=1, max_length=12)
     duration_range_seconds: tuple[float, float] | None = None
+    delivery_intent: SourceTaskDeliveryIntent | None = None
 
 
 class SourceRevisionRecoveryRequest(BaseModel):

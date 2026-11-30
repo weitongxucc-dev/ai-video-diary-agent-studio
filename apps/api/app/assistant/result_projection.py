@@ -5,6 +5,7 @@ from app.assistant.projection import PublicReasoningFilter, _business_event_line
 from app.assistant.business_failure import _safe_business_failure
 from app.assistant.catalogue import SCRIPT_WINDOW_TOOL_OPERATIONS
 from app.assistant.script_window_receipts import project_script_window_request, script_window_message
+from app.assistant.source_task_result import SOURCE_TASK_CREATE_TOOLS, source_task_failure_message
 from app.assistant.failures import AssistantUnavailable, _fail, _classify_output, FAILURE_UNKNOWN, FAILURE_TOOL_FAILED
 from app.assistant.trace import safe_runtime_trace_events, runtime_receipt_fields
 
@@ -184,6 +185,8 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
     settled = result["status"] == "settled"
     render_configuration_failed = False
     request_planning_failed = False
+    source_creation_failure = None
+    source_create_returned = False
     edit_control_result = None
     edit_control_failed = False
     action_tools = {
@@ -219,6 +222,13 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
             failure = _safe_business_failure(details.get("failure"))
             if failure.get("error") == "edit_scope_conflict" and failure.get("submission_effect") == "not_submitted":
                 scope_blocker = failure.get("reason")
+        if kind == "plan_preview" and event.get("toolName") in SOURCE_TASK_CREATE_TOOLS:
+            if event.get("isError"):
+                # A later refusal cannot settle an earlier write with a lost response.
+                if source_creation_failure is None or source_creation_failure.get("submission_effect") in {"not_submitted", "rejected"}:
+                    source_creation_failure = _safe_business_failure(details.get("failure"))
+            else:
+                source_create_returned = True
         if event.get('type') == 'tool_execution_end' and event.get('toolName') == 'read_task_observations':
             page = {} if event.get('isError') else (event.get('result') or {}).get('details') or {}
             observation_readbacks = {}  # A newer stale/currentness read supersedes older evidence.
@@ -436,6 +446,16 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
             raise _fail(FAILURE_TOOL_FAILED, explanation="本机渲染尚未完成配置，本轮未生成新成片；当前修改已保留。",
                         repair_action="查看本轮工具诊断中的资源标定原因，请设备管理员完成运行配置后再制作。")
         raise _fail(FAILURE_TOOL_FAILED)
+    if settled and source_creation_failure is not None and preview is None and material_write_result is None:
+        # Only the home owner can establish that a retry or lost response produced
+        # an adoption for this input. A successful tool return alone cannot do so.
+        failure = source_creation_failure
+        if source_create_returned:
+            failure = {key: value for key, value in failure.items() if key == "request_id"}
+        return source_task_failure_message(failure), {
+            "kind": "source_task_attempt", "failure": failure,
+            "input_id": (latest_input or {}).get("invocation_input_id"),
+        }
     if not settled or not answer:
         cause = _classify_output(output)
         if cause == FAILURE_UNKNOWN:

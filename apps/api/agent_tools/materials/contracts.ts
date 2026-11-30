@@ -1,3 +1,5 @@
+import type {EvidenceCutReader} from './evidence-cuts.ts';
+
 export type MaterialSelection = (
   | { scope: "asset"; assetId: string }
   | { scope: "segment"; assetId: string; segmentId: string }
@@ -36,4 +38,5 @@ export type MaterialPage = { assets: MaterialAsset[]; total_count: number; limit
 export type MaterialToolsContext = {
   selection: MaterialSelection | null;
   request: (path: string, init?: RequestInit) => Promise<unknown>;
+  searchCutsForInput?: EvidenceCutReader['forCurrentInput'];
 };

@@ -10,6 +10,7 @@ from functools import partial
 from uuid import UUID
 from pydantic import ValidationError
 from app.assistant.failures import AssistantUnavailable
+from app.assistant.adopted_source_delivery import adopted_source_delivery_action, continue_adopted_source
 from app.assistant.inputs import latest_consumed_input
 from app.creation.editing.edit_scope import clip_tail_blocker
 from app.assistant.turn_control import AssistantStopped
@@ -355,7 +356,7 @@ class TaskAssistantTurnUseCase:
         selection = TaskTurnSelection(stage, [ref for ref in context.get('selected_object_refs', [])
             if ref not in fresh['task_version'].get('removed_selected_refs', [])], context.get('playhead_ms'))
         stage, refs = (yield ResolveTurnScope(workspace_id, task, selection))
-        yield RegisterControl(turn_id)
+        stopped = (yield RegisterControl(turn_id))
         try:
             if (yield GoalShuttingDown()):
                 self._conversations_for().finish_turn(turn_id, 'failed', result={'reason': 'api_shutdown'})
@@ -375,10 +376,22 @@ class TaskAssistantTurnUseCase:
                     'conversation_id': goal['conversation_id'], 'turn_id': turn_id, 'goal_revision': str(goal.get('revision', 0)),
                     'input_id': goal.get('source_input_id'), 'input_turn_id': goal.get('source_input_turn_id'),
                     'task_version': fresh['task_version']}
+                delivery_action = None
+                if (goal.get('creation_adoption') or {}).get('kind') == 'source_task':
+                    delivery_action = adopted_source_delivery_action(
+                        business.production, self._conversations_for(), goal, claim['event'])
+                if delivery_action == "render_adopted":
+                    reply, preview = continue_adopted_source(business, binding, claim['event'], stopped)
+                    yield from self.finish_goal(business, claim, reply, preview)
+                    return
+                if delivery_action == "save_only" and claim['event'].get('phase') == 'creation':
+                    yield from self.finish_goal(business, claim, "选段已采用，可以在作品中继续编辑。", None)
+                    return
                 native_actor, _native_task, _native_scope = business.original(goal)
                 reply, preview = (yield RunGoalTask(goal, turn_id, message, stage, refs, context.get('playhead_ms'),
                     business, native_actor, binding, fresh['task_version'], fresh['facts'],
                     {'original_turn_id': goal['original_turn_id'], 'business_event': claim['event'],
+                     **({'source_delivery_intent': delivery_action} if delivery_action else {}),
                      'source_input_id': goal.get('source_input_id'), 'source_input_turn_id': goal.get('source_input_turn_id'),
                      'current_facts': fresh['facts'], 'round_count': goal['round_count'],
                      'goal_checkpoint': {key: goal[key] for key in ('target_snapshot', 'unfinished_steps', 'handled_event_ids')},

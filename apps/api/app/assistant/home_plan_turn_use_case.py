@@ -120,6 +120,7 @@ class HomePlanTurnUseCase:
     get_turn: Callable
     finish_turn: Callable
     find_request_by_key: Callable
+    fail_unadopted_source_turn: Callable
 
     def recover_request(self, turn: dict):
         workspace_id = yield ReadConversationOwner(turn["conversation_id"])
@@ -173,6 +174,17 @@ class HomePlanTurnUseCase:
             safe_message = yield SafeFailureText(str(exc))
             self.finish_turn(turn_id, "failed", result={"kind": "failure", "message": safe_message, **exc.runtime_receipt})
             raise HomePlanTurnRejected(503, str(exc)) from exc
+
+        if isinstance(preview, dict) and preview.get("kind") == "source_task_attempt":
+            failure_message = yield SafeFailureText(reply)
+            failure = preview["failure"]
+            status = 409 if failure.get("submission_effect") in {"not_submitted", "rejected"} else 503
+            result = {"kind": "failure", "message": failure_message, "status_code": status, **runtime_receipt,
+                      **{key: failure[key] for key in ("error", "submission_effect", "request_id") if key in failure}}
+            if self.fail_unadopted_source_turn(turn_id, preview["input_id"] or turn_id, result):
+                yield ForgetTurnControl()
+                raise HomePlanTurnRejected(status, failure_message)
+            reply, preview = "原片作品和时间线已保存，可在作品台查看。", None
 
         material_result = None
         if isinstance(preview, dict) and preview.get("kind") == "material_result":

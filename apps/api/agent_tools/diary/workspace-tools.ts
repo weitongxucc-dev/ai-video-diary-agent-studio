@@ -1,5 +1,5 @@
 import type {BusinessRequest, ToolRegistrar} from './contracts.ts';
-import {registerMaterialTools} from '../material_tools.ts';
+import {registerMaterialTools, type MaterialToolsContext} from '../material_tools.ts';
 import {registerMaterialEvidence} from '../materials/evidence.ts';
 import {fileURLToPath} from 'node:url';
 import {loadSkillManifests} from '../../agent_runtime/skills/manifest.mjs';
@@ -14,15 +14,16 @@ const safeVoiceReasons = new Set([
   "authorization_not_effective", "authorization_content_type_denied", "authorization_scope_denied",
 ]);
 
-export function registerWorkspaceTools(pi: ToolRegistrar, {request, taskId, stage, selectedRefs, selectedProfile, selectedKnowledge, isTaskRead, verifyTaskVersion, getEditCapabilities, readMaterialSelection, readActionSource}: {
+export function registerWorkspaceTools(pi: ToolRegistrar, {request, taskId, stage, selectedRefs, selectedProfile, selectedKnowledge, isTaskRead, verifyTaskVersion, getEditCapabilities, readMaterialSelection, readActionSource, searchCutsForInput}: {
   request: BusinessRequest; taskId: string | undefined; stage: string | undefined; selectedRefs: string[]; selectedProfile: any; selectedKnowledge: any; isTaskRead: () => boolean; verifyTaskVersion: (workspace: any) => void; getEditCapabilities: () => any; readMaterialSelection: () => any; readActionSource: () => {turnId?: string};
+  searchCutsForInput?: MaterialToolsContext['searchCutsForInput'];
 }) {
   const materialSelection = readMaterialSelection();
   registerCreationCandidates(pi, request, taskId);
   registerAudioResourceTools(pi, {request, taskId, readActionSource});
   registerMaterialEvidence(pi, request);
   registerMaterialTools(pi, {
-    selection: materialSelection,
+    selection: materialSelection, searchCutsForInput,
     request: async (path, init) => {
       if (taskId && materialSelection) {
         const current = await request(`/api/creation-tasks/${encodeURIComponent(taskId)}`);

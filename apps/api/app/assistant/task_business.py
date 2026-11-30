@@ -7,6 +7,7 @@ import time
 import hashlib
 
 from app.creation.editing.metadata_use_case import EditPreviewRejected
+from app.assistant.adopted_source_delivery import adopted_source_delivery_receipt
 from app.assistant.task_business_errors import TaskBusinessRejected, TaskOperationRejected, TaskInvocation
 from app.assistant.knowledge_reference import KnowledgeReferenceUnavailable
 from app.assistant.script_generation_policy import SCRIPT_GENERATION_OPERATIONS, is_script_generation
@@ -418,9 +419,15 @@ class TaskBusiness:
             return self.finish(claim, reply, quality_continuation=preview, runtime_receipt=runtime_receipt)
         if isinstance(preview, dict) and preview.get('kind') == 'media_job':
             return self.finish(claim, reply, reported_media=preview['media_job'], runtime_receipt=runtime_receipt)
+        if isinstance(preview, dict) and preview.get('kind') == 'adopted_source_delivery':
+            event = claim['event']
+            if event.get('phase') != 'execution' or event.get('job_id') != preview['job_id']:
+                raise TaskBusinessRejected('成片回读必须属于原制作结果', kind='conflict')
+            return self.finish(claim, reply, original_execution_id=event['job_id'], runtime_receipt=runtime_receipt)
         return self.finish(claim, reply, runtime_receipt=runtime_receipt)
 
-    def finish(self, claim, reply, *, script_window_request=None, quality_continuation=None, reported_media=None, runtime_receipt=None):
+    def finish(self, claim, reply, *, script_window_request=None, quality_continuation=None, reported_media=None,
+               original_execution_id=None, runtime_receipt=None):
         """Project real host receipts; a model's proposed result is never adopted here."""
         goal=self.conversations.get_task_goal(claim['turn_id'])
         if (goal is None or goal['current_turn_id']!=claim['turn_id'] or goal['status']!='running'
@@ -472,6 +479,8 @@ class TaskBusiness:
             response.update(execution_status=actual,execution_action=located[-1].payload['source']['action'])
             proofs.append({'kind':'execution_status','id':located[-1].job_id,
                 **({'input_id':goal['source_input_id']} if goal.get('source_input_id') else {})})
+        elif original_execution_id is not None:
+            response['execution_status'] = self.read_execution(goal, actor, job_id=original_execution_id)
         drafts=[event for event in events if event.event_type=='assistant_script_saved'
             and event.payload['source']['turn_id']==claim['turn_id']
             and event.payload['source'].get('input_id')==goal.get('source_input_id')]
@@ -896,6 +905,14 @@ class TaskBusiness:
                 raise TaskBusinessRejected('当前可停止作业不是原目标绑定的作业')
             runtime=self.runtime()
             return self.execution.cancel(ws,task_id,actor,runtime,verify_media=False,write_guard=guard)
+        source_receipt = adopted_source_delivery_receipt(self.production, self.conversations, goal)
+        if source_receipt is not None:
+            delivery_intent = source_receipt['delivery_intent']
+            if delivery_intent == 'save_only':
+                raise TaskBusinessRejected('原委托要求先保留作品，未提交出片。', kind='conflict')
+            if (delivery_intent == 'pending_edits'
+                    and task.current_timeline_version_id == source_receipt['timeline_version_id']):
+                raise TaskBusinessRejected('原委托还有内容修改，须等修改实际保存后再出片。', kind='conflict')
         runtime=self.runtime()
         if args.get('assistant_turn_id') not in {None,goal.get('current_turn_id')}:
             raise ValueError('制作请求不能绑定其他助手回合')

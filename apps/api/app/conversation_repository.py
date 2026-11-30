@@ -2362,6 +2362,18 @@ class ConversationRepository:
                 committed.append(adoption)
         return committed
 
+    def fail_unadopted_source_turn(self, turn_id, input_id, result):
+        """Serialize this terminal failure with the source owner's guarded adoption."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            request_id = result.get("request_id")
+            if any((item["source"]["input_id"] or turn_id) == input_id
+                   and (request_id is None or item["request_id"] == request_id)
+                   for item in self._committed_source_task_inputs(conn, turn_id)):
+                return False
+            self.finish_turn(turn_id, "failed", result["message"], result, connection=conn)
+            return True
+
     def _preserve_committed_source_input(self, conn, turn_id):
         committed = self._committed_source_task_inputs(conn, turn_id)
         if not committed:

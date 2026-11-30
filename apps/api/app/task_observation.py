@@ -15,6 +15,8 @@ from tempfile import TemporaryDirectory
 
 from PIL import Image, ImageStat
 
+from app.creation.duration_requirement import stream_duration_seconds
+
 MAX_SAMPLES = 3
 MAX_SAMPLE_EDGE = 1280
 MAX_OBSERVATION_BYTES = 64 * 1024
@@ -69,7 +71,8 @@ def observe_output(path: Path, *, sample_times: list[float], temporary_root: Pat
             frames.append((frame_path, 0.0))
         elif path.suffix.lower() == ".mp4":
             probe = run_command(["ffprobe", "-v", "error", "-show_entries",
-                "format=duration:stream=codec_type,codec_name,width,height,duration,avg_frame_rate", "-of", "json", str(path)])
+                "format=duration:stream=codec_type,codec_name,width,height,duration,duration_ts,time_base,avg_frame_rate",
+                "-of", "json", str(path)])
             probe = json.loads(probe.stdout)
             streams = probe.get("streams", [])
             videos = [item for item in streams if item.get("codec_type") == "video"]
@@ -78,11 +81,13 @@ def observe_output(path: Path, *, sample_times: list[float], temporary_root: Pat
             video, = videos
             if (int(video["width"]), int(video["height"])) != expected_size:
                 raise ValueError("实际视频尺寸与登记输出不一致")
-            duration = float(video.get("duration") or probe.get("format", {}).get("duration", 0))
+            video_duration = stream_duration_seconds(video)
+            duration = video_duration if video_duration is not None else float(probe.get("format", {}).get("duration", 0))
             if not math.isfinite(duration) or duration <= 0:
                 raise ValueError("实际视频时长不可验证")
             metadata = {"width": int(video["width"]), "height": int(video["height"]),
-                        "duration_seconds": duration, "video_codec": video["codec_name"],
+                        "duration_seconds": duration, "video_duration_seconds": video_duration,
+                        "video_codec": video["codec_name"],
                         "video_frame_rate": video.get("avg_frame_rate"),
                         "audio_stream_count": sum(item.get("codec_type") == "audio" for item in streams)}
             times = sample_times or [round(duration * fraction, 6) for fraction in (.15, .5, .85)]
