@@ -663,15 +663,52 @@ test('conversation turn preserves fixed draft/reference and task bindings withou
   assert.equal(result.json.request_locator,`/api/assistant/conversations/${c}/requests/${REQUEST}`);
 });
 
-test('conversation lost response never resubmits or substitutes latest turn and exposes exact receipt locator',async t=>{
+test('conversation lost response queries the original UUID once and stays unknown when no receipt exists',async t=>{
   const c='4d2caf71-fda5-4ab7-a382-541a1b7ef688';
-  const f=await fixture(t,(_call,res)=>res.destroy());
+  const locator=`/api/assistant/conversations/${c}/requests/${REQUEST}`;
+  const f=await fixture(t,(call,res)=>call.method==='POST' ? res.destroy() : absent(res));
   const file=join(f.directory,'turn.json');
   await writeFile(file,JSON.stringify({message:'制作一条介绍片',expected_draft_version:1,expected_reference_version:0}));
   const result=await f.cli('conversation','turn',c,'--request-id',REQUEST,'--file',file);
-  assert.equal(result.code,4); assert.equal(f.calls.length,1);
+  assert.equal(result.code,4); assert.equal(f.calls.length,2);
   assert.equal(result.json.client_request_id,REQUEST);
-  assert.equal(result.json.request_locator,`/api/assistant/conversations/${c}/requests/${REQUEST}`);
+  assert.equal(result.json.request_locator,locator);
+  assert.equal(result.json.query_state,'not_recorded');
+  assert.deepEqual(f.calls.map(call=>[call.method,call.url]),[['POST','/api/assistant/plan/turn'],['GET',locator]]);
+});
+
+test('conversation lost response recovers the original completed turn without a second POST',async t=>{
+  const c='4d2caf71-fda5-4ab7-a382-541a1b7ef688';
+  const locator=`/api/assistant/conversations/${c}/requests/${REQUEST}`;
+  const receipt={client_request_id:REQUEST,conversation_id:c,user_message:'制作一条介绍片',
+    request_context:{kind:'home'},expected_draft_version:1,expected_reference_version:0,
+    outcome:'consumed',turn_id:'turn_original',turn_status:'completed'};
+  const f=await fixture(t,(call,res)=>call.method==='POST' ? res.destroy() : send(res,200,receipt));
+  const file=join(f.directory,'turn.json');
+  await writeFile(file,JSON.stringify({message:receipt.user_message,expected_draft_version:1,expected_reference_version:0}));
+  const result=await f.cli('conversation','turn',c,'--request-id',REQUEST,'--file',file);
+  assert.equal(result.code,0,result.output);
+  assert.equal(result.json.recovered,true);
+  assert.equal(result.json.data.turn_id,'turn_original');
+  assert.deepEqual(f.calls.map(call=>[call.method,call.url]),[['POST','/api/assistant/plan/turn'],['GET',locator]]);
+});
+
+test('conversation request maps only the original receipt status to done, pending or unknown',async t=>{
+  const c='4d2caf71-fda5-4ab7-a382-541a1b7ef688';
+  let turnStatus='completed';
+  const locator=`/api/assistant/conversations/${c}/requests/${REQUEST}`;
+  const f=await fixture(t,(_call,res)=>send(res,200,{client_request_id:REQUEST,conversation_id:c,
+    user_message:'原请求',request_context:{kind:'home'},expected_draft_version:1,
+    expected_reference_version:0,outcome:'consumed',turn_id:'turn_original',turn_status:turnStatus}));
+  const done=await f.cli('conversation','request',c,REQUEST);
+  assert.equal(done.code,0); assert.equal(done.json.data.turn_status,'completed');
+  turnStatus='running';
+  const pending=await f.cli('conversation','request',c,REQUEST);
+  assert.equal(pending.code,3); assert.equal(pending.json.state,'pending');
+  turnStatus=null;
+  const unknown=await f.cli('conversation','request',c,REQUEST);
+  assert.equal(unknown.code,4); assert.equal(unknown.json.state,'unknown');
+  assert.ok(f.calls.every(call=>call.method==='GET'&&call.url===locator));
 });
 
 test('conversation draft conflict and forged identity are not repaired by overwriting',async t=>{

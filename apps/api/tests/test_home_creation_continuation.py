@@ -1,5 +1,9 @@
 from app.assistant.task_turn_routes import TaskTurnHTTPAdapter
 from app.assistant.task_business_adapter import TaskBusinessAdapter
+from app.assistant.home_plan_turn_use_case import (
+    BuildStoppedResponse, ForgetTurnControl, HomePlanTurnUseCase, ReadConversationOwner,
+    ReadCurrentReader, RenderedResponse, RunPlanning, SerializeStoppedResponse,
+)
 import copy
 from dataclasses import replace
 from types import SimpleNamespace
@@ -207,6 +211,56 @@ def test_home_saved_request_planning_keeps_save_only_and_second_unavailable(clie
         assert replay.model_dump(mode="json") == response.model_dump(mode="json")
         assert len(calls) == (1 if mode == "save_only" else 2)
     assert c.repository.task_records.list_creation_tasks("request-test") == []
+
+
+def test_interrupted_follow_up_keeps_original_creation_request_read_key():
+    calls = []
+    turn = {
+        "id": "turn-original",
+        "conversation_id": "conversation-original",
+        "events": [{"type": "assistant_input", "input_id": "follow-up",
+                    "status": "interrupted", "message": "停止后的追加要求"}],
+    }
+    case = HomePlanTurnUseCase(
+        get_turn=lambda turn_id: turn if turn_id == turn["id"] else None,
+        finish_turn=lambda *_args, **_kwargs: None,
+        find_request_by_key=lambda workspace_id, request_key, *, viewer_user_id: calls.append(
+            (workspace_id, request_key, viewer_user_id)) or {"id": "request-original"},
+        fail_unadopted_source_turn=lambda *_args, **_kwargs: False,
+    )
+    recovery = case.recover_request(turn)
+    assert isinstance(next(recovery), ReadConversationOwner)
+    assert isinstance(recovery.send("workspace-original"), ReadCurrentReader)
+    with pytest.raises(StopIteration) as completed:
+        recovery.send("member-original")
+    assert completed.value.value == {"id": "request-original"}
+    assert calls == [("workspace-original", "turn-original", "member-original")]
+
+
+def test_home_stop_persists_stopped_response_without_creation_success():
+    from app.assistant.turn_control import AssistantStopped
+
+    finished = []
+    turn = {"id": "turn-stopped", "conversation_id": "conversation-stopped",
+            "assistant_text": "已经读到一部分。", "events": []}
+    case = HomePlanTurnUseCase(
+        get_turn=lambda turn_id: turn if turn_id == turn["id"] else None,
+        finish_turn=lambda *args, **kwargs: finished.append((args, kwargs)),
+        find_request_by_key=lambda *_args, **_kwargs: None,
+        fail_unadopted_source_turn=lambda *_args, **_kwargs: False,
+    )
+    workflow = case.execute(turn["id"], "制作一条介绍片")
+    assert isinstance(next(workflow), RunPlanning)
+    stage = workflow.throw(AssistantStopped("用户停止"))
+    assert isinstance(stage, BuildStoppedResponse)
+    assert isinstance(workflow.send(SimpleNamespace()), ForgetTurnControl)
+    assert isinstance(workflow.send(None), SerializeStoppedResponse)
+    with pytest.raises(StopIteration) as completed:
+        workflow.send(RenderedResponse(object(), {"reply": "已停止", "creation_request": None}))
+    assert completed.value.value.completed is False
+    assert finished and finished[0][0][1] == "stopped"
+    assert finished[0][1]["result"]["kind"] == "conversation"
+    assert finished[0][1]["result"]["creation_request_id"] is None
 
 def test_first_task_round_uses_existing_runner_and_trusted_task_source(client_state, monkeypatch):
     c = client_state
