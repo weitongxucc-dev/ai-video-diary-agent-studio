@@ -13,10 +13,11 @@ import pytest
 
 from app.creation.source_task_use_case import (
     SourceTaskCommand, SourceTaskConflict, SourceTaskIdentityUnavailable, SourceTaskUseCase,
+    resolve_evidence_source,
 )
 from app.creation_execution import CreationExecutionActor
 from app.local_members import LocalMemberService
-from app.materials.contracts import MaterialAsset
+from app.materials.contracts import MaterialAsset, MaterialSegment
 from app.montage import creation_task_montage_plan_from_payload
 from app.production import ProductionRepository
 
@@ -124,8 +125,11 @@ def test_source_adoption_obeys_actual_asset_permissions_and_manual_eligibility(s
         asset.user_description = "new source revision"
     changed = case.repo._save_asset(asset)
     command = case.command if change == "version" else replace(case.command, expected_asset_updated_at=changed.updated_at)
-    with pytest.raises(PermissionError if change == "private" else SourceTaskConflict):
+    with pytest.raises(PermissionError if change == "private" else SourceTaskConflict) as error:
         case.use_case.create(command, case.actor)
+    assert "下一步" in str(error.value)
+    if change == "private":
+        assert "改用当前成员可读取的素材" in str(error.value)
     assert not any(counts(case.repo).values())
 
 
@@ -259,3 +263,21 @@ def test_explicit_source_selection_keeps_manual_not_automatic_use_scope(source_c
     receipt = case.use_case.create(replace(case.command, expected_asset_updated_at=asset.updated_at), case.actor)
     assert receipt["source_media"]["asset_id"] == asset.id
     assert case.repo.get_asset("local", asset.id).use_state == "not_for_automation"
+
+
+@pytest.mark.parametrize("use_state", ["excluded", "reference_only", "not_for_automation"])
+def test_evidence_adoption_exposes_replacement_action_for_restricted_candidates(source_case, use_state):
+    case = source_case
+    asset = case.repo._save_asset(replace(case.asset, use_state=use_state,
+        segments=[MaterialSegment("evidence", case.asset.id, 1, 3, description="可回查片段")]))
+    binding = {
+        "asset_id": asset.id, "asset_updated_at": asset.updated_at.isoformat(),
+        "segment_id": "evidence", "segment_version": 1,
+        "source_start_seconds": 1, "source_end_seconds": 2,
+        "preserve_audio": False, "source_ref": case.reference,
+    }
+    with case.repo._connect() as conn, pytest.raises(SourceTaskConflict) as error:
+        resolve_evidence_source(case.repo, "local", case.actor.member_id, binding, connection=conn)
+    message = str(error.value)
+    assert "当前用途不符合素材的使用限制" in message
+    assert "选择符合用途的素材" in message
