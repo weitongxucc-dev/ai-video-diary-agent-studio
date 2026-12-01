@@ -21,7 +21,7 @@ function linkPackage(parentNodeModules, packageName, packagePath) {
   fs.symlinkSync(path.relative(path.dirname(link), packagePath), link, 'dir');
 }
 
-function fixture(root, { omit } = {}) {
+function fixture(root, { omit, linkedNextOutput = false } = {}) {
   const standaloneRoot = path.join(root, 'standalone');
   const sourceWeb = path.join(standaloneRoot, 'apps', 'web');
   const tracedNodeModules = path.join(sourceWeb, 'node_modules');
@@ -40,6 +40,15 @@ function fixture(root, { omit } = {}) {
   }));
   fs.writeFileSync(path.join(webBuild, 'static', 'chunk.js'), 'static');
   fs.writeFileSync(path.join(webPublic, 'asset.svg'), '<svg/>');
+
+  if (linkedNextOutput) {
+    fs.rmSync(path.join(sourceWeb, '.next'), { recursive: true, force: true });
+    fs.symlinkSync(webBuild, path.join(sourceWeb, '.next'), 'dir');
+    fs.symlinkSync(webPublic, path.join(sourceWeb, 'public'), 'dir');
+    const tracedStandalone = path.join(webBuild, 'standalone', 'apps', 'web');
+    fs.mkdirSync(tracedStandalone, { recursive: true });
+    fs.symlinkSync(webBuild, path.join(tracedStandalone, '.next'), 'dir');
+  }
 
   const next = makePackage(storeRoot, 'next', 'next');
   const react = makePackage(storeRoot, 'react', 'react');
@@ -73,6 +82,12 @@ try {
   assertNoSymlinks(paths.destination);
   assert.equal(fs.existsSync(path.join(paths.destination, '.next', 'static', 'chunk.js')), true);
   assert.equal(fs.existsSync(path.join(paths.destination, 'public', 'asset.svg')), true);
+
+  const linkedPaths = fixture(path.join(temporaryRoot, 'linked-next-output'), { linkedNextOutput: true });
+  assert.throws(
+    () => materialiseStandalone(linkedPaths),
+    /Standalone web build metadata must be a materialised directory/,
+  );
   const fromServer = createRequire(path.join(paths.destination, 'server.js'));
   assert.equal(fromServer.resolve('next'), fs.realpathSync(path.join(paths.destination, 'node_modules', 'next', 'index.js')));
   assert.equal(fromServer.resolve('react'), fs.realpathSync(path.join(paths.destination, 'node_modules', 'react', 'index.js')));
