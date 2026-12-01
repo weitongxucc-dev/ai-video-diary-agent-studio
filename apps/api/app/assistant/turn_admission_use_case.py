@@ -346,6 +346,8 @@ class TurnAdmissionUseCase:
         if turn["status"] != "running":
             raise TurnRejected(409, "这一轮已经结束，未重复执行停止。")
         context = self._conversations_for().consumed_turn_request_context(turn_id, conversation_id, workspace_id, member_id)
+        if not context:
+            raise TurnRejected(409, "原请求回执无法核对，未确认停止；请先回查原请求。")
         if context.get("kind") == "script_generation":
             try:
                 yield RequestGenerationStop(workspace_id, context["task_id"], context["generation_request_id"], member_id)

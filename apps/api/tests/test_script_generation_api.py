@@ -61,6 +61,10 @@ def test_generation_http_acceptance_query_and_early_stop_keep_one_original_run(a
                        json={"turn_id": original["turn_id"]})
     assert stop.status_code == 200, stop.text
     assert stop.json()["status"] == "stopping"
+    repeated_stop = client.post(f"/api/assistant/conversations/{chat['id']}/stop",
+                                json={"turn_id": original["turn_id"]})
+    assert repeated_stop.status_code == 200, repeated_stop.text
+    assert repeated_stop.json() == stop.json()
     assert client.get(query).json()["stop_requested"] is True
     intent = main._script_generation_intent("local")
     def forbidden_model(record):
