@@ -129,6 +129,7 @@ function createElectronMock(logsPath, packaged = false, windowLoadMode = 'no-nav
   if (autoStart) resolveReady();
   const app = {
     isPackaged: packaged,
+    dock: { setIcon() {} },
     commandLine: {
       getSwitchValue: (name) => name === 'user-data-dir' ? userDataPath : name === 'local-web-port' ? (localWebPort ?? '') : '',
       hasSwitch: (name) => name === 'local-web-port' && localWebPort !== undefined,
@@ -237,6 +238,7 @@ function createElectronMock(logsPath, packaged = false, windowLoadMode = 'no-nav
     electron: {
       app,
       BrowserWindow,
+      nativeTheme: { shouldUseDarkColors: false },
       Menu: { setApplicationMenu() {}, buildFromTemplate: () => ({}) },
       dialog: {
         showErrorBox(title, message) { dialogs.push({ title, message }); },
@@ -806,19 +808,28 @@ async function assertSingleInstanceLockCheckpoints() {
       await waitFor(() => lockCalls === 1, 'first completed write before lock');
       if (outcome === 'throw') {
         await waitFor(() => runtime.app.exited, 'lock exception ending its instance');
-        assert.equal(readLog().length, 1, 'a lock exception must not receive a fabricated end checkpoint');
+        const rows = readLog();
+        assert.equal(rows.filter(row => row.event === 'single-instance-lock-end').length, 0,
+          'a lock exception must not receive a fabricated end checkpoint');
+        assert.ok(rows.filter(row => row.event !== 'single-instance-lock-start').every(row =>
+          ['desktop-shutdown-requested', 'desktop-shutdown-receipt', 'desktop-shutdown-result'].includes(row.event)),
+        'shutdown receipts may follow a lock exception');
       } else {
-        await waitFor(() => readLog().length === 2, 'lock result persisted');
+        await waitFor(() => readLog().some(row => row.event === 'single-instance-lock-end'), 'lock result persisted');
         if (outcome) runtime.app.quit();
         await waitFor(() => runtime.app.exited, 'checkpoint log closed before exit');
         const rows = readLog();
-        assert.deepEqual(rows.map(row => row.event), ['single-instance-lock-start', 'single-instance-lock-end']);
-        assert.deepEqual(Object.keys(rows[1]).sort(), ['buildIdentity', 'elapsedMs', 'event', 'gotLock', 'pid', 'ppid', 'timestamp']);
-        assert.equal(rows[1].buildIdentity, metadata.candidateInputDigest);
-        assert.equal(rows[1].pid, process.pid);
-        assert.equal(rows[1].ppid, process.ppid);
-        assert.equal(rows[1].gotLock, outcome);
-        assert.equal(Number.isFinite(rows[1].elapsedMs) && rows[1].elapsedMs >= 0, true);
+        const lockRows = rows.filter(row => row.event === 'single-instance-lock-start' || row.event === 'single-instance-lock-end');
+        assert.deepEqual(lockRows.map(row => row.event), ['single-instance-lock-start', 'single-instance-lock-end']);
+        assert.deepEqual(Object.keys(lockRows[1]).sort(), ['buildIdentity', 'elapsedMs', 'event', 'gotLock', 'pid', 'ppid', 'timestamp']);
+        assert.equal(lockRows[1].buildIdentity, metadata.candidateInputDigest);
+        assert.equal(lockRows[1].pid, process.pid);
+        assert.equal(lockRows[1].ppid, process.ppid);
+        assert.equal(lockRows[1].gotLock, outcome);
+        assert.equal(Number.isFinite(lockRows[1].elapsedMs) && lockRows[1].elapsedMs >= 0, true);
+        const shutdownRows = rows.filter(row => row.event !== 'single-instance-lock-start' && row.event !== 'single-instance-lock-end');
+        assert.ok(shutdownRows.every(row => ['desktop-shutdown-requested', 'desktop-shutdown-receipt', 'desktop-shutdown-result'].includes(row.event)),
+          'shutdown receipts may follow the lock checkpoints after an explicit quit');
         assert.equal(runtime.app.exited, true, 'quit must finish after the ordered log closes');
         assert.equal(runtime.children.length, 0, 'checkpoint probes must not start services');
         assert.equal(runtime.windows.length, 0, 'checkpoint probes must not open windows');
