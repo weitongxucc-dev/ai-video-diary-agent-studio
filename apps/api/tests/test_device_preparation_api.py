@@ -172,13 +172,28 @@ def test_profile_status_reads_current_profile_without_exposing_host_paths(metada
     assert missing.json()['status_endpoint'] == url
     assert missing.json()['prepare_endpoint'] == url
     assert '提交设备准备请求' in missing.json()['repair_action']
-    path.write_text(write_profile(tmp_path, profile_document()).read_text())
+    write_profile(tmp_path, profile_document())
     available = state.client.get(url).json()
     assert available['profile_status'] == 'available' and available['revision'] == 3
     assert available['available_operations'] == ['cpu_render', 'narration']
     assert available['media_execution_ready'] is True
     assert available['message'] == '设备资源档已就绪，可以提交媒体任务。'
     assert str(tmp_path) not in str(available) and 'budget' not in available and 'backends' not in available
+
+    document = profile_document()
+    document['evidence'] = {'cpu_render': {'record_id': 'missing-render-evidence', 'sha256': '0' * 64}}
+    path.write_text(json.dumps(document), encoding='utf-8')
+    missing_evidence = state.client.get(url).json()
+    assert missing_evidence['profile_status'] == 'available'
+    assert missing_evidence['available_operations'] == ['narration']
+    assert missing_evidence['media_execution_ready'] is False
+
+    path.write_text(write_profile(tmp_path, profile_document()).read_text())
+    monkeypatch.setattr(configuration, 'backend_identity',
+        lambda name, *_args, **_kwargs: 'changed-build-renderer' if name == 'cpu_render' else BACKENDS.get(name))
+    changed_build = state.client.get(url).json()
+    assert changed_build['available_operations'] == ['narration']
+    assert changed_build['media_execution_ready'] is False
     path.write_text('{"format_version": 99}')
     invalid = state.client.get(url).json()
     assert invalid['profile_status'] == 'invalid' and invalid['available_operations'] == []
