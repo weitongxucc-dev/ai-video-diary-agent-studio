@@ -1147,7 +1147,7 @@ async function assertDesktopShutdownProtocol({ webOnly = false } = {}) {
   const { mock } = require('node:test');
   const supervisorPath = path.join(RUNTIME_SOURCE, 'service-supervisor.js');
   const tokens = new Set();
-  const webModes = ['web-ready', 'web-exit-during-wait', 'web-exit-zero-before-quit', 'web-stop-error', 'web-unknown', 'web-fatal', 'web-kill-failed'];
+  const webModes = ['web-ready', 'web-exit-during-wait', 'web-exit-zero-before-quit', 'web-exit-after-receipt', 'web-stop-error', 'web-unknown', 'web-fatal', 'web-kill-failed'];
   const modes = webOnly ? webModes : ['ready', 'unconfirmed', 'mismatched', 'false-checks', 'rejected', 'late-receipt', 'timeout', 'never-exits', 'exit-error', ...webModes];
   for (const mode of modes) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'yaohe-stop-protocol-'));
@@ -1206,6 +1206,7 @@ async function assertDesktopShutdownProtocol({ webOnly = false } = {}) {
               checks: { dispatch_stopped: true, executors_notified: true, processes_released: mode !== 'false-checks', checkpoints_saved: true }, pending: [],
             })));
             response.emit('end');
+            if (mode === 'web-exit-after-receipt') finishWeb(0);
           };
           if (mode === 'ready' || mode === 'web-exit-during-wait') setTimeout(reply, 6000);
           else queueMicrotask(reply);
@@ -1268,7 +1269,7 @@ async function assertDesktopShutdownProtocol({ webOnly = false } = {}) {
         if (mode === 'never-exits') await advance(1000);
       }
       const result = await stopping;
-      const clean = mode === 'ready' || mode === 'web-ready';
+      const clean = mode === 'ready' || mode === 'web-ready' || mode === 'web-exit-after-receipt';
       assert.equal(result.clean, clean);
       assert.equal(result.api.exited, mode !== 'never-exits');
       assert.equal(result.api.forced, ['timeout', 'never-exits'].includes(mode));
@@ -1281,9 +1282,13 @@ async function assertDesktopShutdownProtocol({ webOnly = false } = {}) {
         assert.equal(result.web.normal, clean);
         assert.equal(result.web.code, mode === 'web-unknown' ? null : mode === 'web-exit-during-wait' ? 7 : mode === 'web-stop-error' ? 1 : 0);
         assert.equal(result.web.signal, null, 'utility exit codes do not invent a Node signalCode');
-        assert.equal(webKills, ['web-exit-during-wait', 'web-exit-zero-before-quit', 'web-unknown'].includes(mode) ? 0 : 1);
+        assert.equal(webKills, ['web-exit-during-wait', 'web-exit-zero-before-quit', 'web-exit-after-receipt', 'web-unknown'].includes(mode) ? 0 : 1);
         assert.equal(services.getServiceStatus().web.state, clean ? 'stopped' : 'failed');
         if (!clean) assert.equal(events.some(event => event.event === 'service-state' && event.service === 'web' && event.state === 'stopped'), false);
+        if (mode === 'web-exit-after-receipt') {
+          assert.equal(events.find(event => event.event === 'service-exit' && event.service === 'web').expected, true);
+          assert.equal(events.find(event => event.event === 'desktop-shutdown-receipt').confirmed, true);
+        }
       }
       if (mode === 'rejected') assert.equal(events.find(event => event.event === 'desktop-shutdown-receipt').httpStatus, 401);
       if (['timeout', 'never-exits'].includes(mode)) assert.equal(signals.find(item => item.signal === 'SIGKILL').at, 30_000);
@@ -1300,7 +1305,7 @@ async function assertDesktopShutdownProtocol({ webOnly = false } = {}) {
   }
   assert.equal(tokens.size, modes.length, 'each API launch has a fresh private credential');
   if (webOnly) {
-    console.log('desktop shutdown Web exits: PASS (expected stop; nonzero exit; exit during API wait; missing exit; fatal error; failed kill)');
+    console.log('desktop shutdown Web exits: PASS (expected stop; nonzero exit; exit during API wait; exit after receipt; missing exit; fatal error; failed kill)');
     return;
   }
   for (const clean of [true, false]) {

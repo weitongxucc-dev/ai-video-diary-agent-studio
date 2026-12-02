@@ -245,7 +245,10 @@ function createServiceSupervisor({ isDev, webPort, resourcesPath, apiEnvironment
       serviceName: 'Yaohe Web',
     });
     const child = nextProcess;
-    const instance = { child, exited: false, code: null, failed: false, stopRequested: false, stopSent: false, expected: false };
+    const instance = {
+      child, exited: false, code: null, failed: false, stopRequested: false,
+      shutdownRequested: false, shutdownConfirmed: false, stopSent: false, expected: false,
+    };
     nextInstance = instance;
 
     child.on('error', (err) => {
@@ -261,7 +264,7 @@ function createServiceSupervisor({ isDev, webPort, resourcesPath, apiEnvironment
     child.on('exit', (code) => {
       instance.exited = true;
       instance.code = code;
-      instance.expected = instance.stopRequested;
+      instance.expected = instance.stopRequested || instance.shutdownRequested;
       console.log(`[main] Web utility process exited (code=${code})`);
       recordLifecycle('service-exit', { service: 'web', code, signal: null, expected: instance.expected });
       if (nextProcess === child) nextProcess = null;
@@ -341,7 +344,9 @@ function createServiceSupervisor({ isDev, webPort, resourcesPath, apiEnvironment
     let signal = child.signalCode ?? null;
     const isRunning = () => !observedExit && (utility ? child.pid !== undefined : child.exitCode === null && child.signalCode === null);
     if (!isRunning()) {
-      const normal = !utility && performance.now() < deadline && code === 0;
+      const normal = utility
+        ? utilityExit.shutdownRequested && utilityExit.shutdownConfirmed && code === 0 && !utilityExit.failed
+        : performance.now() < deadline && code === 0;
       return { exited: utility ? observedExit : true, forced: false, normal, owned: true, code, signal };
     }
     setStopping(true);
@@ -407,12 +412,14 @@ function createServiceSupervisor({ isDev, webPort, resourcesPath, apiEnvironment
       const deadlineAtUtc = new Date(Date.now() + 30_000).toISOString();
       const api = apiProcess;
       const web = nextInstance;
+      if (web && !web.exited) web.shutdownRequested = true;
       recordLifecycle('desktop-shutdown-requested', { exitRequestId, deadlineAtUtc });
       // Start API notification before waiting on any gateway configuration already in flight.
       const controlRequest = requestApiShutdown(api, exitRequestId, deadlineAtUtc, deadline);
       const companionStop = stopCompanion ? waitUntil(Promise.resolve().then(stopCompanion).then(() => true, () => false), deadline)
         : Promise.resolve({ completed: true, value: true });
       const control = await controlRequest;
+      if (web) web.shutdownConfirmed = control.confirmed;
       recordLifecycle('desktop-shutdown-receipt', { exitRequestId, ...control });
       const [apiExit, webExit, companionExit] = await Promise.all([
         stopService('api', api, value => { apiStopping = value; }, deadline),
