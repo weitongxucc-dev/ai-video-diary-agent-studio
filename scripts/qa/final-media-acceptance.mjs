@@ -59,6 +59,8 @@ async function main() {
   if (existsSync(evidenceDir)) await cp(evidenceDir, join(userData, 'resource-profile-evidence'), { recursive: true });
   const identityPath = join(resolve(profilePath, '..'), 'device-identity.generated.json');
   const identity = existsSync(identityPath) ? JSON.parse(await readFile(identityPath, 'utf8')) : null;
+  const profileDocument = JSON.parse(await readFile(profilePath, 'utf8'));
+  const profileDeviceId = profileDocument.device?.device_id;
   const envFile = [
     `DATABASE_PATH=${databasePath}`,
     `VIDEO_INBOX_PATH=${process.env.FINAL_MEDIA_INBOX_PATH ?? '/tmp'}`,
@@ -66,7 +68,7 @@ async function main() {
     `DRAFT_OUTPUT_PATH=${join(root, 'drafts')}`,
     `TEMPORARY_ROOT_PATH=${join(root, 'temporary')}`,
     `DEVICE_RESOURCE_PROFILE_PATH=${join(userData, 'device-resource-profile.json')}`,
-    ...(identity ? [`DEVICE_ID=${identity.device_id}`, `DEVICE_PROOF=${identity.proof}`] : []),
+    ...(identity ? [`DEVICE_ID=${identity.device_id}`, `DEVICE_PROOF=${identity.proof}`] : profileDeviceId ? [`DEVICE_ID=${profileDeviceId}`] : []),
     `AUTH_MODE=local`,
   ].join('\n') + '\n';
   await writeFile(join(userData, '.env'), envFile, { mode: 0o600 });
@@ -92,10 +94,13 @@ async function main() {
     const status = await waitForUrl(api, '/api/device/resource-preparations');
     record('resource_preparation', { status });
 
-    const conversation = await request(api, '/api/assistant/conversations', { method: 'POST', body: JSON.stringify({ scope_kind: 'home', scope_id: `final-media-${randomUUID()}`, title: '最终媒体验收' }) });
+    const scopeId = `draft:${randomUUID()}`;
+    const conversation = await request(api, '/api/assistant/conversations/current', { method: 'POST', body: JSON.stringify({ scope_kind: 'home', scope_id: scopeId, title: '最终媒体验收' }) });
     const currentConversation = await request(api, `/api/assistant/conversations/${conversation.id}`);
+    const draftText = '请确认当前素材并准备一个最小两秒媒体任务。';
+    const savedDraft = await request(api, `/api/assistant/conversations/${conversation.id}`, { method: 'PATCH', body: JSON.stringify({ draft_text: draftText, expected_draft_version: currentConversation.draft_version }) });
     record('conversation', { id: conversation.id });
-    const turn = await request(api, '/api/assistant/plan/turn', { method: 'POST', body: JSON.stringify({ message: '请确认当前素材并准备一个最小两秒媒体任务。', conversation_id: conversation.id, client_request_id: randomUUID(), expected_draft_version: currentConversation.draft_version ?? 0 }) });
+    const turn = await request(api, '/api/assistant/plan/turn', { method: 'POST', body: JSON.stringify({ message: draftText, conversation_id: conversation.id, client_request_id: randomUUID(), expected_draft_version: savedDraft.draft_version }) });
     record('creation_request', { creation_request: turn.creation_request ?? null, plan_preview: turn.plan_preview ?? null });
 
     const source = await request(api, '/api/source-tasks', { method: 'POST', body: JSON.stringify({ request_id: randomUUID(), asset_id: sourceAssetId, expected_asset_updated_at: process.env.FINAL_MEDIA_ASSET_UPDATED_AT, source_start_seconds: sourceStart, source_end_seconds: sourceEnd, name: '最终媒体验收', aspect_ratio: '9:16', preserve_audio: true }) });
