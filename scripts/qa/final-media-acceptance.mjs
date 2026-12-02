@@ -92,7 +92,7 @@ async function main() {
     const status = await waitForUrl(api, '/api/device/resource-preparations');
     record('resource_preparation', { status });
 
-    const conversation = await request(api, '/api/assistant/conversations/current', { method: 'POST', body: JSON.stringify({ scope_kind: 'home', scope_id: 'home', title: '最终媒体验收' }) });
+    const conversation = await request(api, '/api/assistant/conversations', { method: 'POST', body: JSON.stringify({ scope_kind: 'home', scope_id: `final-media-${randomUUID()}`, title: '最终媒体验收' }) });
     const currentConversation = await request(api, `/api/assistant/conversations/${conversation.id}`);
     record('conversation', { id: conversation.id });
     const turn = await request(api, '/api/assistant/plan/turn', { method: 'POST', body: JSON.stringify({ message: '请确认当前素材并准备一个最小两秒媒体任务。', conversation_id: conversation.id, client_request_id: randomUUID(), expected_draft_version: currentConversation.draft_version ?? 0 }) });
