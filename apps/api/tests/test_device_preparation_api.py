@@ -172,7 +172,7 @@ def test_profile_status_reads_current_profile_without_exposing_host_paths(metada
     assert missing.json()['status_endpoint'] == url
     assert missing.json()['prepare_endpoint'] == url
     assert '提交设备准备请求' in missing.json()['repair_action']
-    write_profile(tmp_path, profile_document())
+    path.write_text(json.dumps(profile_document()), encoding='utf-8')
     available = state.client.get(url).json()
     assert available['profile_status'] == 'available' and available['revision'] == 3
     assert available['available_operations'] == ['cpu_render', 'narration']
@@ -188,7 +188,7 @@ def test_profile_status_reads_current_profile_without_exposing_host_paths(metada
     assert missing_evidence['available_operations'] == ['narration']
     assert missing_evidence['media_execution_ready'] is False
 
-    path.write_text(write_profile(tmp_path, profile_document()).read_text())
+    path.write_text(json.dumps(profile_document()), encoding='utf-8')
     monkeypatch.setattr(configuration, 'backend_identity',
         lambda name, *_args, **_kwargs: 'changed-build-renderer' if name == 'cpu_render' else BACKENDS.get(name))
     changed_build = state.client.get(url).json()
