@@ -357,6 +357,49 @@ def test_cpu_render_counts_repeated_source_once_and_preserves_all_clips(tmp_path
         scheduler.close()
 
 
+def test_render_facts_uses_monolithic_path_for_clip_transitions(tmp_path):
+    repo, task_id, script_id, digest, actor, execution, owner, scheduler, base, _members = _render_version_fixture(tmp_path)
+
+    class ForbiddenPictureFragments:
+        def __init__(self):
+            self.prepare_calls = 0
+            self.next_unit_calls = 0
+
+        def prepare(self, *args, **kwargs):
+            self.prepare_calls += 1
+            raise AssertionError('transitions must bypass independent picture fragments')
+
+        def next_unit(self, *args, **kwargs):
+            self.next_unit_calls += 1
+            raise AssertionError('transitions must bypass independent picture fragments')
+
+    fragments = ForbiddenPictureFragments()
+    owner.picture_fragments = fragments
+    try:
+        montage = repo.get_creation_task_montage_plan('local', task_id)
+        first = montage['clips'][0]
+        montage['clips'] = [
+            first,
+            {**first, 'id': 'clip_2', 'timeline_start_seconds': 1,
+             'timeline_end_seconds': 2, 'transition_in_seconds': .4},
+        ]
+        montage['duration_seconds'] = 2
+        repo.montage_plan_adoption.save_creation_task_montage_plan('local', task_id, 'montage_1', montage)
+        repo.timeline_records.create_timeline_version(replace(
+            base, id='timeline_transition', parent_version_id=base.id, sequence=2,
+            snapshot={'montage': montage}))
+        job = execution.start('local', task_id, script_id, digest, actor=actor)
+        plan = repo.plan_records.get_creation_plan('local', repo.task_records.get_creation_task('local', task_id).plan_id)
+        with repo._connect() as conn:
+            _key, resources = owner.render_facts(conn, repo.task_records.get_creation_task('local', task_id), plan,
+                actor=actor, job=job, prepare_assembly=True)
+        assert fragments.prepare_calls == 0
+        assert fragments.next_unit_calls == 0
+        assert resources['clip_count'] == 2
+    finally:
+        scheduler.close()
+
+
 @pytest.mark.parametrize("mutation", ["version", "source", "revoked"])
 def test_confirmed_crop_requeues_only_render_and_invalidates_prior_grant(tmp_path, mutation):
     from app.creation.contracts import EditIntent, EditProposal, EditOperation

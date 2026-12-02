@@ -1111,7 +1111,23 @@ class CreationJobOwnerVerifier:
             adoption = self.audio_delivery.adoption_recovery.unit_facts(job, actor, self, request=request, connection=conn)
             if adoption is not None:
                 return adoption
-        if self.picture_fragments is not None and job is not None and not plan.presenter_share_target:
+        picture_fragments_enabled = (
+            self.picture_fragments is not None and job is not None and not plan.presenter_share_target
+        )
+        if picture_fragments_enabled:
+            # Fragment assembly intentionally handles independent hard-cut
+            # windows. A non-zero transition needs the neighboring clip state
+            # and must stay on the monolithic render path, where FFmpeg can
+            # build the overlap from both clips.
+            montage = creation_task_montage_plan_from_payload(
+                self.repository.get_creation_task_montage_plan(
+                    task.workspace_id, task.id, connection=conn
+                )
+            )
+            picture_fragments_enabled = not any(
+                clip.transition_in_seconds for clip in montage.clips
+            )
+        if picture_fragments_enabled:
             if prepare_assembly:
                 def guard(current):
                     latest, target, event, script, current_plan = self._facts(current, job.workspace_id, job.id)
