@@ -90,7 +90,7 @@ const { installMainLogStreamGuards, attachChildOutput } = createOutputLogging({
 });
 const serviceConfiguration = createServiceConfiguration({
   userDataPath: app.getPath('userData'), resourcesPath: process.resourcesPath,
-  desktopDirectory: __dirname, environment: process.env,
+  desktopDirectory: __dirname, environment: process.env, buildIdentity,
 });
 const services = createServiceSupervisor({
   isDev, webPort, resourcesPath: process.resourcesPath,

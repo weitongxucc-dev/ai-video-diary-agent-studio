@@ -68,6 +68,7 @@ class ResolvedDeviceProfile:
     source_kind: str
     evidence: dict[str, dict]
     unavailable: dict[str, str]
+    build_identity: str | None = None
 
 
 def _digest(value) -> str:
@@ -202,12 +203,17 @@ def load_device_resource_profile(path: str | Path, *, device: DeviceProfileIdent
         raise DeviceProfileUnavailable("Device resource profile path must be absolute")
     try:
         document = _read_json(path.read_bytes())
-        _object(document, ("format_version", "profile_id", "revision", "device", "budget", "backends", "evidence"),
+        _object(document, ("format_version", "profile_id", "revision", "device", "budget", "backends", "evidence",
+                           "build_identity"),
             required=("format_version", "profile_id", "revision", "device", "budget", "backends"))
         if (type(document["format_version"]) is not int or document["format_version"] != 1
                 or type(document["revision"]) is not int or document["revision"] < 0
                 or not isinstance(document["profile_id"], str) or not document["profile_id"].strip()):
             raise ValueError("Resource profile identity or version is invalid")
+        build_identity = document.get("build_identity")
+        if (build_identity is not None
+                and (not isinstance(build_identity, str) or not re.fullmatch(r"[0-9a-f]{64}", build_identity))):
+            raise ValueError("Resource profile build identity is invalid")
         identity = DeviceProfileIdentity(**_object(document["device"],
             (field.name for field in fields(DeviceProfileIdentity))))
         if identity != device:
@@ -222,9 +228,15 @@ def load_device_resource_profile(path: str | Path, *, device: DeviceProfileIdent
             values["memory_policy"] = _budget(MemoryPolicy, values["memory_policy"])
         # A retired swap ceiling remains optional diagnostic data, not a gate.
         values.setdefault("max_swap_used_bytes", None)
-        evidence["host"] = (_measurement(path, evidence_refs["host"], device=device,
-            backend_identity=None, budget_payload=host_payload) if "host" in evidence_refs else
-            {"status": "declared", "verification_status": "unknown"})
+        if "host" in evidence_refs:
+            try:
+                evidence["host"] = _measurement(path, evidence_refs["host"], device=device,
+                    backend_identity=None, budget_payload=host_payload)
+            except FileNotFoundError:
+                evidence["host"] = {"status": "missing", "verification_status": "unknown"}
+                unavailable["host"] = "evidence_missing"
+        else:
+            evidence["host"] = {"status": "declared", "verification_status": "unknown"}
         for name in sorted(PROFILE_OPERATION_NAMES):
             if payload.get(name) is None:
                 if name in backends or name in evidence_refs:
@@ -264,13 +276,20 @@ def load_device_resource_profile(path: str | Path, *, device: DeviceProfileIdent
                     or name in {"audio_encode", "final_mux"} and operation_budget.backend_identity != configured_identity):
                 unavailable[name] = "backend_identity_changed_or_unavailable"
                 continue
+            if name in evidence_refs:
+                try:
+                    evidence[name] = _measurement(path, evidence_refs[name], device=device,
+                        backend_identity=configured_identity, budget_payload=payload[name])
+                except FileNotFoundError:
+                    evidence[name] = {"status": "missing", "verification_status": "unknown"}
+                    unavailable[name] = "evidence_missing"
+                    continue
+            else:
+                evidence[name] = {"status": "declared", "verification_status": "unknown"}
             values[name] = operation_budget
-            evidence[name] = (_measurement(path, evidence_refs[name], device=device,
-                backend_identity=configured_identity, budget_payload=payload[name]) if name in evidence_refs else
-                {"status": "declared", "verification_status": "unknown"})
         budget = _budget(HostBudget, values)
         return ResolvedDeviceProfile(budget, document["profile_id"], document["revision"],
-            _digest(document), "device_profile", evidence, unavailable)
+            _digest(document), "device_profile", evidence, unavailable, build_identity)
     except (OSError, UnicodeError, TypeError, ValueError) as exc:
         # This failure can reach an API response; do not expose device paths.
         detail = type(exc).__name__ if isinstance(exc, OSError) else str(exc)
@@ -283,4 +302,4 @@ def resolve_experimental_budget(budget: HostBudget, *, experiment_id: str) -> Re
         raise ValueError("Experimental resource configuration needs its budget and experiment identity")
     names = ("host", *(name for name in _BUDGET_TYPES if getattr(budget, name) is not None))
     return ResolvedDeviceProfile(budget, experiment_id, None, _digest(asdict(budget)), "explicit_experiment",
-        {name: {"status": "declared", "verification_status": "unknown"} for name in names}, {})
+        {name: {"status": "declared", "verification_status": "unknown"} for name in names}, {}, None)

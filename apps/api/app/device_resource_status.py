@@ -39,6 +39,8 @@ def saved_resource_profile_summary(settings, environment) -> dict[str, str | int
         if type(cause) is ValueError and str(cause) == 'Resource profile belongs to a different device configuration':
             return {'status': 'device_mismatch', 'revision': None}
         return {'status': 'unreadable', 'revision': None}
+    if profile.unavailable.get('host') == 'evidence_missing':
+        return {'status': 'unreadable', 'revision': None}
     return {'status': 'saved', 'revision': profile.revision}
 
 
@@ -78,6 +80,7 @@ def resource_preparation_status(settings, environment, model_catalog, actor, *, 
         'cpu_preparation_supported': sys.platform == 'darwin', 'preparation_configured': configured,
         'production_blocker': production_device_blocker(Path(settings.database_path), device_lock_path(), runtime_error),
         'profile_status': 'unprepared', 'revision': None, 'available_operations': [],
+        'build_identity': None,
         'media_execution_ready': False, 'status_endpoint': PREPARATION_ENDPOINT,
         'prepare_endpoint': PREPARATION_ENDPOINT,
         'message': '设备资源档尚未准备，媒体任务暂不可提交。',
@@ -97,6 +100,7 @@ def resource_preparation_status(settings, environment, model_catalog, actor, *, 
     blocker = status['production_blocker']
     ready = 'cpu_render' in available_operations and blocker is None
     return {**status, 'profile_status': 'available', 'revision': profile.revision,
+        'build_identity': profile.build_identity,
         'available_operations': available_operations, 'media_execution_ready': ready,
         'message': '设备资源档已就绪，可以提交媒体任务。' if ready
             else '设备资源档已读取，但整机许可尚未就绪，媒体任务暂不可提交。',

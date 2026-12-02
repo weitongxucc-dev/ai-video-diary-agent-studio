@@ -385,7 +385,8 @@ class DeviceResourcePreparation:
                 'preserved_fields': sorted(inherited),
                 'new_fields_source': self.policy.id,
                 'max_unit_input_bytes_scope': 'per_unit_input_capacity_not_cumulative_authorization'},
-            'expected_revision': expected_revision, 'expected_profile_digest': expected_digest, 'probe_seconds': probe_seconds}
+            'expected_revision': expected_revision, 'expected_profile_digest': expected_digest,
+            'build_identity': os.environ.get('YAOHE_BUILD_IDENTITY'), 'probe_seconds': probe_seconds}
         if presenter:
             plan['presenter_delivery_probe'] = PRESENTER_DELIVERY_CONTRACT
         else:
@@ -960,6 +961,10 @@ class DeviceResourcePreparation:
                 raise DeviceProfileUnavailable('原设备档属于另一设备；不能覆盖。')
             document = deepcopy(old) if old else {'format_version': 1, 'device': asdict(self.device), 'backends': {}, 'evidence': {}, 'budget': {}}
             document.update(profile_id=plan['id'], revision=(old['revision'] + 1 if old else 1))
+            if plan.get('build_identity') is None:
+                document.pop('build_identity', None)
+            else:
+                document['build_identity'] = plan['build_identity']
             prepared_budget = asdict(budget)
             # Only the prepared operation budgets and per-unit input capacity
             # change. Existing host policy is inherited before the probe itself;

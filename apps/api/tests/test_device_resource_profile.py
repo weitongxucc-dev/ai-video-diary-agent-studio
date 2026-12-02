@@ -85,6 +85,32 @@ def test_model_change_disables_only_affected_operation(tmp_path):
     assert "narration" not in resolved.evidence
 
 
+def test_profile_persists_build_identity_and_missing_bound_evidence_is_operation_specific(tmp_path):
+    document = profile_document()
+    document["build_identity"] = "a" * 64
+    payload = json.dumps(document["budget"]["cpu_render"], ensure_ascii=False,
+                         sort_keys=True, separators=(",", ":")).encode()
+    receipt = {"format_version": 1, "device": asdict(DEVICE),
+        "backend_identity": BACKENDS["cpu_render"], "budget_digest": hashlib.sha256(payload).hexdigest(),
+        "method": "synthetic fixture only", "input_range": {"width_px": 1920},
+        "observations": {"process_peak_rss_bytes": 100}}
+    raw = json.dumps(receipt).encode()
+    receipts = tmp_path / "resource-profile-evidence"
+    receipts.mkdir()
+    (receipts / "render.json").write_bytes(raw)
+    document["evidence"] = {"cpu_render": {"record_id": "render",
+        "sha256": hashlib.sha256(raw).hexdigest()}}
+    path = write_profile(tmp_path, document)
+    resolved = load(path)
+    assert resolved.build_identity == "a" * 64
+    assert resolved.budget.cpu_render is not None
+    (receipts / "render.json").unlink()
+    missing = load(path)
+    assert missing.budget.cpu_render is None
+    assert missing.unavailable["cpu_render"] == "evidence_missing"
+    assert missing.evidence["cpu_render"] == {"status": "missing", "verification_status": "unknown"}
+
+
 def test_profile_does_not_transfer_to_another_device_or_memory_configuration(tmp_path):
     path = write_profile(tmp_path, profile_document())
     with pytest.raises(DeviceProfileUnavailable, match="different device"):

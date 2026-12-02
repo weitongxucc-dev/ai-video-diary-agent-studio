@@ -7,6 +7,7 @@ export type DeviceResourceStatus = {
   actor_scope: string;
   profile_status: 'unprepared' | 'available' | 'invalid';
   revision: number | null;
+  build_identity?: string | null;
   available_operations: string[];
   media_execution_ready: boolean;
   status_endpoint: string;

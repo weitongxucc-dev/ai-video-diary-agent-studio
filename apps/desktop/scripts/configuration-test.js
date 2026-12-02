@@ -13,7 +13,8 @@ try {
   const desktopDirectory = path.join(root, 'app');
   const resourcesPath = path.join(root, 'resources');
   const environment = { PATH: '/fixture/bin', FIXTURE_ENV: 'preserved' };
-  const configuration = createServiceConfiguration({ userDataPath, desktopDirectory, resourcesPath, environment });
+  const configuration = createServiceConfiguration({ userDataPath, desktopDirectory, resourcesPath, environment,
+    buildIdentity: 'fixture-build-identity' });
   assert.equal(fs.existsSync(userDataPath), false, 'assembly alone does not create a profile or identity');
   configuration.ensureUserDotenv();
   assert.equal(fs.readFileSync(path.join(userDataPath, '.env'), 'utf8'), '');
@@ -30,6 +31,7 @@ try {
   assert.equal(configuration.apiEnvironment(32102).DEVICE_PROOF, identity.proof, 'API restarts reuse persisted identity');
   assert.equal(api.AI_VIDEO_DIARY_DOTENV, path.join(userDataPath, '.env'));
   assert.equal(api.DEVICE_RESOURCE_PROFILE_PATH, path.join(userDataPath, 'device-resource-profile.json'));
+  assert.equal(api.YAOHE_BUILD_IDENTITY, 'fixture-build-identity');
   assert.equal(api.DEVICE_RESOURCE_MODE, 'normal');
   assert.equal(fs.existsSync(api.DEVICE_RESOURCE_PROFILE_PATH), false, 'startup never invents a measured resource profile');
   const experiment = createServiceConfiguration({ userDataPath, desktopDirectory, resourcesPath,

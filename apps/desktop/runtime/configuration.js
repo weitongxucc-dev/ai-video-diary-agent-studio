@@ -28,7 +28,7 @@ function resolveWebPort({ hasLocalWebPort, localWebPort, explicitUserDataPath, i
   return Number(value);
 }
 
-function createServiceConfiguration({ userDataPath, resourcesPath, desktopDirectory, environment }) {
+function createServiceConfiguration({ userDataPath, resourcesPath, desktopDirectory, environment, buildIdentity }) {
   function userDotenvPath() {
     return path.join(userDataPath, '.env');
   }
@@ -90,6 +90,7 @@ function createServiceConfiguration({ userDataPath, resourcesPath, desktopDirect
   function apiEnvironment(port) {
     return {
       ...environment, ...distributionAuthEnv(), ...deviceIdentityEnv(), ...localModelEnv(),
+      ...(buildIdentity ? { YAOHE_BUILD_IDENTITY: buildIdentity } : {}),
       DEVICE_RESOURCE_PROFILE_PATH: path.join(userDataPath, 'device-resource-profile.json'),
       DEVICE_RESOURCE_MODE: environment.DEVICE_RESOURCE_MODE || 'normal',
       YAOHE_TEMPLATE_ELECTRON: process.execPath,

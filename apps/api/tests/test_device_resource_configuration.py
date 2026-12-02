@@ -3,6 +3,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+import app.device_resource_configuration as configuration
 
 from app.config import Settings
 from app.device_resource_configuration import resolve_device_resources, _hash_file
@@ -128,6 +129,30 @@ def test_model_identity_invalidates_changed_weights_without_hashing_weight_bytes
     assert str(weights) not in hashed
     assert configuration.backend_identity('media_script', None, settings=Settings()) is None
     assert configuration.backend_identity('presenter', None, settings=Settings()) is None
+
+
+def test_packaged_render_identity_binds_current_desktop_build(tmp_path, monkeypatch):
+    import sys
+    renderer = tmp_path / 'template-renderer.js'
+    electron = tmp_path / 'electron'
+    binary = tmp_path / 'api-server'
+    ffmpeg = tmp_path / 'ffmpeg'
+    ffprobe = tmp_path / 'ffprobe'
+    for path in (renderer, electron, binary, ffmpeg, ffprobe):
+        path.write_bytes(path.name.encode())
+        path.chmod(0o700)
+    monkeypatch.setenv('PATH', str(tmp_path))
+    monkeypatch.setenv('YAOHE_TEMPLATE_ELECTRON', str(electron))
+    monkeypatch.setenv('YAOHE_TEMPLATE_RENDERER', str(renderer))
+    monkeypatch.setattr(configuration, 'sys', SimpleNamespace(
+        platform=sys.platform, frozen=True, executable=str(binary)))
+    monkeypatch.setenv('YAOHE_BUILD_IDENTITY', 'a' * 64)
+    first = configuration.backend_identity('cpu_render', None, settings=Settings())
+    monkeypatch.setenv('YAOHE_BUILD_IDENTITY', 'b' * 64)
+    second = configuration.backend_identity('cpu_render', None, settings=Settings())
+    assert first and second and first != second
+    monkeypatch.setenv('YAOHE_BUILD_IDENTITY', 'invalid')
+    assert configuration.backend_identity('cpu_render', None, settings=Settings()) is None
 
 
 def isolated_model_runtime(tmp_path):

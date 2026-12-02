@@ -10,6 +10,7 @@ import os
 import csv
 from pathlib import Path
 import platform
+import re
 import shutil
 import stat
 import sys
@@ -144,6 +145,11 @@ def backend_identity(name, budget, *, settings, model_catalog=None):
                 if os.environ.get('YAOHE_TEMPLATE_RENDERER'):
                     from app.media.template_frames import renderer_identity
                     facts['template_renderer'] = renderer_identity()
+                build_identity = os.environ.get('YAOHE_BUILD_IDENTITY')
+                if build_identity:
+                    if not re.fullmatch(r'[0-9a-f]{64}', build_identity):
+                        return None
+                    facts['build_identity'] = build_identity
         elif name in {"audio_encode", "final_mux"}:
             from app import audio_delivery_policy
             for tool in ("ffmpeg", "ffprobe"):
