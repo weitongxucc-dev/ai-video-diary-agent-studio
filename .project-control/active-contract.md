@@ -15,9 +15,10 @@
 3. 在同一桌面应用和 userData 中完成设备资源准备，随后验收真实媒体提交、取消、失败、重试、回读和播放。
 4. 按真实凭据逐一验证 Provider 回合、usage、停止和恢复，并在同一作品上完成一次真实制作。
 5. 用 #288 验收一条连续真实作品，覆盖自然语言目标、粗剪、三轮局部修改、回放、撤销和冷重开。
-6. 按 #287 补齐代表资产的真实渲染、来源、授权、撤销和跨任务复用。
-7. 实现同一作品的多 Session、多分支、候选比较和采用回滚。
-8. 在本地作品闭环稳定后，再做 Windows、手机、打包、发布和生产化验收。
+6. 收口 #289 的设备资源档、绑定证据和打包渲染后端身份一致性，再恢复真实媒体提交。
+7. 按 #287 补齐代表资产的真实渲染、来源、授权、撤销和跨任务复用。
+8. 实现同一作品的多 Session、多分支、候选比较和采用回滚。
+9. 在本地作品闭环稳定后，再做 Windows、手机、打包、发布和生产化验收。
 
 ## 3. 纵向切片与写入边界
 
@@ -30,11 +31,12 @@
 | 多分支与候选采用 | 同一作品可比较多个方向，未采用分支不覆盖正式版本 | Session/分支版本、候选、比较、采用和恢复 |
 | 资产生产化 | 代表音效、转场和视觉组件能从预览进入真实作品并跨任务复用 | 资源目录、采用、TimelineVersion、Media Execution、来源与授权 |
 | 连续真实作品 | 一条作品贯通 Agent、剪辑、媒体、Provider、回放和恢复 | Conversation、CreationTask、TimelineVersion、JobRun、产物和事件回放 |
+| 设备与渲染准入 | 当前包能读取匹配的设备档并通过真实媒体准入 | resource profile、evidence、backend identity、renderer build identity |
 | 发布与反馈 | 一个真实平台完成作品版本到发布回查，再把反馈带入下一次创作 | 发布记录、平台内容编号、反馈观察和授权 |
 
 每个切片必须复用现有业务用例和事实源，不能创建平行任务库、作品库、素材库或发布状态。业务执行不依赖路由或 UI，持久写入走所属事务入口。
 
-对应的 GitHub 实施 Issue 为 [#183](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/183)、[#184](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/184)、[#185](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/185)、[#186](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/186)、[#187](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/187)、[#188](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/188)、[#189](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/189)、[#190](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/190)、[#191](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/191)、[#192](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/192)、[#286](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/286)、[#287](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/287) 和 [#288](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/288)。Issue 负责实现追踪，Multica 只引用这些任务和证据，不另建一套产品规则。
+对应的 GitHub 实施 Issue 为 [#183](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/183)、[#184](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/184)、[#185](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/185)、[#186](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/186)、[#187](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/187)、[#188](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/188)、[#189](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/189)、[#190](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/190)、[#191](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/191)、[#192](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/192)、[#286](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/286)、[#287](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/287)、[#288](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/288) 和 [#289](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/289)。Issue 负责实现追踪，Multica 只引用这些任务和证据，不另建一套产品规则。
 
 ## 4. 接手与保护
 
