@@ -32,6 +32,17 @@ function turnOutcome(status) {
   return {code:4,state:'unknown'};
 }
 
+function receiptOutcome(data, locator) {
+  const result = data?.outcome === 'consumed' && data?.turn_id
+    ? turnOutcome(data.turn_status)
+    : {code:4, state:'unknown'};
+  return {...result, data, request_locator:locator, submitted:false};
+}
+
+async function readReceipt(api, locator) {
+  return receiptOutcome(await api(locator), locator);
+}
+
 export async function conversationCommand(api, args) {
   const needsBody = ['create','draft','turn'].includes(args.positional[1]);
   return conversationRequest(api,args,needsBody ? await payloadFile(args.flags.file) : undefined);
@@ -55,7 +66,7 @@ export async function conversationRequest(api, {positional:p,flags:f}, input) {
   if (command === 'request') {
     check(4,[]);
     const locator = `${path}/requests/${uuid(request)}`;
-    return {data:await api(locator),request_locator:locator,submitted:false};
+    return readReceipt(api, locator);
   }
   if (command === 'draft') {
     check(3,['file']);
@@ -83,8 +94,19 @@ export async function conversationRequest(api, {positional:p,flags:f}, input) {
         timeout:number(f['timeout-seconds'],120,300)*1000});
       return {...turnOutcome(data.turn_status),data,request_locator:locator};
     } catch (error) {
-      // Do not infer this request's result from the conversation's latest turn.
-      // The authoritative receipt is queried explicitly, without resubmission.
+      // A lost response is reconciled once through the original request
+      // locator. The latest conversation turn cannot authorize a retry.
+      if (error.code === 4) {
+        try {
+          const recovered = await readReceipt(api, locator);
+          return {...recovered, recovered:true};
+        } catch (readError) {
+          throw new CliError('提交结果未知；仅查询原请求，不自动重发',4,
+            {...error.details, request_locator:locator,
+              conversation_id:conversation, client_request_id:requestId,
+              query_state:readError.details?.http_status === 404 ? 'not_recorded' : 'query_unavailable'});
+        }
+      }
       throw new CliError(error.message,error.code,{...error.details,request_locator:locator,
         conversation_id:conversation,client_request_id:requestId});
     }

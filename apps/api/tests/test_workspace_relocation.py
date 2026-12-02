@@ -306,6 +306,17 @@ def test_relocation_copies_verifies_rebinds_and_updates_configuration(tmp_path, 
     assert plan["source_media"]["file_signature"] == new_revision
 
 
+def test_windows_migration_reports_unsupported_before_writing(tmp_path, monkeypatch):
+    workspace = _build_workspace(tmp_path, monkeypatch)
+    monkeypatch.setattr(workspace_relocate.sys, "platform", "win32")
+
+    with pytest.raises(RelocationError, match="当前平台暂不支持工作区迁移"):
+        plan_relocation(workspace.request())
+
+    assert not workspace.receipt_path.exists()
+    assert not list(workspace.external.iterdir())
+
+
 def test_relocation_never_rewrites_historical_execution_records(tmp_path, monkeypatch):
     workspace = _build_workspace(tmp_path, monkeypatch)
     database = workspace.source["database"]

@@ -229,6 +229,7 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
     if (videoRef.current) videoRef.current.currentTime = seekRequest.seconds;
   }, [seekRequest, setTime, videoRef]);
   const [playing, setPlaying] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const continuePlayback = useRef(false);
   const [muted, setMuted] = useWorkspaceViewState("video.muted", false);
   const outputIdentity = JSON.stringify([taskId, versionId, montage.output_url]);
@@ -244,6 +245,17 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
       setPlaying(false);
     }
   }, [viewActive, montage.output_url]);
+  useEffect(() => {
+    const syncFullscreen = () => setIsFullscreen(document.fullscreenElement === videoRef.current);
+    document.addEventListener("fullscreenchange", syncFullscreen);
+    syncFullscreen();
+    return () => document.removeEventListener("fullscreenchange", syncFullscreen);
+  }, [videoRef]);
+  useEffect(() => {
+    if (!viewActive && document.fullscreenElement === videoRef.current && document.exitFullscreen) {
+      void document.exitFullscreen();
+    }
+  }, [viewActive, videoRef]);
   useLayoutEffect(() => {
     if (!viewActive) {
       interactionRevision.current += 1;
@@ -367,7 +379,8 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
     <IconButton label={storyboardOpen ? "收起镜头列表" : "展开镜头列表"} aria-expanded={storyboardOpen} onClick={() => setStoryboardOpen(open => !open)}><ListVideo /></IconButton>
     {panel.openQuickInspector ? <IconButton label="编辑镜头参数" onClick={event => panel.openQuickInspector?.(event.currentTarget)}><SlidersHorizontal /></IconButton> : null}
     {onPreview ? <CanvasControls ratio={aspectRatio} fitMode={canvasFitMode} versionId={versionId} editError={editError} busy={busy} onPreview={onPreview} onDraftChange={onDraftChange} /> : null}
-    {montage.output_url ? <IconButton className={ui.iconButton} label="全屏预览" onClick={() => { void videoRef.current?.requestFullscreen(); }} type="button"><Maximize size={16} /></IconButton> : null}
+    {montage.output_url ? <IconButton className={ui.iconButton} label={isFullscreen ? "退出全屏预览" : "全屏预览"} aria-pressed={isFullscreen}
+      onClick={() => { if (isFullscreen) void document.exitFullscreen?.(); else void videoRef.current?.requestFullscreen?.(); }} type="button"><Maximize size={16} /></IconButton> : null}
     {!toolbarHost ? renderAction : null}
   </div>;
   return <div className={ui.stage}>

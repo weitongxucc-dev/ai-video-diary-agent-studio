@@ -16,7 +16,10 @@ byte does not match its source.
 from __future__ import annotations
 
 import argparse
-import fcntl
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - exercised by the Windows runtime
+    fcntl = None
 import hashlib
 import json
 import os
@@ -53,6 +56,14 @@ _FREE_SPACE_MARGIN_RATIO = 0.02
 
 class RelocationError(RuntimeError):
     """A relocation precondition or integrity check failed."""
+
+
+def _require_supported_platform() -> None:
+    """Reject platforms without the volume and execution-lock adapters."""
+    if sys.platform == "win32" or fcntl is None:
+        raise RelocationError(
+            "当前平台暂不支持工作区迁移；卷身份和执行锁适配尚未提供。"
+        )
 
 
 @dataclass(frozen=True)
@@ -204,6 +215,7 @@ def _write_receipt(path: Path, receipt: dict[str, object]) -> None:
 
 
 def _acquire_execution_lock(lock_path: Path | None) -> int:
+    _require_supported_platform()
     path = Path(lock_path).expanduser() if lock_path is not None else device_paths.device_lock_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
@@ -295,6 +307,7 @@ def _plan_target_identity(
 
 def plan_relocation(request: RelocationRequest) -> RelocationPlan:
     """Validate everything the copy depends on without writing user data."""
+    _require_supported_platform()
     source = {name: Path(value).expanduser() for name, value in request.source.items()}
     target = {name: Path(value).expanduser() for name, value in request.target.items()}
     expected_names = {spec.name for spec in STORAGE_ROOTS}

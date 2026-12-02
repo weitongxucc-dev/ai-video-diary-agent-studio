@@ -223,6 +223,38 @@ describe("source and output playback identity", () => {
     expect(ruler).toHaveAttribute("aria-valuetext", "00:00.0");
   });
 
+  it("reports fullscreen state and toggles the current composition preview", () => {
+    const fullscreenProperty = Object.getOwnPropertyDescriptor(document, "fullscreenElement");
+    const exitFullscreenProperty = Object.getOwnPropertyDescriptor(document, "exitFullscreen");
+    let fullscreen: Element | null = null;
+    Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => fullscreen });
+    try {
+      const requestFullscreen = vi.fn().mockResolvedValue(undefined);
+      const exitFullscreen = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(document, "exitFullscreen", { configurable: true, value: exitFullscreen });
+      const view = render(stage(workspace(clip, "/output.mp4")));
+      const video = screen.getByLabelText("剪辑成片预览") as HTMLVideoElement & { requestFullscreen?: () => Promise<void> };
+      video.requestFullscreen = requestFullscreen;
+      const enter = screen.getByRole("button", { name: "全屏预览" });
+      expect(enter).toHaveAttribute("aria-pressed", "false");
+      fireEvent.click(enter);
+      expect(requestFullscreen).toHaveBeenCalledOnce();
+      fullscreen = video;
+      fireEvent(document, new Event("fullscreenchange"));
+      const exit = screen.getByRole("button", { name: "退出全屏预览" });
+      expect(exit).toHaveAttribute("aria-pressed", "true");
+      fireEvent.click(exit);
+      expect(exitFullscreen).toHaveBeenCalledOnce();
+      view.unmount();
+    } finally {
+      if (fullscreenProperty) Object.defineProperty(document, "fullscreenElement", fullscreenProperty);
+      else Reflect.deleteProperty(document, "fullscreenElement");
+      if (exitFullscreenProperty) Object.defineProperty(document, "exitFullscreen", exitFullscreenProperty);
+      else Reflect.deleteProperty(document, "exitFullscreen");
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps user-started playback across a playable swap and only keeps position across a draft", () => {
     const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
     const view = render(stage(workspace(clip, "/output.mp4")));

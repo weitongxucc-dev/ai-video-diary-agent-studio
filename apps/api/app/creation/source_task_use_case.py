@@ -127,6 +127,14 @@ _BINDING_PROOF_FIELDS = {"asset_updated_at", "file_signature"}
 MANUAL_SCENE_PROOF = "manual_scene_proof"
 
 
+def _eligibility_conflict(eligibility):
+    """Keep the governing usage reason and its concrete recovery action together."""
+    detail = eligibility.reason
+    if eligibility.repair_action:
+        detail += f" 下一步：{eligibility.repair_action}"
+    return SourceTaskConflict(detail)
+
+
 def _manual_scene_proof(repository, conn, asset, reader, *, start, end, preserve_audio):
     if (not knowledge_item_readable(user_id=reader, local_diagnostic=False,
             visibility=asset.visibility, owner_user_id=asset.owner_user_id)
@@ -337,14 +345,14 @@ def resolve_evidence_source(repository, workspace_id, reader, source, *, connect
     asset = repository.get_asset(workspace_id, source["asset_id"], connection=connection)
     if not knowledge_item_readable(user_id=reader, local_diagnostic=False,
             visibility=asset.visibility, owner_user_id=asset.owner_user_id):
-        raise PermissionError("当前成员无权采用所选源视频")
+        raise PermissionError("当前成员无权采用所选源视频 下一步：改用当前成员可读取的素材，或由素材所有者共享该素材")
     segment = next((item for item in asset.segments if item.id == source["segment_id"]), None)
     if (asset.updated_at != datetime.fromisoformat(source["asset_updated_at"])
             or segment is None or segment.version != source["segment_version"]):
         raise SourceTaskConflict("素材或证据片段修订已变化，请重新核对")
     eligibility = material_usage_eligibility(asset, segment, purpose="automatic")
     if not eligibility.eligible:
-        raise SourceTaskConflict(eligibility.reason)
+        raise _eligibility_conflict(eligibility)
     start, end = source["source_start_seconds"], source["source_end_seconds"]
     if (asset.media_type != "video" or asset.duration_seconds is None
             or not segment.start_seconds <= start < end <= min(segment.end_seconds, asset.duration_seconds)):
@@ -472,11 +480,11 @@ class SourceTaskUseCase:
         asset = repo.get_asset(workspace_id, command.asset_id, connection=conn)
         if not knowledge_item_readable(user_id=member_id, local_diagnostic=False,
                 visibility=asset.visibility, owner_user_id=asset.owner_user_id):
-            raise PermissionError("当前成员无权使用该原片素材")
+            raise PermissionError("当前成员无权使用该原片素材 下一步：改用当前成员可读取的素材，或由素材所有者共享该素材")
         eligibility = material_usage_eligibility(asset, purpose="manual",
             expected_asset_version=command.expected_asset_updated_at)
         if not eligibility.eligible:
-            raise SourceTaskConflict(eligibility.reason)
+            raise _eligibility_conflict(eligibility)
         if asset.updated_at == command.expected_bound_asset_updated_at:
             raise SourceTaskConflict("作品已绑定当前素材修订")
         start, end = source["source_start_seconds"], source["source_end_seconds"]
@@ -623,7 +631,7 @@ class SourceTaskUseCase:
         readable = knowledge_item_readable(user_id=reader, local_diagnostic=False,
             visibility=asset.visibility, owner_user_id=asset.owner_user_id)
         if not readable:
-            raise PermissionError("当前成员无权采用所选源视频")
+            raise PermissionError("当前成员无权采用所选源视频 下一步：改用当前成员可读取的素材，或由素材所有者共享该素材")
         single_window = (source or {}).get("selected_window")
         multiple_windows = (source or {}).get("selected_windows", [])
         windows = multiple_windows or ([single_window] if single_window else [])
@@ -646,7 +654,7 @@ class SourceTaskUseCase:
                     start=command.source_start_seconds, end=command.source_end_seconds,
                     preserve_audio=command.preserve_audio)
         if not eligibility.eligible and scene_proof is None:
-            raise SourceTaskConflict(eligibility.reason)
+            raise _eligibility_conflict(eligibility)
         if (asset.media_type != "video" or asset.duration_seconds is None
                 or not math.isfinite(asset.duration_seconds) or asset.duration_seconds <= 0):
             raise ValueError("源视频真实时长尚不可读取，不能猜测可用区间")

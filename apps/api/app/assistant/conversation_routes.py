@@ -104,6 +104,10 @@ class ConversationHTTPAdapter:
                     turns[index] = refresh_original_receipts(turn, task_id=task_id, input_id=input_id, read_segment=lambda request_id: self._segment_for().read_request(ws, task_id, request_id, read_actor()), read_restore=lambda request_id: self._restore_for().read_request(ws, task_id, request_id, read_actor()))
             if turn['status'] != 'completed' or (turn.get('result') or {}).get('kind') != 'conversation':
                 continue
+            from app.assistant.inputs import latest_consumed_input
+            interrupted_input = latest_consumed_input(turn['events'])
+            if interrupted_input and interrupted_input['status'] == 'interrupted':
+                continue
             saved = self._recover_request(request, turn)
             if saved is not None:
                 turn['result'] = {**turn['result'], 'kind': 'creation_request', 'creation_request_id': saved['id']}

@@ -14,7 +14,7 @@ from pydantic import ValidationError
 
 from app.assistant.failures import AssistantUnavailable
 from app.assistant.turn_control import AssistantStopped
-from app.assistant.inputs import active_input, latest_consumed_input
+from app.assistant.inputs import active_input
 from app.assistant.trace import append_runtime_receipt, runtime_receipt_fields
 
 
@@ -125,10 +125,11 @@ class HomePlanTurnUseCase:
     def recover_request(self, turn: dict):
         workspace_id = yield ReadConversationOwner(turn["conversation_id"])
         current_turn = self.get_turn(turn["id"])
-        latest = latest_consumed_input(current_turn["events"])
-        if latest and latest["status"] == "interrupted":
-            return None
         active = active_input(current_turn["events"])
+        # An interrupted follow-up has no write authority, but it must not hide
+        # the original request that belongs to this human turn. `active_input`
+        # deliberately returns None for that state, so the original turn ID
+        # remains the only safe read key and no follow-up input is replayed.
         request_key = active["input_id"] if active else turn["id"]
         owner = yield ReadCurrentReader(workspace_id)
         if not owner:

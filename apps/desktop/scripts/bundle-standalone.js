@@ -125,8 +125,20 @@ function materialiseStandalone({ standaloneRoot, webBuild, webPublic, destinatio
 
   fs.rmSync(destination, { recursive: true, force: true });
   fs.mkdirSync(destination, { recursive: true });
+  const standaloneNext = path.join(sourceWeb, '.next');
+  if (isSymlink(standaloneNext)) {
+    throw new Error(`Standalone web build metadata must be a materialised directory: ${standaloneNext}`);
+  }
+  if (!fs.existsSync(standaloneNext) || !fs.statSync(standaloneNext).isDirectory()) {
+    throw new Error(`Standalone web build metadata is missing: ${standaloneNext}`);
+  }
+  copyTree(standaloneNext, path.join(destination, '.next'));
   for (const name of fs.readdirSync(sourceWeb)) {
-    if (name === 'node_modules') continue;
+    // Next's standalone trace can link `.next` back to the full web build and
+    // `public` back to the source tree. Both are supplied explicitly below.
+    // Traversing those links here can copy the standalone directory into
+    // itself and produce public/public/... ELOOP paths in the server.
+    if (name === 'node_modules' || name === '.next' || name === 'public') continue;
     copyTree(path.join(sourceWeb, name), path.join(destination, name));
   }
 
