@@ -13,6 +13,7 @@ from pathlib import Path
 from uuid import UUID
 
 from app.creation_execution import CreationExecutionActor
+from app.creation.task_authorization import TaskAuthorizationDenied
 from app.media_execution import FFMPEG_OPERATION, EditPlan, MediaOperation
 from app.source_policy import knowledge_item_readable
 
@@ -132,6 +133,15 @@ class TaskMediaSubmissionUseCase:
         if task.owner_user_id and task.owner_user_id != (actor.user_id or actor.member_id):
             raise TaskMediaSubmissionRejected(403, "当前成员不能安排此任务的媒体处理")
         if self.task_authorizations is not None:
+            try:
+                # A freshly created source task has its owner and bound asset
+                # persisted atomically, while the durable task authorization is
+                # normally issued by execution start. Direct media submission
+                # is also a valid explicit owner action, so establish that same
+                # scope here before checking the bound asset reference.
+                self.task_authorizations.ensure(task, actor, interactive=True)
+            except TaskAuthorizationDenied as exc:
+                raise TaskMediaSubmissionRejected(403, str(exc)) from exc
             verdict = self.task_authorizations.verdict(
                 actor, task_id, "task_media", references={f"asset:{command.asset_id}"})
             if verdict != "ready":

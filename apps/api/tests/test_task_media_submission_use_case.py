@@ -80,6 +80,52 @@ def test_submission_builds_controlled_plan():
     assert plan["operations"][0]["options"]["asset_id"] == "asset-1"
 
 
+def test_direct_source_media_submission_issues_task_scope_before_bound_asset_check():
+    asset = SimpleNamespace(duration_seconds=10, visibility="private", owner_user_id="member-1")
+    timeline = SimpleNamespace(snapshot={"montage": {"clips": [{"asset_id": "asset-1"}]}})
+    task = SimpleNamespace(id="task-1", workspace_id="local", owner_user_id="member-1",
+                           current_timeline_version_id="timeline-1")
+
+    class Repo:
+        task_records = SimpleNamespace(get_creation_task=lambda *_: task)
+        timeline_records = SimpleNamespace(get_timeline_version=lambda *_: timeline)
+        def get_asset(self, *_, **kwargs):
+            return asset
+        def workspace_media_reference_for_asset(self, *_):
+            return "workspace://clips/asset-1.mp4"
+        def resolve_clip_media_reference(self, *_):
+            return "/controlled/clips/asset-1.mp4"
+        def __init__(self):
+            self.events = []
+        class Conn:
+            def __enter__(self): return self
+            def __exit__(self, *_): return False
+            def execute(self, *_): return self
+            def fetchone(self): return None
+        def _connect(self): return self.Conn()
+
+    class Media:
+        task_authorizations = None
+        def submit(self, runtime, actor, task_id, operation, arguments, result_kind, *, write_guard):
+            return SimpleNamespace(id="job-1")
+        def read(self, workspace_id, job_id):
+            return SimpleNamespace(id=job_id), {"arguments": {}}
+
+    class Authorizations:
+        def __init__(self): self.ensured = []
+        def ensure(self, current_task, actor, *, interactive):
+            self.ensured.append((current_task.id, actor.member_id, interactive))
+        def verdict(self, actor, task_id, operation, *, references):
+            assert self.ensured == [(task_id, actor.member_id, True)]
+            assert operation == "task_media" and references == {"asset:asset-1"}
+            return "ready"
+
+    repo, media, authorizations = Repo(), Media(), Authorizations()
+    use_case = TaskMediaSubmissionUseCase(repo, task_media=media, task_authorizations=authorizations)
+    actor = SimpleNamespace(workspace_id="local", member_id="member-1", user_id=None)
+    assert use_case.submit(SimpleNamespace(), actor, "task-1", _command()).id == "job-1"
+
+
 def test_cut_request_identity_survives_publication_and_competing_submissions(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
