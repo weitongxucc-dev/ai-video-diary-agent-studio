@@ -146,6 +146,39 @@ it("submits ordinary inspector fields on valid completion without preview button
   expect(screen.getByRole("button", { name:"删除镜头…" })).toBeInTheDocument();
 });
 
+it("shows source and timeline ranges and keeps playhead actions visibly unavailable", async () => {
+  const onPreview = vi.fn();
+  const candidate = {
+    asset_id: "asset-2",
+    segment_id: "segment-2",
+    file_name: "候选片段",
+    description: "同源片段",
+    start_seconds: 5,
+    end_seconds: 8,
+    score: .8,
+    reasons: [],
+  };
+  const workspace = { task:{ id:"task-1" }, montage:{ clips:[clip], duration_seconds:3, graphic_overlays:[] }, subtitle_tracks:[], person_renders:[], person_render_capability:{ available:false, message:"", repair_action:null } } as unknown as CreationTaskWorkspace;
+  const inspector = (inserting = false) => <VideoClipInspector clip={clip} index={0} count={1} taskId={workspace.task.id} versionId={workspace.task.current_timeline_version_id} subtitleTracks={workspace.subtitle_tracks} personRender={workspace.person_renders.find(item => item.id === clip.person_render_id)} personRenderCapability={workspace.person_render_capability} portraitAvailable={workspace.portrait_available} graphicOverlays={workspace.montage!.graphic_overlays} durationSeconds={workspace.montage!.duration_seconds} allClipIds={workspace.montage!.clips.map(item => item.id)} hasOutput={Boolean(workspace.montage!.output_url)} busy={false} getPlayhead={() => 1.25} onPreview={onPreview} onDraftChange={() => {}} onReplace={() => {}} candidates={[candidate]} replacing={false} onPerson={() => {}} onAddSegment={() => {}} inserting={inserting} />;
+  const view = render(inspector());
+
+  fireEvent.click(screen.getByRole("button", { name:"来源" }));
+  expect(screen.getByText("源 In").parentElement).toHaveTextContent("00:01.0");
+  expect(screen.getByText("源 Out").parentElement).toHaveTextContent("00:04.0");
+  expect(screen.getByText("成片区间").parentElement).toHaveTextContent("00:00.0 – 00:03.0");
+  expect(screen.getByText("当前播放头").parentElement).toHaveTextContent("00:01.3");
+
+  fireEvent.click(screen.getByRole("button", { name:"属性" }));
+  expect(screen.getByText("当前播放头 00:01.3。现有正式编辑入口只支持插在选中镜头之后。")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name:"插入到播放头" })).toBeDisabled();
+  expect(screen.getByRole("button", { name:"覆盖到播放头" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name:"添加片段" }));
+  view.rerender(inspector(true));
+  await chooseSelectValue(screen.getByRole("combobox", { name:"插在当前镜头之后" }), "asset-2:segment-2");
+  expect(screen.getByText(/候选片段 · 同源片段 · 源 00:05\.0–00:08\.0/)).toBeInTheDocument();
+  expect(onPreview).toHaveBeenCalledWith({ operation_type:"InsertClip", clip_id:"clip-1", asset_id:"asset-2", segment_id:"segment-2", source_start_seconds:5 });
+});
+
 it("allows the same QuickEditor value to retry after its busy callback completes", () => {
   const onPreview = vi.fn();
   function Harness() {
