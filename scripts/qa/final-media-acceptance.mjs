@@ -18,6 +18,7 @@ const webPort = Number(process.env.FINAL_MEDIA_WEB_PORT ?? '0');
 const sourceRoot = resolve(process.env.FINAL_MEDIA_SOURCE_ROOT ?? '/Volumes/Dujiangyan-VM/AI视频日记/app-data/qa-aa544172-playback.cA44AQBG/video-inbox');
 const sourceFileName = process.env.FINAL_MEDIA_SOURCE_FILE ?? 'discovery-e41b95f568021446-6e1beee861c1f9e0e9cd544f314568f7f73f76ab9798c8bfe89776cefaba08a1.mp4';
 const inboxPath = resolve(process.env.FINAL_MEDIA_INBOX_PATH ?? sourceRoot);
+const rebindEnabled = process.env.FINAL_MEDIA_REBIND !== 'false';
 
 if (!memberToken) throw new Error('FINAL_MEDIA_MEMBER_TOKEN is required');
 
@@ -101,18 +102,20 @@ async function main() {
 
     // Rebind the real registered media through the supported intake boundary.
     // The isolated database may still point at the source workstation volume.
-    const paths = JSON.parse(execFileSync('sqlite3', ['-json', databasePath, 'SELECT file_path FROM material_assets;'], { encoding: 'utf8' }));
-    for (const row of paths) {
-      const oldPath = resolve(row.file_path);
-      if (!oldPath.startsWith(`${sourceRoot}/`)) continue;
-      const target = join(inboxPath, oldPath.slice(sourceRoot.length + 1));
-      if (target === oldPath) continue;
-      await mkdir(resolve(target, '..'), { recursive: true });
-      await cp(oldPath, target);
+    if (rebindEnabled) {
+      const paths = JSON.parse(execFileSync('sqlite3', ['-json', databasePath, 'SELECT file_path FROM material_assets;'], { encoding: 'utf8' }));
+      for (const row of paths) {
+        const oldPath = resolve(row.file_path);
+        if (!oldPath.startsWith(`${sourceRoot}/`)) continue;
+        const target = join(inboxPath, oldPath.slice(sourceRoot.length + 1));
+        if (target === oldPath) continue;
+        await mkdir(resolve(target, '..'), { recursive: true });
+        await cp(oldPath, target);
+      }
     }
     const fixtureFileName = `qa-final-${randomUUID()}.mp4`;
     await cp(join(sourceRoot, sourceFileName), join(inboxPath, fixtureFileName));
-    if (sourceRoot !== inboxPath) {
+    if (rebindEnabled && sourceRoot !== inboxPath) {
       const rebindOperation = `final-media-${randomUUID().replaceAll('-', '')}`;
       const rebind = await request(api, '/api/production/materials/intake/rebind/prepare', {
         method: 'POST',
