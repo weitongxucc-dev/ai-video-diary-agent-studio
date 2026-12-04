@@ -401,7 +401,9 @@ class MaterialIngestionService:
             return []
         actor = MaterialHashServiceActor(*binding)
         request_ids = []
-        for candidate in self.repository.scene_records.pending_material_scene_windows():
+        for candidate in self.repository.scene_records.pending_material_scene_windows(
+            include_registered=False,
+        ):
             if candidate.workspace_id != binding[0]:
                 raise PermissionError("镜头检查点归属与素材绑定不一致")
             intent = SubmissionIntent(

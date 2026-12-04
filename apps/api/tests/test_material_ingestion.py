@@ -287,6 +287,43 @@ def test_scheduled_hash_requires_grant_and_persists_probe_dependency(
         scheduler.close()
 
 
+def test_scheduled_hash_requeues_legacy_ready_revision_without_hash_checkpoint(
+    tmp_path: Path, scheduled_hash_no_execution,
+) -> None:
+    repo, library = make_repo(tmp_path)
+    source = library / "legacy-ready.mp4"
+    source.write_bytes(b"legacy completed source")
+    repo.material_source_files.bind_material_ingestion("one", expected_directory=str(library))
+    confirm_files(repo, library)
+
+    legacy = MaterialIngestionService(repo, stable_seconds=0)
+    assert legacy.scan_once() == [repo.list_assets("one")[0]]
+    asset = repo.list_assets("one")[0]
+    with sqlite3.connect(repo.database_path) as conn:
+        assert conn.execute(
+            "SELECT state, attempted_digest FROM material_ingestion_files"
+        ).fetchone() == ("ready", hashlib.sha256(source.read_bytes()).hexdigest())
+        assert conn.execute("SELECT COUNT(*) FROM material_analysis_checkpoints").fetchone() == (0,)
+
+    scheduler = hash_scheduler(repo, tmp_path)
+    service = MaterialIngestionService(
+        repo, execution_mode="scheduled", scheduler=scheduler, stable_seconds=0,
+    )
+    try:
+        assert service.discover_and_submit_hashes() == []
+        request_ids = service.discover_and_submit_hashes()
+        assert len(request_ids) == 1
+        with sqlite3.connect(repo.database_path) as conn:
+            assert conn.execute(
+                "SELECT state, attempted_digest FROM material_ingestion_files"
+            ).fetchone() == ("waiting", None)
+            assert conn.execute(
+                "SELECT owner_id, unit_key FROM device_work_requests"
+            ).fetchone()[0] == asset.id
+    finally:
+        scheduler.close()
+
+
 def test_scheduled_hash_changed_source_defers_old_grant_and_keeps_workspace_owner(tmp_path: Path, scheduled_hash_no_execution) -> None:
     repo, library = make_repo(tmp_path)
     source = library / "clip.mp4"
