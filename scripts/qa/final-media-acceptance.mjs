@@ -19,6 +19,11 @@ const sourceRoot = resolve(process.env.FINAL_MEDIA_SOURCE_ROOT ?? '/Volumes/Duji
 const sourceFileName = process.env.FINAL_MEDIA_SOURCE_FILE ?? 'discovery-e41b95f568021446-6e1beee861c1f9e0e9cd544f314568f7f73f76ab9798c8bfe89776cefaba08a1.mp4';
 const inboxPath = resolve(process.env.FINAL_MEDIA_INBOX_PATH ?? sourceRoot);
 const rebindEnabled = process.env.FINAL_MEDIA_REBIND !== 'false';
+const copyProfile = process.env.FINAL_MEDIA_COPY_PROFILE !== 'false';
+const copyIdentity = process.env.FINAL_MEDIA_COPY_IDENTITY !== 'false';
+const confirmCopy = process.env.FINAL_MEDIA_CONFIRM_COPY === 'true';
+const materialExecutionMode = process.env.FINAL_MEDIA_MATERIAL_EXECUTION_MODE ?? 'scheduled';
+const waitForProbe = process.env.FINAL_MEDIA_WAIT_FOR_PROBE !== 'false';
 
 if (!memberToken) throw new Error('FINAL_MEDIA_MEMBER_TOKEN is required');
 
@@ -51,6 +56,14 @@ async function waitForUrl(base, path, timeoutMs = 90000) {
   }
   throw new Error(`Timed out waiting for ${path}`);
 }
+async function listAllMaterials(base) {
+  const assets = [];
+  for (let offset = 0; ; offset += 100) {
+    const page = await request(base, `/api/production/materials?limit=100&offset=${offset}`);
+    assets.push(...(page.assets ?? page.items ?? []));
+    if (!page.has_more && !page.hasMore) return { ...page, assets, items: assets };
+  }
+}
 function parsePorts(text) {
   const api = text.match(/Starting API server on port (\d+)/)?.[1];
   const web = text.match(/Starting Next(?:\.js)? server on port (\d+)/)?.[1];
@@ -59,22 +72,32 @@ function parsePorts(text) {
 async function main() {
   const userData = resolve(process.env.FINAL_MEDIA_USER_DATA ?? join(root, 'userData'));
   await mkdir(userData, { recursive: true });
-  await cp(profilePath, join(userData, 'device-resource-profile.json'));
   const evidenceDir = join(resolve(profilePath, '..'), 'resource-profile-evidence');
-  if (existsSync(evidenceDir)) await cp(evidenceDir, join(userData, 'resource-profile-evidence'), { recursive: true });
   const identityPath = join(resolve(profilePath, '..'), 'device-identity.generated.json');
-  const identity = existsSync(identityPath) ? JSON.parse(await readFile(identityPath, 'utf8')) : null;
-  if (existsSync(identityPath)) await cp(identityPath, join(userData, 'device-identity.generated.json'));
-  const profileDocument = JSON.parse(await readFile(profilePath, 'utf8'));
-  const profileDeviceId = profileDocument.device?.device_id;
+  const identity = copyIdentity && existsSync(identityPath) ? JSON.parse(await readFile(identityPath, 'utf8')) : null;
+  if (copyProfile) {
+    const targetProfile = join(userData, 'device-resource-profile.json');
+    if (resolve(profilePath) !== resolve(targetProfile)) await cp(profilePath, targetProfile);
+    const targetEvidence = join(userData, 'resource-profile-evidence');
+    if (existsSync(evidenceDir) && resolve(evidenceDir) !== resolve(targetEvidence)) {
+      await cp(evidenceDir, targetEvidence, { recursive: true });
+    }
+  }
+  if (copyIdentity && existsSync(identityPath)) {
+    const targetIdentity = join(userData, 'device-identity.generated.json');
+    if (resolve(identityPath) !== resolve(targetIdentity)) await cp(identityPath, targetIdentity);
+  }
+  const profileDocument = copyProfile ? JSON.parse(await readFile(profilePath, 'utf8')) : null;
+  const profileDeviceId = profileDocument?.device?.device_id;
   const envFile = [
     `DATABASE_PATH=${databasePath}`,
     `VIDEO_INBOX_PATH=${inboxPath}`,
     `VIDEO_OUTPUT_PATH=${join(root, 'output')}`,
     `DRAFT_OUTPUT_PATH=${join(root, 'drafts')}`,
     `TEMPORARY_ROOT_PATH=${join(root, 'temporary')}`,
-    `DEVICE_RESOURCE_PROFILE_PATH=${join(userData, 'device-resource-profile.json')}`,
+    ...(copyProfile ? [`DEVICE_RESOURCE_PROFILE_PATH=${join(userData, 'device-resource-profile.json')}`] : []),
     ...(identity ? [`DEVICE_ID=${identity.device_id}`, `DEVICE_PROOF=${identity.proof}`] : profileDeviceId ? [`DEVICE_ID=${profileDeviceId}`] : []),
+    `MATERIAL_EXECUTION_MODE=${materialExecutionMode}`,
     `AUTH_MODE=local`,
   ].join('\n') + '\n';
   await writeFile(join(userData, '.env'), envFile, { mode: 0o600 });
@@ -127,8 +150,28 @@ async function main() {
         body: JSON.stringify({ operation_id: rebindOperation, manifest_sha256: rebind.manifest_sha256 }),
       });
     }
+    // The first scan records the newly copied revision as an observing/pending
+    // file. Confirmation is then written through the formal copy boundary.
     await request(api, '/api/production/materials/intake/scan', { method: 'POST' });
-    let discovered = await request(api, `/api/production/materials?limit=100&q=${encodeURIComponent(fixtureFileName)}`);
+    if (confirmCopy) {
+      const intake = await request(api, '/api/production/materials/intake');
+      const fixturePath = intake.pending_files?.find(item => item.relative_path === fixtureFileName);
+      if (!fixturePath) {
+        const error = new Error('Final media fixture was not exposed as a pending copy');
+        error.body = { configuredDirectory: intake.configured_directory, boundDirectory: intake.bound_directory,
+          directoryState: intake.directory_state, pendingFiles: intake.pending_files };
+        throw error;
+      }
+      await request(api, '/api/production/materials/intake/copy-complete', {
+        method: 'POST',
+        body: JSON.stringify({ ...fixturePath, confirmation_source: 'manual' }),
+      });
+    }
+    await request(api, '/api/production/materials/intake/scan', { method: 'POST' });
+    // The library search query is intentionally not used here. Its matching
+    // fields can vary by product revision, while file_name is the stable
+    // material identity required by this acceptance.
+    let discovered = await listAllMaterials(api);
     let discoveredAsset = discovered.items?.find(item => item.file_name === fixtureFileName) ?? discovered.items?.[0];
     if (!discoveredAsset?.id) {
       const roots = await request(api, '/api/production/materials/discovery/roots');
@@ -157,7 +200,7 @@ async function main() {
         throw error;
       }
       await request(api, `/api/production/materials/discovery/${sessionId}/receive`, { method: 'POST', body: JSON.stringify({ candidate_ids: [candidate.id] }) });
-      discovered = await request(api, `/api/production/materials?limit=100&q=${encodeURIComponent(fixtureFileName)}`);
+      discovered = await listAllMaterials(api);
       discoveredAsset = discovered.items?.find(item => item.file_name === fixtureFileName) ?? discovered.items?.[0];
     }
     if (!discoveredAsset?.id) throw new Error('Formal material intake did not create the fixture asset');
@@ -202,6 +245,37 @@ async function main() {
     }
     const finalizedPreparation = await request(api, `/api/device/resource-preparations/${preparationId}/finalize`, { method: 'POST' });
     record('media_preparation', { requestId: mediaPreparationRequestId, preparationId, preparation: finalizedPreparation });
+
+    // The material card can report analysis_status=ready before the scheduled
+    // hash/probe stages have committed the immutable facts required by bound
+    // media execution. Wake that worker explicitly and wait for the same
+    // database checkpoint the production path verifies.
+    if (waitForProbe) {
+      await request(api, '/api/production/materials/intake/scan', { method: 'POST' });
+      const probeUntil = Date.now() + 120000;
+      let probeState = null;
+      while (Date.now() < probeUntil) {
+        const rows = JSON.parse(execFileSync('sqlite3', ['-json', databasePath,
+          `SELECT f.provisional_revision, f.attempted_digest,
+                  (SELECT COUNT(*) FROM material_analysis_checkpoints c
+                   WHERE c.workspace_id=f.workspace_id AND c.asset_id='${activeAssetId}'
+                     AND c.source_sha256=f.attempted_digest
+                     AND c.unit_key LIKE 'probe-meta:v%') AS probe_count
+             FROM material_ingestion_files f
+             JOIN material_assets a ON a.workspace_id=f.workspace_id AND a.file_path=f.file_path
+            WHERE a.id='${activeAssetId}'`], { encoding: 'utf8' }));
+        probeState = rows[0] ?? null;
+        if (probeState?.provisional_revision && probeState.attempted_digest && Number(probeState.probe_count) > 0) break;
+        await request(api, '/api/production/materials/intake/scan', { method: 'POST' });
+        await new Promise(resolveWait => setTimeout(resolveWait, 1000));
+      }
+      if (!probeState?.provisional_revision || !probeState?.attempted_digest || Number(probeState.probe_count) === 0) {
+        const error = new Error('Material probe checkpoint did not reach ready state');
+        error.body = probeState;
+        throw error;
+      }
+      record('material_probe', { assetId: activeAssetId, ...probeState });
+    }
 
     const scopeId = 'home';
     const conversation = await request(api, '/api/assistant/conversations/current', { method: 'POST', body: JSON.stringify({ scope_kind: 'home', scope_id: scopeId, title: '最终媒体验收' }) });

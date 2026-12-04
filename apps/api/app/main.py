@@ -533,10 +533,19 @@ def _publish_runtime_dependencies(candidate: RuntimeDependencies) -> None:
     global settings, repo, source_repository, model_catalog, visual_semantic_provider, voice_clone_provider
     global avatar_lipsync_provider, latentsync_provider, production_repo, conversation_repo, montage_repo
     global quality_check_repo, local_members_service, platform_auth_service, scheduled_task_service
+    global material_execution_mode, creation_execution_mode
     global montage_planner, montage_renderer, artifact_store, narration_generator, voice_preview_service
     global avatar_preview_service, vault, video_inbox, video_processor, video_pipeline, draft_workspace
     global source_tracker, service, workflow, auth_context, video_job_runner, runtime_env_path
     settings = candidate.settings
+    configured_material_mode = os.environ.get("MATERIAL_EXECUTION_MODE", "legacy").strip().lower()
+    configured_creation_mode = os.environ.get("CREATION_EXECUTION_MODE", "legacy").strip().lower()
+    if configured_material_mode not in {"legacy", "scheduled"}:
+        raise ValueError("MATERIAL_EXECUTION_MODE 必须是 legacy 或 scheduled")
+    if configured_creation_mode not in {"legacy", "scheduled"}:
+        raise ValueError("CREATION_EXECUTION_MODE 必须是 legacy 或 scheduled")
+    material_execution_mode = configured_material_mode
+    creation_execution_mode = configured_creation_mode
     database, models, media, content = candidate.database, candidate.models, candidate.media, candidate.content
     repo, source_repository, production_repo = database.episodes, database.sources, database.production
     conversation_repo, montage_repo, quality_check_repo = database.conversations, database.montage, database.quality
