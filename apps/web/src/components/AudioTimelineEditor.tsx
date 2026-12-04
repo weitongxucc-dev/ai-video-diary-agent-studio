@@ -7,12 +7,87 @@ import { WorkspaceAudio } from "./workbench/WorkspaceMedia";
 import { useWorkspaceViewState } from "./workbench/context";
 
 import { AppSelect, AppSelectOption } from "@/components/AppSelect";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { apiUrl, importCreationTaskAudio, listenCreationTaskAudio, getCreationTaskAudioWaveform, getCreationTaskMediaJob, resolveCreationTaskMediaResponse, cancelCreationTaskMediaJob, taskMediaJobLabel, TaskMediaJobError } from "@/lib/api";
 import type { AudioEditInput, AudioTimeline, TimelineAudioClip, TimelineAudioTrack, TaskMediaJob } from "@/lib/types";
 import ui from "./VideoEditor.module.css";
 import { HomeCardDialog } from "./HomeCardDialog";
 import { AudioLines, CircleAlert, Headphones } from "lucide-react";
+
+type MeterConnection = {
+  context: AudioContext;
+  source: MediaElementAudioSourceNode;
+  analyser: AnalyserNode;
+  samples: Uint8Array<ArrayBuffer>;
+};
+
+const meterConnections = new WeakMap<HTMLAudioElement, MeterConnection>();
+
+export function AudioLevelMeter({ audio }: { audio: HTMLAudioElement | null }) {
+  const [level, setLevel] = useState(0);
+  const [unavailable, setUnavailable] = useState(false);
+
+  useEffect(() => {
+    if (!audio) return;
+    const contextConstructor = window.AudioContext
+      ?? (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!contextConstructor) {
+      setUnavailable(true);
+      return;
+    }
+    let connection = meterConnections.get(audio);
+    try {
+      if (!connection) {
+        const context = new contextConstructor();
+        const analyser = context.createAnalyser();
+        analyser.fftSize = 256;
+        connection = {
+          context,
+          source: context.createMediaElementSource(audio),
+          analyser,
+          samples: new Uint8Array(new ArrayBuffer(analyser.fftSize)),
+        };
+        connection.source.connect(analyser);
+        analyser.connect(context.destination);
+        meterConnections.set(audio, connection);
+      }
+      setUnavailable(false);
+    } catch {
+      setUnavailable(true);
+      return;
+    }
+    let frame = 0;
+    const update = () => {
+      if (!audio.paused && !audio.ended) {
+        connection!.analyser.getByteTimeDomainData(connection!.samples);
+        let sum = 0;
+        for (const sample of connection!.samples) {
+          const centered = (sample - 128) / 128;
+          sum += centered * centered;
+        }
+        const rms = Math.sqrt(sum / connection!.samples.length);
+        setLevel(Math.min(1, rms * 3));
+      } else {
+        setLevel(0);
+      }
+      frame = requestAnimationFrame(update);
+    };
+    const resume = () => { void connection!.context.resume(); };
+    audio.addEventListener("play", resume);
+    frame = requestAnimationFrame(update);
+    return () => {
+      audio.removeEventListener("play", resume);
+      cancelAnimationFrame(frame);
+    };
+  }, [audio]);
+
+  if (!audio) return null;
+  if (unavailable) return <span className={ui.audioMeterState} role="status">音量表不可用</span>;
+  return <div className={ui.audioMeter} role="meter" aria-label="试听音量表" aria-valuemin={0} aria-valuemax={1}
+    aria-valuenow={level} aria-valuetext={`${Math.round(level * 100)}%`}>
+    <span style={{ width: `${Math.round(level * 100)}%` }} />
+  </div>;
+}
 
 function AudioTimelineClip({ taskId, versionId, clip, duration, selected, muted, waveformTools, onSelect }: {
   taskId: string; versionId: string | null; clip: TimelineAudioClip; duration: number;
@@ -120,6 +195,7 @@ export function AudioTimelineTracks({ taskId, versionId, audioTimeline: graph, d
   const [start, setStart] = useWorkspaceViewState("audio.start", 0);
   const [end, setEnd] = useWorkspaceViewState("audio.end", Math.min(10,duration));
   const [audio, setAudio] = useState<{url:string;start:number;end:number;soloKey:string;context:string} | null>(null);
+  const [meterAudio, setMeterAudio] = useState<HTMLAudioElement | null>(null);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const file = useRef<HTMLInputElement>(null);
@@ -127,6 +203,7 @@ export function AudioTimelineTracks({ taskId, versionId, audioTimeline: graph, d
   const currentListenContext = useRef({ value: listenContext, revision: 0 });
   if (currentListenContext.current.value !== listenContext) currentListenContext.current = { value: listenContext, revision: currentListenContext.current.revision + 1 };
   const listenController = useRef<AbortController | null>(null);
+  const audioRef = useCallback((node: HTMLAudioElement | null) => setMeterAudio(node), []);
   const [job, setJob] = useState<{ context: string; value: TaskMediaJob } | null>(null);
   useEffect(() => {
     setWorking(false);
@@ -211,7 +288,7 @@ export function AudioTimelineTracks({ taskId, versionId, audioTimeline: graph, d
       {listenControls}
     </div>
     {job?.context === listenContext && job.value.status !== "succeeded" ? <p role="status">{taskMediaJobLabel(job.value)}{["queued", "running", "interrupted"].includes(job.value.status) ? <button className={ui.button} type="button" onClick={() => void cancelListen()}>{job.value.result_kind === "audio_source" ? "取消音频处理" : "取消试听"}</button> : null}</p> : null}
-    {audio && audio.context===listenContext && audio.start===start && audio.end===end && audio.soloKey===solo.join(",") ? <WorkspaceAudio aria-label="选区音频试听" controls src={apiUrl(audio.url)} onPlay={event=>onListenPosition?.(audio.start+event.currentTarget.currentTime)} onTimeUpdate={event=>onListenPosition?.(audio.start+event.currentTarget.currentTime)} /> : null}
+    {audio && audio.context===listenContext && audio.start===start && audio.end===end && audio.soloKey===solo.join(",") ? <><WorkspaceAudio ref={audioRef} aria-label="选区音频试听" controls src={apiUrl(audio.url)} onPlay={event=>onListenPosition?.(audio.start+event.currentTarget.currentTime)} onTimeUpdate={event=>onListenPosition?.(audio.start+event.currentTarget.currentTime)} /><AudioLevelMeter audio={meterAudio} /></> : null}
     {error ? <p role="alert">{error}</p> : null}
     </div></HomeCardDialog> : null}
   </section>;

@@ -3,13 +3,34 @@ import { afterEach, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import type { CreationTaskWorkspace, TimelineAudioTrack } from "@/lib/types";
 import { listenCreationTaskAudio, getCreationTaskMediaJob } from "@/lib/api";
-import { AudioTimelineInspector, AudioTimelineTracks } from "../AudioTimelineEditor";
+import { AudioLevelMeter, AudioTimelineInspector, AudioTimelineTracks } from "../AudioTimelineEditor";
 
 vi.mock("@/lib/api", async importOriginal => ({ ...(await importOriginal<typeof import("@/lib/api")>()), apiUrl:(value:string)=>value, importCreationTaskAudio:vi.fn(),listenCreationTaskAudio:vi.fn(),getCreationTaskMediaJob:vi.fn() }));
 afterEach(()=>vi.unstubAllGlobals());
 const track: TimelineAudioTrack={ id:"music",name:"音乐",role:"music",gain_db:0,muted:false,locked:false,duck_under_voice:true,
   clips:[{id:"clip",name:"背景音乐",source_ref:"artifacts/music",source_start_ms:1000,source_end_ms:3000,timeline_start_ms:4000,
     gain_db:0,muted:false,locked:false,fade_in_ms:0,fade_out_ms:0,denoise_db:0,gain_points:[],envelope_offset_ms:0,envelope_duration_ms:null}] };
+
+it("shows a measured level from the active audio element", () => {
+  class FakeAudioContext {
+    destination = {};
+    createAnalyser() {
+      return { fftSize: 256, connect: vi.fn(), getByteTimeDomainData: (samples: Uint8Array) => samples.fill(255) };
+    }
+    createMediaElementSource() { return { connect: vi.fn() }; }
+    resume() { return Promise.resolve(); }
+  }
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("AudioContext", FakeAudioContext);
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frames.push(callback); return frames.length; });
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  const audio = document.createElement("audio");
+  Object.defineProperty(audio, "paused", { configurable: true, value: false });
+  Object.defineProperty(audio, "ended", { configurable: true, value: false });
+  render(<AudioLevelMeter audio={audio} />);
+  act(() => frames.shift()?.(0));
+  expect(screen.getByRole("meter", { name: "试听音量表" })).toHaveAttribute("aria-valuenow", "1");
+});
 
 it("selects an actual audio range and keeps solo in listening requests",async()=>{
   vi.stubGlobal("fetch",vi.fn(async()=>new Response(JSON.stringify({peaks:[.1,.5,.8,.4],seconds_per_peak:1}))));
