@@ -689,8 +689,30 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
         if not isinstance(actor, CreationExecutionActor) or audio_mix_facts is None:
             raise PermissionError("音轨成片缺少当前成员或已许可来源解析器")
         audio_mix = audio_mix_facts(task.workspace_id, task.id, montage, actor=actor, connection=conn)
-    if any(item.get("kind") not in {"image", "text"} for item in montage.graphic_overlays):
-        raise ValueError("CPU 成片当前仅支持文字和已登记PNG图片图层")
+    template_count = 0
+    template_renderer = None
+    for item in montage.graphic_overlays:
+        kind = item.get("kind")
+        if kind == "template":
+            from app.creation.visual_template_contracts import VisualTemplateOverlay
+            from app.media.template_document import require_self_contained_template
+            from app.media.template_frames import renderer_identity
+
+            overlay = VisualTemplateOverlay.model_validate(item)
+            if overlay.definition.engine != "openfilm-html-v1":
+                raise ValueError("CPU 成片只允许 openfilm-html-v1 动画模板")
+            require_self_contained_template(overlay.definition)
+            if not overlay.definition.provenance or any(
+                not provenance.source_sha256 for provenance in overlay.definition.provenance
+            ):
+                raise ValueError("HTML 动画模板缺少可核验的来源摘要")
+            template_count += 1
+            try:
+                template_renderer = renderer_identity()
+            except (FileNotFoundError, OSError, ValueError) as exc:
+                raise ValueError("HTML 动画模板缺少已准备的隔离 renderer") from exc
+        elif kind not in {"image", "text"}:
+            raise ValueError("CPU 成片当前仅支持文字、已登记PNG图片和已准备的HTML动画图层")
     validate_overlays(montage.graphic_overlays, montage.duration_seconds)
     graphics = []
     image_refs = dict.fromkeys(item["source_ref"] for item in montage.graphic_overlays if item.get("kind") == "image")
@@ -852,6 +874,9 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
         "max_output_bytes": limits.max_output_bytes,
         "threads": limits.threads,
     }
+    if template_count:
+        resources["template_count"] = template_count
+        resources["template_renderer"] = template_renderer
     if audio_mix is not None:
         audio_resources = audio_mix["resources"]
         resources["audio_mix"] = audio_resources
