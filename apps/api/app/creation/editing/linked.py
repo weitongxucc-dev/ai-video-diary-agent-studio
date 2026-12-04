@@ -10,7 +10,7 @@ from app.audio_timeline import AudioTimeline
 from app.creation.contracts import EditCommand, EditIntent, EditProposal, SubtitleTrack
 from app.creation.editing.metadata import check_command
 from app.creation.editing.sources import EditSourceVerifier
-from app.linked_timeline import insert_clip, retime_clip, splice_clip
+from app.linked_timeline import insert_clip, insert_clip_at_playhead, overwrite_clip_at_playhead, retime_clip, splice_clip
 from app.models import utc_now
 
 if TYPE_CHECKING:
@@ -55,6 +55,24 @@ def apply_linked_insert(
 ) -> tuple[CreationTaskMontagePlan, list[SubtitleTrack]]:
     check_command(task, command)
     return insert_clip(plan, tracks, audio, command.values["clip_id"], inserted_clip)
+
+
+def apply_linked_insert_at_playhead(
+    task: CreationTask, plan: CreationTaskMontagePlan, tracks: list[SubtitleTrack],
+    audio: AudioTimeline, command: EditCommand, inserted_clip: MontageClip,
+) -> tuple[CreationTaskMontagePlan, list[SubtitleTrack]]:
+    check_command(task, command)
+    return insert_clip_at_playhead(plan, tracks, audio, command.values["playhead_seconds"], inserted_clip)
+
+
+def apply_linked_overwrite_at_playhead(
+    task: CreationTask, plan: CreationTaskMontagePlan, tracks: list[SubtitleTrack],
+    audio: AudioTimeline, command: EditCommand, inserted_clip: MontageClip,
+) -> tuple[CreationTaskMontagePlan, list[SubtitleTrack]]:
+    check_command(task, command)
+    return overwrite_clip_at_playhead(
+        plan, tracks, audio, command.values["playhead_seconds"],
+        command.values["overwrite_end_seconds"], inserted_clip)
 
 
 def _prepared_proposal(
@@ -165,4 +183,69 @@ def prepare_linked_insert(
             "after": {"ref": f"clip:{added.id}", "label": "关联编辑后", "detail": f"{len(changed.clips)} 个镜头 · {changed.duration_seconds:.3f} 秒；{summary}"},
         },
         effects=["原始素材和声音文件保留；确认后可撤销，需要重新渲染。"],
+    )
+
+
+def _prepare_playhead_insert(
+    task: CreationTask, plan: CreationTaskMontagePlan, tracks: list[SubtitleTrack],
+    audio: AudioTimeline, command: EditCommand, inserted_clip: MontageClip,
+    *, apply_change, verifier: EditSourceVerifier, output_refs: Sequence[str],
+    summary: str, raw_command: str, scope: dict[str, object],
+) -> PreparedLinkedEdit:
+    changed, captions = apply_change(task, plan, tracks, audio, command, inserted_clip)
+    added = next(clip for clip in changed.clips if clip.id == inserted_clip.id)
+    length = added.timeline_end_seconds - added.timeline_start_seconds
+    payload = {
+        "base_version_id": command.base_version_id,
+        "asset_id": command.values["asset_id"],
+        "segment_id": command.values["segment_id"],
+        "source_start_seconds": command.values["source_start_seconds"],
+        "source_end_seconds": command.values["source_end_seconds"],
+        "playhead_seconds": command.values["playhead_seconds"],
+    }
+    if "overwrite_end_seconds" in command.values:
+        payload["overwrite_end_seconds"] = command.values["overwrite_end_seconds"]
+    return _prepared_proposal(
+        command, plan, changed, tracks, captions, verifier=verifier,
+        output_refs=output_refs, raw_command=raw_command,
+        scope=scope, playhead_ms=round(command.values["playhead_seconds"] * 1000),
+        summary=summary, payload=payload,
+        preview={
+            "before": {"ref": f"timeline:{command.base_version_id}", "label": "当前时间线",
+                       "detail": f"{len(plan.clips)} 个镜头 · {plan.duration_seconds:.3f} 秒"},
+            "after": {"ref": f"clip:{added.id}", "label": "播放头编辑后",
+                      "detail": f"{len(changed.clips)} 个镜头 · {changed.duration_seconds:.3f} 秒；新增片段 {length:.3f} 秒"},
+        },
+        effects=["原始素材和声音文件保留；确认后可撤销，需要重新渲染。"],
+    )
+
+
+def prepare_linked_insert_at_playhead(
+    task: CreationTask, plan: CreationTaskMontagePlan, tracks: list[SubtitleTrack],
+    audio: AudioTimeline, command: EditCommand, inserted_clip: MontageClip,
+    *, verifier: EditSourceVerifier, output_refs: Sequence[str],
+) -> PreparedLinkedEdit:
+    return _prepare_playhead_insert(
+        task, plan, tracks, audio, command, inserted_clip,
+        apply_change=apply_linked_insert_at_playhead,
+        verifier=verifier, output_refs=output_refs,
+        raw_command="在播放头插入镜头",
+        summary=f"在播放头 {command.values['playhead_seconds']:.3f} 秒处插入素材，后续镜头、配音、音乐、音效和字幕整体后移。",
+        scope={"kind": "playhead", "playhead_seconds": command.values["playhead_seconds"]},
+    )
+
+
+def prepare_linked_overwrite_at_playhead(
+    task: CreationTask, plan: CreationTaskMontagePlan, tracks: list[SubtitleTrack],
+    audio: AudioTimeline, command: EditCommand, inserted_clip: MontageClip,
+    *, verifier: EditSourceVerifier, output_refs: Sequence[str],
+) -> PreparedLinkedEdit:
+    return _prepare_playhead_insert(
+        task, plan, tracks, audio, command, inserted_clip,
+        apply_change=apply_linked_overwrite_at_playhead,
+        verifier=verifier, output_refs=output_refs,
+        raw_command="覆盖播放头区间",
+        summary=f"用候选素材覆盖播放头 {command.values['playhead_seconds']:.3f}–{command.values['overwrite_end_seconds']:.3f} 秒区间，并同步后续镜头、声音和字幕。",
+        scope={"kind": "overwrite", "playhead_seconds": command.values["playhead_seconds"],
+               "overwrite_end_seconds": command.values["overwrite_end_seconds"]},
     )

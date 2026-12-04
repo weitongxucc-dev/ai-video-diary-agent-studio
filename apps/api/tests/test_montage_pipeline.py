@@ -4288,6 +4288,117 @@ def test_insert_clip_inherits_source_span_and_shifts_every_linked_lane(person_re
     assert state.client.get(base).json()["montage"]["audio_timeline"] == edited["audio_timeline"]
 
 
+def test_insert_clip_at_playhead_persists_exact_target_and_undoes(person_render_edit_state):
+    state = person_render_edit_state
+    base = f"/api/creation-tasks/{state.task.id}"
+    before = state.client.get(base).json()
+    preview = state.client.post(base + "/edits/exact/preview", json={
+        "operation_type": "InsertClipAtPlayhead",
+        "asset_id": "asset_1", "segment_id": "segment_1",
+        "source_start_seconds": 10, "source_end_seconds": 12,
+        "playhead_seconds": 2,
+    })
+    assert preview.status_code == 200, preview.text
+    proposal = preview.json()["proposal"]
+    assert proposal["operation"]["payload"]["playhead_seconds"] == 2
+    confirmed = state.client.post(base + f"/edits/{proposal['id']}/confirm")
+    assert confirmed.status_code == 200, confirmed.text
+    edited = state.client.get(base).json()
+    operation = state.production.edit_records.list_edit_operations(state.workspace_id, state.task.id)[-1]
+    assert operation.operation_type == "InsertClipAtPlayhead"
+    assert edited["montage"]["duration_seconds"] == before["montage"]["duration_seconds"] + 2
+    added = next(clip for clip in edited["montage"]["clips"] if clip["id"] not in {item["id"] for item in before["montage"]["clips"]})
+    assert (added["timeline_start_seconds"], added["timeline_end_seconds"]) == (2, 4)
+    assert (added["source_start_seconds"], added["source_end_seconds"]) == (10, 12)
+    undo = state.client.post(base + "/timeline/undo", json={
+        "request_id": "test_insert_clip_at_playhead_persists_exact_target_and_undoes:29",
+    })
+    assert undo.status_code == 200
+    assert state.client.get(base).json()["montage"]["clips"] == before["montage"]["clips"]
+    evidence_root = os.environ.get("TIMELINE_PLAYHEAD_EVIDENCE_DIR")
+    if evidence_root:
+        reopened = ProductionRepository(state.production.database_path, state.production.video_library_path)
+        reopened_task = reopened.task_records.get_creation_task(state.workspace_id, state.task.id)
+        reopened_version = reopened.timeline_records.get_timeline_version(
+            state.workspace_id, reopened_task.current_timeline_version_id)
+        Path(evidence_root).mkdir(parents=True, exist_ok=True)
+        Path(evidence_root, "insert-at-playhead.json").write_text(json.dumps({
+            "task_id": state.task.id,
+            "operation_id": operation.id,
+            "operation_type": operation.operation_type,
+            "result_version_id": operation.result_version_id,
+            "base_version_id": before["task"]["current_timeline_version_id"],
+            "playhead_seconds": 2,
+            "source_range": [10, 12],
+            "undo_status": undo.status_code,
+            "cold_reopen_version_id": reopened_version.id,
+            "cold_reopen_montage": reopened_version.snapshot["montage"],
+            "current_after_undo": reopened_task.current_timeline_version_id,
+        }, ensure_ascii=False, indent=2))
+
+
+def test_overwrite_clip_at_playhead_replaces_explicit_interval_and_undoes(person_render_edit_state):
+    state = person_render_edit_state
+    base = f"/api/creation-tasks/{state.task.id}"
+    before = state.client.get(base).json()
+    preview = state.client.post(base + "/edits/exact/preview", json={
+        "operation_type": "OverwriteClipAtPlayhead",
+        "asset_id": "asset_1", "segment_id": "segment_1",
+        "source_start_seconds": 10, "source_end_seconds": 12,
+        "playhead_seconds": 2, "overwrite_end_seconds": 4,
+    })
+    assert preview.status_code == 200, preview.text
+    proposal = preview.json()["proposal"]
+    assert proposal["operation"]["payload"]["overwrite_end_seconds"] == 4
+    confirmed = state.client.post(base + f"/edits/{proposal['id']}/confirm")
+    assert confirmed.status_code == 200, confirmed.text
+    edited = state.client.get(base).json()
+    operation = state.production.edit_records.list_edit_operations(state.workspace_id, state.task.id)[-1]
+    assert operation.operation_type == "OverwriteClipAtPlayhead"
+    assert edited["montage"]["duration_seconds"] == before["montage"]["duration_seconds"]
+    added = next(clip for clip in edited["montage"]["clips"] if clip["id"] not in {item["id"] for item in before["montage"]["clips"]})
+    assert (added["timeline_start_seconds"], added["timeline_end_seconds"]) == (2, 4)
+    assert (added["source_start_seconds"], added["source_end_seconds"]) == (10, 12)
+    assert state.client.post(base + "/timeline/undo", json={
+        "request_id": "test_overwrite_clip_at_playhead_replaces_explicit_interval_and_undoes:30",
+    }).status_code == 200
+    assert state.client.get(base).json()["montage"]["clips"] == before["montage"]["clips"]
+
+
+def test_playhead_edits_reject_invalid_target_and_source_interval(person_render_edit_state):
+    state = person_render_edit_state
+    base = f"/api/creation-tasks/{state.task.id}"
+
+    def preview(operation, **values):
+        return state.client.post(base + "/edits/exact/preview", json={
+            "operation_type": operation,
+            "asset_id": "asset_1", "segment_id": "segment_1",
+            "source_start_seconds": 10, "source_end_seconds": 12,
+            **values,
+        })
+
+    assert preview("InsertClipAtPlayhead", playhead_seconds=99).status_code == 409
+    assert preview("OverwriteClipAtPlayhead", playhead_seconds=2, overwrite_end_seconds=2).status_code == 409
+    assert preview("InsertClipAtPlayhead", playhead_seconds=2, source_end_seconds=17).status_code == 400
+
+
+def test_insert_at_playhead_rejects_shifting_locked_later_shot(person_render_edit_state):
+    state = person_render_edit_state
+    base = f"/api/creation-tasks/{state.task.id}"
+    assert state.client.post(base + "/timeline/initialize").status_code == 200
+    locked = state.client.post(base + "/edits/exact", json={
+        "operation_type": "SetClipLock", "clip_id": state.montage.clips[1].id, "locked": True,
+    })
+    assert locked.status_code == 200, locked.text
+    result = state.client.post(base + "/edits/exact/preview", json={
+        "operation_type": "InsertClipAtPlayhead",
+        "asset_id": "asset_1", "segment_id": "segment_1",
+        "source_start_seconds": 10, "source_end_seconds": 12,
+        "playhead_seconds": 2,
+    })
+    assert result.status_code == 409 and "锁定" in result.text
+
+
 def test_insert_clip_rejects_shifting_locked_later_shot(person_render_edit_state):
     state = person_render_edit_state
     base = f"/api/creation-tasks/{state.task.id}"

@@ -142,6 +142,63 @@ def insert_clip(plan, tracks, audio, clip_id: str, new_clip):
     return result, moved
 
 
+def _playhead_anchor(plan, at_ms: int):
+    selected = next((clip for clip in plan.clips
+        if round(clip.timeline_start_seconds * 1000) <= at_ms < round(clip.timeline_end_seconds * 1000)), None)
+    if selected is None and at_ms == round(plan.duration_seconds * 1000) and plan.clips:
+        selected = plan.clips[-1]
+    if selected is None:
+        raise ValueError("播放头必须位于已有镜头区间内")
+    return selected
+
+
+def insert_clip_at_playhead(plan, tracks, audio, playhead_seconds: float, new_clip):
+    """Insert a candidate at a frozen playhead and ripple linked lanes."""
+    if plan.status == "rendering":
+        raise ValueError("正在渲染，不能修改时间线")
+    at = round(playhead_seconds * 1000)
+    duration = round(plan.duration_seconds * 1000)
+    if not 0 <= at <= duration:
+        raise ValueError("播放头必须位于当前时间线范围内")
+    anchor = _playhead_anchor(plan, at)
+    length = round((new_clip.source_end_seconds - new_clip.source_start_seconds) * 1000)
+    if length < 40:
+        raise ValueError("插入的镜头至少需要0.04秒素材")
+    intervals = [(a, b, c) for a, b, c in
+        [(0, at, 0), (at, duration, at + length)] if a < b]
+    result, moved = _splice_plan(plan, tracks, audio, intervals, duration + length)
+    result.clips = sorted([*result.clips, replace(new_clip,
+        cue_id=anchor.cue_id,
+        timeline_start_seconds=at / 1000,
+        timeline_end_seconds=(at + length) / 1000)],
+        key=lambda clip: clip.timeline_start_seconds)
+    return result, moved
+
+
+def overwrite_clip_at_playhead(plan, tracks, audio, playhead_seconds: float, overwrite_end_seconds: float, new_clip):
+    """Replace one explicit timeline interval with a candidate and ripple the remainder."""
+    if plan.status == "rendering":
+        raise ValueError("正在渲染，不能修改时间线")
+    start = round(playhead_seconds * 1000)
+    end = round(overwrite_end_seconds * 1000)
+    duration = round(plan.duration_seconds * 1000)
+    if not 0 <= start < end <= duration:
+        raise ValueError("覆盖区间必须位于当前时间线范围内，且结束点晚于播放头")
+    anchor = _playhead_anchor(plan, start)
+    length = round((new_clip.source_end_seconds - new_clip.source_start_seconds) * 1000)
+    if length < 40:
+        raise ValueError("覆盖素材至少需要0.04秒")
+    intervals = [(a, b, c) for a, b, c in
+        [(0, start, 0), (end, duration, start + length)] if a < b]
+    result, moved = _splice_plan(plan, tracks, audio, intervals, duration - (end - start) + length)
+    result.clips = sorted([*result.clips, replace(new_clip,
+        cue_id=anchor.cue_id,
+        timeline_start_seconds=start / 1000,
+        timeline_end_seconds=(start + length) / 1000)],
+        key=lambda clip: clip.timeline_start_seconds)
+    return result, moved
+
+
 def _splice_plan(plan, tracks, audio, intervals, new_duration_ms):
     result = creation_task_montage_plan_from_payload(creation_task_montage_plan_to_payload(plan))
     clips = []

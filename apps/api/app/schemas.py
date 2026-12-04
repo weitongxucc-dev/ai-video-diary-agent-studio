@@ -2278,6 +2278,8 @@ EXACT_EDIT_FIELDS = {
     "SetClipLock": {"clip_id", "locked"}, "ConfirmClip": {"clip_id"},
     "DeleteClip": {"clip_id"}, "DuplicateClip": {"clip_id"},
     "InsertClip": {"clip_id", "asset_id", "segment_id", "source_start_seconds"},
+    "InsertClipAtPlayhead": {"asset_id", "segment_id", "source_start_seconds", "source_end_seconds", "playhead_seconds"},
+    "OverwriteClipAtPlayhead": {"asset_id", "segment_id", "source_start_seconds", "source_end_seconds", "playhead_seconds", "overwrite_end_seconds"},
     "ChangeLinkedSpeed": {"clip_id", "playback_rate"},
     "ChangeCanvas": {"aspect_ratio", "fit_mode"},
     "SetClipTransition": {"clip_id", "transition_seconds"},
@@ -2349,6 +2351,8 @@ class CreationTaskExactEditRequest(BaseModel):
         "DeleteClip",
         "DuplicateClip",
         "InsertClip",
+        "InsertClipAtPlayhead",
+        "OverwriteClipAtPlayhead",
         "ReorderClip",
         "SetClipLock",
         "ConfirmClip",
@@ -2390,6 +2394,9 @@ class CreationTaskExactEditRequest(BaseModel):
     expected_replacement_asset_updated_at: AwareDatetime | None = Field(default=None,
         description="助手 ReplaceClip 必须传实际读到的候选 asset_updated_at 或原片证据 updated_at，不得换绑更新版本。")
     source_start_seconds: float | None = Field(default=None, ge=0)
+    source_end_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    playhead_seconds: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    overwrite_end_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     position: int | None = Field(default=None, ge=0, le=99)
     locked: bool | None = None
 
@@ -2524,6 +2531,8 @@ class TypedEditOperationDraftResponse(BaseModel):
         "DeleteClip",
         "DuplicateClip",
         "InsertClip",
+        "InsertClipAtPlayhead",
+        "OverwriteClipAtPlayhead",
         "ReorderClip",
         "ReorderTimelineItems",
         "SetClipLock",
@@ -3156,6 +3165,8 @@ class EditOperationResponse(BaseModel):
         "DeleteClip",
         "DuplicateClip",
         "InsertClip",
+        "InsertClipAtPlayhead",
+        "OverwriteClipAtPlayhead",
         "ReorderClip",
         "ReorderTimelineItems",
         "SetClipLock",

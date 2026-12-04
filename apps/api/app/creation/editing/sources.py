@@ -244,7 +244,9 @@ class EditSourceVerifier:
             [action['clip_id']] if action.get('clip_id') else [])
         if not ids:
             return []
-        replacement = (action['asset_id'], action['segment_id']) if action['operation_type'] in {'ReplaceClip','InsertClip'} and action.get('asset_id') is not None and action.get('segment_id') is not None else None
+        replacement = (action['asset_id'], action['segment_id']) if action['operation_type'] in {
+            'ReplaceClip', 'InsertClip', 'InsertClipAtPlayhead', 'OverwriteClipAtPlayhead'
+        } and action.get('asset_id') is not None and action.get('segment_id') is not None else None
         sealed_version = command.source.get('expected_replacement_asset_updated_at') if command.source else None
         return self.repository.clip_sources.facts(command.workspace_id, command.task_id, clip_ids=ids,
             replacement=replacement, user_id=self.identity['member_id'],

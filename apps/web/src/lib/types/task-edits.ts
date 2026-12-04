@@ -42,6 +42,21 @@ export type CreationTaskExactEditInput = {
     segment_id: string;
     source_start_seconds: number;
 } | {
+    operation_type: "InsertClipAtPlayhead";
+    asset_id: string;
+    segment_id: string;
+    source_start_seconds: number;
+    source_end_seconds: number;
+    playhead_seconds: number;
+} | {
+    operation_type: "OverwriteClipAtPlayhead";
+    asset_id: string;
+    segment_id: string;
+    source_start_seconds: number;
+    source_end_seconds: number;
+    playhead_seconds: number;
+    overwrite_end_seconds: number;
+} | {
     operation_type: "DeleteClip" | "DuplicateClip";
     clip_id: string;
 } | {

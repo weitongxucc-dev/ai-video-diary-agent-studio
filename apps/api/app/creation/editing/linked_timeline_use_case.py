@@ -15,7 +15,9 @@ import subprocess
 
 from app.creation.contracts import EditCommand
 from app.creation.editing.linked import (prepare_linked_speed, apply_linked_speed,
-    prepare_linked_splice, apply_linked_splice, prepare_linked_insert, apply_linked_insert)
+    prepare_linked_splice, apply_linked_splice, prepare_linked_insert, apply_linked_insert,
+    prepare_linked_insert_at_playhead, prepare_linked_overwrite_at_playhead,
+    apply_linked_insert_at_playhead, apply_linked_overwrite_at_playhead)
 from app.creation.editing.metadata import check_command
 from app.creation.editing.metadata_use_case import (
     MetadataEditUseCase, MetadataEditResult, effective_audio_timeline,
@@ -30,7 +32,10 @@ from app.production import material_segment_eligible, effective_segment_usage_ro
 from uuid import uuid4
 from app.task_audio import media_digest
 
-LINKED_EDIT_OPERATIONS = frozenset({'ChangeLinkedSpeed', 'DeleteClip', 'DuplicateClip', 'InsertClip', 'RemoveTimelineRanges'})
+LINKED_EDIT_OPERATIONS = frozenset({
+    'ChangeLinkedSpeed', 'DeleteClip', 'DuplicateClip', 'InsertClip',
+    'InsertClipAtPlayhead', 'OverwriteClipAtPlayhead', 'RemoveTimelineRanges',
+})
 
 
 @dataclass(frozen=True)
@@ -109,11 +114,20 @@ class LinkedTimelineEditUseCase:
         elif operation in {'DeleteClip', 'DuplicateClip'}:
             if not command.values.get('clip_id') or command.values.keys() - {'base_version_id', 'clip_id'}:
                 raise LinkedEditInputError('关联删除或复制只接受一个镜头，不混入其他修改')
-        elif not command.values.get('clip_id') or command.values.keys() - {
-                'base_version_id', 'clip_id', 'asset_id', 'segment_id', 'source_start_seconds'}:
-            raise LinkedEditInputError('插入镜头只接受一个插入位置和一段素材，不混入其他修改')
+        elif operation == 'InsertClip':
+            if (not command.values.get('clip_id')
+                    or command.values.keys() - {'base_version_id', 'clip_id', 'asset_id', 'segment_id', 'source_start_seconds'}):
+                raise LinkedEditInputError('插入镜头只接受一个插入位置和一段素材，不混入其他修改')
+        else:
+            allowed = {'base_version_id', 'asset_id', 'segment_id', 'source_start_seconds', 'source_end_seconds', 'playhead_seconds'}
+            if operation == 'OverwriteClipAtPlayhead':
+                allowed.add('overwrite_end_seconds')
+            if command.values.keys() - allowed or command.values.get('playhead_seconds') is None:
+                raise LinkedEditInputError('播放头编辑需要候选源区间和明确的播放头位置')
+            if operation == 'OverwriteClipAtPlayhead' and command.values.get('overwrite_end_seconds') is None:
+                raise LinkedEditInputError('覆盖播放头需要明确的覆盖结束位置')
         task = self.repository.task_records.get_creation_task(command.workspace_id, command.task_id)
-        inserted = self._inserted_clip(command) if operation == 'InsertClip' else None
+        inserted = self._inserted_clip(command) if operation in {'InsertClip', 'InsertClipAtPlayhead', 'OverwriteClipAtPlayhead'} else None
         if operation == 'ChangeLinkedSpeed':
             check_command(task, command)
         plan = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(command.workspace_id, command.task_id))
@@ -133,8 +147,14 @@ class LinkedTimelineEditUseCase:
         elif operation in {'DeleteClip', 'DuplicateClip'}:
             prepared = prepare_linked_splice(task, plan, tracks, effective_audio_timeline(plan), command,
                 verifier=verifier, output_refs=logical_montage_output_refs(plan))
-        else:
+        elif operation == 'InsertClip':
             prepared = prepare_linked_insert(task, plan, tracks, effective_audio_timeline(plan), command, inserted,
+                verifier=verifier, output_refs=logical_montage_output_refs(plan))
+        elif operation == 'InsertClipAtPlayhead':
+            prepared = prepare_linked_insert_at_playhead(task, plan, tracks, effective_audio_timeline(plan), command, inserted,
+                verifier=verifier, output_refs=logical_montage_output_refs(plan))
+        else:
+            prepared = prepare_linked_overwrite_at_playhead(task, plan, tracks, effective_audio_timeline(plan), command, inserted,
                 verifier=verifier, output_refs=logical_montage_output_refs(plan))
         return self.repository.edit_adoption.save_clip_preview_proposal(prepared.intent, prepared.proposal, expected_version_id=base.id)
 
@@ -155,11 +175,15 @@ class LinkedTimelineEditUseCase:
             raise EditConflict('素材片段当前不可用，请检查来源、范围和使用限制')
         source_min, source_max = segment.start_seconds, segment.end_seconds
         source_start = values['source_start_seconds'] if values.get('source_start_seconds') is not None else source_min
-        if source_start < source_min - 1e-6 or source_start >= source_max - 1e-6:
+        source_end = values.get('source_end_seconds') if command.operation_type in {'InsertClipAtPlayhead', 'OverwriteClipAtPlayhead'} else source_max
+        if (source_start < source_min - 1e-6 or source_start >= source_max - 1e-6
+                or source_end is None or source_end <= source_start + 1e-6 or source_end > source_max + 1e-6):
+            if command.operation_type in {'InsertClipAtPlayhead', 'OverwriteClipAtPlayhead'}:
+                raise InsertSourceRangeError(f'候选源区间须位于 {source_min:.1f}–{source_max:.1f} 秒内，且结束点晚于起点。')
             raise InsertSourceRangeError(f'插入起点须在 {source_min:.1f}–{max(source_min, source_max - 0.04):.1f} 秒之间。')
         return MontageClip(id=f'clip_{uuid4().hex[:12]}', cue_id='', asset_id=asset.id, segment_id=segment.id,
             source_path=self.repository.workspace_media_reference_for_asset(command.workspace_id, asset.id),
-            source_start_seconds=round(source_start, 3), source_end_seconds=round(source_max, 3),
+            source_start_seconds=round(source_start, 3), source_end_seconds=round(source_end, 3),
             timeline_start_seconds=0.0, timeline_end_seconds=0.0, match_score=1.0,
             match_reasons=['由用户插入', '当前工作区可用素材'], needs_confirmation=False,
             role='a_roll' if effective_segment_usage_role(asset, segment) == 'a_roll' else 'b_roll', manually_selected=True)
@@ -252,12 +276,21 @@ class LinkedTimelineEditUseCase:
                 else '时间线已变化，请重新预览关联编辑')
             raise EditConflict(message)
         operation = proposal.operation['operation_type']
-        if operation == 'InsertClip':
+        if operation in {'InsertClip', 'InsertClipAtPlayhead', 'OverwriteClipAtPlayhead'}:
             required = ('clip_id', 'asset_id', 'segment_id')
             source_start = payload.get('source_start_seconds')
+            required = ('asset_id', 'segment_id') if operation != 'InsertClip' else required
             if (any(not isinstance(payload.get(key), str) or not payload.get(key) for key in required)
                     or (source_start is not None and (isinstance(source_start, bool) or not isinstance(source_start, (int, float))))):
                 raise EditConflict('invalid creation task insert operation')
+            if operation != 'InsertClip':
+                numeric = ('source_start_seconds', 'source_end_seconds', 'playhead_seconds')
+                if any(isinstance(payload.get(key), bool) or not isinstance(payload.get(key), (int, float)) for key in numeric):
+                    raise EditConflict('invalid creation task playhead insert operation')
+                if operation == 'OverwriteClipAtPlayhead' and (
+                        isinstance(payload.get('overwrite_end_seconds'), bool)
+                        or not isinstance(payload.get('overwrite_end_seconds'), (int, float))):
+                    raise EditConflict('invalid creation task overwrite interval')
             inserted = self._inserted_clip(EditCommand(control.workspace_id, control.task_id,
                 control.actor_identity, base_id, operation, payload, source))
         else:
@@ -285,9 +318,15 @@ class LinkedTimelineEditUseCase:
         elif operation in {'DeleteClip', 'DuplicateClip'}:
             updated, tracks = apply_linked_splice(task, plan, tracks, effective_audio_timeline(plan), command)
             message = '镜头及关联音轨、字幕已更新，请重新渲染。'
-        else:
+        elif operation == 'InsertClip':
             updated, tracks = apply_linked_insert(task, plan, tracks, effective_audio_timeline(plan), command, inserted)
             message = '镜头及关联音轨、字幕已更新，请重新渲染。'
+        elif operation == 'InsertClipAtPlayhead':
+            updated, tracks = apply_linked_insert_at_playhead(task, plan, tracks, effective_audio_timeline(plan), command, inserted)
+            message = '已在播放头插入镜头，关联音轨和字幕已同步，请重新渲染。'
+        else:
+            updated, tracks = apply_linked_overwrite_at_playhead(task, plan, tracks, effective_audio_timeline(plan), command, inserted)
+            message = '已覆盖播放头区间，关联音轨和字幕已同步，请重新渲染。'
         prepare_changed_montage(updated, message=message)
         outcome = self.montage_edits.persist_montage_edit(workspace_id=control.workspace_id, task=task, proposal=proposal,
             base_version=base, updated_plan=updated, operation_type=operation, operation_payload=payload,

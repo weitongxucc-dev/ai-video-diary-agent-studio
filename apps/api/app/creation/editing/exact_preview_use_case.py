@@ -445,6 +445,18 @@ class ExactPreviewUseCase:
             if not payload.clip_id or payload.model_fields_set - {'operation_type', 'clip_id'}:
                 raise EditPreviewRejected(status_code=422, detail='关联删除或复制只接受一个镜头，不混入其他修改')
             return {'clip_id': payload.clip_id}
+        if payload.operation_type in {'InsertClipAtPlayhead', 'OverwriteClipAtPlayhead'}:
+            allowed = {'operation_type', 'asset_id', 'segment_id', 'source_start_seconds',
+                       'source_end_seconds', 'playhead_seconds'}
+            required = {'asset_id', 'segment_id', 'source_start_seconds', 'source_end_seconds', 'playhead_seconds'}
+            if payload.operation_type == 'OverwriteClipAtPlayhead':
+                allowed.add('overwrite_end_seconds')
+                required.add('overwrite_end_seconds')
+            if (not payload.asset_id or not payload.segment_id
+                    or payload.model_fields_set - allowed
+                    or any(getattr(payload, key) is None for key in required)):
+                raise EditPreviewRejected(status_code=422, detail='播放头编辑需要候选源区间和明确时间位置')
+            return {key: getattr(payload, key) for key in required}
         if not payload.clip_id or payload.model_fields_set - {'operation_type', 'clip_id', 'asset_id', 'segment_id', 'source_start_seconds'}:
             raise EditPreviewRejected(status_code=422, detail='插入镜头只接受一个插入位置和一段素材，不混入其他修改')
         return {'clip_id': payload.clip_id, 'asset_id': payload.asset_id, 'segment_id': payload.segment_id, 'source_start_seconds': payload.source_start_seconds}
@@ -452,7 +464,8 @@ class ExactPreviewUseCase:
 
     def linked_command(self, task, identity, operation_type, values, *, source, reader_identity):
         command = metadata_edit_command(task, identity, operation_type, values, source=source)
-        if operation_type == 'InsertClip':
+        if operation_type in {'InsertClip', 'InsertClipAtPlayhead', 'OverwriteClipAtPlayhead'}:
+            reader_identity = reader_identity or identity
             user_id, diagnostic = (reader_identity['member_id'], reader_identity['local_diagnostic'])
             command = replace(command, actor_identity={**command.actor_identity, 'material_reader_identity': {'member_id': user_id, 'local_diagnostic': diagnostic}})
         return command
