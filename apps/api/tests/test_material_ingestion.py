@@ -5,6 +5,7 @@ from unittest.mock import Mock
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import hashlib
+import json
 import os
 import shutil
 import sqlite3
@@ -22,7 +23,7 @@ from app.material_ingestion import (
 from app.production import ProductionRepository
 from app.creation.plan_contracts import CreationPlan
 from app.material_hash import material_hash_candidate as _material_hash_candidate
-from app.material_probe import MaterialProbeDependency, material_probe_unit_key
+from app.material_probe import MaterialProbeDependency, material_probe_unit_key, parse_ffprobe_output
 from app.creation.contracts import CreationTask, JobRun, TaskEvent
 from app.creation.script_contracts import CreationTaskScript, CreationTaskScriptSection, ScriptGenerationRun
 
@@ -455,6 +456,74 @@ def test_scheduled_hash_scan_repairs_checkpoint_to_probe_submit_gap(tmp_path: Pa
             assert conn.execute(
                 "SELECT input_digest FROM device_work_requests WHERE id=?", (first_probe[0],),
             ).fetchone() == (result.source_sha256,)
+    finally:
+        scheduler.close()
+
+
+def test_scheduled_retry_reconciles_existing_hash_and_probe_checkpoints(
+    tmp_path: Path, scheduled_hash_no_execution,
+) -> None:
+    repo, library = make_repo(tmp_path)
+    source = library / "retry-with-checkpoints.mp4"
+    source.write_bytes(b"retry source with durable analysis")
+    repo.material_source_files.bind_material_ingestion("one", expected_directory=str(library))
+    confirm_files(repo, library)
+    scheduler = hash_scheduler(repo, tmp_path)
+    service = MaterialIngestionService(
+        repo, execution_mode="scheduled", scheduler=scheduler, stable_seconds=0,
+    )
+    try:
+        service.discover_and_submit_hashes()
+        request_id = service.discover_and_submit_hashes()[0]
+        grant = scheduler.pick_and_grant()
+        assert grant is not None and grant.request_id == request_id
+        result = repo.hash_intake.hash_granted_material(grant, scheduler.assert_grant)
+        scheduler.complete_unit(
+            grant, checkpoint_database_path=repo.database_path,
+            checkpoint_write=lambda conn, active: repo.hash_records.commit_material_hash(
+                conn, active, result,
+                source_verdict=repo.hash_intake.material_hash_verdict,
+            ),
+        )
+        asset = repo.list_assets("one")[0]
+        facts = parse_ffprobe_output(
+            json.dumps({
+                "format": {"format_name": "mov,mp4", "duration": "1.0"},
+                "streams": [{
+                    "index": 0, "codec_type": "video", "codec_name": "h264",
+                    "width": 640, "height": 360, "duration": "1.0",
+                    "avg_frame_rate": "30/1", "r_frame_rate": "30/1",
+                }],
+            }).encode()
+        )
+        probe_key = material_probe_unit_key(result.source_sha256)
+        result_json = facts.checkpoint_json()
+        with sqlite3.connect(repo.database_path) as conn:
+            conn.execute(
+                """INSERT INTO material_analysis_checkpoints
+                   (workspace_id, asset_id, source_sha256, provisional_revision,
+                    unit_key, stage_input_digest, result_json, result_ref, completed_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    "one", asset.id, result.source_sha256, grant.input_digest,
+                    probe_key, probe_key.rsplit(":", 1)[-1], result_json,
+                    "sha256:" + hashlib.sha256(result_json.encode()).hexdigest(),
+                    "2026-12-05T00:00:00+00:00",
+                ),
+            )
+            conn.execute(
+                "UPDATE material_ingestion_files SET state='observing', attempted_digest=NULL, completed_digest=NULL"
+            )
+        pending = repo.get_asset("one", asset.id)
+        pending.analysis_status = "pending"
+        repo.material_assets.save_asset(pending)
+
+        assert service.discover_and_submit_hashes() == []
+        with sqlite3.connect(repo.database_path) as conn:
+            assert conn.execute(
+                "SELECT state, attempted_digest FROM material_ingestion_files"
+            ).fetchone() == ("waiting", result.source_sha256)
+        assert repo.get_asset("one", asset.id).analysis_status == "blocked"
     finally:
         scheduler.close()
 

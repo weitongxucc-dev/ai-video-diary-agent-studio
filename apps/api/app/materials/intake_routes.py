@@ -205,8 +205,6 @@ class MaterialIntakeHTTPAdapter:
         workspace_id = self._workspace_for(request)
         repository = self._records_for()
         service = self._ingestion_for(repository)
-        if self._execution_mode() == 'scheduled':
-            raise HTTPException(status_code=503, detail='素材手动重试的调度授权尚未接通。')
         status = material_binding_status(workspace_id, repository)
         if status.directory_state != 'ready':
             raise HTTPException(status_code=409, detail=status.directory_message)
