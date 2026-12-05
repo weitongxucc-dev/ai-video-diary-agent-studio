@@ -324,6 +324,37 @@ def test_scheduled_hash_requeues_legacy_ready_revision_without_hash_checkpoint(
         scheduler.close()
 
 
+def test_scheduled_hash_restores_waiting_state_after_legacy_analysis(
+    tmp_path: Path, scheduled_hash_no_execution,
+) -> None:
+    repo, library = make_repo(tmp_path)
+    source = library / "legacy-analysis.mp4"
+    source.write_bytes(b"legacy analysis source")
+    repo.material_source_files.bind_material_ingestion("one", expected_directory=str(library))
+    confirm_files(repo, library)
+
+    scheduler = hash_scheduler(repo, tmp_path)
+    service = MaterialIngestionService(
+        repo, execution_mode="scheduled", scheduler=scheduler, stable_seconds=0,
+    )
+    try:
+        service.discover_and_submit_hashes()
+        request_id = service.discover_and_submit_hashes()[0]
+        grant = scheduler.pick_and_grant()
+        assert grant is not None and grant.request_id == request_id
+        MaterialHashUnitExecutor().bind(service)
+        assert service.run_granted_hash(grant) == hashlib.sha256(source.read_bytes()).hexdigest()
+        with sqlite3.connect(repo.database_path) as conn:
+            conn.execute("UPDATE material_ingestion_files SET state='running'")
+        assert service.discover_and_submit_hashes() == []
+        with sqlite3.connect(repo.database_path) as conn:
+            assert conn.execute(
+                "SELECT state FROM material_ingestion_files"
+            ).fetchone() == ("waiting",)
+    finally:
+        scheduler.close()
+
+
 def test_scheduled_hash_changed_source_defers_old_grant_and_keeps_workspace_owner(tmp_path: Path, scheduled_hash_no_execution) -> None:
     repo, library = make_repo(tmp_path)
     source = library / "clip.mp4"

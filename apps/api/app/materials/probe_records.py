@@ -160,7 +160,8 @@ class MaterialProbeRecordStore:
             "WHERE workspace_id=? AND file_path=?",
             (workspace_id, str(path)),
         ).fetchone()
-        if (observation is None or observation["state"] != "waiting"
+        if (observation is None
+                or observation["state"] not in {"waiting", "ready"}
                 or observation["attempted_digest"] != source_sha256):
             return "stale"
         try:
