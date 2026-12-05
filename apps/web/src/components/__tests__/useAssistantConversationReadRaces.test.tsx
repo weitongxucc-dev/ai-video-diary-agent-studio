@@ -771,4 +771,40 @@ describe("useAssistantConversation read races", () => {
     expect(result.current.conversation?.draft_version).toBe(3);
     expect(result.current.conversation?.turns.at(-1)?.assistant_text).toBe("保留的实时增量");
   });
+
+  it("restores the persisted event timeline after reopening without replaying the stream", async () => {
+    const scope = { scope_kind: "home" as const, scope_id: "home" };
+    const persisted = conversation({
+      updated_at: "2026-10-09T00:00:04Z",
+      turns: [{
+        id: "persisted-turn", sequence: 1, user_message: "检查当前作品", assistant_text: "已完成检查。",
+        status: "completed", created_at: "2026-10-09T00:00:00Z", updated_at: "2026-10-09T00:00:04Z",
+        events: [
+          { type: "assistant_text", text: "我先读取当前作品。", at: "2026-10-09T00:00:01Z" },
+          { type: "tool_start", tool_id: 1, label: "读取当前作品", at: "2026-10-09T00:00:02Z" },
+          { type: "tool_end", tool_id: 1, label: "读取当前作品", ok: false, summary: "读取失败。", at: "2026-10-09T00:00:03Z",
+            failure: { reason: "项目当前不可读。" } },
+          { type: "agent_end", at: "2026-10-09T00:00:04Z" },
+        ], result: null,
+      }],
+    });
+    api.getCurrentAssistantConversation.mockResolvedValue(persisted);
+
+    const first = renderHook(() => useAssistantConversation(scope));
+    await waitFor(() => expect(first.result.current.conversation?.turns[0]?.events).toHaveLength(4));
+    expect(first.result.current.conversation?.turns[0]?.events.map(event => event.type)).toEqual([
+      "assistant_text", "tool_start", "tool_end", "agent_end",
+    ]);
+    expect(first.result.current.conversation?.turns[0]?.events[2]).toMatchObject({
+      type: "tool_end", ok: false, failure: { reason: "项目当前不可读。" },
+    });
+
+    first.unmount();
+    const reopened = renderHook(() => useAssistantConversation(scope));
+    await waitFor(() => expect(reopened.result.current.conversation?.turns[0]?.id).toBe("persisted-turn"));
+    expect(reopened.result.current.conversation?.turns[0]?.events.map(event => event.type)).toEqual([
+      "assistant_text", "tool_start", "tool_end", "agent_end",
+    ]);
+    expect(api.getCurrentAssistantConversation).toHaveBeenCalledTimes(2);
+  });
 });
