@@ -224,7 +224,8 @@ class GrantedMp4Cut:
         measured = measure_mp4_cut(adapter, source, output.parent, source_sha256=binding["sha256"],
             source_bytes=binding["size_bytes"], start=operation.options["start"],
             duration=operation.options["duration"], limits=self.limits, run=run, check=self.context.check,
-            staged_output=output, disk_progress=self.disk_progress)
+            staged_output=output, disk_progress=self.disk_progress,
+            require_probe_resource_samples=False)
         self.disk_progress.verified(output, measured["output"]["bytes"])
         return measured
 

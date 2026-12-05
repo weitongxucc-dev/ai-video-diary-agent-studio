@@ -8,7 +8,7 @@ from dataclasses import replace
 import pytest
 
 from app.creation_execution import CpuRenderGrantContext
-from app.granted_subprocess import GrantedCommandTimeout
+from app.granted_subprocess import GrantedCommandTimeout, ObservedCommandResources
 from app.host_resource_probes import (
     HostBudget, HostProcessProbe, HostResourceDecision, HostResourceProbe, SceneRuntimeLimits,
 )
@@ -86,6 +86,7 @@ def cut_grant(tmp_path, monkeypatch):
     ((1280, 720), "oversize_pixels"),
     ((1280, 720), "media_cut_source_changed"),
     ((1280, 720), "media_cut_command_failed"),
+    ((1280, 720), "source_probe_sampling_incomplete"),
     ((1280, 720), "expired"),
 ])
 def test_measure_mp4_cut(tmp_path, granted_media, cut_grant, size, outcome):
@@ -124,6 +125,11 @@ def test_measure_mp4_cut(tmp_path, granted_media, cut_grant, size, outcome):
         commands.append(argv)
         assert paths[0] != source and paths[0].stat().st_mode & 0o777 == 0o400
         result = context.run(argv, env=env, output_paths=paths)
+        if outcome == "source_probe_sampling_incomplete" and len(commands) == 1:
+            result = replace(result, observed_resources=ObservedCommandResources(
+                peak_rss_bytes=None, peak_threads=None,
+                rss_sample_complete=False, threads_sample_complete=False,
+            ))
         if outcome == "media_cut_command_failed":
             return replace(result, stderr=result.stderr + b"decoder reported a bad packet\n")
         if len(commands) == 3:
@@ -132,9 +138,10 @@ def test_measure_mp4_cut(tmp_path, granted_media, cut_grant, size, outcome):
 
     def execute():
         return measure_mp4_cut(FfmpegAdapter(ffmpeg, ffprobe), source, tmp_path, source_sha256=sha256,
-            source_bytes=source.stat().st_size, start=0.25, duration=1, limits=limits, run=run, check=context.check)
+            source_bytes=source.stat().st_size, start=0.25, duration=1, limits=limits, run=run, check=context.check,
+            require_probe_resource_samples=outcome != "source_probe_sampling_incomplete")
 
-    if outcome == "succeeded":
+    if outcome in {"succeeded", "source_probe_sampling_incomplete"}:
         receipt = execute()
         assert receipt["source"]["sha256"] == sha256
         assert receipt["source"]["video_seconds"] == receipt["source"]["audio_seconds"] == 2
@@ -147,6 +154,9 @@ def test_measure_mp4_cut(tmp_path, granted_media, cut_grant, size, outcome):
         assert hashlib.sha256((tmp_path / "verified.mp4").read_bytes()).hexdigest() == output["sha256"]
         assert len(commands) == 3 and commands[0][-1] == commands[1][commands[1].index("-i") + 1]
         assert commands[1][-1] == commands[2][-1]
+        if outcome == "source_probe_sampling_incomplete":
+            assert receipt["stages"]["source_probe"]["resources"]["rss_sample_complete"] is False
+            assert receipt["stages"]["encode"]["resources"]["rss_sample_complete"] is True
         (tmp_path / "measurement.json").write_text(json.dumps({
             **receipt, "request_id": context.grant.request_id, "generation": context.grant.generation,
             "deadline_monotonic": context.command_deadline_monotonic,

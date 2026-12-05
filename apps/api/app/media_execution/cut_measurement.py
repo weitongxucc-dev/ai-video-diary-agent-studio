@@ -137,7 +137,8 @@ def _read_probe(payload: dict, limits: Mp4CutLimits, *, source: bool) -> tuple[d
 
 def measure_mp4_cut(adapter: FfmpegAdapter, source: Path, work_root: Path, *,
                     source_sha256: str, source_bytes: int, start: float, duration: float,
-                    limits: Mp4CutLimits, run, check, staged_output: Path | None = None, disk_progress=None) -> dict:
+                    limits: Mp4CutLimits, run, check, staged_output: Path | None = None, disk_progress=None,
+                    require_probe_resource_samples: bool = True) -> dict:
     """Run the bounded cut with a caller-owned grant and shared deadline.
 
     ``run(argv, paths, env=...)`` is the existing preparation command port. It
@@ -173,7 +174,7 @@ def measure_mp4_cut(adapter: FfmpegAdapter, source: Path, work_root: Path, *,
         check()
         snapshot_seconds = time.monotonic() - started
 
-        def run_stage(name: str, command: tuple[str, ...]):
+        def run_stage(name: str, command: tuple[str, ...], *, require_complete_resources: bool = True):
             check()
             if _identity(snapshot.lstat()) != snapshot_identity:
                 raise _refused("media_cut_source_changed", "截取期间测量副本已变更。")
@@ -186,11 +187,16 @@ def measure_mp4_cut(adapter: FfmpegAdapter, source: Path, work_root: Path, *,
             if result.returncode or any(not _CPU_ACK.fullmatch(line) for line in result.stderr.splitlines()):
                 raise _refused("media_cut_command_failed", f"{name} 返回错误或解码异常。")
             observed = result.observed_resources
-            if (observed is None or not observed.rss_sample_complete or not observed.threads_sample_complete
-                    or observed.peak_rss_bytes is None or observed.peak_threads is None):
+            complete = (observed is not None and observed.rss_sample_complete
+                        and observed.threads_sample_complete and observed.peak_rss_bytes is not None
+                        and observed.peak_threads is not None)
+            if not complete and require_complete_resources:
                 raise _refused("media_cut_sampling_incomplete", f"{name} 未获得完整的 RSS 和线程采样。")
             stages[name] = {"seconds": seconds, "command": command, "stdout_bytes": len(result.stdout),
-                            "resources": asdict(observed)}
+                            "resources": (asdict(observed) if observed is not None else {
+                                "peak_rss_bytes": None, "peak_threads": None,
+                                "rss_sample_complete": False, "threads_sample_complete": False,
+                            })}
             return result
 
         def probe(name: str, path: Path, *, source: bool):
@@ -199,7 +205,7 @@ def measure_mp4_cut(adapter: FfmpegAdapter, source: Path, work_root: Path, *,
                 adapter.ffprobe, "-v", "error", *input_limits, *analysis, "-threads", "1",
                 "-read_intervals", f"%+#{limits.max_packets + 1}", "-show_frames", "-count_packets",
                 "-show_entries", _PROBE_ENTRIES, "-of", "json=compact=1", str(path),
-            ))
+            ), require_complete_resources=require_probe_resource_samples)
             return _read_probe(adapter.parse_probe(result.stdout), limits, source=source)
 
         source_media, source_facts = probe("source_probe", snapshot, source=True)
