@@ -57,3 +57,47 @@ def test_repository_sync_materializes_the_catalog_without_cross_workspace_leakag
     assert repo.resource_governance.list_manifests("workspace-b") == []
     again = repo.sync_resource_catalog("workspace-a", catalog)
     assert [item.digest for item in again] == [item.digest for item in saved]
+
+
+def test_transition_manifest_round_trip_keeps_provenance_and_binds_timeline_usage(tmp_path):
+    repo = ProductionRepository(tmp_path / "production.sqlite", tmp_path / "library")
+    resource = next(item for item in editing_resource_catalog().resources
+                    if item.id == "openfilm:transition-glitch")
+    saved = persist_catalog_resource(resource, workspace_id="workspace-a", governance=repo.resource_governance)
+    assert saved.resource_kind == "transition"
+    assert saved.state == "connected"
+    assert saved.resource_version == str(resource.version)
+    assert saved.source_revision == {"repository": resource.provenance[0].repository,
+                                     "revision": resource.provenance[0].revision}
+    assert {license_item.identifier for license_item in saved.licenses} == {"CC0-1.0"}
+    assert saved.metadata["provenance"] == [entry.model_dump(mode="json") for entry in resource.provenance]
+
+    # The persisted usage edge is what binds the adopted version to a task and
+    # its concrete timeline version; a later reader resolves the same manifest.
+    repo.resource_governance.record_usage(ResourceUsageRecord(
+        "usage-transition-timeline", "workspace-a", saved.id, saved.resource_version, "timeline",
+        task_id="task-a", timeline_version_id="timeline-a-1"))
+    history = repo.resource_governance.provenance_for_task("workspace-a", "task-a",
+                                                           timeline_version_id="timeline-a-1")
+    assert [item["usage"]["stage"] for item in history] == ["timeline"]
+    assert history[0]["manifest"]["resource_id"] == "openfilm:transition-glitch"
+    assert history[0]["manifest"]["metadata"]["provenance"][1]["source_sha256"] == \
+        resource.provenance[1].source_sha256
+    assert repo.resource_governance.get_manifest("workspace-a", saved.id).digest == saved.digest
+
+
+def test_failed_transition_install_cannot_be_recorded_as_timeline_usage(tmp_path):
+    repo = ProductionRepository(tmp_path / "production.sqlite", tmp_path / "library")
+    resource = next(item for item in editing_resource_catalog().resources
+                    if item.id == "openfilm:transition-glitch")
+    failed = resource.model_copy(update={"status": "failed", "runtime_requirements": {
+        **resource.runtime_requirements, "runnable": False,
+        "status_reason": "转场资源不可用：运行时文件缺失（overlay.css）",
+        "repair_action": "恢复打包资源后重新读取资源目录。"}})
+    saved = persist_catalog_resource(failed, workspace_id="workspace-a", governance=repo.resource_governance)
+    assert saved.state == "candidate"
+    with pytest.raises(ValueError, match="不能进入任务"):
+        repo.resource_governance.record_usage(ResourceUsageRecord(
+            "usage-failed-transition", "workspace-a", saved.id, saved.resource_version, "timeline",
+            task_id="task-a", timeline_version_id="timeline-a-1"))
+

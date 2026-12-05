@@ -1,10 +1,16 @@
 """Original CSS, real edit transactions in a temporary database; no real media."""
+import hashlib
+import json
+import shutil
+
 from uuid import uuid4
 
 import pytest
 
 from app.creation.openfilm_transition_catalog import ASSETS, CSS_SHA256, TEMPLATE_ID, glitch_template
 from app.creation.visual_template_catalog import trusted_inline_visual
+from app.editing_resource_catalog import editing_resource_catalog
+from app.materials.resource_catalog_bridge import resource_manifest_from_catalog
 from app.media.template_document import template_document
 
 
@@ -61,3 +67,56 @@ def test_glitch_template_reads_previews_adopts_and_undoes_with_original_source(t
         'expected_timeline_version_id': version.id, 'expected_timeline_sequence': version.sequence})
     assert undone.status_code == 200, undone.text
     assert state.repo.get_creation_task_montage_plan('ws', state.task.id)['graphic_overlays'] == []
+
+
+def test_catalog_readback_uses_the_packaged_manifest_and_real_digests():
+    item = json.loads((ASSETS / 'item.json').read_text(encoding='utf-8'))
+    resource = next(entry for entry in editing_resource_catalog().resources
+                    if entry.id == 'openfilm:transition-glitch')
+    assert resource.status == 'connected'
+    assert resource.version == item['version'] == 2
+    assert resource.runtime_requirements['runnable'] is True
+    item_source, css_source = resource.provenance
+    assert (item_source.repository, item_source.revision) == (
+        'https://github.com/openfilm/library', '19b26b60c1286b412c01ad64971263ae0e2aef13')
+    assert (item_source.path, item_source.license, item_source.license_spdx) == (
+        'transition/glitch/item.json', item['license'], item['license'])
+    assert item_source.source_sha256 == hashlib.sha256((ASSETS / 'item.json').read_bytes()).hexdigest()
+    assert (css_source.path, css_source.license, css_source.license_spdx) == (
+        'transition/glitch/overlay.css', item['license'], item['license'])
+    assert css_source.source_sha256 == hashlib.sha256((ASSETS / 'overlay.css').read_bytes()).hexdigest() \
+        == CSS_SHA256
+
+
+@pytest.mark.parametrize(('damage', 'expected_reason'), [
+    ('missing', '运行时文件缺失（overlay.css）'),
+    ('changed', '固定来源摘要不符'),
+])
+def test_damaged_transition_package_reports_real_reason_and_cannot_enter_timeline(
+        tmp_path, monkeypatch, damage, expected_reason):
+    for name in ('item.json', 'poster.jpg', 'preview.mp4'):
+        shutil.copy2(ASSETS / name, tmp_path / name)
+    if damage == 'changed':
+        (tmp_path / 'overlay.css').write_bytes(b'x' * 613)
+    import app.editing_resource_catalog as catalog_module
+    monkeypatch.setattr(catalog_module, '_TRANSITION_ASSETS', tmp_path)
+    resource = next(item for item in catalog_module.editing_resource_catalog().resources
+                    if item.id == 'openfilm:transition-glitch')
+    assert resource.status == 'failed'
+    assert resource.runtime_requirements['runnable'] is False
+    assert expected_reason in resource.runtime_requirements['status_reason']
+    assert resource.runtime_requirements['repair_action']
+    # A failed install must persist as a non-executable catalog candidate.
+    manifest = resource_manifest_from_catalog(resource, workspace_id='workspace-a')
+    assert manifest.state == 'candidate'
+    assert manifest.metadata['catalog_status'] == 'failed'
+    # The HTTP preflight surfaces the same real reason instead of a bare 200.
+    from fastapi.testclient import TestClient
+    from app.main import app
+    preflight = TestClient(app).get(
+        '/api/editing-resources/openfilm:transition-glitch/preflight', params={'version': 2}).json()
+    assert preflight['status'] == 'failed'
+    assert preflight['ready'] is False and preflight['runnable'] is False
+    assert expected_reason in preflight['status_reason']
+    assert preflight['repair_action'] == resource.runtime_requirements['repair_action']
+

@@ -6,12 +6,14 @@ existing EditProposal/TimelineVersion editing use cases.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.creation import openfilm_transition_catalog
 from app.creation.video_template_use_case import VideoTemplateUseCase
 from app.creation.visual_template_contracts import VisualTemplate
 from app.creation.openfilm_transition_catalog import IDENTITY, TEMPLATE_ID
@@ -113,6 +115,116 @@ def _local_provenance(*, path: str, license: str = "internal") -> ResourceProven
     return ResourceProvenance(repository="曜核/AI视频日记", revision="main", path=path, license=license)
 
 
+# The packaged manifest is the source of truth for version, license and file
+# inventory. Both digests are pinned so a modified install cannot silently
+# become a "connected" resource; the CSS digest is shared with the render
+# adapter, and the manifest digest guards the declarations themselves.
+_TRANSITION_ITEM_SHA256 = "43050649d48d4d983216faa3c941efb31761b48a072c97386f559943f61a9475"
+_TRANSITION_REPOSITORY = "https://github.com/openfilm/library"
+_TRANSITION_REVISION = "19b26b60c1286b412c01ad64971263ae0e2aef13"
+_TRANSITION_MANIFEST_PATH = "apps/api/app/resource_assets/openfilm/transition/glitch/item.json"
+_TRANSITION_REPAIR = "恢复打包的 transition/glitch 资源后重新读取资源目录；不要手工改写来源摘要。"
+# Resolved per catalog build so an install can be inspected independently of the
+# template constructor; production points at the checked-in package.
+_TRANSITION_ASSETS = openfilm_transition_catalog.ASSETS
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _transition_failure_reason(exc: Exception) -> str:
+    if isinstance(exc, FileNotFoundError):
+        return f"运行时文件缺失（{exc.filename or exc}）"
+    return str(exc) or type(exc).__name__
+
+
+def _openfilm_transition_resource() -> EditingResource:
+    """Project the checked-in Glitch transition after verifying its package.
+
+    Discovery must report the real status of the installed asset. Missing,
+    truncated or tampered files produce ``failed`` with the actual reason and a
+    repair action instead of advertising a connected resource that cannot
+    render, while an intact package keeps the pinned version and digests.
+    """
+    requirements = {
+        "engine": "openfilm-html-v1", "adapter": "original-css-overlay",
+        "template_id": TEMPLATE_ID, "template_version": 1, "operation_type": "EditGraphicOverlay",
+        "duration_seconds": 0.6, "width": 1, "dependencies": [],
+        "media_requirement": "已准备 HTML 动画的桌面隔离渲染器；采用不代表成片已渲染",
+        "manifest_path": _TRANSITION_MANIFEST_PATH,
+    }
+    assets = _TRANSITION_ASSETS
+    version = 2
+    status: ResourceStatus = "connected"
+    provenance = [ResourceProvenance(
+        repository=_TRANSITION_REPOSITORY, revision=_TRANSITION_REVISION,
+        path="transition/glitch/item.json", license="CC0-1.0", license_spdx="CC0-1.0",
+        source_sha256=_TRANSITION_ITEM_SHA256),
+        ResourceProvenance(
+            repository=_TRANSITION_REPOSITORY, revision=_TRANSITION_REVISION,
+            path="transition/glitch/overlay.css", license="CC0-1.0", license_spdx="CC0-1.0",
+            source_sha256=openfilm_transition_catalog.CSS_SHA256)]
+    try:
+        item_path = assets / "item.json"
+        item = json.loads(item_path.read_text(encoding="utf-8"))
+        if not isinstance(item, dict) or item.get("cat") != "transition":
+            raise ValueError("item.json 不是转场资源清单")
+        declared_version = item.get("version")
+        if type(declared_version) is not int or declared_version < 1:
+            raise ValueError("item.json 版本无效")
+        license_id = item.get("license")
+        if not isinstance(license_id, str) or not license_id.strip():
+            raise ValueError("item.json 缺少许可")
+        main = item.get("main")
+        files = item.get("files")
+        if not isinstance(main, str) or not main.strip() or not isinstance(files, list):
+            raise ValueError("item.json 缺少主文件或文件清单")
+        if main != "overlay.css":
+            raise ValueError("item.json 主文件与固定资源不符")
+        declared = {entry.get("path"): entry.get("bytes") for entry in files if isinstance(entry, dict)}
+        if main not in declared:
+            raise ValueError("item.json 主文件未列入文件清单")
+        for name, size in declared.items():
+            path = assets / name
+            if not path.is_file():
+                raise FileNotFoundError(name)
+            if type(size) is int and path.stat().st_size != size:
+                raise ValueError(f"打包文件大小与清单不符：{name}")
+        if _sha256_file(item_path) != _TRANSITION_ITEM_SHA256:
+            raise ValueError("资源清单摘要与固定来源不符")
+        main_sha = _sha256_file(assets / main)
+        if main_sha != openfilm_transition_catalog.CSS_SHA256:
+            raise ValueError("固定来源摘要不符")
+        version = declared_version
+        provenance = [ResourceProvenance(
+            repository=_TRANSITION_REPOSITORY, revision=_TRANSITION_REVISION,
+            path="transition/glitch/item.json", license=license_id, license_spdx=license_id,
+            source_sha256=_TRANSITION_ITEM_SHA256),
+            ResourceProvenance(
+                repository=_TRANSITION_REPOSITORY, revision=_TRANSITION_REVISION,
+                path=f"transition/glitch/{main}", license=license_id, license_spdx=license_id,
+                source_sha256=main_sha)]
+        requirements["runnable"] = True
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        status = "failed"
+        requirements["runnable"] = False
+        requirements["status_reason"] = f"转场资源不可用：{_transition_failure_reason(exc)}"
+        requirements["repair_action"] = _TRANSITION_REPAIR
+    return EditingResource(
+        id="openfilm:transition-glitch", category_id="transitions", name="信号故障", version=version,
+        status=status, resource_type="css_transition", preview=ResourcePreview(
+            kind="html", width=384, height=216, duration_seconds=0.6,
+            thumbnail_ref=f"/api/editing-resources/openfilm:transition-glitch/preview?representation=poster&version={version}"),
+        provenance=provenance, runtime_requirements=requirements,
+        entrypoints=["read_visual_template", "preview_typed_edit", "apply_typed_edit"],
+    )
+
+
 def _builtin_resources() -> list[EditingResource]:
     glass_pulse_id, glass_pulse_version = "openfilm:sound-glass-pulse", 1
     glass_pulse_preview_ref = f"/api/editing-resources/{glass_pulse_id}/preview"
@@ -208,26 +320,7 @@ def _builtin_resources() -> list[EditingResource]:
             },
             entrypoints=["preview_typed_edit", "apply_typed_edit"],
         ),
-        EditingResource(
-            id="openfilm:transition-glitch", category_id="transitions", name="信号故障", version=2,
-            status="connected", resource_type="css_transition", preview=ResourcePreview(
-                kind="html", width=384, height=216, duration_seconds=0.6,
-                thumbnail_ref="/api/editing-resources/openfilm:transition-glitch/preview?representation=poster&version=2"),
-            provenance=[ResourceProvenance(
-                repository="https://github.com/openfilm/library", revision="19b26b60c1286b412c01ad64971263ae0e2aef13",
-                path="transition/glitch/item.json", license="CC0-1.0", license_spdx="CC0-1.0",
-                source_sha256="43050649d48d4d983216faa3c941efb31761b48a072c97386f559943f61a9475"),
-                ResourceProvenance(
-                    repository="https://github.com/openfilm/library", revision="19b26b60c1286b412c01ad64971263ae0e2aef13",
-                    path="transition/glitch/overlay.css", license="CC0-1.0", license_spdx="CC0-1.0",
-                    source_sha256="6063423ad31af44cca1fc88ed0b1bde72beb863125ebbd314265e7cb71335449")],
-            runtime_requirements={"engine": "openfilm-html-v1", "adapter": "original-css-overlay",
-                "template_id": TEMPLATE_ID, "template_version": 1, "operation_type": "EditGraphicOverlay",
-                "duration_seconds": 0.6, "width": 1, "dependencies": [],
-                "media_requirement": "已准备 HTML 动画的桌面隔离渲染器；采用不代表成片已渲染",
-                "manifest_path": "apps/api/app/resource_assets/openfilm/transition/glitch/item.json"},
-            entrypoints=["read_visual_template", "preview_typed_edit", "apply_typed_edit"],
-        ),
+        _openfilm_transition_resource(),
     ]
     for template in VideoTemplateUseCase.builtin_templates(workspace_id=""):
         if template.settings.get("kind") != "visual_component":
