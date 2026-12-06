@@ -933,8 +933,20 @@ class DeviceResourcePreparation:
         input_bytes = max(video_bytes + audio_bytes * shape.audio_input_count, shape.source_bytes or 0)
         output_bytes = video_bytes + audio_bytes
         timeout = max(receipt['elapsed_seconds'], receipt['elapsed_seconds'] * shape.duration_seconds / plan['probe_seconds']) * policy.measured_margin
+        pixel_seconds = shape.width_px * shape.height_px * delivery_duration
+        if shape.measure_mp4_cut:
+            cut = receipt.get('mp4_cut_probe')
+            if not isinstance(cut, dict):
+                raise DeviceProfileUnavailable('MP4 截取准备回执缺少像素成本测量。')
+            source_seconds = cut.get('source', {}).get('video_seconds')
+            cut_duration = cut.get('output', {}).get('duration_seconds')
+            if any(type(value) not in {int, float} or not math.isfinite(value) or value <= 0
+                   for value in (source_seconds, cut_duration)):
+                raise DeviceProfileUnavailable('MP4 截取准备回执的像素成本测量无效。')
+            pixel_seconds = max(pixel_seconds, shape.width_px * shape.height_px
+                * (2 * source_seconds + 2 * cut_duration))
         render = replace(original.cpu_render, max_duration_seconds=delivery_duration,
-            max_pixel_seconds=shape.width_px * shape.height_px * delivery_duration,
+            max_pixel_seconds=pixel_seconds,
             max_input_bytes=input_bytes, max_output_bytes=output_bytes,
             max_timeout_seconds=timeout, additional_memory_bytes=rss, additional_disk_bytes=math.ceil(output_bytes * policy.measured_margin),
             max_process_threads=threads)
