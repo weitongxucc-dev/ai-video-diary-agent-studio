@@ -22,6 +22,21 @@ export type CandidateComparisonTarget = {
 };
 
 type Side = "A" | "B";
+type ComparisonSides = Record<Side, string>;
+const emptySides: ComparisonSides = { A: "", B: "" };
+
+function restoreSides(key: string, candidates: TimelineCandidateSummary[]): ComparisonSides | null {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(key) ?? "null") as ComparisonSides | null;
+    if (typeof saved?.A !== "string" || typeof saved.B !== "string") return null;
+    const a = candidates.find((candidate) => candidate.id === saved.A);
+    const b = candidates.find((candidate) => candidate.id === saved.B);
+    if (a && b && (a.id === b.id || a.base_version_id !== b.base_version_id)) return null;
+    return { A: a?.id ?? "", B: b?.id ?? "" };
+  } catch {
+    return null;
+  }
+}
 
 function message(error: unknown) {
   return error instanceof Error ? error.message : "候选操作失败，请重新读取后再试。";
@@ -388,8 +403,10 @@ function CandidateEdit({ side, taskId, candidateId, initialClipId, openJobId, on
 export function TimelineCandidateComparison({ taskId, clipId, clipNumber, base, currentFormalId, onAdopted }:
   CandidateComparisonTarget & { currentFormalId: string | null; onAdopted: (result: TimelineCandidateAdoptionResult) => Promise<void> }) {
   const visible = useContext(MediaVisibilityContext);
+  const selectionKey = `timeline-candidate-comparison:${taskId}`;
   const [items, setItems] = useState<TimelineCandidateSummary[] | null>(null);
-  const [selected, setSelected] = useState<Record<Side, string>>({ A: "", B: "" });
+  const [selection, setSelection] = useState<{ taskId: string; sides: ComparisonSides } | null>(null);
+  const selected = selection?.taskId === taskId ? selection.sides : emptySides;
   const [error, setError] = useState<string | null>(null);
   const [forking, setForking] = useState<Side | null>(null);
   const [openJobId, setOpenJobId] = useState<string | null>(null);
@@ -404,15 +421,28 @@ export function TimelineCandidateComparison({ taskId, clipId, clipNumber, base, 
     void listTimelineCandidates(taskId, controller.signal).then((candidates) => {
       if (controller.signal.aborted) return;
       setItems(candidates);
-      setSelected((prior) => {
-        if (prior.A || prior.B) return prior;
-        const first = candidates.find((item) => item.base_version_id === base.id) ?? candidates[0];
-        const second = first && candidates.find((item) => item.id !== first.id && item.base_version_id === first.base_version_id);
-        return { A: first?.id ?? "", B: second?.id ?? "" };
+      const saved = restoreSides(selectionKey, candidates);
+      const first = candidates.find((item) => item.base_version_id === base.id) ?? candidates[0];
+      const second = first && candidates.find((item) => item.id !== first.id && item.base_version_id === first.base_version_id);
+      setSelection((prior) => prior?.taskId === taskId ? prior : {
+        taskId, sides: saved ?? { A: first?.id ?? "", B: second?.id ?? "" },
       });
     }).catch((cause: unknown) => { if (!controller.signal.aborted) setError(message(cause)); });
     return () => controller.abort();
-  }, [taskId, base.id, reload, visible]);
+  }, [taskId, base.id, reload, visible, selectionKey]);
+
+  useEffect(() => {
+    if (!visible || !items?.length || selection?.taskId !== taskId) return;
+    try {
+      window.localStorage.setItem(selectionKey, JSON.stringify(selection.sides));
+    } catch { /* Comparison still works when browser preferences are unavailable. */ }
+  }, [visible, items, selection, selectionKey, taskId]);
+
+  function selectCandidate(side: Side, candidateId: string) {
+    setSelection((prior) => ({
+      taskId, sides: { ...(prior?.taskId === taskId ? prior.sides : emptySides), [side]: candidateId },
+    }));
+  }
 
   async function fork(side: Side) {
     if (forking) return;
@@ -423,7 +453,7 @@ export function TimelineCandidateComparison({ taskId, clipId, clipNumber, base, 
     try {
       const candidate = await forkTimelineCandidate({ taskId, candidateId: id }, base);
       setItems((current) => [...(current ?? []).filter((item) => item.id !== id), candidate]);
-      setSelected((current) => ({ ...current, [side]: id }));
+      selectCandidate(side, id);
       setOpenJobId(null);
       delete ids.current[side];
     } catch (cause) {
@@ -448,7 +478,7 @@ export function TimelineCandidateComparison({ taskId, clipId, clipNumber, base, 
             <select value={selected[side]} disabled={adopting} onChange={(event) => {
               setOpenJobId(null);
               setAdoptionSide(null);
-              setSelected((current) => ({ ...current, [side]: event.target.value }));
+              selectCandidate(side, event.target.value);
             }}>
               <option value="">选择候选</option>
               {choices.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.id.slice(0, 8)}</option>)}
