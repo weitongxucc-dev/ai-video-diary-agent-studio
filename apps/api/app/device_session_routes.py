@@ -56,10 +56,16 @@ def build_device_session_router(*, workspace_for, require_actor_for, request_act
         reason = payload.reason.strip()
         if not reason:
             raise HTTPException(status_code=422, detail='请填写取消理由')
+
+        def scene_request_for_preparation(row):
+            service = preparation_application_for(kind="scene_window").service
+            return service.scene_request_for_preparation(row)
+
         try:
             return cancel_private_scene_analysis(
                 repository_for().database_path, device_lock_path(), request_id,
                 actor=actor, reason=reason, local_member_token=local_member_token,
+                scene_request_for_preparation=scene_request_for_preparation,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail='未找到可由当前成员取消的场景分析请求') from exc
