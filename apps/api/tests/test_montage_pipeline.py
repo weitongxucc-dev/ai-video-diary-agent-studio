@@ -4365,6 +4365,54 @@ def test_overwrite_clip_at_playhead_replaces_explicit_interval_and_undoes(person
     assert state.client.get(base).json()["montage"]["clips"] == before["montage"]["clips"]
 
 
+def test_playhead_candidates_include_shorter_approved_segments(person_render_edit_state):
+    state = person_render_edit_state
+    asset = state.production.get_asset(state.workspace_id, "asset_1")
+    segment = asset.segments[0]
+    shortened = replace(segment, end_seconds=segment.start_seconds + 0.5)
+    state.production._save_asset(replace(asset, segments=[shortened, *asset.segments[1:]]))
+    path = f"/api/creation-tasks/{state.task.id}/montage/clips/{state.montage.clips[0].id}/candidates"
+    for at_playhead in (False, True):
+        response = state.client.get(path, params={"at_playhead": at_playhead})
+        assert response.status_code == 200, response.text
+        assert any((item["asset_id"], item["segment_id"]) == (asset.id, segment.id)
+                   for item in response.json()) is at_playhead
+
+
+@pytest.mark.parametrize("operation", ["InsertClipAtPlayhead", "OverwriteClipAtPlayhead"])
+def test_playhead_save_uses_displayed_version_and_replays_request(person_render_edit_state, operation):
+    state = person_render_edit_state
+    base = f"/api/creation-tasks/{state.task.id}"
+    assert state.client.post(base + "/timeline/initialize").status_code == 200
+    before = state.client.get(base).json()["task"]
+    request = {
+        "operation_type": operation, "request_id": "f3d090c9-fd5c-4f56-bbc5-30ba5ade391a",
+        "expected_timeline_version_id": before["current_timeline_version_id"],
+        "expected_timeline_sequence": before["timeline_sequence"],
+        "asset_id": "asset_1", "segment_id": "segment_1",
+        "source_start_seconds": 10.125, "source_end_seconds": 11.25, "playhead_seconds": 2,
+    }
+    if operation == "OverwriteClipAtPlayhead":
+        request["overwrite_end_seconds"] = 3
+    capabilities = state.client.get(base + "/assistant/edit-capabilities").json()
+    declared = next(item for item in capabilities["direct_apply"]["operations"] if item["operation_type"] == operation)
+    assert set(declared["required_fields"]) == set(request) - {
+        "operation_type", "request_id", "expected_timeline_version_id", "expected_timeline_sequence"}
+    saved = state.client.post(base + "/edits/exact", json=request)
+    assert saved.status_code == 200, saved.text
+    version = saved.json()["operation"]["result_version_id"]
+    clips = state.client.get(base).json()["montage"]["clips"]
+    assert any((clip["source_start_seconds"], clip["source_end_seconds"], clip["timeline_start_seconds"])
+               == (10.125, 11.25, 2) for clip in clips)
+    replay = state.client.post(base + "/edits/exact", json=request)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["operation"]["result_version_id"] == version
+    stale = state.client.post(base + "/edits/exact", json={**request, "request_id": "ff151afe-2379-4f48-8ea0-757f3815ff0a"})
+    assert stale.status_code == 409, stale.text
+    assert stale.json()["detail"]["submission_effect"] == "not_applied"
+    assert state.client.get(base).json()["task"]["current_timeline_version_id"] == version
+
+
 def test_playhead_edits_reject_invalid_target_and_source_interval(person_render_edit_state):
     state = person_render_edit_state
     base = f"/api/creation-tasks/{state.task.id}"

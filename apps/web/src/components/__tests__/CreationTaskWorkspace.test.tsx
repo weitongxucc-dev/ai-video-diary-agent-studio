@@ -4494,7 +4494,7 @@ describe("CreationTaskWorkspace", () => {
     }));
   });
 
-  it.each(["reorder, lock and confirmation", "replacement, insertion, undo and crop"] as const)("uses typed operations for %s", async (scenario) => {
+  it.each(["reorder, lock and confirmation", "replacement, insertion, undo and crop", "bounded playhead insertion"] as const)("uses typed operations for %s", async (scenario) => {
     const task = {
       ...baseTask,
       stage: "montage" as const,
@@ -4539,6 +4539,22 @@ describe("CreationTaskWorkspace", () => {
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
 
     fireEvent.click(openStoryboardClip(1));
+    if (scenario === "bounded playhead insertion") {
+      fireEvent.click(screen.getByRole("button", {name: "插入到播放头"}));
+      await chooseSelectValue(await screen.findByRole("combobox", {name: "插入到播放头"}), "asset-3:segment-3");
+      expect(mocks.getCandidates).toHaveBeenLastCalledWith("task-1", "clip-1", true);
+      fireEvent.change(screen.getByRole("spinbutton", {name: "源入点（秒）"}), {target: {value: "5.125"}});
+      fireEvent.change(screen.getByRole("spinbutton", {name: "源出点（秒）"}), {target: {value: "6.75"}});
+      expect(mocks.exactEdit).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", {name: "应用插入"}));
+      await waitFor(() => expect(mocks.exactEdit).toHaveBeenCalledWith("task-1", {
+        operation_type: "InsertClipAtPlayhead", asset_id: "asset-3", segment_id: "segment-3",
+        source_start_seconds: 5.125, source_end_seconds: 6.75, playhead_seconds: 1.5,
+        request_id: expect.any(String), expected_timeline_version_id: task.current_timeline_version_id,
+        expected_timeline_sequence: task.timeline_sequence,
+      }));
+      return;
+    }
     if (scenario === "reorder, lock and confirmation") {
       for (const [label, operation] of [
         ["向后移动", { operation_type: "ReorderClip", clip_id: "clip-1", position: 1 }],
@@ -4566,7 +4582,7 @@ describe("CreationTaskWorkspace", () => {
     // clip_id，缺了直接 409，所以 payload 必须带且等于当前选中镜头。
     // 仍不带 duration（时长继承源片段 span）。
     fireEvent.click(screen.getAllByRole("button", { name: "添加片段" })[0]);
-    await waitFor(() => expect(mocks.getCandidates).toHaveBeenCalledWith("task-1", "clip-1"));
+    await waitFor(() => expect(mocks.getCandidates).toHaveBeenLastCalledWith("task-1", "clip-1", false));
     await chooseSelectValue(await screen.findByLabelText("插在当前镜头之后"), "asset-3:segment-3");
     await waitFor(() => expect(mocks.exactEdit).toHaveBeenCalledWith("task-1", {
       operation_type: "InsertClip", clip_id: "clip-1", asset_id: "asset-3", segment_id: "segment-3", source_start_seconds: 5,

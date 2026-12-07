@@ -3833,8 +3833,8 @@ def _create_creation_task_montage_plan_for_workspace(workspace_id: str, task_id:
     return _creation_task_response_adapter().creation_task_montage_response(montage)
 
 
-def _creation_task_montage_candidates(workspace_id,plan,clip,*,automation_only=False,viewer_user_id=None,local_diagnostic=False):
-    return _metadata_edit_use_case().montage_candidates(workspace_id,plan,clip,automation_only=automation_only,viewer_user_id=viewer_user_id,local_diagnostic=local_diagnostic)
+def _creation_task_montage_candidates(workspace_id,plan,clip,*,automation_only=False,at_playhead=False,viewer_user_id=None,local_diagnostic=False):
+    return _metadata_edit_use_case().montage_candidates(workspace_id,plan,clip,automation_only=automation_only,at_playhead=at_playhead,viewer_user_id=viewer_user_id,local_diagnostic=local_diagnostic)
 
 
 

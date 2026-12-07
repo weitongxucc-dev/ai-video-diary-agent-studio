@@ -159,7 +159,9 @@ it("shows source and timeline ranges and routes playhead edits", async () => {
     reasons: [],
   };
   const workspace = { task:{ id:"task-1", current_timeline_version_id:"timeline-v1" }, montage:{ clips:[clip], duration_seconds:3, graphic_overlays:[] }, subtitle_tracks:[], person_renders:[], person_render_capability:{ available:false, message:"", repair_action:null } } as unknown as CreationTaskWorkspace;
-  const inspector = (inserting = false) => <VideoClipInspector clip={clip} index={0} count={1} taskId={workspace.task.id} versionId={workspace.task.current_timeline_version_id} subtitleTracks={workspace.subtitle_tracks} personRender={workspace.person_renders.find(item => item.id === clip.person_render_id)} personRenderCapability={workspace.person_render_capability} portraitAvailable={workspace.portrait_available} graphicOverlays={workspace.montage!.graphic_overlays} durationSeconds={workspace.montage!.duration_seconds} allClipIds={workspace.montage!.clips.map(item => item.id)} hasOutput={Boolean(workspace.montage!.output_url)} busy={false} getPlayhead={() => 1.25} onPreview={onPreview} onDraftChange={() => {}} onReplace={() => {}} candidates={[candidate]} replacing={false} onPerson={() => {}} onAddSegment={() => {}} inserting={inserting} />;
+  const onDraftChange = vi.fn();
+  let playhead = 1.25;
+  const inspector = (inserting = false) => <VideoClipInspector clip={clip} index={0} count={1} taskId={workspace.task.id} versionId={workspace.task.current_timeline_version_id} subtitleTracks={workspace.subtitle_tracks} personRender={workspace.person_renders.find(item => item.id === clip.person_render_id)} personRenderCapability={workspace.person_render_capability} portraitAvailable={workspace.portrait_available} graphicOverlays={workspace.montage!.graphic_overlays} durationSeconds={workspace.montage!.duration_seconds} allClipIds={workspace.montage!.clips.map(item => item.id)} hasOutput={Boolean(workspace.montage!.output_url)} busy={false} getPlayhead={() => playhead} onPreview={onPreview} onDraftChange={onDraftChange} onReplace={() => {}} candidates={[candidate]} replacing={false} onPerson={() => {}} onAddSegment={() => {}} inserting={inserting} />;
   const view = render(inspector());
 
   fireEvent.click(screen.getByRole("button", { name:"来源" }));
@@ -176,7 +178,23 @@ it("shows source and timeline ranges and routes playhead edits", async () => {
   fireEvent.click(screen.getByRole("button", { name:"插入到播放头" }));
   view.rerender(inspector(true));
   await chooseSelectValue(screen.getByRole("combobox", { name:"插入到播放头" }), "asset-2:segment-2");
-  expect(onPreview).toHaveBeenLastCalledWith({ operation_type:"InsertClipAtPlayhead", asset_id:"asset-2", segment_id:"segment-2", source_start_seconds:5, source_end_seconds:8, playhead_seconds:1.25 });
+  expect(onPreview).not.toHaveBeenCalled();
+  playhead = 2.5;
+  const startInput = screen.getByRole("spinbutton", { name:"源入点（秒）" });
+  const endInput = screen.getByRole("spinbutton", { name:"源出点（秒）" });
+  const apply = screen.getByRole("button", { name:"应用插入" });
+  fireEvent.change(startInput, { target:{ value:"4.9" } });
+  expect(apply).toBeDisabled();
+  fireEvent.change(startInput, { target:{ value:"6.125" } });
+  fireEvent.change(endInput, { target:{ value:"6.14" } });
+  expect(apply).toBeDisabled();
+  fireEvent.change(endInput, { target:{ value:"7.25" } });
+  expect(onDraftChange).toHaveBeenCalledWith(true);
+  fireEvent.click(screen.getByRole("button", { name:"来源" }));
+  fireEvent.click(screen.getByRole("button", { name:"属性" }));
+  expect(screen.getByRole("spinbutton", { name:"源入点（秒）" })).toHaveValue(6.125);
+  fireEvent.click(screen.getByRole("button", { name:"应用插入" }));
+  expect(onPreview).toHaveBeenLastCalledWith({ operation_type:"InsertClipAtPlayhead", asset_id:"asset-2", segment_id:"segment-2", source_start_seconds:6.125, source_end_seconds:7.25, playhead_seconds:1.25 });
   fireEvent.click(screen.getByRole("button", { name:"添加片段" }));
   view.rerender(inspector(true));
   await chooseSelectValue(screen.getByRole("combobox", { name:"插在当前镜头之后" }), "asset-2:segment-2");
@@ -213,10 +231,13 @@ it("requires an explicit overwrite end before submitting a playhead overwrite", 
   await chooseSelectValue(screen.getByRole("combobox", { name:"覆盖播放头区间" }), "asset-2:segment-2");
   const apply = screen.getByRole("button", { name:"应用覆盖" });
   expect(apply).toBeDisabled();
+  fireEvent.change(screen.getByRole("spinbutton", { name:"源出点（秒）" }), { target:{ value:"6.5" } });
+  fireEvent.change(screen.getByRole("spinbutton", { name:"覆盖结束（秒）" }), { target:{ value:"3.1" } });
+  expect(apply).toBeDisabled();
   fireEvent.change(screen.getByRole("spinbutton", { name:"覆盖结束（秒）" }), { target:{ value:"2.75" } });
   expect(apply).toBeEnabled();
   fireEvent.click(apply);
-  expect(onPreview).toHaveBeenCalledWith({ operation_type:"OverwriteClipAtPlayhead", asset_id:"asset-2", segment_id:"segment-2", source_start_seconds:5, source_end_seconds:8, playhead_seconds:1.25, overwrite_end_seconds:2.75 });
+  expect(onPreview).toHaveBeenCalledWith({ operation_type:"OverwriteClipAtPlayhead", asset_id:"asset-2", segment_id:"segment-2", source_start_seconds:5, source_end_seconds:6.5, playhead_seconds:1.25, overwrite_end_seconds:2.75 });
 });
 
 it("allows the same QuickEditor value to retry after its busy callback completes", () => {

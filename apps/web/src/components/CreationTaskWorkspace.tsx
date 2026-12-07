@@ -88,10 +88,10 @@ export type Props = {
   initialTasks: CreationTask[];
 };
 
-type MetadataEditInput = CreationTaskClipMetadataInput | Extract<CreationTaskExactEditInput, { operation_type: "AddFirstSubtitleCue" | "UpdateSubtitleCue" | "EditGraphicOverlay" }>;
+type MetadataEditInput = CreationTaskClipMetadataInput | Extract<CreationTaskExactEditInput, { operation_type: "AddFirstSubtitleCue" | "UpdateSubtitleCue" | "EditGraphicOverlay" | "InsertClipAtPlayhead" | "OverwriteClipAtPlayhead" }>;
 
 function isMetadataSaveInput(input: CreationTaskExactEditInput): input is MetadataEditInput {
-  return (input.operation_type==='EditGraphicOverlay'&&input.graphic_overlay?.kind==='template') || ["AddFirstSubtitleCue", "UpdateSubtitleCue", "ChangeCrop", "ChangeClipSpeed", "SetClipLock", "ConfirmClip", "ReplaceClip", "TrimClip", "SplitClip", "ReorderClip"].includes(input.operation_type);
+  return (input.operation_type==='EditGraphicOverlay'&&input.graphic_overlay?.kind==='template') || ["InsertClipAtPlayhead", "OverwriteClipAtPlayhead", "AddFirstSubtitleCue", "UpdateSubtitleCue", "ChangeCrop", "ChangeClipSpeed", "SetClipLock", "ConfirmClip", "ReplaceClip", "TrimClip", "SplitClip", "ReorderClip"].includes(input.operation_type);
 }
 
 type PendingMetadataSave = {
@@ -972,22 +972,24 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   function saveCover() { const coverId = workspace.cover_asset?.id; if (coverId) return saveOutput(() => saveTaskCover(task.id, coverId)); }
   function saveSubtitle(mode: "zh" | "en" | "zh-en") { return saveOutput(() => saveTaskSubtitles(task.id, mode, task.current_timeline_version_id, workspace.subtitle_tracks, activeSubtitleTrack)); }
 
-  // 插入用与「换素材」同一对既有端点取候选，不新开端点。InsertClip 的锚点就是
-  // 当前选中镜头（clip_id），落点是「插在它之后」；ExactPreviewUseCase
-  // 将 InsertClip 分派给 linked 用例，由该用例校验锚点。
-  async function showInsertCandidates(clipId: string) {
+  async function showInsertCandidates(clipId: string, atPlayhead = false) {
+    const revision = editContextRevision.current;
+    const version = task.current_timeline_version_id;
     setBusy("clip");
     setError(null);
+    setInserting(false);
     try {
-      const clip = workspace.montage?.clips.find((item) => item.id === clipId);
-      const candidates = await getCreationTaskMontageClipCandidates(task.id, clipId);
-      // 「添加片段」是增加，不是替换：当前镜头自己也在候选里，要排除掉。
-      setReplacementCandidates(candidates.filter((candidate) => candidate.asset_id !== clip?.asset_id || candidate.segment_id !== clip?.segment_id));
+      const clip = workspace.montage?.clips.find(item => item.id === clipId);
+      const candidates = await getCreationTaskMontageClipCandidates(task.id, clipId, atPlayhead);
+      if (currentTaskId.current !== task.id || currentWorkspace.current.task.current_timeline_version_id !== version
+          || editContextRevision.current !== revision) return;
+      // 播放头编辑允许从当前镜头的同一来源重新选择入点和出点。
+      setReplacementCandidates(atPlayhead ? candidates : candidates.filter(item => item.asset_id !== clip?.asset_id || item.segment_id !== clip?.segment_id));
       setInserting(true);
     } catch (cause) {
-      setError(errorDetails(cause));
+      if (currentTaskId.current === task.id) setError(errorDetails(cause));
     } finally {
-      setBusy(null);
+      if (currentTaskId.current === task.id) setBusy(null);
     }
   }
 
@@ -1668,14 +1670,19 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       });
       return false;
     }
-    if (pending.input.operation_type === "AddFirstSubtitleCue"
+    const firstSubtitleRejected = pending.input.operation_type === "AddFirstSubtitleCue"
       && (receipt.result_status_code === 409 || receipt.result_status_code === 422)
-      && detail && typeof detail === "object"
-      && "error" in detail && detail.error === "first_subtitle_rejected"
-      && "submission_effect" in detail && detail.submission_effect === "not_submitted"
+      && detail && typeof detail === "object" && "error" in detail && detail.error === "first_subtitle_rejected"
+      && "submission_effect" in detail && detail.submission_effect === "not_submitted";
+    const playheadRejected = (pending.input.operation_type === "InsertClipAtPlayhead" || pending.input.operation_type === "OverwriteClipAtPlayhead")
+      && detail && typeof detail === "object" && "error" in detail && detail.error === "playhead_edit_rejected"
+      && "submission_effect" in detail && detail.submission_effect === "not_applied";
+    if ((firstSubtitleRejected || playheadRejected) && detail && typeof detail === "object"
       && "reason" in detail && typeof detail.reason === "string") {
-      await refresh(true, () => owns());
-      if (!owns()) return false;
+      if (firstSubtitleRejected) {
+        await refresh(true, () => owns());
+        if (!owns()) return false;
+      }
       sessionStorage.removeItem(`subtitle-save:${pending.workspaceId}:${pending.taskId}:${pending.memberId}`);
       pendingMetadataSaveRef.current = null;
       setPendingMetadataSave(null);
@@ -1987,7 +1994,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   const inspector = isEditor
     ? selectedOverlay ? <GraphicOverlayEditor onMediaPreview={input=>void previewExactEdit(input,true)} taskId={task.id} versionId={task.current_timeline_version_id} items={workspace.montage!.graphic_overlays??[]} selectedId={selectedOverlay.id} onSelect={selectOverlay} duration={workspace.montage!.duration_seconds} busy={busy!==null} onPreview={input=>void previewExactEdit(input)} onDraftChange={() => changeEditorDraft(true)} />
     : selectedAudioTrack ? <AudioTimelineInspector track={selectedAudioTrack} clip={selectedAudioClip} versionId={task.current_timeline_version_id} playhead={audioPlayhead} busy={busy !== null} onPreview={input=>void previewAudio(input)} onDraftChange={() => changeEditorDraft(true)} />
-    : selectedClip ? <VideoClipInspector onCutSource={openSourceCut} onTemplatePreview={input=>void previewExactEdit(input,true)} onSelectOverlay={selectOverlay} getPlayhead={() => playheadRef.current} onVisualPreview={input=>void previewVisual(input)} clip={selectedClip} index={selectedClipIndex} count={workspace.montage!.clips.length} taskId={task.id} versionId={task.current_timeline_version_id} subtitleTracks={workspace.subtitle_tracks} personRender={workspace.person_renders.find(item => item.id === selectedClip.person_render_id)} personRenderCapability={workspace.person_render_capability} portraitAvailable={workspace.portrait_available} graphicOverlays={workspace.montage!.graphic_overlays} durationSeconds={workspace.montage!.duration_seconds} allClipIds={workspace.montage!.clips.map(item => item.id)} hasOutput={Boolean(workspace.montage!.output_url)} busy={busy !== null} initialDraft={clipDraft} onDraftStateChange={updateClipDraft} onPreview={input => void previewExactEdit(input)} onDraftChange={changeEditorDraft} onReplace={() => { setInserting(false); void showReplacementCandidates(selectedClip.id); }} candidates={replacementCandidates} replacing={replacementClipId === selectedClip.id} onAddSegment={() => { setReplacementClipId(null); void showInsertCandidates(selectedClip.id); }} inserting={inserting} onPerson={command => preparePersonEdit(selectedClip.id, command)} onAddOriginal={() => void previewEdit("提取当前镜头原声")} /> : undefined
+    : selectedClip ? <VideoClipInspector onCutSource={openSourceCut} onTemplatePreview={input=>void previewExactEdit(input,true)} onSelectOverlay={selectOverlay} getPlayhead={() => playheadRef.current} onVisualPreview={input=>void previewVisual(input)} clip={selectedClip} index={selectedClipIndex} count={workspace.montage!.clips.length} taskId={task.id} versionId={task.current_timeline_version_id} subtitleTracks={workspace.subtitle_tracks} personRender={workspace.person_renders.find(item => item.id === selectedClip.person_render_id)} personRenderCapability={workspace.person_render_capability} portraitAvailable={workspace.portrait_available} graphicOverlays={workspace.montage!.graphic_overlays} durationSeconds={workspace.montage!.duration_seconds} allClipIds={workspace.montage!.clips.map(item => item.id)} hasOutput={Boolean(workspace.montage!.output_url)} busy={busy !== null} initialDraft={clipDraft} onDraftStateChange={updateClipDraft} onPreview={input => void previewExactEdit(input)} onDraftChange={changeEditorDraft} onReplace={() => { setInserting(false); void showReplacementCandidates(selectedClip.id); }} candidates={replacementCandidates} replacing={replacementClipId === selectedClip.id} onAddSegment={atPlayhead => { setReplacementClipId(null); void showInsertCandidates(selectedClip.id, atPlayhead); }} inserting={inserting} onPerson={command => preparePersonEdit(selectedClip.id, command)} onAddOriginal={() => void previewEdit("提取当前镜头原声")} /> : undefined
     : activeView === "subtitle_cover"
     ? selectedSubtitleCue || selectedCover
       ? <SubtitleCoverInspector selectedCover={selectedCover} selectedCue={selectedSubtitleCue} selectedTrack={activeSubtitleTrack} cover={workspace.cover_asset} translationCapability={workspace.subtitle_translation_capability} frameCapability={workspace.cover_frame_capability} imageCapability={workspace.image_generation_capability} />

@@ -2293,6 +2293,8 @@ EXACT_EDIT_FIELDS = {
     "GenerateCoverFromFrame": {"frame_time_seconds", "title", "title_position"},
 }
 EXACT_MONTAGE_REQUIRED_FIELDS = {
+    "InsertClipAtPlayhead": EXACT_EDIT_FIELDS["InsertClipAtPlayhead"],
+    "OverwriteClipAtPlayhead": EXACT_EDIT_FIELDS["OverwriteClipAtPlayhead"],
     "RemoveTimelineRanges": {"range_edit"},
     "EditAudioTimeline": {"audio_edit"}, "AdjustVisualEffects": {"clip_ids", "effects"},
     "ChangeCrop": {"fit_mode", "crop_x", "crop_y"}, "ReplaceClip": {"asset_id", "segment_id"},

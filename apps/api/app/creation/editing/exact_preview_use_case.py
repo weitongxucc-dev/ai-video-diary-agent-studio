@@ -20,14 +20,14 @@ from app.creation.editing.sources import SourceRevisionRecoveryRequired
 from app.creation.editing.subtitle_use_case import first_subtitle_rejected, subtitle_values
 from app.materials.contracts import MediaAuthorityError
 from app.creation.editing.picture import EditConflict
-from app.creation.editing.linked_timeline_use_case import LINKED_EDIT_OPERATIONS, LinkedEditInputError, InsertMaterialMissing, InsertSourceRangeError
+from app.creation.editing.linked_timeline_use_case import PLAYHEAD_OPERATIONS, playhead_rejected, LINKED_EDIT_OPERATIONS, LinkedEditInputError, InsertMaterialMissing, InsertSourceRangeError
 from app.media.clip_preview import ClipPreviewExecutor
 from app.montage import creation_task_montage_plan_from_payload, creation_task_montage_plan_to_payload
 from app.models import utc_now
 from app.production import TimelineVersionConflict
 from app.source_policy import knowledge_item_readable as content_readable
 from app.schemas import (
-    CreationTaskExactEditRequest, CreationTaskEditPreviewResponse,
+    CreationTaskExactEditRequest, CreationTaskEditPreviewResponse, EXACT_MONTAGE_REQUIRED_FIELDS,
     CreationTaskObservationRequest, MediaScriptToolPreviewRequest,
     MediaScriptPreviewRequest, CreationTaskEditApplyRequest,
 )
@@ -239,6 +239,8 @@ class ExactPreviewUseCase:
         if (payload.expected_timeline_version_id, payload.expected_timeline_sequence) != (task.current_timeline_version_id, version.sequence if version else 0):
             if payload.operation_type == 'AddFirstSubtitleCue':
                 raise first_subtitle_rejected(409, '时间线已变化，请重新读取当前作品')
+            if payload.operation_type in PLAYHEAD_OPERATIONS:
+                raise playhead_rejected(409, '时间线已变化，请重新定位播放头。')
             raise EditPreviewRejected(status_code=409, detail='时间线已变化，请重新读取当前任务')
         source = {'workspace_id': task.workspace_id, 'task_id': task.id, 'member_id': member_id, 'request_id': str(payload.request_id) if payload.request_id else None, 'expected_timeline_version_id': payload.expected_timeline_version_id, 'expected_timeline_sequence': payload.expected_timeline_sequence}
         return source, version
@@ -445,15 +447,10 @@ class ExactPreviewUseCase:
             if not payload.clip_id or payload.model_fields_set - {'operation_type', 'clip_id'}:
                 raise EditPreviewRejected(status_code=422, detail='关联删除或复制只接受一个镜头，不混入其他修改')
             return {'clip_id': payload.clip_id}
-        if payload.operation_type in {'InsertClipAtPlayhead', 'OverwriteClipAtPlayhead'}:
-            allowed = {'operation_type', 'asset_id', 'segment_id', 'source_start_seconds',
-                       'source_end_seconds', 'playhead_seconds'}
-            required = {'asset_id', 'segment_id', 'source_start_seconds', 'source_end_seconds', 'playhead_seconds'}
-            if payload.operation_type == 'OverwriteClipAtPlayhead':
-                allowed.add('overwrite_end_seconds')
-                required.add('overwrite_end_seconds')
+        if payload.operation_type in PLAYHEAD_OPERATIONS:
+            required = EXACT_MONTAGE_REQUIRED_FIELDS[payload.operation_type]
             if (not payload.asset_id or not payload.segment_id
-                    or payload.model_fields_set - allowed
+                    or payload.model_fields_set - required - {'operation_type'}
                     or any(getattr(payload, key) is None for key in required)):
                 raise EditPreviewRejected(status_code=422, detail='播放头编辑需要候选源区间和明确时间位置')
             return {key: getattr(payload, key) for key in required}

@@ -1173,13 +1173,13 @@ class MetadataEditUseCase:
         return (intent, proposal)
 
 
-    def montage_candidates(self, workspace_id, plan, clip, *, automation_only=False,
+    def montage_candidates(self, workspace_id, plan, clip, *, automation_only=False, at_playhead=False,
                            viewer_user_id=None, local_diagnostic=False, assets=None, limit: int | None = 24):
         cue = next((item for item in plan.cues if item.id == clip.cue_id), None)
         cue_tokens = set((cue.text if cue else '').lower())
         slot_duration = clip.timeline_end_seconds - clip.timeline_start_seconds
-        rate = clip_playback_rate(clip)
-        source_need = slot_duration * rate
+        rate = 1 if at_playhead else clip_playback_rate(clip)
+        source_need = 0.04 if at_playhead else slot_duration * rate
         candidates: list[MontageClipCandidateResponse] = []
         if assets is None:
             assets = self.repository.list_assets(workspace_id, include_private=viewer_user_id is not None or local_diagnostic, viewer_user_id=viewer_user_id, local_diagnostic=local_diagnostic)
@@ -1197,7 +1197,7 @@ class MetadataEditUseCase:
                 description = (segment.description or segment.transcript or asset.file_name).strip()
                 overlap = len(cue_tokens & set(description.lower())) / max(1, len(cue_tokens))
                 score = max(0.0, min(1.0, overlap * 0.7 + min(1.0, available / max(slot_duration, 0.1)) * 0.3))
-                candidates.append(MontageClipCandidateResponse(asset_id=asset.id, segment_id=segment.id, file_name=asset.file_name, start_seconds=segment.start_seconds, end_seconds=segment.end_seconds, description=description, score=round(score, 3), reasons=['当前工作区可用素材', '时长满足当前旁白时间槽']))
+                candidates.append(MontageClipCandidateResponse(asset_id=asset.id, segment_id=segment.id, file_name=asset.file_name, start_seconds=segment.start_seconds, end_seconds=segment.end_seconds, description=description, score=round(score, 3), reasons=['当前工作区可用素材', '可选取源区间' if at_playhead else '时长满足当前旁白时间槽']))
         candidates.sort(key=lambda item: (item.asset_id == clip.asset_id and item.segment_id == clip.segment_id, item.score), reverse=True)
         return candidates[:limit]
 
