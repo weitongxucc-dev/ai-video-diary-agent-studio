@@ -127,14 +127,18 @@ class TaskMediaSubmissionUseCase:
         self.task_media = task_media
         self.task_authorizations = task_authorizations
 
-    def current_source(self, actor, task_id: str, base_version_id: str, asset_id: str):
-        task = self.repository.task_records.get_creation_task(actor.workspace_id, task_id)
+    def current_source(self, actor, task_id: str, base_version_id: str, asset_id: str, *, connection=None):
+        try:
+            task = self.repository.task_records.get_creation_task(
+                actor.workspace_id, task_id, connection=connection)
+        except KeyError as exc:
+            raise TaskMediaSubmissionRejected(409, "原作品已不存在，请重新打开工作台。") from exc
         if task.owner_user_id and task.owner_user_id != (actor.user_id or actor.member_id):
             raise TaskMediaSubmissionRejected(403, "当前成员不能安排此任务的媒体处理")
         if task.current_timeline_version_id != base_version_id:
             raise TaskMediaSubmissionRejected(409, "媒体提交的基础时间线已变化，请重新读取当前作品")
-        self._check_timeline_binding(task, asset_id)
-        return self._read_asset(actor, asset_id)
+        self._check_timeline_binding(task, asset_id, connection=connection)
+        return self._read_asset(actor, asset_id, connection=connection)
 
     def check_source(self, actor, task_id: str, base_version_id: str, asset_id: str):
         from app.media_execution.bound_cut import read_bound_cut_source
@@ -240,10 +244,10 @@ class TaskMediaSubmissionUseCase:
         except KeyError as exc:
             raise TaskMediaSubmissionRejected(409, str(exc)) from exc
 
-    def _check_timeline_binding(self, task, asset_id: str):
+    def _check_timeline_binding(self, task, asset_id: str, *, connection=None):
         try:
             timeline = self.repository.timeline_records.get_timeline_version(
-                task.workspace_id, task.current_timeline_version_id)
+                task.workspace_id, task.current_timeline_version_id, connection=connection)
         except (KeyError, ValueError) as exc:
             raise TaskMediaSubmissionRejected(409, "当前作品版本不可读取") from exc
         found = set()

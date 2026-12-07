@@ -112,19 +112,18 @@ class MaterialHashRecordStore:
                 return False, True
             return changed, False
 
-    def bind_completed_revision_for_probe(self, candidate, stat):
-        """Bind an explicitly selected completed input without resetting its analysis."""
-        with self._connect() as conn:
-            changed = conn.execute(
-                """UPDATE material_ingestion_files SET provisional_revision=?
-                   WHERE workspace_id=? AND file_path=? AND state='ready'
-                     AND attempted_digest=completed_digest AND size_bytes=? AND mtime_ns=?
-                     AND ctime_ns=? AND inode=?""",
-                (candidate.provisional_revision, candidate.workspace_id, candidate.file_path,
-                 stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino),
-            )
-            if changed.rowcount != 1:
-                raise ValueError("请等待当前素材分析完成，或重新确认已复制的文件后再核对截取。")
+    def bind_completed_revision_for_probe(self, conn, candidate, stat, confirmed_revision):
+        """Bind the confirmed completed input on the same transaction as enqueue."""
+        changed = conn.execute(
+            """UPDATE material_ingestion_files SET provisional_revision=?
+               WHERE workspace_id=? AND file_path=? AND state='ready' AND confirmed_revision=?
+                 AND attempted_digest=completed_digest AND size_bytes=? AND mtime_ns=?
+                 AND ctime_ns=? AND inode=?""",
+            (candidate.provisional_revision, candidate.workspace_id, candidate.file_path, confirmed_revision,
+             stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino),
+        )
+        if changed.rowcount != 1:
+            raise ValueError("请等待当前素材分析完成，或重新确认已复制的文件后再核对截取。")
 
     def commit_material_hash(
         self, conn: sqlite3.Connection, grant: Grant, result: MaterialHashResult, *, source_verdict,

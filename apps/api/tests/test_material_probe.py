@@ -387,8 +387,32 @@ def test_real_short_video_ffprobe_uses_grant(tmp_path: Path, supplement) -> None
                 expected_revision=repo.material_source_files.material_copy_revision(source.stat()),
                 confirmation_source="manual", verified_owner_user_id="member")
             original = legacy.scan_once()[0]
-            hash_id = executor.request_completed_source_probe(original)
-            assert executor.request_completed_source_probe(original) == hash_id
+
+            def read_current(conn):
+                return repo.get_asset("one", original.id, connection=conn)
+
+            # Complete the default scan of a same-path replacement after the
+            # first lookup and before the postponed request enters its write transaction.
+            replacement = tmp_path / "replacement.mp4"
+            shutil.copyfile(source, replacement)
+            with replacement.open("ab") as output:
+                output.write(bytes.fromhex("0000000866726565"))  # A valid empty MP4 free box.
+            replacement.replace(source)
+            legacy.scan_once()
+            legacy.confirm_copy_complete("one", relative_path=source.name,
+                expected_revision=repo.material_source_files.material_copy_revision(source.stat()),
+                confirmation_source="manual", verified_owner_user_id="member")
+            refreshed = legacy.scan_once()[0]
+            assert refreshed.id == original.id and refreshed.updated_at != original.updated_at
+            with pytest.raises(ValueError, match="素材修订已变化"):
+                executor.request_completed_source_probe(original, read_current)
+            with sqlite3.connect(repo.database_path) as conn:
+                assert conn.execute("SELECT count(*) FROM device_work_requests").fetchone() == (0,)
+                assert conn.execute("SELECT provisional_revision FROM material_ingestion_files").fetchone() == (None,)
+
+            original = refreshed
+            hash_id = executor.request_completed_source_probe(original, read_current)
+            assert executor.request_completed_source_probe(original, read_current) == hash_id
         else:
             service.discover_and_submit_hashes()
             service.discover_and_submit_hashes()
@@ -405,7 +429,7 @@ def test_real_short_video_ffprobe_uses_grant(tmp_path: Path, supplement) -> None
         if supplement:
             assert asset.analysis_status == "ready" and asset.segments == original.segments
             assert asset.updated_at == original.updated_at
-            assert executor.request_completed_source_probe(asset) == probe_grant.request_id
+            assert executor.request_completed_source_probe(asset, read_current) == probe_grant.request_id
             assert not repo.scene_records.pending_material_scene_dependencies()
             from app.media_execution.bound_cut import read_bound_cut_source
             actor = SimpleNamespace(workspace_id="one", user_id=None, member_id="member")

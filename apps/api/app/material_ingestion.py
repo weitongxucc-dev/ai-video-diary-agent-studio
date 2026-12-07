@@ -9,6 +9,7 @@ import json
 import re
 import shutil
 import threading
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -58,7 +59,7 @@ class MaterialHashOwnerVerifier:
         ).fetchone()
         return row is not None and row["state"] == "ready" and bool(row["provisional_revision"])
 
-    def verify_submission(self, intent: SubmissionIntent, actor: object) -> VerifiedWork:
+    def verify_submission(self, intent: SubmissionIntent, actor: object, *, connection=None) -> VerifiedWork:
         if (not isinstance(actor, MaterialHashServiceActor)
                 or intent.owner_type != "material_asset"
                 or actor.workspace_id != intent.workspace_id):
@@ -67,7 +68,7 @@ class MaterialHashOwnerVerifier:
         if binding != (actor.workspace_id, actor.library_path):
             raise PermissionError("素材后台绑定已失效")
         candidate = None
-        with self.repository._connect() as conn:
+        with (self.repository._connect() if connection is None else nullcontext(connection)) as conn:
             if self.completed_only and not self._completed_probe_source(
                     conn, intent.workspace_id, intent.owner_id, intent.unit_key):
                 raise PermissionError("当前素材入口只接收已分析素材的截取检测。")
@@ -478,24 +479,37 @@ class MaterialIngestionService:
                     str(row["payload"]), facts.duration_seconds,
                 )
 
-    def request_completed_source_probe(self, asset):
+    def request_completed_source_probe(self, original, read_current):
         source_files = self.repository.material_source_files
-        path = source_files.validated_library_file(asset.path)
-        source_files.require_material_copy_confirmation(asset.workspace_id, path)
-        binding = source_files.get_material_ingestion_binding()
-        if binding != (asset.workspace_id, str(self.repository.video_library_path.resolve())):
-            raise ValueError("素材目录绑定已变化，请重新打开作品。")
-        stat = path.stat()
-        candidate = material_hash_candidate(asset.workspace_id, binding[1], path, stat, asset.id)
-        self.repository.hash_records.bind_completed_revision_for_probe(candidate, stat)
-        probes = self.submit_pending_probe_dependencies(asset_id=asset.id)
-        if probes:
-            return probes[0]
-        intent = SubmissionIntent(
-            workspace_id=asset.workspace_id, owner_type="material_asset", owner_id=asset.id,
-            input_digest=candidate.provisional_revision, unit_key=candidate.unit_key, policy=SchedulePolicy(),
-        )
-        return self.scheduler.submit(intent, MaterialHashServiceActor(*binding)).id
+        with self.repository.connection_factory() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            asset = read_current(conn)
+            if (asset.workspace_id, asset.id, asset.path, asset.updated_at) != (
+                    original.workspace_id, original.id, original.path, original.updated_at):
+                raise ValueError("素材修订已变化，请重新打开作品后检测。")
+            path = source_files.validated_library_file(asset.path)
+            root = str(self.repository.video_library_path.resolve())
+            binding = self.repository.hash_records.binding(conn)
+            if binding is None or (binding["workspace_id"], binding["library_path"]) != (asset.workspace_id, root):
+                raise ValueError("素材目录绑定已变化，请重新打开作品。")
+            stat = path.stat()
+            candidate = material_hash_candidate(asset.workspace_id, root, path, stat, asset.id)
+            confirmed_revision = json.dumps(source_files.material_copy_revision(stat), sort_keys=True)
+            self.repository.hash_records.bind_completed_revision_for_probe(conn, candidate, stat, confirmed_revision)
+            probes = self.repository.probe_records.pending_material_probe_dependencies(asset_id=asset.id, connection=conn)
+            input_digest, unit_key = candidate.provisional_revision, candidate.unit_key
+            if probes:
+                probe = probes[0]
+                input_digest = probe.source_sha256
+                unit_key = self.repository.probe_records.material_probe_key_for_dependency(probe, connection=conn)
+            intent = SubmissionIntent(
+                workspace_id=asset.workspace_id, owner_type="material_asset", owner_id=asset.id,
+                input_digest=input_digest, unit_key=unit_key, policy=SchedulePolicy(),
+            )
+            request = self.scheduler.submit(intent, MaterialHashServiceActor(asset.workspace_id, root), connection=conn)
+            if source_files.material_copy_revision(path.stat()) != source_files.material_copy_revision(stat):
+                raise ValueError("检测入队时素材文件已变化，请重新确认复制。")
+            return request.id
 
     def submit_pending_probe_dependencies(self, *, asset_id=None) -> list[str]:
         """Replay committed hashes into idempotent, blocked probe requests."""
@@ -855,10 +869,10 @@ class MaterialHashUnitExecutor:
         if self._service is not None:
             self._service.request_stop()
 
-    def request_completed_source_probe(self, asset):
+    def request_completed_source_probe(self, asset, read_current):
         if self._service is None:
             raise RuntimeError("素材探测尚未接入整机调度")
-        return self._service.request_completed_source_probe(asset)
+        return self._service.request_completed_source_probe(asset, read_current)
 
     def execute(self, grant: Grant, scheduler: DeviceScheduler) -> None:
         if self._service is None or scheduler is not self._service.scheduler:

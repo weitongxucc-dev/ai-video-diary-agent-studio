@@ -39,14 +39,20 @@ def build_task_media_router(*, workspace_for, actor_for, task_for, list_for, rea
         actor = actor_for()(request, workspace_for()(request))
         task_for()(actor.workspace_id, task_id)
         try:
-            asset = TaskMediaSubmissionUseCase(repository_for(), task_media=None).current_source(
-                actor, task_id, base_version_id, asset_id)
-            if asset.owner_user_id != (actor.user_id or actor.member_id):
-                raise PermissionError("请由素材所有者发起截取素材检测。")
-            if asset.analysis_status != "ready":
-                raise ValueError("请先在素材库完成原素材分析。")
+            use_case = TaskMediaSubmissionUseCase(repository_for(), task_media=None)
+
+            def current_owned_source(connection=None):
+                asset = use_case.current_source(actor, task_id, base_version_id, asset_id, connection=connection)
+                if asset.owner_user_id != (actor.user_id or actor.member_id):
+                    raise PermissionError("请由素材所有者发起截取素材检测。")
+                if asset.analysis_status != "ready":
+                    raise ValueError("请先在素材库完成原素材分析。")
+                return asset
+
+            asset = current_owned_source()
             runtime = runtime_for()()
-            request_id = runtime.registrations["material_asset"].executor.request_completed_source_probe(asset)
+            request_id = runtime.registrations["material_asset"].executor.request_completed_source_probe(
+                asset, current_owned_source)
             runtime.wake()
             return {"request_id": request_id}
         except TaskMediaSubmissionRejected as exc:

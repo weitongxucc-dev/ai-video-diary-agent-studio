@@ -42,8 +42,8 @@ def test_submission_builds_controlled_plan():
                            current_timeline_version_id="timeline-1")
 
     class Repo:
-        task_records = SimpleNamespace(get_creation_task=lambda *_: task)
-        timeline_records = SimpleNamespace(get_timeline_version=lambda *_: timeline)
+        task_records = SimpleNamespace(get_creation_task=lambda *_, **__: task)
+        timeline_records = SimpleNamespace(get_timeline_version=lambda *_, **__: timeline)
         def get_asset(self, *_, **kwargs):
             return asset
         def workspace_media_reference_for_asset(self, *_):
@@ -87,8 +87,8 @@ def test_direct_source_media_submission_issues_task_scope_before_bound_asset_che
                            current_timeline_version_id="timeline-1")
 
     class Repo:
-        task_records = SimpleNamespace(get_creation_task=lambda *_: task)
-        timeline_records = SimpleNamespace(get_timeline_version=lambda *_: timeline)
+        task_records = SimpleNamespace(get_creation_task=lambda *_, **__: task)
+        timeline_records = SimpleNamespace(get_timeline_version=lambda *_, **__: timeline)
         def get_asset(self, *_, **kwargs):
             return asset
         def workspace_media_reference_for_asset(self, *_):
@@ -217,8 +217,9 @@ def test_cut_source_read_is_read_only_and_explicit_post_requests_a_probe(tmp_pat
     repo.timeline_records.create_timeline_version(TimelineVersion(
         "timeline-1", "local", "task", None, 1,
         {"montage": {"clips": [{"asset_id": "asset-1"}]}}, None))
+    owner = actor.member_id
     monkeypatch.setattr(repo, "get_asset", lambda *_, **kwargs: SimpleNamespace(
-        analysis_status="ready", size_bytes=123, visibility="private", owner_user_id=actor.member_id))
+        analysis_status="ready", size_bytes=123, visibility="shared", owner_user_id=owner))
     monkeypatch.setattr(repo, "workspace_media_reference_for_asset", lambda *_, **kwargs: "workspace://source.mp4")
     source = tmp_path / "source.mp4"
     monkeypatch.setattr(repo, "resolve_clip_media_reference", lambda *_, **kwargs: source)
@@ -255,6 +256,32 @@ def test_cut_source_read_is_read_only_and_explicit_post_requests_a_probe(tmp_pat
     prepared = client.post(url, params=params)
     assert prepared.status_code == 202 and prepared.json() == {"request_id": "original-device-request"}
     enqueue_probe.assert_called_once()
+    runtime.wake.assert_called_once()
+
+    def revoke_ownership_before_write(_asset, read_current):
+        nonlocal owner
+        owner = "different-member"
+        with repo.connection_factory() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            read_current(conn)
+        pytest.fail("changed owner must be rejected before enqueue")
+
+    enqueue_probe.side_effect = revoke_ownership_before_write
+    assert client.post(url, params=params).status_code == 403
+
+    owner = actor.member_id
+
+    def advance_timeline_before_write(_asset, read_current):
+        repo.timeline_records.create_timeline_version(TimelineVersion(
+            "timeline-2", "local", "task", "timeline-1", 2,
+            {"montage": {"clips": [{"asset_id": "asset-1"}]}}, None))
+        with repo.connection_factory() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            read_current(conn)
+        pytest.fail("changed timeline must be rejected before enqueue")
+
+    enqueue_probe.side_effect = advance_timeline_before_write
+    assert client.post(url, params=params).status_code == 409
     runtime.wake.assert_called_once()
     assert repo.job_records.list_job_runs("local", "task") == []
 

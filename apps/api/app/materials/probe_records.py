@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import re
 import sqlite3
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Literal
 
@@ -28,7 +29,7 @@ class MaterialProbeRecordStore:
         self._apply_probe_metadata = apply_probe_metadata
         self._mark_probe_failed = mark_probe_failed
 
-    def pending_material_probe_dependencies(self, *, asset_id=None) -> list[MaterialProbeDependency]:
+    def pending_material_probe_dependencies(self, *, asset_id=None, connection=None) -> list[MaterialProbeDependency]:
         """Expose durable hash outputs for a future permitted probe submitter."""
         binding = self._read_binding()
         if binding is None or not self._library_available():
@@ -36,7 +37,7 @@ class MaterialProbeRecordStore:
         workspace_id, bound_path = binding
         if str(self._library_root().resolve()) != bound_path:
             return []
-        with self._connect() as conn:
+        with (self._connect() if connection is None else nullcontext(connection)) as conn:
             rows = conn.execute(
                 """SELECT f.provisional_revision, f.attempted_digest, a.id AS asset_id
                    FROM material_ingestion_files f
@@ -63,8 +64,8 @@ class MaterialProbeRecordStore:
                 ))
         return dependencies
 
-    def material_probe_key_for_dependency(self, dependency: MaterialProbeDependency) -> str:
-        with self._connect() as conn:
+    def material_probe_key_for_dependency(self, dependency: MaterialProbeDependency, *, connection=None) -> str:
+        with (self._connect() if connection is None else nullcontext(connection)) as conn:
             return self._preferred_material_probe_key(
                 conn, dependency.workspace_id, dependency.asset_id,
                 dependency.source_sha256, dependency.provisional_revision,
