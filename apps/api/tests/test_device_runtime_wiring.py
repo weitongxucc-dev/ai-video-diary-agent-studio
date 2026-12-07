@@ -138,7 +138,7 @@ def test_scheduled_material_routes_reject_missing_driver_before_heavy_work(monke
     assert violations == []
 
 
-def test_scheduled_scan_uses_discovery_and_manual_heavy_routes_stay_closed(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+def test_scheduled_scan_uses_discovery_and_manual_retry_wakes_ingestion(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     repository = _material_routes(monkeypatch, tmp_path / "task.sqlite")
     scheduler = SimpleNamespace(database_path=tmp_path / "task.sqlite")
     service = SimpleNamespace(
@@ -146,6 +146,7 @@ def test_scheduled_scan_uses_discovery_and_manual_heavy_routes_stay_closed(monke
         execution_mode="scheduled",
         scheduler=scheduler,
         scan_once=Mock(return_value=[]),
+        wake=Mock(),
     )
     runtime = SimpleNamespace(scheduler=scheduler, running=True, last_error=None)
     monkeypatch.setattr(main_module, "device_runtime", runtime)
@@ -156,14 +157,13 @@ def test_scheduled_scan_uses_discovery_and_manual_heavy_routes_stay_closed(monke
     service.scan_once.assert_called_once_with()
     repository.material_intake.scan_library.assert_not_called()
 
-    for route in (
-        lambda: main_module._material_intake_http_adapter().retry_material_intake("asset-one", _request()),
-        lambda: next(route.endpoint for route in main_module.app.routes if route.name == "analyze_production_material")("asset-one", _request()),
-    ):
-        with pytest.raises(HTTPException) as error:
-            route()
-        assert error.value.status_code == 503
-    repository.material_intake.retry_material_ingestion.assert_not_called()
+    monkeypatch.setattr(main_module, "_material_asset_response", lambda asset: asset)
+    assert main_module._material_intake_http_adapter().retry_material_intake("asset-one", _request()) is repository.get_asset.return_value
+    repository.material_intake.retry_material_ingestion.assert_called_once_with("workspace-one", "asset-one")
+    service.wake.assert_called_once_with()
+    with pytest.raises(HTTPException) as error:
+        next(route.endpoint for route in main_module.app.routes if route.name == "analyze_production_material")("asset-one", _request())
+    assert error.value.status_code == 503
     repository.analyze_asset.assert_not_called()
 
 
@@ -207,6 +207,16 @@ def test_scheduled_mode_cannot_start_legacy_worker_or_stop_it_during_unwired_rel
     new_legacy_service.assert_not_called()
     stop_execution.assert_not_called()
     stop_ingestion.assert_not_called()
+
+
+def test_scheduled_material_worker_starts_bound_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    service = Mock()
+    monkeypatch.setattr(main_module, "material_execution_mode", "scheduled")
+    monkeypatch.setattr(main_module, "material_ingestion", service)
+
+    main_module._start_material_ingestion()
+
+    service.start.assert_called_once_with()
 
 
 def test_one_runtime_carries_creation_job_and_scheduled_material_without_starting(

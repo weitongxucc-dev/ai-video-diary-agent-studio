@@ -74,6 +74,19 @@ test('lost restore reply advances only after reading its same-round original req
   assert.equal(app.calls.filter(c=>c.operation==='restore_timeline').length,1);
 });
 
+test('closing-title undo rejects a wrong direction and an invented target before consuming the write',async()=>{
+  const app=setup();
+  app.source.userInstruction='撤销刚才添加的片尾文字，保留第一镜头的缩放和第二段的音量。';
+  await app.tools.get('read_edit_history').execute('history',{});
+  await assert.rejects(app.tools.get('redo_last_edit').execute('wrong-direction',{}),/undo_last_edit/);
+  await assert.rejects(app.tools.get('undo_last_edit').execute('wrong-target',{target_operation_id:'invented'}),/省略/);
+  const result=await app.tools.get('undo_last_edit').execute('correct',{});
+  assert.equal(result.details.receipt.status,'applied');
+  const writes=app.calls.filter(call=>call.operation==='restore_timeline');
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].args.payload.target_operation_id,undefined);
+});
+
 test('ordinary music redo may omit the internal target after history, retaining the one-action budget',async()=>{
   const app=setup({action:'redo'});
   app.source.userInstruction='恢复刚才撤销的钢琴音乐，原声不变。';

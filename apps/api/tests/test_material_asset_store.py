@@ -799,8 +799,8 @@ def test_discovery_readers_keep_workspace_missing_results_and_distinct_visibilit
     assert len(opened) == 6
 
 
-def test_disk_missing_reader_keeps_caller_transaction_and_loop_uses_separate_plain_saves(database, monkeypatch):
-    connect, traces = database
+def test_disk_missing_changes_only_affected_assets_once_in_caller_transaction(database, monkeypatch):
+    connect, _ = database
     pending = _asset("pending")
     failed = _asset("failed")
     failed.analysis_status = "failed"
@@ -811,48 +811,30 @@ def test_disk_missing_reader_keeps_caller_transaction_and_loop_uses_separate_pla
         _insert(conn, failed)
         _insert(conn, foreign)
     before = _snapshot(connect)
-
-    def forbidden():
-        raise AssertionError("disk reader must use the caller connection")
-
-    reader = MaterialAssetStore(forbidden)
+    store = MaterialAssetStore(connect)
+    stamp = WHEN + timedelta(hours=2)
+    monkeypatch.setattr(asset_storage, "utc_now", lambda: stamp)
     with connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        uncommitted = _asset("uncommitted")
-        _insert(conn, uncommitted)
-        rows = reader._disk_missing_asset_rows(conn, pending.workspace_id)
-        assert all(row.keys() == ["payload"] for row in rows)
-        assert {json.loads(row["payload"])["id"] for row in rows} == {pending.id, failed.id, uncommitted.id}
-        assert reader._disk_missing_asset_rows(conn, "missing-workspace") == []
-        assert conn.in_transaction
-        with connect() as observer:
-            assert observer.execute("SELECT 1 FROM material_assets WHERE id=?", (uncommitted.id,)).fetchone() is None
+        store.mark_disk_missing_assets(conn, pending.workspace_id)
+        assert _snapshot(connect) == before
         conn.rollback()
     assert _snapshot(connect) == before
     with connect() as conn:
-        rows = reader._disk_missing_asset_rows(conn, pending.workspace_id)
-
-    opened = []
-
-    def owned_connection():
-        opened.append(True)
-        return connect()
-
-    stamp = WHEN + timedelta(hours=2)
-    monkeypatch.setattr(asset_storage, "utc_now", lambda: stamp)
-    traces.clear()
-    assert MaterialAssetStore(owned_connection).mark_disk_missing_assets(rows) is None
-    assert len(opened) == 1
-    assert "BEGIN IMMEDIATE" not in traces
-    assert traces.count("COMMIT") == 1
+        store.mark_disk_missing_assets(conn, pending.workspace_id)
     after = _snapshot(connect)
     assert after["material_assets"][1:] == before["material_assets"][1:]
     changed = after["material_assets"][0]
-    payload = json.loads(changed[3])
-    assert payload["analysis_status"] == "blocked"
-    assert payload["analysis_message"] == "外接盘或素材目录不可用；连接原盘后会继续补扫。"
-    assert changed[4] == stamp.isoformat()
-    assert payload["visibility"] == "private" and changed[5] == "shared"
+    expected_payload = json.loads(before["material_assets"][0][3])
+    expected_payload.update(analysis_status="blocked",
+        analysis_message="外接盘或素材目录不可用；连接原盘后会继续补扫。", updated_at=stamp.isoformat())
+    assert json.loads(changed[3]) == expected_payload
+    assert changed[4:] == (stamp.isoformat(), "shared")
+    monkeypatch.setattr(asset_storage, "utc_now", lambda: stamp + timedelta(seconds=1))
+    with connect() as conn:
+        store.mark_disk_missing_assets(conn, pending.workspace_id)
+        assert conn.total_changes == 0
+    assert _snapshot(connect) == after
 
 
 def test_discovery_save_consumes_supplied_stat_without_filesystem_io_and_keeps_recorded_owner(database, tmp_path, monkeypatch):

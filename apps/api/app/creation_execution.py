@@ -3584,7 +3584,18 @@ class CreationJobUnitExecutor:
                 "AND json_extract(e.payload_json,'$.usage_id')=json_extract(s.payload_json,'$.usage_id')) LIMIT 1",
                 (job.workspace_id, job.id)).fetchone()
             if unknown is not None:
-                raise RecoveryBlocked('原组装单元消耗未知，须先核对原回执，不能新许可清账')
+                previous = self.repository.execution_records.get_task_event(job.workspace_id, unknown['id'], connection=conn)
+                previous_generation = previous.payload.get('permit_generation')
+                if (not picture_leaf or not isinstance(previous_generation, int)
+                        or previous_generation >= grant.generation):
+                    raise RecoveryBlocked('原组装单元消耗未知，须先核对原回执，不能新许可清账')
+                receipt_id = assembly.reconcile_interrupted_unit(job, actor, previous, connection=conn)
+                if receipt_id is None:
+                    raise RecoveryBlocked('原组装单元消耗未知，须先核对原回执，不能新许可清账')
+                from app.creation.execution_budget_scope import ExecutionBudgetScopes
+                ExecutionBudgetScopes(self.repository).settle(conn, job.workspace_id, job.id,
+                    request_id=previous.payload['request_id'], permit_generation=previous_generation,
+                    receipt_id=receipt_id)
             if (packet_copy or delivery or picture_leaf or adoption) and owner.check_current(scheduler._get(grant.request_id), conn) != 'ready':
                 raise PermissionError('画面归约在启动前已撤权或父事实变化')
             job = self.repository.job_records.claim_job_run(job.workspace_id, job.id, connection=conn)
@@ -4089,7 +4100,7 @@ class CreationExecution:
         resumed_payload=dict(self.repository.creation_execution_jobs.creation_execution_input(workspace_id, latest.id))
         scoped_render = resumed_payload.get('render_generation_id') is not None
         if scoped_render:
-            # A known failed attempt may get a new Job under the existing retry
+            # A settled attempt may get a new Job under the existing retry
             # policy; its predecessor's output scope is never transferred.
             for field in ('operation', 'render_generation_id', 'render_input_timeline_version_id',
                     'render_request_id', 'render_unit_key'):
@@ -4110,7 +4121,7 @@ class CreationExecution:
                 pending = conn.execute("SELECT 1 FROM device_work_requests WHERE workspace_id=? "
                     "AND owner_type='creation_job' AND owner_id=? AND state IN ('waiting','blocked','granted','yield_requested')",
                     (workspace_id, latest.id)).fetchone()
-                if original != latest or latest.status != 'failed' or unknown is not None or pending is not None:
+                if original != latest or latest.status not in {'failed', 'cancelled'} or unknown is not None or pending is not None:
                     raise RecoveryBlocked('原重新输出的消耗或请求仍未结清，仅可查询原请求')
         run = self.repository.creation_execution_jobs.create_creation_execution_job(
             JobRun(

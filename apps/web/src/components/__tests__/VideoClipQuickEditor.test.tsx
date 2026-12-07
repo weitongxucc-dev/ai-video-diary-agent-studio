@@ -158,7 +158,7 @@ it("shows source and timeline ranges and routes playhead edits", async () => {
     score: .8,
     reasons: [],
   };
-  const workspace = { task:{ id:"task-1" }, montage:{ clips:[clip], duration_seconds:3, graphic_overlays:[] }, subtitle_tracks:[], person_renders:[], person_render_capability:{ available:false, message:"", repair_action:null } } as unknown as CreationTaskWorkspace;
+  const workspace = { task:{ id:"task-1", current_timeline_version_id:"timeline-v1" }, montage:{ clips:[clip], duration_seconds:3, graphic_overlays:[] }, subtitle_tracks:[], person_renders:[], person_render_capability:{ available:false, message:"", repair_action:null } } as unknown as CreationTaskWorkspace;
   const inspector = (inserting = false) => <VideoClipInspector clip={clip} index={0} count={1} taskId={workspace.task.id} versionId={workspace.task.current_timeline_version_id} subtitleTracks={workspace.subtitle_tracks} personRender={workspace.person_renders.find(item => item.id === clip.person_render_id)} personRenderCapability={workspace.person_render_capability} portraitAvailable={workspace.portrait_available} graphicOverlays={workspace.montage!.graphic_overlays} durationSeconds={workspace.montage!.duration_seconds} allClipIds={workspace.montage!.clips.map(item => item.id)} hasOutput={Boolean(workspace.montage!.output_url)} busy={false} getPlayhead={() => 1.25} onPreview={onPreview} onDraftChange={() => {}} onReplace={() => {}} candidates={[candidate]} replacing={false} onPerson={() => {}} onAddSegment={() => {}} inserting={inserting} />;
   const view = render(inspector());
 
@@ -166,6 +166,7 @@ it("shows source and timeline ranges and routes playhead edits", async () => {
   expect(screen.getByText("源 In").parentElement).toHaveTextContent("00:01.0");
   expect(screen.getByText("源 Out").parentElement).toHaveTextContent("00:04.0");
   expect(screen.getByText("成片区间").parentElement).toHaveTextContent("00:00.0 – 00:03.0");
+  expect(screen.getByText("时间线版本").parentElement).toHaveTextContent("timeline-v1");
   expect(screen.getByText("当前播放头").parentElement).toHaveTextContent("00:01.3");
 
   fireEvent.click(screen.getByRole("button", { name:"属性" }));
@@ -181,6 +182,21 @@ it("shows source and timeline ranges and routes playhead edits", async () => {
   await chooseSelectValue(screen.getByRole("combobox", { name:"插在当前镜头之后" }), "asset-2:segment-2");
   expect(screen.getAllByText(/候选片段 · 同源片段 · 源 00:05\.0–00:08\.0/)).not.toHaveLength(0);
   expect(onPreview).toHaveBeenCalledWith({ operation_type:"InsertClip", clip_id:"clip-1", asset_id:"asset-2", segment_id:"segment-2", source_start_seconds:5 });
+});
+
+it("rereads the selected source range from the current timeline version", () => {
+  const workspace = { task:{ id:"task-1", current_timeline_version_id:"timeline-v1" }, montage:{ clips:[clip], duration_seconds:3, graphic_overlays:[] }, subtitle_tracks:[], person_renders:[], person_render_capability:{ available:false, message:"", repair_action:null } } as unknown as CreationTaskWorkspace;
+  const renderInspector = (value: CreationTaskMontageClip, versionId: string) => <VideoClipInspector clip={value} index={0} count={1} taskId={workspace.task.id} versionId={versionId} subtitleTracks={workspace.subtitle_tracks} personRender={undefined} personRenderCapability={workspace.person_render_capability} portraitAvailable={workspace.portrait_available} graphicOverlays={workspace.montage!.graphic_overlays} durationSeconds={workspace.montage!.duration_seconds} allClipIds={[value.id]} hasOutput={false} busy={false} onPreview={vi.fn()} onDraftChange={vi.fn()} onReplace={vi.fn()} candidates={[]} replacing={false} onPerson={vi.fn()} />;
+  const view = render(renderInspector(clip, "timeline-v1"));
+  fireEvent.click(screen.getByRole("button", { name:"来源" }));
+  expect(screen.getByText("时间线版本").parentElement).toHaveTextContent("timeline-v1");
+  expect(screen.getByText("源 In").parentElement).toHaveTextContent("00:01.0");
+  const nextClip = { ...clip, source_start_seconds: 1.5, source_end_seconds: 4.25, timeline_end_seconds: 2.75 };
+  view.rerender(renderInspector(nextClip, "timeline-v2"));
+  expect(screen.getByText("时间线版本").parentElement).toHaveTextContent("timeline-v2");
+  expect(screen.getByText("源 In").parentElement).toHaveTextContent("00:01.5");
+  expect(screen.getByText("源 Out").parentElement).toHaveTextContent("00:04.3");
+  expect(screen.getByText("成片区间").parentElement).toHaveTextContent("00:00.0 – 00:02.8");
 });
 
 it("requires an explicit overwrite end before submitting a playhead overwrite", async () => {

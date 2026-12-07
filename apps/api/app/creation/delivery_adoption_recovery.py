@@ -179,7 +179,7 @@ class DeliveryAdoptionRecovery:
             database_path=self.repository.database_path, metadata_bytes=plan['metadata_bytes'], render_scope=stored_render_scope(plan))
 
     def continue_adoption(self, scheduler, job, actor, *, owner, write_guard=None):
-        if job.status == 'succeeded':
+        if job.status in {'succeeded', 'cancelled'}:
             return None
         with self.repository._connect() as conn:
             scope = render_generation_fields(current_render_generation(self.repository, job, connection=conn))

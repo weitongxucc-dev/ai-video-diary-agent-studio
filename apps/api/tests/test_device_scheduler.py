@@ -928,6 +928,45 @@ def test_handoff_exemption_requires_every_canonical_history_condition(tmp_path, 
     assert _snapshot_old_rows(first) == before
 
 
+def test_stale_scene_and_unstarted_media_yield_only_without_recovery_work(tmp_path):
+    first = _scheduler(tmp_path)
+    media = _completed_stale_history(first, job_kind="creation_task_media", job_status="queued")
+    scene = first.submit(_intent("asset", owner_type="material_asset",
+                                 unit="scene-window:v1:0:" + "c" * 64), "service").id
+    with sqlite3.connect(first.database_path) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS material_assets (id TEXT PRIMARY KEY, workspace_id TEXT)")
+        conn.execute("INSERT INTO material_assets(id,workspace_id) VALUES ('asset','private-a')")
+        conn.execute("UPDATE device_work_requests SET state='blocked',wait_reason='input_stale' WHERE id=?", (scene,))
+        conn.execute("UPDATE device_work_requests SET work_class='preview_dependency',unit_key='task_media:'||input_digest WHERE id=?", (media,))
+        conn.execute("UPDATE job_runs SET attempt=0,progress=0,input_digest=(SELECT input_digest FROM device_work_requests WHERE id=?)", (media,))
+
+    second = _scheduler(tmp_path, db_name="next.sqlite")
+    for request_id, column, value in ((scene, "wait_reason", "dependency"), (scene, "checkpoint_ref", "partial"),
+                                      (media, "last_grant_generation", 1), (media, "attempt_number", 2)):
+        with sqlite3.connect(first.database_path) as conn:
+            original, = conn.execute(f"SELECT {column} FROM device_work_requests WHERE id=?", (request_id,)).fetchone()
+            conn.execute(f"UPDATE device_work_requests SET {column}=? WHERE id=?", (value, request_id))
+        assert production_device_blocker(second.database_path, first.lock_path, None) == PriorDeviceWorkPending.user_message
+        with sqlite3.connect(first.database_path) as conn:
+            conn.execute(f"UPDATE device_work_requests SET {column}=? WHERE id=?", (original, request_id))
+    with sqlite3.connect(first.database_path) as conn:
+        conn.execute("UPDATE job_runs SET started_at=created_at")
+    assert production_device_blocker(second.database_path, first.lock_path, None) == PriorDeviceWorkPending.user_message
+    with sqlite3.connect(first.database_path) as conn:
+        conn.execute("UPDATE job_runs SET started_at=NULL")
+    before = _snapshot_old_rows(first)
+    assert production_device_blocker(second.database_path, first.lock_path, None) is None
+    unit = second.submit(_intent("new-work"), "member-a")
+    grant = second.pick_and_grant()
+    assert grant is not None and grant.request_id == unit.id
+    _complete(second, grant)
+    assert _snapshot_old_rows(first) == before
+    # Going back to the original dataset reruns its owner's freshness checks.
+    resumed = first.pick_and_grant()
+    assert resumed is not None and resumed.request_id in {scene, media}
+    _complete(first, resumed)
+
+
 @pytest.mark.parametrize("missing", ["table", "job"])
 def test_missing_canonical_job_facts_still_protect_old_pending_work(tmp_path, missing):
     first = _scheduler(tmp_path)

@@ -311,6 +311,49 @@ class PictureFragmentAssembly:
         logical = f'workspaces/{job.workspace_id}/tasks/{job.task_id}/picture-fragments/{job.id}/{unit["id"]}.mp4'
         return logical, directory, self.store._target(logical).with_suffix('.copying')
 
+    def reconcile_interrupted_unit(self, job, actor, started_event, *, connection=None):
+        """Settle an interrupted leaf only when its output footprint is absent.
+
+        A process can terminate after the durable ``started`` event and before
+        the worker's ``finally`` block writes its measurement. When the
+        worker's directory and publication marker are both absent, the
+        interruption consumed zero output bytes and can be accounted for
+        without guessing about a partial file. Any footprint remains blocked
+        for explicit inspection.
+        """
+        payload = started_event.payload
+        unit_key = payload.get('unit_key')
+        if not isinstance(unit_key, str) or not unit_key.startswith('render:picture-fragment:v1:'):
+            return None
+        request_id = payload.get('request_id')
+        generation = payload.get('permit_generation')
+        if (not isinstance(request_id, str) or not request_id
+                or isinstance(generation, bool) or not isinstance(generation, int) or generation < 0):
+            return None
+        manifest = self.manifest(job, actor=actor, connection=connection)
+        unit_id = unit_key.rsplit(':', 1)[-1]
+        unit = next((item for item in manifest['units'] if item['id'] == unit_id), None)
+        if unit is None:
+            return None
+        _logical, directory, publication_file = self._layout(job, unit)
+        if (directory.exists() or directory.is_symlink()
+                or publication_file.exists() or publication_file.is_symlink()):
+            return None
+        measured_id = f'event_{request_id}_{generation}_picture_fragment_output'
+        measured = TaskEvent(measured_id, job.workspace_id, job.task_id, job.id,
+            'picture_fragment_output_measured', {'request_id': request_id,
+                'permit_generation': generation, 'consumption_known': True, 'output_bytes': 0})
+        self.repository.execution_records.append_task_event(measured, connection=connection)
+        receipt_id = f'event_{job.id}_picture_fragment_usage_{generation}'
+        elapsed = max(0, (utc_now() - started_event.created_at).total_seconds())
+        receipt = TaskEvent(receipt_id, job.workspace_id, job.task_id, job.id,
+            'task_execution_unit_settled', {'usage_id': f'{request_id}:{generation}',
+                'request_id': request_id, 'permit_generation': generation,
+                'unit_key': unit_key, 'elapsed_seconds': elapsed, 'output_bytes': 0,
+                'usage_source': 'picture_fragment_worker_output_measurement'})
+        self.repository.execution_records.append_task_event(receipt, connection=connection)
+        return receipt_id
+
     def execute(self, job, *, actor, context, publication_guard):
         request = context.scheduler._get(context.grant.request_id)
         manifest = self.manifest(job, actor=actor)

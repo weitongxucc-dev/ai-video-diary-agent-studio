@@ -65,6 +65,43 @@ class MaterialHashRecordStore:
                      stat.st_ctime_ns, stat.st_ino, now, candidate.provisional_revision),
                 )
             elif row["state"] in {"ready", "failed"} or row["attempted_digest"]:
+                # A legacy intake can finish analysis and persist attempted_digest
+                # without the scheduled hash checkpoint. Requeue that exact source
+                # revision once so scheduled execution can establish its own grant-
+                # bound fact before submitting the metadata probe.
+                attempted_digest = row["attempted_digest"]
+                hash_checkpoint = None
+                if attempted_digest:
+                    hash_checkpoint = conn.execute(
+                        """SELECT 1
+                           FROM material_analysis_checkpoints c
+                           JOIN material_assets a
+                             ON a.workspace_id=c.workspace_id AND a.id=c.asset_id
+                           WHERE c.workspace_id=? AND a.file_path=?
+                             AND c.provisional_revision=?
+                             AND c.source_sha256=?
+                             AND c.unit_key LIKE 'hash:v1:%'
+                           LIMIT 1""",
+                        (workspace_id, str(resolved), row["provisional_revision"], attempted_digest),
+                    ).fetchone()
+                if attempted_digest and hash_checkpoint is None:
+                    conn.execute(
+                        """UPDATE material_ingestion_files
+                           SET provisional_revision=?, state='waiting', attempted_digest=NULL,
+                               completed_digest=NULL, observed_at=?
+                           WHERE workspace_id=? AND file_path=?""",
+                        (candidate.provisional_revision, now, workspace_id, str(resolved)),
+                    )
+                    return True, True
+                if attempted_digest and hash_checkpoint is not None and row["state"] != "waiting":
+                    # Legacy analysis may leave the observation in ``running``
+                    # after the scheduled hash checkpoint already exists. The
+                    # probe gate requires the durable observation to be waiting.
+                    conn.execute(
+                        "UPDATE material_ingestion_files SET state='waiting' "
+                        "WHERE workspace_id=? AND file_path=?",
+                        (workspace_id, str(resolved)),
+                    )
                 return None
             elif now - float(row["observed_at"]) >= stable_seconds:
                 conn.execute(

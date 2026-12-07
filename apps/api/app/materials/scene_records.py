@@ -201,10 +201,14 @@ class MaterialSceneRecordStore:
             "duration_seconds": facts.duration_seconds,
         }
 
-    def pending_material_scene_windows(self) -> list[MaterialSceneCandidate]:
+    def pending_material_scene_windows(
+        self, *, include_registered: bool = True,
+    ) -> list[MaterialSceneCandidate]:
         """Replay missing windows from the metadata fact; completed windows stay durable."""
         pending: list[MaterialSceneCandidate] = []
-        for dependency in self.pending_material_scene_dependencies():
+        dependencies = self.pending_material_scene_dependencies()
+        fair_submission = not include_registered and len(dependencies) > 1
+        for dependency in dependencies:
             with self._connect() as conn:
                 source = self._material_scene_source(
                     conn, dependency.workspace_id, dependency.asset_id,
@@ -228,12 +232,30 @@ class MaterialSceneRecordStore:
                     ).fetchone()
                     if checkpoint is not None and self._valid_scene_checkpoint(checkpoint, unit_key, window):
                         continue
+                    if not include_registered:
+                        # A blocked legacy request must not consume the bounded
+                        # submission batch forever and starve later assets from
+                        # receiving their first scene-window request.
+                        request = conn.execute(
+                            """SELECT 1 FROM device_work_requests
+                               WHERE workspace_id=? AND owner_type='material_asset'
+                                 AND owner_id=? AND input_digest=? AND unit_key=?
+                               LIMIT 1""",
+                            (dependency.workspace_id, dependency.asset_id,
+                             dependency.source_sha256, unit_key),
+                        ).fetchone()
+                        if request is not None:
+                            continue
                     candidate = self.material_scene_candidate(
                         dependency.workspace_id, dependency.asset_id,
                         dependency.source_sha256, unit_key, conn,
                     )
                     if candidate is not None:
                         pending.append(candidate)
+                        if fair_submission:
+                            # Submission is deliberately fair across assets. One
+                            # old long video must not fill the whole bounded batch.
+                            break
                     if len(pending) >= 8:
                         return pending
         return pending

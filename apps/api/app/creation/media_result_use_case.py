@@ -205,13 +205,18 @@ class MediaResultUseCase:
         if not refs and event["operation"] == "audio_waveform":
             refs = [f"audio:{event['arguments']['clip_id']}"]
         refs = [item for item in refs if re.fullmatch(r"(?:clip|audio|cue|overlay|subtitle-track):[A-Za-z0-9_-]{1,120}", item)][:8]
+        repair = current.repair_action
+        if result_invalid:
+            repair = "本次媒体文件已丢失或变化；请恢复原文件。系统不会重渲染已提交产物。"
+        elif status == "stale" and waiting_reason == "input_stale" and current.status == "queued":
+            repair = "原请求的输入已过期。请确认当前素材和作品版本后重新提交，或取消原请求。"
         return TaskMediaJobResponse(job_id=job.id, status=status, result_kind=event["result_kind"],
             operation=event["operation"], target_refs=refs, input_digest=job.input_digest, created_at=job.created_at,
             result_url=f"/api/creation-tasks/{job.task_id}/media-jobs/{job.id}", base_version_id=event["input_facts"]["base_version_id"],
             device_request_id=device_request_id, waiting_reason=waiting_reason, result=result, published_version=published_version,
             resource_wait=media.resource_admission_receipt(current, event, actor, device_request, status),
             failure_reason="result_invalid" if result_invalid else current.failure_reason,
-            repair_action="本次媒体文件已丢失或变化；请恢复原文件。系统不会重渲染已提交产物。" if result_invalid else current.repair_action).model_dump(mode="json")
+            repair_action=repair).model_dump(mode="json")
 
 
     def terminal_receipt(self, media, data, actor, scheduler, *, task_id, base_version_id):

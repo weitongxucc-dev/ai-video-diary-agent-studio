@@ -155,6 +155,14 @@ def test_real_scene_windows_resume_from_checkpoint_and_assemble_source_ranges(tm
             "output_max_width_px": 320, "output_max_frames": 30,
             "ffmpeg_threads": 1, "timeout_seconds": 12.0,
         }
+        with sqlite3.connect(repo.database_path) as conn:
+            conn.execute(
+                "DELETE FROM device_work_requests WHERE unit_key IN (?, ?)",
+                (candidates[1].unit_key, candidates[2].unit_key),
+            )
+        assert [item.window.start_seconds for item in repo.scene_records.pending_material_scene_windows(
+            include_registered=False,
+        )] == [14.0, 28.0]
         first_grant = scheduler.pick_and_grant()
         assert first_grant is not None and first_grant.unit_key == candidates[0].unit_key
         executor.execute(first_grant, scheduler)
@@ -179,7 +187,7 @@ def test_real_scene_windows_resume_from_checkpoint_and_assemble_source_ranges(tm
     scheduler, service, executor = make_runtime(restarted)
     try:
         assert len(restarted.scene_records.pending_material_scene_windows()) == 2
-        assert service.submit_pending_scene_windows()
+        service.submit_pending_scene_windows()
         for _ in range(2):
             grant = scheduler.pick_and_grant()
             assert grant is not None and grant.unit_key.startswith("scene-window:v1:")

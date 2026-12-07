@@ -1,6 +1,14 @@
 import type {BusinessRequest, ToolRegistrar, TaskVersion, ActionSource} from './contracts.ts';
 import {BusinessRequestError, BusinessResultUnknown, RequestNotSubmitted, safeBusinessFailure} from './transport.ts';
 
+// The host owns target resolution for an unqualified closing-title history request.
+export function closingTitleAction(instruction?: string): "undo" | "redo" | undefined {
+  const clause = instruction?.trim().split(/[，,。；;！!\n]/, 1)[0];
+  if (!clause) return;
+  if (/^(?:请|帮我|只|仅)*(?:撤销|回退)(?:刚才)?(?:添加的|加上的|加的)?片尾(?:标题|文字)$/u.test(clause)) return "undo";
+  if (/^(?:请|帮我|只|仅)*(?:恢复|重做)(?:刚才撤销的)?片尾(?:标题|文字)$/u.test(clause)) return "redo";
+}
+
 export function registerEditControls(pi: ToolRegistrar, {request, taskId, selectedTaskVersion, isTaskRead, markTaskRead, verifyTaskVersion, readActionSource, typedRequestId, hasPreview, markPreview, hasCreationAction, hasEditControlWrite, markEditControlWrite, releaseNotSubmittedEditControl}: {
   request: BusinessRequest; taskId: string | undefined; selectedTaskVersion: TaskVersion | null; isTaskRead: () => boolean; verifyTaskVersion: (workspace: any) => void; readActionSource: () => ActionSource; hasPreview: () => boolean; markPreview: () => void; hasCreationAction: () => boolean; hasEditControlWrite: () => boolean; markEditControlWrite: () => void;
   markTaskRead: () => void; typedRequestId: (turn: string, call: string) => string;
@@ -187,9 +195,14 @@ export function registerEditControls(pi: ToolRegistrar, {request, taskId, select
     pi.registerTool({
       name: action === "undo" ? "undo_last_edit" : "redo_last_edit",
       label: action === "undo" ? "撤销原修改" : "重做原修改",
-      description: `${action === "undo" ? "撤销" : "重做"}原编辑。先读read_edit_history，指定较早修改使用原target_operation_id；恢复刚才撤销的音乐可省略ID，由宿主按原指令和唯一真实历史定位，歧义不执行，不要求用户提供内部ID。其他省略目标的动作按最近历史。保留无关后续成果，复合操作内部单项逆编辑未开放。宿主绑定原UUID、任务和所见版本，结果未知先查原请求，不换ID重放。receipt.execution_readiness是该次保存时的授权检查；not_ready不撤销保存，authorization_ready不表示设备已准入或产物已生成，null无记录。`,
+      description: `${action === "undo" ? "撤销" : "重做"}原编辑。先读read_edit_history，指定较早修改使用原target_operation_id；撤销或重做单独添加的片尾文字、恢复刚才撤销的音乐时可省略ID，由宿主按原指令和唯一真实历史定位，歧义不执行，不要求用户提供内部ID。其他省略目标的动作按最近历史。保留无关后续成果，复合操作内部单项逆编辑未开放。宿主绑定原UUID、任务和所见版本，结果未知先查原请求，不换ID重放。receipt.execution_readiness是该次保存时的授权检查；not_ready不撤销保存，authorization_ready不表示设备已准入或产物已生成，null无记录。`,
       parameters: {type: 'object', properties: {target_operation_id: {type: 'string', minLength: 1}}, additionalProperties: false},
       execute: async (callId: string, params: {target_operation_id?: string} = {}) => {
+        const requested = closingTitleAction(readActionSource().userInstruction);
+        if (requested && requested !== action)
+          throw new Error(`原要求应调用 ${requested}_last_edit。请读取历史，省略 target_operation_id，由宿主核对原来的文字添加操作。本次未提交。`);
+        if (requested && params.target_operation_id)
+          throw new Error('用户按片尾文字指代原修改；请省略 target_operation_id，让宿主从所见版本核对唯一的原操作。本次未提交。');
         const body = controlWriteContext();
         if (params.target_operation_id) {
           if (historyControls.has(params.target_operation_id)) throw new Error('撤销或重做记录不是原编辑；撤销最近修改请省略target_operation_id，指定较早修改请选原编辑操作。本次未提交。');

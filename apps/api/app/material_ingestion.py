@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import logging
 import importlib.util
+import hashlib
+import json
+import re
 import shutil
 import threading
 from dataclasses import dataclass
@@ -16,7 +19,8 @@ from app.device_scheduler import (
     VerifiedWork, WorkRequest,
 )
 from app.production import MaterialAsset, ProductionRepository
-from app.material_probe import material_probe_unit_key
+from app.material_hash import material_hash_candidate
+from app.material_probe import MaterialProbeFacts, material_probe_unit_key
 from app.material_probe import MAX_PROBE_OUTPUT_BYTES, parse_ffprobe_output
 from app.material_scene import (
     SCENE_MAX_SAMPLED_FRAMES, SCENE_MAX_WIDTH, SCENE_SAMPLE_FPS,
@@ -343,6 +347,7 @@ class MaterialIngestionService:
             raise RuntimeError("素材整机调度尚未启用")
         request_ids: list[str] = []
         with self._scan_lock:
+            self._restore_legacy_analysis_checkpoints()
             self.submit_pending_probe_dependencies()
             self.submit_pending_scene_windows()
             for candidate in self.repository.hash_intake.discover_material_hash_candidates(
@@ -359,6 +364,102 @@ class MaterialIngestionService:
                 actor = MaterialHashServiceActor(*binding)
                 request_ids.append(self.scheduler.submit(intent, actor).id)
         return request_ids
+
+    def _restore_legacy_analysis_checkpoints(self) -> None:
+        """Reconcile durable analysis facts after a retry reset the intake row.
+
+        Older runs can leave a valid hash and probe checkpoint while the retry
+        transition clears ``attempted_digest`` and marks the asset pending. The
+        scheduler must see the same persisted facts again before it can submit
+        the next dependency. Only checkpoints matching the current file
+        revision and their canonical digests are restored.
+        """
+        binding = self.repository.material_source_files.get_material_ingestion_binding()
+        if binding is None:
+            return
+        workspace_id, bound_path = binding
+        with self.repository._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute(
+                """SELECT f.file_path, f.provisional_revision, f.state,
+                          f.attempted_digest, a.id AS asset_id, a.payload
+                   FROM material_ingestion_files f
+                   JOIN material_assets a ON a.workspace_id=f.workspace_id
+                                         AND a.file_path=f.file_path
+                   WHERE f.workspace_id=?""",
+                (workspace_id,),
+            ).fetchall()
+            for row in rows:
+                if row["state"] not in {"observing", "waiting"} or row["attempted_digest"] is not None:
+                    continue
+                path = Path(str(row["file_path"]))
+                try:
+                    resolved = path.resolve()
+                    if path.is_symlink() or not resolved.is_relative_to(Path(bound_path)):
+                        continue
+                    candidate = material_hash_candidate(
+                        workspace_id, bound_path, resolved, resolved.stat(), str(row["asset_id"]),
+                    )
+                except (FileNotFoundError, OSError, ValueError):
+                    continue
+                if candidate.provisional_revision != row["provisional_revision"]:
+                    continue
+                hash_rows = conn.execute(
+                    """SELECT source_sha256, unit_key, stage_input_digest, result_ref
+                       FROM material_analysis_checkpoints
+                       WHERE workspace_id=? AND asset_id=? AND provisional_revision=?
+                         AND unit_key LIKE 'hash:v1:%'""",
+                    (workspace_id, row["asset_id"], candidate.provisional_revision),
+                ).fetchall()
+                source_sha256 = next(
+                    (
+                        str(checkpoint["source_sha256"])
+                        for checkpoint in hash_rows
+                        if checkpoint["unit_key"] == candidate.unit_key
+                        and checkpoint["stage_input_digest"] == candidate.stage_input_digest
+                        and checkpoint["result_ref"] == f"sha256:{checkpoint['source_sha256']}"
+                    ),
+                    None,
+                )
+                if source_sha256 is None or not re.fullmatch(r"[0-9a-f]{64}", source_sha256):
+                    continue
+                if (row["attempted_digest"] != source_sha256
+                        or row["state"] != "waiting"):
+                    conn.execute(
+                        """UPDATE material_ingestion_files
+                           SET attempted_digest=?, state='waiting', completed_digest=NULL
+                           WHERE workspace_id=? AND file_path=?""",
+                        (source_sha256, workspace_id, str(path)),
+                    )
+                preferred_key = self.repository.probe_records._preferred_material_probe_key(
+                    conn, workspace_id, str(row["asset_id"]), source_sha256,
+                    str(candidate.provisional_revision),
+                )
+                probe = conn.execute(
+                    """SELECT unit_key, stage_input_digest, result_json, result_ref
+                       FROM material_analysis_checkpoints
+                       WHERE workspace_id=? AND asset_id=? AND source_sha256=?
+                         AND provisional_revision=? AND unit_key=?""",
+                    (workspace_id, row["asset_id"], source_sha256,
+                     candidate.provisional_revision, preferred_key),
+                ).fetchone()
+                if probe is None or not isinstance(probe["result_json"], str):
+                    continue
+                result_json = str(probe["result_json"])
+                if (probe["stage_input_digest"] != preferred_key.rsplit(":", 1)[-1]
+                        or probe["result_ref"] != "sha256:" + hashlib.sha256(
+                            result_json.encode("utf-8")
+                        ).hexdigest()):
+                    continue
+                try:
+                    facts = MaterialProbeFacts.from_checkpoint_json(result_json)
+                    json.loads(str(row["payload"]))
+                except (ValueError, TypeError, json.JSONDecodeError):
+                    continue
+                self.repository.material_assets.apply_probe_metadata(
+                    conn, workspace_id, str(row["asset_id"]),
+                    str(row["payload"]), facts.duration_seconds,
+                )
 
     def submit_pending_probe_dependencies(self) -> list[str]:
         """Replay committed hashes into idempotent, blocked probe requests."""
@@ -401,7 +502,9 @@ class MaterialIngestionService:
             return []
         actor = MaterialHashServiceActor(*binding)
         request_ids = []
-        for candidate in self.repository.scene_records.pending_material_scene_windows():
+        for candidate in self.repository.scene_records.pending_material_scene_windows(
+            include_registered=False,
+        ):
             if candidate.workspace_id != binding[0]:
                 raise PermissionError("镜头检查点归属与素材绑定不一致")
             intent = SubmissionIntent(

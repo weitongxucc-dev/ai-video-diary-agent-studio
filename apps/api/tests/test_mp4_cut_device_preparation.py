@@ -177,6 +177,8 @@ def test_http_cpu_preparation_keeps_cut_measurement_in_original_receipt(cut_prep
     published = json.loads(profile.read_bytes())['budget']
     assert 'mp4_cut_probe' not in published
     assert published['cpu_render']['max_timeout_seconds'] == receipt['elapsed_seconds'] * plan['policy']['measured_margin']
+    expected_cut_pixels = 1280 * 720 * (2 * cut['source']['video_seconds'] + 2 * cut['output']['duration_seconds'])
+    assert published['cpu_render']['max_pixel_seconds'] >= expected_cut_pixels
     assert client.post(url, json=payload).json()['id'] == request['id']
     changed = {**payload, 'shape': {name: value for name, value in payload['shape'].items() if name != 'measure_mp4_cut'}}
     assert client.post(url, json=changed).status_code == 409

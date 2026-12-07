@@ -56,37 +56,53 @@ def _check_database_switch(database_path: Path, data: dict[str, object]) -> None
     try:
         with sqlite3.connect(f"file:{quote(str(old_path))}?mode=ro", uri=True) as old_conn:
             old_conn.execute("BEGIN")  # All prior-dataset facts share one read snapshot.
-            pending = old_conn.execute(
-                """SELECT 1 FROM device_work_requests
-                WHERE state IN ('waiting', 'blocked', 'granted', 'yield_requested') LIMIT 1"""
-            ).fetchone()
             old_permit = old_conn.execute("SELECT state FROM device_permit WHERE id=1").fetchone()
-            if pending and old_conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='job_runs'"
-            ).fetchone():
-                pending = old_conn.execute(
-                    """SELECT 1 FROM device_work_requests AS request
-                    WHERE request.state IN ('waiting', 'blocked', 'granted', 'yield_requested')
-                    AND NOT (
-                        request.state IS 'blocked'
-                        AND request.wait_reason IS 'input_stale'
-                        AND request.last_grant_generation IS NULL
-                        AND request.owner_type IS 'creation_job'
-                        AND EXISTS (
-                            SELECT 1 FROM job_runs AS job
-                            WHERE job.id = request.owner_id
-                              AND job.workspace_id = request.workspace_id
-                              AND job.kind = 'creation_task_execution'
-                              AND job.status = 'succeeded'
-                        )
-                    ) LIMIT 1"""
-                ).fetchone()
+            pending = _prior_database_has_work(old_conn)
     except sqlite3.Error as exc:
         raise RecoveryBlocked("前一业务库的待办无法核查") from exc
     if pending:
         raise PriorDeviceWorkPending()
     if old_permit is None or old_permit[0] != "free":
         raise RecoveryBlocked("前一业务库仍有未处理设备请求，不能切换协调者")
+
+
+def _prior_database_has_work(conn: sqlite3.Connection) -> bool:
+    """Inspect the previous owner's snapshot without cancelling recoverable work."""
+    pending_states = "state IN ('waiting', 'blocked', 'granted', 'yield_requested')"
+    if not conn.execute(f"SELECT 1 FROM device_work_requests WHERE {pending_states} LIMIT 1").fetchone():
+        return False
+    tables = {name for name, in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('material_assets','job_runs')"
+    )}
+    dormant = []
+    if "material_assets" in tables:
+        dormant.append("""(
+            r.owner_type IS 'material_asset' AND r.work_class IS 'background'
+            AND r.unit_key GLOB 'scene-window:v1:*' AND r.checkpoint_ref IS NULL
+            AND r.attempt_number = 1 AND EXISTS (
+                SELECT 1 FROM material_assets a WHERE a.workspace_id=r.workspace_id AND a.id=r.owner_id
+            )
+        )""")
+    if "job_runs" in tables:
+        dormant.append("""(r.owner_type IS 'creation_job' AND EXISTS (
+            SELECT 1 FROM job_runs j WHERE j.id=r.owner_id AND j.workspace_id=r.workspace_id
+            AND ((j.kind IS 'creation_task_execution' AND j.status IS 'succeeded')
+                OR (j.kind IS 'creation_task_media' AND j.status IS 'queued'
+                    AND j.input_digest = r.input_digest AND r.unit_key = 'task_media:' || j.input_digest
+                    AND r.work_class IS 'preview_dependency' AND r.checkpoint_ref IS NULL
+                    AND r.attempt_number = 1 AND j.attempt = 0 AND j.progress = 0
+                    AND j.started_at IS NULL AND j.finished_at IS NULL AND j.output_refs_json = '[]'))
+        ))""")
+    if not dormant:
+        return True
+    # Only the originating workspace can revalidate inputs when it next opens.
+    # A recorded stale verdict can yield the device, never authorize execution.
+    return conn.execute(f"""
+        SELECT 1 FROM device_work_requests r WHERE {pending_states}
+        AND NOT (r.state IS 'blocked' AND r.wait_reason IS 'input_stale'
+                 AND r.last_grant_generation IS NULL AND ({" OR ".join(dormant)}))
+        LIMIT 1
+    """).fetchone() is not None
 
 
 def _load_device_ledger(ledger_path: Path) -> dict[str, object]:

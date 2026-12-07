@@ -1,6 +1,7 @@
 import type {BusinessRequest, ToolRegistrar, TaskVersion, ActionSource} from './contracts.ts';
 import {typedEditSchema, isHostEditField} from './schemas.ts';
 import {BusinessRequestError, RequestNotSubmitted} from './transport.ts';
+import {closingTitleAction} from './edit-controls.ts';
 import {boundedText} from '../task_facts.ts';
 
 export function registerDirectEdit(pi: ToolRegistrar, {request, taskId, selectedTaskVersion, isTaskRead,
@@ -37,6 +38,10 @@ export function registerDirectEdit(pi: ToolRegistrar, {request, taskId, selected
       }
       const source=readActionSource();
       if (!source.turnId || !source.userInstruction || !callId) throw new Error("本次输入的明确要求或调用身份缺失，未提交");
+      const historyAction = closingTitleAction(source.userInstruction);
+      if (params.operation_type === "EditGraphicOverlay" && historyAction) {
+        throw new Error(`请读取 read_edit_history，再调用 ${historyAction}_last_edit 并省略 target_operation_id，宿主会定位原片尾文字操作。本次未提交图文编辑。`);
+      }
       const requestId=typedRequestId(source.turnId,callId);
       const query=`/api/creation-tasks/${encodeURIComponent(taskId!)}/assistant/edit-requests/${requestId}?phase=apply`;
       markDirectEditAttempt();

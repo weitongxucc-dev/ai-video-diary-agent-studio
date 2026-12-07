@@ -651,6 +651,14 @@ def run_granted_command(
                         file_sample={"actual_bytes": output_size, "maximum_bytes": max_output_file_bytes,
                                      "output_count": output_count})
 
+        # Capture the process group immediately after the exec acknowledgement.
+        # Short media probes can finish before the periodic sampler's first tick.
+        # An immediate sample preserves the same measured resource contract for
+        # those commands without weakening the complete-sample requirement.
+        if scene_limits is not None:
+            sample_scene_runtime()
+            next_scene_sample = time.monotonic() + scene_limits.sample_seconds
+
         with selectors.DefaultSelector() as selector:
             assert process.stdout is not None and process.stderr is not None
             selector.register(process.stdout, selectors.EVENT_READ, "stdout")

@@ -23,10 +23,19 @@ class DevicePreparationApplication:
     def status(self, request_id, actor):
         return self.service.status(database_path=self.database_path, request_id=request_id, actor=actor)
 
-    def cancel_if_plan_missing(self, request_id, actor):
+    def cancel_preparation(self, request_id, actor, *, kind):
         with self.lifecycle_lock:
-            return self.service.cancel_if_plan_missing(database_path=self.database_path,
-                lock_path=device_lock_path(), request_id=request_id, actor=actor)
+            if kind == 'cpu':
+                orphan = self.service.cancel_if_plan_missing(database_path=self.database_path,
+                    lock_path=device_lock_path(), request_id=request_id, actor=actor)
+                if orphan is not None:
+                    return orphan
+            runtime = self.current_runtime()
+            if runtime is not None and OWNER_TYPE in runtime.registrations:
+                result = self.status(request_id, actor)
+                if runtime.scheduler.dispatch_owner == (OWNER_TYPE, result['plan_id']):
+                    return runtime.scheduler.cancel(request_id, actor)
+            return None
 
     def dispatch(self, action, *, actor, request_id, shape=None):
         """Dispatch the task-bound adapter using its verified execution identity."""

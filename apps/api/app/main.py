@@ -6199,6 +6199,7 @@ def _start_material_ingestion() -> None:
         # 旧素材线程去抢同一把锁。
         if material_ingestion is None:
             raise RuntimeError("定时素材尚未接入整机许可运行时，不能启动旧素材线程。")
+        material_ingestion.start()
         return
     if material_ingestion is not None:
         material_ingestion.start()

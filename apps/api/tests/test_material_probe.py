@@ -268,6 +268,15 @@ def test_probe_checkpoint_preserves_manual_tags_and_restart_pending_marker(tmp_p
         assert asset.duration_seconds == 3.25
         assert asset.user_tags == ["人工保留"]
         assert asset.analysis_status == "blocked" and not asset.segments
+        with sqlite3.connect(repo.database_path) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute(
+                "UPDATE material_ingestion_files SET state='ready', completed_digest=?",
+                (source_sha,),
+            )
+            assert repo.probe_records.material_probe_source_verdict(
+                "one", asset_id, source_sha, probe_grant.unit_key, conn,
+            ) == "ready"
         scheduler.close()
         restarted = ProductionRepository(repo.database_path, library)
         assert restarted.scene_records.pending_material_scene_dependencies() == [
