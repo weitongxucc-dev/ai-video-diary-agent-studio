@@ -2181,7 +2181,7 @@ def _picture_preview_components(repository=None, *, write_guard=None):
     audio = TaskAudio(repo, artifact_store, settings.effective_temporary_root_path)
     metadata = MetadataEditUseCase(repo, artifact_store, output_root=Path(settings.video_output_path), audio_service=audio,
         task_authorizations=_task_authorizations_for_goal(repo), write_guard=write_guard,
-        validate_origin=lambda source,actor,connection=None:validate_edit_origin(conversation_repo,source,actor,connection=connection))
+        validate_origin=lambda source,actor,connection=None:validate_edit_origin(conversation_repo,source,actor,connection=connection,sources=source_repository))
     renderer = PicturePreviewRenderer(repo, artifact_store, audio, metadata, montage_renderer,
         verify_identity=_verify_creation_identity, presenter_model_ids=_presenter_model_ids,
         output_root=Path(settings.video_output_path), portrait_worker_path=settings.native_portrait_worker_path,
@@ -2215,7 +2215,7 @@ def _exact_preview_use_case(repository=None, *, write_guard=None):
         preview_result=lambda intent, proposal: _edit_preview_response(intent, proposal).model_dump(mode="json"),
         person_preview=person,narration_preview=NarrationPreviewUseCase(repo,metadata),
         person_stage=PersonStageUseCase(repo,metadata,person,video_job_runner,settings),
-        execution_control=_creation_execution_control,runtime_for=_creation_runtime)
+        execution_control=_creation_execution_control,runtime_for=_creation_runtime,sources=source_repository)
 
 
 def _visual_preview_use_case(repository=None):
@@ -6115,7 +6115,7 @@ def _build_device_components(*, repository: ProductionRepository):
             packet_copy_assembly=packet_copy,
             audio_delivery=audio_delivery,
             picture_fragments=picture_fragments,
-            source_verifier=lambda source,actor,connection=None:validate_edit_origin(conversation_repo,source,actor,connection=connection),
+            source_verifier=lambda source,actor,connection=None:validate_edit_origin(conversation_repo,source,actor,connection=connection,sources=source_repository),
             cover=cover,
             task_authorizations=task_authorizations,
             person_stage=_person_stage_use_case(repository),

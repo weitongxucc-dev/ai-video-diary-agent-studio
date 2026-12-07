@@ -43,7 +43,18 @@ class ExactEditResult:
     changed: bool = False
 
 
-def validate_edit_origin(conversations, source, actor, *, connection=None):
+def clip_page_evidence(origin, actor, sources):
+    from app.assistant.section_revision_evidence import selected_knowledge_pages
+    from app.creation.section_revision_evidence import fixed_page
+
+    pages = selected_knowledge_pages(origin.get('context') or {})
+    if pages and sources is None:
+        raise ValueError('固定资料读面尚未就绪。')
+    return [fixed_page(sources, actor.workspace_id, actor.user_id or actor.member_id, page)
+            for page in pages]
+
+
+def validate_edit_origin(conversations, source, actor, *, connection=None, sources=None):
     if source is None:
         return
     if (source.get('workspace_id')!=actor.workspace_id
@@ -84,6 +95,8 @@ def validate_edit_origin(conversations, source, actor, *, connection=None):
             raise ValueError('原编辑轮次已停止且没有继续执行的目标')
         if not conversations._goal_origin_current(conn,root):
             raise ValueError('原编辑目标已被新要求替代')
+    if 'knowledge_evidence' in source and clip_page_evidence(origin, actor, sources) != source['knowledge_evidence']:
+        raise ValueError('镜头候选绑定的资料页已变化，请重新预览。')
     if (origin.get('input_id')!=source.get('input_id') or origin.get('input_turn_id')!=source.get('input_turn_id')
             or origin['conversation_id']!=source.get('conversation_id') or origin['raw_command']!=source.get('raw_command')):
         raise ValueError('原编辑输入已变化，不能沿旧来源执行')
@@ -123,7 +136,8 @@ def _media_root_refusal(exc: Exception) -> dict | None:
 
 
 class ExactPreviewUseCase:
-    def __init__(self, repository, metadata, subtitles, linked, audio_edit, visual, clip_preview, conversations, settings, *, edit_result=None, preview_result=None, person_preview=None, narration_preview=None, person_stage=None, execution_control=None, runtime_for=None):
+    def __init__(self, repository, metadata, subtitles, linked, audio_edit, visual, clip_preview, conversations, settings, *, edit_result=None, preview_result=None, person_preview=None, narration_preview=None, person_stage=None, execution_control=None, runtime_for=None, sources=None):
+        self.sources = sources
         self.repository, self.metadata, self.subtitles, self.linked = repository, metadata, subtitles, linked
         self.audio_edit, self.visual, self.clip_preview = audio_edit, visual, clip_preview
         self.conversations, self.settings = conversations, settings
@@ -259,6 +273,10 @@ class ExactPreviewUseCase:
                 raise EditPreviewRejected(status_code=409, detail='助手轮次的目标版本已失效')
             source.update(assistant_turn_id=str(payload.assistant_turn_id), conversation_id=origin['conversation_id'], raw_command=origin['raw_command'],
                           **{key: origin[key] for key in ('input_id', 'input_turn_id') if key in origin})
+        if origin and payload.clip_id and payload.operation_type in CLIP_SETTING_OPERATIONS:
+            evidence = clip_page_evidence(origin, actor, self.sources)
+            if evidence:
+                source['knowledge_evidence'] = evidence
         if not payload.assistant_turn_id:
             source['source_kind']='interactive'
         clean = CreationTaskExactEditRequest.model_validate(payload.action_values())
@@ -610,7 +628,7 @@ class ExactPreviewUseCase:
         return media.submit(runtime,actor,task.id,'exact_edit_preview',values,'edit_preview',write_guard=write_guard)
 
     def validate_origin(self, source, actor, *, connection=None):
-        return validate_edit_origin(self.conversations,source,actor,connection=connection)
+        return validate_edit_origin(self.conversations,source,actor,connection=connection,sources=self.sources)
 
     def _source(self, task, payload, identity, actor, origin, expected_input_id=None):
         from app.schemas import EXACT_EDIT_ENVELOPE_FIELDS
