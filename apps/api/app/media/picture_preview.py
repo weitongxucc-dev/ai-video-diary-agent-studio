@@ -18,8 +18,7 @@ from app.source_policy import knowledge_item_readable as content_readable
 from app.creation.contracts import SubtitleTrack, SubtitleCue
 from app.task_audio import TASK_MEDIA_KIND, TaskMediaRequired, media_digest, audio_mix_resources
 from app.canvas import canvas_size
-from app.transitions import extend_dissolve_sources
-from app.media.video_track_picture import render_picture_count, track_picture_spans
+from app.media.video_track_picture import extend_visible_dissolve_sources, render_picture_count, track_picture_spans
 from app.visual_effects import VisualEffects
 
 
@@ -74,7 +73,7 @@ class PicturePreviewRenderer:
         if manual_source is not None:
             if (workspace_id, plan.task_id) != (manual_source.workspace_id, manual_source.task_id):
                 raise PermissionError("原片采用不属于当前成片")
-            extended = plan.clips if track_picture_spans(plan) is not None else extend_dissolve_sources(plan.clips)[0]
+            extended = extend_visible_dissolve_sources(plan, track_picture_spans(plan))[0]
             for clip in extended:
                 manual_source.video(clip)
         for clip in plan.clips:
@@ -316,7 +315,7 @@ class PicturePreviewRenderer:
                         repair_action="重新扫描当前工作区素材并更新剪辑计划。",
                     )
                 clip.source_path = str(resolved_source_path)
-            extended = plan.clips if track_picture_spans(plan) is not None else extend_dissolve_sources(plan.clips)[0]
+            extended = extend_visible_dissolve_sources(plan, track_picture_spans(plan))[0]
             for clip,handle_clip in zip(plan.clips,extended,strict=True):
                 effects=VisualEffects.model_validate(clip.visual_effects)
                 if effects.beauty_strength or effects.skin_exposure:

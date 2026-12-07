@@ -40,10 +40,11 @@ from app.host_resource_probes import (
 )
 from app.canvas import AspectRatio, canvas_size
 from app.visual_effects import clip_video_filters
-from app.transitions import dissolve_frames, extend_dissolve_sources, join_picture_filters
+from app.transitions import dissolve_frames, join_picture_filters
 from app.graphic_overlays import validate_overlays, write_graphic_overlay
 from app.media.picture_layers import picture_window_layer_arguments
-from app.media.video_track_picture import PictureSpan, black_picture_input, picture_frame, track_picture_spans, trim_picture_frames
+from app.media.video_track_picture import (PictureSpan, black_picture_input, extend_visible_dissolve_sources,
+    picture_frame, track_picture_spans, trim_picture_frames, visible_transition_frames)
 from app.subtitle_schedule import subtitle_schedule, schedule_srt, narration_schedule
 from app.material_speech import speech_text_for_range
 from app.models import Episode, EpisodeStatus, ScriptPackage, utc_now
@@ -991,8 +992,8 @@ class MontageRenderer:
                     subtitle_overlays=graphic_paths
                     intervals=[(item.start_seconds,item.end_seconds) for item in graphics]
                 picture_sequence = None
-                if isinstance(plan, CreationTaskMontagePlan) and (len(spans) > 1 if spans is not None
-                        else len(plan.clips) > 1 and not any(dissolve_frames(plan.clips))):
+                transition_lengths = visible_transition_frames(spans) if spans is not None else dissolve_frames(plan.clips)
+                if isinstance(plan, CreationTaskMontagePlan) and len(transition_lengths) > 1 and not any(transition_lengths):
                     picture_sequence = self._render_serial_picture_input(plan, Path(overlay_dir) / "pictures",
                         output_path, temporary_disk_bytes, scheduler=scheduler, grant=grant,
                         cancel_event=cancel_event, threads=threads,
@@ -1123,11 +1124,14 @@ class MontageRenderer:
             audio_index = 1
             command.extend(["-i", str(audio_path)])
         else:
+            extended, transitions = extend_visible_dissolve_sources(plan, spans)
             if spans is None:
-                render_clips, transitions = extend_dissolve_sources(plan.clips)
+                render_clips = extended
+                ends = [picture_frame(clip.timeline_end_seconds) for clip in plan.clips]
             else:
-                render_clips = [span.clip for span in spans]
-                transitions = ()
+                by_id = {clip.id: clip for clip in extended}
+                render_clips = [by_id[span.clip.id] if span.clip is not None else None for span in spans]
+                ends = [span.end for span in spans]
             for index, clip in enumerate(render_clips):
                 if clip is None:
                     command.extend(black_picture_input((width, height)))
@@ -1141,7 +1145,8 @@ class MontageRenderer:
                     recipe = clip_video_filters(clip, width=width, height=height)
                 if spans is not None:
                     span = spans[index]
-                    recipe = trim_picture_frames(recipe, span.offset, span.offset + span.end - span.start)
+                    handle = transitions[index + 1] if index + 1 < len(spans) else 0
+                    recipe = trim_picture_frames(recipe, span.offset, span.offset + span.end - span.start + handle)
                 filters.append(f"[{index}:v]{recipe}[v{index}]")
                 labels.append(f"[v{index}]")
 
@@ -1150,7 +1155,7 @@ class MontageRenderer:
             output_label = "[v0]"
             if any(transitions):
                 output_label = "[vbase]"
-                filters.extend(join_picture_filters(plan.clips, transitions))
+                filters.extend(join_picture_filters(ends, transitions))
             elif len(labels) > 1:
                 output_label = "[vbase]"
                 filters.append(f"{''.join(labels)}concat=n={len(labels)}:v=1:a=0[vbase]")

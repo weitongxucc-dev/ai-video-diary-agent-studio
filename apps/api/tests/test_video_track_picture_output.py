@@ -67,3 +67,50 @@ def test_visibility_creates_black_windows_with_no_media_source_or_audio_change(t
     assert command[-4:-2] == ['4.0000000000', '-movflags']
     with pytest.raises(ValueError, match='不接受媒体来源'):
         _picture_window_input(window, tmp_path/'short.mp4', context)
+
+
+def test_unrelated_upper_clip_preserves_visible_dissolve_and_rejects_occlusion(tmp_path, granted_montage_renderer, monkeypatch):
+    import subprocess
+    from app.montage import NarrationCue
+    from app.video_tracks import TrackMove, TrackVisibility, VideoTrackConflict, edit_video_track
+
+    monkeypatch.setattr("app.montage.canvas_size", lambda _: (64, 64))
+    clips = []
+    for index, color in enumerate(("red", "lime", "blue")):
+        path = tmp_path / f"{color}.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color={color}:s=64x64:r=30:d=2",
+                        "-c:v", "libx264", str(path)], check=True)
+        clips.append(MontageClip(color, "cue", color, color, str(path), 0, 1, index, index + 1, 1, [], False,
+                                 transition_in_seconds=.4 if index == 1 else 0))
+    plan = CreationTaskMontagePlan("plan", "w", "t", "s", "", "ready", [NarrationCue("cue", "s", "", 3)],
+        clips, 3, 0, narration_audio_path="narration://artifact/test")
+    upper = TrackMove(action="move", track_id="v1", destination_track_id="v2", clip_id="blue", timeline_start_ms=1750)
+    visible = edit_video_track(plan, upper)
+    hidden = edit_video_track(visible, TrackVisibility(action="visibility", track_id="v2", visible=False))
+    overlapping = upper.model_copy(update={"track_id": "v2", "timeline_start_ms": 1200})
+    with pytest.raises(VideoTrackConflict, match="1.000–1.400"):
+        edit_video_track(visible, overlapping)
+    underneath = edit_video_track(hidden, overlapping)
+    with pytest.raises(VideoTrackConflict, match="1.000–1.400"):
+        edit_video_track(underneath, TrackVisibility(action="visibility", track_id="v2", visible=True))
+
+    voice = tmp_path / "voice.wav"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=3", str(voice)], check=True)
+    tracks = []
+    for name, candidate in (("visible", visible), ("hidden", hidden)):
+        target = tmp_path / name
+        MontageRenderer(tmp_path).render(candidate, voice, job_staging_path=target, subtitle_tracks=[])
+        output = target / "preview.mp4"
+        raw = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(output), "-vf", "scale=1:1",
+                                       "-pix_fmt", "rgb24", "-f", "rawvideo", "-an", "pipe:1"])
+        pixels = list(zip(raw[::3], raw[1::3], raw[2::3]))
+        assert len(pixels) == 90
+        assert pixels[29][0] > 240 and pixels[42][1] > 240
+        assert all(90 < channel < 170 for channel in pixels[36][:2]) and pixels[36][2] < 12
+        assert pixels[55][2 if name == "visible" else 1] > 240
+        if name == "hidden":
+            assert max(pixels[75]) < 12
+        else:
+            assert pixels[75][2] > 240
+        tracks.append(subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(output), "-vn", "-f", "s16le", "pipe:1"]))
+    assert tracks[0] and tracks[0] == tracks[1]

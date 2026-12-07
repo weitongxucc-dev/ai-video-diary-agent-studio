@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import TYPE_CHECKING
 
+from app.transitions import dissolve_frames, extend_dissolve_sources
+
 if TYPE_CHECKING:
     from app.montage import MontageClip
 
@@ -54,7 +56,16 @@ def track_picture_spans(plan):
         ranges.sort()
         if any(right[0] < left[1] for left, right in zip(ranges, ranges[1:])):
             raise ValueError('同一视频轨上的画面片段不能重叠')
-    if linear and linear_end == duration and (len(ends) == 1 or not any(clip.transition_in_seconds for clip in plan.clips)):
+    dissolves = []
+    if any(clip.transition_in_seconds for clip in plan.clips):
+        for index, frames in enumerate(dissolve_frames(plan.clips)):
+            if frames:
+                outgoing, incoming = plan.clips[index - 1:index + 1]
+                if outgoing.video_track_id != incoming.video_track_id:
+                    raise ValueError('叠化需要同一视频轨上的两个相邻镜头，请先移除叠化再跨轨移动')
+                if tracks[order[incoming.video_track_id]].visible:
+                    dissolves.append((outgoing, incoming, frames))
+    if linear and linear_end == duration:
         return None
     spans = []
     active = {}
@@ -66,13 +77,34 @@ def track_picture_spans(plan):
             else:
                 active[layer] = clip
         top = active[max(active)] if active else None
-        if top is not None and top.transition_in_seconds:
-            raise ValueError('重叠轨道的叠化需要相邻同轨素材，请先使用硬切')
         if spans and spans[-1].clip is top:
             spans[-1] = PictureSpan(top, spans[-1].start, last)
         else:
             spans.append(PictureSpan(top, first, last))
+    if dissolves:
+        by_start = {span.start: index for index, span in enumerate(spans)}
+        for outgoing, incoming, frames in dissolves:
+            cut = picture_frame(incoming.timeline_start_seconds)
+            index = by_start.get(cut)
+            if (index is None or index == 0 or spans[index - 1].clip is not outgoing
+                    or spans[index].clip is not incoming or spans[index].end < cut + frames):
+                raise ValueError(f'上层画面遮挡了 {cut / 30:.3f}–{(cut + frames) / 30:.3f} 秒叠化或其前一帧，请移开上层镜头或先移除叠化')
     return spans
+
+
+def visible_transition_frames(spans):
+    return [round(span.clip.transition_in_seconds * 30) if span.clip is not None and span.offset == 0 else 0
+            for span in spans]
+
+
+def extend_visible_dissolve_sources(plan, spans):
+    if spans is None:
+        return extend_dissolve_sources(plan.clips)
+    span_transitions = visible_transition_frames(spans)
+    by_clip = {span.clip.id: frames for span, frames in zip(spans, span_transitions) if frames}
+    clip_transitions = [by_clip.get(clip.id, 0) for clip in plan.clips]
+    extended, _ = extend_dissolve_sources(plan.clips, transitions=clip_transitions)
+    return extended, span_transitions
 
 
 def render_picture_count(plan):

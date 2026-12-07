@@ -45,7 +45,7 @@ from app.montage import creation_task_montage_plan_from_payload, creation_task_m
 from app.audio_timeline import effective_audio_timeline
 from app.graphic_sources import resolve_graphic_source
 from app.graphic_overlays import validate_overlays
-from app.transitions import dissolve_frames
+from app.media.video_track_picture import track_picture_spans
 from app.visual_effects import fade_filters, clip_playback_rate
 from app.linked_timeline import reorder_linked_group
 from app.subtitle_edits import normalize_subtitle_text_and_breaks
@@ -696,7 +696,8 @@ class MetadataEditUseCase:
 
     def persist_montage_edit(self, *, workspace_id: str, task: CreationTask, proposal: EditProposal, base_version: TimelineVersion, updated_plan: CreationTaskMontagePlan, operation_type: str, operation_payload: dict[str, object], narration_segments: list[NarrationSegment] | None=None, narration_artifact: NarrationArtifactRecord | None=None, subtitle_source_version: TimelineVersion | None=None, edited_subtitle_tracks: list[SubtitleTrack] | None=None, connection=None, direct_command=None, direct_intent=None, direct_source_verifier=None, proposal_source_command=None, proposal_source_verifier=None, result_version_id=None, verify_sources=None, actor_identity=None, narration_replacement=None, narration_snapshot=None):
         try:
-            dissolve_frames(updated_plan.clips)
+            if any(clip.transition_in_seconds for clip in updated_plan.clips):
+                track_picture_spans(updated_plan)
             validate_overlays(updated_plan.graphic_overlays, updated_plan.duration_seconds)
             for clip in updated_plan.clips:
                 fade_filters(clip)
@@ -841,7 +842,7 @@ class MetadataEditUseCase:
         edited.clips[index].transition_in_seconds = payload.transition_seconds
         tracks = self.current_subtitle_tracks(workspace_id, task, current_version=base, montage=plan)
         try:
-            dissolve_frames(edited.clips)
+            track_picture_spans(edited)
             records = []
             if not draft_only:
                 records = [self.picture_renderer.publish_picture(workspace_id, task, base, candidate, tracks, kind='transition_preview', parameters={'transition_seconds': candidate.clips[index].transition_in_seconds, 'clip_id': payload.clip_id}, execution=execution) for candidate in (plan, edited)]

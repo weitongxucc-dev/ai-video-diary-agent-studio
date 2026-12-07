@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.audio_timeline import effective_audio_timeline
+from app.media.video_track_picture import track_picture_spans
 
 
 @dataclass(frozen=True)
@@ -68,6 +69,15 @@ class VideoTrackConflict(ValueError):
 
 
 def edit_video_track(plan, edit):
+    changed = _edit_video_track(plan, edit)
+    try:
+        track_picture_spans(changed)
+    except ValueError as exc:
+        raise VideoTrackConflict(str(exc)) from exc
+    return changed
+
+
+def _edit_video_track(plan, edit):
     tracks = list(plan.video_tracks)
     track = next((item for item in tracks if item.id == edit.track_id), None)
     if track is None:
