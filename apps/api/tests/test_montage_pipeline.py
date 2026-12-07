@@ -6085,7 +6085,8 @@ def test_crop_dialogue_reuses_the_exact_chain_with_preview_confirm_undo_lock_and
     assert runtime.stop(1)
 
 
-def test_v3_exact_draft_persists_and_restores_only_registered_output(person_render_edit_state, monkeypatch, tmp_path):
+@pytest.mark.parametrize("legacy_tracks", [False, True])
+def test_v3_exact_draft_persists_and_restores_only_registered_output(person_render_edit_state, monkeypatch, tmp_path, legacy_tracks):
     from app.creation.contracts import ArtifactRecord, JobRun, TimelineVersion, TransformRun
     from app.creation.render_stage_use_case import render_input_refs, render_input_payload as render_payload, render_input_digest_for
     state = person_render_edit_state
@@ -6099,6 +6100,14 @@ def test_v3_exact_draft_persists_and_restores_only_registered_output(person_rend
     assert input_edit.status_code == 200, input_edit.text
     input_task = state.production.task_records.get_creation_task(state.workspace_id, state.task.id)
     input_version = state.production.timeline_records.get_timeline_version(state.workspace_id, input_task.current_timeline_version_id)
+    if legacy_tracks:
+        montage = {key: value for key, value in input_version.snapshot["montage"].items() if key != "video_tracks"}
+        montage["clips"] = [{key: value for key, value in clip.items()
+                            if key not in {"video_track_id", "linked_audio_clip_ids"}} for clip in montage["clips"]]
+        input_version = state.production.timeline_records.create_timeline_version(replace(input_version,
+            id="timeline_before_video_tracks", parent_version_id=input_version.id,
+            sequence=input_version.sequence + 1, created_by_operation_id=None,
+            snapshot={**input_version.snapshot, "montage": montage}))
     input_plan = creation_task_montage_plan_from_payload(input_version.snapshot["montage"])
     input_refs = render_input_refs(input_task, input_plan)
     input_subtitle_tracks = main_module._current_subtitle_tracks(
@@ -6118,6 +6127,10 @@ def test_v3_exact_draft_persists_and_restores_only_registered_output(person_rend
         timeline_version_id=input_version.id,
         bind_timeline_version=True,
     )
+    if legacy_tracks:
+        del render_input_payload["video_tracks"]
+        for clip in render_input_payload["clips"]:
+            del clip["video_track_id"], clip["linked_audio_clip_ids"]
     render_input_digest = render_input_digest_for(render_input_payload)
     # Synthetic registered bytes prove version/hash behavior, not rendered media.
     source = tmp_path / "synthetic-output.bin"

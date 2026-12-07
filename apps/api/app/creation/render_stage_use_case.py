@@ -29,6 +29,7 @@ from app.montage import CreationTaskMontagePlan, creation_task_montage_plan_from
 from app.materials.contracts import MediaAuthorityError
 from app.creation.contracts import CreationTask
 from app.task_runtime import JobFailure, JobResult
+from app.video_tracks import default_video_tracks
 
 CREATION_TASK_MONTAGE_RENDER_CONTRACT_VERSION = "creation-task-montage-render/v23"
 
@@ -77,6 +78,24 @@ def render_input_refs(task: CreationTask, plan) -> list[str]:
 
 def render_input_digest_for(payload: dict[str, object]) -> str:
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def readback_render_input_payload(plan, *, original_montage, sealed_digest, subtitles_visible,
+                                  subtitle_tracks, timeline_version_id):
+    payload = render_input_payload(plan, subtitles_visible=subtitles_visible, subtitle_tracks=subtitle_tracks,
+        timeline_version_id=timeline_version_id, bind_timeline_version=True)
+    if ("video_tracks" in original_montage
+            or any("video_track_id" in clip or "linked_audio_clip_ids" in clip for clip in original_montage["clips"])
+            or plan.video_tracks != default_video_tracks()
+            or any(clip.video_track_id != "v1" or clip.linked_audio_clip_ids for clip in plan.clips)
+            or render_input_digest_for(payload) == sealed_digest):
+        return payload
+    # Old receipts predate these defaults. An explicitly edited track must
+    # still be covered by the digest, including after a timeline restore.
+    del payload["video_tracks"]
+    for clip in payload["clips"]:
+        del clip["video_track_id"], clip["linked_audio_clip_ids"]
+    return payload
 
 
 def render_input_for_version(plan, version, tracks, *, bind_timeline_version, portrait_runtime_fingerprint=None):
@@ -728,12 +747,13 @@ class RenderStageUseCase:
                        for clip in input_plan.clips):
                     # The fingerprint is produced by the licensed renderer and is not sealed separately.
                     return False
-                input_payload = render_input_payload(
+                input_payload = readback_render_input_payload(
                     input_plan,
+                    original_montage=input_plan_payload,
+                    sealed_digest=render_input_digest,
                     subtitles_visible=subtitles_visible,
                     subtitle_tracks=subtitle_tracks,
                     timeline_version_id=input_version_id,
-                    bind_timeline_version=True,
                 )
                 expected_digest = render_input_digest_for(input_payload)
                 input_refs = render_input_refs(task, input_plan)
