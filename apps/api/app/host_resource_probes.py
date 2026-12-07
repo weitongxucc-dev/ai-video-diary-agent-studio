@@ -1966,8 +1966,9 @@ class HostResourceProbe:
         return matches and scene_resources_digest(resources) == scene.bound_resources_digest
 
     def _effective_render_resources(self, work, resources):
-        if (work.owner_type != "creation_job" or work.attempt_number < 2 or not work.unit_key.startswith("render:")
-                or resources.get("kind") not in {"creation_render", "creation_presenter_render"}):
+        if (resources.get("kind") not in {"creation_render", "creation_presenter_render"}
+                or not isinstance(work, (WorkRequest, Grant)) or work.owner_type != "creation_job"
+                or work.attempt_number < 2 or not work.unit_key.startswith("render:")):
             return resources
         from app.creation.render_generation import published_verification_artifact
         request_id = work.request_id if isinstance(work, Grant) else work.id
