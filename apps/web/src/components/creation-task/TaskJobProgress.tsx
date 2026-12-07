@@ -18,6 +18,7 @@ import { createPortal } from 'react-dom';
 import { useActiveEditorDock } from '../workbench/EditorDock';
 import { readCreationTaskNativeOperations, readCreationTaskNativeArtifact, type SourceClipCutResult } from '@/lib/api/task-media';
 import { CutOutput } from "./SourceClipCut";
+import { MediaVisibilityContext } from "../ui/media-visibility";
 import type { CreationTaskNativeArtifact, CreationTaskNativeOperations } from '@/lib/types/creation-tasks';
 
 export function NativeOperationsPanel({taskId,adoptedRefs,onPreviewImage,canPrepare}:{taskId:string;adoptedRefs:string[];
@@ -212,7 +213,11 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
           {mediaPage.next_cursor ? <button type="button" onClick={() => setMediaCursor(mediaPage.next_cursor)}>查看更多预览记录</button> : null}
           {mediaCursor ? <button type="button" onClick={() => setMediaCursor(null)}>回到最新预览记录</button> : null}
         </> : null}
-        {recoveredMedia ? <RecoveredMediaResult taskId={taskId} graphicEditor={graphicEditor} job={recoveredMedia.job} result={recoveredMedia.result}/> : null}
+        {recoveredMedia ? (
+          <MediaVisibilityContext.Provider value={viewActive && detailsOpen}>
+            <RecoveredMediaResult taskId={taskId} graphicEditor={graphicEditor} job={recoveredMedia.job} result={recoveredMedia.result} />
+          </MediaVisibilityContext.Provider>
+        ) : null}
       </section>
       {mediaJob ? <p>{taskMediaJobLabel(mediaJob)}{mediaJob.repair_action ? ` · ${mediaJob.repair_action}` : ""}</p> : null}
       {current ? <p>{jobKindLabel(current.kind)} · {jobStatusLabel(current.status)} · 进度 {current.progress}% · 已耗时 {formatDuration(current.elapsed_seconds)} · 更新于 {new Date(current.updated_at).toLocaleString("zh-CN")}</p> :

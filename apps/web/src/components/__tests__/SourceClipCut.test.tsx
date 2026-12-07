@@ -2,8 +2,9 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, expect, it, vi } from "vitest";
 
 import { taskMediaJobMatchesContext, type SourceClipCutInput } from "@/lib/api/task-media";
-import type { TaskMediaJob } from "@/lib/types";
-import { RecoveredMediaResult } from "../creation-task/TaskJobProgress";
+import type { CreationTask, TaskMediaJob } from "@/lib/types";
+import { MediaVisibility } from "../ui/media-visibility";
+import { JobProgressPanel, RecoveredMediaResult } from "../creation-task/TaskJobProgress";
 import { SourceClipCut, type SourceClipCutTarget } from "../creation-task/SourceClipCut";
 
 const preparationPath = "/api/device/resource-preparations";
@@ -115,6 +116,33 @@ it("plays the original cut from recovered media without requiring a saved dialog
 
   panel.rerender(<RecoveredMediaResult taskId="other" graphicEditor={null} job={job} result={output} />);
   expect(screen.queryByRole("button", { name: "打开截取文件" })).not.toBeInTheDocument();
+});
+
+it("plays recovered media in the open details dialog when its source pane is hidden", async () => {
+  const output = {
+    media_job_id: "inner-cut", request_id: "original-request", base_version_id: "base",
+    timeline_version_id: "published", output_refs: ["artifact:mp4"], log_path: null,
+    output_urls: [`${jobPath}/outputs/1`],
+  };
+  const job: TaskMediaJob = { ...audioCutJob, status: "succeeded", result: output };
+  const task = { id: "work", current_timeline_version_id: "published", timeline_sequence: 13,
+    updated_at: "2026-12-07T00:00:00Z" } as CreationTask;
+  vi.stubGlobal("fetch", vi.fn((path: string) => path.endsWith("/outputs/1")
+    ? Promise.resolve(new Response("mp4", { headers: { "Content-Type": "video/mp4" } }))
+    : json({ task_id: "work", items: [], next_cursor: null, current: null })));
+  vi.stubGlobal("URL", Object.assign(class extends URL {}, {
+    createObjectURL: () => "blob:visible-recovered-cut", revokeObjectURL: vi.fn(),
+  }));
+
+  render(<MediaVisibility visible={false}>
+    <JobProgressPanel task={task} taskId="work" refreshToken="saved"
+      pendingEditJobId={null} onEditSettled={vi.fn()} showLiveStatus={false}
+      graphicEditor={null} mediaJob={null} onCancelMedia={vi.fn()}
+      selectedRefs={[]} restoreBusy={false} onRestoreMedia={vi.fn()} recoveredMedia={{ job, result: output }} />
+  </MediaVisibility>);
+  fireEvent.click(screen.getByRole("button", { name: "运行详情" }));
+  fireEvent.click(await screen.findByRole("button", { name: "打开截取文件" }));
+  expect(await screen.findByLabelText("已保存的截取片段")).toHaveAttribute("src", "blob:visible-recovered-cut");
 });
 
 it("reconciles a lost cut receipt with the same request, then reopens the published output by GET", async () => {
