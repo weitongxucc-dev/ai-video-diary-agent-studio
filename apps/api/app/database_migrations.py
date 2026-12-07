@@ -4,7 +4,7 @@ import sqlite3
 from app.materials.discovery_store import DISCOVERY_SCHEMA
 
 
-PRODUCTION_SCHEMA_VERSION = 32
+PRODUCTION_SCHEMA_VERSION = 33
 
 
 # The local_members schema is also self-provisioned by app.local_members so a
@@ -43,6 +43,21 @@ CREATE TABLE IF NOT EXISTS local_adoption_receipts (
     manifest_json TEXT NOT NULL,
     result_json TEXT NOT NULL,
     applied_at TEXT NOT NULL
+);
+"""
+
+
+# Also installed by the explicit owner operation when preserving an older QA
+# database without running or stamping the general startup migration chain.
+PRIVATE_SCENE_CANCELLATIONS_DDL = """
+CREATE TABLE IF NOT EXISTS private_scene_cancellations (
+    id INTEGER PRIMARY KEY,
+    request_id TEXT NOT NULL UNIQUE REFERENCES device_work_requests(id),
+    actor_id TEXT NOT NULL,
+    prior_state TEXT NOT NULL CHECK (prior_state IN ('waiting', 'blocked')),
+    prior_wait_reason TEXT,
+    reason TEXT NOT NULL,
+    cancelled_at TEXT NOT NULL
 );
 """
 
@@ -1105,6 +1120,7 @@ _MIGRATIONS: tuple[tuple[int, str], ...] = (
         CREATE INDEX idx_assistant_turn_video_probes_draft
             ON assistant_turn_video_probes(workspace_id, member_id, conversation_id, reference_version);
     """),
+    (33, PRIVATE_SCENE_CANCELLATIONS_DDL),
 )
 
 

@@ -181,6 +181,14 @@ class SceneWindowPreparation(DeviceResourcePreparation):
         return VerifiedWork(plan['workspace_id'], OWNER_TYPE, plan['id'], plan['input_digest'],
                             SCENE_PREPARATION_UNIT, plan['member_id'], 'normal_make', plan['resources'])
 
+    def scene_request_for_preparation(self, row):
+        """Read the sealed target of one persisted preparation queue entry."""
+        plan = self._plan(row['owner_id'])
+        if (row['owner_id'], row['workspace_id'], row['member_id'], row['input_digest']) != (
+                plan['id'], plan['workspace_id'], plan['member_id'], plan['input_digest']):
+            raise ValueError('场景窗准备与原计划不一致')
+        return SceneWindowPreparationShape(**plan['shape']).scene_request_id
+
     def _verify_target(self, plan, actor, conn):
         if not self._can_access(plan, actor):
             raise PermissionError('原场景窗准备权限已变化')

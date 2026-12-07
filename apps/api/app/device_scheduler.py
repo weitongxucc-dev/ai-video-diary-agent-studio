@@ -15,7 +15,7 @@ import os
 import re
 import sqlite3
 import uuid
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
@@ -454,6 +454,51 @@ def _cancel_request_row(conn: sqlite3.Connection, row: sqlite3.Row, now: str) ->
         conn.execute("UPDATE device_work_requests SET state=?, wait_reason='user_cancelled', updated_at=? WHERE id=?",
                      (state, now, row["id"]))
     return dict(conn.execute("SELECT id,state,wait_reason FROM device_work_requests WHERE id=?", (row["id"],)).fetchone())
+
+
+@contextmanager
+def released_device_queue_write(database_path: Path, lock_path: Path):
+    """Serialize maintenance of the last database without starting a coordinator."""
+    database = database_path.resolve()
+    try:
+        fd = os.open(lock_path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise RecoveryBlocked("原设备许可锁不可核实") from exc
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RecoveryBlocked("原设备许可锁仍在使用，请释放后重试") from exc
+        with closing(sqlite3.connect(database.as_uri() + "?mode=rw", uri=True,
+                                     timeout=5, isolation_level=None)) as conn, conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("BEGIN IMMEDIATE")
+            permit = conn.execute(
+                "SELECT state,generation,lock_key,request_id,holder_json,token_hash,children_json "
+                "FROM device_permit WHERE id=1"
+            ).fetchone()
+            ledger = _load_device_ledger(lock_path.with_name(lock_path.name + ".state"))
+            lock_key = hashlib.sha256(str(lock_path.resolve()).encode()).hexdigest()
+            if (ledger["state"] != "free" or ledger.get("database_path") != str(database)
+                    or any(ledger.get(field) for field in ("request_id", "holder", "children", "token_hash"))
+                    or permit is None or tuple(permit) != ("free", ledger["generation"],
+                                                           lock_key, None, None, None, "[]")):
+                raise RecoveryBlocked("不能核实原业务库及设备许可均已释放")
+            yield conn
+    finally:
+        os.close(fd)
+
+
+def cancel_never_granted_request(conn, row, *, now):
+    prior_grant = conn.execute(
+        "SELECT 1 FROM device_request_events WHERE request_id=? AND permit_generation IS NOT NULL LIMIT 1",
+        (row["id"],),
+    ).fetchone()
+    if (row["state"] not in {"waiting", "blocked"} or row["attempt_number"] != 1
+            or row["last_grant_generation"] is not None or row["checkpoint_ref"] is not None
+            or prior_grant is not None):
+        raise ValueError("只可取消从未取得设备许可且无检查点的待处理请求")
+    return _cancel_request_row(conn, row, now)
 
 
 def cancel_ungranted_preparation(database_path, lock_path, request_id, *, observe_owner, recheck_owner):
