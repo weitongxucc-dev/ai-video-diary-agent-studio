@@ -1132,26 +1132,22 @@ class CreationJobOwnerVerifier:
                       retry_from=None):
         if self.packet_copy_assembly is not None and job is None and request is not None:
             job = self.repository.job_records.get_job_run(task.workspace_id, request.owner_id, connection=conn)
+        picture_fragments_enabled = self.picture_fragments is not None and job is not None and not plan.presenter_share_target
+        if picture_fragments_enabled:
+            montage = creation_task_montage_plan_from_payload(
+                self.repository.get_creation_task_montage_plan(task.workspace_id, task.id, connection=conn))
+            if any(clip.transition_in_seconds for clip in montage.clips):
+                # An overlap needs both adjacent clips. Its single FFmpeg job owns
+                # picture and sound, so it cannot depend on a fragment picture master.
+                if self.cpu_render_limits is None:
+                    raise ValueError("CPU 成片资源预算尚未配置")
+                return cpu_render_facts(self.repository, conn, task, plan, self.cpu_render_limits,
+                    request=request, actor=actor, graphic_source_facts=self.graphic_source_facts,
+                    audio_mix_facts=self.audio_mix_facts, retry_from=retry_from)
         if self.audio_delivery is not None and job is not None:
             adoption = self.audio_delivery.adoption_recovery.unit_facts(job, actor, self, request=request, connection=conn)
             if adoption is not None:
                 return adoption
-        picture_fragments_enabled = (
-            self.picture_fragments is not None and job is not None and not plan.presenter_share_target
-        )
-        if picture_fragments_enabled:
-            # Fragment assembly intentionally handles independent hard-cut
-            # windows. A non-zero transition needs the neighboring clip state
-            # and must stay on the monolithic render path, where FFmpeg can
-            # build the overlap from both clips.
-            montage = creation_task_montage_plan_from_payload(
-                self.repository.get_creation_task_montage_plan(
-                    task.workspace_id, task.id, connection=conn
-                )
-            )
-            picture_fragments_enabled = not any(
-                clip.transition_in_seconds for clip in montage.clips
-            )
         if picture_fragments_enabled:
             if prepare_assembly:
                 def guard(current):

@@ -15,6 +15,9 @@ def extend_render_budget(shape, render, output_limit):
         renderer_identity()  # Missing dependencies reject before submission.
         render = replace(render, max_template_count=shape.template_count,
             additional_disk_bytes=output_limit*(shape.template_count+1),
+            # Each HTML layer is a separate sequential Chromium capture before
+            # the common encoding and audio probes.
+            max_timeout_seconds=render.max_timeout_seconds*(1+shape.template_count),
             max_process_threads=max(render.max_process_threads, (psutil.cpu_count() or 1)*16))
     return render
 

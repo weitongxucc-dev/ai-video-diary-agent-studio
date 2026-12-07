@@ -375,6 +375,10 @@ def test_render_facts_uses_monolithic_path_for_clip_transitions(tmp_path):
 
     fragments = ForbiddenPictureFragments()
     owner.picture_fragments = fragments
+    # The packaged owner also has packet and audio services installed. Neither
+    # may request a fragment manifest when the entire transition is rendered.
+    owner.packet_copy_assembly = object()
+    owner.audio_delivery = object()
     try:
         montage = repo.get_creation_task_montage_plan('local', task_id)
         first = montage['clips'][0]
