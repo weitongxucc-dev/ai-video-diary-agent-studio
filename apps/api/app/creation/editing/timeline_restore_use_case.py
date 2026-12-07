@@ -223,6 +223,55 @@ class TimelineRestoreUseCase:
         return (scope.track_role == 'music' and ('钢琴' not in reference
             or '钢琴' in scope.clip_name or 'piano' in scope.clip_name.casefold()))
 
+    def closing_title_target(self, task, message, *, redo, target, version_id, sequence):
+        """Bind a closing-title instruction to one independently reversible addition."""
+        clauses = [part.strip() for part in re.split(r'[，,。；;！!\n]', message) if part.strip()]
+        action = r'(?:恢复|重做)(?:刚才撤销的)?' if redo else r'(?:撤销|回退)(?:刚才)?(?:添加的|加上的|加的)?'
+        if not clauses or not re.fullmatch(r'(?:请|帮我|只|仅)*' + action + r'片尾(?:文字|标题)', clauses[0]):
+            return None
+        field = r'(?:第[一二三四五六七八九十0-9]+(?:个?镜头|段)(?:原声)?的)?(?:缩放|音量|画面|原声)'
+        preserve = r'(?:保留|保持)' + field + r'(?:(?:和|与|及)' + field + r')*(?:不变)?'
+        if not all(re.fullmatch(preserve, clause) for clause in clauses[1:]):
+            raise EditConflict('片尾文字恢复只接受保留其他对象的要求')
+        if not version_id or sequence is None:
+            raise EditConflict('请先读取当前时间线，再恢复片尾文字')
+        records = self.repository.timeline_records
+        seen = records.get_timeline_version(task.workspace_id, version_id)
+        if seen.task_id != task.id or seen.sequence != sequence:
+            raise EditConflict('片尾文字恢复所见版本不属于当前作品')
+        # Resolve against the branch the human saw, including generated versions
+        # and undo/redo records. The most recent graphic edit must be the addition.
+        version = seen
+        while version.parent_version_id:
+            operation = edit_operation_for_version(self.repository, version)
+            parent = records.get_timeline_version(task.workspace_id, version.parent_version_id)
+            if parent.task_id != task.id:
+                raise EditConflict('片尾文字的历史版本不属于当前作品')
+            if operation and operation.operation_type == 'EditGraphicOverlay':
+                before = parent.snapshot['montage']
+                after = version.snapshot['montage']
+                derived = {'id', 'created_at', 'updated_at', 'status', 'message', 'output_path',
+                           'subtitle_path', 'low_confidence_clip_count', 'graphic_overlays'}
+                if any(before.get(k) != after.get(k) for k in (before.keys() | after.keys()) - derived):
+                    break
+                prior = before.get('graphic_overlays', [])
+                layers = after.get('graphic_overlays', [])
+                added = [layer for layer in layers if layer not in prior]
+                if len(added) != 1 or [layer for layer in layers if layer not in added] != prior:
+                    break
+                title, = added
+                if (title.get('kind') != 'text' or title.get('end_seconds') != after.get('duration_seconds')
+                        or (target is not None and target != operation.id)):
+                    break
+                current = seen.snapshot['montage']
+                closing = [layer for layer in current.get('graphic_overlays', [])
+                           if layer.get('kind') == 'text' and layer.get('end_seconds') == current.get('duration_seconds')]
+                if closing != ([] if redo else [title]) or current.get('duration_seconds') != after.get('duration_seconds'):
+                    break
+                return operation.id
+            version = parent
+        raise EditConflict('不能唯一核对片尾文字的原添加操作，作品保持不变')
+
     def resolve_restore_instruction_target(self, task, message, *, actor, redo, target, version_id, sequence):
         mentioned = set(re.findall(r'operation_[A-Za-z0-9_-]+', message))
         if len(mentioned) == 1:
@@ -388,16 +437,21 @@ class TimelineRestoreUseCase:
             except KeyError:
                 previous = None
             if previous is None:
-                target_operation_id = self.resolve_restore_instruction_target(task, source_input['raw_command'],
-                    actor=actor, redo=command.redo, target=target_operation_id,
-                    version_id=expected_timeline_version_id, sequence=expected_timeline_sequence)
-                lock_scope = self.lock_restore_scope(task, target_operation_id,
-                    expected_timeline_version_id, expected_timeline_sequence, redo=command.redo,
-                    context=source_input['context'])
-                audio_scope = self.audio_adoption_restore_scope(task, target_operation_id,
-                    expected_timeline_version_id, expected_timeline_sequence)
-                self.require_restore_instruction(source_input['raw_command'], redo=command.redo,
-                    lock_scope=lock_scope, audio_scope=audio_scope)
+                title = self.closing_title_target(task, source_input['raw_command'], redo=command.redo,
+                    target=target_operation_id, version_id=expected_timeline_version_id, sequence=expected_timeline_sequence)
+                if title is not None:
+                    target_operation_id = title
+                else:
+                    target_operation_id = self.resolve_restore_instruction_target(task, source_input['raw_command'],
+                        actor=actor, redo=command.redo, target=target_operation_id,
+                        version_id=expected_timeline_version_id, sequence=expected_timeline_sequence)
+                    lock_scope = self.lock_restore_scope(task, target_operation_id,
+                        expected_timeline_version_id, expected_timeline_sequence, redo=command.redo,
+                        context=source_input['context'])
+                    audio_scope = self.audio_adoption_restore_scope(task, target_operation_id,
+                        expected_timeline_version_id, expected_timeline_sequence)
+                    self.require_restore_instruction(source_input['raw_command'], redo=command.redo,
+                        lock_scope=lock_scope, audio_scope=audio_scope)
         def guarded(connection):
             self.require_actor(self.repository.task_records.get_creation_task(workspace_id, task_id, connection=connection), actor)
             if source_input is not None:

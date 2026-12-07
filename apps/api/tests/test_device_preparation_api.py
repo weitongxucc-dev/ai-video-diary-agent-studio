@@ -153,7 +153,7 @@ def test_original_member_can_cancel_an_orphaned_preparation(metadata_http_state,
 
 
 def test_profile_status_reads_current_profile_without_exposing_host_paths(metadata_http_state, monkeypatch, tmp_path):
-    from test_device_resource_profile import DEVICE, BACKENDS, profile_document, write_profile
+    from test_device_resource_profile import DEVICE, BACKENDS, profile_document
     import app.device_resource_configuration as configuration
 
     state = metadata_http_state
