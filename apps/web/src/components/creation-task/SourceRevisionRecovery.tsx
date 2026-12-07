@@ -214,7 +214,7 @@ export function SourceRevisionRecovery({ taskId, planId, versionId, sequence, so
     }
 
     function confirm() {
-        if (!currentObservation || matches || attempt || disabled) return;
+        if (!currentObservation || (matches && !clips) || attempt || disabled) return;
         void settle({ planId, input: {
             request_id: crypto.randomUUID(),
             expected_timeline_version_id: versionId,
@@ -246,9 +246,9 @@ export function SourceRevisionRecovery({ taskId, planId, versionId, sequence, so
                     <div><dt>作品绑定修订</dt><dd><time dateTime={source.asset_updated_at}>{source.asset_updated_at}</time></dd></div>
                     <div><dt>当前登记修订</dt><dd><time dateTime={currentObservation.revision}>{currentObservation.revision}</time></dd></div>
                 </dl>
-                {matches ? <p role="status">当前素材登记与作品绑定的修订已匹配。</p>
+                {matches && !clips ? <p role="status">当前素材登记与作品绑定的修订已匹配。</p>
                     : !attempt ? <div className={styles.actions}>
-                        <p>素材登记已变化。复核会核对是否仍为同一原片及原区间。</p>
+                        <p>{matches ? "素材登记修订一致。如原片文件发生变化，可复核原始摘要与采用区间。" : "素材登记已变化。复核会核对是否仍为同一原片及原区间。"}</p>
                         <Button type="button" variant="outline" disabled={disabled || pending !== null || !active}
                             onClick={confirm}>确认复核同一原片</Button>
                     </div> : null}
