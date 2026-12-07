@@ -16,7 +16,8 @@ import { IconButton } from '../ui/icon-button';
 import { Activity } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { useActiveEditorDock } from '../workbench/EditorDock';
-import { readCreationTaskNativeOperations, readCreationTaskNativeArtifact } from '@/lib/api/task-media';
+import { readCreationTaskNativeOperations, readCreationTaskNativeArtifact, type SourceClipCutResult } from '@/lib/api/task-media';
+import { CutOutput } from "./SourceClipCut";
 import type { CreationTaskNativeArtifact, CreationTaskNativeOperations } from '@/lib/types/creation-tasks';
 
 export function NativeOperationsPanel({taskId,adoptedRefs,onPreviewImage,canPrepare}:{taskId:string;adoptedRefs:string[];
@@ -252,8 +253,16 @@ export function RecoveredMediaResult({ taskId, graphicEditor, job, result }: {
         return <div aria-label="恢复的音频波形"><svg viewBox="0 0 240 32" role="img" aria-label="实际音频波形"><path d={points.join(" ")} stroke="currentColor"/></svg><p>每个采样点覆盖 {wave.seconds_per_peak} 秒。</p></div>;
     }
     if (job.result_kind === "media_output") {
-        const output = result as TaskMediaResultMap["media_output"];
-        return <p role="status">媒体输出已登记：{output.output_refs.length} 个产物；时间线版本 {output.timeline_version_id}。</p>;
+        const output = result as SourceClipCutResult;
+        const cutUrl = `/api/creation-tasks/${encodeURIComponent(taskId)}/media-jobs/${encodeURIComponent(job.job_id)}`;
+        const cutOutput = job.status === "succeeded" && job.operation === "ffmpeg_execution"
+            && job.result_url === cutUrl && output.base_version_id === job.base_version_id
+            && output.output_refs.length === 1 && output.output_urls?.length === 1
+            && output.output_urls[0] === `${cutUrl}/outputs/1`;
+        return <>
+          <p role="status">媒体输出已登记：{output.output_refs.length} 个产物；时间线版本 {output.timeline_version_id}。</p>
+          {cutOutput ? <CutOutput key={job.job_id} taskId={taskId} jobId={job.job_id} /> : null}
+        </>;
     }
     return null;
 }

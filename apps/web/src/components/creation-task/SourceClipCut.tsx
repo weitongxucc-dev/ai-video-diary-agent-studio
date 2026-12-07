@@ -98,7 +98,7 @@ function cutStatus(job: TaskMediaJob) {
   return "截取作业已完成，正在核对登记版本。";
 }
 
-function CutOutput({ taskId, jobId, clipNumber }: { taskId: string; jobId: string; clipNumber: number }) {
+export function CutOutput({ taskId, jobId, clipNumber }: { taskId: string; jobId: string; clipNumber?: number }) {
   const [opened, setOpened] = useState(false);
   const [url, setUrl] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -121,7 +121,7 @@ function CutOutput({ taskId, jobId, clipNumber }: { taskId: string; jobId: strin
     {opened && url ? <>
       <WorkspaceVideo aria-label="已保存的截取片段" controls playsInline preload="none" src={url}
         width={640} height={360} className={styles.video} onError={() => setFailure("截取文件无法播放。")} />
-      <a href={url} download={`镜头-${clipNumber}-截取.mp4`}>下载 MP4</a>
+      <a href={url} download={clipNumber === undefined ? "原片截取.mp4" : `镜头-${clipNumber}-截取.mp4`}>下载 MP4</a>
     </> : null}
   </div>;
 }

@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { taskMediaJobMatchesContext, type SourceClipCutInput } from "@/lib/api/task-media";
 import type { TaskMediaJob } from "@/lib/types";
+import { RecoveredMediaResult } from "../creation-task/TaskJobProgress";
 import { SourceClipCut, type SourceClipCutTarget } from "../creation-task/SourceClipCut";
 
 const preparationPath = "/api/device/resource-preparations";
@@ -92,6 +93,28 @@ it("lets the member request source detection without starting a cut", async () =
   expect(source).toHaveBeenCalledWith(expect.objectContaining({ method: "POST" }));
   expect(screen.getByRole("button", { name: "截取并保存" })).toBeDisabled();
   expect(media).not.toHaveBeenCalled();
+});
+
+it("plays the original cut from recovered media without requiring a saved dialog attempt", async () => {
+  const output = {
+    media_job_id: "inner-cut", request_id: "original-request", base_version_id: "base",
+    timeline_version_id: "published", output_refs: ["artifact:mp4"], log_path: null,
+    output_urls: [`${jobPath}/outputs/1`],
+  };
+  const fetchMedia = vi.fn(() => Promise.resolve(new Response("mp4", { headers: { "Content-Type": "video/mp4" } })));
+  vi.stubGlobal("fetch", fetchMedia);
+  vi.stubGlobal("URL", Object.assign(class extends URL {}, {
+    createObjectURL: () => "blob:recovered-cut", revokeObjectURL: vi.fn(),
+  }));
+  const job: TaskMediaJob = { ...audioCutJob, status: "succeeded", result: output };
+  const panel = render(<RecoveredMediaResult taskId="work" graphicEditor={null} job={job} result={output} />);
+  expect(fetchMedia).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "打开截取文件" }));
+  expect(await screen.findByLabelText("已保存的截取片段")).toHaveAttribute("src", "blob:recovered-cut");
+  expect(fetchMedia).toHaveBeenCalledWith(`${jobPath}/outputs/1`, expect.objectContaining({ cache: "no-store" }));
+
+  panel.rerender(<RecoveredMediaResult taskId="other" graphicEditor={null} job={job} result={output} />);
+  expect(screen.queryByRole("button", { name: "打开截取文件" })).not.toBeInTheDocument();
 });
 
 it("reconciles a lost cut receipt with the same request, then reopens the published output by GET", async () => {
