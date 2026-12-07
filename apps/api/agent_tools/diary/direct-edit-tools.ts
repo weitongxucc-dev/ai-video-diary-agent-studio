@@ -37,6 +37,10 @@ export function registerDirectEdit(pi: ToolRegistrar, {request, taskId, selected
       }
       const source=readActionSource();
       if (!source.turnId || !source.userInstruction || !callId) throw new Error("本次输入的明确要求或调用身份缺失，未提交");
+      if (params.operation_type === "EditGraphicOverlay" &&
+          /^(?:请|帮我|只|仅)*(?:撤销|回退|重做|恢复(?:刚才|上次)?撤销的)/u.test(source.userInstruction.trim())) {
+        throw new Error("原要求是恢复历史修改。请先读取 read_edit_history，再用 undo_last_edit 或 redo_last_edit 处理原操作；本次未提交图文编辑。");
+      }
       const requestId=typedRequestId(source.turnId,callId);
       const query=`/api/creation-tasks/${encodeURIComponent(taskId!)}/assistant/edit-requests/${requestId}?phase=apply`;
       markDirectEditAttempt();

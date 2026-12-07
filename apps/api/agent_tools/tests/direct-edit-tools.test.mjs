@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {registerDirectEdit} from '../diary/direct-edit-tools.ts';
 
-function setup() {
+function setup(instruction = '保存当前修改') {
   const tools = {}, calls = [], version = {timeline_version_id: 'base', timeline_sequence: 7};
   const requestId = '16ef9b98-bc7b-5108-aea2-675cf5bcac6f';
   const operation = {id: 'operation', task_id: 'task', status: 'applied', base_version_id: 'base', result_version_id: 'edited'};
@@ -26,12 +26,21 @@ function setup() {
     throw new Error('unexpected path: ' + path);
   };
   registerDirectEdit({registerTool: tool => {tools[tool.name] = tool;}}, {request, taskId: 'task', selectedTaskVersion: version,
-    isTaskRead: () => true, readActionSource: () => ({turnId: 'turn', userInstruction: '把片头字号改为44'}),
+    isTaskRead: () => true, readActionSource: () => ({turnId: 'turn', userInstruction: instruction}),
     typedRequestId: () => requestId, getEditCapabilities: () => declaration, getDeclaredCapabilities: () => declaration,
     hasCreationAction: () => false, hasEditControlWrite: () => attempts > 0,
     markDirectEditAttempt: () => {attempts++;}, verifyDirectEdit: () => {verified++;}});
   return {tool: tools.apply_typed_edit, calls, version, attempts: () => attempts, verified: () => verified};
 }
+
+test('a spoken undo or redo cannot be recorded as a new overlay edit', async () => {
+  for (const instruction of ['撤销刚才添加的片尾文字，保留第一镜头的缩放和第二段的音量。', '恢复刚才撤销的片尾文字。']) {
+    const state = setup(instruction);
+    await assert.rejects(state.tool.execute('op', {operation_type:'EditGraphicOverlay', overlay_action:'remove', overlay_id:'title'}), /read_edit_history/);
+    assert.equal(state.attempts(), 0);
+    assert.deepEqual(state.calls, []);
+  }
+});
 
 const overlay = {id: 'opening-tag-text-overlay', kind: 'text', text: '片头', start_seconds: 0, end_seconds: 3,
   x: 0.5, y: 0.12, width: 0.8, font_size: 44, font_family: 'sans-serif', color: '#fff2aa'};
