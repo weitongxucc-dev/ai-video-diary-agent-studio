@@ -69,6 +69,7 @@
 .assistant-slash-menu p { padding:8px; margin:0; font-size:12px; color:var(--text-2); }
 .assistant-resume-list button { display:flex; flex-direction:column; align-items:flex-start; width:100%; min-height:56px; padding:10px; border:0; background:transparent; color:inherit; border-radius:8px; cursor:pointer; }
 .assistant-resume-list button:hover,.assistant-resume-list button[aria-current="true"] { background:var(--surface-2); }
+.assistant-resume-list strong { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .assistant-resume-list small { color:var(--text-3); }
 .assistant-conversation-panel .assistant-conversation-error,.home-composer .home-composer__error { margin:0; padding:7px 9px; border:0; border-radius:8px; background:var(--surface-2); color:var(--text-2); font-size:12px; line-height:1.6; }
 .assistant-conversation-error pre,.home-composer__error pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; }

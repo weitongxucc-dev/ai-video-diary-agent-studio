@@ -169,6 +169,37 @@ def test_external_storage_validation_checks_writable_and_free_space(tmp_path, mo
         validate_storage_configuration(config.Settings(video_output_path=str(output)))
 
 
+def test_startup_can_recover_read_only_video_inbox_without_relaxing_storage_validation(tmp_path, monkeypatch):
+    import errno
+    from pathlib import Path
+
+    import app.config as config
+
+    volume = tmp_path / "external"
+    inbox = volume / "inbox"
+    inbox.mkdir(parents=True)
+    monkeypatch.setattr(config, "_external_volume", lambda path: volume if path.is_relative_to(volume) else None)
+    monkeypatch.setattr(config.os.path, "ismount", lambda _path: True)
+    original_touch = Path.touch
+
+    def touch(path, *args, **kwargs):
+        if path.parent == inbox:
+            raise PermissionError(errno.EACCES, "Permission denied", path)
+        return original_touch(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "touch", touch)
+    settings = config.Settings(video_inbox_path=str(inbox))
+
+    validate_storage_configuration(settings, allow_read_only_video_inbox=True)
+    with pytest.raises(StorageConfigurationError, match="存储目录不可写"):
+        validate_storage_configuration(settings)
+    with pytest.raises(StorageConfigurationError, match="存储目录不可写"):
+        validate_storage_configuration(
+            config.Settings(database_path=str(inbox / "studio.sqlite3"), video_inbox_path=str(inbox)),
+            allow_read_only_video_inbox=True,
+        )
+
+
 def test_runtime_settings_updates_omits_empty_topic_source_urls():
     updates = runtime_settings_updates(
         {

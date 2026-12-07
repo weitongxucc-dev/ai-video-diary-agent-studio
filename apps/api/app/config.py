@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import shutil
@@ -73,7 +74,9 @@ def _storage_write_probe(directory: Path) -> None:
         raise StorageConfigurationError(f"存储目录不可写：{directory}") from exc
 
 
-def _validate_storage_location(path: str | Path, kind: str, *, strict: bool) -> None:
+def _validate_storage_location(
+    path: str | Path, kind: str, *, strict: bool, allow_read_only: bool = False,
+) -> None:
     target = Path(path).expanduser()
     if not target.is_absolute():
         if strict:
@@ -98,7 +101,16 @@ def _validate_storage_location(path: str | Path, kind: str, *, strict: bool) -> 
     elif not existing.is_dir():
         raise StorageConfigurationError(f"存储目录不可用：{existing}")
 
-    _storage_write_probe(existing)
+    try:
+        _storage_write_probe(existing)
+    except StorageConfigurationError as exc:
+        cause = exc.__cause__
+        if not (
+            allow_read_only
+            and isinstance(cause, OSError)
+            and cause.errno in {errno.EACCES, errno.EPERM, errno.EROFS}
+        ):
+            raise
     try:
         usage = shutil.disk_usage(existing)
     except OSError as exc:
@@ -125,12 +137,18 @@ def _configured_external_volumes(settings: Settings) -> list[Path]:
     return volumes
 
 
-def validate_storage_configuration(settings: Settings, submitted: Mapping[str, object] | None = None) -> None:
+def validate_storage_configuration(
+    settings: Settings,
+    submitted: Mapping[str, object] | None = None,
+    *,
+    allow_read_only_video_inbox: bool = False,
+) -> None:
     """Validate selected external paths before startup or settings activation.
 
     Defaults keep their existing first-run behavior. Any submitted or persisted
-    /Volumes path is checked immediately and again on startup/reload. No
-    replacement path is selected.
+    /Volumes path is checked immediately and again on startup/reload. At
+    startup a read-only video inbox can be repaired through material intake.
+    No replacement path is selected.
     """
     submitted = submitted or {}
     volumes = _configured_external_volumes(settings)
@@ -156,7 +174,10 @@ def validate_storage_configuration(settings: Settings, submitted: Mapping[str, o
         # directory with the same name.
         strict = _external_volume(target) is not None
         if strict:
-            _validate_storage_location(target, kind, strict=True)
+            _validate_storage_location(
+                target, kind, strict=True,
+                allow_read_only=allow_read_only_video_inbox and field == "video_inbox_path",
+            )
     # When TEMPORARY_ROOT_PATH is omitted, it is derived beside MODEL_ROOT_PATH.
     # Validate that derived location's existing parent before the temp setup is
     # allowed to create it.

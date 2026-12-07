@@ -22,7 +22,7 @@ import { createPortal } from "react-dom";
 import remarkGfm from "remark-gfm";
 import Link from "next/link";
 import { getAssistantCapabilities, taskMediaJobLabel, taskMediaResourceCheckLabel } from "@/lib/api";
-import type { AssistantConversationTurn, AssistantScriptToolReceipt, ResourceAdmissionReceipt } from "@/lib/types";
+import type { AssistantConversation, AssistantConversationTurn, AssistantScriptToolReceipt, ResourceAdmissionReceipt } from "@/lib/types";
 import type { AssistantInputReceipt, AssistantStoryboardRegeneration, AssistantScriptWindowRequest, AssistantResultStage, OpenAssistantResult } from "@/lib/types/assistant";
 import { savedAssistantResultLocation, timelineEditTargetLabel } from "./creation-task/assistant-result-location";
 import { completedAudioReplyMatchesReceipt } from "./creation-task/assistant-result-audio";
@@ -256,6 +256,18 @@ function TurnContent({ turn, blocks = turnBlocks(turn), reading, latest, continu
   </>;
 }
 
+function conversationHistoryTitle(conversation: AssistantConversation): string {
+  if (
+    conversation.scope_kind !== "home" || !conversation.scope_id.startsWith("draft:")
+    || conversation.title !== "新对话" || conversation.turns.length > 0
+  ) return conversation.title;
+
+  const draft = Array.from(conversation.draft_text.trim().replace(/\s+/g, " "));
+  if (!draft.length) return conversation.title;
+  const preview = draft.length > 48 ? draft.slice(0, 48).join("") + "…" : draft.join("");
+  return `未发送 · ${preview}`;
+}
+
 export function AssistantConversationHeaderActions({ state, conversationScopeLabel, materialScope, busy, onConversationChange, onInput, children, legacyHistory }: {
   state: Conversation; conversationScopeLabel: string; materialScope?: boolean; busy: boolean; onConversationChange?: () => void; onInput: (value: string) => void; children?: ReactNode; legacyHistory?: ReactNode;
 }) {
@@ -279,7 +291,7 @@ export function AssistantConversationHeaderActions({ state, conversationScopeLab
     {children}
     {historyOpen ? <HomeCardDialog title="历史对话" kind="detail" onClose={() => setHistoryOpen(false)}><p>同一作品可以有多段对话；切换对话不会新建视频任务，当前作品的媒体预览和成片结果按作品版本共享。</p><div className="assistant-resume-list">
       {state.conversations.map(item => <Button variant="ghost" type="button" key={item.id} aria-current={item.id === state.conversation?.id ? "true" : undefined}
-        onClick={() => { void state.resume(item.id).then(next => { onConversationChange?.(); onInput(next.draft_text); setHistoryOpen(false); }).catch(fail); }}><strong>{item.title}</strong><small>{new Date(item.updated_at).toLocaleString()}</small></Button>)}
+        onClick={() => { void state.resume(item.id).then(next => { onConversationChange?.(); onInput(next.draft_text); setHistoryOpen(false); }).catch(fail); }}><strong>{conversationHistoryTitle(item)}</strong><small>{new Date(item.updated_at).toLocaleString()}</small></Button>)}
       {!state.conversations.length ? <p>还没有可恢复的对话。</p> : null}
     </div>{legacyHistory}</HomeCardDialog> : null}
   </div>;
@@ -1068,7 +1080,7 @@ export function AssistantConversationPanel({
         <p>{capabilities.prompt_templates.reason}</p>
         <p>引用会固定到选中时的版本；版本变化后需要重新选择。助手会区分工具回执与实际画面、声音的检查结果。</p>
       </div></HomeCardDialog> : null}
-    {historyOpen ? <HomeCardDialog title="历史对话" onClose={() => setHistoryOpen(false)}><div className="assistant-resume-list">{state.conversations.map(item => <Button variant="ghost" type="button" key={item.id} onClick={() => void state.resume(item.id).then(next => { onConversationChange?.(); onInput(next.draft_text); setHistoryOpen(false); focus?.focus(); }).catch(cause => setError(cause.message))}><strong>{item.title}</strong><small>{new Date(item.updated_at).toLocaleString()}</small></Button>)}</div></HomeCardDialog> : null}
+    {historyOpen ? <HomeCardDialog title="历史对话" onClose={() => setHistoryOpen(false)}><div className="assistant-resume-list">{state.conversations.map(item => <Button variant="ghost" type="button" key={item.id} onClick={() => void state.resume(item.id).then(next => { onConversationChange?.(); onInput(next.draft_text); setHistoryOpen(false); focus?.focus(); }).catch(cause => setError(cause.message))}><strong>{conversationHistoryTitle(item)}</strong><small>{new Date(item.updated_at).toLocaleString()}</small></Button>)}</div></HomeCardDialog> : null}
     {(error || state.error) && !turns.at(-1)?.events.some(event =>
       (event.type === "error" || event.type === "unknown") && event.message.trim() === (error ?? state.error)?.trim())
       ? <div className="assistant-conversation-error" role="alert"><AssistantFailureMessage message={error ?? state.error ?? ""}/></div> : null}
