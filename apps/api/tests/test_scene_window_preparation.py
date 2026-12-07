@@ -44,3 +44,29 @@ def test_scene_preparation_http_shape_only_accepts_an_existing_request_identity(
                   {**valid['shape'], 'max_process_rss_bytes': 0}):
         with pytest.raises(ValueError):
             DevicePreparationRequest.model_validate({**valid, 'shape': shape})
+
+
+@pytest.mark.parametrize(('candidate_change', 'message'), [
+    ({'source_frame_rate_fps': None}, '平均帧率与标称帧率一致'),
+    ({'video_codec': 'vp9'}, '需要 H.264 MP4'),
+    ({'duration_seconds': 3.0}, '一个窗口内完整扫描'),
+])
+def test_scene_preparation_identifies_the_unsupported_source(candidate_change, message):
+    from app.scene_window_preparation import SceneWindowPreparation
+
+    candidate = SimpleNamespace(
+        file_path='media.mp4', video_codec='h264', source_frame_rate_fps=30,
+        duration_seconds=1.0, window=SimpleNamespace(scan_start_seconds=0, scan_seconds=1.0),
+    )
+    vars(candidate).update(candidate_change)
+    service = SceneWindowPreparation.__new__(SceneWindowPreparation)
+    service.repository = SimpleNamespace(
+        scene_records=SimpleNamespace(material_scene_candidate=lambda *_: candidate),
+        get_asset=lambda *_, **__: SimpleNamespace(
+            owner_user_id='member', use_state='available', review_status='raw'),
+    )
+    conn = SimpleNamespace(execute=lambda *_: SimpleNamespace(
+        fetchone=lambda: ('asset', 'digest', 'scene-window:v1:0:unit', '{}', 'blocked', None)))
+    actor = SimpleNamespace(workspace_id='local', user_id='member', member_id='member')
+    with pytest.raises(ValueError, match=message):
+        service._target(conn, 'request', actor)

@@ -65,8 +65,6 @@ def read_bound_cut_source(repository, actor, asset_id, *, plan=None):
     with repository.connection_factory() as conn:
         conn.execute("BEGIN")
         asset = read_bound_cut_asset(repository, actor, asset_id, connection=conn)
-        if asset.analysis_status != "ready":
-            raise ValueError("截取素材尚未完成分析。")
         reference = repository.workspace_media_reference_for_asset(actor.workspace_id, asset_id, connection=conn)
         path = repository.resolve_clip_media_reference(actor.workspace_id, asset_id, reference, connection=conn)
         if plan is not None and (list(plan.metadata.get("source_references", ())) != [reference]
@@ -100,9 +98,12 @@ def read_bound_cut_source(repository, actor, asset_id, *, plan=None):
             or profile.duration_seconds != asset.duration_seconds):
         raise ValueError("截取素材缺少可核验的 H.264/AAC MP4 整源形状。")
     video, audio = profile.streams
-    if (video.avg_frame_rate_fps is None or video.avg_frame_rate_fps != video.r_frame_rate_fps
-            or audio.sample_rate != 48000):
-        raise ValueError("截取素材的原视频帧率或音频采样率超出测量形状。")
+    if video.avg_frame_rate_fps is None or video.avg_frame_rate_fps != video.r_frame_rate_fps:
+        raise ValueError("原探测未核实固定帧率。请改用平均帧率与标称帧率一致的 H.264 MP4。")
+    if audio.sample_rate != 48000:
+        raise ValueError("原素材的音频采样率不在截取测量范围内，请选择 48 kHz 音频的素材。")
+    if asset.analysis_status != "ready":
+        raise ValueError("原片探测已通过，素材分析尚未完成。请查看素材库的分析进度，完成后再核对截取。")
     return {"asset_id": asset_id, "reference": reference, "sha256": digest, "size_bytes": current["size_bytes"],
             "probe_checkpoint": probe["result_ref"], "revision": current["provisional_revision"],
             "seconds": profile.duration_seconds, "width": video.width, "height": video.height,
