@@ -6301,6 +6301,12 @@ function savedMediaJob(initial: ReturnType<typeof recoveryWorkspace>, jobId: str
     base_version_id: initial.task.current_timeline_version_id, result: { audio_url: `/${jobId}.wav` }, failure_reason: null, repair_action: null };
 }
 
+async function openMediaRecoveryDetails() {
+  openEditingStatusTray();
+  await clickAndSettle(screen.getByRole("button", { name: "运行详情" }));
+  return within(screen.getByRole("dialog", { name: "运行详情" }));
+}
+
 it("recovers a registered image source with authenticated bytes and the existing layer editor without applying it", async () => {
   const initial=recoveryWorkspace();mocks.getWorkspace.mockResolvedValue(initial);
   mocks.realMediaJobReads=true;
@@ -6316,8 +6322,8 @@ it("recovers a registered image source with authenticated bytes and the existing
     return new Response(JSON.stringify(url.includes("?limit=")?{items:[job],next_cursor:null}:job));
   });vi.stubGlobal("fetch",fetch);
   renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial}/>);
-  openEditingStatusTray();fireEvent.click(screen.getByRole("button",{name:"运行详情"}));
-  fireEvent.click(await screen.findByRole("button",{name:"恢复这次预览"}));
+  const details = await openMediaRecoveryDetails();
+  fireEvent.click(await details.findByRole("button", { name: "恢复这次预览" }));
   expect(await screen.findByAltText("实际登记的图片来源")).toHaveAttribute("src","blob:registered-image");
   expect(within(screen.getByLabelText("恢复的图片来源")).getByText(/尚未应用到草稿或生成成片/)).toBeVisible();
   fireEvent.click(screen.getByRole("button",{name:"准备图片图层"}));
@@ -6343,9 +6349,8 @@ it("offers bounded recovery after remount and reads only the explicitly chosen o
   vi.stubGlobal("fetch", fetch);
   const props = { initialTasks: [], initialTopics: null, initialWorkspace: initial };
   const first = renderTaskSubject(<CreationTaskWorkspace {...props} />);
-  openEditingStatusTray();
-  fireEvent.click(screen.getByRole("button", { name: "运行详情" }));
-  const candidates = await screen.findAllByRole("button", { name: "恢复这次预览" });
+  const details = await openMediaRecoveryDetails();
+  const candidates = await details.findAllByRole("button", { name: "恢复这次预览" });
   expect(candidates).toHaveLength(2);
   expect(screen.queryByLabelText("恢复的音频试听")).not.toBeInTheDocument();
   fireEvent.click(candidates[1]);
@@ -6356,9 +6361,8 @@ it("offers bounded recovery after remount and reads only the explicitly chosen o
   expect(mocks.previewEdit).not.toHaveBeenCalled();
   first.unmount();
   renderTaskSubject(<CreationTaskWorkspace {...props} />);
-  openEditingStatusTray();
-  fireEvent.click(screen.getByRole("button", { name: "运行详情" }));
-  await screen.findAllByRole("button", { name: "恢复这次预览" });
+  const reopened = await openMediaRecoveryDetails();
+  await reopened.findAllByRole("button", { name: "恢复这次预览" });
   expect(screen.queryByLabelText("恢复的音频试听")).not.toBeInTheDocument();
 });
 
@@ -6381,23 +6385,20 @@ it("discards a recovering edit result after its trusted selection changes", asyn
   const firstClip = openStoryboardClip(1);
   await clickAndSettle(firstClip);
   expect(firstClip).toHaveAttribute("aria-pressed", "true");
-  openEditingStatusTray();
-  await clickAndSettle(screen.getByRole("button", { name: "运行详情" }));
-  const details = screen.getByRole("dialog", { name: "运行详情" });
-  const recover = await within(details).findByRole("button", { name: "恢复这次预览" });
+  const details = await openMediaRecoveryDetails();
+  const recover = await details.findByRole("button", { name: "恢复这次预览" });
   expect(fetch).toHaveBeenCalledWith(listUrl, expect.anything());
   await clickAndSettle(recover);
   expect(fetch).toHaveBeenCalledWith(candidate.result_url, expect.anything());
-  await clickAndSettle(within(details).getByRole("button", { name: "关闭卡片" }));
+  await clickAndSettle(details.getByRole("button", { name: "关闭卡片" }));
   const secondClip = openStoryboardClip(2);
   await clickAndSettle(secondClip);
   expect(secondClip).toHaveAttribute("aria-pressed", "true");
   await act(async () => finish(new Response(JSON.stringify(candidate))));
   expect(screen.queryByLabelText("变更预览")).not.toBeInTheDocument();
-  await clickAndSettle(screen.getByRole("button", { name: "运行详情" }));
-  const reopened = screen.getByRole("dialog", { name: "运行详情" });
-  expect(await within(reopened).findByText("这一页没有符合当前版本与选择的预览记录。")).toBeVisible();
-  expect(within(reopened).queryByRole("button", { name: "恢复这次预览" })).not.toBeInTheDocument();
+  const reopened = await openMediaRecoveryDetails();
+  expect(await reopened.findByText("这一页没有符合当前版本与选择的预览记录。")).toBeVisible();
+  expect(reopened.queryByRole("button", { name: "恢复这次预览" })).not.toBeInTheDocument();
   expect(mocks.confirmEdit).not.toHaveBeenCalled();
 });
 
@@ -6411,9 +6412,8 @@ it.each(["denied", "stale"])("does not expose a recovered player after an API %s
     : reason === "denied" ? new Response(JSON.stringify({ detail: "任务媒体作业不存在" }), { status: 404 })
     : new Response(JSON.stringify({ ...candidate, status: "stale", result: null }))));
   renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
-  openEditingStatusTray();
-  fireEvent.click(screen.getByRole("button", { name: "运行详情" }));
-  fireEvent.click(await screen.findByRole("button", { name: "恢复这次预览" }));
+  const details = await openMediaRecoveryDetails();
+  fireEvent.click(await details.findByRole("button", { name: "恢复这次预览" }));
   if (reason === "denied") expect(await screen.findByRole("alert")).toHaveTextContent("任务媒体作业不存在");
   else expect(await screen.findByText("这次预览已不符合当前输入与选择，未恢复；请重新预览。")).toBeInTheDocument();
   expect(screen.queryByLabelText("恢复的音频试听")).not.toBeInTheDocument();
@@ -6435,9 +6435,11 @@ it.each([false, true])("refreshes the saved task after actual adoption and wakes
   const input = await screen.findByLabelText("局部修改要求");
   await waitFor(() => expect(input).toBeEnabled());
   fireEvent.change(input, {target: {value: "改好这个镜头后生成成片"}});
-  await waitFor(() => expect(screen.getByRole("button", {name: "发送"})).toBeEnabled());
-  fireEvent.click(screen.getByRole("button", {name: "发送"}));
-  await screen.findByRole("button", {name: "应用到草稿"});
+  const send = within(input.closest("form")!).getByRole("button", { name: "发送" });
+  await waitFor(() => expect(send).toBeEnabled());
+  await clickAndSettle(send);
+  const proposal = await screen.findByRole("dialog", { name: "修改提案" });
+  await within(proposal).findByRole("button", { name: "应用到草稿" });
   const state = mocks.assistantActions!.assistantState;
   const saved = mocks.assistantConversations.get(state.conversation!.id)!;
   const root = saved.turns.at(-1)!;
@@ -6447,7 +6449,7 @@ it.each([false, true])("refreshes the saved task after actual adoption and wakes
     result: {...root.result, response: reply, goal_continuation: goal}}]};
   mocks.assistantConversations.set(saved.id, waiting);
   await act(async () => { await state.refresh(); });
-  fireEvent.click(screen.getByRole("button", {name: "应用到草稿"}));
+  fireEvent.click(within(proposal).getByRole("button", { name: "应用到草稿" }));
   await waitFor(() => expect(mocks.confirmEdit).toHaveBeenCalledWith(initial.task.id, preview.proposal.id));
   if (switched) await act(async () => { await mocks.assistantActions!.assistantState.createNew(); });
   act(() => mocks.assistantActions!.assistantState.setDraftText(switched ? "新对话的草稿" : "下一条未发送草稿"));
@@ -6464,11 +6466,13 @@ it.each([false, true])("refreshes the saved task after actual adoption and wakes
   ]});
   await act(async () => { finishAdoption({operation: {id: "actual-applied-operation"}, montage: initial.montage}); });
   await waitFor(() => expect(mocks.getWorkspace.mock.calls.length).toBeGreaterThan(workspaceReads));
-  await waitFor(() => expect(screen.getByLabelText("局部修改要求")).toBeEnabled());
+  const currentInput = screen.getByLabelText("局部修改要求");
+  await waitFor(() => expect(currentInput).toBeEnabled());
   expect(mocks.assistantActions!.assistantState.draftText).toBe(switched ? "新对话的草稿" : "下一条未发送草稿");
   expect(mocks.assistantActions!.assistantState.conversation?.id).toBe(currentChat);
   if (switched) {
-    await waitFor(() => expect(screen.getByRole("button", {name: "发送"})).toBeEnabled());
+    const currentForm = currentInput.closest("form")!;
+    await waitFor(() => expect(within(currentForm).getByRole("button", { name: "发送" })).toBeEnabled());
     expect(vi.mocked(getAssistantConversation).mock.calls.length).toBe(reads);
     expect(screen.queryByText("实际采用后的后台回合")).not.toBeInTheDocument();
   } else {

@@ -7,7 +7,7 @@ import { getCreationTaskTimelineVersion } from "@/lib/api/creation-tasks";
 import { CreationPlanApiError } from "@/lib/api/creation-transport";
 import { getDevicePreparation, getDeviceResourceStatus } from "@/lib/api/device-preparation";
 import {
-  cancelCreationTaskMediaJob, getCreationTaskMediaJob, readSourceClipCutOutput, readSourceClipCutRequest, requireSourceClipCutJob,
+  cancelCreationTaskMediaJob, checkSourceClipCutSource, getCreationTaskMediaJob, prepareSourceClipCutSource, readSourceClipCutOutput, readSourceClipCutRequest, requireSourceClipCutJob,
   requireSourceClipCutResult, resolveCreationTaskMediaResponse, retryCreationTaskMediaJob, sourceClipCutPublishedVersion, submitSourceClipCut,
   taskMediaJobLabel, taskMediaResourceCheckLabel, TaskMediaJobError, type SourceClipCutInput,
 } from "@/lib/api/task-media";
@@ -98,7 +98,7 @@ function cutStatus(job: TaskMediaJob) {
   return "截取作业已完成，正在核对登记版本。";
 }
 
-function CutOutput({ taskId, jobId, clipNumber }: { taskId: string; jobId: string; clipNumber: number }) {
+export function CutOutput({ taskId, jobId, clipNumber }: { taskId: string; jobId: string; clipNumber?: number }) {
   const [opened, setOpened] = useState(false);
   const [url, setUrl] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -121,7 +121,7 @@ function CutOutput({ taskId, jobId, clipNumber }: { taskId: string; jobId: strin
     {opened && url ? <>
       <WorkspaceVideo aria-label="已保存的截取片段" controls playsInline preload="none" src={url}
         width={640} height={360} className={styles.video} onError={() => setFailure("截取文件无法播放。")} />
-      <a href={url} download={`镜头-${clipNumber}-截取.mp4`}>下载 MP4</a>
+      <a href={url} download={clipNumber === undefined ? "原片截取.mp4" : `镜头-${clipNumber}-截取.mp4`}>下载 MP4</a>
     </> : null}
   </div>;
 }
@@ -152,6 +152,7 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished }: 
   const lifetime = useRef<AbortSignal | null>(null);
   const latestVersionId = useRef(currentVersionId);
   latestVersionId.current = currentVersionId;
+  const [sourceProbeRequested, setSourceProbeRequested] = useState(false);
   const callbacks = useRef({ onJob, onPublished });
   callbacks.current = { onJob, onPublished };
 
@@ -285,6 +286,8 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished }: 
       if (measurement !== "recorded") {
         throw new Error(measurement === "not_requested" ? "这次准备未选择 MP4 截取测量。" : "这份回执的截取测量状态未知，请在设置核对。");
       }
+      await checkSourceClipCutSource(taskId, baseVersionId, target.assetId, signal);
+      signal.throwIfAborted();
       setVerifiedId(receipt.id);
     });
   }
@@ -364,6 +367,8 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished }: 
       const device = await getDeviceResourceStatus(signal);
       signal.throwIfAborted();
       if (device.actor_scope !== actorScope) throw new Error("当前设备或成员已变化，请关闭后重新打开截取。");
+      await checkSourceClipCutSource(taskId, original.input.base_version_id, original.input.asset_id, signal);
+      signal.throwIfAborted();
       await submit(original, actorScope, signal, true);
     });
   }
@@ -433,9 +438,18 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished }: 
       <label>截取准备回执编号<input value={receiptInput} required autoComplete="off" spellCheck={false} disabled={busy}
         aria-describedby={warningId} onChange={event => { setReceiptInput(event.target.value); setVerifiedId(null); }} /></label>
       <p id={warningId}>从<Link href="/settings?section=runtime">设置 → 高级诊断 → 基础媒体准备</Link>复制编号。</p>
+      {sourceProbeRequested ? <p role="status">已请求原片检测。等待设备完成后，请重新核对回执。</p> : null}
       {boundReceipt ? <p role="status">已核对这份准备回执。提交时会复查素材、工具和额度。</p> : null}
       {!current ? <p role="status">作品版本已变化，请关闭后重新选择镜头。</p> : null}
       <div className={styles.actions}>
+        <Button type="button" variant="outline" disabled={busy || !scope || !current} onClick={() => {
+          void run(async (_, signal) => {
+            const receipt = await prepareSourceClipCutSource(taskId, baseVersionId, target.assetId, signal);
+            signal.throwIfAborted();
+            if (!receipt.request_id) throw new Error("未收到原片检测请求回执。");
+            setSourceProbeRequested(true);
+          });
+        }}>检测截取素材</Button>
         <Button type="button" variant="outline" disabled={busy || !scope || !current} onClick={checkPreparation}>核对回执</Button>
         <Button type="submit" disabled={!scope || busy || !current || !boundReceipt || !inRange}>{busy && boundReceipt ? "正在提交…" : "截取并保存"}</Button>
       </div>

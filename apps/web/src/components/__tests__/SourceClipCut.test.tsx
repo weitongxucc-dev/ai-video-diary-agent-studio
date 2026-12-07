@@ -2,11 +2,14 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, expect, it, vi } from "vitest";
 
 import { taskMediaJobMatchesContext, type SourceClipCutInput } from "@/lib/api/task-media";
-import type { TaskMediaJob } from "@/lib/types";
+import type { CreationTask, TaskMediaJob } from "@/lib/types";
+import { MediaVisibility } from "../ui/media-visibility";
+import { JobProgressPanel, RecoveredMediaResult } from "../creation-task/TaskJobProgress";
 import { SourceClipCut, type SourceClipCutTarget } from "../creation-task/SourceClipCut";
 
 const preparationPath = "/api/device/resource-preparations";
 const mediaPath = "/api/creation-tasks/work/media-jobs";
+const sourcePath = "/api/creation-tasks/work/media-cut-source?";
 const jobPath = `${mediaPath}/cut-job`;
 const preparationId = "a".repeat(32);
 const actorScope = "b".repeat(64);
@@ -21,7 +24,7 @@ const version = { id: "published", sequence: 13 };
 const recorded = { id: preparationId, plan_id: "old-plan", state: "done", wait_reason: null, mp4_cut_measurement: "recorded" };
 const json = (value: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(value), { status }));
 
-function mockRequests(media: (path: string, init?: RequestInit) => Promise<Response>, receipt = () => json(recorded)) {
+function mockRequests(media: (path: string, init?: RequestInit) => Promise<Response>, receipt = () => json(recorded), source: (init?: RequestInit) => Promise<Response> = () => json({ ready: true })) {
   const fetchMock = vi.fn((path: string, init?: RequestInit) => {
     if (path === preparationPath) return json({ actor_scope: actorScope, cpu_preparation_supported: true,
       preparation_configured: true, profile_status: "available", media_execution_ready: false,
@@ -30,6 +33,7 @@ function mockRequests(media: (path: string, init?: RequestInit) => Promise<Respo
       expect(init?.headers).toMatchObject({ "X-Device-Preparation-Scope": actorScope });
       return receipt();
     }
+    if (path.startsWith(sourcePath)) return source(init);
     return media(path, init);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -64,6 +68,81 @@ it.each([
   expect(await screen.findByRole("alert")).toHaveTextContent(message);
   expect(screen.getByRole("button", { name: "截取并保存" })).toBeDisabled();
   expect(media).not.toHaveBeenCalled();
+});
+
+it("explains missing source probe evidence before any media submission", async () => {
+  const media = vi.fn();
+  const requests = mockRequests(media, undefined, () => json({ detail: "当前素材缺少有效的设备探测记录。" }, 409));
+  renderCut();
+  await verifyPreparation();
+  expect(await screen.findByRole("alert")).toHaveTextContent("当前素材缺少有效的设备探测记录");
+  expect(requests).toHaveBeenCalledWith(
+    `${sourcePath}base_version_id=base&asset_id=source-asset`, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+  expect(screen.getByRole("button", { name: "截取并保存" })).toBeDisabled();
+  expect(media).not.toHaveBeenCalled();
+});
+
+it("lets the member request source detection without starting a cut", async () => {
+  const media = vi.fn();
+  const source = vi.fn(() => json({ request_id: "original-device-request" }, 202));
+  mockRequests(media, undefined, source);
+  renderCut();
+  const detect = screen.getByRole("button", { name: "检测截取素材" });
+  await waitFor(() => expect(detect).toBeEnabled());
+  fireEvent.click(detect);
+  expect(await screen.findByText(/已请求原片检测/)).toBeVisible();
+  expect(source).toHaveBeenCalledWith(expect.objectContaining({ method: "POST" }));
+  expect(screen.getByRole("button", { name: "截取并保存" })).toBeDisabled();
+  expect(media).not.toHaveBeenCalled();
+});
+
+it("plays the original cut from recovered media without requiring a saved dialog attempt", async () => {
+  const output = {
+    media_job_id: "inner-cut", request_id: "original-request", base_version_id: "base",
+    timeline_version_id: "published", output_refs: ["artifact:mp4"], log_path: null,
+    output_urls: [`${jobPath}/outputs/1`],
+  };
+  const fetchMedia = vi.fn(() => Promise.resolve(new Response("mp4", { headers: { "Content-Type": "video/mp4" } })));
+  vi.stubGlobal("fetch", fetchMedia);
+  vi.stubGlobal("URL", Object.assign(class extends URL {}, {
+    createObjectURL: () => "blob:recovered-cut", revokeObjectURL: vi.fn(),
+  }));
+  const job: TaskMediaJob = { ...audioCutJob, status: "succeeded", result: output };
+  const panel = render(<RecoveredMediaResult taskId="work" graphicEditor={null} job={job} result={output} />);
+  expect(fetchMedia).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "打开截取文件" }));
+  expect(await screen.findByLabelText("已保存的截取片段")).toHaveAttribute("src", "blob:recovered-cut");
+  expect(fetchMedia).toHaveBeenCalledWith(`${jobPath}/outputs/1`, expect.objectContaining({ cache: "no-store" }));
+
+  panel.rerender(<RecoveredMediaResult taskId="other" graphicEditor={null} job={job} result={output} />);
+  expect(screen.queryByRole("button", { name: "打开截取文件" })).not.toBeInTheDocument();
+});
+
+it("plays recovered media in the open details dialog when its source pane is hidden", async () => {
+  const output = {
+    media_job_id: "inner-cut", request_id: "original-request", base_version_id: "base",
+    timeline_version_id: "published", output_refs: ["artifact:mp4"], log_path: null,
+    output_urls: [`${jobPath}/outputs/1`],
+  };
+  const job: TaskMediaJob = { ...audioCutJob, status: "succeeded", result: output };
+  const task = { id: "work", current_timeline_version_id: "published", timeline_sequence: 13,
+    updated_at: "2026-12-07T00:00:00Z" } as CreationTask;
+  vi.stubGlobal("fetch", vi.fn((path: string) => path.endsWith("/outputs/1")
+    ? Promise.resolve(new Response("mp4", { headers: { "Content-Type": "video/mp4" } }))
+    : json({ task_id: "work", items: [], next_cursor: null, current: null })));
+  vi.stubGlobal("URL", Object.assign(class extends URL {}, {
+    createObjectURL: () => "blob:visible-recovered-cut", revokeObjectURL: vi.fn(),
+  }));
+
+  render(<MediaVisibility visible={false}>
+    <JobProgressPanel task={task} taskId="work" refreshToken="saved"
+      pendingEditJobId={null} onEditSettled={vi.fn()} showLiveStatus={false}
+      graphicEditor={null} mediaJob={null} onCancelMedia={vi.fn()}
+      selectedRefs={[]} restoreBusy={false} onRestoreMedia={vi.fn()} recoveredMedia={{ job, result: output }} />
+  </MediaVisibility>);
+  fireEvent.click(screen.getByRole("button", { name: "运行详情" }));
+  fireEvent.click(await screen.findByRole("button", { name: "打开截取文件" }));
+  expect(await screen.findByLabelText("已保存的截取片段")).toHaveAttribute("src", "blob:visible-recovered-cut");
 });
 
 it("reconciles a lost cut receipt with the same request, then reopens the published output by GET", async () => {

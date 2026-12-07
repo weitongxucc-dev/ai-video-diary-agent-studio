@@ -42,8 +42,8 @@ def test_submission_builds_controlled_plan():
                            current_timeline_version_id="timeline-1")
 
     class Repo:
-        task_records = SimpleNamespace(get_creation_task=lambda *_: task)
-        timeline_records = SimpleNamespace(get_timeline_version=lambda *_: timeline)
+        task_records = SimpleNamespace(get_creation_task=lambda *_, **__: task)
+        timeline_records = SimpleNamespace(get_timeline_version=lambda *_, **__: timeline)
         def get_asset(self, *_, **kwargs):
             return asset
         def workspace_media_reference_for_asset(self, *_):
@@ -87,8 +87,8 @@ def test_direct_source_media_submission_issues_task_scope_before_bound_asset_che
                            current_timeline_version_id="timeline-1")
 
     class Repo:
-        task_records = SimpleNamespace(get_creation_task=lambda *_: task)
-        timeline_records = SimpleNamespace(get_timeline_version=lambda *_: timeline)
+        task_records = SimpleNamespace(get_creation_task=lambda *_, **__: task)
+        timeline_records = SimpleNamespace(get_timeline_version=lambda *_, **__: timeline)
         def get_asset(self, *_, **kwargs):
             return asset
         def workspace_media_reference_for_asset(self, *_):
@@ -205,6 +205,85 @@ def test_formal_post_route_returns_receipt_and_domain_error():
     assert response.status_code == 202 and response.json() == {"job_id": "job-1"}
     rejected = client.post("/api/creation-tasks/task/media-jobs", json={**_command(), "source_path": "/tmp/x.mp4"})
     assert rejected.status_code == 422 and "未支持" in rejected.json()["detail"]
+
+
+def test_cut_source_read_is_read_only_and_explicit_post_requests_a_probe(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from app.creation.contracts import TimelineVersion
+    from test_task_media_grants import case
+
+    repo, actor, _, _, _, _ = case(tmp_path)
+    repo.timeline_records.create_timeline_version(TimelineVersion(
+        "timeline-1", "local", "task", None, 1,
+        {"montage": {"clips": [{"asset_id": "asset-1"}]}}, None))
+    owner = actor.member_id
+    monkeypatch.setattr(repo, "get_asset", lambda *_, **kwargs: SimpleNamespace(
+        analysis_status="ready", size_bytes=123, visibility="shared", owner_user_id=owner))
+    monkeypatch.setattr(repo, "workspace_media_reference_for_asset", lambda *_, **kwargs: "workspace://source.mp4")
+    source = tmp_path / "source.mp4"
+    monkeypatch.setattr(repo, "resolve_clip_media_reference", lambda *_, **kwargs: source)
+    with repo.connection_factory() as conn:
+        conn.execute(
+            "INSERT INTO material_ingestion_files "
+            "(workspace_id,file_path,size_bytes,mtime_ns,ctime_ns,inode,observed_at,state,attempted_digest) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            ("local", str(source), 123, 0, 0, 0, 0, "ready", "a" * 64),
+        )
+
+    enqueue_probe = Mock(return_value="original-device-request")
+    runtime = SimpleNamespace(wake=Mock(), registrations={"material_asset": SimpleNamespace(
+        executor=SimpleNamespace(request_completed_source_probe=enqueue_probe))})
+    app = FastAPI()
+    app.include_router(build_task_media_router(
+        workspace_for=lambda: lambda _: "local", actor_for=lambda: lambda *_: actor,
+        task_for=lambda: repo.task_records.get_creation_task, repository_for=lambda: repo,
+        list_for=None, read_for=None, read_components_for=None, runtime_for=lambda: lambda: runtime,
+        receipt_for=None, observations_for=None,
+        route_names=("check_task_media_cut_source", "prepare_task_media_cut_source"),
+    ))
+    client = TestClient(app)
+    url = "/api/creation-tasks/task/media-cut-source"
+    params = {"base_version_id": "timeline-1", "asset_id": "asset-1"}
+    rejected = client.get(url, params=params)
+    assert rejected.status_code == 409 and "设备探测记录" in rejected.json()["detail"]
+    assert client.get(url, params={**params, "asset_id": "unbound"}).status_code == 403
+    assert client.get(url, params={**params, "base_version_id": "stale"}).status_code == 409
+    enqueue_probe.assert_not_called()
+    assert client.post(url, params={**params, "asset_id": "unbound"}).status_code == 403
+    assert client.post(url, params={**params, "base_version_id": "stale"}).status_code == 409
+    enqueue_probe.assert_not_called()
+    prepared = client.post(url, params=params)
+    assert prepared.status_code == 202 and prepared.json() == {"request_id": "original-device-request"}
+    enqueue_probe.assert_called_once()
+    runtime.wake.assert_called_once()
+
+    def revoke_ownership_before_write(_asset, read_current):
+        nonlocal owner
+        owner = "different-member"
+        with repo.connection_factory() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            read_current(conn)
+        pytest.fail("changed owner must be rejected before enqueue")
+
+    enqueue_probe.side_effect = revoke_ownership_before_write
+    assert client.post(url, params=params).status_code == 403
+
+    owner = actor.member_id
+
+    def advance_timeline_before_write(_asset, read_current):
+        repo.timeline_records.create_timeline_version(TimelineVersion(
+            "timeline-2", "local", "task", "timeline-1", 2,
+            {"montage": {"clips": [{"asset_id": "asset-1"}]}}, None))
+        with repo.connection_factory() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            read_current(conn)
+        pytest.fail("changed timeline must be rejected before enqueue")
+
+    enqueue_probe.side_effect = advance_timeline_before_write
+    assert client.post(url, params=params).status_code == 409
+    runtime.wake.assert_called_once()
+    assert repo.job_records.list_job_runs("local", "task") == []
 
 
 def test_public_media_output_receipt_reads_inner_timeline_and_artifact_facts():
