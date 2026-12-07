@@ -1980,19 +1980,14 @@ def test_creation_task_renderer_writes_task_scoped_mp4_and_srt(tmp_path, subtitl
         check=True,
         capture_output=True,
     )
-    subprocess.run(
-        [
-            "ffmpeg",
-            "-y",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=440:duration=1.2",
-            str(audio_path),
-        ],
-        check=True,
-        capture_output=True,
-    )
+    short_voice = tmp_path / "short-voice.wav"
+    long_voice = tmp_path / "long-voice.wav"
+    for path, duration in ((short_voice, 0.6), (audio_path, 1.2), (long_voice, 2.0)):
+        subprocess.run(
+            ["ffmpeg", "-y", "-f", "lavfi", "-i", f"sine=frequency=440:duration={duration}", str(path)],
+            check=True,
+            capture_output=True,
+        )
     plan = CreationTaskMontagePlan(
         id="task_montage_real",
         workspace_id="workspace_a",
@@ -2022,11 +2017,9 @@ def test_creation_task_renderer_writes_task_scoped_mp4_and_srt(tmp_path, subtitl
     )
 
     renderer = MontageRenderer(tmp_path / "legacy-output")
-    for mismatched_duration in (0.6, 2.0):
-        mismatched = replace(plan, duration_seconds=mismatched_duration,
-            cues=[replace(cue, duration_seconds=mismatched_duration) for cue in plan.cues])
+    for mismatched_audio in (short_voice, long_voice):
         with pytest.raises(ValueError, match="配音与剪辑时长不一致"):
-            renderer.render(mismatched, audio_path, job_staging_path=tmp_path / "rejected")
+            renderer.render(plan, mismatched_audio, job_staging_path=tmp_path / "rejected")
         assert not (tmp_path / "rejected" / "preview.mp4").exists()
     if bilingual:
         # Explicit artificial translation fixture: exercises the production track-to-render
