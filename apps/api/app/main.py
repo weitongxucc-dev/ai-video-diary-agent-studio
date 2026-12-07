@@ -572,7 +572,7 @@ def _current_database_owners() -> DatabaseOwners:
 
 def _initialize_runtime_dependencies() -> ModelInstaller:
     initial_settings = Settings.from_env()
-    validate_storage_configuration(initial_settings)
+    validate_storage_configuration(initial_settings, allow_read_only_video_inbox=True)
     configure_process_temporary_directory(initial_settings)
     _publish_runtime_dependencies(prepare_runtime_dependencies(initial_settings))
     return ModelInstaller(model_catalog, on_complete=lambda: _reload_runtime_dependencies())
