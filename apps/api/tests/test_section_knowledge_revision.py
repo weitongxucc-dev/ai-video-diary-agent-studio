@@ -23,7 +23,8 @@ from app.source_types import KnowledgeItem
 from test_creation_execution import _segment_units_case
 
 
-def test_fixed_manual_page_candidates_require_trusted_desktop_to_adopt(tmp_path, monkeypatch):
+@pytest.mark.parametrize("after_save", ["exclude_source", "undo"])
+def test_fixed_manual_page_candidates_require_trusted_desktop_to_adopt(tmp_path, monkeypatch, after_save):
     def forbidden(*_args, **_kwargs):
         pytest.fail("This revision test may not start a model, FFmpeg or a device process")
 
@@ -76,7 +77,7 @@ def test_fixed_manual_page_candidates_require_trusted_desktop_to_adopt(tmp_path,
     api.routes.extend(route for route in main.app.routes if route.name in {
         'creation_task_input_understanding', 'creation_task_narration_semantic_review', 'revise_creation_task_segment',
         'creation_task_segment_request', 'creation_task_segment_video', 'assistant_knowledge_reference',
-        'get_section_candidate_confirmation', 'confirm_creation_task_edit'})
+        'get_section_candidate_confirmation', 'confirm_creation_task_edit', 'undo_creation_task_timeline'})
     client = TestClient(api, headers=session, client=('127.0.0.1', 58585))
     host = TestClient(api, client=('127.0.0.1', 58586))
     submit_creation_stage(case.execution, case.scheduler, case.job, actor)
@@ -337,11 +338,20 @@ def test_fixed_manual_page_candidates_require_trusted_desktop_to_adopt(tmp_path,
         expired = submit(pending, pending_review, 'candidate')
         assert expired.status_code == 409
         assert repo.job_records.list_job_runs('local', task_id) == jobs
-        repo.update_asset_use_state('local', 'section_video', 'excluded')
-        assert client.get(summary_url).status_code == 403
-        assert host.post(edit_url + '/confirm', headers=control, json=body).status_code == 403
-        assert len(repo.edit_records.list_edit_operations('local', task_id)) == 1
-        assert repo.task_records.get_creation_task('local', task_id).current_timeline_version_id == version.id
+        if after_save == "exclude_source":
+            repo.update_asset_use_state('local', 'section_video', 'excluded')
+            assert client.get(summary_url).status_code == 403
+            assert host.post(edit_url + '/confirm', headers=control, json=body).status_code == 403
+            assert len(repo.edit_records.list_edit_operations('local', task_id)) == 1
+            assert repo.task_records.get_creation_task('local', task_id).current_timeline_version_id == version.id
+            return
+
+        undone = client.post(task_root + '/timeline/undo', json={
+            'request_id': str(uuid4()), 'target_operation_id': operation.id,
+            'expected_timeline_version_id': version.id, 'expected_timeline_sequence': version.sequence})
+        assert undone.status_code == 200, undone.text
+        assert case.segments.context('local', task_id, 'section_1', actor)['text'] == original_section['text']
+        assert case.segments.context('local', task_id, 'section_2', actor)['text'] == original_other['text']
     finally:
         host.close()
         client.close()
