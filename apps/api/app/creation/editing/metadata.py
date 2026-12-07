@@ -16,7 +16,12 @@ from app.creation.editing.clips import apply_clip_patch, ClipPreviewConflict
 from app.creation.editing.subtitles import apply_subtitle_display
 
 
-PICTURE_METADATA_OPERATIONS = frozenset({'EditGraphicOverlay', 'SetClipTransition', 'AdjustVisualEffects'})
+from pydantic import TypeAdapter
+from app.video_tracks import VideoTrackEdit, edit_video_track
+
+_video_track_edit = TypeAdapter(VideoTrackEdit)
+
+PICTURE_METADATA_OPERATIONS = frozenset({'EditVideoTrack', 'EditGraphicOverlay', 'SetClipTransition', 'AdjustVisualEffects'})
 
 
 def check_command(task, command: EditCommand):
@@ -40,6 +45,8 @@ def apply_picture_metadata(task, plan, command, *, validate_graphic_sources):
     check_command(task, command)
     if plan.status == 'rendering':
         raise EditConflict("正在渲染，请完成后修改")
+    if command.operation_type == 'EditVideoTrack':
+        return edit_video_track(plan, _video_track_edit.validate_python(command.values['video_track_edit']))
     if command.operation_type == 'AdjustVisualEffects':
         return apply_visual_effects(plan, command.values)
     if command.operation_type == 'SetClipTransition':
@@ -61,7 +68,18 @@ def prepare_picture_command(task, plan, command, *, validate_graphic_sources):
     check_command(task, command)
     if plan.status == 'rendering':
         raise EditConflict("正在渲染，请完成后修改")
-    if command.operation_type == 'EditGraphicOverlay':
+    if command.operation_type == 'EditVideoTrack':
+        edit = _video_track_edit.validate_python(command.values['video_track_edit'])
+        edited = edit_video_track(plan, edit)
+        payload = {'base_version_id': command.base_version_id, 'video_track_edit': edit.model_dump()}
+        refs = [f'video_track:{edit.track_id}']
+        if hasattr(edit, 'clip_id'):
+            refs.append(f'clip:{edit.clip_id}')
+        if hasattr(edit, 'audio_clip_id'):
+            refs.append(f'audio:{edit.audio_clip_id}')
+        summary = {'visibility':'修改视频轨可见性', 'lock':'修改视频轨锁定状态', 'reorder':'调整视频轨叠放顺序',
+                   'move':'移动时间线镜头', 'link':'关联音画片段', 'unlink':'解除音画关联'}[edit.action]
+    elif command.operation_type == 'EditGraphicOverlay':
         values = command.values
         edited = graphic_overlay_candidate(plan, action=values['overlay_action'],
             value=values.get('graphic_overlay'), identity=values.get('overlay_id'))

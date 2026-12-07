@@ -1980,19 +1980,14 @@ def test_creation_task_renderer_writes_task_scoped_mp4_and_srt(tmp_path, subtitl
         check=True,
         capture_output=True,
     )
-    subprocess.run(
-        [
-            "ffmpeg",
-            "-y",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=440:duration=1.2",
-            str(audio_path),
-        ],
-        check=True,
-        capture_output=True,
-    )
+    short_voice = tmp_path / "short-voice.wav"
+    long_voice = tmp_path / "long-voice.wav"
+    for path, duration in ((short_voice, 0.6), (audio_path, 1.2), (long_voice, 2.0)):
+        subprocess.run(
+            ["ffmpeg", "-y", "-f", "lavfi", "-i", f"sine=frequency=440:duration={duration}", str(path)],
+            check=True,
+            capture_output=True,
+        )
     plan = CreationTaskMontagePlan(
         id="task_montage_real",
         workspace_id="workspace_a",
@@ -2022,11 +2017,9 @@ def test_creation_task_renderer_writes_task_scoped_mp4_and_srt(tmp_path, subtitl
     )
 
     renderer = MontageRenderer(tmp_path / "legacy-output")
-    for mismatched_duration in (0.6, 2.0):
-        mismatched = replace(plan, duration_seconds=mismatched_duration,
-            cues=[replace(cue, duration_seconds=mismatched_duration) for cue in plan.cues])
+    for mismatched_audio in (short_voice, long_voice):
         with pytest.raises(ValueError, match="配音与剪辑时长不一致"):
-            renderer.render(mismatched, audio_path, job_staging_path=tmp_path / "rejected")
+            renderer.render(plan, mismatched_audio, job_staging_path=tmp_path / "rejected")
         assert not (tmp_path / "rejected" / "preview.mp4").exists()
     if bilingual:
         # Explicit artificial translation fixture: exercises the production track-to-render
@@ -4365,6 +4358,130 @@ def test_overwrite_clip_at_playhead_replaces_explicit_interval_and_undoes(person
     assert state.client.get(base).json()["montage"]["clips"] == before["montage"]["clips"]
 
 
+def test_video_tracks_share_audio_version_and_restore(person_render_edit_state):
+    from uuid import uuid4
+    state = person_render_edit_state
+    base = f"/api/creation-tasks/{state.task.id}"
+    assert state.client.post(base + "/timeline/initialize").status_code == 200
+
+    def workspace():
+        return state.client.get(base).json()
+
+    def edit(body, expected=None, status=200):
+        version = expected or workspace()["task"]
+        response = state.client.post(base + "/edits/exact", json={
+            **body, "request_id": str(uuid4()), "expected_timeline_version_id": version["current_timeline_version_id"],
+            "expected_timeline_sequence": version["timeline_sequence"]})
+        assert response.status_code == status, response.text
+        return response.json()
+
+    def track(action, track_id="v2", status=200, **values):
+        return edit({"operation_type": "EditVideoTrack", "video_track_edit": {"action": action, "track_id": track_id, **values}},
+                    status=status)
+
+    initial = workspace()["montage"]
+    assert [t["id"] for t in initial["video_tracks"]] == ["v1", "v2"]
+    clip = initial["clips"][0]
+    clip_id = clip["id"]
+    sound = initial["audio_timeline"]["tracks"][0]["clips"][0]["id"]
+    edit({"operation_type": "EditAudioTimeline", "audio_edit": {
+        "action": "split", "target_id": sound, "values": {"at_ms": 1000}}})
+    sound = workspace()["montage"]["audio_timeline"]["tracks"][0]["clips"][0]["id"]
+
+    def positions(montage):
+        shot = next(c for c in montage["clips"] if c["id"] == clip_id)
+        audio = next(c for lane in montage["audio_timeline"]["tracks"] for c in lane["clips"] if c["id"] == sound)
+        return shot["video_track_id"], shot["timeline_start_seconds"], audio["timeline_start_ms"], shot["linked_audio_clip_ids"]
+
+    track("link", "v1", clip_id=clip_id, audio_clip_id=sound)
+    track("move", "v1", clip_id=clip_id, destination_track_id="v2", timeline_start_ms=500)
+    linked = workspace()["montage"]
+    assert positions(linked) == ("v2", 0.5, 500, [sound])
+    track("visibility", visible=False)
+    hidden = workspace()["montage"]
+    assert not hidden["video_tracks"][1]["visible"] and positions(hidden) == positions(linked)
+    track("lock", locked=True)
+    locked = workspace()["task"]
+    track("move", clip_id=clip_id, destination_track_id="v2", timeline_start_ms=750, status=409)
+    edit({"operation_type": "ChangeCrop", "clip_id": clip_id, "fit_mode": "fit", "crop_x": .25, "crop_y": .25}, status=409)
+    assert workspace()["task"]["current_timeline_version_id"] == locked["current_timeline_version_id"]
+    track("lock", locked=False)
+    track("unlink", clip_id=clip_id, audio_clip_id=sound)
+    track("move", clip_id=clip_id, destination_track_id="v2", timeline_start_ms=750)
+    unlinked = workspace()
+    assert positions(unlinked["montage"]) == ("v2", .75, 500, [])
+    edit({"operation_type": "EditVideoTrack", "video_track_edit": {"action": "visibility", "track_id": "v2", "visible": True}},
+         expected=locked, status=409)
+    track("link", "v1", clip_id=clip_id, audio_clip_id=sound, status=409)
+    # The CLI uses the shared preview/confirm endpoints rather than the direct-save route.
+    order = {"operation_type": "EditVideoTrack", "video_track_edit": {"action": "reorder", "track_id": "v2", "position": 0}}
+    preview = state.client.post(base + "/edits/exact/preview", json={
+        **order, "request_id": str(uuid4()), "expected_timeline_version_id": unlinked["task"]["current_timeline_version_id"],
+        "expected_timeline_sequence": unlinked["task"]["timeline_sequence"]})
+    assert preview.status_code == 200, preview.text
+    proposal_id = preview.json()["proposal"]["id"]
+    applied = state.client.post(base + f"/edits/{proposal_id}/confirm")
+    assert applied.status_code == 200, applied.text
+    assert [t["id"] for t in workspace()["montage"]["video_tracks"]] == ["v2", "v1"]
+    for action in ("undo", "undo"):
+        response = state.client.post(base + "/timeline/" + action, json={"request_id": str(uuid4())})
+        assert response.status_code == 200, response.text
+    restored = workspace()
+    assert positions(restored["montage"]) == ("v2", .5, 500, [])
+    reopened = ProductionRepository(state.production.database_path, state.production.video_library_path)
+    reopened_task = reopened.task_records.get_creation_task(state.workspace_id, state.task.id)
+    snapshot = reopened.timeline_records.get_timeline_version(state.workspace_id, reopened_task.current_timeline_version_id).snapshot
+    assert positions(snapshot["montage"]) == positions(restored["montage"])
+
+
+def test_playhead_candidates_include_shorter_approved_segments(person_render_edit_state):
+    state = person_render_edit_state
+    asset = state.production.get_asset(state.workspace_id, "asset_1")
+    segment = asset.segments[0]
+    shortened = replace(segment, end_seconds=segment.start_seconds + 0.5)
+    state.production._save_asset(replace(asset, segments=[shortened, *asset.segments[1:]]))
+    path = f"/api/creation-tasks/{state.task.id}/montage/clips/{state.montage.clips[0].id}/candidates"
+    for at_playhead in (False, True):
+        response = state.client.get(path, params={"at_playhead": at_playhead})
+        assert response.status_code == 200, response.text
+        assert any((item["asset_id"], item["segment_id"]) == (asset.id, segment.id)
+                   for item in response.json()) is at_playhead
+
+
+@pytest.mark.parametrize("operation", ["InsertClipAtPlayhead", "OverwriteClipAtPlayhead"])
+def test_playhead_save_uses_displayed_version_and_replays_request(person_render_edit_state, operation):
+    state = person_render_edit_state
+    base = f"/api/creation-tasks/{state.task.id}"
+    assert state.client.post(base + "/timeline/initialize").status_code == 200
+    before = state.client.get(base).json()["task"]
+    request = {
+        "operation_type": operation, "request_id": "f3d090c9-fd5c-4f56-bbc5-30ba5ade391a",
+        "expected_timeline_version_id": before["current_timeline_version_id"],
+        "expected_timeline_sequence": before["timeline_sequence"],
+        "asset_id": "asset_1", "segment_id": "segment_1",
+        "source_start_seconds": 10.125, "source_end_seconds": 11.25, "playhead_seconds": 2,
+    }
+    if operation == "OverwriteClipAtPlayhead":
+        request["overwrite_end_seconds"] = 3
+    capabilities = state.client.get(base + "/assistant/edit-capabilities").json()
+    declared = next(item for item in capabilities["direct_apply"]["operations"] if item["operation_type"] == operation)
+    assert set(declared["required_fields"]) == set(request) - {
+        "operation_type", "request_id", "expected_timeline_version_id", "expected_timeline_sequence"}
+    saved = state.client.post(base + "/edits/exact", json=request)
+    assert saved.status_code == 200, saved.text
+    version = saved.json()["operation"]["result_version_id"]
+    clips = state.client.get(base).json()["montage"]["clips"]
+    assert any((clip["source_start_seconds"], clip["source_end_seconds"], clip["timeline_start_seconds"])
+               == (10.125, 11.25, 2) for clip in clips)
+    replay = state.client.post(base + "/edits/exact", json=request)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["operation"]["result_version_id"] == version
+    stale = state.client.post(base + "/edits/exact", json={**request, "request_id": "ff151afe-2379-4f48-8ea0-757f3815ff0a"})
+    assert stale.status_code == 409, stale.text
+    assert stale.json()["detail"]["submission_effect"] == "not_applied"
+    assert state.client.get(base).json()["task"]["current_timeline_version_id"] == version
+
+
 def test_playhead_edits_reject_invalid_target_and_source_interval(person_render_edit_state):
     state = person_render_edit_state
     base = f"/api/creation-tasks/{state.task.id}"
@@ -5968,7 +6085,8 @@ def test_crop_dialogue_reuses_the_exact_chain_with_preview_confirm_undo_lock_and
     assert runtime.stop(1)
 
 
-def test_v3_exact_draft_persists_and_restores_only_registered_output(person_render_edit_state, monkeypatch, tmp_path):
+@pytest.mark.parametrize("legacy_tracks", [False, True])
+def test_v3_exact_draft_persists_and_restores_only_registered_output(person_render_edit_state, monkeypatch, tmp_path, legacy_tracks):
     from app.creation.contracts import ArtifactRecord, JobRun, TimelineVersion, TransformRun
     from app.creation.render_stage_use_case import render_input_refs, render_input_payload as render_payload, render_input_digest_for
     state = person_render_edit_state
@@ -5982,6 +6100,14 @@ def test_v3_exact_draft_persists_and_restores_only_registered_output(person_rend
     assert input_edit.status_code == 200, input_edit.text
     input_task = state.production.task_records.get_creation_task(state.workspace_id, state.task.id)
     input_version = state.production.timeline_records.get_timeline_version(state.workspace_id, input_task.current_timeline_version_id)
+    if legacy_tracks:
+        montage = {key: value for key, value in input_version.snapshot["montage"].items() if key != "video_tracks"}
+        montage["clips"] = [{key: value for key, value in clip.items()
+                            if key not in {"video_track_id", "linked_audio_clip_ids"}} for clip in montage["clips"]]
+        input_version = state.production.timeline_records.create_timeline_version(replace(input_version,
+            id="timeline_before_video_tracks", parent_version_id=input_version.id,
+            sequence=input_version.sequence + 1, created_by_operation_id=None,
+            snapshot={**input_version.snapshot, "montage": montage}))
     input_plan = creation_task_montage_plan_from_payload(input_version.snapshot["montage"])
     input_refs = render_input_refs(input_task, input_plan)
     input_subtitle_tracks = main_module._current_subtitle_tracks(
@@ -6001,6 +6127,10 @@ def test_v3_exact_draft_persists_and_restores_only_registered_output(person_rend
         timeline_version_id=input_version.id,
         bind_timeline_version=True,
     )
+    if legacy_tracks:
+        del render_input_payload["video_tracks"]
+        for clip in render_input_payload["clips"]:
+            del clip["video_track_id"], clip["linked_audio_clip_ids"]
     render_input_digest = render_input_digest_for(render_input_payload)
     # Synthetic registered bytes prove version/hash behavior, not rendered media.
     source = tmp_path / "synthetic-output.bin"

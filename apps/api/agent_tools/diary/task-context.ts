@@ -1,4 +1,4 @@
-import { clipFacts, subtitleFacts, narrationFacts, executionFacts, audioFacts, narrationSummary, taskObjectBinding, overlayFacts } from '../task_facts.ts';
+import { videoTrackFacts, clipFacts, subtitleFacts, narrationFacts, executionFacts, audioFacts, narrationSummary, taskObjectBinding, overlayFacts } from '../task_facts.ts';
 import type {BusinessRequest} from './contracts.ts';
 
 export function createTaskContext({request, taskId, stage, selectedRefs, playheadMs, verifyTaskVersion, initialTaskRead, initialScriptDraftUpdatedAt}: {
@@ -122,6 +122,7 @@ export function createTaskContext({request, taskId, stage, selectedRefs, playhea
       subtitle_tracks: subtitleTracks,
       narration_segments: narrationSegments,
       narration: narrationSummary(task),
+      video_tracks: videoTrackFacts(task),
       audio_tracks: audioFacts(task),
       audio_track_count: audioTracks.length,
       audio_tracks_truncated: audioTracks.length > 8,
@@ -129,7 +130,8 @@ export function createTaskContext({request, taskId, stage, selectedRefs, playhea
       graphic_overlay_count: overlays.length, graphic_overlays_truncated: overlays.length > 8,
       object_catalog: {binding, read_tool: "read_task_object", page_limit: 24,
         collections: [
-          {kind: "clips", total_count: allClips.length},
+          {kind: "video_tracks", total_count: (task.montage?.video_tracks || []).length},
+          {kind: "clips", total_count: allClips.length, parent_field: "video_track_id"},
           {kind: "subtitle_tracks", total_count: allTracks.length},
           {kind: "subtitle_cues", total_count: allTracks.reduce((n: number, track: any) => n + (track.cues || []).length, 0), parent_field: "subtitle_track_id"},
           {kind: "narration_segments", total_count: allNarration.length},

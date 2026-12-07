@@ -35,6 +35,7 @@ export type HomeCommandComposerProps = {
     materialUsage?: MaterialUsageContext;
     onReplaceClipFromMaterial?: (source: { assetId: string; segmentId: string; startSeconds: number; clipId: string; versionId: string }) => Promise<boolean>;
     timelinePresent?: boolean;
+    editConfirmationBlocked?: string;
     selectedObjectRefs: string[];
     getPlayheadMs: () => number | null;
     onTransferReply?: (turn: AssistantConversationTurn, replace: boolean) => void;
@@ -268,6 +269,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
           client_request_id: turn.clientRequestId,
           expected_draft_version: expectedDraftVersion,
           expected_reference_version: selectionState?.version,
+          ...(taskContext?.editConfirmationBlocked ? { protect_manual_timeline_draft: true } : {}),
           expected_timeline_version_id: task.current_timeline_version_id, expected_timeline_sequence: task.timeline_sequence,
           ...(profileReference ? {selected_profile_reference:{kind:profileReference.kind,profile_id:profileReference.profile_id,version:profileReference.version}} : {}),
           ...(knowledgeReference ? {selected_knowledge_reference:{knowledge_item_id:knowledgeReference.knowledge_item_id,version:knowledgeReference.version,...(knowledgeReference.locator ? {locator:knowledgeReference.locator} : {})}} : {}),
@@ -341,6 +343,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
   async function confirmTaskPreview() {
     const conversationId = assistant.conversation?.id;
     if (!task || !taskPreview || !conversationId || pending) return;
+    if (taskContext?.editConfirmationBlocked) { setError(taskContext.editConfirmationBlocked); return; }
     const revision = scopeRevision.current;
     setPending("confirm");
     setError(null);

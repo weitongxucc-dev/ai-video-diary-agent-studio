@@ -530,6 +530,12 @@ class TaskBusiness:
     def execute(self, operation, args, actor, task, goal, origin, sealed, guard):
         ws,task_id=task.workspace_id,task.id
         generation = is_script_generation(origin)
+        if origin.get('context', {}).get('protect_manual_timeline_draft') and (
+            operation == 'restore_timeline' or
+            operation == 'revise_narration_segment' and (args.get('payload') or {}).get('adoption_mode') == 'apply'
+        ):
+            raise TaskOperationRejected({'error': 'manual_timeline_draft_pending', 'submission_effect': 'not_submitted',
+                'reason': '当前作品有未提交的手动源区间，请先保留或完成草稿，再发送新的修改要求。'}, kind='conflict')
         if operation=='read_audio_resource_history':
             try:
                 return self.production.resource_governance.read_production_history(ws, task_id,

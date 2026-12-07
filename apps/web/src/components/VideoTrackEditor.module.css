@@ -1,0 +1,42 @@
+.header > button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: var(--space-1);
+  text-align: start;
+}
+.lane[data-visible="false"] > button {
+  color: var(--text-3);
+  border-style: dashed;
+}
+.controls {
+  position: sticky;
+  inset-inline-start: 0;
+  display: grid;
+  width: fit-content;
+  max-width: 100%;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  color: var(--text-2);
+  background: var(--surface-2);
+}
+.actions {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  flex-wrap: wrap;
+}
+.actions label {
+  display: grid;
+  gap: var(--space-1);
+}
+.actions input {
+  width: 10ch;
+  min-height: var(--control-height);
+  padding-inline: var(--space-2);
+  border: thin solid var(--border-1);
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
+  color: var(--text-1);
+  font: inherit;
+}

@@ -27,6 +27,7 @@ from app.creation.reference_picture_order import (
 )
 from app.creation.script_contracts import CreationTaskScriptSection
 from app.audio_timeline import AudioTimeline, FINITE_LOUDNESS_FILTER
+from app.video_tracks import VideoTrack, default_video_tracks
 from app.device_scheduler import DeviceScheduler, Grant
 from app.host_resource_probes import (
     HostCapacity,
@@ -39,9 +40,11 @@ from app.host_resource_probes import (
 )
 from app.canvas import AspectRatio, canvas_size
 from app.visual_effects import clip_video_filters
-from app.transitions import dissolve_frames, extend_dissolve_sources, join_picture_filters
+from app.transitions import dissolve_frames, join_picture_filters
 from app.graphic_overlays import validate_overlays, write_graphic_overlay
 from app.media.picture_layers import picture_window_layer_arguments
+from app.media.video_track_picture import (PictureSpan, black_picture_input, extend_visible_dissolve_sources,
+    picture_frame, track_picture_spans, trim_picture_frames, visible_transition_frames)
 from app.subtitle_schedule import subtitle_schedule, schedule_srt, narration_schedule
 from app.material_speech import speech_text_for_range
 from app.models import Episode, EpisodeStatus, ScriptPackage, utc_now
@@ -118,6 +121,8 @@ class MontageClip:
     fade_envelope_offset_frames: float = 0
     fade_envelope_duration_frames: float | None = None
     source_adoption_id: str | None = None
+    video_track_id: str = "v1"
+    linked_audio_clip_ids: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -160,6 +165,7 @@ class CreationTaskMontagePlan:
     message: str = ""
     graphic_overlays: list[dict] = field(default_factory=list)
     audio_timeline: AudioTimeline | None = None
+    video_tracks: list[VideoTrack] = field(default_factory=default_video_tracks)
     # 人物镜头排序把原本没有音轨的方案第一次按来源分成多段；该方案此前的整片 loudnorm 是对
     # 整条配音源做的，标记表示这次响度要落在混音里的整源上，而不是分段后再在母线上补一次。
     # 已经有自定义音轨的方案本来就是省略 loudnorm 的，不受此标记影响。
@@ -876,11 +882,12 @@ class MontageRenderer:
             raise ValueError("混剪计划仍有待确认镜头，不能渲染")
         if not plan.clips:
             raise ValueError("混剪计划没有镜头")
+        spans = track_picture_spans(plan)
         if grant is not None:
             try:
                 admit_creation_render(
                     source_duration_s=plan.duration_seconds,
-                    input_count=len(plan.clips),
+                    input_count=len(spans) if spans is not None else len(plan.clips),
                     cpu_threads=threads,
                     wall_clock_s=deadline_monotonic - time.monotonic(),
                 )
@@ -985,7 +992,8 @@ class MontageRenderer:
                     subtitle_overlays=graphic_paths
                     intervals=[(item.start_seconds,item.end_seconds) for item in graphics]
                 picture_sequence = None
-                if isinstance(plan, CreationTaskMontagePlan) and len(plan.clips) > 1 and not any(dissolve_frames(plan.clips)):
+                transition_lengths = visible_transition_frames(spans) if spans is not None else dissolve_frames(plan.clips)
+                if isinstance(plan, CreationTaskMontagePlan) and len(transition_lengths) > 1 and not any(transition_lengths):
                     picture_sequence = self._render_serial_picture_input(plan, Path(overlay_dir) / "pictures",
                         output_path, temporary_disk_bytes, scheduler=scheduler, grant=grant,
                         cancel_event=cancel_event, threads=threads,
@@ -1052,8 +1060,11 @@ class MontageRenderer:
         from app.creation_execution import CpuRenderGrantContext
         width, height = canvas_size(plan.aspect_ratio)
         context = CpuRenderGrantContext(scheduler, grant, deadline_monotonic, temporary_disk_bytes, threads, cancel_event)
-        frame_counts = [round(clip.timeline_end_seconds * 30) - round(clip.timeline_start_seconds * 30)
-            for clip in plan.clips]
+        spans = track_picture_spans(plan)
+        if spans is None:
+            spans = [PictureSpan(clip, picture_frame(clip.timeline_start_seconds),
+                                 picture_frame(clip.timeline_end_seconds)) for clip in plan.clips]
+        frame_counts = [span.end - span.start for span in spans]
         fixed = picture_format == Y4M_SERIAL_PICTURE_FORMAT
         extension = ".y4m" if fixed else ".nut"
         manifest_text = picture_concat_manifest(frame_counts, extension)
@@ -1063,9 +1074,10 @@ class MontageRenderer:
             if other_bytes + required + len(manifest_text.encode("utf-8")) > temporary_disk_bytes:
                 raise ValueError("当前画面、字幕和混音超过同一许可的临时磁盘上限，请按当前规格重新准备")
         directory.mkdir()
-        for index, (clip, frames) in enumerate(zip(plan.clips, frame_counts)):
-            source = Path(clip.source_path).expanduser().resolve()
-            if not source.is_file() or source.suffix.lower() not in SUPPORTED_VIDEO_EXTENSIONS:
+        for index, (span, frames) in enumerate(zip(spans, frame_counts, strict=True)):
+            clip = span.clip
+            source = Path(clip.source_path).expanduser().resolve() if clip is not None else None
+            if source is not None and (not source.is_file() or source.suffix.lower() not in SUPPORTED_VIDEO_EXTENSIONS):
                 raise ValueError(f"混剪镜头文件不存在或格式不支持：{source.name}")
             target = directory / f"clip-{index:03}{extension}"
             paths = self._temporary_render_paths(output_path, temporary_disk_bytes)
@@ -1073,7 +1085,8 @@ class MontageRenderer:
             if remaining_bytes <= 0:
                 raise ValueError("成片中间文件已耗尽同一许可磁盘上限")
             command = serial_picture_command(clip, source, target, size=(width, height),
-                frames=frames, threads=threads, max_bytes=remaining_bytes, picture_format=picture_format)
+                frames=frames, threads=threads, max_bytes=remaining_bytes, picture_format=picture_format,
+                first_frame=span.offset)
             _run_granted_media_command(scheduler, grant, command, timeout_seconds=None, cancel_event=cancel_event,
                 deadline_monotonic=deadline_monotonic, output_paths=(*paths, target), max_output_file_bytes=temporary_disk_bytes)
             self._temporary_render_paths(output_path, temporary_disk_bytes)
@@ -1103,6 +1116,7 @@ class MontageRenderer:
         command = ["ffmpeg", "-y"]
         filters: list[str] = []
         labels: list[str] = []
+        spans = track_picture_spans(plan)
         if picture_sequence is not None:
             command.extend(["-f", "concat", "-safe", "1", "-protocol_whitelist", "file,pipe", "-i", str(picture_sequence)])
             filters.append("[0:v]setpts=PTS-STARTPTS[vbase]")
@@ -1110,24 +1124,38 @@ class MontageRenderer:
             audio_index = 1
             command.extend(["-i", str(audio_path)])
         else:
-            render_clips, transitions = extend_dissolve_sources(plan.clips)
+            extended, transitions = extend_visible_dissolve_sources(plan, spans)
+            if spans is None:
+                render_clips = extended
+                ends = [picture_frame(clip.timeline_end_seconds) for clip in plan.clips]
+            else:
+                by_id = {clip.id: clip for clip in extended}
+                render_clips = [by_id[span.clip.id] if span.clip is not None else None for span in spans]
+                ends = [span.end for span in spans]
             for index, clip in enumerate(render_clips):
-                source = Path(clip.source_path).expanduser().resolve()
-                if not source.is_file() or source.suffix.lower() not in SUPPORTED_VIDEO_EXTENSIONS:
-                    raise ValueError(f"混剪镜头文件不存在或格式不支持：{source.name}")
-                duration = clip.source_end_seconds - clip.source_start_seconds
-                command.extend(
-                    ["-ss", f"{clip.source_start_seconds:.3f}", "-t", f"{duration:.3f}", "-i", str(source)]
-                )
-                filters.append(f"[{index}:v]{clip_video_filters(clip, width=width, height=height)}[v{index}]")
+                if clip is None:
+                    command.extend(black_picture_input((width, height)))
+                    recipe = 'null'
+                else:
+                    source = Path(clip.source_path).expanduser().resolve()
+                    if not source.is_file() or source.suffix.lower() not in SUPPORTED_VIDEO_EXTENSIONS:
+                        raise ValueError(f"混剪镜头文件不存在或格式不支持：{source.name}")
+                    duration = clip.source_end_seconds - clip.source_start_seconds
+                    command.extend(["-ss", f"{clip.source_start_seconds:.3f}", "-t", f"{duration:.3f}", "-i", str(source)])
+                    recipe = clip_video_filters(clip, width=width, height=height)
+                if spans is not None:
+                    span = spans[index]
+                    handle = transitions[index + 1] if index + 1 < len(spans) else 0
+                    recipe = trim_picture_frames(recipe, span.offset, span.offset + span.end - span.start + handle)
+                filters.append(f"[{index}:v]{recipe}[v{index}]")
                 labels.append(f"[v{index}]")
 
-            audio_index = len(plan.clips)
+            audio_index = len(render_clips)
             command.extend(["-i", str(audio_path)])
             output_label = "[v0]"
             if any(transitions):
                 output_label = "[vbase]"
-                filters.extend(join_picture_filters(plan.clips, transitions))
+                filters.extend(join_picture_filters(ends, transitions))
             elif len(labels) > 1:
                 output_label = "[vbase]"
                 filters.append(f"{''.join(labels)}concat=n={len(labels)}:v=1:a=0[vbase]")
@@ -1165,10 +1193,10 @@ class MontageRenderer:
                 "repeatlast=0:shortest=0[vsubtitles]"
             )
             output_label = "[vsubtitles]"
-        picture_end_seconds = sum(
+        picture_end_seconds = (picture_frame(plan.duration_seconds) if spans is not None else sum(
             round(clip.timeline_end_seconds * 30) - round(clip.timeline_start_seconds * 30)
             for clip in plan.clips
-        ) / 30
+        )) / 30
         command.extend(
             [
                 "-filter_complex",
@@ -1976,9 +2004,17 @@ def picture_concat_manifest(frame_counts, extension):
     return "\n".join(lines) + "\n"
 
 
-def serial_picture_command(clip, source: Path, target: Path, *, size, frames, threads, max_bytes, picture_format=None):
+def serial_picture_command(clip, source: Path | None, target: Path, *, size, frames, threads, max_bytes, picture_format=None, first_frame=0):
     width, height = size
-    filters = clip_video_filters(clip, width=width, height=height)
+    if clip is None:
+        inputs = black_picture_input(size)
+        filters = 'null'
+    else:
+        inputs = ["-ss", f"{clip.source_start_seconds:.3f}", "-t", f"{clip.source_end_seconds-clip.source_start_seconds:.3f}",
+                  "-threads", str(threads), "-i", str(source)]
+        filters = clip_video_filters(clip, width=width, height=height)
+        if first_frame:
+            filters = trim_picture_frames(filters, first_frame, first_frame + frames)
     fixed = picture_format == Y4M_SERIAL_PICTURE_FORMAT
     codec = (["-c:v", "wrapped_avframe"] if fixed else
              ["-c:v", "ffv1", "-level", "3", "-coder", "0", "-context", "0",
@@ -1990,8 +2026,7 @@ def serial_picture_command(clip, source: Path, target: Path, *, size, frames, th
         max_bytes = min(max_bytes, y4m_picture_bytes(width, height, frames))
     return ["ffmpeg", "-v", "error", "-y", "-protocol_whitelist", "file,pipe",
         "-filter_threads", str(threads), "-filter_complex_threads", str(threads),
-        "-ss", f"{clip.source_start_seconds:.3f}", "-t", f"{clip.source_end_seconds-clip.source_start_seconds:.3f}",
-        "-threads", str(threads), "-i", str(source), "-vf", filters,
+        *inputs, "-vf", filters,
         "-an", *codec, "-pix_fmt", "yuv420p",
         "-frames:v", str(frames), "-threads:v", str(threads), "-fs", str(max_bytes),
         "-f", "yuv4mpegpipe" if fixed else "nut", str(target)]
@@ -2152,6 +2187,8 @@ def creation_task_montage_plan_from_payload(
     data: dict[str, object],
 ) -> CreationTaskMontagePlan:
     payload = dict(data)
+    if "video_tracks" in payload:
+        payload["video_tracks"] = [VideoTrack(**track) for track in payload["video_tracks"]]
     if payload.get("audio_timeline") is not None:
         payload["audio_timeline"] = AudioTimeline.model_validate(payload["audio_timeline"])
     cue_payloads = payload.pop("cues", [])
@@ -2179,24 +2216,29 @@ def _plan_from_payload(data: dict[str, object]) -> MontagePlan:
     )
 
 
-def _picture_window_input(window, source: Path, context):
+def _picture_window_input(window, source: Path | None, context):
     window.validate()
     context.check()
     clip = window.clip
     width, height = canvas_size(window.aspect_ratio)
-    if clip_video_filters(clip, width=width, height=height) != window.filter_recipe:
-        raise ValueError('画面窗口滤镜契约已变化，不能复用旧片段')
-    source = source.expanduser().resolve()
-    if not source.is_file() or source.suffix.lower() not in SUPPORTED_VIDEO_EXTENSIONS:
-        raise ValueError('画面窗口来源不存在或格式不支持')
-    # Decode from the cut origin so fps conversion and fades have the same state
-    # as the unsplit cut. The input declaration must include this decode prefix.
-    filters = window.filter_recipe + (f',trim=start_frame={window.first_frame_in_clip}'
-        f':end_frame={window.last_frame_in_clip},setpts=PTS-STARTPTS')
-    return (['ffmpeg', '-v', 'error', '-y', '-protocol_whitelist', 'file,pipe',
-        '-filter_threads', str(context.threads), '-filter_complex_threads', str(context.threads),
-        '-ss', f'{clip.source_start_seconds:.10f}', '-t', f'{clip.source_end_seconds-clip.source_start_seconds:.10f}',
-        '-threads', str(context.threads), '-i', str(source)], (width, height), filters)
+    command = ['ffmpeg', '-v', 'error', '-y', '-protocol_whitelist', 'file,pipe',
+               '-filter_threads', str(context.threads), '-filter_complex_threads', str(context.threads)]
+    if clip is None:
+        inputs = black_picture_input((width, height))
+        if source is not None or window.filter_recipe != 'null' or json.loads(window.source_identity_json) != {'generated_input': inputs}:
+            raise ValueError('黑底画面窗口不接受媒体来源或其他生成配方')
+        command.extend(inputs)
+    else:
+        if clip_video_filters(clip, width=width, height=height) != window.filter_recipe:
+            raise ValueError('画面窗口滤镜契约已变化，不能复用旧片段')
+        source = source.expanduser().resolve()
+        if not source.is_file() or source.suffix.lower() not in SUPPORTED_VIDEO_EXTENSIONS:
+            raise ValueError('画面窗口来源不存在或格式不支持')
+        # Start at the original cut to preserve the fps and fade clocks across occlusion.
+        command.extend(['-ss', f'{clip.source_start_seconds:.10f}', '-t', f'{clip.source_end_seconds-clip.source_start_seconds:.10f}',
+                        '-threads', str(context.threads), '-i', str(source)])
+    filters = trim_picture_frames(window.filter_recipe, window.first_frame_in_clip, window.last_frame_in_clip)
+    return command, (width, height), filters
 
 
 
@@ -2220,7 +2262,7 @@ PICTURE_FRAGMENT_CONTRACT = 'h264-crf20-b0-fmp4/v1'
 _PICTURE_FRAGMENT_FLAGS = '+empty_moov+frag_keyframe+default_base_moof+negative_cts_offsets+skip_trailer+skip_sidx'
 
 
-def render_granted_picture_fragment(window, source: Path, output: Path, context, *, frame_layers=()):
+def render_granted_picture_fragment(window, source: Path | None, output: Path, context, *, frame_layers=()):
     """Encode each selected frame once; fragments use a fixed 90 kHz packet clock."""
     if frame_layers:
         from app.creation.picture_fragment_layers import picture_fragment_recipe

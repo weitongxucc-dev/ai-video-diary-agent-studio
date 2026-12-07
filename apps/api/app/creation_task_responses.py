@@ -163,6 +163,7 @@ class CreationTaskResponseAdapter:
                 "duration_seconds": plan.duration_seconds,
                 "low_confidence_clip_count": plan.low_confidence_clip_count,
                 "narration_reference": plan.narration_audio_path,
+                "video_tracks": [asdict(track) for track in plan.video_tracks],
                 "graphic_overlays": plan.graphic_overlays,
                 "audio_timeline": self.effective_audio_timeline(plan).model_dump(),
                 "output_url": (
