@@ -107,18 +107,17 @@ class MaterialAssetStore:
             raise ValueError("已保存的视觉特征格式无效")
         return MaterialVisualFeature(vector, row["sample_count"], fingerprint)
 
-    def _disk_missing_asset_rows(
-        self, conn: sqlite3.Connection, workspace_id: str,
-    ) -> list[sqlite3.Row]:
-        return conn.execute("SELECT payload FROM material_assets WHERE workspace_id=?", (workspace_id,)).fetchall()
-
-    def mark_disk_missing_assets(self, rows: list[sqlite3.Row]) -> None:
-        for row in rows:
-            asset = self._asset_from_payload(json.loads(str(row["payload"])))
-            if asset.analysis_status != "failed":
-                asset.analysis_status = "blocked"
-                asset.analysis_message = "外接盘或素材目录不可用；连接原盘后会继续补扫。"
-                self.save_asset(asset)
+    def mark_disk_missing_assets(self, conn: sqlite3.Connection, workspace_id: str) -> None:
+        message = "外接盘或素材目录不可用；连接原盘后会继续补扫。"
+        stamp = utc_now().isoformat()
+        conn.execute("""
+            UPDATE material_assets
+            SET updated_at = ?, payload = json_set(payload,
+                '$.updated_at', ?, '$.analysis_status', 'blocked', '$.analysis_message', ?)
+            WHERE workspace_id = ? AND json_extract(payload, '$.analysis_status') IS NOT 'failed'
+              AND (json_extract(payload, '$.analysis_status') IS NOT 'blocked'
+                   OR json_extract(payload, '$.analysis_message') IS NOT ?)
+        """, (stamp, stamp, message, workspace_id, message))
 
     def get_asset_by_path(self, workspace_id: str, file_path: str) -> MaterialAsset:
         with self._connect() as conn:

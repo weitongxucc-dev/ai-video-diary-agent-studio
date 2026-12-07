@@ -245,5 +245,4 @@ class MaterialIntakeUseCase:
                 "UPDATE material_ingestion_files SET state='blocked_disk' WHERE workspace_id=? AND state='ready'",
                 (workspace_id,),
             )
-            rows = self.assets._disk_missing_asset_rows(conn, workspace_id)
-        self.assets.mark_disk_missing_assets(rows)
+            self.assets.mark_disk_missing_assets(conn, workspace_id)
