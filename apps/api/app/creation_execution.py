@@ -735,31 +735,14 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
         version = repository.timeline_records.get_timeline_version(task.workspace_id, task.current_timeline_version_id, connection=conn)
         if version.task_id != task.id:
             raise ValueError("当前时间线不属于制作任务")
-        # Only this request's actual inner publication can advance its own
-        # version without changing the inputs bound by the existing Grant.
-        if (request is not None and version.created_by_operation_id is None
-                and version.snapshot.get("creation_render_request_id") == request.id):
-            transform_id = version.snapshot.get("transform_run_id")
-            if (not isinstance(transform_id, str) or not transform_id.startswith("transform_job_")
-                    or version.id != f"timeline_{transform_id.removeprefix('transform_')}"
-                    or "render_input_timeline_version_id" not in version.snapshot
-                    or version.parent_version_id != version.snapshot["render_input_timeline_version_id"]):
-                raise ValueError("当前成片版本缺少本次许可的原始输入")
-            inner = repository.job_records.get_job_run(task.workspace_id, transform_id.removeprefix("transform_"), connection=conn)
-            transform = repository.lineage_records.get_transform_run(task.workspace_id, transform_id, connection=conn)
-            if (inner.task_id != task.id or inner.kind != "creation_task_montage_render"
-                    or inner.status != "succeeded" or transform.status != "succeeded"
-                    or transform.job_id != inner.id or transform.task_id != task.id
-                    or inner.input_digest != version.snapshot.get("render_input_digest")
-                    or transform.input_digest != inner.input_digest
-                    or inner.output_refs != version.snapshot.get("output_refs")
-                    or transform.output_refs != inner.output_refs
-                    or payload.get("status") != "rendered"
-                    or inner.output_refs != [payload.get("output_path"), payload.get("subtitle_path")]
-                    or not all(isinstance(ref, str) and ref for ref in inner.output_refs)):
-                raise ValueError("当前成片版本与真实渲染记录不一致")
-            version = (repository.timeline_records.get_timeline_version(task.workspace_id, version.parent_version_id, connection=conn)
-                       if version.parent_version_id is not None else None)
+        if request is not None:
+            from app.creation.render_generation import published_cpu_render_parent
+            parent_id = published_cpu_render_parent(repository, conn, version, request.id)
+            if parent_id:
+                if (payload.get("status") != "rendered" or version.snapshot["output_refs"]
+                        != [payload.get("output_path"), payload.get("subtitle_path")]):
+                    raise ValueError("当前故事板与本次成片登记不一致")
+                version = repository.timeline_records.get_timeline_version(task.workspace_id, parent_id, connection=conn)
     if version is not None:
         previous_montage = version.snapshot.get("montage")
         if not isinstance(previous_montage, dict):
@@ -1115,8 +1098,9 @@ class CreationJobOwnerVerifier:
                 predecessor = inputs.get("render_unit_key", "").partition(":retry:")[2]
                 if predecessor:
                     key = f"{key}:retry:{predecessor}"
-            from app.creation.render_generation import current_render_generation, render_generation_fields
-            generation = current_render_generation(self.repository, job, connection=conn)
+            from app.creation.render_generation import current_render_generation, published_render_request, render_generation_fields
+            published = request is not None and published_render_request(self.repository, conn, job, task, request_id=request.id)
+            generation = current_render_generation(self.repository, job, connection=conn, require_current_head=not published)
             resources = {**resources, **render_generation_fields(generation)}
         return key, resources
 
@@ -1808,7 +1792,7 @@ class CreationJobOwnerVerifier:
             resources=resources,
         )
 
-    def _check_facts(self, job, task, event, script, plan, stage: str, member_id: str | None, *, revision=None, connection=None) -> str:
+    def _check_facts(self, job, task, event, script, plan, stage: str, member_id: str | None, *, revision=None, connection=None, request_id=None) -> str:
         if (not member_id or event.get("member_id") != member_id
                 or job.workspace_id != task.workspace_id or job.task_id != task.id
                 or plan.workspace_id != job.workspace_id
@@ -1816,7 +1800,10 @@ class CreationJobOwnerVerifier:
             return "unauthorized"
         if event.get('render_generation_id') is not None and (
                 stage != 'render' or task.current_timeline_version_id != event['render_input_timeline_version_id']):
-            return 'stale'
+            from app.creation.render_generation import published_render_request
+            if (stage != 'render' or connection is None or
+                    not published_render_request(self.repository, connection, job, task, request_id=request_id)):
+                return 'stale'
         if plan.source_media is not None:
             from app.creation.execution_input import validate_execution_relationships
             try:
@@ -1936,10 +1923,13 @@ class CreationJobOwnerVerifier:
             elif any(request.resources.get(key) != event[key] for key in (
                     'render_generation_id', 'render_input_timeline_version_id')):
                 return 'stale'
+        from app.creation.render_generation import published_render_request
+        published_retry = (stage == 'render' and job.status == 'failed' and request.state == 'failed'
+            and published_render_request(self.repository, conn, job, task, request_id=request.id))
         observed_job = (replace(job, status='interrupted')
-            if self._resumable_montage_request(request, job, task, script, conn) else job)
+            if published_retry or self._resumable_montage_request(request, job, task, script, conn) else job)
         verdict = self._check_facts(observed_job, task, event, script, plan, stage, request.member_id,
-            revision=snapshot.input_digest, connection=conn)
+            revision=snapshot.input_digest, connection=conn, request_id=request.id)
         if verdict != "ready":
             return verdict
         try:
@@ -2155,6 +2145,26 @@ class CreationJobOwnerVerifier:
             self.verify_identity is None or self.verify_identity(actor) == "ready")
 
     def verify_retry(self, request: WorkRequest, actor: object, reason: str, conn: sqlite3.Connection):
+        if reason == "failed" and request.unit_key.startswith("render:"):
+            from app.creation.render_generation import published_render_request
+            def verify(current):
+                job, snapshot, event = self._snapshot_facts(current, request.workspace_id, request.owner_id)
+                if (job.status != "failed" or request.wait_reason != "creation_render_failed"
+                        or actor != CreationExecutionActor.from_event(job.workspace_id, event)
+                        or not published_render_request(self.repository, current, job, snapshot.task, request_id=request.id)):
+                    raise PermissionError("只能继续当前作品原许可已经发布的成片")
+                return job
+            if conn.in_transaction:
+                job = verify(conn)
+            else:
+                with self.repository.execution_inputs.creation_execution_read() as reader:
+                    job = verify(reader)
+            def resume_output(current):
+                if verify(current) != job:
+                    raise PermissionError("原成片作业在复验前已变化")
+                self.repository.job_records.reopen_failed_job_run(job.workspace_id, job.id,
+                    expected_updated_at=job.updated_at, expected_attempt=job.attempt, connection=current)
+            return VerifiedRetry(actor.member_id, owner_write=resume_output)
         if reason == 'failed' and request.unit_key.startswith('montage_plan:'):
             def verify(current):
                 job, snapshot, event = self._snapshot_facts(current, request.workspace_id, request.owner_id)

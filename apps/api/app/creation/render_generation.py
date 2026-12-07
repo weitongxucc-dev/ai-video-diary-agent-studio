@@ -197,3 +197,51 @@ def settled_render_producer(repo, job, *, transform, scope, kind, unit_key, meas
             or receipt['output_bytes'] != measured.payload['output_bytes']):
         raise ValueError('历史父产物原许可或真实计量不一致')
     return resources
+
+
+def published_cpu_render_parent(repository, conn, version, request_id):
+    """The direct result published by this request can stand for its input during final verification."""
+    if version.created_by_operation_id is not None or version.snapshot.get("creation_render_request_id") != request_id:
+        return None
+    payload = version.snapshot["montage"]
+    transform_id = version.snapshot.get("transform_run_id")
+    if (not isinstance(transform_id, str) or not transform_id.startswith("transform_job_")
+            or version.id != f"timeline_{transform_id.removeprefix('transform_')}"
+            or "render_input_timeline_version_id" not in version.snapshot
+            or version.parent_version_id != version.snapshot["render_input_timeline_version_id"]):
+        raise ValueError("当前成片版本缺少本次许可的原始输入")
+    inner = repository.job_records.get_job_run(version.workspace_id, transform_id.removeprefix("transform_"), connection=conn)
+    transform = repository.lineage_records.get_transform_run(version.workspace_id, transform_id, connection=conn)
+    if (inner.task_id != version.task_id or inner.kind != "creation_task_montage_render"
+            or inner.status != "succeeded" or transform.status != "succeeded"
+            or transform.job_id != inner.id or transform.task_id != version.task_id
+            or inner.input_digest != version.snapshot.get("render_input_digest")
+            or transform.input_digest != inner.input_digest
+            or inner.output_refs != version.snapshot.get("output_refs")
+            or transform.output_refs != inner.output_refs
+            or payload.get("status") != "rendered"
+            or inner.output_refs != [payload.get("output_path"), payload.get("subtitle_path")]
+            or not all(isinstance(ref, str) and ref for ref in inner.output_refs)):
+        raise ValueError("当前成片版本与真实渲染记录不一致")
+    return version.parent_version_id
+
+
+def published_render_request(repository, conn, job, task, *, request_id=None):
+    if not task.current_timeline_version_id:
+        return None
+    version = repository.timeline_records.get_timeline_version(job.workspace_id, task.current_timeline_version_id, connection=conn)
+    published_id = version.snapshot.get("creation_render_request_id")
+    if (not published_id or request_id is not None and published_id != request_id or version.task_id != task.id):
+        return None
+    row = conn.execute("SELECT resources_json FROM device_work_requests WHERE id=? AND workspace_id=? "
+        "AND owner_type='creation_job' AND owner_id=? AND input_digest=? AND unit_key LIKE 'render:%'",
+        (published_id, job.workspace_id, job.id, job.input_digest)).fetchone()
+    if row is None or not published_cpu_render_parent(repository, conn, version, published_id):
+        return None
+    generation = current_render_generation(repository, job, connection=conn, require_current_head=False)
+    if generation:
+        resources = json.loads(row[0])
+        if (version.parent_version_id != generation["input_timeline_version_id"]
+                or any(resources.get(k) != v for k, v in render_generation_fields(generation).items())):
+            return None
+    return published_id
