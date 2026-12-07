@@ -346,8 +346,23 @@ class TaskAudio:
         key = f'render:audio-assembly:{unit.id}:{media_digest(facts)}'
         return key, facts['resources']
 
-    def prepared_master(self, job, montage, *, actor, budget, connection=None):
-        manifest = self.render_assembly(job, montage, actor=actor, budget=budget, connection=connection)
+    def prepared_master(self, job, montage, *, actor, budget, connection=None, published_manifest_digest=None):
+        if published_manifest_digest is None:
+            manifest = self.render_assembly(job, montage, actor=actor, budget=budget, connection=connection)
+        else:
+            # A published video's input is the manifest already sealed in its
+            # grant. A newer timeline head or assembly policy cannot select it.
+            from app.creation.assembly_manifest import AudioAssemblyManifest
+            row = connection.execute(
+                "SELECT json_extract(payload_json,'$.manifest') FROM task_events WHERE workspace_id=? AND task_id=? "
+                "AND job_id=? AND event_type='creation_audio_assembly_plan' AND json_extract(payload_json,'$.input_digest')=? "
+                "AND json_extract(payload_json,'$.manifest.digest')=? ORDER BY rowid LIMIT 1",
+                (job.workspace_id, job.task_id, job.id, job.input_digest, published_manifest_digest),
+            ).fetchone()
+            if row is None:
+                raise ValueError("缺少本次成片已采用的音频组装清单")
+            manifest = AudioAssemblyManifest.from_payload(json.loads(row[0]))
+            manifest.validate_scope(job.workspace_id, job.task_id, job.id)
         if manifest is None:
             return None
         unit = manifest.final
@@ -470,9 +485,10 @@ class TaskAudio:
                 'channels': 2, 'sample_format': 's16le'}}, 'path': str(path),
             'logical_ref': record.logical_ref, 'file_identity': identity}
 
-    def master_mix_facts(self, job, montage, *, actor, budget, connection=None):
+    def master_mix_facts(self, job, montage, *, actor, budget, connection=None, published_manifest_digest=None):
         from app.audio_timeline import TimelineAudioClip, TimelineAudioTrack
-        prepared = self.prepared_master(job, montage, actor=actor, budget=budget, connection=connection)
+        prepared = self.prepared_master(job, montage, actor=actor, budget=budget, connection=connection,
+                                        published_manifest_digest=published_manifest_digest)
         if prepared is None:
             return self.mix_facts(job.workspace_id, job.task_id, montage.audio_timeline,
                 montage.duration_seconds, actor=actor, budget=budget,

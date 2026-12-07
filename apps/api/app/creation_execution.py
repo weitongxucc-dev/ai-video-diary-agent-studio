@@ -739,9 +739,10 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
         version = repository.timeline_records.get_timeline_version(task.workspace_id, task.current_timeline_version_id, connection=conn)
         if version.task_id != task.id:
             raise ValueError("当前时间线不属于制作任务")
-        if request is not None:
+        request_id = getattr(request, "id", None)
+        if request_id:
             from app.creation.render_generation import published_cpu_render_parent
-            parent_id = published_cpu_render_parent(repository, conn, version, request.id)
+            parent_id = published_cpu_render_parent(repository, conn, version, request_id)
             if parent_id:
                 if (payload.get("status") != "rendered" or version.snapshot["output_refs"]
                         != [payload.get("output_path"), payload.get("subtitle_path")]):
@@ -1097,11 +1098,26 @@ class CreationJobOwnerVerifier:
                      retry_from=None):
         job = job or (self.repository.job_records.get_job_run(task.workspace_id, request.owner_id, connection=conn)
             if request is not None else None)
-        from app.creation.render_generation import current_render_generation, published_render_request, render_generation_fields
-        if request is not None and job is not None and published_render_request(
-                self.repository, conn, job, task, request_id=request.id):
+        from app.creation.render_generation import (
+            current_render_generation, published_render_request, published_verification_artifact, render_generation_fields,
+        )
+        request_id = getattr(request, "id", None)
+        published = request_id and job is not None and published_render_request(
+            self.repository, conn, job, task, request_id=request_id)
+        # retry_existing checks the failed request before its transaction records
+        # the verification receipt. Subsequent grants must carry that receipt.
+        if published and isinstance(request, WorkRequest) and (
+                (job.status == "failed" and request.state == "failed" and request.wait_reason == "creation_render_failed")
+                or (request.attempt_number > 1 and published_verification_artifact(
+                    conn, job.workspace_id, job.id, request_id) is not None)):
+            mix_facts = self.audio_mix_facts
+            master = request.resources.get("audio_mix", {}).get("prepared_master")
+            if master:
+                if self.audio_assembly is None:
+                    raise ValueError("缺少本次成片已采用的音频组装服务")
+                mix_facts = self._assembly_mix_reader(job, published_manifest_digest=master["manifest_digest"])
             return cpu_render_facts(self.repository, conn, task, plan, self.cpu_render_limits, request=request,
-                actor=actor, graphic_source_facts=self.graphic_source_facts, audio_mix_facts=self.audio_mix_facts,
+                actor=actor, graphic_source_facts=self.graphic_source_facts, audio_mix_facts=mix_facts,
                 presenter_limits=self.presenter_cpu_render_limits, presenter_models=self.presenter_models,
                 resolve_presenter_output=self.resolve_presenter_output, verify_published=True)
         key, resources = self._render_facts(conn, task, plan, request=request, actor=actor, job=job,
@@ -1115,7 +1131,7 @@ class CreationJobOwnerVerifier:
                 predecessor = inputs.get("render_unit_key", "").partition(":retry:")[2]
                 if predecessor:
                     key = f"{key}:retry:{predecessor}"
-            generation = current_render_generation(self.repository, job, connection=conn)
+            generation = current_render_generation(self.repository, job, connection=conn, require_current_head=not published)
             resources = {**resources, **render_generation_fields(generation)}
         return key, resources
 
@@ -1192,9 +1208,7 @@ class CreationJobOwnerVerifier:
                     budget=self.narration_audio_budget, connection=conn, request=request)
                 if pending is not None:
                     return pending
-                def mix_facts(workspace_id, task_id, current_montage, *, actor, connection=None):
-                    return self.audio_assembly.master_mix_facts(
-                    job, current_montage, actor=actor, budget=self.narration_audio_budget, connection=connection)
+                mix_facts = self._assembly_mix_reader(job)
         if self.audio_delivery is not None and job is not None and not plan.presenter_share_target:
             if prepare_assembly and self.audio_delivery.picture.manifest(job, connection=conn) is not None:
                 self.audio_delivery.prepare(job, actor=actor, connection=conn)
@@ -1207,6 +1221,12 @@ class CreationJobOwnerVerifier:
             resolve_presenter_output=self.resolve_presenter_output,
             actor=actor, graphic_source_facts=self.graphic_source_facts, audio_mix_facts=mix_facts,
             retry_from=retry_from)
+
+    def _assembly_mix_reader(self, job, *, published_manifest_digest=None):
+        def mix_facts(workspace_id, task_id, montage, *, actor, connection=None):
+            return self.audio_assembly.master_mix_facts(job, montage, actor=actor, budget=self.narration_audio_budget,
+                connection=connection, published_manifest_digest=published_manifest_digest)
+        return mix_facts
 
     def stage_facts(self, task, script, plan, stage, *, connection=None):
         if stage in {'montage_plan', 'person_render'} and connection is None:
@@ -1939,12 +1959,13 @@ class CreationJobOwnerVerifier:
                     'render_generation_id', 'render_input_timeline_version_id')):
                 return 'stale'
         from app.creation.render_generation import published_render_request
-        published_retry = (stage == 'render' and job.status == 'failed' and request.state == 'failed'
-            and published_render_request(self.repository, conn, job, task, request_id=request.id))
+        request_id = getattr(request, 'id', None) if stage == 'render' else None
+        published_retry = (request_id and job.status == 'failed' and request.state == 'failed'
+            and published_render_request(self.repository, conn, job, task, request_id=request_id))
         observed_job = (replace(job, status='interrupted')
             if published_retry or self._resumable_montage_request(request, job, task, script, conn) else job)
         verdict = self._check_facts(observed_job, task, event, script, plan, stage, request.member_id,
-            revision=snapshot.input_digest, connection=conn, request_id=request.id if stage == 'render' else None)
+            revision=snapshot.input_digest, connection=conn, request_id=request_id)
         if verdict != "ready":
             return verdict
         try:
