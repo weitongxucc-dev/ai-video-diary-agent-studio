@@ -293,7 +293,10 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
     const viewport = playerViewport.current;
     if (!viewport) return;
     const resize = () => {
-      const { width, height } = viewport.getBoundingClientRect();
+      const { width: boxWidth, height: boxHeight } = viewport.getBoundingClientRect();
+      const style = getComputedStyle(viewport);
+      const width = Math.max(0, boxWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0));
+      const height = Math.max(0, boxHeight - (parseFloat(style.paddingTop) || 0) - (parseFloat(style.paddingBottom) || 0));
       const fittedWidth = Math.min(width, height * previewRatio);
       const next = { width: fittedWidth, height: fittedWidth / previewRatio };
       setPlayerSize(previous => previous && Math.abs(previous.width - next.width) < .5 && Math.abs(previous.height - next.height) < .5 ? previous : next);

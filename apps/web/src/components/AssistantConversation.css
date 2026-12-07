@@ -14,14 +14,17 @@
 .assistant-message-scroller { position:relative; flex:1 1 auto; min-height:0; overflow:hidden; }
 .assistant-conversation-panel .assistant-conversation-history { height:100%; min-height:0; min-width:0; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:var(--border-1) transparent; }
 .assistant-conversation-history:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; border-radius:8px; }
-.assistant-transcript { display:flex; flex-direction:column; gap:var(--space-5); padding:var(--space-2) 0 var(--space-4); }
+.assistant-transcript { display:flex; flex-direction:column; gap:var(--space-5); padding:var(--space-3) 0 var(--space-4); }
 .assistant-empty { display:grid; min-height:100%; place-items:center; padding:var(--space-5) var(--space-3); text-align:center; }
-.assistant-empty p { text-wrap:balance; margin:0; color:var(--text-2); }
-.assistant-jump-latest { position:absolute; bottom:12px; left:50%; transform:translateX(-50%); display:grid; place-items:center; width:32px; height:32px; padding:0; border:1px solid var(--border-1); border-radius:50%; background:var(--surface-1); color:var(--text-1); cursor:pointer; }
-.assistant-jump-latest:hover { background:var(--surface-3); }
+.assistant-empty-body { display:grid; gap:6px; max-width:260px; }
+.assistant-empty-title { color:var(--text-1); font-size:15px; line-height:22px; font-weight:500; }
+.assistant-empty p { text-wrap:balance; margin:0; color:var(--text-2); font-size:var(--font-size-body); line-height:var(--line-body); }
+.assistant-empty-hint { color:var(--text-3); font-size:var(--font-size-meta); line-height:var(--line-meta); }
+.assistant-jump-latest { position:absolute; bottom:12px; left:50%; transform:translateX(-50%); display:grid; place-items:center; width:30px; height:30px; padding:0; border:1px solid var(--border-1); border-radius:50%; background:var(--surface-1); color:var(--text-1); box-shadow:var(--shadow-float); cursor:pointer; }
+.assistant-jump-latest:hover { background:var(--surface-2); }
 .assistant-jump-latest:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .assistant-conversation-panel .assistant-persisted-turn { display:flex; flex-direction:column; min-width:0; gap:var(--space-2); border:0; padding:0; }
-.assistant-conversation-panel .assistant-user-message { align-self:flex-end; box-sizing:border-box; width:fit-content; max-width:88%; margin:var(--space-1) 0 var(--space-2); padding:var(--space-2) var(--space-3); border:0; border-radius:var(--radius-lg); background:var(--surface-2); color:var(--text-1); font:inherit; white-space:pre-wrap; overflow-wrap:anywhere; text-align:left; }
+.assistant-conversation-panel .assistant-user-message { align-self:flex-end; box-sizing:border-box; width:fit-content; max-width:86%; margin:var(--space-1) 0 var(--space-2); padding:9px 13px; border:0; border-radius:14px; background:var(--surface-2); color:var(--text-1); font:inherit; white-space:pre-wrap; overflow-wrap:anywhere; text-align:left; }
 .assistant-conversation-panel .assistant-markdown { color:var(--text-1); font:inherit; overflow-wrap:anywhere; }
 .assistant-conversation-panel .assistant-markdown p { color:var(--text-1); margin:7px 0; }
 .assistant-conversation-panel .assistant-markdown p:first-child { margin-top:0; }
@@ -45,18 +48,18 @@
 .assistant-goal-body { min-width:0; padding-inline-start:var(--space-4); overflow-wrap:anywhere; }
 .assistant-goal-body p { margin:var(--space-1) 0; }
 .assistant-goal-receipt ul { margin:var(--space-1) 0; padding-inline-start:var(--space-4); }
-.assistant-conversation-panel .assistant-conversation-entry { position:relative; flex:0 0 auto; display:flex; flex-direction:column; gap:0; margin-top:4px; padding:0; border:1px solid var(--border-1); border-radius:12px; background:var(--surface-2); box-shadow:none; }
-.assistant-conversation-panel .assistant-conversation-entry:focus-within { border-color:var(--focus); outline:1px solid var(--focus); outline-offset:-1px; box-shadow:none; }
-.assistant-conversation-panel .assistant-conversation-entry textarea { box-sizing:border-box; width:100%; min-width:0; max-width:100%; min-height:42px; max-height:126px; resize:none; border:0; border-radius:0; padding:12px 12px 4px; margin:0; background:transparent; color:var(--text-1); font:inherit; line-height:21px; outline:none; }
+.assistant-conversation-panel .assistant-conversation-entry { position:relative; flex:0 0 auto; display:flex; flex-direction:column; gap:0; margin-top:4px; padding:0; border:1px solid var(--border-1); border-radius:14px; background:var(--surface-1); box-shadow:0 1px 4px rgb(0 0 0 / 4%); transition:border-color 140ms ease,box-shadow 140ms ease; }
+.assistant-conversation-panel .assistant-conversation-entry:focus-within { border-color:var(--focus); box-shadow:0 0 0 2px color-mix(in srgb,var(--focus) 14%,transparent); outline:none; }
+.assistant-conversation-panel .assistant-conversation-entry textarea { box-sizing:border-box; width:100%; min-width:0; max-width:100%; min-height:36px; max-height:136px; resize:none; border:0; border-radius:0; padding:10px 14px 4px; margin:0; background:transparent; color:var(--text-1); font:inherit; line-height:21px; outline:none; }
 .assistant-conversation-panel .assistant-conversation-entry textarea::placeholder { color:var(--text-3); opacity:1; }
-.assistant-conversation-panel .assistant-conversation-actions { display:flex; flex-wrap:nowrap; align-items:center; justify-content:space-between; min-height:32px; gap:6px; padding:4px 8px 8px; }
+.assistant-conversation-panel .assistant-conversation-actions { display:flex; flex-wrap:nowrap; align-items:center; justify-content:space-between; min-height:30px; gap:6px; padding:4px 10px 8px; }
 .assistant-input-tools { display:flex; flex:1; flex-wrap:wrap; align-items:center; gap:5px; min-width:0; }
 .assistant-recovery-action { min-height:28px; height:auto; padding:3px 6px; gap:5px; white-space:normal; text-align:left; font:inherit; }
 .assistant-input-status { display:inline-flex; align-items:center; gap:4px; color:var(--text-2); font-size:12px; text-decoration:none; }
 .assistant-input-status:hover { text-decoration:underline; }
 .assistant-conversation-panel .assistant-conversation-actions .assistant-icon-action { padding:0; border:0; background:transparent; }
-.assistant-conversation-panel :is(.assistant-send,.assistant-stop) { display:inline-flex; align-items:center; justify-content:center; flex:0 0 auto; width:32px; height:32px; padding:0; border:0; border-radius:50%; background:var(--text-1); color:var(--surface-1); cursor:pointer; }
-.assistant-conversation-panel .assistant-send:disabled { background:var(--surface-2); color:var(--text-3); cursor:default; opacity:.7; }
+.assistant-conversation-panel :is(.assistant-send,.assistant-stop) { display:inline-flex; align-items:center; justify-content:center; flex:0 0 auto; width:28px; height:28px; padding:0; border:0; border-radius:50%; background:var(--text-1); color:var(--surface-1); cursor:pointer; transition:background-color 140ms ease,opacity 140ms ease; }
+.assistant-conversation-panel .assistant-send:disabled { background:var(--surface-3); color:var(--text-3); cursor:default; opacity:.75; }
 .assistant-visually-hidden { position:absolute; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden; clip-path:inset(50%); white-space:nowrap; border:0; }
 .assistant-slash-menu { position:absolute; bottom:calc(100% + 8px); left:0; box-sizing:border-box; width:100%; overflow:auto; z-index:30; padding:4px; border-radius:12px; background:var(--surface-1); color:var(--text-1); box-shadow:var(--shadow-float); font:var(--font-size-body)/var(--line-body) var(--font-ui); }
 .assistant-slash-menu button { display:flex; align-items:center; gap:8px; min-height:42px; width:100%; border:0; border-radius:8px; text-align:left; padding:6px 8px; background:transparent; color:inherit; cursor:pointer; }
@@ -213,9 +216,8 @@
 .assistant-inline-receipts,.assistant-trace-events { display:grid; gap:var(--space-2); margin:0; padding:0; list-style:none; }
 .assistant-inline-receipts,.assistant-inline-failure > :not(.assistant-activity-row) { margin-inline-start:var(--space-5); }
 .assistant-inline-receipts {
-  gap:0;
+  gap:2px;
   padding-inline-start:var(--space-1);
-  border-inline-start:1px solid var(--border-1);
 }
 .assistant-conversation-panel .assistant-item-receipt > summary {
   background:transparent;

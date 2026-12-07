@@ -1,6 +1,6 @@
 .page { padding:16px 20px 24px; min-width: 0; color: var(--text-1); font-size: 13px; }
 .toolbar, .tools { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
-.toolbar { margin-bottom: 16px; }
+.toolbar { margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--rule); }
 .tools { margin-bottom:12px; align-items:flex-end; }
 .iconButton, .primaryButton, .secondaryButton { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 5px 10px; border: 1px solid var(--border-1); background: var(--surface-1); border-radius: var(--control-radius); font: inherit; color: var(--text-1); text-decoration: none; }
 .iconButton { width: 32px; padding: 0; }
@@ -36,7 +36,7 @@
 .publishFlow p { margin: 0; line-height: 1.6; }
 .field { display: grid; gap: 5px; min-width: 0; color: var(--text-2); font-size: 13px; }
 .tools .field { flex: 1; max-width: 360px; }
-.field input, .field textarea, .field [data-app-select-trigger] { box-sizing: border-box; min-width: 0; width: 100%; min-height: 32px; padding: 6px 8px; color: var(--text-1); background: var(--surface-1); border: 1px solid var(--border-1); border-radius: 7px; font: inherit; }
+.field input, .field textarea, .field [data-app-select-trigger] { box-sizing: border-box; min-width: 0; width: 100%; min-height: 32px; padding: 6px 8px; color: var(--text-1); background: var(--surface-1); border: 1px solid var(--border-1); border-radius: var(--control-radius); font: inherit; }
 .field textarea { min-height: 88px; resize: none; }
 .targetSummary { font-weight: 550; color: var(--text-1); }
 .gate { padding: 9px 10px; color: var(--text-2); border-radius: 7px; background: var(--surface-2); line-height: 1.65; margin: 8px 0; }

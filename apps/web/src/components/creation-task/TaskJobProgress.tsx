@@ -12,7 +12,6 @@ import styles from "../CreationTaskWorkspace.module.css";
 import { errorDetails } from './request-errors';
 import { formatDuration, jobStatusLabel, jobKindLabel } from './execution-labels';
 import { Button } from '../ui/button';
-import { IconButton } from '../ui/icon-button';
 import { Activity } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { useActiveEditorDock } from '../workbench/EditorDock';
@@ -196,7 +195,7 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
     {mediaJob && mediaJob.status !== "succeeded" ? <span role="status">{taskMediaJobLabel(mediaJob)}{["queued", "running", "interrupted"].includes(mediaJob.status) ? <button type="button" onClick={onCancelMedia}>取消预览</button> : null}</span> : null}
     {showLiveStatus && live ? <span>{jobKindLabel(current.kind)} · {jobStatusLabel(current.status)} · 进度 {current.progress}%</span> : showLiveStatus && (current?.status === "failed" || current?.status === "interrupted") ? <span>后台有步骤需要处理</span> : null}
     {readError ? <span role="status">后台记录更新未完成</span> : null}
-    {toolsHost && viewActive ? createPortal(<IconButton label="运行详情" description="查看后台作业、预览与原请求" aria-haspopup="dialog" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(true)}><Activity/></IconButton>, toolsHost) : <button type="button" aria-haspopup="dialog" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(true)}>运行详情</button>}
+    {toolsHost && viewActive ? createPortal(<Button variant="ghost" aria-label="运行详情" title="查看后台作业、预览与原请求" aria-haspopup="dialog" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(true)}><Activity size={14} aria-hidden /><span>运行详情</span></Button>, toolsHost) : <button type="button" aria-haspopup="dialog" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(true)}>运行详情</button>}
     <HomeCardDialog kind="detail" title="运行详情" open={detailsOpen} onClose={() => setDetailsOpen(false)}>
       {readError ? <p role="alert" className={styles.jobRefreshError}>最新一次刷新失败：{readError} <button onClick={() => setRetryTick(value => value + 1)} type="button">重试</button></p> : null}
       <section aria-label="可恢复的媒体预览">

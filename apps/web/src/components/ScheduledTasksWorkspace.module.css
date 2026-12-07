@@ -1,6 +1,6 @@
 .page { min-width:0; padding:0 20px 20px; color:var(--text-1); font-size:13px; }
-.toolbar { position:sticky; top:0; z-index:2; display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:0 -20px 12px; padding:12px 20px; background:var(--surface-1); border-bottom:1px solid var(--rule); }
-.toolbar [data-app-select-trigger] { width:auto; max-width:130px; height:32px; min-height:32px; padding:0 24px 0 8px; border:1px solid var(--border-1); border-radius:7px; color:var(--text-1); background:var(--surface-1); font:inherit; font-size:13px; }
+.toolbar { position:sticky; top:0; z-index:2; display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:0 -20px 12px; padding:10px 20px; background:var(--surface-1); border-bottom:1px solid var(--rule); }
+.toolbar [data-app-select-trigger] { width:auto; max-width:130px; height:32px; min-height:32px; padding:0 24px 0 8px; border:1px solid var(--border-1); border-radius:var(--control-radius); color:var(--text-1); background:var(--surface-1); font:inherit; font-size:13px; }
 .toolbar .refresh { display:inline-flex; align-items:center; justify-content:center; margin-left:auto; width:32px; height:32px; flex-basis:32px; padding:0; border:1px solid var(--border-1); border-radius:var(--control-radius); background:var(--surface-1); color:var(--text-2); cursor:pointer; }
 .toolbar .refresh:hover:not(:disabled) { background:var(--surface-2); color:var(--text-1); }
 .refresh:disabled { opacity:.45; cursor:default; }
@@ -29,8 +29,8 @@
 .diagnostics summary:focus-visible, .button:focus-visible, .row:focus-visible, .refresh:focus-visible { outline:2px solid var(--focus); outline-offset:2px; border-radius:5px; }
 .diagnostics p { margin:4px 0; }
 .diagnostics pre { max-height:240px; overflow:auto; margin:0; padding:8px; border-radius:7px; background:var(--surface-2); color:var(--text-2); white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; line-height:18px; }
-.button { min-height:32px; padding:0 8px; border:0; border-radius:7px; background:var(--surface-2); color:var(--text-1); font:inherit; font-size:13px; cursor:pointer; }
-.button:hover { background:var(--surface-3); }
+.button { min-height:32px; padding:0 10px; border:1px solid var(--border-1); border-radius:var(--control-radius); background:var(--surface-1); color:var(--text-1); font:inherit; font-size:13px; cursor:pointer; }
+.button:hover { background:var(--surface-2); }
 .empty { display:grid; gap:4px; padding:16px 0; color:var(--text-2); font-size:13px; line-height:21px; }
 .empty strong { color:var(--text-1); font-weight:500; }
 .empty p { margin:0; }

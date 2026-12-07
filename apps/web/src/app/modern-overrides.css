@@ -394,9 +394,6 @@ h4 {
 .status-idle { color: var(--text-3); }
 
 /* Theme colors for workbench controls that still use older local treatments. */
-.assistant-conversation-panel .assistant-conversation-entry:not(:focus-within) {
-  border-color: var(--control-boundary);
-}
 
 .assistant-conversation-panel .assistant-send:enabled {
   --button-hover-bg: var(--send-action-hover);
