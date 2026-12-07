@@ -4100,7 +4100,7 @@ class CreationExecution:
         resumed_payload=dict(self.repository.creation_execution_jobs.creation_execution_input(workspace_id, latest.id))
         scoped_render = resumed_payload.get('render_generation_id') is not None
         if scoped_render:
-            # A known failed attempt may get a new Job under the existing retry
+            # A settled attempt may get a new Job under the existing retry
             # policy; its predecessor's output scope is never transferred.
             for field in ('operation', 'render_generation_id', 'render_input_timeline_version_id',
                     'render_request_id', 'render_unit_key'):
@@ -4121,7 +4121,7 @@ class CreationExecution:
                 pending = conn.execute("SELECT 1 FROM device_work_requests WHERE workspace_id=? "
                     "AND owner_type='creation_job' AND owner_id=? AND state IN ('waiting','blocked','granted','yield_requested')",
                     (workspace_id, latest.id)).fetchone()
-                if original != latest or latest.status != 'failed' or unknown is not None or pending is not None:
+                if original != latest or latest.status not in {'failed', 'cancelled'} or unknown is not None or pending is not None:
                     raise RecoveryBlocked('原重新输出的消耗或请求仍未结清，仅可查询原请求')
         run = self.repository.creation_execution_jobs.create_creation_execution_job(
             JobRun(

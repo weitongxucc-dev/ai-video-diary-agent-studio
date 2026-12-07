@@ -112,16 +112,23 @@ def test_progressive_reopen_commits_scope_and_real_first_unit_atomically(reopene
         assert case.owner.check_current(request, conn) == 'stale'
 
 
+@pytest.mark.parametrize('status', ['failed', 'cancelled'])
 @pytest.mark.parametrize('unknown', [False, True])
-def test_known_failed_scope_retries_without_transferring_scope_but_unknown_stays_bound(reopened, unknown):
+def test_settled_scope_retries_without_transferring_scope_but_unknown_stays_bound(reopened, status, unknown):
     case = reopened
     assert case.execution.rerender_current(case.job, case.actor, case.scheduler)
     generation = current_render_generation(case.repo, case.job)
     with case.repo._connect() as conn:
-        conn.execute("UPDATE job_runs SET status='failed' WHERE id=?", (case.job.id,))
+        conn.execute("UPDATE job_runs SET status=? WHERE id=?", (status, case.job.id))
         if unknown:
             case.repo.execution_records.append_task_event(TaskEvent('unsettled-start', 'local', case.task.id,
                 case.job.id, 'task_execution_unit_started', {'usage_id':'original-request:17'}), connection=conn)
+    if status == 'cancelled':
+        from app.creation.delivery_adoption_recovery import DeliveryAdoptionRecovery
+        advance_head(case, 'edit-after-cancel')
+        recovery = DeliveryAdoptionRecovery(SimpleNamespace(repository=case.repo))
+        cancelled = case.repo.job_records.get_job_run('local', case.job.id)
+        assert recovery.continue_adoption(case.scheduler, cancelled, case.actor, owner=case.owner) is None
     before = database(case)
     if unknown:
         with pytest.raises(RecoveryBlocked, match='未结清'):
@@ -134,8 +141,8 @@ def test_known_failed_scope_retries_without_transferring_scope_but_unknown_stays
         assert not any(key in start for key in ('operation','render_generation_id','render_input_timeline_version_id',
             'render_request_id','render_unit_key'))
         assert current_render_generation(case.repo, retried) is None
-        assert case.repo.job_records.get_job_run('local', case.job.id).status == 'failed'
-        assert current_render_generation(case.repo, case.job) == generation
+        assert case.repo.job_records.get_job_run('local', case.job.id).status == status
+        assert current_render_generation(case.repo, case.job, require_current_head=False) == generation
 
 
 @pytest.mark.parametrize('status', ['succeeded', 'failed'])
