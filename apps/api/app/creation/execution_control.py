@@ -467,6 +467,18 @@ class CreationExecutionControl:
                         self.repository.creation_execution_jobs.bind_creation_execution_source(
                             current, execution_source, connection=conn)
                 return self.read_bound(workspace_id, task_id, latest.id, actor, verify_media=verify_media)
+            if latest is not None and latest.status == 'failed':
+                from app.creation.render_generation import published_render_request
+                with self.repository.execution_inputs.creation_execution_read() as conn:
+                    task = self.repository.task_records.get_creation_task(workspace_id, task_id, connection=conn)
+                    published = published_render_request(self.repository, conn, latest, task)
+                if published:
+                    runtime.scheduler.retry_existing(published, actor, reason="failed", write_guard=write_guard)
+                    if execution_source is not None:
+                        self.repository.creation_execution_jobs.bind_creation_execution_source(
+                            self.repository.job_records.get_job_run(workspace_id, latest.id), execution_source, write_guard=write_guard)
+                    runtime.wake()
+                    return self.status(workspace_id, task_id, verify_media=verify_media)
             retried = continue_failed_presenter_render(self.execution, self.render_stage, latest, actor,
                 runtime.scheduler, write_guard=write_guard)
             if retried is not None:

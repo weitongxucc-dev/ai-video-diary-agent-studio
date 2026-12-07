@@ -497,10 +497,11 @@ it("shows each adopted clip with its own evidence and original audio setting", a
   initial.plan.source_media = { aspect_ratio: "16:9", preserve_audio: true, selections: [
     clip, { ...clip, asset_id: "b", file_name: "操作.mp4", segment_id: "switch", segment_version: 4,
       source_start_seconds: 6, source_end_seconds: 9, preserve_audio: false, reason: "画面展示开关位置" },
+    { ...clip, asset_id: "b", file_name: "操作.mp4", segment_id: "detail", source_start_seconds: 12, source_end_seconds: 14 },
   ] };
   mocks.getWorkspace.mockResolvedValue(initial);
   renderTaskSubject(<CreationTaskWorkspace initialWorkspace={initial} initialTopics={null} initialTasks={[task]} />);
-  const summary = await screen.findByText("查看已采用的 2 个片段");
+  const summary = await screen.findByText("查看已采用的 3 个片段");
   fireEvent.click(summary);
   const panel = within(summary.closest("details")!);
   const items = panel.getAllByRole("listitem");
@@ -509,10 +510,46 @@ it("shows each adopted clip with its own evidence and original audio setting", a
   expect(items[1]).toHaveTextContent("操作.mp4");
   expect(items[1]).toHaveTextContent("6–9 秒 · 不使用原声");
   expect(items[1]).toHaveTextContent("画面展示开关位置");
-  fireEvent.click(within(items[1]).getByText("采用时的来源"));
+  fireEvent.click(within(items[1]).getByText("片段来源"));
   expect(within(items[1]).getByText("switch")).toBeVisible();
   expect(within(items[1]).getByText("4")).toBeVisible();
-  expect(screen.queryByRole("button", { name: "核对原片来源" })).not.toBeInTheDocument();
+  const first = panel.getByRole("button", { name: "核对原片来源 · 铭牌.mp4" });
+  const second = panel.getByRole("button", { name: "核对原片来源 · 操作.mp4" });
+  await waitFor(() => expect(second).toBeEnabled());
+  const revision = "2026-12-07T12:00:00Z";
+  let receipt: Record<string, unknown> | undefined;
+  const network = vi.fn(async (path: string, init?: RequestInit) => {
+    if (String(path).endsWith("/api/production/materials/b"))
+      return Response.json({ id: "b", file_name: "操作.mp4", updated_at: revision });
+    if (init?.method === "POST" && String(path).endsWith("/source-revision-recoveries")) {
+      const input = JSON.parse(String(init.body));
+      expect(input.asset_id).toBe("b");
+      receipt = {status: "recovered", request_id: input.request_id, task_id: task.id, plan_id: task.plan_id,
+        timeline_version_id: task.current_timeline_version_id, timeline_sequence: 1, asset_id: "b",
+        previous_asset_updated_at: clip.asset_updated_at, asset_updated_at: revision};
+      return Response.json(receipt);
+    }
+    if (receipt && String(path).endsWith(`/source-revision-recoveries/${receipt.request_id}`)) return Response.json(receipt);
+    return Response.json({});
+  });
+  vi.stubGlobal("fetch", network);
+  fireEvent.click(second);
+  const confirm = await panel.findByRole("button", { name: "确认复核同一原片" });
+  expect(panel.getByText("6–9 秒、12–14 秒")).toBeVisible();
+  fireEvent.click(confirm);
+  expect(await panel.findByRole("alert")).toHaveTextContent("当前作品绑定尚未核实");
+  expect(first).toBeEnabled();
+  const recovered = structuredClone(initial);
+  if (!recovered.plan.source_media || !("selections" in recovered.plan.source_media)) throw new Error("missing source selections");
+  recovered.plan.source_media.selections[1].asset_updated_at = revision;
+  recovered.plan.source_media.selections[2].asset_updated_at = revision;
+  mocks.getWorkspace.mockResolvedValue(recovered);
+  fireEvent.click(panel.getByRole("button", { name: "查询原复核结果" }));
+  expect(await panel.findByText("已复核同一原片。可继续编辑当前版本。")).toBeVisible();
+  expect(within(items[1]).getByText(revision)).toBeVisible();
+  expect(within(items[0]).getByText(clip.asset_updated_at)).toBeInTheDocument();
+  expect(network.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+
 });
 
 it("opens and renders an original-media task without inventing script, narration or analyzed segment", async () => {

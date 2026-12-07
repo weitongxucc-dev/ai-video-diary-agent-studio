@@ -28,8 +28,8 @@ import { Button } from "./ui/button";
 import { MediaVisibility } from "./ui/media-visibility";
 import { EditingStatusTray } from "./creation-task/EditingStatusTray";
 import { AdoptedSourceClips } from "./creation-task/AdoptedSourceClips";
-import { SourceRevisionRecovery } from "./creation-task/SourceRevisionRecovery";
-import { sameSourceRevision, type SourceRevisionRecoveryReceipt } from "@/lib/api/source-revision-recovery";
+import { matchesRecoveredSource, SourceRevisionRecovery } from "./creation-task/SourceRevisionRecovery";
+import type { SourceRevisionRecoveryReceipt } from "@/lib/api/source-revision-recovery";
 import { TaskViewNavigation } from "./creation-task/TaskViewNavigation";
 import { TaskSaveState, TaskOutputActions, TimelineEditingActions, SelectedObjectReferenceAction } from "./creation-task/TaskActions";
 
@@ -264,14 +264,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       return "past";
     const bound = current.plan.source_media;
     const recovered = next.plan.source_media;
-    if (!bound || !recovered || "selections" in bound || "selections" in recovered
-      || bound.asset_id !== receipt.asset_id || recovered.asset_id !== bound.asset_id
-      || recovered.source_ref !== bound.source_ref || recovered.source_start_seconds !== bound.source_start_seconds
-      || recovered.source_end_seconds !== bound.source_end_seconds || recovered.aspect_ratio !== bound.aspect_ratio
-      || recovered.preserve_audio !== bound.preserve_audio
-      || !sameSourceRevision(recovered.asset_updated_at, receipt.asset_updated_at)
-      || (!sameSourceRevision(bound.asset_updated_at, receipt.previous_asset_updated_at)
-        && !sameSourceRevision(bound.asset_updated_at, receipt.asset_updated_at))) return "unverified";
+    if (!bound || !recovered || !matchesRecoveredSource(bound, recovered, receipt)) return "unverified";
     // This operation only changes the source proof on the existing head.
     // The general refresh also resets editor drafts and transient proposals.
     return acceptWorkspace({ ...current, plan: { ...current.plan, source_media: recovered } }, readRevision)
@@ -2383,6 +2376,11 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       if (message) setNotice(message);
     }}>定位修改</Button> : null;
   const [previewSteps, setPreviewSteps] = useState<{ proposalId: string; chosen: number[] } | null>(null);
+  const sourceRecovery = task.current_timeline_version_id && task.timeline_sequence > 0 ? {
+    taskId: task.id, planId: task.plan_id, versionId: task.current_timeline_version_id, sequence: task.timeline_sequence,
+    memberScope: editRequestRecoveryReady ? editorMemberTaskScope : null, active: workbenchPage?.active ?? true,
+    disabled: busy !== null || pendingTimelineRestore !== null, onRecovered: readRecoveredSource,
+  } : null;
   return (
     <AppShell editingPane={hasTimeline && !isEditor ? activeView : undefined} closeBlockedReason={recordingOpen ? "录音窗口仍打开，请先保存或结束录音，再关闭作品页签。" : undefined} assistantContext={taskAssistantProps} inspectorOpenKey={resultInspectorRequest ? `edit-result:${resultInspectorRequest}` : undefined} inspectorConfirmation={inspectorConfirmation} inspectorConfirmationKey={localConfirmation ? editPreview?.proposal.id : undefined} conversation={conversation} creationTasks={shellTasks} inspector={inspector} quickInspector={quickInspector} quickInspectorKey={quickInspector ? clipDraftKey : undefined} quickInspectorLabel={quickInspector ? `镜头 ${String(selectedClipIndex + 1).padStart(2, "0")} 快速编辑` : undefined} editorLayout={hasTimeline} toolbar={<div className={editorUi.toolbarTitle}><h1>{task.name}</h1><span aria-label="当前作品版本">{task.current_timeline_version_id ? `作品版本 #${task.timeline_sequence}` : "作品版本尚未建立"}</span></div>}
       toolbarActions={<><TaskSaveState busy={busy !== null} pending={Boolean(editPreview)} dirty={Boolean(editorDraft || quickInspector && clipDraftChanged)} saved={isEditor} /><TaskOutputActions shareOpen={sharingOpen} onShare={() => setSharingOpen(true)} onSave={isEditor ? () => { void saveVideo(); } : undefined} busy={busy !== null} canSave={Boolean(task.output_ready && workspace.montage?.output_url)} /></>} inspectorTitle={isEditor ? selectedOverlay ? selectedEditContext?.label : selectedAudioTrack ? selectedAudioClip?.name ?? selectedAudioTrack.name : `镜头 ${String(selectedClipIndex + 1).padStart(2, "0")}` : activeView === "subtitle_cover" ? "当前选择" : "任务详情"} workspaceStatus={workspaceStatus}>
@@ -2454,14 +2452,9 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         {error ? <TaskIssue stage={activeView} reason={error.message} impact={error.impact} repair={error.repairAction} code={error.code}>{error.code === "timeline_version_required" ? <button className={editorUi.button} disabled={!editRequestRecoveryReady || busy !== null || pendingMetadataSave !== null || pendingTimelineRestore !== null} onClick={() => { if (!editRequestRecoveryReady || editRequestOperation.current || pendingMetadataSaveRef.current || pendingTimelineRestoreRef.current) return; void run("clip", async () => { const clips = clipDrafts; const dirty = editorDraft; const saved = await initializeCreationTaskTimeline(task.id); if (currentTaskId.current === task.id && currentWorkspace.current.task.current_timeline_version_id === null) initializedDraft.current = { versionId: saved.version_id, clips, dirty }; }, "已为当前故事板建立初始版本，可继续预览裁剪。"); } } type="button">保留当前故事板并建立版本</button> : null}</TaskIssue> : null}
         {executionError ? <TaskIssue stage={task.stage} reason={executionError.code === "device_budget_unavailable" ? "这台设备还没有完成制作资源标定，暂时不能开始制作。" : executionError.message} impact={executionError.impact} repair={executionError.repairAction} code={executionError.code}>{executionError.code === "device_budget_unavailable" ? <><Link href="/health">检查运行情况</Link><details className={styles.traceDetails}><summary>制作资源诊断</summary><p>{executionError.message}</p></details></> : null}{task.confirmed_script_id || workspace.plan.source_media ? <button className={styles.secondaryButton} disabled={busy !== null} onClick={() => void changeExecution(executionController.recheckRequirements)} type="button">{workspace.plan.source_media ? "重新核对原片制作要求" : "重新核对文案和制作要求"}</button> : null}</TaskIssue> : null}
         {!error && !executionError && task.stage_status === "failed" && activeView === task.stage && (task.stage_reason || task.stage_impact) ? <TaskIssue stage={task.stage} reason={task.stage_reason} impact={task.stage_impact} repair={task.stage_repair_action} label={`${stageLabels[activeView]}失败`} /> : null}
-        {workspace.plan.source_media && task.current_timeline_version_id && task.timeline_sequence > 0 ?
-          "selections" in workspace.plan.source_media ?
-          <AdoptedSourceClips key={task.id} clips={workspace.plan.source_media.selections} /> :
-          <SourceRevisionRecovery key={task.id} taskId={task.id} planId={task.plan_id}
-            versionId={task.current_timeline_version_id} sequence={task.timeline_sequence} source={workspace.plan.source_media}
-            memberScope={editRequestRecoveryReady ? editorMemberTaskScope : null}
-            active={workbenchPage?.active ?? true} disabled={busy !== null || pendingTimelineRestore !== null}
-            onRecovered={readRecoveredSource} /> : null}
+        {sourceRecovery && workspace.plan.source_media ? ("selections" in workspace.plan.source_media
+          ? <AdoptedSourceClips key={task.id} clips={workspace.plan.source_media.selections} recovery={sourceRecovery} />
+          : <SourceRevisionRecovery key={task.id} {...sourceRecovery} source={workspace.plan.source_media} />) : null}
         {activeView === "narration" && confirmedScript && workspace.plan.updated_at &&
           workspace.plan.selected_person && (workspace.plan.selected_voice || presenterSelection) &&
           (workspace.plan.presenter_share_target ?? 0) > 0 &&

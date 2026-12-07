@@ -156,3 +156,65 @@ def test_exact_edit_only_marks_a_verified_file_with_an_outdated_binding(recovery
     assert replay.status_code == 409 and replay.json()["detail"] == detail
     assert case.repo.timeline_records.list_timeline_versions("local", task.id) == [version]
     assert case.repo.edit_records.list_edit_operations("local", task.id) == []
+
+
+def test_evidence_recovery_requires_original_analysis_bytes_and_unblocks_fragment_render(recovery_http):
+    from app.creation.source_task_use_case import EvidenceCut, EvidenceSourceTaskCommand
+    from app.creation_execution import CreationJobOwnerVerifier
+    from app.materials.contracts import MaterialSegment
+    import os
+    import shutil
+
+    case, client = recovery_http
+    repo = case.repo
+    original_signature = repo.material_source_files.material_copy_revision(case.path.stat())
+    original_bytes = case.path.read_bytes()
+    run = repo.material_analysis_runs.start("local", case.asset.id, source_revision=original_signature,
+        source_digest=hashlib.sha256(original_bytes).hexdigest())
+    repo.material_analysis_runs.finish("local", run.id, status="partial")
+    segment = MaterialSegment("range", case.asset.id, 0, 5, description="原片取景",
+        analysis_version=run.id, source_revision=original_signature)
+    material = repo._save_asset(replace(case.asset, segments=[segment]))
+    cuts = tuple(EvidenceCut(material.id, material.updated_at, segment.id, segment.version, start, end, False, "取景")
+                 for start, end in [(0, 1000), (2000, 3000)])
+    cmd = EvidenceSourceTaskCommand(str(uuid4()), "两个取景范围", "16:9", cuts)
+    origin = {"kind": "conversation_input", "member_id": case.actor.member_id, "request_id": cmd.request_id}
+    original = case.use_case.create_evidence_cut(cmd, case.actor, source=origin, write_guard=lambda _: None)
+    task = repo.task_records.get_creation_task("local", original["task_id"])
+    version = repo.timeline_records.get_timeline_version("local", task.current_timeline_version_id)
+    pristine = case.path.with_suffix(".original")
+    case.path.rename(pristine)
+    shutil.copy2(pristine, case.path)
+    case.path.write_bytes(b"x" * len(original_bytes))
+    os.utime(case.path, ns=(pristine.stat().st_atime_ns, pristine.stat().st_mtime_ns))
+    updated = repo._save_asset(replace(material, updated_at=material.updated_at + timedelta(seconds=1)))
+    recovery = SourceRevisionRecoveryCommand(str(uuid4()), version.id, version.sequence, material.id,
+        material.updated_at, updated.updated_at)
+    route = f"/api/creation-tasks/{task.id}/source-revision-recoveries"
+
+    def fragment_facts():
+        owner = SimpleNamespace(repository=repo, packet_copy_assembly=None, audio_delivery=None,
+            picture_fragments=SimpleNamespace(next_unit=lambda *_a, **_kw: "validated-fragment"))
+        with repo.execution_inputs.creation_execution_read() as conn:
+            plan = repo.plan_records.read_creation_plan(conn, "local", task.plan_id)
+            return CreationJobOwnerVerifier._render_facts(owner, conn, task, plan, actor=case.actor, job=object())
+
+    with pytest.raises(ValueError, match="修订"):
+        fragment_facts()
+    wrong_bytes = client.post(route, json=recover_payload(recovery))
+    assert wrong_bytes.status_code == 409 and "摘要" in wrong_bytes.json()["detail"]
+    shutil.copy2(pristine, case.path)
+    restricted = repo._save_asset(replace(updated, use_state="not_for_automation"))
+    assert client.post(route, json=recover_payload(replace(recovery, expected_asset_updated_at=restricted.updated_at))).status_code == 409
+    updated = repo._save_asset(updated)
+    recovery = replace(recovery, expected_asset_updated_at=updated.updated_at)
+    outcome = client.post(route, json=recover_payload(recovery))
+    assert outcome.status_code == 200, outcome.text
+    assert client.post(route, json=recover_payload(recovery)).json() == outcome.json()
+    assert fragment_facts() == "validated-fragment"
+    assert repo.timeline_records.list_timeline_versions("local", task.id) == [version]
+    assert case.use_case.read(cmd.request_id, case.actor) == original
+    revised = repo.plan_records.get_creation_plan("local", task.plan_id).source_media["selections"]
+    for before, after in zip(original["source_media"]["selections"], revised, strict=True):
+        assert after == {**before, "file_signature": repo.material_source_files.material_copy_revision(case.path.stat()),
+                         "asset_updated_at": updated.updated_at.isoformat()}

@@ -607,14 +607,14 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
                      *, request: WorkRequest | None = None, presenter_limits=None,
                      presenter_models=None, resolve_presenter_output=None,
                      actor=None, graphic_source_facts=None, audio_mix_facts=None,
-                     retry_from: WorkRequest | None = None) -> tuple[str, dict[str, object]]:
+                     retry_from: WorkRequest | None = None, verify_published=False) -> tuple[str, dict[str, object]]:
     """Derive a bounded pure-material render from current confirmed inputs."""
     if not conn.in_transaction:
         with repository.execution_inputs.creation_execution_read() as reader:
             return cpu_render_facts(repository, reader, task, creation_plan, limits, request=request,
                 presenter_limits=presenter_limits, presenter_models=presenter_models,
                 resolve_presenter_output=resolve_presenter_output, actor=actor,
-                graphic_source_facts=graphic_source_facts, audio_mix_facts=audio_mix_facts, retry_from=retry_from)
+                graphic_source_facts=graphic_source_facts, audio_mix_facts=audio_mix_facts, retry_from=retry_from, verify_published=verify_published)
     source_mode = creation_plan.source_media is not None
     if not task.montage_plan_id or (not source_mode and (not task.narration_cache_key or not task.confirmed_script_id)):
         raise ValueError("当前任务缺少已确认故事板或配音")
@@ -645,7 +645,7 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
         from app.source_policy import knowledge_item_readable
         from app.materials.contracts import material_usage_eligibility
         from app.creation.source_task_use_case import (
-            evidence_window_for_clip, resolve_adopted_manual_source, resolve_evidence_source,
+            evidence_window_for_clip, resolve_adopted_manual_source,
         )
         if not isinstance(actor, CreationExecutionActor):
             raise PermissionError("采用的源视频需要当前制作成员")
@@ -653,16 +653,8 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
         reader = actor.user_id or actor.member_id
         if "selections" in source_input:
             evidence_sources = source_input["selections"]
-            evidence_paths = {binding["source_ref"]: resolve_evidence_source(repository, task.workspace_id, reader,
-                binding, connection=conn)[3] for binding in evidence_sources}
-            for track in montage.audio_timeline.tracks:
-                for clip in track.clips:
-                    if clip.source_ref in evidence_paths and not any(
-                            clip.source_ref == binding["source_ref"] and binding["preserve_audio"]
-                            and binding["source_start_seconds"] <= clip.source_start_ms / 1000
-                            < clip.source_end_ms / 1000 <= binding["source_end_seconds"]
-                            for binding in evidence_sources):
-                        raise PermissionError("音轨超出已采用的原声区间")
+            from app.creation.evidence_source_recovery import resolve_render_sources
+            evidence_paths = resolve_render_sources(repository, conn, task, creation_plan, actor, montage)
         else:
             source_asset = repository.get_asset(task.workspace_id, source_input["asset_id"], connection=conn)
             if source_asset.updated_at.isoformat() != source_input["asset_updated_at"]:
@@ -707,6 +699,10 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
             ):
                 raise ValueError("HTML 动画模板缺少可核验的来源摘要")
             template_count += 1
+            if verify_published:
+                # Already generated pixels carry their producing renderer identity on the request.
+                # Verification reads the registered video and never invokes an HTML renderer.
+                continue
             try:
                 template_renderer = renderer_identity()
             except (FileNotFoundError, OSError, ValueError) as exc:
@@ -743,31 +739,15 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
         version = repository.timeline_records.get_timeline_version(task.workspace_id, task.current_timeline_version_id, connection=conn)
         if version.task_id != task.id:
             raise ValueError("当前时间线不属于制作任务")
-        # Only this request's actual inner publication can advance its own
-        # version without changing the inputs bound by the existing Grant.
-        if (request is not None and version.created_by_operation_id is None
-                and version.snapshot.get("creation_render_request_id") == request.id):
-            transform_id = version.snapshot.get("transform_run_id")
-            if (not isinstance(transform_id, str) or not transform_id.startswith("transform_job_")
-                    or version.id != f"timeline_{transform_id.removeprefix('transform_')}"
-                    or "render_input_timeline_version_id" not in version.snapshot
-                    or version.parent_version_id != version.snapshot["render_input_timeline_version_id"]):
-                raise ValueError("当前成片版本缺少本次许可的原始输入")
-            inner = repository.job_records.get_job_run(task.workspace_id, transform_id.removeprefix("transform_"), connection=conn)
-            transform = repository.lineage_records.get_transform_run(task.workspace_id, transform_id, connection=conn)
-            if (inner.task_id != task.id or inner.kind != "creation_task_montage_render"
-                    or inner.status != "succeeded" or transform.status != "succeeded"
-                    or transform.job_id != inner.id or transform.task_id != task.id
-                    or inner.input_digest != version.snapshot.get("render_input_digest")
-                    or transform.input_digest != inner.input_digest
-                    or inner.output_refs != version.snapshot.get("output_refs")
-                    or transform.output_refs != inner.output_refs
-                    or payload.get("status") != "rendered"
-                    or inner.output_refs != [payload.get("output_path"), payload.get("subtitle_path")]
-                    or not all(isinstance(ref, str) and ref for ref in inner.output_refs)):
-                raise ValueError("当前成片版本与真实渲染记录不一致")
-            version = (repository.timeline_records.get_timeline_version(task.workspace_id, version.parent_version_id, connection=conn)
-                       if version.parent_version_id is not None else None)
+        request_id = getattr(request, "id", None)
+        if request_id:
+            from app.creation.render_generation import published_cpu_render_parent
+            parent_id = published_cpu_render_parent(repository, conn, version, request_id)
+            if parent_id:
+                if (payload.get("status") != "rendered" or version.snapshot["output_refs"]
+                        != [payload.get("output_path"), payload.get("subtitle_path")]):
+                    raise ValueError("当前故事板与本次成片登记不一致")
+                version = repository.timeline_records.get_timeline_version(task.workspace_id, parent_id, connection=conn)
     if version is not None:
         previous_montage = version.snapshot.get("montage")
         if not isinstance(previous_montage, dict):
@@ -841,9 +821,10 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
         return f"render:{digest}"
 
     key = unit_key(manifest)
-    if retry_from is not None:
-        original_audio = retry_from.resources.get("audio_mix")
-        if not presenter or (audio_mix is None) != (original_audio is None):
+    if retry_from is not None or verify_published:
+        original_request = request if verify_published else retry_from
+        original_audio = original_request.resources.get("audio_mix")
+        if (not presenter and not verify_published) or (audio_mix is None) != (original_audio is None):
             raise RecoveryBlocked("原人物成片输入已变化，请核对当前版本")
         previous_manifest = manifest
         if audio_mix is not None:
@@ -855,9 +836,14 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
             previous_audio = {**audio_mix["resources"],
                               **{field: original_audio[field] for field in policy_fields}}
             previous_manifest = {**manifest, "audio_mix": {**audio_mix, "resources": previous_audio}}
-        previous_key = retry_from.unit_key.partition(":retry:")[0]
-        if unit_key(previous_manifest) != previous_key:
-            raise RecoveryBlocked("原人物成片时间线、画面或音轨来源已变化")
+        previous_key, marker, predecessor = original_request.unit_key.partition(":retry:")
+        observed_key = unit_key(previous_manifest)
+        if verify_published:
+            # Keep the normal owner comparison: changed input is stale, while an
+            # unavailable dependency can be retried without replacing its inputs.
+            return observed_key + marker + predecessor, request.resources
+        if observed_key != previous_key:
+            raise RecoveryBlocked("原成片时间线、画面或音轨来源已变化")
     # These are the exact fields HostResourceProbe reads back to budget the unit.
     # A set that is not decidable there blocks the render, so the canvas comes
     # from the shared aspect-ratio authority the renderer itself uses, not from
@@ -1112,6 +1098,28 @@ class CreationJobOwnerVerifier:
                      retry_from=None):
         job = job or (self.repository.job_records.get_job_run(task.workspace_id, request.owner_id, connection=conn)
             if request is not None else None)
+        from app.creation.render_generation import (
+            current_render_generation, published_render_request, published_verification_artifact, render_generation_fields,
+        )
+        request_id = getattr(request, "id", None)
+        published = request_id and job is not None and published_render_request(
+            self.repository, conn, job, task, request_id=request_id)
+        # retry_existing checks the failed request before its transaction records
+        # the verification receipt. Subsequent grants must carry that receipt.
+        if published and isinstance(request, WorkRequest) and (
+                (job.status == "failed" and request.state == "failed" and request.wait_reason == "creation_render_failed")
+                or (request.attempt_number > 1 and published_verification_artifact(
+                    conn, job.workspace_id, job.id, request_id) is not None)):
+            mix_facts = self.audio_mix_facts
+            master = request.resources.get("audio_mix", {}).get("prepared_master")
+            if master:
+                if self.audio_assembly is None:
+                    raise ValueError("缺少本次成片已采用的音频组装服务")
+                mix_facts = self._assembly_mix_reader(job, published_manifest_digest=master["manifest_digest"])
+            return cpu_render_facts(self.repository, conn, task, plan, self.cpu_render_limits, request=request,
+                actor=actor, graphic_source_facts=self.graphic_source_facts, audio_mix_facts=mix_facts,
+                presenter_limits=self.presenter_cpu_render_limits, presenter_models=self.presenter_models,
+                resolve_presenter_output=self.resolve_presenter_output, verify_published=True)
         key, resources = self._render_facts(conn, task, plan, request=request, actor=actor, job=job,
             prepare_assembly=prepare_assembly, retry_from=retry_from)
         if retry_from is not None:
@@ -1123,8 +1131,7 @@ class CreationJobOwnerVerifier:
                 predecessor = inputs.get("render_unit_key", "").partition(":retry:")[2]
                 if predecessor:
                     key = f"{key}:retry:{predecessor}"
-            from app.creation.render_generation import current_render_generation, render_generation_fields
-            generation = current_render_generation(self.repository, job, connection=conn)
+            generation = current_render_generation(self.repository, job, connection=conn, require_current_head=not published)
             resources = {**resources, **render_generation_fields(generation)}
         return key, resources
 
@@ -1132,26 +1139,25 @@ class CreationJobOwnerVerifier:
                       retry_from=None):
         if self.packet_copy_assembly is not None and job is None and request is not None:
             job = self.repository.job_records.get_job_run(task.workspace_id, request.owner_id, connection=conn)
+        picture_fragments_enabled = self.picture_fragments is not None and job is not None and not plan.presenter_share_target
+        if picture_fragments_enabled:
+            montage = creation_task_montage_plan_from_payload(
+                self.repository.get_creation_task_montage_plan(task.workspace_id, task.id, connection=conn))
+            if any(clip.transition_in_seconds for clip in montage.clips):
+                # An overlap needs both adjacent clips. Its single FFmpeg job owns
+                # picture and sound, so it cannot depend on a fragment picture master.
+                if self.cpu_render_limits is None:
+                    raise ValueError("CPU 成片资源预算尚未配置")
+                return cpu_render_facts(self.repository, conn, task, plan, self.cpu_render_limits,
+                    request=request, actor=actor, graphic_source_facts=self.graphic_source_facts,
+                    audio_mix_facts=self.audio_mix_facts, retry_from=retry_from)
+            if (plan.source_media or {}).get("selections"):
+                from app.creation.evidence_source_recovery import resolve_render_sources
+                resolve_render_sources(self.repository, conn, task, plan, actor, montage)
         if self.audio_delivery is not None and job is not None:
             adoption = self.audio_delivery.adoption_recovery.unit_facts(job, actor, self, request=request, connection=conn)
             if adoption is not None:
                 return adoption
-        picture_fragments_enabled = (
-            self.picture_fragments is not None and job is not None and not plan.presenter_share_target
-        )
-        if picture_fragments_enabled:
-            # Fragment assembly intentionally handles independent hard-cut
-            # windows. A non-zero transition needs the neighboring clip state
-            # and must stay on the monolithic render path, where FFmpeg can
-            # build the overlap from both clips.
-            montage = creation_task_montage_plan_from_payload(
-                self.repository.get_creation_task_montage_plan(
-                    task.workspace_id, task.id, connection=conn
-                )
-            )
-            picture_fragments_enabled = not any(
-                clip.transition_in_seconds for clip in montage.clips
-            )
         if picture_fragments_enabled:
             if prepare_assembly:
                 def guard(current):
@@ -1202,9 +1208,7 @@ class CreationJobOwnerVerifier:
                     budget=self.narration_audio_budget, connection=conn, request=request)
                 if pending is not None:
                     return pending
-                def mix_facts(workspace_id, task_id, current_montage, *, actor, connection=None):
-                    return self.audio_assembly.master_mix_facts(
-                    job, current_montage, actor=actor, budget=self.narration_audio_budget, connection=connection)
+                mix_facts = self._assembly_mix_reader(job)
         if self.audio_delivery is not None and job is not None and not plan.presenter_share_target:
             if prepare_assembly and self.audio_delivery.picture.manifest(job, connection=conn) is not None:
                 self.audio_delivery.prepare(job, actor=actor, connection=conn)
@@ -1217,6 +1221,12 @@ class CreationJobOwnerVerifier:
             resolve_presenter_output=self.resolve_presenter_output,
             actor=actor, graphic_source_facts=self.graphic_source_facts, audio_mix_facts=mix_facts,
             retry_from=retry_from)
+
+    def _assembly_mix_reader(self, job, *, published_manifest_digest=None):
+        def mix_facts(workspace_id, task_id, montage, *, actor, connection=None):
+            return self.audio_assembly.master_mix_facts(job, montage, actor=actor, budget=self.narration_audio_budget,
+                connection=connection, published_manifest_digest=published_manifest_digest)
+        return mix_facts
 
     def stage_facts(self, task, script, plan, stage, *, connection=None):
         if stage in {'montage_plan', 'person_render'} and connection is None:
@@ -1817,7 +1827,7 @@ class CreationJobOwnerVerifier:
             resources=resources,
         )
 
-    def _check_facts(self, job, task, event, script, plan, stage: str, member_id: str | None, *, revision=None, connection=None) -> str:
+    def _check_facts(self, job, task, event, script, plan, stage: str, member_id: str | None, *, revision=None, connection=None, request_id=None) -> str:
         if (not member_id or event.get("member_id") != member_id
                 or job.workspace_id != task.workspace_id or job.task_id != task.id
                 or plan.workspace_id != job.workspace_id
@@ -1825,7 +1835,10 @@ class CreationJobOwnerVerifier:
             return "unauthorized"
         if event.get('render_generation_id') is not None and (
                 stage != 'render' or task.current_timeline_version_id != event['render_input_timeline_version_id']):
-            return 'stale'
+            from app.creation.render_generation import published_render_request
+            if (stage != 'render' or connection is None or
+                    not published_render_request(self.repository, connection, job, task, request_id=request_id)):
+                return 'stale'
         if plan.source_media is not None:
             from app.creation.execution_input import validate_execution_relationships
             try:
@@ -1945,10 +1958,14 @@ class CreationJobOwnerVerifier:
             elif any(request.resources.get(key) != event[key] for key in (
                     'render_generation_id', 'render_input_timeline_version_id')):
                 return 'stale'
+        from app.creation.render_generation import published_render_request
+        request_id = getattr(request, 'id', None) if stage == 'render' else None
+        published_retry = (request_id and job.status == 'failed' and request.state == 'failed'
+            and published_render_request(self.repository, conn, job, task, request_id=request_id))
         observed_job = (replace(job, status='interrupted')
-            if self._resumable_montage_request(request, job, task, script, conn) else job)
+            if published_retry or self._resumable_montage_request(request, job, task, script, conn) else job)
         verdict = self._check_facts(observed_job, task, event, script, plan, stage, request.member_id,
-            revision=snapshot.input_digest, connection=conn)
+            revision=snapshot.input_digest, connection=conn, request_id=request_id)
         if verdict != "ready":
             return verdict
         try:
@@ -2164,6 +2181,31 @@ class CreationJobOwnerVerifier:
             self.verify_identity is None or self.verify_identity(actor) == "ready")
 
     def verify_retry(self, request: WorkRequest, actor: object, reason: str, conn: sqlite3.Connection):
+        if reason == "failed" and request.unit_key.startswith("render:"):
+            from app.creation.render_generation import published_render_request
+            def verify(current):
+                job, snapshot, event = self._snapshot_facts(current, request.workspace_id, request.owner_id)
+                if (job.status != "failed" or request.wait_reason != "creation_render_failed"
+                        or actor != CreationExecutionActor.from_event(job.workspace_id, event)
+                        or not published_render_request(self.repository, current, job, snapshot.task, request_id=request.id)):
+                    raise PermissionError("只能继续当前作品原许可已经发布的成片")
+                return job
+            if conn.in_transaction:
+                job = verify(conn)
+            else:
+                with self.repository.execution_inputs.creation_execution_read() as reader:
+                    job = verify(reader)
+            def resume_output(current):
+                if verify(current) != job:
+                    raise PermissionError("原成片作业在复验前已变化")
+                task = self.repository.task_records.get_creation_task(job.workspace_id, job.task_id, connection=current)
+                self.repository.execution_records.append_task_event(TaskEvent(
+                    f"event_{job.id}_verify_output_{request.id}_{request.attempt_number}", job.workspace_id,
+                    job.task_id, job.id, "published_render_verification_requested",
+                    {"request_id": request.id, "timeline_version_id": task.current_timeline_version_id}), connection=current)
+                self.repository.job_records.reopen_failed_job_run(job.workspace_id, job.id,
+                    expected_updated_at=job.updated_at, expected_attempt=job.attempt, connection=current)
+            return VerifiedRetry(actor.member_id, owner_write=resume_output)
         if reason == 'failed' and request.unit_key.startswith('montage_plan:'):
             def verify(current):
                 job, snapshot, event = self._snapshot_facts(current, request.workspace_id, request.owner_id)
@@ -3794,11 +3836,16 @@ class CreationJobUnitExecutor:
             permit = conn.execute("SELECT granted_at_utc FROM device_permit WHERE id=1").fetchone()
         if row is None or permit is None or not permit["granted_at_utc"]:
             raise PermissionError("CPU 成片许可事实不完整")
+        with self.repository.execution_inputs.creation_execution_read() as reader:
+            from app.creation.render_generation import published_verification_artifact
+            verification = (published_verification_artifact(reader, grant.workspace_id, grant.owner_id, grant.request_id)
+                if grant.attempt_number > 1 else None)
         resources = json.loads(row["resources_json"])
         if resources.get("kind") not in {"creation_render", "creation_presenter_render"} or resources.get("execution_mode") != "cpu_ffmpeg":
             raise PermissionError("CPU 成片资源事实不匹配")
         elapsed = max(0, (datetime.now(timezone.utc) - datetime.fromisoformat(permit["granted_at_utc"])).total_seconds())
-        deadline = time.monotonic() + float(resources["timeout_seconds"]) - elapsed
+        timeout = min(30., float(resources["timeout_seconds"])) if verification else float(resources["timeout_seconds"])
+        deadline = time.monotonic() + timeout - elapsed
         cancellation = threading.Event()
         self.register_cancellation(grant.request_id, cancellation)
         try:
@@ -3824,18 +3871,19 @@ class CreationJobUnitExecutor:
             context = CpuRenderGrantContext(
                 scheduler, grant, deadline, int(resources["max_output_bytes"]),
                 int(resources["threads"]), cancellation,
-                started_monotonic=deadline - float(resources["timeout_seconds"]),
+                started_monotonic=deadline - timeout,
                 picture_timeout_seconds=resources.get("picture_timeout_seconds"),
             )
             try:
                 if deadline <= time.monotonic():
                     raise GrantedCommandTimeout("CPU 成片阶段已超出总时限")
-                admit_resource("creation_render", {
-                    "source_duration_s": float(resources["duration_seconds"]),
-                    "input_count": int(resources["clip_count"]),
-                    "cpu_threads": int(resources["threads"]),
-                    "wall_clock_s": deadline - time.monotonic(),
-                }, capacity=sample_host_capacity())
+                if not verification:
+                    admit_resource("creation_render", {
+                        "source_duration_s": float(resources["duration_seconds"]),
+                        "input_count": int(resources["clip_count"]),
+                        "cpu_threads": int(resources["threads"]),
+                        "wall_clock_s": deadline - time.monotonic(),
+                    }, capacity=sample_host_capacity())
                 task = self.repository.task_records.get_creation_task(job.workspace_id, job.task_id)
                 version = (self.repository.timeline_records.get_timeline_version(job.workspace_id, task.current_timeline_version_id)
                            if task.current_timeline_version_id else None)
@@ -3844,6 +3892,14 @@ class CreationJobUnitExecutor:
                 # grant; unrelated/older output never skips the requested render.
                 own_output = (version is not None
                               and version.snapshot.get("creation_render_request_id") == grant.request_id)
+                if grant.attempt_number > 1:
+                    with self.repository.execution_inputs.creation_execution_read() as reader:
+                        expected = reader.execute("SELECT json_extract(payload_json,'$.timeline_version_id') FROM task_events "
+                            "WHERE workspace_id=? AND job_id=? AND event_type='published_render_verification_requested' "
+                            "AND json_extract(payload_json,'$.request_id')=? ORDER BY rowid DESC LIMIT 1",
+                            (job.workspace_id, job.id, grant.request_id)).fetchone()
+                    if expected is not None and (not own_output or version.id != expected[0]):
+                        raise ValueError("原请求仅可复验已发布的成片，当前时间线已变化")
                 if own_output:
                     if not self.render_is_valid(job.workspace_id, job.task_id, context):
                         raise ValueError("本次已提交成片未通过当前许可内校验，未重复渲染")

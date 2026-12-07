@@ -35,7 +35,7 @@ from test_host_resource_probes import _render_budget
 
 
 @pytest.mark.parametrize('edit,preserve_audio', [
-    ('', True), ('ripple', True), ('', False), ('replace', True), ('subtitle', True), ('evidence', True),
+    ('', True), ('ripple', True), ('', False), ('replace', True), ('subtitle', True), ('evidence', True), ('published_retry', True),
 ])
 def test_source_video_renders_requested_sound_without_script_or_narration(tmp_path, monkeypatch, edit, preserve_audio):
     if edit == 'subtitle':
@@ -190,6 +190,10 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
             request_id = request['id']
         else:
             job = execution.start('local', task_id, None, snapshot.input_digest, actor=actor)
+            if edit == "published_retry":
+                from app.creation.render_generation import render_generation_event
+                start = repo.execution_records.get_task_event("local", f"event_{job.id}_start")
+                repo.execution_records.append_task_event(render_generation_event(job, snapshot.task, start, actor))
             request_id = submit_creation_stage(execution, scheduler, job, actor)
         deadline = time.monotonic()+scheduler.resources.io_window_seconds+2
         grant = scheduler.pick_and_grant()
@@ -200,8 +204,35 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
         executor = CreationJobUnitExecutor(repo,
             render_action=lambda w,t,context: main._render_creation_task_montage_for_workspace(w,t,render_context=context),
             render_is_valid=lambda w,t,context: main._creation_render_is_valid(w,t,render_context=context))
+        if edit == "published_retry":
+            # Fail after the inner publication, as if its final grant check was interrupted.
+            validate = executor.render_is_valid
+            executor.render_is_valid = lambda *_: False
+            executor.execute(grant, scheduler)
+            scheduler.assert_released(grant)
+            assert repo.job_records.get_job_run("local", job.id).status == "failed"
+            published = repo.task_records.get_creation_task("local", task_id).current_timeline_version_id
+            executor.render_is_valid = validate
+            # Reopening under a newer device profile must preserve the original
+            # input proof without building another packet assembly or audio mix.
+            cap = replace(cap, max_timeout_seconds=cap.max_timeout_seconds + 1)
+            owner.packet_copy_assembly = object()
+            executor.render_action = lambda *_: pytest.fail("再次渲染已发布成片")
+            runtime = SimpleNamespace(scheduler=scheduler, registrations={"creation_job": SimpleNamespace(owner=owner)},
+                                      wake=lambda: None)
+            control = CreationExecutionControl(repo, execution, main._render_stage_use_case(), owner.verify_identity)
+            control.resume("local", task_id, actor, runtime, verify_media=False)
+            deadline = time.monotonic() + scheduler.resources.io_window_seconds + 3
+            grant = None
+            while grant is None and time.monotonic() < deadline:
+                grant = scheduler.pick_and_grant()
+                if grant is None:
+                    time.sleep(.1)
+            assert grant is not None and grant.request_id == request_id and grant.attempt_number == 2
         executor.execute(grant, scheduler)
         scheduler.assert_released(grant)
+        if edit == "published_retry":
+            assert repo.task_records.get_creation_task("local", task_id).current_timeline_version_id == published
         finished = repo.job_records.get_job_run('local', job.id)
         assert finished.status == 'succeeded', finished.failure_reason
         task = repo.task_records.get_creation_task('local', task_id)

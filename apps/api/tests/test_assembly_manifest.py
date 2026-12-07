@@ -373,6 +373,18 @@ def test_creation_job_uses_durable_audio_units_before_actual_hardcut_render(tmp_
         if request.unit_key.startswith('render:audio-assembly:'):
             assert request.resources['input_count'] <= 5
             admitted.append(request.resources['assembly_unit_id'])
+        elif restart_after_first:
+            assert request.resources['audio_mix']['prepared_master']['manifest_digest']
+            validate = case.executor.render_is_valid
+            case.executor.render_is_valid = lambda *_: False
+            case.executor.execute(grant, case.scheduler)
+            assert case.repo.job_records.get_job_run('local', case.job.id).status == 'failed'
+            published = case.repo.task_records.get_creation_task('local', case.task_id).current_timeline_version_id
+            case.executor.render_is_valid = validate
+            case.executor.render_action = lambda *_: pytest.fail('复验已发布的总轨成片时再次调用了渲染器')
+            case.scheduler.retry_existing(request.id, case.actor, reason='failed')
+            grant = case.scheduler.pick_and_grant()
+            assert grant and grant.request_id == request.id and grant.attempt_number == 2
         case.executor.execute(grant, case.scheduler)
         current = case.repo.job_records.get_job_run('local', case.job.id)
         assert current.status != 'failed', (current.failure_reason, render_errors[-1] if render_errors else None)
@@ -398,6 +410,7 @@ def test_creation_job_uses_durable_audio_units_before_actual_hardcut_render(tmp_
     assert current.status == 'succeeded' and len(admitted) == 6
     assert len(case.generated) == 2
     if restart_after_first:
+        assert case.repo.task_records.get_creation_task('local', case.task_id).current_timeline_version_id == published
         assert restarted and scope_before_restart['generated_bytes'] > 0
         ref, sha, modified = first_fragment
         assert store.describe(ref).sha256 == sha and store.resolve_file(ref).stat().st_mtime_ns == modified
