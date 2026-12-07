@@ -487,6 +487,7 @@ export type CreationTaskQualityCheck = {
     validation_scope: "deterministic_media_errors_only";
 };
 export type CreationTaskMontage = {
+    video_tracks?: { id: string; name: string; locked: boolean; visible: boolean }[];
     graphic_overlays?: GraphicOverlay[];
     aspect_ratio?: "9:16" | "16:9" | "1:1";
     presenter_share_target?: 0 | 20 | 40 | 60 | 80 | 100;

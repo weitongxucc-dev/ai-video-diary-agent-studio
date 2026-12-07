@@ -19,6 +19,7 @@ from app.creation.contracts import SubtitleTrack, SubtitleCue
 from app.task_audio import TASK_MEDIA_KIND, TaskMediaRequired, media_digest, audio_mix_resources
 from app.canvas import canvas_size
 from app.transitions import extend_dissolve_sources
+from app.media.video_track_picture import render_picture_count, track_picture_spans
 from app.visual_effects import VisualEffects
 
 
@@ -73,7 +74,7 @@ class PicturePreviewRenderer:
         if manual_source is not None:
             if (workspace_id, plan.task_id) != (manual_source.workspace_id, manual_source.task_id):
                 raise PermissionError("原片采用不属于当前成片")
-            extended, _ = extend_dissolve_sources(plan.clips)
+            extended = plan.clips if track_picture_spans(plan) is not None else extend_dissolve_sources(plan.clips)[0]
             for clip in extended:
                 manual_source.video(clip)
         for clip in plan.clips:
@@ -315,7 +316,7 @@ class PicturePreviewRenderer:
                         repair_action="重新扫描当前工作区素材并更新剪辑计划。",
                     )
                 clip.source_path = str(resolved_source_path)
-            extended,_transitions=extend_dissolve_sources(plan.clips)
+            extended = plan.clips if track_picture_spans(plan) is not None else extend_dissolve_sources(plan.clips)[0]
             for clip,handle_clip in zip(plan.clips,extended,strict=True):
                 effects=VisualEffects.model_validate(clip.visual_effects)
                 if effects.beauty_strength or effects.skin_exposure:
@@ -446,7 +447,8 @@ class PicturePreviewRenderer:
         width, height = max(width, changed_width), max(height, changed_height)
         resources = {'kind': 'creation_presenter_render' if any(clip.person_render_id for clip in plan.clips) else 'creation_render',
             'execution_mode': 'cpu_ffmpeg', 'duration_seconds': plan.duration_seconds, 'width_px': width, 'height_px': height,
-            'input_bytes': sum(item[1] for item in facts['files']), 'clip_count': len(plan.clips),
+            'input_bytes': sum(item[1] for item in facts['files']),
+            'clip_count': max(render_picture_count(candidate) for candidate in picture_candidates),
             'overlay_count': max(len(candidate.graphic_overlays) for candidate in picture_candidates),
             'template_count': max(sum(item.get('kind') == 'template' for item in candidate.graphic_overlays) for candidate in picture_candidates),
             'threads': budget.max_threads, 'timeout_seconds': budget.max_timeout_seconds, 'max_output_bytes': budget.max_output_bytes}

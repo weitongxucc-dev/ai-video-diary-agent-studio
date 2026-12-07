@@ -15,7 +15,13 @@ export type CreationTaskEditIntent = {
     status: string;
     created_at: string;
 };
-export type CreationTaskExactEditInput = {
+export type VideoTrackEdit = { track_id: string } & (
+    { action: "visibility"; visible: boolean } | { action: "lock"; locked: boolean }
+    | { action: "reorder"; position: number }
+    | { action: "move"; clip_id: string; destination_track_id: string; timeline_start_ms: number }
+    | { action: "link" | "unlink"; clip_id: string; audio_clip_id: string }
+);
+export type CreationTaskExactEditInput = { operation_type: "EditVideoTrack"; video_track_edit: VideoTrackEdit } | {
     operation_type: "ChangeCrop";
     clip_id: string;
     fit_mode: "fill" | "fit";
@@ -342,7 +348,7 @@ export type CreationTaskSubtitleSaveInput = Extract<CreationTaskExactEditInput, 
     expected_timeline_sequence: number;
 };
 export type CreationTaskMetadataSaveInput = (CreationTaskClipMetadataInput | Extract<CreationTaskExactEditInput, {
-    operation_type: "AddFirstSubtitleCue" | "UpdateSubtitleCue" | "EditGraphicOverlay" | "InsertClipAtPlayhead" | "OverwriteClipAtPlayhead";
+    operation_type: "EditVideoTrack" | "AddFirstSubtitleCue" | "UpdateSubtitleCue" | "EditGraphicOverlay" | "InsertClipAtPlayhead" | "OverwriteClipAtPlayhead";
 }>) & Pick<CreationTaskSubtitleSaveInput, "request_id" | "expected_timeline_version_id" | "expected_timeline_sequence">;
 export type CreationTaskEditRequestReceipt = {
     request_id: string;

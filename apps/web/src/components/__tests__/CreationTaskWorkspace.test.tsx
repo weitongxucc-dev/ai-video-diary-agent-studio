@@ -4494,7 +4494,7 @@ describe("CreationTaskWorkspace", () => {
     }));
   });
 
-  it.each(["reorder, lock and confirmation", "replacement, insertion, undo and crop", "bounded playhead insertion"] as const)("uses typed operations for %s", async (scenario) => {
+  it.each(["reorder, lock and confirmation", "replacement, insertion, undo and crop", "bounded playhead insertion", "recovering manual source input after a Pi save"] as const)("uses typed operations for %s", async (scenario) => {
     const task = {
       ...baseTask,
       stage: "montage" as const,
@@ -4536,16 +4536,51 @@ describe("CreationTaskWorkspace", () => {
     }]);
     mocks.getWorkspace.mockResolvedValue(initial);
 
-    renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+    const view = renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
 
     fireEvent.click(openStoryboardClip(1));
-    if (scenario === "bounded playhead insertion") {
+    if (scenario === "bounded playhead insertion" || scenario === "recovering manual source input after a Pi save") {
       fireEvent.click(screen.getByRole("button", {name: "插入到播放头"}));
       await chooseSelectValue(await screen.findByRole("combobox", {name: "插入到播放头"}), "asset-3:segment-3");
       expect(mocks.getCandidates).toHaveBeenLastCalledWith("task-1", "clip-1", true);
       fireEvent.change(screen.getByRole("spinbutton", {name: "源入点（秒）"}), {target: {value: "5.125"}});
       fireEvent.change(screen.getByRole("spinbutton", {name: "源出点（秒）"}), {target: {value: "6.75"}});
       expect(mocks.exactEdit).not.toHaveBeenCalled();
+      if (scenario === "recovering manual source input after a Pi save") {
+        mocks.askAssistant.mockResolvedValueOnce({reply:"可以在这里核对素材。", edit_preview:null});
+        fireEvent.change(await readyInput("局部修改要求"), { target:{value:"解释这个镜头的来源"} });
+        fireEvent.click(screen.getByRole("button", {name:"发送"}));
+        await waitFor(() => expect(mocks.askAssistant).toHaveBeenCalledWith("task-1",
+          expect.objectContaining({protect_manual_timeline_draft:true}), expect.any(Function)));
+        await waitFor(() => expect(screen.getByRole("button", {name:"保留草稿，允许助手修改"})).toBeEnabled());
+        fireEvent.click(screen.getByRole("button", {name:"保留草稿，允许助手修改"}));
+        let finish!: (value: unknown) => void;
+        let emit!: (event: unknown) => void;
+        mocks.askAssistant.mockImplementationOnce((_taskId, _input, callback) => {
+          emit = callback; return new Promise(resolve => { finish = resolve; });
+        });
+        fireEvent.change(await readyInput("局部修改要求"), { target:{value:"锁定第二个镜头"} });
+        fireEvent.click(screen.getByRole("button", {name:"发送"}));
+        await waitFor(() => expect(mocks.askAssistant).toHaveBeenCalledTimes(2));
+        expect(mocks.askAssistant.mock.calls[1][1]).not.toHaveProperty("protect_manual_timeline_draft");
+        const next = {...initial, task:{...task, current_timeline_version_id:"timeline-v5",timeline_sequence:5},
+          montage:{...montage, clips:[clip,{...montage.clips[1],locked:true}]}};
+        mocks.getWorkspace.mockResolvedValue(next);
+        await act(async () => { emit({type:"workspace_saved", status:"saved", task_id:task.id, event_id:"lock-v5"}); });
+        await screen.findByText(/时间线版本已变化，原输入已保留/);
+        await act(async () => { finish({ reply:"第二个镜头已锁定", edit_preview:null }); });
+        view.unmount();
+        renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={next} />);
+        fireEvent.click(await screen.findByRole("button", {name:"恢复源区间草稿"}));
+        expect(await screen.findByRole("spinbutton", {name:"源入点（秒）"})).toHaveValue(5.125);
+        expect(screen.getByRole("spinbutton", {name:"源出点（秒）"})).toHaveValue(6.75);
+        expect(mocks.exactEdit).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole("button", {name:"应用插入"}));
+        await waitFor(() => expect(mocks.exactEdit).toHaveBeenCalledWith(task.id,expect.objectContaining({
+          expected_timeline_version_id:"timeline-v5",expected_timeline_sequence:5,
+          source_start_seconds:5.125,source_end_seconds:6.75,playhead_seconds:1.5})));
+        return;
+      }
       fireEvent.click(screen.getByRole("button", {name: "应用插入"}));
       await waitFor(() => expect(mocks.exactEdit).toHaveBeenCalledWith("task-1", {
         operation_type: "InsertClipAtPlayhead", asset_id: "asset-3", segment_id: "segment-3",

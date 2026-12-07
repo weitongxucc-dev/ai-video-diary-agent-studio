@@ -4365,6 +4365,82 @@ def test_overwrite_clip_at_playhead_replaces_explicit_interval_and_undoes(person
     assert state.client.get(base).json()["montage"]["clips"] == before["montage"]["clips"]
 
 
+def test_video_tracks_share_audio_version_and_restore(person_render_edit_state):
+    from uuid import uuid4
+    state = person_render_edit_state
+    base = f"/api/creation-tasks/{state.task.id}"
+    assert state.client.post(base + "/timeline/initialize").status_code == 200
+
+    def workspace():
+        return state.client.get(base).json()
+
+    def edit(body, expected=None, status=200):
+        version = expected or workspace()["task"]
+        response = state.client.post(base + "/edits/exact", json={
+            **body, "request_id": str(uuid4()), "expected_timeline_version_id": version["current_timeline_version_id"],
+            "expected_timeline_sequence": version["timeline_sequence"]})
+        assert response.status_code == status, response.text
+        return response.json()
+
+    def track(action, track_id="v2", status=200, **values):
+        return edit({"operation_type": "EditVideoTrack", "video_track_edit": {"action": action, "track_id": track_id, **values}},
+                    status=status)
+
+    initial = workspace()["montage"]
+    assert [t["id"] for t in initial["video_tracks"]] == ["v1", "v2"]
+    clip = initial["clips"][0]
+    clip_id = clip["id"]
+    sound = initial["audio_timeline"]["tracks"][0]["clips"][0]["id"]
+    edit({"operation_type": "EditAudioTimeline", "audio_edit": {
+        "action": "split", "target_id": sound, "values": {"at_ms": 1000}}})
+    sound = workspace()["montage"]["audio_timeline"]["tracks"][0]["clips"][0]["id"]
+
+    def positions(montage):
+        shot = next(c for c in montage["clips"] if c["id"] == clip_id)
+        audio = next(c for lane in montage["audio_timeline"]["tracks"] for c in lane["clips"] if c["id"] == sound)
+        return shot["video_track_id"], shot["timeline_start_seconds"], audio["timeline_start_ms"], shot["linked_audio_clip_ids"]
+
+    track("link", "v1", clip_id=clip_id, audio_clip_id=sound)
+    track("move", "v1", clip_id=clip_id, destination_track_id="v2", timeline_start_ms=500)
+    linked = workspace()["montage"]
+    assert positions(linked) == ("v2", 0.5, 500, [sound])
+    track("visibility", visible=False)
+    hidden = workspace()["montage"]
+    assert not hidden["video_tracks"][1]["visible"] and positions(hidden) == positions(linked)
+    track("lock", locked=True)
+    locked = workspace()["task"]
+    track("move", clip_id=clip_id, destination_track_id="v2", timeline_start_ms=750, status=409)
+    edit({"operation_type": "ChangeCrop", "clip_id": clip_id, "fit_mode": "fit", "crop_x": .25, "crop_y": .25}, status=409)
+    assert workspace()["task"]["current_timeline_version_id"] == locked["current_timeline_version_id"]
+    track("lock", locked=False)
+    track("unlink", clip_id=clip_id, audio_clip_id=sound)
+    track("move", clip_id=clip_id, destination_track_id="v2", timeline_start_ms=750)
+    unlinked = workspace()
+    assert positions(unlinked["montage"]) == ("v2", .75, 500, [])
+    edit({"operation_type": "EditVideoTrack", "video_track_edit": {"action": "visibility", "track_id": "v2", "visible": True}},
+         expected=locked, status=409)
+    track("link", "v1", clip_id=clip_id, audio_clip_id=sound, status=409)
+    # The CLI uses the shared preview/confirm endpoints rather than the direct-save route.
+    order = {"operation_type": "EditVideoTrack", "video_track_edit": {"action": "reorder", "track_id": "v2", "position": 0}}
+    preview = state.client.post(base + "/edits/exact/preview", json={
+        **order, "request_id": str(uuid4()), "expected_timeline_version_id": unlinked["task"]["current_timeline_version_id"],
+        "expected_timeline_sequence": unlinked["task"]["timeline_sequence"]})
+    assert preview.status_code == 200, preview.text
+    proposal_id = preview.json()["proposal"]["id"]
+    applied = state.client.post(base + f"/edits/{proposal_id}/confirm")
+    assert applied.status_code == 200, applied.text
+    assert [t["id"] for t in workspace()["montage"]["video_tracks"]] == ["v2", "v1"]
+    for action in ("undo", "undo"):
+        response = state.client.post(base + "/timeline/" + action, json={"request_id": str(uuid4())})
+        assert response.status_code == 200, response.text
+    restored = workspace()
+    assert positions(restored["montage"]) == ("v2", .5, 500, [])
+    reopened = ProductionRepository(state.production.database_path, state.production.video_library_path)
+    reopened_task = reopened.task_records.get_creation_task(state.workspace_id, state.task.id)
+    snapshot = reopened.timeline_records.get_timeline_version(state.workspace_id, reopened_task.current_timeline_version_id).snapshot
+    assert positions(snapshot["montage"]) == positions(restored["montage"])
+
+
 def test_playhead_candidates_include_shorter_approved_segments(person_render_edit_state):
     state = person_render_edit_state
     asset = state.production.get_asset(state.workspace_id, "asset_1")

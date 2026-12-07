@@ -23,7 +23,7 @@ export function clipFacts(clip: any, index: number, cues: any[]) {
   const sourceDuration = clip.source_end_seconds - clip.source_start_seconds;
   const timelineDuration = clip.timeline_end_seconds - clip.timeline_start_seconds;
   return {
-    ...fields(clip, ["id", "asset_id", "segment_id", "cue_id", "person_render_id", "role", "locked",
+    ...fields(clip, ["id", "asset_id", "segment_id", "cue_id", "person_render_id", "role", "locked", "video_track_id", "linked_audio_clip_ids",
       "source_start_seconds", "source_end_seconds", "timeline_start_seconds", "timeline_end_seconds",
       "playback_rate", "fit_mode", "crop_x", "crop_y", "transition_in_seconds", "needs_confirmation", "manually_selected",
       "fade_envelope_rate", "fade_envelope_offset_frames", "fade_envelope_duration_frames"]),
@@ -162,12 +162,20 @@ export function scriptSectionFacts(section: any, script: any) {
     evidence_reference_count: evidence.length, evidence_truncated: evidence.length > 24};
 }
 
+export function videoTrackFacts(task: any) {
+  return (task.montage?.video_tracks || []).map((track: any, position: number) => ({
+    ...fields(track, ["id", "name", "visible", "locked"]), position,
+    object_ref: `video_track:${track.id}`,
+  }));
+}
+
 export function taskObjectCollections(task: any) {
   const tracks = (task.subtitle_tracks || []).filter((track: any) => track.status === "valid");
   const audio = task.montage?.audio_timeline?.tracks || [];
   const script = (task.scripts || []).find((item: any) => item.id === task.task.confirmed_script_id
     && item.task_id === task.task.id && item.selection_status === "confirmed");
   return {
+    video_tracks: videoTrackFacts(task),
     clips: (task.montage?.clips || []).map((clip: any, index: number) => clipFacts(clip, index, task.montage?.cues || [])),
     subtitle_tracks: tracks.map((track: any) => subtitleFacts(track, track.cues || [], 0, 0)),
     subtitle_cues: tracks.flatMap((track: any) => (track.cues || []).map((cue: any) => subtitleCueFacts(cue, track))),

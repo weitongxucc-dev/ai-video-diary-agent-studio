@@ -239,6 +239,8 @@ class ExactPreviewUseCase:
         if (payload.expected_timeline_version_id, payload.expected_timeline_sequence) != (task.current_timeline_version_id, version.sequence if version else 0):
             if payload.operation_type == 'AddFirstSubtitleCue':
                 raise first_subtitle_rejected(409, '时间线已变化，请重新读取当前作品')
+            if payload.operation_type == 'EditVideoTrack':
+                raise EditPreviewRejected(409, {'error': 'video_track_edit_rejected', 'reason': '时间线版本已变化，请重新读取轨道。', 'submission_effect': 'not_applied'})
             if payload.operation_type in PLAYHEAD_OPERATIONS:
                 raise playhead_rejected(409, '时间线已变化，请重新定位播放头。')
             raise EditPreviewRejected(status_code=409, detail='时间线已变化，请重新读取当前任务')
@@ -261,6 +263,8 @@ class ExactPreviewUseCase:
                 raise EditPreviewRejected(status_code=409, detail='助手轮次的目标版本已失效')
             source.update(assistant_turn_id=str(payload.assistant_turn_id), conversation_id=origin['conversation_id'], raw_command=origin['raw_command'],
                           **{key: origin[key] for key in ('input_id', 'input_turn_id') if key in origin})
+        if origin and origin.get('context', {}).get('protect_manual_timeline_draft'):
+            source['protect_manual_timeline_draft'] = True
         if not payload.assistant_turn_id:
             source['source_kind']='interactive'
         clean = CreationTaskExactEditRequest.model_validate(payload.action_values())
@@ -356,6 +360,13 @@ class ExactPreviewUseCase:
             return self.visual.preview_full(task, visual_payload, prepared, draft_only=draft_only, source=source, execution=execution)
         if operation == 'EditGraphicOverlay':
             return self.metadata.preview_graphic_overlay(workspace_id, task_id, payload, identity=identity, source=source, draft_only=draft_only, execution=execution)
+        if operation == 'EditVideoTrack':
+            if payload.video_track_edit is None or set(payload.action_values()) != {'operation_type', 'video_track_edit'}:
+                raise EditPreviewRejected(422, '视频轨操作必须指定目标与实际修改')
+            task = self.metadata.task_or_missing(workspace_id, task_id)
+            base = source['expected_timeline_version_id'] if source else task.current_timeline_version_id
+            return self.metadata.preview_metadata_settings(task, operation,
+                {'video_track_edit': payload.video_track_edit.model_dump()}, base, identity=identity, source=source)
         if operation == 'SetClipTransition':
             return self.metadata.preview_transition(workspace_id, task_id, payload, identity=identity, source=source, draft_only=draft_only, execution=execution)
         if operation == 'ChangeCanvas':
@@ -690,6 +701,9 @@ class ExactPreviewUseCase:
                 provenance=self._request_origin(task,payload,identity,actor,origin,expected_input_id)
                 self._seal_request_origin(task,event_id,provenance,actor)
             payload, source = self._source(task, payload, identity, actor, origin, expected_input_id)
+            if source and source.get('protect_manual_timeline_draft'):
+                raise EditPreviewRejected(409, {'error': 'manual_timeline_draft_pending', 'reason': '当前作品有未提交的手动源区间，请先保留或完成草稿，再发送新的修改要求。',
+                                               'submission_effect': 'not_submitted'})
             if (payload.operation_type in PICTURE_METADATA_OPERATIONS | CLIP_METADATA_OPERATIONS
                     or payload.operation_type == 'EditAudioTimeline'
                     or payload.operation_type == 'ConfigureSubtitleTrack' and payload.subtitle_display is not None

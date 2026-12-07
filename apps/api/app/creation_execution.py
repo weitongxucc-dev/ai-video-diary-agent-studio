@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from app.lipsync_models import planned_lipsync_model_id
 from app.creation.task_input_reads import creation_task_from_payload
+from app.media.video_track_picture import render_picture_count
 import hashlib
 import json
 import logging
@@ -855,7 +856,7 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
         "timeout_seconds": limits.timeout_seconds,
         "width_px": output_width, "height_px": output_height,
         "input_bytes": sum(int(fact["size"]) for fact in source_facts),
-        "clip_count": len(montage.clips),
+        "clip_count": render_picture_count(montage),
         "overlay_count": len(montage.graphic_overlays),
         "max_output_bytes": limits.max_output_bytes,
         "threads": limits.threads,

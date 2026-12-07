@@ -13,6 +13,7 @@ from app.graphic_overlays import TextOverlay, ImageOverlay, ArrowOverlay
 from app.creation.visual_template_contracts import VisualTemplate, VisualTemplateOverlay
 from app.database_migrations import CONTENT_VISIBILITY_DEFAULT, CONTENT_VISIBILITY_LEGACY
 from app.visual_effects import VisualEffects
+from app.video_tracks import VideoTrack, VideoTrackEdit, default_video_tracks
 from app.audio_timeline import AudioTimeline, TimelineAudioTrack, TimelineAudioClip, AudioGainPoint, visible_gain_points
 from app.visual_understanding import OCR_RETRIEVAL_MIN_CONFIDENCE
 from app.source_types import ContentUseState
@@ -2013,6 +2014,8 @@ class CreationTaskVoiceOptionResponse(BaseModel):
 
 
 class CreationTaskMontageClipResponse(BaseModel):
+    video_track_id: str = "v1"
+    linked_audio_clip_ids: list[str] = Field(default_factory=list)
     transition_in_seconds: float = 0
     fade_envelope_rate: float = 1
     fade_envelope_offset_frames: float = 0
@@ -2223,6 +2226,7 @@ class KnowledgeSearchResponse(BaseModel):
 
 
 class CreationTaskMontagePlanResponse(BaseModel):
+    video_tracks: list[VideoTrack] = Field(default_factory=default_video_tracks)
     graphic_overlays: list[TextOverlay | ImageOverlay | ArrowOverlay | VisualTemplateOverlay] = Field(default_factory=list)
     aspect_ratio: Literal["9:16", "16:9", "1:1"] = "9:16"
     presenter_share_target: Literal[0, 20, 40, 60, 80, 100] = 0
@@ -2266,6 +2270,7 @@ class CreationTaskMontageClipUpdateRequest(BaseModel):
 
 
 EXACT_EDIT_FIELDS = {
+    "EditVideoTrack": {"video_track_edit"},
     "RemoveTimelineRanges": {"range_edit"},
     "EditAudioTimeline": {"audio_edit"},
     "AdjustVisualEffects": {"clip_ids", "effects"},
@@ -2293,6 +2298,7 @@ EXACT_EDIT_FIELDS = {
     "GenerateCoverFromFrame": {"frame_time_seconds", "title", "title_position"},
 }
 EXACT_MONTAGE_REQUIRED_FIELDS = {
+    "EditVideoTrack": EXACT_EDIT_FIELDS["EditVideoTrack"],
     "InsertClipAtPlayhead": EXACT_EDIT_FIELDS["InsertClipAtPlayhead"],
     "OverwriteClipAtPlayhead": EXACT_EDIT_FIELDS["OverwriteClipAtPlayhead"],
     "RemoveTimelineRanges": {"range_edit"},
@@ -2316,6 +2322,7 @@ class StoryboardRegenerationRequest(BaseModel):
 
 
 class CreationTaskExactEditRequest(BaseModel):
+    video_track_edit: VideoTrackEdit | None = None
     range_edit: TimelineRangeEdit | None = None
     audio_edit: AudioTimelineEditRequest | None = None
     clip_ids: list[str] | None = Field(default=None, min_length=1, max_length=100)
@@ -2343,6 +2350,7 @@ class CreationTaskExactEditRequest(BaseModel):
         "AdjustVisualEffects",
         "ReplaceClip",
         "ChangeCanvas",
+        "EditVideoTrack",
         "SetClipTransition",
         "EditGraphicOverlay",
     "ChangeCrop",
@@ -2522,6 +2530,7 @@ class TypedEditOperationDraftResponse(BaseModel):
         "RemoveTimelineRanges",
         "AdjustVisualEffects",
         "ChangeCanvas",
+        "EditVideoTrack",
         "SetClipTransition",
         "EditGraphicOverlay",
         "ChangeCrop",
@@ -2837,6 +2846,7 @@ class CreationTaskAssistantTurnRequest(BaseModel):
     expected_reference_version: int | None = Field(default=None, ge=0)
     expected_timeline_version_id: str | None = None
     expected_timeline_sequence: int | None = Field(default=None, ge=0)
+    protect_manual_timeline_draft: bool = False
     selected_profile_reference: AssistantProfileReferenceRequest | None = None
     selected_knowledge_reference: AssistantKnowledgeReferenceRequest | None = None
     context_stage: Literal["topic", "script", "narration", "montage", "review", "subtitle_cover"]
@@ -3156,6 +3166,7 @@ class EditOperationResponse(BaseModel):
         "RemoveTimelineRanges",
         "AdjustVisualEffects",
         "ChangeCanvas",
+        "EditVideoTrack",
         "SetClipTransition",
         "EditGraphicOverlay",
         "ChangeCrop",

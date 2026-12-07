@@ -6,6 +6,7 @@ import { IconButton } from "./ui/icon-button";
 import { Tooltip } from "./ui/tooltip";
 import { Button } from "./ui/button";
 import { SubtitleTimelineTrack } from "./SubtitleTimelineTrack";
+import { VideoTrackEditor } from "./VideoTrackEditor";
 import { TimelineViewport } from "./TimelineViewport";
 import { OverlayTimeline } from "./creation-task/OverlayTimeline";
 import { WorkspaceVideo, WorkspaceAudio } from "./workbench/WorkspaceMedia";
@@ -186,7 +187,7 @@ function CanvasControls({ ratio, fitMode, versionId, editError, busy, onPreview,
   </HomeCardDialog> : null}</>;
 }
 
-type VideoStageMontage = Pick<CreationTaskMontage, "clips" | "cues" | "duration_seconds" | "output_url" | "low_confidence_clip_count" | "aspect_ratio" | "graphic_overlays">;
+type VideoStageMontage = Pick<CreationTaskMontage, "clips" | "cues" | "duration_seconds" | "output_url" | "low_confidence_clip_count" | "aspect_ratio" | "graphic_overlays" | "video_tracks" | "audio_timeline">;
 export type TitleReplayRequest = { turnId: string; versionId: string; isCurrent: () => boolean };
 export type CaptureReplayPermission = () => (() => boolean) | undefined;
 
@@ -478,21 +479,10 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
     </button>)}</div> : null}
     <TimelineViewport actions={timelineActions} duration={montage.duration_seconds} time={time} playing={playing} selectedTime={audioSelection?.seconds ?? timelineCue?.start_seconds ?? selected?.timeline_start_seconds} selectionKey={audioSelection?.id ?? timelineCue?.id ?? selectedId} formatTime={editorTime} onScrubChange={setScrubbing} onSeek={value => { onReplayInterruption?.(); seek(value); }}>
       {onSelectOverlay && montage.graphic_overlays?.length ? <OverlayTimeline formatTime={editorTime} items={montage.graphic_overlays} duration={montage.duration_seconds} selectedId={selectedOverlayId} disabled={busy} onSelect={onSelectOverlay}/> : null}
-      <div className={ui.track}>
-        <span><Clapperboard aria-hidden />画面</span>
-        <div className={ui.videoLane}>{montage.clips.map((clip, index) => {
-          const shot = `镜头 ${index + 1}`;
-          const range = `${editorTime(clip.timeline_start_seconds)}–${editorTime(clip.timeline_end_seconds)}`;
-          const label = `${shot}：${range}${clip.locked ? "，已锁定" : clip.needs_confirmation ? "，待查看" : ""}`;
-          return <button key={clip.id} type="button" className={ui.videoTimelineClip}
-            style={{ left: `${clip.timeline_start_seconds / montage.duration_seconds * 100}%`, width: `${(clip.timeline_end_seconds - clip.timeline_start_seconds) / montage.duration_seconds * 100}%` }}
-            title={label} aria-label={`定位${label}`} aria-pressed={!audioSelection && clip.id === selectedId}
-            onClick={() => { onSelect(clip.id, false); seek(clip.timeline_start_seconds); }}>
-            <span className={ui.timelineThumbnail}><ClipThumbnail clip={clip} taskId={taskId} /></span>
-            <span className={ui.timelineClipLabel}>{shot}{clip.locked ? <Lock aria-hidden /> : clip.needs_confirmation ? <span className={ui.clipReviewMark} aria-hidden /> : null}</span>
-          </button>;
-        })}</div>
-      </div>
+      <VideoTrackEditor montage={montage} versionId={versionId} busy={busy} selectedClipId={audioSelection ? null : selectedId}
+        onSelectClip={clip => { onSelect(clip.id, false); seek(clip.timeline_start_seconds); }}
+        renderThumbnail={clip => <ClipThumbnail clip={clip} taskId={taskId} />} formatTime={editorTime}
+        onPreview={onPreview} onDraftChange={onDraftChange} />
       {audioTracks ? audioTracks(subtitleTrack) : <><NarrationWaveformTrack durationSeconds={montage.duration_seconds} taskId={taskId} narrationCacheKey={narrationCacheKey} clips={montage.clips} cues={montage.cues} selectedId={selectedId} onSelect={onSelect} />{subtitleTrack}</>}
     </TimelineViewport>
   </div>;
@@ -616,7 +606,7 @@ type PlayheadOperation = "insert" | "overwrite";
 type PlayheadTarget = { operation: PlayheadOperation; seconds: number };
 type CandidateRange = { candidateKey: string; start: string; end: string };
 
-type InsertDraft = { target: PlayheadTarget | null; range: CandidateRange | null; overwriteEnd: string };
+export type InsertDraft = { target: PlayheadTarget | null; range: CandidateRange | null; overwriteEnd: string };
 
 function InsertCandidateEditor({ draft, update, candidates, clip, duration, busy, onPreview, onDraftChange }: {
   draft: InsertDraft; update: (draft: InsertDraft) => void; candidates: MontageClipCandidate[]; clip: CreationTaskMontageClip;
@@ -672,7 +662,10 @@ function InsertCandidateEditor({ draft, update, candidates, clip, duration, busy
   </section>;
 }
 
-export function VideoClipInspector({ clip, index, count, taskId, versionId, subtitleTracks, personRender, personRenderCapability, portraitAvailable, graphicOverlays, durationSeconds, allClipIds, hasOutput, busy, initialDraft, onDraftStateChange, onPreview, onDraftChange, onReplace, candidates, replacing, onAddSegment, inserting, onPerson, onAddOriginal, onVisualPreview, getPlayhead, onSelectOverlay, onTemplatePreview, onCutSource }: {
+export function VideoClipInspector({ activeRangeDraft, onRangeDraft, canStartInsert, clip, index, count, taskId, versionId, subtitleTracks, personRender, personRenderCapability, portraitAvailable, graphicOverlays, durationSeconds, allClipIds, hasOutput, busy, initialDraft, onDraftStateChange, onPreview, onDraftChange, onReplace, candidates, replacing, onAddSegment, inserting, onPerson, onAddOriginal, onVisualPreview, getPlayhead, onSelectOverlay, onTemplatePreview, onCutSource }: {
+  activeRangeDraft?: InsertDraft;
+  onRangeDraft?: (input: InsertDraft, candidateName: string) => void;
+  canStartInsert?: () => boolean;
   clip: CreationTaskMontageClip; index: number; count: number; taskId: string; versionId: string | null; subtitleTracks: CreationTaskSubtitleTrack[];
   personRender: CreationTaskPersonRender | undefined; personRenderCapability: CreationTaskPersonRenderCapability; portraitAvailable: boolean | undefined;
   graphicOverlays: GraphicOverlay[] | undefined; durationSeconds: number; allClipIds: string[]; hasOutput: boolean; busy: boolean;
@@ -692,9 +685,19 @@ export function VideoClipInspector({ clip, index, count, taskId, versionId, subt
   const [mode, setMode] = useWorkspaceViewState(`clip:${clip.id}:${versionId}`+".mode", initialDraft?.mode ?? clip.fit_mode ?? "fill");
   const [x, setX] = useWorkspaceViewState(`clip:${clip.id}:${versionId}`+".x", initialDraft?.x ?? clip.crop_x ?? .5);
   const [y, setY] = useWorkspaceViewState(`clip:${clip.id}:${versionId}`+".y", initialDraft?.y ?? clip.crop_y ?? .5);
-  const [insertDraft, setInsertDraft] = useWorkspaceViewState<InsertDraft | null>(
+  const [localInsertDraft, setInsertDraft] = useWorkspaceViewState<InsertDraft | null>(
     `clip:${taskId}:${versionId}:${clip.id}.insertTarget`, null);
+  const insertDraft = activeRangeDraft ?? localInsertDraft;
+  function updateInsertDraft(input: InsertDraft) {
+    if (input.target && input.range && onRangeDraft) {
+      const candidate = candidates.find(item => `${item.asset_id}:${item.segment_id}` === input.range?.candidateKey);
+      if (candidate) onRangeDraft(input, candidate.file_name);
+    } else {
+      setInsertDraft(input);
+    }
+  }
   function beginPlayheadEdit(operation: PlayheadOperation) {
+    if (canStartInsert && !canStartInsert()) return;
     const seconds = getPlayhead?.();
     if (seconds == null) return;
     setInsertDraft({ target: { operation, seconds }, range: null, overwriteEnd: "" });
@@ -736,9 +739,9 @@ export function VideoClipInspector({ clip, index, count, taskId, versionId, subt
       <section className={ui.propertySection}><h3>切开镜头</h3><label className={ui.field}>切开位置<input aria-label="镜头分割位置" type="number" min={clip.timeline_start_seconds + .04} max={clip.timeline_end_seconds - .04} step={.04} value={splitAt} disabled={busy || clip.locked} onChange={event => { setSplitAt(Number(event.target.value)); onDraftChange(true); }} /></label><div className={ui.actions}>{getPlayhead ? <button className={ui.button} type="button" disabled={busy || clip.locked || !hasOutput} onClick={() => { const time = getPlayhead(); if (time !== null) { setSplitAt(Number(time.toFixed(3))); onDraftChange(true); } }}>取播放点</button> : null}<button className={ui.button} type="button" disabled={busy || clip.locked || !Number.isFinite(splitAt) || splitAt - clip.timeline_start_seconds < .04 || clip.timeline_end_seconds - splitAt < .04} onClick={() => onPreview({ operation_type: "SplitClip", clip_id: clip.id, split_time_seconds: splitAt })}>切开镜头</button></div><p>保留总时长、配音和字幕。</p></section>
       </div></details>
       <section className={ui.propertySection}><h3>画面适配</h3><label className={ui.field}>显示方式<AppSelect aria-label="画面显示方式" value={mode} disabled={busy || clip.locked} onValueChange={newValue => { const nextMode = newValue as "fill" | "fit"; onDraftChange(start !== clip.source_start_seconds || nextMode !== (clip.fit_mode ?? "fill") || x !== (clip.crop_x ?? .5) || y !== (clip.crop_y ?? .5)); setMode(nextMode); onDraftStateChange?.({ start, mode: nextMode, x, y }); applyFrame(nextMode); }}><AppSelectOption value="fill">填满画面</AppSelectOption><AppSelectOption value="fit">完整显示</AppSelectOption></AppSelect></label>{mode === "fill" ? <details><summary>裁切位置</summary><div className={ui.cropFields}><label>水平位置 <span>{Math.round(x * 100)}%</span><input aria-label="裁切水平位置" type="range" min={0} max={1} step={.05} value={x} disabled={busy || clip.locked} onChange={event => { const nextX = Number(event.target.value); onDraftChange(start !== clip.source_start_seconds || mode !== (clip.fit_mode ?? "fill") || nextX !== (clip.crop_x ?? .5) || y !== (clip.crop_y ?? .5)); setX(nextX); onDraftStateChange?.({ start, mode, x: nextX, y }); }} onPointerUp={event => applyFrame(mode, Number(event.currentTarget.value), y)} onKeyUp={event => applyFrame(mode, Number(event.currentTarget.value), y)} /></label><label>垂直位置 <span>{Math.round(y * 100)}%</span><input aria-label="裁切垂直位置" type="range" min={0} max={1} step={.05} value={y} disabled={busy || clip.locked} onChange={event => { const nextY = Number(event.target.value); onDraftChange(start !== clip.source_start_seconds || mode !== (clip.fit_mode ?? "fill") || x !== (clip.crop_x ?? .5) || nextY !== (clip.crop_y ?? .5)); setY(nextY); onDraftStateChange?.({ start, mode, x, y: nextY }); }} onPointerUp={event => applyFrame(mode, x, Number(event.currentTarget.value))} onKeyUp={event => applyFrame(mode, x, Number(event.currentTarget.value))} /></label></div></details> : null}</section>
-      <section className={ui.propertySection}><div className={ui.actionRow}><span>锁定镜头</span><button className={ui.iconButton} aria-label={clip.locked ? "解锁镜头" : "锁定镜头"} aria-pressed={clip.locked} disabled={busy} onClick={() => onPreview({ operation_type: "SetClipLock", clip_id: clip.id, locked: !clip.locked })} type="button">{clip.locked ? <Lock size={16} /> : <Unlock size={16} />}</button></div><div className={ui.actions}><button className={ui.button} aria-label="向前移动" disabled={busy || clip.locked || index === 0} onClick={() => onPreview({ operation_type: "ReorderClip", clip_id: clip.id, position: index - 1 })} type="button"><ArrowLeft size={14} />前移</button><button className={ui.button} aria-label="向后移动" disabled={busy || clip.locked || index === count - 1} onClick={() => onPreview({ operation_type: "ReorderClip", clip_id: clip.id, position: index + 1 })} type="button">后移<ArrowRight size={14} /></button><button className={ui.button} disabled={busy || clip.locked} onClick={onReplace} type="button"><Replace size={14} />换素材</button>{onAddSegment ? <button className={ui.button} disabled={busy} onClick={() => { setInsertDraft({ target: null, range: null, overwriteEnd: "" }); onAddSegment(); }} type="button"><Plus size={14} />添加片段</button> : null}</div>
+      <section className={ui.propertySection}><div className={ui.actionRow}><span>锁定镜头</span><button className={ui.iconButton} aria-label={clip.locked ? "解锁镜头" : "锁定镜头"} aria-pressed={clip.locked} disabled={busy} onClick={() => onPreview({ operation_type: "SetClipLock", clip_id: clip.id, locked: !clip.locked })} type="button">{clip.locked ? <Lock size={16} /> : <Unlock size={16} />}</button></div><div className={ui.actions}><button className={ui.button} aria-label="向前移动" disabled={busy || clip.locked || index === 0} onClick={() => onPreview({ operation_type: "ReorderClip", clip_id: clip.id, position: index - 1 })} type="button"><ArrowLeft size={14} />前移</button><button className={ui.button} aria-label="向后移动" disabled={busy || clip.locked || index === count - 1} onClick={() => onPreview({ operation_type: "ReorderClip", clip_id: clip.id, position: index + 1 })} type="button">后移<ArrowRight size={14} /></button><button className={ui.button} disabled={busy || clip.locked} onClick={onReplace} type="button"><Replace size={14} />换素材</button>{onAddSegment ? <button className={ui.button} disabled={busy} onClick={() => { if (canStartInsert && !canStartInsert()) return; setInsertDraft({ target: null, range: null, overwriteEnd: "" }); onAddSegment(); }} type="button"><Plus size={14} />添加片段</button> : null}</div>
       {onAddSegment && inserting && insertDraft ? candidates.length ? <InsertCandidateEditor
-        draft={insertDraft} update={setInsertDraft}
+        draft={insertDraft} update={updateInsertDraft}
         candidates={candidates} clip={clip} duration={durationSeconds} busy={busy}
         onPreview={onPreview} onDraftChange={onDraftChange} />
         : <p role="status">没有可插入的已审核镜头，请补充素材。</p> : null}

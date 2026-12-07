@@ -55,6 +55,7 @@ class TaskTurnCommand:
     context_stage: str
     selected_object_refs: list[str]
     playhead_ms: int | None
+    protect_manual_timeline_draft: bool = False
 
 
 @dataclass(frozen=True)
@@ -438,6 +439,8 @@ class TaskAssistantTurnUseCase:
             'profile_reference': asdict(payload.selected_profile_reference) if payload.selected_profile_reference else None,
             'knowledge_reference': asdict(payload.selected_knowledge_reference) if payload.selected_knowledge_reference else None,
         }
+        if payload.protect_manual_timeline_draft:
+            request_context['protect_manual_timeline_draft'] = True
         if payload.expected_reference_version is not None and payload.selected_object_refs:
             # Admission replaces selected_object_refs with the saved selection's
             # effective refs. Keep the nonempty submitted list in request identity.

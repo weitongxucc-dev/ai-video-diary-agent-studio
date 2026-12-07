@@ -229,6 +229,7 @@ export function sendCreationTaskAssistantTurn(taskId: string, input: {
     expected_draft_version: number;
     expected_reference_version?: number;
     expected_timeline_version_id?: string | null;
+    protect_manual_timeline_draft?: boolean;
     expected_timeline_sequence?: number;
     selected_profile_reference?: {
         kind: "person" | "voice";

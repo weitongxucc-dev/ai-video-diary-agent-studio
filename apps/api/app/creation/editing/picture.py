@@ -11,11 +11,16 @@ class EditConflict(ValueError):
     """The proposal no longer describes the selected current objects."""
 
 
+def _matches_saved_clip(clip, saved):
+    # Proposals made before explicit video lanes belong to V1 and have no manual links.
+    return asdict(clip) == {'video_track_id': 'v1', 'linked_audio_clip_ids': [], **saved}
+
+
 def apply_visual_effects(plan, payload):
     edited = deepcopy(plan)
     expected = payload["expected_clips"]
     selected = [clip for clip in edited.clips if clip.id in expected]
-    if len(selected) != len(expected) or any(clip.locked or asdict(clip) != expected[clip.id] for clip in selected):
+    if len(selected) != len(expected) or any(clip.locked or not _matches_saved_clip(clip, expected[clip.id]) for clip in selected):
         raise EditConflict("所选镜头已变化，请重新预览")
     patch = VisualEffects.model_validate(payload["effects"]).model_dump(exclude_unset=True)
     for clip in selected:
@@ -60,7 +65,7 @@ def apply_transition(plan, payload):
     edited = deepcopy(plan)
     expected = payload['expected_clips']
     targets = [clip for clip in edited.clips if clip.id in expected]
-    if len(targets) != 2 or any(clip.locked or asdict(clip) != expected[clip.id] for clip in targets):
+    if len(targets) != 2 or any(clip.locked or not _matches_saved_clip(clip, expected[clip.id]) for clip in targets):
         raise EditConflict("转场相邻镜头已变化，请重新预览")
     next(clip for clip in targets if clip.id == payload['clip_id']).transition_in_seconds = payload['transition_seconds']
     dissolve_frames(edited.clips)

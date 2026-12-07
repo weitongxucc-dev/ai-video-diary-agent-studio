@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from app.creation.editing.clips import ClipPreviewCommand
 from app.creation.editing.edit_scope import edit_scope_blocker
+from app.video_tracks import VideoTrackConflict, validate_track_change
 from app.schemas import CreationTaskExactEditRequest
 from app.schemas import MontageClipCandidateResponse
 from app.visual_effects import compile_crop_command
@@ -305,7 +306,7 @@ class MetadataEditUseCase:
                 if not set(affected_source_clip_ids(montage, changed)) <= selected:
                     raise EditPreviewRejected(status_code=409, detail='原提案未封存实际影响的来源范围，请为当前版本重新预览')
                 verifier = EditSourceVerifier(self.repository, identity=command.actor_identity) if command.source is not None else None
-            messages = {'EditGraphicOverlay': '图文已更新，可以重新渲染。', 'SetClipTransition': '转场已更新，配音与字幕时轴不变。', 'AdjustVisualEffects': '画面效果已更新，可以重新渲染。'}
+            messages = {'EditVideoTrack': '视频轨已更新，可以重新渲染。', 'EditGraphicOverlay': '图文已更新，可以重新渲染。', 'SetClipTransition': '转场已更新，配音与字幕时轴不变。', 'AdjustVisualEffects': '画面效果已更新，可以重新渲染。'}
             prepare_changed_montage(changed, message=messages[operation_type])
             return self._persist_confirmed_montage(task=task, proposal=proposal, base_version=base, updated_plan=changed, operation_type=operation_type, operation_payload=operation_payload, proposal_source_command=command, proposal_source_verifier=verifier)
         if operation_type == 'ChangeCanvas' and isinstance(operation_payload, dict):
@@ -479,8 +480,12 @@ class MetadataEditUseCase:
                     user_id=command.actor_identity['member_id'], local_diagnostic=command.actor_identity['local_diagnostic']),
                 link_reordered=lambda candidate: self.link_reordered_edit(task, candidate))
         elif command.operation_type in PICTURE_METADATA_OPERATIONS:
-            (intent, proposal), changed = prepare_picture_command(task, plan, command,
-                validate_graphic_sources=lambda overlays: self.validate_graphic_sources(task.workspace_id, task.id, overlays))
+            try:
+                (intent, proposal), changed = prepare_picture_command(task, plan, command,
+                    validate_graphic_sources=lambda overlays: self.validate_graphic_sources(task.workspace_id, task.id, overlays))
+            except VideoTrackConflict as exc:
+                raise EditPreviewRejected(409, {'error': 'video_track_edit_rejected', 'reason': str(exc),
+                                                'submission_effect': 'not_applied'}) from exc
         else:
             plan.audio_timeline = effective_audio_timeline(plan)
             (intent, proposal), changed = prepare_audio_command(task, plan, command,
@@ -704,11 +709,14 @@ class MetadataEditUseCase:
         source_command = direct_command or proposal_source_command
         identity = actor_identity or (source_command.actor_identity if source_command is not None else None)
         material_before = creation_task_montage_plan_from_payload(base_version.snapshot['montage'])
+        validate_track_change(material_before, updated_plan)
         source_intent = direct_intent or self.repository.edit_records.get_edit_intent(
             workspace_id, proposal.intent_id, connection=connection)
         edit_source = source_intent.constraints.get('request_source')
         if edit_source and edit_source.get('assistant_turn_id'):
             linked = operation_type == 'RemoveSilence' or material_before.duration_seconds != updated_plan.duration_seconds
+            if operation_type == 'EditVideoTrack' and material_before.audio_timeline != updated_plan.audio_timeline:
+                linked = True
             if operation_type == 'EditCompoundTimeline' and not linked:
                 # Compare candidate effects instead of trusting the proposal label.
                 before_tracks = self.current_subtitle_tracks(workspace_id, task,
