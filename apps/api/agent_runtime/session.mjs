@@ -31,7 +31,10 @@ export async function openCreationSession({ modulePath, cwd, sessionDir, session
   }) : null;
   const nativeTools=nativeRuntime?.tools ?? [];
   process.env.AI_VIDEO_DIARY_AGENT_NATIVE_TOOLS=nativeTools.map(tool=>tool.name).join(',');
+  const discoverEditTools = modelProvider === "lmstudio" && tools.includes("codemode")
+    && tools.includes("preview_typed_edit") && tools.includes("apply_typed_edit");
   const settingsManager = sdk.SettingsManager.inMemory({
+    ...(discoverEditTools ? {codemode: {mode: "only", inlineBudget: 0}} : {}),
     steeringMode: "one-at-a-time", followUpMode: "one-at-a-time",
     // Retry a transient provider request once. Replaying an entire Agent turn
     // could repeat a business action that the host has already committed.
@@ -92,6 +95,7 @@ ${nativeEnabled?'原生工具通过当前任务宿主执行。先读 open_task_w
   const skillReader = {
     name: "read_creation_skill", label: "读取创作方法",
     description: "按名称读取本产品随版本发布的创作 Skill；不接受文件路径或用户提供的执行代码。",
+    ...(discoverEditTools ? {exposure: "model-only"} : {}),
     parameters: { type: "object", properties: { name: { type: "string" } }, required: ["name"], additionalProperties: false },
     execute: async (_id, { name }) => {
       const skill = resourceLoader.getSkills().skills.find(item => item.name === name);

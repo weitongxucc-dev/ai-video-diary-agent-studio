@@ -51,5 +51,5 @@ export async function registerControlledCodemode(agent: any) {
       },
     });
   }});
-  createCodemodeExtension({mode: "on", models: false})(proxy);
+  createCodemodeExtension({models: false})(proxy);
 }
