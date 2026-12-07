@@ -835,11 +835,14 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
             previous_audio = {**audio_mix["resources"],
                               **{field: original_audio[field] for field in policy_fields}}
             previous_manifest = {**manifest, "audio_mix": {**audio_mix, "resources": previous_audio}}
-        previous_key = original_request.unit_key.partition(":retry:")[0]
-        if unit_key(previous_manifest) != previous_key:
-            raise RecoveryBlocked("原成片时间线、画面或音轨来源已变化")
+        previous_key, marker, predecessor = original_request.unit_key.partition(":retry:")
+        observed_key = unit_key(previous_manifest)
         if verify_published:
-            return request.unit_key, request.resources
+            # Keep the normal owner comparison: changed input is stale, while an
+            # unavailable dependency can be retried without replacing its inputs.
+            return observed_key + marker + predecessor, request.resources
+        if observed_key != previous_key:
+            raise RecoveryBlocked("原成片时间线、画面或音轨来源已变化")
     # These are the exact fields HostResourceProbe reads back to budget the unit.
     # A set that is not decidable there blocks the render, so the canvas comes
     # from the shared aspect-ratio authority the renderer itself uses, not from
