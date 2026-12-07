@@ -10,6 +10,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -343,7 +344,8 @@ def test_probe_terminal_failure_is_persisted_and_not_auto_retried(tmp_path: Path
         scheduler.close()
 
 
-def test_real_short_video_ffprobe_uses_grant_and_leaves_scene_pending(tmp_path: Path) -> None:
+@pytest.mark.parametrize("supplement", [False, True])
+def test_real_short_video_ffprobe_uses_grant(tmp_path: Path, supplement) -> None:
     pytest.importorskip("app.granted_subprocess")
     host = pytest.importorskip("app.host_resource_probes")
     ffmpeg = shutil.which("ffmpeg")
@@ -354,8 +356,9 @@ def test_real_short_video_ffprobe_uses_grant_and_leaves_scene_pending(tmp_path: 
     source = library / "short.mp4"
     subprocess.run(
         [ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi",
-         "-i", "color=c=blue:s=64x64:r=5", "-t", "0.6", "-c:v", "mpeg4",
-         "-pix_fmt", "yuv420p", "-y", str(source)],
+         "-i", "color=c=blue:s=64x64:r=30", "-f", "lavfi",
+         "-i", "anullsrc=r=48000:cl=stereo", "-t", "1", "-c:v", "libx264",
+         "-threads", "1", "-c:a", "aac", "-pix_fmt", "yuv420p", "-y", str(source)],
         check=True, capture_output=True, timeout=10,
     )
     repo = ProductionRepository(tmp_path / "production.sqlite", library)
@@ -368,7 +371,7 @@ def test_real_short_video_ffprobe_uses_grant_and_leaves_scene_pending(tmp_path: 
         memory_monitor=IsolatedMemoryMonitor(),
     )
     scheduler = DeviceScheduler(
-        repo.database_path, tmp_path / "device.lock", owners=MaterialHashOwnerVerifier(repo),
+        repo.database_path, tmp_path / "device.lock", owners=MaterialHashOwnerVerifier(repo, completed_only=supplement),
         resources=resources, processes=host.HostProcessProbe(),
     )
     service = MaterialIngestionService(
@@ -377,8 +380,18 @@ def test_real_short_video_ffprobe_uses_grant_and_leaves_scene_pending(tmp_path: 
     executor = MaterialHashUnitExecutor()
     executor.bind(service)
     try:
-        service.discover_and_submit_hashes()
-        service.discover_and_submit_hashes()
+        if supplement:
+            legacy = MaterialIngestionService(repo, stable_seconds=0)
+            legacy.scan_once()
+            legacy.confirm_copy_complete("one", relative_path=source.name,
+                expected_revision=repo.material_source_files.material_copy_revision(source.stat()),
+                confirmation_source="manual", verified_owner_user_id="member")
+            original = legacy.scan_once()[0]
+            hash_id = executor.request_completed_source_probe(original)
+            assert executor.request_completed_source_probe(original) == hash_id
+        else:
+            service.discover_and_submit_hashes()
+            service.discover_and_submit_hashes()
         hash_grant = scheduler.pick_and_grant()
         assert hash_grant is not None
         executor.execute(hash_grant, scheduler)
@@ -389,11 +402,20 @@ def test_real_short_video_ffprobe_uses_grant_and_leaves_scene_pending(tmp_path: 
         scheduler.assert_released(probe_grant)
         asset = repo.list_assets("one")[0]
         assert asset.duration_seconds is not None and asset.duration_seconds > 0
-        assert asset.analysis_status == "blocked" and not asset.segments
-        assert repo.scene_records.pending_material_scene_dependencies() == [
-            MaterialProbeDependency("one", asset.id, probe_grant.input_digest,
-                                    hash_grant.input_digest),
-        ]
+        if supplement:
+            assert asset.analysis_status == "ready" and asset.segments == original.segments
+            assert asset.updated_at == original.updated_at
+            assert executor.request_completed_source_probe(asset) == probe_grant.request_id
+            assert not repo.scene_records.pending_material_scene_dependencies()
+            from app.media_execution.bound_cut import read_bound_cut_source
+            actor = SimpleNamespace(workspace_id="one", user_id=None, member_id="member")
+            assert read_bound_cut_source(repo, actor, asset.id)["frame_rate"] == 30.0
+        else:
+            assert asset.analysis_status == "blocked" and not asset.segments
+            assert repo.scene_records.pending_material_scene_dependencies() == [
+                MaterialProbeDependency("one", asset.id, probe_grant.input_digest,
+                                        hash_grant.input_digest),
+            ]
         with sqlite3.connect(repo.database_path) as conn:
             result = conn.execute(
                 "SELECT result_json FROM material_analysis_checkpoints "

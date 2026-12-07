@@ -34,6 +34,28 @@ def build_task_media_router(*, workspace_for, actor_for, task_for, list_for, rea
             raise HTTPException(exc.status_code, exc.detail) from exc
         return {'ready': True}
 
+    @router.post('/api/creation-tasks/{task_id}/media-cut-source', status_code=202)
+    def prepare_task_media_cut_source(task_id: str, request: Request, base_version_id: str, asset_id: str):
+        actor = actor_for()(request, workspace_for()(request))
+        task_for()(actor.workspace_id, task_id)
+        try:
+            asset = TaskMediaSubmissionUseCase(repository_for(), task_media=None).current_source(
+                actor, task_id, base_version_id, asset_id)
+            if asset.owner_user_id != (actor.user_id or actor.member_id):
+                raise PermissionError("请由素材所有者发起截取素材检测。")
+            if asset.analysis_status != "ready":
+                raise ValueError("请先在素材库完成原素材分析。")
+            runtime = runtime_for()()
+            request_id = runtime.registrations["material_asset"].executor.request_completed_source_probe(asset)
+            runtime.wake()
+            return {"request_id": request_id}
+        except TaskMediaSubmissionRejected as exc:
+            raise HTTPException(exc.status_code, exc.detail) from exc
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except (ValueError, OSError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+
     @router.post('/api/creation-tasks/{task_id}/media-jobs')
     def submit_task_media_job(task_id: str, request: Request, payload: dict):
         actor = actor_for()(request, workspace_for()(request))

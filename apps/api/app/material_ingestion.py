@@ -44,8 +44,19 @@ class MaterialHashServiceActor:
 class MaterialHashOwnerVerifier:
     """Validate material hash, metadata, and scene windows against their source."""
 
-    def __init__(self, repository: ProductionRepository) -> None:
+    def __init__(self, repository: ProductionRepository, *, completed_only=False) -> None:
         self.repository = repository
+        self.completed_only = completed_only
+
+    def _completed_probe_source(self, conn, workspace_id, asset_id, unit_key):
+        if not unit_key.startswith(("hash:v1:", "probe-meta:v1:", "probe-meta:v2:")):
+            return False
+        row = conn.execute(
+            """SELECT f.state, f.provisional_revision FROM material_ingestion_files f
+               JOIN material_assets a ON a.workspace_id=f.workspace_id AND a.file_path=f.file_path
+               WHERE a.workspace_id=? AND a.id=?""", (workspace_id, asset_id),
+        ).fetchone()
+        return row is not None and row["state"] == "ready" and bool(row["provisional_revision"])
 
     def verify_submission(self, intent: SubmissionIntent, actor: object) -> VerifiedWork:
         if (not isinstance(actor, MaterialHashServiceActor)
@@ -57,6 +68,9 @@ class MaterialHashOwnerVerifier:
             raise PermissionError("素材后台绑定已失效")
         candidate = None
         with self.repository._connect() as conn:
+            if self.completed_only and not self._completed_probe_source(
+                    conn, intent.workspace_id, intent.owner_id, intent.unit_key):
+                raise PermissionError("当前素材入口只接收已分析素材的截取检测。")
             if intent.unit_key.startswith("hash:v1:"):
                 verdict = self.repository.hash_intake.material_hash_verdict(
                     intent.workspace_id, intent.owner_id, intent.input_digest,
@@ -125,6 +139,9 @@ class MaterialHashOwnerVerifier:
         if (request.owner_type != "material_asset" or request.member_id is not None
                 or request.work_class != "background" or request.source_refs):
             return "unauthorized"
+        if self.completed_only and not self._completed_probe_source(
+                conn, request.workspace_id, request.owner_id, request.unit_key):
+            return "dependency"
         if request.unit_key.startswith("hash:v1:"):
             return self.repository.hash_intake.material_hash_verdict(
                 request.workspace_id, request.owner_id, request.input_digest,
@@ -461,7 +478,26 @@ class MaterialIngestionService:
                     str(row["payload"]), facts.duration_seconds,
                 )
 
-    def submit_pending_probe_dependencies(self) -> list[str]:
+    def request_completed_source_probe(self, asset):
+        source_files = self.repository.material_source_files
+        path = source_files.validated_library_file(asset.path)
+        source_files.require_material_copy_confirmation(asset.workspace_id, path)
+        binding = source_files.get_material_ingestion_binding()
+        if binding != (asset.workspace_id, str(self.repository.video_library_path.resolve())):
+            raise ValueError("素材目录绑定已变化，请重新打开作品。")
+        stat = path.stat()
+        candidate = material_hash_candidate(asset.workspace_id, binding[1], path, stat, asset.id)
+        self.repository.hash_records.bind_completed_revision_for_probe(candidate, stat)
+        probes = self.submit_pending_probe_dependencies(asset_id=asset.id)
+        if probes:
+            return probes[0]
+        intent = SubmissionIntent(
+            workspace_id=asset.workspace_id, owner_type="material_asset", owner_id=asset.id,
+            input_digest=candidate.provisional_revision, unit_key=candidate.unit_key, policy=SchedulePolicy(),
+        )
+        return self.scheduler.submit(intent, MaterialHashServiceActor(*binding)).id
+
+    def submit_pending_probe_dependencies(self, *, asset_id=None) -> list[str]:
         """Replay committed hashes into idempotent, blocked probe requests."""
         if self.execution_mode != "scheduled" or self.scheduler is None:
             raise RuntimeError("素材整机调度尚未启用")
@@ -470,7 +506,10 @@ class MaterialIngestionService:
             return []
         actor = MaterialHashServiceActor(*binding)
         request_ids: list[str] = []
-        for dependency in self.repository.probe_records.pending_material_probe_dependencies():
+        dependencies = (self.repository.probe_records.pending_material_probe_dependencies()
+                        if asset_id is None else
+                        self.repository.probe_records.pending_material_probe_dependencies(asset_id=asset_id))
+        for dependency in dependencies:
             if dependency.workspace_id != binding[0]:
                 raise PermissionError("素材哈希检查点归属与绑定不一致")
             unit_key = self.repository.probe_records.material_probe_key_for_dependency(dependency)
@@ -555,7 +594,7 @@ class MaterialIngestionService:
             checkpoint_write=lambda conn, active: self.repository.hash_records.commit_material_hash(conn, active, result, source_verdict=self.repository.hash_intake.material_hash_verdict),
         )
         try:
-            self.submit_pending_probe_dependencies()
+            self.submit_pending_probe_dependencies(asset_id=result.candidate.asset_id)
         except (OSError, ValueError, PermissionError, RecoveryBlocked):
             # The hash checkpoint is already committed; the next scan replays it.
             logger.exception("素材哈希完成，但探测请求提交失败；周期补扫将重试")
@@ -646,10 +685,12 @@ class MaterialIngestionService:
                 conn, active, candidate, facts,
             ),
         )
-        try:
-            self.submit_pending_scene_windows()
-        except (OSError, ValueError, PermissionError, RecoveryBlocked):
-            logger.exception("素材媒体信息已保存；镜头请求将在周期补扫时重试")
+        asset = self.repository.get_asset(candidate.workspace_id, candidate.asset_id)
+        if asset.analysis_status == "blocked":
+            try:
+                self.submit_pending_scene_windows()
+            except (OSError, ValueError, PermissionError, RecoveryBlocked):
+                logger.exception("素材媒体信息已保存；镜头请求将在周期补扫时重试")
         return facts.checkpoint_json()
 
     def run_granted_scene(self, grant: Grant) -> str | None:
@@ -813,6 +854,11 @@ class MaterialHashUnitExecutor:
     def request_stop(self):
         if self._service is not None:
             self._service.request_stop()
+
+    def request_completed_source_probe(self, asset):
+        if self._service is None:
+            raise RuntimeError("素材探测尚未接入整机调度")
+        return self._service.request_completed_source_probe(asset)
 
     def execute(self, grant: Grant, scheduler: DeviceScheduler) -> None:
         if self._service is None or scheduler is not self._service.scheduler:

@@ -117,7 +117,10 @@ class MaterialHashIntake:
         observation = self._records.observation(conn, workspace_id, str(path))
         if observation is None:
             return "stale"
-        if observation["state"] != "waiting" or observation["attempted_digest"] is not None:
+        waiting = observation["state"] == "waiting" and observation["attempted_digest"] is None
+        completed = (observation["state"] == "ready" and observation["completed_digest"]
+                     and observation["completed_digest"] == observation["attempted_digest"])
+        if not (waiting or completed):
             return "stale"
         try:
             stat = path.stat()

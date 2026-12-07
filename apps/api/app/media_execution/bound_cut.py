@@ -91,7 +91,7 @@ def read_bound_cut_source(repository, actor, asset_id, *, plan=None):
                 or probe["stage_input_digest"] != probe["unit_key"].rsplit(":", 1)[-1]
                 or probe["result_ref"] != "sha256:" + hashlib.sha256(probe["result_json"].encode()).hexdigest()
                 or current["size_bytes"] != asset.size_bytes):
-            raise ValueError("当前素材缺少有效的整源哈希或设备探测记录。请选择已有截取探测记录的素材；普通分析“就绪”只表示素材可用于编辑。")
+            raise ValueError("当前素材缺少有效的整源哈希或设备探测记录。请由素材所有者选择“检测截取素材”，完成后重新核对。")
         profile = MaterialProbeFacts.from_checkpoint_json(probe["result_json"])
     if ("mp4" not in profile.format_name.split(",")
             or [(item.kind, item.codec) for item in profile.streams] != [("video", "h264"), ("audio", "aac")]

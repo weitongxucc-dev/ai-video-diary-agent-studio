@@ -22,7 +22,7 @@ const version = { id: "published", sequence: 13 };
 const recorded = { id: preparationId, plan_id: "old-plan", state: "done", wait_reason: null, mp4_cut_measurement: "recorded" };
 const json = (value: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(value), { status }));
 
-function mockRequests(media: (path: string, init?: RequestInit) => Promise<Response>, receipt = () => json(recorded), source = () => json({ ready: true })) {
+function mockRequests(media: (path: string, init?: RequestInit) => Promise<Response>, receipt = () => json(recorded), source: (init?: RequestInit) => Promise<Response> = () => json({ ready: true })) {
   const fetchMock = vi.fn((path: string, init?: RequestInit) => {
     if (path === preparationPath) return json({ actor_scope: actorScope, cpu_preparation_supported: true,
       preparation_configured: true, profile_status: "available", media_execution_ready: false,
@@ -31,7 +31,7 @@ function mockRequests(media: (path: string, init?: RequestInit) => Promise<Respo
       expect(init?.headers).toMatchObject({ "X-Device-Preparation-Scope": actorScope });
       return receipt();
     }
-    if (path.startsWith(sourcePath)) return source();
+    if (path.startsWith(sourcePath)) return source(init);
     return media(path, init);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -76,6 +76,20 @@ it("explains missing source probe evidence before any media submission", async (
   expect(await screen.findByRole("alert")).toHaveTextContent("当前素材缺少有效的设备探测记录");
   expect(requests).toHaveBeenCalledWith(
     `${sourcePath}base_version_id=base&asset_id=source-asset`, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+  expect(screen.getByRole("button", { name: "截取并保存" })).toBeDisabled();
+  expect(media).not.toHaveBeenCalled();
+});
+
+it("lets the member request source detection without starting a cut", async () => {
+  const media = vi.fn();
+  const source = vi.fn(() => json({ request_id: "original-device-request" }, 202));
+  mockRequests(media, undefined, source);
+  renderCut();
+  const detect = screen.getByRole("button", { name: "检测截取素材" });
+  await waitFor(() => expect(detect).toBeEnabled());
+  fireEvent.click(detect);
+  expect(await screen.findByText(/已请求原片检测/)).toBeVisible();
+  expect(source).toHaveBeenCalledWith(expect.objectContaining({ method: "POST" }));
   expect(screen.getByRole("button", { name: "截取并保存" })).toBeDisabled();
   expect(media).not.toHaveBeenCalled();
 });

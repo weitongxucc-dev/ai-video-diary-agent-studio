@@ -122,6 +122,12 @@ export function requireSourceClipCutJob(taskId: string, job: TaskMediaJob, baseV
     }
 }
 
+export async function prepareSourceClipCutSource(taskId: string, baseVersionId: string, assetId: string, signal: AbortSignal) {
+    const query = new URLSearchParams({ base_version_id: baseVersionId, asset_id: assetId });
+    return creationPlanRequest<{ request_id: string }>(
+        `/api/creation-tasks/${encodeURIComponent(taskId)}/media-cut-source?${query}`, { method: "POST", signal });
+}
+
 export async function checkSourceClipCutSource(taskId: string, baseVersionId: string, assetId: string, signal: AbortSignal) {
     const query = new URLSearchParams({ base_version_id: baseVersionId, asset_id: assetId });
     const result = await creationPlanRequest<{ ready: boolean }>(

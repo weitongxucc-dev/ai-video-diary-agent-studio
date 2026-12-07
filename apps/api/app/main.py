@@ -2155,7 +2155,7 @@ def _submit_task_media_job(task_id, actor, payload):
 
 
 app.include_router(_task_media_http_router(("list_task_media_jobs",)))
-app.include_router(_task_media_http_router(("submit_task_media_job", "check_task_media_cut_source")))
+app.include_router(_task_media_http_router(("submit_task_media_job", "check_task_media_cut_source", "prepare_task_media_cut_source")))
 app.include_router(_task_media_http_router(("get_task_media_output",)))
 
 
@@ -6168,13 +6168,10 @@ def _build_device_components(*, repository: ProductionRepository):
         ),
     )
     registrations["platform_publish"] = restrict_automation_registration(registrations["platform_publish"],publishing=True)
-    material_service = None
-    material_executor = None
-    if material_execution_mode == "scheduled":
-        material_executor = MaterialHashUnitExecutor()
-        registrations["material_asset"] = OwnerRegistration(
-            MaterialHashOwnerVerifier(repository), material_executor,
-        )
+    material_executor = MaterialHashUnitExecutor()
+    registrations["material_asset"] = OwnerRegistration(
+        MaterialHashOwnerVerifier(repository, completed_only=material_execution_mode == "legacy"), material_executor,
+    )
     runtime, material_service = bind_device_runtime(
         repository=repository, settings=settings, members=local_members_service,
         registrations=registrations, budget=budget, material_executor=material_executor,
@@ -6184,7 +6181,7 @@ def _build_device_components(*, repository: ProductionRepository):
     runtime.task_authorizations = task_authorizations
     registrations["creation_job"].executor.on_render_completed = lambda workspace_id, task_id, job_id: quality.start_for_render(
         runtime, workspace_id, task_id, job_id)
-    return runtime, material_service
+    return runtime, material_service if material_execution_mode == "scheduled" else None
 
 
 def _new_material_ingestion():

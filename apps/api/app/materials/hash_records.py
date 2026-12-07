@@ -31,7 +31,7 @@ class MaterialHashRecordStore:
 
     def observation(self, connection, workspace_id, file_path):
         return connection.execute(
-            "SELECT provisional_revision, state, attempted_digest FROM material_ingestion_files "
+            "SELECT provisional_revision, state, attempted_digest, completed_digest FROM material_ingestion_files "
             "WHERE workspace_id=? AND file_path=?", (workspace_id, file_path),
         ).fetchone()
 
@@ -112,6 +112,20 @@ class MaterialHashRecordStore:
                 return False, True
             return changed, False
 
+    def bind_completed_revision_for_probe(self, candidate, stat):
+        """Bind an explicitly selected completed input without resetting its analysis."""
+        with self._connect() as conn:
+            changed = conn.execute(
+                """UPDATE material_ingestion_files SET provisional_revision=?
+                   WHERE workspace_id=? AND file_path=? AND state='ready'
+                     AND attempted_digest=completed_digest AND size_bytes=? AND mtime_ns=?
+                     AND ctime_ns=? AND inode=?""",
+                (candidate.provisional_revision, candidate.workspace_id, candidate.file_path,
+                 stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino),
+            )
+            if changed.rowcount != 1:
+                raise ValueError("请等待当前素材分析完成，或重新确认已复制的文件后再核对截取。")
+
     def commit_material_hash(
         self, conn: sqlite3.Connection, grant: Grant, result: MaterialHashResult, *, source_verdict,
     ) -> str:
@@ -151,11 +165,15 @@ class MaterialHashRecordStore:
             or checkpoint["result_ref"] != result_ref
         ):
             raise ValueError("既有哈希检查点结果不匹配")
+        observation = self.observation(conn, candidate.workspace_id, candidate.file_path)
+        completed = observation["state"] == "ready"
+        if completed and observation["completed_digest"] != result.source_sha256:
+            raise ValueError("素材内容与已完成分析的摘要不一致，请重新接收素材。")
         updated = conn.execute(
             """UPDATE material_ingestion_files
-               SET attempted_digest=?, state='waiting'
+               SET attempted_digest=?, state=?
                WHERE workspace_id=? AND file_path=? AND provisional_revision=?""",
-            (result.source_sha256, candidate.workspace_id, candidate.file_path,
+            (result.source_sha256, "ready" if completed else "waiting", candidate.workspace_id, candidate.file_path,
              candidate.provisional_revision),
         )
         if updated.rowcount != 1:

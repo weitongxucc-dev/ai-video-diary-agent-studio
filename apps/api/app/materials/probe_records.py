@@ -28,7 +28,7 @@ class MaterialProbeRecordStore:
         self._apply_probe_metadata = apply_probe_metadata
         self._mark_probe_failed = mark_probe_failed
 
-    def pending_material_probe_dependencies(self) -> list[MaterialProbeDependency]:
+    def pending_material_probe_dependencies(self, *, asset_id=None) -> list[MaterialProbeDependency]:
         """Expose durable hash outputs for a future permitted probe submitter."""
         binding = self._read_binding()
         if binding is None or not self._library_available():
@@ -42,9 +42,9 @@ class MaterialProbeRecordStore:
                    FROM material_ingestion_files f
                    JOIN material_assets a ON a.workspace_id=f.workspace_id
                                          AND a.file_path=f.file_path
-                   WHERE f.workspace_id=? AND f.state='waiting'
-                     AND f.attempted_digest IS NOT NULL""",
-                (workspace_id,),
+                   WHERE f.workspace_id=? AND f.attempted_digest IS NOT NULL
+                     AND ((? IS NULL AND f.state='waiting') OR (a.id=? AND f.state IN ('waiting', 'ready')))""",
+                (workspace_id, asset_id, asset_id),
             ).fetchall()
             dependencies: list[MaterialProbeDependency] = []
             for row in rows:
@@ -271,7 +271,7 @@ class MaterialProbeRecordStore:
             conn, candidate.workspace_id, candidate.asset_id,
         )
         observation = conn.execute(
-            "SELECT provisional_revision FROM material_ingestion_files "
+            "SELECT provisional_revision, state FROM material_ingestion_files "
             "WHERE workspace_id=? AND file_path=?",
             (candidate.workspace_id, candidate.file_path),
         ).fetchone()
@@ -295,10 +295,11 @@ class MaterialProbeRecordStore:
             or existing["result_ref"] != result_ref
         ):
             raise ValueError("既有媒体探测检查点结果不匹配")
-        self._apply_probe_metadata(
-            conn, candidate.workspace_id, candidate.asset_id,
-            str(asset_row["payload"]), facts.duration_seconds,
-        )
+        if observation["state"] != "ready":
+            self._apply_probe_metadata(
+                conn, candidate.workspace_id, candidate.asset_id,
+                str(asset_row["payload"]), facts.duration_seconds,
+            )
         if existing is None:
             conn.execute(
                 """INSERT INTO material_analysis_checkpoints
@@ -340,6 +341,12 @@ class MaterialProbeRecordStore:
         )
         if row is None or row["file_path"] != candidate.file_path:
             raise ValueError("素材媒体失败来源已变化")
+        observation = conn.execute(
+            "SELECT state FROM material_ingestion_files WHERE workspace_id=? AND file_path=?",
+            (candidate.workspace_id, candidate.file_path),
+        ).fetchone()
+        if observation["state"] == "ready":
+            return  # Supplemental probe failure leaves completed editing analysis intact.
         self._mark_probe_failed(
             conn, candidate.workspace_id, candidate.asset_id,
             str(row["payload"]), reason,
