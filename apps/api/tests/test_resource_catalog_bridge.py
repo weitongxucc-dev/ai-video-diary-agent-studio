@@ -100,4 +100,3 @@ def test_failed_transition_install_cannot_be_recorded_as_timeline_usage(tmp_path
         repo.resource_governance.record_usage(ResourceUsageRecord(
             "usage-failed-transition", "workspace-a", saved.id, saved.resource_version, "timeline",
             task_id="task-a", timeline_version_id="timeline-a-1"))
-

@@ -119,4 +119,3 @@ def test_damaged_transition_package_reports_real_reason_and_cannot_enter_timelin
     assert preflight['ready'] is False and preflight['runnable'] is False
     assert expected_reason in preflight['status_reason']
     assert preflight['repair_action'] == resource.runtime_requirements['repair_action']
-
