@@ -6,7 +6,12 @@ claim a successful real conversation.
 """
 from __future__ import annotations
 
+import argparse
+from bisect import bisect_right
 import json
+from queue import Empty, Queue
+from threading import Thread
+from time import monotonic
 import sys
 import tempfile
 from datetime import datetime
@@ -48,7 +53,7 @@ def raw_events(fixture: dict) -> list[tuple[int, int, dict]]:
     return sorted(result, key=lambda value: (value[0], value[1]))
 
 
-def project_fixture(fixture: dict) -> list[dict]:
+def timed_projection(fixture: dict) -> list[tuple[int, dict]]:
     projector = _PiStreamProjector()
     sanitizer = AssistantStreamTextSanitizer("replay", known_secrets=[], safe_text=lambda text, _: text)
     events = []
@@ -58,8 +63,68 @@ def project_fixture(fixture: dict) -> list[dict]:
             continue
         safe = sanitizer.activity_event(projected)
         if safe is not None:
-            events.append(AssistantStreamEvent.model_validate(safe).model_dump(mode="json", exclude_none=True))
+            events.append((timestamp, AssistantStreamEvent.model_validate(safe).model_dump(mode="json", exclude_none=True)))
     return events
+
+
+def project_fixture(fixture: dict) -> list[dict]:
+    return [event for _, event in timed_projection(fixture)]
+
+
+def interactive_replay(fixture: dict) -> None:
+    timeline = timed_projection(fixture)
+    timestamps = [timestamp for timestamp, _ in timeline]
+    checkpoints = {point['id'].lower(): point['at_ms'] for point in fixture['checkpoints']}
+    duration = max(timestamps[-1], *checkpoints.values())
+    commands = Queue()
+
+    def read_commands():
+        for line in sys.stdin:
+            commands.put(line.strip().lower())
+        commands.put('quit')
+
+    def display(start, end):
+        for timestamp, event in timeline[start:end]:
+            print(f"{timestamp / 1000:7.2f}s  {json.dumps(event, ensure_ascii=False)}", flush=True)
+
+    print('OpenFilm 事件回放已暂停。输入 1x、5x、pause、检查点名或 quit。', flush=True)
+    Thread(target=read_commands, daemon=True).start()
+    position, rate, index = 0.0, 0, 0
+    clock = monotonic()
+    while True:
+        now = monotonic()
+        position = min(duration, position + (now - clock) * 1000 * rate)
+        clock = now
+        end = bisect_right(timestamps, position)
+        display(index, end)
+        index = end
+        if rate and position >= duration:
+            rate = 0
+            print('回放结束。可输入检查点名重新定位。', flush=True)
+        next_ms = timestamps[index] if index < len(timestamps) else duration
+        timeout = max(0, next_ms - position) / (1000 * rate) if rate else None
+        try:
+            command = commands.get(timeout=timeout)
+        except Empty:
+            continue
+        # Account for elapsed playback before applying the new rate or seek.
+        now = monotonic()
+        position = min(duration, position + (now - clock) * 1000 * rate)
+        clock = now
+        if command in checkpoints:
+            position = checkpoints[command]
+            index = 0
+            print(f'定位到 {command.upper()}，从头重放该位置已有事件。', flush=True)
+        elif command in ('1x', '5x'):
+            rate = int(command[0])
+        elif command == 'pause':
+            rate = 0
+        elif command == 'quit':
+            return
+        else:
+            print('可用检查点：' + ', '.join(key.upper() for key in checkpoints), flush=True)
+            continue
+        print(f'位置 {position / 1000:.2f}s，' + (f'{rate}x' if rate else '已暂停'), flush=True)
 
 
 def replay_facts(events: list[dict], fixture: dict) -> dict:
@@ -125,6 +190,11 @@ def stop_and_input_facts() -> dict:
 
 def main() -> None:
     fixture = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--interactive', action='store_true', help='按时序回放，支持暂停、倍速和跳到检查点')
+    if parser.parse_args().interactive:
+        interactive_replay(fixture)
+        return
     events = project_fixture(fixture)
     persisted = persistence_facts(events)
     states = stop_and_input_facts()

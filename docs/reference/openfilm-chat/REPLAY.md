@@ -1,11 +1,13 @@
 # OpenFilm 回放验收入口
 
-在 WCE-4 worktree 中运行：
+在当前仓库中运行：
 
 ```bash
 cd apps/api
 uv run python scripts/replay_openfilm_acceptance.py
 ```
+
+加上 `--interactive` 可按时间观看事件投影。输入 `1x` 或 `5x` 开始播放，`pause` 暂停，输入 `C0` 至 `C8`（含 `C6b`）跳转并重放截至该点的事件，`quit` 退出。默认命令继续输出供自动验收的 JSON。
 
 入口读取现有 `docs/reference/openfilm-chat/replay-fixture.json`，使用当前 Pi 事件投影和 `AssistantStreamEvent` 校验，再写入临时 SQLite 轮次并回读 `public_history_turn`。输出包含事件顺序、C0–C8 时间点事实、持久化回读、停止轮次和 `assistant_input` 生命周期。临时数据库在进程结束后删除。
 
