@@ -3584,7 +3584,18 @@ class CreationJobUnitExecutor:
                 "AND json_extract(e.payload_json,'$.usage_id')=json_extract(s.payload_json,'$.usage_id')) LIMIT 1",
                 (job.workspace_id, job.id)).fetchone()
             if unknown is not None:
-                raise RecoveryBlocked('原组装单元消耗未知，须先核对原回执，不能新许可清账')
+                previous = self.repository.execution_records.get_task_event(job.workspace_id, unknown['id'], connection=conn)
+                previous_generation = previous.payload.get('permit_generation')
+                if (not picture_leaf or not isinstance(previous_generation, int)
+                        or previous_generation >= grant.generation):
+                    raise RecoveryBlocked('原组装单元消耗未知，须先核对原回执，不能新许可清账')
+                receipt_id = assembly.reconcile_interrupted_unit(job, actor, previous, connection=conn)
+                if receipt_id is None:
+                    raise RecoveryBlocked('原组装单元消耗未知，须先核对原回执，不能新许可清账')
+                from app.creation.execution_budget_scope import ExecutionBudgetScopes
+                ExecutionBudgetScopes(self.repository).settle(conn, job.workspace_id, job.id,
+                    request_id=previous.payload['request_id'], permit_generation=previous_generation,
+                    receipt_id=receipt_id)
             if (packet_copy or delivery or picture_leaf or adoption) and owner.check_current(scheduler._get(grant.request_id), conn) != 'ready':
                 raise PermissionError('画面归约在启动前已撤权或父事实变化')
             job = self.repository.job_records.claim_job_run(job.workspace_id, job.id, connection=conn)
