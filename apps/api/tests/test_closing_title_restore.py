@@ -1,7 +1,7 @@
 import pytest
 
 from app.creation.editing.picture import EditConflict
-from test_clip_lock_restore_instruction import database, instruction, save, state  # noqa: F401
+from test_clip_lock_restore_instruction import database, instruction, save, state as state
 
 
 def test_closing_title_restore_binds_original_and_preserves_other_edits(state):

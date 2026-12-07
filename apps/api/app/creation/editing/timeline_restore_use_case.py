@@ -239,8 +239,13 @@ class TimelineRestoreUseCase:
         seen = records.get_timeline_version(task.workspace_id, version_id)
         if seen.task_id != task.id or seen.sequence != sequence:
             raise EditConflict('片尾文字恢复所见版本不属于当前作品')
-        # Resolve against the branch the human saw, including generated versions
-        # and undo/redo records. The most recent graphic edit must be the addition.
+        current = seen.snapshot['montage']
+        closing = [layer for layer in current.get('graphic_overlays', [])
+                   if layer.get('kind') == 'text' and layer.get('end_seconds') == current.get('duration_seconds')]
+        if len(closing) != (0 if redo else 1):
+            raise EditConflict('当前版本没有唯一可恢复的片尾文字')
+        # Undo can cross an already undone removal or an unrelated title edit.
+        # Redo must still refer to an original operation with a real undo receipt.
         version = seen
         while version.parent_version_id:
             operation = edit_operation_for_version(self.repository, version)
@@ -257,16 +262,16 @@ class TimelineRestoreUseCase:
                 prior = before.get('graphic_overlays', [])
                 layers = after.get('graphic_overlays', [])
                 added = [layer for layer in layers if layer not in prior]
+                if not added or (not redo and closing[0] not in added):
+                    version = parent
+                    continue
                 if len(added) != 1 or [layer for layer in layers if layer not in added] != prior:
                     break
                 title, = added
                 if (title.get('kind') != 'text' or title.get('end_seconds') != after.get('duration_seconds')
                         or (target is not None and target != operation.id)):
                     break
-                current = seen.snapshot['montage']
-                closing = [layer for layer in current.get('graphic_overlays', [])
-                           if layer.get('kind') == 'text' and layer.get('end_seconds') == current.get('duration_seconds')]
-                if closing != ([] if redo else [title]) or current.get('duration_seconds') != after.get('duration_seconds'):
+                if current.get('duration_seconds') != after.get('duration_seconds'):
                     break
                 return operation.id
             version = parent
