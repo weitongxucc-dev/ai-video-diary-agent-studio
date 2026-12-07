@@ -2544,6 +2544,8 @@ describe("CreationTaskWorkspace", () => {
 
     const reopened = open();
     await waitFor(() => expect(subtitle()).toHaveAttribute("aria-pressed", "true"));
+    const inspector = within(screen.getByRole("region", { name: "已选字幕详情" }));
+    expect(inspector.getByRole("heading", { name: "真实运行不是口号" })).toBeInTheDocument();
     expect(ruler()).toHaveAttribute("aria-valuenow", "1");
     reopened.unmount();
 
