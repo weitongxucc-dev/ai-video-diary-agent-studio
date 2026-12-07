@@ -245,3 +245,16 @@ def published_render_request(repository, conn, job, task, *, request_id=None):
                 or any(resources.get(k) != v for k, v in render_generation_fields(generation).items())):
             return None
     return published_id
+
+
+def published_verification_artifact(conn, workspace_id, job_id, request_id):
+    """Read only the direct render output fixed by the owner's explicit retry receipt."""
+    return conn.execute(
+        "SELECT v.id,a.size_bytes FROM task_events e JOIN timeline_versions v "
+        "ON v.workspace_id=e.workspace_id AND v.task_id=e.task_id AND v.id=json_extract(e.payload_json,'$.timeline_version_id') "
+        "JOIN artifact_records a ON a.workspace_id=v.workspace_id AND a.task_id=v.task_id AND a.kind='rendered_video' "
+        "AND v.id='timeline_' || a.producer_job_id AND a.logical_ref=json_extract(v.snapshot_json,'$.output_refs[0]') "
+        "WHERE e.workspace_id=? AND e.job_id=? AND e.event_type='published_render_verification_requested' "
+        "AND json_extract(e.payload_json,'$.request_id')=? AND json_extract(v.snapshot_json,'$.creation_render_request_id')=? "
+        "ORDER BY e.rowid DESC LIMIT 1", (workspace_id, job_id, request_id, request_id),
+    ).fetchone()

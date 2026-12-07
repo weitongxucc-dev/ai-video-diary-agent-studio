@@ -1965,6 +1965,20 @@ class HostResourceProbe:
                        and request_id == scene.bound_request_id)
         return matches and scene_resources_digest(resources) == scene.bound_resources_digest
 
+    def _effective_render_resources(self, work, resources):
+        if (work.owner_type != "creation_job" or work.attempt_number < 2 or not work.unit_key.startswith("render:")
+                or resources.get("kind") not in {"creation_render", "creation_presenter_render"}):
+            return resources
+        from app.creation.render_generation import published_verification_artifact
+        request_id = work.request_id if isinstance(work, Grant) else work.id
+        with sqlite3.connect(f"file:{quote(str(self.database_path))}?mode=ro", uri=True) as conn:
+            artifact = published_verification_artifact(conn, work.workspace_id, work.owner_id, request_id)
+        if artifact is not None:
+            # This phase reads one registered file for digest and ffprobe. Its
+            # producing renderer's budget stays sealed on the original request.
+            return {"kind": "material_probe_meta", "size_bytes": artifact[1]}
+        return resources
+
     def admit(self, request: WorkRequest) -> HostResourceDecision:
         if (request.resources.get("kind") == "material_scene_window"
                 and not self._scene_scope_matches(request, request.resources)):
@@ -1982,7 +1996,7 @@ class HostResourceProbe:
         if (request.resources.get('input_scope') == 'single_call_preparation_v1'
                 and (request.owner_type != 'device_preparation' or request.unit_key != 'narration-prepare:v1')):
             return HostResourceDecision(False, dict(request.resources), {}, 'narration_preparation_owner_invalid')
-        decision = self._sample(request.resources)
+        decision = self._sample(self._effective_render_resources(request, request.resources))
         if decision.verdict is not True:
             logger.warning("Device resource admission: %s", json.dumps({
                 "request_id": request.id,
@@ -2037,7 +2051,7 @@ class HostResourceProbe:
                     and (grant.owner_type != 'creation_job'
                          or grant.unit_key != PACKET_COPY_UNIT_PREFIX + str(resources.get('unit_id')))):
                 return None
-            return resources if isinstance(resources, dict) else None
+            return self._effective_render_resources(grant, resources) if isinstance(resources, dict) else None
         except (OSError, sqlite3.Error, ValueError, TypeError):
             return None
 

@@ -213,6 +213,10 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
             assert repo.job_records.get_job_run("local", job.id).status == "failed"
             published = repo.task_records.get_creation_task("local", task_id).current_timeline_version_id
             executor.render_is_valid = validate
+            # Reopening under a newer device profile must preserve the original
+            # input proof without building another packet assembly or audio mix.
+            cap = replace(cap, max_timeout_seconds=cap.max_timeout_seconds + 1)
+            owner.packet_copy_assembly = object()
             executor.render_action = lambda *_: pytest.fail("再次渲染已发布成片")
             runtime = SimpleNamespace(scheduler=scheduler, registrations={"creation_job": SimpleNamespace(owner=owner)},
                                       wake=lambda: None)
