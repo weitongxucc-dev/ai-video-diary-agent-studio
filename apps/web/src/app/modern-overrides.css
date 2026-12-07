@@ -16,7 +16,7 @@ body {
   overflow: hidden;
   background: var(--app-bg);
   color: var(--text-1);
-  font-family: "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--font-ui);
   font-size:var(--font-size-body);
   line-height:var(--line-body);
   letter-spacing: 0;
@@ -47,7 +47,7 @@ button,
 input,
 select,
 textarea {
-  border-radius: 8px;
+  border-radius: var(--control-radius);
 }
 
 .ui-panel,
@@ -71,7 +71,7 @@ textarea {
 .ui-input {
   min-height: 28px;
   border: 1px solid var(--border-2);
-  border-radius: 8px !important;
+  border-radius: var(--control-radius);
   background-color:var(--surface-1);
   box-shadow: none !important;
   color: var(--text-1) !important;
@@ -394,8 +394,7 @@ h4 {
 .status-idle { color: var(--text-3); }
 
 /* Theme colors for workbench controls that still use older local treatments. */
-.assistant-conversation-panel .assistant-conversation-entry:not(:focus-within),
-[aria-label="外观设置"] [data-app-select-trigger]:not(:focus-visible):not([aria-expanded="true"]) {
+.assistant-conversation-panel .assistant-conversation-entry:not(:focus-within) {
   border-color: var(--control-boundary);
 }
 
@@ -412,8 +411,7 @@ h4 {
 }
 
 [data-conversation-pane] > header > span > img {
-  outline: 1px solid var(--agent-brand);
-  outline-offset: 1px;
+  border-radius: var(--control-radius);
 }
 
 .assistant-conversation-panel .assistant-stream-status,

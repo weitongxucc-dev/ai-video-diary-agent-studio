@@ -43,7 +43,7 @@ import { SourceClipCut, type SourceClipCutTarget } from "./creation-task/SourceC
 import Link from "next/link";
 import { EditorPaneMount } from "./workbench/EditorPaneMount";
 import { creationTaskShortStatus, creationTaskStatusPresentation } from "@/lib/creation-task-status";
-import { CheckCircle2, Clapperboard, FileText, LoaderCircle, Sparkles } from "lucide-react";
+import { CheckCircle2, Clapperboard, FileText, LoaderCircle } from "lucide-react";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { HomeCardDialog } from "@/components/HomeCardDialog";
 import { useAssistantSelection, useAssistantReferenceStatus, useAssistantKnowledgeReference, useAssistantMaterialReference, useAssistantProfileReference } from "./AssistantConversationProvider";
@@ -2526,7 +2526,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         {activeView === "script" && !scriptGeneration.input && scriptGeneration.error ? <p role="alert">{scriptGeneration.error}</p> : null}
         {activeView === "script" && task.stage === "script" && !latestScript ? manualScriptOpen ? <ScriptWindowStart taskId={task.id} onSaved={async () => { await refresh(true); setManualScriptOpen(false); }}/> : <>
           <PlanReplyDraftAction busy={busy !== null} task={task} onComplete={async () => { await refresh(true); setNotice("已保存对话回复为待确认文案草稿；请补充当前资料引用和画面建议。"); }} />
-          <section className={styles.workSection}><div className={styles.emptyAction}><FileText size={28} /><h2>生成文案</h2><p>使用已确认选题与固定资料。</p><button className="modern-primary-button" disabled={busy !== null || scriptGeneration.blocked} onClick={() => void scriptGeneration.generate()} type="button">{scriptGeneration.working ? <LoaderCircle className="is-spinning" size={16} /> : <Sparkles size={16} />}生成文案</button></div></section>
+          <section className={styles.workSection}><div className={styles.emptyAction}><FileText size={28} /><h2>生成文案</h2><p>使用已确认选题与固定资料。</p><button className="modern-primary-button" disabled={busy !== null || scriptGeneration.blocked} onClick={() => void scriptGeneration.generate()} type="button">{scriptGeneration.working ? <LoaderCircle className="is-spinning" size={16} /> : <FileText size={16} />}生成文案</button></div></section>
           <Button variant="outline" disabled={busy !== null} onClick={() => setManualScriptOpen(true)}>手动编写文案</Button>
         </> : null}
         {retainedCheckKey && retainedCheck?.key !== retainedCheckKey ? <p role="status">正在核对原稿与新资料…</p> : null}

@@ -2,7 +2,7 @@
 .categoryNav { display:grid;align-content:start;gap:2px;min-width:0; }
 .categoryNav a { display:grid;align-content:center;min-height:42px;padding:5px 10px;border-radius:6px;color:var(--text-2);text-decoration:none;font-size:13px;line-height:18px; }
 .categoryLabel { color:inherit; }
-.categoryNav a small { color:var(--text-3);font-size:11px;line-height:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+.categoryNav a small { color:var(--text-3);font-size:var(--font-size-meta);line-height:var(--line-meta);overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 .categoryNav a[aria-current="page"] small { color:var(--text-2); }
 .categoryNav a[aria-current="page"] { color:var(--text-1);background:var(--selection-bg);font-weight:500; }
 .categoryNav a:hover:not([aria-current="page"]) { color:var(--text-1);background:var(--surface-2); }

@@ -29,6 +29,6 @@
 .actions > div { flex-wrap:nowrap; }
 @media (prefers-reduced-motion:reduce) { .header * { transition:none; } }
 
-.layoutMenu { display:grid; gap:2px; min-width:168px; padding:6px; border:1px solid var(--border-1); border-radius:8px; background:var(--surface-1); color:var(--text-1); box-shadow:0 6px 20px #0002; }
+.layoutMenu { display:grid; gap:2px; min-width:168px; padding:6px; border:1px solid var(--border-1); border-radius:8px; background:var(--surface-1); color:var(--text-1); box-shadow:var(--shadow-float); }
 .layoutMenu h2 { margin:0; padding:4px 7px; font:400 12px/18px var(--font-ui); color:var(--text-2); }
 .layoutMenu >button { justify-content:space-between; width:100%; min-height:32px; }

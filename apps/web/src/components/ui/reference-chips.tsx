@@ -1,6 +1,6 @@
 "use client";
 
-import { AudioLines, Captions, Clapperboard, FileText, Film, Paperclip, Sparkles, UserRound, X } from "lucide-react";
+import { AudioLines, Captions, Clapperboard, FileText, Film, Layers, Paperclip, UserRound, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { assistantReferenceKey, locateAssistantReference, type SelectedAssistantReference } from "@/lib/assistant-reference";
 import { Button } from "./button";
@@ -13,7 +13,7 @@ import { TurnPdfPreview } from "./turn-pdf-preview";
 import { TurnVideoPreview } from "./turn-video-preview";
 
 const labels = { shot: "镜头", narration: "配音", audio: "音轨", subtitle: "字幕", effect: "效果", material: "素材", person: "人物", voice: "声音", knowledge: "资料", turn_pdf: "PDF", turn_video: "视频" };
-const icons = { shot: Clapperboard, narration: AudioLines, audio: AudioLines, subtitle: Captions, effect: Sparkles, material: Film, person: UserRound, voice: AudioLines, knowledge: FileText, turn_pdf: FileText, turn_video: Film };
+const icons = { shot: Clapperboard, narration: AudioLines, audio: AudioLines, subtitle: Captions, effect: Layers, material: Film, person: UserRound, voice: AudioLines, knowledge: FileText, turn_pdf: FileText, turn_video: Film };
 function time(ms: number) {
   const seconds = (ms % 60000 / 1000).toFixed(3).padStart(6, "0").replace(/\.?0+$/, "");
   return `${Math.floor(ms / 60000).toString().padStart(2, "0")}:${seconds}`;

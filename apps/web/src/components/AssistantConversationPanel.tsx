@@ -256,8 +256,8 @@ function TurnContent({ turn, blocks = turnBlocks(turn), reading, latest, continu
   </>;
 }
 
-export function AssistantConversationHeaderActions({ state, conversationScopeLabel, materialScope, busy, onConversationChange, onInput, children, legacyHistory }: {
-  state: Conversation; conversationScopeLabel: string; materialScope?: boolean; busy: boolean; onConversationChange?: () => void; onInput: (value: string) => void; children?: ReactNode; legacyHistory?: ReactNode;
+export function AssistantConversationHeaderActions({ state, conversationScopeLabel, materialScope, showTitle = true, busy, onConversationChange, onInput, children, legacyHistory }: {
+  state: Conversation; conversationScopeLabel: string; materialScope?: boolean; showTitle?: boolean; busy: boolean; onConversationChange?: () => void; onInput: (value: string) => void; children?: ReactNode; legacyHistory?: ReactNode;
 }) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const running = state.conversation?.turns.at(-1)?.status === "running";
@@ -269,8 +269,8 @@ export function AssistantConversationHeaderActions({ state, conversationScopeLab
       ? "素材会话"
       : "工作区会话";
   return <div className="assistant-header-actions">
-    <span className="assistant-session-scope" aria-label={`当前会话范围：${scopeLabel}`} title={state.conversation?.title ?? scopeLabel}>
-      {scopeLabel}{state.conversation?.title ? ` · ${state.conversation.title}` : ""}
+    <span className="assistant-session-scope" aria-label={`当前会话范围：${scopeLabel}`} title={state.conversation?.title ? `${scopeLabel} · ${state.conversation.title}` : scopeLabel}>
+      {scopeLabel}{showTitle && state.conversation?.title ? ` · ${state.conversation.title}` : ""}
     </span>
     <Button variant="ghost" className="assistant-icon-action" type="button" aria-label="历史对话" title="历史对话" disabled={disabled}
       onClick={() => { void state.loadList().then(() => setHistoryOpen(true)).catch(fail); }}><History size={15}/></Button>
@@ -971,7 +971,7 @@ export function AssistantConversationPanel({
 
   const sessionTitle = conversation?.title?.trim() || "新对话";
   const headerTitle = <span className="assistant-header-title" aria-label={`当前会话标题：${sessionTitle}`} title={sessionTitle}>{sessionTitle}</span>;
-  const headerActions = <AssistantConversationHeaderActions state={state} conversationScopeLabel={scopeLabel} materialScope={materialScope} busy={busy} onConversationChange={onConversationChange} onInput={onInput} legacyHistory={legacyHistory}>{capabilities ? <Button variant="ghost" className="assistant-icon-action" type="button" aria-expanded={diagnosticsExpanded} aria-controls={diagnosticsId} aria-label="技术能力状态（诊断）" title="技术能力状态（诊断）" onClick={() => setDiagnosticsExpanded(value => !value)}><MoreHorizontal size={15}/></Button> : null}</AssistantConversationHeaderActions>;
+  const headerActions = <AssistantConversationHeaderActions state={state} conversationScopeLabel={scopeLabel} materialScope={materialScope} showTitle={!headerTitleSlot} busy={busy} onConversationChange={onConversationChange} onInput={onInput} legacyHistory={legacyHistory}>{capabilities ? <Button variant="ghost" className="assistant-icon-action" type="button" aria-expanded={diagnosticsExpanded} aria-controls={diagnosticsId} aria-label="技术能力状态（诊断）" title="技术能力状态（诊断）" onClick={() => setDiagnosticsExpanded(value => !value)}><MoreHorizontal size={15}/></Button> : null}</AssistantConversationHeaderActions>;
   return <section ref={panelRef} className={`assistant-conversation-panel${compact ? " is-compact" : ""}`} aria-label={`助手对话：${sessionTitle}`}>
     {headerTitleSlot ? createPortal(headerTitle, headerTitleSlot) : null}
     {headerSlot ? createPortal(headerActions, headerSlot) : <div className="assistant-conversation-caption">{headerActions}</div>}

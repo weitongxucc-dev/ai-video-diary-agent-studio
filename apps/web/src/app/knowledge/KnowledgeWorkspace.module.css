@@ -30,7 +30,7 @@
 .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 11px; }
 .grid.list { grid-template-columns:minmax(0,1fr); gap:0; }
 .sourceList.list .cover { grid-template-columns:64px minmax(0,1fr) auto; grid-template-rows:24px 20px; align-items:center; min-height:56px; padding:2px 6px; border-width:0 0 1px; border-radius:0; }
-.sourceList.list .coverArt { grid-column:1; grid-row:1 / span 2; width:56px; min-height:42px; padding:5px; }
+.sourceList.list .coverArt { grid-column:1; grid-row:1 / span 2; width:56px; min-height:42px; align-items:center; justify-content:center; padding:5px; }
 .sourceList.list .cover strong { grid-column:2; grid-row:1; }
 .sourceList.list .cover > small { grid-column:2; grid-row:2; }
 .sourceList.list .coverStatus { grid-column:3; grid-row:1 / span 2; padding-inline:8px; }

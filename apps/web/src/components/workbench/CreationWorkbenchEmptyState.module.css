@@ -14,9 +14,9 @@
 .content h1 {
   margin: 0 0 8px;
   color: var(--text-1);
-  font-size: 20px;
-  font-weight: 400;
-  line-height: 28px;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 22px;
 }
 
 .content p {

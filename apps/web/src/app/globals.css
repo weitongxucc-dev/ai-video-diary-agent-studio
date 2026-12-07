@@ -94,6 +94,8 @@
   /* 蓝橙配色用蓝色标示提交动作，实底与浅色悬停、按下状态都容纳白色文字。 */
   --accent: #263b98;
   --accent-contrast: #ffffff;
+  /* 轻量激活态底色，供音轨、剪辑工具和定位项的按下态使用。 */
+  --accent-muted: color-mix(in srgb, var(--accent) 12%, var(--surface-1));
   /* 发送和追加使用同一个蓝色识别点，与两套原型一致。 */
   --send-action: #4263d8;
   --send-action-hover: #3453bd;
@@ -154,6 +156,7 @@
   /* 深色工作面保留蓝色提交和定位，用深色文字配高亮实底。 */
   --accent: #a0b5fc;
   --accent-contrast: #202024;
+  --accent-muted: color-mix(in srgb, var(--accent) 18%, var(--surface-1));
   --send-action: #a0b5fc;
   --send-action-hover: #bac9ff;
   --send-action-contrast: #202024;
@@ -171,6 +174,9 @@
 :root[data-palette="warm-orange"]:not([data-theme="dark"]) {
   /* 暖橙的提交底色加深以容纳白字，定位与品牌、待决定保持各自用途。 */
   --accent: #79310d;
+  --send-action: #a9461f;
+  --send-action-hover: #88370f;
+  --send-action-contrast: #ffffff;
   --focus: #a9461f;
   --focus-text: #88370f;
   --agent-brand: #bf5025;
@@ -179,6 +185,9 @@
 :root[data-palette="warm-orange"][data-theme="dark"] {
   /* 深色沿用原型的亮暖橙，键盘和播放位置与品牌色区分明度。 */
   --accent: #f1a36c;
+  --send-action: #f1a36c;
+  --send-action-hover: #ffc19a;
+  --send-action-contrast: #202024;
   --focus: #ffc19a;
   --focus-text: #ffc19a;
   --agent-brand: #f08955;
