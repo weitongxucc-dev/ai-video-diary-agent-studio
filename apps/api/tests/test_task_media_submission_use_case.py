@@ -207,7 +207,9 @@ def test_formal_post_route_returns_receipt_and_domain_error():
     assert rejected.status_code == 422 and "未支持" in rejected.json()["detail"]
 
 
-def test_cut_source_check_rejects_ready_legacy_asset_without_writing(tmp_path, monkeypatch):
+def test_cut_source_read_is_read_only_and_explicit_post_requests_a_probe(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
     from app.creation.contracts import TimelineVersion
     from test_task_media_grants import case
 
@@ -228,12 +230,16 @@ def test_cut_source_check_rejects_ready_legacy_asset_without_writing(tmp_path, m
             ("local", str(source), 123, 0, 0, 0, 0, "ready", "a" * 64),
         )
 
+    enqueue_probe = Mock(return_value="original-device-request")
+    runtime = SimpleNamespace(wake=Mock(), registrations={"material_asset": SimpleNamespace(
+        executor=SimpleNamespace(request_completed_source_probe=enqueue_probe))})
     app = FastAPI()
     app.include_router(build_task_media_router(
         workspace_for=lambda: lambda _: "local", actor_for=lambda: lambda *_: actor,
         task_for=lambda: repo.task_records.get_creation_task, repository_for=lambda: repo,
-        list_for=None, read_for=None, read_components_for=None, runtime_for=None,
-        receipt_for=None, observations_for=None, route_names=("check_task_media_cut_source",),
+        list_for=None, read_for=None, read_components_for=None, runtime_for=lambda: lambda: runtime,
+        receipt_for=None, observations_for=None,
+        route_names=("check_task_media_cut_source", "prepare_task_media_cut_source"),
     ))
     client = TestClient(app)
     url = "/api/creation-tasks/task/media-cut-source"
@@ -242,6 +248,14 @@ def test_cut_source_check_rejects_ready_legacy_asset_without_writing(tmp_path, m
     assert rejected.status_code == 409 and "设备探测记录" in rejected.json()["detail"]
     assert client.get(url, params={**params, "asset_id": "unbound"}).status_code == 403
     assert client.get(url, params={**params, "base_version_id": "stale"}).status_code == 409
+    enqueue_probe.assert_not_called()
+    assert client.post(url, params={**params, "asset_id": "unbound"}).status_code == 403
+    assert client.post(url, params={**params, "base_version_id": "stale"}).status_code == 409
+    enqueue_probe.assert_not_called()
+    prepared = client.post(url, params=params)
+    assert prepared.status_code == 202 and prepared.json() == {"request_id": "original-device-request"}
+    enqueue_probe.assert_called_once()
+    runtime.wake.assert_called_once()
     assert repo.job_records.list_job_runs("local", "task") == []
 
 
