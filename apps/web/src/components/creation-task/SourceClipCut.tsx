@@ -7,7 +7,7 @@ import { getCreationTaskTimelineVersion } from "@/lib/api/creation-tasks";
 import { CreationPlanApiError } from "@/lib/api/creation-transport";
 import { getDevicePreparation, getDeviceResourceStatus } from "@/lib/api/device-preparation";
 import {
-  cancelCreationTaskMediaJob, getCreationTaskMediaJob, readSourceClipCutOutput, readSourceClipCutRequest, requireSourceClipCutJob,
+  cancelCreationTaskMediaJob, checkSourceClipCutSource, getCreationTaskMediaJob, readSourceClipCutOutput, readSourceClipCutRequest, requireSourceClipCutJob,
   requireSourceClipCutResult, resolveCreationTaskMediaResponse, retryCreationTaskMediaJob, sourceClipCutPublishedVersion, submitSourceClipCut,
   taskMediaJobLabel, taskMediaResourceCheckLabel, TaskMediaJobError, type SourceClipCutInput,
 } from "@/lib/api/task-media";
@@ -285,6 +285,8 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished }: 
       if (measurement !== "recorded") {
         throw new Error(measurement === "not_requested" ? "这次准备未选择 MP4 截取测量。" : "这份回执的截取测量状态未知，请在设置核对。");
       }
+      await checkSourceClipCutSource(taskId, baseVersionId, target.assetId, signal);
+      signal.throwIfAborted();
       setVerifiedId(receipt.id);
     });
   }
@@ -364,6 +366,8 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished }: 
       const device = await getDeviceResourceStatus(signal);
       signal.throwIfAborted();
       if (device.actor_scope !== actorScope) throw new Error("当前设备或成员已变化，请关闭后重新打开截取。");
+      await checkSourceClipCutSource(taskId, original.input.base_version_id, original.input.asset_id, signal);
+      signal.throwIfAborted();
       await submit(original, actorScope, signal, true);
     });
   }

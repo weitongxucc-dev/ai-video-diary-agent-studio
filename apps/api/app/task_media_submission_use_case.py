@@ -127,6 +127,25 @@ class TaskMediaSubmissionUseCase:
         self.task_media = task_media
         self.task_authorizations = task_authorizations
 
+    def check_source(self, actor, task_id: str, base_version_id: str, asset_id: str):
+        from app.media_execution.bound_cut import read_bound_cut_source
+
+        task = self.repository.task_records.get_creation_task(actor.workspace_id, task_id)
+        if task.owner_user_id and task.owner_user_id != (actor.user_id or actor.member_id):
+            raise TaskMediaSubmissionRejected(403, "当前成员不能安排此任务的媒体处理")
+        if task.current_timeline_version_id != base_version_id:
+            raise TaskMediaSubmissionRejected(409, "媒体提交的基础时间线已变化，请重新读取当前作品")
+        self._check_timeline_binding(task, asset_id)
+        self._read_asset(actor, asset_id)
+        try:
+            read_bound_cut_source(self.repository, actor, asset_id)
+        except PermissionError as exc:
+            raise TaskMediaSubmissionRejected(403, str(exc)) from exc
+        except (KeyError, OSError) as exc:
+            raise TaskMediaSubmissionRejected(409, "正式素材绑定已失效，请重新读取当前作品") from exc
+        except ValueError as exc:
+            raise TaskMediaSubmissionRejected(409, str(exc)) from exc
+
     def submit(self, runtime, actor, task_id: str, value: object):
         command = BoundMediaSubmission.from_value(value)
         task = self.repository.task_records.get_creation_task(actor.workspace_id, task_id)

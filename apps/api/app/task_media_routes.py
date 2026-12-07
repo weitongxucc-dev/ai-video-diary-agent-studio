@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from app.creation.media_result_use_case import MediaResultRejected
 from app.creation_execution import CreationExecutionActor
 from app.device_resource_status import preparation_error_detail
-from app.task_media_submission_use_case import TaskMediaSubmissionRejected, read_bound_media_submission
+from app.task_media_submission_use_case import TaskMediaSubmissionRejected, TaskMediaSubmissionUseCase, read_bound_media_submission
 
 
 def _public_job(media, task_id, job_id, actor):
@@ -22,6 +22,17 @@ def _public_job(media, task_id, job_id, actor):
 
 def build_task_media_router(*, workspace_for, actor_for, task_for, list_for, read_for, read_components_for, runtime_for, repository_for, receipt_for, observations_for, output_for=None, file_response_for=None, submit_for=None, route_names) -> APIRouter:
     router = APIRouter()
+
+    @router.get('/api/creation-tasks/{task_id}/media-cut-source')
+    def check_task_media_cut_source(task_id: str, request: Request, base_version_id: str, asset_id: str):
+        actor = actor_for()(request, workspace_for()(request))
+        task_for()(actor.workspace_id, task_id)
+        try:
+            TaskMediaSubmissionUseCase(repository_for(), task_media=None).check_source(
+                actor, task_id, base_version_id, asset_id)
+        except TaskMediaSubmissionRejected as exc:
+            raise HTTPException(exc.status_code, exc.detail) from exc
+        return {'ready': True}
 
     @router.post('/api/creation-tasks/{task_id}/media-jobs')
     def submit_task_media_job(task_id: str, request: Request, payload: dict):

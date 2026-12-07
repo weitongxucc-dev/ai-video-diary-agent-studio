@@ -7,6 +7,7 @@ import { SourceClipCut, type SourceClipCutTarget } from "../creation-task/Source
 
 const preparationPath = "/api/device/resource-preparations";
 const mediaPath = "/api/creation-tasks/work/media-jobs";
+const sourcePath = "/api/creation-tasks/work/media-cut-source?";
 const jobPath = `${mediaPath}/cut-job`;
 const preparationId = "a".repeat(32);
 const actorScope = "b".repeat(64);
@@ -21,7 +22,7 @@ const version = { id: "published", sequence: 13 };
 const recorded = { id: preparationId, plan_id: "old-plan", state: "done", wait_reason: null, mp4_cut_measurement: "recorded" };
 const json = (value: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(value), { status }));
 
-function mockRequests(media: (path: string, init?: RequestInit) => Promise<Response>, receipt = () => json(recorded)) {
+function mockRequests(media: (path: string, init?: RequestInit) => Promise<Response>, receipt = () => json(recorded), source = () => json({ ready: true })) {
   const fetchMock = vi.fn((path: string, init?: RequestInit) => {
     if (path === preparationPath) return json({ actor_scope: actorScope, cpu_preparation_supported: true,
       preparation_configured: true, profile_status: "available", media_execution_ready: false,
@@ -30,6 +31,7 @@ function mockRequests(media: (path: string, init?: RequestInit) => Promise<Respo
       expect(init?.headers).toMatchObject({ "X-Device-Preparation-Scope": actorScope });
       return receipt();
     }
+    if (path.startsWith(sourcePath)) return source();
     return media(path, init);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -62,6 +64,18 @@ it.each([
   renderCut();
   await verifyPreparation();
   expect(await screen.findByRole("alert")).toHaveTextContent(message);
+  expect(screen.getByRole("button", { name: "截取并保存" })).toBeDisabled();
+  expect(media).not.toHaveBeenCalled();
+});
+
+it("explains missing source probe evidence before any media submission", async () => {
+  const media = vi.fn();
+  const requests = mockRequests(media, undefined, () => json({ detail: "当前素材缺少有效的设备探测记录。" }, 409));
+  renderCut();
+  await verifyPreparation();
+  expect(await screen.findByRole("alert")).toHaveTextContent("当前素材缺少有效的设备探测记录");
+  expect(requests).toHaveBeenCalledWith(
+    `${sourcePath}base_version_id=base&asset_id=source-asset`, expect.objectContaining({ signal: expect.any(AbortSignal) }));
   expect(screen.getByRole("button", { name: "截取并保存" })).toBeDisabled();
   expect(media).not.toHaveBeenCalled();
 });

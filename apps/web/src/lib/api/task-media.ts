@@ -122,6 +122,13 @@ export function requireSourceClipCutJob(taskId: string, job: TaskMediaJob, baseV
     }
 }
 
+export async function checkSourceClipCutSource(taskId: string, baseVersionId: string, assetId: string, signal: AbortSignal) {
+    const query = new URLSearchParams({ base_version_id: baseVersionId, asset_id: assetId });
+    const result = await creationPlanRequest<{ ready: boolean }>(
+        `/api/creation-tasks/${encodeURIComponent(taskId)}/media-cut-source?${query}`, { signal });
+    if (result?.ready !== true) throw new Error("未能核对原片的截取探测记录。");
+}
+
 export async function submitSourceClipCut(taskId: string, input: SourceClipCutInput): Promise<TaskMediaJob> {
     if (!/^[0-9a-f]{32}$/.test(input.preparation_request_id)) throw new Error("请选择已核对的截取准备回执。");
     const job = await creationPlanRequest<TaskMediaJob>(taskMediaPath(taskId), {

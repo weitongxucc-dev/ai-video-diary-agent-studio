@@ -207,6 +207,44 @@ def test_formal_post_route_returns_receipt_and_domain_error():
     assert rejected.status_code == 422 and "未支持" in rejected.json()["detail"]
 
 
+def test_cut_source_check_rejects_ready_legacy_asset_without_writing(tmp_path, monkeypatch):
+    from app.creation.contracts import TimelineVersion
+    from test_task_media_grants import case
+
+    repo, actor, _, _, _, _ = case(tmp_path)
+    repo.timeline_records.create_timeline_version(TimelineVersion(
+        "timeline-1", "local", "task", None, 1,
+        {"montage": {"clips": [{"asset_id": "asset-1"}]}}, None))
+    monkeypatch.setattr(repo, "get_asset", lambda *_, **kwargs: SimpleNamespace(
+        analysis_status="ready", size_bytes=123, visibility="private", owner_user_id=actor.member_id))
+    monkeypatch.setattr(repo, "workspace_media_reference_for_asset", lambda *_, **kwargs: "workspace://source.mp4")
+    source = tmp_path / "source.mp4"
+    monkeypatch.setattr(repo, "resolve_clip_media_reference", lambda *_, **kwargs: source)
+    with repo.connection_factory() as conn:
+        conn.execute(
+            "INSERT INTO material_ingestion_files "
+            "(workspace_id,file_path,size_bytes,mtime_ns,ctime_ns,inode,observed_at,state,attempted_digest) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            ("local", str(source), 123, 0, 0, 0, 0, "ready", "a" * 64),
+        )
+
+    app = FastAPI()
+    app.include_router(build_task_media_router(
+        workspace_for=lambda: lambda _: "local", actor_for=lambda: lambda *_: actor,
+        task_for=lambda: repo.task_records.get_creation_task, repository_for=lambda: repo,
+        list_for=None, read_for=None, read_components_for=None, runtime_for=None,
+        receipt_for=None, observations_for=None, route_names=("check_task_media_cut_source",),
+    ))
+    client = TestClient(app)
+    url = "/api/creation-tasks/task/media-cut-source"
+    params = {"base_version_id": "timeline-1", "asset_id": "asset-1"}
+    rejected = client.get(url, params=params)
+    assert rejected.status_code == 409 and "设备探测记录" in rejected.json()["detail"]
+    assert client.get(url, params={**params, "asset_id": "unbound"}).status_code == 403
+    assert client.get(url, params={**params, "base_version_id": "stale"}).status_code == 409
+    assert repo.job_records.list_job_runs("local", "task") == []
+
+
 def test_public_media_output_receipt_reads_inner_timeline_and_artifact_facts():
     job = SimpleNamespace(
         id="outer-job", workspace_id="local", task_id="task-1", input_digest="digest",

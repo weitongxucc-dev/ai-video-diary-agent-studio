@@ -2155,7 +2155,7 @@ def _submit_task_media_job(task_id, actor, payload):
 
 
 app.include_router(_task_media_http_router(("list_task_media_jobs",)))
-app.include_router(_task_media_http_router(("submit_task_media_job",)))
+app.include_router(_task_media_http_router(("submit_task_media_job", "check_task_media_cut_source")))
 app.include_router(_task_media_http_router(("get_task_media_output",)))
 
 

@@ -59,6 +59,55 @@ def bound_cut_resource_refusal(resources, budget):
     return None
 
 
+def read_bound_cut_source(repository, actor, asset_id, *, plan=None):
+    from app.task_media_submission_use_case import read_bound_cut_asset
+
+    with repository.connection_factory() as conn:
+        conn.execute("BEGIN")
+        asset = read_bound_cut_asset(repository, actor, asset_id, connection=conn)
+        if asset.analysis_status != "ready":
+            raise ValueError("截取素材尚未完成分析。")
+        reference = repository.workspace_media_reference_for_asset(actor.workspace_id, asset_id, connection=conn)
+        path = repository.resolve_clip_media_reference(actor.workspace_id, asset_id, reference, connection=conn)
+        if plan is not None and (list(plan.metadata.get("source_references", ())) != [reference]
+                or plan.operations[0].inputs != (str(path),)):
+            raise ValueError("截取路径与当前正式素材引用不一致。")
+        current = conn.execute(
+            """SELECT attempted_digest, provisional_revision, size_bytes
+               FROM material_ingestion_files WHERE workspace_id=? AND file_path=?""",
+            (actor.workspace_id, str(path)),
+        ).fetchone()
+        if current is None or not current["attempted_digest"]:
+            raise ValueError("截取素材缺少整源哈希。")
+        digest = current["attempted_digest"]
+        keys = (material_probe_unit_key(digest, version=2), material_probe_unit_key(digest))
+        probe = conn.execute(
+            """SELECT unit_key,stage_input_digest,result_json,result_ref FROM material_analysis_checkpoints
+               WHERE workspace_id=? AND asset_id=? AND provisional_revision=? AND source_sha256=?
+                 AND unit_key IN (?, ?) ORDER BY unit_key DESC LIMIT 1""",
+            (actor.workspace_id, asset_id, current["provisional_revision"], digest, *keys),
+        ).fetchone()
+        if (probe is None or not isinstance(probe["result_json"], str)
+                or repository.probe_records.material_probe_source_verdict(
+                    actor.workspace_id, asset_id, digest, probe["unit_key"], conn) != "ready"
+                or probe["stage_input_digest"] != probe["unit_key"].rsplit(":", 1)[-1]
+                or probe["result_ref"] != "sha256:" + hashlib.sha256(probe["result_json"].encode()).hexdigest()
+                or current["size_bytes"] != asset.size_bytes):
+            raise ValueError("当前素材缺少有效的整源哈希或设备探测记录。请选择已有截取探测记录的素材；普通分析“就绪”只表示素材可用于编辑。")
+        profile = MaterialProbeFacts.from_checkpoint_json(probe["result_json"])
+    if ("mp4" not in profile.format_name.split(",")
+            or [(item.kind, item.codec) for item in profile.streams] != [("video", "h264"), ("audio", "aac")]
+            or profile.duration_seconds != asset.duration_seconds):
+        raise ValueError("截取素材缺少可核验的 H.264/AAC MP4 整源形状。")
+    video, audio = profile.streams
+    if (video.avg_frame_rate_fps is None or video.avg_frame_rate_fps != video.r_frame_rate_fps
+            or audio.sample_rate != 48000):
+        raise ValueError("截取素材的原视频帧率或音频采样率超出测量形状。")
+    return {"asset_id": asset_id, "reference": reference, "sha256": digest, "size_bytes": current["size_bytes"],
+            "probe_checkpoint": probe["result_ref"], "revision": current["provisional_revision"],
+            "seconds": profile.duration_seconds, "width": video.width, "height": video.height,
+            "frame_rate": video.avg_frame_rate_fps}
+
 class BoundMp4CutUseCase:
     def __init__(self, repository, preparation, task_authorizations):
         self.repository = repository
@@ -97,7 +146,7 @@ class BoundMp4CutUseCase:
         if (not math.isfinite(start) or not math.isfinite(duration) or start < 0
                 or not 0 < duration <= cut["output"]["duration_seconds"]):
             raise ValueError("截取区间超出指定回执已测的输出时长。")
-        source = self._source(actor, plan, asset_id)
+        source = read_bound_cut_source(self.repository, actor, asset_id, plan=plan)
         if (source["size_bytes"] > sample["bytes"] or source["seconds"] > sample["video_seconds"]
                 or (source["width"], source["height"], source["frame_rate"])
                 != (sample["width"], sample["height"], evidence["frame_rate"])
@@ -128,55 +177,6 @@ class BoundMp4CutUseCase:
             "output_root": str(Path(preparation.write_paths["output"]).resolve()),
         }
         return facts, resources
-
-    def _source(self, actor, plan, asset_id):
-        from app.task_media_submission_use_case import read_bound_cut_asset
-
-        with self.repository.connection_factory() as conn:
-            conn.execute("BEGIN")
-            asset = read_bound_cut_asset(self.repository, actor, asset_id, connection=conn)
-            if asset.analysis_status != "ready":
-                raise ValueError("截取素材尚未完成分析。")
-            reference = self.repository.workspace_media_reference_for_asset(actor.workspace_id, asset_id, connection=conn)
-            path = self.repository.resolve_clip_media_reference(actor.workspace_id, asset_id, reference, connection=conn)
-            if (list(plan.metadata.get("source_references", ())) != [reference]
-                    or plan.operations[0].inputs != (str(path),)):
-                raise ValueError("截取路径与当前正式素材引用不一致。")
-            current = conn.execute(
-                """SELECT attempted_digest, provisional_revision, size_bytes
-                   FROM material_ingestion_files WHERE workspace_id=? AND file_path=?""",
-                (actor.workspace_id, str(path)),
-            ).fetchone()
-            if current is None or not current["attempted_digest"]:
-                raise ValueError("截取素材缺少整源哈希。")
-            digest = current["attempted_digest"]
-            keys = (material_probe_unit_key(digest, version=2), material_probe_unit_key(digest))
-            probe = conn.execute(
-                """SELECT unit_key,stage_input_digest,result_json,result_ref FROM material_analysis_checkpoints
-                   WHERE workspace_id=? AND asset_id=? AND provisional_revision=? AND source_sha256=?
-                     AND unit_key IN (?, ?) ORDER BY unit_key DESC LIMIT 1""",
-                (actor.workspace_id, asset_id, current["provisional_revision"], digest, *keys),
-            ).fetchone()
-            if (probe is None or not isinstance(probe["result_json"], str)
-                    or self.repository.probe_records.material_probe_source_verdict(
-                        actor.workspace_id, asset_id, digest, probe["unit_key"], conn) != "ready"
-                    or probe["stage_input_digest"] != probe["unit_key"].rsplit(":", 1)[-1]
-                    or probe["result_ref"] != "sha256:" + hashlib.sha256(probe["result_json"].encode()).hexdigest()
-                    or current["size_bytes"] != asset.size_bytes):
-                raise ValueError("截取素材的原哈希或探测检查点已失效。")
-            profile = MaterialProbeFacts.from_checkpoint_json(probe["result_json"])
-        if ("mp4" not in profile.format_name.split(",")
-                or [(item.kind, item.codec) for item in profile.streams] != [("video", "h264"), ("audio", "aac")]
-                or profile.duration_seconds != asset.duration_seconds):
-            raise ValueError("截取素材缺少可核验的 H.264/AAC MP4 整源形状。")
-        video, audio = profile.streams
-        if (video.avg_frame_rate_fps is None or video.avg_frame_rate_fps != video.r_frame_rate_fps
-                or audio.sample_rate != 48000):
-            raise ValueError("截取素材的原视频帧率或音频采样率超出测量形状。")
-        return {"asset_id": asset_id, "reference": reference, "sha256": digest, "size_bytes": current["size_bytes"],
-                "probe_checkpoint": probe["result_ref"], "revision": current["provisional_revision"],
-                "seconds": profile.duration_seconds, "width": video.width, "height": video.height,
-                "frame_rate": video.avg_frame_rate_fps}
 
     def bind_grant(self, plan, actor, job, event, context):
         facts = event["input_facts"][BOUND_CUT_FACT]
