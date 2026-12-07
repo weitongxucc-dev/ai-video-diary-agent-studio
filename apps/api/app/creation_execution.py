@@ -645,7 +645,7 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
         from app.source_policy import knowledge_item_readable
         from app.materials.contracts import material_usage_eligibility
         from app.creation.source_task_use_case import (
-            evidence_window_for_clip, resolve_adopted_manual_source, resolve_evidence_source,
+            evidence_window_for_clip, resolve_adopted_manual_source,
         )
         if not isinstance(actor, CreationExecutionActor):
             raise PermissionError("采用的源视频需要当前制作成员")
@@ -653,16 +653,8 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
         reader = actor.user_id or actor.member_id
         if "selections" in source_input:
             evidence_sources = source_input["selections"]
-            evidence_paths = {binding["source_ref"]: resolve_evidence_source(repository, task.workspace_id, reader,
-                binding, connection=conn)[3] for binding in evidence_sources}
-            for track in montage.audio_timeline.tracks:
-                for clip in track.clips:
-                    if clip.source_ref in evidence_paths and not any(
-                            clip.source_ref == binding["source_ref"] and binding["preserve_audio"]
-                            and binding["source_start_seconds"] <= clip.source_start_ms / 1000
-                            < clip.source_end_ms / 1000 <= binding["source_end_seconds"]
-                            for binding in evidence_sources):
-                        raise PermissionError("音轨超出已采用的原声区间")
+            from app.creation.evidence_source_recovery import resolve_render_sources
+            evidence_paths = resolve_render_sources(repository, conn, task, creation_plan, actor, montage)
         else:
             source_asset = repository.get_asset(task.workspace_id, source_input["asset_id"], connection=conn)
             if source_asset.updated_at.isoformat() != source_input["asset_updated_at"]:
@@ -1144,6 +1136,9 @@ class CreationJobOwnerVerifier:
                 return cpu_render_facts(self.repository, conn, task, plan, self.cpu_render_limits,
                     request=request, actor=actor, graphic_source_facts=self.graphic_source_facts,
                     audio_mix_facts=self.audio_mix_facts, retry_from=retry_from)
+            if (plan.source_media or {}).get("selections"):
+                from app.creation.evidence_source_recovery import resolve_render_sources
+                resolve_render_sources(self.repository, conn, task, plan, actor, montage)
         if self.audio_delivery is not None and job is not None:
             adoption = self.audio_delivery.adoption_recovery.unit_facts(job, actor, self, request=request, connection=conn)
             if adoption is not None:

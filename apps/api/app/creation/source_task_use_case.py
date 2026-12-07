@@ -17,6 +17,7 @@ from uuid import UUID
 
 from app.lipsync_models import LATENTSYNC_16_MODEL_ID
 from app.audio_timeline import AudioTimeline, TimelineAudioClip, TimelineAudioTrack, with_resource_audio_tracks
+from app.creation import evidence_source_recovery
 from app.creation.duration_requirement import DurationRequirement
 from app.creation.contracts import CreationTask, TaskEvent, TimelineVersion
 from app.creation.plan_contracts import CreationPlan
@@ -25,7 +26,8 @@ from app.material_speech import speech_text_for_range
 from app.materials.contracts import material_usage_eligibility
 from app.materials.source_files import MaterialSourceFileAccess
 from app.models import utc_now
-from app.montage import CreationTaskMontagePlan, MontageClip, creation_task_montage_plan_to_payload
+from app.montage import (CreationTaskMontagePlan, MontageClip, creation_task_montage_plan_from_payload,
+                         creation_task_montage_plan_to_payload)
 from app.source_policy import knowledge_item_readable
 
 
@@ -271,6 +273,9 @@ def source_task_binding_matches(conn, *, workspace_id, task_id, plan_id, member_
         return False
     if original == current:
         return True
+    if "selections" in original:
+        return evidence_source_recovery.evidence_binding_matches(conn, workspace_id=workspace_id, task_id=task_id,
+            plan_id=plan_id, member_id=member_id, source_event_id=source_event_id, original=original, current=current)
     if not _same_source_selection(original, current):
         return False
     rows = conn.execute(
@@ -311,6 +316,10 @@ def evidence_adoption_id(binding):
         return binding["source_adoption_id"]
     # A uniquely matched legacy binding can be retained through later splits
     # without editing the immutable adoption plan or relying on its order.
+    if "original_asset_updated_at" in binding:
+        binding = dict(binding)
+        binding["asset_updated_at"] = binding.pop("original_asset_updated_at")
+        binding["file_signature"] = binding["evidence"]["source_revision"]
     digest = hashlib.sha256(json.dumps(binding, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return f"legacy-{digest}"
 
@@ -340,7 +349,7 @@ def _media_signature(repository, path, asset):
     return repository.material_source_files.material_copy_revision(observed)
 
 
-def resolve_evidence_source(repository, workspace_id, reader, source, *, connection):
+def resolve_evidence_source(repository, workspace_id, reader, source, *, connection, verified_analysis_revision=None):
     """Check the adopted revision, segment, rights and actual file at use."""
     asset = repository.get_asset(workspace_id, source["asset_id"], connection=connection)
     if not knowledge_item_readable(user_id=reader, local_diagnostic=False,
@@ -362,7 +371,9 @@ def resolve_evidence_source(repository, workspace_id, reader, source, *, connect
     ref = repository.workspace_media_reference_for_asset(workspace_id, asset.id, connection=connection)
     path = repository.resolve_workspace_media_reference(workspace_id, ref, require_registered=True, connection=connection)
     signature = _media_signature(repository, path, asset)
-    if segment.source_revision and segment.source_revision != signature:
+    if (segment.source_revision and segment.source_revision != signature
+            and (segment.source_revision != verified_analysis_revision
+                 or segment.analysis_version != source["evidence"]["analysis_version"])):
         raise SourceTaskConflict("证据片段与当前原片文件修订不一致")
     if "file_signature" in source and (ref != source["source_ref"] or signature != source["file_signature"]):
         raise SourceTaskConflict("已采用的原片文件或登记已变化")
@@ -465,18 +476,19 @@ class SourceTaskUseCase:
         plan = repo.plan_records.read_creation_plan(conn, workspace_id, task.plan_id)
         if task.owner_user_id != member_id or plan.owner_user_id != member_id:
             raise PermissionError("只有原作品所有者可以复核原片绑定")
-        if (plan.creation_task_id != task.id or task.confirmed_script_id is not None or plan.source_media is None
-                or "selections" in plan.source_media):
+        if plan.creation_task_id != task.id or task.confirmed_script_id is not None or plan.source_media is None:
             raise SourceTaskConflict("当前作品缺少可复核的原片绑定")
         if task.current_timeline_version_id != command.expected_timeline_version_id:
             raise SourceTaskConflict("时间线已变化，请重新打开作品后复核")
         version = repo.timeline_records.get_timeline_version(workspace_id, task.current_timeline_version_id, connection=conn)
         if version.task_id != task.id or version.sequence != command.expected_timeline_sequence:
             raise SourceTaskConflict("时间线已变化，请重新打开作品后复核")
-        source = plan.source_media
-        if (source["asset_id"] != command.asset_id
-                or datetime.fromisoformat(source["asset_updated_at"]) != command.expected_bound_asset_updated_at):
+        multi = "selections" in plan.source_media
+        bindings = [s for s in source_selections(plan.source_media) if s["asset_id"] == command.asset_id]
+        if not bindings or any(datetime.fromisoformat(s["asset_updated_at"]) != command.expected_bound_asset_updated_at
+                               for s in bindings):
             raise SourceTaskConflict("作品的原片绑定已变化，请重新读取")
+        source = bindings[0]
         asset = repo.get_asset(workspace_id, command.asset_id, connection=conn)
         if not knowledge_item_readable(user_id=member_id, local_diagnostic=False,
                 visibility=asset.visibility, owner_user_id=asset.owner_user_id):
@@ -490,7 +502,18 @@ class SourceTaskUseCase:
         start, end = source["source_start_seconds"], source["source_end_seconds"]
         montage = version.snapshot.get("montage") or {}
         clips = montage.get("clips") or []
-        if (asset.media_type != "video" or asset.duration_seconds is None or not math.isfinite(asset.duration_seconds)
+        if multi:
+            evidence_source_recovery.validate_montage(creation_task_montage_plan_from_payload(montage),
+                                                     plan.source_media["selections"])
+            for item in bindings:
+                revised = {**item, "asset_updated_at": asset.updated_at.isoformat()}
+                del revised["file_signature"]
+                _, segment, ref, _, _ = resolve_evidence_source(repo, workspace_id, member_id, revised, connection=conn,
+                    verified_analysis_revision=item["evidence"]["source_revision"])
+                if (ref != item["source_ref"] or segment.analysis_version != item["evidence"]["analysis_version"]
+                        or segment.source_revision != item["evidence"]["source_revision"]):
+                    raise SourceTaskConflict("证据片段或登记来源已变化，无法复核")
+        elif (asset.media_type != "video" or asset.duration_seconds is None or not math.isfinite(asset.duration_seconds)
                 or not 0 <= start < end <= asset.duration_seconds
                 or montage.get("script_id") is not None or not clips
                 or any(clip.get("asset_id") != asset.id or clip.get("source_path") != source["source_ref"]
@@ -520,14 +543,16 @@ class SourceTaskUseCase:
                 or receipt["request_id"] != adopted["inputs"]["request_id"]
                 or adopted["input_digest"] != digest or (plan.adoption or {}).get("version") != digest
                 or (plan.adoption or {}).get("authorization_source") != adopted["source"]
-                or not _same_source_selection(original, source)):
+                or not source_task_binding_matches(conn, workspace_id=workspace_id, task_id=task_id, plan_id=plan.id,
+                    member_id=member_id, source_event_id=rows[0][0], original=original, current=plan.source_media)):
             raise SourceTaskConflict("当前原片区间与原采用回执不一致")
         return plan, asset, path, rows[0][0], original
 
     @staticmethod
     def _verify_current_file(observed, source, asset):
         signature = MaterialSourceFileAccess.material_copy_revision(observed)
-        if (not stat.S_ISREG(observed.st_mode) or observed.st_size <= 0 or signature != source["file_signature"]
+        if (not stat.S_ISREG(observed.st_mode) or observed.st_size <= 0
+                or ("selections" not in source and signature != source["file_signature"])
                 or observed.st_size != asset.size_bytes
                 or datetime.fromtimestamp(observed.st_mtime, timezone.utc) != asset.modified_at):
             raise SourceTaskConflict("当前原片文件身份已变化，无法复核")
@@ -554,9 +579,19 @@ class SourceTaskUseCase:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
             if self._verify_current_file(os.fstat(stream.fileno()), plan.source_media, asset) != observed:
                 raise SourceTaskConflict("复核期间原片文件已变化")
+        multi = "selections" in original
+        originals = evidence_source_recovery.asset_bindings(original, asset.id) if multi else original
+
+        def read_proof(conn):
+            if multi:
+                analysis_ids = evidence_source_recovery.analysis_proof(conn, workspace_id, asset.id, digest, originals)
+                return {"analysis_ids": analysis_ids} if analysis_ids else None
+            received = _original_receive_proof(conn, workspace_id, asset.owner_user_id, digest, original)
+            return {"receive_receipt": received} if received else None
+
         with self.repository._connect() as conn:
             conn.execute("BEGIN")
-            proof = _original_receive_proof(conn, workspace_id, asset.owner_user_id, digest, original)
+            proof = read_proof(conn)
         if proof is None:
             raise SourceTaskConflict("当前文件无法与原接收摘要及采用指纹匹配")
         verdict = self.verify_identity(actor)
@@ -571,26 +606,33 @@ class SourceTaskUseCase:
                 return receipt
             if self._recovery_target(conn, workspace_id, member_id, task_id, command) != target:
                 raise SourceTaskConflict("原片绑定、素材登记或使用权限在复核期间已变化")
-            if _original_receive_proof(conn, workspace_id, asset.owner_user_id, digest, original) != proof:
+            if read_proof(conn) != proof:
                 raise SourceTaskConflict("原接收证明在复核期间已变化")
             if self._verify_current_file(path.stat(), plan.source_media, asset) != observed:
                 raise SourceTaskConflict("复核期间原片文件已变化")
             if conn.execute("SELECT 1 FROM job_runs WHERE workspace_id=? AND task_id=? "
                     "AND status IN ('queued','running') LIMIT 1", (workspace_id, task_id)).fetchone():
                 raise SourceTaskConflict("作品仍有制作作业进行中，请等待结束后复核")
-            revised = {**plan.source_media, "asset_updated_at": asset.updated_at.isoformat(),
-                       "file_signature": observed[1]}
+            if multi:
+                revised = {**plan.source_media, "selections": [
+                    evidence_source_recovery.revised_selection(current, before, asset, observed[1])
+                    if current["asset_id"] == asset.id else current
+                    for current, before in zip(plan.source_media["selections"], original["selections"], strict=True)]}
+                recovered = evidence_source_recovery.asset_bindings(revised, asset.id)
+            else:
+                recovered = revised = {**plan.source_media, "asset_updated_at": asset.updated_at.isoformat(),
+                                       "file_signature": observed[1]}
             result = {"request_id": request_id, "status": "recovered", "task_id": task_id, "plan_id": plan.id,
                 "timeline_version_id": command.expected_timeline_version_id, "timeline_sequence": command.expected_timeline_sequence,
-                "asset_id": asset.id, "previous_asset_updated_at": plan.source_media["asset_updated_at"],
-                "asset_updated_at": revised["asset_updated_at"]}
+                "asset_id": asset.id, "previous_asset_updated_at": command.expected_bound_asset_updated_at.isoformat(),
+                "asset_updated_at": asset.updated_at.isoformat()}
             self.repository.plan_records.write_plan_payload(conn, workspace_id,
                 replace(plan, source_media=revised, updated_at=utc_now()))
             self.repository.execution_records.append_task_event(TaskEvent(
                 "revision_" + self._event_id(request_id, actor), workspace_id, task_id, None, "source_revision_recovered",
                 {"member_id": member_id, "source_event_id": source_event_id, "inputs": inputs, "receipt": result,
-                 "original_source_media": original, "source_media": revised,
-                 "proof": {"owner_user_id": asset.owner_user_id, "sha256": digest, "receive_receipt": proof}}),
+                 "original_source_media": originals, "source_media": recovered,
+                 "proof": {"owner_user_id": asset.owner_user_id, "sha256": digest, **proof}}),
                 connection=conn)
         return result
 
