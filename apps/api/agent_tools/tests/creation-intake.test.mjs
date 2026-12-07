@@ -115,12 +115,33 @@ test('template discovery reaches later catalog pages and only returns bounded me
 });
 
 test('resource catalog exposes connected versus planned capabilities and provenance boundary', async()=>{
-  const tools=workspaceReader(async()=>({items:[{id:'template-1',name:'卡片',version:1,origin:'built_in',settings:{visual:{category:'title'}}}]}));
-  const result=await tools.read_editing_resource_catalog.execute('catalog',{});
-  assert.equal(result.details.resources.find(item=>item.id==='templates').status,'connected');
-  assert.equal(result.details.resources.find(item=>item.id==='audio_library').status,'catalog_only');
-  assert.equal(result.details.resources.find(item=>item.id==='filters_lut').status,'planned');
-  assert.deepEqual(result.details.provenance_fields.slice(0,4),['repository','revision','license','asset_license']);
+  const categories = [
+    {id:'transitions', label:'转场', status:'connected', entrypoints:['preview_typed_edit'], provenance_required:true},
+    {id:'stickers', label:'贴纸', status:'connected', entrypoints:['preview_typed_edit'], provenance_required:true},
+    {id:'sfx', label:'音效', status:'connected', entrypoints:['import_audio_resource'], provenance_required:true},
+    {id:'filters', label:'滤镜', status:'planned', entrypoints:[], provenance_required:true},
+  ];
+  const transition = {id:'openfilm:transition-glitch', category_id:'transitions', version:2, status:'failed',
+    provenance:[{repository:'source', revision:'fixed', path:'glitch.css', license:'CC0-1.0', source_sha256:'a'.repeat(64)}],
+    runtime_requirements:{status_reason:'source_digest_mismatch', repair_action:'恢复固定版本'}};
+  const sticker = {id:'fluent:sticker-party-popper', category_id:'stickers', version:1, status:'connected',
+    provenance:[{repository:'fluent', revision:'pinned', path:'party.svg', license:'MIT', source_sha256:'b'.repeat(64)}]};
+  const tools = workspaceReader(async path => {
+    if (path === '/api/video-templates') return {items:[]};
+    assert.equal(path, '/api/editing-resource-catalog?limit=100&offset=100');
+    return {categories, resources:[transition, sticker], offset:100, next_offset:null, truncated:false, total_count:102,
+      provenance_fields:['repository','revision','path','license','source_sha256'], write_boundary:'EditProposal/TimelineVersion'};
+  });
+  const result = await tools.read_editing_resource_catalog.execute('catalog',{offset:100});
+  const groups = Object.fromEntries(result.details.resources.map(group=>[group.id,group]));
+  assert.equal(groups.transitions.status,'failed');
+  assert.deepEqual(groups.transitions.resources,[transition]);
+  assert.equal(groups.text_stickers.status,'connected');
+  assert.deepEqual(groups.text_stickers.resources,[sticker]);
+  assert.equal(groups.audio_library.status,'catalog_only');
+  assert.equal(groups.filters_lut.status,'planned');
+  assert.equal(result.details.total_count,102);
+  assert.deepEqual(result.details.provenance_fields,['repository','revision','path','license','source_sha256']);
   const imported = result.details.skills.find(item=>item.name==='cut-as-code-video-cut');
   assert.equal(imported.status,'installed');
   assert.equal(imported.version,'2026.11.13-adapter.1');

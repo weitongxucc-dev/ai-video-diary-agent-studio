@@ -177,24 +177,45 @@ export function registerWorkspaceTools(pi: ToolRegistrar, {request, taskId, stag
     name: "read_editing_resource_catalog",
     label: "读取剪辑资源目录",
     description: "读取当前版本真正可调用的剪辑资源与 Skill 入口。返回资源分类、接通状态、入口和 provenance 要求；catalog_only/planned 只是目录或规划，不能当成已安装能力，也不能直接写时间线。",
-    parameters: {type: "object", properties: {}, additionalProperties: false},
-    execute: async () => {
-      const data = await request("/api/video-templates");
-      const templateCount = Array.isArray(data.items) ? data.items.length : 0;
-      const catalog = await request("/api/editing-resource-catalog?limit=100");
-      const audioResources = (catalog.resources ?? []).filter((item:any) => ["music", "sfx"].includes(item.category_id));
-      const resources = [
-        {id: "materials", label: "素材", status: "connected", entrypoints: ["find_materials", "read_material_evidence"], provenance_required: true},
-        {id: "templates", label: "模板", status: templateCount ? "connected" : "catalog_only", entrypoints: ["read_video_templates", "read_visual_template"], count: templateCount, provenance_required: true},
-        {id: "subtitles", label: "字幕", status: "connected", entrypoints: ["read_narration_segments", "read_script_sections"], provenance_required: false},
-        {id: "voice", label: "配音", status: "connected", entrypoints: ["read_voice_profiles", "select_narration_voice"], provenance_required: true},
-        {id: "effects", label: "画面效果", status: "connected", entrypoints: ["preview_typed_edit", "apply_typed_edit"], provenance_required: false},
-        {id: "transitions", label: "转场", status: "connected", entrypoints: ["preview_typed_edit", "apply_typed_edit"], provenance_required: false},
-        {id: "text_stickers", label: "文本/贴纸", status: "connected", entrypoints: ["read_task_object", "preview_typed_edit"], provenance_required: true},
-        {id: "audio_library", label: "音乐/音效", status: audioResources.some((item:any) => item.status === "connected") ? "connected" : "catalog_only", entrypoints: ["preview_typed_edit", "apply_typed_edit"], resources: audioResources, provenance_required: true},
-        {id: "motion_runtime", label: "动效运行时", status: "connected", entrypoints: ["read_visual_template"], provenance_required: true},
-        {id: "filters_lut", label: "滤镜/LUT", status: "planned", entrypoints: [], provenance_required: true},
-      ];
+    parameters: {type: "object", properties: {
+      category: {type: "string", description: "目录分类 ID，例如 transitions、stickers、music 或 sfx"},
+      q: {type: "string", maxLength: 120},
+      offset: {type: "integer", minimum: 0},
+    }, additionalProperties: false},
+    execute: async (_id: string, params: {category?: string; q?: string; offset?: number} = {}) => {
+      const query = new URLSearchParams({limit: "100"});
+      if (params.category) query.set("category", params.category);
+      if (params.q) query.set("q", params.q);
+      if (params.offset) query.set("offset", String(params.offset));
+      const [catalog, templates] = await Promise.all([
+        request(`/api/editing-resource-catalog?${query}`), request("/api/video-templates"),
+      ]);
+      type Category = {id: string; label: string; status: string; entrypoints: string[]; provenance_required: boolean};
+      type Resource = {id: string; category_id: string; status: string};
+      const categories: Category[] = catalog.categories;
+      const items: Resource[] = catalog.resources;
+      const group = (id: string, label: string, members: Category[]) => {
+        const categoryIds = members.map(member => member.id);
+        const resources = items.filter(item => categoryIds.includes(item.category_id));
+        const status = ["connected", "failed", "catalog_only", "planned"].find(
+          value => resources.some(resource => resource.status === value))
+          ?? (members.every(member => member.status === "planned") ? "planned" : "catalog_only");
+        return {id, label, status, category_ids: categoryIds, resources,
+          entrypoints: [...new Set(members.flatMap(member => member.entrypoints))],
+          provenance_required: members.some(member => member.provenance_required)};
+      };
+      // Preserve the Agent's navigation IDs while taking each resource version from the API.
+      const aliases: Record<string, string> = {stickers: "text_stickers", subtitles_text: "subtitles", filters: "filters_lut"};
+      const resources = categories.filter(category => !["music", "sfx"].includes(category.id))
+        .map(category => group(aliases[category.id] ?? category.id, category.label, [category]));
+      const audio = categories.filter(category => ["music", "sfx"].includes(category.id));
+      if (audio.length) resources.push(group("audio_library", "音乐/音效", audio));
+      const templateCount = templates.items.length;
+      const navigation = resources.map(resource => resource.id === "templates"
+        ? {...resource, count: templateCount} : resource);
+      const hasVisualTemplate = templates.items.some((template: {settings?: {visual?: unknown}}) => template.settings?.visual);
+      const motionRuntime = {id: "motion_runtime", label: "动效运行时", status: hasVisualTemplate ? "connected" : "catalog_only",
+        entrypoints: ["read_visual_template"], provenance_required: true};
       const skills = [
         {name: "source-speech", status: "installed", purpose: "原声口播"},
         {name: "narration-materials", status: "installed", purpose: "旁白配素材"},
@@ -212,7 +233,9 @@ export function registerWorkspaceTools(pi: ToolRegistrar, {request, taskId, stag
           version: manifest.version, provenance: manifest.provenance, evaluation: manifest.evaluation,
           manifest: publicManifest});
       }
-      const details = {resources, skills, provenance_fields: ["repository", "revision", "license", "asset_license", "path", "license_spdx", "source_sha256", "font_license", "model_license", "service_terms"], instruction: "只有 status=connected 且本轮读取到真实版本的资源可进入 EditProposal；方法文档 Skill 不可直接运行；外部资源逐项登记来源和版本，便于回滚和复现。"};
+      const details = {resources: [...navigation, motionRuntime], skills, provenance_fields: catalog.provenance_fields, write_boundary: catalog.write_boundary,
+        offset: catalog.offset, next_offset: catalog.next_offset, truncated: catalog.truncated, total_count: catalog.total_count,
+        instruction: "当前页按目录分组。采用时核对具体资源的 ID、版本、状态、来源和实际入口；只有已接通且通过本次预检的版本可进入作品。"};
       return {content: [{type: "text", text: JSON.stringify(details)}], details};
     },
   });
