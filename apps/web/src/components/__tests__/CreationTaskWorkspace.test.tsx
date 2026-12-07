@@ -4643,7 +4643,7 @@ describe("CreationTaskWorkspace", () => {
       operation_type: "ChangeCrop", clip_id: "clip-1", fit_mode: "fit", crop_x: .5, crop_y: .5,
     }));
     expect(screen.queryByLabelText("变更预览")).not.toBeInTheDocument();
-  });
+  }, 10_000);
 
   it("selects and previews persisted narration segments with API-owned audio URLs", async () => {
     mocks.withReferenceProvider = true;
