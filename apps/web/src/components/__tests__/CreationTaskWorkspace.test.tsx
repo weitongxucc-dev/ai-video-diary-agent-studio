@@ -6262,8 +6262,10 @@ it("recovers a registered image source with authenticated bytes and the existing
     return new Response(JSON.stringify(url.includes("?limit=")?{items:[job],next_cursor:null}:job));
   });vi.stubGlobal("fetch",fetch);
   renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial}/>);
-  openEditingStatusTray();fireEvent.click(screen.getByRole("button",{name:"运行详情"}));
-  fireEvent.click(await screen.findByRole("button",{name:"恢复这次预览"}));
+  openEditingStatusTray();
+  await clickAndSettle(screen.getByRole("button", { name: "运行详情" }));
+  const details = screen.getByRole("dialog", { name: "运行详情" });
+  fireEvent.click(await within(details).findByRole("button", { name: "恢复这次预览" }));
   expect(await screen.findByAltText("实际登记的图片来源")).toHaveAttribute("src","blob:registered-image");
   expect(within(screen.getByLabelText("恢复的图片来源")).getByText(/尚未应用到草稿或生成成片/)).toBeVisible();
   fireEvent.click(screen.getByRole("button",{name:"准备图片图层"}));
