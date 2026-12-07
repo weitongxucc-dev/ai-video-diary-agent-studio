@@ -7,7 +7,7 @@ import {
     matchesSourceRevisionRecovery, readSourceRevisionRecovery, recoverSourceRevision, sameSourceRevision,
     type SourceRevisionRecoveryInput, type SourceRevisionRecoveryReceipt,
 } from "@/lib/api/source-revision-recovery";
-import type { SourceMediaSelection } from "@/lib/types/creation-plans";
+import type { AdoptedSourceClip, SourceMedia, SourceMediaSelection } from "@/lib/types/creation-plans";
 import { Button } from "../ui/button";
 import { errorDetails } from "./request-errors";
 import { formatSourceMediaRanges } from "./source-media-ranges";
@@ -19,12 +19,32 @@ type Props = {
     planId: string;
     versionId: string;
     sequence: number;
-    source: SourceMediaSelection;
     memberScope: string | null;
     active: boolean;
     disabled: boolean;
     onRecovered: (receipt: SourceRevisionRecoveryReceipt, isCurrent: () => boolean) => Promise<"updated" | "past" | "unverified">;
-};
+} & ({ source: SourceMediaSelection; clips?: undefined } | { source: AdoptedSourceClip; clips: AdoptedSourceClip[] });
+
+export function matchesRecoveredSource(bound: SourceMedia, recovered: SourceMedia, receipt: SourceRevisionRecoveryReceipt) {
+    if (bound.aspect_ratio !== recovered.aspect_ratio || bound.preserve_audio !== recovered.preserve_audio) return false;
+    const matchesRevisions = (before: string, after: string) => sameSourceRevision(after, receipt.asset_updated_at)
+        && (sameSourceRevision(before, receipt.previous_asset_updated_at) || sameSourceRevision(before, receipt.asset_updated_at));
+    if ("selections" in bound) {
+        if (!("selections" in recovered) || bound.selections.length !== recovered.selections.length
+            || !bound.selections.some(clip => clip.asset_id === receipt.asset_id)) return false;
+        return bound.selections.every((clip, index) => {
+            const next = recovered.selections[index];
+            return clip.asset_id === next.asset_id && clip.segment_id === next.segment_id
+                && clip.segment_version === next.segment_version && clip.source_start_seconds === next.source_start_seconds
+                && clip.source_end_seconds === next.source_end_seconds && clip.preserve_audio === next.preserve_audio
+                && (clip.asset_id !== receipt.asset_id || matchesRevisions(clip.asset_updated_at, next.asset_updated_at));
+        });
+    }
+    return !("selections" in recovered) && bound.asset_id === receipt.asset_id && recovered.asset_id === bound.asset_id
+        && recovered.source_ref === bound.source_ref && recovered.source_start_seconds === bound.source_start_seconds
+        && recovered.source_end_seconds === bound.source_end_seconds
+        && matchesRevisions(bound.asset_updated_at, recovered.asset_updated_at);
+}
 
 function readAttempt(storageKey: string): Attempt | null {
     const value = sessionStorage.getItem(storageKey);
@@ -50,10 +70,11 @@ function rejected(cause: unknown) {
     );
 }
 
-export function SourceRevisionRecovery({ taskId, planId, versionId, sequence, source,
+export function SourceRevisionRecovery({ taskId, planId, versionId, sequence, source, clips,
     memberScope, active, disabled, onRecovered }: Props) {
     const detailId = useId();
-    const storageKey = memberScope ? `source-revision-recovery:${memberScope}` : null;
+    const storageKey = memberScope ? `source-revision-recovery:${memberScope}${clips ? ":" + encodeURIComponent(source.asset_id) : ""}` : null;
+    const label = clips ? `核对原片来源 · ${source.file_name}` : "核对原片来源";
     const [attempt, setAttempt] = useState<Attempt | null>(null);
     const [storageReady, setStorageReady] = useState(false);
     const [observation, setObservation] = useState<{ name: string; revision: string; context: string } | null>(null);
@@ -204,7 +225,7 @@ export function SourceRevisionRecovery({ taskId, planId, versionId, sequence, so
         } }, "submit");
     }
 
-    return <section className={styles.section} aria-label="原片来源">
+    return <section className={styles.section} aria-label={clips ? `原片来源 · ${source.file_name}` : "原片来源"}>
         <div className={styles.actions}>
             {attempt ? <>
                 <Button type="button" variant="outline" disabled={pending !== null || !active}
@@ -213,14 +234,14 @@ export function SourceRevisionRecovery({ taskId, planId, versionId, sequence, so
                     disabled={pending !== null || !active || disabled}
                     onClick={() => void settle(attempt, "replay")}>按原请求重试</Button> : null}
             </> : <Button type="button" variant="outline" disabled={!storageReady || pending !== null || !active}
-                aria-controls={detailId} aria-expanded={Boolean(currentObservation)} onClick={() => void inspect()}>核对原片来源</Button>}
+                aria-controls={detailId} aria-expanded={Boolean(currentObservation)} onClick={() => void inspect()}>{label}</Button>}
         </div>
         <div id={detailId}>
             {pending ? <p>{pending === "read" ? "正在读取素材登记…" : pending === "receipt" ? "正在查询原复核回执…" : "正在复核同一原片…"}</p> : null}
             {currentObservation ? <>
                 <dl className={styles.facts}>
                     <div><dt>原片素材</dt><dd>{currentObservation.name}</dd></div>
-                    <div><dt>原片区间</dt><dd>{formatSourceMediaRanges(source)}</dd></div>
+                    <div><dt>原片区间</dt><dd>{clips ? clips.map(clip => `${clip.source_start_seconds}–${clip.source_end_seconds} 秒`).join("、") : formatSourceMediaRanges(source)}</dd></div>
                     <div><dt>当前作品版本</dt><dd>第 {sequence} 版</dd></div>
                     <div><dt>作品绑定修订</dt><dd><time dateTime={source.asset_updated_at}>{source.asset_updated_at}</time></dd></div>
                     <div><dt>当前登记修订</dt><dd><time dateTime={currentObservation.revision}>{currentObservation.revision}</time></dd></div>
