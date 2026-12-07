@@ -210,12 +210,12 @@ def _mp4_cut_plan(shape, probe_seconds, budget, ffmpeg, ffprobe):
             'cpu_policy': asdict(render.running_cpu_policy), 'sample_interval_seconds': budget.sample_seconds}
 
 
-def request_kind(*, database_path, request_id, actor, cpu_queue_cancel=False):
-    """Select the original service; the queue uses this only for CPU cancellation."""
+def request_kind(*, database_path, request_id, actor, queue_cancel=False):
+    """Select the original service; ordinary device requests use their own cancellation route."""
     with closing(sqlite3.connect(Path(database_path).resolve().as_uri() + '?mode=ro', uri=True)) as connection:
         row = connection.execute('SELECT owner_type, workspace_id, member_id, unit_key '
             'FROM device_work_requests WHERE id=?', (request_id,)).fetchone()
-    if cpu_queue_cancel and (row is None or row[0] != OWNER_TYPE or row[3] != 'cpu-prepare:v1'):
+    if queue_cancel and (row is None or row[0] != OWNER_TYPE):
         return None
     if row is None:
         raise KeyError(request_id)

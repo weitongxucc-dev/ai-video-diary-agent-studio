@@ -52,9 +52,9 @@ def build_device_session_router(*, workspace_for, require_actor_for, request_act
             raise HTTPException(status_code=403, detail='缺少可核查的原制作身份，不能取消')
         try:
             kind = request_kind(database_path=repository_for().database_path, request_id=request_id,
-                                actor=actor, cpu_queue_cancel=True)
+                                actor=actor, queue_cancel=True)
             if kind is not None:
-                cancelled = preparation_application_for(kind=kind).cancel_if_plan_missing(request_id, actor)
+                cancelled = preparation_application_for(kind=kind).cancel_preparation(request_id, actor, kind=kind)
                 if cancelled is not None:
                     return cancelled
         except KeyError as exc:
