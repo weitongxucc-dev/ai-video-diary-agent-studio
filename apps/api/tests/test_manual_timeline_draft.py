@@ -1,11 +1,11 @@
 from uuid import uuid4
 
 from app import main
-from test_montage_pipeline import person_render_edit_state
+from test_montage_pipeline import person_render_edit_state as person_render_edit_state
 
 
-def test_manual_draft_allows_preview_and_requires_new_turn_to_apply(person_render_edit_state):
-    state = person_render_edit_state
+def test_manual_draft_allows_preview_and_requires_new_turn_to_apply(request):
+    state = request.getfixturevalue("person_render_edit_state")
     path = f"/api/creation-tasks/{state.task.id}"
     assert state.client.post(path + "/timeline/initialize").status_code == 200
     task = state.client.get(path).json()["task"]
