@@ -1252,6 +1252,33 @@ describe("AssistantConversationPanel", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it("distinguishes unsent first-work drafts in history and resumes the selected conversation", async () => {
+    const draftA = {
+      ...conversation("home", "draft:one"), id: "draft-conversation-a", draft_version: 1,
+      draft_text: "剪一条公司活动回顾\n保留讲话声", turns: [],
+    };
+    const draftB = {
+      ...conversation("home", "draft:two"), id: "draft-conversation-b", draft_version: 1,
+      draft_text: "准备产品演示的第一版", turns: [],
+    };
+    const named = { ...draftA, id: "named-draft", title: "周五制作讨论" };
+    const conversations = [draftB, draftA, named];
+    const resume = vi.fn().mockResolvedValue(draftA);
+    const onInput = vi.fn();
+    render(<AssistantConversationPanel
+      state={state({ conversations, loadList: vi.fn().mockResolvedValue(conversations), resume })}
+      input="" onInput={onInput} onSend={vi.fn()} busy={false} configured scopeLabel="首页"
+    />);
+
+    fireEvent.click(screen.getByRole("button", { name: "历史对话" }));
+    const dialog = await screen.findByRole("dialog", { name: "历史对话" });
+    expect(within(dialog).getByRole("button", { name: /准备产品演示的第一版/ })).toBeVisible();
+    expect(within(dialog).getByRole("button", { name: /周五制作讨论/ })).toBeVisible();
+    fireEvent.click(within(dialog).getByRole("button", { name: /剪一条公司活动回顾/ }));
+    await waitFor(() => expect(onInput).toHaveBeenCalledWith(draftA.draft_text));
+    expect(resume).toHaveBeenCalledWith(draftA.id);
+  });
+
   it.each(["created", "failed"] as const)("hides old content during slow creation and restores the right view when creation %s", async outcome => {
     const original = {...conversation("task"), title: "上一段作品对话"};
     const next = {...original, id: "new-task-conversation", title: "新对话", turns: [], creation_contexts: [{
