@@ -2626,9 +2626,10 @@ describe("CreationTaskWorkspace", () => {
     }));
     const dialog = within(await screen.findByRole("dialog", { name: "修改提案" }));
     expect(dialog.getByRole("button", { name: "应用到草稿" })).toBeEnabled();
-    expect(mocks.confirmEdit).not.toHaveBeenCalled();
-    fireEvent.click(dialog.getByRole("button", { name: "取消" }));
+    const cancelLabel = selection === "subtitle" ? "返回详情" : "取消";
+    fireEvent.click(dialog.getByRole("button", { name: cancelLabel }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "修改提案" })).not.toBeInTheDocument());
+    expect(mocks.confirmEdit).not.toHaveBeenCalled();
     expect(mocks.saveReference).toHaveBeenCalledOnce();
   });
 
