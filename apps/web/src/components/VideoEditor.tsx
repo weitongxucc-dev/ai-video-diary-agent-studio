@@ -177,10 +177,18 @@ function CanvasControls({ ratio, fitMode, versionId, editError, busy, onPreview,
   const [draft,setDraft]=useWorkspaceViewState(`canvas:${versionId}:${ratio}:${fitMode}.ratio`, ratio);
   const [fit,setFit]=useWorkspaceViewState<""|"fill"|"fit">(`canvas:${versionId}:${ratio}:${fitMode}.fit`, fitMode);
   const [open,setOpen]=useState(false);
+  const ratioMeta = draft === "16:9" ? "1920 × 1080 · 横屏" : draft === "1:1" ? "1080 × 1080 · 方形" : "1080 × 1920 · 竖屏";
   return <><Tooltip label="画幅设置"><Button variant="ghost" aria-label="画幅设置" onClick={()=>setOpen(true)}><span>{ratio}</span><ChevronDown size={13}/></Button></Tooltip>{open ? <HomeCardDialog kind="config" title="成片画幅" onClose={()=>setOpen(false)}><div className={ui.canvasFields}>
-    <label className={ui.field}>画幅<CardSelect label="成片画幅" disabled={busy} value={draft} onChange={value=>{const next=value as typeof draft;onDraftChange();setDraft(next);void onPreview({operation_type:"ChangeCanvas",aspect_ratio:next,...(fit?{fit_mode:fit}:{})}).then(saved=>{if(!saved){setDraft(ratio);setFit(fitMode);}});}} options={[{value:"9:16",label:"9:16 竖屏"},{value:"16:9",label:"16:9 横屏"},{value:"1:1",label:"1:1 方形"}]} /></label>
-    <label className={ui.field}>画面<CardSelect label="整片画面适配" disabled={busy} value={fit} onChange={value=>{const next=value as typeof fit;onDraftChange();setFit(next);void onPreview({operation_type:"ChangeCanvas",aspect_ratio:draft,...(next?{fit_mode:next}:{})}).then(saved=>{if(!saved){setDraft(ratio);setFit(fitMode);}});}} options={[{value:"",label:"各镜头原样"},{value:"fit",label:"完整画面"},{value:"fill",label:"填满画面"}]} /></label>
-    <small>填满：可能裁切 · 完整：可能留边</small>
+    <div className={ui.canvasStage} aria-hidden="true">
+      <div className={ui.canvasFrame} data-ratio={draft} data-fit={fit || "default"}>
+        <span>{draft}</span>
+      </div>
+      <small>{ratioMeta}</small>
+    </div>
+    <div className={ui.canvasGrid}>
+      <label className={ui.field}>画幅<CardSelect label="成片画幅" disabled={busy} value={draft} onChange={value=>{const next=value as typeof draft;onDraftChange();setDraft(next);void onPreview({operation_type:"ChangeCanvas",aspect_ratio:next,...(fit?{fit_mode:fit}:{})}).then(saved=>{if(!saved){setDraft(ratio);setFit(fitMode);}});}} options={[{value:"9:16",label:"9:16 竖屏"},{value:"16:9",label:"16:9 横屏"},{value:"1:1",label:"1:1 方形"}]} /></label>
+      <label className={ui.field}>画面<CardSelect label="整片画面适配" disabled={busy} value={fit} onChange={value=>{const next=value as typeof fit;onDraftChange();setFit(next);void onPreview({operation_type:"ChangeCanvas",aspect_ratio:draft,...(next?{fit_mode:next}:{})}).then(saved=>{if(!saved){setDraft(ratio);setFit(fitMode);}});}} options={[{value:"",label:"各镜头原样"},{value:"fit",label:"完整画面"},{value:"fill",label:"填满画面"}]} /></label>
+    </div>
     {editError ? <p role="alert">{editError}</p> : null}
     </div>
   </HomeCardDialog> : null}</>;
@@ -591,24 +599,22 @@ export function VideoClipQuickEditor({ clip, index, busy, draft, onDraftStateCha
     <div className={quickUi.body}>
       {tab === "trim" ? <section className={quickUi.controlGroup}>
         <h3>裁剪源画面</h3>
-        <p>调整这段镜头从源素材的哪里开始，成片中的位置和时长保持不变。</p>
         <label>起点（秒）<input aria-label={`镜头 ${index + 1} 快速裁剪起点`} type="number" min={0} step={.1} value={Number.isFinite(draft.start) ? draft.start : ""} disabled={busy || clip.locked} onChange={event => update({ ...latestDraft.current, start: event.target.value === "" ? Number.NaN : Number(event.target.value) })} onBlur={applyTrim} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); applyTrim(); } }} /></label>
-        <div className={quickUi.valueRow}><span>当前源画面</span><output>{Number.isFinite(draft.start) ? `${editorTime(draft.start)}–${editorTime(draft.start + clip.source_end_seconds - clip.source_start_seconds)}` : "请输入有效秒数"}</output></div>
+        <div className={quickUi.valueRow}><span>源区间</span><output>{Number.isFinite(draft.start) ? `${editorTime(draft.start)}–${editorTime(draft.start + clip.source_end_seconds - clip.source_start_seconds)}` : "请输入有效秒数"}</output></div>
       </section> : tab === "frame" ? <section className={quickUi.controlGroup}>
         <h3>画面适配</h3>
-        <p>填满画面时可以调整裁切位置；完整显示会保留源画面的全部内容。</p>
         <label>显示方式<CardSelect label={`镜头 ${index + 1} 快速画面方式`} value={draft.mode} disabled={busy || clip.locked} onChange={value => { update({ ...latestDraft.current, mode: value as "fill" | "fit" }); applyFrame(); }} options={[{value:"fill",label:"填满画面"},{value:"fit",label:"完整显示"}]} /></label>
         {draft.mode === "fill" ? <div className={quickUi.cropControls}>
           <label>水平位置 <output>{Math.round(draft.x * 100)}%</output><input aria-label={`镜头 ${index + 1} 快速裁切水平位置`} type="range" min={0} max={1} step={.05} value={draft.x} disabled={busy || clip.locked} onChange={event => update({ ...latestDraft.current, x: Number(event.target.value) })} onPointerUp={applyFrame} onKeyUp={applyFrame} onBlur={applyFrame} /></label>
           <label>垂直位置 <output>{Math.round(draft.y * 100)}%</output><input aria-label={`镜头 ${index + 1} 快速裁切垂直位置`} type="range" min={0} max={1} step={.05} value={draft.y} disabled={busy || clip.locked} onChange={event => update({ ...latestDraft.current, y: Number(event.target.value) })} onPointerUp={applyFrame} onKeyUp={applyFrame} onBlur={applyFrame} /></label>
         </div> : null}
       </section> : <section className={quickUi.controlGroup}>
-        <h3>换用其他素材</h3>
-        <p>在镜头详情里选择已审核的候选。先预览替换结果，再决定是否应用。</p>
+        <h3>替换镜头素材</h3>
+        <p>在镜头详情中选择已审核候选并预览替换。</p>
       </section>}
     </div>
     <footer className={quickUi.footer}>
-      <small>{clip.locked ? "镜头已锁定" : tab === "trim" && trimChanged || tab === "frame" && frameChanged ? "完成输入或拖动后直接应用到草稿" : tab === "replace" ? "在详情中点击“换素材”" : "当前设置已保存"}</small>
+      <small>{clip.locked ? "镜头已锁定" : tab === "trim" && trimChanged || tab === "frame" && frameChanged ? "松开后自动应用" : tab === "replace" ? "" : "已保存"}</small>
       {tab === "trim" && onCutSource ? <button type="button" disabled={busy} aria-haspopup="dialog" onClick={onCutSource}>截取并保存</button> : null}
       {tab === "replace" ? <button onClick={onOpenDetails} type="button">打开镜头详情</button> : null}
     </footer>

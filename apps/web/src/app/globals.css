@@ -114,7 +114,8 @@
   /* 运行文字和进度条用深一阶的定位色保证小字可读。 */
   --running: var(--focus-text);
   /* 浮层用短阴影与内容分开；常驻分栏使用细分隔线。 */
-  --shadow-float: 0 2px 5px rgb(0 0 0 / 6%), 0 8px 24px rgb(0 0 0 / 9%);
+  --shadow-float: 0 2px 5px rgb(15 23 42 / 6%), 0 8px 24px rgb(15 23 42 / 10%);
+  --shadow-modal: 0 24px 64px -12px rgb(15 23 42 / 22%), 0 8px 22px -6px rgb(15 23 42 / 10%), 0 0 0 1px rgb(15 23 42 / 5%);
   /* 高频桌面按钮的边角与较大的面板表面有别。 */
   --control-radius: 5px;
   --radius-sm: 8px;
@@ -168,7 +169,8 @@
   --focus-text: #a0b5fc;
   --selection-line: #9999aa;
   --control-boundary: #858590;
-  --shadow-float: 0 18px 48px rgb(0 0 0 / 32%), 0 2px 8px rgb(0 0 0 / 24%);
+  --shadow-float: 0 12px 32px rgb(0 0 0 / 34%), 0 2px 8px rgb(0 0 0 / 24%);
+  --shadow-modal: 0 28px 72px -12px rgb(0 0 0 / 56%), 0 10px 26px -6px rgb(0 0 0 / 36%), 0 0 0 1px rgb(255 255 255 / 7%);
 }
 
 :root[data-palette="warm-orange"]:not([data-theme="dark"]) {

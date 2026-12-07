@@ -181,10 +181,13 @@ export function HomeWorkspace({ tasks, foundation, insights, live, recentAssets 
     return <Link href={"/library?mode=manage&tag=" + encodeURIComponent(item.tag)} key={item.tag} data-frequency={item.asset_count} title={`${tagLabel(item.tag)} · ${item.asset_count} 条素材`} style={{fontSize:12 + 18 * weight,fontWeight:weight > .65 ? 500 : 400,marginInline:2 + 5 * weight}}>{tagLabel(item.tag)}<sup>{item.asset_count}</sup></Link>;
   }
   function taskRow(item: HomeTaskItem) {
+    const shortStatus = creationTaskShortStatus(item.status, item.stage);
+    const nextAction = taskNextAction(item);
+    const showNext = nextAction && nextAction !== shortStatus && !(shortStatus === "成片待检查" && nextAction === "检查成片");
     return <button className={view === "board" ? styles.taskCard : styles.taskRow} key={item.id} onClick={() => setSelectedTaskId(item.id)} type="button" title={taskName(item.title)}>
       <span className={styles.taskName}><CreationTaskStageIcon stage={item.stage} className={styles.taskStatusIcon} /><strong>{taskName(item.title)}</strong><ChevronRight aria-hidden size={14} /></span>
-      <span className={styles.taskMeta}><span className={styles.taskState} data-status={item.status}>{item.status === "running" ? <LoaderCircle aria-hidden="true" className="is-spinning" size={12} strokeWidth={1.7} /> : null}{creationTaskShortStatus(item.status, item.stage)}</span>
-      <span className={styles.taskNext}>{taskNextAction(item)}</span></span>
+      <span className={styles.taskMeta}><span className={styles.taskState} data-status={item.status}>{item.status === "running" ? <LoaderCircle aria-hidden="true" className="is-spinning" size={12} strokeWidth={1.7} /> : <i className={styles.stateDot} aria-hidden />}{shortStatus}</span>
+      {showNext ? <span className={styles.taskNext}>{nextAction}</span> : item.updatedAt ? <time className={styles.taskTime} dateTime={item.updatedAt}>{new Date(item.updatedAt).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" })}</time> : null}</span>
     </button>;
   }
   const trendRangePicker = <div aria-label="趋势范围" className={styles.range}>{([7, 30] as const).map(days => <button aria-pressed={range === days} key={days} onClick={() => { setRange(days); live?.onDays(days); }} type="button">{days} 天</button>)}</div>;
@@ -259,15 +262,21 @@ export function HomeWorkspace({ tasks, foundation, insights, live, recentAssets 
     {preparationOpen ? <HomeCardDialog kind="detail" title="制作准备事项" onClose={() => setPreparationOpen(false)}><section aria-label="制作准备事项">{dependencyBlockers.map((blocker,index) => { const repair = readinessRepair(blocker.code); return <article className={styles.preparationRow} key={`${blocker.code}-${index}`}><div><p>{blocker.message}</p>{repair ? <small>{repair.impact}</small> : null}</div>{repair ? <Link href={repair.href}>{repair.label}<ArrowRight aria-hidden size={14} /></Link> : <Link href="/health">检查运行情况<ArrowRight aria-hidden size={14} /></Link>}</article>; })}<details className={styles.metaDetails}><summary>后台准备记录</summary>{dependencyBlockers.map((blocker,index) => <p key={`${blocker.code}-${index}`}>{blocker.code}：{blocker.message}</p>)}</details></section></HomeCardDialog> : null}
     {factsOpen ? <HomeCardDialog kind="detail" title="内容总览" onClose={() => setFactsOpen(false)}><section aria-label="工作空间七项概览" className={styles.metrics}>{displayedCounts.map(item => <div className={styles.metric} key={item.label}><strong>{item.value}</strong><small>{item.label}</small></div>)}</section>{!hasCounts ? <p className={styles.compactEmpty}>当前已读取的统计暂无记录。</p> : null}{home ? <><details className={styles.metaDetails}><summary>每个数字的口径与更新时间</summary><dl className={styles.homeFacts}>{home.counts.map(entry => <div key={entry.key}><dt>{entry.label}</dt><dd>{entry.value} · {scopeLabel(entry.meta.scope)} · {sourceLabel(entry.meta.source)} · {new Date(entry.meta.as_of).toLocaleString("zh-CN")}</dd></div>)}</dl></details><p className={styles.compactEmpty}>{scopeLabel(home.entries.meta.scope)} · {sourceLabel(home.entries.meta.source)} · 更新于 {new Date(home.entries.meta.as_of).toLocaleString("zh-CN")}</p>{home.unknown.length ? <details className={styles.metaDetails}><summary>暂时没有数据的统计（{home.unknown.length}）</summary><dl className={styles.homeFacts}>{home.unknown.map(item => <div key={item.key}><dt>{unknownKeyLabel(item.key)}</dt><dd>{item.reason}</dd></div>)}</dl></details> : null}</> : null}</HomeCardDialog> : null}
     {selectedTask ? <HomeCardDialog kind="detail" onClose={() => setSelectedTaskId(null)} title={taskName(selectedTask.title)} footer={<Link className={styles.taskOpen} href={"/tasks/" + encodeURIComponent(selectedTask.id)}>{taskNextAction(selectedTask)}<ArrowRight aria-hidden size={15} /></Link>}><div className={styles.taskDetail}>
-      <span className={styles.taskState}>{itemPresentation(selectedTask).stageLabel}</span>
-      {selectedTask.reason ? <p>{selectedTask.reason}</p> : null}
-      {selectedTask.outputReady ? <p>已有本地成片可查看</p> : null}
+      <div className={styles.taskDetailHero}>
+        <span className={styles.taskState} data-status={selectedTask.status}><i className={styles.stateDot} aria-hidden />{itemPresentation(selectedTask).stageLabel}</span>
+        {selectedTask.outputReady ? <span className={styles.outputBadge}>已有本地成片可查看</span> : null}
+      </div>
+      {selectedTask.reason ? <p className={styles.taskDetailReason}>{selectedTask.reason}</p> : null}
+      <dl className={styles.taskDetailGrid}>
+        <div><dt>当前阶段</dt><dd>{homeStageLabel(selectedTask.stage)}</dd></div>
+        {selectedTask.task?.timeline_sequence ? <div><dt>时间线版本</dt><dd>V{selectedTask.task.timeline_sequence}</dd></div> : null}
+        {selectedTask.updatedAt ? <div><dt>最近更新</dt><dd><time dateTime={selectedTask.updatedAt}>{new Date(selectedTask.updatedAt).toLocaleString("zh-CN")}</time></dd></div> : null}
+      </dl>
       <details className={styles.metaDetails}><summary>原因与任务记录</summary><dl className={styles.homeFacts}>
         {selectedTask.rawReason ? <div><dt>后台原始原因</dt><dd>{selectedTask.rawReason}</dd></div> : null}
         {selectedTask.task?.stage_impact ? <div><dt>本次影响</dt><dd>{selectedTask.task.stage_impact}</dd></div> : null}
         {selectedTask.repair ? <div><dt>处理建议</dt><dd>{creationTaskRepairAction(selectedTask.repair)}</dd></div> : null}
         {selectedTask.repair ? <div><dt>后台处理原文</dt><dd>{selectedTask.repair}</dd></div> : null}
-        {selectedTask.updatedAt ? <div><dt>最近更新</dt><dd><time dateTime={selectedTask.updatedAt}>{new Date(selectedTask.updatedAt).toLocaleString("zh-CN")}</time></dd></div> : null}
       </dl></details>
     </div></HomeCardDialog> : null}
     {selectedAsset ? <HomeCardDialog kind="detail" title={selectedAsset.file_name} onClose={() => setSelectedAsset(null)} footer={<button type="button" onClick={() => { referenceAssistantMaterial({ selection: { scope: "asset", asset_id: selectedAsset.id, expected_updated_at: selectedAsset.updated_at }, label: selectedAsset.file_name }); setSelectedAsset(null); }}>引用到对话</button>}><div className={styles.assetDetail}><MaterialPreview asset={selectedAsset} controls /><p>{selectedAsset.user_description || "尚未填写素材说明"}</p><p>{selectedAsset.user_tags.join(" · ")}</p><Link href="/library?mode=manage">打开素材库 <ArrowRight aria-hidden size={14} /></Link></div></HomeCardDialog> : null}

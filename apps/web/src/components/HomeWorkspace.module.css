@@ -36,17 +36,31 @@
 .taskName { display:flex; align-items:center; gap:6px; min-width:0; width:100%; }
 .taskName strong { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; font-weight:500; }
 .taskName > svg { flex:0 0 auto; }
-.taskState, .taskNext { overflow-wrap:anywhere; color:var(--text-2); font-size:12px; line-height:1.6; }
-.taskState { align-self:flex-start; padding:0; background:transparent; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%; }
+.taskState, .taskNext { overflow-wrap:anywhere; color:var(--text-2); font-size:12px; line-height:1.5; }
+.taskState { display:inline-flex; align-items:center; gap:5px; align-self:flex-start; padding:2px 8px; border-radius:999px; background:var(--surface-2); color:var(--text-2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%; font-weight:500; }
+.stateDot { flex:0 0 6px; width:6px; height:6px; border-radius:50%; background:var(--text-3); }
+.taskState[data-status="waiting_for_user"], .taskState[data-status="needs_action"] { background:color-mix(in srgb, var(--warning) 10%, var(--surface-1)); color:var(--warning); }
+.taskState[data-status="waiting_for_user"] .stateDot, .taskState[data-status="needs_action"] .stateDot { background:var(--warning); }
+.taskState[data-status="running"] { background:color-mix(in srgb, var(--focus) 10%, var(--surface-1)); color:var(--focus-text); }
+.taskState[data-status="completed"] { background:color-mix(in srgb, var(--success) 10%, var(--surface-1)); color:var(--success); }
+.taskState[data-status="completed"] .stateDot { background:var(--success); }
+.taskState[data-status="failed"] { background:color-mix(in srgb, var(--danger) 10%, var(--surface-1)); color:var(--danger); }
+.taskState[data-status="failed"] .stateDot { background:var(--danger); }
+.taskState svg { flex:0 0 12px; }
+.taskTime { margin-left:auto; color:var(--text-3); font-size:12px; font-variant-numeric:tabular-nums; }
 .taskNext { display:flex; align-items:center; gap:6px; }
 .taskDetail { display:grid; gap:14px; }
+.taskDetailHero { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:12px 14px; border:1px solid var(--border-1); border-radius:9px; background:var(--surface-2); }
+.outputBadge { display:inline-flex; align-items:center; gap:5px; padding:2px 8px; border-radius:999px; background:color-mix(in srgb, var(--success) 12%, var(--surface-1)); color:var(--success); font-size:12px; font-weight:500; }
+.taskDetailReason { margin:0; padding:10px 12px; border:1px solid var(--border-1); border-radius:8px; background:var(--surface-1); color:var(--text-1); font-size:13px; line-height:1.55; }
+.taskDetailGrid { display:grid; gap:0; margin:0; border:1px solid var(--border-1); border-radius:9px; background:var(--surface-1); overflow:hidden; }
+.taskDetailGrid > div { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:9px 14px; border-bottom:1px solid var(--rule); font-size:12px; }
+.taskDetailGrid > div:last-child { border-bottom:0; }
+.taskDetailGrid dt { color:var(--text-3); }
+.taskDetailGrid dd { margin:0; color:var(--text-1); font-weight:500; font-variant-numeric:tabular-nums; text-align:right; }
 .taskDetail p { margin:0; font-size:13px; line-height:1.6; }
-.taskOpen { display:inline-flex; align-items:center; gap:8px; min-height:32px; padding:0 12px; border-radius:7px; background:var(--accent); color:var(--accent-contrast); font-size:13px; }
+.taskOpen { display:inline-flex; align-items:center; gap:6px; min-height:32px; padding:0 14px; border-radius:var(--control-radius); background:var(--accent); color:var(--accent-contrast)!important; font-size:13px; font-weight:500; text-decoration:none!important; }
 .taskStatusIcon { color:var(--text-2); }
-.taskState { display:inline-flex;align-items:center;gap:4px; }
-.taskState[data-status="running"] { color:var(--focus-text); }
-.taskState[data-status="failed"] { color:var(--danger); }
-.taskState svg { flex:0 0 12px; }
 .taskGroupEmpty, .compactEmpty { margin:0; padding:6px 0; color:var(--text-2); font-size:12px; line-height:1.6; }
 .taskGroupEmpty { display:grid; min-height:56px; place-content:center; padding:12px; text-align:center; }
 .compactEmpty button { margin-left:8px; border:0; border-radius:5px; color:var(--accent); background:transparent; }

@@ -345,15 +345,22 @@ export function PublishingWorkspace() {
       {view==='data' ? <div className={styles.emptyStage}><p>外部数据尚未接入</p><span>播放、互动和平台统计均未知；暂无平台数据来源与采集时间。</span></div> : null}
       {card==='prepare' ? <HomeCardDialog kind="config" title={selected ? `发布准备 · ${selected.name}` : "发布准备"} onClose={closeCard} footer={<>{selected ? <Link className={styles.secondaryButton} href={`/tasks/${encodeURIComponent(selected.id)}`}>打开任务检查</Link> : <Link href="/production">查看创作任务</Link>}{currentOutputReady && accountReady ? <button className={styles.primaryButton} type="button" disabled={busy!==null || !currentDraft.title.trim() || !douyinCapability?.browser_publish} title={!douyinCapability?.browser_publish ? "当前平台未接通发布" : undefined} onClick={()=>void openPublishConfirmation()}><Send size={14}/>{busy==='preflight' ? "正在复核…" : "检查并确认抖音发布"}</button> : null}</>}>
         {feedback}<div className={styles.publishFlow}>{targetSelector}
-          {selected ? <p className={styles.targetSummary}>发布目标：{selected.name} · {versionId ? `V${selected.timeline_sequence}` : "无当前版本"} · {currentOutputReady ? "当前视频产物可用" : "尚未核对可用视频"}</p> : <p>暂无创作任务。</p>}
+          {selected ? <div className={styles.targetSummary} data-ready={currentOutputReady || undefined}><i aria-hidden /><span>发布目标：{selected.name} · {versionId ? `V${selected.timeline_sequence}` : "无当前版本"} · {currentOutputReady ? "当前视频产物可用" : "尚未核对可用视频"}</span></div> : <p>暂无创作任务。</p>}
           {versionLoading ? <p role="status">正在核对成片文件…</p> : null}
           {versionError ? <div role="alert" className={styles.gate}>成片版本核对失败。<details><summary>诊断信息</summary>{versionError}</details><button className={styles.secondaryButton} type="button" onClick={retryVersionDetail}>重新核对</button></div> : null}
-          {currentOutputReady && videoArtifact?.url ? <video className={styles.preview} src={videoArtifact.url} controls preload="metadata" aria-label="当前成片预览"/> : null}
+          {currentOutputReady && videoArtifact?.url ? <div className={styles.previewStage}><video className={styles.preview} src={videoArtifact.url} controls preload="metadata" aria-label="当前成片预览"/></div> : null}
           {!selected?.output_ready || !versionId ? <p className={styles.gate}>这个任务还没有当前可发布成片。请打开任务继续制作。</p> : !versionLoading && !versionError && !currentOutputReady ? <p className={styles.gate}>当前版本未提供可核验的视频文件，暂不能作为发布目标；请打开任务检查成片。</p> : null}
-          <div><strong>抖音账号</strong><p>{verifiedAccountRef ? `本轮核验：${verifiedAccountRef}` : connectedDouyin ? `上次核验：${connectedDouyin.account_ref}；需读取当前账号。` : "尚无账号核验记录。"}</p></div>
-          {publishingError ? <p role="alert">平台信息读取失败，请重新读取账号视图。</p> : douyinCapability && !douyinCapability.browser_connect ? <p className={styles.gate}>抖音账号接入当前不可用，请在账号视图核对接入状态。</p> : null}
-          <button className={styles.secondaryButton} type="button" disabled={busy!==null || !platforms.some(item=>item.platform==='douyin' && item.browser_connect)} onClick={()=>void connectDouyin()}>打开专用浏览器</button>
-          <button className={styles.secondaryButton} type="button" disabled={busy!==null || !douyinCapability?.browser_connect} onClick={()=>void verifyDouyin()}>{busy==='verify' ? "正在核验…" : "重新核验当前抖音账号"}</button>
+          <div className={styles.accountCard}>
+            <div className={styles.accountHeader}>
+              <strong>抖音账号</strong>
+              <span>{verifiedAccountRef ? `本轮核验：${verifiedAccountRef}` : connectedDouyin ? `上次核验：${connectedDouyin.account_ref}；需读取当前账号。` : "尚无账号核验记录。"}</span>
+            </div>
+            {publishingError ? <p role="alert">平台信息读取失败，请重新读取账号视图。</p> : douyinCapability && !douyinCapability.browser_connect ? <p className={styles.gate}>抖音账号接入当前不可用，请在账号视图核对接入状态。</p> : null}
+            <div className={styles.accountActions}>
+              <button className={styles.secondaryButton} type="button" disabled={busy!==null || !platforms.some(item=>item.platform==='douyin' && item.browser_connect)} onClick={()=>void connectDouyin()}>打开专用浏览器</button>
+              <button className={styles.secondaryButton} type="button" disabled={busy!==null || !douyinCapability?.browser_connect} onClick={()=>void verifyDouyin()}>{busy==='verify' ? "正在核验…" : "重新核验当前抖音账号"}</button>
+            </div>
+          </div>
           {currentOutputReady && accountReady ? <>
             {!douyinCapability?.browser_publish ? <p className={styles.gate}>当前平台未接通发布。</p> : null}<p className={styles.draftNote}>草稿仅保存在本轮页面内，并绑定 {selected?.name} · V{selected?.timeline_sequence}；切换目标保留各自草稿，刷新页面不会恢复。</p>
             <label className={styles.field}>发布标题<input aria-label="发布标题" value={currentDraft.title} maxLength={30} onChange={event=>updateDraft('title',event.target.value)}/></label>

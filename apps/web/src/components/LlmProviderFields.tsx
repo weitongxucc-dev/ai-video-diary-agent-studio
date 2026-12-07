@@ -108,9 +108,7 @@ export function LlmProviderFields({
             <option key={item} value={item} />
           ))}
         </datalist>
-        <small className="settings-field-helper">
-          {preset.helper ?? "填写服务商提供的型号名称。"}
-        </small>
+        {preset.helper ? <small className="settings-field-helper">{preset.helper}</small> : null}
       </label>
 
       <details className="settings-advanced">

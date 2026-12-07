@@ -38,14 +38,23 @@
 .tools .field { flex: 1; max-width: 360px; }
 .field input, .field textarea, .field [data-app-select-trigger] { box-sizing: border-box; min-width: 0; width: 100%; min-height: 32px; padding: 6px 8px; color: var(--text-1); background: var(--surface-1); border: 1px solid var(--border-1); border-radius: var(--control-radius); font: inherit; }
 .field textarea { min-height: 88px; resize: none; }
-.targetSummary { font-weight: 550; color: var(--text-1); }
-.gate { padding: 9px 10px; color: var(--text-2); border-radius: 7px; background: var(--surface-2); line-height: 1.65; margin: 8px 0; }
+.targetSummary { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border-1); border-radius: 8px; background: var(--surface-2); font-size: 12px; font-weight: 500; color: var(--text-1); }
+.targetSummary > i { flex: 0 0 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--warning); }
+.targetSummary[data-ready] > i { background: var(--success); }
+.previewStage { display: grid; place-items: center; padding: 10px; border: 1px solid var(--border-1); border-radius: 10px; background: color-mix(in srgb, var(--app-bg) 55%, var(--surface-2)); }
+.accountCard { display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--border-1); border-radius: 10px; background: var(--surface-2); }
+.accountHeader { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.accountHeader strong { font-size: 13px; font-weight: 600; color: var(--text-1); }
+.accountHeader span { font-size: 12px; color: var(--text-2); }
+.accountActions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.gate { padding: 10px 12px; color: var(--text-2); border: 1px solid var(--border-1); border-radius: 8px; background: var(--surface-2); line-height: 1.6; margin: 4px 0; }
 .gate p { overflow-wrap: anywhere; }
-.properties { margin: 0 0 12px; display: grid; gap: 12px; }
-.properties > div { display: grid; grid-template-columns: 76px minmax(0,1fr); gap: 8px; }
+.properties { margin: 0 0 12px; display: grid; gap: 0; border: 1px solid var(--border-1); border-radius: 9px; overflow: hidden; }
+.properties > div { display: grid; grid-template-columns: 76px minmax(0,1fr); gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--rule); font-size: 12px; }
+.properties > div:last-child { border-bottom: 0; }
 .properties dt { color: var(--text-3); }
-.properties dd { margin: 0; overflow-wrap: anywhere; }
-.preview { width: 100%; max-height: 220px; border-radius: 8px; background: #111; object-fit: contain; }
+.properties dd { margin: 0; overflow-wrap: anywhere; color: var(--text-1); font-weight: 500; }
+.preview { width: 100%; max-height: 200px; border-radius: 6px; background: #141619; object-fit: contain; box-shadow: 0 4px 16px rgb(0 0 0 / 16%); }
 @media(max-width:1100px) { .tabs button { padding: 6px; } .objectRow time { display:none; } }
 
 .tabs { composes: tabs from "./ui/workspace-controls.module.css"; flex:1; }
