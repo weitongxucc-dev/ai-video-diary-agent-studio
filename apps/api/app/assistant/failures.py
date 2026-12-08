@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 
-FAILURE_KEY_REJECTED = "key_rejected"              # 密钥被拒
+FAILURE_KEY_REJECTED = "key_rejected"              # 服务认证未通过
 FAILURE_ADDRESS_UNREACHABLE = "address_unreachable"  # 服务地址不通
 FAILURE_TIMEOUT = "timeout"                        # 超时
 FAILURE_RUNTIME_MISSING = "runtime_missing"        # 运行环境缺失
@@ -20,8 +20,8 @@ FAILURE_UNKNOWN = "unknown"                        # 拿不到更具体的原因
 _FAILURES: dict[str, dict[str, object]] = {
     FAILURE_KEY_REJECTED: {
         "service_contacted": True,
-        "explanation": "模型服务拒绝了这把密钥——这一次是真的连到了服务，是密钥没通过。",
-        "next_step": "在服务商控制台重新复制 API Key 粘贴到设置页，别带上空格和换行，保存后再试一次。",
+        "explanation": "模型服务已响应，但这次请求未通过身份验证。",
+        "next_step": "请确认服务端是否要求认证。如需认证，请在设置页填写或更新该服务的 API Key（密钥）后重试。",
     },
     FAILURE_ADDRESS_UNREACHABLE: {
         "service_contacted": True,

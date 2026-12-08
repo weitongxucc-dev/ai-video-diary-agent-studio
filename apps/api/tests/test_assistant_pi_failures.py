@@ -114,13 +114,15 @@ def test_key_rejection_wins_over_a_merely_slow_log():
 
 # ── 四类失败：文案 + 下一步 + 不含密钥 ────────────────────────────────────
 
-def test_key_rejection_says_the_service_refused_the_key(monkeypatch, tmp_path):
+@pytest.mark.parametrize("failure", ['{"error":"invalid api key"}', "HTTP 401 Unauthorized: no auth credentials"])
+def test_authentication_rejection_explains_how_to_check_service_credentials(monkeypatch, tmp_path, failure):
     with pytest.raises(AssistantUnavailable) as caught:
-        _turn(monkeypatch, tmp_path, returncode=1, stdout='{"error":"invalid api key"}')
+        _turn(monkeypatch, tmp_path, returncode=1, stdout=failure)
     text = str(caught.value)
-    assert "密钥" in text
-    assert "下一步" in text
+    assert "未通过身份验证" in text
+    assert "服务端是否要求认证" in text and "填写或更新该服务的 API Key" in text
     assert caught.value.cause == FAILURE_KEY_REJECTED
+    assert caught.value.service_contacted
     assert KEY not in text
 
 
