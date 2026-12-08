@@ -595,7 +595,6 @@ class ScriptDraftUseCase:
                 return self.scripts.record_assistant_script_save(script,source_binding,request_digest,connection=conn)
         _assistant_script_inputs=self.read_inputs
         _require_current_script_inputs=self.validate_inputs
-        _topic_route_snapshot=self.route_snapshot
         record_adoption=self.record_adoption
         task, plan, topic, sources, input_references = _assistant_script_inputs(workspace_id, task_id)
         reader = _require_current_script_inputs(workspace_id, plan, input_references)
@@ -665,7 +664,10 @@ class ScriptDraftUseCase:
             run = ScriptGenerationRun(
                 id=window_start['run_id'] if window_start else f"script_run_{uuid4().hex[:12]}", workspace_id=workspace_id,
                 task_id=task_id, plan_id=plan.id, topic_id=topic.id, status="running",
-                route_snapshot=_topic_route_snapshot(workspace_id),
+                route_snapshot=(
+                    {"operation": "manual_draft", "provider": "none"}
+                    if manual_draft else self.route_snapshot(workspace_id)
+                ),
                 prompt_schema_version="assistant-script-window/v1" if window_start else "assistant-script-draft/v2",
                 input_references=input_references,
                 run_kind="manual_draft" if manual_draft else "generation",
