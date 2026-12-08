@@ -5,6 +5,7 @@ import json
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
 import app.main as main
 from app import workspace_settings
@@ -119,6 +120,34 @@ def test_start_http_creates_partial_draft_without_an_existing_script(
         assert receipt.status_code == 200 and receipt.json() == result
         assert credential_calls == []
 
+        failed_request = {'request_id': str(uuid4()), 'expected_updated_at': result['updated_at']}
+        confirm_url = f"/api/creation-tasks/task/scripts/{result['script_id']}/confirm-saved"
+        query_url = (
+            f"/api/creation-tasks/task/script-window-requests/{failed_request['request_id']}"
+            f"?operation=confirm&script_id={result['script_id']}"
+        )
+        with TestClient(state.client.app, headers=dict(state.client.headers),
+                        raise_server_exceptions=False) as client:
+            failure = client.post(confirm_url, json=failed_request)
+        assert failure.status_code == 503, failure.text
+        detail = failure.json()['detail']
+        assert detail['error'] == 'workspace_credential_unavailable'
+        assert detail['submission_effect'] == 'rejected' and detail['retryable'] is True
+        assert detail['repair_action']
+        denied_calls = list(credential_calls)
+        assert denied_calls and calls == []
+        with TestClient(state.client.app, headers=dict(state.client.headers)) as reopened:
+            returned = reopened.get(query_url)
+        assert returned.status_code == 200, returned.text
+        terminal = returned.json()
+        assert terminal['status'] == 'failed' and terminal['submission_effect'] == 'rejected'
+        assert terminal['request_id'] == failed_request['request_id']
+        assert terminal['error_detail'] == detail
+        assert credential_calls == denied_calls
+        assert state.repository.task_records.get_creation_task('local', 'task').confirmed_script_id is None
+        unchanged = state.repository.script_records.get_creation_task_script('local', result['script_id'])
+        assert not unchanged.draft_complete and unchanged.updated_at.isoformat() == result['updated_at']
+
     assert result['total_count'] == 1
     saved = state.repository.script_records.get_creation_task_script('local', result['script_id'])
     assert [asdict(section) for section in saved.sections] == body['sections']
@@ -144,6 +173,8 @@ def test_start_http_creates_partial_draft_without_an_existing_script(
     assert len(calls) == 1
     saved = state.repository.script_records.get_creation_task_script('local', result['script_id'])
     assert saved.draft_complete is True and saved.selection_status == 'confirmed'
+    task = state.repository.task_records.get_creation_task('local', 'task')
+    assert task.confirmed_script_id == saved.id and task.stage == 'narration'
     lookup = (f"/api/creation-tasks/task/script-window-requests/{confirmation['request_id']}"
               f"?operation=confirm&script_id={result['script_id']}")
     assert state.client.get(lookup).json() == confirmed.json()
