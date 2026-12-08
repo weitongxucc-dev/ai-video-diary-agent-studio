@@ -249,7 +249,7 @@ export function PeopleAndVoiceWorkspace({ initialView = "people", embedded = fal
         await refresh();
         if(editorGeneration.current===editorTicket && latestSelection.current.view===view){
           if(view==="voices")setVoice(object as VoiceProfile);else setPerson(object as PersonProfile);
-          setNotice("档案新版本已保存；未调用生成模型。");setShowCreate(false);setShowDetail(true);
+          setNotice("已保存新版本");setShowCreate(false);setShowDetail(true);
         }
       }}/></HomeCardDialog> : null;
   const visibleViews: readonly View[] = inResourcePane ? profileViews : (Object.keys(viewLabel) as View[]);
@@ -271,11 +271,9 @@ export function PeopleAndVoiceWorkspace({ initialView = "people", embedded = fal
         </> : null}
         <button type="button" aria-label="刷新列表" title="刷新列表" onClick={() => { setError(null); void refresh(); }}><RefreshCw size={16}/></button>
       </header>
-      {!inResourcePane ? <details className={styles.usageHelp}><summary>使用说明</summary><p className={styles.optionalSetup}>{view === "voices" ? "自己的声音可稍后设置；原声素材剪辑不需要先创建声音档案。" : "人物形象可稍后添加；不出镜的视频不需要人物档案。添加参考后仍需实际预览验证生成能力。"}</p></details> : null}
-
       {loading ? <p role="status">正在读取档案…</p> : null}
       <div className={styles.workspace}><aside className={styles.objectRail}>{visibleProfiles.map(item => <button key={item.id} type="button" data-open-details={inResourcePane || undefined} aria-pressed={selected?.id===item.id} onClick={() => { ++editorGeneration.current;setError(null);if (view === "voices") setVoice(item as VoiceProfile); else setPerson(item as PersonProfile);setShowCreate(false);setShowDetail(true); }}><span className={styles.objectIcon}>{view === "voices" ? <AudioLines size={16}/> : <UserRound size={16}/>}</span><span className={styles.objectInfo}><strong title={item.display_name}>{item.display_name || "未命名档案"}</strong><small>{item.runnable ? "参考已保存" : "参考需要处理"}</small></span></button>)}</aside></div>
-      {!loading && !error && profiles.length === 0 ? <Empty title="还没有档案" text={inResourcePane ? "可在完整管理中登记人物或声音。" : "登记有效参考即可保存，人物关联与模型不是登记前提。"}/> : null}
+      {!loading && !error && profiles.length === 0 ? <Empty title={view === "voices" ? "还没有声音档案" : "还没有人物形象"} text={inResourcePane ? "在完整管理中添加人物或声音" : view === "voices" ? "录制或导入声音样本，用于视频配音" : "添加人物参考，用于出镜与口型画面"}/> : null}
       {!loading && nameQuery && profiles.length > 0 && visibleProfiles.length === 0 ? <p>没有匹配的档案，请换个名称或清空搜索。</p> : null}
       {!inResourcePane ? detail && selected
         ? <HomeCardDialog kind="detail" title={selected.display_name || "未命名档案"} onClose={closeDetail}>{detail}{editorCard}</HomeCardDialog>

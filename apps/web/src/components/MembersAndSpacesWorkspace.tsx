@@ -133,7 +133,7 @@ export function MembersAndSpacesWorkspace({ role = "owner" }: { role?: Role }) {
           <>
             <section className={styles.panel} aria-label="空间成员">
               <header className={styles.sectionHeader}>
-                <div><h2>{members.length} 位成员</h2><p>{isOwner ? "所有者可添加、邀请和管理成员；至少保留一位所有者。" : "你可以查看成员；添加、邀请和角色管理由所有者操作。"}</p></div>
+                <div><h2>{members.length} 位成员</h2></div>
               </header>
               {members.length ? (
                 <ul className={styles.memberList}>

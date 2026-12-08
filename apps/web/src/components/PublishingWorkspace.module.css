@@ -18,8 +18,11 @@
 .recordBody strong { color: var(--text-1); font-weight: 550; }
 .recordBody small, .objectRow time { color: var(--text-3); font-size: var(--font-size-meta); line-height: var(--line-meta); }
 .objectRow time { flex-shrink: 0; }
-.emptyStage { display: grid; justify-items: start; gap: 8px; padding: 20px 0; color: var(--text-2); }
-.emptyStage p { margin: 0; color: var(--text-1); }
+.emptyStage { display: grid; justify-items: center; align-content: center; gap: 8px; max-width: 360px; margin: 48px auto; padding: 28px 24px; border: 1px solid var(--border-1); border-radius: 12px; background: var(--surface-2); color: var(--text-2); text-align: center; }
+.emptyStage p { margin: 0; color: var(--text-1); font-weight: 500; }
+.emptyStage span { font-size: 12px; color: var(--text-3); }
+.emptyStage a { display: inline-flex; align-items: center; min-height: 30px; margin-top: 4px; padding: 0 12px; border: 1px solid var(--border-2); border-radius: var(--control-radius); background: var(--surface-1); color: var(--text-1); font-size: 12px; font-weight: 500; text-decoration: none; }
+.emptyStage a:hover { background: var(--surface-3); }
 .source, .muted, .draftNote { color: var(--text-3); font-size: 12px; line-height: 1.6; }
 .source { margin: 12px 0 0; }
 .summary { min-inline-size:0; padding:12px; color:var(--text-1); font-size:13px; overflow-wrap:break-word; }

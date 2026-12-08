@@ -32,8 +32,6 @@ export function PublishingWorkspace() {
   const [query, setQuery] = useState("");
   const [selectedPlatform, setSelectedPlatform] = useState<PublishPlatform>("douyin");
   const [selectedJobId, setSelectedJobId] = useState<string|null>(null);
-  const [readAt, setReadAt] = useState<string|null>(null);
-  const [jobsReadAt, setJobsReadAt] = useState<Record<string,string>>({});
   const [jobsErrors, setJobsErrors] = useState<Record<string,string|null>>({});
   const [jobsLoading, setJobsLoading] = useState<Record<string,boolean>>({});
   const publishingRequest = useRef(0);
@@ -67,7 +65,7 @@ export function PublishingWorkspace() {
     try {
       const response = await listCreationTasks();
       if (requestId !== latestRequest.current) return;
-      setTasks(response.items); setReadAt(new Date().toISOString());
+      setTasks(response.items);
       setSelectedId((current) => response.items.some((task) => task.id === current) ? current : response.items[0]?.id ?? null);
     } catch (cause) {
       if (requestId !== latestRequest.current) return;
@@ -95,7 +93,6 @@ export function PublishingWorkspace() {
       const response = await listPlatformPublishJobs(taskId);
       if (requestId === latestJobsRequest.current.get(taskId)) {
         setJobsByTask((current) => ({ ...current, [taskId]: response.items }));
-        setJobsReadAt(current=>({...current,[taskId]:new Date().toISOString()}));
       }
     } catch (cause) {
       if (requestId === latestJobsRequest.current.get(taskId)) setJobsErrors(current=>({...current,[taskId]:cause instanceof Error ? cause.message : "无法读取发布记录。"}));
@@ -289,7 +286,6 @@ export function PublishingWorkspace() {
       latestJobsRequest.current.set(snapshot.taskId, (latestJobsRequest.current.get(snapshot.taskId) ?? 0) + 1);
       setJobsByTask((current) => ({ ...current, [snapshot.taskId]: [job, ...(current[snapshot.taskId] ?? []).filter((item) => item.id !== job.id)] }));
       setJobsErrors(current=>({...current,[snapshot.taskId]:null}));
-      setJobsReadAt(current=>({...current,[snapshot.taskId]:new Date().toISOString()}));
       setConfirmOpen(false); setConfirmation(null);
       if (operationId === operationRevision.current) { setCard(null); setView("jobs"); setNotice(`发布作业 ${job.id} 已写入任务“${snapshot.taskName}”的本机队列；实际平台结果以记录回读为准。`); }
     } catch (cause) {
@@ -328,14 +324,12 @@ export function PublishingWorkspace() {
       {card ? null : feedback}
       {view==='videos' ? <>
         <div className={styles.tools}><label data-input-group className={styles.search}><Search size={16}/><input aria-label="搜索成片任务名称" placeholder="搜索任务名称" value={query} onChange={event=>setQuery(event.target.value)}/>{query ? <button type="button" aria-label="清空搜索" onClick={event=>{setQuery("");const input=event.currentTarget.previousElementSibling;if(input instanceof HTMLInputElement)input.focus();}}><X size={14}/></button> : null}</label><span className={styles.muted}>{loading ? "正在读取…" : `${visibleVideos.length} 项`}</span></div>
-        {visibleVideos.length ? <ol className={styles.records} aria-label="成片列表">{visibleVideos.map(task=><li key={task.id}><button type="button" className={styles.objectRow} aria-label={`检查成片 ${task.name}`} aria-pressed={selected?.id===task.id} onClick={()=>{selectTask(task.id);setCard('prepare');}}><Film size={18}/><span className={styles.recordBody}><strong>{task.name}</strong><small>V{task.timeline_sequence} · {currentOutputReady && selected?.id===task.id ? "视频文件可用" : "待核对视频文件"}</small></span><time>{formatTime(task.updated_at)}</time><ArrowRight size={15}/></button></li>)}</ol> : error && !tasks.length ? null : <div className={styles.emptyStage}><Film size={22}/><p>{loading ? "正在读取成片" : query ? "没有匹配的成片任务" : "暂无成片"}</p><Link href="/production">查看创作任务</Link></div>}
-        {readAt && visibleVideos.length ? <p className={styles.source}>来源：当前工作区创作任务 · 读取于 {formatTime(readAt)}。视频文件在打开后核对。</p> : null}
+        {visibleVideos.length ? <ol className={styles.records} aria-label="成片列表">{visibleVideos.map(task=><li key={task.id}><button type="button" className={styles.objectRow} aria-label={`检查成片 ${task.name}`} aria-pressed={selected?.id===task.id} onClick={()=>{selectTask(task.id);setCard('prepare');}}><Film size={18}/><span className={styles.recordBody}><strong>{task.name}</strong><small>V{task.timeline_sequence}{currentOutputReady && selected?.id===task.id ? " · 视频已就绪" : ""}</small></span><time>{formatTime(task.updated_at)}</time><ArrowRight size={15}/></button></li>)}</ol> : error && !tasks.length ? null : <div className={styles.emptyStage}><Film size={22}/><p>{loading ? "正在读取成片" : query ? "没有匹配的成片任务" : "暂无成片"}</p><Link href="/production">查看创作任务</Link></div>}
       </> : null}
       {view==='jobs' ? <>
         <div className={styles.tools}>{targetSelector}<button className={styles.secondaryButton} type="button" disabled={!selected || busy!==null} onClick={()=>void refreshJobs(selected?.id ?? null)}>刷新结果</button></div>
         {selected && jobsErrors[selected.id] ? <div role="alert" className={styles.gate}>发布记录读取失败，当前结果未确认。<details><summary>诊断信息</summary>{jobsErrors[selected.id]}</details></div> : null}
-        {jobs.length ? <ol className={styles.records} aria-label="发布记录列表">{jobs.map(job=><li key={job.id}><button className={styles.objectRow} type="button" onClick={()=>{setSelectedJobId(job.id);setCard('job');}}><Send size={18}/><span className={styles.recordBody}><strong>{statusLabels[job.status]}</strong><small>{selected?.name} · {job.events.length ? formatTime(job.events.at(-1)!.created_at) : "事件时间未知"}</small></span><ArrowRight size={15}/></button></li>)}</ol> : selected && jobsLoading[selected.id] ? <p role="status">正在读取发布记录…</p> : selected && jobsErrors[selected.id] ? null : <p className={styles.emptyStage}>{selected ? "当前任务没有已保存的发布作业。" : "选择任务查看发布记录。"}</p>}
-        {selected && jobsReadAt[selected.id] ? <p className={styles.source}>来源：本机持久发布作业 · 读取于 {formatTime(jobsReadAt[selected.id])}。排队状态不代表平台已发布。</p> : null}
+        {jobs.length ? <ol className={styles.records} aria-label="发布记录列表">{jobs.map(job=><li key={job.id}><button className={styles.objectRow} type="button" onClick={()=>{setSelectedJobId(job.id);setCard('job');}}><Send size={18}/><span className={styles.recordBody}><strong>{statusLabels[job.status]}</strong><small>{selected?.name} · {job.events.length ? formatTime(job.events.at(-1)!.created_at) : "事件时间未知"}</small></span><ArrowRight size={15}/></button></li>)}</ol> : selected && jobsLoading[selected.id] ? <p role="status">正在读取发布记录…</p> : selected && jobsErrors[selected.id] ? null : <div className={styles.emptyStage}><Send size={20}/><p>{selected ? "当前任务没有已保存的发布作业。" : "选择任务查看发布记录。"}</p></div>}
       </> : null}
       {view==='accounts' ? <>
         {publishingError ? <div role="alert" className={styles.gate}>账号信息读取失败。<details><summary>诊断信息</summary>{publishingError}</details><button type="button" onClick={()=>void refreshPublishing()}>重新读取账号</button></div> : null}

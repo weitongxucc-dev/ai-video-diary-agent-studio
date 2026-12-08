@@ -196,7 +196,7 @@ export function TemplateLibraryWorkspace({ offline, templates, catalog = [] }: {
       {visibilityError?.id === selected.id ? <p role="alert">{visibilityError.message}</p> : null}
     </section> : !inResourcePane && selected.origin === "built_in" ? <section className={own.visibilitySection}><p>内置模板由系统提供，不单独设置可见范围。</p></section> : null}
     {inResourcePane ? <p>可从完整管理使用此版本新建视频。当前作品继续使用原设置。</p> : null}
-    <section className={styles.inspectorNotice}><strong>当前未复用</strong><p>逐镜头调色、美颜、{settings.composition_timing ? "原音频与完整音轨编排" : "音轨编排"}、转场、静态图文、人物口型、封面、双语字幕、模型与成本偏好、发布规则及自动任务。</p></section>
+    <details className={styles.inspectorNotice}><summary>当前未复用项</summary><p>逐镜头调色、美颜、{settings.composition_timing ? "原音频与完整音轨编排" : "音轨编排"}、转场、静态图文、人物口型、封面、双语字幕、模型与成本偏好、发布规则及自动任务。</p></details>
   </div> : null;
 
   const templateRows = (items: VideoTemplate[]) => items.map((item) => {
@@ -254,7 +254,6 @@ function TemplateStructurePreview({ template, contentTemplate }: { template: Vid
     <p>{settings.style_instruction || "按本次主题重新撰写。"}</p>
     {sections.length ? <><small>示例文案 · 展示结构，不是成片</small><ol>{sections.map((section, index) => <li key={`${index}:${section}`}><strong>{section}</strong><p>{structureExamples[template.id]?.[index] ?? `围绕「本次主题」填写${section}的内容，并核对事实出处。`}</p></li>)}</ol></> : <p>此版本未保存固定段落结构，创作时按新主题生成。</p>}
     {contentTemplate ? <section aria-label="必要输入"><h4>需要准备</h4><ul>{contentTemplate.material_requirements.map(requirement => <li key={requirement}>{requirement}</li>)}</ul></section> : null}
-    <p>需要准备本次主题、可用资料与素材；声音、人物和制作条件将在新任务中核对。</p>
   </section>;
 }
 
@@ -276,10 +275,8 @@ function TemplateVersionEditor({ template, ticket, open, onClose, onSaved }: {
   return <HomeCardDialog kind="config" title="编辑模板" open={open} onClose={onClose} footer={<><button type="button" onClick={onClose}>取消</button><button className={styles.primaryButton} type="submit" form={formId} disabled={pending || !name.trim() || name.trim().length > 80}>{pending ? "正在保存…" : "保存新版本"}</button></>}>
     <form id={formId} onSubmit={submit} className={own.editForm} aria-label="编辑模板字段">
       <label>模板名称<input aria-label="模板名称" required maxLength={80} disabled={pending} value={name} onChange={event=>setName(event.target.value)}/></label>
-      <label>新文案的风格要求<textarea aria-label="新文案的风格要求" maxLength={500} disabled={pending} value={style} onChange={event=>setStyle(event.target.value)}/></label>
-      <p>名称 1–80 字；风格要求最多 500 字，可留空。</p>
-      <p>从第{template.version}版保存新版本，保留这一版的其他设置和来源。风格要求供新文案参考；使用时仍需核对本次资料与制作条件。</p>
-      {error ? <p role="alert">{error} 名称和风格草稿已保留。</p> : null}
+      <label>新文案的风格要求<textarea aria-label="新文案的风格要求" maxLength={500} disabled={pending} placeholder="选填，例如：节奏紧凑、先讲结论" value={style} onChange={event=>setStyle(event.target.value)}/></label>
+      {error ? <p role="alert">{error}</p> : null}
     </form>
   </HomeCardDialog>;
 }

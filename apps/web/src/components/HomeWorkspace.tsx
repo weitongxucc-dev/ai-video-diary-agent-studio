@@ -153,9 +153,9 @@ export function HomeWorkspace({ tasks, foundation, insights, live, recentAssets 
   const currentPage = Math.min(taskPage, pageCount - 1);
   const pageTasks = filteredTasks.slice(currentPage * 25, (currentPage + 1) * 25);
   const groups = [
-    { title: "待处理", items: filteredTasks.filter(item => !["running", "completed"].includes(item.status)), empty: "没有待处理事项" },
-    { title: "进行中", items: filteredTasks.filter(item => item.status === "running"), empty: "没有正在制作的任务" },
-    { title: "最近完成", items: filteredTasks.filter(item => item.status === "completed"), empty: "完成的任务会显示在这里" },
+    { title: "待处理", items: filteredTasks.filter(item => !["running", "completed"].includes(item.status)), empty: "暂无待处理" },
+    { title: "进行中", items: filteredTasks.filter(item => item.status === "running"), empty: "暂无进行中" },
+    { title: "最近完成", items: filteredTasks.filter(item => item.status === "completed"), empty: "暂无已完成" },
   ];
   const selectedTask = items.find(item => item.id === selectedTaskId);
   const displayedCounts = home?.counts ?? [];
