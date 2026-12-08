@@ -809,7 +809,10 @@ export function AssistantConversationPanel({
   const commandQuery = input.trim().slice(1).toLowerCase();
   const filteredCommands = commands.filter(item => `${item.name} ${item.title} ${item.description} ${item.syntax}`.toLowerCase().includes(commandQuery));
   const menuOpen = !state.loading && commandToken && menuClosedFor !== input;
-  useEffect(() => { setActiveCommand(0); }, [input]);
+  useEffect(() => {
+    setActiveCommand(0);
+    setMenuClosedFor(null);
+  }, [conversationId, input]);
   useEffect(() => {
     if (!menuOpen) return;
     const resize = () => setMenuMaxHeight(Math.max(46, Math.min(248, (entryRef.current?.getBoundingClientRect().top ?? 294) - 70)));
