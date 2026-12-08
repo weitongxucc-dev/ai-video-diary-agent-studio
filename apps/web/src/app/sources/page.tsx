@@ -32,6 +32,8 @@ const platforms = [
   { key: "external_urls", label: "网页订阅", available: true },
 ];
 
+type FileImportIssue = { message: string; invalid: boolean };
+
 function platformLabel(value: string) {
   if (value === "manual") return "手工添加";
   return platforms.find((platform) => platform.key === value)?.label ?? "其他信息源";
@@ -82,7 +84,7 @@ export default function SourcesPage() {
   const [subscriptionOpen, setSubscriptionOpen] = useState(false);
   const [subscriptionPlatform, setSubscriptionPlatform] = useState("external_urls");
   const [fileName, setFileName] = useState<string | null>(null);
-  const [fileError, setFileError] = useState<string | null>(null);
+  const [fileIssue, setFileIssue] = useState<FileImportIssue | null>(null);
   const [savedReceipt, setSavedReceipt] = useState<{ sourceItemId: string; knowledgeItemId: string; useState: ContentUseState } | null>(null);
   const [connectors, setConnectors] = useState<SourceConnector[]>([]);
   const [items, setItems] = useState<SourceItem[]>([]);
@@ -154,8 +156,9 @@ export default function SourcesPage() {
     const input = formElement.elements.namedItem("file") as HTMLInputElement;
     const file = input.files?.[0];
     const validation = validateKnowledgeFile(file);
-    if (!file || validation) { setFileError(validation); return; }
-    setFileError(null);
+    if (!file || validation) { setFileIssue(validation); return; }
+    if (fileIssue?.invalid) return;
+    setFileIssue(null);
     setBusy("import-file"); setError(null); setNotice(null); setSavedReceipt(null);
     try {
       const buffer = await file.arrayBuffer();
@@ -172,7 +175,11 @@ export default function SourcesPage() {
       setSelectedItemId(item.id);
       setNotice(`已解析《${item.title}》：全文 ${(item.body ?? "").length} 字，出处 ${item.sections.length} 处，参数 ${item.parameters.length} 项。可查看解析结果并保存到知识库。`);
       formElement.reset(); setFileName(null);
-    } catch (cause) { setError(sourceErrorMessage(cause)); }
+    } catch (cause) {
+      setFileIssue(cause instanceof SourceApiError
+        ? { message: sourceErrorMessage(cause), invalid: cause.status === 422 }
+        : { message: "无法读取所选文件，请重新选择后再试。", invalid: true });
+    }
     finally { setBusy(null); }
   }
 
@@ -222,16 +229,21 @@ export default function SourcesPage() {
               onError={cause => setError(sourceErrorMessage(cause))} onEnd={() => setBusy(null)} />
           </section>
           <section hidden={entryMode !== "file"} className="source-manual-entry">
-            <header><div><h2>上传知识文件</h2><p>支持 Markdown、纯文本和带文本层的 PDF。</p></div></header>
+            <header><div><h2>上传知识文件</h2><p>支持 Markdown、纯文本、带文本层的 PDF、Word 和 Excel。</p></div></header>
             <form className={styles.entryForm} onSubmit={importFile}>
-              <label><span>选择文件</span><input accept=".md,.markdown,.txt,.pdf,.docx,.xlsx" name="file" required type="file" aria-describedby="knowledge-file-state" aria-invalid={Boolean(fileError)} onInvalid={event => { event.preventDefault(); setFileError("请先选择一个 Markdown、文本、PDF、Word 或 Excel 文件。"); }} onChange={event => {
-                const file = event.target.files?.[0];
-                setFileName(file?.name ?? null);
-                setFileError(file ? validateKnowledgeFile(file) : null);
-              }} /></label>
-              <p id="knowledge-file-state" className={styles.fieldState} role={fileError ? "alert" : "status"}>{fileError ?? (fileName ? `已选择 ${fileName}，可解析并导入。` : "请先选择文件，再解析并导入。")}</p>
+              <label><span>选择文件</span><input accept=".md,.markdown,.txt,.pdf,.docx,.xlsx" name="file" required type="file"
+                disabled={busy === "import-file"} aria-describedby="knowledge-file-state" aria-invalid={Boolean(fileIssue?.invalid)}
+                onInvalid={event => { event.preventDefault(); setFileIssue(validateKnowledgeFile(undefined)); }}
+                onChange={event => {
+                  const file = event.target.files?.[0];
+                  setFileName(file?.name ?? null);
+                  setFileIssue(file ? validateKnowledgeFile(file) : null);
+                }} /></label>
+              <p id="knowledge-file-state" className={styles.fieldState} role={fileIssue ? "alert" : "status"}>
+                {fileIssue?.message ?? (fileName ? `已选择 ${fileName}，可解析并导入。` : "请先选择文件，再解析并导入。")}
+              </p>
               <UseStateField />
-              <button disabled={!fileName || Boolean(fileError) || busy === "import-file"} type="submit"><Upload size={15} />解析并导入</button>
+              <button disabled={!fileName || fileIssue?.invalid || busy === "import-file"} type="submit"><Upload size={15} />解析并导入</button>
             </form>
           </section>
           <section hidden={entryMode !== "web"} className="source-manual-entry">
@@ -241,7 +253,7 @@ export default function SourcesPage() {
         </section>
         <details className={styles.subscriptions} open={subscriptionOpen} onToggle={event => setSubscriptionOpen(event.currentTarget.open)}>
           <summary>持续订阅与信息源 · 高级</summary>
-          <section className="source-platforms" aria-label="可连接平台">{platformEntries.map(({ key, label, available, connector }) => available ? <button className={`source-platform${subscriptionPlatform === key ? " is-selected" : ""}`} key={key} onClick={() => { setSubscriptionPlatform(key); setSelectedItemId(null); if (connector) setSelectedConnectorId(connector.id); }} type="button"><span>{label}</span><small className="status-success">{connector ? connectorState(connector).label : "可配置"}</small></button> : <div className="source-platform" key={key}><span>{label}</span><small className="status-warning">尚未支持</small></div>)}</section>
+          <section className="source-platforms" aria-label="可连接平台">{platformEntries.map(({ key, label, available, connector }) => available ? <button className={`source-platform${subscriptionPlatform === key ? " is-selected" : ""}`} key={key} onClick={() => { setSubscriptionPlatform(key); setSelectedItemId(null); if (connector) setSelectedConnectorId(connector.id); }} type="button"><span>{label}</span><small className="status-success">{connector ? connectorState(connector).label : "可配置"}</small></button> : <div className="source-platform" key={key}><span>{label}</span><small className="status-warning">尚未接入自动采集</small></div>)}</section>
           <div className="source-workspace__grid">
             <section className="source-panel"><header><h2>已配置信息源</h2><small>{connectors.length} 个</small></header>{loading ? <p className="source-panel__state"><LoaderCircle className="is-spinning" size={16} />正在读取本地服务…</p> : connectors.length ? <div className="source-connector-list">{connectors.map((connector) => { const state = connectorState(connector); const run = lastRuns[connector.id]; return <article className={`source-connector${selectedConnectorId === connector.id ? " is-selected" : ""}`} key={connector.id}><button onClick={() => { setSelectedConnectorId(connector.id); setSelectedItemId(null); }} type="button"><span className={`source-state-dot status-${state.tone}`} /><div><strong>{platformLabel(connector.platform)}</strong><p>{connector.account_or_rule === "user-provided content" ? "由你手工添加的内容" : connector.account_or_rule}</p><small>{state.label} · 最近运行 {run ? formatTime(run.finished_at) : connector.latest_run_id ? "有记录" : "暂无记录"}</small></div></button><button aria-label={`同步 ${platformLabel(connector.platform)}`} className="source-sync-button" disabled={busy === `sync-${connector.id}`} onClick={() => void sync(connector)} type="button"><RefreshCw className={busy === `sync-${connector.id}` ? "is-spinning" : ""} size={14} />同步</button></article>; })}</div> : <Empty icon={<Link2 size={20} />} title="还没有信息源" text="选择平台并填写可访问的地址或规则。" />}</section>
             <section className="source-panel source-panel--form"><header><h2>添加信息源</h2></header><form className={styles.entryForm} onSubmit={addConnector}>
@@ -258,10 +270,10 @@ export default function SourcesPage() {
   );
 }
 
-function validateKnowledgeFile(file: File | undefined): string | null {
-  if (!file) return "请先选择一个 Markdown、文本、PDF、Word 或 Excel 文件。";
-  if (!/\.(md|markdown|txt|pdf|docx|xlsx)$/i.test(file.name)) return "请选择 Markdown、文本、PDF、Word 或 Excel 文件。";
-  if (file.size === 0) return "文件为空，请选择有正文的文件。";
+function validateKnowledgeFile(file: File | undefined): FileImportIssue | null {
+  if (!file) return { message: "请先选择一个 Markdown、文本、PDF、Word 或 Excel 文件。", invalid: true };
+  if (!/\.(md|markdown|txt|pdf|docx|xlsx)$/i.test(file.name)) return { message: "请选择 Markdown、文本、PDF、Word 或 Excel 文件。", invalid: true };
+  if (file.size === 0) return { message: "文件为空，请选择有正文的文件。", invalid: true };
   return null;
 }
 

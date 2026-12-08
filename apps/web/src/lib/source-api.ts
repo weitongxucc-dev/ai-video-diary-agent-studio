@@ -205,8 +205,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     const detail = payload && typeof payload === "object" && "detail" in payload ? payload.detail : payload;
     const object = detail && typeof detail === "object" ? detail as Record<string, unknown> : {};
+    const message = typeof detail === "string" ? detail : typeof object.detail === "string" ? object.detail : null;
     throw new SourceApiError(
-      typeof object.detail === "string" ? object.detail : typeof payload === "string" ? payload : `请求失败：${response.status}`,
+      message || `请求失败：${response.status}`,
       response.status,
       {
         code: typeof object.error === "string" ? object.error : undefined,
