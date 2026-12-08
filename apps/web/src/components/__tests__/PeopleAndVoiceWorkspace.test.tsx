@@ -132,6 +132,26 @@ describe("independent profile consumers",()=>{
   expect(screen.getByLabelText("档案版本")).toHaveAttribute("data-selected-value", "v2");
  });
 
+ it("uses the readable fixed person range for the list cover and keeps excluded media out", async () => {
+  const readable = { ...person, display_name: "参考人物", runnable: false, version: "v-1234567890abc",
+    reference_url: "/reference/person?version=v-1234567890abc",
+    body_reference_name: "synthetic.mp4", reference: { asset_id: "visual", start_seconds: 0.75 },
+  };
+  const excluded = { ...person, id: "excluded", display_name: "不使用的人物", runnable: false,
+    reference_url: null, body_reference_name: "excluded.png",
+  };
+  api.listPersonProfiles.mockResolvedValue({ items: [readable, excluded] });
+  render(<PeopleAndVoiceWorkspace />);
+  const row = await screen.findByRole("button", { name: /^参考人物/ });
+  expect(row).toHaveTextContent("版本 v-12345678…");
+  expect(row.querySelector("small")).toHaveAttribute("title", readable.version);
+  const video = row.querySelector("video")!;
+  expect(video).toHaveAttribute("src", readable.reference_url);
+  fireEvent.loadedMetadata(video);
+  expect(video.currentTime).toBe(0.75);
+  expect((await screen.findByRole("button", { name: /^不使用的人物/ })).querySelector("img, video")).toBeNull();
+ });
+
  it("registers a new person from a real asset reference without proof, person or model fields",async()=>{
   api.savePersonProfile.mockResolvedValue({...person,id:"new-person",version:"p2"});render(<PeopleAndVoiceWorkspace/>);await openProfile("人物");fireEvent.click(screen.getByRole("button",{name:"新增人物"}));fireEvent.change(screen.getByLabelText("名称"),{target:{value:"新人物"}});await inspectSelectOptions(screen.getByLabelText("参考素材"),()=>screen.findByRole("option",{name:"合成照片.png"}));await chooseSelectValue(screen.getByLabelText("参考素材"), "visual");fireEvent.submit(screen.getByLabelText("名称").closest("form")!);await waitFor(()=>expect(api.savePersonProfile).toHaveBeenCalledTimes(1));const input=api.savePersonProfile.mock.calls[0][0];expect(input.id).not.toBe(person.id);expect(input).toMatchObject({display_name:"新人物",avatar_reference:visual.workspace_reference,reference:{asset_id:"visual"},use_state:"available"});expect(input).not.toHaveProperty("authorization");expect(input).not.toHaveProperty("model_id");
  });
