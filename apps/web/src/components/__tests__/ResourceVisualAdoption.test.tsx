@@ -2,11 +2,15 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ResourceVisualAdoption, ResourceVisualPreview } from "../resource-library/ResourceVisualAdoption";
 import type { CatalogResource } from "../EditorResourceLibraryPanel";
+import { VideoTemplateRequestError } from "@/lib/video-template-api";
 
 const api = vi.hoisted(() => ({ read: vi.fn(), template: vi.fn(), preview: vi.fn(), resolve: vi.fn(), confirm: vi.fn(), undo: vi.fn() }));
 vi.mock("@/lib/api/creation-tasks", () => ({ getCreationTaskWorkspace: api.read, previewCreationTaskExactEdit: api.preview, confirmCreationTaskEdit: api.confirm, undoCreationTaskTimeline: api.undo }));
 vi.mock("@/lib/api/task-media", () => ({ resolveCreationTaskMediaResponse: api.resolve }));
-vi.mock("@/lib/video-template-api", () => ({ readVideoTemplateVersion: api.template }));
+vi.mock("@/lib/video-template-api", async (load) => ({
+  ...await load<typeof import("@/lib/video-template-api")>(),
+  readVideoTemplateVersion: api.template,
+}));
 vi.mock("../VisualTemplatePreview", () => ({ VisualTemplatePreview: () => null }));
 const resource: CatalogResource = { id: "openfilm:transition-glitch", category_id: "transitions", version: 2, name: "信号故障", status: "connected", resource_type: "css_transition", preview: { kind: "html" }, provenance: [], entrypoints: [], runtime_requirements: { engine: "openfilm-html-v1", adapter: "original-css-overlay", template_id: "builtin_visual_openfilm-transition-glitch", template_version: 1 } };
 const visual = { engine: "openfilm-html-v1", category: "reaction", width: 384, height: 216, duration_seconds: .6, source: "original-css-host", values: {}, bindings: [], dependencies: [], provenance: [{ path: "transition/glitch/overlay.css", source_sha256: "original-digest" }] };
@@ -113,6 +117,56 @@ it("does not offer adoption when the read returns another template version", asy
   expect(screen.getByRole("button", { name: "准备采用" })).toBeDisabled();
   expect(screen.queryByRole("button", { name: "确认加入动画" })).not.toBeInTheDocument();
   expect(api.preview).not.toHaveBeenCalled();
+});
+
+it.each([
+  { online: false, message: "网络未连接" },
+  { online: true, message: "暂时无法连接服务" },
+])("recovers a failed template read without automatically adopting (online=$online)", async ({ online, message }) => {
+  const connection = vi.spyOn(navigator, "onLine", "get").mockReturnValue(online);
+  try {
+    api.template.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    render(<ResourceVisualAdoption taskId="task" resource={resource} playheadMs={1000} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    expect(screen.getByRole("button", { name: "准备采用" })).toBeDisabled();
+    expect(api.preview).not.toHaveBeenCalled();
+    expect(api.confirm).not.toHaveBeenCalled();
+
+    connection.mockReturnValue(true);
+    fireEvent.click(screen.getByRole("button", { name: "重读资源与作品" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "准备采用" })).toBeEnabled());
+    expect(api.read.mock.calls).toEqual([["task"], ["task"]]);
+    expect(api.template.mock.calls).toEqual([
+      ["builtin_visual_openfilm-transition-glitch", 1], ["builtin_visual_openfilm-transition-glitch", 1],
+    ]);
+    expect(api.preview).not.toHaveBeenCalled();
+    expect(api.confirm).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "准备采用" }));
+    const confirm = await screen.findByRole("button", { name: "确认加入动画" });
+    connection.mockReturnValue(false);
+    fireEvent.click(confirm);
+    expect(await screen.findByRole("alert")).toHaveTextContent("网络未连接");
+    expect(api.confirm).not.toHaveBeenCalled();
+
+    connection.mockReturnValue(true);
+    fireEvent.click(confirm);
+    await screen.findByRole("button", { name: "撤销本次采用" });
+    expect(api.confirm).toHaveBeenCalledExactlyOnceWith("task", "p1");
+  } finally {
+    connection.mockRestore();
+  }
+});
+
+it.each([
+  { status: 403, message: "当前成员没有读取权限" },
+  { status: 404, message: "固定模板版本已不可用" },
+])("explains a fixed template HTTP $status independently of connectivity", async ({ status, message }) => {
+  api.template.mockRejectedValueOnce(new VideoTemplateRequestError(status, "request rejected"));
+  render(<ResourceVisualAdoption taskId="task" resource={resource} playheadMs={1000} />);
+  expect(await screen.findByRole("alert")).toHaveTextContent(message);
+  expect(screen.queryByRole("button", { name: "重读资源与作品" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "准备采用" })).toBeDisabled();
 });
 
 it("adopts a sticker with editable duration and placement while preserving its square source", async () => {
