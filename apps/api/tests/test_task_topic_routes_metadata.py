@@ -1,4 +1,4 @@
-"""Topic preflight reads and missing-task commands only; no generation facts or models."""
+"""Topic metadata and manual adoption without accessing model credentials."""
 import subprocess
 import wave
 
@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app.main as main
+from app import workspace_settings
 from app.artifact_store import ArtifactStore
 from app.auth import SupabaseAuthContext
 from app.config import Settings
@@ -26,7 +27,9 @@ from app.production import ProductionRepository
 from app.source_repository import SourceRepository
 
 
-def test_task_topic_preflight_and_missing_commands_do_not_write(tmp_path, monkeypatch):
+def test_task_topic_metadata_and_provided_topic_do_not_read_model_credentials(
+    tmp_path, monkeypatch, workspace_secrets_tool_double
+):
     violations = []
 
     def forbidden(*args, **kwargs):
@@ -72,7 +75,14 @@ def test_task_topic_preflight_and_missing_commands_do_not_write(tmp_path, monkey
     monkeypatch.setattr(main, 'auth_context', SupabaseAuthContext(settings))
     monkeypatch.setattr(main, 'device_runtime', None)
     monkeypatch.setattr(main, 'automation_runtime', None)
-    monkeypatch.setattr(main, '_workspace_settings_for', lambda workspace_id: settings)
+    workspace_secrets_tool_double.locked = True
+    credential_calls = []
+
+    def record_credential_command(arguments, *, command_input=None):
+        credential_calls.append(arguments[0])
+        return workspace_secrets_tool_double.run(arguments, command_input=command_input)
+
+    monkeypatch.setattr(workspace_settings, '_run_security', record_credential_command)
     database = tmp_path / 'studio.sqlite'
     repository = ProductionRepository(database, tmp_path / 'library')
     members = LocalMemberService(database)
@@ -135,4 +145,22 @@ def test_task_topic_preflight_and_missing_commands_do_not_write(tmp_path, monkey
     assert facts() == before_facts
     assert tree() == before_tree
     assert violations == []
+
+    saved = client.post(base + "/provided", json=provided, headers=headers)
+    assert saved.status_code == 200, saved.text
+    receipt = saved.json()
+    assert receipt['latest_run']['route_snapshot'] == {'operation': 'provided_topic', 'provider': 'none'}
+    assert receipt['route_preflight']['availability'] == 'unknown'
+    assert receipt['task']['stage'] == 'script'
+    replay = client.post(base + "/provided", json=provided, headers=headers)
+    assert replay.status_code == 200, replay.text
+    reopened = client.get(base, headers=headers)
+    assert reopened.status_code == 200, reopened.text
+    for current in (replay.json(), reopened.json()):
+        assert current['task'] == receipt['task']
+        assert current['selected_topic_id'] == receipt['selected_topic_id']
+        assert current['candidates'] == receipt['candidates']
+        assert current['latest_run'] == receipt['latest_run']
+    assert len(receipt['candidates']) == 1
+    assert credential_calls == []
     client.close()
