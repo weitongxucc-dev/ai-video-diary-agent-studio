@@ -570,6 +570,23 @@
 .workSection { min-width: 0; }
 @container (max-width: 760px) { .sectionHeading { flex-wrap: wrap; } .reviewActions { justify-content: flex-start; } }
 
+.materialsSection {
+  container: task-materials / inline-size;
+}
+
+@container task-materials (max-width: 600px) {
+  .materialsSection > .sectionHeading {
+    flex-flow: row wrap;
+    justify-content: flex-start;
+    gap: 8px;
+  }
+
+  .materialsSection > .sectionHeading > :is(div:first-child, .artifactStatus) {
+    flex-basis: 100%;
+    min-width: 0;
+  }
+}
+
 .reviewPane > .workSection { display: flex; flex-direction: column; }
 .reviewPane > .workSection > .sectionHeading { order: 0; }
 .reviewPane > .workSection > .videoReview { order: 1; }
