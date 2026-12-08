@@ -75,7 +75,7 @@ import { ReadonlyScriptsView, ConfirmedScriptView, ScriptGenerationStatus, Scrip
 import { NarrationDurationReviewPanel, NarrationResultView, SegmentProductionPanel } from './creation-task/NarrationStage';
 import { PersonStageView } from './creation-task/PersonStage';
 import { CreationExecutionPanel } from './creation-task/CreationExecutionPanel';
-import { EditPreviewCard, EditSourcePages } from './creation-task/EditPreviewCard';
+import { EditPreviewCard, EditSourcePages, editSourcePages } from './creation-task/EditPreviewCard';
 import { ContextCommandBar, TaskConversationHistory } from './creation-task/TaskConversation';
 import { MaterialScopePicker } from './creation-task/MaterialScopePicker';
 import { PrepareMaterialsView } from './creation-task/PrepareMaterialsView';
@@ -1222,7 +1222,12 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         ...(draftBinding ? { draft_binding: draftBinding } : {}),
       });
       const preview = await resolveEditMedia(response, revision);
-      if (stillCurrent()) setEditPreview(preview, input);
+      if (stillCurrent()) {
+        setEditPreview(preview, input);
+        if (draftBinding && !editSourcePages(preview.intent)?.length) {
+          setNotice("固定资料页保留在草稿中，本次候选未关联资料。");
+        }
+      }
     } catch (cause) {
       if (stillCurrent() && !mediaController.current?.signal.aborted && !(cause instanceof TaskMediaJobError && ["cancelled", "stale"].includes(cause.job.status))) setError(errorDetails(cause));
     } finally {

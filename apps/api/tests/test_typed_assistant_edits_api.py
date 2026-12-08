@@ -1117,7 +1117,7 @@ def test_exact_preview_binds_current_draft_page_and_rejects_stale_drafts(materia
     from app.source_repository import SourceRepository
     from app.source_types import KnowledgeItem
 
-    state = material_edit_state
+    state = _build_linked_state(material_edit_state)
     repo, workspace, task_id = state.production, state.workspace_id, state.task.id
     conversations = ConversationRepository(repo.database_path)
     conversations.initialize()
@@ -1150,7 +1150,7 @@ def test_exact_preview_binds_current_draft_page_and_rejects_stale_drafts(materia
     binding = {"conversation_id": cid, "expected_draft_version": draft.json()["draft_version"],
                "expected_reference_version": selected.json()["reference_version"],
                "expected_timeline_version_id": version.id, "expected_timeline_sequence": version.sequence}
-    payload = {"raw_command": command, "context_stage": "montage", "selected_object_refs": [f"clip:{state.clip.id}"],
+    payload = {"raw_command": command, "context_stage": "montage", "selected_object_refs": ["clip:clip-link-a"],
                "draft_binding": binding}
     preview_url = state.base_url + "/edits/preview?draft=true"
     for wrong in ({"conversation_id": str(uuid4())}, {"expected_reference_version": 0},
@@ -1173,6 +1173,22 @@ def test_exact_preview_binds_current_draft_page_and_rejects_stale_drafts(materia
     reread = state.client.get(candidate_url + "/result").json()
     assert reread["knowledge_evidence"] == [evidence] and reread["result"]["operation"] == operation
     assert repo.get_creation_task_montage_plan(workspace, task_id)["graphic_overlays"][0]["text"] == "仅限干燥环境"
+
+    subtitle_command = "关闭字幕"
+    updated_draft = state.client.patch(f"{root}/{cid}", json={
+        "draft_text": subtitle_command, "expected_draft_version": binding["expected_draft_version"],
+    })
+    assert updated_draft.status_code == 200, updated_draft.text
+    saved_version = repo.timeline_records.get_timeline_version(workspace, operation["result_version_id"])
+    subtitle = state.client.post(preview_url, json={
+        **payload, "raw_command": subtitle_command, "draft_binding": {
+            **binding, "expected_draft_version": updated_draft.json()["draft_version"],
+            "expected_timeline_version_id": saved_version.id, "expected_timeline_sequence": saved_version.sequence,
+        },
+    })
+    assert subtitle.status_code == 200, subtitle.text
+    assert subtitle.json()["proposal"]["operation"]["operation_type"] == "ConfigureSubtitleTrack"
+    assert not subtitle.json()["intent"]["constraints"].get("request_source", {}).get("knowledge_evidence")
 
 
 @pytest.mark.parametrize("phase", ["preview", "apply", "confirm"])

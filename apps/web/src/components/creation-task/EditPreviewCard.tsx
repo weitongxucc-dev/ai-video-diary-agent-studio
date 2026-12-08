@@ -125,11 +125,15 @@ export function EditPreviewCard({ preview, busy, compact = false, command, onCan
         </div></HomeCardDialog>);
 }
 
-export function EditSourcePages({intent}: {intent: CreationTaskEditPreviewResponse["intent"]}) {
+export function editSourcePages(intent: CreationTaskEditPreviewResponse["intent"]) {
     const source = intent.constraints.request_source as {
         knowledge_evidence?: {reference_id: string; object_id: string; version_or_identity: string; locator: string}[];
     } | undefined;
-    const pages = source?.knowledge_evidence;
+    return source?.knowledge_evidence;
+}
+
+export function EditSourcePages({intent}: {intent: CreationTaskEditPreviewResponse["intent"]}) {
+    const pages = editSourcePages(intent);
     if (!pages?.length) return null;
     return <ul aria-label="修改依据">{pages.map(page => <li key={page.reference_id}>
         <button type="button" className={editorUi.button} onClick={() => locateAssistantReference({

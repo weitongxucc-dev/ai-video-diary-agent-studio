@@ -164,14 +164,6 @@ class CommandPreviewUseCase:
                 parsed_overlay = None
             if not (parsed_overlay and isinstance(parsed_overlay[1], dict) and (parsed_overlay[1].get('kind') in {'text', 'arrow'})):
                 raise edit_preview_failure(status_code=409, error='edit_path_input_forbidden', reason='修改要求中不能指定本机或网络文件路径。', impact='系统没有读取该路径，任务内容保持不变。', repair_action='先将内容导入当前工作区，再选中具体对象提出修改要求。', retryable=True)
-        if payload.draft_binding is not None:
-            if payload.context_stage in {'montage', 'review'}:
-                outcome = self.preview_overlay_command(task, payload, command, identity=identity,
-                    reader_identity=reader_identity, source=None, draft_only=draft_only, execution=execution,
-                    actor=actor, base_version_id=base_version_id, parsed_overlay=parsed_overlay)
-                if outcome is not None:
-                    return outcome
-            raise EditPreviewRejected(422, '附带固定资料页的精确预览需要明确的图文标注修改。')
         if payload.context_stage in {'montage', 'review'}:
             reorder = indexed_reorder_command(command)
             if reorder is not None:
