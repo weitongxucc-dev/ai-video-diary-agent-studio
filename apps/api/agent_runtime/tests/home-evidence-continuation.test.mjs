@@ -42,7 +42,7 @@ async function runHost({message, initialCreate = false, referenceIntent = null})
     const text = content => ({
       role: "assistant", content, api: "openai-completions",
       provider: "ai-video-diary", model: "synthetic",
-      stopReason: content[0].type === "toolCall" ? "toolUse" : "stop",
+      stopReason: content.some(item => item.type === "toolCall") ? "toolUse" : "stop",
       timestamp: Date.now(), usage,
     });
 
@@ -72,7 +72,10 @@ async function runHost({message, initialCreate = false, referenceIntent = null})
       const understand = {name:"record_input_understanding", label:"记录要求", description:"Synthetic input understanding",
         parameters:{type:"object",properties:{kind:{type:"string",enum:["candidate","query"]}},required:["kind"],additionalProperties:false},
         execute: async (_id, args) => ({content:[{type:"text",text:args.kind}],details:{understanding:args}})};
-      const fixtureTools = [find, create, ...(referenceIntent ? [understand] : [])];
+      const preview = {name:"preview_referenced_text_overlay", label:"预览图文", description:"Synthetic edit preview",
+        parameters:{type:"object",properties:{},additionalProperties:false},
+        execute: async () => ({content:[{type:"text",text:"preview"}],details:{kind:"edit_preview"}})};
+      const fixtureTools = [find, create, ...(referenceIntent ? [understand, preview] : [])];
       const current = await open({
         ...options,
         tools: [...(options.tools ?? []), ...fixtureTools.map(tool => tool.name)],
@@ -84,12 +87,18 @@ async function runHost({message, initialCreate = false, referenceIntent = null})
         const consultation = JSON.stringify(originalUser?.content ?? "").includes("咨询");
         const index = calls.model++;
         if (referenceIntent) {
-          if (index > 0 && JSON.stringify(current.session.getActiveToolNames()) !== '["record_input_understanding"]') {
-            throw new Error("intent review must have no editing tools");
+          const content = [{type:"text",text:index === 0 && referenceIntent === "preview" ? "先核对原片。"
+            : referenceIntent === "query" ? "手册只允许在室内使用。" : "原回复"}];
+          if (index === 0 && referenceIntent === "candidate") {
+            content.push({type:"toolCall",id:"understanding",name:understand.name,arguments:{kind:"candidate"}});
           }
-          const answer = text(index === 1 ? [{type:"toolCall",id:"understanding",name:understand.name,arguments:{kind:referenceIntent}}]
-            : [{type:"text",text:index === 0 ? "原回复" : "内部分类结束"}]);
+          if (index === 0 && referenceIntent === "preview") {
+            content.push({type:"toolCall",id:"preview",name:preview.name,arguments:{}});
+          }
+          const answer = text(content);
           queueMicrotask(() => {
+            stream.push({type:"start",partial:{...answer,content:[]}});
+            stream.push({type:"text_delta",contentIndex:0,delta:content[0].text,partial:{...answer,content:[content[0]]}});
             stream.push({type:"done",reason:answer.stopReason,message:answer});
             stream.end(answer);
           });
@@ -156,7 +165,7 @@ async function runHost({message, initialCreate = false, referenceIntent = null})
     tools: ["find_evidence_cuts", "create_evidence_source_task"],
     message, inputEnabled: true, controlEnabled: true, businessEnabled: false,
     continuationPolicy: {kind: "home_evidence_source_task", maxTurns: 1},
-    referenceIntentReview: Boolean(referenceIntent),
+    referencedShot: Boolean(referenceIntent),
   }) + "\n");
   const [code] = await once(child, "exit");
   await rm(root, {recursive: true, force: true});
@@ -167,17 +176,31 @@ async function runHost({message, initialCreate = false, referenceIntent = null})
   };
 }
 
-for (const [message, referenceIntent] of [["请先给我一个候选", "candidate"], ["这本手册讲什么？", "query"]]) {
-  test(`reference intent review retains a tool-free original reply and records ${referenceIntent}`, async () => {
-    const {events, result, stderr} = await runHost({message, referenceIntent});
-    assert.equal(result.answer, "原回复");
-    assert.deepEqual(result.tool_results.map(event => event.result.details.understanding.kind), [referenceIntent],
-      stderr);
-    assert.equal(events.filter(event => event.message?.customType === "review_reference_intent"
-      && event.type === "message_start").length, 1);
-    assert.equal(events.filter(event => event.message?.role === "assistant").length, 0);
-  });
-}
+const streamedText = event => event.type === "message_update" ? event.assistantMessageEvent?.delta : undefined;
+
+test("an ordinary reference answer streams in the original model call without asking for intent again", async () => {
+  const {events, result} = await runHost({message: "这本手册讲什么？", referenceIntent: "query"});
+  assert.equal(result.answer, "手册只允许在室内使用。");
+  assert.deepEqual(events.map(streamedText).filter(Boolean), [result.answer]);
+  assert.equal(result.tool_results.length, 0);
+  assert.equal(events.filter(event => event.type === "agent_start").length, 1);
+});
+
+test("original candidate intent is retained without exposing the internal tool in conversation activity", async () => {
+  const {events, result} = await runHost({message: "请先给我一个候选", referenceIntent: "candidate"});
+  assert.equal(result.answer, "原回复");
+  assert.deepEqual(result.tool_results.map(event => event.result.details.understanding.kind), ["candidate"]);
+  assert.equal(events.some(event => event.toolName === "record_input_understanding"), false);
+  assert.equal(events.filter(event => event.type === "agent_start").length, 1);
+});
+
+test("the referenced candidate's narration streams before the preview tool row", async () => {
+  const {events, result} = await runHost({message: "用手册做一个文字候选", referenceIntent: "preview"});
+  const text = events.findIndex(event => streamedText(event) === "先核对原片。");
+  const tool = events.findIndex(event => event.type === "tool_execution_start" && event.toolName === "preview_referenced_text_overlay");
+  assert.ok(text >= 0 && tool > text);
+  assert.equal(result.tool_results.at(-1).result.details.kind, "edit_preview");
+});
 
 test("home evidence continuation uses one custom turn and preserves the original user message", async () => {
   const {events, result} = await runHost({message: "请从两个机位自主选片创建活动回顾"});

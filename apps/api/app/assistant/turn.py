@@ -198,7 +198,7 @@ def run_turn(
             "businessEnabled": business_handler is not None,
             "nativeEnabled": native_handler is not None,
             "continuationPolicy": continuation_policy,
-            "referenceIntentReview": referenced_shot,
+            "referencedShot": referenced_shot,
         }, ensure_ascii=False) + "\n"
         result = run_process(
             cmd, message=model_message, env=env, cwd=runtime_root,
