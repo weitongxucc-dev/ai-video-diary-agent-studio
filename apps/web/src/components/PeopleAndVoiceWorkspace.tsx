@@ -69,6 +69,7 @@ export function PeopleAndVoiceWorkspace({ initialView = "people", embedded = fal
   const [versions, setVersions] = useState<Array<PersonProfile | VoiceProfile>>([]);
   const [defaultVoice, setDefault] = useState<VoiceProfile | null>();
   const defaultVoiceRead = useRef(0);
+  const profileRefreshRead = useRef(0);
   const [previews, setPreviews] = useState<MediaPreview[]>([]);
   const editorFormId = useId();
   const [editorBusy, setEditorBusy] = useState(false);
@@ -125,17 +126,23 @@ export function PeopleAndVoiceWorkspace({ initialView = "people", embedded = fal
   async function refresh() {
     const before=latestSelection.current;
     const voiceRead = ++defaultVoiceRead.current;
+    const refreshRead = ++profileRefreshRead.current;
     try {
       const [p,v,d,e,a,runs,personDetail,voiceDetail] = await Promise.all([
         listPersonProfiles(),listVoiceProfiles(),getDefaultVoice().catch(() => undefined),listPronunciationEntries(),listAuthorizations(),listMediaPreviews(),
         before.person ? getPersonProfile(before.person.id,before.person.version) : Promise.resolve(null),
         before.voice ? getVoiceProfile(before.voice.id,before.voice.version) : Promise.resolve(null),
       ]);
+      if (refreshRead !== profileRefreshRead.current) return;
       setPeople(p.items);setVoices(v.items);setEntries(e.items);setAuthorizations(a.items);setPreviews(runs.items);
       if (voiceRead === defaultVoiceRead.current) setDefault(d);
       setPerson(current=>current?.id===before.person?.id && current?.version===before.person?.version ? personDetail ?? p.items[0] ?? null : current);
       setVoice(current=>current?.id===before.voice?.id && current?.version===before.voice?.version ? voiceDetail ?? v.items[0] ?? null : current);
-    } catch(cause){setError(mediaProfilesErrorMessage(cause));}finally{setLoading(false);}
+    } catch (cause) {
+      if (refreshRead === profileRefreshRead.current) setError(mediaProfilesErrorMessage(cause));
+    } finally {
+      if (refreshRead === profileRefreshRead.current) setLoading(false);
+    }
   }
   useEffect(() => {
     if (page?.active === false) return;

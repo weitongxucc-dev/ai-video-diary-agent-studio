@@ -107,6 +107,31 @@ describe("independent profile consumers",()=>{
   expect(screen.getByRole("button", { name: "新增声音" })).toBeEnabled();
  });
 
+ it("keeps the saved voice in the list when an earlier window-focus read completes late", async () => {
+  const recent = { ...voice, id: "new-voice", version: "v2", display_name: "新登记声音" };
+  api.importVoiceReference.mockResolvedValue({ reference: "workspace://imported.wav" });
+  api.saveVoiceProfile.mockResolvedValue(recent);
+  render(<PeopleAndVoiceWorkspace initialView="voices" />);
+  await screen.findByRole("button", { name: /^独立声音/ });
+
+  let resolveOldRead!: (value: { items: Array<typeof voice> }) => void;
+  api.listVoiceProfiles.mockReturnValueOnce(new Promise(resolve => { resolveOldRead = resolve; }));
+  fireEvent.focus(window);
+  api.listVoiceProfiles.mockResolvedValue({ items: [voice, recent] });
+  fireEvent.click(screen.getByRole("button", { name: "新增声音" }));
+  fireEvent.change(screen.getByLabelText("名称"), { target: { value: recent.display_name } });
+  fireEvent.change(screen.getByLabelText("导入声音WAV"), { target: {
+    files: [new File(["synthetic"], "input.wav", { type: "audio/wav" })],
+  } });
+  await screen.findByText("已登记导入声音，尚未生成模型结果。");
+  fireEvent.submit(screen.getByLabelText("名称").closest("form")!);
+  await screen.findByRole("button", { name: /^新登记声音.*参考已保存/ });
+
+  await act(async () => { resolveOldRead({ items: [voice] }); });
+  expect(screen.getByRole("button", { name: /^新登记声音.*参考已保存/ })).toBeInTheDocument();
+  expect(screen.getByLabelText("档案版本")).toHaveAttribute("data-selected-value", "v2");
+ });
+
  it("registers a new person from a real asset reference without proof, person or model fields",async()=>{
   api.savePersonProfile.mockResolvedValue({...person,id:"new-person",version:"p2"});render(<PeopleAndVoiceWorkspace/>);await openProfile("人物");fireEvent.click(screen.getByRole("button",{name:"新增人物"}));fireEvent.change(screen.getByLabelText("名称"),{target:{value:"新人物"}});await inspectSelectOptions(screen.getByLabelText("参考素材"),()=>screen.findByRole("option",{name:"合成照片.png"}));await chooseSelectValue(screen.getByLabelText("参考素材"), "visual");fireEvent.submit(screen.getByLabelText("名称").closest("form")!);await waitFor(()=>expect(api.savePersonProfile).toHaveBeenCalledTimes(1));const input=api.savePersonProfile.mock.calls[0][0];expect(input.id).not.toBe(person.id);expect(input).toMatchObject({display_name:"新人物",avatar_reference:visual.workspace_reference,reference:{asset_id:"visual"},use_state:"available"});expect(input).not.toHaveProperty("authorization");expect(input).not.toHaveProperty("model_id");
  });

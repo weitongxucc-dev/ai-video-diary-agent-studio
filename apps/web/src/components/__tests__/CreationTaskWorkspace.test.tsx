@@ -2952,6 +2952,17 @@ describe("CreationTaskWorkspace", () => {
     await user.click(screen.getByRole("combobox", { name: "用于生成配音的声音" }));
     expect(await screen.findByRole("option", { name: "主讲人 · v3" })).toBeEnabled();
     expect(screen.getByText("作品声音 · 已选声音 · v1")).toBeVisible();
+    await user.keyboard("{Escape}");
+    navigationSearch.value = "";
+    view.rerender(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+    mocks.getWorkspace.mockResolvedValue({ ...fresh, available_voices: [
+      { ...fresh.available_voices[0], version: "v4" },
+    ] });
+    navigationSearch.value = "refresh=voices";
+    view.rerender(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+    await user.click(screen.getByRole("combobox", { name: "用于生成配音的声音" }));
+    expect(await screen.findByRole("option", { name: "主讲人 · v4" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "主讲人 · v3" })).not.toBeInTheDocument();
     expect(mocks.selectVoice).not.toHaveBeenCalled();
   });
 
