@@ -247,7 +247,16 @@ export function registerScriptTools(pi: ToolRegistrar, {request, taskId, readAct
       items: {...sectionItems, required: ['id', ...sectionItems.required]}};
     const writeWindow = async (callId: string, operation: 'start' | 'patch' | 'confirm', params: any) => {
       const source = readActionSource(), inputKey = source.inputId ?? source.turnId;
-      if (!source.turnId || !isTaskRead()) throw new Error('先读取当前任务和授权来源，再编写文案窗口');
+      if (!source.turnId || !isTaskRead()) {
+        const reason = '本次要求尚未核对当前任务和授权来源，文案窗口未提交。';
+        throw new RequestNotSubmitted(reason, {
+          error: 'script_window_context_required',
+          stage: 'tool',
+          submission_effect: 'not_submitted',
+          reason,
+          repair_action: '先按本次要求读取当前任务和授权来源，再提交文案窗口。',
+        });
+      }
       if (blockedReview?.inputKey === inputKey)
         return rejectedDraft(blockedReview.failure, undefined, blockedReview.receipt);
       if (uncertainWrite)
