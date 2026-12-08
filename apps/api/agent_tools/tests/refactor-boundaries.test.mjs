@@ -39,6 +39,50 @@ test('observe the newly produced output without rebasing the original edit selec
   assert.deepEqual(calls.map(call => call.operation), ['read_task_workspace', 'observe_task_output', 'read_task_workspace']);
 });
 
+test('a fixed material reference reads its own verified tag update in the same turn', async t => {
+  const before = '2026-12-08T04:00:00.000001Z';
+  const after = '2026-12-08T04:00:00.000002Z';
+  const asset = {id: 'asset-a', updated_at: before, user_tags: ['原标签'],
+    file_name: '合成样本.mp4', analysis_status: 'ready', segments: []};
+  const selection = {scope: 'asset', assetId: asset.id, expectedUpdatedAt: before};
+  const reference = {scope: 'asset', asset_id: asset.id, expected_updated_at: before};
+  const references = [
+    {kind: 'material', selection: reference, source_window: {start_ms: 0, end_ms: 500}},
+    {kind: 'material', selection: {...reference, expected_updated_at: '2026-12-07T04:00:00Z'}},
+  ];
+  let writes = 0;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const path = new URL(url).pathname;
+    if (init?.method === 'PUT') {
+      assert.equal(path, '/api/production/materials/asset-a/tags');
+      const input = JSON.parse(init.body);
+      assert.equal(input.expected_asset_updated_at, before);
+      Object.assign(asset, {updated_at: after, user_tags: input.user_tags});
+      writes++;
+    } else {
+      assert.equal(path, '/api/production/materials/asset-a');
+    }
+    return Response.json(asset);
+  });
+  const tools = new Map();
+  createDiaryTools({
+    AI_VIDEO_DIARY_AGENT_API_BASE: 'http://127.0.0.1:29385',
+    AI_VIDEO_DIARY_AGENT_MATERIAL_SELECTION: JSON.stringify(selection),
+    AI_VIDEO_DIARY_AGENT_SELECTED_REFERENCES: JSON.stringify(references),
+  }).register({registerTool: tool => tools.set(tool.name, tool)});
+  const readReference = (index) => tools.get('read_selected_reference').execute('read', {reference_index: index});
+
+  const saved = await tools.get('update_selected_material_tags').execute('add', {action: 'add', tags: ['演示可用']});
+  assert.equal(saved.details.changed, true);
+  const ownReference = await readReference(1);
+  assert.deepEqual(ownReference.details.user_tags, ['原标签', '演示可用']);
+  assert.deepEqual(ownReference.details.source_window, references[0].source_window);
+  assert.match((await readReference(2)).details.failure.reason, /版本已变化/);
+  asset.updated_at = '2026-12-08T04:00:00.000003Z';
+  assert.match((await readReference(1)).details.failure.reason, /版本已变化/);
+  assert.equal(writes, 1);
+});
+
 test('public exports and session registration do not initialize business services', async () => {
   assert.deepEqual(Object.keys(publicTools).sort(), [
     'default', 'createDiaryExtension', 'createDiaryTools', 'typedRequestId', 'readTaskEditCapabilities', 'readMediaScriptCapabilities',

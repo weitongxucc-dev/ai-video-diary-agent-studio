@@ -325,6 +325,32 @@ def test_material_saved_update_reply_comes_from_write_readback():
     assert result == {"kind": "material_result", "material_result": details}
 
 
+@pytest.mark.parametrize(("read_tool", "asset_ref", "is_error", "includes_duration"), [
+    ("read_selected_reference", "asset:asset-1", False, True),
+    ("read_selected_material", "asset:asset-1", False, True),
+    ("read_selected_reference", "asset:other", False, False),
+    ("read_selected_reference", "asset:asset-1", True, False),
+])
+def test_material_write_and_duration_are_projected_from_the_same_asset(read_tool, asset_ref, is_error, includes_duration):
+    write_details = {"scope": "asset", "asset_ref": "asset:asset-1", "user_tags": ["演示可用", "适合片头"],
+                     "action": "add", "changed": True, "previous_user_tags": ["演示可用"]}
+    events = [
+        {"type": "tool_execution_end", "toolName": "update_selected_material_tags", "isError": False,
+         "result": {"details": write_details}},
+        {"type": "tool_execution_end", "toolName": read_tool, "isError": is_error,
+         "result": {"details": {"scope": "asset", "asset_ref": asset_ref,
+                                "user_tags": write_details["user_tags"], "duration_seconds": 3.0}}},
+        {"type": "message_end", "message": {"role": "assistant", "stopReason": "stop",
+         "content": [{"type": "text", "text": "这条素材时长 99 秒。"}]}},
+        {"type": "agent_settled"},
+    ]
+    for kind in ("material_result", "plan_preview"):
+        reply, result = project_event_fixture("\n".join(json.dumps(event, ensure_ascii=False) for event in events), kind)
+        assert reply == ("整条素材的我的标签已保存并回读：演示可用、适合片头。"
+                         + ("\n\n原片时长：3 秒。" if includes_duration else ""))
+        assert result == {"kind": "material_result", "material_result": write_details}
+
+
 def test_material_tool_success_without_exact_object_readback_is_not_claimed():
     output = "\n".join(json.dumps(event, ensure_ascii=False) for event in [
         {"type": "tool_execution_end", "toolName": "update_selected_material_tags", "isError": False,

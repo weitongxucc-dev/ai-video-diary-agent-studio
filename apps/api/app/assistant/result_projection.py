@@ -179,6 +179,7 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
     topic_failed = False
     material_result = None
     material_write_result = None
+    material_read_duration = None
     material_write_attempted = False
     material_failed = False
     material_result_invalid = False
@@ -218,6 +219,18 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
         if (latest_input is not None and event.get("type") == "tool_execution_end"
                 and ("invocation_input_id" not in details or details["invocation_input_id"] != latest_input["invocation_input_id"])):
             continue  # History remains in the SDK log; only this input owns the reply.
+        if event.get("type") == "tool_execution_end":
+            tool_name = event.get("toolName")
+            if tool_name == "update_selected_material_tags":
+                material_read_duration = None
+            elif material_write_result is not None and tool_name in {"read_selected_material", "read_selected_reference"}:
+                if event.get("isError"):
+                    material_read_duration = None
+                elif (material_write_result["scope"] == details.get("scope") == "asset"
+                      and material_write_result["asset_ref"] == details.get("asset_ref")
+                      and details.get("segment_ref") is None):
+                    duration = details.get("duration_seconds")
+                    material_read_duration = duration if type(duration) in (int, float) and 0 < duration < float("inf") else None
         if event.get("type") == "tool_execution_end" and event.get("isError"):
             failure = _safe_business_failure(details.get("failure"))
             if failure.get("error") == "edit_scope_conflict" and failure.get("submission_effect") == "not_submitted":
@@ -519,12 +532,15 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
     if kind == "material_result" or (kind == "plan_preview" and material_write_result is not None and preview is None):
         if material_failed or material_result_invalid:
             raise _fail(FAILURE_TOOL_FAILED)
+        material_result = material_write_result or material_result
         if material_result is None:
             return answer, None
         tags = "、".join(material_result["user_tags"]) or "暂无"
         object_label = "整条素材" if material_result["scope"] == "asset" else "当前片段"
         if material_result.get("action") and material_result.get("changed"):
             answer = f"{object_label}的我的标签已保存并回读：{tags}。"
+            if material_read_duration is not None:
+                answer += f"\n\n原片时长：{str(material_read_duration).removesuffix('.0')} 秒。"
         return answer, {"kind": "material_result", "material_result": material_result}
     if action_result is not None:
         status = action_result.get("status") or {}

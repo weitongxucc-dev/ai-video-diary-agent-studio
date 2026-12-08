@@ -22,7 +22,7 @@ export function registerWorkspaceTools(pi: ToolRegistrar, {request, taskId, stag
   registerCreationCandidates(pi, request, taskId);
   registerAudioResourceTools(pi, {request, taskId, readActionSource});
   registerMaterialEvidence(pi, request);
-  registerMaterialTools(pi, {
+  const resolveMaterialReference = registerMaterialTools(pi, {
     selection: materialSelection, searchCutsForInput,
     request: async (path, init) => {
       if (taskId && materialSelection) {
@@ -280,4 +280,5 @@ export function registerWorkspaceTools(pi: ToolRegistrar, {request, taskId, stag
     },
   });
 
+  return resolveMaterialReference;
 }

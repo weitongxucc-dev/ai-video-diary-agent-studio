@@ -1,8 +1,19 @@
 import type {MaterialSelection, MaterialAsset, Segment} from './contracts.ts';
 import {utcVersion} from './projections.ts';
 
+function selectionKey(selection: MaterialSelection) {
+  return JSON.stringify([
+    selection.assetId,
+    selection.scope,
+    selection.scope === "segment" ? selection.segmentId : null,
+    utcVersion(selection.expectedUpdatedAt ?? ""),
+    selection.scope === "segment" ? utcVersion(selection.expectedSegmentUpdatedAt ?? "") : null,
+  ]);
+}
+
 export function createMaterialSelection(selected: MaterialSelection | null) {
   const selection = selected ? { ...selected } : null;
+  const initialKey = selection ? selectionKey(selection) : null;
   const scopeLabel = selection?.scope === "segment" ? "已选片段" : "已选整条素材";
   function boundSelection(): MaterialSelection {
     if (!selection || !selection.assetId || (selection.scope === "segment" && !selection.segmentId)) {
@@ -36,5 +47,9 @@ export function createMaterialSelection(selected: MaterialSelection | null) {
     selection!.expectedUpdatedAt = asset.updated_at;
     if (selection!.scope === 'segment') selection!.expectedSegmentUpdatedAt = object.updated_at;
   }
-  return {scopeLabel, boundSelection, selectedObject, verifyVersion, projection, advanceVersion};
+  function resolveMaterialReference(frozen: MaterialSelection): MaterialSelection {
+    // Only the exact version and object frozen for this turn share the verified write's revision.
+    return frozen.expectedUpdatedAt && selectionKey(frozen) === initialKey ? boundSelection() : frozen;
+  }
+  return {scopeLabel, boundSelection, selectedObject, verifyVersion, projection, advanceVersion, resolveMaterialReference};
 }

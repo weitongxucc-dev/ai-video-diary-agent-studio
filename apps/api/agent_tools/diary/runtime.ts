@@ -99,16 +99,16 @@ export function createDiaryTools(environment: Record<string, string | undefined>
         return {...result, details, content: [{type: "text", text: JSON.stringify(details)}]};
       })});
     }});
-    registerReferenceRead(pi,request,selectedReferences);
     const {hasCreationAction, markCreationAction, hasEditControlWrite, markEditControlWrite, releaseNotSubmittedEditControl, hasHistoryControlWrite, markDirectEditAttempt, verifyDirectEdit, directEditUnverified} = createExecutionGuards();
     registerRecipeTools(pi, {request, taskId, selectedTaskVersion, isTaskRead, readActionSource,
       typedRequestId, getScriptToolCapabilities, getDeclaredCapabilities: () => declarations.initialScriptToolCapabilities, readMediaScriptToolCapabilities, markPreview});
     registerEditControls(pi, {request, taskId, selectedTaskVersion, isTaskRead, verifyTaskVersion, readActionSource,
       hasPreview, markPreview, hasCreationAction, hasEditControlWrite, markEditControlWrite, releaseNotSubmittedEditControl, markTaskRead, typedRequestId});
     const evidenceCuts = createEvidenceCutReader(request, readActionSource);
-    registerWorkspaceTools(pi, {request, taskId, stage, selectedRefs, selectedProfile, selectedKnowledge,
+    const resolveMaterialReference = registerWorkspaceTools(pi, {request, taskId, stage, selectedRefs, selectedProfile, selectedKnowledge,
       isTaskRead, verifyTaskVersion, getEditCapabilities, readMaterialSelection, readActionSource,
       searchCutsForInput: !taskId && !stage && readActionSource().turnId ? evidenceCuts.forCurrentInput : undefined});
+    registerReferenceRead(pi,request,selectedReferences,resolveMaterialReference);
     registerVisualTemplateTools(pi,{request,readActionSource,typedRequestId});
     preferences.register(pi);
     registerMaterialCandidates(pi, {request});
