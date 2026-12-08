@@ -98,6 +98,17 @@ describe("clip thumbnail media facts", () => {
     expect(video).not.toHaveAttribute("src");
   });
 
+  it.each([[404, "missing", "找不到源素材"], [503, "error", "缩略图读取失败"]])(
+    "uses media HTTP %s to distinguish missing source from an unsuccessful read", async (status, state, label) => {
+      const read = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status }));
+      const view = render(<ClipThumbnail clip={clip} taskId="task-1" />);
+      await act(async () => { fireEvent.error(thumbnailVideo()); });
+      expect(read).toHaveBeenCalledWith("/api/production/materials/asset-1/media",
+        expect.objectContaining({ headers: expect.objectContaining({ Range: "bytes=0-0" }) }));
+      expect(view.container.querySelector(`[data-media-state="${state}"]`)).toHaveTextContent(label);
+    },
+  );
+
   it.each(["start", "end", "reference", "asset", "person", "task"])("resets on %s identity changes and ignores old media events", change => {
     const view = render(<ClipThumbnail clip={clip} taskId="task-1" />);
     const oldVideo = thumbnailVideo();
