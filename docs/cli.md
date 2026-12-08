@@ -33,9 +33,9 @@ MCP源码入口已提供下述stdio能力，复用CLI传输和业务命令；它
 }
 ```
 
-工具包括`capabilities`、`task_inspect`、`material_search/inspect`、`execution_status/preview`、`job_inspect`、`conversation_create/inspect/draft/turn/request`、`edit_preview/apply/request`。参数schema由`tools/list`返回，动作细节仍从服务端能力目录取得。`yaohe://tasks/{taskId}`资源读取同一受权作品，不授予额外访问权。每次调用重新读取私有身份配置，由业务API验证权限；工具不接受凭据、工作区身份、任意URL或本地路径。
+工具包括`capabilities`、`task_inspect`、`material_search/inspect`、`execution_status/preview/request`、`job_inspect`、`conversation_create/inspect/draft/turn/request`、`edit_preview/apply/request`。参数schema由`tools/list`返回，动作细节仍从服务端能力目录取得。`yaohe://tasks/{taskId}`资源读取同一受权作品，不授予额外访问权。每次调用重新读取私有身份配置，由业务API验证权限；工具不接受凭据、工作区身份、任意URL或本地路径。
 
-会话发送须先保存草稿，再提交相同正文、草稿和引用版本；原请求回执支持断线回查。精确编辑先预检，再按真实提案应用；明确用户指令可连续完成两步，不强制再问一次。未知结果只查原身份，不换ID重试。MCP连接断开不取消制作；当前未暴露制作开始/恢复、撤销/重做的直接MCP工具，待这些写入具备独立回执后接入。调用会话可能等待模型响应，不把协议请求完成等同制作完成。
+会话发送须先保存草稿，再提交相同正文、草稿和引用版本；原请求回执支持断线回查。精确编辑先预检，再按真实提案应用；明确用户指令可连续完成两步，不强制再问一次。未知结果只查原身份，不换ID重试。MCP连接断开不取消制作；当前 MCP 的制作入口只读取状态、预检和原请求回执。调用会话可能等待模型响应，不把协议请求完成等同制作完成。
 
 ## 私有配置
 
@@ -211,10 +211,11 @@ node scripts/yaohe.mjs output download TASK --file /private/path/result.mp4
 
 ```bash
 node scripts/yaohe.mjs execution preview TASK
-node scripts/yaohe.mjs execution start TASK --file execution.json
+node scripts/yaohe.mjs execution start TASK --file execution.json --request-id UUID
 node scripts/yaohe.mjs execution status TASK
 node scripts/yaohe.mjs execution wait TASK ACTUAL_JOB --timeout-seconds 30
-node scripts/yaohe.mjs execution resume TASK
+node scripts/yaohe.mjs execution resume TASK --request-id UUID
+node scripts/yaohe.mjs execution request TASK UUID
 ```
 
 `execution.json` 只含实际制作预览返回的 `script_id`、`input_digest` 和显式 `requirements_confirmed:true`。CLI 不补确认或猜当前文案。`start/resume` 沿普通 `/execution/start`、`/execution/resume`，响应中的 `job` 是制作作业，不能用媒体预览作业的成功代替成片。成功需该作业 `succeeded` 且当前 `video_ready:true`。
@@ -223,7 +224,9 @@ node scripts/yaohe.mjs execution resume TASK
 {"script_id":"actual_confirmed_script","input_digest":"actual_64_character_sha256","requirements_confirmed":true}
 ```
 
-等待至多300秒，固定传入的作业ID；任务出现新作业时返回未知，不改绑等待。`resume` 保持原作业身份；若服务端创建新作业，需要 `status` 查明后显式等待新ID。明确 `start` 可返回新作业，并标识与此前作业是否相同。提交结果未知只 GET 原制作状态一次，仍返回未知（4），不重复 POST。该制作 API 没有每次提交独立回执，当前任务的作业查询不能证明丢失的提交已经成功。
+等待至多 300 秒，固定传入的作业 ID；任务出现新作业时返回未知，不改绑等待。CLI 为 `start/resume` 提交请求 UUID，省略时生成一个并在输出中返回。`resume` 提交时同时核对先前读取的作业 ID 和输入摘要，回执记录本次接受后实际绑定的作业。
+
+提交结果未知时，只 GET 一次原 UUID 的受理回执。原动作与输入匹配时返回 `recovered:true`，没有可核验回执时返回未知（4），不重复 POST。`execution request` 与 MCP 的 `execution_request` 只读同一回执。`receipt_only:true` 表示当前响应报告受理与已绑定作业，成片可用性由制作状态或下载单独验证。
 
 ## 撤销与重做
 

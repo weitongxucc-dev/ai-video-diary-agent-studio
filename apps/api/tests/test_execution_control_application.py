@@ -230,9 +230,37 @@ def test_public_execution_control_reuses_queue_and_preserves_query_boundaries(tm
             preview=client.get(url+'/execution/preview')
         assert preview.status_code==200 and preview.json()['requirements']['can_continue'],preview.text
         request={'script_id':script_id,'input_digest':preview.json()['input_digest'],'requirements_confirmed':True}
-        first=client.post(url+'/execution/start',json=request)
-        assert first.status_code==202,first.text
+        original_id = '5cba1042-0f11-4a68-b490-25c31ada0951'
+        receipt_url = f'{url}/execution/requests/{original_id}'
+        assert client.get(receipt_url).status_code == 404
+        stale = client.post(url+'/execution/start', params={'request_id': original_id,
+                            'expected_timeline_version_id': 'stale-version'}, json=request)
+        assert stale.status_code == 409 and not main.creation_execution.jobs('local', task_id), stale.text
+        assert client.get(receipt_url).status_code == 404
+        with monkeypatch.context() as transport:
+            def lost(*args, **kwargs):
+                raise RuntimeError("lost response after registration")
+            transport.setattr(type(control), 'status', lost)
+            isolated = TestClient(main.app, headers={'X-Local-Member-Token': token}, raise_server_exceptions=False)
+            assert isolated.post(url+'/execution/start', params={'request_id': original_id}, json=request).status_code == 500
+        with monkeypatch.context() as readonly:
+            readonly.setattr(main, '_creation_runtime', lambda: pytest.fail('receipt and replay must not acquire runtime'))
+            first=client.get(receipt_url)
+            assert first.status_code==200,first.text
+            assert first.json()['request_id'] == original_id and first.json()['action'] == 'start'
+            replay=client.post(url+'/execution/start', params={'request_id': original_id}, json=request)
+            assert replay.status_code == 202 and replay.json() == first.json(), replay.text
+            changed=client.post(url+'/execution/start', params={'request_id': original_id},
+                                json={**request, 'input_digest':'f'*64})
+            assert changed.status_code==409,changed.text
         first_job=first.json()['job']['id']
+        resume_id = 'ef51ec52-eb37-4d2d-9726-2b3482ae0d2e'
+        resume_params = {'request_id': resume_id, 'expected_job_id': first_job,
+                         'expected_input_digest': request['input_digest']}
+        resumed = client.post(url+'/execution/resume', params=resume_params)
+        assert resumed.status_code == 202 and resumed.json()['job']['id'] == first_job, resumed.text
+        assert client.get(f'{url}/execution/requests/{resume_id}').json() == resumed.json()
+        assert [job.id for job in main.creation_execution.jobs('local',task_id)] == [first_job]
         scope = repo.execution_budget_scopes_for_task('local', task_id, actor)
         assert len(scope) == 1
         policy = scope[0]['authorization']
@@ -276,6 +304,7 @@ def test_public_execution_control_reuses_queue_and_preserves_query_boundaries(tm
                 (json.dumps(changed_owner, default=str), task_id))
         try:
             assert main.creation_execution.latest('local', task_id).id == first_job
+            assert client.get(receipt_url, headers={'X-Local-Member-Token': other_token}).status_code == 404
             identity_query = client.get(url+'/execution', params={'job_id':first_job},
                 headers={'X-Local-Member-Token':other_token})
             assert identity_query.status_code == 409 and '身份或任务不可核验' in identity_query.text, identity_query.text
@@ -307,9 +336,12 @@ def test_public_execution_control_reuses_queue_and_preserves_query_boundaries(tm
         assert not repo.job_records.active_creation_request_ids('local',first_job)
         assert repo.job_records.list_cancelled_creation_execution_requests()==[]
         main._recover_creation_executions()
-        resumed=client.post(url+'/execution/resume')
+        retry_id = '5e811e3b-b3d5-42b6-a47c-4c9c7d8f10b7'
+        resumed=client.post(url+'/execution/resume', params={**resume_params, 'request_id': retry_id})
         assert resumed.status_code==202 and resumed.json()['job']['id']!=first_job,resumed.text
         second_job=resumed.json()['job']['id']
+        assert client.get(f'{url}/execution/requests/{retry_id}').json() == resumed.json()
+        assert client.get(receipt_url).json()['job']['id'] == first_job
         assert repo.execution_budget_scopes_for_task('local', task_id, actor) == scope
         assert client.post(url+'/execution/resume').json()['job']['id']==second_job
         assert len(repo.job_records.list_creation_job_request_states('local',second_job))==1

@@ -1,8 +1,9 @@
 import {CliError} from './errors.mjs';
-import {id, number, checkArguments} from './arguments.mjs';
+import {id, number, uuid, checkArguments} from './arguments.mjs';
 import {taskPath} from './task-binding.mjs';
 import {outcome} from './receipts.mjs';
 import {constants} from 'node:fs';
+import {randomUUID} from 'node:crypto';
 import {open} from 'node:fs/promises';
 import {boundedJson} from './files.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -25,27 +26,60 @@ export function executionResult(data,task,{jobId,digest,allowNotStarted=false,re
   return {...outcome(job),data,execution_locator:locator,job_id:job.id};
 }
 
-export async function submitExecution(api,task,command,body,{jobId,digest,previousJobId} = {}) {
-  const locator = `${taskPath(task)}/execution`;
-  try {
-    const data = await api(`${locator}/${command}`,{method:'POST',body});
-    const result = executionResult(data,task,{digest,...(command === 'resume' ? {jobId} : {})});
-    return {...result,submitted:true,...(previousJobId ? {previous_job_id:previousJobId,reused_job:result.job_id === previousJobId} : {})};
-  } catch (error) {
-    if (error.code !== 4) throw new CliError(error.message,error.code,{...error.details,execution_locator:locator,
-      ...(jobId ? {job_id:jobId} : {})});
-    let original, queryState = 'query_unavailable';
-    try {
-      original = executionResult(await api(locator),task,{jobId,digest});
-      queryState = 'original_input_observed';
-    } catch (queryError) {
-      if (queryError.details?.observed_job_id) queryState = 'different_job';
-    }
-    // This API has no per-submission receipt. A current job read cannot prove a lost POST succeeded.
-    throw new CliError('制作提交结果未知；仅回读原任务作业，不自动重发',4,{...error.details,
-      execution_locator:locator,...(jobId ? {job_id:jobId} : {}),query_state:queryState,
-      ...(original ? {observed_execution:original.data,observed_job_id:original.job_id} : {})});
+const executionRequestPath = (task, requestId) => `${taskPath(task)}/execution/requests/${uuid(requestId)}`;
+
+function executionReceipt(data, task, requestId, requested) {
+  const locator = executionRequestPath(task, requestId);
+  const inputs = data?.inputs;
+  if (data?.request_id !== requestId || !['start','resume'].includes(data?.action)
+      || !inputs || inputs.input_digest !== data.input_digest
+      || (data.action === 'resume' && typeof inputs.job_id !== 'string')
+      || (requested && (data.action !== requested.action
+        || inputs.input_digest !== requested.inputs.input_digest
+        || (Object.hasOwn(requested.inputs,'timeline_version_id')
+            && inputs.timeline_version_id !== requested.inputs.timeline_version_id)
+        || (data.action === 'start' ? inputs.script_id !== requested.inputs.script_id
+          : inputs.job_id !== requested.inputs.job_id)))) {
+    throw new CliError('制作回执无法匹配原请求',4,{request_id:requestId,request_locator:locator});
   }
+  return {...executionResult(data,task,{digest:data.input_digest,requireVideoReady:false}),
+    request_id:requestId,request_locator:locator,accepted:true,receipt_only:true};
+}
+
+export async function submitExecution(api, task, action, body, {requestId, previousJobId, inputs}) {
+  const locator = executionRequestPath(task, requestId);
+  const execution_locator = `${taskPath(task)}/execution`;
+  const query = new URLSearchParams({request_id:requestId});
+  if (Object.hasOwn(inputs,'timeline_version_id')) {
+    query.set('expected_timeline_version_id',inputs.timeline_version_id ?? '');
+  }
+  if (action === 'resume') {
+    query.set('expected_job_id',inputs.job_id);
+    query.set('expected_input_digest',inputs.input_digest);
+  }
+  const requested = {action, inputs};
+  try {
+    const data = await api(`${taskPath(task)}/execution/${action}?${query}`,{method:'POST',body});
+    // An older server ignores the query. Its direct result remains usable.
+    const result = Object.hasOwn(data ?? {},'request_id')
+      ? executionReceipt(data,task,requestId,requested)
+      : executionResult(data,task,{digest:inputs.input_digest,...(action === 'resume' ? {jobId:previousJobId} : {})});
+    return {...result,submitted:true,request_id:requestId,request_locator:locator,
+      ...(previousJobId ? {previous_job_id:previousJobId,reused_job:result.job_id === previousJobId} : {})};
+  } catch (error) {
+    if (error.code !== 4) throw new CliError(error.message,error.code,{...error.details,execution_locator,request_id:requestId,request_locator:locator});
+    try {
+      return {...executionReceipt(await api(locator),task,requestId,requested),submitted:true,recovered:true};
+    } catch {
+      throw new CliError('制作提交结果未知，请查询原请求；未自动重发',4,
+        {...error.details,execution_locator,request_id:requestId,request_locator:locator,...(previousJobId ? {job_id:previousJobId} : {})});
+    }
+  }
+}
+
+function executionTimeline(data) {
+  const value = data.duration_consistency?.timeline_version_id;
+  return value === null || typeof value === 'string' ? {timeline_version_id:value} : {};
 }
 
 export async function executionCommand(api,args) {
@@ -58,8 +92,19 @@ export async function executionCommand(api,args) {
     if (command === 'status') {
       check(3,[]); return executionResult(await api(locator),task,{allowNotStarted:true});
     }
+    if (command === 'request') {
+      check(4,[]);
+      const requestId = uuid(object), path = executionRequestPath(task,requestId);
+      try { return {...executionReceipt(await api(path),task,requestId),submitted:false,replayed:true}; }
+      catch (error) {
+        if (error.details?.http_status === 404) {
+          throw new CliError('没有可核验的原制作请求回执',4,{...error.details,request_id:requestId,request_locator:path});
+        }
+        throw new CliError(error.message,error.code,{...error.details,request_id:requestId,request_locator:path});
+      }
+    }
     if (command === 'start') {
-      check(3,['file']); if (!f.file) throw new CliError('开始制作需要明确 --file JSON');
+      check(3,['file','request-id']); if (!f.file) throw new CliError('开始制作需要明确 --file JSON');
       let source,file;
       try {
         file = await open(f.file,constants.O_RDONLY | constants.O_NONBLOCK);
@@ -76,14 +121,14 @@ export async function executionCommand(api,args) {
         throw new CliError('制作文件须明确实际script_id、input_digest和requirements_confirmed:true，不自动确认或补值');
       }
       const previous = executionResult(await api(locator),task,{allowNotStarted:true,requireVideoReady:false});
-      return submitExecution(api,task,'start',source,{digest:source.input_digest,previousJobId:previous.job_id,
-        ...(previous.data.job?.input_digest === source.input_digest ? {jobId:previous.job_id} : {})});
+      return submitExecution(api,task,'start',source,{requestId:uuid(f['request-id'] ?? randomUUID()),
+        previousJobId:previous.job_id,inputs:{script_id:source.script_id,input_digest:source.input_digest,...executionTimeline(previous.data)}});
     }
     if (command === 'resume') {
-      check(3,[]);
+      check(3,['request-id']);
       const previous = executionResult(await api(locator),task,{requireVideoReady:false});
-      return submitExecution(api,task,'resume',undefined,{jobId:previous.job_id,previousJobId:previous.job_id,
-        digest:previous.data.job.input_digest});
+      return submitExecution(api,task,'resume',undefined,{requestId:uuid(f['request-id'] ?? randomUUID()),
+        previousJobId:previous.job_id,inputs:{job_id:previous.job_id,input_digest:previous.data.job.input_digest,...executionTimeline(previous.data)}});
     }
     if (command === 'wait') {
       check(4,['timeout-seconds']); id(object);
