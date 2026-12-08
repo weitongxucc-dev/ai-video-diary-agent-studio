@@ -133,6 +133,18 @@ def _tool_error_seen(output: str) -> bool:
     return False
 
 
+def last_model_server_failure(attempts: object) -> str | None:
+    if not isinstance(attempts, list) or not attempts:
+        return None
+    last_attempt = attempts[-1]
+    if not isinstance(last_attempt, dict) or last_attempt.get("status") != "failed":
+        return None
+    status = last_attempt.get("http_status")
+    if type(status) is int and 500 <= status < 600:
+        return FAILURE_OVERLOADED if status == 529 else FAILURE_PROVIDER_UNAVAILABLE
+    return None
+
+
 def _provider_failure(output: str) -> str | None:
     for line in output.splitlines():
         try:
@@ -140,13 +152,11 @@ def _provider_failure(output: str) -> str | None:
         except json.JSONDecodeError:
             continue
         failure = None
-        last_attempt = None
+        attempts = None
         if (event.get("type") == "creation_session_result" and event.get("owner") == "pi-coding-agent-sdk"
                 and event.get("protocol") == 1):
             failure = event.get("failure")
             attempts = event.get("model_attempts")
-            if isinstance(attempts, list) and attempts and isinstance(attempts[-1], dict):
-                last_attempt = attempts[-1]
         elif event.get("type") == "message_end":
             message = event.get("message") or {}
             if message.get("role") == "assistant" and message.get("stopReason") == "error":
@@ -161,10 +171,8 @@ def _provider_failure(output: str) -> str | None:
             if (re.match(r"^(?:HTTP\s+)?529\b", failure)
                     or '"type":"overloaded_error"' in failure.replace(" ", "")):
                 return FAILURE_OVERLOADED
-        if last_attempt is not None and last_attempt.get("status") == "failed":
-            status = last_attempt.get("http_status")
-            if type(status) is int and 500 <= status < 600:
-                return FAILURE_OVERLOADED if status == 529 else FAILURE_PROVIDER_UNAVAILABLE
+        if cause := last_model_server_failure(attempts):
+            return cause
     return None
 
 

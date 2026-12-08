@@ -384,6 +384,42 @@ def test_a_provider_http_failure_replaces_the_previous_success(monkeypatch, tmp_
     assert "服务端错误" in status["detail"]
 
 
+@pytest.mark.parametrize("retry_succeeds", [False, True])
+def test_service_observation_preserves_a_saved_edit_after_a_model_failure(monkeypatch, tmp_path, retry_succeeds):
+    settings = _settings(tmp_path)
+    config_module.record_llm_service_verification(settings, ok=True, cause="verified", workspace_id="w")
+    attempt_prefix = "a1b2c3d4-1111-2222-3333-aabbccddeeff"
+    attempts = [
+        {"id": f"{attempt_prefix}:1", "status": "succeeded", "http_status": 200},
+        {"id": f"{attempt_prefix}:2", "status": "failed", "http_status": 503},
+    ]
+    if retry_succeeds:
+        attempts.append({"id": f"{attempt_prefix}:3", "status": "succeeded", "http_status": 200})
+    output = json.dumps({
+        "type": "creation_session_result", "protocol": 1, "owner": "pi-coding-agent-sdk",
+        "status": "settled", "answer": "已完成。" if retry_succeeds else "", "input_id": "turn",
+        "tool_results": [{
+            "type": "tool_execution_end", "toolName": "apply_typed_edit", "isError": False,
+            "result": {"details": {
+                "kind": "edit_applied", "request_id": "original-edit", "invocation_input_id": "turn",
+                "result": {"operation": {"result_version_id": "edited-v2"}},
+            }},
+        }],
+        "model_attempts": attempts,
+    })
+
+    reply, receipt = _turn(monkeypatch, tmp_path, stdout=output, sdk_frame=True)
+
+    assert "修改已保存" in reply
+    assert receipt["kind"] == "edit_applied" and receipt["request_id"] == "original-edit"
+    assert receipt["result"]["operation"]["result_version_id"] == "edited-v2"
+    status = settings.llm_service_status("w")
+    if retry_succeeds:
+        assert status["state"] == LLM_SERVICE_AVAILABLE and status["cause"] == "verified"
+    else:
+        assert status["state"] == LLM_SERVICE_FAILED and status["cause"] == FAILURE_PROVIDER_UNAVAILABLE
+
+
 def test_a_missing_runtime_does_not_mark_the_service_failed(monkeypatch, tmp_path):
     """服务压根没被问过，不能因此说它坏了——这正是 B03 要修的那种谎。"""
     settings = _settings(tmp_path)
