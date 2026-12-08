@@ -7,6 +7,7 @@ import { duration, fileLabel, mediaLabel, roleLabel, reviewLabel, analysisSummar
 import styles from "../MaterialLibraryControls.module.css";
 type Props = {
     asset: MaterialAsset;
+    fixedSourceRange?: { start: number; end: number } | null;
     segment: MaterialSegment | null;
     segmentScope: boolean;
     selectedSegmentId: string | null;
@@ -24,10 +25,15 @@ type Props = {
     onSelectSegment: (segment: MaterialSegment) => void;
     onReferenceSegment?: (segment: MaterialSegment) => void;
 };
-export function MaterialAssetPreview({ asset, segment, segmentScope, selectedSegmentId, disabled, previewFailed, previewReadTick, sourceAudio, sourceVideo, onPreviewError, onRetryPreview, seekSelectedSegment, constrainSegmentPlayback, startSegmentPlayback, onSelectAsset, onSelectSegment, onReferenceSegment }: Props) {
+export function MaterialAssetPreview({ asset, fixedSourceRange, segment, segmentScope, selectedSegmentId, disabled, previewFailed, previewReadTick, sourceAudio, sourceVideo, onPreviewError, onRetryPreview, seekSelectedSegment, constrainSegmentPlayback, startSegmentPlayback, onSelectAsset, onSelectSegment, onReferenceSegment }: Props) {
+    const source = `/api/production/materials/${encodeURIComponent(asset.id)}/media`;
+    const videoSource = fixedSourceRange ? `${source}#t=${fixedSourceRange.start},${fixedSourceRange.end}` : source;
+    const rangeLabel = fixedSourceRange
+        ? `${fixedSourceRange.start}–${fixedSourceRange.end} 秒`
+        : segmentScope && segment ? `${duration(segment.start_seconds)}–${duration(segment.end_seconds)}` : "整条素材";
     return <>
     <div className={`library-preview ${styles.preview}`}>
-        {asset.media_type === "image" ? (<img alt={`原素材预览：${fileLabel(asset.file_name)}`} key={`${asset.id}:${previewReadTick}`} src={`/api/production/materials/${encodeURIComponent(asset.id)}/media`} onError={() => onPreviewError()}/>) : asset.media_type === "audio" ? (<WorkspaceAudio ref={sourceAudio} onLoadedMetadata={event => seekSelectedSegment(event.currentTarget)} aria-label="原素材预览" onTimeUpdate={event => constrainSegmentPlayback(event.currentTarget)} onPlay={event => startSegmentPlayback(event.currentTarget)} controls key={`${asset.id}:${previewReadTick}`} preload="metadata" src={`/api/production/materials/${encodeURIComponent(asset.id)}/media`} onError={() => onPreviewError()}/>) : (<WorkspaceVideo ref={sourceVideo} aria-label="原素材预览" onTimeUpdate={event => constrainSegmentPlayback(event.currentTarget)} onPlay={event => startSegmentPlayback(event.currentTarget)} onLoadedMetadata={event => seekSelectedSegment(event.currentTarget)} controls key={`${asset.id}:${previewReadTick}`} preload="metadata" src={`/api/production/materials/${encodeURIComponent(asset.id)}/media`} onError={() => onPreviewError()}/>)}
+        {asset.media_type === "image" ? (<img alt={`原素材预览：${fileLabel(asset.file_name)}`} key={`${asset.id}:${previewReadTick}`} src={`/api/production/materials/${encodeURIComponent(asset.id)}/media`} onError={() => onPreviewError()}/>) : asset.media_type === "audio" ? (<WorkspaceAudio ref={sourceAudio} onLoadedMetadata={event => seekSelectedSegment(event.currentTarget)} aria-label="原素材预览" onTimeUpdate={event => constrainSegmentPlayback(event.currentTarget)} onPlay={event => startSegmentPlayback(event.currentTarget)} controls key={`${asset.id}:${previewReadTick}`} preload="metadata" src={source} onError={() => onPreviewError()}/>) : (<WorkspaceVideo ref={sourceVideo} aria-label="原素材预览" onTimeUpdate={event => constrainSegmentPlayback(event.currentTarget)} onPlay={event => startSegmentPlayback(event.currentTarget)} onLoadedMetadata={event => seekSelectedSegment(event.currentTarget)} controls key={`${asset.id}:${previewReadTick}`} preload="metadata" src={videoSource} onError={() => onPreviewError()}/>)}
         {asset.media_type === "image" ? null : (<span>
             <Play size={14}/> {duration(asset.duration_seconds)}
           </span>)}
@@ -38,7 +44,7 @@ export function MaterialAssetPreview({ asset, segment, segmentScope, selectedSeg
           {mediaLabel(asset.media_type)} · {roleLabel(asset)} · {reviewLabel(asset)}
         </span>
       </div>
-      <div className={styles.rangeHeading}><span>{segmentScope && segment ? `当前范围：${duration(segment.start_seconds)}–${duration(segment.end_seconds)}` : "当前范围：整条素材"}</span>{segmentScope ? <button disabled={disabled} onClick={onSelectAsset} type="button">切回整条素材</button> : null}</div>
+      <div className={styles.rangeHeading}><span>当前范围：{rangeLabel}</span>{segmentScope || fixedSourceRange ? <button disabled={disabled} onClick={onSelectAsset} type="button">切回整条素材</button> : null}</div>
       {previewFailed ? <p className={styles.analysisMessage} role="alert">原素材暂时无法预览，请连接原盘或检查文件后重试。<button type="button" onClick={onRetryPreview}>重新读取预览</button></p> : null}
       <p className={styles.modalitySummary}>{analysisSummary(asset)}</p>
       {asset.analysis_status === "pending" ? (<div className={styles.analysisMessage}>

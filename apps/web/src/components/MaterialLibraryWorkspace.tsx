@@ -478,11 +478,10 @@ export function MaterialLibraryWorkspace({
     });
   }
 
-  const playbackRange = locatedWindow && selected?.id === locatedWindow.assetId
-    ? locatedWindow
-    : assistantSelection?.scope === "segment" && selectedSegment
+  const fixedSourceRange = locatedWindow && selected?.id === locatedWindow.assetId ? locatedWindow : null;
+  const playbackRange = fixedSourceRange ?? (assistantSelection?.scope === "segment" && selectedSegment
       ? { start: selectedSegment.start_seconds, end: selectedSegment.end_seconds }
-      : null;
+      : null);
 
   function seekSelectedSegment(media: HTMLMediaElement) {
     if (media !== sourceAudio.current && media !== sourceVideo.current) return;
@@ -580,7 +579,9 @@ export function MaterialLibraryWorkspace({
   }, [viewActive, refreshLibrary]);
 
   function constrainSegmentPlayback(media: HTMLMediaElement) {
-    if (playbackRange && media.currentTime >= playbackRange.end) media.pause();
+    if (!playbackRange || media.currentTime < playbackRange.end) return;
+    media.pause();
+    if (fixedSourceRange && media.currentTime > fixedSourceRange.end) media.currentTime = fixedSourceRange.end;
   }
   function startSegmentPlayback(media: HTMLMediaElement) {
     if (playbackRange && (media.currentTime < playbackRange.start || media.currentTime >= playbackRange.end)) {
@@ -824,7 +825,7 @@ export function MaterialLibraryWorkspace({
 
   const inspector = selected ? (
     <div className={`library-inspector ${styles.inspector}`}>
-      <MaterialAssetPreview asset={selected} segment={selectedSegment} segmentScope={assistantSelection?.scope === "segment"} selectedSegmentId={assistantSelection?.scope === "segment" ? assistantSelection.segment_id : null} disabled={busy !== null || selectionBlocked} previewFailed={previewErrorId === selected.id} previewReadTick={previewReadTick} sourceAudio={sourceAudio} sourceVideo={sourceVideo} onPreviewError={() => setPreviewErrorId(selected.id)} onRetryPreview={() => { setPreviewErrorId(null); setPreviewReadTick(value => value + 1); }} seekSelectedSegment={seekSelectedSegment} constrainSegmentPlayback={constrainSegmentPlayback} startSegmentPlayback={startSegmentPlayback} onSelectAsset={() => selectAsset(selected)} onSelectSegment={selectSegment} onReferenceSegment={referenceSelection ? segment => appendMaterialReference(selected, segment) : undefined} />
+      <MaterialAssetPreview asset={selected} fixedSourceRange={fixedSourceRange} segment={selectedSegment} segmentScope={assistantSelection?.scope === "segment"} selectedSegmentId={assistantSelection?.scope === "segment" ? assistantSelection.segment_id : null} disabled={busy !== null || selectionBlocked} previewFailed={previewErrorId === selected.id} previewReadTick={previewReadTick} sourceAudio={sourceAudio} sourceVideo={sourceVideo} onPreviewError={() => setPreviewErrorId(selected.id)} onRetryPreview={() => { setPreviewErrorId(null); setPreviewReadTick(value => value + 1); }} seekSelectedSegment={seekSelectedSegment} constrainSegmentPlayback={constrainSegmentPlayback} startSegmentPlayback={startSegmentPlayback} onSelectAsset={() => selectAsset(selected)} onSelectSegment={selectSegment} onReferenceSegment={referenceSelection ? segment => appendMaterialReference(selected, segment) : undefined} />
       {selected.media_type === "video" ? <SourceTaskForm key={`${selected.workspace_id}:${selected.id}`} asset={selected} onCreated={receipt => router.push(`/tasks/${encodeURIComponent(receipt.task_id)}`)} /> : null}
       <details className={styles.detailSection}><summary>原文件与来源</summary><p>文件名：{selected.file_name}</p><p>原文件：{selected.path}</p>{selected.source_url ? <p>来源：<a href={selected.source_url} rel="noreferrer noopener" target="_blank">{selected.source_url}</a></p> : null}</details>
       {(selected.analysis_status === "blocked" || selected.analysis_status === "failed") ? (

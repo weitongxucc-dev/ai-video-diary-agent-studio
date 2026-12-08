@@ -2082,19 +2082,25 @@ it("plays two fixed asset windows independently and restores whole-asset playbac
   const pause = vi.spyOn(media, "pause").mockImplementation(() => {});
   fireEvent.loadedMetadata(media);
   expect(media.currentTime).toBe(1.5);
-  media.currentTime = 2;
+  expect(screen.getByText("当前范围：1.5–2 秒")).toBeInTheDocument();
+  expect(media.getAttribute("src")).toContain("#t=1.5,2");
+  media.currentTime = 2.1;
   fireEvent.timeUpdate(media);
   expect(pause).toHaveBeenCalledTimes(1);
+  expect(media.currentTime).toBe(2);
 
   await act(async () => {
     window.dispatchEvent(new CustomEvent("yaohe:assistant-locate-reference", { detail: reference(2500, 3000) }));
   });
   expect(media.currentTime).toBe(2.5);
+  expect(screen.getByText("当前范围：2.5–3 秒")).toBeInTheDocument();
   media.currentTime = 3;
   fireEvent.timeUpdate(media);
   expect(pause).toHaveBeenCalledTimes(2);
-  fireEvent.click(screen.getByRole("button", { name: /local.mp4.*视频/ }));
+  fireEvent.click(screen.getByRole("button", { name: "切回整条素材" }));
   expect(media.currentTime).toBe(0);
+  expect(screen.getByText("当前范围：整条素材")).toBeInTheDocument();
+  expect(media.getAttribute("src")).not.toContain("#t=");
   media.currentTime = 3.1;
   fireEvent.timeUpdate(media);
   expect(pause).toHaveBeenCalledTimes(2);
