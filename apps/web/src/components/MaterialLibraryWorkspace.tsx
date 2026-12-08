@@ -75,6 +75,7 @@ export function MaterialLibraryWorkspace({
   const locateQuery = searchParams?.get("locate_ref") ?? "";
   const [assets, setAssets] = useState(initialLibrary.assets);
   const [locatedAsset, setLocatedAsset] = useState<MaterialAsset | null>(null);
+  const [locatedWindow, setLocatedWindow] = useState<{ assetId: string; start: number; end: number } | null>(null);
   const locatedAssetRef = useRef(locatedAsset);
   locatedAssetRef.current = locatedAsset;
   const assetsRef = useRef(assets);
@@ -208,7 +209,16 @@ export function MaterialLibraryWorkspace({
         if (!active || request !== locateRevision || selectionAtRequest !== selectionRevision.current) return;
         const segment = target.scope === "segment" ? asset.segments.find(item => item.id === target.segment_id) : asset.segments[0];
         if (target.scope === "segment" && !segment) throw new Error("引用的片段已不存在，请重新选择。");
+        const outdated = Boolean((target.expected_updated_at && target.expected_updated_at !== asset.updated_at)
+          || (target.expected_segment_updated_at && target.expected_segment_updated_at !== segment?.updated_at));
+        const window = reference.source_window;
+        const range = !outdated && target.scope === "asset" && asset.media_type === "video" && window
+          && window.start_ms >= 0 && window.end_ms > window.start_ms
+          && asset.duration_seconds != null && window.end_ms <= Math.round(asset.duration_seconds * 1000)
+          ? { assetId: asset.id, start: window.start_ms / 1000, end: window.end_ms / 1000 }
+          : null;
         // Locating an existing capsule must not silently freeze a newer version.
+        setLocatedWindow(range);
         setLocatedAsset(asset);
         setAssets(current => current.map(item => item.id === asset.id ? asset : item));
         setSelectedId(asset.id); setSelectedSegmentId(segment?.id ?? "");
@@ -217,10 +227,10 @@ export function MaterialLibraryWorkspace({
         setUsageRoleDraft(segment?.usage_role ?? "unassigned");
         setCollectionDraft(segment?.collection_ids[0] ?? "");
         editAnchorRef.current = null; setEditAnchor(null);
-        setDetailError((target.expected_updated_at && target.expected_updated_at !== asset.updated_at) || (target.expected_segment_updated_at && target.expected_segment_updated_at !== segment?.updated_at)
+        setDetailError(outdated
           ? "已定位原对象；对象已更新，胶囊仍保留原版本，请明确重新选择后再编辑。" : "");
         const media = asset.media_type === "audio" ? sourceAudio.current : sourceVideo.current;
-        if (media && media.readyState >= HTMLMediaElement.HAVE_METADATA && currentAssetIdRef.current === asset.id) media.currentTime = target.scope === "segment" ? segment?.start_seconds ?? 0 : 0;
+        if (media && media.readyState >= HTMLMediaElement.HAVE_METADATA && currentAssetIdRef.current === asset.id) media.currentTime = range?.start ?? (target.scope === "segment" ? segment?.start_seconds ?? 0 : 0);
       } catch (cause) {
         if (active && request === locateRevision && selectionAtRequest === selectionRevision.current) setError(visibleError(cause, "无法定位这条素材引用，请检查权限或重新选择。"));
       }
@@ -407,6 +417,7 @@ export function MaterialLibraryWorkspace({
   function selectAsset(asset: MaterialAsset, explicit = true, segment?: MaterialSegment) {
     if (explicit && selectionBlocked) return;
     setLocatedAsset(null);
+    setLocatedWindow(null);
     resetVoiceNote();
     selectionRevision.current += 1;
     const first = segment ?? asset.segments[0];
@@ -467,13 +478,19 @@ export function MaterialLibraryWorkspace({
     });
   }
 
+  const fixedSourceRange = locatedWindow && selected?.id === locatedWindow.assetId ? locatedWindow : null;
+  const playbackRange = fixedSourceRange ?? (assistantSelection?.scope === "segment" && selectedSegment
+      ? { start: selectedSegment.start_seconds, end: selectedSegment.end_seconds }
+      : null);
+
   function seekSelectedSegment(media: HTMLMediaElement) {
     if (media !== sourceAudio.current && media !== sourceVideo.current) return;
-    media.currentTime = assistantSelection?.scope === "segment" ? selectedSegment?.start_seconds ?? 0 : 0;
+    media.currentTime = playbackRange?.start ?? 0;
   }
 
   function selectSegment(segment: MaterialSegment, explicit = true) {
     if (explicit && selectionBlocked) return;
+    setLocatedWindow(null);
     selectionRevision.current += 1;
     setSelectedSegmentId(segment.id);
     clearSegmentEditAnchor();
@@ -562,12 +579,14 @@ export function MaterialLibraryWorkspace({
   }, [viewActive, refreshLibrary]);
 
   function constrainSegmentPlayback(media: HTMLMediaElement) {
-    if (assistantSelection?.scope !== "segment" || !selectedSegment) return;
-    if (media.currentTime >= selectedSegment.end_seconds) media.pause();
+    if (!playbackRange || media.currentTime < playbackRange.end) return;
+    media.pause();
+    if (fixedSourceRange && media.currentTime > fixedSourceRange.end) media.currentTime = fixedSourceRange.end;
   }
   function startSegmentPlayback(media: HTMLMediaElement) {
-    if (assistantSelection?.scope !== "segment" || !selectedSegment) return;
-    if (media.currentTime < selectedSegment.start_seconds || media.currentTime >= selectedSegment.end_seconds) media.currentTime = selectedSegment.start_seconds;
+    if (playbackRange && (media.currentTime < playbackRange.start || media.currentTime >= playbackRange.end)) {
+      media.currentTime = playbackRange.start;
+    }
   }
 
   function selectMediaType(value: MediaTypeFilter) {
@@ -806,7 +825,7 @@ export function MaterialLibraryWorkspace({
 
   const inspector = selected ? (
     <div className={`library-inspector ${styles.inspector}`}>
-      <MaterialAssetPreview asset={selected} segment={selectedSegment} segmentScope={assistantSelection?.scope === "segment"} selectedSegmentId={assistantSelection?.scope === "segment" ? assistantSelection.segment_id : null} disabled={busy !== null || selectionBlocked} previewFailed={previewErrorId === selected.id} previewReadTick={previewReadTick} sourceAudio={sourceAudio} sourceVideo={sourceVideo} onPreviewError={() => setPreviewErrorId(selected.id)} onRetryPreview={() => { setPreviewErrorId(null); setPreviewReadTick(value => value + 1); }} seekSelectedSegment={seekSelectedSegment} constrainSegmentPlayback={constrainSegmentPlayback} startSegmentPlayback={startSegmentPlayback} onSelectAsset={() => selectAsset(selected)} onSelectSegment={selectSegment} onReferenceSegment={referenceSelection ? segment => appendMaterialReference(selected, segment) : undefined} />
+      <MaterialAssetPreview asset={selected} fixedSourceRange={fixedSourceRange} segment={selectedSegment} segmentScope={assistantSelection?.scope === "segment"} selectedSegmentId={assistantSelection?.scope === "segment" ? assistantSelection.segment_id : null} disabled={busy !== null || selectionBlocked} previewFailed={previewErrorId === selected.id} previewReadTick={previewReadTick} sourceAudio={sourceAudio} sourceVideo={sourceVideo} onPreviewError={() => setPreviewErrorId(selected.id)} onRetryPreview={() => { setPreviewErrorId(null); setPreviewReadTick(value => value + 1); }} seekSelectedSegment={seekSelectedSegment} constrainSegmentPlayback={constrainSegmentPlayback} startSegmentPlayback={startSegmentPlayback} onSelectAsset={() => selectAsset(selected)} onSelectSegment={selectSegment} onReferenceSegment={referenceSelection ? segment => appendMaterialReference(selected, segment) : undefined} />
       {selected.media_type === "video" ? <SourceTaskForm key={`${selected.workspace_id}:${selected.id}`} asset={selected} onCreated={receipt => router.push(`/tasks/${encodeURIComponent(receipt.task_id)}`)} /> : null}
       <details className={styles.detailSection}><summary>原文件与来源</summary><p>文件名：{selected.file_name}</p><p>原文件：{selected.path}</p>{selected.source_url ? <p>来源：<a href={selected.source_url} rel="noreferrer noopener" target="_blank">{selected.source_url}</a></p> : null}</details>
       {(selected.analysis_status === "blocked" || selected.analysis_status === "failed") ? (
