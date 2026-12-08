@@ -1260,6 +1260,9 @@ describe("CreationTaskWorkspace", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "第 1 段画面建议" }), {
       target: { value: "展示资料中的实际功能。" },
     });
+    expect(screen.getByRole("button", { name: "确认文案" })).toBeDisabled();
+    expect(screen.getByText("请先保存新选的资料引用，再确认文案。")).toBeInTheDocument();
+    expect(mocks.confirmScript).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "保存草稿" }));
     await waitFor(() => expect(mocks.saveScriptDraft).toHaveBeenCalledWith(task.id, expect.objectContaining({
       expected_updated_at: task.updated_at,
@@ -1363,13 +1366,19 @@ describe("CreationTaskWorkspace", () => {
     expect(screen.getByRole("textbox", { name: "第 1 段画面建议" })).toHaveValue("保存期间新画面");
     expect(screen.getByRole("checkbox", { name: "资料一" })).toBeChecked();
     expect(screen.getByRole("checkbox", { name: "资料二" })).toBeChecked();
+    expect(screen.getByRole("button", { name: "确认文案" })).toBeDisabled();
+    expect(screen.getByText("请先保存新选的资料引用，再确认文案。")).toBeInTheDocument();
 
-    mocks.saveScriptDraft.mockResolvedValueOnce({ ...draft, updated_at: "v3" });
+    mocks.saveScriptDraft.mockResolvedValueOnce({ ...draft, updated_at: "v3", sections: [{
+      ...draft.sections[0], content: "保存期间新正文", visual_prompt: "保存期间新画面",
+      evidence_reference_ids: ["source:one", "source:two"],
+    }] });
     fireEvent.click(screen.getByRole("button", { name: "保存草稿" }));
     await waitFor(() => expect(mocks.saveScriptDraft).toHaveBeenLastCalledWith(task.id, expect.objectContaining({
       expected_updated_at: "v2",
       sections: [expect.objectContaining({ content: "保存期间新正文", visual_prompt: "保存期间新画面", evidence_reference_ids: ["source:one", "source:two"] })],
     })));
+    await waitFor(() => expect(screen.getByRole("button", { name: "确认文案" })).toBeEnabled());
   });
 
   it("streams the real task action, keeps Space/Shift+Enter/IME Enter in the input, then restores focus", async () => {
