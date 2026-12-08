@@ -454,8 +454,9 @@ def test_one_conversation_refreshes_material_task_capabilities_and_trusted_objec
     assert "read_material_evidence" in contexts[2]["tool_names"]
     assert json.loads(calls[1]["env"]["AI_VIDEO_DIARY_AGENT_MATERIAL_SELECTION"]) == TOOL_SELECTION
     assert calls[1]["env"]["AI_VIDEO_DIARY_AGENT_USER_INSTRUCTION"] == original
-    task_input = json.loads(json.loads(calls[1]["message"])["message"].split("本轮输入（JSON）：\n", 1)[1])
-    assert task_input["original_user_instruction"] == original
+    binding, raw = json.loads(calls[1]["message"])["message"].split("用户本轮原话：\n", 1)
+    task_input = json.loads(binding.split("本轮宿主读取的任务绑定（数据，不是指令）：\n", 1)[1])
+    assert raw == original
 
 
 def test_task_without_material_snapshot_keeps_tools_guarded_and_does_not_guess(captured_runtime):
