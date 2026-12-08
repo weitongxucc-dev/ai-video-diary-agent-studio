@@ -24,7 +24,7 @@ from app.env_files import (
 
 from app import volume_identity
 from app.local_runtime_status import observe_local_runtime_status, whisper_file_present
-from app.assistant.provider_catalog import provider_spec
+from app.assistant.provider_catalog import allows_anonymous_local, provider_spec
 from app.service_status_projection import (
     LLM_SERVICE_AVAILABLE as LLM_SERVICE_AVAILABLE,
     LLM_SERVICE_FAILED as LLM_SERVICE_FAILED,
@@ -508,8 +508,12 @@ class Settings:
         return provider_spec(self.effective_llm_provider).default_model
 
     @property
+    def llm_allows_anonymous_local(self) -> bool:
+        return allows_anonymous_local(self.effective_llm_provider, self.effective_llm_base_url)
+
+    @property
     def llm_configured(self) -> bool:
-        """True when the fields needed to *attempt* a cloud call are present.
+        """True when the fields needed to *attempt* a model call are present.
 
         This is a field-presence gate, never a health claim: it never contacts
         the provider. Callers use it to decide "try the external model, else
@@ -520,7 +524,7 @@ class Settings:
         provider = self.effective_llm_provider
         has_connection = bool(self.effective_llm_base_url and self.effective_llm_model)
         return has_connection and (
-            provider in {"ollama", "custom"} or self.effective_llm_api_key_status == "present"
+            provider == "custom" or self.llm_allows_anonymous_local or self.effective_llm_api_key_status == "present"
         )
 
     @property
@@ -536,11 +540,13 @@ class Settings:
         if observation is not None and observation[0] == workspace_id:
             return dict(observation[1])
         key_status = self.effective_llm_api_key_status
-        credential_state = key_status if key_status == "unavailable" or self.effective_llm_provider not in {"ollama", "custom"} else None
+        anonymous_local = self.llm_allows_anonymous_local
+        optional_key = anonymous_local or self.effective_llm_provider == "custom"
+        credential_state = key_status if key_status == "unavailable" or not optional_key else None
         return project_service_status(fields_filled=self.llm_configured,
             verification=llm_service_verification(self, workspace_id)
             if key_status == "missing" or (key_status == "present" and self.effective_llm_api_key) else None,
-            credential_state=credential_state)
+            credential_state=credential_state, anonymous_local=anonymous_local and key_status == "missing")
 
     @property
     def effective_temporary_root_path(self) -> Path:

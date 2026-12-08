@@ -16,6 +16,7 @@ import { LipSyncQualitySelect, type LipSyncQuality } from "@/components/LipSyncQ
 import { getKnowledgeItem } from "@/lib/source-api";
 import { createCreationRequest } from "@/lib/creation-request-api";
 import { CreationRequestPanel } from "./CreationRequestPanel";
+import { TemplateSubtitlePreview } from "./TemplateSubtitlePreview";
 import ui from "./CreateProductionTaskForm.module.css";
 import { clearPreflightDraft, clearPreflightRepairTarget, loadPreflightDraft, matchesPreflightRepairTarget, PREFLIGHT_RESOURCE_PATHS, preflightReturnUrl, readPreflightDraftScope, sameDraftScope, sameDraftTemplate, savePreflightDraft, savePreflightRepairContext, type DraftScope, type PreflightDraftFields, type PreflightReplyOrigin, type PreflightKnowledgePin } from "@/lib/preflight-draft";
 
@@ -447,7 +448,7 @@ export function CreateProductionTaskForm({
   const isPending = pending !== null || created;
   return (
     <div className={`creation-plan-form ${ui.form}`}>
-      {template ? <section aria-label="所选模板"><strong>{template.name} · v{template.version}</strong><p>{template.settings.script_section_count ? `${template.settings.script_section_count} 段文案 · ` : ""}{template.settings.fit_mode === "fit" ? "完整显示画面" : "填满画面"} · 复用字幕样式</p><p>{template.settings.style_instruction || "未指定额外文案风格"}</p><button type="button" disabled={!draftReady || isPending} onClick={() => void saveDraft("/templates")}>重新选择模板</button></section> : null}
+      {template ? <section aria-label="所选模板"><strong>{template.name} · v{template.version}</strong><p>{template.settings.script_section_count ? `${template.settings.script_section_count} 段文案 · ` : ""}{template.settings.fit_mode === "fit" ? "完整显示画面" : "填满画面"} · 复用字幕样式</p><p>{template.settings.style_instruction || "未指定额外文案风格"}</p><TemplateSubtitlePreview settings={template.settings} /><button type="button" disabled={!draftReady || isPending} onClick={() => void saveDraft("/templates")}>重新选择模板</button></section> : null}
       {knowledgePin ? <section aria-label="所选知识资料"><strong>{knowledgeName ?? "所选知识资料"} · 固定版本 {knowledgePin.version}</strong><p>本次制作方案将核验并引用这个固定版本；修改制作目标不会更换资料版本。</p>{knowledgeError ? <p role="alert">{knowledgeError}</p> : null}<button type="button" disabled={isPending} onClick={() => { setKnowledgePin(null); invalidatePreview(); }}>取消本次资料引用</button><button type="button" disabled={!draftReady || isPending} onClick={() => void saveDraft("/knowledge")}>查看资料或重新选择</button></section> : null}
       {replyOrigin ? <p role="status">已选择一条首页完成回复作为文案来源。这里仍需确认制作方案和选题；页面只保存会话与轮次定位，服务端会重新读取回复正文。</p> : null}
       <p className={ui.draftNotice} role="status">{draftSaved ? "草稿已保存，可在当前浏览会话刷新或重新打开。" : restored ? (pending === "preview" ? "已恢复本次输入，正在重新检查当前资格。" : preview ? "已恢复本次输入并取得新预检结果。" : "已恢复本次输入，请重新检查当前资格。") : "已保存的草稿仅保留在本次浏览会话。"}</p>

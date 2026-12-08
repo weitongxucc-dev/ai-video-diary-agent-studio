@@ -6,8 +6,10 @@ import {tmpdir} from "node:os";
 import {dirname, join} from "node:path";
 import {execFileSync, spawn} from "node:child_process";
 import {once} from "node:events";
+import {createServer} from "node:http";
 import {pathToFileURL, fileURLToPath} from "node:url";
 import {openCreationSession} from "../session.mjs";
+import {modelAttempts} from "../model-attempts.mjs";
 import {createToolCallScope} from "../../agent_tools/diary/registration.ts";
 import {createBusinessRequest, BusinessResultUnknown, needsEditDirection} from "../../agent_tools/diary/transport.ts";
 import {registerPreviewJobReader} from "../../agent_tools/diary/preview-job-reader.ts";
@@ -77,6 +79,85 @@ test('native Anthropic Messages models use the SDK native protocol without netwo
     current.session.dispose();
     current = undefined;
   } finally { current?.session.dispose(); await rm(options.cwd, {recursive:true, force:true}); }
+});
+
+test('Pi sends no Authorization header for anonymous loopback and keeps a configured key', async t => {
+  const options = await fixture();
+  const flag = 'AI_VIDEO_DIARY_LLM_ANONYMOUS_LOCAL';
+  const original = process.env[flag];
+  t.after(async () => {
+    if (original === undefined) delete process.env[flag];
+    else process.env[flag] = original;
+    await rm(options.cwd, {recursive:true, force:true});
+  });
+  const requests = [];
+  const accept = { id:'fixture-reply', model:'synthetic', choices:[{ index:0, delta:{ role:'assistant', content:'已连接' }, finish_reason:'stop' }] };
+  for (const {anonymous, requiresAuth} of [
+    {anonymous:true, requiresAuth:false}, {anonymous:true, requiresAuth:true}, {anonymous:false, requiresAuth:true},
+  ]) {
+    process.env[flag] = anonymous ? '1' : '';
+    const current = await openCreationSession({...options, modelProvider:'lmstudio', tools:[], instrumentRuntime(runtime) {
+      const stream = runtime.streamSimple.bind(runtime);
+      runtime.streamSimple = (model, context, streamOptions) => stream(model, context, {...streamOptions, fetch: async (input, init) => {
+        const header = new Request(input, init).headers.get('authorization');
+        requests.push(header);
+        return requiresAuth && header !== 'Bearer synthetic-unused'
+          ? Response.json({error:{message:'authentication_error'}}, {status:401})
+          : new Response(`data: ${JSON.stringify(accept)}\n\ndata: [DONE]\n\n`, {headers:{'content-type':'text/event-stream'}});
+      }});
+    }});
+    try {
+      await current.session.prompt('本机连接测试。', {source:'rpc'});
+      const reply = current.session.messages.at(-1);
+      if (anonymous && requiresAuth) {
+        assert.equal(reply.stopReason, 'error');
+        assert.match(reply.errorMessage, /401/);
+      } else {
+        assert.equal(reply.stopReason, 'stop');
+        assert.equal(reply.content[0].text, '已连接');
+      }
+    } finally {
+      current.session.dispose();
+    }
+  }
+  assert.deepEqual(requests, [null, null, 'Bearer synthetic-unused']);
+});
+
+test('anonymous Pi requests stop at a loopback server redirect', async t => {
+  const options = await fixture();
+  const flag = 'AI_VIDEO_DIARY_LLM_ANONYMOUS_LOCAL';
+  const original = process.env[flag];
+  process.env[flag] = '1';
+  t.after(async () => {
+    if (original === undefined) delete process.env[flag];
+    else process.env[flag] = original;
+    await rm(options.cwd, {recursive:true, force:true});
+  });
+  async function listen(handler) {
+    const server = createServer(handler);
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(() => server.close());
+    return `http://127.0.0.1:${server.address().port}`;
+  }
+  let firstCalls = 0;
+  let redirectedCalls = 0;
+  const other = await listen((_request, response) => { redirectedCalls++; response.writeHead(401).end(); });
+  const first = await listen((_request, response) => { firstCalls++; response.writeHead(307, {location:`${other}/receive`}).end(); });
+  await writeFile(join(options.cwd, 'models.json'), JSON.stringify({providers:{'ai-video-diary':{
+    baseUrl:`${first}/v1`, api:'openai-completions', apiKey:'synthetic-unused', models:[{id:'synthetic'}],
+  }}}));
+  const attempts = modelAttempts('redirect-check', 'lmstudio');
+  const current = await openCreationSession({...options, modelProvider:'lmstudio', tools:[], instrumentRuntime:attempts.instrument});
+  try {
+    await current.session.prompt('只检查本机连接。', {source:'rpc'});
+    assert.equal(current.session.messages.at(-1).stopReason, 'error');
+    assert.equal(attempts.rows.length, 1);
+    assert.equal(firstCalls, 1);
+    assert.equal(redirectedCalls, 0);
+  } finally {
+    current.session.dispose();
+  }
 });
 
 test('a long-window model uses actual Pi threshold compaction before its full window',async()=>{

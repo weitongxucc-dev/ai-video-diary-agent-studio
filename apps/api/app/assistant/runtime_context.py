@@ -1,10 +1,12 @@
 from __future__ import annotations
-from app.assistant.runtime_checks import sdk_module
 
 import json
 import os
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
+
+from app.assistant.provider_catalog import allows_anonymous_local
+from app.assistant.runtime_checks import sdk_module
 
 def prepare_runtime(*, root: Path, pi_executable: str, base_url: str, model: str, key: str, provider: str,
     environment, workspace_id: str, session_key: str | None, task_id: str, caller_user_id: str | None,
@@ -24,6 +26,7 @@ def prepare_runtime(*, root: Path, pi_executable: str, base_url: str, model: str
         model_definition["samplingParams"] = {"reasoning_split": True}
     runtime_provider = "anthropic" if provider == "anthropic" else "ai-video-diary"
     runtime_api = "anthropic-messages" if provider == "anthropic" else "openai-completions"
+    anonymous_local = not key and allows_anonymous_local(provider, base_url)
     (runtime_root / "models.json").write_text(json.dumps({
         "providers": {runtime_provider: {
             "baseUrl": base_url,
@@ -38,7 +41,10 @@ def prepare_runtime(*, root: Path, pi_executable: str, base_url: str, model: str
         "PI_CODING_AGENT_DIR": str(runtime_root),
         "PI_OFFLINE": "1",
         "PATH": str(Path(pi_executable).parent) + os.pathsep + environment.get("PATH", ""),
-        "AI_VIDEO_DIARY_LLM_KEY": key,
+        # Pi's OpenAI adapter requires a nonempty internal value. The session
+        # removes its generated Authorization header for anonymous loopback.
+        "AI_VIDEO_DIARY_LLM_KEY": "local-no-auth" if anonymous_local else key,
+        "AI_VIDEO_DIARY_LLM_ANONYMOUS_LOCAL": "1" if anonymous_local else "",
         "AI_VIDEO_DIARY_AGENT_API_BASE": f"http://127.0.0.1:{int(environment.get('API_PORT', '8000'))}",
         "AI_VIDEO_DIARY_AGENT_TASK_ID": task_id,
         "AI_VIDEO_DIARY_AGENT_STAGE": stage,

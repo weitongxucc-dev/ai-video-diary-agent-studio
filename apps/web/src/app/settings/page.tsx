@@ -124,7 +124,7 @@ const LLM_SERVICE_VIEWS: Record<
   unverified: {
     label: "已配置·待验证",
     detail:
-      "地址、模型和密钥都填了，但还没有真的连过一次服务；这把密钥能不能被认，要等下一次真实对话或写稿才知道。",
+      "已填写连接所需的设置，但还没有真的连过一次服务。发起一次对话或写稿后，这里会显示实际调用结果。",
     nextStep:
       "下一步：保存后发起一次对话或写稿，再回到这一页查看最近实际调用结果。",
     tone: "unverified",
@@ -416,7 +416,7 @@ const SETTINGS_CATEGORIES: Array<{
   { id: "creators", label: "我的空间", description: "身份、工作区与成员" },
   { id: "appearance", label: "外观与操作", description: "主题和界面偏好" },
   { id: "model", label: "AI 服务", description: "对话服务与连接状态" },
-  { id: "production", label: "创作默认", description: "新任务的语言、时长与品牌" },
+  { id: "production", label: "制作设置", description: "成片时长、品牌与字幕备注" },
   { id: "voices", label: "人物与声音", description: "默认人物、声音与授权" },
   { id: "paths", label: "素材与存储", description: "素材库和导出位置" },
   { id: "asr", label: "听写与设备", description: "转写方式和本机能力" },
@@ -459,7 +459,7 @@ export default async function SettingsPage({
       case "model":
         return { status: llmServiceView(settingItems).label, impact: "影响聊天、选题和写稿；保存配置不会替代一次真实调用。", actionHref: "/health", actionLabel: "查看运行情况" };
       case "production":
-        return { status: profile ? "已设置" : "尚未设置", impact: "作为新创作的默认值，单个任务可以临时调整。", actionHref: "/production", actionLabel: "查看创作任务" };
+        return { status: profile ? "已设置" : "尚未设置", impact: "成片时长可在单个任务调整。要采用品牌样式或字幕模板，请在新作品中选择视频模板。", actionHref: "/templates?mode=manage", actionLabel: "查看视频模板" };
       case "voices":
         return { status: profile?.voice_name ? "已选择默认声音" : "尚未选择默认声音", impact: "影响新任务的配音；授权和模型不可用时不会静默替换。", actionHref: "/profiles?mode=manage&view=voices", actionLabel: "管理人物与声音" };
       case "paths":
@@ -606,14 +606,14 @@ export default async function SettingsPage({
                 <div>
                   <h2>文案与成片</h2>
                   <p>
-                    作为新任务的制作范围，单个任务可另行调整。
+                    设置常用的成片时长，记录品牌和字幕偏好。
                   </p>
                 </div>
               </div>
               <FormErrorBanner
                 action={updateProductionProfileAction}
                 className="settings-form settings-product-form"
-                emptyMessage="请检查生产默认值"
+                emptyMessage="请检查制作设置"
                 hidden={activeCategory !== "production"}
               >
                 <div className="settings-grid">
@@ -668,7 +668,7 @@ export default async function SettingsPage({
                       maxLength={80}
                       placeholder="例如：公司产品介绍风格"
                     />
-                    <small className="settings-field-helper">记录常用样式的名称；保存备注不会自动改变画面。</small>
+                    <small className="settings-field-helper">备注供参考。要应用画面样式，请在新作品中选择视频模板。</small>
                   </label>
                   <label className="settings-field">
                     <span>字幕偏好备注（可选）</span>
@@ -678,7 +678,7 @@ export default async function SettingsPage({
                       maxLength={240}
                       placeholder="例如：白字黑边，重点词用黄色"
                     />
-                    <small className="settings-field-helper">记录希望的字幕样式；目前不会自动应用到成片字幕，请在任务中调整字幕。</small>
+                    <small className="settings-field-helper">备注供参考。字幕样式可在作品中调整，也可随视频模板采用。</small>
                   </label>
                 </div>
                 <input
@@ -743,7 +743,7 @@ export default async function SettingsPage({
                 ) : null}
                 <div className="settings-actions">
                   <button className={buttonClassName({ variant: "default" })} type="submit">
-                    保存生产默认值
+                    保存制作设置
                   </button>
                   <span>后续可在单个内容中临时覆盖时长。</span>
                 </div>
@@ -769,11 +769,9 @@ export default async function SettingsPage({
                 const advancedNames = new Set(
                   section.id === "paths"
                     ? ["understanding_runtime_python_path", "native_ocr_worker_path"]
-                    : section.id === "asr"
-                      ? ["local_whisper_cli_path", "local_whisper_python_path", "local_whisper_model_path", "tencentcloud_asr_region", "tencentcloud_asr_engine_model_type"]
-                      : section.id === "sources"
-                        ? ["product_hunt_token", "hermes_radar_path"]
-                        : [],
+                    : section.id === "sources"
+                      ? ["product_hunt_token", "hermes_radar_path"]
+                      : [],
                 );
                 const primaryFields = sectionFields.filter((field) => !advancedNames.has(field.name));
                 const advancedFields = sectionFields.filter((field) => advancedNames.has(field.name));

@@ -1,0 +1,45 @@
+.preview {
+  margin: var(--space-2) 0;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.frame {
+  container-type: inline-size;
+  display: grid;
+  grid-template-rows: 13% minmax(0, 1fr) 13%;
+  place-items: center;
+  box-sizing: border-box;
+  overflow: hidden;
+  width: 100%;
+  border-radius: 6px;
+  background: linear-gradient(155deg, #59657a, #242a33);
+}
+
+.frame[data-position="top"] .caption {
+  align-self: start;
+}
+
+.frame[data-position="bottom"] .caption {
+  align-self: end;
+}
+
+.caption {
+  grid-row: 2;
+  max-width: 84%;
+  padding: 0.15em 0.45em;
+  border-radius: 0.35em;
+  font-weight: 400;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  paint-order: stroke fill;
+  text-align: center;
+}
+
+.caption strong {
+  font-weight: inherit;
+}
+
+.preview figcaption {
+  margin-top: var(--space-1);
+}

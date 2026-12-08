@@ -36,7 +36,7 @@ def _configured_model(settings: Settings) -> tuple[str, str, str]:
         raise _fail(FAILURE_RUNTIME_MISSING, explanation="对话须选择外部文字模型，请先在设置里选 MiniMax 或 DeepSeek。",
                     repair_action="在设置页连接 MiniMax，或主动选择 DeepSeek；不会自动切换服务。")
     key = settings.effective_llm_api_key or ""
-    if spec.auth == "api_key" and not key:
+    if not key and (spec.auth == "api_key" or (spec.id in {"ollama", "lmstudio"} and not settings.llm_allows_anonymous_local)):
         raise _fail(FAILURE_RUNTIME_MISSING, explanation="外部文字模型的 API Key 还没填，所以这一轮对话没有开始。",
                     repair_action="在设置页填写当前所选服务的 API Key 并保存后重试。")
     return settings.effective_llm_base_url, model, key

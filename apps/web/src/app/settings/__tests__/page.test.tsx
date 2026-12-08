@@ -33,6 +33,7 @@ vi.mock("@/components/DirectoryPickerButton", () => ({ DirectoryPickerButton: ({
 vi.mock("@/components/ModelInstallPanel", () => ({ ModelInstallPanel: () => null }));
 
 import SettingsPage from "@/app/settings/page";
+import { chooseSelectValue } from "@/components/__tests__/select-interaction";
 
 /**
  * The backend shape under test is exactly what the real service returns:
@@ -251,6 +252,39 @@ it("routes SQLite, executable and model paths to file pickers while retaining di
   }
 });
 
+it("only shows and submits fields for the selected speech provider and local engine", async () => {
+  api.getRuntimeSettings.mockResolvedValue(runtimeWithServiceState("已填写，未验证"));
+  render(await SettingsPage({ searchParams: Promise.resolve({ section: "asr" }) }));
+  const provider = screen.getByRole("combobox", { name: "转写方式" });
+  const form = provider.closest("form")!;
+  const submitted = () => new FormData(form);
+  const advanced = screen.queryByText("高级诊断与连接细节", { exact: true });
+  if (advanced) fireEvent.click(advanced);
+
+  expect(screen.getByLabelText("Python 程序文件")).toBeVisible();
+  expect(screen.getByLabelText("whisper.cpp 程序")).not.toBeVisible();
+  expect(screen.getByLabelText("腾讯云区域")).not.toBeVisible();
+  expect(submitted().has("tencentcloud_asr_region")).toBe(false);
+  fireEvent.change(screen.getByLabelText("Python 程序文件"), { target: { value: "/fixture/python" } });
+
+  await chooseSelectValue(screen.getByRole("combobox", { name: "本地运行方式" }), "whisper_cpp");
+  expect(screen.getByLabelText("whisper.cpp 程序")).toBeVisible();
+  expect(screen.getByLabelText("听写模型文件")).toHaveAttribute("placeholder", expect.stringContaining(".bin"));
+  expect(submitted().has("local_whisper_python_path")).toBe(false);
+
+  await chooseSelectValue(provider, "tencentcloud");
+  expect(screen.getByLabelText("腾讯云区域")).toBeVisible();
+  expect(screen.getByLabelText("腾讯云引擎")).toBeVisible();
+  expect(screen.getByText(/听写时会把音频发送到腾讯云/)).toBeVisible();
+  expect(submitted().has("local_whisper_cli_path")).toBe(false);
+  expect(submitted().has("local_whisper_model_path")).toBe(false);
+
+  await chooseSelectValue(provider, "local_whisper");
+  await chooseSelectValue(screen.getByRole("combobox", { name: "本地运行方式" }), "openai_whisper");
+  expect(screen.getByLabelText("Python 程序文件")).toHaveValue("/fixture/python");
+  expect(screen.getByLabelText("听写模型文件")).toHaveAttribute("placeholder", expect.stringContaining(".pt"));
+});
+
 it("keeps first-use sending and credential explanations while folding repeated status diagnostics", async () => {
   api.getRuntimeSettings.mockResolvedValue(runtimeWithServiceState("已填写，未验证"));
   await renderSettings();
@@ -287,7 +321,7 @@ it("exposes every settings destination directly and keeps public legal links in 
  render(await SettingsPage({searchParams:Promise.resolve({section:"about"})}));
  const nav=screen.getByRole("navigation",{name:"设置分类"});
  expect(within(nav).getAllByRole("link")).toHaveLength(10);
- for(const label of ["我的空间","外观与操作","AI 服务","创作默认","人物与声音","素材与存储","听写与设备","信息源","高级诊断","隐私、帮助与关于"])expect(within(nav).getByRole("link",{name:label})).toBeInTheDocument();
+ for(const label of ["我的空间","外观与操作","AI 服务","制作设置","人物与声音","素材与存储","听写与设备","信息源","高级诊断","隐私、帮助与关于"])expect(within(nav).getByRole("link",{name:label})).toBeInTheDocument();
  expect(screen.queryByText("对话用量与诊断")).not.toBeInTheDocument();
  expect(screen.getByRole("link",{name:"隐私政策"})).toHaveAttribute("href","/privacy");expect(screen.getByRole("link",{name:"使用条款"})).toHaveAttribute("href","/terms");expect(screen.getByRole("button",{name:"打开使用帮助"})).toBeInTheDocument();
 });
@@ -307,7 +341,8 @@ it.each(["model", "production", "voices", "asr"] as const)("keeps creation deep 
  render(await SettingsPage({searchParams:Promise.resolve({section})}));
  const nav=screen.getByRole("navigation",{name:"设置分类"});
  expect(within(nav).getByRole("link",{current:"page"})).toHaveAttribute("href",`/settings?section=${section}`);
- expect(within(nav).getByRole("link",{name:{model:"AI 服务",production:"创作默认",voices:"人物与声音",asr:"听写与设备"}[section]!})).toHaveAttribute("href",`/settings?section=${section}`);
+ expect(within(nav).getByRole("link",{name:{model:"AI 服务",production:"制作设置",voices:"人物与声音",asr:"听写与设备"}[section]!})).toHaveAttribute("href",`/settings?section=${section}`);
+ if (section === "production") expect(screen.getByRole("link", { name: "查看视频模板" })).toHaveAttribute("href", "/templates?mode=manage");
 });
 
 it("places conversation diagnostics behind a closed advanced-settings disclosure", async () => {

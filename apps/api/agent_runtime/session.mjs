@@ -88,6 +88,15 @@ ${nativeEnabled?'原生工具通过当前任务宿主执行。先读 open_task_w
     model = {...model,contextWindow:configured.contextWindow ?? known.contextWindow,
       reasoning:configured.reasoning ?? known.reasoning};
   }
+  if (process.env.AI_VIDEO_DIARY_LLM_ANONYMOUS_LOCAL === "1") {
+    model = { ...model, headers: { ...model.headers, Authorization: null } };
+    const stream = modelRuntime.streamSimple.bind(modelRuntime);
+    modelRuntime.streamSimple = (requestModel, context, options = {}) => {
+      const transport = options.fetch ?? globalThis.fetch;
+      return stream(requestModel, context, { ...options, fetch: (request, init) =>
+        transport(request, { ...init, redirect: "error" }) });
+    };
+  }
   configureContextCompaction(settingsManager, model);
   const previous = sdk.SessionManager.findById(cwd, sessionId, sessionDir);
   const sessionManager = previous

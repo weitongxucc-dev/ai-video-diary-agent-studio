@@ -51,11 +51,18 @@ describe("TemplateLibraryWorkspace", () => {
     expect(screen.getByText("未保存调色，使用新素材原色")).toBeInTheDocument();
   });
   it("selects immutable versions and routes with identity instead of copied goals", async () => {
-    renderWorkspace(<TemplateLibraryWorkspace offline={false} templates={[template, { ...template, version: 2 }]} />);
+    const first = { ...template, settings: { ...template.settings, subtitle_style: {font_family:"PingFang SC", font_size:40, position:"bottom", emphasis_color:"#FFD54F"} } };
+    const second = { ...first, version: 2, settings: { ...first.settings, subtitle_style: { ...first.settings.subtitle_style, font_size:58, position:"top", emphasis_color:"#33CC66" } } };
+    renderWorkspace(<TemplateLibraryWorkspace offline={false} templates={[first, second]} />);
+    const caption = () => within(screen.getByRole("figure", { name: "字幕样式预览" }));
     expect(await screen.findByRole("link", { name: /用这个做/ })).toHaveAttribute("href", "/production?new=1&template_id=template_1&template_version=2");
+    expect(caption().getByText(/58 px · 顶部/)).toBeVisible();
+    expect(caption().getByText("示例字幕")).toHaveStyle({color:"rgb(51, 204, 102)"});
     fireEvent.click(screen.getByRole("button", { name: /版本记录/ }));
     fireEvent.click(screen.getByRole("button", { name: /视频日记 · 第1版/ }));
     expect(await screen.findByRole("link", { name: /用这个做/ })).toHaveAttribute("href", "/production?new=1&template_id=template_1&template_version=1");
+    expect(caption().getByText(/40 px · 底部/)).toBeVisible();
+    expect(caption().getByText("示例字幕")).toHaveStyle({color:"rgb(255, 213, 79)"});
     expect(screen.getByRole("link", { name: "查看原片" })).toHaveAttribute("href", "/tasks/task_1");
   });
   it("keeps reference cuts and sound intervals scoped to the fixed composition version", async () => {

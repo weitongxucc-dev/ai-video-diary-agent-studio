@@ -4,6 +4,8 @@
 """
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from app import config as config_module
@@ -98,6 +100,23 @@ def test_projection_reads_only_the_requested_workspace_observation(tmp_path):
     assert settings.llm_service_status("workspace-a")["state"] == LLM_SERVICE_AVAILABLE
     assert settings.llm_service_status("workspace-b")["state"] == LLM_SERVICE_UNVERIFIED
     assert settings.llm_service_status()["state"] == LLM_SERVICE_UNVERIFIED
+
+
+def test_loopback_lmstudio_tracks_actual_calls_without_a_key(tmp_path):
+    settings = _settings(tmp_path, llm_provider="lmstudio", llm_model="loaded-model")
+    waiting = replace(settings, llm_api_key_observation="unknown")
+    assert waiting.llm_service_state == LLM_SERVICE_UNVERIFIED
+
+    record_llm_service_verification(settings, ok=True, cause="verified")
+    assert settings.llm_service_state == LLM_SERVICE_AVAILABLE
+    assert waiting.llm_service_state == LLM_SERVICE_UNVERIFIED
+
+    record_llm_service_verification(settings, ok=False, cause="key_rejected")
+    result = settings.llm_service_status()
+    assert result["state"] == LLM_SERVICE_FAILED
+    assert "拒绝了免密连接" in result["detail"]
+    assert replace(settings, llm_api_key=FILLED_KEY).llm_service_state == LLM_SERVICE_UNVERIFIED
+    assert replace(settings, llm_api_key_observation="unavailable").llm_service_state == "unavailable"
 
 
 # ── 四档各自的判定 ────────────────────────────────────────────────────────
