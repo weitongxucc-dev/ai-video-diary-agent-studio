@@ -57,6 +57,8 @@ export function createMcpServer(configPath) {
     asset_id:objectId},true,(api,p)=>command(api,['material','inspect',p.asset_id]));
   register('execution_status','读取原作品制作作业；没有产物不表示制作成功。',{
     task_id:objectId},true,(api,p)=>command(api,['execution','status',p.task_id]));
+  register('execution_request','按原请求 UUID 读取制作受理回执，不重新提交。',{
+    task_id:objectId,request_id:requestId},true,(api,p)=>command(api,['execution','request',p.task_id,p.request_id]));
   register('execution_preview','读取真实制作预检及阻断，不启动制作。',{
     task_id:objectId},true,(api,p)=>command(api,['execution','preview',p.task_id]));
   register('job_inspect','按原作业ID读取结果，不切换到最新作业。',{

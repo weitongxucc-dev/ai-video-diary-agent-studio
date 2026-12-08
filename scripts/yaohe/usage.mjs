@@ -22,8 +22,9 @@ export const HELP = `曜核 CLI — Node >=22，普通业务 API 消费者
   edit preview TASK --file edit.json --request-id UUID
   edit apply TASK PROPOSAL --request-id UUID
   execution preview|status TASK
-  execution start TASK --file execution.json
-  execution resume TASK
+  execution start TASK --file execution.json [--request-id UUID]
+  execution resume TASK [--request-id UUID]
+  execution request TASK UUID
   execution wait TASK JOB [--timeout-seconds 30]
   output download TASK --file PATH
   run trace TURN [--task TASK]

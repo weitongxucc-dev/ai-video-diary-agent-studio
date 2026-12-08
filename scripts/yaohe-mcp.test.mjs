@@ -82,6 +82,20 @@ test('MCP failed conversation submit returns original locator and query never re
   assert.equal(f.calls[0].body.expected_draft_version,2);
 });
 
+test('MCP reads the accepted execution by original UUID with no submission',async t=>{
+  const digest='a'.repeat(64);
+  const locator=`/api/creation-tasks/task_a/execution/requests/${uuid}`;
+  const f=await fixture(t,()=>({data:{
+    request_id:uuid,task_id:'task_a',action:'start',inputs:{script_id:'script_a',input_digest:digest},
+    input_digest:digest,device_queue_active:true,job:{id:'job_a',task_id:'task_a',kind:'creation_task_execution',input_digest:digest,status:'queued'},
+  }}));
+  const response=await f.call('execution_request',{task_id:'task_a',request_id:uuid});
+  assert.equal(response.structuredContent.job_id,'job_a');
+  assert.equal(response.structuredContent.request_id,uuid);
+  assert.equal(response.structuredContent.submitted,false);
+  assert.deepEqual(f.calls.map(call=>[call.method,call.path]),[['GET',locator]]);
+});
+
 test('MCP uses the shared original cut query and cancels only its explicit job',async t=>{
   const path = '/api/creation-tasks/task_a/media-jobs', locator = `${path}?request_id=${uuid}`;
   const job = {job_id:'cut_job',status:'queued',operation:'ffmpeg_execution',result_kind:'media_output',

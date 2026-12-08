@@ -276,7 +276,9 @@ test('execution preview stays read-only and explicit start relays the confirmed 
   const result=await f.cli('execution','start',TASK,'--file',file);
   assert.equal(result.code,3);assert.equal(result.json.state,'pending');assert.equal(result.json.job_id,'execution_original');
   const writes=f.calls.filter(call=>call.method==='POST');
-  assert.deepEqual(writes.map(call=>[call.url,call.body]),[[executionLocator+'/start',executionInput]]);
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].url,`${executionLocator}/start?request_id=${result.json.request_id}`);
+  assert.deepEqual(writes[0].body,executionInput);
   assert.ok(!f.calls.some(call=>call.url.includes('/assistant/edit-requests/')));
 });
 
@@ -317,30 +319,67 @@ test('execution start reports a reused valid existing job without claiming a new
   assert.equal(f.calls.filter(call=>call.method==='POST').length,1);
 });
 
-for(const command of ['start','resume']) {
-  test(`unknown execution ${command} reads the original job once but remains unknown and never rePOSTs`,async t=>{
-    let posted=false;
+for (const action of ['start','resume']) {
+  test(`lost execution ${action} recovers only its original receipt without repeating POST`,async t=>{
+    const requestId='12345678-1234-4234-9234-123456789abc';
+    const path=`${executionLocator}/requests/${requestId}`;
+    const inputs=action==='start'
+      ? {script_id:executionInput.script_id,input_digest:executionInput.input_digest}
+      : {job_id:'execution_original',input_digest:executionInput.input_digest};
+    let accepted=false;
     const f=await fixture(t,(call,res)=>{
-      if(call.method==='POST') {posted=true;res.destroy();return;}
-      return send(res,200,executionStatus(posted?'succeeded':'failed','execution_original',posted));
+      if(call.method==='POST') {
+        const submitted=new URL(call.url,'http://localhost');
+        assert.equal(submitted.pathname,`${executionLocator}/${action}`);
+        assert.equal(submitted.searchParams.get('request_id'),requestId);
+        if (action==='resume') assert.equal(submitted.searchParams.get('expected_job_id'),inputs.job_id);
+        accepted=true;
+        res.destroy();
+        return;
+      }
+      if(call.url===path && accepted) return send(res,200,{...executionStatus('queued'),
+        request_id:requestId,action,inputs,input_digest:inputs.input_digest,device_queue_active:true});
+      return send(res,200,executionStatus('failed'));
     });
     const file=join(f.directory,'execution.json');await writeFile(file,JSON.stringify(executionInput));
-    const result=await f.cli('execution',command,TASK,...(command==='start'?['--file',file]:[]));
-    assert.equal(result.code,4);assert.equal(result.json.state,'unknown');assert.equal(result.json.job_id,'execution_original');
-    assert.equal(result.json.query_state,'original_input_observed');assert.equal(result.json.observed_execution.job.status,'succeeded');
-    assert.deepEqual(f.calls.map(call=>[call.method,call.url]),[['GET',executionLocator],['POST',executionLocator+'/'+command],['GET',executionLocator]]);
+    const result=await f.cli('execution',action,TASK,'--request-id',requestId,...(action==='start'?['--file',file]:[]));
+    assert.equal(result.code,3);
+    assert.equal(result.json.recovered,true);
+    assert.equal(result.json.job_id,'execution_original');
+    assert.deepEqual(f.calls.map(call=>call.method),['GET','POST','GET']);
+    assert.equal(f.calls.at(-1).url,path);
   });
 }
 
-test('unknown execution resume does not promote a different latest job into the original request result',async t=>{
-  let posted=false;
+test('an accepted execution with a known pre-queue rejection reports the original failed job',async t=>{
+  const requestId='22345678-1234-4234-9234-123456789abc';
+  const data=executionStatus('failed');
   const f=await fixture(t,(call,res)=>{
-    if(call.method==='POST') {posted=true;return send(res,500,{detail:'lost result'});}
-    return send(res,200,executionStatus(posted?'succeeded':'failed',posted?'execution_foreign':'execution_original',posted));
+    assert.equal(call.method,'GET');
+    assert.equal(call.url,`${executionLocator}/requests/${requestId}`);
+    return send(res,200,{...data,job:{...data.job,failure_reason:'device admission rejected'},
+      request_id:requestId,action:'start',inputs:{script_id:executionInput.script_id,input_digest:data.job.input_digest},
+      input_digest:data.job.input_digest,device_queue_active:false});
+  });
+  const result=await f.cli('execution','request',TASK,requestId);
+  assert.equal(result.code,1);
+  assert.equal(result.json.accepted,true);
+  assert.equal(result.json.submitted,false);
+  assert.equal(result.json.device_queue_active,false);
+  assert.equal(result.json.data.job.failure_reason,'device admission rejected');
+});
+
+test('unknown execution resume never uses a same-input job without its original receipt',async t=>{
+  const f=await fixture(t,(call,res)=>{
+    if(call.method==='POST') {res.destroy();return;}
+    if(call.url.includes('/requests/')) return send(res,404,{detail:'no receipt'});
+    return send(res,200,executionStatus('succeeded','execution_original',true));
   });
   const result=await f.cli('execution','resume',TASK);
-  assert.equal(result.code,4);assert.equal(result.json.query_state,'different_job');assert.equal(result.json.job_id,'execution_original');
-  assert.ok(!Object.hasOwn(result.json,'observed_execution'));assert.equal(f.calls.filter(call=>call.method==='POST').length,1);
+  assert.equal(result.code,4);
+  assert.equal(result.json.job_id,'execution_original');
+  assert.equal(f.calls.at(-1).url,`${executionLocator}/requests/${result.json.request_id}`);
+  assert.deepEqual(f.calls.map(call=>call.method),['GET','POST','GET']);
 });
 
 test('execution resume returning a different job is unknown even when its digest matches',async t=>{

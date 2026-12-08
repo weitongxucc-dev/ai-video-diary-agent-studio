@@ -8,9 +8,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from app.creation.contracts import JobRun
+from app.creation.contracts import CreationTask, JobRun
 from app.creation.execution_control import CreationExecutionControl, ExecutionControlRejected
 from app.creation_execution import ExecutionStartRequest
+from app.creation.execution_submission_receipts import (
+    ExecutionRequestReplay, ExecutionSubmission,
+)
 from app.device_accounts import DeviceAccountError
 from app.device_scheduler import RecoveryBlocked
 from app.job_progress import summarize_job_progress
@@ -25,7 +28,7 @@ def build_creation_execution_router(
     *,
     control_for: Callable[[], CreationExecutionControl],
     workspace_for: Callable[[Request], str],
-    readable_task: Callable[[Request, str], object],
+    readable_task: Callable[[Request, str], CreationTask],
     task_for: Callable[[str, str], object],
     request_actor: Callable[[Request, str], object | None],
     require_actor: Callable[[Request, str], object],
@@ -152,13 +155,69 @@ def build_creation_execution_router(
             total_count=len(items),
         )
 
+    def external_submission(request, task_id, request_id, action, inputs):
+        workspace_id = workspace_for(request)
+        task = readable_task(request, task_id)
+        actor = require_actor(request, workspace_id)
+        if task.owner_user_id != (actor.user_id or actor.member_id):
+            raise HTTPException(status_code=404, detail="原制作请求不存在")
+        return ExecutionSubmission(request_id, actor, task_id, action, inputs, task.current_timeline_version_id)
+
+    def external_receipt(submission, *, check_inputs=False):
+        try:
+            repository = control_for().repository
+            with repository.execution_inputs.creation_execution_read() as connection:
+                return submission.find(repository, connection=connection, check_inputs=check_inputs)
+        except KeyError as exc:
+            raise HTTPException(status_code=409, detail="原制作回执的作业不可核验") from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    def submit_external(submission, operation):
+        receipt = external_receipt(submission, check_inputs=True)
+        if receipt is not None:
+            return receipt
+        try:
+            operation(runtime_for_execution())
+        except (ExecutionRequestReplay, ExecutionControlRejected) as exc:
+            receipt = external_receipt(submission, check_inputs=True)
+            if receipt is not None:
+                return receipt
+            if isinstance(exc, ExecutionControlRejected):
+                raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+            raise HTTPException(status_code=409, detail="原制作提交待核对") from exc
+        receipt = external_receipt(submission, check_inputs=True)
+        if receipt is None:
+            raise HTTPException(status_code=503, detail="制作提交结果未知，请查询原请求")
+        return receipt
+
+    @router.get("/api/creation-tasks/{task_id}/execution/requests/{request_id}")
+    def get_creation_execution_request(task_id: str, request_id: UUID, request: Request) -> dict[str, object]:
+        receipt = external_receipt(external_submission(request, task_id, request_id, "", {}))
+        if receipt is None:
+            raise HTTPException(status_code=404, detail="原制作请求不存在")
+        return receipt
+
     @router.post("/api/creation-tasks/{task_id}/execution/start", status_code=202)
     def start_creation_execution(task_id: str, request: Request, payload: ExecutionStartRequest,
-                                 assistant_turn_id: UUID | None = None) -> dict[str, object]:
+                                 assistant_turn_id: UUID | None = None, request_id: UUID | None = None,
+                                 expected_timeline_version_id: str | None = None) -> dict[str, object]:
         workspace_id = workspace_for(request)
         require_task_open(request,workspace_id,task_id)
         if not payload.requirements_confirmed:
             raise HTTPException(status_code=409, detail="请先确认实际文案与本次制作要求")
+        if request_id is not None:
+            if assistant_turn_id is not None:
+                raise HTTPException(status_code=422, detail="外部制作请求不能绑定助手回合")
+            submission = external_submission(request, task_id, request_id, "start",
+                                             {"script_id": payload.script_id, "input_digest": payload.input_digest,
+                                              **({"timeline_version_id": expected_timeline_version_id or None}
+                                                 if expected_timeline_version_id is not None else {})})
+            return submit_external(submission, lambda runtime: control_for().start(
+                workspace_id, task_id, payload.script_id, payload.input_digest, submission.actor, runtime,
+                verify_media=False, submission=submission))
         source, replay = assistant_source(task_id, request, assistant_turn_id, "start", payload.input_digest)
         if replay is not None:
             return replay
@@ -171,10 +230,22 @@ def build_creation_execution_router(
         return bind_assistant_result(task_id, request, str(assistant_turn_id), result, source=source) if source else result
 
     @router.post("/api/creation-tasks/{task_id}/execution/resume", status_code=202)
-    def resume_creation_execution(task_id: str, request: Request, assistant_turn_id: UUID | None = None) -> dict[str, object]:
+    def resume_creation_execution(task_id: str, request: Request, assistant_turn_id: UUID | None = None,
+                                  request_id: UUID | None = None, expected_job_id: str | None = None,
+                                  expected_input_digest: str | None = None,
+                                  expected_timeline_version_id: str | None = None) -> dict[str, object]:
         workspace_id = workspace_for(request)
         require_task_open(request,workspace_id,task_id)
         task_for(workspace_id, task_id)
+        if request_id is not None:
+            if assistant_turn_id is not None or not expected_job_id or not expected_input_digest:
+                raise HTTPException(status_code=422, detail="继续原制作需要作业与输入摘要，不能绑定助手回合")
+            submission = external_submission(request, task_id, request_id, "resume",
+                                             {"job_id": expected_job_id, "input_digest": expected_input_digest,
+                                              **({"timeline_version_id": expected_timeline_version_id or None}
+                                                 if expected_timeline_version_id is not None else {})})
+            return submit_external(submission, lambda runtime: control_for().resume(
+                workspace_id, task_id, submission.actor, runtime, verify_media=False, submission=submission))
         source, replay = assistant_source(task_id, request, assistant_turn_id, "resume", None)
         if replay is not None:
             return replay

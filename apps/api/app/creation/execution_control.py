@@ -411,20 +411,21 @@ class CreationExecutionControl:
                 result['output_version'] = output_version
         return result
 
-    def start(self, workspace_id, task_id, script_id, digest, actor, runtime, *, verify_media: bool, write_guard=None, execution_source=None):
+    def start(self, workspace_id, task_id, script_id, digest, actor, runtime, *, verify_media: bool, write_guard=None, execution_source=None, submission=None):
         try:
             latest = self.execution.latest(workspace_id, task_id)
             if latest is not None and latest.input_digest == digest:
                 self._refresh_interactive_authorization(workspace_id, task_id, actor, runtime, write_guard)
                 self.execution.validate_input_snapshot(workspace_id, task_id, script_id, digest)
                 return self.resume(workspace_id, task_id, actor, runtime, verify_media=verify_media,
-                    write_guard=write_guard, execution_source=execution_source)
+                    write_guard=write_guard, execution_source=execution_source, submission=submission)
             owner = runtime.registrations["creation_job"].owner
             if owner.task_authorizations is not None:
                 task = self.execution.validate_input_snapshot(workspace_id, task_id, script_id, digest).task
                 owner.task_authorizations.ensure(task, actor, interactive=write_guard is None)
             job = self.execution.start(workspace_id, task_id, script_id, digest,
-                                           actor=actor,write_guard=write_guard,execution_source=execution_source)
+                                           actor=actor,write_guard=write_guard,execution_source=execution_source,
+                                           **({"bind_submission": self._submission_binding(submission)} if submission is not None else {}))
             submit_creation_stage(self.execution, runtime.scheduler, job, actor)
         except KeyError as exc:
             raise ExecutionControlRejected(status_code=404, detail="创作任务或确认对象不存在") from exc
@@ -436,6 +437,11 @@ class CreationExecutionControl:
         result = self.status(workspace_id, task_id, verify_media=verify_media)
         return result
 
+    def _submission_binding(self, submission):
+        if submission is None:
+            return None
+        return lambda job, conn: submission.bind(self.repository, job, conn)
+
     def _refresh_interactive_authorization(self, workspace_id, task_id, actor, runtime, write_guard):
         # A resumed local session may outlive its task grant. Revalidate the
         # original identity/scope before planning reads; automation keeps its guard.
@@ -444,10 +450,20 @@ class CreationExecutionControl:
             task = self.repository.task_records.get_creation_task(workspace_id, task_id)
             authorizations.ensure(task, actor, interactive=True)
 
-    def resume(self, workspace_id, task_id, actor, runtime, *, verify_media: bool, write_guard=None, execution_source=None):
+    def resume(self, workspace_id, task_id, actor, runtime, *, verify_media: bool, write_guard=None, execution_source=None, submission=None):
         try:
             self._refresh_interactive_authorization(workspace_id, task_id, actor, runtime, write_guard)
             latest = self.execution.latest(workspace_id, task_id)
+            bind_submission = self._submission_binding(submission)
+            if submission is not None and submission.action == "resume":
+                if latest is None or (latest.id, latest.input_digest) != (
+                        submission.inputs["job_id"], submission.inputs["input_digest"]):
+                    raise ValueError("原制作作业或输入已变化，请重新读取")
+            def resume_guard(conn):
+                if write_guard is not None:
+                    write_guard(conn)
+                bind_submission(latest, conn)
+            existing_guard = resume_guard if submission is not None and latest is not None else write_guard
             owner = runtime.registrations['creation_job'].owner
             if latest is not None and latest.status == 'succeeded' and self.render_valid(
                     workspace_id, task_id, verify_media=False):
@@ -456,8 +472,8 @@ class CreationExecutionControl:
                     raise PermissionError('不能读取其他身份的原完成作业')
                 with self.repository._connect() as conn:
                     conn.execute('BEGIN IMMEDIATE')
-                    if write_guard is not None:
-                        write_guard(conn)
+                    if existing_guard is not None:
+                        existing_guard(conn)
                     current = self.repository.job_records.get_job_run(workspace_id, latest.id, connection=conn)
                     task = self.repository.task_records.get_creation_task(workspace_id, task_id, connection=conn)
                     if (current != latest or task.owner_user_id != (actor.user_id or actor.member_id)
@@ -473,21 +489,21 @@ class CreationExecutionControl:
                     task = self.repository.task_records.get_creation_task(workspace_id, task_id, connection=conn)
                     published = published_render_request(self.repository, conn, latest, task)
                 if published:
-                    runtime.scheduler.retry_existing(published, actor, reason="failed", write_guard=write_guard)
+                    runtime.scheduler.retry_existing(published, actor, reason="failed", write_guard=existing_guard)
                     if execution_source is not None:
                         self.repository.creation_execution_jobs.bind_creation_execution_source(
                             self.repository.job_records.get_job_run(workspace_id, latest.id), execution_source, write_guard=write_guard)
                     runtime.wake()
                     return self.status(workspace_id, task_id, verify_media=verify_media)
             retried = continue_failed_presenter_render(self.execution, self.render_stage, latest, actor,
-                runtime.scheduler, write_guard=write_guard)
+                runtime.scheduler, write_guard=existing_guard)
             if retried is not None:
                 if execution_source is not None:
                     self.repository.creation_execution_jobs.bind_creation_execution_source(
                         self.repository.job_records.get_job_run(workspace_id, latest.id), execution_source, write_guard=write_guard)
                 runtime.wake()
                 return self.status(workspace_id, task_id, verify_media=verify_media)
-            if latest is not None and self.execution.rerender_current(latest,actor,runtime.scheduler,write_guard=write_guard):
+            if latest is not None and self.execution.rerender_current(latest,actor,runtime.scheduler,write_guard=existing_guard):
                 job = self.repository.job_records.get_job_run(workspace_id,latest.id)
                 if execution_source is not None:
                     self.repository.creation_execution_jobs.bind_creation_execution_source(job,execution_source,write_guard=write_guard)
@@ -496,7 +512,7 @@ class CreationExecutionControl:
                 return self.status(workspace_id, task_id, verify_media=verify_media)
             delivery = owner.audio_delivery
             recovered = (delivery.adoption_recovery.continue_adoption(runtime.scheduler, latest, actor,
-                owner=owner, write_guard=write_guard) if latest is not None and delivery is not None else None)
+                owner=owner, write_guard=existing_guard) if latest is not None and delivery is not None else None)
             if recovered is not None:
                 if execution_source is not None:
                     self.repository.creation_execution_jobs.bind_creation_execution_source(
@@ -504,14 +520,16 @@ class CreationExecutionControl:
                 runtime.wake()
                 return self.status(workspace_id, task_id, verify_media=verify_media)
             if recovered is None:
-                migrated = (migrate_creation_narration_request(self.repository, runtime.scheduler, latest, actor, write_guard=write_guard)
+                migrated = (migrate_creation_narration_request(self.repository, runtime.scheduler, latest, actor, write_guard=existing_guard)
                     if latest is not None else None)
-                resumed = (resume_original_narration(self.repository, runtime.scheduler, latest, actor, write_guard=write_guard,
+                resumed = (resume_original_narration(self.repository, runtime.scheduler, latest, actor, write_guard=existing_guard,
                     executor=runtime.registrations['creation_job'].executor)
                     if latest is not None and migrated is None else False)
                 job = (self.repository.job_records.get_job_run(workspace_id, latest.id) if migrated is not None or resumed else
                     self.execution.retry(workspace_id, task_id, member_id=actor.member_id,write_guard=write_guard,execution_source=execution_source,
-                        admission_recheck=lambda rejection:runtime.registrations['creation_job'].owner.admission_basis_changed(rejection)))
+                        admission_recheck=lambda rejection:runtime.registrations['creation_job'].owner.admission_basis_changed(rejection),
+                        **({"bind_submission": bind_submission, "expected_job_id": latest.id if latest else None}
+                           if submission is not None else {})))
             if execution_source is not None:
                 self.repository.creation_execution_jobs.bind_creation_execution_source(job,execution_source,write_guard=write_guard)
             submit_creation_stage(self.execution, runtime.scheduler, job, actor)
