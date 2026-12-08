@@ -2308,7 +2308,13 @@ EXACT_MONTAGE_REQUIRED_FIELDS = {
     "ChangeClipSpeed": {"playback_rate"}, "ReorderClip": {"position"},
     "SetClipLock": {"locked"}, "ConfirmClip": set(),
 }
-EXACT_EDIT_ENVELOPE_FIELDS = {"assistant_turn_id", "request_id", "expected_timeline_version_id", "expected_timeline_sequence"}
+EXACT_EDIT_ENVELOPE_FIELDS = {"assistant_turn_id", "request_id", "expected_timeline_version_id", "expected_timeline_sequence", "knowledge_page"}
+
+
+class SelectedKnowledgePage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reference_index: int = Field(ge=1, le=32, strict=True)
+    locator: str = Field(min_length=1, max_length=120)
 
 
 class StoryboardRegenerationRequest(BaseModel):
@@ -2322,6 +2328,7 @@ class StoryboardRegenerationRequest(BaseModel):
 
 
 class CreationTaskExactEditRequest(BaseModel):
+    knowledge_page: SelectedKnowledgePage | None = None
     video_track_edit: VideoTrackEdit | None = None
     range_edit: TimelineRangeEdit | None = None
     audio_edit: AudioTimelineEditRequest | None = None

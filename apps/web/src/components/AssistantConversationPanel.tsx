@@ -590,6 +590,7 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
   ].filter(Boolean).join("\n");
   const receipt = <>
     {windowInputMismatch ? <p role="alert">窗口回执与本轮任务或输入不符，未更新本轮结果。</p> : null}
+    {taskResult?.reference_edit_outcome === "no_candidate" ? <p role="status">本轮未生成可确认的修改候选。</p> : null}
     {resultSummary && !completedAudioReply && !(unknownRequest && recoveryToolId !== undefined) ? <TurnResult
       summary={showResultSummary ? resultSummary : null} reading={reading} readingKey={`${turn.id}:result`}
       showDetails={(otherResultNeedsAttention || readinessBlocked && !readinessAlreadyVisible) && recoveryToolId === undefined}>

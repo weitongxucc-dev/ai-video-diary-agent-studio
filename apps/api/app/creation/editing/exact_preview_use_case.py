@@ -49,11 +49,11 @@ class ExactEditResult:
     changed: bool = False
 
 
-def clip_page_evidence(origin, actor, sources):
+def clip_page_evidence(origin, actor, sources, page=None):
     from app.assistant.section_revision_evidence import selected_knowledge_pages
     from app.creation.section_revision_evidence import fixed_page
 
-    pages = selected_knowledge_pages(origin.get('context') or {})
+    pages = selected_knowledge_pages(origin.get('context') or {}, page)
     if pages and sources is None:
         raise ValueError('固定资料读面尚未就绪。')
     return [fixed_page(sources, actor.workspace_id, actor.user_id or actor.member_id, page)
@@ -125,7 +125,7 @@ def validate_edit_origin(conversations, source, actor, *, connection=None, sourc
             raise ValueError('原编辑目标已被新要求替代')
     operation = (source.get('action') or {}).get('operation_type')
     if 'knowledge_evidence' in source or operation in FIXED_PAGE_EDIT_OPERATIONS:
-        if clip_page_evidence(origin, actor, sources) != source.get('knowledge_evidence', []):
+        if clip_page_evidence(origin, actor, sources, source.get('knowledge_page')) != source.get('knowledge_evidence', []):
             raise ValueError('编辑候选绑定的资料页缺失或已变化，请重新预览。')
     if (origin.get('input_id')!=source.get('input_id') or origin.get('input_turn_id')!=source.get('input_turn_id')
             or origin['conversation_id']!=source.get('conversation_id') or origin['raw_command']!=source.get('raw_command')):
@@ -307,10 +307,22 @@ class ExactPreviewUseCase:
                 raise EditPreviewRejected(status_code=409, detail='助手轮次的目标版本已失效')
             source.update(assistant_turn_id=str(payload.assistant_turn_id), conversation_id=origin['conversation_id'], raw_command=origin['raw_command'],
                           **{key: origin[key] for key in ('input_id', 'input_turn_id') if key in origin})
+        page = payload.knowledge_page.model_dump() if payload.knowledge_page else None
+        if page:
+            if (origin is None or payload.operation_type != 'EditGraphicOverlay'
+                    or payload.overlay_action != 'add' or getattr(payload.graphic_overlay, 'kind', None) != 'text'):
+                raise EditPreviewRejected(422, '资料页须绑定原助手输入和新增的镜头文字。')
+            references = (origin.get('context', {}).get('target_snapshot') or {}).get('selected_references', [])
+            shots = [item for item in references if item['kind'] == 'shot']
+            if (len(shots) != 1 or payload.graphic_overlay.start_seconds * 1000 < shots[0]['start_ms']
+                    or payload.graphic_overlay.end_seconds * 1000 > shots[0]['end_ms']):
+                raise EditPreviewRejected(422, '屏幕文字的范围须完全在所选镜头内。')
         if origin and payload.operation_type in FIXED_PAGE_EDIT_OPERATIONS:
-            evidence = clip_page_evidence(origin, actor, self.sources)
+            evidence = clip_page_evidence(origin, actor, self.sources, page)
             if evidence:
                 source['knowledge_evidence'] = evidence
+            if page:
+                source['knowledge_page'] = page
         if origin and origin.get('context', {}).get('protect_manual_timeline_draft'):
             source['protect_manual_timeline_draft'] = True
         if not payload.assistant_turn_id:

@@ -166,6 +166,7 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
     answer = PublicReasoningFilter().feed(result["answer"], final=True).strip()
     output = json.dumps(result, ensure_ascii=False)
     preview = None
+    referenced_preview_id = None
     media_job = None
     submitted_media_jobs = set()
     observation_readbacks = {}
@@ -283,7 +284,7 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
             elif action == "submit" and details.get("kind") in {"storyboard_regeneration_unknown", "storyboard_regeneration_rejected"}:
                 storyboard_result = {key: details[key] for key in ("kind", "request_id", "query_url", "failure")}
                 storyboard_result.update(action=action, tool_call_id=event.get("toolCallId"), **source)
-        if event.get("type") == "tool_execution_end" and event.get("toolName") in {"apply_typed_edit", "preview_typed_edit", "read_typed_edit_request", "preview_media_script", "preview_media_script_tool", "read_media_script_request", "observe_task_output", "read_task_observation_request"}:
+        if event.get("type") == "tool_execution_end" and event.get("toolName") in {"apply_typed_edit", "preview_typed_edit", "preview_referenced_text_overlay", "read_typed_edit_request", "preview_media_script", "preview_media_script_tool", "read_media_script_request", "observe_task_output", "read_task_observation_request"}:
             status_details = (event.get("result") or {}).get("details") or {}
             if status_details.get("kind") == "edit_request_status":
                 edit_request_status = status_details
@@ -313,7 +314,7 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
             elif event.get("isError") is False and details.get("incomplete_calls") is False and details.get("business_receipts"):
                 unresolved_syntax_error = False
         if event.get("type") == "tool_execution_end" and event.get("toolName") in {
-            "preview_typed_edit", "read_task_media_job", "read_typed_edit_request", "preview_media_script", "preview_media_script_tool", "read_media_script_request", "observe_task_output", "read_task_observation_request", "preview_creation_plan", "prepare_creation_window", "preview_script_draft",
+            "preview_typed_edit", "preview_referenced_text_overlay", "read_task_media_job", "read_typed_edit_request", "preview_media_script", "preview_media_script_tool", "read_media_script_request", "observe_task_output", "read_task_observation_request", "preview_creation_plan", "prepare_creation_window", "preview_script_draft",
             "preview_edit_selection", "discard_edit_proposal", "undo_last_edit", "redo_last_edit",
             "generate_creation_task_topics", "adopt_creation_task_topic", "read_creation_execution", *action_tools,
             "read_selected_material", "update_selected_material_tags",
@@ -396,7 +397,7 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
                     script_result = details.get("preview")
             if not event.get("isError"):
                 details = (event.get("result") or {}).get("details") or {}
-                if event.get("toolName") in {"preview_typed_edit", "read_task_media_job", "read_typed_edit_request", "preview_media_script", "preview_media_script_tool", "read_media_script_request", "observe_task_output", "read_task_observation_request"}:
+                if event.get("toolName") in {"preview_typed_edit", "preview_referenced_text_overlay", "read_task_media_job", "read_typed_edit_request", "preview_media_script", "preview_media_script_tool", "read_media_script_request", "observe_task_output", "read_task_observation_request"}:
                     kind = "edit_preview"
                 if kind == "edit_preview" and details.get("kind") == "task_media_job":
                     candidate = details['media_job']
@@ -413,7 +414,7 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
                     if recovered_observation:
                         edit_request_status = None
                     if recovered_observation or event.get('toolName') in {
-                            'preview_typed_edit', 'preview_media_script', 'preview_media_script_tool', 'observe_task_output'}:
+                            'preview_typed_edit', 'preview_referenced_text_overlay', 'preview_media_script', 'preview_media_script_tool', 'observe_task_output'}:
                         submitted_media_jobs.add(job_id)
                         media_job = candidate
                     elif not submitted_media_jobs or job_id == (media_job or {}).get('job_id'):
@@ -422,6 +423,8 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
                         media_job = candidate
                 if details.get("kind") == kind:
                     preview = details.get("preview")
+                    if event.get("toolName") == "preview_referenced_text_overlay" and isinstance(preview, dict):
+                        referenced_preview_id = (preview.get("proposal") or {}).get("id")
                     if kind == "topic_generation":
                         preview = {"kind": "topic_generation", "topics": details.get("topics")}
     def current_observation_review(job, task_id=None):
@@ -634,6 +637,8 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
         if proposal["invalidated_refs"]:
             lines.append("确认后已有结果将失效，请核对预览卡中的“需要重做”列表。")
         lines.append("请在工作台确认后应用本提案；确认修改不等于完整成片已生成，成片以实际输出结果为准。")
+        if referenced_preview_id and proposal.get("id") == referenced_preview_id and answer:
+            lines.extend(["", "资料判断（助手说明）", answer])
         answer = "\n".join(lines)
     if kind == "edit_preview" and material_write_result is not None:
         tags = "、".join(material_write_result["user_tags"]) or "暂无"

@@ -48,6 +48,7 @@ ASSISTANT_BUSINESS_TOOLS = {
 }
 
 _PI_TOOL_LABELS = {
+    "preview_referenced_text_overlay": "预览有出处的镜头文字",
     "import_audio_resource": "导入固定资源音频",
     "read_audio_resource_request": "回查资源音频原请求",
     "read_audio_resource_history": "回查资源采用与撤销来源",

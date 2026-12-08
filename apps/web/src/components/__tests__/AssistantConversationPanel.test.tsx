@@ -117,6 +117,18 @@ function state(overrides: Record<string, unknown> = {}) {
   } as never;
 }
 
+it("shows a completed referenced turn without claiming the promised candidate exists", () => {
+  const saved = conversation("task");
+  saved.turns = [{ ...saved.turns[0], assistant_text: "候选已生成。", events: [],
+    result: { kind: "task_turn", edit_preview: false, reference_edit_outcome: "no_candidate" } }];
+  render(<AssistantConversationPanel state={state({ conversation: saved })} input="" onInput={vi.fn()}
+    onSend={vi.fn()} onOpenEditProposal={vi.fn()} busy={false} configured scopeLabel="当前任务" />);
+
+  expect(screen.getByText("候选已生成。")).toBeVisible();
+  expect(screen.getByText("本轮未生成可确认的修改候选。")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "查看修改方案" })).not.toBeInTheDocument();
+});
+
 it("shows a real business continuation without fabricating a user message or empty edit action", () => {
   const saved = conversation("task");
   saved.turns = [{...saved.turns[0], user_message: "", assistant_text: "已读取实际输出。", status: "failed",

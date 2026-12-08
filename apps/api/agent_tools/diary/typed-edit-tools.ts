@@ -182,66 +182,94 @@ export function createTypedEditTools({request, taskId, selectedTaskVersion, isTa
       },
     });
   }
-  function registerPreview(pi: ToolRegistrar) {
+  function registerPreview(pi: ToolRegistrar, reference?: {
+    shot: {start_ms: number; end_ms: number};
+    readPage: (index: number, locator: string) => boolean;
+  }) {
     if (getDeclaredCapabilities()) {
       const parameters = typedEditSchema(getDeclaredCapabilities());
+      const execute = async (_id: string, params: Record<string, unknown>, knowledge_page?: {reference_index: number; locator: string}) => {
+        if (!isTaskRead() || !selectedTaskVersion) throw new Error("请先读取本轮可信任务与版本");
+        if (hasCreationAction() || hasEditControlWrite()) throw new Error("本轮已有执行或历史控制动作");
+        if (typedPreviewBlocked) throw new Error("本轮预览尚待核验结果；不重复未知操作");
+        if (Object.keys(params).some(key => isHostEditField(key) || !Object.hasOwn(parameters.properties, key)))
+          throw new Error("模型参数包含未知字段或可信宿主字段，未提交预览");
+        const capability = getEditCapabilities()?.operations.find((item: any) => item.operation_type === params.operation_type);
+        if (!capability || !capability.available) throw new Error(capability?.reason || "当前 API 未声明该类型化预览可执行");
+        const instruction = readActionSource().userInstruction;
+        const turn = readActionSource().turnId;
+        if (!instruction || !turn) throw new Error("本轮原句或身份未绑定，未提交预览");
+        if (typeof _id !== "string" || !_id) throw new Error("本轮可信工具调用身份缺失，未提交预览");
+        const input = JSON.stringify({...params, ...(knowledge_page ? {knowledge_page} : {})}, (_key, value) => value && typeof value === "object" && !Array.isArray(value)
+          ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value);
+        if (typedInputs.has(input)) throw new Error("本轮已提交相同预览，不重复请求");
+        typedInputs.add(input); typedPreviewBlocked = true; markPreview();
+        const requestId = typedRequestId(turn, _id);
+        const queryUrl = `/api/creation-tasks/${encodeURIComponent(taskId!)}/assistant/edit-requests/${requestId}?phase=preview`;
+        let preview: any;
+        try {
+          const route = `/api/creation-tasks/${encodeURIComponent(taskId!)}/edits/exact/preview`;
+          const result = await request(knowledge_page ? `${route}?draft=true` : route, {
+            method: "POST", body: JSON.stringify({...params, ...(knowledge_page ? {knowledge_page} : {}), assistant_turn_id: turn, request_id: requestId,
+              expected_timeline_version_id: selectedTaskVersion.timeline_version_id,
+              expected_timeline_sequence: selectedTaskVersion.timeline_sequence}),
+          });
+          preview = {...result, request_id: requestId, request_query_url: queryUrl};
+        } catch (error) {
+          const knownRejection = error instanceof BusinessRequestError && error.httpStatus < 500;
+          // Only the API's parameter validation rejection permits another
+          // distinct candidate. Auth/version denial and lost receipts stay closed.
+          const parameterRejected = error instanceof BusinessRequestError && error.httpStatus === 422;
+          if (parameterRejected) typedPreviewBlocked = false;
+          const details = {kind: "edit_request_status", task_id: taskId, request_id: requestId, query_url: queryUrl,
+            phase: "preview", assistant_turn_id: turn, tool_call_id: _id,
+            status: error instanceof RequestNotSubmitted ? "not_submitted" : knownRejection ? "rejected" : "result_unknown",
+            base_version_id: selectedTaskVersion.timeline_version_id, base_sequence: selectedTaskVersion.timeline_sequence,
+            failure_reason: boundedText(error instanceof Error ? error.message : String(error), 500),
+            correction_allowed: parameterRejected,
+            instruction: parameterRejected ? "参数已明确拒绝，没有生成修改；可在原授权和版本内纠正参数准备另一候选，不重发相同输入；按实际成本与进展有限探索，无进展则停止。"
+              : "原请求身份已保留；先回读实际结果，不自动重POST或换绑最新版本。"};
+          return {isError: true, content: [{type: "text", text: JSON.stringify(details)}], details};
+        }
+        let details: any;
+        if (preview.job_id && preview.result_kind === "edit_preview") {
+          details = {kind: "task_media_job", media_job: preview};
+        } else {
+          if (!preview.proposal?.id) throw new Error("预览未返回可核验提案；结果未知，不重放");
+          typedPreviewBlocked = false;
+          details = {kind: "edit_preview", preview};
+        }
+        return {content: [{type: "text", text: JSON.stringify(details)}], details};
+      };
       pi.registerTool({
         name: "preview_typed_edit", label: "预览类型化修改",
         description: "使用 API 真实 schema 提交类型化编辑；任务、用户原句、身份和基础版本由宿主绑定。音频EditAudioTimeline的audio_edit指定真实target_id；update修改片段、track修改音轨、add添加、split分割、duplicate复制、delete删除，values按action schema；画面AdjustVisualEffects指定真实clip_ids和非空effects patch。先读当前对象，降低6dB须用当前gain_db计算新绝对值，只传指定字段，遗漏保留、重置显式提交；淡入淡出音频用毫秒，画面用秒。duck_under_voice只音乐轨；gain_points从editor_gain_points读取，局部毫秒坐标，完整替换所选片段点列表；锁定对象先单独解锁。solo持久化与独立音频变速未开放。不绕过人像/资源许可。只生成提案/实际预览，不应用或宣称成片。按当前授权、实际成本与进展有限探索；同输入、未知结果或授权/版本拒绝不重放，无进展不盲循环。",
         parameters,
-        execute: async (_id: string, params: Record<string, unknown>) => {
-          if (!isTaskRead() || !selectedTaskVersion) throw new Error("请先读取本轮可信任务与版本");
-          if (hasCreationAction() || hasEditControlWrite()) throw new Error("本轮已有执行或历史控制动作");
-          if (typedPreviewBlocked) throw new Error("本轮预览尚待核验结果；不重复未知操作");
-          if (Object.keys(params).some(key => isHostEditField(key) || !Object.hasOwn(parameters.properties, key)))
-            throw new Error("模型参数包含未知字段或可信宿主字段，未提交预览");
-          const capability = getEditCapabilities()?.operations.find((item: any) => item.operation_type === params.operation_type);
-          if (!capability || !capability.available) throw new Error(capability?.reason || "当前 API 未声明该类型化预览可执行");
-          const instruction = readActionSource().userInstruction;
-          const turn = readActionSource().turnId;
-          if (!instruction || !turn) throw new Error("本轮原句或身份未绑定，未提交预览");
-          if (typeof _id !== "string" || !_id) throw new Error("本轮可信工具调用身份缺失，未提交预览");
-          const input = JSON.stringify(params, (_key, value) => value && typeof value === "object" && !Array.isArray(value)
-            ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value);
-          if (typedInputs.has(input)) throw new Error("本轮已提交相同预览，不重复请求");
-          typedInputs.add(input); typedPreviewBlocked = true; markPreview();
-          const requestId = typedRequestId(turn, _id);
-          const queryUrl = `/api/creation-tasks/${encodeURIComponent(taskId!)}/assistant/edit-requests/${requestId}?phase=preview`;
-          let preview: any;
-          try {
-            const result = await request(`/api/creation-tasks/${encodeURIComponent(taskId!)}/edits/exact/preview`, {
-              method: "POST", body: JSON.stringify({...params, assistant_turn_id: turn, request_id: requestId,
-                expected_timeline_version_id: selectedTaskVersion.timeline_version_id,
-                expected_timeline_sequence: selectedTaskVersion.timeline_sequence}),
-            });
-            preview = {...result, request_id: requestId, request_query_url: queryUrl};
-          } catch (error) {
-            const knownRejection = error instanceof BusinessRequestError && error.httpStatus < 500;
-            // Only the API's parameter validation rejection permits another
-            // distinct candidate. Auth/version denial and lost receipts stay closed.
-            const parameterRejected = error instanceof BusinessRequestError && error.httpStatus === 422;
-            if (parameterRejected) typedPreviewBlocked = false;
-            const details = {kind: "edit_request_status", task_id: taskId, request_id: requestId, query_url: queryUrl,
-              phase: "preview", assistant_turn_id: turn, tool_call_id: _id,
-              status: error instanceof RequestNotSubmitted ? "not_submitted" : knownRejection ? "rejected" : "result_unknown",
-              base_version_id: selectedTaskVersion.timeline_version_id, base_sequence: selectedTaskVersion.timeline_sequence,
-              failure_reason: boundedText(error instanceof Error ? error.message : String(error), 500),
-              correction_allowed: parameterRejected,
-              instruction: parameterRejected ? "参数已明确拒绝，没有生成修改；可在原授权和版本内纠正参数准备另一候选，不重发相同输入；按实际成本与进展有限探索，无进展则停止。"
-                : "原请求身份已保留；先回读实际结果，不自动重POST或换绑最新版本。"};
-            return {isError: true, content: [{type: "text", text: JSON.stringify(details)}], details};
-          }
-          let details: any;
-          if (preview.job_id && preview.result_kind === "edit_preview") {
-            details = {kind: "task_media_job", media_job: preview};
-          } else {
-            if (!preview.proposal?.id) throw new Error("预览未返回可核验提案；结果未知，不重放");
-            typedPreviewBlocked = false;
-            details = {kind: "edit_preview", preview};
-          }
-          return {content: [{type: "text", text: JSON.stringify(details)}], details};
-        },
+        execute: (id: string, params: Record<string, unknown>) => execute(id, params),
       });
+      if (reference && getDeclaredCapabilities()?.supported_operations.includes("EditGraphicOverlay")) {
+        pi.registerTool({
+          name: "preview_referenced_text_overlay", label: "预览有出处的镜头文字",
+          exposure: "model-only",
+          description: "仅在用户要求按已引用资料为所选镜头添加屏幕文字时调用。先读取引用，再从返回的真实页定位中选支持这句文字的页。只生成待确认候选，不保存或渲染成片。",
+          parameters: {type:"object", properties:{
+            text:{type:"string",minLength:1,maxLength:200},
+            start_seconds:{type:"number",description:"文字开始的时间线秒数，须在所选镜头内"},
+            end_seconds:{type:"number",description:"文字结束的时间线秒数，须在所选镜头内"},
+            reference_index:{type:"integer",minimum:1,maximum:32},
+            locator:{type:"string",minLength:1,description:"读取结果中支持文字的确切页定位"},
+          },required:["text","start_seconds","end_seconds","reference_index","locator"],additionalProperties:false},
+          execute: (_id: string, {text,start_seconds,end_seconds,reference_index,locator}: {
+            text: string; start_seconds: number; end_seconds: number; reference_index: number; locator: string;
+          }) => {
+            if (!reference.readPage(reference_index, locator)) throw new Error("须先回读本轮固定引用，引用已读到的页。");
+            if (start_seconds * 1000 < reference.shot.start_ms || end_seconds * 1000 > reference.shot.end_ms)
+              throw new Error("屏幕文字的范围须完全在所选镜头内。");
+            return execute(_id, {operation_type:"EditGraphicOverlay",overlay_action:"add",
+              graphic_overlay:{kind:"text",text,start_seconds,end_seconds}}, {reference_index,locator});
+          },
+        });
+      }
     }
   }
   function onPreviewJobObserved(media_job: any) {
