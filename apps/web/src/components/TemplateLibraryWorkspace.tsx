@@ -16,6 +16,7 @@ import own from "./TemplateLibraryWorkspace.module.css";
 import {VisualTemplatePreview} from "./VisualTemplatePreview";
 import {VisualTemplateLibraryEditor} from './VisualTemplateEditor';
 import { CompositionTimingSummary } from "./CompositionTimingSummary";
+import { TemplateSubtitlePreview } from "./TemplateSubtitlePreview";
 
 type TemplateView = "mine" | "built-in" | "versions";
 const views = [
@@ -169,6 +170,7 @@ export function TemplateLibraryWorkspace({ offline, templates, catalog = [] }: {
     : <div className={styles.inspector}>
     <h3>{selected.name} · 第{selected.version}版</h3>
     <p>{settings.visual_components?.length ? `已保存 ${settings.visual_components.length} 个动画组件，使用时填写本次主题的输入。` : null}</p>
+    <TemplateSubtitlePreview settings={settings} />
     <TemplateStructurePreview template={selected} contentTemplate={catalog.find(item => `builtin_${item.template_id}` === selected.id)} />
     {settings.composition_timing ? <CompositionTimingSummary timing={settings.composition_timing} /> : null}
     <dl>
