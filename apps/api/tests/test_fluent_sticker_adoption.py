@@ -46,10 +46,14 @@ def test_sticker_adapter_rejects_changed_source(tmp_path, monkeypatch):
         list(fluent_stickers())
 
 
-def test_sticker_preview_adopt_and_undo_preserve_geometry_source_and_original_work(tmp_path, monkeypatch):
+@pytest.mark.parametrize(('legacy_video_tracks', 'hide_v2_after_adoption'), [
+    (False, False), (True, False), (True, True),
+])
+def test_sticker_preview_adopt_and_undo_preserve_geometry_source_and_original_work(
+        tmp_path, monkeypatch, legacy_video_tracks, hide_v2_after_adoption):
     from app import main
     from test_timeline_restore_application import restore_http_state
-    state = restore_http_state(tmp_path, monkeypatch)
+    state = restore_http_state(tmp_path, monkeypatch, legacy_video_tracks=legacy_video_tracks)
     monkeypatch.setattr(main, '_wake_assistant_continuations', lambda: None)
     template_id = 'builtin_visual_fluent-sticker-party-popper'
     response = state.client.get(f'/api/video-templates/{template_id}?version=1')
@@ -77,8 +81,24 @@ def test_sticker_preview_adopt_and_undo_preserve_geometry_source_and_original_wo
     head = state.repo.task_records.get_creation_task('ws', state.task.id)
     version = state.repo.timeline_records.get_timeline_version('ws', head.current_timeline_version_id)
     assert version.snapshot['montage']['graphic_overlays'][0]['definition'] == visual
+    expected_tracks = original['video_tracks']
+    if hide_v2_after_adoption:
+        hidden = state.client.post(state.base_url + '/edits/exact', json={
+            'operation_type': 'EditVideoTrack',
+            'video_track_edit': {'action': 'visibility', 'track_id': 'v2', 'visible': False},
+            'request_id': str(uuid4()), 'expected_timeline_version_id': version.id,
+            'expected_timeline_sequence': version.sequence,
+        })
+        assert hidden.status_code == 200, hidden.text
+        head = state.repo.task_records.get_creation_task('ws', state.task.id)
+        version = state.repo.timeline_records.get_timeline_version('ws', head.current_timeline_version_id)
+        expected_tracks = [{**track, 'visible': False} if track['id'] == 'v2' else track for track in expected_tracks]
     undone = state.client.post(state.base_url + '/timeline/undo', json={'request_id': str(uuid4()),
         'target_operation_id': operation['id'], 'expected_timeline_version_id': version.id,
         'expected_timeline_sequence': version.sequence})
     assert undone.status_code == 200, undone.text
-    assert state.repo.get_creation_task_montage_plan('ws', state.task.id)['graphic_overlays'] == original['graphic_overlays']
+    restored = state.repo.get_creation_task_montage_plan('ws', state.task.id)
+    assert restored['graphic_overlays'] == original['graphic_overlays']
+    assert restored['video_tracks'] == expected_tracks
+    assert restored['clips'] == original['clips'] and restored['audio_timeline'] == original['audio_timeline']
+    assert state.repo.timeline_records.get_timeline_version('ws', state.base.id).snapshot == state.base.snapshot
