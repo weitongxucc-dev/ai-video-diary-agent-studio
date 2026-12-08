@@ -8,7 +8,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 from app.config import Settings
-from app.assistant.failures import _fail, AssistantUnavailable, FAILURE_RUNTIME_MISSING, FAILURE_UNKNOWN, FAILURE_TOOL_FAILED
+from app.assistant.failures import (
+    _fail, AssistantUnavailable, FAILURE_RUNTIME_MISSING, FAILURE_UNKNOWN,
+    FAILURE_TOOL_FAILED, last_model_server_failure,
+)
 from app.assistant.projection import _safe_business_failure
 from app.assistant.turn_control import AssistantStopped, TurnControl
 from app.assistant.trace import runtime_receipt_fields
@@ -235,7 +238,9 @@ def run_turn(
             failure.runtime_receipt = {**runtime, "session_id": str(session_id)}
         record_service(settings, ok=False, cause=failure.cause, workspace_id=workspace_id)
         raise failure
-    # 走到这里说明这一轮真的连了服务、也真的拿到了回复。
-    record_service(settings, ok=True, cause="verified", workspace_id=workspace_id)
+    # A saved business receipt can still be returned after the last model attempt failed.
+    provider_failure = last_model_server_failure(runtime.get("model_attempts"))
+    record_service(settings, ok=provider_failure is None,
+                   cause=provider_failure or "verified", workspace_id=workspace_id)
     # The Python owner fixed this identity before starting the SDK process.
     return answer, {**(preview or {"kind": "runtime_receipt"}), **runtime, "session_id": str(session_id)}

@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from app import config as config_module
+from app.assistant.failures import FAILURE_PROVIDER_UNAVAILABLE
 from app.assistant.result_projection import read_sdk_result
 from app.assistant.process_runner import AssistantPhaseTimeout
 from app.assistant.projection import _PiStreamProjector, _business_event_lines
@@ -113,13 +114,15 @@ def test_key_rejection_wins_over_a_merely_slow_log():
 
 # ── 四类失败：文案 + 下一步 + 不含密钥 ────────────────────────────────────
 
-def test_key_rejection_says_the_service_refused_the_key(monkeypatch, tmp_path):
+@pytest.mark.parametrize("failure", ['{"error":"invalid api key"}', "HTTP 401 Unauthorized: no auth credentials"])
+def test_authentication_rejection_explains_how_to_check_service_credentials(monkeypatch, tmp_path, failure):
     with pytest.raises(AssistantUnavailable) as caught:
-        _turn(monkeypatch, tmp_path, returncode=1, stdout='{"error":"invalid api key"}')
+        _turn(monkeypatch, tmp_path, returncode=1, stdout=failure)
     text = str(caught.value)
-    assert "密钥" in text
-    assert "下一步" in text
+    assert "未通过身份验证" in text
+    assert "服务端是否要求认证" in text and "填写或更新该服务的 API Key" in text
     assert caught.value.cause == FAILURE_KEY_REJECTED
+    assert caught.value.service_contacted
     assert KEY not in text
 
 
@@ -360,6 +363,63 @@ def test_a_real_rejection_marks_the_service_failed(monkeypatch, tmp_path):
         _turn(monkeypatch, tmp_path, returncode=1, stdout='{"error":"invalid api key"}')
     assert settings.llm_service_status("w")["state"] == LLM_SERVICE_FAILED
     assert settings.llm_service_status("w")["cause"] == FAILURE_KEY_REJECTED
+
+
+def test_a_provider_http_failure_replaces_the_previous_success(monkeypatch, tmp_path):
+    settings = _settings(tmp_path)
+    config_module.record_llm_service_verification(settings, ok=True, cause="verified", workspace_id="w")
+    output = json.dumps({
+        "type": "creation_session_result", "protocol": 1, "owner": "pi-coding-agent-sdk",
+        "status": "settled", "answer": "", "tool_results": [],
+        "model_attempts": [{"id": "attempt-1", "status": "failed", "http_status": 503}],
+    })
+
+    with pytest.raises(AssistantUnavailable) as caught:
+        _turn(monkeypatch, tmp_path, stdout=output, sdk_frame=True)
+
+    assert caught.value.cause == FAILURE_PROVIDER_UNAVAILABLE
+    assert caught.value.service_contacted
+    assert "模型服务已返回服务端错误" in str(caught.value)
+    status = settings.llm_service_status("w")
+    assert status["state"] == LLM_SERVICE_FAILED
+    assert status["cause"] == FAILURE_PROVIDER_UNAVAILABLE
+    assert "服务端错误" in status["detail"]
+
+
+@pytest.mark.parametrize("retry_succeeds", [False, True])
+def test_service_observation_preserves_a_saved_edit_after_a_model_failure(monkeypatch, tmp_path, retry_succeeds):
+    settings = _settings(tmp_path)
+    config_module.record_llm_service_verification(settings, ok=True, cause="verified", workspace_id="w")
+    attempt_prefix = "a1b2c3d4-1111-2222-3333-aabbccddeeff"
+    attempts = [
+        {"id": f"{attempt_prefix}:1", "status": "succeeded", "http_status": 200},
+        {"id": f"{attempt_prefix}:2", "status": "failed", "http_status": 503},
+    ]
+    if retry_succeeds:
+        attempts.append({"id": f"{attempt_prefix}:3", "status": "succeeded", "http_status": 200})
+    output = json.dumps({
+        "type": "creation_session_result", "protocol": 1, "owner": "pi-coding-agent-sdk",
+        "status": "settled", "answer": "已完成。" if retry_succeeds else "", "input_id": "turn",
+        "tool_results": [{
+            "type": "tool_execution_end", "toolName": "apply_typed_edit", "isError": False,
+            "result": {"details": {
+                "kind": "edit_applied", "request_id": "original-edit", "invocation_input_id": "turn",
+                "result": {"operation": {"result_version_id": "edited-v2"}},
+            }},
+        }],
+        "model_attempts": attempts,
+    })
+
+    reply, receipt = _turn(monkeypatch, tmp_path, stdout=output, sdk_frame=True)
+
+    assert "修改已保存" in reply
+    assert receipt["kind"] == "edit_applied" and receipt["request_id"] == "original-edit"
+    assert receipt["result"]["operation"]["result_version_id"] == "edited-v2"
+    status = settings.llm_service_status("w")
+    if retry_succeeds:
+        assert status["state"] == LLM_SERVICE_AVAILABLE and status["cause"] == "verified"
+    else:
+        assert status["state"] == LLM_SERVICE_FAILED and status["cause"] == FAILURE_PROVIDER_UNAVAILABLE
 
 
 def test_a_missing_runtime_does_not_mark_the_service_failed(monkeypatch, tmp_path):
