@@ -6,6 +6,7 @@ import { AlertCircle, CheckCircle2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { WorkMaterialImport } from "./WorkMaterialImport";
 import { WorkMaterialReview } from "./WorkMaterialReview";
+import { visibleError } from "../material-library/material-errors";
 import { HomeCardDialog } from "@/components/HomeCardDialog";
 import { apiUrl, getProductionMaterials } from "@/lib/api";
 import type { MaterialAsset, MaterialSegmentMatch } from "@/lib/types";
@@ -64,7 +65,7 @@ export function PrepareMaterialsView({ matches, approvedAssetCount, approvedClip
         catch (cause: unknown) {
             if (!activeRef.current)
                 return;
-            setLoadError(cause instanceof Error ? cause.message : "素材读取失败");
+            setLoadError(visibleError(cause, "请检查本地服务后重试。"));
         }
         finally {
             loadingRef.current = false;
@@ -105,7 +106,7 @@ export function PrepareMaterialsView({ matches, approvedAssetCount, approvedClip
         <section><strong>检索候选</strong><p>{matches.length} 个片段，需核对画面内容及本次用途。</p></section>
         <section><strong>方案可用内容</strong><p>{approvedAssetCount} 个素材 · {approvedClipCount} 个补充镜头</p><small>这是创建方案时的可用数量；当前限制见下方素材状态。</small></section>
       </div>
-      {loadError ? <div className={styles.blocker} role="alert"><AlertCircle size={17}/><span>素材列表读取失败：{loadError}；这不改变方案匹配或资料就绪状态。</span></div> : null}
+      {loadError ? <div className={styles.blocker} role="alert"><AlertCircle size={17}/><span>素材列表读取失败。{loadError} <span>方案匹配与资料就绪状态见上方。</span></span></div> : null}
       <div className={styles.evidenceList}>
         <strong>{scoped ? "本片指定素材" : "本次素材列表"}</strong>
         {loading && materials === null ? <p>正在读取素材…</p> : null}

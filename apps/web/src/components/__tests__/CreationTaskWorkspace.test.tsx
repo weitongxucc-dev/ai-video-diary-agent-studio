@@ -6,6 +6,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { CreationTaskWorkspace as ActualCreationTaskWorkspace, FinalVideoQualityCheck, PreviewVideo } from "../CreationTaskWorkspace";
 import type { CreationExecutionPreview, CreationExecutionStatus, CreationTask, CreationTaskTopicsResponse, CreationTaskWorkspace as WorkspaceState } from "@/lib/types";
 import { CreationPlanApiError, getCreationTaskScriptGenerationRequest, stopAssistantConversationTurn, confirmCreationTaskTopic, generateCreationTaskTopics, generateCreationTaskScript, setCreationTaskVisibility, getCreationTaskGraphicSources, getAssistantConversation } from "@/lib/api";
+import { ApiRequestError } from "@/lib/api/transport";
 import { AssistantConversationProvider } from "../AssistantConversationProvider";
 import { referenceAssistantMaterial } from "@/lib/assistant-reference";
 import { WorkspacePageContext, type WorkspacePageSlot } from "../workbench/context";
@@ -5210,14 +5211,17 @@ describe("CreationTaskWorkspace", () => {
       created_at: "2026-08-30T00:00:00Z",
       updated_at: "2026-08-30T00:00:00Z",
     });
+    const serviceMessage = "素材目录暂时无法读取，请重试。";
     mocks.getProductionMaterials
-      .mockRejectedValueOnce(new Error("临时读取失败"))
+      .mockRejectedValueOnce(new ApiRequestError(503, JSON.stringify({ detail: serviceMessage })))
       .mockResolvedValueOnce({ assets: Array.from({ length: 100 }, (_, index) => asset(`other-${index}`)), total_count: 101, limit: 100, offset: 0, has_more: true })
       .mockResolvedValueOnce({ assets: [asset("asset-1")], total_count: 101, limit: 100, offset: 100, has_more: false });
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={workspace(baseTask)} />);
     fireEvent.click(getWorkspaceViewControl("资料准备：已完成"));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("素材列表读取失败：临时读取失败");
+    const error = await screen.findByRole("alert");
+    expect(error).toHaveTextContent(`素材列表读取失败。${serviceMessage}`);
+    expect(error).not.toHaveTextContent(/detail|[{}]/);
     expect(screen.getByText(/方案已记录 1 个检索候选/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "重试读取素材" }));
     await waitFor(() => expect(mocks.getProductionMaterials).toHaveBeenLastCalledWith({ limit: 100, offset: 0 }));
