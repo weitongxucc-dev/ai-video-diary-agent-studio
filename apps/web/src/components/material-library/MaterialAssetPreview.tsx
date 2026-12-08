@@ -53,21 +53,26 @@ export function MaterialAssetPreview({ asset, fixedSourceRange, segment, segment
                 ? <details><summary>后台分析记录</summary><p>{asset.analysis_message}</p></details>
                 : <p>{asset.analysis_message}</p>) : null}
         </div>) : null}
-      {asset.segments.length ? (<div className="library-segments">
-          <h3>识别片段</h3>
-          {asset.segments.map((segment) => (<div className={styles.referenceEntry} key={segment.id}><button className={segmentScope && selectedSegmentId === segment.id ? "is-selected" : ""} aria-pressed={segmentScope && selectedSegmentId === segment.id} disabled={disabled} onClick={() => onSelectSegment(segment)} type="button">
-              <span>
-                {duration(segment.start_seconds)}–
-                {duration(segment.end_seconds)}
-              </span>
-              <p>
-                {segment.description ||
-                    segment.understanding?.summary ||
-                    segment.transcript ||
-                    "等待补充片段描述"}
-              </p>
-              <ChevronRight size={14}/>
-            </button>{onReferenceSegment ? <button className={styles.referenceButton} type="button" disabled={disabled} title="引用到对话" aria-label={`引用到对话：${fileLabel(asset.file_name)} · 片段 ${duration(segment.start_seconds)}–${duration(segment.end_seconds)}`} onClick={() => onReferenceSegment(segment)}><MessageSquarePlus size={16} /></button> : null}</div>))}
-        </div>) : null}
+      {asset.segments.length ? (<details className={`library-segments ${styles.detailSection}`} key={asset.id} open>
+          <summary>识别片段</summary>
+          <div className={styles.segmentList}>
+            {asset.segments.map((segment) => (<div className={styles.referenceEntry} key={segment.id}>
+              <button className={segmentScope && selectedSegmentId === segment.id ? "is-selected" : ""} aria-pressed={segmentScope && selectedSegmentId === segment.id} disabled={disabled} onClick={() => onSelectSegment(segment)} type="button">
+                <span>
+                  {duration(segment.start_seconds)}–
+                  {duration(segment.end_seconds)}
+                </span>
+                <p>
+                  {segment.description ||
+                      segment.understanding?.summary ||
+                      segment.transcript ||
+                      "等待补充片段描述"}
+                </p>
+                <ChevronRight size={14}/>
+              </button>
+              {onReferenceSegment ? <button className={styles.referenceButton} type="button" disabled={disabled} title="引用到对话" aria-label={`引用到对话：${fileLabel(asset.file_name)} · 片段 ${duration(segment.start_seconds)}–${duration(segment.end_seconds)}`} onClick={() => onReferenceSegment(segment)}><MessageSquarePlus size={16} /></button> : null}
+            </div>))}
+          </div>
+        </details>) : null}
   </>;
 }
