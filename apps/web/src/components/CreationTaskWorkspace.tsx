@@ -142,6 +142,9 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   currentBusy.current = busy;
   const [error, setError] = useState<ReturnType<typeof errorDetails> | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [editorSaveNotice, setEditorSaveNotice] = useState<{
+    taskId: string; versionId: string | null; message: string;
+  } | null>(null);
   const [pendingMetadataSave, setPendingMetadataSave] = useState<PendingMetadataSave | null>(null);
   const pendingMetadataSaveRef = useRef<PendingMetadataSave | null>(null);
   const [pendingTimelineRestore, setPendingTimelineRestore] = useState<PendingTimelineRestore | null>(null);
@@ -169,7 +172,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       setEditorMemberTaskScope(memberId ? JSON.stringify([workspace.task.workspace_id, workspace.task.id, memberId]) : null);
       const restoredScope = JSON.stringify([subtitleStoragePrefix, memberId]);
       if (restoredIdentityScope.current !== undefined && restoredIdentityScope.current !== restoredScope) {
-        setError(null); setNotice(null);
+        setError(null); setNotice(null); setEditorSaveNotice(null);
       }
       restoredIdentityScope.current = restoredScope;
       const operation = editRequestOperation.current;
@@ -963,14 +966,21 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     } finally { if (current()) setBusy(null); }
   }
 
-  async function saveOutput(operation: () => Promise<SaveFeedback>) {
+  async function saveOutput(operation: () => Promise<SaveFeedback>, onNotice: (message: string | null) => void = setNotice) {
     setBusy("save"); setError(null); setNotice(null);
+    setEditorSaveNotice(null);
     try {
       const result = await operation();
-      if (currentTaskId.current === task.id) { setError(result.error); setNotice(result.notice); }
+      if (currentTaskId.current === task.id) { setError(result.error); onNotice(result.notice); }
     } finally { if (currentTaskId.current === task.id) setBusy(null); }
   }
   function saveVideo() { return saveOutput(() => saveTaskVideo(task.id, task.current_timeline_version_id)); }
+  function saveVideoFromEditor() {
+    const { id: taskId, current_timeline_version_id: versionId } = task;
+    return saveOutput(() => saveTaskVideo(taskId, versionId), message => {
+      if (message) setEditorSaveNotice({ taskId, versionId, message });
+    });
+  }
   function saveCover() { const coverId = workspace.cover_asset?.id; if (coverId) return saveOutput(() => saveTaskCover(task.id, coverId)); }
   function saveSubtitle(mode: "zh" | "en" | "zh-en") { return saveOutput(() => saveTaskSubtitles(task.id, mode, task.current_timeline_version_id, workspace.subtitle_tracks, activeSubtitleTrack)); }
 
@@ -1998,6 +2008,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
 
   const [segmentsOpen, setSegmentsOpen] = useState(false);
   const isEditor = activeView === "montage";
+  const visibleEditorSaveNotice = editorSaveNotice?.taskId === task.id
+    && editorSaveNotice.versionId === task.current_timeline_version_id ? editorSaveNotice.message : null;
   const hasTimeline = Boolean(workspace.montage);
   const selectedClip = selectedClipIndex >= 0 ? workspace.montage?.clips[selectedClipIndex] : undefined;
   const cutBaseId = task.current_timeline_version_id;
@@ -2447,7 +2459,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   } : null;
   return (
     <AppShell editingPane={hasTimeline && !isEditor ? activeView : undefined} closeBlockedReason={recordingOpen ? "录音窗口仍打开，请先保存或结束录音，再关闭作品页签。" : undefined} assistantContext={taskAssistantProps} inspectorOpenKey={resultInspectorRequest ? `edit-result:${resultInspectorRequest}` : undefined} inspectorConfirmation={inspectorConfirmation} inspectorConfirmationKey={localConfirmation ? editPreview?.proposal.id : undefined} conversation={conversation} creationTasks={shellTasks} inspector={inspector} quickInspector={quickInspector} quickInspectorKey={quickInspector ? clipDraftKey : undefined} quickInspectorLabel={quickInspector ? `镜头 ${String(selectedClipIndex + 1).padStart(2, "0")} 快速编辑` : undefined} editorLayout={hasTimeline} toolbar={<div className={editorUi.toolbarTitle}><h1>{task.name}</h1><span aria-label="当前作品版本">{task.current_timeline_version_id ? `作品版本 #${task.timeline_sequence}` : "作品版本尚未建立"}</span></div>}
-      toolbarActions={<><TaskSaveState busy={busy !== null} pending={Boolean(editPreview)} dirty={Boolean(editorDraft || quickInspector && clipDraftChanged)} saved={isEditor} /><TaskOutputActions shareOpen={sharingOpen} onShare={() => setSharingOpen(true)} onSave={isEditor ? () => { void saveVideo(); } : undefined} busy={busy !== null} canSave={Boolean(task.output_ready && workspace.montage?.output_url)} /></>} inspectorTitle={isEditor ? selectedSubtitleCue ? "字幕详情" : selectedOverlay ? selectedEditContext?.label : selectedAudioTrack ? selectedAudioClip?.name ?? selectedAudioTrack.name : `镜头 ${String(selectedClipIndex + 1).padStart(2, "0")}` : activeView === "subtitle_cover" ? "当前选择" : "任务详情"} workspaceStatus={workspaceStatus}>
+      toolbarActions={<><TaskSaveState busy={busy !== null} pending={Boolean(editPreview)} dirty={Boolean(editorDraft || quickInspector && clipDraftChanged)} saved={isEditor} /><TaskOutputActions shareOpen={sharingOpen} onShare={() => setSharingOpen(true)} onSave={isEditor ? () => { void saveVideoFromEditor(); } : undefined} busy={busy !== null} canSave={Boolean(task.output_ready && workspace.montage?.output_url)} /></>} inspectorTitle={isEditor ? selectedSubtitleCue ? "字幕详情" : selectedOverlay ? selectedEditContext?.label : selectedAudioTrack ? selectedAudioClip?.name ?? selectedAudioTrack.name : `镜头 ${String(selectedClipIndex + 1).padStart(2, "0")}` : activeView === "subtitle_cover" ? "当前选择" : "任务详情"} workspaceStatus={workspaceStatus}>
       {recordingOpen ? <HomeCardDialog title="电脑录音" onClose={() => setRecordingOpen(false)}>
         {confirmedScript ? <><p>录音提词：以下按页显示已确认文案，不是全文载入。</p><ConfirmedScriptView script={confirmedScript}/></> : null}
         {recordingsError ? <p role="alert">{recordingsError}</p> : null}
@@ -2497,6 +2509,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
           onSelectionPreview={indices => void reviseCompoundSelection(indices)} /> : null}
         <TaskViewNavigation editingActions={<>{isEditor ? (!hasTimeline ? timelineActions : undefined) : selectedReferenceAction}{localEditResultAction}</>}
           workspace={workspace} execution={execution} activeView={activeView} onOpen={openEditingView} onLocateStage={openCurrentStage} />
+        <div role="status" className={visibleEditorSaveNotice ? editorUi.feedback : undefined}>{visibleEditorSaveNotice}</div>
         {workspace.montage ? <div className={styles.persistentStage}><VideoEditingStage replayStatus={replayStatus} onReplayInterruption={handlePlaybackInteraction} replayRequest={titleReplayRequest} replayPermissionRef={replayPermissionRef} titleReplay={visibleLocalEdit?.kind === "title" ? { ...visibleLocalEdit.replay, mediaReady: titlePublicationReady } : undefined} seekRequest={timelineFocus?.versionId === task.current_timeline_version_id ? timelineFocus : undefined} audioSelection={selectedAudioTrack ? { id: selectedAudioId!, seconds: selectedAudioClip ? selectedAudioClip.timeline_start_ms / 1000 : undefined } : undefined} selectedSubtitle={selectedEditContext?.kind === "cue" && activeSubtitleTrack ? { cueId: selectedEditContext.id, trackId: activeSubtitleTrack.id } : undefined} onSelectSubtitle={selectTimelineCue} onEditSubtitle={(id, trackId) => { const message = locateSavedEdit(workspace, { kind: "subtitle", id, trackId }); if (message) setNotice(message); }} timelineActions={timelineActions} editError={error?.message} selectedOverlayId={selectedOverlayId} onSelectOverlay={selectOverlay} onDraftChange={() => markReplayEditorInteraction()} busy={busy !== null} onPreview={input=>previewExactEdit(input)} audioTracks={workspace.montage.audio_timeline ? subtitleTrack => <AudioTimelineTracks sharedTimeScale subtitleTrack={subtitleTrack} onListenPosition={positionAudioListen} key={`${task.id}:${task.current_timeline_version_id}`} taskId={task.id} versionId={task.current_timeline_version_id} audioTimeline={workspace.montage!.audio_timeline!} durationSeconds={workspace.montage!.duration_seconds} selectedId={selectedAudioId} playhead={audioPlayhead} onSelect={selectAudio} onPreview={input=>void previewAudio(input)} busy={busy !== null} /> : undefined} taskId={task.id} versionId={task.current_timeline_version_id} narrationCacheKey={task.narration_cache_key} montage={workspace.montage} planAspectRatio={workspace.plan.aspect_ratio} subtitleTracks={workspace.subtitle_tracks} selectedId={selectedClipId} onSelect={selectClip} onPosition={updatePlayhead} videoRef={montageVideoRef} initialTime={playheadRef.current ?? 0} renderAction={replayProductionAction} /></div> : null}
         {sourceRangeDraft && <section aria-label="手动源区间草稿">
           <strong>{sourceRangeDraft.input.target.operation === "insert" ? "插入" : "覆盖"}草稿 · {sourceRangeDraft.candidateName}</strong>
