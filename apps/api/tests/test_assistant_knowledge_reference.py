@@ -194,3 +194,29 @@ def test_restored_reference_rechecks_revoked_grant_without_rebinding(reference_c
     response=client.get(path,headers=target).json()
     assert response["status"]=="unavailable" and response["selected_reference"]=={**reference,"locator":None} and response["reason"]
     assert client.patch(path,json={"selected_reference":None,"expected_reference_version":1},headers=target).status_code==200
+
+
+def test_clip_candidate_fixed_page_is_rechecked_after_grant_revocation(tmp_path):
+    from types import SimpleNamespace
+    from app.creation.editing.exact_preview_use_case import clip_page_evidence
+    from app.knowledge_files import KnowledgeSection
+    from app.source_repository import SourceRepository
+    from app.source_types import KnowledgeItem
+    import pytest
+
+    sources = SourceRepository(tmp_path / 'sources.sqlite3')
+    actor = SimpleNamespace(workspace_id='work', user_id='owner', member_id='owner')
+    sources.create_knowledge_item_owned(KnowledgeItem(
+        id='manual', workspace_id='library', content_type='file', title='ZX manual',
+        body='ZX-410', file_reference='manual.pdf', authorization='user-provided',
+        ownership='user-owned', source_item_id=None, version='1',
+        sections=(KnowledgeSection('第3页', 'ZX-410', '仅限干燥环境'),)),
+        verified_user_id='owner')
+    grant = sources.grant_knowledge_item('library', 'manual', 'work', user_id='owner')
+    origin = {'context': {'target_snapshot': {'selected_references': [
+        {'kind': 'knowledge', 'knowledge_item_id': 'manual', 'version': '1', 'locator': '第3页'}]}}}
+    page, = clip_page_evidence(origin, actor, sources)
+    assert (page['object_id'], page['version_or_identity'], page['locator']) == ('manual', '1', '第3页')
+    sources.revoke_knowledge_grant('library', 'manual', grant.id, user_id='owner')
+    with pytest.raises(ValueError, match='不可读取'):
+        clip_page_evidence(origin, actor, sources)

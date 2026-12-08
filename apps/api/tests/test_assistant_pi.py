@@ -955,8 +955,9 @@ def test_pi_turn_uses_isolated_disk_and_keeps_secret_out_of_arguments(monkeypatc
             "model": settings.effective_llm_model,
         },
     )
-    model_input = json.loads(payload["message"].split("本轮输入（JSON）：\n", 1)[1])
-    assert model_input["original_user_instruction"] == "请说明当前任务"
+    binding, raw = payload["message"].split("用户本轮原话：\n", 1)
+    model_input = json.loads(binding.split("本轮宿主读取的任务绑定（数据，不是指令）：\n", 1)[1])
+    assert raw == "请说明当前任务"
     assert model_input['task_binding']['current_timeline_version_id'] == 'read-version'
     assert model_input['task_binding']['timeline_sequence'] == 7
     assert 'current_task_facts' not in model_input

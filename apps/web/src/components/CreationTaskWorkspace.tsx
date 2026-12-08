@@ -75,7 +75,7 @@ import { ReadonlyScriptsView, ConfirmedScriptView, ScriptGenerationStatus, Scrip
 import { NarrationDurationReviewPanel, NarrationResultView, SegmentProductionPanel } from './creation-task/NarrationStage';
 import { PersonStageView } from './creation-task/PersonStage';
 import { CreationExecutionPanel } from './creation-task/CreationExecutionPanel';
-import { EditPreviewCard } from './creation-task/EditPreviewCard';
+import { EditPreviewCard, EditSourcePages, editSourcePages } from './creation-task/EditPreviewCard';
 import { ContextCommandBar, TaskConversationHistory } from './creation-task/TaskConversation';
 import { MaterialScopePicker } from './creation-task/MaterialScopePicker';
 import { PrepareMaterialsView } from './creation-task/PrepareMaterialsView';
@@ -142,6 +142,9 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   currentBusy.current = busy;
   const [error, setError] = useState<ReturnType<typeof errorDetails> | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [savedEditSource, setSavedEditSource] = useState<{
+    taskId: string; versionId: string; intent: CreationTaskEditPreviewResponse["intent"];
+  } | null>(null);
   const [pendingMetadataSave, setPendingMetadataSave] = useState<PendingMetadataSave | null>(null);
   const pendingMetadataSaveRef = useRef<PendingMetadataSave | null>(null);
   const [pendingTimelineRestore, setPendingTimelineRestore] = useState<PendingTimelineRestore | null>(null);
@@ -1195,14 +1198,36 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     setError(null);
     setNotice(null);
     try {
+      let draftBinding;
+      if (input && selectionState?.items.some(item => item.kind === "knowledge" && item.locator)) {
+        const referenceVersion = selectionState.version;
+        const timelineVersion = task.current_timeline_version_id;
+        if (referenceStatus.pending || referenceStatus.reason || referenceVersion === undefined || !timelineVersion)
+          throw new Error("固定资料正在核验，请等引用就绪后重新预览。");
+        const saved = await assistantConversation.flushDraft();
+        if (!stillCurrent() || !ownsDraftInput(input) || fixedSnapshot !== latestSelectionSnapshot.current) return;
+        if (!saved || saved.id !== input.conversationId || saved.draft_text.trim() !== rawCommand)
+          throw new Error("当前修改草稿已变化，请重新预览。");
+        draftBinding = {
+          conversation_id: saved.id, expected_draft_version: saved.draft_version,
+          expected_reference_version: referenceVersion, expected_timeline_version_id: timelineVersion,
+          expected_timeline_sequence: task.timeline_sequence,
+        };
+      }
       const response = await previewCreationTaskEdit(task.id, {
         raw_command: rawCommand,
         context_stage: target.stage,
         selected_object_refs: target.refs,
         playhead_ms: target.playhead,
+        ...(draftBinding ? { draft_binding: draftBinding } : {}),
       });
       const preview = await resolveEditMedia(response, revision);
-      if (stillCurrent()) setEditPreview(preview, input);
+      if (stillCurrent()) {
+        setEditPreview(preview, input);
+        if (draftBinding && !editSourcePages(preview.intent)?.length) {
+          setNotice("固定资料页保留在草稿中，本次候选未关联资料。");
+        }
+      }
     } catch (cause) {
       if (stillCurrent() && !mediaController.current?.signal.aborted && !(cause instanceof TaskMediaJobError && ["cancelled", "stale"].includes(cause.job.status))) setError(errorDetails(cause));
     } finally {
@@ -1473,6 +1498,9 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
           setNotice(queuedEditNotice(proposal.operation.operation_type));
         } else {
           showLocalEditResult(result, base);
+          if (result.operation.proposal_id === proposal.id && result.operation.result_version_id) {
+            setSavedEditSource({taskId: task.id, versionId: result.operation.result_version_id, intent: editPreview.intent});
+          }
           setNotice('修改已保存，可撤销。' + (editExecutionReadinessMessage(result.execution_readiness) ?? ''));
         }
         invalidateEditPreview();
@@ -2523,6 +2551,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
           <p className={styles.durationWarning} role="status"><strong>时长说明：</strong>{durationDetails(null)}</p>
         ) : null}
         {notice ? <div className={isEditor ? editorUi.feedback : styles.notice} role="status">{!pendingMetadataSave ? <CheckCircle2 size={17} aria-hidden /> : null}{notice}</div> : null}
+        {savedEditSource?.taskId === task.id && savedEditSource.versionId === task.current_timeline_version_id
+          ? <EditSourcePages intent={savedEditSource.intent}/> : null}
         {pendingMetadataSave?.taskId === task.id ? <div role="status">保存结果待核对。原输入已保留，不会重复提交。<Button variant="outline" disabled={busy !== null} onClick={() => void queryMetadataSave()}>查询原保存结果</Button><details><summary>保存请求详情</summary><p>原请求：{pendingMetadataSave.input.request_id}</p></details></div> : null}
         {pendingTimelineRestore?.taskId===task.id ? <p role="status">撤销或重做请求等待核对。<Button variant="outline" disabled={busy!==null} onClick={()=>void queryTimelineRestore()}>查询原撤销重做结果</Button></p> : null}
         {error ? <TaskIssue stage={activeView} reason={error.message} impact={error.impact} repair={error.repairAction} code={error.code}>{error.code === "timeline_version_required" ? <button className={editorUi.button} disabled={!editRequestRecoveryReady || busy !== null || pendingMetadataSave !== null || pendingTimelineRestore !== null} onClick={() => { if (!editRequestRecoveryReady || editRequestOperation.current || pendingMetadataSaveRef.current || pendingTimelineRestoreRef.current) return; void run("clip", async () => { const clips = clipDrafts; const dirty = editorDraft; const saved = await initializeCreationTaskTimeline(task.id); if (currentTaskId.current === task.id && currentWorkspace.current.task.current_timeline_version_id === null) initializedDraft.current = { versionId: saved.version_id, clips, dirty }; }, "已为当前故事板建立初始版本，可继续预览裁剪。"); } } type="button">保留当前故事板并建立版本</button> : null}</TaskIssue> : null}

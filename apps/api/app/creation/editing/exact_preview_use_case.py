@@ -13,9 +13,12 @@ from app.creation.contracts import EditIntent, EditProposal, TaskEvent
 from app.creation.editing.audio_edit_use_case import AudioEditRejected
 from app.creation.execution_control import ExecutionControlRejected
 from app.media.picture_preview import PicturePreviewRejected
-from app.creation.editing.clips import CLIP_SETTING_OPERATIONS
+from app.creation.editing.clips import CLIP_METADATA_OPERATIONS, CLIP_SETTING_OPERATIONS
 from app.creation.editing.edit_scope import edit_scope_blocker
-from app.creation.editing.metadata_use_case import (EditPreviewRejected, metadata_edit_command, effective_audio_timeline, logical_montage_output_refs)
+from app.creation.editing.metadata_use_case import (
+    EditPreviewRejected, MetadataEditReplay, PICTURE_METADATA_OPERATIONS,
+    effective_audio_timeline, logical_montage_output_refs, metadata_edit_command,
+)
 from app.creation.editing.sources import SourceRevisionRecoveryRequired
 from app.creation.editing.subtitle_use_case import first_subtitle_rejected, subtitle_values
 from app.materials.contracts import MediaAuthorityError
@@ -36,6 +39,9 @@ from app.visual_effects import VisualEditRequest
 import subprocess
 
 
+FIXED_PAGE_EDIT_OPERATIONS = CLIP_METADATA_OPERATIONS | PICTURE_METADATA_OPERATIONS
+
+
 @dataclass(frozen=True)
 class ExactEditResult:
     status_code: int
@@ -43,7 +49,35 @@ class ExactEditResult:
     changed: bool = False
 
 
-def validate_edit_origin(conversations, source, actor, *, connection=None):
+def clip_page_evidence(origin, actor, sources):
+    from app.assistant.section_revision_evidence import selected_knowledge_pages
+    from app.creation.section_revision_evidence import fixed_page
+
+    pages = selected_knowledge_pages(origin.get('context') or {})
+    if pages and sources is None:
+        raise ValueError('固定资料读面尚未就绪。')
+    return [fixed_page(sources, actor.workspace_id, actor.user_id or actor.member_id, page)
+            for page in pages]
+
+
+def current_edit_draft_references(conversations, actor, task_id, binding, raw_command, *, connection=None):
+    from app.assistant.turn_attachments import reference_items
+
+    current = conversations.get_current_task_draft(
+        actor.workspace_id, actor.user_id or actor.member_id, task_id, connection=connection)
+    if (current is None
+            or (current['id'], current['draft_version'], current['reference_version'], current['draft_text'].strip())
+            != (binding['conversation_id'], binding['expected_draft_version'],
+                binding['expected_reference_version'], raw_command)):
+        raise ValueError('当前会话、草稿或资料引用已变化，请重新预览。')
+    return reference_items(current['selected_reference'])
+
+
+def draft_page_evidence(references, actor, sources):
+    return clip_page_evidence({'context': {'target_snapshot': {'selected_references': references}}}, actor, sources)
+
+
+def validate_edit_origin(conversations, source, actor, *, connection=None, sources=None):
     if source is None:
         return
     if (source.get('workspace_id')!=actor.workspace_id
@@ -53,6 +87,11 @@ def validate_edit_origin(conversations, source, actor, *, connection=None):
     if not source.get('assistant_turn_id'):
         if source.get('source_kind')!='interactive' or source.get('input_id') or source.get('input_turn_id'):
             raise PermissionError('交互编辑来源不能缺失或冒用助手输入')
+        if binding := source.get('draft_binding'):
+            refs = current_edit_draft_references(conversations, actor, source['task_id'],
+                binding, source['raw_command'], connection=connection)
+            if draft_page_evidence(refs, actor, sources) != source['knowledge_evidence']:
+                raise ValueError('编辑候选绑定的资料页已变化，请重新预览。')
         return
     with (conversations._connect() if connection is None else nullcontext(connection)) as conn:
         row=conn.execute('SELECT status FROM assistant_conversation_turns WHERE id=?',
@@ -84,6 +123,10 @@ def validate_edit_origin(conversations, source, actor, *, connection=None):
             raise ValueError('原编辑轮次已停止且没有继续执行的目标')
         if not conversations._goal_origin_current(conn,root):
             raise ValueError('原编辑目标已被新要求替代')
+    operation = (source.get('action') or {}).get('operation_type')
+    if 'knowledge_evidence' in source or operation in FIXED_PAGE_EDIT_OPERATIONS:
+        if clip_page_evidence(origin, actor, sources) != source.get('knowledge_evidence', []):
+            raise ValueError('编辑候选绑定的资料页缺失或已变化，请重新预览。')
     if (origin.get('input_id')!=source.get('input_id') or origin.get('input_turn_id')!=source.get('input_turn_id')
             or origin['conversation_id']!=source.get('conversation_id') or origin['raw_command']!=source.get('raw_command')):
         raise ValueError('原编辑输入已变化，不能沿旧来源执行')
@@ -123,7 +166,8 @@ def _media_root_refusal(exc: Exception) -> dict | None:
 
 
 class ExactPreviewUseCase:
-    def __init__(self, repository, metadata, subtitles, linked, audio_edit, visual, clip_preview, conversations, settings, *, edit_result=None, preview_result=None, person_preview=None, narration_preview=None, person_stage=None, execution_control=None, runtime_for=None):
+    def __init__(self, repository, metadata, subtitles, linked, audio_edit, visual, clip_preview, conversations, settings, *, edit_result=None, preview_result=None, person_preview=None, narration_preview=None, person_stage=None, execution_control=None, runtime_for=None, sources=None):
+        self.sources = sources
         self.repository, self.metadata, self.subtitles, self.linked = repository, metadata, subtitles, linked
         self.audio_edit, self.visual, self.clip_preview = audio_edit, visual, clip_preview
         self.conversations, self.settings = conversations, settings
@@ -263,6 +307,10 @@ class ExactPreviewUseCase:
                 raise EditPreviewRejected(status_code=409, detail='助手轮次的目标版本已失效')
             source.update(assistant_turn_id=str(payload.assistant_turn_id), conversation_id=origin['conversation_id'], raw_command=origin['raw_command'],
                           **{key: origin[key] for key in ('input_id', 'input_turn_id') if key in origin})
+        if origin and payload.operation_type in FIXED_PAGE_EDIT_OPERATIONS:
+            evidence = clip_page_evidence(origin, actor, self.sources)
+            if evidence:
+                source['knowledge_evidence'] = evidence
         if origin and origin.get('context', {}).get('protect_manual_timeline_draft'):
             source['protect_manual_timeline_draft'] = True
         if not payload.assistant_turn_id:
@@ -618,7 +666,7 @@ class ExactPreviewUseCase:
         return media.submit(runtime,actor,task.id,'exact_edit_preview',values,'edit_preview',write_guard=write_guard)
 
     def validate_origin(self, source, actor, *, connection=None):
-        return validate_edit_origin(self.conversations,source,actor,connection=connection)
+        return validate_edit_origin(self.conversations,source,actor,connection=connection,sources=self.sources)
 
     def _source(self, task, payload, identity, actor, origin, expected_input_id=None):
         from app.schemas import EXACT_EDIT_ENVELOPE_FIELDS
@@ -641,6 +689,31 @@ class ExactPreviewUseCase:
             raise EditPreviewRejected(409, {'error': 'edit_scope_conflict', 'reason': blocker, 'submission_effect': 'not_submitted'})
         return clean, source
 
+    def bind_draft_preview(self, task, command, action, identity, actor):
+        from app.assistant.references import timeline_object_refs, validate_timeline_reference
+
+        if actor is None or identity['member_id'] != (actor.user_id or actor.member_id):
+            raise EditPreviewRejected(403, '固定资料预览需要当前成员身份')
+        binding = command.draft_binding.model_dump(mode='json')
+        action = CreationTaskExactEditRequest.model_validate({
+            **action.action_values(),
+            'expected_timeline_version_id': binding['expected_timeline_version_id'],
+            'expected_timeline_sequence': binding['expected_timeline_sequence'],
+        })
+        clean, source = self._source(task, action, identity, actor, None)
+        raw = command.raw_command.strip()
+        refs = current_edit_draft_references(self.conversations, actor, task.id, binding, raw)
+        evidence = draft_page_evidence(refs, actor, self.sources)
+        if not evidence:
+            raise ValueError('当前草稿没有可用的固定资料页，请重新选择资料。')
+        timeline = self.repository.timeline_records.get_timeline_version(task.workspace_id, task.current_timeline_version_id)
+        tracks = self.repository.subtitle_records.list_subtitle_tracks(task.workspace_id, task.id, timeline_version_id=timeline.id)
+        pinned = [validate_timeline_reference(ref, task=task, timeline=timeline, subtitle_tracks=tracks)
+                  for ref in refs if 'task_id' in ref]
+        if pinned and timeline_object_refs(pinned, task.id, tracks) != command.selected_object_refs:
+            raise ValueError('当前草稿的镜头或轨道引用已变化，请重新预览。')
+        return clean, {**source, 'draft_binding': binding, 'raw_command': raw, 'knowledge_evidence': evidence}
+
     def _record(self, task, event_id, result):
         self.record_request_result(task, event_id, status_code=result.status_code, response=result.value)
         return result
@@ -650,7 +723,6 @@ class ExactPreviewUseCase:
         return EditPreviewRejected(status, detail)
 
     def confirm(self, task, proposal, *, identity, reader_identity, actor, source):
-        from app.creation.editing.metadata_use_case import PICTURE_METADATA_OPERATIONS, CLIP_METADATA_OPERATIONS
         operation = proposal.operation['operation_type']
         if operation in {'ChangePersonSegment','RegeneratePersonRender','RegenerateNarrationSegment'}:
             from app.creation.person_stage_use_case import PersonEditGrantRequired,PersonStageRejected
@@ -685,7 +757,6 @@ class ExactPreviewUseCase:
         raise EditPreviewRejected(409, '此操作不能直接保存，请使用对应预览与采用入口')
 
     def apply(self, task, actor, payload, *, identity, origin=None, expected_input_id=None):
-        from app.creation.editing.metadata_use_case import PICTURE_METADATA_OPERATIONS, CLIP_METADATA_OPERATIONS, MetadataEditReplay, metadata_edit_command
         from app.schemas import EXACT_EDIT_FIELDS, EXACT_MONTAGE_REQUIRED_FIELDS
         from app.creation.editing.subtitle_use_case import is_subtitle_edit, SubtitleNoChange, SubtitleTargetMissing, SubtitlePreviewFailed
         inputs = payload.model_dump(mode='json', exclude_unset=True)

@@ -114,6 +114,39 @@ class CommandPreviewUseCase:
             source['raw_command'] = payload.raw_command.strip()
         return source
 
+    def preview_overlay_command(self, task, payload, command, *, identity, reader_identity, source,
+                                draft_only, execution, actor, base_version_id, parsed_overlay=None):
+        try:
+            plan = creation_task_montage_plan_from_payload(
+                self.repository.get_creation_task_montage_plan(task.workspace_id, task.id))
+            edit = parsed_overlay or compile_overlay_command(
+                command, plan.graphic_overlays,
+                graphic_sources(self.repository, task.workspace_id, task.id)
+                if any(word in command for word in ('图片', '标识')) else (), payload.selected_object_refs)
+        except (ValueError, KeyError) as exc:
+            raise EditPreviewRejected(422, str(exc)) from exc
+        if edit is None:
+            return None
+        action, value, overlay_id = edit
+        title_timing = action == 'update' and value.get('kind') in {'text', 'template'} and any(
+            overlay['id'] == overlay_id and overlay['start_seconds'] != value['start_seconds']
+            for overlay in plan.graphic_overlays)
+        exact = CreationTaskExactEditRequest(operation_type='EditGraphicOverlay', overlay_action=action,
+                                            graphic_overlay=value, overlay_id=overlay_id)
+        if payload.draft_binding is not None:
+            try:
+                exact, source = self.exact.bind_draft_preview(task, payload, exact, identity, actor)
+            except ValueError as exc:
+                raise EditPreviewRejected(409, str(exc)) from exc
+        expected = source['expected_timeline_version_id'] if source is not None else base_version_id
+        if title_timing and expected != task.current_timeline_version_id:
+            raise EditPreviewRejected(409, '时间线已变化，请重新选择当前版本的图文叠加层。')
+        outcome = self.exact_action(task, exact, identity=identity, reader_identity=reader_identity,
+            request_source=source, draft_only=draft_only, execution=execution, actor=actor)
+        if title_timing and expected is not None and outcome[1].operation['payload']['base_version_id'] != expected:
+            raise EditPreviewRejected(409, '预览期间时间线已变化，请重新选择当前版本的图文叠加层。')
+        return outcome
+
     def preview(self, task, payload, *, base_version_id, identity, reader_identity, request_source, draft_only, execution, actor, expected_input_id=None):
         workspace_id, task_id = (task.workspace_id, task.id)
         short_preview_base_version = base_version_id
@@ -168,24 +201,11 @@ class CommandPreviewUseCase:
                 raise EditPreviewRejected(status_code=422, detail=str(exc)) from exc
             if style_patch is not None:
                 return self.exact_action(task, CreationTaskExactEditRequest(operation_type='ConfigureSubtitleTrack', style=style_patch), identity=identity, request_source=request_source, draft_only=draft_only, execution=execution, actor=actor, reader_identity=reader_identity)
-        if payload.context_stage in {'montage', 'review'} and any((word in command for word in ('标题', '图片', '标识', '箭头'))):
-            try:
-                overlay_plan = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(workspace_id, task_id))
-                edit = parsed_overlay or compile_overlay_command(command, overlay_plan.graphic_overlays, graphic_sources(self.repository, workspace_id, task_id) if any((word in command for word in ('图片', '标识'))) else (), payload.selected_object_refs)
-            except (ValueError, KeyError) as exc:
-                raise EditPreviewRejected(status_code=422, detail=str(exc)) from exc
-            if edit:
-                action, value, overlay_identity = edit
-                title_timing = action == 'update' and value.get('kind') in {'text', 'template'} and any(
-                    overlay['id'] == overlay_identity and overlay['start_seconds'] != value['start_seconds']
-                    for overlay in overlay_plan.graphic_overlays)
-                expected_version = (request_source['expected_timeline_version_id']
-                                    if request_source is not None else short_preview_base_version)
-                if title_timing and expected_version != task.current_timeline_version_id:
-                    raise EditPreviewRejected(409, '时间线已变化，请重新选择当前版本的图文叠加层。')
-                outcome = self.exact_action(task, CreationTaskExactEditRequest(operation_type='EditGraphicOverlay', overlay_action=action, graphic_overlay=value, overlay_id=overlay_identity), identity=identity, request_source=request_source, draft_only=draft_only, execution=execution, actor=actor, reader_identity=reader_identity)
-                if title_timing and expected_version is not None and outcome[1].operation['payload']['base_version_id'] != expected_version:
-                    raise EditPreviewRejected(409, '预览期间时间线已变化，请重新选择当前版本的图文叠加层。')
+        if payload.context_stage in {'montage', 'review'} and any(word in command for word in ('标题', '图片', '标识', '箭头')):
+            outcome = self.preview_overlay_command(task, payload, command, identity=identity,
+                reader_identity=reader_identity, source=request_source, draft_only=draft_only, execution=execution,
+                actor=actor, base_version_id=short_preview_base_version, parsed_overlay=parsed_overlay)
+            if outcome is not None:
                 return outcome
         selected_ref = selected_reference(payload)
         if selected_ref.startswith('clip:'):

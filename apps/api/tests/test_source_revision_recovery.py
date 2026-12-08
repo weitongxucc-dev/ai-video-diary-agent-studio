@@ -158,7 +158,8 @@ def test_exact_edit_only_marks_a_verified_file_with_an_outdated_binding(recovery
     assert case.repo.edit_records.list_edit_operations("local", task.id) == []
 
 
-def test_evidence_recovery_requires_original_analysis_bytes_and_unblocks_fragment_render(recovery_http):
+@pytest.mark.parametrize("revision_delta", [0, 1])
+def test_evidence_recovery_requires_original_analysis_bytes_and_unblocks_fragment_render(recovery_http, revision_delta):
     from app.creation.source_task_use_case import EvidenceCut, EvidenceSourceTaskCommand
     from app.creation_execution import CreationJobOwnerVerifier
     from app.materials.contracts import MaterialSegment
@@ -187,7 +188,7 @@ def test_evidence_recovery_requires_original_analysis_bytes_and_unblocks_fragmen
     shutil.copy2(pristine, case.path)
     case.path.write_bytes(b"x" * len(original_bytes))
     os.utime(case.path, ns=(pristine.stat().st_atime_ns, pristine.stat().st_mtime_ns))
-    updated = repo._save_asset(replace(material, updated_at=material.updated_at + timedelta(seconds=1)))
+    updated = repo._save_asset(replace(material, updated_at=material.updated_at + timedelta(seconds=revision_delta)))
     recovery = SourceRevisionRecoveryCommand(str(uuid4()), version.id, version.sequence, material.id,
         material.updated_at, updated.updated_at)
     route = f"/api/creation-tasks/{task.id}/source-revision-recoveries"

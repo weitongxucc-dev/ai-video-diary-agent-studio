@@ -419,12 +419,13 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
     await draftQueue.current.catch(() => undefined);
     const latest = conversationRef.current;
     const text = draftValue.current;
-    if (latest?.id !== current.id || latest.draft_text === text) return;
+    if (latest?.id !== current.id) return;
+    if (latest.draft_text === text) return latest;
     const recoveryOwnsEmptyDraft = text === "" && [...localTurnRecovery.current.values()].some((turn) =>
       turn.conversationId === current.id
         && turn.persistedTurnId === null
         && draftRevisionFor(draftRevisionByConversation.current, current.id) === turn.draftRevision);
-    if (!recoveryOwnsEmptyDraft) await saveDraftValue(current.id, text);
+    if (!recoveryOwnsEmptyDraft) return saveDraftValue(current.id, text);
   }, [saveDraftValue]);
 
   const loadList = useCallback(async (scopeArg?: AssistantConversationScope) => {
