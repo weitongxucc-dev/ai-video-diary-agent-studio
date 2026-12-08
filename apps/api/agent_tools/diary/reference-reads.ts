@@ -5,7 +5,7 @@ import {taskObjectBinding,taskObjectCollections} from '../task_facts.ts';
 /** Read one host-frozen reference; the model selects an index, never an ID/path. */
 export function registerReferenceRead(pi:ToolRegistrar,request:BusinessRequest,references:any[]) {
   pi.registerTool({name:"read_selected_reference",label:"读取选中引用",
-    description:"按本次宿主冻结集合的1起序号读取一项引用的真实固定版本/范围，支持多项素材、人物、声音、知识与任务对象。每次重新核权限和版本；集合标签不是内容证据。不接受ID、路径或新版本，不授权修改或用于生成。",
+    description:"按本次宿主冻结集合的1起序号读取一项引用的真实固定版本/范围，支持素材、人物、声音、知识、任务对象与制作技能。技能返回固定定位，实际方法须用 read_creation_skill 读取并校验版本。不接受ID、路径或新版本，不授予修改或生成权限。",
     parameters:{type:"object",properties:{reference_index:{type:"integer",minimum:1,maximum:32}},required:["reference_index"],additionalProperties:false},
     execute:async(callId:string,{reference_index:index}:{reference_index:number})=>{
       if (!Number.isInteger(index) || index<1 || index>references.length) throw new Error("引用序号不在本次固定集合中，请按宿主集合重新选择");
@@ -17,6 +17,8 @@ export function registerReferenceRead(pi:ToolRegistrar,request:BusinessRequest,r
         const query=new URLSearchParams({version:item.version});
         if(item.locator)query.set("locator",item.locator);
         data=await request(`/api/assistant/knowledge-references/${encodeURIComponent(item.knowledge_item_id)}?${query}`);
+      } else if (item.kind === "skill") {
+        data={reference:item, read_tool:"read_creation_skill", arguments:{name:item.skill_name}};
       } else if (item.kind === "material") {
         const selection=item.selection;
         const tools=new Map<string,any>();

@@ -1,4 +1,5 @@
 import type { CatalogResource } from "../EditorResourceLibraryPanel";
+import { displaySkillVersion } from "../assistant-skill-choices";
 import styles from "../EditorResourceLibraryPanel.module.css";
 
 function skillAvailability(resource: CatalogResource) {
@@ -16,8 +17,9 @@ function skillAvailability(resource: CatalogResource) {
 
 export function SkillCatalogCard({ resource }: { resource: CatalogResource }) {
   const { label, note } = skillAvailability(resource);
-  const { manifest_version, status_reason, capabilities } = resource.runtime_requirements ?? {};
+  const { skill_version, manifest_version, status_reason, capabilities } = resource.runtime_requirements ?? {};
   const specification = capabilities as { inputs?: string[]; outputs?: string[]; permissions?: string[] } | undefined;
+  const version = typeof skill_version === "string" ? skill_version : typeof manifest_version === "string" ? manifest_version : `v${resource.version}`;
   const sections = [
     ["输入", specification?.inputs],
     ["输出", specification?.outputs],
@@ -29,7 +31,7 @@ export function SkillCatalogCard({ resource }: { resource: CatalogResource }) {
     <details>
       <summary>查看详情</summary>
       <div className={styles.catalogPreview}>
-        <p>版本 {typeof manifest_version === "string" ? manifest_version : `v${resource.version}`}</p>
+        <p title={version}>版本 {displaySkillVersion(version)}</p>
         {typeof status_reason === "string" ? <p>{status_reason}</p> : null}
         {sections.map(([title, entries]) => entries?.length ? <div key={title}>
           <strong>{title}</strong>

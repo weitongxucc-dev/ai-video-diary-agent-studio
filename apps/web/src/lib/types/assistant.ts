@@ -247,6 +247,7 @@ export type AssistantConversationTurn = {
     result: Record<string, unknown> | null;
     turn_pdf?: AssistantTurnPdfReference | null;
     turn_video?: AssistantTurnVideoReference | null;
+    skill_usage?: AssistantSkillUsage[];
     created_at: string;
     updated_at: string;
 };
@@ -363,9 +364,12 @@ export type AssistantTurnVideoReference = AssistantVideoRange & {
     analysis_status: "not_analyzed";
 };
 export type AssistantTurnAttachment = AssistantTurnPdfReference | AssistantTurnVideoReference;
-export type AssistantSavedReference = AssistantReferenceItem | AssistantTimelineReference | AssistantTurnAttachment | {
+export type AssistantSkillReference = { kind: "skill"; skill_name: string; version: string; label: string };
+export type AssistantSkillUsage = AssistantSkillReference & { status: "pending" | "read" | "not_read" };
+type AssistantSavedReferenceItem = AssistantReferenceItem | AssistantTimelineReference | AssistantTurnAttachment | AssistantSkillReference;
+export type AssistantSavedReference = AssistantSavedReferenceItem | {
     kind: "selection";
-    items: (AssistantReferenceItem | AssistantTimelineReference | AssistantTurnAttachment)[];
+    items: AssistantSavedReferenceItem[];
 };
 export type AssistantConversationReferenceState = {
     selected_reference: AssistantSavedReference | null;

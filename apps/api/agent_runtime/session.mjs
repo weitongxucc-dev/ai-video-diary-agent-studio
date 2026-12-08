@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import {createNativeTaskTools} from './native-tools.mjs';
 import {configureContextCompaction} from './context-policy.mjs';
 import {loadSkillManifests} from './skills/manifest.mjs';
+import {readPackagedCreationSkill} from './skills/read-packaged-skill.mjs';
 
 export const PI_VERSION = "1.5.2";
 const resources = dirname(fileURLToPath(import.meta.url));
@@ -89,16 +90,15 @@ ${nativeEnabled?'原生工具通过当前任务宿主执行。先读 open_task_w
   const sessionManager = previous
     ? sdk.SessionManager.open(previous, sessionDir, cwd)
     : sdk.SessionManager.create(cwd, sessionDir, { id: sessionId });
+  let skillReferences = JSON.parse(process.env.AI_VIDEO_DIARY_AGENT_SELECTED_REFERENCES || "[]");
+  let skillInputId = process.env.AI_VIDEO_DIARY_AGENT_INPUT_ID;
   const skillReader = {
     name: "read_creation_skill", label: "读取创作方法",
     description: "按名称读取本产品随版本发布的创作 Skill；不接受文件路径或用户提供的执行代码。",
     parameters: { type: "object", properties: { name: { type: "string" } }, required: ["name"], additionalProperties: false },
-    execute: async (_id, { name }) => {
-      const skill = resourceLoader.getSkills().skills.find(item => item.name === name);
-      if (!skill) throw new Error("此创作方法未随当前版本发布。");
-      const manifest = skillManifests.get(name);
-      return { content: [{ type: "text", text: await readFile(skill.filePath, "utf8") }], details: { name, ...(manifest ? {manifest} : {}) } };
-    },
+    execute: (_id, { name }) => readPackagedCreationSkill({
+      skills: resourceLoader.getSkills().skills, manifests: skillManifests, references: skillReferences, inputId: skillInputId,
+    }, name),
   };
   const result = await sdk.createAgentSession({
     cwd, agentDir: cwd, modelRuntime, model, settingsManager, sessionManager,
@@ -109,6 +109,8 @@ ${nativeEnabled?'原生工具通过当前任务宿主执行。先读 open_task_w
   return { ...result, resourceLoader, version: installed.version, rebindTools:async environment=>{
     // A newly consumed input has its own frozen scope and must read fresh facts.
     currentTaskContext = null;
+    skillReferences = JSON.parse(environment.AI_VIDEO_DIARY_AGENT_SELECTED_REFERENCES || "[]");
+    skillInputId = environment.AI_VIDEO_DIARY_AGENT_INPUT_ID;
     await productExtension?.rebind(environment);nativeRuntime?.rebind(environment);
   }};
 }

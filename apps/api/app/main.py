@@ -2781,6 +2781,12 @@ def _validate_saved_assistant_reference(request: Request, reference: dict | None
         reference = {**reference, "selection":{key:value for key,value in selection.items() if key not in ("start_seconds","end_seconds")}}
     elif reference["kind"] == "knowledge":
         _assistant_knowledge_snapshot(request, reference["knowledge_item_id"], reference["version"], reference.get("locator"))
+    elif reference["kind"] == "skill":
+        from app.assistant.skill_references import validate_skill_reference
+        try:
+            return validate_skill_reference(reference)
+        except AssistantReferenceConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
     elif reference["kind"] in {"shot", "narration", "audio", "subtitle", "effect"}:
         task, _member_id = _exact_edit_access(reference["task_id"], request)
         version = _timeline_version_or_404(workspace_id, task.id, reference["version"])

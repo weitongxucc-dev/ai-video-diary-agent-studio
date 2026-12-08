@@ -2336,6 +2336,44 @@ describe("persistent workbench conversation and command completion", () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
+  it("pins the same catalog skill from the button and the slash menu, and allows removal", async () => {
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn().mockImplementation((path, options) =>
+      path === "/api/editing-resource-catalog?category=skills" ? Promise.resolve({
+        ok: true, json: async () => ({ resources: [
+          {name:"local-edit", status:"connected", entrypoints:["read_creation_skill"],
+            runtime_requirements:{label:"局部改片", skill_version:"sha256:fa1234567890"}},
+          {name:"ffmpeg-skill", status:"catalog_only", entrypoints:["read_creation_skill"],
+            runtime_requirements:{skill_version:"v3", status_reason:"仅供参考：执行器未接入"}},
+        ]}),
+      }) : originalFetch(path, options)));
+    try {
+      api.getCurrentAssistantConversation.mockResolvedValue(conversation());
+      api.listAssistantConversations.mockResolvedValue({items:[conversation()]});
+      const onSend = vi.fn();
+      const current = state({conversation:conversation()});
+      const panel = (input: string) => <AssistantConversationProvider><AssistantConversationPanel state={current}
+        input={input} onInput={vi.fn()} onSend={onSend} busy={false} configured scopeLabel="工作区"/></AssistantConversationProvider>;
+      const reference = {kind:"selection", items:[{kind:"skill",skill_name:"local-edit",version:"sha256:fa1234567890",label:"局部改片"}]};
+      const view = render(panel(""));
+      const button = await screen.findByRole("button",{name:"添加制作技能"});
+      fireEvent.click(button);
+      expect(await screen.findByRole("option",{name:/ffmpeg-skill.*仅供参考/})).toBeDisabled();
+      fireEvent.click(await screen.findByRole("option",{name:/局部改片/}));
+      await waitFor(()=>expect(api.saveAssistantConversationReference).toHaveBeenLastCalledWith(expect.any(String),reference,0));
+      fireEvent.click(await screen.findByRole("button",{name:"移除引用：局部改片"}));
+      await waitFor(()=>expect(api.saveAssistantConversationReference).toHaveBeenLastCalledWith(expect.any(String),null,1));
+      view.rerender(panel("/local-edit"));
+      const option = await screen.findByRole("option",{name:/局部改片/});
+      expect(option).toHaveAttribute("aria-selected","true");
+      fireEvent.keyDown(screen.getByRole("textbox"),{key:"Enter"});
+      await waitFor(()=>expect(api.saveAssistantConversationReference).toHaveBeenLastCalledWith(expect.any(String),reference,2));
+      expect(onSend).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(["loading","missing","busy","running","ime"] as const)("preserves a local command draft and blocks all execution paths while %s", async condition => {
     const currentConversation=conversation();
     if(condition === "running") currentConversation.turns=[{...currentConversation.turns[0],id:"pending-turn",status:"running"}];

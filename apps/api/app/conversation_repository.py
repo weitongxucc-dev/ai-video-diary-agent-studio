@@ -2518,3 +2518,16 @@ class ConversationRepository:
         context = json.loads(receipt['request_context_json']) if receipt else {}
         active = active_input(json.loads(receipt["events_json"])) if receipt else None
         return active["request_context"] if active else context
+
+    def turn_skill_sources(self, conversation_id: str, workspace_id: str, member_id: str) -> dict:
+        from app.assistant.skill_references import skill_references
+
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT turn_id, request_context_json FROM assistant_conversation_request_receipts "
+                "WHERE conversation_id=? AND workspace_id=? AND member_id=? AND outcome='consumed' "
+                "AND turn_id IS NOT NULL",
+                (conversation_id, workspace_id, member_id),
+            ).fetchall()
+        return {row["turn_id"]: refs for row in rows
+                if (refs := skill_references(json.loads(row["request_context_json"])))}

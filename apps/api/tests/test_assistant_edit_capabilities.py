@@ -64,6 +64,61 @@ def envelope(text):
     return json.loads(text.split("本轮能力与对象（JSON）：\n", 1)[1].splitlines()[0])
 
 
+def test_fixed_skill_uses_catalog_and_freezes_per_turn(captured_runtime, monkeypatch, tmp_path):
+    from uuid import uuid4
+    from fastapi.testclient import TestClient
+    import app.main as main
+    from app.conversation_repository import ConversationRepository
+    from app.local_members import LocalMemberService
+
+    _, calls = captured_runtime
+    database = tmp_path / "assistant.sqlite3"
+    members = LocalMemberService(tmp_path / "members.sqlite3")
+    owner, token = members.join(members.create_invite_code(), "Skill QA")
+    members.set_role(owner.member_id, "owner")
+    monkeypatch.setattr(main, "conversation_repo", ConversationRepository(database))
+    monkeypatch.setattr(main, "local_members_service", members)
+    monkeypatch.setattr(main, "current_workspace_id", lambda _: "local")
+    client = TestClient(main.app, headers={"X-Local-Member-Token": token})
+    scope = {"scope_kind": "home", "scope_id": f"draft:{uuid4()}"}
+    chat = client.post("/api/assistant/conversations/current", json=scope).json()
+    path = f"/api/assistant/conversations/{chat['id']}"
+    catalog = client.get("/api/editing-resource-catalog", params={"category": "skills"}).json()["resources"]
+    by_name = {item["name"]: item for item in catalog}
+    method = by_name["local-edit"]
+    version = method["runtime_requirements"]["skill_version"]
+    assert version.startswith("sha256:") and method["status"] == "connected"
+    reference = {"kind": "skill", "skill_name": "local-edit", "version": version, "label": "临时显示名"}
+    def save(item, revision=0):
+        return client.patch(f"{path}/reference", json={"expected_reference_version": revision, "selected_reference": item})
+
+    stale = save({**reference, "version": "old"})
+    assert stale.status_code == 409 and "未改绑" in stale.text
+    restricted = save({**reference, "skill_name": "ffmpeg-skill",
+                       "version": by_name["ffmpeg-skill"]["runtime_requirements"]["skill_version"]})
+    assert restricted.status_code == 409 and "仅完成能力" in restricted.text
+    saved = save(reference)
+    assert saved.status_code == 200, saved.text
+    reference = {**reference, "label": "局部改片"}
+    assert saved.json()["selected_reference"] == reference
+    assert save(None).status_code == 409
+
+    monkeypatch.setattr(main, "conversation_repo", ConversationRepository(database))
+    assert client.get(f"{path}/reference").json()["selected_reference"] == reference
+    draft = client.patch(path, json={"draft_text": "说明这套方法的适用范围。", "expected_draft_version": chat["draft_version"]}).json()
+    request = {"conversation_id": chat["id"], "message": draft["draft_text"], "client_request_id": str(uuid4()),
+               "expected_draft_version": draft["draft_version"], "expected_reference_version": saved.json()["reference_version"]}
+    sent = client.post("/api/assistant/plan/turn", json=request)
+    assert sent.status_code == 200, sent.text
+    assert json.loads(calls[0]["env"]["AI_VIDEO_DIARY_AGENT_SELECTED_REFERENCES"]) == [reference]
+    assert save(None, saved.json()["reference_version"]).status_code == 200
+    receipt = client.get(f"{path}/requests/{request['client_request_id']}").json()
+    assert receipt["request_context"]["target_snapshot"]["selected_references"] == [reference]
+    turn = client.get(path).json()["turns"][-1]
+    assert turn["id"] == sent.json()["turn_id"]
+    assert turn["skill_usage"] == [{**reference, "status": "not_read"}]
+
+
 def test_first_turn_pdf_uses_owned_draft_and_original_request(captured_runtime, monkeypatch, tmp_path):
     import base64
     import hashlib

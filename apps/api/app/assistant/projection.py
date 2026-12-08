@@ -13,6 +13,13 @@ from app.assistant.script_window_receipts import project_script_window_request
 from app.assistant.source_task_result import SOURCE_TASK_CREATE_TOOLS, source_task_failure_message
 
 
+def _public_skill_read(name, version) -> dict | None:
+    if (isinstance(name, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,79}", name)
+            and isinstance(version, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:+-]{0,119}", version)):
+        return {"skill_name": name, "version": version}
+    return None
+
+
 def _sdk_parameter_failure(tool_name: str, result: dict) -> dict | None:
     prefix = f'Validation failed for tool "{tool_name}":\n'
     for item in result.get("content", []):
@@ -329,6 +336,13 @@ def public_tool_event(event: dict, safe_text) -> dict | None:
         projected["message"] = _PUBLIC_ACTIVITY_MESSAGES[kind]
     if kind == "tool_end":
         projected.update(ok=event.get("ok") is True, summary=safe_text(str(event.get("summary", ""))))
+        read = event.get("skill_read")
+        if projected["ok"] and isinstance(read, dict):
+            proof = _public_skill_read(read.get("skill_name"), read.get("version"))
+            if proof and all(safe_text(value) == value for value in proof.values()):
+                if isinstance(read.get("input_id"), str) and re.fullmatch(r"[a-f0-9-]{36}", read["input_id"]):
+                    proof["input_id"] = read["input_id"]
+                projected["skill_read"] = proof
         if isinstance(event.get("failure"), dict):
             projected["failure"] = {key: safe_text(value) if isinstance(value, str) else value
                 for key, value in _safe_business_failure(event["failure"]).items()}
@@ -611,10 +625,15 @@ class _PiStreamProjector:
             if (command and isinstance(native, dict) and native.get("process_state") == "exited"
                     and native.get("release_state") == "released" and native.get("job_id") and native.get("request_id")):
                 target = command
-            if name == "read_creation_skill" and not failed:
+            skill_read = None
+            if name == "read_creation_skill" and not (failed or unknown):
                 skill = details.get("name")
                 if isinstance(skill, str) and _PUBLIC_FILENAME.fullmatch(skill) and not _OPAQUE_VALUE.search(skill):
                     target = skill
+                    skill_read = _public_skill_read(skill, details.get("skill_version"))
+                    input_id = details.get("skill_input_id")
+                    if skill_read and isinstance(input_id, str) and re.fullmatch(r"[a-f0-9-]{36}", input_id):
+                        skill_read["input_id"] = input_id
             if failure is None and details.get("kind") == "edit_request_status":
                 reason = details.get("failure_reason")
                 if isinstance(reason, dict) and isinstance(reason.get("text"), str):
@@ -635,6 +654,7 @@ class _PiStreamProjector:
             return {
                 "type": "tool_end", "tool_id": tool_id, "label": label, **timestamp,
                 **({"display_target": target} if target else {}),
+                **({"skill_read": skill_read} if skill_read else {}),
                 "ok": not (failed or unknown),
                 "summary": (_PUBLIC_ACTIVITY_MESSAGES["unknown"] if unknown
                             else _safe_tool_result_summary(name, summary_result, failed)),
