@@ -79,6 +79,48 @@ test('native Anthropic Messages models use the SDK native protocol without netwo
   } finally { current?.session.dispose(); await rm(options.cwd, {recursive:true, force:true}); }
 });
 
+test('Pi sends no Authorization header for anonymous loopback and keeps a configured key', async t => {
+  const options = await fixture();
+  const flag = 'AI_VIDEO_DIARY_LLM_ANONYMOUS_LOCAL';
+  const original = process.env[flag];
+  t.after(async () => {
+    if (original === undefined) delete process.env[flag];
+    else process.env[flag] = original;
+    await rm(options.cwd, {recursive:true, force:true});
+  });
+  const requests = [];
+  const accept = { id:'fixture-reply', model:'synthetic', choices:[{ index:0, delta:{ role:'assistant', content:'已连接' }, finish_reason:'stop' }] };
+  for (const {anonymous, requiresAuth} of [
+    {anonymous:true, requiresAuth:false}, {anonymous:true, requiresAuth:true}, {anonymous:false, requiresAuth:true},
+  ]) {
+    process.env[flag] = anonymous ? '1' : '';
+    const current = await openCreationSession({...options, modelProvider:'lmstudio', tools:[], instrumentRuntime(runtime) {
+      const stream = runtime.streamSimple.bind(runtime);
+      runtime.streamSimple = (model, context, streamOptions) => stream(model, context, {...streamOptions, fetch: async (input, init) => {
+        const header = new Request(input, init).headers.get('authorization');
+        requests.push(header);
+        return requiresAuth && header !== 'Bearer synthetic-unused'
+          ? Response.json({error:{message:'authentication_error'}}, {status:401})
+          : new Response(`data: ${JSON.stringify(accept)}\n\ndata: [DONE]\n\n`, {headers:{'content-type':'text/event-stream'}});
+      }});
+    }});
+    try {
+      await current.session.prompt('本机连接测试。', {source:'rpc'});
+      const reply = current.session.messages.at(-1);
+      if (anonymous && requiresAuth) {
+        assert.equal(reply.stopReason, 'error');
+        assert.match(reply.errorMessage, /401/);
+      } else {
+        assert.equal(reply.stopReason, 'stop');
+        assert.equal(reply.content[0].text, '已连接');
+      }
+    } finally {
+      current.session.dispose();
+    }
+  }
+  assert.deepEqual(requests, [null, null, 'Bearer synthetic-unused']);
+});
+
 test('a long-window model uses actual Pi threshold compaction before its full window',async()=>{
   const options=await fixture();let current;
   try {

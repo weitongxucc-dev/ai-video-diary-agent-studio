@@ -88,6 +88,9 @@ ${nativeEnabled?'原生工具通过当前任务宿主执行。先读 open_task_w
     model = {...model,contextWindow:configured.contextWindow ?? known.contextWindow,
       reasoning:configured.reasoning ?? known.reasoning};
   }
+  if (process.env.AI_VIDEO_DIARY_LLM_ANONYMOUS_LOCAL === "1") {
+    model = { ...model, headers: { ...model.headers, Authorization: null } };
+  }
   configureContextCompaction(settingsManager, model);
   const previous = sdk.SessionManager.findById(cwd, sessionId, sessionDir);
   const sessionManager = previous

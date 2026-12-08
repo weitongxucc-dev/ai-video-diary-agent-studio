@@ -1,6 +1,7 @@
 """Provider configuration facts shared by settings validation and Pi runtime."""
 
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 
 @dataclass(frozen=True)
@@ -45,6 +46,17 @@ PROVIDER_CATALOG = {
 
 def provider_spec(provider: str) -> ProviderSpec:
     return PROVIDER_CATALOG.get((provider or "").strip().lower(), PROVIDER_CATALOG["custom"])
+
+
+def allows_anonymous_local(provider: str, base_url: str) -> bool:
+    if provider not in {"lmstudio", "ollama"}:
+        return False
+    try:
+        endpoint = urlsplit(base_url)
+    except ValueError:
+        return False
+    return (endpoint.scheme in {"http", "https"} and endpoint.hostname in {"localhost", "127.0.0.1", "::1"}
+            and endpoint.username is None and endpoint.password is None)
 
 
 def provider_contract(provider: str) -> dict[str, object]:

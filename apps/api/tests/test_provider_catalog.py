@@ -1,3 +1,5 @@
+import pytest
+
 from app.assistant.provider_catalog import (
     PROVIDER_CATALOG,
     provider_catalog_for_settings,
@@ -5,7 +7,7 @@ from app.assistant.provider_catalog import (
     provider_spec,
 )
 from app.assistant.runtime_configuration import _configured_model
-from app.assistant.failures import FAILURE_KEY_REJECTED, _classify_output
+from app.assistant.failures import AssistantUnavailable, FAILURE_KEY_REJECTED, _classify_output
 from app.config import Settings
 
 
@@ -42,6 +44,13 @@ def test_native_protocol_is_catalogued_but_not_sent_through_openai_bridge():
     assert provider_spec("anthropic").protocol == "anthropic_messages"
     assert _configured_model(Settings(llm_provider="anthropic", llm_model="claude-sonnet-4-5",
                                      llm_base_url="https://api.anthropic.com/v1", llm_api_key="fixture"))[1] == "claude-sonnet-4-5"
+
+
+def test_remote_lmstudio_does_not_use_the_loopback_auth_exception():
+    settings = Settings(llm_provider="lmstudio", llm_model="loaded-model", llm_base_url="https://example.test/v1")
+    assert not settings.llm_configured
+    with pytest.raises(AssistantUnavailable, match="API Key"):
+        _configured_model(settings)
 
 
 def test_every_provider_has_adapter_contract_for_errors_usage_and_redaction():
