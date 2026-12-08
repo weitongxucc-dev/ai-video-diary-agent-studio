@@ -4,7 +4,7 @@ import { Tabs } from "@base-ui/react/tabs";
 import Link from "next/link";
 import { Check, LoaderCircle } from "lucide-react";
 import { Button } from "../ui/button";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { transferAssistantReplyToScript, getAssistantScriptContext, getCreationTaskScriptEditSources, saveAssistantScriptDraft, saveScriptLibraryEntry, getCreationPlan, getCreationTaskScriptSections } from "@/lib/api";
 import type { CreationTask, CreationTaskScript, CreationTaskScriptSectionWindow, CreationTaskWorkspace as WorkspaceState } from "@/lib/types";
 import styles from "../CreationTaskWorkspace.module.css";
@@ -318,6 +318,10 @@ function CompleteScriptEditor({ taskId, script, busy, repairing, onConfirm, audi
     >({ status: "loading" });
     const [savingDraft, setSavingDraft] = useState(false);
     const [draftError, setDraftError] = useState<string | null>(null);
+    const referenceSaveHintId = useId();
+    const savedReferenceIds = new Set(savedScript.sections.flatMap(section => section.evidence_reference_ids));
+    const needsReferenceSave = script.selection_status === "draft" &&
+        draft.sections.some(section => section.evidence_reference_ids.some(id => !savedReferenceIds.has(id)));
     useEffect(() => {
         let active = true;
         setSourceRead({ status: "loading" });
@@ -362,6 +366,7 @@ function CompleteScriptEditor({ taskId, script, busy, repairing, onConfirm, audi
       {sourceRead.status === "failed" ? <p role="alert">{sourceRead.message}</p> : null}
       {draftError ? <p role="alert">{draftError}</p> : null}
       {script.selection_status === "draft" ? <Button variant="outline" className={styles.secondaryButton} disabled={busy || savingDraft || !draft.draft_complete || !draft.title.trim() || draft.sections.some((section) => !section.content.trim())} onClick={() => void saveDraft()} type="button">{savingDraft ? "正在保存草稿…" : "保存草稿"}</Button> : null}
-      <div className={styles.primaryAction}><Button className="modern-primary-button" disabled={busy || savingDraft || !draft.draft_complete || !draft.title.trim() || draft.sections.some((section) => !section.content.trim() || !section.visual_prompt.trim())} onClick={() => onConfirm(draft)} type="button">{busy ? <LoaderCircle className="is-spinning" size={16}/> : <Check size={16}/>}{repairing ? "确认修订文案" : "确认文案"}</Button></div>
+      {needsReferenceSave ? <p id={referenceSaveHintId} role="status">请先保存新选的资料引用，再确认文案。</p> : null}
+      <div className={styles.primaryAction}><Button className="modern-primary-button" aria-describedby={needsReferenceSave ? referenceSaveHintId : undefined} disabled={busy || savingDraft || needsReferenceSave || !draft.draft_complete || !draft.title.trim() || draft.sections.some((section) => !section.content.trim() || !section.visual_prompt.trim())} onClick={() => onConfirm(draft)} type="button">{busy ? <LoaderCircle className="is-spinning" size={16}/> : <Check size={16}/>}{repairing ? "确认修订文案" : "确认文案"}</Button></div>
     </section>);
 }
