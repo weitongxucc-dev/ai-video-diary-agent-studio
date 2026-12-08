@@ -135,6 +135,7 @@ def test_generation_main_host_uses_request_scope_without_constructing_media_exec
 
 def test_button_application_host_windows_finish_one_run_as_draft(api_state, monkeypatch):
     from app.assistant import script_generation_runner as runner
+    from app import workspace_settings
     conversations = ConversationRepository(api_state.repository.database_path)
     monkeypatch.setattr(main, "conversation_repo", conversations)
     monkeypatch.setattr(main, "device_runtime", None)
@@ -174,7 +175,20 @@ def test_button_application_host_windows_finish_one_run_as_draft(api_state, monk
     request_id = str(uuid4())
     accepted = client.post("/api/creation-tasks/task/scripts/generate", json={"request_id": request_id})
     assert accepted.status_code == 202, accepted.text
-    result = client.get(f"/api/creation-tasks/task/scripts/generation-requests/{request_id}").json()
+
+    def forbid_credential_lookup(*args, **kwargs):
+        raise AssertionError("Reading the original receipt must not resolve current model credentials")
+
+    query = f"/api/creation-tasks/task/scripts/generation-requests/{request_id}"
+    with monkeypatch.context() as read_only:
+        read_only.setattr(main, "_workspace_llm_route_snapshot", forbid_credential_lookup)
+        read_only.setattr(workspace_settings, "_run_security", forbid_credential_lookup)
+        response = client.get(query)
+        assert response.status_code == 200, response.text
+        assert client.get(query.replace(request_id, str(uuid4()))).status_code == 404
+
+    result = response.json()
+    assert result["request_id"] == request_id
     assert result["status"] == "draft_ready", result
     assert result["turn_status"] == "completed" and result["run_id"] == accepted.json()["run_id"]
     assert sdk_calls == [result["turn_id"]]

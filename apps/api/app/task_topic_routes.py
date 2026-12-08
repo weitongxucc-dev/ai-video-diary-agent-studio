@@ -4,6 +4,7 @@ from datetime import datetime
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field
 from app.schemas import CreationTaskTopicsResponse, CreationTaskTopicGenerateRequest, CreationTaskTopicConfirmRequest
+from app.workspace_settings import WorkspaceSecretStoreError
 
 
 class CreationTaskProvidedTopicRequest(BaseModel):
@@ -40,6 +41,10 @@ def build_task_topic_router(*, workspace_for, task_for, plan_for, route_for, pre
         task = task_for()(workspace_id, task_id)
         try:
             return draft_for()(workspace_id, validate_inputs=lambda ws, plan, refs: current_inputs_for()(request, ws, plan, refs)).generate_topics(workspace_id, task)
+        except WorkspaceSecretStoreError as exc:
+            raise failure_for()(status_code=503, error='workspace_credential_unavailable',
+                reason=str(exc), impact='未调用文字模型。',
+                repair_action='恢复当前工作区钥匙串授权后，再提交选题。', retryable=True) from exc
         except draft_error_for() as exc:
             raise http_error_for()(status_code=exc.status_code, detail=exc.detail) from exc
 

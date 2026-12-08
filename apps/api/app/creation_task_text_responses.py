@@ -23,7 +23,7 @@ class CreationTaskTextResponseAdapter:
         current_snapshot: dict[str, object],
         latest_run: TopicGenerationRun | None,
     ) -> dict[str, object]:
-        if latest_run is None:
+        if latest_run is None or current_snapshot["availability"] in {"unknown", "unavailable", "unconfigured"}:
             return current_snapshot
         previous = latest_run.route_snapshot
         if previous.get("connection_version") != current_snapshot["connection_version"]:

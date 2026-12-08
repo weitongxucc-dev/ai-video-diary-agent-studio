@@ -44,13 +44,21 @@ class AssistantStreamTextSanitizer:
         self._reasoning = PublicReasoningFilter()
         self._text_at: str | None = None
         self._safe_text = safe_text
-        self._known_secrets = tuple(secret for secret in known_secrets if secret and len(secret) >= 8)
+        self._known_secrets_for = known_secrets if callable(known_secrets) else lambda: known_secrets
+        self._known_secrets: set[str] = set()
+
+    def _redact(self, text: str) -> str:
+        for secret in sorted(self._known_secrets, key=len, reverse=True):
+            text = text.replace(secret, "[已隐藏凭据]")
+        return self._safe_text(text, self._workspace_id)
 
     def feed(self, delta: str, *, final: bool = False) -> str:
+        # Execution may resolve its credential after the stream has been opened.
+        self._known_secrets.update(secret for secret in self._known_secrets_for() if secret and len(secret) >= 8)
         combined = self._pending + self._reasoning.feed(delta, final=final)
         if final:
             self._pending = ""
-            return self._safe_text(combined, self._workspace_id)
+            return self._redact(combined)
 
         safe_end = len(combined)
         lowered = combined.lower()
@@ -82,7 +90,7 @@ class AssistantStreamTextSanitizer:
 
         safe_text = combined[:safe_end]
         self._pending = combined[safe_end:]
-        return self._safe_text(safe_text, self._workspace_id) if safe_text else ""
+        return self._redact(safe_text) if safe_text else ""
 
     def activity_event(self, event: dict) -> dict | None:
         kind = event.get("type")
@@ -112,7 +120,7 @@ class AssistantStreamTransport:
 
     def sanitizer(self, workspace_id):
         return AssistantStreamTextSanitizer(workspace_id,
-            known_secrets=self._known_secrets_for(workspace_id), safe_text=self._safe_text)
+            known_secrets=lambda: self._known_secrets_for(workspace_id), safe_text=self._safe_text)
 
     def response(
         self, execute,

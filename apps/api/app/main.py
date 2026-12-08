@@ -278,6 +278,8 @@ from app.runtime_settings import (
     runtime_settings_updates,
 )
 from app.workspace_settings import (
+    cached_workspace_secrets,
+    observed_workspace_settings,
     workspace_settings,
 )
 from app.source_connector_routes import build_source_connector_router
@@ -1494,9 +1496,9 @@ def _creation_task_response_adapter():
 
 
 
-def _workspace_llm_route_snapshot():
+def _workspace_llm_route_snapshot(*, observed=False):
     return WorkspaceLlmRouteSnapshot(
-        settings_for=lambda workspace_id: _workspace_settings_for(workspace_id),
+        settings_for=_workspace_observed_settings_for if observed else _workspace_settings_for,
         clock=lambda: utc_now(),
     )
 
@@ -1539,10 +1541,14 @@ def _workspace_settings_for(workspace_id: str) -> Settings:
     return workspace_settings(workspace_id, settings).settings
 
 
+def _workspace_observed_settings_for(workspace_id: str) -> Settings:
+    return observed_workspace_settings(workspace_id, settings)
+
+
 def _creation_task_text_response_adapter():
     return CreationTaskTextResponseAdapter(
         repository_for=lambda: production_repo,
-        topic_route_snapshot=lambda workspace_id: _workspace_llm_route_snapshot().snapshot(workspace_id),
+        topic_route_snapshot=lambda workspace_id: _workspace_llm_route_snapshot(observed=True).snapshot(workspace_id),
     )
 
 
@@ -1979,9 +1985,7 @@ def _media_result_read_components():
         repository = production_repo
         authorizations = _task_authorizations_for_goal(repository)
         media = TaskMediaJobs(repository,
-            known_failure_secrets_for=lambda workspace_id: (
-                _workspace_settings_for(workspace_id).effective_llm_api_key,
-                settings.tencentcloud_secret_id, settings.tencentcloud_secret_key),
+            known_failure_secrets_for=_known_secrets_for_redaction,
             facts=lambda *args: _task_media_facts(*args, task_authorizations=authorizations),
             verify_identity=_verify_creation_identity,
             clip_preview=ClipPreviewExecutor(_clip_preview_use_case(repository),
@@ -3203,7 +3207,7 @@ app.include_router(build_task_topic_router(
     workspace_for=lambda: current_workspace_id,
     task_for=lambda: _creation_task_or_404,
     plan_for=lambda: _creation_plan_for_task_or_404,
-    route_for=lambda: _workspace_llm_route_snapshot().snapshot,
+    route_for=lambda: _workspace_llm_route_snapshot(observed=True).snapshot,
     preflight_error_for=lambda: _CreationTaskTopicPreflightError,
     source_inputs_for=lambda: _source_inputs_use_case,
     response_for=lambda: _creation_task_text_response_adapter().creation_task_topic_response,
@@ -3359,13 +3363,13 @@ app.include_router(build_task_assistant_history_router(
 ))
 
 
+def _known_secrets_for_redaction(workspace_id: str):
+    return (*cached_workspace_secrets(workspace_id), settings.tencentcloud_secret_id, settings.tencentcloud_secret_key)
+
+
 def _assistant_text_redactor(workspace_id: str):
     # History readers call this once per workspace, then reuse the pure closure.
-    known_secrets = (
-        _workspace_settings_for(workspace_id).effective_llm_api_key,
-        settings.tencentcloud_secret_id,
-        settings.tencentcloud_secret_key,
-    )
+    known_secrets = _known_secrets_for_redaction(workspace_id)
     def redact(value: str) -> str:
         safe = value
         for known in known_secrets:
@@ -3399,9 +3403,7 @@ def _assistant_stream_transport():
         conversations_for=lambda: conversation_repo,
         runtime_lock=_runtime_reload_lock, workers=_assistant_stream_workers,
         safe_text=_assistant_stream_safe_text,
-        known_secrets_for=lambda workspace_id: (
-            _workspace_settings_for(workspace_id).effective_llm_api_key,
-            settings.tencentcloud_secret_id, settings.tencentcloud_secret_key),
+        known_secrets_for=_known_secrets_for_redaction,
         forget_control=lambda turn_id: forget_turn_control(turn_id), logger=logger,
     )
 
@@ -3658,9 +3660,13 @@ app.include_router(build_script_sections_router(
 ))
 
 
-def _script_generation_intent(workspace_id):
+def _script_generation_intent(route_workspace_id: str | None = None):
+    route_snapshot = (
+        _workspace_llm_route_snapshot().snapshot(route_workspace_id)
+        if route_workspace_id is not None else {}
+    )
     return ScriptGenerationIntent(production_repo, conversation_repo,
-        source_inputs=_source_inputs_use_case().prepare, route_snapshot=_workspace_llm_route_snapshot().snapshot(workspace_id),
+        source_inputs=_source_inputs_use_case().prepare, route_snapshot=route_snapshot,
         verify_identity=_verify_creation_identity)
 
 
@@ -3687,7 +3693,7 @@ def _accept_script_generation(request, task_id, request_id):
 def _read_script_generation(request, task_id, request_id):
     task = _readable_creation_task(request, task_id)
     member_id = _content_identity_http_adapter().assistant_member(request, task.workspace_id)
-    case = _script_generation_intent(task.workspace_id)
+    case = _script_generation_intent()
     return case.public_projection(case.read(task.workspace_id, task_id, request_id, member_id))
 
 
@@ -5180,7 +5186,7 @@ def _runtime_settings_http_router(route_names):
         workspace_for=lambda: current_workspace_id,
         settings_for=lambda: settings,
         auth_for=lambda: auth_context,
-        workspace_settings_for=lambda: _workspace_settings_for,
+        workspace_settings_for=lambda: _workspace_observed_settings_for,
         complete_local_onboarding=lambda request: local_members_service.complete_onboarding(_local_member_token(request)),
         health_for=lambda: runtime_health,
         setup_for=lambda: setup_preflight,
@@ -6097,9 +6103,7 @@ def _build_device_components(*, repository: ProductionRepository):
     quality = _quality_inspection_use_case(repository, task_authorizations=task_authorizations, budget=budget.quality)
     cover = _cover_use_case(repository, budget=budget.cover)
     task_media = TaskMediaJobs(repository, facts=_task_media_facts,
-        known_failure_secrets_for=lambda workspace_id: (
-            _workspace_settings_for(workspace_id).effective_llm_api_key,
-            settings.tencentcloud_secret_id, settings.tencentcloud_secret_key),
+        known_failure_secrets_for=_known_secrets_for_redaction,
         verify_identity=_verify_creation_identity, on_settled=_wake_assistant_continuations,
         audio_ingress=_audio_ingress_use_case(repository),
         audio_edit=_audio_edit_use_case(repository),
@@ -6335,8 +6339,7 @@ def stop_automation_due_driver() -> None:
 @app.on_event("startup")
 def recover_interrupted_assistant_turns() -> None:
     conversation_repo.initialize()
-    recovery = ScriptGenerationIntent(production_repo, conversation_repo,
-        source_inputs=_source_inputs_use_case().prepare, route_snapshot={}, verify_identity=_verify_creation_identity)
+    recovery = _script_generation_intent()
     conversation_repo.fail_interrupted_turns(recover_user_action=recovery.recover_interrupted)
 
 

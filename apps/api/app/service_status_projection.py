@@ -16,6 +16,11 @@ _LLM_SERVICE_LABELS = {
     LLM_SERVICE_FAILED: "失败",
 }
 
+_CREDENTIAL_OBSERVATION = {
+    "unknown": ("密钥状态未知", "本次运行尚未核实这把工作区密钥。"),
+    "unavailable": ("密钥暂不可读", "最近一次钥匙串读取未能取得这把工作区密钥。"),
+}
+
 _LLM_SERVICE_FAILURE_REASONS = {
     "key_rejected": "服务拒绝了这把密钥。这一步是真的连到了服务，是密钥没通过。",
     "address_unreachable": "连不上设置里的服务地址。可能是地址填错，或当前网络到不了这个服务。",
@@ -39,7 +44,13 @@ def service_state(
 
 def project_service_status(
     *, fields_filled: bool, verification: Mapping[str, Any] | None,
+    credential_state: str | None = None,
 ) -> dict[str, Any]:
+    if credential_state in _CREDENTIAL_OBSERVATION:
+        label, detail = _CREDENTIAL_OBSERVATION[credential_state]
+        return {"state": credential_state, "label": label, "detail": detail,
+                "fields_filled": False, "verified": False, "cause": "credential_" + credential_state,
+                "repair_action": "在当前工作区验证文字模型连接，或发起一次实际调用后再查看。", "observed_at": ""}
     state = service_state(fields_filled=fields_filled, verification=verification)
     if state == LLM_SERVICE_MISSING:
         detail = "服务地址、模型或 API Key 没有填全，现在走不了外部文字模型。"

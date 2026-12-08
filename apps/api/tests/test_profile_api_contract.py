@@ -1398,74 +1398,73 @@ def test_plan_duration_pin_and_zero_person_do_not_query_lipsync(
 
 
 def test_health_uses_workspace_effective_settings_and_current_call_only(
-    client, monkeypatch
+    client, monkeypatch, workspace_secrets_tool_double
 ):
+    from app import runtime_health as health_module
     from app import workspace_settings as store
-    from app.config import Settings, record_llm_service_verification
-    from app.runtime_health import _deepseek_item
-    from app.models import utc_now
+    from app.config import record_llm_service_verification
 
-    base = Settings(
+    legacy_key = "synthetic-old-env"
+    workspace_key = "synthetic-test-secret"
+    base = replace(
+        main.settings,
         llm_provider="minimax",
-        llm_api_key="synthetic-old-env",
+        llm_api_key=legacy_key,
         llm_api_key_provider="minimax",
     )
+    monkeypatch.setattr(main, "settings", base)
+    monkeypatch.setattr(health_module, "pi_runtime_checks", lambda: [])
+    monkeypatch.setattr(health_module, "probe_ffmpeg_available", lambda: False)
+
+    def reject_secret_read(*args, **kwargs):
+        pytest.fail("Runtime health must not call the workspace secret store")
+
+    def check_health(settings, workspace_id):
+        assert settings.llm_api_key is None
+        assert settings.deepseek_api_key is None
+        return health_module.runtime_health(settings, workspace_id)
+
+    monkeypatch.setattr(main, "runtime_health", check_health)
+
+    def model_health(workspace_id):
+        with monkeypatch.context() as read_only:
+            read_only.setattr(store, "_run_security", reject_secret_read)
+            response = client.get(
+                "/api/runtime/health", headers={"x-test-workspace": workspace_id}
+            )
+        assert response.status_code == 200, response.text
+        assert workspace_key not in response.text and legacy_key not in response.text
+        item, = (item for item in response.json()["items"] if item["id"] == "deepseek")
+        return item
+
     for ws in ("health-a", "health-b"):
         store.save_workspace_config(ws, {"llm_provider": "minimax"})
-        store.save_workspace_secret(ws, "llm_api_key", "synthetic-test-secret")
-    effective = {
-        ws: store.workspace_settings(ws, base).settings
-        for ws in ("health-a", "health-b")
-    }
+        store.save_workspace_secret(ws, "llm_api_key", workspace_key)
+    explicit = store.workspace_settings("health-a", base).settings
     record_llm_service_verification(
-        effective["health-a"], workspace_id="health-a", ok=True, cause="verified"
+        explicit, workspace_id="health-a", ok=True, cause="verified"
     )
-    assert (
-        _deepseek_item(effective["health-a"], utc_now(), "health-a")["status"]
-        == "ready"
-    )
-    assert (
-        _deepseek_item(effective["health-b"], utc_now(), "health-b")["status"]
-        == "degraded"
-    )
+    assert model_health("health-a")["status"] == "ready"
+    unverified = model_health("health-b")
+    assert unverified["status"] == "degraded"
+    assert "还没有真的连过" in unverified["reason"]
+
     record_llm_service_verification(
-        effective["health-a"], workspace_id="health-a", ok=False, cause="key_rejected"
+        explicit, workspace_id="health-a", ok=False, cause="key_rejected"
     )
-    assert (
-        "密钥" in _deepseek_item(effective["health-a"], utc_now(), "health-a")["reason"]
-    )
+    rejected = model_health("health-a")
+    assert rejected["status"] == "degraded"
+    assert "服务拒绝了这把密钥" in rejected["reason"]
+
     store.delete_workspace_secret("health-a", "llm_api_key")
-    assert (
-        _deepseek_item(
-            store.workspace_settings("health-a", base).settings, utc_now(), "health-a"
-        )["status"]
-        == "missing"
-    )
-    captured = []
-    monkeypatch.setattr(main, "_workspace_settings_for", lambda ws: effective[ws])
-    monkeypatch.setattr(
-        main,
-        "runtime_health",
-        lambda settings, workspace_id: (
-            captured.append((settings, workspace_id))
-            or {
-                "summary": {
-                    "total": 0,
-                    "ready": 0,
-                    "missing": 0,
-                    "degraded": 0,
-                    "invalid": 0,
-                },
-                "items": [],
-                "feature_gates": [],
-            }
-        ),
-    )
-    response = client.get(
-        "/api/runtime/health", headers={"x-test-workspace": "health-b"}
-    )
-    assert response.status_code == 200, response.text
-    assert captured == [(effective["health-b"], "health-b")]
+    assert model_health("health-a")["status"] == "missing"
+
+    workspace_secrets_tool_double.locked = True
+    with pytest.raises(store.WorkspaceSecretStoreError):
+        store.read_workspace_secret("health-a", "llm_api_key")
+    unavailable = model_health("health-a")
+    assert unavailable["status"] == "degraded"
+    assert "未能取得" in unavailable["reason"]
 
 
 def test_preview_unknown_admission_recovery_and_cache_stay_same_request(repo, tmp_path):

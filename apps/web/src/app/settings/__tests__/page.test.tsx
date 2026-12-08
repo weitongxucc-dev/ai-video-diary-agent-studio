@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { AnchorHTMLAttributes, ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeSettings } from "@/lib/types";
@@ -97,6 +97,32 @@ beforeEach(() => {
 });
 
 describe("SettingsPage · LLM 服务状态徽章四档", () => {
+  it("无已确认服务商时，留空保存不提交推测的默认连接", async () => {
+    const observed = runtimeWithServiceState("密钥状态未知", false);
+    for (const field of observed.settings) {
+      if (["LLM_PROVIDER", "LLM_MODEL", "LLM_BASE_URL"].includes(field.name)) {
+        field.configured = false;
+        field.value = null;
+      }
+      if (field.name === "LLM_API_KEY") field.value = "状态未知";
+    }
+    api.getRuntimeSettings.mockResolvedValue(observed);
+    await renderSettings();
+    expect(screen.getByRole("button", { name: "模型服务" })).toHaveTextContent("保留当前服务商");
+    const form = screen.getByLabelText("模型服务地址").closest("form")!;
+    const original = new FormData(form);
+    for (const name of ["llm_provider", "llm_model", "llm_base_url", "llm_api_key"]) {
+      expect(original.has(name)).toBe(false);
+    }
+    fireEvent.click(screen.getByRole("button", { name: "模型服务" }));
+    fireEvent.click(screen.getByRole("option", { name: "MiniMax" }));
+    const chosen = new FormData(form);
+    expect(chosen.get("llm_provider")).toBe("minimax");
+    expect(chosen.get("llm_base_url")).toBe("https://api.minimax.cn/v1");
+    expect(chosen.get("llm_model")).toBe("MiniMax-M3");
+    expect(screen.getByLabelText("模型 API Key")).toBeEnabled();
+  });
+
   it("新配置回填国内默认，同时已有国际地址原样保留", async () => {
     const existing = runtimeWithServiceState("已填写，未验证");
     api.getRuntimeSettings.mockResolvedValue(existing);

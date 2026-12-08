@@ -3,11 +3,12 @@ import { render, fireEvent, screen } from "@testing-library/react";
 import { LlmProviderFields } from "../LlmProviderFields";
 import { LLM_PROVIDER_PRESETS } from "@/lib/llm-providers";
 
-function renderFields(apiKeyConfigured: boolean) {
+function renderFields(apiKeyConfigured: boolean, apiKeyObservation?: string) {
   return render(
     <form onSubmit={event => event.preventDefault()}>
       <LlmProviderFields
         apiKeyConfigured={apiKeyConfigured}
+        apiKeyObservation={apiKeyObservation}
         baseUrl="https://api.minimax.io/v1"
         model="MiniMax-M3"
         provider="minimax"
@@ -55,6 +56,15 @@ describe("LlmProviderFields 删除密钥", () => {
     renderFields(false);
 
     expect(screen.queryByRole("button", { name: "移除密钥" })).toBeNull();
+  });
+
+  it.each(["状态未知", "暂不可读取"])("%s 时保留明确确认的删除入口", apiKeyObservation => {
+    const form = renderFields(false, apiKeyObservation).container.querySelector("form")!;
+    expect(screen.getByText(apiKeyObservation)).toBeInTheDocument();
+    expect(screen.getByLabelText("模型 API Key")).toHaveAttribute("placeholder", "留空保留当前密钥");
+    expect(form.querySelector('[name="llm_key_action"]')).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "移除密钥" }));
+    expect(screen.getByRole("button", { name: "确认删除密钥" })).toBeInTheDocument();
   });
 
   it("提供主流兼容接口预设，并允许切换到通义千问", () => {

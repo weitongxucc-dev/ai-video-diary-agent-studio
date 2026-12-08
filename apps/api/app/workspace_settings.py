@@ -45,6 +45,8 @@ _ITEM_NOT_FOUND_TEXT = "could not be found"
 _lock = threading.Lock()
 # 键值读取缓存。删除时必须连缓存一起清掉，否则旧密钥会被缓存复活。
 _secret_cache: dict[tuple[str, str], str] = {}
+# Last results from authorized access in this process. Page reads never refresh them.
+_secret_observations: dict[tuple[str, str], str] = {}
 
 
 class WorkspaceSecretStoreError(RuntimeError):
@@ -150,6 +152,7 @@ def save_workspace_secret(workspace_id: str, field: str, value: str) -> None:
     _require_write(result, "保存")
     with _lock:
         _secret_cache.pop((workspace_id, field), None)
+        _secret_observations[(workspace_id, field)] = "present"
 
 
 def read_workspace_secret(workspace_id: str, field: str) -> str | None:
@@ -171,19 +174,24 @@ def read_workspace_secret_fresh(workspace_id: str, field: str, *, recoverable: b
     """Read the owned backend without using or populating the cache."""
     if field not in WORKSPACE_SECRET_FIELDS:
         raise ValueError(f"不是本单范围内的文字服务密钥：{field}")
-    result = _run_security([
-        "find-generic-password",
-        "-a", workspace_id,
-        "-s", _service_name(workspace_id, field),
-        "-w",
-        *_keychain_args(),
-    ])
-    if _is_item_not_found(result):
-        return None
-    _require_store(result, "读取")
-    value = result.stdout.strip("\n")
-    if recoverable and (not value.strip() or result.stdout not in (value, value + "\n")):
-        raise WorkspaceSecretStoreError("无法确认可恢复的原密钥，配置未保存。")
+    try:
+        result = _run_security([
+            "find-generic-password",
+            "-a", workspace_id,
+            "-s", _service_name(workspace_id, field),
+            "-w",
+            *_keychain_args(),
+        ])
+        _require_store(result, "读取")
+        value = None if _is_item_not_found(result) else result.stdout.strip("\n")
+        if recoverable and value is not None and (not value.strip() or result.stdout not in (value, value + "\n")):
+            raise WorkspaceSecretStoreError("无法确认可恢复的原密钥，配置未保存。")
+    except WorkspaceSecretStoreError:
+        with _lock:
+            _secret_observations[(workspace_id, field)] = "unavailable"
+        raise
+    with _lock:
+        _secret_observations[(workspace_id, field)] = "present" if value else "missing"
     return value
 
 
@@ -202,10 +210,10 @@ def delete_workspace_secret(workspace_id: str, field: str) -> bool:
     ])
     with _lock:
         _secret_cache.pop((workspace_id, field), None)
-    if _is_item_not_found(result):
-        return False
     _require_store(result, "删除")
-    return True
+    with _lock:
+        _secret_observations[(workspace_id, field)] = "missing"
+    return not _is_item_not_found(result)
 
 
 def _workspace_config_fields(payload: object) -> dict[str, str]:
@@ -428,6 +436,7 @@ def restore_prepared_workspace_secrets(prepared: PreparedWorkspaceSecrets) -> No
         except Exception as exc:
             with _lock:
                 _secret_cache.pop((prepared.workspace_id, name), None)
+                _secret_observations[(prepared.workspace_id, name)] = "unavailable"
             failures.append(exc)
     if failures:
         raise ExceptionGroup("workspace secret restoration incomplete", failures)
@@ -455,28 +464,46 @@ def workspace_settings(
     配置和明文密钥不叠进来——它们没有工作区归属，叠进来就等于把一把没有归属的
     旧密钥分给了这个工作区。
     """
-    settings = base or Settings.from_env()
-    settings = replace(
-        settings,
+    settings = _workspace_connection_settings(workspace_id, base)
+    secrets = {field: value for field in WORKSPACE_SECRET_FIELDS if (value := read_workspace_secret(workspace_id, field))}
+    return WorkspaceSettings(workspace_id=workspace_id, settings=replace(settings, **secrets))
+
+
+def _workspace_connection_settings(workspace_id: str, base: Settings | None) -> Settings:
+    defaults = replace(
+        base or Settings.from_env(),
         llm_provider=None,
         llm_api_key=None,
+        llm_api_key_observation=None,
+        workspace_llm_service_observation=None,
         llm_api_key_provider=None,
         llm_base_url=None,
         llm_model=None,
         deepseek_api_key=None,
+        deepseek_api_key_observation=None,
         deepseek_model=Settings.deepseek_model,
     )
-    overrides = load_workspace_config(workspace_id)
-    if overrides:
-        settings = replace(settings, **overrides)
-    secrets = {
-        field: value
-        for field in WORKSPACE_SECRET_FIELDS
-        if (value := read_workspace_secret(workspace_id, field))
-    }
-    if secrets:
-        settings = replace(settings, **secrets)
-    return WorkspaceSettings(workspace_id=workspace_id, settings=settings)
+    return replace(defaults, **load_workspace_config(workspace_id))
+
+
+def observed_workspace_settings(workspace_id: str, base: Settings | None = None) -> Settings:
+    """Project the current config and existing credential observations without a Keychain read."""
+    settings = _workspace_connection_settings(workspace_id, base)
+    with _lock:
+        observations = {field: _secret_observations.get((workspace_id, field), "unknown")
+                        for field in WORKSPACE_SECRET_FIELDS}
+        # A prior model result is only reusable with the same known credential.
+        cached = {field: _secret_cache.get((workspace_id, field)) for field, state in observations.items()
+                  if state == "present"}
+    observed = replace(settings, **{f"{field}_observation": state for field, state in observations.items()})
+    service = replace(observed, **cached).llm_service_status(workspace_id)
+    return replace(observed, workspace_llm_service_observation=(workspace_id, service))
+
+
+def cached_workspace_secrets(workspace_id: str) -> tuple[str, ...]:
+    """Known values for redaction only. Never resolve a credential from storage here."""
+    with _lock:
+        return tuple(value for field in WORKSPACE_SECRET_FIELDS if (value := _secret_cache.get((workspace_id, field))))
 
 
 def workspace_pi_config_dir(workspace_id: str, parent: Path) -> Path:

@@ -7,7 +7,7 @@ import shutil
 import tempfile
 import threading
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field as dataclass_field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -31,7 +31,6 @@ from app.service_status_projection import (
     LLM_SERVICE_MISSING as LLM_SERVICE_MISSING,
     LLM_SERVICE_UNVERIFIED as LLM_SERVICE_UNVERIFIED,
     project_service_status,
-    service_state,
 )
 
 
@@ -376,6 +375,9 @@ class Settings:
     llm_provider: str | None = None
     llm_api_key: str | None = None
     llm_api_key_provider: str | None = None
+    llm_api_key_observation: str | None = None
+    deepseek_api_key_observation: str | None = None
+    workspace_llm_service_observation: tuple[str, dict[str, Any]] | None = dataclass_field(default=None, repr=False)
     llm_base_url: str | None = None
     llm_model: str | None = None
     deepseek_api_key: str | None = None
@@ -457,19 +459,38 @@ class Settings:
     @property
     def effective_llm_provider(self) -> str:
         # An existing DeepSeek-only installation keeps its previous provider.
-        return (self.llm_provider or ("deepseek" if self.deepseek_api_key else "minimax")).strip().lower()
+        return (self.llm_provider or ("deepseek" if self.deepseek_api_key_status == "present" else "minimax")).strip().lower()
+
+    @property
+    def deepseek_api_key_status(self) -> str:
+        return self.deepseek_api_key_observation or ("present" if self.deepseek_api_key else "missing")
+
+    def _llm_key_fields(self) -> tuple[str, ...]:
+        provider = self.effective_llm_provider
+        owner = (self.llm_api_key_provider or "").strip().lower()
+        if provider == "deepseek":
+            if not owner:
+                return ("deepseek_api_key", "llm_api_key")
+            return ("llm_api_key", "deepseek_api_key") if owner == provider else ("deepseek_api_key",)
+        return ("llm_api_key",) if not owner or owner == provider else ()
 
     @property
     def effective_llm_api_key(self) -> str | None:
-        if self.llm_api_key:
-            owner = (self.llm_api_key_provider or "").strip().lower()
-            if not owner and self.effective_llm_provider == "deepseek" and self.deepseek_api_key:
-                return self.deepseek_api_key
-            if not owner or owner == self.effective_llm_provider:
-                return self.llm_api_key
-        if self.effective_llm_provider == "deepseek":
-            return self.deepseek_api_key
-        return None
+        return next((value for field in self._llm_key_fields() if (value := getattr(self, field))), None)
+
+    @property
+    def effective_llm_api_key_status(self) -> str:
+        if self.llm_provider_needs_observation:
+            return self.deepseek_api_key_status
+        for field in self._llm_key_fields():
+            state = getattr(self, f"{field}_observation") or ("present" if getattr(self, field) else "missing")
+            if state != "missing":
+                return state
+        return "missing"
+
+    @property
+    def llm_provider_needs_observation(self) -> bool:
+        return not self.llm_provider and self.deepseek_api_key_status in {"unknown", "unavailable"}
 
     @property
     def effective_llm_base_url(self) -> str:
@@ -499,31 +520,27 @@ class Settings:
         provider = self.effective_llm_provider
         has_connection = bool(self.effective_llm_base_url and self.effective_llm_model)
         return has_connection and (
-            provider in {"ollama", "custom"} or bool(self.effective_llm_api_key)
+            provider in {"ollama", "custom"} or self.effective_llm_api_key_status == "present"
         )
 
     @property
     def llm_service_state(self) -> str:
-        """One of missing / unverified / available / failed.
-
-        「可用」is only ever reached from a recorded real call — a filled-in
-        form can produce 「已填写，未验证」and nothing more.
-        """
-        fields_filled = self.llm_configured
-        return service_state(
-            fields_filled=fields_filled,
-            verification=llm_service_verification(self) if fields_filled else None,
-        )
+        return self.llm_service_status()["state"]
 
     def llm_service_status(self, workspace_id: str = "") -> dict[str, Any]:
         """服务状态。带 workspace_id 时只看该工作区自己记录的观测。
 
         一个工作区跑通不会给另一个工作区点亮「可用」：记录按工作区分开存。
         """
-        return project_service_status(
-            fields_filled=self.llm_configured,
-            verification=llm_service_verification(self, workspace_id),
-        )
+        observation = self.workspace_llm_service_observation
+        if observation is not None and observation[0] == workspace_id:
+            return dict(observation[1])
+        key_status = self.effective_llm_api_key_status
+        credential_state = key_status if key_status == "unavailable" or self.effective_llm_provider not in {"ollama", "custom"} else None
+        return project_service_status(fields_filled=self.llm_configured,
+            verification=llm_service_verification(self, workspace_id)
+            if key_status == "missing" or (key_status == "present" and self.effective_llm_api_key) else None,
+            credential_state=credential_state)
 
     @property
     def effective_temporary_root_path(self) -> Path:
@@ -710,32 +727,33 @@ class Settings:
 
     def safe_runtime_settings(self, workspace_id: str = "") -> dict[str, Any]:
         llm_service = self.llm_service_status(workspace_id)
+        key_labels = {"present": "已填写", "missing": "未填写", "unknown": "状态未知", "unavailable": "暂不可读取"}
         return {
             "settings": [
                 {
                     "name": "LLM_PROVIDER",
-                    "configured": True,
-                    "value": self.effective_llm_provider,
+                    "configured": not self.llm_provider_needs_observation,
+                    "value": None if self.llm_provider_needs_observation else self.effective_llm_provider,
                     "secret": False,
                 },
                 {
                     # 「已配置」只说明钥匙填了，不说明服务认它。B03 之前这里写
                     # 「已配置」，会被直接读成「可用」。
                     "name": "LLM_API_KEY",
-                    "configured": bool(self.effective_llm_api_key),
-                    "value": "已填写" if self.effective_llm_api_key else "未填写",
+                    "configured": self.effective_llm_api_key_status == "present",
+                    "value": key_labels[self.effective_llm_api_key_status],
                     "secret": True,
                 },
                 {
                     "name": "LLM_BASE_URL",
-                    "configured": bool(self.effective_llm_base_url),
-                    "value": self.effective_llm_base_url,
+                    "configured": bool(self.llm_base_url if self.llm_provider_needs_observation else self.effective_llm_base_url),
+                    "value": self.llm_base_url if self.llm_provider_needs_observation else self.effective_llm_base_url,
                     "secret": False,
                 },
                 {
                     "name": "LLM_MODEL",
-                    "configured": bool(self.effective_llm_model),
-                    "value": self.effective_llm_model,
+                    "configured": bool(self.llm_model if self.llm_provider_needs_observation else self.effective_llm_model),
+                    "value": self.llm_model if self.llm_provider_needs_observation else self.effective_llm_model,
                     "secret": False,
                 },
                 {
@@ -758,8 +776,8 @@ class Settings:
                 ],
                 {
                     "name": "DEEPSEEK_API_KEY",
-                    "configured": bool(self.deepseek_api_key),
-                    "value": "已填写" if self.deepseek_api_key else "未填写",
+                    "configured": self.deepseek_api_key_status == "present",
+                    "value": key_labels[self.deepseek_api_key_status],
                     "secret": True,
                 },
                 {

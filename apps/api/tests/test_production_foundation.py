@@ -3144,7 +3144,10 @@ def test_creation_task_topics_persist_confirm_and_fail_closed_by_workspace(
     monkeypatch,
     plan_owner,
     topic_facts_without_media,
+    workspace_secrets_tool_double,
 ):
+    from app import workspace_settings as workspace
+
     production = _repository(tmp_path)
     sources = SourceRepository(production.database_path)
     _seed_creation_plan_facts(
@@ -3157,11 +3160,21 @@ def test_creation_task_topics_persist_confirm_and_fail_closed_by_workspace(
     monkeypatch.setattr(main_module, "settings", Settings())
     _configure_workspace_text_service(
         "workspace_a",
-        provider="custom",
+        provider="minimax",
         base_url="https://model.example/v1",
         model="topic-test",
         api_key="test-key",
     )
+    # The key exists in the synthetic store, but the restarted process has not observed it.
+    with workspace._lock:
+        workspace._secret_observations.clear()
+    secret_commands = []
+
+    def recording_security(arguments, *, command_input=None):
+        secret_commands.append(arguments[0])
+        return workspace_secrets_tool_double.run(arguments, command_input=command_input)
+
+    monkeypatch.setattr(workspace, "_run_security", recording_security)
     monkeypatch.setattr(
         main_module,
         "current_workspace_id",
@@ -3191,11 +3204,11 @@ def test_creation_task_topics_persist_confirm_and_fail_closed_by_workspace(
                 ),
             ]
 
-    monkeypatch.setattr(
-        main_module,
-        "_creation_task_topic_generator_for",
-        lambda _settings: FakeGenerator(),
-    )
+    def configured_generator(connection_settings):
+        assert connection_settings.effective_llm_api_key == "test-key"
+        return FakeGenerator()
+
+    monkeypatch.setattr(main_module, "_creation_task_topic_generator_for", configured_generator)
     client = TestClient(main_module.app, headers=plan_owner[1])
     payload = {"goal": "用已授权内容生成一条竖屏选题", "name": "选题任务"}
     preview = client.post("/api/creation-plans/preview", json=payload)
@@ -3209,7 +3222,7 @@ def test_creation_task_topics_persist_confirm_and_fail_closed_by_workspace(
 
     before_generation = client.get(f"/api/creation-tasks/{task_id}/topics")
     assert before_generation.status_code == 200
-    assert before_generation.json()["route_preflight"]["availability"] == "unverified"
+    assert before_generation.json()["route_preflight"]["availability"] == "unknown"
     assert before_generation.json()["egress_preflight"]["cloud_egress"] is True
     assert before_generation.json()["egress_preflight"]["source_count"] == 2
     assert client.post(
@@ -3217,12 +3230,37 @@ def test_creation_task_topics_persist_confirm_and_fail_closed_by_workspace(
         json={"model": "client-must-not-select"},
     ).status_code == 422
 
+    for _ in range(2):
+        runtime = client.get("/api/settings/runtime")
+        assert runtime.status_code == 200, runtime.text
+        assert {item["name"]: item["value"] for item in runtime.json()["settings"]}["LLM_API_KEY"] == "状态未知"
+        assert client.get(f"/api/creation-tasks/{task_id}/topics").json()["route_preflight"]["availability"] == "unknown"
+    assert secret_commands == []
+
+    workspace_secrets_tool_double.locked = True
+    refused = client.post(f"/api/creation-tasks/{task_id}/topics/generate", json={})
+    assert refused.status_code == 503 and refused.json()["detail"]["error"] == "workspace_credential_unavailable"
+    assert calls == [] and production.topic_records.latest_topic_generation_run("workspace_a", task_id) is None
+    assert secret_commands == ["find-generic-password"]
+    assert client.get(f"/api/creation-tasks/{task_id}/topics").json()["route_preflight"]["availability"] == "unavailable"
+    runtime = client.get("/api/settings/runtime").json()
+    assert {item["name"]: item["value"] for item in runtime["settings"]}["LLM_SERVICE_STATE"] == "密钥暂不可读"
+    assert secret_commands == ["find-generic-password"]
+    workspace_secrets_tool_double.locked = False
+
     generated = client.post(
         f"/api/creation-tasks/{task_id}/topics/generate", json={}
     )
     assert generated.status_code == 200
     generated_body = generated.json()
     assert len(calls) == 1
+    assert secret_commands[1:] and set(secret_commands) == {"find-generic-password"}
+    commands_after_generation = list(secret_commands)
+    observed = main_module._workspace_observed_settings_for("workspace_a")
+    assert observed.effective_llm_api_key is None
+    assert observed.llm_service_status("workspace_a")["state"] == "available"
+    assert client.get("/api/settings/runtime").status_code == 200
+    assert secret_commands == commands_after_generation
     assert generated_body["task"]["stage_status"] == "waiting_for_user"
     assert generated_body["latest_run"]["status"] == "succeeded"
     assert generated_body["latest_run"]["route_snapshot"]["availability"] == "succeeded"

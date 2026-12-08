@@ -75,6 +75,8 @@ def workspace_secrets_tool_double(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(workspace_settings_module, "_run_security", tool.run)
     with workspace_settings_module._lock:
         workspace_settings_module._secret_cache.clear()
+        workspace_settings_module._secret_observations.clear()
     yield tool
     with workspace_settings_module._lock:
         workspace_settings_module._secret_cache.clear()
+        workspace_settings_module._secret_observations.clear()

@@ -375,6 +375,7 @@ def test_public_endpoints_skip_auth_when_enabled(auth_ctx, monkeypatch):
     monkeypatch.setattr("app.repository._AUTH_ENABLED", True)
     reader = mock.Mock(side_effect=AssertionError("anonymous probe must not read workspace settings"))
     monkeypatch.setattr(main_module, "_workspace_settings_for", reader)
+    monkeypatch.setattr(main_module, "_workspace_observed_settings_for", reader)
 
     client = TestClient(main_module.app)
     assert client.get("/api/version").status_code == 200
@@ -502,7 +503,9 @@ def test_runtime_health_authenticates_before_workspace_read_and_supports_initial
     reader = mock.Mock(return_value=settings)
     probe = mock.Mock(return_value={"summary": {"total": 0, "ready": 0, "missing": 0, "degraded": 0, "invalid": 0},
         "items": [], "feature_gates": []})
-    monkeypatch.setattr(main_module, "_workspace_settings_for", reader)
+    active_reader = mock.Mock(side_effect=AssertionError("Runtime health must not read workspace secrets"))
+    monkeypatch.setattr(main_module, "_workspace_settings_for", active_reader)
+    monkeypatch.setattr(main_module, "_workspace_observed_settings_for", reader)
     monkeypatch.setattr(main_module, "runtime_health", probe)
     client = TestClient(main_module.app)
     assert client.get("/api/runtime/health").status_code == 401
@@ -515,6 +518,7 @@ def test_runtime_health_authenticates_before_workspace_read_and_supports_initial
     assert client.get("/api/runtime/health", headers=headers).status_code == 200
     reader.assert_called_once_with("verified-workspace")
     probe.assert_called_once_with(settings, "verified-workspace")
+    active_reader.assert_not_called()
     ctx.is_onboarding_complete.assert_not_called()
 
 

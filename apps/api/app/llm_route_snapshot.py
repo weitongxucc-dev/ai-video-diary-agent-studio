@@ -32,7 +32,13 @@ class WorkspaceLlmRouteSnapshot:
             if provider_kind == "ollama" or host in {"localhost", "127.0.0.1", "::1"}
             else "cloud"
         )
-        availability = "unverified" if settings_for_workspace.llm_configured else "unconfigured"
+        key_state = settings_for_workspace.effective_llm_api_key_status
+        if key_state == "unavailable":
+            availability = "unavailable"
+        elif settings_for_workspace.llm_configured:
+            availability = "unverified"
+        else:
+            availability = "unknown" if key_state == "unknown" else "unconfigured"
         connection_version = hashlib.sha256(
             f"{provider_kind}|{endpoint_identity}|{settings_for_workspace.effective_llm_model}".encode("utf-8")
         ).hexdigest()[:16]
