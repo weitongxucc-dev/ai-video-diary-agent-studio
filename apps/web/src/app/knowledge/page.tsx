@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { type KnowledgeItem, listKnowledgeItems, sourceErrorMessage } from "@/lib/source-api";
 import { WorkspaceRoute } from "@/components/workbench/WorkspaceRoute";
+import { useWorkspacePage } from "@/components/workbench/context";
 import { KnowledgeWorkspace } from "./KnowledgeWorkspace";
 
 export default function KnowledgePage() {
@@ -10,11 +11,12 @@ export default function KnowledgePage() {
 }
 
 function KnowledgePageContent() {
+  const active = useWorkspacePage()?.active ?? true;
   const [items, setItems] = useState<KnowledgeItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const latestRequest = useRef(0);
-  async function refresh() {
+  const refresh = useCallback(async () => {
     const request = ++latestRequest.current;
     setLoading(true); setError(null);
     try {
@@ -25,10 +27,11 @@ function KnowledgePageContent() {
       if (request !== latestRequest.current) return;
       setError(sourceErrorMessage(cause));
     } finally { if (request === latestRequest.current) setLoading(false); }
-  }
+  }, []);
   useEffect(() => {
+    if (!active) return;
     void refresh();
     return () => { latestRequest.current += 1; };
-  }, []);
+  }, [active, refresh]);
   return <KnowledgeWorkspace error={error} items={items} loading={loading} onRefresh={() => void refresh()} />;
 }

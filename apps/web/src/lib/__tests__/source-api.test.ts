@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SourceApiError, listSourceItems, sourceErrorMessage } from "../source-api";
+import { SourceApiError, importKnowledgeFile, listSourceItems, sourceErrorMessage } from "../source-api";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -9,6 +9,13 @@ describe("source API client", () => {
     vi.stubGlobal("fetch", fetchMock);
     await listSourceItems("connector 1");
     expect(fetchMock).toHaveBeenCalledWith("/api/source-items?connector_id=connector%201", expect.objectContaining({ cache: "no-store" }));
+  });
+
+  it("preserves the server's file-validation reason and status", async () => {
+    const detail = "PDF 解析失败，请确认文件能正常打开。";
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ detail }, { status: 422 })));
+    await expect(importKnowledgeFile({ filename: "broken.pdf", content_base64: "ZmlsZQ==", use_state: "available" }))
+      .rejects.toMatchObject({ status: 422, message: detail });
   });
 
   it.each([

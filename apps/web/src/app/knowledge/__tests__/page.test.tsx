@@ -57,6 +57,7 @@ vi.mock("@/components/AppShell", () => ({ AppShell: ({ children, inspector }: { 
 
 import KnowledgePage from "@/app/knowledge/page";
 import { KnowledgeWorkspace } from "@/app/knowledge/KnowledgeWorkspace";
+import { WorkspacePageContext } from "@/components/workbench/context";
 
 const item: KnowledgeItem = {
   id: "knowledge-one", workspace_id: "workspace-one", content_type: "file",
@@ -98,6 +99,19 @@ beforeEach(() => {
   });
 });
 describe("KnowledgePage", () => {
+  it("reads a newly saved item when returning to a mounted knowledge tab", async () => {
+    api.listKnowledgeItems.mockResolvedValueOnce({ items: [], total_count: 0 });
+    const page = { id: "knowledge", href: "/knowledge", auxiliary: false, updateShell: vi.fn(), viewState: new Map() };
+    const renderPage = (active: boolean) => (
+      <WorkspacePageContext.Provider value={{ ...page, active }}><KnowledgePage /></WorkspacePageContext.Provider>
+    );
+    const view = render(renderPage(true));
+    expect(await screen.findByText("知识库还没有内容")).toBeVisible();
+    view.rerender(renderPage(false));
+    view.rerender(renderPage(true));
+    expect(await screen.findByRole("button", { name: /设备说明书/ })).toBeVisible();
+  });
+
   it("locates the frozen capsule version after navigation without selecting it again", async () => {
     const reference = { kind: "knowledge", knowledge_item_id: item.id, version: "v1", label: "原资料" };
     window.history.replaceState({}, "", `/knowledge?locate_ref=${encodeURIComponent(JSON.stringify(reference))}`);

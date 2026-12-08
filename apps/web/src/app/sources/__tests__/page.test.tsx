@@ -15,7 +15,8 @@ const api = vi.hoisted(() => ({
   captureWebSnapshot: vi.fn(),
   sourceErrorMessage: vi.fn(),
 }));
-vi.mock("@/lib/source-api", () => ({
+vi.mock("@/lib/source-api", async importOriginal => ({
+  SourceApiError: (await importOriginal<typeof import("@/lib/source-api")>()).SourceApiError,
   listSourceItems: api.listSourceItems,
   listSourceConnectors: api.listSourceConnectors,
   listKnowledgeItems: api.listKnowledgeItems,
@@ -32,6 +33,7 @@ vi.mock("next/link", () => ({ default: ({ children, href, ...props }: AnchorHTML
 vi.mock("@/components/AppShell", () => ({ AppShell: ({ children, inspector, inspectorTitle }: { children: ReactNode; inspector?: ReactNode; inspectorTitle?: string }) => <><div>{children}</div>{inspector ? <aside aria-label={inspectorTitle}>{inspector}</aside> : null}</> }));
 
 import SourcesPage from "@/app/sources/page";
+import { SourceApiError } from "@/lib/source-api";
 
 const parsed = {
   id: "source-file", workspace_id: "workspace-one", connector_id: "compat:knowledge_files:workspace-one",
@@ -92,7 +94,7 @@ describe("sources file import", () => {
   });
 
   it("reports a parse failure instead of inventing body text", async () => {
-    api.importKnowledgeFile.mockRejectedValue(new Error("扫描件没有文本层"));
+    api.importKnowledgeFile.mockRejectedValue(new SourceApiError("扫描件没有文本层", 422));
     api.sourceErrorMessage.mockReturnValue("扫描件没有文本层");
     render(<SourcesPage />);
     fireEvent.click(screen.getByRole("button", { name: "导入文件" }));
@@ -162,6 +164,7 @@ describe("content entry intent and preparation", () => {
     expect(disclosure).toHaveAttribute("open");
     expect(screen.queryByRole("button", { name: /小红书/ })).not.toBeInTheDocument();
     expect(screen.getByText("小红书").closest("div")).not.toHaveAttribute("tabindex");
+    expect(screen.getByText("小红书").closest("div")).toHaveTextContent("尚未接入自动采集");
     const platform = screen.getByLabelText("平台");
     await inspectSelectOptions(platform,()=>{ expect(screen.queryByRole("option", { name: /尚未支持/ })).not.toBeInTheDocument(); });
     fireEvent.click(screen.getByRole("button", { name: /产品社区/ }));
@@ -191,6 +194,29 @@ describe("content entry intent and preparation", () => {
     fireEvent.change(input, { target: { files: [] } });
     expect(submit).toBeDisabled();
     expect(api.importKnowledgeFile).not.toHaveBeenCalled();
+  });
+
+  it.each([422, 503])("shows file import error %s at the field and clears it when the file changes", async status => {
+    const message = status === 422 ? "PDF 解析失败，请确认文件能正常打开。" : "原件存储暂时不可用。";
+    api.importKnowledgeFile.mockRejectedValueOnce(new SourceApiError(message, status));
+    api.sourceErrorMessage.mockReturnValue(message);
+    render(<SourcesPage />);
+    fireEvent.click(screen.getByRole("button", { name: "导入文件" }));
+    const input = screen.getByLabelText("选择文件") as HTMLInputElement;
+    const form = within(input.closest("form")!);
+    const submit = form.getByRole("button", { name: "解析并导入" });
+    fireEvent.change(input, { target: { files: [new File(["错误内容"], "损坏.pdf")] } });
+    fireEvent.submit(input.closest("form")!);
+    expect(await form.findByRole("alert")).toHaveTextContent(message);
+    expect(input).toHaveAccessibleDescription(message);
+    expect(input).toHaveAttribute("aria-invalid", String(status === 422));
+    if (status === 422) expect(submit).toBeDisabled();
+    else expect(submit).toBeEnabled();
+
+    fireEvent.change(input, { target: { files: [new File(["合成资料正文"], "资料.txt")] } });
+    expect(form.queryByRole("alert")).not.toBeInTheDocument();
+    expect(submit).toBeEnabled();
+    expect(form.getByRole("status")).toHaveTextContent("已选择 资料.txt，可解析并导入。");
   });
 
   it("submits pasted content through the existing source method and resets only after success", async () => {
