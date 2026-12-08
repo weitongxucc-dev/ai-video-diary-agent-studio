@@ -3660,9 +3660,13 @@ app.include_router(build_script_sections_router(
 ))
 
 
-def _script_generation_intent(workspace_id):
+def _script_generation_intent(route_workspace_id: str | None = None):
+    route_snapshot = (
+        _workspace_llm_route_snapshot().snapshot(route_workspace_id)
+        if route_workspace_id is not None else {}
+    )
     return ScriptGenerationIntent(production_repo, conversation_repo,
-        source_inputs=_source_inputs_use_case().prepare, route_snapshot=_workspace_llm_route_snapshot().snapshot(workspace_id),
+        source_inputs=_source_inputs_use_case().prepare, route_snapshot=route_snapshot,
         verify_identity=_verify_creation_identity)
 
 
@@ -3689,7 +3693,7 @@ def _accept_script_generation(request, task_id, request_id):
 def _read_script_generation(request, task_id, request_id):
     task = _readable_creation_task(request, task_id)
     member_id = _content_identity_http_adapter().assistant_member(request, task.workspace_id)
-    case = _script_generation_intent(task.workspace_id)
+    case = _script_generation_intent()
     return case.public_projection(case.read(task.workspace_id, task_id, request_id, member_id))
 
 
@@ -6335,8 +6339,7 @@ def stop_automation_due_driver() -> None:
 @app.on_event("startup")
 def recover_interrupted_assistant_turns() -> None:
     conversation_repo.initialize()
-    recovery = ScriptGenerationIntent(production_repo, conversation_repo,
-        source_inputs=_source_inputs_use_case().prepare, route_snapshot={}, verify_identity=_verify_creation_identity)
+    recovery = _script_generation_intent()
     conversation_repo.fail_interrupted_turns(recover_user_action=recovery.recover_interrupted)
 
 
