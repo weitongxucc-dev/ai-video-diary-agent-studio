@@ -13,9 +13,12 @@ from app.creation.contracts import EditIntent, EditProposal, TaskEvent
 from app.creation.editing.audio_edit_use_case import AudioEditRejected
 from app.creation.execution_control import ExecutionControlRejected
 from app.media.picture_preview import PicturePreviewRejected
-from app.creation.editing.clips import CLIP_SETTING_OPERATIONS
+from app.creation.editing.clips import CLIP_METADATA_OPERATIONS, CLIP_SETTING_OPERATIONS
 from app.creation.editing.edit_scope import edit_scope_blocker
-from app.creation.editing.metadata_use_case import (EditPreviewRejected, metadata_edit_command, effective_audio_timeline, logical_montage_output_refs)
+from app.creation.editing.metadata_use_case import (
+    EditPreviewRejected, MetadataEditReplay, PICTURE_METADATA_OPERATIONS,
+    effective_audio_timeline, logical_montage_output_refs, metadata_edit_command,
+)
 from app.creation.editing.sources import SourceRevisionRecoveryRequired
 from app.creation.editing.subtitle_use_case import first_subtitle_rejected, subtitle_values
 from app.materials.contracts import MediaAuthorityError
@@ -34,6 +37,9 @@ from app.schemas import (
 from app.task_audio import media_digest
 from app.visual_effects import VisualEditRequest
 import subprocess
+
+
+FIXED_PAGE_EDIT_OPERATIONS = CLIP_METADATA_OPERATIONS | PICTURE_METADATA_OPERATIONS
 
 
 @dataclass(frozen=True)
@@ -95,8 +101,10 @@ def validate_edit_origin(conversations, source, actor, *, connection=None, sourc
             raise ValueError('原编辑轮次已停止且没有继续执行的目标')
         if not conversations._goal_origin_current(conn,root):
             raise ValueError('原编辑目标已被新要求替代')
-    if 'knowledge_evidence' in source and clip_page_evidence(origin, actor, sources) != source['knowledge_evidence']:
-        raise ValueError('镜头候选绑定的资料页已变化，请重新预览。')
+    operation = (source.get('action') or {}).get('operation_type')
+    if 'knowledge_evidence' in source or operation in FIXED_PAGE_EDIT_OPERATIONS:
+        if clip_page_evidence(origin, actor, sources) != source.get('knowledge_evidence', []):
+            raise ValueError('编辑候选绑定的资料页缺失或已变化，请重新预览。')
     if (origin.get('input_id')!=source.get('input_id') or origin.get('input_turn_id')!=source.get('input_turn_id')
             or origin['conversation_id']!=source.get('conversation_id') or origin['raw_command']!=source.get('raw_command')):
         raise ValueError('原编辑输入已变化，不能沿旧来源执行')
@@ -277,7 +285,7 @@ class ExactPreviewUseCase:
                 raise EditPreviewRejected(status_code=409, detail='助手轮次的目标版本已失效')
             source.update(assistant_turn_id=str(payload.assistant_turn_id), conversation_id=origin['conversation_id'], raw_command=origin['raw_command'],
                           **{key: origin[key] for key in ('input_id', 'input_turn_id') if key in origin})
-        if origin and payload.clip_id and payload.operation_type in CLIP_SETTING_OPERATIONS:
+        if origin and payload.operation_type in FIXED_PAGE_EDIT_OPERATIONS:
             evidence = clip_page_evidence(origin, actor, self.sources)
             if evidence:
                 source['knowledge_evidence'] = evidence
@@ -668,7 +676,6 @@ class ExactPreviewUseCase:
         return EditPreviewRejected(status, detail)
 
     def confirm(self, task, proposal, *, identity, reader_identity, actor, source):
-        from app.creation.editing.metadata_use_case import PICTURE_METADATA_OPERATIONS, CLIP_METADATA_OPERATIONS
         operation = proposal.operation['operation_type']
         if operation in {'ChangePersonSegment','RegeneratePersonRender','RegenerateNarrationSegment'}:
             from app.creation.person_stage_use_case import PersonEditGrantRequired,PersonStageRejected
@@ -703,7 +710,6 @@ class ExactPreviewUseCase:
         raise EditPreviewRejected(409, '此操作不能直接保存，请使用对应预览与采用入口')
 
     def apply(self, task, actor, payload, *, identity, origin=None, expected_input_id=None):
-        from app.creation.editing.metadata_use_case import PICTURE_METADATA_OPERATIONS, CLIP_METADATA_OPERATIONS, MetadataEditReplay, metadata_edit_command
         from app.schemas import EXACT_EDIT_FIELDS, EXACT_MONTAGE_REQUIRED_FIELDS
         from app.creation.editing.subtitle_use_case import is_subtitle_edit, SubtitleNoChange, SubtitleTargetMissing, SubtitlePreviewFailed
         inputs = payload.model_dump(mode='json', exclude_unset=True)

@@ -987,6 +987,94 @@ def test_assistant_replacement_confirmation_rechecks_material_use_state(material
     assert state.production.edit_records.list_edit_operations(state.workspace_id, state.task.id) == []
 
 
+@pytest.mark.parametrize("page_binding", ["authorized", "revoked", "unsealed"])
+def test_manual_page_overlay_adoption_rechecks_the_original_evidence(material_edit_state, monkeypatch, page_binding):
+    from app.knowledge_files import KnowledgeSection
+    from app.source_repository import SourceRepository
+    from app.source_types import KnowledgeItem
+
+    state = material_edit_state
+    repo, workspace, task_id = state.production, state.workspace_id, state.task.id
+    conversations = ConversationRepository(repo.database_path)
+    conversations.initialize()
+    sources = SourceRepository(repo.database_path)
+    monkeypatch.setattr(main, "conversation_repo", conversations)
+    monkeypatch.setattr(main, "source_repository", sources)
+    monkeypatch.setattr(main, "_wake_assistant_continuations", lambda: None)
+    member = state.members.resolve_member(state.client.headers["X-Local-Member-Token"])
+    sources.create_knowledge_item_owned(KnowledgeItem(
+        id="manual", workspace_id="library", content_type="file", title="ZX manual",
+        body="ZX-410", file_reference="manual.pdf", authorization="user-provided",
+        ownership="user-owned", source_item_id=None, version="1",
+        sections=(KnowledgeSection("第3页", "ZX-410", "仅限干燥环境"),),
+    ), verified_user_id=member.member_id)
+    grant = sources.grant_knowledge_item("library", "manual", workspace, user_id=member.member_id)
+
+    payload = bound(state, operation_type="EditGraphicOverlay", overlay_action="add",
+        graphic_overlay={"kind": "text", "text": "仅限干燥环境", "start_seconds": .2, "end_seconds": .8})
+    message = "依据手册第3页给所选镜头加一条提示，只做候选，等我确认。"
+    chat = conversations.create(workspace, member.member_id, "task", task_id)
+    draft = conversations.save_draft(chat["id"], workspace, member.member_id, message, chat["draft_version"])
+    turn, _ = conversations.create_turn_idempotent(chat["id"], workspace, member.member_id,
+        message, str(uuid4()), draft["draft_version"], request_context={
+            "kind": "task", "task_id": task_id,
+            "target_snapshot": {
+                "timeline_version_id": payload["expected_timeline_version_id"],
+                "timeline_sequence": payload["expected_timeline_sequence"],
+                "selected_references": [{"kind": "knowledge", "knowledge_item_id": "manual",
+                                         "version": "1", "locator": "第3页"}],
+            },
+        })
+    before = repo.get_creation_task_montage_plan(workspace, task_id)
+    with monkeypatch.context() as preview_context:
+        if page_binding == "unsealed":
+            complete_typed = ExactPreviewUseCase.complete_typed
+
+            def preview_as_stored_by_previous_version(self, *args, **kwargs):
+                clean, source = complete_typed(self, *args, **kwargs)
+                source.pop("knowledge_evidence")
+                return clean, source
+
+            preview_context.setattr(ExactPreviewUseCase, "complete_typed", preview_as_stored_by_previous_version)
+        preview = state.client.post(state.base_url + "/edits/exact/preview?draft=true",
+            json={**payload, "assistant_turn_id": turn["id"]})
+    assert preview.status_code == 200, preview.text
+    result = preview.json()
+    persisted = repo.edit_records.get_edit_intent(workspace, result["intent"]["id"]).constraints["request_source"]
+    if page_binding == "unsealed":
+        assert "knowledge_evidence" not in persisted
+    else:
+        page, = persisted["knowledge_evidence"]
+        assert (page["object_id"], page["version_or_identity"], page["locator"]) == ("manual", "1", "第3页")
+        assert page["content_digest"]
+    if page_binding == "revoked":
+        sources.revoke_knowledge_grant("library", "manual", grant.id, user_id=member.member_id)
+
+    candidate = state.base_url + f"/edits/{result['proposal']['id']}"
+    binding = state.client.get(candidate + "/result")
+    assert binding.status_code == 200, binding.text
+    adopted = state.client.post(candidate + "/confirm", json={
+        "request_id": str(uuid4()), "expected_base_version_id": payload["expected_timeline_version_id"],
+        "expected_input_digest": binding.json()["input_digest"],
+    })
+    current = repo.task_records.get_creation_task(workspace, task_id).current_timeline_version_id
+    after = repo.get_creation_task_montage_plan(workspace, task_id)
+    operations = repo.edit_records.list_edit_operations(workspace, task_id)
+    if page_binding == "authorized":
+        assert adopted.status_code == 200, adopted.text
+        assert len(operations) == 1 and current == operations[0].result_version_id
+        assert current != payload["expected_timeline_version_id"]
+        assert any(layer["text"] == "仅限干燥环境" for layer in after["graphic_overlays"])
+        assert after["clips"] == before["clips"]
+        assert after["audio_timeline"] == before["audio_timeline"]
+    else:
+        assert adopted.status_code == 409, adopted.text
+        detail = adopted.json()["detail"]
+        assert ("不可读取" if page_binding == "revoked" else "缺失或已变化") in detail
+        assert current == payload["expected_timeline_version_id"]
+        assert after == before and operations == []
+
+
 @pytest.mark.parametrize("phase", ["preview", "apply", "confirm"])
 def test_assistant_replacement_rejects_old_evidence_after_metadata_only_edit(material_edit_state, monkeypatch, phase):
     from pathlib import Path
