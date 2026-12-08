@@ -1,9 +1,10 @@
 import type {BusinessRequest, ToolRegistrar} from './contracts.ts';
-import {registerMaterialTools} from '../material_tools.ts';
+import {registerMaterialTools, type MaterialSelection} from '../material_tools.ts';
 import {taskObjectBinding,taskObjectCollections} from '../task_facts.ts';
 
 /** Read one host-frozen reference; the model selects an index, never an ID/path. */
-export function registerReferenceRead(pi:ToolRegistrar,request:BusinessRequest,references:any[]) {
+export function registerReferenceRead(pi:ToolRegistrar,request:BusinessRequest,references:any[],
+  resolveMaterialReference:(frozen:MaterialSelection)=>MaterialSelection) {
   pi.registerTool({name:"read_selected_reference",label:"读取选中引用",
     description:"按本次宿主冻结集合的1起序号读取一项引用的真实固定版本/范围，支持素材、人物、声音、知识、任务对象与制作技能。技能返回固定定位，实际方法须用 read_creation_skill 读取并校验版本。不接受ID、路径或新版本，不授予修改或生成权限。",
     parameters:{type:"object",properties:{reference_index:{type:"integer",minimum:1,maximum:32}},required:["reference_index"],additionalProperties:false},
@@ -22,10 +23,10 @@ export function registerReferenceRead(pi:ToolRegistrar,request:BusinessRequest,r
       } else if (item.kind === "material") {
         const selection=item.selection;
         const tools=new Map<string,any>();
-        registerMaterialTools({registerTool:tool=>tools.set(tool.name,tool)},{request,selection:{
+        registerMaterialTools({registerTool:tool=>tools.set(tool.name,tool)},{request,selection:resolveMaterialReference({
           scope:selection.scope,assetId:selection.asset_id,segmentId:selection.segment_id,
           expectedUpdatedAt:selection.expected_updated_at,expectedSegmentUpdatedAt:selection.expected_segment_updated_at,
-        }});
+        })});
         const result = await tools.get("read_selected_material").execute(callId,{});
         if (!item.source_window || result.isError) return result;
         const details = {...result.details, source_window: item.source_window};
