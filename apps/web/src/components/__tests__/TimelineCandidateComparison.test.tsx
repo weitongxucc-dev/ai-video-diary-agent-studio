@@ -4,7 +4,43 @@ import { afterEach, expect, it, vi } from "vitest";
 import * as api from "@/lib/api/timeline-candidates";
 import { TimelineCandidateComparison } from "../creation-task/TimelineCandidateComparison";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  localStorage.clear();
+});
+
+it("restores the same A and B after reopening even when the candidate list order changes", async () => {
+  const base = { id: "formal", sequence: 2 };
+  const taskId = "saved-comparison";
+  const ids = ["7bbf6ea6-22cb-40cb-bc7c-0f4b3e64070a", "07cc6bc3-e7ec-48c4-99cf-9755df055a90"] as const;
+  vi.spyOn(crypto, "randomUUID").mockReturnValueOnce(ids[0]).mockReturnValueOnce(ids[1]);
+  const details = ids.map((id, index): api.TimelineCandidateDetail => ({
+    id, workspace_id: "local", task_id: taskId, base_version_id: base.id, head_version_id: id + "-head",
+    version: { id: id + "-head", parent_version_id: base.id, sequence: 3, clips: [
+      { id: "clip", fit_mode: "fill", crop_x: index === 0 ? .2 : .8, crop_y: .5 },
+    ] },
+  }));
+  vi.spyOn(api, "listTimelineCandidates").mockResolvedValueOnce([]).mockResolvedValue([details[1], details[0]]);
+  vi.spyOn(api, "forkTimelineCandidate").mockResolvedValueOnce(details[0]).mockResolvedValueOnce(details[1]);
+  vi.spyOn(api, "readTimelineCandidate").mockImplementation(async ({ candidateId }) =>
+    details.find(candidate => candidate.id === candidateId)!);
+  vi.spyOn(api, "readLatestTimelineCandidatePreview").mockResolvedValue(null);
+  const comparison = () => <TimelineCandidateComparison taskId={taskId} base={base} clipId="clip"
+    clipNumber={1} currentFormalId={base.id} onAdopted={vi.fn()} />;
+  const first = render(comparison());
+  const side = (name: "A" | "B") => within(screen.getByRole("region", { name: `候选 ${name}` }));
+  for (const [name, crop] of [["A", 20], ["B", 80]] as const) {
+    const panel = within(await screen.findByRole("region", { name: `候选 ${name}` }));
+    fireEvent.click(await panel.findByRole("button", { name: /创建候选/ }));
+    expect(await panel.findByLabelText("水平位置（%）")).toHaveValue(crop);
+  }
+
+  first.unmount();
+  render(comparison());
+  await screen.findByRole("region", { name: "候选 A" });
+  expect(await side("A").findByLabelText("水平位置（%）")).toHaveValue(20);
+  expect(await side("B").findByLabelText("水平位置（%）")).toHaveValue(80);
+});
 
 it("saves two shots on one candidate and adopts the reviewed pair with one replayable confirmation", async () => {
   const base = { id: "v12", sequence: 12 };

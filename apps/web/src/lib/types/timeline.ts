@@ -74,6 +74,8 @@ export type GraphicSource = {
     size_bytes?: number;
 };
 export type CreationTaskMontageClip = {
+    video_track_id?: string;
+    linked_audio_clip_ids?: string[];
     transition_in_seconds?: number;
     fade_envelope_offset_frames?: number;
     fade_envelope_duration_frames?: number | null;

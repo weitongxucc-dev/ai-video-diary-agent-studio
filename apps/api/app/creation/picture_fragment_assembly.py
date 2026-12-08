@@ -106,17 +106,18 @@ class PictureFragmentAssembly:
             recipe = picture_fragment_recipe(window, layers)
             identity = media_digest({'workspace_id': job.workspace_id, 'task_id': job.task_id,
                 'job_id': job.id, 'recipe': recipe, 'picture_recipe': self.packet.recipe(job, connection=connection)})
-            source = sources[window.clip.source_path]
+            clip = window.clip
+            source = sources[clip.source_path] if clip is not None else None
             graphics_count = sum(layer.kind == 'graphic' for layer in layers)
             caption_count = sum(layer.kind == 'subtitle' for layer in layers)
             # The current filter executor decodes from the original cut origin.
             # Declare the full original input interval, including its prefix.
-            decode_seconds = window.clip.source_end_seconds-window.clip.source_start_seconds
+            decode_seconds = clip.source_end_seconds-clip.source_start_seconds if clip is not None else window.frame_count/30
             overlay_count = graphics_count + caption_count
             template_count = sum(layer.kind == 'graphic' and layer.value.get('kind') == 'template' for layer in layers)
             if template_count > self.budget.max_template_count:
                 raise ValueError(f'当前单元含 {template_count} 个HTML动画图层；请按真实动画图层数准备媒体能力')
-            input_bytes = source['file_identity']['size_bytes'] + sum(facts['size_bytes'] for facts in images.values())
+            input_bytes = (source['file_identity']['size_bytes'] if source else 0) + sum(facts['size_bytes'] for facts in images.values())
             if width > self.budget.max_width_px or height > self.budget.max_height_px:
                 raise ValueError(f'当前设备准备覆盖 {self.budget.max_width_px}×{self.budget.max_height_px}，'
                     f'成片需要 {width}×{height}；请在设备设置按目标画幅重新准备 1080p 成片。')
@@ -135,7 +136,7 @@ class PictureFragmentAssembly:
                 'window': asdict(window), 'layers': [asdict(layer) for layer in layers], 'recipe': recipe,
                 'source': source, 'decode_seconds': decode_seconds, 'input_bytes': input_bytes,
                 'overlay_count': overlay_count, 'template_count': template_count, 'graphics': graphics_count, 'captions': caption_count}
-            if independent_sidecar:
+            if independent_sidecar and clip is not None:
                 unit['source_ref'] = window.clip.source_path
                 unit['reuse_basis'] = self._basis(job, window, layers, recipe, source=source, connection=connection)
             if unit.get('reuse_basis') is not None and (old := previous_units.get(recipe['digest'])) is not None:
@@ -246,7 +247,10 @@ class PictureFragmentAssembly:
         for unit in payload['units']:
             if manual:
                 clip = PictureAssemblyWindow(**unit['window']).clip
-                if clip not in montage.clips or unit['source'] != sources[clip.source_path]:
+                if clip is None:
+                    if unit['source'] is not None:
+                        raise ValueError('黑底窗口带有未知来源')
+                elif clip not in montage.clips or unit['source'] != sources[clip.source_path]:
                     raise ValueError('画面窗口超出原采用范围或来源已变化')
             if unit.get('reuse') is not None:
                 self._reused(job, unit, connection=connection)
@@ -375,34 +379,37 @@ class PictureFragmentAssembly:
         subtitle_logical = logical.removesuffix('.mp4')+'.srt'
         subtitle_temporary = self.store._target(subtitle_logical).with_name(Path(subtitle_logical).name+'.copying')
         try:
-            source = Path(unit['source']['path'])
+            source = Path(unit['source']['path']) if unit['source'] is not None else None
+            source_sha256 = None
             context.check()
-            check_current = context.scheduler.capture_dependency_check(context.grant)
-            digest = hashlib.sha256()
-            descriptor = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
-            with os.fdopen(descriptor, 'rb') as reader:
-                before = _identity(source)
-                opened = os.fstat(reader.fileno())
-                opened_identity = {'device': opened.st_dev, 'inode': opened.st_ino, 'size_bytes': opened.st_size,
-                    'mtime_ns': opened.st_mtime_ns, 'ctime_ns': opened.st_ctime_ns}
-                if opened_identity != before:
-                    raise ValueError('原画面来源文件描述符与封存stat不一致')
-                while True:
-                    # Use the scheduler's live local dependency check while
-                    # streaming, with full input verification at both ends.
-                    context.check_execution_limits()
-                    check_current()
-                    chunk = reader.read(65536)
-                    if not chunk:
-                        break
-                    digest.update(chunk)
-                after = os.fstat(reader.fileno())
-                if (before != unit['source']['file_identity'] or _identity(source) != before
-                        or (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns) !=
-                           (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
-                    raise ValueError('原画面来源在完整SHA期间已变化')
-            if (manual := unit['source'].get('manual_window')) is not None and digest.hexdigest() != manual['sha256']:
-                raise ValueError('原画面来源内容与用户采用摘要不一致')
+            if source is not None:
+                check_current = context.scheduler.capture_dependency_check(context.grant)
+                digest = hashlib.sha256()
+                descriptor = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
+                with os.fdopen(descriptor, 'rb') as reader:
+                    before = _identity(source)
+                    opened = os.fstat(reader.fileno())
+                    opened_identity = {'device': opened.st_dev, 'inode': opened.st_ino, 'size_bytes': opened.st_size,
+                        'mtime_ns': opened.st_mtime_ns, 'ctime_ns': opened.st_ctime_ns}
+                    if opened_identity != before:
+                        raise ValueError('原画面来源文件描述符与封存stat不一致')
+                    while True:
+                        # Use the scheduler's live local dependency check while
+                        # streaming, with full input verification at both ends.
+                        context.check_execution_limits()
+                        check_current()
+                        chunk = reader.read(65536)
+                        if not chunk:
+                            break
+                        digest.update(chunk)
+                    after = os.fstat(reader.fileno())
+                    if (before != unit['source']['file_identity'] or _identity(source) != before
+                            or (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns) !=
+                               (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+                        raise ValueError('原画面来源在完整SHA期间已变化')
+                if (manual := unit['source'].get('manual_window')) is not None and digest.hexdigest() != manual['sha256']:
+                    raise ValueError('原画面来源内容与用户采用摘要不一致')
+                source_sha256 = digest.hexdigest()
             context.check()
             if manifest['images']:
                 montage = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(job.workspace_id, job.task_id))
@@ -423,16 +430,16 @@ class PictureFragmentAssembly:
                 published_subtitles = self.store.publish_file(subtitle_logical, subtitle_path,
                     temporary_path=subtitle_temporary, check=context.check, retain_failed_temporary=True)
             context.check()
-            if _identity(source) != unit['source']['file_identity']:
+            if source is not None and _identity(source) != unit['source']['file_identity']:
                 raise ValueError('画面来源在编码期间已变化')
             started = True
             published = self.store.publish_file(logical, output, temporary_path=publication_file,
                 check=context.check, retain_failed_temporary=True)
             record = ArtifactRecord(unit['artifact_id'], job.workspace_id, job.task_id, 'picture_fragment', logical,
-                published.sha256, published.size_bytes, job.id, [window.clip.source_path, *manifest['images']])
+                published.sha256, published.size_bytes, job.id, ([window.clip.source_path] if window.clip is not None else []) + list(manifest['images']))
             facts = {**request.resources['picture_fragment'], 'recipe_digest': manifest['picture_recipe'],
                 'producer_request_id': context.grant.request_id, 'producer_generation': context.grant.generation,
-                'file_identity': _identity(self.store.resolve_file(logical)), 'source_sha256': digest.hexdigest()}
+                'file_identity': _identity(self.store.resolve_file(logical)), 'source_sha256': source_sha256}
             transform = TransformRun(id=f'transform_{record.id}', workspace_id=job.workspace_id, task_id=job.task_id,
                 job_id=job.id, transform_type='picture_fragment', input_digest=unit['id'], input_refs=record.input_refs,
                 output_refs=[logical], engine='h264-crf20-b0-fmp4/v1', parameters={'picture_fragment': facts,

@@ -1,10 +1,17 @@
 """Device-session and queue HTTP; identity, scheduling and job control remain with their original owners."""
 from fastapi import APIRouter
 from fastapi import HTTPException, Request
+from pydantic import BaseModel, Field
+from app.device_paths import device_lock_path
 from app.device_resource_preparation import request_kind
 from app.device_resource_profile import DeviceProfileUnavailable
 from app.device_scheduler import RecoveryBlocked
+from app.materials.scene_cancellation import cancel_private_scene_analysis
 from app.member_permits import DeviceHeartbeatRequest
+
+
+class PrivateSceneCancellation(BaseModel):
+    reason: str = Field(min_length=1, max_length=500)
 
 def build_device_session_router(*, workspace_for, require_actor_for, request_actor_for, runtime_for, control_for, repository_for, execution_for, heartbeat_type_for, executor_type_for, quality_kind_for, cover_kind_for, person_kind_for, narration_kind_for, task_media_kind_for, preparation_application_for) -> APIRouter:
     router = APIRouter()
@@ -38,6 +45,34 @@ def build_device_session_router(*, workspace_for, require_actor_for, request_act
             return runtime.scheduler.list_queue_for(actor)
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    @router.post('/api/device/queue/{request_id}/cancel-private-material-analysis')
+    def cancel_private_material_analysis(request_id: str, payload: PrivateSceneCancellation, request: Request):
+        workspace_id = workspace_for()(request)
+        actor = require_actor_for()(request, workspace_id)
+        local_member_token = request.headers.get('X-Local-Member-Token', '').strip()
+        if actor.device_id is None and not local_member_token:
+            raise HTTPException(status_code=403, detail='请以原素材上传者身份明确登录后取消')
+        reason = payload.reason.strip()
+        if not reason:
+            raise HTTPException(status_code=422, detail='请填写取消理由')
+
+        def scene_request_for_preparation(row):
+            service = preparation_application_for(kind="scene_window").service
+            return service.scene_request_for_preparation(row)
+
+        try:
+            return cancel_private_scene_analysis(
+                repository_for().database_path, device_lock_path(), request_id,
+                actor=actor, reason=reason, local_member_token=local_member_token,
+                scene_request_for_preparation=scene_request_for_preparation,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail='未找到可由当前成员取消的场景分析请求') from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except (RecoveryBlocked, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @router.post('/api/device/queue/{request_id}/cancel')
     def cancel_device_request(request_id: str, request: Request) -> dict[str, object]:

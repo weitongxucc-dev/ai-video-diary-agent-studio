@@ -198,8 +198,8 @@ export function applyCreationTaskExactEdit(taskId: string, input: CreationTaskEx
 export function previewCreationTaskExactEdit(taskId: string, input: CreationTaskExactEditInput, options?:{draftOnly:boolean}): Promise<CreationTaskEditPreviewResponse | TaskMediaJob> {
     return creationPlanRequest<CreationTaskEditPreviewResponse | TaskMediaJob>(`/api/creation-tasks/${encodeURIComponent(taskId)}/edits/exact/preview?draft=${options?.draftOnly??true}`, { method: "POST", body: JSON.stringify(input) });
 }
-export function getCreationTaskMontageClipCandidates(taskId: string, clipId: string): Promise<MontageClipCandidate[]> {
-    return creationPlanRequest<MontageClipCandidate[]>(`/api/creation-tasks/${encodeURIComponent(taskId)}/montage/clips/${encodeURIComponent(clipId)}/candidates`);
+export function getCreationTaskMontageClipCandidates(taskId: string, clipId: string, atPlayhead = false): Promise<MontageClipCandidate[]> {
+    return creationPlanRequest<MontageClipCandidate[]>(`/api/creation-tasks/${encodeURIComponent(taskId)}/montage/clips/${encodeURIComponent(clipId)}/candidates${atPlayhead ? "?at_playhead=true" : ""}`);
 }
 export async function getCreationTaskQualityCheck(taskId: string): Promise<import("../types").CreationTaskQualityCheck> {
     // Quality reads require a trusted identity, unlike anonymous task reads.
@@ -229,6 +229,7 @@ export function sendCreationTaskAssistantTurn(taskId: string, input: {
     expected_draft_version: number;
     expected_reference_version?: number;
     expected_timeline_version_id?: string | null;
+    protect_manual_timeline_draft?: boolean;
     expected_timeline_sequence?: number;
     selected_profile_reference?: {
         kind: "person" | "voice";

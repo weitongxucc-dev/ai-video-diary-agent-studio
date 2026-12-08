@@ -294,7 +294,7 @@ def test_interactive_permit_survives_when_scheduled_material_is_off(
 ) -> None:
     repository = ProductionRepository(tmp_path / "production.sqlite", tmp_path / "library")
     monkeypatch.setattr(main_module, "production_repo", repository)
-    monkeypatch.setattr(main_module, "material_execution_mode", "interactive")
+    monkeypatch.setattr(main_module, "material_execution_mode", "legacy")
     for name, value in _CALIBRATED_ENV.items():
         monkeypatch.setenv(name, value)
 
@@ -302,8 +302,9 @@ def test_interactive_permit_survives_when_scheduled_material_is_off(
 
     # 定时触发关着，交互式许可照样在，且仍然只有这一个运行时。
     assert set(runtime.registrations) == {
-        "creation_job", "media_preview", "platform_publish", "quality_check", "assistant_turn_video",
+        "creation_job", "media_preview", "platform_publish", "quality_check", "assistant_turn_video", "material_asset",
     }
+    assert runtime.registrations["material_asset"].owner.completed_only
     preview = runtime.registrations["media_preview"]
     assert type(preview.owner).__name__ == "ProfilePreviewOwner"
     assert preview.owner.repository is repository

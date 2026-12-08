@@ -183,8 +183,15 @@ def _render_ready_state(tmp_path, *, aspect_ratio: str = "9:16", clips: int = 1,
         id=task.montage_plan_id, workspace_id=task.workspace_id, task_id=task_id,
         script_id=script_id, script_title="已确认文案", status="ready",
         cues=[NarrationCue("cue_1", "section_1", "真实待制作文案", 1.0)],
-        clips=[MontageClip(f"clip_{index}", "cue_1", "asset_1", "segment_1", "workspace://source.mp4",
-                           0, 1, 0, 1, 1, ["已确认镜头"], False) for index in range(1, clips + 1)],
+        clips=[
+            MontageClip(
+                f"clip_{index + 1}", "cue_1", "asset_1", "segment_1", "workspace://source.mp4",
+                source_start_seconds=0, source_end_seconds=1 / clips,
+                timeline_start_seconds=index / clips, timeline_end_seconds=(index + 1) / clips,
+                match_score=1, match_reasons=["已确认镜头"], needs_confirmation=False,
+            )
+            for index in range(clips)
+        ],
         duration_seconds=1, low_confidence_clip_count=0, aspect_ratio=aspect_ratio,
         narration_audio_path="narration://artifact/cache_1",
     )

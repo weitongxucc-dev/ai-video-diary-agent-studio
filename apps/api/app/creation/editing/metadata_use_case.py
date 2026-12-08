@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from app.creation.editing.clips import ClipPreviewCommand
 from app.creation.editing.edit_scope import edit_scope_blocker
+from app.video_tracks import VideoTrackConflict, validate_track_change
 from app.schemas import CreationTaskExactEditRequest
 from app.schemas import MontageClipCandidateResponse
 from app.visual_effects import compile_crop_command
@@ -44,7 +45,7 @@ from app.montage import creation_task_montage_plan_from_payload, creation_task_m
 from app.audio_timeline import effective_audio_timeline
 from app.graphic_sources import resolve_graphic_source
 from app.graphic_overlays import validate_overlays
-from app.transitions import dissolve_frames
+from app.media.video_track_picture import track_picture_spans
 from app.visual_effects import fade_filters, clip_playback_rate
 from app.linked_timeline import reorder_linked_group
 from app.subtitle_edits import normalize_subtitle_text_and_breaks
@@ -305,7 +306,7 @@ class MetadataEditUseCase:
                 if not set(affected_source_clip_ids(montage, changed)) <= selected:
                     raise EditPreviewRejected(status_code=409, detail='原提案未封存实际影响的来源范围，请为当前版本重新预览')
                 verifier = EditSourceVerifier(self.repository, identity=command.actor_identity) if command.source is not None else None
-            messages = {'EditGraphicOverlay': '图文已更新，可以重新渲染。', 'SetClipTransition': '转场已更新，配音与字幕时轴不变。', 'AdjustVisualEffects': '画面效果已更新，可以重新渲染。'}
+            messages = {'EditVideoTrack': '视频轨已更新，可以重新渲染。', 'EditGraphicOverlay': '图文已更新，可以重新渲染。', 'SetClipTransition': '转场已更新，配音与字幕时轴不变。', 'AdjustVisualEffects': '画面效果已更新，可以重新渲染。'}
             prepare_changed_montage(changed, message=messages[operation_type])
             return self._persist_confirmed_montage(task=task, proposal=proposal, base_version=base, updated_plan=changed, operation_type=operation_type, operation_payload=operation_payload, proposal_source_command=command, proposal_source_verifier=verifier)
         if operation_type == 'ChangeCanvas' and isinstance(operation_payload, dict):
@@ -479,8 +480,12 @@ class MetadataEditUseCase:
                     user_id=command.actor_identity['member_id'], local_diagnostic=command.actor_identity['local_diagnostic']),
                 link_reordered=lambda candidate: self.link_reordered_edit(task, candidate))
         elif command.operation_type in PICTURE_METADATA_OPERATIONS:
-            (intent, proposal), changed = prepare_picture_command(task, plan, command,
-                validate_graphic_sources=lambda overlays: self.validate_graphic_sources(task.workspace_id, task.id, overlays))
+            try:
+                (intent, proposal), changed = prepare_picture_command(task, plan, command,
+                    validate_graphic_sources=lambda overlays: self.validate_graphic_sources(task.workspace_id, task.id, overlays))
+            except VideoTrackConflict as exc:
+                raise EditPreviewRejected(409, {'error': 'video_track_edit_rejected', 'reason': str(exc),
+                                                'submission_effect': 'not_applied'}) from exc
         else:
             plan.audio_timeline = effective_audio_timeline(plan)
             (intent, proposal), changed = prepare_audio_command(task, plan, command,
@@ -691,7 +696,8 @@ class MetadataEditUseCase:
 
     def persist_montage_edit(self, *, workspace_id: str, task: CreationTask, proposal: EditProposal, base_version: TimelineVersion, updated_plan: CreationTaskMontagePlan, operation_type: str, operation_payload: dict[str, object], narration_segments: list[NarrationSegment] | None=None, narration_artifact: NarrationArtifactRecord | None=None, subtitle_source_version: TimelineVersion | None=None, edited_subtitle_tracks: list[SubtitleTrack] | None=None, connection=None, direct_command=None, direct_intent=None, direct_source_verifier=None, proposal_source_command=None, proposal_source_verifier=None, result_version_id=None, verify_sources=None, actor_identity=None, narration_replacement=None, narration_snapshot=None):
         try:
-            dissolve_frames(updated_plan.clips)
+            if any(clip.transition_in_seconds for clip in updated_plan.clips):
+                track_picture_spans(updated_plan)
             validate_overlays(updated_plan.graphic_overlays, updated_plan.duration_seconds)
             for clip in updated_plan.clips:
                 fade_filters(clip)
@@ -704,11 +710,14 @@ class MetadataEditUseCase:
         source_command = direct_command or proposal_source_command
         identity = actor_identity or (source_command.actor_identity if source_command is not None else None)
         material_before = creation_task_montage_plan_from_payload(base_version.snapshot['montage'])
+        validate_track_change(material_before, updated_plan)
         source_intent = direct_intent or self.repository.edit_records.get_edit_intent(
             workspace_id, proposal.intent_id, connection=connection)
         edit_source = source_intent.constraints.get('request_source')
         if edit_source and edit_source.get('assistant_turn_id'):
             linked = operation_type == 'RemoveSilence' or material_before.duration_seconds != updated_plan.duration_seconds
+            if operation_type == 'EditVideoTrack' and material_before.audio_timeline != updated_plan.audio_timeline:
+                linked = True
             if operation_type == 'EditCompoundTimeline' and not linked:
                 # Compare candidate effects instead of trusting the proposal label.
                 before_tracks = self.current_subtitle_tracks(workspace_id, task,
@@ -833,7 +842,7 @@ class MetadataEditUseCase:
         edited.clips[index].transition_in_seconds = payload.transition_seconds
         tracks = self.current_subtitle_tracks(workspace_id, task, current_version=base, montage=plan)
         try:
-            dissolve_frames(edited.clips)
+            track_picture_spans(edited)
             records = []
             if not draft_only:
                 records = [self.picture_renderer.publish_picture(workspace_id, task, base, candidate, tracks, kind='transition_preview', parameters={'transition_seconds': candidate.clips[index].transition_in_seconds, 'clip_id': payload.clip_id}, execution=execution) for candidate in (plan, edited)]
@@ -1173,13 +1182,13 @@ class MetadataEditUseCase:
         return (intent, proposal)
 
 
-    def montage_candidates(self, workspace_id, plan, clip, *, automation_only=False,
+    def montage_candidates(self, workspace_id, plan, clip, *, automation_only=False, at_playhead=False,
                            viewer_user_id=None, local_diagnostic=False, assets=None, limit: int | None = 24):
         cue = next((item for item in plan.cues if item.id == clip.cue_id), None)
         cue_tokens = set((cue.text if cue else '').lower())
         slot_duration = clip.timeline_end_seconds - clip.timeline_start_seconds
-        rate = clip_playback_rate(clip)
-        source_need = slot_duration * rate
+        rate = 1 if at_playhead else clip_playback_rate(clip)
+        source_need = 0.04 if at_playhead else slot_duration * rate
         candidates: list[MontageClipCandidateResponse] = []
         if assets is None:
             assets = self.repository.list_assets(workspace_id, include_private=viewer_user_id is not None or local_diagnostic, viewer_user_id=viewer_user_id, local_diagnostic=local_diagnostic)
@@ -1197,7 +1206,7 @@ class MetadataEditUseCase:
                 description = (segment.description or segment.transcript or asset.file_name).strip()
                 overlap = len(cue_tokens & set(description.lower())) / max(1, len(cue_tokens))
                 score = max(0.0, min(1.0, overlap * 0.7 + min(1.0, available / max(slot_duration, 0.1)) * 0.3))
-                candidates.append(MontageClipCandidateResponse(asset_id=asset.id, segment_id=segment.id, file_name=asset.file_name, start_seconds=segment.start_seconds, end_seconds=segment.end_seconds, description=description, score=round(score, 3), reasons=['当前工作区可用素材', '时长满足当前旁白时间槽']))
+                candidates.append(MontageClipCandidateResponse(asset_id=asset.id, segment_id=segment.id, file_name=asset.file_name, start_seconds=segment.start_seconds, end_seconds=segment.end_seconds, description=description, score=round(score, 3), reasons=['当前工作区可用素材', '可选取源区间' if at_playhead else '时长满足当前旁白时间槽']))
         candidates.sort(key=lambda item: (item.asset_id == clip.asset_id and item.segment_id == clip.segment_id, item.score), reverse=True)
         return candidates[:limit]
 

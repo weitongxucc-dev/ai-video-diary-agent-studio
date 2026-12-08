@@ -1,5 +1,6 @@
 import pytest
 import json
+from dataclasses import asdict
 from types import SimpleNamespace
 
 from app.audio_delivery_policy import AudioEncodeBudget, FinalMuxBudget, audio_delivery_refusal
@@ -8,11 +9,12 @@ from app.creation.render_stage_use_case import RenderStageUseCase
 from app.creation_execution import CpuRenderLimits, next_creation_intent
 from app.host_resource_probes import HostBudget, HostResourceDecision, HostResourceProbe
 from app.task_audio import TaskAudio
+from app.video_tracks import default_video_tracks
 from test_picture_fragment_assembly import _leaf_case
 
 
-@pytest.mark.parametrize('rollback', [False, True])
-def test_automatic_original_job_leaf_to_srt_aac_mux_and_timeline(tmp_path, monkeypatch, rollback):
+@pytest.mark.parametrize(('rollback', 'legacy_tracks'), [(False, False), (False, True), (True, False)])
+def test_automatic_original_job_leaf_to_srt_aac_mux_and_timeline(tmp_path, monkeypatch, rollback, legacy_tracks):
     case, leaf, packet, store, metadata, renderer, budget, montage = _leaf_case(tmp_path, monkeypatch)
     # The fixture installs an approved storyboard directly after narration. Close
     # its superseded, never-run planning request before starting this delivery.
@@ -64,7 +66,21 @@ def test_automatic_original_job_leaf_to_srt_aac_mux_and_timeline(tmp_path, monke
             break
         request = case.scheduler._get(grant.request_id)
         families.append(request.unit_key.split(':')[1])
-        case.executor.execute(grant, case.scheduler)
+        with monkeypatch.context() as writer:
+            if legacy_tracks and request.resources['kind'] == 'creation_final_mux':
+                from app.creation import final_delivery_adoption, render_stage_use_case
+                from app.montage import creation_task_montage_plan_to_payload
+
+                def serialize_legacy_plan(plan):
+                    payload = creation_task_montage_plan_to_payload(plan)
+                    del payload['video_tracks']
+                    for clip in payload['clips']:
+                        del clip['video_track_id'], clip['linked_audio_clip_ids']
+                    return payload
+
+                writer.setattr(final_delivery_adoption, 'creation_task_montage_plan_to_payload', serialize_legacy_plan)
+                writer.setattr(render_stage_use_case, 'creation_task_montage_plan_to_payload', serialize_legacy_plan)
+            case.executor.execute(grant, case.scheduler)
         if rollback and request.unit_key.startswith('render:final-mux:v1:'):
             assert case.scheduler._get(grant.request_id).state == 'failed'
             current = case.repo.task_records.get_creation_task('local', case.task_id)
@@ -127,6 +143,16 @@ def test_automatic_original_job_leaf_to_srt_aac_mux_and_timeline(tmp_path, monke
         metadata_read.setattr('app.device_resource_configuration._hash_file', no_full_sha_outside_grant)
         assert render.valid('local', case.task_id, verify_media=False)
         assert render.valid('local', case.task_id)
+    if legacy_tracks:
+        assert 'video_tracks' not in version.snapshot['audio_delivery']['render_input']
+        assert 'video_tracks' not in version.snapshot['montage']
+    tracks = [asdict(track) for track in default_video_tracks()]
+    hidden = deepcopy(version)
+    hidden.snapshot['montage']['video_tracks'] = [{**tracks[0], 'visible': False}, tracks[1]]
+    linked = deepcopy(version)
+    linked.snapshot['montage']['clips'][0]['linked_audio_clip_ids'] = ['audio-narration-main']
+    for altered in (hidden, linked):
+        assert not render.valid('local', case.task_id, timeline_version=altered, verify_media=False)
     assert case.repo.subtitle_records.list_subtitle_tracks('local', case.task_id, timeline_version_id=version.id)
     if not rollback:
         from uuid import uuid4

@@ -186,7 +186,7 @@ def delivery_clock_matches_plan(clock, frame_count, duration_seconds):
 
 
 def valid_delivery(repository, store, task, version, plan, *, metadata, render_context=None):
-    from app.creation.render_stage_use_case import render_input_payload, render_input_digest_for
+    from app.creation.render_stage_use_case import readback_render_input_payload, render_input_digest_for
     from app.creation.audio_delivery_assembly import _identity
     saved = version.snapshot['audio_delivery']
     job = repository.job_records.get_job_run(task.workspace_id, saved['job_id'])
@@ -227,9 +227,10 @@ def valid_delivery(repository, store, task, version, plan, *, metadata, render_c
             or origin.snapshot['transform_run_id'] != version.snapshot['transform_run_id']
             or origin.snapshot['output_refs'] != version.snapshot['output_refs']):
         return False
-    expected = render_input_payload(creation_task_montage_plan_from_payload(plan),
+    expected = readback_render_input_payload(creation_task_montage_plan_from_payload(plan),
+        original_montage=origin.snapshot['montage'], sealed_digest=saved['render_input_digest'],
         subtitles_visible=original_input['subtitles_visible'], subtitle_tracks=original_input['subtitle_tracks'],
-        timeline_version_id=original_input['timeline_version_id'], bind_timeline_version=True)
+        timeline_version_id=original_input['timeline_version_id'])
     if (expected != original_input or render_input_digest_for(expected) != saved['render_input_digest']
             or transform.parameters['render_input_digest'] != saved['render_input_digest']):
         return False

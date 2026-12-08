@@ -403,13 +403,18 @@ test('execution wait cannot drift to a newer succeeded job after observing the o
   assert.equal(f.calls.length,2);assert.ok(f.calls.every(call=>call.method==='GET'));
 });
 
-test('timeline binds once, without inventing request/assistant fields',async t=>{
+test('timeline binds the version and exposes the recovery locator for each undo or redo',async t=>{
   const f=await fixture(t,(call,res)=>send(res,200,call.method==='GET'?
     {task:{current_timeline_version_id:'v3',timeline_sequence:3}}:{operation:{id:'op_undo'}}));
-  assert.equal((await f.cli('timeline','undo',TASK)).code,0);
-  assert.deepEqual(f.calls.at(-1).body,{expected_timeline_version_id:'v3',expected_timeline_sequence:3});
+  const undo=await f.cli('timeline','undo',TASK);
+  assert.equal(undo.code,0);
+  const requestId=f.calls.at(-1).body.request_id;
+  assert.match(requestId,/^[0-9a-f-]{36}$/);
+  assert.equal(undo.json.request_locator,PREFIX+'/timeline/restore-requests/'+requestId);
+  assert.deepEqual(f.calls.at(-1).body,{request_id:requestId,expected_timeline_version_id:'v3',expected_timeline_sequence:3});
   await f.cli('timeline','redo',TASK,'--expected-version','v2','--expected-sequence','2');
   assert.equal(f.calls.at(-1).url,PREFIX+'/timeline/redo');
+  assert.notEqual(f.calls.at(-1).body.request_id,requestId);
   assert.equal(f.calls.filter(call=>call.method==='GET').length,1);
 });
 

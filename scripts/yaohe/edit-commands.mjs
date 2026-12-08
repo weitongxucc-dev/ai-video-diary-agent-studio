@@ -3,6 +3,7 @@ import {id, uuid, checkArguments} from './arguments.mjs';
 import {taskPath, requestPath, version} from './task-binding.mjs';
 import {outcome, receipt, knownReceipt, submit} from './receipts.mjs';
 import {constants} from 'node:fs';
+import {randomUUID} from 'node:crypto';
 import {open} from 'node:fs/promises';
 import {boundedJson} from './files.mjs';
 
@@ -71,9 +72,14 @@ export async function editRequest(api,args,readAction) {
       if (!Number.isSafeInteger(sequence)) throw new CliError('序号超过可准确表示范围');
       body = {expected_timeline_version_id:f['expected-version'],expected_timeline_sequence:sequence};
     }
-    body = await version(api,task,body);
-    try { const data = await api(`${taskPath(task)}/timeline/${command}`,{method:'POST',body}); return {...outcome(data),data}; }
-    catch (error) { throw new CliError(error.message,error.code,{...error.details,task_locator:taskPath(task)}); }
+    body = {...await version(api,task,body),request_id:randomUUID()};
+    const locator = `${taskPath(task)}/timeline/restore-requests/${body.request_id}`;
+    try {
+      const data = await api(`${taskPath(task)}/timeline/${command}`,{method:'POST',body});
+      return {...outcome(data),data,request_locator:locator};
+    } catch (error) {
+      throw new CliError(error.message,error.code,{...error.details,task_locator:taskPath(task),request_locator:locator});
+    }
   }
   throw new CliError('命令未实现或参数不匹配，请查看 --help');
 }

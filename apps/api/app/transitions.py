@@ -32,9 +32,10 @@ def dissolve_frames(clips) -> list[int]:
     return result
 
 
-def extend_dissolve_sources(clips):
+def extend_dissolve_sources(clips, *, transitions=None):
     """Extend outgoing pictures only; the stored source ranges stay immutable."""
-    transitions=dissolve_frames(clips)
+    if transitions is None:
+        transitions = dissolve_frames(clips)
     extended=[]
     for index,clip in enumerate(clips):
         extra=transitions[index+1] if index+1<len(clips) else 0
@@ -58,22 +59,22 @@ def extend_dissolve_sources(clips):
     return extended,transitions
 
 
-def join_picture_filters(clips, transitions):
+def join_picture_filters(end_frames, transitions):
     """Return one filter chain ending at vbase, preserving the absolute clock."""
     filters=[]
-    for index in range(len(clips)):
+    for index in range(len(end_frames)):
         filters.append(f'[v{index}]settb=1/30,format=yuv420p[p{index}]')
     previous='[p0]'
-    for index in range(1,len(clips)):
+    for index in range(1,len(end_frames)):
         output=f'[joinraw{index}]'
         if transitions[index]:
-            at=round(clips[index].timeline_start_seconds*30)/30
+            at=end_frames[index - 1]/30
             duration=transitions[index]/30
             filters.append(f'{previous}[p{index}]xfade=transition=fade:duration={duration:.10f}:offset={at:.10f}{output}')
         else:
             filters.append(f'{previous}[p{index}]concat=n=2:v=1:a=0{output}')
         previous=f'[joined{index}]'
         filters.append(f'{output}settb=1/30{previous}')
-    total=round(clips[-1].timeline_end_seconds*30)
+    total=end_frames[-1]
     filters.append(f'{previous}fps=30,trim=end_frame={total},setpts=PTS-STARTPTS[vbase]')
     return filters

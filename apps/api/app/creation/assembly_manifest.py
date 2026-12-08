@@ -221,7 +221,8 @@ class PictureAssemblyWindow:
     @property
     def clip(self):
         from app.montage import MontageClip
-        return MontageClip(**json.loads(self.clip_json))
+        data = json.loads(self.clip_json)
+        return MontageClip(**data) if data is not None else None
 
     def validate(self):
         from dataclasses import asdict
@@ -237,36 +238,41 @@ class PictureAssemblyWindow:
 def iter_picture_windows(plan, *, source_identities: dict[str, object], max_frames_per_unit: int):
     """Partition the existing output frame clock; never restart a cut's fade clock."""
     from dataclasses import asdict
-    from fractions import Fraction
     from app.canvas import canvas_size
+    from app.media.video_track_picture import PictureSpan, black_picture_input, picture_frame, track_picture_spans
     from app.visual_effects import clip_video_filters
     if type(max_frames_per_unit) is not int or max_frames_per_unit <= 0:
         raise ValueError('画面窗口需要实际有限的输出帧上界')
     if not plan.clips:
         raise ValueError('画面组装缺少已确认镜头')
+    spans = track_picture_spans(plan)
+    if spans is None:
+        spans = [PictureSpan(clip, picture_frame(clip.timeline_start_seconds),
+                             picture_frame(clip.timeline_end_seconds)) for clip in plan.clips]
     expected = 0
-    for clip in plan.clips:
-        first = round(Fraction(str(clip.timeline_start_seconds)) * 30)
-        last = round(Fraction(str(clip.timeline_end_seconds)) * 30)
-        if clip.needs_confirmation or first != expected or last <= first:
-            raise ValueError('硬切画面必须已确认且帧区间连续、无洞无重叠')
-        if clip.transition_in_seconds:
-            raise ValueError('非硬切转场需要相邻片段状态，不能静默改为独立窗口')
-        if clip.source_path not in source_identities:
-            raise ValueError('画面窗口缺少原来源身份事实')
-        if Fraction(str(clip.source_start_seconds)) < 0 or Fraction(str(clip.source_end_seconds)) <= Fraction(str(clip.source_start_seconds)):
-            raise ValueError('画面窗口原来源区间无效')
-        expected = last
-    if expected != round(Fraction(str(plan.duration_seconds)) * 30):
-        raise ValueError('画面窗口未覆盖完整目标帧时钟')
     width, height = canvas_size(plan.aspect_ratio)
-    for clip in plan.clips:
-        first = round(Fraction(str(clip.timeline_start_seconds)) * 30)
-        last = round(Fraction(str(clip.timeline_end_seconds)) * 30)
-        recipe = clip_video_filters(clip, width=width, height=height)
-        for offset in range(0, last - first, max_frames_per_unit):
-            end = min(last - first, offset + max_frames_per_unit)
-            data = {'clip_json': _json(asdict(clip)), 'source_identity_json': _json(source_identities[clip.source_path]),
-                'aspect_ratio': plan.aspect_ratio, 'first_frame_in_clip': offset, 'last_frame_in_clip': end,
-                'timeline_start_frame': first + offset, 'timeline_end_frame': first + end, 'filter_recipe': recipe}
+    for span in spans:
+        clip = span.clip
+        if span.start != expected or span.end <= span.start or (clip is not None and clip.needs_confirmation):
+            raise ValueError('硬切画面必须已确认且帧区间连续、无洞无重叠')
+        expected = span.end
+        if clip is None:
+            recipe, identity = 'null', {'generated_input': black_picture_input((width, height))}
+        else:
+            if clip.transition_in_seconds:
+                raise ValueError('非硬切转场需要相邻片段状态，不能静默改为独立窗口')
+            if clip.source_path not in source_identities:
+                raise ValueError('画面窗口缺少原来源身份事实')
+            if not 0 <= clip.source_start_seconds < clip.source_end_seconds:
+                raise ValueError('画面窗口原来源区间无效')
+            recipe = clip_video_filters(clip, width=width, height=height)
+            identity = source_identities[clip.source_path]
+        for first in range(span.start, span.end, max_frames_per_unit):
+            last = min(span.end, first + max_frames_per_unit)
+            offset = first - span.start + span.offset if clip is not None else 0
+            data = {'clip_json': _json(asdict(clip) if clip is not None else None), 'source_identity_json': _json(identity),
+                'aspect_ratio': plan.aspect_ratio, 'first_frame_in_clip': offset, 'last_frame_in_clip': offset + last - first,
+                'timeline_start_frame': first, 'timeline_end_frame': last, 'filter_recipe': recipe}
             yield PictureAssemblyWindow(_digest({'version': PICTURE_ASSEMBLY_VERSION, **data}), **data)
+    if expected != picture_frame(plan.duration_seconds):
+        raise ValueError('画面窗口未覆盖完整目标帧时钟')

@@ -88,11 +88,13 @@ class SceneWindowPreparation(DeviceResourcePreparation):
         if (asset.owner_user_id != (actor.user_id or actor.member_id)
                 or asset.use_state != 'available' or asset.review_status == 'rejected'):
             raise PermissionError('当前成员没有为该原片准备场景窗的权限')
-        if (candidate.video_codec != 'h264' or candidate.source_frame_rate_fps is None
-                or candidate.window.scan_start_seconds != 0
-                or candidate.window.scan_seconds != candidate.duration_seconds
-                or Path(candidate.file_path).suffix.lower() != '.mp4'):
-            raise ValueError('本次准备只支持时钟已核实的单窗口 H.264 MP4')
+        if candidate.video_codec != 'h264' or Path(candidate.file_path).suffix.lower() != '.mp4':
+            raise ValueError('场景窗准备需要 H.264 MP4，请选择符合格式的素材。')
+        if candidate.source_frame_rate_fps is None:
+            raise ValueError('原探测未核实固定帧率。请改用平均帧率与标称帧率一致的 H.264 MP4。')
+        if (candidate.window.scan_start_seconds != 0
+                or candidate.window.scan_seconds != candidate.duration_seconds):
+            raise ValueError('原片超出本次单窗口准备范围，请选择能在一个窗口内完整扫描的素材。')
         probe = conn.execute("""SELECT result_json FROM material_analysis_checkpoints
                               WHERE workspace_id=? AND asset_id=? AND source_sha256=?
                               AND provisional_revision=? AND result_ref=? AND unit_key LIKE 'probe-meta:v%:%'""",
@@ -180,6 +182,14 @@ class SceneWindowPreparation(DeviceResourcePreparation):
             self._verify_target(plan, actor, conn)
         return VerifiedWork(plan['workspace_id'], OWNER_TYPE, plan['id'], plan['input_digest'],
                             SCENE_PREPARATION_UNIT, plan['member_id'], 'normal_make', plan['resources'])
+
+    def scene_request_for_preparation(self, row):
+        """Read the sealed target of one persisted preparation queue entry."""
+        plan = self._plan(row['owner_id'])
+        if (row['owner_id'], row['workspace_id'], row['member_id'], row['input_digest']) != (
+                plan['id'], plan['workspace_id'], plan['member_id'], plan['input_digest']):
+            raise ValueError('场景窗准备与原计划不一致')
+        return SceneWindowPreparationShape(**plan['shape']).scene_request_id
 
     def _verify_target(self, plan, actor, conn):
         if not self._can_access(plan, actor):

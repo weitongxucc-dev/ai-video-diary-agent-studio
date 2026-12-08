@@ -205,7 +205,8 @@ describe("source and output playback identity", () => {
     expect(screen.getByRole("button", { name: "选择镜头 1" })).toHaveAccessibleDescription("读取缩略图…");
     expect(view.container.querySelector("button button")).toBeNull();
     expect(view.container.querySelector('[data-editor-player]')).toHaveAttribute("data-editor-aspect-ratio", "9:16");
-    expect(screen.getByText("画面")).toBeInTheDocument();
+    expect(screen.getByRole("button", {name: /^定位镜头 1/}).closest("[data-video-track]")).toHaveAttribute("data-video-track", "v1");
+    expect(view.container.querySelector('[data-video-track="v2"]')).toBeInTheDocument();
     expect(screen.getByText("配音")).toBeInTheDocument();
     expect(screen.getByText("字幕")).toBeInTheDocument();
   });

@@ -32,9 +32,17 @@ from app.production import material_segment_eligible, effective_segment_usage_ro
 from uuid import uuid4
 from app.task_audio import media_digest
 
+PLAYHEAD_OPERATIONS = frozenset({'InsertClipAtPlayhead', 'OverwriteClipAtPlayhead'})
+
+
+def playhead_rejected(status, reason):
+    return EditPreviewRejected(status, {'error': 'playhead_edit_rejected', 'reason': str(reason),
+                                       'submission_effect': 'not_applied'})
+
+
 LINKED_EDIT_OPERATIONS = frozenset({
     'ChangeLinkedSpeed', 'DeleteClip', 'DuplicateClip', 'InsertClip',
-    'InsertClipAtPlayhead', 'OverwriteClipAtPlayhead', 'RemoveTimelineRanges',
+    *PLAYHEAD_OPERATIONS, 'RemoveTimelineRanges',
 })
 
 
@@ -333,9 +341,27 @@ class LinkedTimelineEditUseCase:
             edited_subtitle_tracks=tracks, proposal_source_command=command, proposal_source_verifier=verifier)
         return LinkedEditApplicationResult(outcome, event_id, event_id is not None, True)
 
-    def apply(self, command: EditCommand) -> MetadataEditResult:
+    def _preview_bound_playhead(self, command):
+        # A failed preview has not reached the timeline version transaction.
         try:
-            _intent, proposal = self.preview(command)
+            return self.preview(command)
+        except PermissionError as exc:
+            raise playhead_rejected(403, exc) from exc
+        except InsertMaterialMissing as exc:
+            raise playhead_rejected(404, exc.args[0]) from exc
+        except InsertSourceRangeError as exc:
+            raise playhead_rejected(400, exc) from exc
+        except LinkedEditInputError as exc:
+            raise playhead_rejected(422, exc) from exc
+        except ValueError as exc:
+            raise playhead_rejected(409, exc) from exc
+
+    def apply(self, command: EditCommand) -> MetadataEditResult:
+        preview = self._preview_bound_playhead if (
+            command.operation_type in PLAYHEAD_OPERATIONS and command.source and command.source.get('request_id')
+        ) else self.preview
+        try:
+            _intent, proposal = preview(command)
         except (PermissionError, EditConflict, LinkedEditInputError, InsertMaterialMissing, InsertSourceRangeError):
             raise
         except (ValueError, OSError, subprocess.SubprocessError) as exc:

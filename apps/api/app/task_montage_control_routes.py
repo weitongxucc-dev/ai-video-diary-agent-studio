@@ -6,7 +6,7 @@ def build_task_montage_control_router(*, workspace_for, task_for, plan_from_for,
     router = APIRouter()
 
     @router.get('/api/creation-tasks/{task_id}/montage/clips/{clip_id}/candidates', response_model=list[MontageClipCandidateResponse])
-    def get_creation_task_montage_clip_candidates(task_id: str, clip_id: str, request: Request, for_automation: bool=False) -> list[MontageClipCandidateResponse]:
+    def get_creation_task_montage_clip_candidates(task_id: str, clip_id: str, request: Request, for_automation: bool=False, at_playhead: bool=False) -> list[MontageClipCandidateResponse]:
         workspace_id = workspace_for()(request)
         task_for()(workspace_id, task_id)
         try:
@@ -14,7 +14,7 @@ def build_task_montage_control_router(*, workspace_for, task_for, plan_from_for,
             clip = next((item for item in plan.clips if item.id == clip_id))
         except (KeyError, StopIteration) as exc:
             raise http_error_for()(status_code=404, detail='creation task montage clip not found') from exc
-        return candidates_for()(workspace_id, plan, clip, automation_only=for_automation, viewer_user_id=reader_for()(request, workspace_id)[0], local_diagnostic=reader_for()(request, workspace_id)[1])
+        return candidates_for()(workspace_id, plan, clip, automation_only=for_automation, at_playhead=at_playhead, viewer_user_id=reader_for()(request, workspace_id)[0], local_diagnostic=reader_for()(request, workspace_id)[1])
 
     @router.patch('/api/creation-tasks/{task_id}/montage/clips/{clip_id}', response_model=CreationTaskMontagePlanResponse)
     def update_creation_task_montage_clip(task_id: str, clip_id: str, request: Request, payload: CreationTaskMontageClipUpdateRequest) -> CreationTaskMontagePlanResponse:

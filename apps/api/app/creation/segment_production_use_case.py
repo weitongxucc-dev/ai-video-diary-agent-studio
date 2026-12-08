@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, replace
 from contextlib import nullcontext
 from datetime import datetime
+from app.media.video_track_picture import render_picture_count
 import hashlib
 import json
 import math
@@ -707,7 +708,7 @@ class SegmentProductionUseCase:
         width, height = canvas_size(plan.aspect_ratio)
         resources = {'kind': 'creation_render', 'execution_mode': 'cpu_ffmpeg', 'duration_seconds': plan.duration_seconds,
             'width_px': width, 'height_px': height, 'input_bytes': sum(item['size'] for item in sources),
-            'clip_count': len(plan.clips), 'overlay_count': len(plan.graphic_overlays),
+            'clip_count': render_picture_count(plan), 'overlay_count': len(plan.graphic_overlays),
             'max_output_bytes': limits.max_output_bytes, 'threads': limits.threads, 'timeout_seconds': limits.timeout_seconds}
         audio_mix = None
         if plan.audio_timeline is not None:
