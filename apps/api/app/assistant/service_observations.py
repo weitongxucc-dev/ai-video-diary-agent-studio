@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from app.config import Settings, record_llm_service_verification
-from app.assistant.failures import _FAILURES
+from app.assistant.failures import FAILURE_PROVIDER_UNAVAILABLE, _FAILURES
 
 def _record_service(settings: Settings, *, ok: bool, cause: str, workspace_id: str = "") -> None:
     """Write an observation into the service state — but only a real one.
@@ -14,6 +14,7 @@ def _record_service(settings: Settings, *, ok: bool, cause: str, workspace_id: s
         return
     record_llm_service_verification(
         settings, ok=ok, cause=cause,
+        detail=str(_FAILURES[cause]["explanation"]) if cause == FAILURE_PROVIDER_UNAVAILABLE else "",
         repair_action=str(_FAILURES[cause]["next_step"]) if not ok else "",
         workspace_id=workspace_id,
     )

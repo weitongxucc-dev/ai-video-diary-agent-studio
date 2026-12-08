@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from app import config as config_module
+from app.assistant.failures import FAILURE_PROVIDER_UNAVAILABLE
 from app.assistant.result_projection import read_sdk_result
 from app.assistant.process_runner import AssistantPhaseTimeout
 from app.assistant.projection import _PiStreamProjector, _business_event_lines
@@ -360,6 +361,27 @@ def test_a_real_rejection_marks_the_service_failed(monkeypatch, tmp_path):
         _turn(monkeypatch, tmp_path, returncode=1, stdout='{"error":"invalid api key"}')
     assert settings.llm_service_status("w")["state"] == LLM_SERVICE_FAILED
     assert settings.llm_service_status("w")["cause"] == FAILURE_KEY_REJECTED
+
+
+def test_a_provider_http_failure_replaces_the_previous_success(monkeypatch, tmp_path):
+    settings = _settings(tmp_path)
+    config_module.record_llm_service_verification(settings, ok=True, cause="verified", workspace_id="w")
+    output = json.dumps({
+        "type": "creation_session_result", "protocol": 1, "owner": "pi-coding-agent-sdk",
+        "status": "settled", "answer": "", "tool_results": [],
+        "model_attempts": [{"id": "attempt-1", "status": "failed", "http_status": 503}],
+    })
+
+    with pytest.raises(AssistantUnavailable) as caught:
+        _turn(monkeypatch, tmp_path, stdout=output, sdk_frame=True)
+
+    assert caught.value.cause == FAILURE_PROVIDER_UNAVAILABLE
+    assert caught.value.service_contacted
+    assert "模型服务已返回服务端错误" in str(caught.value)
+    status = settings.llm_service_status("w")
+    assert status["state"] == LLM_SERVICE_FAILED
+    assert status["cause"] == FAILURE_PROVIDER_UNAVAILABLE
+    assert "服务端错误" in status["detail"]
 
 
 def test_a_missing_runtime_does_not_mark_the_service_failed(monkeypatch, tmp_path):

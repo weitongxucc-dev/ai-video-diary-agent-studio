@@ -9,6 +9,7 @@ FAILURE_TIMEOUT = "timeout"                        # 超时
 FAILURE_RUNTIME_MISSING = "runtime_missing"        # 运行环境缺失
 FAILURE_TOOL_FAILED = "tool_failed"                # 业务工具失败
 FAILURE_OVERLOADED = "overloaded"
+FAILURE_PROVIDER_UNAVAILABLE = "provider_unavailable"
 FAILURE_QUOTA_EXHAUSTED = "quota_exhausted"
 FAILURE_RATE_LIMITED = "rate_limited"
 FAILURE_UNKNOWN = "unknown"                        # 拿不到更具体的原因
@@ -45,6 +46,11 @@ _FAILURES: dict[str, dict[str, object]] = {
     FAILURE_OVERLOADED: {
         "service_contacted": True,
         "explanation": "模型服务当前过载（529），本轮未取得完整回复；请以已返回的业务回执判断已完成的修改。",
+        "next_step": "稍后重试；若已有编辑或制作回执，先查询其结果，不要重复提交。",
+    },
+    FAILURE_PROVIDER_UNAVAILABLE: {
+        "service_contacted": True,
+        "explanation": "模型服务已返回服务端错误，这次没有拿到完整回复。",
         "next_step": "稍后重试；若已有编辑或制作回执，先查询其结果，不要重复提交。",
     },
     FAILURE_QUOTA_EXHAUSTED: {
@@ -134,24 +140,31 @@ def _provider_failure(output: str) -> str | None:
         except json.JSONDecodeError:
             continue
         failure = None
+        last_attempt = None
         if (event.get("type") == "creation_session_result" and event.get("owner") == "pi-coding-agent-sdk"
                 and event.get("protocol") == 1):
             failure = event.get("failure")
+            attempts = event.get("model_attempts")
+            if isinstance(attempts, list) and attempts and isinstance(attempts[-1], dict):
+                last_attempt = attempts[-1]
         elif event.get("type") == "message_end":
             message = event.get("message") or {}
             if message.get("role") == "assistant" and message.get("stopReason") == "error":
                 failure = message.get("errorMessage")
-        if not isinstance(failure, str):
-            continue
-        lowered = failure.lower()
-        if any(marker in lowered for marker in ("token plan 用量上限", "insufficient_quota", "credit balance is too low")):
-            return FAILURE_QUOTA_EXHAUSTED
-        if (re.match(r"^(?:HTTP\s+)?429\b", failure)
-                or '"type":"rate_limit_error"' in failure.replace(" ", "")):
-            return FAILURE_RATE_LIMITED
-        if (re.match(r"^(?:HTTP\s+)?529\b", failure)
-                or '"type":"overloaded_error"' in failure.replace(" ", "")):
-            return FAILURE_OVERLOADED
+        if isinstance(failure, str):
+            lowered = failure.lower()
+            if any(marker in lowered for marker in ("token plan 用量上限", "insufficient_quota", "credit balance is too low")):
+                return FAILURE_QUOTA_EXHAUSTED
+            if (re.match(r"^(?:HTTP\s+)?429\b", failure)
+                    or '"type":"rate_limit_error"' in failure.replace(" ", "")):
+                return FAILURE_RATE_LIMITED
+            if (re.match(r"^(?:HTTP\s+)?529\b", failure)
+                    or '"type":"overloaded_error"' in failure.replace(" ", "")):
+                return FAILURE_OVERLOADED
+        if last_attempt is not None and last_attempt.get("status") == "failed":
+            status = last_attempt.get("http_status")
+            if type(status) is int and 500 <= status < 600:
+                return FAILURE_OVERLOADED if status == 529 else FAILURE_PROVIDER_UNAVAILABLE
     return None
 
 
