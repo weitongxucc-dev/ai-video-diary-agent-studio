@@ -11,12 +11,13 @@ import type { MaterialUsageContext } from "./ui/material-usage";
 import { ReferenceChips } from "./ui/reference-chips";
 import { TurnPdfPreview } from "./ui/turn-pdf-preview";
 import { TurnVideoPreview } from "./ui/turn-video-preview";
+import { displaySkillVersion, useAssistantSkillChoices, type AssistantSkillChoice } from "./assistant-skill-choices";
 
 import { Children, Fragment, useEffect, useLayoutEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { useAssistantReferenceStatus, useAssistantSelection } from "./AssistantConversationProvider";
 import { HomeCardDialog } from "./HomeCardDialog";
 import "./AssistantConversation.css";
-import { Plus, History, Pencil, CircleHelp, ArrowUp, ArrowDown, Copy, Check, MoreHorizontal, Square } from "lucide-react";
+import { Plus, History, Pencil, CircleHelp, ArrowUp, ArrowDown, Copy, Check, MoreHorizontal, Sparkles, Square } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import { createPortal } from "react-dom";
 import remarkGfm from "remark-gfm";
@@ -629,6 +630,11 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
       {turn.turn_pdf ? <TurnPdfPreview attachment={turn.turn_pdf} conversationId={conversationId} turnId={turn.id}/> : null}
       {turn.turn_video ? <TurnVideoPreview attachment={turn.turn_video} conversationId={conversationId} turnId={turn.id}/> : null}
     </div> : null}
+    {turn.skill_usage?.length ? <ul className="assistant-inline-receipts" aria-label="本轮制作技能">
+      {turn.skill_usage.map(skill => <li key={`${skill.skill_name}:${skill.version}`} title={skill.version}>
+        {skill.label} · {displaySkillVersion(skill.version)} · {skill.status === "read" ? "已读取方法" : skill.status === "pending" ? "等待读取" : "本轮未读取"}
+      </li>)}
+    </ul> : null}
     {businessContinuation && turn.status !== "running" ? <p className="assistant-stream-status">继续完成原要求</p> : null}
     {inputReceipts.length ? <div className="assistant-turn-inputs" aria-label="本轮补充要求">{inputReceipts.map(item => <InputReceipt key={item.input_id} item={item} reading={reading}/>)}</div> : null}
     <TurnContent turn={turn} blocks={blocks} reading={reading} latest={latest} continuation={businessContinuation}
@@ -683,6 +689,7 @@ export function AssistantConversationPanel({
   const [composing, setComposing] = useState(false);
   const [diagnosticsExpanded, setDiagnosticsExpanded] = useState(false);
   const [menuClosedFor, setMenuClosedFor] = useState<string | null>(null);
+  const [skillMenuOpen, setSkillMenuOpen] = useState(false);
   const [activeCommand, setActiveCommand] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [referencePickerOpen, setReferencePickerOpen] = useState(false);
@@ -807,16 +814,24 @@ export function AssistantConversationPanel({
   const commands = useMemo(() => commandHelp.map(syntax => ({ syntax, name: syntax.split(/\s/)[0], ...commandDescriptions[syntax.split(/\s/)[0]] })).filter(item => item.title), [commandHelp]);
   const commandToken = /^\s*\/[^\s]*$/.test(input);
   const commandQuery = input.trim().slice(1).toLowerCase();
-  const filteredCommands = commands.filter(item => `${item.name} ${item.title} ${item.description} ${item.syntax}`.toLowerCase().includes(commandQuery));
-  const menuOpen = !state.loading && commandToken && menuClosedFor !== input;
+  const menuOpen = !state.loading && (skillMenuOpen || (commandToken && menuClosedFor !== input));
+  const { choices: skills, error: skillCatalogError, loading: skillsLoading } = useAssistantSkillChoices(menuOpen && Boolean(selection));
+  const skillDisabled = !selection || state.loading || !conversation || composing || referenceStatus.attachmentUploading;
+  const filteredCommands = skillMenuOpen ? [] : commands.filter(item => `${item.name} ${item.title} ${item.description} ${item.syntax}`.toLowerCase().includes(commandQuery));
+  const filteredSkills = skills.filter(item => skillMenuOpen || `${item.name} ${item.label}`.toLowerCase().includes(commandQuery));
+  const choices = [
+    ...filteredCommands.map(item => ({ type: "command" as const, item })),
+    ...filteredSkills.map(item => ({ type: "skill" as const, item })),
+  ];
+  useEffect(() => { setSkillMenuOpen(false); }, [conversationId]);
   useEffect(() => {
-    setActiveCommand(0);
     setMenuClosedFor(null);
   }, [conversationId, input]);
+  useEffect(() => { setActiveCommand(0); }, [conversationId, input, skillMenuOpen]);
   useEffect(() => {
     if (!menuOpen) return;
     const resize = () => setMenuMaxHeight(Math.max(46, Math.min(248, (entryRef.current?.getBoundingClientRect().top ?? 294) - 70)));
-    const close = (event: PointerEvent) => { if (!entryRef.current?.contains(event.target as Node)) setMenuClosedFor(input); };
+    const close = (event: PointerEvent) => { if (!entryRef.current?.contains(event.target as Node)) { setMenuClosedFor(input); setSkillMenuOpen(false); } };
     resize(); window.addEventListener("resize", resize); document.addEventListener("pointerdown", close);
     return () => { window.removeEventListener("resize", resize); document.removeEventListener("pointerdown", close); };
   }, [menuOpen, input]);
@@ -871,9 +886,23 @@ export function AssistantConversationPanel({
     return () => window.cancelAnimationFrame(frame);
   }, [conversation?.id, state.loading, historyContent, state.historyScrollPositions]);
 
-  function chooseCommand(index: number) {
-    const item = filteredCommands[index];
-    if (!item || commandDisabled) return;
+  function chooseSkill(item: AssistantSkillChoice) {
+    if (skillDisabled || !selection) return;
+    if (item.reason || !item.version) { setError(item.reason ?? "此技能没有可用的固定版本。"); return; }
+    selection.select([{ kind: "skill", skill_name: item.name, version: item.version, label: item.label }], true);
+    setSkillMenuOpen(false);
+    setMenuClosedFor(input);
+    if (commandToken) onInput("");
+    setError(null);
+    focus?.focus();
+  }
+
+  function chooseEntry(index: number) {
+    const choice = choices[index];
+    if (!choice) return;
+    if (choice.type === "skill") { chooseSkill(choice.item); return; }
+    if (commandDisabled) return;
+    const item = choice.item;
     setMenuClosedFor(input);
     if (item.name === "/name") onInput("/name ");
     else if (item.name === "/resume") setHistoryOpen(true);
@@ -910,6 +939,8 @@ export function AssistantConversationPanel({
     const text = (commandText ?? input).trim();
     if (!text || composing) return;
     const localCommand = text.startsWith("/");
+    const namedSkill = localCommand ? skills.find(item => `/${item.name}` === text) : undefined;
+    if (namedSkill) { chooseSkill(namedSkill); return; }
     if (state.loading || !conversation || sendingInput || attachmentTurnRunning || (busy && !acceptsQueuedInput)) { setError(sendReason); return; }
     if (!localCommand && !configured) { setError(sendReason); return; }
     if (localCommand && (busy || currentRunning)) { setError(localCommand ? "本轮运行中，可继续编辑草稿；停止后再执行。" : sendReason); return; }
@@ -961,17 +992,17 @@ export function AssistantConversationPanel({
   function keyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (composing || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (menuOpen) {
-      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setMenuClosedFor(input); return; }
-      if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) && filteredCommands.length) {
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setMenuClosedFor(input); setSkillMenuOpen(false); return; }
+      if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) && choices.length) {
         event.preventDefault();
-        setActiveCommand(index => event.key === "Home" ? 0 : event.key === "End" ? filteredCommands.length - 1 : (index + (event.key === "ArrowDown" ? 1 : -1) + filteredCommands.length) % filteredCommands.length);
+        setActiveCommand(index => event.key === "Home" ? 0 : event.key === "End" ? choices.length - 1 : (index + (event.key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length);
         return;
       }
       if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey) {
-        if (!filteredCommands.length && event.key === "Tab") return;
+        if (!choices.length && event.key === "Tab") return;
         event.preventDefault();
-        if (filteredCommands.length) chooseCommand(activeCommand);
-        else void submit();
+        if (choices.length) chooseEntry(activeCommand);
+        else if (!skillMenuOpen) void submit();
         return;
       }
     }
@@ -1055,16 +1086,31 @@ export function AssistantConversationPanel({
     {pendingInputs.length ? <section className="assistant-pending-inputs" aria-label="待处理追加要求">{pendingInputs.map(({ item }) => <InputReceipt key={item.input_id} item={item} reading={reading} onWithdraw={id => void state.withdrawInput(id).catch(cause => setError(cause.message))}/>)}</section> : null}
     <form ref={entryRef} className="assistant-conversation-entry" onSubmit={(event) => void submit(event)}><InputGroup data-composer aria-label="对话输入">
       {selection ? <ReferenceChips conversationId={conversationId} usage={materialUsage} items={selection.items} removalDisabled={referenceStatus.attachmentUploading} onRemove={item => { selection.remove(item); if (selection.items.length === 1) focus?.focus(); }}/> : null}
-      {menuOpen ? <div className="assistant-slash-menu" role="listbox" aria-label="对话命令" id={`${diagnosticsId}-commands`} style={{ maxHeight: menuMaxHeight }}>
-        {filteredCommands.length ? filteredCommands.map((item, index) => { const Icon = item.icon; return <Button variant="ghost" role="option" aria-selected={activeCommand === index} key={item.name} type="button" onPointerDown={event => event.preventDefault()} onClick={() => chooseCommand(index)} disabled={commandDisabled} aria-disabled={commandDisabled}>
-          <Icon size={16}/><span><strong>{item.title}</strong><small>{item.description}</small></span><code>{item.syntax}</code>
-        </Button>; }) : <p>{capabilities ? "没有匹配的已接通命令" : "正在读取可用命令…"}</p>}
-        {busy || currentRunning ? <p>本轮运行中，可以编辑草稿，暂不能执行命令。</p> : null}
+      {menuOpen ? <div className="assistant-slash-menu" role="listbox" aria-label={skillMenuOpen ? "制作技能" : "对话命令"} id={`${diagnosticsId}-commands`} style={{ maxHeight: menuMaxHeight }}>
+        {choices.map((choice, index) => {
+          const Icon = choice.type === "command" ? choice.item.icon : Sparkles;
+          const disabled = choice.type === "command" ? commandDisabled : Boolean(skillDisabled || choice.item.reason);
+          const label = choice.type === "command" ? choice.item.title : choice.item.label;
+          const description = choice.type === "command" ? choice.item.description : choice.item.reason
+            ?? `制作技能 · 附入草稿 · ${displaySkillVersion(choice.item.version ?? "")}`;
+          return <Button variant="ghost" role="option" id={`${diagnosticsId}-choice-${index}`} aria-selected={activeCommand === index}
+            key={`${choice.type}:${choice.item.name}`} type="button" onPointerDown={event => event.preventDefault()}
+            onClick={() => chooseEntry(index)} aria-disabled={disabled} disabled={disabled}>
+            <Icon size={16}/><span><strong>{label}</strong><small>{description}</small></span><code>{choice.type === "command" ? choice.item.syntax : `/${choice.item.name}`}</code>
+          </Button>;
+        })}
+        {!choices.length ? <p>{skillsLoading ? "正在读取制作技能…" : skillMenuOpen && skillCatalogError ? "技能目录暂不可用，关闭后可重试。" : capabilities
+          ? (selection ? "没有匹配的已接通命令或技能" : "没有匹配的已接通命令") : "正在读取可用命令…"}</p> : null}
+        {skillCatalogError && !skillMenuOpen ? <p>技能目录暂不可用，关闭后可重试。</p> : null}
+        {!skillMenuOpen && (busy || currentRunning) ? <p>本轮运行中，可以编辑草稿，暂不能执行命令。</p> : null}
       </div> : null}
-      <InputGroupTextarea ref={setFocus} autoComplete="off" aria-autocomplete="list" aria-controls={menuOpen ? `${diagnosticsId}-commands` : undefined} aria-describedby={`${diagnosticsId}-input-help`} aria-label={inputLabel} value={input} disabled={state.loading || !conversation} onChange={(event) => { onInput(event.target.value); if (event.target.value.endsWith("@") && !composing) setReferencePickerOpen(true); }} onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)} onKeyDown={keyDown} placeholder={acceptsQueuedInput ? "还有什么要补充？" : placeholder ?? "想做什么，或想怎么改？"} rows={1} />
+      <InputGroupTextarea ref={setFocus} autoComplete="off" aria-autocomplete="list" aria-controls={menuOpen ? `${diagnosticsId}-commands` : undefined} aria-activedescendant={menuOpen && choices[activeCommand] ? `${diagnosticsId}-choice-${activeCommand}` : undefined} aria-describedby={`${diagnosticsId}-input-help`} aria-label={inputLabel} value={input} disabled={state.loading || !conversation} onChange={(event) => { setSkillMenuOpen(false); onInput(event.target.value); if (event.target.value.endsWith("@") && !composing) setReferencePickerOpen(true); }} onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)} onKeyDown={keyDown} placeholder={acceptsQueuedInput ? "还有什么要补充？" : placeholder ?? "想做什么，或想怎么改？"} rows={1} />
       <div className="assistant-conversation-actions">
         <div className="assistant-input-tools">
           <ReferencePicker key={conversationId} conversationId={conversationId} open={referencePickerOpen} onOpenChange={setReferencePickerOpen} onAdded={()=>{if(input.endsWith("@"))onInput(input.slice(0,-1));focus?.focus();}}/>
+          {selection ? <Tooltip label="添加制作技能"><Button type="button" variant="ghost" size="icon" aria-label="添加制作技能"
+            aria-expanded={skillMenuOpen} aria-controls={skillMenuOpen ? `${diagnosticsId}-commands` : undefined}
+            disabled={skillDisabled} onClick={() => { setSkillMenuOpen(!skillMenuOpen); setReferencePickerOpen(false); focus?.focus(); }}><Sparkles size={16} aria-hidden/></Button></Tooltip> : null}
           {composerActions}
           {acceptsQueuedInput ? <label className="assistant-input-mode"><span className="assistant-visually-hidden">追加要求</span><select aria-label="追加要求处理方式" title="补充当前要求，或等本轮结束后再处理" value={inputMode} onChange={event=>setInputMode(event.target.value as "steer"|"follow_up")}><option value="steer">补充当前要求</option><option value="follow_up">完成后处理</option></select></label> : null}
           {!configured ? <a className="assistant-input-status" href="/settings" aria-label="连接文字模型" title="在设置中连接对话服务"><CircleHelp size={14}/>对话未连接</a> : referenceStatus.pending ? <span className="assistant-input-status" role="status">正在核验引用</span> : null}

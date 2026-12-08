@@ -359,6 +359,7 @@ class TaskBusiness:
 
     def _input_context(self, conn, frozen, task, actor, old_goal, sealed):
         from app.assistant.references import normalize_selection, validate_timeline_reference, timeline_object_refs
+        from app.assistant.skill_references import validate_skill_reference
         from app.source_policy import knowledge_item_readable as content_readable
         from datetime import datetime
         if frozen.get('kind')!='task' or frozen.get('task_id')!=task.id:
@@ -397,6 +398,8 @@ class TaskBusiness:
                     raise TaskBusinessRejected('追加输入引入新的私人资料或版本，需要从交互入口重新授权')
             elif item['kind']=='material':
                 material(item['selection'])
+            elif item['kind']=='skill':
+                validate_skill_reference(item)
             else:
                 if timeline is None:
                     raise ValueError('追加输入引用的作品版本不可用')

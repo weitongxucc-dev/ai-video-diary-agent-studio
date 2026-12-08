@@ -363,7 +363,7 @@ def _builtin_resources() -> list[EditingResource]:
             },
             entrypoints=["read_video_templates", "read_visual_template", "preview_typed_edit", "apply_typed_edit"],
         ))
-    resources.extend(_packaged_skill_resources())
+    resources.extend(packaged_skill_resources())
     resources.append(_packaged_music_resource())
     return resources
 
@@ -402,7 +402,7 @@ def _packaged_music_resource() -> EditingResource:
     )
 
 
-def _packaged_skill_resources() -> list[EditingResource]:
+def packaged_skill_resources() -> list[EditingResource]:
     """Project the checked-in Skill manifests into the read-only catalog.
 
     The JSON manifest remains the single source for imported Skill version,
@@ -412,12 +412,38 @@ def _packaged_skill_resources() -> list[EditingResource]:
     """
     skills_root = Path(__file__).resolve().parent.parent / "agent_runtime" / "skills"
     resources: list[EditingResource] = []
+    core_methods = {
+        "source-speech": "原声口播",
+        "narration-materials": "旁白配素材",
+        "local-edit": "局部改片",
+        "visual-template": "动画与模板",
+    }
+    native_methods = []
+    for name, label in core_methods.items():
+        source = skills_root / name / "SKILL.md"
+        digest = _sha256_file(source) if source.is_file() else None
+        native_methods.append(EditingResource(
+            id=f"skill:{name}", category_id="skills", name=name,
+            version=1, status="connected" if digest else "failed", resource_type="skill",
+            preview=ResourcePreview(kind="method_document"),
+            provenance=[_local_provenance(path=f"apps/api/agent_runtime/skills/{name}/SKILL.md")
+                        .model_copy(update={"source_sha256": digest})],
+            runtime_requirements={
+                "label": label, "runnable": False, "execution_mode": "method-only",
+                **({"skill_version": f"sha256:{digest}"} if digest else
+                   {"status_reason": "此安装缺少制作方法文件，请更新安装后重试。"}),
+            },
+            entrypoints=["read_creation_skill"],
+        ))
     for manifest_path in sorted(skills_root.glob("*/manifest.json")):
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         _validate_packaged_skill_manifest(manifest, manifest_path)
         provenance = manifest["provenance"]
         catalog_status = manifest.get("catalog_status", "connected")
         status_reason = manifest.get("status_reason")
+        if catalog_status == "connected" and not manifest_path.with_name("SKILL.md").is_file():
+            catalog_status = "failed"
+            status_reason = "此安装缺少制作方法文件，请更新安装后重试。"
         repair_action = manifest.get("repair_action")
         resources.append(EditingResource(
             id=f"skill:{manifest['name']}", category_id="skills", name=manifest["name"],
@@ -429,7 +455,8 @@ def _packaged_skill_resources() -> list[EditingResource]:
                 license_spdx=provenance["license_spdx"],
             )],
             runtime_requirements={"manifest_schema_version": manifest["schema_version"],
-                                  "manifest_version": manifest["version"], **manifest["runtime"],
+                                  "manifest_version": manifest["version"], "skill_version": manifest["version"],
+                                  **manifest["runtime"],
                                   "adapter": manifest["entry"]["adapter"],
                                   "dependencies": {"skills": manifest["dependencies"]["skills"],
                                                     "tools": manifest["dependencies"]["tools"],
@@ -448,7 +475,7 @@ def _packaged_skill_resources() -> list[EditingResource]:
                                      if isinstance(manifest.get("adapter_contract"), dict) else {})},
             entrypoints=["read_creation_skill"],
         ))
-    return resources
+    return resources + native_methods
 
 
 def _validate_packaged_skill_manifest(manifest: object, path: Path) -> None:

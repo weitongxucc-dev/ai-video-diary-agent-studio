@@ -2678,10 +2678,29 @@ class AssistantSavedTimelineReference(BaseModel):
         return self
 
 
+class AssistantSavedSkillReference(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["skill"]
+    skill_name: str = Field(min_length=1, max_length=80, pattern=r"^[a-z0-9][a-z0-9-]*$")
+    version: str = Field(min_length=1, max_length=120)
+    label: str = Field(min_length=1, max_length=240)
+
+
+class AssistantSkillUsage(AssistantSavedSkillReference):
+    status: Literal["pending", "read", "not_read"]
+
+
+class AssistantSkillReadReceipt(BaseModel):
+    skill_name: str = Field(min_length=1, max_length=80, pattern=r"^[a-z0-9][a-z0-9-]*$")
+    version: str = Field(min_length=1, max_length=120, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._:+-]*$")
+    input_id: UUID | None = None
+
+
 AssistantSavedReferenceItem = Annotated[
     AssistantSavedMaterialReference | AssistantSavedProfileReference
     | AssistantSavedKnowledgeReference | AssistantSavedTimelineReference
-    | AssistantTurnPdfReference | AssistantTurnVideoReference,
+    | AssistantTurnPdfReference | AssistantTurnVideoReference | AssistantSavedSkillReference,
     Field(discriminator="kind"),
 ]
 
@@ -2696,7 +2715,7 @@ class AssistantSavedSelectionReference(BaseModel):
 AssistantSavedReference = Annotated[
     AssistantSavedMaterialReference | AssistantSavedProfileReference
     | AssistantSavedKnowledgeReference | AssistantSavedTimelineReference
-    | AssistantSavedSelectionReference | AssistantTurnPdfReference | AssistantTurnVideoReference,
+    | AssistantSavedSelectionReference | AssistantTurnPdfReference | AssistantTurnVideoReference | AssistantSavedSkillReference,
     Field(discriminator="kind"),
 ]
 
@@ -2766,6 +2785,7 @@ class AssistantConversationTurnResponse(BaseModel):
     result: dict[str, object] | None = None
     turn_pdf: AssistantTurnPdfReference | None = None
     turn_video: AssistantTurnVideoReference | None = None
+    skill_usage: list[AssistantSkillUsage] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 
@@ -3469,6 +3489,7 @@ class AssistantStreamEvent(BaseModel):
     label: str | None = None
     activity_label: str | None = None
     display_target: str | None = Field(default=None, max_length=64)
+    skill_read: AssistantSkillReadReceipt | None = None
     at: str | None = None
     ok: bool | None = None
     summary: str | None = None

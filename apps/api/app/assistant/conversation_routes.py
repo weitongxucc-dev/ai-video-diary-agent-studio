@@ -116,10 +116,24 @@ class ConversationHTTPAdapter:
             lambda value: self._clean_text(value, row['workspace_id']))
         turns = [public_history_turn(turn, redact) for turn in turns]
         if turns:
+            from app.assistant.skill_references import project_skill_usage, skill_references
+
             sources = self._conversations_for().turn_attachment_sources(row['id'], row['workspace_id'], row['member_id'])
+            skills = {turn_id: [(None, ref) for ref in refs] for turn_id, refs in
+                      self._conversations_for().turn_skill_sources(row['id'], row['workspace_id'], row['member_id']).items()}
+            for turn in turns:
+                for item in turn['events']:
+                    if item.get('type') != 'assistant_input' or item['status'] not in {'consumed', 'completed', 'interrupted'}:
+                        continue
+                    refs = skill_references(item['request_context'])
+                    if refs:
+                        skills.setdefault(item.get('delivery_turn_id') or turn['id'], []).extend(
+                            (item['input_id'], ref) for ref in refs)
             for turn in turns:
                 for kind, source in sources.get(turn['id'], {}).items():
                     turn[kind] = {**source, 'label': redact(source['label'])}
+                if refs := skills.get(turn['id']):
+                    turn['skill_usage'] = project_skill_usage(turn, refs, redact)
         return {**row, 'turns': turns}
 
     def current(self, request: Request, payload: AssistantConversationCurrentRequest):

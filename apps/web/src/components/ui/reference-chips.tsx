@@ -11,9 +11,10 @@ import { MaterialUsage, type MaterialUsageContext } from "./material-usage";
 import { Popover, PopoverContent, PopoverTrigger, PopoverTitle, PopoverClose } from "./popover";
 import { TurnPdfPreview } from "./turn-pdf-preview";
 import { TurnVideoPreview } from "./turn-video-preview";
+import { displaySkillVersion } from "../assistant-skill-choices";
 
-const labels = { shot: "镜头", narration: "配音", audio: "音轨", subtitle: "字幕", effect: "效果", material: "素材", person: "人物", voice: "声音", knowledge: "资料", turn_pdf: "PDF", turn_video: "视频" };
-const icons = { shot: Clapperboard, narration: AudioLines, audio: AudioLines, subtitle: Captions, effect: Sparkles, material: Film, person: UserRound, voice: AudioLines, knowledge: FileText, turn_pdf: FileText, turn_video: Film };
+const labels = { shot: "镜头", narration: "配音", audio: "音轨", subtitle: "字幕", effect: "效果", material: "素材", person: "人物", voice: "声音", knowledge: "资料", turn_pdf: "PDF", turn_video: "视频", skill: "制作技能" };
+const icons = { shot: Clapperboard, narration: AudioLines, audio: AudioLines, subtitle: Captions, effect: Sparkles, material: Film, person: UserRound, voice: AudioLines, knowledge: FileText, turn_pdf: FileText, turn_video: Film, skill: Sparkles };
 function time(ms: number) {
   const seconds = (ms % 60000 / 1000).toFixed(3).padStart(6, "0").replace(/\.?0+$/, "");
   return `${Math.floor(ms / 60000).toString().padStart(2, "0")}:${seconds}`;
@@ -29,6 +30,7 @@ export function ReferenceChips({ items, onRemove, usage, conversationId, removal
       return <div className="assistant-reference-capsule" key={assistantReferenceKey(item)}>
         {item.kind === "turn_pdf" ? conversationId && <TurnPdfPreview attachment={item} conversationId={conversationId}/>
           : item.kind === "turn_video" ? conversationId && <TurnVideoPreview attachment={item} conversationId={conversationId}/>
+          : item.kind === "skill" ? <span title={`${item.label} · ${item.version}`}>{item.label} · {displaySkillVersion(item.version)}</span>
           : <Button variant="ghost" className="assistant-reference-open" title={`查看${labels[item.kind]}：${item.label}`} aria-label={`查看${labels[item.kind]}：${item.label}`} onClick={() => locateAssistantReference(item)}>
           {item.kind === "material" ? <ReferencePreview assetId={item.selection.asset_id}/> : <Icon size={16} aria-hidden/>}<span>{compactObjectName(item.label)}</span>
         </Button>}
@@ -47,12 +49,13 @@ export function ReferenceChips({ items, onRemove, usage, conversationId, removal
       const range = "start_ms" in item && item.start_ms != null && item.end_ms != null ? ` · ${item.kind === "turn_video" ? "原片" : "时间线"} ${time(item.start_ms)}–${time(item.end_ms)}` : "";
       const locator = item.kind === "knowledge" && item.locator ? ` · ${item.locator}` : "";
       const fixed = "version" in item || item.kind === "material" && Boolean(item.selection.expected_updated_at);
-      const version = fixed ? " · 已固定版本" : "";
+      const version = item.kind === "skill" ? ` · ${displaySkillVersion(item.version)}` : fixed ? " · 已固定版本" : "";
       const scope = item.kind === "material" ? item.selection.scope === "segment" ? " · 源片段" : " · 整条素材" : "";
       const name = `${labels[item.kind]} · ${item.label}${scope}${locator}${range}${version}`;
       return <li className="assistant-reference-item" key={assistantReferenceKey(item)}>
         {item.kind === "turn_pdf" ? conversationId && <TurnPdfPreview attachment={item} conversationId={conversationId}/>
           : item.kind === "turn_video" ? conversationId && <TurnVideoPreview attachment={item} conversationId={conversationId}/>
+          : item.kind === "skill" ? <span title={item.version}>{name}</span>
           : <Button variant="ghost" className="assistant-reference-locate" title={name} aria-label={`定位${name}`} onClick={()=>{ setExpanded(false); locateAssistantReference(item); }}><Icon size={16} aria-hidden/><span>{item.label}<small>{labels[item.kind]}{scope}{locator}{range}{version}</small></span></Button>}
         <Button variant="ghost" size="icon" disabled={removalDisabled} aria-label={`取消${labels[item.kind]}引用：${item.label}${locator}${range}`} title="移除引用" onClick={()=>onRemove(item)}><X size={16} aria-hidden/></Button>
       </li>;

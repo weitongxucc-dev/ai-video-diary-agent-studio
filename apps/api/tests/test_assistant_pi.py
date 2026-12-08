@@ -431,6 +431,19 @@ def test_pi_native_activity_displays_only_task_file_short_names_and_real_calls()
     assert refusal["display_target"] == "任务工作区"
     skill = call("end", "read_creation_skill", "known", result={"details": {"name": "narration-edit"}})
     assert skill["display_target"] == "narration-edit"
+    versioned = call("end", "read_creation_skill", "versioned", result={"details": {"name": "local-edit", "skill_version": "revision.2"}})
+    assert versioned["skill_read"] == {"skill_name": "local-edit", "version": "revision.2"}
+    from app.assistant.projection import public_activity_event
+    from app.assistant.skill_references import project_skill_usage
+    from app.schemas import AssistantStreamEvent
+    reference = {"kind": "skill", "skill_name": "local-edit", "version": "revision.2", "label": "局部改片"}
+    projected = public_activity_event(versioned, lambda value: value)
+    persisted = AssistantStreamEvent.model_validate(projected).model_dump(mode="json", exclude_none=True)
+    turn = {"status": "completed", "events": [persisted]}
+    assert project_skill_usage(turn, [(None, reference)], lambda value: value) == [{**reference, "status": "read"}]
+    assert project_skill_usage(turn, [("different-input", reference)], lambda value: value) == [{**reference, "status": "not_read"}]
+    old = {**reference, "version": "revision.1"}
+    assert project_skill_usage(turn, [(None, old)], lambda value: value) == [{**old, "status": "not_read"}]
 
 
 def test_public_reasoning_filter_hides_private_tail_after_public_text_but_keeps_examples():
