@@ -87,6 +87,26 @@ it("reads and references the same voice version in the dock and its full managem
 });
 
 describe("independent profile consumers",()=>{
+ it("updates the fixed default in settings and reads it from the same registry in the manager", async () => {
+  api.getDefaultVoice.mockResolvedValue(null);
+  api.setDefaultVoice.mockResolvedValue(voice);
+  const settings = render(<PeopleAndVoiceWorkspace initialView="voices" embedded />);
+  const status = () => screen.getByRole("status", { name: "默认声音状态" });
+  await waitFor(() => expect(status()).toHaveTextContent("尚未选择默认声音"));
+  await openProfile("独立声音");
+  fireEvent.click(screen.getByRole("button", { name: "设为默认声音" }));
+  await waitFor(() => expect(status()).toHaveTextContent("默认声音 · 独立声音 · v1"));
+  expect(api.setDefaultVoice).toHaveBeenCalledWith("voice", "v1");
+  settings.unmount();
+  api.getDefaultVoice.mockResolvedValue(voice);
+  render(<PeopleAndVoiceWorkspace initialView="voices" />);
+  await waitFor(() => expect(status()).toHaveTextContent("默认声音 · 独立声音 · v1"));
+  api.getDefaultVoice.mockRejectedValue(new Error("offline"));
+  fireEvent.focus(window);
+  await waitFor(() => expect(status()).toHaveTextContent("暂时无法读取默认声音"));
+  expect(screen.getByRole("button", { name: "新增声音" })).toBeEnabled();
+ });
+
  it("registers a new person from a real asset reference without proof, person or model fields",async()=>{
   api.savePersonProfile.mockResolvedValue({...person,id:"new-person",version:"p2"});render(<PeopleAndVoiceWorkspace/>);await openProfile("人物");fireEvent.click(screen.getByRole("button",{name:"新增人物"}));fireEvent.change(screen.getByLabelText("名称"),{target:{value:"新人物"}});await inspectSelectOptions(screen.getByLabelText("参考素材"),()=>screen.findByRole("option",{name:"合成照片.png"}));await chooseSelectValue(screen.getByLabelText("参考素材"), "visual");fireEvent.submit(screen.getByLabelText("名称").closest("form")!);await waitFor(()=>expect(api.savePersonProfile).toHaveBeenCalledTimes(1));const input=api.savePersonProfile.mock.calls[0][0];expect(input.id).not.toBe(person.id);expect(input).toMatchObject({display_name:"新人物",avatar_reference:visual.workspace_reference,reference:{asset_id:"visual"},use_state:"available"});expect(input).not.toHaveProperty("authorization");expect(input).not.toHaveProperty("model_id");
  });
@@ -128,7 +148,7 @@ describe("independent profile consumers",()=>{
   render(<PeopleAndVoiceWorkspace initialView="voices"/>);await openProfile("独立声音");fireEvent.click(screen.getByRole("button",{name:"编辑参考"}));await waitFor(()=>expect(screen.getByLabelText("参考素材")).toHaveAttribute("data-selected-value", "audio"));fireEvent.change(screen.getByLabelText("参考开始秒"),{target:{value:"1"}});fireEvent.change(screen.getByLabelText("参考结束秒"),{target:{value:"1"}});fireEvent.submit(screen.getByLabelText("名称").closest("form")!);await screen.findByText(/结束时间需晚于开始时间/);expect(api.saveVoiceProfile).not.toHaveBeenCalled();expect(screen.getByLabelText("名称")).toHaveValue("独立声音");
  });
  it("separates unavailable models from usable references and offers a repair route and task return",async()=>{
-  api.getMediaCapability.mockResolvedValue({available:false,model_id:null,message:"未安装声音模型"});render(<PeopleAndVoiceWorkspace initialView="voices" returnTaskId="task-1"/>);await openProfile("独立声音");await screen.findByText(/参考已保存，暂不可生成/);expect(screen.getByRole("button",{name:"生成短试听"})).toBeDisabled();expect(screen.getByRole("link",{name:"查看运行条件"})).toHaveAttribute("href","/health");expect(screen.getByRole("link",{name:"返回当前任务"})).toHaveAttribute("href","/tasks/task-1");expect(screen.getByLabelText("原始声音参考")).toHaveAttribute("src","/reference/voice");
+  api.getMediaCapability.mockResolvedValue({available:false,model_id:null,message:"未安装声音模型"});render(<PeopleAndVoiceWorkspace initialView="voices" returnTaskId="task-1"/>);await openProfile("独立声音");await screen.findByText(/参考已保存，暂不可生成/);expect(screen.getByRole("button",{name:"生成短试听"})).toBeDisabled();expect(screen.getByRole("link",{name:"查看运行条件"})).toHaveAttribute("href","/health");expect(screen.getByRole("link",{name:"返回当前任务"})).toHaveAttribute("href","/tasks/task-1?refresh=voices");expect(screen.getByLabelText("原始声音参考")).toHaveAttribute("src","/reference/voice");
  });
 
  it("preserves the person draft when native import needs the real intake binding, and binds through its existing API",async()=>{

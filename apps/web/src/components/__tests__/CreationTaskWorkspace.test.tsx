@@ -135,9 +135,10 @@ vi.mock("@/components/AppShell", async (importOriginal) => {
     return <><header>{toolbar}{toolbarActions}</header><section>{conversation}</section><main>{children}</main>{mocks.showQuickInspector && quickInspector ? <section aria-label={quickInspectorLabel}>{quickInspector(mocks.openQuickDetails)}</section> : null}{inspector ? <aside aria-label={inspectorTitle}>{inspector}</aside> : null}{inspectorConfirmation}</>;
   } };
 });
+const navigationSearch = vi.hoisted(() => ({ value: "" }));
 vi.mock("next/navigation", () => {
   const router = { push: vi.fn(), back: vi.fn() };
-  return { usePathname: () => "/tasks/task-1", useRouter: () => router, useSearchParams: () => new URLSearchParams() };
+  return { usePathname: () => "/tasks/task-1", useRouter: () => router, useSearchParams: () => new URLSearchParams(navigationSearch.value) };
 });
 vi.mock("@/lib/supabase/client", () => ({ createClient: () => ({ auth: { getUser: async () => ({ data: { user: { id: mocks.memberId } }, error: null }), getSession: async () => ({ data: { session: { user: { id: mocks.memberId } } }, error: null }), onAuthStateChange: (callback: typeof mocks.authChange) => { mocks.authChange = callback; return {data:{subscription:{unsubscribe:vi.fn()}}}; } } }) }));
 vi.mock("@/lib/local-member-auth", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/local-member-auth")>(),
@@ -760,6 +761,7 @@ function workspaceWithCover() {
 }
 
 beforeEach(() => {
+  navigationSearch.value = "";
   localStorage.clear();
   sessionStorage.clear();
   mocks.memberId = "member-1";
@@ -2920,6 +2922,37 @@ describe("CreationTaskWorkspace", () => {
     if (outcome === "recorded") expect(mocks.getVoiceSelection).not.toHaveBeenCalled();
     else expect(mocks.getVoiceSelection).toHaveBeenCalledWith("task-1", originalId);
     if (outcome === "query_retry") expect(mocks.getVoiceSelection).toHaveBeenCalledTimes(2);
+  });
+
+  it("re-reads voice choices on return to the retained task without adopting the new version", async () => {
+    const initial = workspace({ ...baseTask, stage_status: "not_started" });
+    const v1 = {
+      profile_id: "voice-1", version: "v1", person_profile_id: "", person_version: "",
+      person_authorization_id: "", person_authorization_version: "",
+      authorization_id: "auth", authorization_version: "v1", language: "zh", model_id: "",
+    } as const;
+    initial.plan.selected_voice = v1;
+    initial.available_voices = [{
+      ...v1, version: "v2", person_display_name: "主讲人", runnable: false,
+      runnable_reason: "voice_reference_unavailable",
+    }];
+    mocks.getWorkspace.mockResolvedValue(initial);
+    const element = <CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />;
+    const view = renderTaskSubject(element);
+    await screen.findByText("声音参考暂不可用，请检查来源和使用范围。", { exact: false });
+    expect(screen.getByRole("button", { name: "更换声音" })).toBeDisabled();
+    const fresh = { ...initial, available_voices: [
+      { ...initial.available_voices[0], version: "v3", runnable: true, runnable_reason: null },
+    ] };
+    mocks.getWorkspace.mockResolvedValue(fresh);
+    navigationSearch.value = "refresh=voices";
+    view.rerender(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+    await waitFor(() => expect(screen.queryByRole("list", { name: "暂不可用的声音" })).not.toBeInTheDocument());
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("combobox", { name: "用于生成配音的声音" }));
+    expect(await screen.findByRole("option", { name: "主讲人 · v3" })).toBeEnabled();
+    expect(screen.getByText("作品声音 · 已选声音 · v1")).toBeVisible();
+    expect(mocks.selectVoice).not.toHaveBeenCalled();
   });
 
   it.each(["not_started", "failed", "running", "waiting_for_user"] as const)(
