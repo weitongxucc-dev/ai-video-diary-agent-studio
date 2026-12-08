@@ -1008,6 +1008,9 @@ export function MaterialLibraryWorkspace({
       }} />}
     >
       {resourceMode ? <EditorResourceLibraryPanel initialCategory={resourceCategory} materials={<div className="modern-library">{materialBrowser}</div>}
+          onReferenceResource={resourceTarget?.task && referenceSelection ? resource => referenceSelection.select([{
+            kind: "catalog_resource", resource_id: resource.id, version: resource.version, label: resource.name,
+          }], true) : undefined}
           renderResourceAction={resourceTarget?.task ? resource => {
             const Adoption = resource.runtime_requirements?.engine === "openfilm-html-v1" ? ResourceVisualAdoption : ResourceAudioAdoption;
             return <Adoption key={`${resourceTarget.task!.id}:${resource.id}:${resource.version}`} taskId={resourceTarget.task!.id} resource={resource} playheadMs={resourceTarget.taskContext?.getPlayheadMs() ?? 0} onTaskUpdated={resourceTarget.onTaskUpdated} />;

@@ -1,6 +1,6 @@
 "use client";
 
-import { AudioLines, Captions, Clapperboard, FileText, Film, Paperclip, Sparkles, UserRound, X } from "lucide-react";
+import { AudioLines, Captions, Clapperboard, FileText, Film, Paperclip, Sparkles, Sticker, UserRound, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { assistantReferenceKey, locateAssistantReference, type SelectedAssistantReference } from "@/lib/assistant-reference";
 import { Button } from "./button";
@@ -12,12 +12,22 @@ import { Popover, PopoverContent, PopoverTrigger, PopoverTitle, PopoverClose } f
 import { TurnPdfPreview } from "./turn-pdf-preview";
 import { TurnVideoPreview } from "./turn-video-preview";
 import { displaySkillVersion } from "../assistant-skill-choices";
+import type { AssistantCatalogResourceReference } from "@/lib/types/assistant";
 
-const labels = { shot: "镜头", narration: "配音", audio: "音轨", subtitle: "字幕", effect: "效果", material: "素材", person: "人物", voice: "声音", knowledge: "资料", turn_pdf: "PDF", turn_video: "视频", skill: "制作技能" };
-const icons = { shot: Clapperboard, narration: AudioLines, audio: AudioLines, subtitle: Captions, effect: Sparkles, material: Film, person: UserRound, voice: AudioLines, knowledge: FileText, turn_pdf: FileText, turn_video: Film, skill: Sparkles };
+const labels = { shot: "镜头", narration: "配音", audio: "音轨", subtitle: "字幕", effect: "效果", material: "素材", person: "人物", voice: "声音", knowledge: "资料", turn_pdf: "PDF", turn_video: "视频", skill: "制作技能", catalog_resource: "贴纸" };
+const icons = { shot: Clapperboard, narration: AudioLines, audio: AudioLines, subtitle: Captions, effect: Sparkles, material: Film, person: UserRound, voice: AudioLines, knowledge: FileText, turn_pdf: FileText, turn_video: Film, skill: Sparkles, catalog_resource: Sticker };
 function time(ms: number) {
   const seconds = (ms % 60000 / 1000).toFixed(3).padStart(6, "0").replace(/\.?0+$/, "");
   return `${Math.floor(ms / 60000).toString().padStart(2, "0")}:${seconds}`;
+}
+
+export function CatalogResourceReferenceDetails({ item }: { item: AssistantCatalogResourceReference }) {
+  return <details>
+    <summary>{item.label} · v{item.version}</summary>
+    {item.provenance?.map(source => <p key={`${source.repository}:${source.path}`}>
+      {source.repository} · {source.path} · 修订 {source.revision} · {source.license}
+    </p>)}
+  </details>;
 }
 
 export function ReferenceChips({ items, onRemove, usage, conversationId, removalDisabled }: { items: SelectedAssistantReference[]; onRemove: (item: SelectedAssistantReference)=>void; usage?: MaterialUsageContext; conversationId?: string; removalDisabled?: boolean }) {
@@ -31,6 +41,7 @@ export function ReferenceChips({ items, onRemove, usage, conversationId, removal
         {item.kind === "turn_pdf" ? conversationId && <TurnPdfPreview attachment={item} conversationId={conversationId}/>
           : item.kind === "turn_video" ? conversationId && <TurnVideoPreview attachment={item} conversationId={conversationId}/>
           : item.kind === "skill" ? <span title={`${item.label} · ${item.version}`}>{item.label} · {displaySkillVersion(item.version)}</span>
+          : item.kind === "catalog_resource" ? <Button type="button" variant="ghost" className="assistant-reference-open" onClick={() => setExpanded(true)}><Icon size={16} aria-hidden/><span>{compactObjectName(item.label)} · v{item.version}</span></Button>
           : <Button variant="ghost" className="assistant-reference-open" title={`查看${labels[item.kind]}：${item.label}`} aria-label={`查看${labels[item.kind]}：${item.label}`} onClick={() => locateAssistantReference(item)}>
           {item.kind === "material" ? <ReferencePreview assetId={item.selection.asset_id}/> : <Icon size={16} aria-hidden/>}<span>{compactObjectName(item.label)}</span>
         </Button>}
@@ -56,6 +67,7 @@ export function ReferenceChips({ items, onRemove, usage, conversationId, removal
         {item.kind === "turn_pdf" ? conversationId && <TurnPdfPreview attachment={item} conversationId={conversationId}/>
           : item.kind === "turn_video" ? conversationId && <TurnVideoPreview attachment={item} conversationId={conversationId}/>
           : item.kind === "skill" ? <span title={item.version}>{name}</span>
+          : item.kind === "catalog_resource" ? <CatalogResourceReferenceDetails item={item}/>
           : <Button variant="ghost" className="assistant-reference-locate" title={name} aria-label={`定位${name}`} onClick={()=>{ setExpanded(false); locateAssistantReference(item); }}><Icon size={16} aria-hidden/><span>{item.label}<small>{labels[item.kind]}{scope}{locator}{range}{version}</small></span></Button>}
         <Button variant="ghost" size="icon" disabled={removalDisabled} aria-label={`取消${labels[item.kind]}引用：${item.label}${locator}${range}`} title="移除引用" onClick={()=>onRemove(item)}><X size={16} aria-hidden/></Button>
       </li>;

@@ -119,14 +119,19 @@ class ConversationHTTPAdapter:
             from app.assistant.skill_references import project_skill_usage, skill_references
 
             sources = self._conversations_for().turn_attachment_sources(row['id'], row['workspace_id'], row['member_id'])
-            skills = {turn_id: [(None, ref) for ref in refs] for turn_id, refs in
-                      self._conversations_for().turn_skill_sources(row['id'], row['workspace_id'], row['member_id']).items()}
+            references = self._conversations_for().turn_request_references(row['id'], row['workspace_id'], row['member_id'])
+            skills = {turn_id: [(None, ref) for ref in refs if ref['kind'] == 'skill'] for turn_id, refs in references.items()}
             for turn in turns:
                 for item in turn['events']:
-                    if item.get('type') != 'assistant_input' or item['status'] not in {'consumed', 'completed', 'interrupted'}:
+                    if item.get('type') != 'assistant_input':
                         continue
                     context = item.get('request_context')
                     if context is None:
+                        continue
+                    catalog = [ref for ref in reference_items(context.get('selected_reference')) if ref['kind'] == 'catalog_resource']
+                    if catalog:
+                        item['catalog_references'] = [{**ref, 'label': redact(ref['label'])} for ref in catalog]
+                    if item['status'] not in {'consumed', 'completed', 'interrupted'}:
                         continue
                     refs = skill_references(context)
                     if refs:
@@ -135,6 +140,9 @@ class ConversationHTTPAdapter:
             for turn in turns:
                 for kind, source in sources.get(turn['id'], {}).items():
                     turn[kind] = {**source, 'label': redact(source['label'])}
+                catalog = [ref for ref in references.get(turn['id'], []) if ref['kind'] == 'catalog_resource']
+                if catalog:
+                    turn['catalog_references'] = [{**ref, 'label': redact(ref['label'])} for ref in catalog]
                 if refs := skills.get(turn['id']):
                     turn['skill_usage'] = project_skill_usage(turn, refs, redact)
         return {**row, 'turns': turns}

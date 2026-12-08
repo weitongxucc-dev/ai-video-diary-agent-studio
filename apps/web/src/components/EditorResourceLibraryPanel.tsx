@@ -67,10 +67,12 @@ export function EditorResourceLibraryPanel({
   materials,
   initialCategory = "materials",
   renderResourceAction,
+  onReferenceResource,
 }: {
   materials: ReactNode;
   initialCategory?: EditorResourceCategory;
   renderResourceAction?: (resource: CatalogResource) => ReactNode;
+  onReferenceResource?: (resource: CatalogResource) => void;
 }) {
   const [categoryId, setCategoryId] = useState<EditorResourceCategory>(initialCategory);
   const [scope, setScope] = useState<string | null | undefined>(undefined);
@@ -144,14 +146,18 @@ export function EditorResourceLibraryPanel({
           <label className={styles.search}><span>搜索{category.label}</span><input aria-label={`搜索${category.label}`} type="search" placeholder={`搜索${category.label}`} value={query} disabled={scope === undefined} onChange={event => changeFilters({ query: event.target.value, filter })} /></label>
           {categoryId !== "skills" ? <select aria-label="资源类型筛选" value={filter} disabled={scope === undefined} onChange={event => changeFilters({ query, filter: event.target.value })}><option value="all">全部类型</option><option value="video">视频</option><option value="image">图片</option><option value="audio">音频</option></select> : null}
         </div>
-        {catalogError ? <div className={styles.catalogError} role="alert"><p>{catalogError}</p><button type="button" onClick={() => setCatalogRetry(value => value + 1)}>重新读取资源目录</button></div> : catalogLoading ? <p>正在读取资源目录…</p> : catalogResources.length ? <CatalogResourceResults key={categoryId} resources={catalogResources.filter(resource => (!query.trim() || resource.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())) && (categoryId === "skills" || filter === "all" || resource.preview.kind === filter))} renderResourceAction={renderResourceAction} /> : <UnavailableCategory category={category} />}
+        {catalogError ? <div className={styles.catalogError} role="alert"><p>{catalogError}</p><button type="button" onClick={() => setCatalogRetry(value => value + 1)}>重新读取资源目录</button></div> : catalogLoading ? <p>正在读取资源目录…</p> : catalogResources.length ? <CatalogResourceResults key={categoryId} resources={catalogResources.filter(resource => (!query.trim() || resource.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())) && (categoryId === "skills" || filter === "all" || resource.preview.kind === filter))} renderResourceAction={renderResourceAction} onReferenceResource={onReferenceResource} /> : <UnavailableCategory category={category} />}
         </>}
       </div>
     </div>
   </section>;
 }
 
-function CatalogResourceResults({ resources, renderResourceAction }: { resources: CatalogResource[]; renderResourceAction?: (resource: CatalogResource) => ReactNode }) {
+function CatalogResourceResults({ resources, renderResourceAction, onReferenceResource }: {
+  resources: CatalogResource[];
+  renderResourceAction?: (resource: CatalogResource) => ReactNode;
+  onReferenceResource?: (resource: CatalogResource) => void;
+}) {
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [adoptingId, setAdoptingId] = useState<string | null>(null);
   return <div className={styles.catalogResults} aria-label="目录资源">
@@ -169,6 +175,8 @@ function CatalogResourceResults({ resources, renderResourceAction }: { resources
         <div><strong>{resource.name}</strong><span>{stateLabel(resource.status)} · v{resource.version}</span></div>{resourceTags(resource).length ? <div className={styles.tagRow} aria-label="资源标签">{resourceTags(resource).map(tag => <span key={tag}>{tag}</span>)}</div> : null}
         <div className={styles.catalogActions}>
           <button type="button" aria-expanded={open} onClick={() => setPreviewId(open ? null : key)}>{open ? "收起预览" : "查看预览"}</button>
+          {onReferenceResource && resource.resource_type === "svg_sticker" && resource.status === "connected" && resource.provenance.length > 0
+            ? <button type="button" onClick={() => onReferenceResource(resource)}>引用到对话</button> : null}
           {canAddAudio || canAddVisual ? renderResourceAction
             ? <button type="button" aria-expanded={adoptingId === key} onClick={() => setAdoptingId(adoptingId === key ? null : key)}>添加到作品</button>
             : <span>{canAddVisual ? "打开一个作品后可添加到画面" : "打开一个作品后可添加到音轨"}</span>

@@ -2519,8 +2519,8 @@ class ConversationRepository:
         active = active_input(json.loads(receipt["events_json"])) if receipt else None
         return active["request_context"] if active else context
 
-    def turn_skill_sources(self, conversation_id: str, workspace_id: str, member_id: str) -> dict:
-        from app.assistant.skill_references import skill_references
+    def turn_request_references(self, conversation_id: str, workspace_id: str, member_id: str) -> dict:
+        from app.assistant.turn_attachments import reference_items
 
         with self._connect() as conn:
             rows = conn.execute(
@@ -2530,4 +2530,4 @@ class ConversationRepository:
                 (conversation_id, workspace_id, member_id),
             ).fetchall()
         return {row["turn_id"]: refs for row in rows
-                if (refs := skill_references(json.loads(row["request_context_json"])))}
+                if (refs := reference_items(json.loads(row["request_context_json"]).get("selected_reference")))}
