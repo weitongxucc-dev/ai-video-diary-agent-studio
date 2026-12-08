@@ -60,7 +60,7 @@ export type CreationTaskTopicRoutePreflight = {
     model_id: string;
     endpoint_identity: string;
     connection_version: string;
-    availability: "unconfigured" | "unverified" | "failed" | "succeeded";
+    availability: "unconfigured" | "unverified" | "unknown" | "unavailable" | "failed" | "succeeded";
     checked_at: string;
 };
 export type CreationTaskTopicEgressPreflight = {

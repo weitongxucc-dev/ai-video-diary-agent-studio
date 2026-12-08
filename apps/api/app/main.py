@@ -278,6 +278,7 @@ from app.runtime_settings import (
     runtime_settings_updates,
 )
 from app.workspace_settings import (
+    observed_workspace_settings,
     workspace_settings,
 )
 from app.source_connector_routes import build_source_connector_router
@@ -1494,9 +1495,9 @@ def _creation_task_response_adapter():
 
 
 
-def _workspace_llm_route_snapshot():
+def _workspace_llm_route_snapshot(*, observed=False):
     return WorkspaceLlmRouteSnapshot(
-        settings_for=lambda workspace_id: _workspace_settings_for(workspace_id),
+        settings_for=_workspace_observed_settings_for if observed else _workspace_settings_for,
         clock=lambda: utc_now(),
     )
 
@@ -1539,10 +1540,14 @@ def _workspace_settings_for(workspace_id: str) -> Settings:
     return workspace_settings(workspace_id, settings).settings
 
 
+def _workspace_observed_settings_for(workspace_id: str) -> Settings:
+    return observed_workspace_settings(workspace_id, settings)
+
+
 def _creation_task_text_response_adapter():
     return CreationTaskTextResponseAdapter(
         repository_for=lambda: production_repo,
-        topic_route_snapshot=lambda workspace_id: _workspace_llm_route_snapshot().snapshot(workspace_id),
+        topic_route_snapshot=lambda workspace_id: _workspace_llm_route_snapshot(observed=True).snapshot(workspace_id),
     )
 
 
@@ -3203,7 +3208,7 @@ app.include_router(build_task_topic_router(
     workspace_for=lambda: current_workspace_id,
     task_for=lambda: _creation_task_or_404,
     plan_for=lambda: _creation_plan_for_task_or_404,
-    route_for=lambda: _workspace_llm_route_snapshot().snapshot,
+    route_for=lambda: _workspace_llm_route_snapshot(observed=True).snapshot,
     preflight_error_for=lambda: _CreationTaskTopicPreflightError,
     source_inputs_for=lambda: _source_inputs_use_case,
     response_for=lambda: _creation_task_text_response_adapter().creation_task_topic_response,
@@ -5180,7 +5185,7 @@ def _runtime_settings_http_router(route_names):
         workspace_for=lambda: current_workspace_id,
         settings_for=lambda: settings,
         auth_for=lambda: auth_context,
-        workspace_settings_for=lambda: _workspace_settings_for,
+        workspace_settings_for=lambda: _workspace_observed_settings_for,
         complete_local_onboarding=lambda request: local_members_service.complete_onboarding(_local_member_token(request)),
         health_for=lambda: runtime_health,
         setup_for=lambda: setup_preflight,

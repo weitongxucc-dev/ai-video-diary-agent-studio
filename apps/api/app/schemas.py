@@ -1457,7 +1457,7 @@ class TopicRouteSnapshotResponse(BaseModel):
     model_id: str
     endpoint_identity: str
     connection_version: str
-    availability: Literal["unconfigured", "unverified", "failed", "succeeded"]
+    availability: Literal["unconfigured", "unverified", "unknown", "unavailable", "failed", "succeeded"]
     checked_at: datetime
 
 

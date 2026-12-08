@@ -93,20 +93,21 @@ function getSetting(
   return settings.find((entry) => entry.name === name) ?? null;
 }
 
-// ── 外部文字模型服务四档徽章（B03 前端）──────────────────────────────────
-// 数据只来自后端 `/api/settings/runtime` 的 `LLM_SERVICE_STATE` 行。这个行
-// 的 value 就是后端 `app/config.py` 的 `llm_service_status()["label"]`，也就是
-// `_LLM_SERVICE_LABELS` 里那四个中文。这里按字面认，认不出就说认不出。
+// 采用后端 `LLM_SERVICE_STATE` 标签，凭据观测与最近模型调用分开呈现。
 //
 // 明确不做的事：
 // · 不用 `status.llm.configured` 硬凑四档。填了密钥只是「已填写，未验证」。
 // · 失败详情只消费后端安全状态行，不读取模型原始响应或日志。
 // · 任何一档都不显示密钥本身。
-const LLM_SERVICE_STATE_BY_LABEL: Record<string, LlmServiceState> = {
+type RuntimeLlmServiceState = LlmServiceState | "unknown" | "unavailable";
+
+const LLM_SERVICE_STATE_BY_LABEL: Record<string, RuntimeLlmServiceState> = {
   "未填写": "missing",
   "已填写，未验证": "unverified",
   "可用": "available",
   "失败": "failed",
+  "密钥状态未知": "unknown",
+  "密钥暂不可读": "unavailable",
 };
 
 const LLM_SERVICE_VIEWS: Record<
@@ -151,12 +152,12 @@ const LLM_SERVICE_UNKNOWN_VIEW = {
   detail:
     "这一页没有取到后端的服务状态行，所以不知道现在是可用还是失败。字段填了也不等于服务认得它。",
   nextStep:
-    "下一步：刷新这一页再试。如果仍然拿不到，说明本地服务还没提供四档状态接口。",
+    "刷新此页查看当前工作区的连接状态。",
   tone: "unknown",
 } as const;
 
 type LlmServiceView = {
-  state: LlmServiceState | "unknown";
+  state: RuntimeLlmServiceState;
   label: string;
   detail: string;
   nextStep: string;
@@ -168,6 +169,15 @@ function llmServiceView(settings: RuntimeSettingItem[]): LlmServiceView {
   const state = LLM_SERVICE_STATE_BY_LABEL[label];
   if (!state) {
     return { state: "unknown", ...LLM_SERVICE_UNKNOWN_VIEW };
+  }
+  if (state === "unavailable" || state === "unknown") {
+    return {
+      state,
+      label,
+      detail: getSetting(settings, "LLM_SERVICE_DETAIL")?.value ?? "",
+      nextStep: getSetting(settings, "LLM_SERVICE_REPAIR_ACTION")?.value ?? "",
+      tone: "unknown",
+    };
   }
   const view = { state, ...LLM_SERVICE_VIEWS[state] };
   if (state === "failed") {
@@ -551,11 +561,12 @@ export default async function SettingsPage({
               {/* 这三处 `status?.llm.configured` 只是回填表单的兵底，不是状态显示。
                   未配置时后端把 llm.base_url / model / provider 换成占位值
                   （"local" / "source-grounded-v1" / "local-extractive"），
-                  那些不能当成用户的真实配置填回去。状态看上面的四档徽章。 */}
+                  那些不能当成用户的真实配置填回去。 */}
               <LlmProviderFields
                 apiKeyConfigured={Boolean(
                   getSetting(settingItems, "LLM_API_KEY")?.configured,
                 )}
+                apiKeyObservation={getSetting(settingItems, "LLM_API_KEY")?.value}
                 baseUrl={
                   valueOfSetting(settingItems, "LLM_BASE_URL") ||
                   (status?.llm.configured ? status.llm.base_url : null) ||

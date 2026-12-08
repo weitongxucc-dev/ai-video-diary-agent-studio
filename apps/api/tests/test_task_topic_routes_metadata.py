@@ -117,7 +117,7 @@ def test_task_topic_preflight_and_missing_commands_do_not_write(tmp_path, monkey
     assert read.status_code == 200, read.text
     body = read.json()
     assert body['candidates'] == [] and body['latest_run'] is None
-    assert body['route_preflight']['availability'] == 'unconfigured'
+    assert body['route_preflight']['availability'] == 'unknown'
     assert body['egress_preflight']['source_count'] == 0
     assert body['egress_preflight']['reason'] == 'content_sources_missing'
     assert client.get('/api/creation-tasks/missing/topics', headers=headers).status_code == 404

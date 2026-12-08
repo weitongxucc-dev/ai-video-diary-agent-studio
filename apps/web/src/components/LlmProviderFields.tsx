@@ -11,6 +11,7 @@ type LlmProviderFieldsProps = {
   baseUrl: string;
   model: string;
   apiKeyConfigured: boolean;
+  apiKeyObservation?: string | null;
 };
 
 export function LlmProviderFields({
@@ -18,6 +19,7 @@ export function LlmProviderFields({
   baseUrl: initialBaseUrl,
   model: initialModel,
   apiKeyConfigured,
+  apiKeyObservation,
 }: LlmProviderFieldsProps) {
   const fallbackProvider = LLM_PROVIDER_PRESETS.some((item) => item.id === initialProvider)
     ? initialProvider
@@ -41,6 +43,8 @@ export function LlmProviderFields({
   }
 
   const keyConfigured = apiKeyConfigured && provider === initialProvider;
+  const keyStatusPending = provider === initialProvider
+    && (apiKeyObservation === "状态未知" || apiKeyObservation === "暂不可读取");
 
   return (
     <div className={`llm-settings-stack ${formStyles.surface}`}>
@@ -56,9 +60,9 @@ export function LlmProviderFields({
         <span>
           连接密钥
           <span
-            className={`settings-secret-badge ${keyConfigured ? "green" : "red"}`}
+            className={`settings-secret-badge ${keyStatusPending ? "" : keyConfigured ? "green" : "red"}`}
           >
-            {keyConfigured ? "已配置" : preset.apiKeyOptional ? "可选" : "未配置"}
+            {keyStatusPending ? apiKeyObservation : keyConfigured ? "已配置" : preset.apiKeyOptional ? "可选" : "未配置"}
           </span>
         </span>
         <div className={styles.keyRow}>
@@ -67,16 +71,16 @@ export function LlmProviderFields({
             autoComplete="off"
             maxLength={512}
             name="llm_api_key"
-            placeholder={keyConfigured ? "留空保留当前密钥" : "粘贴服务商提供的密钥"}
+            placeholder={keyConfigured || keyStatusPending ? "留空保留当前密钥" : "粘贴服务商提供的密钥"}
             type="password"
           />
-          {keyConfigured ? (
+          {keyConfigured || keyStatusPending ? (
             <span className="settings-field-actions">
               {keyDeleteArmed ? (
                 <>
                   <button hidden ref={keyDeleteSubmit} name="llm_key_action" type="submit" value="delete" />
                   <HomeCardDialog title="删除连接密钥" onClose={() => setKeyDeleteArmed(false)} footer={<><button data-card-cancel onClick={() => setKeyDeleteArmed(false)} type="button">取消</button><button onClick={() => keyDeleteSubmit.current?.click()} type="button">确认删除密钥</button></>}>
-                    <p>删除此服务商在本机保存的密钥。之后需要重新填写，才能继续需要密钥的文字模型调用。</p>
+                    <p>删除当前工作区在本机保存的连接密钥。之后需要重新填写，才能继续需要密钥的文字模型调用。</p>
                   </HomeCardDialog>
                 </>
               ) : (

@@ -54,7 +54,8 @@ def build_runtime_settings_router(*, workspace_for, settings_for, auth_for, comp
 
     @router.get('/api/settings/runtime', response_model=RuntimeSettingsResponse)
     def get_runtime_settings(request: Request) -> RuntimeSettingsResponse:
-        return RuntimeSettingsResponse.model_validate(workspace_settings_for()(workspace_for()(request)).safe_runtime_settings(workspace_for()(request)))
+        workspace_id = workspace_for()(request)
+        return RuntimeSettingsResponse.model_validate(workspace_settings_for()(workspace_id).safe_runtime_settings(workspace_id))
 
     @router.post('/api/settings/runtime', response_model=RuntimeSettingsResponse)
     def update_runtime_settings(request: Request, payload: RuntimeSettingsUpdateRequest) -> RuntimeSettingsResponse:
