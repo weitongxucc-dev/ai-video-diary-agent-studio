@@ -12,6 +12,7 @@ from app.creation.topic_contracts import (
     TopicCandidate as CreationTaskTopicCandidate,
 )
 from app.topics import CreationTaskScriptInput, CreationTaskGeneratedScript, CreationTaskScriptGenerationError, CreationTaskTopicInput, CreationTaskTopicSource, CreationTaskTopicGenerationError
+from app.workspace_settings import WorkspaceSecretStoreError
 
 
 class ScriptDraftRejected(Exception):
@@ -519,8 +520,19 @@ class ScriptDraftUseCase:
                 raise ScriptDraftRejected(status_code=409,detail="原确认请求不能更换输入，请读取原结果。")
             self._record_confirmed_origin(workspace_id,task_id,script_id,prior['result'],payload,member_id,instruction_origin)
             return prior['result']
-        context,review_binding,current_guard=self._review_saved_ranges(workspace_id,task_id,script_id,payload.expected_updated_at,
-            instruction_origin,reread_origin,write_guard,draft_only=False)
+        try:
+            context,review_binding,current_guard=self._review_saved_ranges(workspace_id,task_id,script_id,payload.expected_updated_at,
+                instruction_origin,reread_origin,write_guard,draft_only=False)
+        except WorkspaceSecretStoreError as exc:
+            raise script_failure(
+                status_code=503,
+                error="workspace_credential_unavailable",
+                reason="暂时无法读取当前工作区的文字模型凭据，未完成文案核查。",
+                impact="本次确认未采用文案，已保存的草稿仍可继续编辑。",
+                repair_action="在设置中恢复当前工作区的文字模型连接及凭据授权，再从草稿发起新的确认。",
+                submission_effect="rejected",
+                retryable=True,
+            ) from exc
         result=self.scripts.confirm_reviewed_script(workspace_id,task_id,script_id,expected_updated_at=payload.expected_updated_at,
             request_id=request_id,member_id=member_id,binding_digest=review_binding,layout_digest=context['layout_digest'],
             adoption_kind=payload.adoption_kind,write_guard=current_guard)
