@@ -124,7 +124,7 @@ export function createDiaryTools(environment: Record<string, string | undefined>
       registerObservationTools(pi, {request, taskId, verifyTaskVersion, readActionSource, typedRequestId});
       registerPreviewJobReader(pi, {request, taskId, getSignal, onPreviewJobObserved: typedEdits.onPreviewJobObserved});
       typedEdits.registerRequestReader(pi);
-      typedEdits.registerNarrationRevision(pi);
+      typedEdits.registerNarrationRevision(pi, environment.AI_VIDEO_DIARY_AGENT_REFERENCED_SHOT === '1');
       registerMediaScriptTools(pi, {request, taskId, selectedTaskVersion, readMediaScriptCapabilities,
         getMediaScriptCapabilities, getDeclaredCapabilities: () => declarations.initialMediaScriptCapabilities, isTaskRead, readActionSource, typedRequestId, hasCreationAction, hasEditControlWrite, markPreview});
       const shots = selectedReferences.filter(item => item.kind === "shot");

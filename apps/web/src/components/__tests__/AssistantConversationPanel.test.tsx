@@ -124,9 +124,21 @@ it("shows a completed referenced turn without claiming the promised candidate ex
   render(<AssistantConversationPanel state={state({ conversation: saved })} input="" onInput={vi.fn()}
     onSend={vi.fn()} onOpenEditProposal={vi.fn()} busy={false} configured scopeLabel="当前任务" />);
 
-  expect(screen.getByText("候选已生成。")).toBeVisible();
   expect(screen.getByText("本轮未生成可确认的修改候选。")).toBeVisible();
+  expect(screen.getByText("候选已生成。")).not.toBeVisible();
   expect(screen.queryByRole("button", { name: "查看修改方案" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText("查看助手原回复"));
+  expect(screen.getByText("候选已生成。")).toBeVisible();
+});
+
+it("keeps an ordinary reference answer visible without candidate status", () => {
+  const saved = conversation("task");
+  saved.turns = [{ ...saved.turns[0], assistant_text: "手册说明这款设备只可用于室内。", events: [],
+    result: { kind: "task_turn", edit_preview: false } }];
+  render(<AssistantConversationPanel state={state({ conversation: saved })} input="" onInput={vi.fn()}
+    onSend={vi.fn()} busy={false} configured scopeLabel="当前任务" />);
+  expect(screen.getByText("手册说明这款设备只可用于室内。")).toBeVisible();
+  expect(screen.queryByText("本轮未生成可确认的修改候选。")).not.toBeInTheDocument();
 });
 
 it("shows a real business continuation without fabricating a user message or empty edit action", () => {

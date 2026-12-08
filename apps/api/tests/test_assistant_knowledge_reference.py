@@ -227,3 +227,27 @@ def test_clip_candidate_fixed_page_is_rechecked_after_grant_revocation(tmp_path,
     sources.revoke_knowledge_grant('library', 'manual', grant.id, user_id='owner')
     with pytest.raises(ValueError, match='不可读取'):
         clip_page_evidence(origin, actor, sources, selection)
+
+
+def test_reference_candidate_status_depends_on_intent_or_attempt_and_preserves_unknown():
+    from app.assistant.task_turn_use_case import reference_candidate_missing
+
+    understanding = {'type': 'assistant_input_understanding', 'input_id': None}
+    attempt = {'type': 'tool_end', 'tool_name': 'preview_referenced_text_overlay'}
+    assert reference_candidate_missing([{**understanding, 'kind': 'candidate'}], [])
+    assert not reference_candidate_missing([{**understanding, 'kind': 'query'}], [])
+    assert not reference_candidate_missing([], [])
+    assert reference_candidate_missing([], [{**attempt, 'status': 'failed'}])
+    assert not reference_candidate_missing([{**understanding, 'kind': 'candidate'}], [{**attempt, 'status': 'unknown'}])
+
+
+def test_reference_preview_does_not_enter_mixed_attachments_and_page_indexes_match_visible_tools():
+    from app.assistant.section_revision_evidence import has_referenced_shot, selected_knowledge_pages
+
+    manual = {'kind': 'knowledge', 'knowledge_item_id': 'manual', 'version': '1'}
+    shot = {'kind': 'shot'}
+    mixed = [{'kind': 'turn_pdf'}, manual, shot]
+    assert has_referenced_shot([manual, shot]) and not has_referenced_shot(mixed)
+    assert selected_knowledge_pages({'target_snapshot': {'selected_references': mixed}},
+        {'reference_index': 1, 'locator': '第3页'}) == [
+        {'object_id': 'manual', 'version_or_identity': '1', 'locator': '第3页'}]

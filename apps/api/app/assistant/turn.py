@@ -88,11 +88,12 @@ def run_turn(
                     "start_ms", "end_ms", "verification_status", "analysis_status")
     videos = [{key: item[key] for key in video_fields} for item in (selected_references or [])
               if item["kind"] == "turn_video"]
-    selected_references = [item for item in (selected_references or []) if item["kind"] not in {"turn_pdf", "turn_video"}]
     referenced_shot = (bool(task_id) and settings.effective_llm_provider == "lmstudio"
-                       and not continuation_context and has_referenced_shot(selected_references))
+                       and not continuation_context and has_referenced_shot(selected_references or []))
+    selected_references = [item for item in (selected_references or []) if item["kind"] not in {"turn_pdf", "turn_video"}]
     if referenced_shot:
         tool_names += ",preview_referenced_text_overlay"
+        env["AI_VIDEO_DIARY_AGENT_REFERENCED_SHOT"] = "1"
     env["AI_VIDEO_DIARY_AGENT_SELECTED_REFERENCES"] = json.dumps(selected_references, ensure_ascii=False)
     env["AI_VIDEO_DIARY_AGENT_INPUT_ID"] = str((continuation_context or {}).get("source_input_id") or "")
     env["AI_VIDEO_DIARY_AGENT_INPUT_TURN_ID"] = str((continuation_context or {}).get("source_input_turn_id") or "")
@@ -197,6 +198,7 @@ def run_turn(
             "businessEnabled": business_handler is not None,
             "nativeEnabled": native_handler is not None,
             "continuationPolicy": continuation_policy,
+            "referenceIntentReview": referenced_shot,
         }, ensure_ascii=False) + "\n"
         result = run_process(
             cmd, message=model_message, env=env, cwd=runtime_root,

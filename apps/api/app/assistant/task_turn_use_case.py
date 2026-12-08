@@ -27,6 +27,15 @@ from app.assistant.turn_admission_use_case import (
 )
 
 
+def reference_candidate_missing(events, trace_events):
+    if latest_consumed_input(events) or any(event.get('status') == 'unknown' for event in trace_events):
+        return False
+    return (any(event.get('type') == 'assistant_input_understanding' and event.get('kind') == 'candidate'
+                for event in events)
+            or any(event.get('tool_name') == 'preview_referenced_text_overlay' and event.get('type') == 'tool_end'
+                   for event in trace_events))
+
+
 @dataclass(frozen=True)
 class ProfileReference:
     kind: str
@@ -503,8 +512,10 @@ class TaskAssistantTurnUseCase:
             raise TurnRejected(status_code=503, detail=str(exc)) from exc
         runtime_receipt = preview if isinstance(preview, dict) and preview.get('kind') == 'runtime_receipt' else None
         references = (frozen_context.get('target_snapshot') or {}).get('selected_references', [])
+        referenced_shot = (has_referenced_shot(references)
+                           and (yield ReadSettings(workspace_id)).effective_llm_provider == 'lmstudio')
         return (yield from self.finish(task_id, payload, turn_id, reply, None if runtime_receipt else preview, trusted_stage,
-            runtime_receipt=runtime_receipt, referenced_shot=has_referenced_shot(references)))
+            runtime_receipt=runtime_receipt, referenced_shot=referenced_shot))
 
     def authorize_replay(self, task_id, workspace_id, member_id, context):
         """Read the original references under current access, without rebinding them."""
@@ -763,7 +774,9 @@ class TaskAssistantTurnUseCase:
         rejected_preview = (isinstance(preview, dict) and preview.get('kind') == 'edit_request_status'
                             and preview.get('phase') == 'preview' and preview.get('status') in {'rejected', 'not_submitted'})
         if referenced_shot and (preview is None or rejected_preview):
-            result['reference_edit_outcome'] = 'no_candidate'
+            saved = self._conversations_for().get_turn(turn_id) or {}
+            if reference_candidate_missing(saved.get('events', []), (runtime_receipt or {}).get('trace_events', [])):
+                result['reference_edit_outcome'] = 'no_candidate'
         result.update(runtime_receipt_fields(runtime_receipt))
         self._conversations_for().finish_turn(turn_id, 'completed', reply, result)
         if media_authorization_refused:

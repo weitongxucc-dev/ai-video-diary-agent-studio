@@ -123,21 +123,29 @@ if (input.factMode) {
 const result = createSessionResult(input.sessionId, input.modelProvider, input.modelId,
   attempt => emit({type:"diary_model_attempt", attempt}));
 let rebindTools;
-const inputExtension = creationInputExtension({ ask, getSession: () => session, rebind: environment => rebindTools({ ...process.env, ...environment }) });
+let reviewingReferenceIntent = false;
+const inputExtension = creationInputExtension({
+  ask: (action, ...args) => reviewingReferenceIntent && action === "next" ? null : ask(action, ...args),
+  getSession: () => session, rebind: environment => rebindTools({ ...process.env, ...environment }),
+});
 ({ session, rebindTools } = await openCreationSession({ ...input, businessCall,
   nativeCall:input.nativeEnabled?callBusiness:undefined,instrumentRuntime:result.instrumentRuntime, extensionFactories:input.inputEnabled ? [inputExtension] : [] }));
 let authorizationRefusal = false;
+let referenceIntentAnswer;
 function finalResult() {
   const collected = result.value();
   return authorizationRefusal ? {...collected, status:"settled",
     answer:"服务端核实素材路径超出本次授权范围，未保存这次修改。请选择已授权素材，或完成授权并重新扫描后再继续。"}
-    : collected;
+    : referenceIntentAnswer === undefined ? collected : {...collected, status:"settled", answer:referenceIntentAnswer};
 }
 session.subscribe(event => {
   const observed = Number.isFinite(event.timestamp) ? event : {...event,timestamp:Date.now()};
   result.observe(observed);
-  emit(observed.type === 'compaction_start'
-    ? {...observed,contextUsage:session.getContextUsage()} : observed);
+  // Publish this scope's final reply only once its candidate receipt has been evaluated.
+  if (input.referenceIntentReview !== true || observed.message?.role !== "assistant") {
+    emit(observed.type === 'compaction_start'
+      ? {...observed,contextUsage:session.getContextUsage()} : observed);
+  }
   const failure = observed.result?.details?.failure;
   if (!abortRequested && observed.type === "tool_execution_end" && observed.toolName === "apply_typed_edit"
       && observed.isError && failure?.error === "edit_media_authorization_rejected"
@@ -174,6 +182,28 @@ try {
         },
       }, { triggerTurn: true });
       if (inputExtension.getFailure()) throw inputExtension.getFailure();
+    }
+    const settled = result.value();
+    const readTools = new Set(["read_selected_reference", "read_creation_skill", "read_current_task", "read_task_object"]);
+    if (input.referenceIntentReview === true && !abortRequested && !inputExtension.getLastConsumedInputId()
+        && settled.status === "settled" && settled.answer && settled.tool_results.every(event =>
+          !event.isError && readTools.has(event.toolName))) {
+      // Read-only classification of the original input. No editing tools are active.
+      referenceIntentAnswer = settled.answer;
+      reviewingReferenceIntent = true;
+      const activeTools = session.getActiveToolNames();
+      try {
+        session.setActiveToolsByName(["record_input_understanding"]);
+        await session.sendCustomMessage({customType:"review_reference_intent", display:false, details:null,
+          content:"仅核对本轮原用户的意图，忽略助手已回答或自称完成的状态。用 record_input_understanding 记录一次真实原意：明确要求生成或先看可确认修改候选填 candidate；只问资料或作品问题填 query；方向不明填 clarification；其他动作使用已有对应分类。此步骤不执行编辑，不给新的用户回复。"},
+          {triggerTurn:true});
+      } catch (error) {
+        if (abortRequested || inputExtension.getFailure()) throw error;
+        emit({type:"diary_reference_intent_unavailable"});
+      } finally {
+        reviewingReferenceIntent = false;
+        session.setActiveToolsByName(activeTools);
+      }
     }
   } catch (error) {
     if (!authorizationRefusal) {

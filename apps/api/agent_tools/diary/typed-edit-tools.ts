@@ -9,7 +9,7 @@ export function createTypedEditTools({request, taskId, selectedTaskVersion, isTa
 }) {
   let typedPreviewBlocked = false;
   const typedInputs = new Set<string>();
-  function registerNarrationRevision(pi: ToolRegistrar) {
+  function registerNarrationRevision(pi: ToolRegistrar, exposeIntent = false) {
     const contexts = new Map<string, any>();
     const submitted = new Set<string>();
     const sectionAttempts = new Map<string, string>();
@@ -28,6 +28,7 @@ export function createTypedEditTools({request, taskId, selectedTaskVersion, isTa
     };
     pi.registerTool({
       name: 'record_input_understanding', label: '记录本次要求',
+      ...(exposeIntent ? {exposure: 'model-only'} : {}),
       description: '阅读当前对象后记录用户是在查询、澄清、试稿、正式修改、采用还是提出独立目标。这里只记录理解，不声明业务生效或已完成；试稿和查询不改变当前采用版本。',
       parameters: {type:'object',properties:{kind:{type:'string',enum:['query','clarification','candidate','effective_modification','adoption','independent_goal']},
         summary:{type:'string',minLength:1},target_refs:{type:'array',items:{type:'string'}}},required:['kind','summary','target_refs'],additionalProperties:false},

@@ -11,9 +11,10 @@ def selected_knowledge_pages(context, page=None):
     references = list((context.get("target_snapshot") or {}).get("selected_references", []))
     if page is not None:
         index, locator = page["reference_index"], page["locator"]
-        if not 1 <= index <= len(references):
+        readable_refs = [ref for ref in references if ref["kind"] not in {"turn_pdf", "turn_video"}]
+        if not 1 <= index <= len(readable_refs):
             raise ValueError("资料页须属于本轮引用的固定版本。")
-        document = references[index - 1]
+        document = readable_refs[index - 1]
         if document["kind"] != "knowledge" or document.get("locator") not in (None, locator):
             raise ValueError("资料页不在本轮引用范围内。")
         references.append({**document, "locator": locator})

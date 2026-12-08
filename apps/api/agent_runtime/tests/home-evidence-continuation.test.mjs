@@ -19,7 +19,7 @@ const usage = {
   cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0},
 };
 
-async function runHost({message, initialCreate = false}) {
+async function runHost({message, initialCreate = false, referenceIntent = null}) {
   const root = await mkdtemp(join(tmpdir(), "diary-home-evidence-"));
   const sdkRoot = join(root, "sdk");
   const dist = join(sdkRoot, "dist");
@@ -38,6 +38,7 @@ async function runHost({message, initialCreate = false}) {
 
     const usage = ${JSON.stringify(usage)};
     const initialCreate = ${JSON.stringify(initialCreate)};
+    const referenceIntent = ${JSON.stringify(referenceIntent)};
     const text = content => ({
       role: "assistant", content, api: "openai-completions",
       provider: "ai-video-diary", model: "synthetic",
@@ -68,16 +69,32 @@ async function runHost({message, initialCreate = false}) {
           };
         },
       };
+      const understand = {name:"record_input_understanding", label:"记录要求", description:"Synthetic input understanding",
+        parameters:{type:"object",properties:{kind:{type:"string",enum:["candidate","query"]}},required:["kind"],additionalProperties:false},
+        execute: async (_id, args) => ({content:[{type:"text",text:args.kind}],details:{understanding:args}})};
+      const fixtureTools = [find, create, ...(referenceIntent ? [understand] : [])];
       const current = await open({
         ...options,
-        tools: [...(options.tools ?? []), find.name, create.name],
-        customTools: [...(options.customTools ?? []), find, create],
+        tools: [...(options.tools ?? []), ...fixtureTools.map(tool => tool.name)],
+        customTools: [...(options.customTools ?? []), ...fixtureTools],
       });
       current.session.agent.streamFunction = (_model, context) => {
         const stream = new AssistantMessageEventStream();
         const originalUser = context.messages.find(item => item.role === "user");
         const consultation = JSON.stringify(originalUser?.content ?? "").includes("咨询");
         const index = calls.model++;
+        if (referenceIntent) {
+          if (index > 0 && JSON.stringify(current.session.getActiveToolNames()) !== '["record_input_understanding"]') {
+            throw new Error("intent review must have no editing tools");
+          }
+          const answer = text(index === 1 ? [{type:"toolCall",id:"understanding",name:understand.name,arguments:{kind:referenceIntent}}]
+            : [{type:"text",text:index === 0 ? "原回复" : "内部分类结束"}]);
+          queueMicrotask(() => {
+            stream.push({type:"done",reason:answer.stopReason,message:answer});
+            stream.end(answer);
+          });
+          return stream;
+        }
         const hasCustom = index >= 2;
         if (hasCustom) {
           const userMessages = context.messages.filter(item => item.role === "user");
@@ -139,14 +156,27 @@ async function runHost({message, initialCreate = false}) {
     tools: ["find_evidence_cuts", "create_evidence_source_task"],
     message, inputEnabled: true, controlEnabled: true, businessEnabled: false,
     continuationPolicy: {kind: "home_evidence_source_task", maxTurns: 1},
+    referenceIntentReview: Boolean(referenceIntent),
   }) + "\n");
   const [code] = await once(child, "exit");
   await rm(root, {recursive: true, force: true});
   assert.equal(code, 0, stderr);
   return {
-    events,
+    events, stderr,
     result: events.find(event => event.type === "creation_session_result"),
   };
+}
+
+for (const [message, referenceIntent] of [["请先给我一个候选", "candidate"], ["这本手册讲什么？", "query"]]) {
+  test(`reference intent review retains a tool-free original reply and records ${referenceIntent}`, async () => {
+    const {events, result, stderr} = await runHost({message, referenceIntent});
+    assert.equal(result.answer, "原回复");
+    assert.deepEqual(result.tool_results.map(event => event.result.details.understanding.kind), [referenceIntent],
+      stderr);
+    assert.equal(events.filter(event => event.message?.customType === "review_reference_intent"
+      && event.type === "message_start").length, 1);
+    assert.equal(events.filter(event => event.message?.role === "assistant").length, 0);
+  });
 }
 
 test("home evidence continuation uses one custom turn and preserves the original user message", async () => {
