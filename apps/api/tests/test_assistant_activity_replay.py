@@ -30,12 +30,13 @@ def test_activity_stream_and_reopened_turn_share_safe_events(tmp_path):
     turn, _ = repo.create_turn_idempotent(chat["id"], "local", "member", "核查", "send", draft["draft_version"])
     secret = "FIXTURE_KEY_123456"
     private = "/Users/private/fixture.json"
+    credentials = []
 
     def redact(text):
         return text.replace(secret, "[已隐藏凭据]").replace(private, "[已隐藏路径]")
 
     transport = AssistantStreamTransport(conversations_for=lambda: repo, runtime_lock=threading.Lock(),
-        workers=set(), safe_text=lambda text, _: redact(text), known_secrets_for=lambda _: [secret],
+        workers=set(), safe_text=lambda text, _: redact(text), known_secrets_for=lambda _: tuple(credentials),
         forget_control=lambda _: None, logger=logging.getLogger(__name__))
     api = FastAPI()
 
@@ -43,10 +44,12 @@ def test_activity_stream_and_reopened_turn_share_safe_events(tmp_path):
     def stream():
         def execute(publish):
             projector = _PiStreamProjector()
+            credentials.append(secret)  # Model execution loaded the key after the SSE response opened.
             raw = [
                 ("agent_start", {}),
                 ("message_update", {"assistantMessageEvent": {"type": "thinking_delta", "delta": "PRIVATE_THOUGHT"}}),
-                ("message_update", {"assistantMessageEvent": {"type": "text_delta", "delta": f"先检查 {secret}"}}),
+                ("message_update", {"assistantMessageEvent": {"type": "text_delta", "delta": f"先检查 {secret[:10]}"}}),
+                ("message_update", {"assistantMessageEvent": {"type": "text_delta", "delta": secret[10:]}}),
                 ("message_end", {"message": assistant_message(f"先检查 {secret}")}),
                 ("tool_execution_start", {"toolCallId": "sdk-a", "toolName": "preview_typed_edit",
                                           "args": {"command": private}}),
@@ -87,7 +90,7 @@ def test_activity_stream_and_reopened_turn_share_safe_events(tmp_path):
     assert "".join(event["delta"] for event in activity if event["type"] == "text_delta") == "先检查 [已隐藏凭据]"
     assert all(event["type"] == "text_delta" for event in activity[1:3])
     progress, unmeasured = [event for event in activity if event["type"] == "tool_progress"]
-    assert (progress["tool_id"], progress["progress"], progress["at"]) == (2, 0.4, "1970-01-01T00:00:01.600Z")
+    assert (progress["tool_id"], progress["progress"], progress["at"]) == (2, 0.4, "1970-01-01T00:00:01.700Z")
     assert "progress" not in unmeasured and "summary" not in unmeasured
     waiting = next(event for event in activity if event["type"] == "confirmation_wait")
     assert waiting["tool_id"] == 1 and waiting["message"] == "等待确认后继续。"

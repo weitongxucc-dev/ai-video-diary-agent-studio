@@ -447,6 +447,8 @@ export default async function SettingsPage({
   const { runtime, models, foundation, offline } = await loadSettings();
   const profile = foundation?.profile;
   const settingItems = runtime?.settings ?? [];
+  const providerSetting = getSetting(settingItems, "LLM_PROVIDER");
+  const providerUnresolved = providerSetting?.configured === false && providerSetting.value === null;
   const status = runtime?.status;
   const fields = buildFields(settingItems, runtime?.status ?? defaultStatus);
   const activeRuntimeSection = SECTIONS.find(
@@ -563,18 +565,18 @@ export default async function SettingsPage({
                   （"local" / "source-grounded-v1" / "local-extractive"），
                   那些不能当成用户的真实配置填回去。 */}
               <LlmProviderFields
+                providerUnresolved={providerUnresolved}
                 apiKeyConfigured={Boolean(
                   getSetting(settingItems, "LLM_API_KEY")?.configured,
                 )}
                 apiKeyObservation={getSetting(settingItems, "LLM_API_KEY")?.value}
                 baseUrl={
                   valueOfSetting(settingItems, "LLM_BASE_URL") ||
-                  (status?.llm.configured ? status.llm.base_url : null) ||
-                  "https://api.minimax.cn/v1"
+                  (providerUnresolved ? "" : (status?.llm.configured ? status.llm.base_url : null) || "https://api.minimax.cn/v1")
                 }
                 model={
                   valueOfSetting(settingItems, "LLM_MODEL") ||
-                  (status?.llm.configured ? status.llm.model : null) || "MiniMax-M3"
+                  (providerUnresolved ? "" : (status?.llm.configured ? status.llm.model : null) || "MiniMax-M3")
                 }
                 provider={
                   valueOfSetting(settingItems, "LLM_PROVIDER") ||

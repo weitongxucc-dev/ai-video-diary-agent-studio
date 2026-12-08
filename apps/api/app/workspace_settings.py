@@ -500,6 +500,12 @@ def observed_workspace_settings(workspace_id: str, base: Settings | None = None)
     return replace(observed, workspace_llm_service_observation=(workspace_id, service))
 
 
+def cached_workspace_secrets(workspace_id: str) -> tuple[str, ...]:
+    """Known values for redaction only. Never resolve a credential from storage here."""
+    with _lock:
+        return tuple(value for field in WORKSPACE_SECRET_FIELDS if (value := _secret_cache.get((workspace_id, field))))
+
+
 def workspace_pi_config_dir(workspace_id: str, parent: Path) -> Path:
     """Pi 运行配置与会话按工作区分开，不共用一个 agent 根目录。"""
     root = parent / "workspaces" / _safe_segment(workspace_id)

@@ -480,13 +480,17 @@ class Settings:
 
     @property
     def effective_llm_api_key_status(self) -> str:
-        if not self.llm_provider and self.deepseek_api_key_status in {"unknown", "unavailable"}:
+        if self.llm_provider_needs_observation:
             return self.deepseek_api_key_status
         for field in self._llm_key_fields():
             state = getattr(self, f"{field}_observation") or ("present" if getattr(self, field) else "missing")
             if state != "missing":
                 return state
         return "missing"
+
+    @property
+    def llm_provider_needs_observation(self) -> bool:
+        return not self.llm_provider and self.deepseek_api_key_status in {"unknown", "unavailable"}
 
     @property
     def effective_llm_base_url(self) -> str:
@@ -728,8 +732,8 @@ class Settings:
             "settings": [
                 {
                     "name": "LLM_PROVIDER",
-                    "configured": True,
-                    "value": self.effective_llm_provider,
+                    "configured": not self.llm_provider_needs_observation,
+                    "value": None if self.llm_provider_needs_observation else self.effective_llm_provider,
                     "secret": False,
                 },
                 {
@@ -742,14 +746,14 @@ class Settings:
                 },
                 {
                     "name": "LLM_BASE_URL",
-                    "configured": bool(self.effective_llm_base_url),
-                    "value": self.effective_llm_base_url,
+                    "configured": bool(self.llm_base_url if self.llm_provider_needs_observation else self.effective_llm_base_url),
+                    "value": self.llm_base_url if self.llm_provider_needs_observation else self.effective_llm_base_url,
                     "secret": False,
                 },
                 {
                     "name": "LLM_MODEL",
-                    "configured": bool(self.effective_llm_model),
-                    "value": self.effective_llm_model,
+                    "configured": bool(self.llm_model if self.llm_provider_needs_observation else self.effective_llm_model),
+                    "value": self.llm_model if self.llm_provider_needs_observation else self.effective_llm_model,
                     "secret": False,
                 },
                 {

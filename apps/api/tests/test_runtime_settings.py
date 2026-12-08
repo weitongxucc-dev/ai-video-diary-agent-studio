@@ -382,6 +382,45 @@ def test_runtime_settings_endpoint_persists_and_returns_bgm_path(tmp_path, monke
     assert actual.effective_llm_api_key == "synthetic-combined-key"
 
 
+def test_blank_runtime_save_preserves_unobserved_legacy_deepseek(tmp_path, monkeypatch, workspace_secrets_tool_double):
+    from app import workspace_settings as workspace
+
+    workspace_id = "legacy-connection-save"
+    env_path = tmp_path / ".env"
+    monkeypatch.setattr(main_module, "runtime_env_path", env_path)
+    monkeypatch.setattr(env_files, "_resolve_dotenv_path", lambda: env_path)
+    monkeypatch.setattr(main_module, "current_workspace_id", lambda request: workspace_id)
+    old_key = "synthetic-old-deepseek"
+    workspace_secrets_tool_double.items[(workspace_id, workspace._service_name(workspace_id, "deepseek_api_key"))] = old_key
+    calls = []
+
+    def record(arguments, *, command_input=None):
+        calls.append(arguments[0])
+        return workspace_secrets_tool_double.run(arguments, command_input=command_input)
+
+    monkeypatch.setattr(workspace, "_run_security", record)
+    client = TestClient(main_module.app, client=("127.0.0.1", 50000))
+    before = client.get("/api/settings/runtime")
+    assert before.status_code == 200
+    fields = {item["name"]: item["value"] for item in before.json()["settings"]}
+    assert fields["LLM_PROVIDER"] is fields["LLM_BASE_URL"] is fields["LLM_MODEL"] is None
+    blank = client.post("/api/settings/runtime", json={})
+    assert blank.status_code == 200, blank.text
+    assert not workspace.workspace_config_path(workspace_id).exists()
+    assert calls == []
+    original = main_module._workspace_settings_for(workspace_id)
+    assert original.effective_llm_provider == "deepseek" and original.effective_llm_api_key == old_key
+
+    changed = client.post("/api/settings/runtime", json={
+        "llm_provider": "minimax", "llm_model": "MiniMax-M3", "llm_base_url": "https://api.minimax.cn/v1",
+        "llm_api_key": "synthetic-new-minimax",
+    })
+    assert changed.status_code == 200, changed.text
+    explicit = main_module._workspace_settings_for(workspace_id)
+    assert explicit.effective_llm_provider == "minimax" and explicit.effective_llm_api_key == "synthetic-new-minimax"
+    assert workspace.read_workspace_secret_fresh(workspace_id, "deepseek_api_key") == old_key
+
+
 def test_runtime_settings_HTTP_reports_incomplete_secret_restoration(tmp_path, monkeypatch):
     import subprocess
     from pathlib import Path

@@ -278,6 +278,7 @@ from app.runtime_settings import (
     runtime_settings_updates,
 )
 from app.workspace_settings import (
+    cached_workspace_secrets,
     observed_workspace_settings,
     workspace_settings,
 )
@@ -1984,9 +1985,7 @@ def _media_result_read_components():
         repository = production_repo
         authorizations = _task_authorizations_for_goal(repository)
         media = TaskMediaJobs(repository,
-            known_failure_secrets_for=lambda workspace_id: (
-                _workspace_settings_for(workspace_id).effective_llm_api_key,
-                settings.tencentcloud_secret_id, settings.tencentcloud_secret_key),
+            known_failure_secrets_for=_known_secrets_for_redaction,
             facts=lambda *args: _task_media_facts(*args, task_authorizations=authorizations),
             verify_identity=_verify_creation_identity,
             clip_preview=ClipPreviewExecutor(_clip_preview_use_case(repository),
@@ -3364,13 +3363,13 @@ app.include_router(build_task_assistant_history_router(
 ))
 
 
+def _known_secrets_for_redaction(workspace_id: str):
+    return (*cached_workspace_secrets(workspace_id), settings.tencentcloud_secret_id, settings.tencentcloud_secret_key)
+
+
 def _assistant_text_redactor(workspace_id: str):
     # History readers call this once per workspace, then reuse the pure closure.
-    known_secrets = (
-        _workspace_settings_for(workspace_id).effective_llm_api_key,
-        settings.tencentcloud_secret_id,
-        settings.tencentcloud_secret_key,
-    )
+    known_secrets = _known_secrets_for_redaction(workspace_id)
     def redact(value: str) -> str:
         safe = value
         for known in known_secrets:
@@ -3404,9 +3403,7 @@ def _assistant_stream_transport():
         conversations_for=lambda: conversation_repo,
         runtime_lock=_runtime_reload_lock, workers=_assistant_stream_workers,
         safe_text=_assistant_stream_safe_text,
-        known_secrets_for=lambda workspace_id: (
-            _workspace_settings_for(workspace_id).effective_llm_api_key,
-            settings.tencentcloud_secret_id, settings.tencentcloud_secret_key),
+        known_secrets_for=_known_secrets_for_redaction,
         forget_control=lambda turn_id: forget_turn_control(turn_id), logger=logger,
     )
 
@@ -6102,9 +6099,7 @@ def _build_device_components(*, repository: ProductionRepository):
     quality = _quality_inspection_use_case(repository, task_authorizations=task_authorizations, budget=budget.quality)
     cover = _cover_use_case(repository, budget=budget.cover)
     task_media = TaskMediaJobs(repository, facts=_task_media_facts,
-        known_failure_secrets_for=lambda workspace_id: (
-            _workspace_settings_for(workspace_id).effective_llm_api_key,
-            settings.tencentcloud_secret_id, settings.tencentcloud_secret_key),
+        known_failure_secrets_for=_known_secrets_for_redaction,
         verify_identity=_verify_creation_identity, on_settled=_wake_assistant_continuations,
         audio_ingress=_audio_ingress_use_case(repository),
         audio_edit=_audio_edit_use_case(repository),

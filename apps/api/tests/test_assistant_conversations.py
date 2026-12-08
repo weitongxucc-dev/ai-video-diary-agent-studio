@@ -160,6 +160,53 @@ def test_conversation_resume_selects_persistent_current_for_trusted_member(tmp_p
     assert client.get(f"/api/assistant/conversations/{old_id}", headers=headers).status_code == 404
 
 
+def test_saved_conversation_redacts_credentials_without_keychain_access(tmp_path, monkeypatch, workspace_secrets_tool_double):
+    from app import workspace_settings as workspace
+
+    repo = ConversationRepository(tmp_path / "saved-conversation.sqlite3")
+    members = LocalMemberService(tmp_path / "members.sqlite3")
+    member, token = members.join(members.create_invite_code(), "成员甲")
+    _, other_token = members.join(members.create_invite_code(), "成员乙")
+    monkeypatch.setattr(main_module, "conversation_repo", repo)
+    monkeypatch.setattr(main_module, "local_members_service", members)
+    workspace_id = "history-credential-test"
+    monkeypatch.setattr(main_module, "current_workspace_id", lambda _request: workspace_id)
+    known = "syntheticKnownOldValue"
+    formatted = "fixture-bearer-value"
+    workspace.save_workspace_secret(workspace_id, "llm_api_key", known)
+    assert workspace.read_workspace_secret(workspace_id, "llm_api_key") == known
+    attempts = []
+
+    def denied(arguments, *, command_input=None):
+        attempts.append(arguments[0])
+        return workspace_secrets_tool_double.run(arguments, command_input=command_input)
+
+    workspace_secrets_tool_double.locked = True
+    monkeypatch.setattr(workspace, "_run_security", denied)
+    conversation = repo.current_or_create(workspace_id, member.member_id, "home", "home")
+    draft = repo.save_draft(conversation["id"], workspace_id, member.member_id, "打开原对话", 0)
+    turn, _ = repo.create_turn_idempotent(conversation["id"], workspace_id, member.member_id,
+        "打开原对话", str(uuid4()), draft["draft_version"])
+    reply = f"原回复 {known}。\nAuthorization: Bearer {formatted}"
+    repo.append_event(turn["id"], {"type": "text_delta", "delta": "原回复 " + known[:10]})
+    repo.append_event(turn["id"], {"type": "text_delta", "delta": known[10:] + "。\nAuthorization: Bearer " + formatted})
+    repo.finish_turn(turn["id"], "completed", reply, {"kind": "conversation", "response": {"reply": reply}})
+
+    client = TestClient(main_module.app)
+    headers = {"X-Local-Member-Token": token}
+    path = f"/api/assistant/conversations/{conversation['id']}"
+    for response in (client.get(path, headers=headers), client.post(path + "/resume", headers=headers)):
+        assert response.status_code == 200, response.text
+        saved = response.json()["turns"][0]
+        assert "原回复" in saved["assistant_text"] and "[已隐藏凭据]" in saved["assistant_text"]
+        assert known not in response.text and formatted not in response.text
+        assert known not in "".join(event.get("delta", "") for event in saved["events"])
+        assert "Authorization: Bearer [已隐藏凭据]" in saved["result"]["response"]["reply"]
+    assert client.get(path, headers={"X-Local-Member-Token": other_token}).status_code == 404
+    assert attempts == []
+    assert repo.get_turn(turn["id"])["assistant_text"] == reply
+
+
 def test_new_video_draft_conversations_keep_input_and_reply_with_their_own_draft(tmp_path, monkeypatch):
     database = tmp_path / "assistant.sqlite3"
     repo = ConversationRepository(database)

@@ -12,6 +12,7 @@ type LlmProviderFieldsProps = {
   model: string;
   apiKeyConfigured: boolean;
   apiKeyObservation?: string | null;
+  providerUnresolved?: boolean;
 };
 
 export function LlmProviderFields({
@@ -20,11 +21,12 @@ export function LlmProviderFields({
   model: initialModel,
   apiKeyConfigured,
   apiKeyObservation,
+  providerUnresolved = false,
 }: LlmProviderFieldsProps) {
   const fallbackProvider = LLM_PROVIDER_PRESETS.some((item) => item.id === initialProvider)
     ? initialProvider
     : "custom";
-  const [provider, setProvider] = useState(fallbackProvider);
+  const [provider, setProvider] = useState(providerUnresolved ? "" : fallbackProvider);
   const [baseUrl, setBaseUrl] = useState(initialBaseUrl);
   const [model, setModel] = useState(initialModel);
   const [keyDeleteArmed, setKeyDeleteArmed] = useState(false);
@@ -35,6 +37,12 @@ export function LlmProviderFields({
   );
 
   function selectProvider(nextProvider: string) {
+    if (nextProvider === "") {
+      setProvider("");
+      setBaseUrl(initialBaseUrl);
+      setModel(initialModel);
+      return;
+    }
     const next = LLM_PROVIDER_PRESETS.find((item) => item.id === nextProvider);
     if (!next) return;
     setProvider(next.id);
@@ -42,17 +50,22 @@ export function LlmProviderFields({
     setModel(next.models[0] ?? "");
   }
 
+  const keepingProvider = providerUnresolved && provider === "";
   const keyConfigured = apiKeyConfigured && provider === initialProvider;
-  const keyStatusPending = provider === initialProvider
+  const keyStatusPending = (keepingProvider || provider === initialProvider)
     && (apiKeyObservation === "状态未知" || apiKeyObservation === "暂不可读取");
+  const providerOptions = [
+    ...(providerUnresolved ? [{ value: "", label: "保留当前服务商" }] : []),
+    ...LLM_PROVIDER_PRESETS.map(item => ({ value: item.id, label: item.label })),
+  ];
 
   return (
     <div className={`llm-settings-stack ${formStyles.surface}`}>
       <label className="settings-field wide">
           <span>服务商</span>
-        <CardSelect label="模型服务" name="llm_provider" onChange={selectProvider} value={provider} options={LLM_PROVIDER_PRESETS.map(item => ({ value:item.id, label:item.label }))} />
+        <CardSelect label="模型服务" name={keepingProvider ? undefined : "llm_provider"} onChange={selectProvider} value={provider} options={providerOptions} />
         <small className="settings-field-helper">
-          选择你已开通的服务。保存只记录连接配置，不会在这里验证或消耗额度。
+          {keepingProvider ? "更换密钥前请先选定服务商。" : "选择你已开通的服务。保存只记录连接配置，不会在这里验证或消耗额度。"}
         </small>
       </label>
 
@@ -69,6 +82,7 @@ export function LlmProviderFields({
           <input
             aria-label="模型 API Key"
             autoComplete="off"
+            disabled={keepingProvider}
             maxLength={512}
             name="llm_api_key"
             placeholder={keyConfigured || keyStatusPending ? "留空保留当前密钥" : "粘贴服务商提供的密钥"}
@@ -101,10 +115,10 @@ export function LlmProviderFields({
         <input
           aria-label="模型"
           list="llm-model-presets"
-          name="llm_model"
+          name={keepingProvider && model === initialModel ? undefined : "llm_model"}
           onChange={(event) => setModel(event.target.value)}
           placeholder="输入模型标识"
-          required
+          required={!keepingProvider}
           value={model}
         />
         <datalist id="llm-model-presets">
@@ -123,10 +137,10 @@ export function LlmProviderFields({
           <span>连接地址</span>
           <input
             aria-label="模型服务地址"
-            name="llm_base_url"
+            name={keepingProvider && baseUrl === initialBaseUrl ? undefined : "llm_base_url"}
             onChange={(event) => setBaseUrl(event.target.value)}
             placeholder="https://api.example.com/v1"
-            required
+            required={!keepingProvider}
             type="url"
             value={baseUrl}
           />

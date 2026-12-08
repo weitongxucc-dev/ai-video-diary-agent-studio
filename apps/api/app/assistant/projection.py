@@ -435,9 +435,24 @@ def public_assistant_text(value: object) -> str:
 def public_history_turn(turn: dict, safe_text) -> dict:
     """Project saved turns again so legacy raw assistant text cannot reach clients."""
     result_turn = dict(turn)
-    result_turn["assistant_text"] = public_assistant_text(turn.get("assistant_text"))
+    result_turn["assistant_text"] = safe_text(public_assistant_text(turn.get("assistant_text")))
+    if isinstance(turn.get("user_message"), str):
+        result_turn["user_message"] = safe_text(turn["user_message"])
     events = []
+    deltas: list[dict] = []
     reasoning = PublicReasoningFilter()
+
+    def flush_deltas() -> None:
+        if not deltas:
+            return
+        text = "".join(event["delta"] for event in deltas)
+        redacted = safe_text(text)
+        if redacted == text:
+            events.extend(deltas)
+        elif redacted:
+            events.append({**deltas[0], "delta": redacted})
+        deltas.clear()
+
     for event in turn.get("events", []):
         if not isinstance(event, dict):
             continue
@@ -445,8 +460,10 @@ def public_history_turn(turn: dict, safe_text) -> dict:
             delta = reasoning.feed(event["delta"])
             if delta:
                 at = public_event_at(event.get("at"))
-                events.append({"type": "text_delta", "delta": safe_text(delta), **({"at": at} if at else {})})
-        elif event.get("type") in PUBLIC_ACTIVITY_TYPES:
+                deltas.append({"type": "text_delta", "delta": delta, **({"at": at} if at else {})})
+            continue
+        flush_deltas()
+        if event.get("type") in PUBLIC_ACTIVITY_TYPES:
             projected = public_activity_event(event, safe_text)
             if projected is not None:
                 events.append(projected)
@@ -458,7 +475,8 @@ def public_history_turn(turn: dict, safe_text) -> dict:
             events.append(event)
     tail = reasoning.feed("", final=True)
     if tail:
-        events.append({"type": "text_delta", "delta": safe_text(tail)})
+        deltas.append({"type": "text_delta", "delta": tail})
+    flush_deltas()
     result_turn["events"] = events
     result = turn.get("result")
     if isinstance(result, dict):
@@ -467,10 +485,10 @@ def public_history_turn(turn: dict, safe_text) -> dict:
         if isinstance(response, dict):
             response = dict(response)
             if isinstance(response.get("reply"), str):
-                response["reply"] = PublicReasoningFilter().feed(response["reply"], final=True).strip()
+                response["reply"] = safe_text(public_assistant_text(response["reply"]))
             result["response"] = response
         if isinstance(result.get("message"), str):
-            result["message"] = PublicReasoningFilter().feed(result["message"], final=True).strip()
+            result["message"] = safe_text(public_assistant_text(result["message"]))
         result_turn["result"] = result
     return result_turn
 
