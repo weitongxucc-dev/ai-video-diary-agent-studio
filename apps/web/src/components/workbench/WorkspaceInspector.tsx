@@ -1,10 +1,10 @@
 "use client";
-import Link from "next/link";
 import { useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
 import { MediaVisibility } from "../ui/media-visibility";
 import { useMediaEscape } from "../ui/overlay";
 import { X } from "lucide-react";
 import { Button } from "../ui/button";
+import { ResourceManagementLink } from "./ResourceManagementLink";
 import styles from "../EditorShell.module.css";
 import resourceStyles from "./Workbench.module.css";
 
@@ -47,7 +47,7 @@ export function WorkspaceInspector({ title, open, onClose, children, manageHref,
   return <aside ref={node} hidden={!open} className={styles.inspectorDock} aria-label={title} onKeyDown={event => {
     if (open && event.key === "Escape" && !event.defaultPrevented && !document.fullscreenElement) { event.stopPropagation(); onClose(); }
   }}>
-    <header><h2 ref={heading} tabIndex={-1}>{title}</h2>{manageHref ? <Link className={resourceStyles.resourceLink} href={manageHref}>完整管理</Link> : null}<Button variant="ghost" size="icon" type="button" aria-label={manageHref ? "返回资源列表" : "关闭属性面板"} title={manageHref ? "返回资源列表" : "关闭属性面板"} onClick={onClose}><X size={16}/></Button></header>
+    <header><h2 ref={heading} tabIndex={-1}>{title}</h2>{manageHref ? <ResourceManagementLink className={resourceStyles.resourceLink} href={manageHref}>完整管理</ResourceManagementLink> : null}<Button variant="ghost" size="icon" type="button" aria-label={manageHref ? "返回资源列表" : "关闭属性面板"} title={manageHref ? "返回资源列表" : "关闭属性面板"} onClick={onClose}><X size={16}/></Button></header>
     <MediaVisibility visible={open}><div className={styles.inspectorBody}>{children}</div></MediaVisibility>
   </aside>;
 }

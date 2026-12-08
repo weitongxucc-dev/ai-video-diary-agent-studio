@@ -224,7 +224,7 @@ describe("source and output playback identity", () => {
     expect(ruler).toHaveAttribute("aria-valuetext", "00:00.0");
   });
 
-  it("reports fullscreen state and toggles the current composition preview", () => {
+  it("reports fullscreen state and restores focus to the composition fullscreen control", () => {
     const fullscreenProperty = Object.getOwnPropertyDescriptor(document, "fullscreenElement");
     const exitFullscreenProperty = Object.getOwnPropertyDescriptor(document, "exitFullscreen");
     let fullscreen: Element | null = null;
@@ -238,6 +238,7 @@ describe("source and output playback identity", () => {
       video.requestFullscreen = requestFullscreen;
       const enter = screen.getByRole("button", { name: "全屏预览" });
       expect(enter).toHaveAttribute("aria-pressed", "false");
+      act(() => enter.focus());
       fireEvent.click(enter);
       expect(requestFullscreen).toHaveBeenCalledOnce();
       fullscreen = video;
@@ -246,6 +247,19 @@ describe("source and output playback identity", () => {
       expect(exit).toHaveAttribute("aria-pressed", "true");
       fireEvent.click(exit);
       expect(exitFullscreen).toHaveBeenCalledOnce();
+      act(() => exit.blur());
+      expect(document.body).toHaveFocus();
+      fullscreen = null;
+      fireEvent(document, new Event("fullscreenchange"));
+      expect(screen.getByRole("button", { name: "全屏预览" })).toHaveFocus();
+
+      fullscreen = video;
+      fireEvent(document, new Event("fullscreenchange"));
+      const otherControl = screen.getByRole("button", { name: "跳到开头" });
+      act(() => otherControl.focus());
+      fullscreen = null;
+      fireEvent(document, new Event("fullscreenchange"));
+      expect(otherControl).toHaveFocus();
       view.unmount();
     } finally {
       if (fullscreenProperty) Object.defineProperty(document, "fullscreenElement", fullscreenProperty);

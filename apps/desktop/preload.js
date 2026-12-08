@@ -32,6 +32,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Help
   onOpenHelp: (callback) => ipcRenderer.on('open-help', callback),
+  openResourceManagement: (href) => ipcRenderer.invoke('open-resource-management', href),
   setCardMediaEscape: (cardId) => ipcRenderer.send('set-card-media-escape', cardId),
   onCardMediaEscape: (callback) => {
     const listener = (_event, cardId) => callback(cardId);

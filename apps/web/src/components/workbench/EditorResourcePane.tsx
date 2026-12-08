@@ -6,6 +6,7 @@ import { X } from "lucide-react";
 import { IconButton } from "../ui/icon-button";
 import { WorkspacePanelContext, useWorkspaceSearchParams } from "./context";
 import { EditorPaneMount } from "./EditorPaneMount";
+import { ResourceManagementLink } from "./ResourceManagementLink";
 import styles from "./Workbench.module.css";
 
 export function EditorResourcePane({ title, active, docked, onClose, children, leftDock, showDrawerLink = true }: {
@@ -26,7 +27,7 @@ export function EditorResourcePane({ title, active, docked, onClose, children, l
   }}>
     <header className={styles.resourceHeader} hidden={!docked && (panelMode || !showDrawerLink)}>
       <span>{title}</span>
-      {leftDock ? <Link className={styles.resourceLink} href={leftDock.manageHref} prefetch={leftDock.managePrefetch}>{leftDock.manageLabel ?? "完整管理"}</Link> : null}
+      {leftDock ? <ResourceManagementLink className={styles.resourceLink} href={leftDock.manageHref} prefetch={leftDock.managePrefetch}>{leftDock.manageLabel ?? "完整管理"}</ResourceManagementLink> : null}
       {docked ? <IconButton label="返回作品" description="关闭资源面板" onClick={onClose}><X /></IconButton> : showDrawerLink ? <Link className={styles.resourceLink} href="/library?mode=panel&resource=materials">打开资源抽屉</Link> : null}
     </header>
     {children}

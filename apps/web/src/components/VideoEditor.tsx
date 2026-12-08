@@ -231,6 +231,7 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
   }, [seekRequest, setTime, videoRef]);
   const [playing, setPlaying] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const fullscreenButton = useRef<HTMLButtonElement>(null);
   const continuePlayback = useRef(false);
   const [muted, setMuted] = useWorkspaceViewState("video.muted", false);
   const outputIdentity = JSON.stringify([taskId, versionId, montage.output_url]);
@@ -247,11 +248,23 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
     }
   }, [viewActive, montage.output_url]);
   useEffect(() => {
-    const syncFullscreen = () => setIsFullscreen(document.fullscreenElement === videoRef.current);
+    let fullscreenVideo: HTMLVideoElement | null = null;
+    const syncFullscreen = () => {
+      const element = document.fullscreenElement;
+      const video = videoRef.current;
+      const previousVideo = fullscreenVideo;
+      fullscreenVideo = video && element === video ? video : null;
+      setIsFullscreen(fullscreenVideo !== null);
+      // Native video controls can leave focus on the document or their video host when fullscreen closes.
+      if (previousVideo && !element && viewActive
+        && (document.activeElement === document.body || document.activeElement === previousVideo)) {
+        fullscreenButton.current?.focus({ preventScroll: true });
+      }
+    };
     document.addEventListener("fullscreenchange", syncFullscreen);
     syncFullscreen();
     return () => document.removeEventListener("fullscreenchange", syncFullscreen);
-  }, [videoRef]);
+  }, [videoRef, viewActive]);
   useEffect(() => {
     if (!viewActive && document.fullscreenElement === videoRef.current && document.exitFullscreen) {
       void document.exitFullscreen();
@@ -380,7 +393,7 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
     <IconButton label={storyboardOpen ? "收起镜头列表" : "展开镜头列表"} aria-expanded={storyboardOpen} onClick={() => setStoryboardOpen(open => !open)}><ListVideo /></IconButton>
     {panel.openQuickInspector ? <IconButton label="编辑镜头参数" onClick={event => panel.openQuickInspector?.(event.currentTarget)}><SlidersHorizontal /></IconButton> : null}
     {onPreview ? <CanvasControls ratio={aspectRatio} fitMode={canvasFitMode} versionId={versionId} editError={editError} busy={busy} onPreview={onPreview} onDraftChange={onDraftChange} /> : null}
-    {montage.output_url ? <IconButton className={ui.iconButton} label={isFullscreen ? "退出全屏预览" : "全屏预览"} aria-pressed={isFullscreen}
+    {montage.output_url ? <IconButton ref={fullscreenButton} className={ui.iconButton} label={isFullscreen ? "退出全屏预览" : "全屏预览"} aria-pressed={isFullscreen}
       onClick={() => { if (isFullscreen) void document.exitFullscreen?.(); else void videoRef.current?.requestFullscreen?.(); }} type="button"><Maximize size={16} /></IconButton> : null}
     {!toolbarHost ? renderAction : null}
   </div>;
