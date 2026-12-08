@@ -178,11 +178,11 @@ def build_task_edit_router(*, edit_controls_for, audio_command_preview_for, audi
         if origin is not None and origin['member_id'] != member_id:
             raise http_exception_for()(status_code=403, detail='提案不属于当前请求成员')
         digest = linked_timeline_use_case_for()().input_digest(task, proposal, origin) if proposal.operation.get('operation_type') in linked_edit_operations_for() else media_digest_for()([task.id, proposal.id, proposal.operation, proposal.target_refs, origin.get('source_facts') if origin else None])
-        return (task, member_id, proposal, digest)
+        return (task, member_id, proposal, digest, origin)
 
     @router.get('/api/creation-tasks/{task_id}/edits/{proposal_id}/result')
     def get_creation_task_edit_result(task_id: str, proposal_id: str, request: Request):
-        task, _member_id, proposal, digest = _edit_proposal_binding(task_id, proposal_id, request)
+        task, _member_id, proposal, digest, origin = _edit_proposal_binding(task_id, proposal_id, request)
         if proposal.operation.get('operation_type') in linked_edit_operations_for():
             try:
                 saved = linked_timeline_use_case_for()().read_result(linked_timeline_apply_command_for()(task, proposal, request))
@@ -208,7 +208,10 @@ def build_task_edit_router(*, edit_controls_for, audio_command_preview_for, audi
                 raise http_exception_for()(status_code=409, detail=str(exc)) from exc
             return {'proposal_id': proposal.id, 'base_version_id': proposal.operation['payload'].get('base_version_id'), 'input_digest': digest, 'status': proposal.status, 'result': metadata_edit_response_for()(outcome).model_dump(mode='json') if outcome is not None else None}
         result = original_edit_result_for()(task, proposal)
-        return {'proposal_id': proposal.id, 'base_version_id': proposal.operation.get('payload', {}).get('base_version_id'), 'input_digest': digest, 'status': proposal.status, 'result': json_for().loads(result.body) if isinstance(result, json_response_for()) else result.model_dump(mode='json') if result else None}
+        receipt = {'proposal_id': proposal.id, 'base_version_id': proposal.operation.get('payload', {}).get('base_version_id'), 'input_digest': digest, 'status': proposal.status, 'result': json_for().loads(result.body) if isinstance(result, json_response_for()) else result.model_dump(mode='json') if result else None}
+        if evidence := (origin or {}).get('knowledge_evidence'):
+            receipt['knowledge_evidence'] = evidence
+        return receipt
 
     @router.get('/api/creation-tasks/{task_id}/edits/{proposal_id}/section-candidate-confirmation')
     def get_section_candidate_confirmation(task_id: str, proposal_id: str, request_id: UUID, request: Request):
@@ -238,7 +241,7 @@ def build_task_edit_router(*, edit_controls_for, audio_command_preview_for, audi
             result = confirm_creation_task_edit_for()(task_id, proposal_id, request)
             wake_assistant_continuations_for()()
             return result
-        task, member_id, proposal, digest = _edit_proposal_binding(task_id, proposal_id, request)
+        task, member_id, proposal, digest, _origin = _edit_proposal_binding(task_id, proposal_id, request)
         require_ordinary_edit_proposal(proposal)
         if proposal.operation.get('operation_type') in linked_edit_operations_for():
             return confirm_linked_timeline_response_for()(task, proposal, request, payload, wake=True)

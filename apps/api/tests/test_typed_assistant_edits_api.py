@@ -1006,7 +1006,10 @@ def test_manual_page_overlay_adoption_rechecks_the_original_evidence(material_ed
         id="manual", workspace_id="library", content_type="file", title="ZX manual",
         body="ZX-410", file_reference="manual.pdf", authorization="user-provided",
         ownership="user-owned", source_item_id=None, version="1",
-        sections=(KnowledgeSection("第3页", "ZX-410", "仅限干燥环境"),),
+        sections=(
+            KnowledgeSection("第3页", "ZX-410", "仅限干燥环境"),
+            KnowledgeSection("第4页", "ZX-401", "近似型号，允许在潮湿环境使用"),
+        ),
     ), verified_user_id=member.member_id)
     grant = sources.grant_knowledge_item("library", "manual", workspace, user_id=member.member_id)
 
@@ -1049,10 +1052,27 @@ def test_manual_page_overlay_adoption_rechecks_the_original_evidence(material_ed
         assert page["content_digest"]
     if page_binding == "revoked":
         sources.revoke_knowledge_grant("library", "manual", grant.id, user_id=member.member_id)
+    elif page_binding == "authorized":
+        latest = sources.edit_knowledge_item(
+            "library", "manual", expected_version="1", title="ZX manual v2",
+            body="## ZX-401\n\n新版只适用于 ZX-401，允许在潮湿环境使用。",
+            verified_user_id=member.member_id,
+        )
+        ref_url = "/api/assistant/knowledge-references/manual"
+        assert latest.version == "2"
+        latest_read = state.client.get(ref_url, params={"version": "2"})
+        assert latest_read.status_code == 200, latest_read.text
+        assert "新版只适用于 ZX-401" in latest_read.json()["body"]
+        wrong_page = state.client.get(ref_url, params={"version": "1", "locator": "第4页"})
+        assert wrong_page.status_code == 200, wrong_page.text
+        assert wrong_page.json()["sections"] == [
+            {"locator": "第4页", "title": "ZX-401", "text": "近似型号，允许在潮湿环境使用"},
+        ]
 
     candidate = state.base_url + f"/edits/{result['proposal']['id']}"
     binding = state.client.get(candidate + "/result")
     assert binding.status_code == 200, binding.text
+    assert binding.json().get("knowledge_evidence", []) == ([] if page_binding == "unsealed" else [page])
     adopted = state.client.post(candidate + "/confirm", json={
         "request_id": str(uuid4()), "expected_base_version_id": payload["expected_timeline_version_id"],
         "expected_input_digest": binding.json()["input_digest"],
@@ -1067,12 +1087,29 @@ def test_manual_page_overlay_adoption_rechecks_the_original_evidence(material_ed
         assert any(layer["text"] == "仅限干燥环境" for layer in after["graphic_overlays"])
         assert after["clips"] == before["clips"]
         assert after["audio_timeline"] == before["audio_timeline"]
+        recovered = state.client.get(candidate + "/result")
+        assert recovered.status_code == 200, recovered.text
+        receipt = recovered.json()
+        assert receipt["result"]["operation"]["id"] == operations[0].id
+        assert receipt["knowledge_evidence"] == [page]
+        fixed_read = state.client.get(ref_url, params={
+            "version": page["version_or_identity"], "locator": page["locator"],
+        })
+        assert fixed_read.status_code == 200, fixed_read.text
+        assert fixed_read.json()["sections"] == [
+            {"locator": "第3页", "title": "ZX-410", "text": "仅限干燥环境"},
+        ]
     else:
         assert adopted.status_code == 409, adopted.text
         detail = adopted.json()["detail"]
         assert ("不可读取" if page_binding == "revoked" else "缺失或已变化") in detail
         assert current == payload["expected_timeline_version_id"]
         assert after == before and operations == []
+        if page_binding == "revoked":
+            denied = state.client.get("/api/assistant/knowledge-references/manual", params={
+                "version": page["version_or_identity"], "locator": page["locator"],
+            })
+            assert denied.status_code == 404, denied.text
 
 
 @pytest.mark.parametrize("phase", ["preview", "apply", "confirm"])
