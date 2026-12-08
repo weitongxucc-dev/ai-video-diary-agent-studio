@@ -524,9 +524,11 @@ def test_stream_tool_summary_uses_the_real_material_details_field():
     }, False) == "已读取 2 项素材候选。"
 
 
-def test_assistant_stream_redacts_a_known_key_split_across_deltas(monkeypatch):
-    monkeypatch.setattr(main_module, "_workspace_settings_for",
-                        lambda _workspace: SimpleNamespace(effective_llm_api_key="fixture-secret-123"))
+def test_assistant_stream_redacts_a_known_key_split_across_deltas():
+    from app import workspace_settings as workspace
+
+    workspace.save_workspace_secret("local", "llm_api_key", "fixture-secret-123")
+    assert main_module._workspace_settings_for("local").effective_llm_api_key == "fixture-secret-123"
     sanitizer = main_module._assistant_stream_transport().sanitizer("local")
     emitted = sanitizer.feed("先说结论：fixture-sec")
     emitted += sanitizer.feed("ret-123 已核实。")
@@ -543,8 +545,10 @@ def test_assistant_stream_redacts_a_known_key_split_across_deltas(monkeypatch):
 
 
 def test_assistant_stream_response_sends_safe_events_then_authoritative_result(monkeypatch,tmp_path):
-    monkeypatch.setattr(main_module, "_workspace_settings_for",
-                        lambda _workspace: SimpleNamespace(effective_llm_api_key="fixture-secret-123"))
+    from app import workspace_settings as workspace
+
+    workspace.save_workspace_secret("local", "llm_api_key", "fixture-secret-123")
+    assert workspace.cached_workspace_secrets("local") == ()
     repo=ConversationRepository(tmp_path/'stream.sqlite')
     chat=repo.current_or_create('local','member','home','home')
     draft=repo.save_draft(chat['id'],'local','member','原委托',0)
@@ -555,6 +559,7 @@ def test_assistant_stream_response_sends_safe_events_then_authoritative_result(m
     @app.get("/assistant-stream")
     def stream():
         def execute(publish):
+            assert main_module._workspace_settings_for("local").effective_llm_api_key == "fixture-secret-123"
             diagnostic=_PiStreamProjector().project(json.dumps({'type':'compaction_end','reason':'threshold',
                 'errorMessage':'PRIVATE_USER_PROMPT PRIVATE_PROFILE fixture-secret-123'}))
             publish({**diagnostic,
