@@ -147,7 +147,7 @@ describe("HomePage workspace overview", () => {
     const assistant = await screen.findByRole("region", { name: "曜核哈力斯" });
     const input = within(assistant).getByRole("textbox", { name: "制作要求" });
     await waitFor(() => expect(input).toBeEnabled());
-    expect(input).toHaveAttribute("placeholder", "想做什么，或想怎么改？");
+    expect(input).toHaveAttribute("placeholder", "描述你想做的视频，或输入 @ 引用素材…");
 
     // 概览读服务端聚合：七项都是真实数值，不是占位横线。
     fireEvent.click(await screen.findByRole("button", { name: "查看内容统计范围" }));
