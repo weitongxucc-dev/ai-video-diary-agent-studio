@@ -25,7 +25,8 @@ class CreationExecutionJobTransactions:
         self.bind_execution_budget_scope = bind_execution_budget_scope
 
     def create_creation_execution_job(self, run, *, start_payload, event_type="creation_execution_started",
-                                      write_guard=None, execution_source=None, source_preparation=None, budget_scope_actor=None):
+                                      write_guard=None, execution_source=None, source_preparation=None, budget_scope_actor=None,
+                                      bind_submission=None):
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             if write_guard is not None:
@@ -52,6 +53,8 @@ class CreationExecutionJobTransactions:
                     scope_id=policy['scope_id'], expected_revision=policy['revision'], connection=conn)
             if execution_source is not None:
                 self.bind_creation_execution_source(current,execution_source,connection=conn)
+            if bind_submission is not None:
+                bind_submission(current, conn)
             return current
 
     def bind_creation_execution_source(self, job, source, *, connection=None, write_guard=None):

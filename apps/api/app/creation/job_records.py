@@ -153,8 +153,8 @@ class JobRunRecordStore:
         return self.job_run_from_row(row) if row is not None else None
 
 
-    def list_job_runs(self, workspace_id: str, task_id: str) -> list[_JobRun]:
-        with self._connect() as conn:
+    def list_job_runs(self, workspace_id: str, task_id: str, *, connection=None) -> list[_JobRun]:
+        with (self._connect() if connection is None else nullcontext(connection)) as conn:
             self._require_creation_task(conn, workspace_id, task_id)
             rows = conn.execute(
                 """
@@ -446,8 +446,8 @@ class JobRunRecordStore:
             ).fetchall()
         return cancelled_requests
 
-    def creation_execution_wait_row(self, workspace_id: str, member_id: str, job_id: str, input_digest: str):
-        with self._connect() as conn:
+    def creation_execution_wait_row(self, workspace_id: str, member_id: str, job_id: str, input_digest: str, *, connection=None):
+        with (self._connect() if connection is None else nullcontext(connection)) as conn:
             row = conn.execute(
                 "SELECT unit_key, wait_reason, updated_at FROM device_work_requests "
                 "WHERE workspace_id=? AND member_id=? AND owner_type='creation_job' AND owner_id=? "

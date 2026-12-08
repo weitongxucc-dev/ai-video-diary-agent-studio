@@ -145,8 +145,11 @@ describe("independent profile consumers",()=>{
   const row = await screen.findByRole("button", { name: /^参考人物/ });
   expect(row).toHaveTextContent("版本 v-12345678…");
   expect(row.querySelector("small")).toHaveAttribute("title", readable.version);
-  const video = row.querySelector("video")!;
-  expect(video).toHaveAttribute("src", readable.reference_url);
+  const video = await waitFor(() => {
+    const cover = row.querySelector("video");
+    expect(cover).toHaveAttribute("src", readable.reference_url);
+    return cover!;
+  });
   fireEvent.loadedMetadata(video);
   expect(video.currentTime).toBe(0.75);
   expect((await screen.findByRole("button", { name: /^不使用的人物/ })).querySelector("img, video")).toBeNull();

@@ -89,7 +89,7 @@ export function PrepareMaterialsView({ matches, approvedAssetCount, approvedClip
     const scoped = Boolean(selectedAssetIds?.length);
     const matchedAssets = useMemo(() => (materials ?? []).filter(asset => selectedAssetIds?.length
         ? selectedAssetIds.includes(asset.id) : matchesByAsset.has(asset.id)), [materials, matchesByAsset, selectedAssetIds]);
-    return (<section className={styles.workSection}>
+    return (<section className={`${styles.workSection} ${styles.materialsSection}`}>
       <div className={styles.sectionHeading}>
         <div>
           <h2>本次任务素材</h2>
