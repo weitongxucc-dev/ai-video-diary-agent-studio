@@ -20,6 +20,7 @@ export type MaterialImportIdentity = {
 declare global {
   interface Window {
     electronAPI?: {
+      openResourceManagement?: (href: string) => Promise<boolean>;
       companionStatus?: () => Promise<CompanionStatus>;
       configureCompanion?: (input: { address: string; accessToken: string; workspaceId: string }) => Promise<CompanionStatus>;
       disableCompanion?: () => Promise<CompanionStatus>;

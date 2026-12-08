@@ -1,32 +1,7 @@
 const path = require('path');
+const { installResourceManagementWindows } = require('./resource-management-window');
 
-function createDesktopWindow({ app, BrowserWindow, ipcMain, nativeTheme, shell, preloadPath, webOrigin, isDev, onCreated, onClosed }) {
-  const isMac = process.platform === 'darwin';
-  const icon = path.join(__dirname, '../assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
-  // electron . otherwise keeps Electron's Dock icon during local development.
-  if (isMac) app.dock.setIcon(icon);
-  const window = new BrowserWindow({
-    width: 1360,
-    height: 840,
-    minWidth: 1024,
-    minHeight: 700,
-    title: '曜核AI剪辑',
-    icon,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#202024' : '#efeff1',
-    show: true,
-    ...(isMac ? {
-      titleBarStyle: 'hiddenInset',
-      trafficLightPosition: { x: 14, y: 15 },
-      vibrancy: 'sidebar',
-      visualEffectState: 'active',
-    } : {}),
-    webPreferences: {
-      preload: preloadPath,
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
-  });
-  onCreated(window);
+function bindCardMediaEscape(window, ipcMain) {
   let cardMediaEscape = null;
   const setCardMediaEscape = (event, cardId) => {
     if (event.sender === window.webContents) cardMediaEscape = typeof cardId === 'string' ? cardId : null;
@@ -41,11 +16,41 @@ function createDesktopWindow({ app, BrowserWindow, ipcMain, nativeTheme, shell, 
       window.webContents.send('card-media-escape', cardMediaEscape);
     }
   });
+  window.once('closed', () => ipcMain.removeListener('set-card-media-escape', setCardMediaEscape));
+}
 
-  window.on('closed', () => {
-    ipcMain.removeListener('set-card-media-escape', setCardMediaEscape);
-    onClosed(window);
+function createDesktopWindow({ app, BrowserWindow, ipcMain, nativeTheme, shell, preloadPath, webOrigin, isDev, onCreated, onClosed }) {
+  const isMac = process.platform === 'darwin';
+  const icon = path.join(__dirname, '../assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
+  // electron . otherwise keeps Electron's Dock icon during local development.
+  if (isMac) app.dock.setIcon(icon);
+  const backgroundColor = nativeTheme.shouldUseDarkColors ? '#202024' : '#efeff1';
+  const window = new BrowserWindow({
+    width: 1360,
+    height: 840,
+    minWidth: 1024,
+    minHeight: 700,
+    title: '曜核AI剪辑',
+    icon,
+    backgroundColor,
+    show: true,
+    ...(isMac ? {
+      titleBarStyle: 'hiddenInset',
+      trafficLightPosition: { x: 14, y: 15 },
+      vibrancy: 'sidebar',
+      visualEffectState: 'active',
+    } : {}),
+    webPreferences: {
+      preload: preloadPath,
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
   });
+  onCreated(window);
+  bindCardMediaEscape(window, ipcMain);
+  installResourceManagementWindows({ owner: window, BrowserWindow, ipcMain, shell, webOrigin,
+    preloadPath, icon, backgroundColor, bindCardMediaEscape });
+  window.on('closed', () => onClosed(window));
 
   if (isDev) {
     window.loadURL(webOrigin);
