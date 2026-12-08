@@ -2922,6 +2922,51 @@ describe("CreationTaskWorkspace", () => {
     if (outcome === "query_retry") expect(mocks.getVoiceSelection).toHaveBeenCalledTimes(2);
   });
 
+  it.each(["not_started", "failed", "running", "waiting_for_user"] as const)(
+    "only switches an already adopted voice to a chosen fixed version when narration permits it: %s", async stageStatus => {
+      const initial = workspace({ ...baseTask, stage_status: stageStatus });
+      const v1 = {
+        profile_id: "voice-1", version: "v1", person_profile_id: "", person_version: "",
+        person_authorization_id: "", person_authorization_version: "",
+        authorization_id: "voice-auth", authorization_version: "v1", language: "zh", model_id: "model",
+      } as const;
+      const v2 = { ...v1, version: "v2" };
+      initial.plan.selected_voice = v1;
+      initial.available_voices = [v1, v2].map(voice => ({
+        ...voice, person_display_name: "主讲人", runnable: true, runnable_reason: null,
+      }));
+      const adopted = { ...initial, plan: { ...initial.plan, selected_voice: v2 } };
+      mocks.getWorkspace.mockResolvedValueOnce(initial).mockResolvedValue(adopted);
+      mocks.selectVoice.mockResolvedValue({ task_id: initial.task.id, selected_voice: v2 });
+      renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+
+      const picker = screen.getByRole("combobox", { name: "用于生成配音的声音" });
+      const apply = screen.getByRole("button", { name: "更换声音" });
+      expect(screen.getByText("作品声音 · 主讲人 · v1")).toBeVisible();
+      expect(apply).toBeDisabled();
+      if (stageStatus === "running" || stageStatus === "waiting_for_user") {
+        expect(picker).toBeDisabled();
+        expect(screen.getByText(stageStatus === "running" ? "配音正在运行，暂不能更换声音。" : "配音待开始或失败时可以更换声音。")).toBeVisible();
+        expect(mocks.selectVoice).not.toHaveBeenCalled();
+        return;
+      }
+
+      const user = userEvent.setup();
+      await user.click(picker);
+      await user.click(await screen.findByRole("option", { name: "主讲人 · v2" }));
+      expect(screen.getByText("作品声音 · 主讲人 · v1")).toBeVisible();
+      expect(mocks.selectVoice).not.toHaveBeenCalled();
+      fireEvent.click(apply);
+      await waitFor(() => expect(mocks.selectVoice).toHaveBeenCalledExactlyOnceWith(initial.task.id, {
+        request_id: expect.stringMatching(/^[a-f0-9-]{36}$/),
+        voice_profile_id: "voice-1", voice_version: "v2",
+        expected_plan_updated_at: initial.plan.updated_at, expected_task_updated_at: initial.task.updated_at,
+      }));
+      expect(await screen.findByText("作品声音 · 主讲人 · v2")).toBeVisible();
+      expect(mocks.generateNarration).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     ["voice_reference_unavailable", "声音参考暂不可用，请检查来源和使用范围。"],
     ["voice_language_unavailable", "声音不支持当前方案语言。"],

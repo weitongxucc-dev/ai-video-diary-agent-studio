@@ -1,6 +1,7 @@
 "use client";
 import { WorkspaceAudio } from "../workbench/WorkspaceMedia";
 import Link from "next/link";
+import { useId } from "react";
 import { AppSelect, AppSelectOption } from "../AppSelect";
 import { Button } from "../ui/button";
 import { AlertCircle, Check, LoaderCircle, Mic, Volume2 } from "lucide-react";
@@ -16,6 +17,10 @@ const voiceUnavailableReasons: Record<string, string> = {
 };
 const voiceUnavailableReason = (reason: string | null) => reason && voiceUnavailableReasons[reason]
     || "此声音暂不可用，服务未提供可显示的具体原因。";
+export function voiceVersionKey(voice: Pick<CreationTaskVoiceOption, "profile_id" | "version">) {
+    return JSON.stringify([voice.profile_id, voice.version]);
+}
+
 type Props = {
     taskId: string;
     canReviseScript: boolean;
@@ -24,21 +29,26 @@ type Props = {
     boundVoice: CreationPlanVoiceReference | null;
     deliveryLanguage: string;
     voices: CreationTaskVoiceOption[];
-    selectedVoiceId: string | null;
+    selectedVoice: CreationTaskVoiceOption | undefined;
+    voiceSelectionBlockedReason: string | null;
     recordings: CreationTaskRecording[];
     recordingsError: string | null;
     busy: BusyAction | null;
     onRecord: () => void;
     onReviseScript: () => void;
     onAdoptRecording: (recording: CreationTaskRecording) => void;
-    onVoiceChange: (id: string) => void;
+    onVoiceChange: (versionKey: string) => void;
     onUseVoice: () => void;
 };
-export function NarrationPreparation({ taskId, canReviseScript, scriptConfirmed, scriptSectionCount, boundVoice, deliveryLanguage, voices, selectedVoiceId, recordings, recordingsError, busy, onRecord, onReviseScript, onAdoptRecording, onVoiceChange, onUseVoice }: Props) {
+export function NarrationPreparation({ taskId, canReviseScript, scriptConfirmed, scriptSectionCount, boundVoice, deliveryLanguage, voices, selectedVoice, voiceSelectionBlockedReason, recordings, recordingsError, busy, onRecord, onReviseScript, onAdoptRecording, onVoiceChange, onUseVoice }: Props) {
+    const labelId = useId();
     const unavailable = voices.filter(voice => !voice.runnable);
-    const selectedRunnable = voices.some(voice => voice.profile_id === selectedVoiceId && voice.runnable);
-    const choice = boundVoice ?? voices.find(voice => voice.profile_id === selectedVoiceId);
-    const option = voices.find(voice => voice.profile_id === choice?.profile_id && voice.version === choice.version);
+    const boundKey = boundVoice && voiceVersionKey(boundVoice);
+    const boundOption = voices.find(voice => voiceVersionKey(voice) === boundKey);
+    const alternatives = voices.filter(voice => voiceVersionKey(voice) !== boundKey);
+    const choice = selectedVoice ?? boundVoice;
+    const option = selectedVoice ?? boundOption;
+    const voiceSelectionDisabled = busy !== null || voiceSelectionBlockedReason !== null;
     const sampleLanguages = (["zh", "en"] as const).filter(language =>
         deliveryLanguage.includes(language === "zh" ? "zh-CN" : "en-US") &&
         (choice?.language === language || choice?.language === "zh-en"));
@@ -58,8 +68,26 @@ export function NarrationPreparation({ taskId, canReviseScript, scriptConfirmed,
                 <Button className="modern-primary-button" disabled={busy !== null} onClick={() => onAdoptRecording(recording)} type="button">{busy === "recording-adopt" ? <LoaderCircle className="is-spinning" size={16}/> : <Check size={16}/>}采用这段录音</Button>
                 : <p>当前文案不是单段确认稿，无法确定录音对应关系；请先整理为一个明确段落。</p>) : null}
                 </article>))}
-              {boundVoice ? <p>作品声音 · {option?.person_display_name ?? "已选声音"} · {boundVoice.version}</p>
-            : voices.length ? <div className={styles.voiceSelection}><label className={styles.field}><span>用于生成配音的声音</span><AppSelect aria-label="用于生成配音的声音" disabled={busy !== null} onValueChange={onVoiceChange} value={selectedVoiceId ?? ""}>{voices.map((voice) => <AppSelectOption key={`${voice.profile_id}:${voice.version}`} value={voice.profile_id} disabled={!voice.runnable}>{voice.person_display_name} · {voice.version}</AppSelectOption>)}</AppSelect></label><Button className="modern-primary-button" disabled={busy !== null || !selectedRunnable} onClick={onUseVoice} type="button">{busy === "voice-select" ? <LoaderCircle className="is-spinning" size={16}/> : <Check size={16}/>}采用此声音</Button></div>
+              {boundVoice ? <p>作品声音 · {boundOption?.person_display_name ?? "已选声音"} · {boundVoice.version}</p> : null}
+              {voiceSelectionBlockedReason ? <p role="status">{voiceSelectionBlockedReason}</p> : null}
+              {alternatives.length ? <div className={styles.voiceSelection}>
+                <div className={styles.field}>
+                  <span id={labelId}>用于生成配音的声音</span>
+                  <AppSelect aria-labelledby={labelId} disabled={voiceSelectionDisabled} onValueChange={onVoiceChange}
+                    value={selectedVoice ? voiceVersionKey(selectedVoice) : ""}>
+                    <AppSelectOption value="" disabled>选择声音版本</AppSelectOption>
+                    {alternatives.map(voice => <AppSelectOption key={voiceVersionKey(voice)} value={voiceVersionKey(voice)} disabled={!voice.runnable}>
+                      {voice.person_display_name} · {voice.version}
+                    </AppSelectOption>)}
+                  </AppSelect>
+                </div>
+                <Button className="modern-primary-button" disabled={voiceSelectionDisabled || !selectedVoice}
+                  onClick={onUseVoice} type="button">
+                  {busy === "voice-select" ? <LoaderCircle className="is-spinning" size={16}/> : <Check size={16}/>}
+                  {boundVoice ? "更换声音" : "采用此声音"}
+                </Button>
+              </div> : boundVoice
+                ? (!voiceSelectionBlockedReason ? <p>暂无其他可供选择的声音版本。</p> : null)
                 : <div className={styles.voiceMissing}><AlertCircle size={18}/><div><strong>还没有可用于生成配音的授权声音</strong><p>你仍可采用这次本人录音；使用声音模型时再登记获得授权的声音。</p></div><Link className="modern-primary-button" href={`/profiles?view=voices&task=${encodeURIComponent(taskId)}`}>添加声音</Link></div>}
               {choice && option?.runnable !== false && sampleLanguages.length ? <details>
                 <summary>试听样句</summary>

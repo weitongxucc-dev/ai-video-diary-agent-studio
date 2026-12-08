@@ -8,7 +8,7 @@ import { editExecutionReadinessMessage } from './creation-task/stage-labels';
 import { saveTaskVideo, saveTaskCover, saveTaskSubtitles, type SaveFeedback } from "./creation-task/output-saving";
 import { ReviewOutputView } from "./creation-task/ReviewOutputView";
 import { NarrationAuditionPicker } from "./creation-task/NarrationAuditionPicker";
-import { NarrationPreparation } from "./creation-task/NarrationPreparation";
+import { NarrationPreparation, voiceVersionKey } from "./creation-task/NarrationPreparation";
 import type { AuditionVoice } from "./creation-task/DeliveryVoiceSample";
 import { ScriptWindowStart } from "./creation-task/ScriptWindowEditor";
 import { useScriptGenerationRequest } from "./creation-task/useScriptGenerationRequest";
@@ -292,11 +292,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       if (task.id === currentTaskId.current) setVisibilityBusy(false);
     }
   }
-  const [selectedVoiceId, setSelectedVoiceId] = useWorkspaceViewState<string | null>("task.selectedVoiceId",
-    initialWorkspace.plan.selected_voice?.profile_id
-      ?? initialWorkspace.available_voices.find((voice) => voice.runnable)?.profile_id
-      ?? null,
-  );
+  const [selectedVoiceKey, setSelectedVoiceKey] = useWorkspaceViewState<string | null>(`task:${workspace.task.id}.selectedVoiceVersion`, null);
   const [pendingVoiceSelection, setPendingVoiceSelection] = useWorkspaceViewState<CreationTaskNarrationVoiceSelectionRequest | null>(`task:${workspace.task.id}.voiceSelectionRequest`, null);
   const [voiceSelectionNotFound, setVoiceSelectionNotFound] = useState<string | null>(null);
   const [replacementClipId, setReplacementClipId] = useState<string | null>(null);
@@ -518,7 +514,17 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     },
   });
   const windowScript = latestScript?.selection_status === "draft" && (!latestScript.draft_complete || latestScript.sections_total_count > 20);
-  const runnableVoices = workspace.available_voices.filter((voice) => voice.runnable);
+  const boundVoice = workspace.plan.selected_voice;
+  const boundVoiceKey = boundVoice && voiceVersionKey(boundVoice);
+  const voiceOptions = workspace.available_voices.filter(voice => voice.runnable);
+  const selectedVoice = selectedVoiceKey === null && !boundVoice
+    ? voiceOptions[0]
+    : voiceOptions.find(voice => voiceVersionKey(voice) === selectedVoiceKey && selectedVoiceKey !== boundVoiceKey);
+  const voiceSelectionBlockedReason = task.stage === "narration" && task.stage_status === "running"
+    ? "配音正在运行，暂不能更换声音。"
+    : task.stage !== "narration" || !["not_started", "failed"].includes(task.stage_status)
+      ? "配音待开始或失败时可以更换声音。"
+      : null;
   const scriptAuditionLanguage = workspace.plan.language === "zh-CN" ? "zh"
     : workspace.plan.language === "en-US" ? "en" : null;
   const scriptAuditionVoice = workspace.plan.selected_voice;
@@ -925,14 +931,13 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
 
   async function handleNarrationVoice(mode: "select" | "query" | "replay" = "select") {
     if (busy !== null) return;
-    const voice = runnableVoices.find(item => item.profile_id === selectedVoiceId);
-    if (mode === "select" && (!voice || pendingVoiceSelection)) return;
+    if (mode === "select" && (!selectedVoice || voiceSelectionBlockedReason || workspace.narration || pendingVoiceSelection)) return;
     if (mode === "select" && !workspace.plan.updated_at) {
       setError({message:"方案修订尚未读回，请重新打开当前任务后选择声音。", impact:"没有提交声音采用。", repairAction:null, code:null});
       return;
     }
     const input = mode !== "select" ? pendingVoiceSelection : {
-      request_id: crypto.randomUUID(), voice_profile_id: voice!.profile_id, voice_version: voice!.version,
+      request_id: crypto.randomUUID(), voice_profile_id: selectedVoice!.profile_id, voice_version: selectedVoice!.version,
       expected_plan_updated_at: workspace.plan.updated_at!, expected_task_updated_at: task.updated_at,
     };
     if (!input) return;
@@ -2666,8 +2671,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
           <NarrationAuditionPicker key={JSON.stringify([task.id, latestScript.id, latestScript.updated_at, scriptAudition])}
             script={latestScript} disabled={busy !== null || task.stage_status === "running"} /> : null}
         {activeView === "narration" && task.stage === "narration" && !workspace.narration ? (
-          <NarrationPreparation taskId={task.id} canReviseScript={Boolean(task.can_revise_script)} scriptConfirmed={latestScript?.selection_status === "confirmed"} scriptSectionCount={workspace.scripts.find(script => script.id === task.confirmed_script_id)?.sections_total_count ?? 0} boundVoice={workspace.plan.selected_voice} deliveryLanguage={workspace.plan.language} voices={workspace.available_voices} selectedVoiceId={selectedVoiceId} recordings={recordings} recordingsError={recordingsError} busy={busy ?? (pendingVoiceSelection ? "voice-select" : null)}
-            onRecord={() => setRecordingOpen(true)} onReviseScript={() => openView("script")} onAdoptRecording={recording => void adoptRecordedVoice(recording)} onVoiceChange={setSelectedVoiceId}
+          <NarrationPreparation taskId={task.id} canReviseScript={Boolean(task.can_revise_script)} scriptConfirmed={latestScript?.selection_status === "confirmed"} scriptSectionCount={workspace.scripts.find(script => script.id === task.confirmed_script_id)?.sections_total_count ?? 0} boundVoice={boundVoice} deliveryLanguage={workspace.plan.language} voices={workspace.available_voices} selectedVoice={selectedVoice} voiceSelectionBlockedReason={voiceSelectionBlockedReason} recordings={recordings} recordingsError={recordingsError} busy={busy ?? (pendingVoiceSelection ? "voice-select" : null)}
+            onRecord={() => setRecordingOpen(true)} onReviseScript={() => openView("script")} onAdoptRecording={recording => void adoptRecordedVoice(recording)} onVoiceChange={setSelectedVoiceKey}
             onUseVoice={() => void handleNarrationVoice()} />
         ) : null}
         {activeView === "narration" && task.stage === "narration" && task.confirmed_script_id && !workspace.narration ?
@@ -2677,6 +2682,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
               if (currentTaskId.current === task.id) setError(errorDetails(cause));
             });
           }} /> : null}
+        {activeView === "narration" && boundVoice && (task.stage !== "narration" || workspace.narration) ?
+          <p role="status">{voiceSelectionBlockedReason ?? "当前作品已有配音结果。已采用的声音随结果保留。"}</p> : null}
         {activeView === "narration" && workspace.narration ? <NarrationResultView busy={busy !== null} onGeneratePersonRender={generatePersonRender} onSelect={selectNarrationSegment} selectedSegmentId={selectedNarrationSegmentId} narration={workspace.narration} personRenders={workspace.person_renders} hasPerson={Boolean(workspace.plan.selected_person)} taskId={task.id} /> : null}
 
         {activeView === "montage" && task.stage === "montage" && !workspace.montage ? <section className={styles.workSection}><div className={styles.emptyAction}><Clapperboard size={30} /><h2>准备视频剪辑</h2><p>在上方核对文案与要求后继续制作。</p></div></section> : null}
