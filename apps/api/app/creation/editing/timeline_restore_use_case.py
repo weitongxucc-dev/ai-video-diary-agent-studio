@@ -673,20 +673,30 @@ class TimelineRestoreUseCase:
         current = current_version.snapshot.get('montage')
         if not all(isinstance(value, dict) for value in (expected, desired, current)):
             raise EditConflict('原局部操作缺少完整时间线依据')
+        snapshots = (current, expected, desired)
+        plans = [creation_task_montage_plan_from_payload(value) for value in snapshots]
+        current_plan, expected_plan, desired_plan = plans
         restored = deepcopy(current)
         derived = {'id','created_at','updated_at','status','message','output_path','subtitle_path','low_confidence_clip_count'}
         audio_adoption = original.operation_type == 'EditAudioTimeline' and original.payload.get('edit', {}).get('action') == 'add'
-        collections = {'clips','cues','graphic_overlays'} | ({'audio_timeline'} if audio_adoption else set())
-        if any(expected.get(key) != desired.get(key) for key in (expected.keys() | desired.keys()) - derived - collections):
+        collections = {'clips','cues','graphic_overlays','video_tracks'} | ({'audio_timeline'} if audio_adoption else set())
+        if expected_plan.video_tracks != desired_plan.video_tracks or any(
+            expected.get(key) != desired.get(key) for key in (expected.keys() | desired.keys()) - derived - collections
+        ):
             raise EditConflict('原操作包含全局时间线变化，需核对完整依赖后恢复')
-        affected_clips = [item['id'] for item in expected['clips'] if item != next((value for value in desired['clips'] if value['id']==item['id']), None)]
-        restored['clips'] = self.restore_objects(current['clips'], expected['clips'], desired['clips'], label='目标镜头',
+        # Use the same lane and link defaults as timeline reads, including for legacy clips.
+        current_clips, expected_clips, desired_clips = (
+            [dict(saved, video_track_id=clip.video_track_id, linked_audio_clip_ids=clip.linked_audio_clip_ids)
+                for saved, clip in zip(montage['clips'], plan.clips, strict=True)]
+            for montage, plan in zip(snapshots, plans, strict=True)
+        )
+        affected_clips = [item['id'] for item in expected_clips if item != next((value for value in desired_clips if value['id']==item['id']), None)]
+        restored['clips'] = self.restore_objects(current_clips, expected_clips, desired_clips, label='目标镜头',
             source_fields=('asset_id','segment_id','source_path','source_start_seconds','source_end_seconds','playback_rate','cue_id'))
         restored['cues'] = self.restore_objects(current['cues'], expected['cues'], desired['cues'], label='旁白对应字幕')
         restored['graphic_overlays'] = self.restore_objects(current.get('graphic_overlays',[]), expected.get('graphic_overlays',[]),
             desired.get('graphic_overlays',[]), label='图文层', allow_membership=True)
 
-        plans = [creation_task_montage_plan_from_payload(value) for value in (current, expected, desired)]
         audio_sources = None
         if audio_adoption:
             # Recheck the single original adoption for GUI and Agent callers.
@@ -704,7 +714,7 @@ class TimelineRestoreUseCase:
         sources = []
         person_sources = {}
         for clip_id in affected_clips:
-            desired_clip = next(item for item in desired['clips'] if item['id']==clip_id)
+            desired_clip = next(item for item in desired_clips if item['id']==clip_id)
             replacement = None if desired_clip.get('person_render_id') else (desired_clip['asset_id'], desired_clip['segment_id'])
             facts = self.repository.clip_sources.facts(ws, task.id, clip_ids=[clip_id], replacement=replacement,
                 user_id=command.restore_member_id, local_diagnostic=False)
@@ -723,7 +733,7 @@ class TimelineRestoreUseCase:
         controls = {'sources': sources, 'person_sources': list(person_sources.values()),
             'stage_adoption_restore': validity, 'current_version_id': current_version.id,
             'audio_sources': audio_sources}
-        return PreparedTimelineRestore(command, changed_version, target_version, plans[0],
+        return PreparedTimelineRestore(command, changed_version, target_version, current_plan,
             creation_task_montage_plan_from_payload(restored), None, None, True, operation_type, action_label,
             local_tracks=merged_tracks, local_sources=controls)
 
