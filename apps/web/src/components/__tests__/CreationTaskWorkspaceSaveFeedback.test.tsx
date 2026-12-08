@@ -383,6 +383,20 @@ afterEach(() => {
 });
 
 describe("CreationTaskWorkspace 输出页原生保存反馈", () => {
+  it("剪辑工具栏保存成片后，制作与检查收起时仍显示保存回执", async () => {
+    const saveRenderedVideo = vi.fn().mockResolvedValue({ saved: true, fileName: "成片.mp4" });
+    useElectronSave(saveRenderedVideo);
+
+    render(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={reviewWorkspace()} />);
+    const tray = within(screen.getByRole("region", { name: "制作与检查" })).getByRole("button", { name: /检查成片/ });
+    expect(tray).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(screen.getByRole("button", { name: "保存视频" }));
+
+    expect(await screen.findByText("已保存：成片.mp4")).toBeVisible();
+    expect(tray).toHaveAttribute("aria-expanded", "false");
+    expect(saveRenderedVideo).toHaveBeenCalledWith("task-1", "timeline-version-1");
+  });
+
   it("keeps an explicit output-page navigation when the saved editor view arrives with member identity", async () => {
     const positionKey = `editor-position:${JSON.stringify(["local", "task-1", "member-1"])}`;
     localStorage.setItem(positionKey, JSON.stringify({ versionId: "timeline-version-1", view: "montage", playhead: 6 }));
