@@ -138,13 +138,14 @@ export default async function ProductionPage({
     }
     const initialKnowledgePin = params.knowledge_item_id && params.knowledge_version
       ? { knowledge_item_id: params.knowledge_item_id, version: params.knowledge_version } : null;
-    const agentFirst = !initialGoal && !hasTemplatePin && !initialKnowledgePin && !replyOrigin;
+    const draftStart = params.draft_start === "1";
+    const agentFirst = draftStart && !initialGoal && !hasTemplatePin && !initialKnowledgePin && !replyOrigin;
     const draftProps = {
-      autoFocus: params.draft_start === "1" && !initialGoal,
+      autoFocus: draftStart && !initialGoal,
       initialGoal,
       initialKnowledgePin,
       draftId: params.draft_id,
-      draftStart: params.draft_start === "1",
+      draftStart,
       replyOrigin,
     };
     return (

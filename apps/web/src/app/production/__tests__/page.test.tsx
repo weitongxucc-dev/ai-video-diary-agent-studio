@@ -14,7 +14,10 @@ vi.mock("@/components/AppShell", () => ({
   AppShell: ({ children, creationTasks, inspector, workspaceStatus }: { children: React.ReactNode; creationTasks?: CreationTask[]; inspector?: React.ReactNode; workspaceStatus?: { label: string } }) => <><p data-testid="shell-task-states">{creationTasks?.map((task) => `${task.id}:${task.stage_status}`).join(",")}</p><aside data-testid="inspector">{inspector}</aside>{workspaceStatus ? <p>{workspaceStatus.label}</p> : null}<main>{children}</main></>,
 }));
 vi.mock("@/components/ScheduledTasksWorkspace", () => ({ ScheduledTasksWorkspace: () => <section aria-label="定时任务只读预览">已保存定义只读预览</section> }));
-vi.mock("@/components/CreateProductionTaskForm", () => ({ CreateProductionTaskForm: () => null }));
+vi.mock("@/components/workbench/WorkbenchCreationDraftForm", () => ({
+  WorkbenchCreationDraftForm: ({ draftId, draftStart }: { draftId: string; draftStart: boolean }) =>
+    <form aria-label="制作方案" data-draft-id={draftId} data-draft-start={draftStart} />,
+}));
 vi.mock("@/lib/api.server", () => ({
   getProductionFoundation: mocks.getProductionFoundation,
   listCreationTasks: mocks.listCreationTasks,
@@ -61,6 +64,29 @@ const foundation = {
     blockers: [],
   },
 } as unknown as ProductionFoundation;
+
+describe("ProductionPage draft entry", () => {
+  const draftId = "f8a0f32f-b30b-479c-8f76-61dbd08c2dae";
+
+  it("opens the scoped form for a saved draft addressed without its goal text", async () => {
+    mocks.getProductionFoundation.mockResolvedValue(foundation);
+    mocks.listCreationTasks.mockResolvedValue({ items: [], total_count: 0 });
+    render(await ProductionPage({ searchParams: Promise.resolve({ new: "1", draft_id: draftId }) }));
+
+    const form = screen.getByRole("form", { name: "制作方案" });
+    expect(form).toHaveAttribute("data-draft-id", draftId);
+    expect(form).toHaveAttribute("data-draft-start", "false");
+  });
+
+  it("keeps a fresh draft without inputs at the assistant-first entry", async () => {
+    mocks.getProductionFoundation.mockResolvedValue(foundation);
+    mocks.listCreationTasks.mockResolvedValue({ items: [], total_count: 0 });
+    render(await ProductionPage({ searchParams: Promise.resolve({ new: "1", draft_id: draftId, draft_start: "1" }) }));
+
+    expect(screen.getByRole("region", { name: "新建视频工作区" })).toBeInTheDocument();
+    expect(screen.queryByRole("form", { name: "制作方案" })).not.toBeInTheDocument();
+  });
+});
 
 describe("ProductionPage default CreationTask projection", () => {
   it("keeps a failed task read distinct from an empty list and unknown counts", async () => {
