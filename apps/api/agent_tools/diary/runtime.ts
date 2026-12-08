@@ -108,7 +108,7 @@ export function createDiaryTools(environment: Record<string, string | undefined>
     const resolveMaterialReference = registerWorkspaceTools(pi, {request, taskId, stage, selectedRefs, selectedProfile, selectedKnowledge,
       isTaskRead, verifyTaskVersion, getEditCapabilities, readMaterialSelection, readActionSource,
       searchCutsForInput: !taskId && !stage && readActionSource().turnId ? evidenceCuts.forCurrentInput : undefined});
-    registerReferenceRead(pi,request,selectedReferences,resolveMaterialReference);
+    const readPage = registerReferenceRead(pi,request,selectedReferences,resolveMaterialReference);
     registerVisualTemplateTools(pi,{request,readActionSource,typedRequestId});
     preferences.register(pi);
     registerMaterialCandidates(pi, {request});
@@ -124,10 +124,14 @@ export function createDiaryTools(environment: Record<string, string | undefined>
       registerObservationTools(pi, {request, taskId, verifyTaskVersion, readActionSource, typedRequestId});
       registerPreviewJobReader(pi, {request, taskId, getSignal, onPreviewJobObserved: typedEdits.onPreviewJobObserved});
       typedEdits.registerRequestReader(pi);
-      typedEdits.registerNarrationRevision(pi);
+      typedEdits.registerNarrationRevision(pi, environment.AI_VIDEO_DIARY_AGENT_REFERENCED_SHOT === '1');
       registerMediaScriptTools(pi, {request, taskId, selectedTaskVersion, readMediaScriptCapabilities,
         getMediaScriptCapabilities, getDeclaredCapabilities: () => declarations.initialMediaScriptCapabilities, isTaskRead, readActionSource, typedRequestId, hasCreationAction, hasEditControlWrite, markPreview});
-      typedEdits.registerPreview(pi);
+      const shots = selectedReferences.filter(item => item.kind === "shot");
+      const reference = shots.length === 1 && selectedReferences.length > 1
+        && selectedReferences.every(item => item.kind === "shot" || item.kind === "knowledge")
+        ? {shot:shots[0],readPage} : undefined;
+      typedEdits.registerPreview(pi, reference);
     }
     registerTopicTools(pi, {request, taskId, readActionSource, verifyTaskVersion, isTaskRead, hasPreview, markPreview});
     registerScriptTools(pi, {request, taskId, readActionSource, readCurrentTaskFacts, isTaskRead, hasPreview, markPreview, getScriptDraftUpdatedAt, setScriptDraftUpdatedAt});

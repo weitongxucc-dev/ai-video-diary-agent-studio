@@ -19,7 +19,7 @@ const usage = {
   cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0},
 };
 
-async function runHost({message, initialCreate = false}) {
+async function runHost({message, initialCreate = false, referenceIntent = null}) {
   const root = await mkdtemp(join(tmpdir(), "diary-home-evidence-"));
   const sdkRoot = join(root, "sdk");
   const dist = join(sdkRoot, "dist");
@@ -38,10 +38,11 @@ async function runHost({message, initialCreate = false}) {
 
     const usage = ${JSON.stringify(usage)};
     const initialCreate = ${JSON.stringify(initialCreate)};
+    const referenceIntent = ${JSON.stringify(referenceIntent)};
     const text = content => ({
       role: "assistant", content, api: "openai-completions",
       provider: "ai-video-diary", model: "synthetic",
-      stopReason: content[0].type === "toolCall" ? "toolUse" : "stop",
+      stopReason: content.some(item => item.type === "toolCall") ? "toolUse" : "stop",
       timestamp: Date.now(), usage,
     });
 
@@ -68,16 +69,41 @@ async function runHost({message, initialCreate = false}) {
           };
         },
       };
+      const understand = {name:"record_input_understanding", label:"记录要求", description:"Synthetic input understanding",
+        parameters:{type:"object",properties:{kind:{type:"string",enum:["candidate","query"]}},required:["kind"],additionalProperties:false},
+        execute: async (_id, args) => ({content:[{type:"text",text:args.kind}],details:{understanding:args}})};
+      const preview = {name:"preview_referenced_text_overlay", label:"预览图文", description:"Synthetic edit preview",
+        parameters:{type:"object",properties:{},additionalProperties:false},
+        execute: async () => ({content:[{type:"text",text:"preview"}],details:{kind:"edit_preview"}})};
+      const fixtureTools = [find, create, ...(referenceIntent ? [understand, preview] : [])];
       const current = await open({
         ...options,
-        tools: [...(options.tools ?? []), find.name, create.name],
-        customTools: [...(options.customTools ?? []), find, create],
+        tools: [...(options.tools ?? []), ...fixtureTools.map(tool => tool.name)],
+        customTools: [...(options.customTools ?? []), ...fixtureTools],
       });
       current.session.agent.streamFunction = (_model, context) => {
         const stream = new AssistantMessageEventStream();
         const originalUser = context.messages.find(item => item.role === "user");
         const consultation = JSON.stringify(originalUser?.content ?? "").includes("咨询");
         const index = calls.model++;
+        if (referenceIntent) {
+          const content = [{type:"text",text:index === 0 && referenceIntent === "preview" ? "先核对原片。"
+            : referenceIntent === "query" ? "手册只允许在室内使用。" : "原回复"}];
+          if (index === 0 && referenceIntent === "candidate") {
+            content.push({type:"toolCall",id:"understanding",name:understand.name,arguments:{kind:"candidate"}});
+          }
+          if (index === 0 && referenceIntent === "preview") {
+            content.push({type:"toolCall",id:"preview",name:preview.name,arguments:{}});
+          }
+          const answer = text(content);
+          queueMicrotask(() => {
+            stream.push({type:"start",partial:{...answer,content:[]}});
+            stream.push({type:"text_delta",contentIndex:0,delta:content[0].text,partial:{...answer,content:[content[0]]}});
+            stream.push({type:"done",reason:answer.stopReason,message:answer});
+            stream.end(answer);
+          });
+          return stream;
+        }
         const hasCustom = index >= 2;
         if (hasCustom) {
           const userMessages = context.messages.filter(item => item.role === "user");
@@ -139,15 +165,42 @@ async function runHost({message, initialCreate = false}) {
     tools: ["find_evidence_cuts", "create_evidence_source_task"],
     message, inputEnabled: true, controlEnabled: true, businessEnabled: false,
     continuationPolicy: {kind: "home_evidence_source_task", maxTurns: 1},
+    referencedShot: Boolean(referenceIntent),
   }) + "\n");
   const [code] = await once(child, "exit");
   await rm(root, {recursive: true, force: true});
   assert.equal(code, 0, stderr);
   return {
-    events,
+    events, stderr,
     result: events.find(event => event.type === "creation_session_result"),
   };
 }
+
+const streamedText = event => event.type === "message_update" ? event.assistantMessageEvent?.delta : undefined;
+
+test("an ordinary reference answer streams in the original model call without asking for intent again", async () => {
+  const {events, result} = await runHost({message: "这本手册讲什么？", referenceIntent: "query"});
+  assert.equal(result.answer, "手册只允许在室内使用。");
+  assert.deepEqual(events.map(streamedText).filter(Boolean), [result.answer]);
+  assert.equal(result.tool_results.length, 0);
+  assert.equal(events.filter(event => event.type === "agent_start").length, 1);
+});
+
+test("original candidate intent is retained without exposing the internal tool in conversation activity", async () => {
+  const {events, result} = await runHost({message: "请先给我一个候选", referenceIntent: "candidate"});
+  assert.equal(result.answer, "原回复");
+  assert.deepEqual(result.tool_results.map(event => event.result.details.understanding.kind), ["candidate"]);
+  assert.equal(events.some(event => event.toolName === "record_input_understanding"), false);
+  assert.equal(events.filter(event => event.type === "agent_start").length, 1);
+});
+
+test("the referenced candidate's narration streams before the preview tool row", async () => {
+  const {events, result} = await runHost({message: "用手册做一个文字候选", referenceIntent: "preview"});
+  const text = events.findIndex(event => streamedText(event) === "先核对原片。");
+  const tool = events.findIndex(event => event.type === "tool_execution_start" && event.toolName === "preview_referenced_text_overlay");
+  assert.ok(text >= 0 && tool > text);
+  assert.equal(result.tool_results.at(-1).result.details.kind, "edit_preview");
+});
 
 test("home evidence continuation uses one custom turn and preserves the original user message", async () => {
   const {events, result} = await runHost({message: "请从两个机位自主选片创建活动回顾"});

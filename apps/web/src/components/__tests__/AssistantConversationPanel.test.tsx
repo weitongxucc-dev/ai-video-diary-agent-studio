@@ -117,6 +117,40 @@ function state(overrides: Record<string, unknown> = {}) {
   } as never;
 }
 
+it("shows a completed referenced turn without claiming the promised candidate exists", () => {
+  const saved = conversation("task");
+  saved.turns = [{ ...saved.turns[0], assistant_text: "候选已生成。",
+    events: [{ type: "text_delta", delta: "候选已生成。" }],
+    result: { kind: "task_turn", edit_preview: false, reference_edit_outcome: "no_candidate" } }];
+  render(<AssistantConversationPanel state={state({ conversation: saved })} input="" onInput={vi.fn()}
+    onSend={vi.fn()} onOpenEditProposal={vi.fn()} busy={false} configured scopeLabel="当前任务" />);
+
+  expect(screen.getByText("本轮未生成可确认的修改候选。")).toBeVisible();
+  expect(screen.getByText("候选已生成。")).not.toBeVisible();
+  expect(screen.queryByRole("button", { name: "查看修改方案" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText("查看助手原回复"));
+  expect(screen.getByText("候选已生成。")).toBeVisible();
+});
+
+it("streams an ordinary reference answer and keeps it visible after completion", () => {
+  const saved = conversation("task");
+  const answer = "手册说明这款设备只可用于室内。";
+  const running = { ...saved.turns[0], status: "running" as const, assistant_text: "", result: null,
+    events: [{ type: "text_delta" as const, delta: answer }] };
+  saved.turns = [running];
+  const panel = (conversation: AssistantConversation, busy: boolean) => (
+    <AssistantConversationPanel state={state({ conversation })} input="" onInput={vi.fn()}
+      onSend={vi.fn()} busy={busy} configured scopeLabel="当前任务" />
+  );
+  const view = render(panel(saved, true));
+  expect(screen.getByText(answer)).toBeVisible();
+
+  view.rerender(panel({ ...saved, turns: [{ ...running, status: "completed", assistant_text: answer,
+    result: { kind: "task_turn", edit_preview: false } }] }, false));
+  expect(screen.getByText(answer)).toBeVisible();
+  expect(screen.queryByText("本轮未生成可确认的修改候选。")).not.toBeInTheDocument();
+});
+
 it("shows a real business continuation without fabricating a user message or empty edit action", () => {
   const saved = conversation("task");
   saved.turns = [{...saved.turns[0], user_message: "", assistant_text: "已读取实际输出。", status: "failed",

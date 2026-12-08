@@ -123,7 +123,9 @@ if (input.factMode) {
 const result = createSessionResult(input.sessionId, input.modelProvider, input.modelId,
   attempt => emit({type:"diary_model_attempt", attempt}));
 let rebindTools;
-const inputExtension = creationInputExtension({ ask, getSession: () => session, rebind: environment => rebindTools({ ...process.env, ...environment }) });
+const inputExtension = creationInputExtension({
+  ask, getSession: () => session, rebind: environment => rebindTools({ ...process.env, ...environment }),
+});
 ({ session, rebindTools } = await openCreationSession({ ...input, businessCall,
   nativeCall:input.nativeEnabled?callBusiness:undefined,instrumentRuntime:result.instrumentRuntime, extensionFactories:input.inputEnabled ? [inputExtension] : [] }));
 let authorizationRefusal = false;
@@ -136,8 +138,12 @@ function finalResult() {
 session.subscribe(event => {
   const observed = Number.isFinite(event.timestamp) ? event : {...event,timestamp:Date.now()};
   result.observe(observed);
-  emit(observed.type === 'compaction_start'
-    ? {...observed,contextUsage:session.getContextUsage()} : observed);
+  // The original turn's intent receipt is recorded by the business handler.
+  // Keep this internal tool row out of the conversation without delaying assistant text.
+  if (!(input.referencedShot === true && observed.toolName === "record_input_understanding")) {
+    emit(observed.type === 'compaction_start'
+      ? {...observed,contextUsage:session.getContextUsage()} : observed);
+  }
   const failure = observed.result?.details?.failure;
   if (!abortRequested && observed.type === "tool_execution_end" && observed.toolName === "apply_typed_edit"
       && observed.isError && failure?.error === "edit_media_authorization_rejected"

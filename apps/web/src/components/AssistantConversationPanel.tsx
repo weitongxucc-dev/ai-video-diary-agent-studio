@@ -562,7 +562,8 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
     && savedReply.slice(0, -closingReceipt.length).includes("修改已保存到可撤销的时间线版本；本次尚未重新生成视频。");
   const readingTurn = duplicateClosingReceipt && closingReceipt
     ? {...turn, assistant_text: savedReply.slice(0, -closingReceipt.length)} : turn;
-  const blocks = turnBlocks(readingTurn, continuation?.event_id);
+  const noCandidate = taskResult?.reference_edit_outcome === "no_candidate";
+  const blocks = turnBlocks(readingTurn, continuation?.event_id).filter(block => !noCandidate || block.kind !== "text");
   const tools = blocks.flatMap(block => block.kind === "tools" ? block.tools : []);
   const unknownTool = tools.find(tool => tool.failure?.submission_effect === "unknown" || tool.state === "unreturned");
   const lastTool = tools.at(-1);
@@ -573,7 +574,7 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
   const canContinue = (turn.status === "failed" || turn.status === "stopped")
     && Boolean(turn.user_message.trim()) && !waitingForOriginal && !unknownRequest && !unknownTool
     && !blocks.some(block => block.kind === "notice" && block.state === "unknown") && !savedStage && !productionRecovered && !outputRecovered;
-  const hasReplyActions = turn.status !== "running" && Boolean(turn.assistant_text.trim());
+  const hasReplyActions = !noCandidate && turn.status !== "running" && Boolean(turn.assistant_text.trim());
   const queryResult = unknownRequest || waitingForOriginal && (turn.status !== "running" || refreshPaused)
     ? <Button variant="ghost" type="button" disabled={readingResult} onClick={() => onReadResult(turn)}>{readingResult ? "正在查询…" : unknownRequest ? "先查询原请求" : "查询本轮结果"}</Button> : null;
   const continueEditing = canContinue ? <Button variant="ghost" type="button" disabled={Boolean(continueReason)}
@@ -590,6 +591,13 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
   ].filter(Boolean).join("\n");
   const receipt = <>
     {windowInputMismatch ? <p role="alert">窗口回执与本轮任务或输入不符，未更新本轮结果。</p> : null}
+    {noCandidate ? <>
+      <p role="status">本轮未生成可确认的修改候选。</p>
+      {savedReply ? <ReadingDetails reading={reading} readingKey={`${turn.id}:original-reply`}>
+        <summary>查看助手原回复</summary>
+        <div className="assistant-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{savedReply}</ReactMarkdown></div>
+      </ReadingDetails> : null}
+    </> : null}
     {resultSummary && !completedAudioReply && !(unknownRequest && recoveryToolId !== undefined) ? <TurnResult
       summary={showResultSummary ? resultSummary : null} reading={reading} readingKey={`${turn.id}:result`}
       showDetails={(otherResultNeedsAttention || readinessBlocked && !readinessAlreadyVisible) && recoveryToolId === undefined}>

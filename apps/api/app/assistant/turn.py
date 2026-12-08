@@ -18,7 +18,11 @@ from app.assistant.trace import runtime_receipt_fields
 from app.assistant.sessions import SessionLocks
 from app.assistant.runtime_context import prepare_runtime
 from app.assistant.runtime_checks import runtime_bundle
-from app.assistant.model_context import capability_envelope, enrich_prompt, bind_task_capabilities, task_message, memory_message, creation_goal_context
+from app.assistant.model_context import (
+    REFERENCED_SHOT_PROMPT, bind_task_capabilities, capability_envelope, creation_goal_context,
+    enrich_prompt, memory_message, task_message,
+)
+from app.assistant.section_revision_evidence import has_referenced_shot
 
 def run_turn(
     settings: Settings,
@@ -84,14 +88,20 @@ def run_turn(
                     "start_ms", "end_ms", "verification_status", "analysis_status")
     videos = [{key: item[key] for key in video_fields} for item in (selected_references or [])
               if item["kind"] == "turn_video"]
+    referenced_shot = (bool(task_id) and settings.effective_llm_provider == "lmstudio"
+                       and not continuation_context and has_referenced_shot(selected_references or []))
     selected_references = [item for item in (selected_references or []) if item["kind"] not in {"turn_pdf", "turn_video"}]
+    if referenced_shot:
+        tool_names += ",preview_referenced_text_overlay"
+        env["AI_VIDEO_DIARY_AGENT_REFERENCED_SHOT"] = "1"
     env["AI_VIDEO_DIARY_AGENT_SELECTED_REFERENCES"] = json.dumps(selected_references, ensure_ascii=False)
     env["AI_VIDEO_DIARY_AGENT_INPUT_ID"] = str((continuation_context or {}).get("source_input_id") or "")
     env["AI_VIDEO_DIARY_AGENT_INPUT_TURN_ID"] = str((continuation_context or {}).get("source_input_turn_id") or "")
     envelope = capability_envelope(tool_names=tool_names, task_id=task_id, stage=stage,
         selected_refs=selected_refs, material_selection=material_selection, task_version=task_version)
-    prompt = enrich_prompt(prompt, envelope, continuation_context=continuation_context, task_id=task_id,
-        knowledge_reference=knowledge_reference, profile_reference=profile_reference, selected_references=selected_references)
+    prompt = (REFERENCED_SHOT_PROMPT if referenced_shot else
+        enrich_prompt(prompt, envelope, continuation_context=continuation_context, task_id=task_id,
+            knowledge_reference=knowledge_reference, profile_reference=profile_reference, selected_references=selected_references))
     if selected_references:
         indexed_references = [
             {**item, "reference_index": index}
@@ -169,7 +179,9 @@ def run_turn(
                     control.forget(turn_id)
                     raise AssistantStopped("assistant turn stopped during task preflight")
             bind_task_capabilities(env, facts)
-            task_context = facts
+            task_context = ({key: facts[key] for key in ("task_id", "name", "current_timeline_version_id",
+                            "timeline_sequence", "selected_refs", "selected_stage") if key in facts}
+                            if referenced_shot else facts)
             model_message = task_message(facts, message, continuation_context, source_binding)
         model_message = memory_message(model_message, memory_facts)
         if creation_request is not None:
@@ -186,6 +198,7 @@ def run_turn(
             "businessEnabled": business_handler is not None,
             "nativeEnabled": native_handler is not None,
             "continuationPolicy": continuation_policy,
+            "referencedShot": referenced_shot,
         }, ensure_ascii=False) + "\n"
         result = run_process(
             cmd, message=model_message, env=env, cwd=runtime_root,

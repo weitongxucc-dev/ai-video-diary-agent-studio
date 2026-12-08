@@ -131,7 +131,7 @@ globalThis.fetch=async(url,init)=>{
  if(input.delay_ms){await new Promise(resolve=>setTimeout(resolve,input.delay_ms));if(init?.signal?.aborted)throw new Error('fixture call cancelled');}
  let value=input.workspace;
  if(path.endsWith('/assistant/edit-capabilities'))value=input.capabilities;
- if(path.startsWith('/api/assistant/profile-references/'))value=input.reference_data[path];
+ if(path.startsWith('/api/assistant/profile-references/')||path.startsWith('/api/assistant/knowledge-references/'))value=input.reference_data[path];
  if(path.includes('/candidates'))value=[];
  if(path.endsWith('/execution'))value=new URL(url).searchParams.has('job_id')?input.execution:(input.execution_before||{task_id:'task-current',job:null});
  if(path.endsWith('/execution/preview'))value={script_id:'confirmed-script',input_digest:'a'.repeat(64),requirements:{can_continue:true}};
@@ -723,6 +723,36 @@ def test_multiple_frozen_profiles_are_read_by_index_without_rebinding_ids(tmp_pa
         ("/api/assistant/profile-references/voice/voice-new","?version=v9")]
     assert actual["results"][2]["ok"] is False and len(calls) == 3
     assert actual["results"][3]["result"]["details"]["display_name"] == "声音丙"
+
+
+def test_referenced_overlay_previews_the_read_page_inside_selected_shot(tmp_path):
+    tool = 'preview_referenced_text_overlay'
+    reference = {'kind': 'knowledge', 'knowledge_item_id': 'manual', 'version': 'v1', 'label': '手册'}
+    shot = {'kind': 'shot', 'task_id': 'task-current', 'version': 'version-current', 'object_id': 'second',
+            'start_ms': 2000, 'end_ms': 4000}
+    args = {'text': '仅限干燥环境', 'start_seconds': 2, 'end_seconds': 4, 'reference_index': 1, 'locator': '第3页'}
+    result = invoke(tmp_path, references=[reference, shot], reference_data={
+        '/api/assistant/knowledge-references/manual': {'knowledge_item_id': 'manual', 'version': 'v1',
+            'sections': [{'locator': '第3页', 'text': '仅限干燥环境'}]},
+    }, steps=[{'tool': tool, 'args': args},
+              {'tool': 'read_selected_reference', 'args': {'reference_index': 1}},
+              {'tool': tool, 'args': {**args, 'locator': '第4页'}},
+              {'tool': tool, 'args': {**args, 'end_seconds': 5}},
+              {'tool': tool, 'args': args}])
+    assert [entry['ok'] for entry in result['results']] == [False, True, False, False, True]
+    post, = [call for call in result['calls'] if call['method'] == 'POST']
+    assert post['path'].endswith('/edits/exact/preview')
+    assert post['query'] == '?draft=true'
+    assert post['body']['knowledge_page'] == {'reference_index': 1, 'locator': '第3页'}
+    assert post['body']['expected_timeline_version_id'] == 'version-current'
+    assert post['body']['graphic_overlay'] == {'kind': 'text', 'text': '仅限干燥环境', 'start_seconds': 2, 'end_seconds': 4}
+    tool_result = result['results'][-1]['result']
+    events = [{'type': 'tool_execution_end', 'toolName': tool, 'result': tool_result, 'isError': False},
+              {'type': 'message_end', 'message': {'role': 'assistant', 'stopReason': 'stop', 'content': [
+                  {'type': 'text', 'text': '第3页适用，相似型号在第4页。'}]}}, {'type': 'agent_settled'}]
+    reply, receipt = project_event_fixture('\n'.join(json.dumps(event) for event in events), 'edit_preview')
+    assert receipt['proposal']['id'] == 'proposal-current'
+    assert '待确认，尚未应用修改' in reply and '相似型号在第4页' in reply
 
 
 def test_quality_tools_use_host_and_keep_original_pair_after_unknown(tmp_path):

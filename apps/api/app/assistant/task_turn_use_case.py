@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from app.assistant.failures import AssistantUnavailable
 from app.assistant.adopted_source_delivery import adopted_source_delivery_action, continue_adopted_source
 from app.assistant.inputs import latest_consumed_input
+from app.assistant.section_revision_evidence import has_referenced_shot
 from app.creation.editing.edit_scope import clip_tail_blocker
 from app.assistant.turn_control import AssistantStopped
 from app.assistant.task_turn_scope_use_case import TaskTurnSelection
@@ -24,6 +25,15 @@ from app.assistant.turn_admission_use_case import (
     ProfileSnapshot, KnowledgeSnapshot, AccessTask, RegisterControl, ReadTimelineForTask,
     ReadMaterialSnapshot, ValidateReference,
 )
+
+
+def reference_candidate_missing(events, trace_events):
+    if latest_consumed_input(events) or any(event.get('status') == 'unknown' for event in trace_events):
+        return False
+    return (any(event.get('type') == 'assistant_input_understanding' and event.get('kind') == 'candidate'
+                for event in events)
+            or any(event.get('tool_name') == 'preview_referenced_text_overlay' and event.get('type') == 'tool_end'
+                   for event in trace_events))
 
 
 @dataclass(frozen=True)
@@ -501,7 +511,11 @@ class TaskAssistantTurnUseCase:
                 **exc.runtime_receipt})
             raise TurnRejected(status_code=503, detail=str(exc)) from exc
         runtime_receipt = preview if isinstance(preview, dict) and preview.get('kind') == 'runtime_receipt' else None
-        return (yield from self.finish(task_id, payload, turn_id, reply, None if runtime_receipt else preview, trusted_stage, runtime_receipt=runtime_receipt))
+        references = (frozen_context.get('target_snapshot') or {}).get('selected_references', [])
+        referenced_shot = (has_referenced_shot(references)
+                           and (yield ReadSettings(workspace_id)).effective_llm_provider == 'lmstudio')
+        return (yield from self.finish(task_id, payload, turn_id, reply, None if runtime_receipt else preview, trusted_stage,
+            runtime_receipt=runtime_receipt, referenced_shot=referenced_shot))
 
     def authorize_replay(self, task_id, workspace_id, member_id, context):
         """Read the original references under current access, without rebinding them."""
@@ -538,7 +552,7 @@ class TaskAssistantTurnUseCase:
             # Only access to the saved asset/segment matters when reading old work.
             yield ReadMaterialSnapshot({**selection, 'expected_updated_at': None, 'expected_segment_updated_at': None})
 
-    def finish(self, task_id, payload, turn_id, reply, preview, trusted_stage, *, runtime_receipt=None):
+    def finish(self, task_id, payload, turn_id, reply, preview, trusted_stage, *, runtime_receipt=None, referenced_shot=False):
         # SDK evidence belongs to the invocation even when its business receipt
         # fails the final ownership check. Mixed business/runtime receipts carry
         # the same evidence as runtime-only replies.
@@ -552,7 +566,7 @@ class TaskAssistantTurnUseCase:
                 reply = blocker
         try:
             return (yield from self._finish(task_id, payload, turn_id, reply, preview,
-                                           trusted_stage, runtime_receipt=runtime))
+                                           trusted_stage, runtime_receipt=runtime, referenced_shot=referenced_shot))
         except (TurnRejected, MediaResultRejected, ValidationError) as exc:
             workspace_id = (yield ReadWorkspace())
             message = (yield SafeText(str(getattr(exc, 'detail', exc)), workspace_id))
@@ -564,7 +578,7 @@ class TaskAssistantTurnUseCase:
                 raise
             raise TurnRejected(getattr(exc, 'status_code', 502), message) from exc
 
-    def _finish(self, task_id, payload, turn_id, reply, preview, trusted_stage, *, runtime_receipt=None):
+    def _finish(self, task_id, payload, turn_id, reply, preview, trusted_stage, *, runtime_receipt=None, referenced_shot=False):
         workspace_id = (yield ReadWorkspace())
         reply = (yield CleanText(reply, workspace_id))
         script_draft = None
@@ -757,6 +771,12 @@ class TaskAssistantTurnUseCase:
         result = {'kind': 'task_turn', 'goal_business_actions': self.action_proofs(workspace_id, task_id, turn_id, media_job=media_job, edit_preview=edit_preview, edit_request=edit_request, execution_status=execution_status), 'edit_preview': bool(edit_preview), 'script_draft': script_draft.id if script_draft else None, 'execution_action': execution_action, 'execution_status': execution_status.get('job', {}).get('status') if isinstance(execution_status, dict) and isinstance(execution_status.get('job'), dict) else None, 'topic_candidates': bool(topic_candidates), 'timeline_action': timeline_action, 'storyboard_regeneration': (yield SerializeView(storyboard_regeneration, 'json')) if storyboard_regeneration else None, 'response': (yield SerializeView(response, 'json'))}
         if completed_local_edit is not None:
             result['completed_local_edit'] = completed_local_edit
+        rejected_preview = (isinstance(preview, dict) and preview.get('kind') == 'edit_request_status'
+                            and preview.get('phase') == 'preview' and preview.get('status') in {'rejected', 'not_submitted'})
+        if referenced_shot and (preview is None or rejected_preview):
+            saved = self._conversations_for().get_turn(turn_id) or {}
+            if reference_candidate_missing(saved.get('events', []), (runtime_receipt or {}).get('trace_events', [])):
+                result['reference_edit_outcome'] = 'no_candidate'
         result.update(runtime_receipt_fields(runtime_receipt))
         self._conversations_for().finish_turn(turn_id, 'completed', reply, result)
         if media_authorization_refused:

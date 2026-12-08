@@ -5,6 +5,7 @@ import {taskObjectBinding,taskObjectCollections} from '../task_facts.ts';
 /** Read one host-frozen reference; the model selects an index, never an ID/path. */
 export function registerReferenceRead(pi:ToolRegistrar,request:BusinessRequest,references:any[],
   resolveMaterialReference:(frozen:MaterialSelection)=>MaterialSelection) {
+  const pagesRead = new Map<number, Set<string>>();
   pi.registerTool({name:"read_selected_reference",label:"读取选中引用",
     description:"按本次宿主冻结集合的1起序号读取一项引用的真实固定版本/范围，支持素材、人物、声音、知识、任务对象与制作技能。技能返回固定定位，实际方法须用 read_creation_skill 读取并校验版本。不接受ID、路径或新版本，不授予修改或生成权限。",
     parameters:{type:"object",properties:{reference_index:{type:"integer",minimum:1,maximum:32}},required:["reference_index"],additionalProperties:false},
@@ -18,6 +19,9 @@ export function registerReferenceRead(pi:ToolRegistrar,request:BusinessRequest,r
         const query=new URLSearchParams({version:item.version});
         if(item.locator)query.set("locator",item.locator);
         data=await request(`/api/assistant/knowledge-references/${encodeURIComponent(item.knowledge_item_id)}?${query}`);
+        if (data.knowledge_item_id === item.knowledge_item_id && data.version === item.version) {
+          pagesRead.set(index, new Set((data.sections || []).map((section: any) => section.locator)));
+        }
       } else if (item.kind === "skill") {
         data={reference:item, read_tool:"read_creation_skill", arguments:{name:item.skill_name}};
       } else if (item.kind === "material") {
@@ -45,4 +49,5 @@ export function registerReferenceRead(pi:ToolRegistrar,request:BusinessRequest,r
       return {content:[{type:"text",text:JSON.stringify(data)}],details:data};
     },
   });
+  return (index: number, locator: string) => pagesRead.get(index)?.has(locator) === true;
 }
