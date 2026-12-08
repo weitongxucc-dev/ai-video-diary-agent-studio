@@ -2484,10 +2484,21 @@ class CompoundEditSelectionRequest(BaseModel):
     raw_command: str | None = Field(default=None,min_length=2,max_length=200)
 
 
+class CreationTaskEditDraftBinding(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    conversation_id: UUID
+    expected_draft_version: int = Field(ge=0)
+    expected_reference_version: int = Field(ge=0)
+    expected_timeline_version_id: str = Field(min_length=1)
+    expected_timeline_sequence: int = Field(ge=1)
+
+
 class CreationTaskEditPreviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     assistant_turn_id: UUID | None = None
+    draft_binding: CreationTaskEditDraftBinding | None = None
     raw_command: str = Field(min_length=2, max_length=500)
     context_stage: Literal[
         "topic", "script", "narration", "montage", "review", "subtitle_cover"
@@ -2500,6 +2511,8 @@ class CreationTaskEditPreviewRequest(BaseModel):
 
     @model_validator(mode="after")
     def replacement_pair(self):
+        if self.assistant_turn_id is not None and self.draft_binding is not None:
+            raise ValueError("编辑预览只能使用一个输入来源")
         if (self.replacement_asset_id is None) != (self.replacement_segment_id is None):
             raise ValueError("替换候选须同时包含素材与片段")
         return self

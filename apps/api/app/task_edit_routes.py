@@ -129,6 +129,11 @@ def build_task_edit_router(*, edit_controls_for, audio_command_preview_for, audi
             intent = production_repo_for().edit_records.get_edit_intent(workspace_id, proposal.intent_id)
         except KeyError as exc:
             raise http_exception_for()(status_code=404, detail='没有找到所选修改方案。') from exc
+        origin = intent.constraints.get('request_source') or {}
+        if origin.get('draft_binding'):
+            reader, diagnostic = content_reader_for()(request, workspace_id)
+            if diagnostic or reader != origin['member_id']:
+                raise http_exception_for()(status_code=403, detail='提案不属于当前请求成员')
         if proposal.task_id != task_id or proposal.status != 'proposed':
             raise http_exception_for()(status_code=409, detail='这份修改已处理，请查看当前任务版本。')
         if proposal.operation['payload'].get('base_version_id') != task.current_timeline_version_id:

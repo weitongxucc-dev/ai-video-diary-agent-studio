@@ -295,6 +295,18 @@ class ConversationRepository:
             ).fetchone()
         return self._conversation(row) if row else None
 
+    def get_current_task_draft(self, workspace_id: str, member_id: str, task_id: str, *, connection=None) -> dict | None:
+        with self._connect() if connection is None else nullcontext(connection) as conn:
+            row = conn.execute(
+                "SELECT c.* FROM assistant_conversation_current active "
+                "JOIN assistant_conversations c ON c.id=active.conversation_id "
+                "WHERE active.workspace_id=? AND active.member_id=? AND active.scope_kind='task' AND active.scope_id=? "
+                "AND c.workspace_id=active.workspace_id AND c.member_id=active.member_id "
+                "AND c.scope_kind=active.scope_kind AND c.scope_id=active.scope_id",
+                (workspace_id, member_id, task_id),
+            ).fetchone()
+        return self._conversation(row) if row else None
+
     def select_current(self, conversation_id: str, workspace_id: str, member_id: str) -> dict | None:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")

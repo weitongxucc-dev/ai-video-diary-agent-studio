@@ -1112,6 +1112,69 @@ def test_manual_page_overlay_adoption_rechecks_the_original_evidence(material_ed
             assert denied.status_code == 404, denied.text
 
 
+def test_exact_preview_binds_current_draft_page_and_rejects_stale_drafts(material_edit_state, monkeypatch):
+    from app.knowledge_files import KnowledgeSection
+    from app.source_repository import SourceRepository
+    from app.source_types import KnowledgeItem
+
+    state = material_edit_state
+    repo, workspace, task_id = state.production, state.workspace_id, state.task.id
+    conversations = ConversationRepository(repo.database_path)
+    conversations.initialize()
+    sources = SourceRepository(repo.database_path)
+    monkeypatch.setattr(main, "conversation_repo", conversations)
+    monkeypatch.setattr(main, "source_repository", sources)
+    monkeypatch.setattr(main, "_wake_assistant_continuations", lambda: None)
+    member = state.members.resolve_member(state.client.headers["X-Local-Member-Token"])
+    sources.create_knowledge_item_owned(KnowledgeItem(
+        id="draft-manual", workspace_id=workspace, content_type="file", title="Manual",
+        body="Dry environment", file_reference="manual.pdf", authorization="user-provided",
+        ownership="user-owned", source_item_id=None, version="1",
+        sections=(KnowledgeSection("第3页", "ZX-410", "仅限干燥环境"),),
+    ), verified_user_id=member.member_id)
+    task = repo.task_records.get_creation_task(workspace, task_id)
+    version = repo.timeline_records.get_timeline_version(workspace, task.current_timeline_version_id)
+    root = "/api/assistant/conversations"
+    chat = state.client.post(root + "/current", json={"scope_kind": "task", "scope_id": task_id})
+    assert chat.status_code == 200, chat.text
+    cid = chat.json()["id"]
+    command = '前1秒添加标题“仅限干燥环境”'
+    draft = state.client.patch(f"{root}/{cid}", json={"draft_text": command, "expected_draft_version": 0})
+    assert draft.status_code == 200, draft.text
+    selected = state.client.patch(f"{root}/{cid}/reference", json={
+        "expected_reference_version": 0,
+        "selected_reference": {"kind": "knowledge", "knowledge_item_id": "draft-manual", "version": "1",
+                               "locator": "第3页", "label": "Manual"},
+    })
+    assert selected.status_code == 200, selected.text
+    binding = {"conversation_id": cid, "expected_draft_version": draft.json()["draft_version"],
+               "expected_reference_version": selected.json()["reference_version"],
+               "expected_timeline_version_id": version.id, "expected_timeline_sequence": version.sequence}
+    payload = {"raw_command": command, "context_stage": "montage", "selected_object_refs": [f"clip:{state.clip.id}"],
+               "draft_binding": binding}
+    preview_url = state.base_url + "/edits/preview?draft=true"
+    for wrong in ({"conversation_id": str(uuid4())}, {"expected_reference_version": 0},
+                  {"expected_draft_version": 0}, {"expected_timeline_sequence": version.sequence + 1}):
+        rejected = state.client.post(preview_url, json={**payload, "draft_binding": {**binding, **wrong}})
+        assert rejected.status_code == 409, rejected.text
+    preview = state.client.post(preview_url, json=payload)
+    assert preview.status_code == 200, preview.text
+    proposal = preview.json()["proposal"]
+    candidate_url = state.base_url + f"/edits/{proposal['id']}"
+    result = state.client.get(candidate_url + "/result")
+    assert result.status_code == 200, result.text
+    evidence, = result.json()["knowledge_evidence"]
+    assert (evidence["object_id"], evidence["version_or_identity"], evidence["locator"]) == ("draft-manual", "1", "第3页")
+    assert evidence["content_digest"]
+    saved = state.client.post(candidate_url + "/confirm", json={})
+    assert saved.status_code == 200, saved.text
+    operation = saved.json()["operation"]
+    assert operation["proposal_id"] == proposal["id"] and operation["base_version_id"] == version.id
+    reread = state.client.get(candidate_url + "/result").json()
+    assert reread["knowledge_evidence"] == [evidence] and reread["result"]["operation"] == operation
+    assert repo.get_creation_task_montage_plan(workspace, task_id)["graphic_overlays"][0]["text"] == "仅限干燥环境"
+
+
 @pytest.mark.parametrize("phase", ["preview", "apply", "confirm"])
 def test_assistant_replacement_rejects_old_evidence_after_metadata_only_edit(material_edit_state, monkeypatch, phase):
     from pathlib import Path

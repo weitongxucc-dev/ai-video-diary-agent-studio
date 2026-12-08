@@ -219,6 +219,13 @@ export function previewCreationTaskEdit(taskId: string, input: {
     context_stage: string;
     selected_object_refs: string[];
     playhead_ms: number | null;
+    draft_binding?: {
+        conversation_id: string;
+        expected_draft_version: number;
+        expected_reference_version: number;
+        expected_timeline_version_id: string;
+        expected_timeline_sequence: number;
+    };
 }): Promise<CreationTaskEditPreviewResponse | TaskMediaJob> {
     return creationPlanRequest<CreationTaskEditPreviewResponse | TaskMediaJob>(`/api/creation-tasks/${encodeURIComponent(taskId)}/edits/preview?draft=true`, { method: "POST", body: JSON.stringify(input) });
 }

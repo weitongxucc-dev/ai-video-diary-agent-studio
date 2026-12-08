@@ -60,6 +60,23 @@ def clip_page_evidence(origin, actor, sources):
             for page in pages]
 
 
+def current_edit_draft_references(conversations, actor, task_id, binding, raw_command, *, connection=None):
+    from app.assistant.turn_attachments import reference_items
+
+    current = conversations.get_current_task_draft(
+        actor.workspace_id, actor.user_id or actor.member_id, task_id, connection=connection)
+    if (current is None
+            or (current['id'], current['draft_version'], current['reference_version'], current['draft_text'].strip())
+            != (binding['conversation_id'], binding['expected_draft_version'],
+                binding['expected_reference_version'], raw_command)):
+        raise ValueError('当前会话、草稿或资料引用已变化，请重新预览。')
+    return reference_items(current['selected_reference'])
+
+
+def draft_page_evidence(references, actor, sources):
+    return clip_page_evidence({'context': {'target_snapshot': {'selected_references': references}}}, actor, sources)
+
+
 def validate_edit_origin(conversations, source, actor, *, connection=None, sources=None):
     if source is None:
         return
@@ -70,6 +87,11 @@ def validate_edit_origin(conversations, source, actor, *, connection=None, sourc
     if not source.get('assistant_turn_id'):
         if source.get('source_kind')!='interactive' or source.get('input_id') or source.get('input_turn_id'):
             raise PermissionError('交互编辑来源不能缺失或冒用助手输入')
+        if binding := source.get('draft_binding'):
+            refs = current_edit_draft_references(conversations, actor, source['task_id'],
+                binding, source['raw_command'], connection=connection)
+            if draft_page_evidence(refs, actor, sources) != source['knowledge_evidence']:
+                raise ValueError('编辑候选绑定的资料页已变化，请重新预览。')
         return
     with (conversations._connect() if connection is None else nullcontext(connection)) as conn:
         row=conn.execute('SELECT status FROM assistant_conversation_turns WHERE id=?',
@@ -666,6 +688,31 @@ class ExactPreviewUseCase:
         if blocker := edit_scope_blocker(source, linked=clean.operation_type in LINKED_EDIT_OPERATIONS):
             raise EditPreviewRejected(409, {'error': 'edit_scope_conflict', 'reason': blocker, 'submission_effect': 'not_submitted'})
         return clean, source
+
+    def bind_draft_preview(self, task, command, action, identity, actor):
+        from app.assistant.references import timeline_object_refs, validate_timeline_reference
+
+        if actor is None or identity['member_id'] != (actor.user_id or actor.member_id):
+            raise EditPreviewRejected(403, '固定资料预览需要当前成员身份')
+        binding = command.draft_binding.model_dump(mode='json')
+        action = CreationTaskExactEditRequest.model_validate({
+            **action.action_values(),
+            'expected_timeline_version_id': binding['expected_timeline_version_id'],
+            'expected_timeline_sequence': binding['expected_timeline_sequence'],
+        })
+        clean, source = self._source(task, action, identity, actor, None)
+        raw = command.raw_command.strip()
+        refs = current_edit_draft_references(self.conversations, actor, task.id, binding, raw)
+        evidence = draft_page_evidence(refs, actor, self.sources)
+        if not evidence:
+            raise ValueError('当前草稿没有可用的固定资料页，请重新选择资料。')
+        timeline = self.repository.timeline_records.get_timeline_version(task.workspace_id, task.current_timeline_version_id)
+        tracks = self.repository.subtitle_records.list_subtitle_tracks(task.workspace_id, task.id, timeline_version_id=timeline.id)
+        pinned = [validate_timeline_reference(ref, task=task, timeline=timeline, subtitle_tracks=tracks)
+                  for ref in refs if 'task_id' in ref]
+        if pinned and timeline_object_refs(pinned, task.id, tracks) != command.selected_object_refs:
+            raise ValueError('当前草稿的镜头或轨道引用已变化，请重新预览。')
+        return clean, {**source, 'draft_binding': binding, 'raw_command': raw, 'knowledge_evidence': evidence}
 
     def _record(self, task, event_id, result):
         self.record_request_result(task, event_id, status_code=result.status_code, response=result.value)
