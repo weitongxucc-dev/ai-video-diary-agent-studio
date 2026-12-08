@@ -1778,13 +1778,17 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       && (receipt.result_status_code === 409 || receipt.result_status_code === 422)
       && detail && typeof detail === "object" && "error" in detail && detail.error === "first_subtitle_rejected"
       && "submission_effect" in detail && detail.submission_effect === "not_submitted";
+    const subtitleCueRejected = pending.input.operation_type === "UpdateSubtitleCue"
+      && receipt.result_status_code === 422
+      && detail && typeof detail === "object" && "error" in detail && detail.error === "subtitle_cue_rejected"
+      && "submission_effect" in detail && detail.submission_effect === "not_submitted";
     const playheadRejected = (pending.input.operation_type === "InsertClipAtPlayhead" || pending.input.operation_type === "OverwriteClipAtPlayhead")
       && detail && typeof detail === "object" && "error" in detail && detail.error === "playhead_edit_rejected"
       && "submission_effect" in detail && detail.submission_effect === "not_applied";
     const trackRejected = pending.input.operation_type === "EditVideoTrack" && detail && typeof detail === "object"
       && "error" in detail && detail.error === "video_track_edit_rejected"
       && "submission_effect" in detail && detail.submission_effect === "not_applied";
-    if ((firstSubtitleRejected || playheadRejected || trackRejected) && detail && typeof detail === "object"
+    if ((firstSubtitleRejected || subtitleCueRejected || playheadRejected || trackRejected) && detail && typeof detail === "object"
       && "reason" in detail && typeof detail.reason === "string") {
       if (firstSubtitleRejected) {
         await refresh(true, () => owns());

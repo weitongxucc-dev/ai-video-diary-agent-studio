@@ -6,6 +6,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { CreationTaskWorkspace as ActualCreationTaskWorkspace, FinalVideoQualityCheck, PreviewVideo } from "../CreationTaskWorkspace";
 import type { CreationExecutionPreview, CreationExecutionStatus, CreationTask, CreationTaskTopicsResponse, CreationTaskWorkspace as WorkspaceState } from "@/lib/types";
 import { CreationPlanApiError, getCreationTaskScriptGenerationRequest, stopAssistantConversationTurn, confirmCreationTaskTopic, generateCreationTaskTopics, generateCreationTaskScript, setCreationTaskVisibility, getCreationTaskGraphicSources, getAssistantConversation } from "@/lib/api";
+import { ApiRequestError } from "@/lib/api/transport";
 import { AssistantConversationProvider } from "../AssistantConversationProvider";
 import { referenceAssistantMaterial } from "@/lib/assistant-reference";
 import { WorkspacePageContext, type WorkspacePageSlot } from "../workbench/context";
@@ -3589,6 +3590,34 @@ describe("CreationTaskWorkspace", () => {
     reopened.unmount();
   });
 
+  it("allows correction after a recorded subtitle validation rejection", async () => {
+    const initial = subtitleCoverWorkspace();
+    const detail = { error: "subtitle_cue_rejected", reason: "字幕区间必须位于成片内", submission_effect: "not_submitted" };
+    mocks.exactEdit.mockRejectedValueOnce(new CreationPlanApiError(422, null, detail.reason));
+    mocks.readEditRequest.mockImplementationOnce(async (taskId: string, requestId: string) => ({
+      task_id: taskId, request_id: requestId, phase: "apply", input_digest: "fixture", status: "recorded",
+      submitted_input: mocks.exactEdit.mock.calls[0][1], result_status_code: 422, result: { detail },
+    }));
+    renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+    const text = screen.getByLabelText("字幕 1 文本");
+    const end = screen.getByLabelText("字幕 1 结束时间");
+    const draft = "保留草稿\n继续修改";
+    fireEvent.change(text, { target: { value: draft } });
+    fireEvent.change(end, { target: { value: "99" } });
+    await clickAndSettle(screen.getByRole("button", { name: "保存字幕草稿" }));
+    expect(screen.getAllByText(detail.reason).length).toBeGreaterThan(0);
+    expect(text).toHaveValue(draft);
+    expect(end).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "查询原保存结果" })).not.toBeInTheDocument();
+    const original = mocks.exactEdit.mock.calls[0][1];
+    fireEvent.change(end, { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存字幕草稿" }));
+    await waitFor(() => expect(mocks.exactEdit).toHaveBeenCalledTimes(2));
+    expect(mocks.exactEdit.mock.calls[1][1]).toMatchObject({ text: draft, end_seconds: 2,
+      expected_timeline_version_id: original.expected_timeline_version_id });
+    expect(mocks.exactEdit.mock.calls[1][1].request_id).not.toBe(original.request_id);
+  });
+
   it("keeps a recorded subtitle conflict on its original CAS without resubmitting", async () => {
     const initial = subtitleCoverWorkspace();
     mocks.exactEdit.mockRejectedValue(new CreationPlanApiError(409,null,"version conflict"));
@@ -5182,14 +5211,17 @@ describe("CreationTaskWorkspace", () => {
       created_at: "2026-08-30T00:00:00Z",
       updated_at: "2026-08-30T00:00:00Z",
     });
+    const serviceMessage = "素材目录暂时无法读取，请重试。";
     mocks.getProductionMaterials
-      .mockRejectedValueOnce(new Error("临时读取失败"))
+      .mockRejectedValueOnce(new ApiRequestError(503, JSON.stringify({ detail: serviceMessage })))
       .mockResolvedValueOnce({ assets: Array.from({ length: 100 }, (_, index) => asset(`other-${index}`)), total_count: 101, limit: 100, offset: 0, has_more: true })
       .mockResolvedValueOnce({ assets: [asset("asset-1")], total_count: 101, limit: 100, offset: 100, has_more: false });
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={workspace(baseTask)} />);
     fireEvent.click(getWorkspaceViewControl("资料准备：已完成"));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("素材列表读取失败：临时读取失败");
+    const error = await screen.findByRole("alert");
+    expect(error).toHaveTextContent(`素材列表读取失败。${serviceMessage}`);
+    expect(error).not.toHaveTextContent(/detail|[{}]/);
     expect(screen.getByText(/方案已记录 1 个检索候选/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "重试读取素材" }));
     await waitFor(() => expect(mocks.getProductionMaterials).toHaveBeenLastCalledWith({ limit: 100, offset: 0 }));

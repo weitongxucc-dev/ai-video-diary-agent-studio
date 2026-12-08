@@ -398,8 +398,9 @@ class SubtitleEditUseCase:
                 cues=[candidate if item.id == cue.id else item for item in track.cues])], montage.duration_seconds)
             changed_tracks = synchronize_linked_subtitle_cue(tracks, track, candidate_track, cue.id, montage.duration_seconds,
                                             invalidate_all_english_on_text_change=True)
-        except ValueError:
-            raise
+        except ValueError as exc:
+            raise EditPreviewRejected(422, {'error': 'subtitle_cue_rejected',
+                'reason': str(exc), 'submission_effect': 'not_submitted'}) from exc
         changed = (
             start != cue.start_seconds or end != cue.end_seconds
             or
