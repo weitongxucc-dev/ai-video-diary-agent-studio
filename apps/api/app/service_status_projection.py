@@ -56,9 +56,9 @@ def project_service_status(
     if state == LLM_SERVICE_MISSING:
         detail = "服务地址、模型或 API Key 没有填全，现在走不了外部文字模型。"
     elif state == LLM_SERVICE_UNVERIFIED:
-        detail = "已填写连接所需的设置。发起一次对话或写稿后，这里会显示实际调用结果。"
+        detail = "已填写连接所需的设置，但还没有真的连过一次服务。发起一次对话或写稿后，这里会显示实际调用结果。"
     elif state == LLM_SERVICE_AVAILABLE:
-        detail = "上一次真实调用使用当前设置成功返回了回复。"
+        detail = "上一次真实调用成功返回了回复，使用的是当前连接设置。"
     elif anonymous_local and verification.get("cause") == "key_rejected":
         detail = "本机模型服务拒绝了免密连接。请检查服务的认证设置，需要时在曜核中填写该服务的 API Key。"
     else:
