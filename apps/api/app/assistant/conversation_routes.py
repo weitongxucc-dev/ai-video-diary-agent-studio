@@ -125,7 +125,10 @@ class ConversationHTTPAdapter:
                 for item in turn['events']:
                     if item.get('type') != 'assistant_input' or item['status'] not in {'consumed', 'completed', 'interrupted'}:
                         continue
-                    refs = skill_references(item['request_context'])
+                    context = item.get('request_context')
+                    if context is None:
+                        continue
+                    refs = skill_references(context)
                     if refs:
                         skills.setdefault(item.get('delivery_turn_id') or turn['id'], []).extend(
                             (item['input_id'], ref) for ref in refs)
