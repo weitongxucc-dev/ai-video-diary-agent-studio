@@ -6,8 +6,10 @@ import {tmpdir} from "node:os";
 import {dirname, join} from "node:path";
 import {execFileSync, spawn} from "node:child_process";
 import {once} from "node:events";
+import {createServer} from "node:http";
 import {pathToFileURL, fileURLToPath} from "node:url";
 import {openCreationSession} from "../session.mjs";
+import {modelAttempts} from "../model-attempts.mjs";
 import {createToolCallScope} from "../../agent_tools/diary/registration.ts";
 import {createBusinessRequest, BusinessResultUnknown, needsEditDirection} from "../../agent_tools/diary/transport.ts";
 import {registerPreviewJobReader} from "../../agent_tools/diary/preview-job-reader.ts";
@@ -119,6 +121,43 @@ test('Pi sends no Authorization header for anonymous loopback and keeps a config
     }
   }
   assert.deepEqual(requests, [null, null, 'Bearer synthetic-unused']);
+});
+
+test('anonymous Pi requests stop at a loopback server redirect', async t => {
+  const options = await fixture();
+  const flag = 'AI_VIDEO_DIARY_LLM_ANONYMOUS_LOCAL';
+  const original = process.env[flag];
+  process.env[flag] = '1';
+  t.after(async () => {
+    if (original === undefined) delete process.env[flag];
+    else process.env[flag] = original;
+    await rm(options.cwd, {recursive:true, force:true});
+  });
+  async function listen(handler) {
+    const server = createServer(handler);
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(() => server.close());
+    return `http://127.0.0.1:${server.address().port}`;
+  }
+  let firstCalls = 0;
+  let redirectedCalls = 0;
+  const other = await listen((_request, response) => { redirectedCalls++; response.writeHead(401).end(); });
+  const first = await listen((_request, response) => { firstCalls++; response.writeHead(307, {location:`${other}/receive`}).end(); });
+  await writeFile(join(options.cwd, 'models.json'), JSON.stringify({providers:{'ai-video-diary':{
+    baseUrl:`${first}/v1`, api:'openai-completions', apiKey:'synthetic-unused', models:[{id:'synthetic'}],
+  }}}));
+  const attempts = modelAttempts('redirect-check', 'lmstudio');
+  const current = await openCreationSession({...options, modelProvider:'lmstudio', tools:[], instrumentRuntime:attempts.instrument});
+  try {
+    await current.session.prompt('只检查本机连接。', {source:'rpc'});
+    assert.equal(current.session.messages.at(-1).stopReason, 'error');
+    assert.equal(attempts.rows.length, 1);
+    assert.equal(firstCalls, 1);
+    assert.equal(redirectedCalls, 0);
+  } finally {
+    current.session.dispose();
+  }
 });
 
 test('a long-window model uses actual Pi threshold compaction before its full window',async()=>{
