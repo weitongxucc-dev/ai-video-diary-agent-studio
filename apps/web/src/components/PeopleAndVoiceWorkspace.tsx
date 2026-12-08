@@ -300,7 +300,27 @@ export function PeopleAndVoiceWorkspace({ initialView = "people", embedded = fal
       {!inResourcePane ? <details className={styles.usageHelp}><summary>使用说明</summary><p className={styles.optionalSetup}>{view === "voices" ? "自己的声音可稍后设置；原声素材剪辑不需要先创建声音档案。" : "人物形象可稍后添加；不出镜的视频不需要人物档案。添加参考后仍需实际预览验证生成能力。"}</p></details> : null}
 
       {loading ? <p role="status">正在读取档案…</p> : null}
-      <div className={styles.workspace}><aside className={styles.objectRail}>{visibleProfiles.map(item => <button key={item.id} type="button" data-open-details={inResourcePane || undefined} aria-pressed={selected?.id===item.id} onClick={() => { ++editorGeneration.current;setError(null);if (view === "voices") setVoice(item as VoiceProfile); else setPerson(item as PersonProfile);setShowCreate(false);setShowDetail(true); }}><span className={styles.objectIcon}>{view === "voices" ? <AudioLines size={16}/> : <UserRound size={16}/>}</span><span className={styles.objectInfo}><strong title={item.display_name}>{item.display_name || "未命名档案"}</strong><small>{item.runnable ? "参考已保存" : "参考需要处理"}</small></span></button>)}</aside></div>
+      <div className={styles.workspace}><aside className={styles.objectRail}>
+        {visibleProfiles.map(item => <button key={item.id} type="button" data-open-details={inResourcePane || undefined}
+          aria-pressed={selected?.id === item.id} onClick={() => {
+            ++editorGeneration.current;
+            setError(null);
+            if (view === "voices") setVoice(item as VoiceProfile);
+            else setPerson(item as PersonProfile);
+            setShowCreate(false);
+            setShowDetail(true);
+          }}>
+          {view === "voices" ? <span className={styles.objectIcon}><AudioLines size={16}/></span>
+            : <PersonReferenceCover key={item.version} profile={item as PersonProfile} />}
+          <span className={styles.objectInfo}>
+            <strong title={item.display_name}>{item.display_name || "未命名档案"}</strong>
+            <small title={view === "voices" ? undefined : item.version}>
+              {view !== "voices" ? `版本 ${item.version.length > 12 ? item.version.slice(0, 10) + "…" : item.version} · ` : ""}
+              {item.runnable ? "参考已保存" : "参考需要处理"}
+            </small>
+          </span>
+        </button>)}
+      </aside></div>
       {!loading && !error && profiles.length === 0 ? <Empty title="还没有档案" text={inResourcePane ? "可在完整管理中登记人物或声音。" : "登记有效参考即可保存，人物关联与模型不是登记前提。"}/> : null}
       {!loading && nameQuery && profiles.length > 0 && visibleProfiles.length === 0 ? <p>没有匹配的档案，请换个名称或清空搜索。</p> : null}
       {!inResourcePane ? detail && selected
@@ -315,6 +335,35 @@ export function PeopleAndVoiceWorkspace({ initialView = "people", embedded = fal
     inspectorOpenKey={inResourcePane && showDetail && selected ? `${view}:${selected.id}:${selected.version}:${editorTicket}` : undefined}
     onResourceInspectorClose={inResourcePane ? closeDetail : undefined}
   >{body}</AppShell>;
+}
+
+function PersonReferenceCover({ profile }: { profile: PersonProfile }) {
+  const container = useRef<HTMLSpanElement>(null);
+  const [visible, setVisible] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const src = profile.reference_url;
+  const isImage = /\.(avif|gif|heic|jpe?g|png|webp)$/i.test(profile.body_reference_name ?? "");
+  useEffect(() => {
+    const node = container.current;
+    if (!src || !node || isImage) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      setVisible(entry.isIntersecting);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [src, isImage]);
+  return <span ref={container} className={styles.personCover} aria-hidden="true">
+    <UserRound size={16} />
+    {src && !failed && (isImage
+      ? <img src={src} alt="" loading="lazy" onError={() => setFailed(true)} />
+      : visible ? <WorkspaceVideo aria-hidden="true" src={src} preload="metadata" muted playsInline
+          onLoadedMetadata={event => { event.currentTarget.currentTime = profile.reference?.start_seconds ?? 0; }}
+          onError={() => setFailed(true)} /> : null)}
+  </span>;
 }
 
 function ReferencePlayback({object,voice}:{object:PersonProfile|VoiceProfile;voice:boolean}) {

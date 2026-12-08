@@ -472,7 +472,23 @@ export function CreateProductionTaskForm({
         <p className="creation-plan-form__ratio">画幅：{aspectRatio}（{template ? "继承所选模板" : "当前本地服务支持的画幅"}）</p>
         {profilesError ? <p role="alert">{profilesError}</p> : null}
         <label>声音固定版本<AppSelect aria-label="任务声音" disabled={isPending} value={voicePin ? `${voicePin.profile_id}:${voicePin.version}` : ""} onValueChange={newValue =>{voiceSelectionEdited.current=true;const selected=voices.find(item=>`${item.id}:${item.version}`===newValue);setVoicePin(selected ? {profile_id:selected.id,version:selected.version}:undefined);invalidatePreview();}}><AppSelectOption value="">使用已保存默认版本</AppSelectOption>{voicePin && !voices.some(v=>v.id===voicePin.profile_id && v.version===voicePin.version) ? <AppSelectOption value={`${voicePin.profile_id}:${voicePin.version}`} title={voicePin.version}>声音固定版本未返回</AppSelectOption> : null}{voices.map(item=><AppSelectOption key={item.id} value={`${item.id}:${item.version}`} title={item.version}>{profileOptionLabel(item)}</AppSelectOption>)}</AppSelect></label>
-        <label>人物固定版本<AppSelect aria-label="任务人物" disabled={isPending || presenterShare===0} value={personPin ? `${personPin.profile_id}:${personPin.version}` : ""} onValueChange={newValue =>{const selected=people.find(item=>`${item.id}:${item.version}`===newValue);setPersonPin(selected ? {profile_id:selected.id,version:selected.version}:undefined);invalidatePreview();}}><AppSelectOption value="">选择独立人物</AppSelectOption>{personPin && !people.some(p=>p.id===personPin.profile_id && p.version===personPin.version) ? <AppSelectOption value={`${personPin.profile_id}:${personPin.version}`} title={personPin.version}>人物固定版本未返回</AppSelectOption> : null}{people.map(item=><AppSelectOption key={item.id} value={`${item.id}:${item.version}`} title={item.version}>{profileOptionLabel(item)}</AppSelectOption>)}</AppSelect></label>
+        <label>人物固定版本<AppSelect aria-label="任务人物" disabled={isPending || presenterShare===0}
+          value={personPin ? `${personPin.profile_id}:${personPin.version}` : ""}
+          onValueChange={newValue => {
+            const selected = people.find(item => `${item.id}:${item.version}` === newValue);
+            if (newValue && (!selected || selected.runnable === false)) return;
+            setPersonPin(selected ? { profile_id: selected.id, version: selected.version } : undefined);
+            invalidatePreview();
+          }}>
+          <AppSelectOption value="">选择独立人物</AppSelectOption>
+          {personPin && !people.some(p => p.id === personPin.profile_id && p.version === personPin.version) ?
+            <AppSelectOption value={`${personPin.profile_id}:${personPin.version}`} title={personPin.version} disabled>人物固定版本未返回</AppSelectOption> : null}
+          {people.map(item => <AppSelectOption key={item.id} value={`${item.id}:${item.version}`} title={item.version} disabled={item.runnable === false}>
+            {profileOptionLabel(item)}{item.runnable === false ? " · 不可用于任务" : ""}
+          </AppSelectOption>)}
+        </AppSelect></label>
+        {personPin && people.some(p => p.id === personPin.profile_id && p.version === personPin.version && p.runnable === false) ?
+          <p>草稿中的人物版本当前不可用于任务。请重选人物或清除当前选择。</p> : null}
         <PresenterShareSlider disabled={isPending} onChange={(value) => { setPresenterShare(value); invalidatePreview(); }} value={presenterShare} />
         <LipSyncQualitySelect disabled={isPending || presenterShare === 0} onChange={(value) => { setLipsyncQuality(value); invalidatePreview(); }} value={lipsyncQuality} />
         {presenterShare === 0 ? <p>露脸占比为 0%，本次无需人物口型，口型档位暂不可调整。</p> : null}

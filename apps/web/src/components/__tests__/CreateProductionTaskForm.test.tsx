@@ -433,6 +433,27 @@ it("inherits landscape ratio through the form and preflight, then replaces it wh
 });
 
 describe("fixed independent task profile pins",()=>{
+ it("disables restricted people while preserving a permitted fixed version for preflight", async () => {
+  profileMocks.listPersonProfiles.mockResolvedValue({ items: [
+    { id: "person-reference", version: "r1", display_name: "仅供参考的档案", runnable: false },
+    { id: "person-available", version: "p1", display_name: "可用档案", runnable: true },
+  ] });
+  mocks.previewCreationPlan.mockResolvedValue(preview());
+  renderForm();
+  const select = screen.getByLabelText("任务人物");
+  await inspectSelectOptions(select, async () => {
+    const restricted = await screen.findByRole("option", { name: "仅供参考的档案 · 不可用于任务" });
+    expect(restricted).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(restricted);
+  });
+  expect(select).toHaveAttribute("data-selected-value", "");
+  await chooseSelectValue(select, "person-available:p1");
+  fireEvent.submit(screen.getByRole("button", { name: "检查可用内容" }).closest("form")!);
+  await waitFor(() => expect(mocks.previewCreationPlan).toHaveBeenCalledWith(expect.objectContaining({
+    selected_person: { profile_id: "person-available", version: "p1" },
+  })));
+ });
+
  it("uses names for opaque versions while retaining exact values and version titles",async()=>{
   const voiceVersion = "v-11111111-1111-4111-8111-111111111111";
   const personVersion = "v-22222222-2222-4222-8222-222222222222";

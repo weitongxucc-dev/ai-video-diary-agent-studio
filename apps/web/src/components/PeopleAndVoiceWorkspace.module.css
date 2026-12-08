@@ -149,6 +149,8 @@
 .objectRail > button { grid-template-columns:32px minmax(0,1fr); align-items:center; min-height:56px; padding:8px; gap:8px; }
 .objectRail > button[aria-pressed="true"] { background:var(--selection-bg); border-radius:8px; }
 .objectIcon { display:grid; place-items:center; width:32px; height:32px; border-radius:8px; background:var(--surface-2); color:var(--text-2); }
+.personCover { composes: objectIcon; position:relative; overflow:hidden; isolation:isolate; }
+.personCover > img, .personCover > video { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; pointer-events:none; }
 .objectInfo { display:grid; min-width:0; gap:4px; }
 .objectInfo strong, .objectInfo small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .objectInfo strong { font-size:13px; font-weight:400; }
