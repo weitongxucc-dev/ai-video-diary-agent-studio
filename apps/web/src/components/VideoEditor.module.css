@@ -357,7 +357,7 @@
 .audioMeter { display: flex; width: 100%; height: 6px; overflow: hidden; border-radius: 999px; background: var(--surface-2); }
 .audioMeter span { display: block; min-width: 1px; background: var(--accent); transition: width 80ms linear; }
 .audioMeterState { color: var(--text-3); font-size: 12px; }
-.audioPlayhead { position: absolute; inset-block: 0; width: 1px; background: var(--text-1); pointer-events: none; }
+.audioPlayhead { position: absolute; inset-block: 0; width: 1px; background: var(--focus); pointer-events: none; }
 
 .effectPreview { width: auto; max-width: 100%; height: auto; max-height: min(220px, 35dvh); object-fit: contain; display: block; margin-inline: auto; background: #000; border-radius: var(--radius-sm); }
 
@@ -398,7 +398,7 @@
 .dialogPreview { display: grid; min-width: 0; gap: 14px; }
 .dialogPreview header { display: flex; min-width: 0; justify-content: space-between; gap: 12px; }
 .dialogPreview header strong { min-width: 0; overflow-wrap: anywhere; font-size: var(--font-size-body); font-weight: 500; }
-.dialogPreview header span { color: var(--text-3); font-size: 12px; white-space: nowrap; }
+.dialogPreview header span { color: var(--warning); font-size: 12px; white-space: nowrap; }
 
 .chatSuggestions {display:flex;align-content:flex-start;flex-wrap:wrap;gap:8px;padding:4px 2px;background:transparent;}
 .chatSuggestions h2 { margin: 0; font-size: var(--font-size-title);line-height:var(--line-title); font-weight: 500; }
