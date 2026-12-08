@@ -61,8 +61,10 @@ def validate_catalog_resource_reference(reference: dict) -> dict:
                          if item.id == reference["resource_id"] and item.version == reference["version"]), None)
     except (OSError, ValueError) as exc:
         raise AssistantReferenceConflict("当前无法核实目录贴纸来源，请恢复资源后重试或移除引用。") from exc
-    if resource is None or resource.resource_type != "svg_sticker" or resource.status != "connected":
+    if resource is None or resource.resource_type != "svg_sticker":
         raise AssistantReferenceConflict("该固定版本贴纸不可引用，请从目录重新选择。")
+    if resource.status != "connected":
+        raise AssistantReferenceConflict("该固定版本贴纸暂不可用。恢复原资源后重新核对引用，或移除后选择其他贴纸。")
     if not resource.provenance or not resource.preview.thumbnail_ref:
         raise AssistantReferenceConflict("固定版本贴纸的来源或预览不可用，请重新选择。")
     provenance = [source.model_dump(include={"repository", "revision", "path", "license", "source_sha256"})

@@ -180,7 +180,7 @@ function CatalogResourceResults({ resources, renderResourceAction, onReferenceRe
           {canAddAudio || canAddVisual ? renderResourceAction
             ? <button type="button" aria-expanded={adoptingId === key} onClick={() => setAdoptingId(adoptingId === key ? null : key)}>添加到作品</button>
             : <span>{canAddVisual ? "打开一个作品后可添加到画面" : "打开一个作品后可添加到音轨"}</span>
-            : <span>{resource.status === "catalog_only" ? "可浏览，采用能力尚未接通" : resource.status === "planned" ? "计划中，暂不可采用" : resource.status === "failed" ? "资源失败，暂不可采用" : "在作品对应的编辑工具中使用"}</span>}
+            : <span>{resource.status === "catalog_only" ? "可浏览，采用能力尚未接通" : resource.status === "planned" ? "计划中，暂不可采用" : resource.status === "failed" ? typeof resource.runtime_requirements?.status_reason === "string" ? resource.runtime_requirements.status_reason : "资源失败，暂不可采用" : "在作品对应的编辑工具中使用"}</span>}
         </div>
         {open ? <div className={styles.catalogPreview} role="region" aria-label={`${resource.name}资源预览`}>
           {canAddVisual && resource.preview.kind === "html" ? <ResourceVisualPreview resource={resource} /> : null}

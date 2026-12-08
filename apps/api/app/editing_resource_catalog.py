@@ -17,7 +17,7 @@ from app.creation import openfilm_transition_catalog
 from app.creation.video_template_use_case import VideoTemplateUseCase
 from app.creation.visual_template_contracts import VisualTemplate
 from app.creation.openfilm_transition_catalog import IDENTITY, TEMPLATE_ID
-from app.creation.fluent_sticker_catalog import sticker_preview_path
+from app.creation.fluent_sticker_catalog import fluent_sticker_entries, sticker_preview_path
 
 # ``failed`` is a persisted outcome for an attempted import or adapter check;
 # it is intentionally distinct from ``planned`` (never attempted) and
@@ -225,6 +225,41 @@ def _openfilm_transition_resource() -> EditingResource:
     )
 
 
+def _fluent_sticker_resources():
+    for sticker in fluent_sticker_entries(allow_unavailable=True):
+        resource_id = 'fluent:' + sticker.identity.removeprefix('fluent-')
+        provenance = [ResourceProvenance.model_validate(source | {'license_spdx': 'MIT'})
+                      for source in sticker.provenance]
+        definition = sticker.definition
+        if definition is None:
+            yield EditingResource(
+                id=resource_id, category_id='stickers', name=sticker.name, version=1,
+                status='failed', resource_type='svg_sticker', preview=ResourcePreview(kind='image'),
+                provenance=provenance, editable_via=[], runtime_requirements={
+                    'status_reason': '该固定版本贴纸文件暂不可用或来源校验失败。',
+                    'repair_action': '恢复原资源后重新核对，或从目录选择其他贴纸。',
+                },
+            )
+            continue
+        yield EditingResource(
+            id=resource_id, category_id='stickers', name=sticker.name, version=1,
+            status='connected', resource_type='svg_sticker',
+            preview=ResourcePreview(kind='image', width=definition.width, height=definition.height,
+                duration_seconds=definition.duration_seconds,
+                thumbnail_ref=f'/api/editing-resources/{resource_id}/preview?version=1'),
+            provenance=provenance,
+            runtime_requirements={'engine': definition.engine, 'adapter': 'original-svg-sticker',
+                'template_id': f'builtin_visual_{sticker.identity}', 'template_version': 1,
+                'operation_type': 'EditGraphicOverlay', 'dependencies': [],
+                'width': .22, 'x': .75, 'y': .25, 'duration_seconds': definition.duration_seconds,
+                'media_requirement': '成片渲染需要已准备 HTML 图层的桌面隔离渲染器',
+                'attribution': 'Microsoft Fluent Emoji · Copyright (c) Microsoft Corporation. · MIT',
+                'adoption': {'status': 'connected', 'write_boundary': 'EditProposal/TimelineVersion'},
+                'rollback': {'mode': 'timeline-operation-undo', 'deletes_user_data': False}},
+            entrypoints=['read_video_templates', 'read_visual_template', 'preview_typed_edit', 'apply_typed_edit'],
+        )
+
+
 def _builtin_resources() -> list[EditingResource]:
     glass_pulse_id, glass_pulse_version = "openfilm:sound-glass-pulse", 1
     glass_pulse_preview_ref = f"/api/editing-resources/{glass_pulse_id}/preview"
@@ -322,34 +357,13 @@ def _builtin_resources() -> list[EditingResource]:
         ),
         _openfilm_transition_resource(),
     ]
-    for template in VideoTemplateUseCase.builtin_templates(workspace_id=""):
+    for template in VideoTemplateUseCase.builtin_templates(workspace_id="", include_stickers=False):
         if template.settings.get("kind") != "visual_component":
             continue
         identity = template.id.removeprefix("builtin_visual_")
         if identity == IDENTITY:
             continue  # The original resource remains in transitions, not a duplicate catalog item.
         definition = VisualTemplate.model_validate(template.settings["visual"])
-        if identity.startswith('fluent-sticker-'):
-            resource_id = 'fluent:' + identity.removeprefix('fluent-')
-            resources.append(EditingResource(
-                id=resource_id, category_id='stickers', name=template.name, version=1,
-                status='connected', resource_type='svg_sticker',
-                preview=ResourcePreview(kind='image', width=definition.width, height=definition.height,
-                    duration_seconds=definition.duration_seconds,
-                    thumbnail_ref=f'/api/editing-resources/{resource_id}/preview?version=1'),
-                provenance=[ResourceProvenance.model_validate(item.model_dump() | {'license_spdx': 'MIT'})
-                    for item in definition.provenance],
-                runtime_requirements={'engine': definition.engine, 'adapter': 'original-svg-sticker',
-                    'template_id': f'builtin_visual_{identity}', 'template_version': 1,
-                    'operation_type': 'EditGraphicOverlay', 'dependencies': [],
-                    'width': .22, 'x': .75, 'y': .25, 'duration_seconds': definition.duration_seconds,
-                    'media_requirement': '成片渲染需要已准备 HTML 图层的桌面隔离渲染器',
-                    'attribution': 'Microsoft Fluent Emoji · Copyright (c) Microsoft Corporation. · MIT',
-                    'adoption': {'status': 'connected', 'write_boundary': 'EditProposal/TimelineVersion'},
-                    'rollback': {'mode': 'timeline-operation-undo', 'deletes_user_data': False}},
-                entrypoints=['read_video_templates', 'read_visual_template', 'preview_typed_edit', 'apply_typed_edit'],
-            ))
-            continue
         resources.append(EditingResource(
             id=f"template:{identity}", category_id="templates", name=template.name, version=template.version,
             status="connected", resource_type="visual_template",
@@ -363,6 +377,7 @@ def _builtin_resources() -> list[EditingResource]:
             },
             entrypoints=["read_video_templates", "read_visual_template", "preview_typed_edit", "apply_typed_edit"],
         ))
+    resources.extend(_fluent_sticker_resources())
     resources.extend(packaged_skill_resources())
     resources.append(_packaged_music_resource())
     return resources

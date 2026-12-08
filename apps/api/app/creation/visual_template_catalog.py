@@ -62,7 +62,7 @@ class _TextDefaults(HTMLParser):
                 self.text[value] = self.text.get(value, '') + data
 
 
-def visual_templates():
+def visual_templates(*, include_stickers=True):
     provenance = json.loads((ASSETS / 'provenance.json').read_text())
     catalog = json.loads((ASSETS / 'catalog.json').read_text())['items']
     catalog.sort(key=lambda item: FIRST.index(item['src'][:-5]) if item['src'][:-5] in FIRST else len(FIRST))
@@ -97,7 +97,8 @@ def visual_templates():
 
     yield from rendercomp_templates()
     yield IDENTITY, '信号故障 · OpenFilm Glitch', glitch_template()
-    yield from fluent_stickers()
+    if include_stickers:
+        yield from fluent_stickers(allow_unavailable=True)
 
 
 def trusted_inline_visual(definition):

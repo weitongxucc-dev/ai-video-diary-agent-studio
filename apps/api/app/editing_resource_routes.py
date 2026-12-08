@@ -90,6 +90,8 @@ def build_editing_resource_router(catalog_for: Callable):
         item = next((item for item in catalog.resources if item.id == resource_id and item.version == version), None)
         if item is None:
             raise HTTPException(status_code=404, detail="资源版本不存在")
+        if item.resource_type == "svg_sticker" and item.status == "failed":
+            raise HTTPException(status_code=503, detail=item.runtime_requirements["status_reason"])
         path = resource_preview_path(resource_id, representation)
         if path is None:
             raise HTTPException(status_code=404, detail="资源预览不存在")

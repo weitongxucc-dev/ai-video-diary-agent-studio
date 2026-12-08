@@ -1079,7 +1079,7 @@ export function AssistantConversationPanel({
       {referenceCount === 1 && !state.loading && !referenceStatus.pending
         ? <Button variant="ghost" type="button" onClick={referenceStatus.cancel}>清除不可用引用</Button>
         : null}
-      {referenceCount === 0 && referenceStatus.readAgain && !state.loading && !referenceStatus.pending
+      {referenceStatus.readAgain && !state.loading && !referenceStatus.pending
         ? <Button variant="ghost" type="button" onClick={referenceStatus.readAgain}>重新核对引用</Button>
         : null}
       <details><summary>引用诊断</summary><p>{referenceStatus.reason}</p></details>
