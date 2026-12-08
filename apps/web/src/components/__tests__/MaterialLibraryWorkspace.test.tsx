@@ -559,11 +559,15 @@ it("blocks new selection during search and does not let its late response replac
   expect(screen.getByText(/素材说明不会写入其他素材|未保存的说明不会写入其他素材/)).toBeInTheDocument();
 });
 
-it("reports visual, speech, and OCR analysis separately instead of treating visual completion as all analysis", async () => {
-  const partial = { ...taggedAsset, speech_analysis: { status: "blocked" as const, source_fingerprint: "", model_id: "", observations: [], message: "" }, segments: [{ ...segment, visual_status: "ready" as const, understanding: { status: "ready" as const, fingerprint: "", model_id: "", sample_times: [], summary: "", facts: [], unknowns: [], ocr_status: "blocked" as const, ocr_model_id: "", ocr_frames: [], message: "" } }] };
+it.each([["ready", "画面已分析"], ["blocked", "画面分析受阻"]] as const)("shows the same analysis breakdown on a ready asset card and its source detail (%s)", (visual, visualLabel) => {
+  const partial = { ...taggedAsset, analysis_status: "ready" as const, speech_analysis: { status: "blocked" as const, source_fingerprint: "", model_id: "", observations: [], message: "" }, segments: [{ ...segment, visual_status: visual, understanding: { status: visual, fingerprint: "", model_id: "", sample_times: [], summary: "", facts: [], unknowns: [], ocr_status: "blocked" as const, ocr_model_id: "", ocr_frames: [], message: "" } }] };
   vi.mocked(getProductionMaterials).mockResolvedValue({ ...library, assets: [partial] });
   render(<MaterialLibraryWorkspace initialLibrary={{ ...library, assets: [partial] }} initialInsights={insights} initialCollections={{collections:[],total_count:0}} />);
-  expect(screen.getByText(/画面已分析 · 声音转写受阻 · 文字识别受阻/)).toBeInTheDocument();
+  const label = `${visualLabel} · 声音转写受阻 · 文字识别受阻`;
+  const card = screen.getByRole("button", { name: /^0:04\.0\s*local\.mp4/ });
+  expect(within(card).getByText(label)).toBeInTheDocument();
+  expect(screen.getAllByText(label)).toHaveLength(2);
+  expect(within(card).queryByTitle("分析已完成")).not.toBeInTheDocument();
 });
 
 it("keeps edits made from the initial preview anchored across filtering without creating an assistant reference", async () => {
@@ -589,7 +593,7 @@ it("counts a missing OCR result for any segment as partial rather than all compl
     { ...otherSegment, understanding: undefined },
   ] };
   render(<MaterialLibraryWorkspace initialLibrary={{ ...library, assets: [twoSegments] }} initialInsights={insights} initialCollections={{collections:[],total_count:0}} />);
-  expect(screen.getByText(/文字识别部分完成/)).toBeInTheDocument();
+  expect(screen.getAllByText(/文字识别部分完成/)).toHaveLength(2);
   expect(screen.queryByText(/文字识别已完成/)).not.toBeInTheDocument();
 });
 

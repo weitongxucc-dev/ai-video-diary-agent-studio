@@ -264,7 +264,7 @@
 .inspector :global(.library-inspector__title) strong { font-size:13px; font-weight:400; }
 .inspector :global(.library-inspector__title) span { font-size:12px; }
 .inspector :global(.library-segments) { margin:8px 0 14px; }
-.inspector :global(.library-segments) h3 { font-size:13px; font-weight:400; }
+.segmentList { max-block-size:min(15rem, 28dvh); overflow-y:auto; }
 .inspector :global(.library-segments) button { min-width:0; min-height:56px; }
 .inspector :global(.library-segments) button p { overflow:hidden; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; font-size:12px; }
 .inspector :global(.library-inspector__meta) > div { display:grid; grid-template-columns:80px minmax(0,1fr); gap:8px; padding:8px 0; }

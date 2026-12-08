@@ -56,6 +56,9 @@ export function modalityLabel(status: "pending" | "ready" | "blocked" | "failed"
     return `${subject}状态未知`;
 }
 export function analysisSummary(asset: MaterialAsset) {
+    const speech = modalityLabel(asset.speech_analysis?.status, "声音转写");
+    if (asset.media_type === "audio")
+        return speech;
     const visualStatuses = asset.segments.map((segment) => segment.visual_status);
     const ocrStatuses = asset.segments.map((segment) => segment.understanding?.ocr_status);
     const summarize = (statuses: ("pending" | "ready" | "blocked" | "failed" | undefined)[], subject: string, completed: string) => {
@@ -73,11 +76,7 @@ export function analysisSummary(asset: MaterialAsset) {
     };
     const visual = summarize(visualStatuses, "画面分析", "画面已分析");
     const ocr = summarize(ocrStatuses, "文字识别", "文字识别已完成");
-    return [
-        visual,
-        modalityLabel(asset.speech_analysis?.status, "声音转写"),
-        ocr,
-    ].join(" · ");
+    return (asset.media_type === "video" ? [visual, speech, ocr] : [visual, ocr]).join(" · ");
 }
 export function analysisMessage(asset: MaterialAsset) {
     const message = asset.analysis_message.trim();
