@@ -2066,6 +2066,40 @@ it("locates a capsule across pages without changing its frozen version", async (
 });
 
 
+it("plays two fixed asset windows independently and restores whole-asset playback", async () => {
+  vi.mocked(getProductionMaterial).mockResolvedValue(taggedAsset);
+  const reference = (start_ms: number, end_ms: number) => ({
+    kind: "material",
+    label: "同一素材的固定区间",
+    selection: { scope: "asset", asset_id: taggedAsset.id, expected_updated_at: taggedAsset.updated_at },
+    source_window: { start_ms, end_ms, preserve_audio: true },
+  });
+  navigation.query = new URLSearchParams({ locate_ref: JSON.stringify(reference(1500, 2000)) }).toString();
+  render(<MaterialLibraryWorkspace initialLibrary={taggedLibrary} initialInsights={insights} initialCollections={{collections:[],total_count:0}} />);
+  const media = await screen.findByLabelText<HTMLVideoElement>("原素材预览");
+  await waitFor(() => expect(getProductionMaterial).toHaveBeenCalledWith(taggedAsset.id));
+  Object.defineProperty(media, "readyState", { configurable: true, value: HTMLMediaElement.HAVE_METADATA });
+  const pause = vi.spyOn(media, "pause").mockImplementation(() => {});
+  fireEvent.loadedMetadata(media);
+  expect(media.currentTime).toBe(1.5);
+  media.currentTime = 2;
+  fireEvent.timeUpdate(media);
+  expect(pause).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent("yaohe:assistant-locate-reference", { detail: reference(2500, 3000) }));
+  });
+  expect(media.currentTime).toBe(2.5);
+  media.currentTime = 3;
+  fireEvent.timeUpdate(media);
+  expect(pause).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole("button", { name: /local.mp4.*视频/ }));
+  expect(media.currentTime).toBe(0);
+  media.currentTime = 3.1;
+  fireEvent.timeUpdate(media);
+  expect(pause).toHaveBeenCalledTimes(2);
+});
+
 it("preserves every explicit asset, segment and voice reference while browsing another material", async () => {
   function SelectionProbe() {
     const selection = useAssistantSelection();
