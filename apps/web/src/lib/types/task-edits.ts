@@ -348,7 +348,7 @@ export type CreationTaskSubtitleSaveInput = Extract<CreationTaskExactEditInput, 
     expected_timeline_sequence: number;
 };
 export type CreationTaskMetadataSaveInput = (CreationTaskClipMetadataInput | Extract<CreationTaskExactEditInput, {
-    operation_type: "EditVideoTrack" | "AddFirstSubtitleCue" | "UpdateSubtitleCue" | "EditGraphicOverlay" | "InsertClipAtPlayhead" | "OverwriteClipAtPlayhead";
+    operation_type: "EditVideoTrack" | "AddFirstSubtitleCue" | "UpdateSubtitleCue" | "ConfigureSubtitleTrack" | "EditGraphicOverlay" | "InsertClipAtPlayhead" | "OverwriteClipAtPlayhead";
 }>) & Pick<CreationTaskSubtitleSaveInput, "request_id" | "expected_timeline_version_id" | "expected_timeline_sequence">;
 export type CreationTaskEditRequestReceipt = {
     request_id: string;

@@ -6,7 +6,7 @@ from app.creation.editing.command_compile import subtitle_text_from_command
 from dataclasses import asdict, dataclass, replace
 from app.creation.editing.metadata_use_case import EditPreviewRejected, edit_preview_failure, metadata_edit_command
 from app.production import TimelineVersionConflict
-from app.subtitle_tracks import subtitle_translation_provider_from_settings, SubtitleTranslationService
+from app.subtitle_tracks import SubtitleTranslationService
 from uuid import uuid4
 
 from app.canvas import canvas_size
@@ -36,6 +36,11 @@ SUBTITLE_CONTENT_OPERATIONS = frozenset({'ReplaceSubtitleText', 'SplitSubtitleCu
 def first_subtitle_rejected(status_code, reason):
     return EditPreviewRejected(status_code, {'error': 'first_subtitle_rejected',
         'reason': reason, 'submission_effect': 'not_submitted'})
+
+
+def subtitle_translation_rejected(status_code, *, error, reason, impact, repair_action, retryable):
+    return EditPreviewRejected(status_code, {'error': error, 'reason': reason, 'impact': impact,
+        'repair_action': repair_action, 'retryable': retryable, 'submission_effect': 'not_applied'})
 
 
 def is_subtitle_edit(operation_type, values):
@@ -186,7 +191,7 @@ class SubtitleEditUseCase:
             raise PermissionError('提案不属于当前请求成员')
         return task, proposal
 
-    def confirm_legacy(self, task, proposal, *, settings):
+    def confirm_legacy(self, task, proposal, *, translation_provider):
         workspace_id, task_id = task.workspace_id, task.id
         operation_type = proposal.operation.get('operation_type')
         operation_payload = proposal.operation.get('payload')
@@ -235,15 +240,22 @@ class SubtitleEditUseCase:
             if source is None or source.language != 'zh-CN' or source.status != 'valid':
                 raise EditPreviewRejected(status_code=409, detail='subtitle source track has changed')
             result_version_id = f'timeline_{uuid4().hex}'
-            service = SubtitleTranslationService(subtitle_translation_provider_from_settings(settings))
+            service = SubtitleTranslationService(translation_provider(workspace_id, observed=False))
             execution = service.translate_zh_to_en(execution_subtitle_track(source), translated_track_id=f'subtitle_{result_version_id}_en-us', timeline_version_id=result_version_id)
             self.repository.execution_records.append_task_event(TaskEvent(id=f'event_{execution.execution_id}', workspace_id=workspace_id, task_id=task.id, job_id=None, event_type='subtitle_translation_returned', payload={'proposal_id': proposal.id, 'source_track_id': source.id, 'provider_name': execution.provider_name, 'model_id': execution.model_id, 'status': execution.status, 'failure_code': execution.failure_code, 'failure_reason': execution.failure_reason, 'impact': execution.impact, 'repair_action': execution.repair_action, 'retryable': execution.retryable}))
             if execution.status != 'succeeded' or execution.translated_track is None:
-                raise edit_preview_failure(status_code=503, error=execution.failure_code or 'subtitle_translation_failed', reason=execution.failure_reason or '英文字幕没有生成可信结果。', impact=execution.impact or '中文字幕和当前成片保持不变。', repair_action=execution.repair_action or '检查文字模型后重试。', retryable=bool(execution.retryable))
+                raise subtitle_translation_rejected(503,
+                    error=execution.failure_code or 'subtitle_translation_failed',
+                    reason=execution.failure_reason or '英文字幕没有生成可信结果。',
+                    impact=execution.impact or '中文字幕和当前成片保持不变。',
+                    repair_action=execution.repair_action or '检查文字模型后重试。',
+                    retryable=bool(execution.retryable))
             try:
                 english_ref, transform_id = self.montage_edits.publish_subtitle_text(workspace_id=workspace_id, task_id=task.id, proposal_id=proposal.id, kind='subtitle_translation', input_refs=[source.artifact_ref or f'subtitle-track:{source.id}'], content=render_srt(execution.translated_track), engine=f'{execution.provider_name}:{execution.model_id}', parameters={'prompt_schema_version': execution.prompt_schema_version, 'provider_execution_id': execution.provider_execution_id, 'source_track_id': source.id, 'target_language': 'en-US'})
             except (OSError, ValueError) as exc:
-                raise edit_preview_failure(status_code=503, error='subtitle_artifact_failed', reason='英文字幕已返回，但未能保存为可信字幕产物。', impact='当前时间线和成片保持不变。', repair_action=str(exc), retryable=True) from exc
+                raise subtitle_translation_rejected(503, error='subtitle_artifact_failed',
+                    reason='英文字幕已返回，但未能保存为可信字幕产物。', impact='当前时间线和成片保持不变。',
+                    repair_action=str(exc), retryable=True) from exc
             translated = execution.translated_track
             english_track = SubtitleTrack(id=translated.id, workspace_id=workspace_id, task_id=task.id, timeline_version_id=result_version_id, language='en-US', source_language='zh-CN', style=asdict(translated.style), cues=[SubtitleCue(id=cue.id, source_cue_id=cue.source_cue_id, text=cue.text, start_seconds=cue.start_seconds, end_seconds=cue.end_seconds, speaker=cue.speaker, line_breaks=list(cue.line_breaks), emphasis=list(cue.emphasis)) for cue in translated.cues], generation_method='translation', model_id=execution.model_id, artifact_ref=english_ref, transform_id=transform_id, status='valid')
             chinese_track = clone_subtitle_track(source, timeline_version_id=result_version_id, track_id=f'subtitle_{result_version_id}_zh-cn')
@@ -490,7 +502,7 @@ class SubtitleEditUseCase:
         return montage, [changed_track, *retained]
 
 
-    def legacy_description(self, task, montage, base_version, tracks, payload, settings):
+    def legacy_description(self, task, montage, base_version, tracks, payload, translation_provider):
         if payload.operation_type == 'ConfigureSubtitleTrack' and payload.subtitle_display is not None:
             selection = preview_subtitle_display_selection(tracks, payload.subtitle_display)
             if all((track.style.get('enabled', True) == selection[track.id] for track in tracks)):
@@ -504,12 +516,12 @@ class SubtitleEditUseCase:
         elif payload.operation_type == 'ConfigureSubtitleTrack':
             source = next((track for track in tracks if track.language == 'zh-CN'), None)
             if source is None:
-                raise edit_preview_failure(status_code=409, error='subtitle_source_missing', reason='当前时间线没有可用的中文字幕轨。', impact='没有调用文字模型，当前成片保持不变。', repair_action='先生成带中文字幕的成片，再启用双语字幕。', retryable=True)
+                raise subtitle_translation_rejected(409, error='subtitle_source_missing', reason='当前时间线没有可用的中文字幕轨。', impact='没有调用文字模型，当前成片保持不变。', repair_action='先生成带中文字幕的成片，再启用双语字幕。', retryable=True)
             if any((track.language == 'en-US' and track.status == 'valid' for track in tracks)):
-                raise edit_preview_failure(status_code=409, error='edit_no_change', reason='当前时间线已经启用中英双语字幕。', impact='没有创建新的时间线版本。', repair_action='可直接编辑具体字幕，或先撤销到上一版本。', retryable=False)
-            provider = subtitle_translation_provider_from_settings(settings)
+                raise subtitle_translation_rejected(409, error='edit_no_change', reason='当前时间线已经启用中英双语字幕。', impact='没有创建新的时间线版本。', repair_action='可直接编辑具体字幕，或先撤销到上一版本。', retryable=False)
+            provider = translation_provider(task.workspace_id, observed=True)
             if not provider.ready:
-                raise edit_preview_failure(status_code=409, error='subtitle_translation_unavailable', reason='文字模型翻译能力不可用。', impact='未生成英文字幕，中文字幕和成片保持不变。', repair_action=provider.message, retryable=True)
+                raise subtitle_translation_rejected(409, error='subtitle_translation_unavailable', reason='文字模型翻译能力不可用。', impact='未生成英文字幕，中文字幕和成片保持不变。', repair_action=provider.message, retryable=True)
             summary = '把当前中文字幕逐条翻译为英文，保持原时间轴，并启用中英双语字幕。'
             target_refs = [f'subtitle-track:{source.id}']
             operation_payload = {'source_track_id': source.id, 'target_language': 'en-US', 'base_version_id': base_version.id}

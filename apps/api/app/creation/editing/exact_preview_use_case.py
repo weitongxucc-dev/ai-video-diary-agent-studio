@@ -20,7 +20,7 @@ from app.creation.editing.metadata_use_case import (
     effective_audio_timeline, logical_montage_output_refs, metadata_edit_command,
 )
 from app.creation.editing.sources import SourceRevisionRecoveryRequired
-from app.creation.editing.subtitle_use_case import first_subtitle_rejected, subtitle_values
+from app.creation.editing.subtitle_use_case import first_subtitle_rejected, subtitle_translation_rejected, subtitle_values
 from app.materials.contracts import MediaAuthorityError
 from app.creation.editing.picture import EditConflict
 from app.creation.editing.linked_timeline_use_case import PLAYHEAD_OPERATIONS, playhead_rejected, LINKED_EDIT_OPERATIONS, LinkedEditInputError, InsertMaterialMissing, InsertSourceRangeError
@@ -166,11 +166,11 @@ def _media_root_refusal(exc: Exception) -> dict | None:
 
 
 class ExactPreviewUseCase:
-    def __init__(self, repository, metadata, subtitles, linked, audio_edit, visual, clip_preview, conversations, settings, *, edit_result=None, preview_result=None, person_preview=None, narration_preview=None, person_stage=None, execution_control=None, runtime_for=None, sources=None):
+    def __init__(self, repository, metadata, subtitles, linked, audio_edit, visual, clip_preview, conversations, translation_provider, *, edit_result=None, preview_result=None, person_preview=None, narration_preview=None, person_stage=None, execution_control=None, runtime_for=None, sources=None):
         self.sources = sources
         self.repository, self.metadata, self.subtitles, self.linked = repository, metadata, subtitles, linked
         self.audio_edit, self.visual, self.clip_preview = audio_edit, visual, clip_preview
-        self.conversations, self.settings = conversations, settings
+        self.conversations, self.translation_provider = conversations, translation_provider
         self.edit_result, self.preview_result = edit_result, preview_result
         self.person_preview,self.narration_preview,self.person_stage=person_preview,narration_preview,person_stage
         self.execution_control,self.runtime_for=execution_control,runtime_for
@@ -283,6 +283,10 @@ class ExactPreviewUseCase:
         if (payload.expected_timeline_version_id, payload.expected_timeline_sequence) != (task.current_timeline_version_id, version.sequence if version else 0):
             if payload.operation_type == 'AddFirstSubtitleCue':
                 raise first_subtitle_rejected(409, '时间线已变化，请重新读取当前作品')
+            if payload.operation_type == 'ConfigureSubtitleTrack' and payload.target_language == 'en-US':
+                raise subtitle_translation_rejected(409, error='subtitle_version_changed',
+                    reason='字幕版本已变化。', impact='本次没有开始翻译。',
+                    repair_action='查看当前字幕后重新生成。', retryable=True)
             if payload.operation_type == 'EditVideoTrack':
                 raise EditPreviewRejected(409, {'error': 'video_track_edit_rejected', 'reason': '时间线版本已变化，请重新读取轨道。', 'submission_effect': 'not_applied'})
             if payload.operation_type in PLAYHEAD_OPERATIONS:
@@ -571,7 +575,7 @@ class ExactPreviewUseCase:
         if payload.operation_type == 'GenerateCoverFromFrame':
             summary, target_refs, operation_payload, preview, effects = self.metadata.cover_description(montage, base_version, payload)
         else:
-            summary, target_refs, operation_payload, preview, effects = self.subtitles.legacy_description(task, montage, base_version, tracks, payload, self.settings)
+            summary, target_refs, operation_payload, preview, effects = self.subtitles.legacy_description(task, montage, base_version, tracks, payload, self.translation_provider)
         intent = self.repository.edit_records.create_edit_intent(EditIntent(id=f'intent_{uuid4().hex}', workspace_id=workspace_id, task_id=task_id, raw_command=f'精确操作：{summary}', context_stage='review' if task.stage == 'review' else 'montage', selected_object_refs=target_refs, playhead_ms=round((payload.frame_time_seconds or 0) * 1000) if payload.operation_type == 'GenerateCoverFromFrame' else None, intent_type='exact_subtitle_cover_edit', scope={'kind': payload.operation_type}, constraints={'preserve_narration': True, 'preserve_clips': True}, confidence=1.0, status='interpreted', created_at=now), source=source)
         proposal = self.repository.edit_records.create_edit_proposal(EditProposal(id=f'proposal_{uuid4().hex}', workspace_id=workspace_id, task_id=task_id, intent_id=intent.id, summary=summary, target_refs=target_refs, operation={'operation_type': payload.operation_type, 'payload': operation_payload}, invalidated_refs=logical_montage_output_refs(montage) if payload.operation_type != 'GenerateCoverFromFrame' else [], preview=preview, external_effects=effects, created_at=now, updated_at=now))
         return (intent, proposal)
@@ -749,7 +753,7 @@ class ExactPreviewUseCase:
         if operation in {'ChangeCanvas','ChangePresenterShare','ReorderTimelineItems'} | PICTURE_METADATA_OPERATIONS | CLIP_METADATA_OPERATIONS:
             return self.metadata.confirm(task,proposal,identity=identity,reader_identity=reader_identity,source=source)
         if operation in {'AlignSubtitleTiming','ConfigureSubtitleTrack','UpdateSubtitleCue'}:
-            return self.subtitles.confirm_legacy(task,proposal,settings=self.settings)
+            return self.subtitles.confirm_legacy(task, proposal, translation_provider=self.translation_provider)
         if operation == 'EditAudioTimeline':
             return self.audio_edit.confirm(task,proposal,actor,source=source)
         if operation == 'RemoveSilence':

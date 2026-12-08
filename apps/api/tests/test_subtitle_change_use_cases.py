@@ -220,7 +220,7 @@ def test_legacy_display_proposal_confirms_one_version_and_fresh_readback(tmp_pat
     state.repo.edit_records.create_edit_intent(intent)
     state.repo.edit_records.create_edit_proposal(proposal)
     before = len(state.repo.timeline_records.list_timeline_versions('ws', state.task.id))
-    result = case.confirm_legacy(state.task, proposal, settings=None)
+    result = case.confirm_legacy(state.task, proposal, translation_provider=None)
     fresh = ProductionRepository(state.repo.database_path, tmp_path / 'library')
     task = fresh.task_records.get_creation_task('ws', state.task.id)
     version = fresh.timeline_records.get_timeline_version('ws', task.current_timeline_version_id)

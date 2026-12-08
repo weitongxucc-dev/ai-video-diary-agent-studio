@@ -1545,6 +1545,11 @@ def _workspace_observed_settings_for(workspace_id: str) -> Settings:
     return observed_workspace_settings(workspace_id, settings)
 
 
+def _subtitle_translation_provider_for(workspace_id: str, *, observed: bool):
+    resolve = _workspace_observed_settings_for if observed else _workspace_settings_for
+    return subtitle_translation_provider_from_settings(resolve(workspace_id))
+
+
 def _creation_task_text_response_adapter():
     return CreationTaskTextResponseAdapter(
         repository_for=lambda: production_repo,
@@ -2215,7 +2220,8 @@ def _exact_preview_use_case(repository=None, *, write_guard=None):
     person=PersonPreviewUseCase(repo,metadata,latentsync_provider,avatar_lipsync_provider)
     return ExactPreviewUseCase(repo, metadata, SubtitleEditUseCase(repo,metadata),
         LinkedTimelineEditUseCase(repo,metadata), AudioEditUseCase(repo,audio,metadata,creation_execution_mode),
-        VisualPreviewUseCase(repo,artifact_store,audio,metadata,renderer), _clip_preview_use_case(repo), conversation_repo, settings, edit_result=_metadata_edit_projection,
+        VisualPreviewUseCase(repo,artifact_store,audio,metadata,renderer), _clip_preview_use_case(repo), conversation_repo,
+        _subtitle_translation_provider_for, edit_result=_metadata_edit_projection,
         preview_result=lambda intent, proposal: _edit_preview_response(intent, proposal).model_dump(mode="json"),
         person_preview=person,narration_preview=NarrationPreviewUseCase(repo,metadata),
         person_stage=PersonStageUseCase(repo,metadata,person,video_job_runner,settings),
@@ -2613,7 +2619,7 @@ def _task_workspace_read_use_case() -> TaskWorkspaceReadUseCase:
         person_provider=_lipsync_provider,
         read_subtitles=lambda ws, task, **values: _metadata_edit_use_case().current_subtitle_tracks(ws, task, **values),
         read_covers=production_repo.cover_records.list_cover_assets,
-        translation_provider=lambda: subtitle_translation_provider_from_settings(settings) if isinstance(settings, Settings) else None,
+        translation_provider=lambda workspace_id: _subtitle_translation_provider_for(workspace_id, observed=True) if isinstance(settings, Settings) else None,
         read_events=production_repo.execution_records.list_task_events,
         find_tool=shutil.which,
         image_capability=unconfigured_image_generation_capability,
