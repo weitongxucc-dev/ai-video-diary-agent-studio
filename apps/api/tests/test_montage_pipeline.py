@@ -3273,8 +3273,6 @@ def test_subtitle_exact_edit_uses_typed_operation_and_keeps_segmented_narration(
 
     monkeypatch.setattr(main_module, "settings", runtime_settings)
     monkeypatch.setattr(main_module, "subtitle_translation_provider_from_settings", lambda _: FailedTranslationProvider())
-    monkeypatch.setattr('app.creation.editing.subtitle_use_case.subtitle_translation_provider_from_settings',
-        lambda _: FailedTranslationProvider())
     current_workspace = client.get(f"/api/creation-tasks/{task.id}").json()
     current_chinese = next(track for track in current_workspace["subtitle_tracks"] if track["language"] == "zh-CN")
     changed_source = client.post(f"/api/creation-tasks/{task.id}/edits/exact", json={
