@@ -2781,6 +2781,12 @@ def _validate_saved_assistant_reference(request: Request, reference: dict | None
         reference = {**reference, "selection":{key:value for key,value in selection.items() if key not in ("start_seconds","end_seconds")}}
     elif reference["kind"] == "knowledge":
         _assistant_knowledge_snapshot(request, reference["knowledge_item_id"], reference["version"], reference.get("locator"))
+    elif reference["kind"] == "catalog_resource":
+        from app.assistant.references import validate_catalog_resource_reference
+        try:
+            return validate_catalog_resource_reference(reference)
+        except AssistantReferenceConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
     elif reference["kind"] == "skill":
         from app.assistant.skill_references import validate_skill_reference
         try:

@@ -8,7 +8,7 @@ import { ConversationMessage } from "./ui/conversation-message";
 import { TurnActivity, TurnToolActivity, hasPrivateExecutionText, publicExecutionText, turnBlocks, type TurnReadingState } from "./AssistantTurnExecutionRecord";
 import { ReferencePicker } from "./ui/reference-picker";
 import type { MaterialUsageContext } from "./ui/material-usage";
-import { ReferenceChips } from "./ui/reference-chips";
+import { CatalogResourceReferenceDetails, ReferenceChips } from "./ui/reference-chips";
 import { TurnPdfPreview } from "./ui/turn-pdf-preview";
 import { TurnVideoPreview } from "./ui/turn-video-preview";
 import { displaySkillVersion, useAssistantSkillChoices, type AssistantSkillChoice } from "./assistant-skill-choices";
@@ -433,13 +433,14 @@ function ResourceWaitReceipt({ receipt, reading, readingKey }: {
 const inputStatusLabels = { accepted: "已接收，等待 Agent 处理", consumed: "Agent 正在处理", completed: "Agent 已处理此输入", withdrawn: "已撤回", rejected: "未执行", interrupted: "处理已中断" };
 
 function InputReceipt({ item, reading, onWithdraw }: { item: AssistantInputReceipt; reading?: ReadingState; onWithdraw?: (id: string) => void }) {
-  if (item.status === "completed" && !item.understanding && !item.business_effect && (!item.reason || item.reason === "waiting_agent")) {
+  if (item.status === "completed" && !item.understanding && !item.business_effect && !item.catalog_references?.length && (!item.reason || item.reason === "waiting_agent")) {
     return <ConversationMessage className="assistant-user-message" savedOpen>{item.message}</ConversationMessage>;
   }
   return <div className="assistant-input-receipt" data-input-status={item.status}>
     <ReadingDetails reading={reading} readingKey={`input:${item.input_id}`} defaultOpen={item.status === "rejected" || item.status === "interrupted"}>
       <summary><span className="assistant-input-message">{item.message}</span><span className="assistant-input-state">{inputStatusLabels[item.status]}</span></summary>
       <div className="assistant-input-details">
+        {item.catalog_references?.map(ref => <CatalogResourceReferenceDetails key={`${ref.resource_id}:${ref.version}`} item={ref}/>)}
         {item.understanding ? <p>{{query:"查询",clarification:"澄清",candidate:"尝试候选",effective_modification:"修改要求",adoption:"采用要求",independent_goal:"独立目标"}[item.understanding.kind]}：{item.understanding.summary}</p> : null}
         {item.understanding && !item.business_effect && item.understanding.kind === "effective_modification" ? <p>已理解要求，尚未收到业务生效回执。</p> : null}
         {item.business_effect ? <p>修改回执：{item.business_effect.status}</p> : null}
@@ -630,6 +631,7 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
       {turn.turn_pdf ? <TurnPdfPreview attachment={turn.turn_pdf} conversationId={conversationId} turnId={turn.id}/> : null}
       {turn.turn_video ? <TurnVideoPreview attachment={turn.turn_video} conversationId={conversationId} turnId={turn.id}/> : null}
     </div> : null}
+    {turn.catalog_references?.map(ref => <CatalogResourceReferenceDetails key={`${ref.resource_id}:${ref.version}`} item={ref}/>)}
     {turn.skill_usage?.length ? <ul className="assistant-inline-receipts" aria-label="本轮制作技能">
       {turn.skill_usage.map(skill => <li key={`${skill.skill_name}:${skill.version}`} title={skill.version}>
         {skill.label} · {displaySkillVersion(skill.version)} · {skill.status === "read" ? "已读取方法" : skill.status === "pending" ? "等待读取" : "本轮未读取"}
@@ -1077,7 +1079,7 @@ export function AssistantConversationPanel({
       {referenceCount === 1 && !state.loading && !referenceStatus.pending
         ? <Button variant="ghost" type="button" onClick={referenceStatus.cancel}>清除不可用引用</Button>
         : null}
-      {referenceCount === 0 && referenceStatus.readAgain && !state.loading && !referenceStatus.pending
+      {referenceStatus.readAgain && !state.loading && !referenceStatus.pending
         ? <Button variant="ghost" type="button" onClick={referenceStatus.readAgain}>重新核对引用</Button>
         : null}
       <details><summary>引用诊断</summary><p>{referenceStatus.reason}</p></details>

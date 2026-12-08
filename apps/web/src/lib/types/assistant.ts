@@ -233,6 +233,7 @@ export type AssistantInputReceipt = {
         target_refs: string[];
     } | null;
     business_effect?: { request_id: string; status: string } | null;
+    catalog_references?: AssistantCatalogResourceReference[];
     reason: string | null;
     created_at: string;
     updated_at: string;
@@ -248,6 +249,7 @@ export type AssistantConversationTurn = {
     turn_pdf?: AssistantTurnPdfReference | null;
     turn_video?: AssistantTurnVideoReference | null;
     skill_usage?: AssistantSkillUsage[];
+    catalog_references?: AssistantCatalogResourceReference[];
     created_at: string;
     updated_at: string;
 };
@@ -365,8 +367,15 @@ export type AssistantTurnVideoReference = AssistantVideoRange & {
 };
 export type AssistantTurnAttachment = AssistantTurnPdfReference | AssistantTurnVideoReference;
 export type AssistantSkillReference = { kind: "skill"; skill_name: string; version: string; label: string };
+export type AssistantCatalogResourceReference = {
+    kind: "catalog_resource";
+    resource_id: string;
+    version: number;
+    label: string;
+    provenance?: { repository: string; revision: string; path: string; license: string; source_sha256: string }[] | null;
+};
 export type AssistantSkillUsage = AssistantSkillReference & { status: "pending" | "read" | "not_read" };
-type AssistantSavedReferenceItem = AssistantReferenceItem | AssistantTimelineReference | AssistantTurnAttachment | AssistantSkillReference;
+type AssistantSavedReferenceItem = AssistantReferenceItem | AssistantTimelineReference | AssistantTurnAttachment | AssistantSkillReference | AssistantCatalogResourceReference;
 export type AssistantSavedReference = AssistantSavedReferenceItem | {
     kind: "selection";
     items: AssistantSavedReferenceItem[];

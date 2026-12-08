@@ -57,7 +57,7 @@ class VideoTemplateUseCase:
         self.production = production
 
     @staticmethod
-    def builtin_templates(workspace_id: str) -> list[VideoTemplate]:
+    def builtin_templates(workspace_id: str, *, include_stickers: bool = True) -> list[VideoTemplate]:
         structures = [VideoTemplate(
             id=f"builtin_{item.template_id}", workspace_id=workspace_id, version=1,
             name=item.name, origin="built_in",
@@ -70,7 +70,7 @@ class VideoTemplateUseCase:
                 'kind': 'visual_component', 'visual': definition.model_dump(), 'language': 'zh-CN',
                 'aspect_ratio': '9:16', 'duration_target_seconds': 60, 'style_instruction': '',
                 'fit_mode': 'fill', 'subtitle_style': default_subtitle_style(), 'voice': None})
-            for identity, name, definition in visual_templates()]
+            for identity, name, definition in visual_templates(include_stickers=include_stickers)]
 
     def builtin_template(self, workspace_id: str, template_id: str, version: int) -> VideoTemplate | None:
         for item in self.builtin_templates(workspace_id):

@@ -10,7 +10,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validato
 from app.creation.editing.audio_contracts import AudioTimelineEditRequest
 from app.creation.editing.range_contracts import TimelineRangeEdit
 from app.graphic_overlays import TextOverlay, ImageOverlay, ArrowOverlay
-from app.creation.visual_template_contracts import VisualTemplate, VisualTemplateOverlay
+from app.creation.visual_template_contracts import TemplateProvenance, VisualTemplate, VisualTemplateOverlay
 from app.database_migrations import CONTENT_VISIBILITY_DEFAULT, CONTENT_VISIBILITY_LEGACY
 from app.visual_effects import VisualEffects
 from app.video_tracks import VideoTrack, VideoTrackEdit, default_video_tracks
@@ -2687,6 +2687,16 @@ class AssistantSavedSkillReference(BaseModel):
     label: str = Field(min_length=1, max_length=240)
 
 
+class AssistantSavedCatalogResourceReference(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["catalog_resource"]
+    resource_id: str = Field(min_length=1, max_length=160)
+    version: int = Field(strict=True, ge=1)
+    label: str = Field(min_length=1, max_length=240)
+    provenance: list[TemplateProvenance] | None = Field(default=None, min_length=1, max_length=20)
+
+
 class AssistantSkillUsage(AssistantSavedSkillReference):
     status: Literal["pending", "read", "not_read"]
 
@@ -2700,7 +2710,8 @@ class AssistantSkillReadReceipt(BaseModel):
 AssistantSavedReferenceItem = Annotated[
     AssistantSavedMaterialReference | AssistantSavedProfileReference
     | AssistantSavedKnowledgeReference | AssistantSavedTimelineReference
-    | AssistantTurnPdfReference | AssistantTurnVideoReference | AssistantSavedSkillReference,
+    | AssistantTurnPdfReference | AssistantTurnVideoReference | AssistantSavedSkillReference
+    | AssistantSavedCatalogResourceReference,
     Field(discriminator="kind"),
 ]
 
@@ -2715,7 +2726,8 @@ class AssistantSavedSelectionReference(BaseModel):
 AssistantSavedReference = Annotated[
     AssistantSavedMaterialReference | AssistantSavedProfileReference
     | AssistantSavedKnowledgeReference | AssistantSavedTimelineReference
-    | AssistantSavedSelectionReference | AssistantTurnPdfReference | AssistantTurnVideoReference | AssistantSavedSkillReference,
+    | AssistantSavedSelectionReference | AssistantTurnPdfReference | AssistantTurnVideoReference | AssistantSavedSkillReference
+    | AssistantSavedCatalogResourceReference,
     Field(discriminator="kind"),
 ]
 
@@ -2786,6 +2798,7 @@ class AssistantConversationTurnResponse(BaseModel):
     turn_pdf: AssistantTurnPdfReference | None = None
     turn_video: AssistantTurnVideoReference | None = None
     skill_usage: list[AssistantSkillUsage] = Field(default_factory=list)
+    catalog_references: list[AssistantSavedCatalogResourceReference] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 

@@ -1,4 +1,7 @@
 from hashlib import sha256
+from shutil import copytree
+
+import pytest
 
 from fastapi.testclient import TestClient
 
@@ -159,3 +162,35 @@ def test_failed_is_a_supported_import_outcome_without_promoting_the_resource():
     response = client.get("/api/editing-resource-catalog", params={"status": "failed"})
     assert response.status_code == 200
     assert response.json()["resources"] == []
+
+
+def test_offline_sticker_preserves_other_catalog_versions_and_rechecks_the_original(tmp_path, monkeypatch):
+    from app.assistant.references import AssistantReferenceConflict, validate_catalog_resource_reference
+    import app.creation.fluent_sticker_catalog as adapter
+
+    assets = tmp_path / 'stickers'
+    copytree(adapter.ASSETS, assets)
+    monkeypatch.setattr(adapter, 'ASSETS', assets)
+    pending = assets / 'light-bulb.svg'
+    original = pending.read_bytes()
+    light = {'kind': 'catalog_resource', 'resource_id': 'fluent:sticker-light-bulb', 'version': 1, 'label': '灯泡'}
+    heart = {**light, 'resource_id': 'fluent:sticker-red-heart'}
+    fixed = validate_catalog_resource_reference(light)
+    pending.unlink()
+
+    client = TestClient(app)
+    listing = client.get('/api/editing-resource-catalog?category=stickers')
+    assert listing.status_code == 200, listing.text
+    stickers = {item['id']: item for item in listing.json()['resources']}
+    assert stickers[light['resource_id']]['status'] == 'failed'
+    assert stickers[heart['resource_id']]['status'] == 'connected'
+    assert validate_catalog_resource_reference(heart)['label'] == '爱心 · Fluent'
+    with pytest.raises(AssistantReferenceConflict, match='暂不可用'):
+        validate_catalog_resource_reference(fixed)
+    assert client.get(f"/api/editing-resources/{light['resource_id']}/preview?version=1").status_code == 503
+    assert client.get(f"/api/editing-resources/{heart['resource_id']}/preview?version=1").status_code == 200
+    assert client.get('/api/video-templates/builtin_visual_fluent-sticker-red-heart?version=1').status_code == 200
+
+    pending.write_bytes(original)
+    assert validate_catalog_resource_reference(fixed) == fixed
+    assert client.get(f"/api/editing-resources/{light['resource_id']}/preview?version=1").status_code == 200
