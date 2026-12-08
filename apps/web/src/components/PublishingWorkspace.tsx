@@ -2,7 +2,7 @@
 
 import { AppSelect, AppSelectOption } from "@/components/AppSelect";
 import Link from "next/link";
-import { ArrowRight, Film, RefreshCw, Search, Send, UserRound, X } from "lucide-react";
+import { ArrowRight, ChevronRight, Film, FolderOpen, Globe, Plus, RefreshCw, Search, Send, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppShell } from "@/components/AppShell";
 import { HomeCardDialog } from "@/components/HomeCardDialog";
@@ -20,6 +20,32 @@ export { statusLabels as publishStatusLabels, platformNames as publishingPlatfor
 type PublishDraft = { title: string; description: string; topics: string };
 type PublishConfirmation = PublishDraft & { taskId: string; taskName: string; versionId: string; accountRef: string };
 const emptyDraft: PublishDraft = { title: "", description: "", topics: "" };
+
+function PlatformBrandIcon({ platform }: { platform: string }) {
+  if (platform === "douyin") {
+    return <span className={`${styles.brandBadge} ${styles.brandDouyin}`} aria-hidden>
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none"><path d="M15.2 4.5c.6 1.8 1.9 3 3.6 3.3v2.5c-1.4-.1-2.6-.6-3.6-1.4v5.7a5 5 0 1 1-4.3-4.9v2.7a2.4 2.4 0 1 0 1.7 2.3V4.5h2.6Z" fill="currentColor"/></svg>
+    </span>;
+  }
+  if (platform === "wechat") {
+    return <span className={`${styles.brandBadge} ${styles.brandWechat}`} aria-hidden>
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none"><path d="M7.8 9.2c-1.7 0-3 1.3-3 2.8s1.3 2.8 3 2.8c1.5 0 2.6-.9 4.2-2.8 1.6-1.9 2.7-2.8 4.2-2.8 1.7 0 3 1.3 3 2.8s-1.3 2.8-3 2.8c-1.5 0-2.6-.9-4.2-2.8-1.6-1.9-2.7-2.8-4.2-2.8Z" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round"/></svg>
+    </span>;
+  }
+  if (platform === "xiaohongshu") {
+    return <span className={`${styles.brandBadge} ${styles.brandXhs}`} aria-hidden>红</span>;
+  }
+  return <span className={styles.brandBadge} aria-hidden><Globe size={18} /></span>;
+}
+
+function recentDayLabels() {
+  const today = new Date();
+  return Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(today);
+    d.setDate(today.getDate() - (6 - i));
+    return `${d.getMonth() + 1}/${d.getDate()}`;
+  });
+}
 
 function formatTime(value: string): string {
   const date = new Date(value);
@@ -314,12 +340,27 @@ export function PublishingWorkspace() {
     <p className={styles.gate}>将视频和文案发送到上述平台账号。提交前再次复核版本与账号；创建本机发布作业后，以平台返回结果判断发布是否完成。</p><details><summary>版本身份</summary>{confirmation.versionId}</details>
   </HomeCardDialog> : null;
 
+  const platformDesc: Record<string, string> = {
+    douyin: "发布视频到抖音，并追踪创作者内容表现。",
+    wechat: "发布视频到微信视频号，查看内容与粉丝趋势。",
+    xiaohongshu: "发布视频到小红书，追踪浏览与互动表现。",
+  };
+  const dateAxis = useMemo(() => recentDayLabels(), []);
+
   return <AppShell creationTasks={tasks}>
     <div className={styles.page}>
+      <header className={styles.pageHero}>
+        <div>
+          <div className={styles.pageHeroTitle}>发布与数据</div>
+          <p>管理成片发布、连接平台账号，并追踪作品表现。</p>
+        </div>
+        <div className={styles.heroActions}>
+          <button type="button" className={styles.iconButton} title="刷新本机记录" aria-label="刷新" disabled={loading || busy!==null} onClick={()=>void refreshAll()}><RefreshCw size={15}/></button>
+          {view==='videos' || view==='jobs' ? <button type="button" className={styles.primaryButton} onClick={()=>setCard("prepare")}>准备发布</button> : null}
+        </div>
+      </header>
       <div className={styles.toolbar}>
         <nav aria-label="发布视图" className={styles.tabs}>{([['videos','成片'],['jobs','发布记录'],['accounts','账号'],['data','外部数据']] as const).map(([id,label])=><button key={id} type="button" aria-pressed={view===id} onClick={()=>changeView(id)}>{label}</button>)}</nav>
-        <button type="button" className={styles.iconButton} title="刷新本机记录" aria-label="刷新" disabled={loading || busy!==null} onClick={()=>void refreshAll()}><RefreshCw size={16}/></button>
-        {view==='videos' || view==='jobs' ? <button type="button" className={styles.primaryButton} onClick={()=>setCard("prepare")}>准备发布</button> : null}
       </div>
       {card ? null : feedback}
       {view==='videos' ? <>
@@ -331,12 +372,57 @@ export function PublishingWorkspace() {
         {selected && jobsErrors[selected.id] ? <div role="alert" className={styles.gate}>发布记录读取失败，当前结果未确认。<details><summary>诊断信息</summary>{jobsErrors[selected.id]}</details></div> : null}
         {jobs.length ? <ol className={styles.records} aria-label="发布记录列表">{jobs.map(job=><li key={job.id}><button className={styles.objectRow} type="button" onClick={()=>{setSelectedJobId(job.id);setCard('job');}}><Send size={18}/><span className={styles.recordBody}><strong>{statusLabels[job.status]}</strong><small>{selected?.name} · {job.events.length ? formatTime(job.events.at(-1)!.created_at) : "事件时间未知"}</small></span><ArrowRight size={15}/></button></li>)}</ol> : selected && jobsLoading[selected.id] ? <p role="status">正在读取发布记录…</p> : selected && jobsErrors[selected.id] ? null : <div className={styles.emptyStage}><Send size={20}/><p>{selected ? "当前任务没有已保存的发布作业。" : "选择任务查看发布记录。"}</p></div>}
       </> : null}
-      {view==='accounts' ? <>
+      {view==='accounts' ? <div className={styles.connectorPage}>
         {publishingError ? <div role="alert" className={styles.gate}>账号信息读取失败。<details><summary>诊断信息</summary>{publishingError}</details><button type="button" onClick={()=>void refreshPublishing()}>重新读取账号</button></div> : null}
-        <ol className={styles.records} aria-label="发布平台">{platforms.map(platform=>{const account=accounts.find(item=>item.platform===platform.platform);return <li key={platform.platform}><button className={styles.objectRow} type="button" onClick={()=>{invalidatePendingOperation();setSelectedPlatform(platform.platform);setCard('account');}}><UserRound size={18}/><span className={styles.recordBody}><strong>{platform.label}</strong><small>{account ? `${account.account_ref} · 上次核验 ${formatTime(account.verified_at)}` : platform.status==='candidate_unverified' ? "候选接入，未完成真实验收" : "尚未接通"}</small></span><ArrowRight size={15}/></button></li>;})}</ol>
-        {!platforms.length && !publishingError ? <p className={styles.emptyStage}>平台信息尚未读取。</p> : null}
-      </> : null}
-      {view==='data' ? <div className={styles.emptyStage}><p>外部数据尚未接入</p><span>播放、互动和平台统计均未知；暂无平台数据来源与采集时间。</span></div> : null}
+        <section className={styles.connectorGroup}>
+          <div className={styles.connectorHead}><h2>发布与表现</h2><button type="button" className={styles.secondaryButton} onClick={()=>changeView('data')}>在数据看板中查看</button></div>
+          <ol className={styles.connectorGrid} aria-label="发布平台">{platforms.map(platform=>{const account=accounts.find(item=>item.platform===platform.platform);return <li key={platform.platform}><button className={styles.connectorItem} type="button" onClick={()=>{invalidatePendingOperation();setSelectedPlatform(platform.platform);setCard('account');}}><PlatformBrandIcon platform={platform.platform}/><span className={styles.connectorCopy}><span className={styles.connectorTitle}><strong>{platform.label}</strong>{account ? <span className={styles.connectedPill}><i aria-hidden/>已连接</span> : <span className={styles.statusPill}>{platform.status==='candidate_unverified' ? "候选接入，未完成真实验收" : "尚未接通"}</span>}</span><small>{account ? `${account.account_ref} · 上次核验 ${formatTime(account.verified_at)}` : platformDesc[platform.platform] ?? ""}</small></span><span className={styles.connectorAction} aria-hidden>{account ? <ChevronRight size={16}/> : <Plus size={16}/>}</span></button></li>;})}</ol>
+          {!platforms.length && !publishingError ? <p className={styles.emptyStage}>平台信息尚未读取。</p> : null}
+        </section>
+        <section className={styles.connectorGroup}>
+          <div className={styles.connectorHead}><h2>你的素材与来源</h2></div>
+          <div className={styles.connectorGrid}>
+            <Link className={styles.connectorItem} href="/library?mode=manage"><span className={`${styles.brandBadge} ${styles.brandLocal}`} aria-hidden><FolderOpen size={18}/></span><span className={styles.connectorCopy}><span className={styles.connectorTitle}><strong>本地素材库</strong><span className={styles.connectedPill}><i aria-hidden/>已连接</span></span><small>从本机目录导入视频、图片和音频素材。</small></span><span className={styles.connectorAction} aria-hidden><ChevronRight size={16}/></span></Link>
+            <Link className={styles.connectorItem} href="/sources"><span className={`${styles.brandBadge} ${styles.brandSource}`} aria-hidden><Globe size={18}/></span><span className={styles.connectorCopy}><span className={styles.connectorTitle}><strong>知识与信息源</strong></span><small>接入文档、网页与外部订阅源作为创作依据。</small></span><span className={styles.connectorAction} aria-hidden><Plus size={16}/></span></Link>
+          </div>
+        </section>
+      </div> : null}
+      {view==='data' ? <div className={styles.dashboard}>
+        <div className={styles.dashboardNotice}>
+          <strong>外部数据尚未接入</strong>
+          <span>播放、互动和平台统计均未知；暂无平台数据来源与采集时间。</span>
+        </div>
+        <section className={styles.kpiSection} aria-label="核心指标">
+          <h2>核心指标</h2>
+          <div className={styles.kpiGrid}>
+            {([
+              { title: "播放量", legends: ["抖音", "视频号"] },
+              { title: "粉丝数", legends: ["抖音", "小红书"] },
+              { title: "互动次数", legends: ["抖音", "视频号"] },
+            ] as const).map(cardItem => (
+              <article key={cardItem.title} className={styles.kpiCard}>
+                <div className={styles.kpiHead}><span>{cardItem.title}</span></div>
+                <strong className={styles.kpiValue}>—</strong>
+                <div className={styles.kpiChart} aria-hidden="true">
+                  <div className={styles.kpiLines}><i/><i/><i/></div>
+                  <span className={styles.kpiEmptyPill}>还没有数据</span>
+                </div>
+                <div className={styles.kpiAxis}>{dateAxis.map(label => <span key={label}>{label}</span>)}</div>
+                <div className={styles.kpiLegend}><span>— 合计</span>{cardItem.legends.map(name => <span key={name}><b/>{name}</span>)}</div>
+              </article>
+            ))}
+          </div>
+        </section>
+        <section className={styles.tableSection} aria-label="内容表现">
+          <h2>内容表现</h2>
+          <div className={styles.perfTableWrap}>
+            <table className={styles.perfTable}>
+              <thead><tr><th>作品</th><th>播放量</th><th>互动次数</th><th>互动率</th><th>点赞</th><th>评论</th><th>收藏数</th><th>转发数</th></tr></thead>
+              <tbody><tr><td colSpan={8} className={styles.perfEmpty}>还没有发布记录</td></tr></tbody>
+            </table>
+          </div>
+        </section>
+      </div> : null}
       {card==='prepare' ? <HomeCardDialog kind="config" title={selected ? `发布准备 · ${selected.name}` : "发布准备"} onClose={closeCard} footer={<>{selected ? <Link className={styles.secondaryButton} href={`/tasks/${encodeURIComponent(selected.id)}`}>打开任务检查</Link> : <Link href="/production">查看创作任务</Link>}{currentOutputReady && accountReady ? <button className={styles.primaryButton} type="button" disabled={busy!==null || !currentDraft.title.trim() || !douyinCapability?.browser_publish} title={!douyinCapability?.browser_publish ? "当前平台未接通发布" : undefined} onClick={()=>void openPublishConfirmation()}><Send size={14}/>{busy==='preflight' ? "正在复核…" : "检查并确认抖音发布"}</button> : null}</>}>
         {feedback}<div className={styles.publishFlow}>{targetSelector}
           {selected ? <div className={styles.targetSummary} data-ready={currentOutputReady || undefined}><i aria-hidden /><span>发布目标：{selected.name} · {versionId ? `V${selected.timeline_sequence}` : "无当前版本"} · {currentOutputReady ? "当前视频产物可用" : "尚未核对可用视频"}</span></div> : <p>暂无创作任务。</p>}

@@ -1,93 +1,164 @@
 .root {
-  display: grid;
-  min-height: 100%;
-  place-items: center;
-  padding: 40px 24px;
+  height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 36px 32px 48px;
   background: var(--surface-1);
+  scrollbar-width: thin;
 }
 
-.stageCard {
+.inner {
+  display: grid;
+  gap: 28px;
+  width: min(980px, 100%);
+  margin: 0 auto;
+}
+
+.hero {
   display: grid;
   justify-items: center;
   gap: 10px;
-  width: min(380px, 100%);
-  padding: 28px 24px;
-  border: 1px solid var(--border-1);
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--surface-2) 72%, var(--surface-1));
+  padding-top: 8px;
   text-align: center;
 }
 
-.frameMock {
-  display: grid;
-  gap: 8px;
-  width: 144px;
-  margin-bottom: 6px;
-  padding: 10px;
-  border: 1px solid var(--border-1);
-  border-radius: 10px;
-  background: var(--surface-1);
-  box-shadow: 0 4px 14px rgb(0 0 0 / 5%);
-}
-
-.frameScreen {
-  display: grid;
-  place-items: center;
-  height: 64px;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--app-bg) 70%, var(--surface-2));
-  color: var(--text-3);
-}
-
-.frameTracks {
-  display: grid;
-  gap: 4px;
-}
-
-.trackBarPrimary,
-.trackBarSecondary {
-  display: block;
-  height: 5px;
-  border-radius: 999px;
-}
-
-.trackBarPrimary {
-  width: 78%;
-  background: color-mix(in srgb, var(--focus) 36%, var(--border-1));
-}
-
-.trackBarSecondary {
-  width: 54%;
-  background: color-mix(in srgb, var(--success) 32%, var(--border-1));
-}
-
-.stageCard h1 {
+.hero h1 {
   margin: 0;
   color: var(--text-1);
-  font-size: 15px;
+  font-size: 24px;
   font-weight: 600;
-  line-height: 22px;
-  letter-spacing: -0.01em;
+  line-height: 32px;
+  letter-spacing: -0.02em;
 }
 
-.stageCard p {
+.hero p {
   margin: 0;
   color: var(--text-2);
   font-size: 13px;
   line-height: 20px;
 }
 
-.stages {
+.chips {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 8px;
   margin-top: 6px;
-  color: var(--text-3);
-  font-size: 12px;
 }
 
-.stages i {
-  width: 12px;
-  height: 1px;
-  background: var(--border-2);
+.chip {
+  min-height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border-1);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.chip:hover {
+  background: var(--surface-3);
+  border-color: var(--border-2);
+  color: var(--text-1);
+}
+
+.gallerySection {
+  display: grid;
+  gap: 12px;
+}
+
+.sectionHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sectionHead h2 {
+  margin: 0;
+  color: var(--text-1);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.cardGrid {
+  display: flex;
+  gap: 14px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  scrollbar-width: none;
+}
+
+.cardGrid::-webkit-scrollbar {
+  display: none;
+}
+
+.showcaseCard {
+  flex: 0 0 236px;
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-1);
+  text-align: left;
+  cursor: pointer;
+}
+
+.coverWrap {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--surface-2);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 8%);
+}
+
+.coverWrap img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 240ms ease;
+}
+
+.showcaseCard:hover .coverWrap img {
+  transform: scale(1.04);
+}
+
+.coverTag {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgb(15 17 26 / 68%);
+  color: #ffffff;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.showcaseCard strong {
+  color: var(--text-1);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 19px;
+}
+
+.showcaseCard:hover strong {
+  color: var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .coverWrap img,
+  .chip {
+    transition: none;
+  }
 }

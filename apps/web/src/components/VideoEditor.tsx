@@ -493,6 +493,7 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
         <span><Clapperboard aria-hidden />画面</span>
         <div className={ui.videoLane}>{montage.clips.map((clip, index) => {
           const shot = `镜头 ${index + 1}`;
+          const durationSec = Math.max(0, clip.timeline_end_seconds - clip.timeline_start_seconds);
           const range = `${editorTime(clip.timeline_start_seconds)}–${editorTime(clip.timeline_end_seconds)}`;
           const label = `${shot}：${range}${clip.locked ? "，已锁定" : clip.needs_confirmation ? "，待查看" : ""}`;
           return <button key={clip.id} type="button" className={ui.videoTimelineClip}
@@ -500,7 +501,7 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
             title={label} aria-label={`定位${label}`} aria-pressed={!audioSelection && clip.id === selectedId}
             onClick={() => { onSelect(clip.id, false); seek(clip.timeline_start_seconds); }}>
             <span className={ui.timelineThumbnail}><ClipThumbnail clip={clip} taskId={taskId} /></span>
-            <span className={ui.timelineClipLabel}>{shot}{clip.locked ? <Lock aria-hidden /> : clip.needs_confirmation ? <span className={ui.clipReviewMark} aria-hidden /> : null}</span>
+            <span className={ui.timelineClipLabel}><span>{shot}</span><small>{durationSec.toFixed(1)}s</small>{clip.locked ? <Lock aria-hidden /> : clip.needs_confirmation ? <span className={ui.clipReviewMark} aria-hidden /> : null}</span>
           </button>;
         })}</div>
       </div>

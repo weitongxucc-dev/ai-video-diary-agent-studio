@@ -215,8 +215,8 @@
 .overlayLane > button { position:absolute; top:2px; container-type:inline-size; border-radius:5px; border-color:color-mix(in srgb, var(--accent) 26%, var(--border-1)); background:color-mix(in srgb, var(--accent) 9%, var(--surface-1)); color:var(--text-1); text-align:left; }
 .overlayClipText { display:block; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 @container (max-width:44px) { .overlayClipText { visibility:hidden; } }
-.timelineThumbnail { display:block; flex:0 0 4rem; height:100%; overflow:hidden; border-right:1px solid color-mix(in srgb, var(--border-1) 70%, transparent); }
-.timelineThumbnail > span { display:block; height:100%; }
+.timelineThumbnail { position:absolute; inset:0; display:block; width:100%; height:100%; overflow:hidden; }
+.timelineThumbnail > span { display:block; width:100%; height:100%; }
 @container editor-stage (max-height:460px) {
   .storyboard { padding-block:var(--space-1); }
   .shot { flex:0 0 auto; min-width:5rem; padding-inline:var(--space-2); border:1px solid var(--border-1); border-radius:var(--space-1); }
@@ -237,8 +237,8 @@
 .track > .videoLane {
   position:relative;
   display:block;
-  height:calc(var(--control-height) + var(--space-4));
-  border-radius:5px;
+  height:58px;
+  border-radius:6px;
   background:var(--surface-3);
 }
 .track .videoTimelineClip {
@@ -246,27 +246,25 @@
   container-type:inline-size;
   inset-block:2px;
   height:auto;
-  display:flex;
-  align-items:center;
-  gap:6px;
+  display:block;
   min-width:0;
   overflow:hidden;
   padding:0;
-  border:1px solid color-mix(in srgb, var(--focus) 22%, var(--border-2));
+  border:1px solid rgb(0 0 0 / 18%);
   border-radius:6px;
-  background:color-mix(in srgb, var(--focus) 6%, var(--surface-1));
-  color:var(--text-1);
-  box-shadow:0 1px 2px rgb(0 0 0 / 4%);
-  transition:border-color 120ms ease, background 120ms ease, box-shadow 120ms ease;
+  background:#1c1e24;
+  color:#ffffff;
+  box-shadow:0 1px 3px rgb(0 0 0 / 12%);
+  transition:border-color 120ms ease, box-shadow 120ms ease, filter 120ms ease;
 }
 .track .videoTimelineClip:hover {
-  border-color:color-mix(in srgb, var(--focus) 48%, var(--border-2));
+  filter:brightness(1.06);
+  border-color:color-mix(in srgb, var(--focus) 70%, #ffffff);
 }
 .track .videoTimelineClip[aria-pressed="true"] {
   z-index:1;
   border-color:var(--focus);
-  box-shadow:inset 0 0 0 1px var(--focus), 0 0 0 2px color-mix(in srgb, var(--focus) 14%, transparent);
-  background:color-mix(in srgb, var(--focus) 12%, var(--surface-1));
+  box-shadow:inset 0 0 0 1.5px var(--focus), 0 0 0 2px color-mix(in srgb, var(--focus) 24%, transparent);
 }
 .track button {
   min-width:0;
@@ -366,13 +364,13 @@
 .audioTrackLabel button { padding: 3px; border: 0; color: var(--text-2); background: transparent; font-size: 12px; cursor: pointer; }
 .audioTrackLabel button[aria-pressed=true] { color: var(--accent); background: var(--accent-muted); }
 .audioLane { position: relative; min-height: 48px; border-block: 1px solid var(--border-1); background: var(--surface-2); }
-.audioClip { position: absolute; top: 2px; height: 42px; min-width: 4px; overflow: hidden; border: 1px solid color-mix(in srgb, var(--success) 26%, var(--border-1)); border-radius: 6px; background: color-mix(in srgb, var(--success) 8%, var(--surface-1)); color: var(--success); cursor: pointer; padding: 0; text-align: left; transition: border-color 120ms ease, background 120ms ease; }
-.audioClip:hover { border-color: color-mix(in srgb, var(--success) 50%, var(--border-1)); }
-.audioClip[data-selected=true] { border-color: var(--success); box-shadow: inset 0 0 0 1px var(--success); background: color-mix(in srgb, var(--success) 13%, var(--surface-1)); }
-.audioClip svg { width: 100%; height: 30px; stroke: currentColor; stroke-width: 1px; fill: none; }
+.audioClip { position: absolute; top: 2px; height: 42px; min-width: 4px; overflow: hidden; border: 1px solid #266b66; border-radius: 6px; background: linear-gradient(180deg, #32827c 0%, #2a716c 100%); color: rgb(255 255 255 / 72%); cursor: pointer; padding: 0; text-align: left; box-shadow: 0 1px 2px rgb(0 0 0 / 10%); transition: border-color 120ms ease, filter 120ms ease, box-shadow 120ms ease; }
+.audioClip:hover { filter: brightness(1.06); }
+.audioClip[data-selected=true] { border-color: #ffffff; box-shadow: inset 0 0 0 1px #ffffff, 0 0 0 2px color-mix(in srgb, #2f7e79 38%, transparent); }
+.audioClip svg { width: 100%; height: 30px; stroke: currentColor; stroke-width: 1.1px; fill: none; }
 .audioClipSelect { position:absolute; inset:0; width:100%; border:0; padding:0; background:transparent; color:inherit; text-align:left; cursor:pointer; }
-.audioClipName { position:absolute; left:7px; top:2px; max-width:calc(100% - 14px); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; font-weight:500; line-height:18px; color:var(--text-1); }
-.audioWaveState { position:absolute; left:7px; right:7px; bottom:2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; line-height:16px; color:var(--text-3); opacity:0.65; }
+.audioClipName { position:absolute; left:8px; top:3px; max-width:calc(100% - 16px); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; font-weight:500; line-height:17px; color:#ffffff; }
+.audioWaveState { position:absolute; left:8px; right:8px; bottom:3px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; line-height:15px; color:rgb(255 255 255 / 66%); }
 .audioClipSelect svg { position:absolute; left:0; bottom:0; height:22px; }
 .audioTimeline audio, .previewDiff audio { width: 100%; min-width: 0; height: 32px; }
 .audioMeter { display: flex; width: 100%; height: 6px; overflow: hidden; border-radius: 999px; background: var(--surface-2); }
@@ -431,9 +429,13 @@
 
 .button { composes: button from "./ui/workspace-controls.module.css"; }
 
-.timelineClipLabel { display:flex; align-items:center; gap:var(--space-1); flex:none; padding-inline:2px 6px; font-weight:500; font-variant-numeric:tabular-nums; }
-.timelineClipLabel svg { width:var(--space-3); height:var(--space-3); }
+.timelineClipLabel { position:absolute; top:0; left:0; right:0; z-index:2; display:flex; align-items:center; gap:5px; height:20px; padding:0 7px; background:color-mix(in srgb, #5b56c8 90%, #1c1e24); color:#ffffff; font-size:12px; font-weight:500; line-height:20px; font-variant-numeric:tabular-nums; }
+.timelineClipLabel small { opacity:0.78; font-weight:400; font-size:12px; }
+.timelineClipLabel svg { width:11px; height:11px; margin-left:auto; flex:none; }
 @container (max-width:72px) {
+  .timelineClipLabel small { display:none; }
+}
+@container (max-width:44px) {
   .timelineClipLabel { display:none; }
 }
 .clipReviewMark { width:var(--space-1); height:var(--space-1); border-radius:50%; background:var(--warning); }

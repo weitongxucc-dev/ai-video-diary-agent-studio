@@ -1,6 +1,10 @@
-.page { padding:16px 20px 24px; min-width: 0; color: var(--text-1); font-size: 13px; }
+.page { padding: 24px 32px 32px; min-width: 0; color: var(--text-1); font-size: 13px; }
+.pageHero { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 12px 20px; margin-bottom: 18px; }
+.pageHeroTitle { margin: 0 0 6px; font-size: 24px; font-weight: 600; line-height: 32px; letter-spacing: -0.02em; color: var(--text-1); }
+.pageHero p { margin: 0; color: var(--text-2); font-size: 13px; line-height: 20px; }
+.heroActions { display: flex; align-items: center; gap: 8px; }
 .toolbar, .tools { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
-.toolbar { margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--rule); }
+.toolbar { margin-bottom: 20px; padding-bottom: 10px; border-bottom: 1px solid var(--rule); }
 .tools { margin-bottom:12px; align-items:flex-end; }
 .iconButton, .primaryButton, .secondaryButton { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 5px 10px; border: 1px solid var(--border-1); background: var(--surface-1); border-radius: var(--control-radius); font: inherit; color: var(--text-1); text-decoration: none; }
 .iconButton { width: 32px; padding: 0; }
@@ -63,3 +67,56 @@
 .tabs { composes: tabs from "./ui/workspace-controls.module.css"; flex:1; }
 
 .search { composes: search from "./ui/workspace-controls.module.css"; width:min(100%,260px); }
+
+/* ChatCut-style 3-column Brand Connector Directory */
+.connectorPage { display: grid; gap: 28px; }
+.connectorGroup { display: grid; gap: 14px; }
+.connectorHead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.connectorHead h2 { margin: 0; font-size: 14px; font-weight: 600; color: var(--text-1); }
+.connectorGrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 28px; list-style: none; margin: 0; padding: 0; }
+@media (max-width: 1020px) { .connectorGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 680px) { .connectorGrid { grid-template-columns: 1fr; } .page { padding: 20px; } }
+.connectorItem { display: flex; align-items: flex-start; gap: 12px; width: 100%; min-width: 0; padding: 10px 8px; border: 0; border-radius: 10px; background: transparent; color: var(--text-1); text-align: left; text-decoration: none; font: inherit; cursor: pointer; transition: background 120ms ease; }
+.connectorItem:hover { background: var(--surface-2); }
+.brandBadge { display: grid; place-items: center; flex: 0 0 40px; width: 40px; height: 40px; margin-top: 1px; border-radius: 10px; background: var(--surface-2); color: var(--text-1); font-size: 15px; font-weight: 700; box-shadow: 0 1px 3px rgb(0 0 0 / 8%); }
+.brandDouyin { background: #141418; color: #ffffff; }
+.brandWechat { background: #f59e0b; color: #ffffff; }
+.brandXhs { background: #ff2442; color: #ffffff; }
+.brandLocal { background: color-mix(in srgb, var(--accent) 12%, var(--surface-1)); color: var(--accent); }
+.brandSource { background: color-mix(in srgb, var(--success) 12%, var(--surface-1)); color: var(--success); }
+.connectorCopy { display: grid; flex: 1; min-width: 0; gap: 3px; }
+.connectorTitle { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.connectorTitle strong { font-size: 13px; font-weight: 600; color: var(--text-1); }
+.connectedPill { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--success) 12%, var(--surface-1)); color: var(--success); font-size: 12px; font-weight: 500; }
+.connectedPill i { width: 5px; height: 5px; border-radius: 50%; background: var(--success); }
+.statusPill { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; background: var(--surface-2); color: var(--text-3); font-size: 12px; font-weight: 400; white-space: nowrap; }
+.connectorCopy small { color: var(--text-2); font-size: 12px; line-height: 1.45; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.connectorAction { flex: 0 0 auto; margin-top: 6px; color: var(--text-3); display: grid; place-items: center; width: 26px; height: 26px; border-radius: 6px; }
+.connectorItem:hover .connectorAction { color: var(--text-1); }
+
+/* ChatCut-style 3-card Hero KPI Dashboard + Table */
+.dashboard { display: grid; gap: 24px; }
+.dashboardNotice { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 10px 14px; border: 1px solid var(--border-1); border-radius: 10px; background: var(--surface-2); font-size: 12px; }
+.dashboardNotice strong { color: var(--text-1); font-weight: 600; }
+.dashboardNotice span { color: var(--text-2); }
+.kpiSection, .tableSection { display: grid; gap: 12px; }
+.kpiSection h2, .tableSection h2 { margin: 0; font-size: 14px; font-weight: 600; color: var(--text-1); }
+.kpiGrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 960px) { .kpiGrid { grid-template-columns: 1fr; } }
+.kpiCard { display: grid; gap: 10px; padding: 16px 18px; border: 1px solid var(--border-1); border-radius: 12px; background: var(--surface-1); }
+.kpiHead { display: flex; align-items: center; justify-content: space-between; color: var(--text-1); font-size: 13px; font-weight: 600; }
+.kpiValue { font-size: 26px; font-weight: 600; line-height: 32px; color: var(--text-1); font-variant-numeric: tabular-nums; }
+.kpiChart { position: relative; display: grid; place-items: center; height: 112px; }
+.kpiLines { position: absolute; inset: 12px 0; display: flex; flex-direction: column; justify-content: space-between; }
+.kpiLines i { display: block; width: 100%; border-top: 1px dashed var(--rule); }
+.kpiEmptyPill { position: relative; z-index: 1; padding: 3px 10px; border-radius: 6px; background: var(--surface-2); color: var(--text-3); font-size: 12px; }
+.kpiAxis { display: flex; justify-content: space-between; color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
+.kpiLegend { display: flex; align-items: center; gap: 12px; padding-top: 4px; color: var(--text-2); font-size: 12px; }
+.kpiLegend span { display: inline-flex; align-items: center; gap: 5px; }
+.kpiLegend b { width: 7px; height: 7px; border-radius: 2px; background: var(--accent); }
+.kpiLegend span:last-child b { background: var(--success); }
+.perfTableWrap { border: 1px solid var(--border-1); border-radius: 12px; overflow: hidden; background: var(--surface-1); }
+.perfTable { width: 100%; border-collapse: collapse; font-size: 12px; }
+.perfTable th { padding: 11px 14px; border-bottom: 1px solid var(--rule); color: var(--text-3); font-weight: 500; text-align: right; white-space: nowrap; }
+.perfTable th:first-child { text-align: left; }
+.perfEmpty { padding: 36px 16px; text-align: center; color: var(--text-3); font-size: 13px; }
