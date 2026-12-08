@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {createBusinessRequest} from '../diary/transport.ts';
+import {createBusinessRequest, RequestNotSubmitted} from '../diary/transport.ts';
 import {registerScriptTools} from '../diary/script-tools.ts';
 import {createTaskContext} from '../diary/task-context.ts';
 
@@ -210,11 +210,11 @@ test('an invalid review cannot attach a candidate locator or permit the same inp
   assert.equal(state.calls.filter(call => call.url.endsWith('/script-draft')).length, 1);
 });
 
-function windowTools(request) {
+function windowTools(request, isTaskRead = () => true) {
   const tools = {};
   registerScriptTools({registerTool:tool=>{tools[tool.name]=tool;}},{request,taskId:'task',
     readActionSource:()=>({turnId:'11111111-1111-4111-8111-111111111111',inputId:'input'}),
-    isTaskRead:()=>true,hasPreview:()=>false,markPreview(){throw Error('window writes are not proposals')},
+    isTaskRead,hasPreview:()=>false,markPreview(){throw Error('window writes are not proposals')},
     readCurrentTaskFacts(){throw Error('must not hydrate workspace')},
     getScriptDraftUpdatedAt(){throw Error('window CAS comes from explicit version')},
     setScriptDraftUpdatedAt(){throw Error('must not switch legacy draft identity')}});
@@ -224,6 +224,29 @@ function windowTools(request) {
 const windowRevision = n=>'2026-10-25T00:00:'+String(n).padStart(2,'0')+'Z';
 const windowSections = (start,count)=>Array.from({length:count},(_,i)=>({
   id:'section-'+(start+i),title:'转场',content:'接下来呢？',visual_prompt:'当前画面',evidence_reference_ids:[]}));
+
+test('a new input must read its task before a script window write can be submitted', async () => {
+  let taskRead = false;
+  const calls = [];
+  const tool = windowTools(async (path, options) => {
+    const body = JSON.parse(options.body);
+    calls.push({path, method: options.method});
+    return {task_id:'task', script_id:'script', request_id:body.request_id, status:'saved', updated_at:windowRevision(2)};
+  }, () => taskRead).patch_script_sections;
+  const input = {script_id:'script', expected_updated_at:windowRevision(1), sections:windowSections(1,1)};
+
+  await assert.rejects(() => tool.execute('before-read', input), error => {
+    assert.ok(error instanceof RequestNotSubmitted);
+    assert.equal(error.businessFailure.submission_effect, 'not_submitted');
+    return true;
+  });
+  assert.deepEqual(calls, []);
+
+  taskRead = true;
+  const result = await tool.execute('after-read', input);
+  assert.equal(result.details.receipt.status, 'saved');
+  assert.deepEqual(calls, [{path:'/api/creation-tasks/task/scripts/script/sections', method:'PATCH'}]);
+});
 
 test('script window producers create 20 plus 20 plus 5 and update one stable section without replacement or adoption', async () => {
   const calls=[],ids=new Set();let version=0;
