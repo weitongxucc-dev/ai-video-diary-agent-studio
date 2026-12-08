@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({ path: "/library", raw: "", scope: vi.fn(), pus
 vi.mock("next/navigation", () => ({ usePathname: () => mocks.path, useSearchParams: () => new URLSearchParams({ return_to: mocks.raw }), useRouter: () => ({ push: mocks.push }) }));
 vi.mock("@/lib/preflight-draft", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/preflight-draft")>(), readPreflightDraftScope: mocks.scope }));
 import { PreflightDraftReturn } from "@/components/PreflightDraftReturn";
+import { WorkbenchRegistry } from "@/components/workbench/context";
 import { preflightReturnUrl, savePreflightDraft, type PreflightDraftFields } from "@/lib/preflight-draft";
 const id = "12345678-1234-4123-8123-123456789abc";
 const scope = { memberId: "local:member", workspaceId: "space-a" };
@@ -16,10 +17,13 @@ it("exposes the same bounded return on each actual repair resource and pushes on
     await waitFor(() => expect(screen.getByRole("button", { name: "返回创作" })).toBeEnabled());
     expect(mocks.push).not.toHaveBeenCalled(); view.unmount();
   }
-  render(<PreflightDraftReturn />);
+  const workbench = { register: vi.fn(), forget: vi.fn() };
+  render(<WorkbenchRegistry.Provider value={workbench}><PreflightDraftReturn /></WorkbenchRegistry.Provider>);
   await waitFor(() => expect(screen.getByRole("button", { name: "返回创作" })).toBeEnabled());
+  expect(workbench.forget).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "返回创作" }));
   await waitFor(() => expect(mocks.push).toHaveBeenCalledWith(mocks.raw));
+  expect(workbench.forget).toHaveBeenCalledExactlyOnceWith(preflightReturnUrl(id, null));
 });
 it("does not expose a free return on unrelated pages or accept an external URL", async () => {
   mocks.path = "/tasks/task-a"; const view = render(<PreflightDraftReturn />); expect(screen.queryByRole("button")).toBeNull();
