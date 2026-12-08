@@ -7,12 +7,16 @@ import httpx
 import pytest
 
 import app.main as main
+from app import workspace_settings
 from app.creation.script_routes import build_script_sections_router
+from app.llm_route_snapshot import WorkspaceLlmRouteSnapshot
 from test_creation_task_script_grounding import (
     api_state as api_state, agent_payload, draft, reviewed, saved_row_draft, set_agent_reviewer,
     FACT, OpenAICompatibleCreationTaskScriptGenerator, _review_tool_response,
     generate_current_http_draft,
 )
+
+_LIVE_ROUTE_SNAPSHOT = WorkspaceLlmRouteSnapshot.snapshot
 
 
 def test_patch_http_preserves_unread_sections_and_replays_original_receipt(api_state, monkeypatch):
@@ -77,7 +81,9 @@ def test_legacy_confirmation_rechecks_current_input_before_adoption(api_state, m
     assert len(calls) == 3
 
 
-def test_start_http_creates_partial_draft_without_an_existing_script(api_state, monkeypatch):
+def test_start_http_creates_partial_draft_without_an_existing_script(
+    api_state, monkeypatch, workspace_secrets_tool_double
+):
     state = api_state
     state.client.app.include_router(build_script_sections_router(
         readable_task=main._readable_creation_task,
@@ -91,18 +97,37 @@ def test_start_http_creates_partial_draft_without_an_existing_script(api_state, 
     set_agent_reviewer(monkeypatch, reviewed(draft()), calls)
     body = {**agent_payload(state), 'request_id': str(uuid4())}
     url = '/api/creation-tasks/task/scripts/windows'
-    response = state.client.post(url, json=body)
-    assert response.status_code == 200, response.text
-    result = response.json()
+    lookup = f"/api/creation-tasks/task/script-window-requests/{body['request_id']}?operation=start"
+    credential_calls = []
+
+    def record_credential_command(arguments, *, command_input=None):
+        credential_calls.append(arguments[0])
+        return workspace_secrets_tool_double.run(arguments, command_input=command_input)
+
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(workspace_secrets_tool_double, 'locked', True)
+        unavailable.setattr(workspace_settings, '_run_security', record_credential_command)
+        unavailable.setattr(WorkspaceLlmRouteSnapshot, 'snapshot', _LIVE_ROUTE_SNAPSHOT)
+        unavailable.setattr(main, '_workspace_settings_for',
+                            lambda ws: workspace_settings.workspace_settings(ws, main.settings).settings)
+        response = state.client.post(url, json=body)
+        assert response.status_code == 200, response.text
+        result = response.json()
+        replay = state.client.post(url, json=body)
+        assert replay.status_code == 200 and replay.json() == result
+        receipt = state.client.get(lookup)
+        assert receipt.status_code == 200 and receipt.json() == result
+        assert credential_calls == []
+
     assert result['total_count'] == 1
     saved = state.repository.script_records.get_creation_task_script('local', result['script_id'])
+    assert [asdict(section) for section in saved.sections] == body['sections']
     assert saved.draft_complete is False
     run = state.repository.script_records.get_script_generation_run('local', saved.run_id)
     assert run.run_kind == 'manual_draft'
-    assert run.route_snapshot['availability'] != 'succeeded'
+    assert run.route_snapshot == {'operation': 'manual_draft', 'provider': 'none'}
     assert state.repository.task_records.get_creation_task('local', 'task').confirmed_script_id is None
-    replay = state.client.post(url, json=body)
-    assert replay.status_code == 200 and replay.json() == result
+    assert len(state.repository.script_records.list_creation_task_scripts('local', 'task')) == 1
     assert calls == []
     assert state.client.post(url, json={**body, 'title': '换输入'}).status_code == 409
     assert state.client.post(url, json={**body, 'draft_complete': True}).status_code == 422
@@ -111,8 +136,6 @@ def test_start_http_creates_partial_draft_without_an_existing_script(api_state, 
     assert context.json()['draft']['sections'] is None
     assert context.json()['draft']['draft_complete'] is False
     assert calls == []
-    lookup = f"/api/creation-tasks/task/script-window-requests/{body['request_id']}?operation=start"
-    assert state.client.get(lookup).json() == result
     confirmation = {'request_id': str(uuid4()), 'expected_updated_at': result['updated_at']}
     confirmed = state.client.post(f"/api/creation-tasks/task/scripts/{result['script_id']}/confirm-saved",
                                   json=confirmation)
