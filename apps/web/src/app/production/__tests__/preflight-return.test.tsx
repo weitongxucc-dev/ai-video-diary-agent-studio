@@ -1,7 +1,12 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { WorkspacePageContext } from "@/components/workbench/context";
+import { NEW_VIDEO_HREF } from "@/lib/preflight-draft-url";
 import { beforeEach, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ form: vi.fn(), templates: vi.fn() }));
+const mocks = vi.hoisted(() => ({ form: vi.fn(), redirect: vi.fn(), templates: vi.fn() }));
+vi.mock("next/navigation", async importOriginal => ({
+  ...await importOriginal<typeof import("next/navigation")>(),
+  redirect: mocks.redirect,
+}));
 vi.mock("@/components/AppShell", () => ({ AppShell: ({ children }: { children: React.ReactNode }) => <main>{children}</main> }));
 vi.mock("@/components/workbench/WorkspaceRoute", () => ({ WorkspaceRoute: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock("@/components/workbench/WorkbenchCreationDraftForm", () => ({ WorkbenchCreationDraftForm: (props: unknown) => { mocks.form(props); return <label>绑定表单<input aria-label="草稿目标" /></label>; } }));
@@ -21,7 +26,17 @@ it("does not substitute the latest template when the pinned version cannot be re
 });
 
 it("opens the Agent-first empty workbench before the draft form for a plain new-video entry", async () => {
-  render(await ProductionPage({ searchParams: Promise.resolve({ new: "1", draft_id: draftId }) }));
+  const entry = new URL(NEW_VIDEO_HREF, "http://localhost");
+  const redirectSignal = new Error("NEXT_REDIRECT");
+  mocks.redirect.mockImplementationOnce(() => { throw redirectSignal; });
+  await expect(ProductionPage({ searchParams: Promise.resolve(Object.fromEntries(entry.searchParams)) })).rejects.toBe(redirectSignal);
+  expect(mocks.redirect).toHaveBeenCalledOnce();
+
+  const target = new URL(mocks.redirect.mock.calls[0][0], entry.origin);
+  expect(target.pathname).toBe(entry.pathname);
+  expect(target.searchParams.get("draft_start")).toBe("1");
+  render(await ProductionPage({ searchParams: Promise.resolve(Object.fromEntries(target.searchParams)) }));
+
   expect(screen.getByRole("region", { name: "新建视频工作区" })).toHaveTextContent("先在左侧告诉曜核你想做什么");
   expect(screen.queryByText("绑定表单")).not.toBeInTheDocument();
 });
