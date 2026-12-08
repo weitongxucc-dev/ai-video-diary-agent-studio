@@ -426,7 +426,7 @@ const SETTINGS_CATEGORIES: Array<{
 ];
 
 type SettingGuidance = {
-  status: string;
+  status?: string;
   impact: string;
   actionHref?: string;
   actionLabel?: string;
@@ -461,7 +461,7 @@ export default async function SettingsPage({
       case "production":
         return { status: profile ? "已设置" : "尚未设置", impact: "成片时长可在单个任务调整。要采用品牌样式或字幕模板，请在新作品中选择视频模板。", actionHref: "/templates?mode=manage", actionLabel: "查看视频模板" };
       case "voices":
-        return { status: profile?.voice_name ? "已选择默认声音" : "尚未选择默认声音", impact: "影响新任务的配音；授权和模型不可用时不会静默替换。", actionHref: "/profiles?mode=manage&view=voices", actionLabel: "管理人物与声音" };
+        return { impact: "影响新任务的配音；授权和模型不可用时不会静默替换。", actionHref: "/profiles?mode=manage&view=voices", actionLabel: "管理人物与声音" };
       case "paths":
         return { status: status ? status.video.inbox_exists && status.video.output_exists ? "目录可用" : "目录待准备" : "暂时无法读取", impact: "影响素材接收、处理中间文件和成片输出。", actionHref: "/health", actionLabel: "检查运行情况" };
       case "asr":
@@ -532,7 +532,7 @@ export default async function SettingsPage({
         <section className={`${own.main} ${formStyles.surface} ${voiceStyles.surface}`}>
           {offline ? <p role="alert">暂时无法连接本地服务。</p> : null}
           <aside className={own.guidance} aria-label="当前设置说明">
-            <div><span>当前状态</span><strong>{activeGuidance.status}</strong></div>
+            {activeGuidance.status ? <div><span>当前状态</span><strong>{activeGuidance.status}</strong></div> : null}
             <p>{activeGuidance.impact}</p>
             {activeGuidance.actionHref && activeGuidance.actionLabel ? <Link href={activeGuidance.actionHref}>{activeGuidance.actionLabel}</Link> : null}
           </aside>
@@ -596,12 +596,14 @@ export default async function SettingsPage({
             </FormErrorBanner>
           ) : null}
 
-          {profile &&
-          (activeCategory === "production" || activeCategory === "voices") ? (
+          {activeCategory === "voices" ? <div className="settings-product-block">
+            <PeopleAndVoiceWorkspace initialView="voices" embedded />
+          </div> : null}
+
+          {profile && activeCategory === "production" ? (
             <div className="settings-product-block">
               <div
                 className="settings-product-heading"
-                hidden={activeCategory !== "production"}
               >
                 <div>
                   <h2>文案与成片</h2>
@@ -614,7 +616,6 @@ export default async function SettingsPage({
                 action={updateProductionProfileAction}
                 className="settings-form settings-product-form"
                 emptyMessage="请检查制作设置"
-                hidden={activeCategory !== "production"}
               >
                 <div className="settings-grid">
                   <label className="settings-field">
@@ -749,7 +750,6 @@ export default async function SettingsPage({
                 </div>
               </FormErrorBanner>
 
-              {activeCategory === "voices" ? <PeopleAndVoiceWorkspace initialView="voices" embedded /> : null}
             </div>
           ) : null}
 

@@ -67,7 +67,9 @@ export function PeopleAndVoiceWorkspace({ initialView = "people", embedded = fal
   const [selectedPerson, setPerson] = useState<PersonProfile | null>(null);
   const [selectedVoice, setVoice] = useState<VoiceProfile | null>(null);
   const [versions, setVersions] = useState<Array<PersonProfile | VoiceProfile>>([]);
-  const [defaultVoice, setDefault] = useState<VoiceProfile | null>(null);
+  const [defaultVoice, setDefault] = useState<VoiceProfile | null>();
+  const defaultVoiceRead = useRef(0);
+  const profileRefreshRead = useRef(0);
   const [previews, setPreviews] = useState<MediaPreview[]>([]);
   const editorFormId = useId();
   const [editorBusy, setEditorBusy] = useState(false);
@@ -123,18 +125,32 @@ export function PeopleAndVoiceWorkspace({ initialView = "people", embedded = fal
   }, [locateQuery, page?.active]);
   async function refresh() {
     const before=latestSelection.current;
+    const voiceRead = ++defaultVoiceRead.current;
+    const refreshRead = ++profileRefreshRead.current;
     try {
       const [p,v,d,e,a,runs,personDetail,voiceDetail] = await Promise.all([
-        listPersonProfiles(),listVoiceProfiles(),getDefaultVoice(),listPronunciationEntries(),listAuthorizations(),listMediaPreviews(),
+        listPersonProfiles(),listVoiceProfiles(),getDefaultVoice().catch(() => undefined),listPronunciationEntries(),listAuthorizations(),listMediaPreviews(),
         before.person ? getPersonProfile(before.person.id,before.person.version) : Promise.resolve(null),
         before.voice ? getVoiceProfile(before.voice.id,before.voice.version) : Promise.resolve(null),
       ]);
-      setPeople(p.items);setVoices(v.items);setDefault(d);setEntries(e.items);setAuthorizations(a.items);setPreviews(runs.items);
+      if (refreshRead !== profileRefreshRead.current) return;
+      setPeople(p.items);setVoices(v.items);setEntries(e.items);setAuthorizations(a.items);setPreviews(runs.items);
+      if (voiceRead === defaultVoiceRead.current) setDefault(d);
       setPerson(current=>current?.id===before.person?.id && current?.version===before.person?.version ? personDetail ?? p.items[0] ?? null : current);
       setVoice(current=>current?.id===before.voice?.id && current?.version===before.voice?.version ? voiceDetail ?? v.items[0] ?? null : current);
-    } catch(cause){setError(mediaProfilesErrorMessage(cause));}finally{setLoading(false);}
+    } catch (cause) {
+      if (refreshRead === profileRefreshRead.current) setError(mediaProfilesErrorMessage(cause));
+    } finally {
+      if (refreshRead === profileRefreshRead.current) setLoading(false);
+    }
   }
-  useEffect(() => { void refresh(); }, []);
+  useEffect(() => {
+    if (page?.active === false) return;
+    void refresh();
+    function onFocus() { void refresh(); }
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [page?.active]);
   const generationCapability = view === "voices" ? capabilities.voice : capabilities.person;
   const selected = view === "voices" ? selectedVoice : selectedPerson;
   const voiceModelMismatch = view === "voices" && generationCapability?.available && generationCapability.model_id && selectedVoice?.model_id !== generationCapability.model_id;
@@ -228,7 +244,12 @@ export function PeopleAndVoiceWorkspace({ initialView = "people", embedded = fal
       {voiceModelMismatch ? <p>该声音版本尚未选择当前模型，请编辑参考，选择已配置模型并保存新版本。</p> : null}
       {view === "voices" && pendingVoicePreview && pendingVoicePreview.language !== previewLanguage ? <p role="status">该声音还有另一种语言的试听等待或生成。可切换语言查看或取消。</p> : null}
       <div className={styles.detailActions}>
-        {view === "voices" && selectedVoice ? <button type="button" disabled={busy || !selectedVoice.runnable} onClick={() => void run(async () => { setDefault(await setDefaultVoice(selectedVoice.id,selectedVoice.version)); setNotice("已保存默认声音的固定版本。"); })}>{defaultVoice?.id===selectedVoice.id && defaultVoice.version===selectedVoice.version ? "当前默认版本" : "设为默认声音"}</button> : null}
+        {view === "voices" && selectedVoice ? <button type="button" disabled={busy || !selectedVoice.runnable} onClick={() => void run(async () => {
+          const saved = await setDefaultVoice(selectedVoice.id, selectedVoice.version);
+          ++defaultVoiceRead.current;
+          setDefault(saved);
+          setNotice("已保存默认声音的固定版本。");
+        })}>{defaultVoice?.id===selectedVoice.id && defaultVoice.version===selectedVoice.version ? "当前默认版本" : "设为默认声音"}</button> : null}
         <button type="button" disabled={busy || voicePreviewBusy || Boolean(voiceModelMismatch) || !selected.runnable || generationCapability?.available === false || (view === "voices" ? !selectedVoice?.reference_text.trim() || !previewText.trim() : !selectedVoice || !selectedVoicePreview) || activePreview?.status==="queued" || activePreview?.status==="running"} onClick={() => void preview()}>{view==="voices" ? "生成短试听" : "制作人物短预览"}</button>
       </div>
     </>}
@@ -258,7 +279,7 @@ export function PeopleAndVoiceWorkspace({ initialView = "people", embedded = fal
   const visibleProfiles = profiles.filter(item => (item.display_name || "").toLocaleLowerCase().includes(nameQuery));
   const body = <div className={`${styles.page}${inResourcePane ? ` ${styles.resourcePane}` : ""}`}>
     {showSampling && !inResourcePane ? <HomeCardDialog title="制作我的声音" onClose={() => setShowSampling(false)}><VoiceSamplingSetup onSkip={() => setShowSampling(false)} onReceived={() => { void refresh(); }}/></HomeCardDialog> : null}
-    {returnTaskId ? <Link className={styles.returnLink} href={`/tasks/${encodeURIComponent(returnTaskId)}`}>返回当前任务</Link> : null}
+    {returnTaskId ? <Link className={styles.returnLink} href={`/tasks/${encodeURIComponent(returnTaskId)}${view === "voices" ? "?refresh=voices" : ""}`}>返回当前任务</Link> : null}
     {!embedded ? <nav className={styles.workspaceTabs} aria-label="档案分类">{visibleViews.map(key => <button key={key} type="button" onClick={() => { closeDetail(); setView(key); setQuery(""); }} aria-pressed={view===key}>{viewLabel[key]}</button>)}</nav> : null}
     {error ? error.includes("预算尚未标定") ? <section><p role="alert">本机生成资源限额尚未配置，参考已保存。 <Link href="/health">查看运行条件</Link></p><details><summary>资源限额诊断</summary><p>{error}</p></details></section> : <p role="alert">{error}</p> : null}{notice ? <p role="status">{notice}</p> : null}
     {view === "dictionary" ? <Dictionary entries={entries} onSubmit={entry} busy={busy}/> : view === "authorizations" ? <AuthorizationList authorizations={authorizations}/> : <>
@@ -271,6 +292,11 @@ export function PeopleAndVoiceWorkspace({ initialView = "people", embedded = fal
         </> : null}
         <button type="button" aria-label="刷新列表" title="刷新列表" onClick={() => { setError(null); void refresh(); }}><RefreshCw size={16}/></button>
       </header>
+      {view === "voices" && !inResourcePane ? <p role="status" aria-label="默认声音状态">
+        {defaultVoice ? `默认声音 · ${defaultVoice.display_name} · ${defaultVoice.version}`
+          : defaultVoice === null ? "尚未选择默认声音"
+          : loading ? "正在读取默认声音…" : "暂时无法读取默认声音"}
+      </p> : null}
       {!inResourcePane ? <details className={styles.usageHelp}><summary>使用说明</summary><p className={styles.optionalSetup}>{view === "voices" ? "自己的声音可稍后设置；原声素材剪辑不需要先创建声音档案。" : "人物形象可稍后添加；不出镜的视频不需要人物档案。添加参考后仍需实际预览验证生成能力。"}</p></details> : null}
 
       {loading ? <p role="status">正在读取档案…</p> : null}

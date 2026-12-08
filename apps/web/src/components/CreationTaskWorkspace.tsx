@@ -624,6 +624,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   const latestSelectionSnapshot = useRef(selectionSnapshot);
   latestSelectionSnapshot.current = selectionSnapshot;
   const locateSearch = useSearchParams();
+  const refreshVoicesOnReturn = locateSearch.get("refresh") === "voices";
+  const refreshedVoiceCatalogTask = useRef<string | null>(null);
   function referenceSelectedObject() {
     if (!task.current_timeline_version_id || !selectedEditContext || selectedEditContext.kind === "cover") return;
     const kinds = {clip:"shot", cue:"subtitle", overlay:"effect", audio:"audio", narration:"narration"} as const;
@@ -880,6 +882,33 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     // lets this pending entry read resume when it settles.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [task.id, busy]);
+
+  useEffect(() => {
+    if (!refreshVoicesOnReturn || workbenchPage?.active === false) {
+      refreshedVoiceCatalogTask.current = null;
+      return;
+    }
+    if (task.stage !== "narration" || busy !== null || refreshedVoiceCatalogTask.current === task.id) return;
+    let active = true;
+    const taskId = task.id;
+    const readRevision = workspaceReceiptRevision.current;
+    const stillCurrent = () => active && currentTaskId.current === taskId
+      && workspaceReceiptRevision.current === readRevision;
+    getCreationTaskWorkspace(taskId).then(next => {
+      const current = currentWorkspace.current;
+      if (stillCurrent() && next.task.id === taskId && next.task.workspace_id === current.task.workspace_id) {
+        refreshedVoiceCatalogTask.current = taskId;
+        const updated = { ...current, available_voices: next.available_voices };
+        currentWorkspace.current = updated;
+        setWorkspace(updated);
+      }
+    }).catch(cause => {
+      if (stillCurrent()) setError(errorDetails(cause));
+    });
+    return () => { active = false; };
+    // Only refresh catalog choices. A return from the voice library does not adopt a voice or discard edits.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshVoicesOnReturn, workbenchPage?.active, task.id, task.stage, busy]);
 
   async function run(action: BusyAction, operation: () => Promise<unknown>, success?: string) {
     setBusy(action);
