@@ -2317,6 +2317,25 @@ describe("persistent workbench conversation and command completion", () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
+  it("reopens the command menu when slash is entered again after starting a new conversation", async () => {
+    const created = { ...conversation(), id: "conversation-new", draft_text: "" };
+    const onInput = vi.fn();
+    const onSend = vi.fn();
+    const createNew = vi.fn().mockResolvedValue(created);
+    const panel = (input: string, active = conversation()) => <AssistantConversationPanel
+      state={state({ conversation: active, createNew })} input={input} onInput={onInput}
+      onSend={onSend} busy={false} configured={false} scopeLabel="工作区" />;
+    const view = render(panel("/"));
+    fireEvent.click(await screen.findByRole("option", { name: /新对话/ }));
+    await waitFor(() => expect(onInput).toHaveBeenCalledWith(""));
+    view.rerender(panel("", created));
+    view.rerender(panel("/", created));
+    expect(screen.getByRole("option", { name: /新对话/ })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("option", { name: /命名对话/ })).toBeVisible();
+    expect(createNew).toHaveBeenCalledOnce();
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
   it.each(["loading","missing","busy","running","ime"] as const)("preserves a local command draft and blocks all execution paths while %s", async condition => {
     const currentConversation=conversation();
     if(condition === "running") currentConversation.turns=[{...currentConversation.turns[0],id:"pending-turn",status:"running"}];
