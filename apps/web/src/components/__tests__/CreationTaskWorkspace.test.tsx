@@ -4064,6 +4064,9 @@ describe("CreationTaskWorkspace", () => {
       operation_type: "ConfigureSubtitleTrack",
       track_id: "subtitle-track-zh",
       target_language: "en-US",
+      request_id: expect.any(String),
+      expected_timeline_version_id: "timeline-version-6",
+      expected_timeline_sequence: 6,
     }));
     fireEvent.click(screen.getByRole("tab",{name:"封面"}));
     await waitFor(() => expect(screen.getByRole("button", { name: "从画面生成封面" })).toBeEnabled());
@@ -4088,6 +4091,33 @@ describe("CreationTaskWorkspace", () => {
     expect(inspector).toHaveTextContent("AI 生图不可用 · 未配置模型");
     expect(inspector).not.toHaveTextContent("AI 生图已生成");
     expect(screen.queryByRole("button", { name: /AI 生成封面/ })).not.toBeInTheDocument();
+  });
+
+  it("queries the original translation receipt before allowing another generation", async () => {
+    const initial = subtitleCoverWorkspace();
+    initial.subtitle_translation_capability = { available: true, model_id: "local",
+      message: "英文翻译模型已配置。", repair_action: null };
+    const detail = { error: "http_503", reason: "字幕翻译服务暂时不可用。",
+      impact: "未生成英文字幕轨。", repair_action: "检查模型服务后重试。", submission_effect: "not_applied" };
+    mocks.exactEdit.mockRejectedValueOnce(new CreationPlanApiError(503, detail.error, detail.reason));
+    mocks.readEditRequest.mockRejectedValueOnce(new Error("原保存回执暂不可读")).mockImplementationOnce(async (taskId, requestId) => ({
+      task_id: taskId, request_id: requestId, phase: "apply", input_digest: "fixture", status: "recorded",
+      submitted_input: mocks.exactEdit.mock.calls[0][1], result_status_code: 503, result: { detail },
+    }));
+    renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+    fireEvent.click(getWorkspaceViewControl("字幕与封面：待补封面"));
+    const generate = screen.getByRole("button", { name: "生成英文字幕" });
+    await clickAndSettle(generate);
+    const original = mocks.exactEdit.mock.calls[0][1];
+    expect(generate).toBeDisabled();
+    await clickAndSettle(screen.getByRole("button", { name: "查询原保存结果" }));
+    expect(mocks.readEditRequest).toHaveBeenLastCalledWith("task-1", original.request_id);
+    expect(mocks.exactEdit).toHaveBeenCalledOnce();
+    expect(generate).toBeEnabled();
+    expect(screen.getByLabelText("字幕 1 文本")).toHaveValue("真实运行不是口号");
+    await clickAndSettle(generate);
+    expect(mocks.exactEdit).toHaveBeenCalledTimes(2);
+    expect(mocks.exactEdit.mock.calls[1][1].request_id).not.toBe(original.request_id);
   });
 
   it("applies a cover title position change and refreshes persisted layout", async () => {

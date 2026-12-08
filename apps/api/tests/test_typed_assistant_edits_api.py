@@ -1684,10 +1684,10 @@ def test_linked_insert_permission_and_range_keep_original_error_projection(linke
 
 
 @pytest.fixture
-def subtitle_http_state(tmp_path, monkeypatch):
+def subtitle_http_state(tmp_path, monkeypatch, request):
     from fastapi.testclient import TestClient
     from test_subtitle_application import subtitle_state
-    state = subtitle_state(tmp_path, workspace_id='local')
+    state = subtitle_state(tmp_path, workspace_id='local', bilingual=getattr(request, 'param', True))
     monkeypatch.setattr(main, 'production_repo', state.repo)
     monkeypatch.setattr(main, 'artifact_store', state.store)
     monkeypatch.setattr(main, 'local_members_service', state.members)
@@ -1722,6 +1722,52 @@ def test_subtitle_cue_validation_records_definitive_rejection(subtitle_http_stat
     assert receipt.json()['result'] == {'detail': detail}
     assert state.repo.task_records.get_creation_task('local', state.task.id).current_timeline_version_id == state.base.id
     assert not state.repo.edit_records.list_edit_operations('local', state.task.id)
+
+
+@pytest.mark.parametrize("subtitle_http_state", [False], indirect=True)
+def test_subtitle_translation_uses_workspace_route_and_records_provider_failure(subtitle_http_state, monkeypatch):
+    from app.subtitle_tracks import OpenAICompatibleSubtitleTranslationProvider
+    import httpx
+
+    state = subtitle_http_state
+    settings_reads = []
+    provider_requests = []
+    workspace_settings = replace(main.settings, llm_provider="lmstudio",
+        llm_base_url="http://127.0.0.1:1234/v1", llm_model="workspace-translation")
+
+    def settings_for(kind, workspace_id):
+        settings_reads.append((kind, workspace_id))
+        return workspace_settings
+
+    def unavailable(request):
+        provider_requests.append(request.url.path)
+        return httpx.Response(503)
+
+    monkeypatch.setattr(main, "_workspace_observed_settings_for", lambda workspace_id: settings_for("observe", workspace_id))
+    monkeypatch.setattr(main, "_workspace_settings_for", lambda workspace_id: settings_for("execute", workspace_id))
+    monkeypatch.setattr(main, "subtitle_translation_provider_from_settings", lambda observed: OpenAICompatibleSubtitleTranslationProvider(
+        provider_name=observed.effective_llm_provider, base_url=observed.effective_llm_base_url,
+        model_id=observed.effective_llm_model, transport=httpx.MockTransport(unavailable)))
+    facts = state.client.get(state.url)
+    assert facts.status_code == 200, facts.text
+    assert facts.json()["subtitle_translation_capability"]["model_id"] == "workspace-translation"
+    assert settings_reads == [("observe", "local")]
+    assert not provider_requests
+
+    payload = {"operation_type": "ConfigureSubtitleTrack", "track_id": state.zh.id, "target_language": "en-US",
+        "request_id": str(uuid4()), "expected_timeline_version_id": state.base.id, "expected_timeline_sequence": state.base.sequence}
+    refused = state.client.post(state.url + "/edits/exact", json=payload)
+    assert refused.status_code == 503, refused.text
+    detail = refused.json()["detail"]
+    assert detail["error"] == "http_503" and detail["submission_effect"] == "not_applied"
+    receipt = state.client.get(state.url + f"/assistant/edit-requests/{payload['request_id']}?phase=apply")
+    assert receipt.status_code == 200, receipt.text
+    assert receipt.json()["result"] == {"detail": detail}
+    assert state.client.post(state.url + "/edits/exact", json=payload).status_code == 503
+    assert [entry for entry in settings_reads if entry[0] == "execute"] == [("execute", "local")]
+    assert provider_requests == ["/v1/chat/completions"]
+    assert state.repo.task_records.get_creation_task("local", state.task.id).current_timeline_version_id == state.base.id
+    assert state.repo.subtitle_records.list_subtitle_tracks("local", state.task.id, timeline_version_id=state.base.id) == [state.zh]
 
 
 @pytest.mark.parametrize('operation', ['ReplaceSubtitleText', 'ConfigureSubtitleTrack', 'UpdateSubtitleCue'])

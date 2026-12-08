@@ -122,7 +122,7 @@ class TaskWorkspaceReadUseCase:
             if current_version is not None
             else []
         )
-        translation_provider = self.translation_provider()
+        translation_provider = self.translation_provider(workspace_id)
         last_translation = next((
             event for event in reversed(self.read_events(workspace_id, task.id))
             if event.event_type == "subtitle_translation_returned"

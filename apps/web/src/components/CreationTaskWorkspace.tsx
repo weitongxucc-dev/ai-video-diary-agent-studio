@@ -89,10 +89,11 @@ export type Props = {
   initialTasks: CreationTask[];
 };
 
-type MetadataEditInput = CreationTaskClipMetadataInput | Extract<CreationTaskExactEditInput, { operation_type: "EditVideoTrack" | "AddFirstSubtitleCue" | "UpdateSubtitleCue" | "EditGraphicOverlay" | "InsertClipAtPlayhead" | "OverwriteClipAtPlayhead" }>;
+type MetadataEditInput = CreationTaskClipMetadataInput | Extract<CreationTaskExactEditInput, { operation_type: "EditVideoTrack" | "AddFirstSubtitleCue" | "UpdateSubtitleCue" | "ConfigureSubtitleTrack" | "EditGraphicOverlay" | "InsertClipAtPlayhead" | "OverwriteClipAtPlayhead" }>;
 
 function isMetadataSaveInput(input: CreationTaskExactEditInput): input is MetadataEditInput {
-  return (input.operation_type==='EditGraphicOverlay'&&input.graphic_overlay?.kind==='template') || ["EditVideoTrack", "InsertClipAtPlayhead", "OverwriteClipAtPlayhead", "AddFirstSubtitleCue", "UpdateSubtitleCue", "ChangeCrop", "ChangeClipSpeed", "SetClipLock", "ConfirmClip", "ReplaceClip", "TrimClip", "SplitClip", "ReorderClip"].includes(input.operation_type);
+  return (input.operation_type === "ConfigureSubtitleTrack" && input.target_language === "en-US")
+    || (input.operation_type==='EditGraphicOverlay'&&input.graphic_overlay?.kind==='template') || ["EditVideoTrack", "InsertClipAtPlayhead", "OverwriteClipAtPlayhead", "AddFirstSubtitleCue", "UpdateSubtitleCue", "ChangeCrop", "ChangeClipSpeed", "SetClipLock", "ConfirmClip", "ReplaceClip", "TrimClip", "SplitClip", "ReorderClip"].includes(input.operation_type);
 }
 
 type PendingMetadataSave = {
@@ -1782,15 +1783,20 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       && receipt.result_status_code === 422
       && detail && typeof detail === "object" && "error" in detail && detail.error === "subtitle_cue_rejected"
       && "submission_effect" in detail && detail.submission_effect === "not_submitted";
+    const subtitleTranslation = pending.input.operation_type === "ConfigureSubtitleTrack"
+      && pending.input.target_language === "en-US";
+    const subtitleTranslationRejected = subtitleTranslation
+      && (receipt.result_status_code === 409 || receipt.result_status_code === 503)
+      && detail && typeof detail === "object" && "submission_effect" in detail && detail.submission_effect === "not_applied";
     const playheadRejected = (pending.input.operation_type === "InsertClipAtPlayhead" || pending.input.operation_type === "OverwriteClipAtPlayhead")
       && detail && typeof detail === "object" && "error" in detail && detail.error === "playhead_edit_rejected"
       && "submission_effect" in detail && detail.submission_effect === "not_applied";
     const trackRejected = pending.input.operation_type === "EditVideoTrack" && detail && typeof detail === "object"
       && "error" in detail && detail.error === "video_track_edit_rejected"
       && "submission_effect" in detail && detail.submission_effect === "not_applied";
-    if ((firstSubtitleRejected || subtitleCueRejected || playheadRejected || trackRejected) && detail && typeof detail === "object"
+    if ((firstSubtitleRejected || subtitleCueRejected || subtitleTranslationRejected || playheadRejected || trackRejected) && detail && typeof detail === "object"
       && "reason" in detail && typeof detail.reason === "string") {
-      if (firstSubtitleRejected) {
+      if (firstSubtitleRejected || (subtitleTranslationRejected && receipt.result_status_code === 409)) {
         await refresh(true, () => owns());
         if (!owns()) return false;
       }
@@ -1798,11 +1804,16 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       pendingMetadataSaveRef.current = null;
       setPendingMetadataSave(null);
       setNotice(null);
-      setError(errorDetails(new Error(detail.reason)));
+      setError(subtitleTranslationRejected ? {
+        message: detail.reason,
+        code: "error" in detail && typeof detail.error === "string" ? detail.error : null,
+        impact: "impact" in detail && typeof detail.impact === "string" ? detail.impact : null,
+        repairAction: "repair_action" in detail && typeof detail.repair_action === "string" ? detail.repair_action : null,
+      } : errorDetails(new Error(detail.reason)));
       return false;
     }
     if (receipt.result_status_code < 200 || receipt.result_status_code >= 300 || !receipt.result || !("operation" in receipt.result)) {
-      const target = ["AddFirstSubtitleCue", "UpdateSubtitleCue"].includes(pending.input.operation_type) ? "字幕" : pending.input.operation_type==='EditGraphicOverlay'?'动画图层':"镜头";
+      const target = subtitleTranslation || ["AddFirstSubtitleCue", "UpdateSubtitleCue"].includes(pending.input.operation_type) ? "字幕" : pending.input.operation_type==='EditGraphicOverlay'?'动画图层':"镜头";
       setNotice(`原${target}保存返回 ${receipt.result_status_code}，可能已有写入。请保留原请求，核对版本和${target}；未自动重试。`);
       await refresh(true, () => owns());
       return false;
@@ -1827,7 +1838,10 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       const draftKey = `${pending.taskId}:${pending.input.clip_id}`;
       setClipDrafts(current => { const next = { ...current }; delete next[draftKey]; return next; });
     }
-    setNotice((pending.input.operation_type === "AddFirstSubtitleCue" ? "首条字幕" : pending.input.operation_type === "UpdateSubtitleCue" ? "字幕修改" : pending.input.operation_type==='EditGraphicOverlay'?'动画修改':"镜头修改") + "已保存，可撤销。" + (editExecutionReadinessMessage(receipt.result.execution_readiness) ?? ""));
+    const savedSubject = subtitleTranslation ? "英文字幕" : pending.input.operation_type === "AddFirstSubtitleCue"
+      ? "首条字幕" : pending.input.operation_type === "UpdateSubtitleCue" ? "字幕修改"
+      : pending.input.operation_type === "EditGraphicOverlay" ? "动画修改" : "镜头修改";
+    setNotice(savedSubject + "已保存，可撤销。" + (editExecutionReadinessMessage(receipt.result.execution_readiness) ?? ""));
     return true;
   }
 
