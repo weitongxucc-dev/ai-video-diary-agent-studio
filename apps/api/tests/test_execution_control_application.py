@@ -172,7 +172,8 @@ def _declared_job_control_profiles(repo, member_id, monkeypatch):
     return person, voice
 
 
-def test_public_execution_control_reuses_queue_and_preserves_query_boundaries(tmp_path, monkeypatch):
+@pytest.mark.parametrize('same_request', [False, True], ids=['competing-resume', 'concurrent-replay'])
+def test_public_execution_control_reuses_queue_and_preserves_query_boundaries(tmp_path, monkeypatch, same_request):
     repo, task_id, script_id, _ = _seed(tmp_path, workspace_id='local')
     members = LocalMemberService(repo.database_path)
     member, token = members.join(members.create_invite_code(), '执行控制 normal 合成成员')
@@ -240,7 +241,7 @@ def test_public_execution_control_reuses_queue_and_preserves_query_boundaries(tm
         with monkeypatch.context() as transport:
             def lost(*args, **kwargs):
                 raise RuntimeError("lost response after registration")
-            transport.setattr(type(control), 'status', lost)
+            transport.setattr('app.creation.execution_control.submit_creation_stage', lost)
             isolated = TestClient(main.app, headers={'X-Local-Member-Token': token}, raise_server_exceptions=False)
             assert isolated.post(url+'/execution/start', params={'request_id': original_id}, json=request).status_code == 500
         with monkeypatch.context() as readonly:
@@ -248,12 +249,15 @@ def test_public_execution_control_reuses_queue_and_preserves_query_boundaries(tm
             first=client.get(receipt_url)
             assert first.status_code==200,first.text
             assert first.json()['request_id'] == original_id and first.json()['action'] == 'start'
+            assert first.json()['job']['status'] == 'queued' and first.json()['device_queue_active'] is False
             replay=client.post(url+'/execution/start', params={'request_id': original_id}, json=request)
             assert replay.status_code == 202 and replay.json() == first.json(), replay.text
             changed=client.post(url+'/execution/start', params={'request_id': original_id},
                                 json={**request, 'input_digest':'f'*64})
             assert changed.status_code==409,changed.text
         first_job=first.json()['job']['id']
+        main._recover_creation_executions()
+        assert client.get(receipt_url).json()['device_queue_active'] is True
         resume_id = 'ef51ec52-eb37-4d2d-9726-2b3482ae0d2e'
         resume_params = {'request_id': resume_id, 'expected_job_id': first_job,
                          'expected_input_digest': request['input_digest']}
@@ -337,9 +341,30 @@ def test_public_execution_control_reuses_queue_and_preserves_query_boundaries(tm
         assert repo.job_records.list_cancelled_creation_execution_requests()==[]
         main._recover_creation_executions()
         retry_id = '5e811e3b-b3d5-42b6-a47c-4c9c7d8f10b7'
-        resumed=client.post(url+'/execution/resume', params={**resume_params, 'request_id': retry_id})
+        competing_id = retry_id if same_request else '7462bee9-6549-44ac-afb9-f1ab7f801c37'
+        committed = []
+        validate = main.creation_execution.validate_input_snapshot
+
+        def interleave(*args, **kwargs):
+            # Let the winner register after the other request has read its predecessor,
+            # but before it counts retries and begins its write transaction.
+            with monkeypatch.context() as release:
+                release.setattr(main.creation_execution, 'validate_input_snapshot', validate)
+                committed.append(client.post(url+'/execution/resume', params={**resume_params, 'request_id': retry_id}))
+            return validate(*args, **kwargs)
+
+        with monkeypatch.context() as race:
+            race.setattr(main.creation_execution, 'validate_input_snapshot', interleave)
+            competing = client.post(url+'/execution/resume', params={**resume_params, 'request_id': competing_id})
+        resumed, = committed
         assert resumed.status_code==202 and resumed.json()['job']['id']!=first_job,resumed.text
         second_job=resumed.json()['job']['id']
+        assert [job.id for job in main.creation_execution.jobs('local',task_id)] == [first_job, second_job]
+        if same_request:
+            assert competing.status_code == 202 and competing.json() == resumed.json()
+        else:
+            assert competing.status_code == 409, competing.text
+            assert client.get(f'{url}/execution/requests/{competing_id}').status_code == 404
         assert client.get(f'{url}/execution/requests/{retry_id}').json() == resumed.json()
         assert client.get(receipt_url).json()['job']['id'] == first_job
         assert repo.execution_budget_scopes_for_task('local', task_id, actor) == scope
@@ -352,6 +377,22 @@ def test_public_execution_control_reuses_queue_and_preserves_query_boundaries(tm
         assert client.post(url+'/execution/cancel').status_code==200
         assert repo.job_records.get_job_run('local',second_job).status=='cancelled'
         assert repo.job_records.list_creation_job_request_states('local',second_job)[0]['state']=='cancelled'
+
+        def reject_stage(*args, **kwargs):
+            raise ValueError('所选制作输入未获本阶段设备准入')
+
+        reject_id = '3ce1bb2e-9f0a-40f0-9c39-b29dea2db258'
+        with monkeypatch.context() as admission:
+            admission.setattr('app.creation_execution.next_creation_intent', reject_stage)
+            rejected = client.post(url+'/execution/resume', params={
+                **resume_params, 'request_id': reject_id, 'expected_job_id': second_job})
+        assert rejected.status_code == 202, rejected.text
+        rejected_receipt = rejected.json()
+        assert rejected_receipt['device_queue_active'] is False
+        assert rejected_receipt['job']['status'] == 'failed'
+        assert rejected_receipt['job']['failure_reason'] == '所选制作输入未获本阶段设备准入'
+        assert rejected_receipt == client.get(f'{url}/execution/requests/{reject_id}').json()
+        assert repo.job_records.list_creation_job_request_states('local',rejected_receipt['job']['id']) == []
         # Finite read-port fixtures below are not submitted work or worker-success substitutes.
         kind='declared-control-read-probe'
         for index in range(2):

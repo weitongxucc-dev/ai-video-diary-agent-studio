@@ -32,7 +32,7 @@ function executionReceipt(data, task, requestId, requested) {
   const locator = executionRequestPath(task, requestId);
   const inputs = data?.inputs;
   if (data?.request_id !== requestId || !['start','resume'].includes(data?.action)
-      || !inputs || inputs.input_digest !== data.input_digest
+      || !inputs || inputs.input_digest !== data.input_digest || typeof data.device_queue_active !== 'boolean'
       || (data.action === 'resume' && typeof inputs.job_id !== 'string')
       || (requested && (data.action !== requested.action
         || inputs.input_digest !== requested.inputs.input_digest
@@ -43,7 +43,7 @@ function executionReceipt(data, task, requestId, requested) {
     throw new CliError('制作回执无法匹配原请求',4,{request_id:requestId,request_locator:locator});
   }
   return {...executionResult(data,task,{digest:data.input_digest,requireVideoReady:false}),
-    request_id:requestId,request_locator:locator,accepted:true,receipt_only:true};
+    request_id:requestId,request_locator:locator,accepted:true,receipt_only:true,device_queue_active:data.device_queue_active};
 }
 
 export async function submitExecution(api, task, action, body, {requestId, previousJobId, inputs}) {

@@ -338,7 +338,7 @@ for (const action of ['start','resume']) {
         return;
       }
       if(call.url===path && accepted) return send(res,200,{...executionStatus('queued'),
-        request_id:requestId,action,inputs,input_digest:inputs.input_digest});
+        request_id:requestId,action,inputs,input_digest:inputs.input_digest,device_queue_active:true});
       return send(res,200,executionStatus('failed'));
     });
     const file=join(f.directory,'execution.json');await writeFile(file,JSON.stringify(executionInput));
@@ -350,6 +350,24 @@ for (const action of ['start','resume']) {
     assert.equal(f.calls.at(-1).url,path);
   });
 }
+
+test('an accepted execution with a known pre-queue rejection reports the original failed job',async t=>{
+  const requestId='22345678-1234-4234-9234-123456789abc';
+  const data=executionStatus('failed');
+  const f=await fixture(t,(call,res)=>{
+    assert.equal(call.method,'GET');
+    assert.equal(call.url,`${executionLocator}/requests/${requestId}`);
+    return send(res,200,{...data,job:{...data.job,failure_reason:'device admission rejected'},
+      request_id:requestId,action:'start',inputs:{script_id:executionInput.script_id,input_digest:data.job.input_digest},
+      input_digest:data.job.input_digest,device_queue_active:false});
+  });
+  const result=await f.cli('execution','request',TASK,requestId);
+  assert.equal(result.code,1);
+  assert.equal(result.json.accepted,true);
+  assert.equal(result.json.submitted,false);
+  assert.equal(result.json.device_queue_active,false);
+  assert.equal(result.json.data.job.failure_reason,'device admission rejected');
+});
 
 test('unknown execution resume never uses a same-input job without its original receipt',async t=>{
   const f=await fixture(t,(call,res)=>{

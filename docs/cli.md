@@ -226,7 +226,7 @@ node scripts/yaohe.mjs execution request TASK UUID
 
 等待至多 300 秒，固定传入的作业 ID；任务出现新作业时返回未知，不改绑等待。CLI 为 `start/resume` 提交请求 UUID，省略时生成一个并在输出中返回。`resume` 提交时同时核对先前读取的作业 ID 和输入摘要，回执记录本次接受后实际绑定的作业。
 
-提交结果未知时，只 GET 一次原 UUID 的受理回执。原动作与输入匹配时返回 `recovered:true`，没有可核验回执时返回未知（4），不重复 POST。`execution request` 与 MCP 的 `execution_request` 只读同一回执。`receipt_only:true` 表示当前响应报告受理与已绑定作业，成片可用性由制作状态或下载单独验证。
+提交结果未知时，只 GET 一次原 UUID 的受理回执。原动作与输入匹配时返回 `recovered:true`，没有可核验回执时返回未知（4），不重复 POST。`execution request` 与 MCP 的 `execution_request` 只读同一回执。`receipt_only:true` 表示当前响应报告受理与已绑定作业，成片可用性由制作状态或下载单独验证。回执的 `device_queue_active` 表示原作业当前是否关联活动设备请求。已登记但为 `false` 时，可配合作业状态、失败原因及恢复操作判断下一步。
 
 ## 撤销与重做
 

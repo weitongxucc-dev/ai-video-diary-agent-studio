@@ -87,7 +87,7 @@ test('MCP reads the accepted execution by original UUID with no submission',asyn
   const locator=`/api/creation-tasks/task_a/execution/requests/${uuid}`;
   const f=await fixture(t,()=>({data:{
     request_id:uuid,task_id:'task_a',action:'start',inputs:{script_id:'script_a',input_digest:digest},
-    input_digest:digest,job:{id:'job_a',task_id:'task_a',kind:'creation_task_execution',input_digest:digest,status:'queued'},
+    input_digest:digest,device_queue_active:true,job:{id:'job_a',task_id:'task_a',kind:'creation_task_execution',input_digest:digest,status:'queued'},
   }}));
   const response=await f.call('execution_request',{task_id:'task_a',request_id:uuid});
   assert.equal(response.structuredContent.job_id,'job_a');

@@ -165,7 +165,9 @@ def build_creation_execution_router(
 
     def external_receipt(submission, *, check_inputs=False):
         try:
-            return submission.find(control_for().repository, check_inputs=check_inputs)
+            repository = control_for().repository
+            with repository.execution_inputs.creation_execution_read() as connection:
+                return submission.find(repository, connection=connection, check_inputs=check_inputs)
         except KeyError as exc:
             raise HTTPException(status_code=409, detail="原制作回执的作业不可核验") from exc
         except PermissionError as exc:

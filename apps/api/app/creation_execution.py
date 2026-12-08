@@ -4134,6 +4134,11 @@ class CreationExecution:
             raise ValueError("请先明确开始制作")
         if expected_job_id is not None and latest.id != expected_job_id:
             raise ValueError("原制作作业已变化，请重新读取")
+
+        def verify_expected_job(conn):
+            if expected_job_id is not None and self.latest(workspace_id, task_id, connection=conn) != latest:
+                raise ValueError("原制作作业已变化，请重新读取")
+
         event = self.repository.execution_records.get_task_event(workspace_id, f"event_{latest.id}_start")
         if member_id is not None and event.payload.get("member_id") != member_id:
             raise PermissionError("当前成员不能继续其他成员创建的制作任务")
@@ -4142,6 +4147,7 @@ class CreationExecution:
             if bind_submission is not None:
                 with self.repository._connect() as conn:
                     conn.execute("BEGIN IMMEDIATE")
+                    verify_expected_job(conn)
                     current = self.repository.job_records.get_job_run(workspace_id, latest.id, connection=conn)
                     if current != latest:
                         raise ValueError("原制作作业已变化，请重新读取")
@@ -4173,6 +4179,7 @@ class CreationExecution:
         if resumed_payload.get("operation")=="regenerate_storyboard":
             resumed_payload={key:resumed_payload[key] for key in ("script_id","plan_id","input_digest","member_id","identity_kind","device_id","user_id") if key in resumed_payload}
         def verify_retry(conn):
+            verify_expected_job(conn)
             if write_guard is not None:
                 write_guard(conn)
             self.validate_input_snapshot(workspace_id, task_id, script_id, latest.input_digest, connection=conn)
@@ -4207,11 +4214,12 @@ class CreationExecution:
                 raise PermissionError("已有继续任务的创建者身份与当前成员不同")
         return run
 
-    def jobs(self, workspace_id: str, task_id: str) -> list[JobRun]:
-        return [job for job in self.repository.job_records.list_job_runs(workspace_id, task_id) if job.kind == KIND]
+    def jobs(self, workspace_id: str, task_id: str, *, connection=None) -> list[JobRun]:
+        return [job for job in self.repository.job_records.list_job_runs(workspace_id, task_id, connection=connection)
+                if job.kind == KIND]
 
-    def latest(self, workspace_id: str, task_id: str) -> JobRun | None:
-        jobs = self.jobs(workspace_id, task_id)
+    def latest(self, workspace_id: str, task_id: str, *, connection=None) -> JobRun | None:
+        jobs = self.jobs(workspace_id, task_id, connection=connection)
         return jobs[-1] if jobs else None
 
     def execute(self, workspace_id: str, job_id: str) -> JobRun:

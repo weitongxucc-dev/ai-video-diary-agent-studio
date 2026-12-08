@@ -30,7 +30,7 @@ class ExecutionSubmission:
         identity = [self.actor.workspace_id, self.actor.member_id, str(self.request_id)]
         return "event_creation_execution_request_" + hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
-    def find(self, repository, *, connection=None, check_inputs=False):
+    def find(self, repository, *, connection, check_inputs=False):
         try:
             event = repository.execution_records.get_task_event(
                 self.actor.workspace_id, self.event_id, connection=connection)
@@ -47,10 +47,12 @@ class ExecutionSubmission:
         self._validate_job(repository, job, connection)
         if job.input_digest != event.payload["input_digest"]:
             raise ExecutionRequestConflict("原制作请求的作业输入已变化")
+        waiting = repository.job_records.creation_execution_wait_row(
+            job.workspace_id, self.actor.member_id, job.id, job.input_digest, connection=connection)
         return {
             "request_id": str(self.request_id), "task_id": self.task_id, "action": event.payload["action"],
             "inputs": event.payload["inputs"], "timeline_version_id": event.payload["timeline_version_id"],
-            "input_digest": job.input_digest, "job": asdict(job),
+            "input_digest": job.input_digest, "job": asdict(job), "device_queue_active": waiting is not None,
         }
 
     def _validate_job(self, repository, job, connection):
