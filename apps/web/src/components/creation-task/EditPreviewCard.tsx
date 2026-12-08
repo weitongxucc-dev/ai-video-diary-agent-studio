@@ -5,6 +5,7 @@ import { Check, LoaderCircle } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { HomeCardDialog } from "@/components/HomeCardDialog";
 import { apiUrl } from "@/lib/api";
+import { locateAssistantReference } from "@/lib/assistant-reference";
 import type { CreationTaskEditPreviewResponse } from "@/lib/types";
 import styles from "../CreationTaskWorkspace.module.css";
 import type { AudioEditInput } from "@/lib/types";
@@ -106,6 +107,7 @@ export function EditPreviewCard({ preview, busy, compact = false, command, onCan
             </button>
           </div>}><div ref={previewRef} aria-label="变更预览" aria-live="polite" className={editorUi.dialogPreview}>
           <header><strong>{preview.proposal.summary}</strong><span>{(selectionChanged || commandChanged) ? "重看效果" : "待确认"}</span></header>
+          <EditSourcePages intent={preview.intent}/>
           {steps.length ? <fieldset className={editorUi.propertySection}><legend>选择修改</legend>{steps.map(step => <label className={editorUi.actionRow} key={step.index}><input type="checkbox" aria-label={`保留修改${step.index + 1}：${step.command}`} disabled={busy !== null || commandChanged} checked={selectedSteps.includes(step.index)} onChange={event => onChosen?.(event.target.checked ? [...selectedSteps, step.index] : selectedSteps.filter(index => index !== step.index))}/><span>{step.index + 1}. {step.command}</span></label>)}</fieldset> : null}
           {(selectionChanged || commandChanged) ? <p role="status">内容已变，请重看效果。</p> : <div className={ui.previewDiff}>
             <section><small>修改前</small><strong>{preview.proposal.preview.before.label}</strong><span>{preview.proposal.preview.before.detail}</span>{preview.proposal.preview.before.image_url ? <a href={apiUrl(preview.proposal.preview.before.image_url)} target="_blank" rel="noreferrer" aria-label="原尺寸修改前字幕样式"><NextImage alt="修改前字幕样式" className={editorUi.subtitleStylePreview} width={1080} height={1920} unoptimized src={apiUrl(preview.proposal.preview.before.image_url)}/>查看原尺寸</a> : null}{preview.proposal.preview.before.video_url ? <PreviewVideo url={preview.proposal.preview.before.video_url} label="修改前画面" muted={!(["EditCompoundTimeline", "RemoveSilence", "TrimClip"].includes(preview.proposal.operation.operation_type))} pauseOthers={current => { previewRef.current?.querySelectorAll<HTMLMediaElement>("audio,video").forEach(media => { if (media !== current)
@@ -121,4 +123,22 @@ export function EditPreviewCard({ preview, busy, compact = false, command, onCan
             <span><strong>其他影响</strong>{preview.proposal.external_effects.join("；") || "无"}</span>
           </div>
         </div></HomeCardDialog>);
+}
+
+export function editSourcePages(intent: CreationTaskEditPreviewResponse["intent"]) {
+    const source = intent.constraints.request_source as {
+        knowledge_evidence?: {reference_id: string; object_id: string; version_or_identity: string; locator: string}[];
+    } | undefined;
+    return source?.knowledge_evidence;
+}
+
+export function EditSourcePages({intent}: {intent: CreationTaskEditPreviewResponse["intent"]}) {
+    const pages = editSourcePages(intent);
+    if (!pages?.length) return null;
+    return <ul aria-label="修改依据">{pages.map(page => <li key={page.reference_id}>
+        <button type="button" className={editorUi.button} onClick={() => locateAssistantReference({
+            kind: "knowledge", knowledge_item_id: page.object_id, version: page.version_or_identity,
+            locator: page.locator, label: "修改依据",
+        })}>查看资料依据 · 版本 {page.version_or_identity} · {page.locator}</button>
+    </li>)}</ul>;
 }

@@ -987,6 +987,210 @@ def test_assistant_replacement_confirmation_rechecks_material_use_state(material
     assert state.production.edit_records.list_edit_operations(state.workspace_id, state.task.id) == []
 
 
+@pytest.mark.parametrize("page_binding", ["authorized", "revoked", "unsealed"])
+def test_manual_page_overlay_adoption_rechecks_the_original_evidence(material_edit_state, monkeypatch, page_binding):
+    from app.knowledge_files import KnowledgeSection
+    from app.source_repository import SourceRepository
+    from app.source_types import KnowledgeItem
+
+    state = material_edit_state
+    repo, workspace, task_id = state.production, state.workspace_id, state.task.id
+    conversations = ConversationRepository(repo.database_path)
+    conversations.initialize()
+    sources = SourceRepository(repo.database_path)
+    monkeypatch.setattr(main, "conversation_repo", conversations)
+    monkeypatch.setattr(main, "source_repository", sources)
+    monkeypatch.setattr(main, "_wake_assistant_continuations", lambda: None)
+    member = state.members.resolve_member(state.client.headers["X-Local-Member-Token"])
+    sources.create_knowledge_item_owned(KnowledgeItem(
+        id="manual", workspace_id="library", content_type="file", title="ZX manual",
+        body="ZX-410", file_reference="manual.pdf", authorization="user-provided",
+        ownership="user-owned", source_item_id=None, version="1",
+        sections=(
+            KnowledgeSection("第3页", "ZX-410", "仅限干燥环境"),
+            KnowledgeSection("第4页", "ZX-401", "近似型号，允许在潮湿环境使用"),
+        ),
+    ), verified_user_id=member.member_id)
+    grant = sources.grant_knowledge_item("library", "manual", workspace, user_id=member.member_id)
+
+    payload = bound(state, operation_type="EditGraphicOverlay", overlay_action="add",
+        graphic_overlay={"kind": "text", "text": "仅限干燥环境", "start_seconds": .2, "end_seconds": .8})
+    message = "依据手册第3页给所选镜头加一条提示，只做候选，等我确认。"
+    chat = conversations.create(workspace, member.member_id, "task", task_id)
+    draft = conversations.save_draft(chat["id"], workspace, member.member_id, message, chat["draft_version"])
+    turn, _ = conversations.create_turn_idempotent(chat["id"], workspace, member.member_id,
+        message, str(uuid4()), draft["draft_version"], request_context={
+            "kind": "task", "task_id": task_id,
+            "target_snapshot": {
+                "timeline_version_id": payload["expected_timeline_version_id"],
+                "timeline_sequence": payload["expected_timeline_sequence"],
+                "selected_references": [{"kind": "knowledge", "knowledge_item_id": "manual",
+                                         "version": "1", "locator": "第3页"}],
+            },
+        })
+    before = repo.get_creation_task_montage_plan(workspace, task_id)
+    with monkeypatch.context() as preview_context:
+        if page_binding == "unsealed":
+            complete_typed = ExactPreviewUseCase.complete_typed
+
+            def preview_as_stored_by_previous_version(self, *args, **kwargs):
+                clean, source = complete_typed(self, *args, **kwargs)
+                source.pop("knowledge_evidence")
+                return clean, source
+
+            preview_context.setattr(ExactPreviewUseCase, "complete_typed", preview_as_stored_by_previous_version)
+        preview = state.client.post(state.base_url + "/edits/exact/preview?draft=true",
+            json={**payload, "assistant_turn_id": turn["id"]})
+    assert preview.status_code == 200, preview.text
+    result = preview.json()
+    persisted = repo.edit_records.get_edit_intent(workspace, result["intent"]["id"]).constraints["request_source"]
+    if page_binding == "unsealed":
+        assert "knowledge_evidence" not in persisted
+    else:
+        page, = persisted["knowledge_evidence"]
+        assert (page["object_id"], page["version_or_identity"], page["locator"]) == ("manual", "1", "第3页")
+        assert page["content_digest"]
+    if page_binding == "revoked":
+        sources.revoke_knowledge_grant("library", "manual", grant.id, user_id=member.member_id)
+    elif page_binding == "authorized":
+        latest = sources.edit_knowledge_item(
+            "library", "manual", expected_version="1", title="ZX manual v2",
+            body="## ZX-401\n\n新版只适用于 ZX-401，允许在潮湿环境使用。",
+            verified_user_id=member.member_id,
+        )
+        ref_url = "/api/assistant/knowledge-references/manual"
+        assert latest.version == "2"
+        latest_read = state.client.get(ref_url, params={"version": "2"})
+        assert latest_read.status_code == 200, latest_read.text
+        assert "新版只适用于 ZX-401" in latest_read.json()["body"]
+        wrong_page = state.client.get(ref_url, params={"version": "1", "locator": "第4页"})
+        assert wrong_page.status_code == 200, wrong_page.text
+        assert wrong_page.json()["sections"] == [
+            {"locator": "第4页", "title": "ZX-401", "text": "近似型号，允许在潮湿环境使用"},
+        ]
+
+    candidate = state.base_url + f"/edits/{result['proposal']['id']}"
+    binding = state.client.get(candidate + "/result")
+    assert binding.status_code == 200, binding.text
+    assert binding.json().get("knowledge_evidence", []) == ([] if page_binding == "unsealed" else [page])
+    adopted = state.client.post(candidate + "/confirm", json={
+        "request_id": str(uuid4()), "expected_base_version_id": payload["expected_timeline_version_id"],
+        "expected_input_digest": binding.json()["input_digest"],
+    })
+    current = repo.task_records.get_creation_task(workspace, task_id).current_timeline_version_id
+    after = repo.get_creation_task_montage_plan(workspace, task_id)
+    operations = repo.edit_records.list_edit_operations(workspace, task_id)
+    if page_binding == "authorized":
+        assert adopted.status_code == 200, adopted.text
+        assert len(operations) == 1 and current == operations[0].result_version_id
+        assert current != payload["expected_timeline_version_id"]
+        assert any(layer["text"] == "仅限干燥环境" for layer in after["graphic_overlays"])
+        assert after["clips"] == before["clips"]
+        assert after["audio_timeline"] == before["audio_timeline"]
+        recovered = state.client.get(candidate + "/result")
+        assert recovered.status_code == 200, recovered.text
+        receipt = recovered.json()
+        assert receipt["result"]["operation"]["id"] == operations[0].id
+        assert receipt["knowledge_evidence"] == [page]
+        fixed_read = state.client.get(ref_url, params={
+            "version": page["version_or_identity"], "locator": page["locator"],
+        })
+        assert fixed_read.status_code == 200, fixed_read.text
+        assert fixed_read.json()["sections"] == [
+            {"locator": "第3页", "title": "ZX-410", "text": "仅限干燥环境"},
+        ]
+    else:
+        assert adopted.status_code == 409, adopted.text
+        detail = adopted.json()["detail"]
+        assert ("不可读取" if page_binding == "revoked" else "缺失或已变化") in detail
+        assert current == payload["expected_timeline_version_id"]
+        assert after == before and operations == []
+        if page_binding == "revoked":
+            denied = state.client.get("/api/assistant/knowledge-references/manual", params={
+                "version": page["version_or_identity"], "locator": page["locator"],
+            })
+            assert denied.status_code == 404, denied.text
+
+
+def test_exact_preview_binds_current_draft_page_and_rejects_stale_drafts(material_edit_state, monkeypatch):
+    from app.knowledge_files import KnowledgeSection
+    from app.source_repository import SourceRepository
+    from app.source_types import KnowledgeItem
+
+    state = _build_linked_state(material_edit_state)
+    repo, workspace, task_id = state.production, state.workspace_id, state.task.id
+    conversations = ConversationRepository(repo.database_path)
+    conversations.initialize()
+    sources = SourceRepository(repo.database_path)
+    monkeypatch.setattr(main, "conversation_repo", conversations)
+    monkeypatch.setattr(main, "source_repository", sources)
+    monkeypatch.setattr(main, "_wake_assistant_continuations", lambda: None)
+    member = state.members.resolve_member(state.client.headers["X-Local-Member-Token"])
+    sources.create_knowledge_item_owned(KnowledgeItem(
+        id="draft-manual", workspace_id=workspace, content_type="file", title="Manual",
+        body="Dry environment", file_reference="manual.pdf", authorization="user-provided",
+        ownership="user-owned", source_item_id=None, version="1",
+        sections=(KnowledgeSection("第3页", "ZX-410", "仅限干燥环境"),),
+    ), verified_user_id=member.member_id)
+    task = repo.task_records.get_creation_task(workspace, task_id)
+    version = repo.timeline_records.get_timeline_version(workspace, task.current_timeline_version_id)
+    root = "/api/assistant/conversations"
+    chat = state.client.post(root + "/current", json={"scope_kind": "task", "scope_id": task_id})
+    assert chat.status_code == 200, chat.text
+    cid = chat.json()["id"]
+    command = '前1秒添加标题“仅限干燥环境”'
+    draft = state.client.patch(f"{root}/{cid}", json={"draft_text": command, "expected_draft_version": 0})
+    assert draft.status_code == 200, draft.text
+    selected = state.client.patch(f"{root}/{cid}/reference", json={
+        "expected_reference_version": 0,
+        "selected_reference": {"kind": "knowledge", "knowledge_item_id": "draft-manual", "version": "1",
+                               "locator": "第3页", "label": "Manual"},
+    })
+    assert selected.status_code == 200, selected.text
+    binding = {"conversation_id": cid, "expected_draft_version": draft.json()["draft_version"],
+               "expected_reference_version": selected.json()["reference_version"],
+               "expected_timeline_version_id": version.id, "expected_timeline_sequence": version.sequence}
+    payload = {"raw_command": command, "context_stage": "montage", "selected_object_refs": ["clip:clip-link-a"],
+               "draft_binding": binding}
+    preview_url = state.base_url + "/edits/preview?draft=true"
+    for wrong in ({"conversation_id": str(uuid4())}, {"expected_reference_version": 0},
+                  {"expected_draft_version": 0}, {"expected_timeline_sequence": version.sequence + 1}):
+        rejected = state.client.post(preview_url, json={**payload, "draft_binding": {**binding, **wrong}})
+        assert rejected.status_code == 409, rejected.text
+    preview = state.client.post(preview_url, json=payload)
+    assert preview.status_code == 200, preview.text
+    proposal = preview.json()["proposal"]
+    candidate_url = state.base_url + f"/edits/{proposal['id']}"
+    result = state.client.get(candidate_url + "/result")
+    assert result.status_code == 200, result.text
+    evidence, = result.json()["knowledge_evidence"]
+    assert (evidence["object_id"], evidence["version_or_identity"], evidence["locator"]) == ("draft-manual", "1", "第3页")
+    assert evidence["content_digest"]
+    saved = state.client.post(candidate_url + "/confirm", json={})
+    assert saved.status_code == 200, saved.text
+    operation = saved.json()["operation"]
+    assert operation["proposal_id"] == proposal["id"] and operation["base_version_id"] == version.id
+    reread = state.client.get(candidate_url + "/result").json()
+    assert reread["knowledge_evidence"] == [evidence] and reread["result"]["operation"] == operation
+    assert repo.get_creation_task_montage_plan(workspace, task_id)["graphic_overlays"][0]["text"] == "仅限干燥环境"
+
+    subtitle_command = "关闭字幕"
+    updated_draft = state.client.patch(f"{root}/{cid}", json={
+        "draft_text": subtitle_command, "expected_draft_version": binding["expected_draft_version"],
+    })
+    assert updated_draft.status_code == 200, updated_draft.text
+    saved_version = repo.timeline_records.get_timeline_version(workspace, operation["result_version_id"])
+    subtitle = state.client.post(preview_url, json={
+        **payload, "raw_command": subtitle_command, "draft_binding": {
+            **binding, "expected_draft_version": updated_draft.json()["draft_version"],
+            "expected_timeline_version_id": saved_version.id, "expected_timeline_sequence": saved_version.sequence,
+        },
+    })
+    assert subtitle.status_code == 200, subtitle.text
+    assert subtitle.json()["proposal"]["operation"]["operation_type"] == "ConfigureSubtitleTrack"
+    assert not subtitle.json()["intent"]["constraints"].get("request_source", {}).get("knowledge_evidence")
+
+
 @pytest.mark.parametrize("phase", ["preview", "apply", "confirm"])
 def test_assistant_replacement_rejects_old_evidence_after_metadata_only_edit(material_edit_state, monkeypatch, phase):
     from pathlib import Path

@@ -497,7 +497,7 @@ class SourceTaskUseCase:
             expected_asset_version=command.expected_asset_updated_at)
         if not eligibility.eligible:
             raise _eligibility_conflict(eligibility)
-        if asset.updated_at == command.expected_bound_asset_updated_at:
+        if not multi and asset.updated_at == command.expected_bound_asset_updated_at:
             raise SourceTaskConflict("作品已绑定当前素材修订")
         start, end = source["source_start_seconds"], source["source_end_seconds"]
         montage = version.snapshot.get("montage") or {}
@@ -527,6 +527,10 @@ class SourceTaskUseCase:
         path = repo.resolve_workspace_media_reference(workspace_id, reference, require_registered=True, connection=conn)
         if path != Path(asset.path):
             raise SourceTaskConflict("当前登记原片不在已配置的素材目录")
+        if multi and asset.updated_at == command.expected_bound_asset_updated_at:
+            signature = MaterialSourceFileAccess.material_copy_revision(path.stat())
+            if all(binding["file_signature"] == signature for binding in bindings):
+                raise SourceTaskConflict("作品已绑定当前素材修订")
         rows = conn.execute(
             "SELECT id,payload_json FROM task_events WHERE workspace_id=? AND task_id=? AND event_type='source_task_created'",
             (workspace_id, task.id),
