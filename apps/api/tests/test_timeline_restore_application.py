@@ -20,7 +20,7 @@ from test_metadata_edit_use_case import editorial_rows
 from test_subtitle_application import subtitle_state
 
 
-def restore_state(tmp_path, *, empty=False):
+def restore_state(tmp_path, *, empty=False, legacy_video_tracks=False):
     state = subtitle_state(tmp_path)
     # Inputs are synthetic, preexisting editorial facts, not a generation result.
     voice = state.case.output_root / state.narration.audio_path
@@ -45,6 +45,14 @@ def restore_state(tmp_path, *, empty=False):
     state.repo.narration_records.save_narration_segments('ws', task.id, 'fixed-script', state.segments)
     snapshot = {**state.base.snapshot,
         'narration_segments': json.loads(json.dumps([asdict(item) for item in state.segments], default=str))}
+    if legacy_video_tracks:
+        montage = {**snapshot['montage']}
+        del montage['video_tracks']
+        montage['clips'] = [
+            {key: value for key, value in clip.items() if key not in {'video_track_id', 'linked_audio_clip_ids'}}
+            for clip in montage['clips']
+        ]
+        snapshot['montage'] = montage
     if empty:
         snapshot['subtitle_track_ids'] = []
         snapshot.pop('cover_asset_id', None)
@@ -67,10 +75,10 @@ def restore_state(tmp_path, *, empty=False):
     return state
 
 
-def restore_http_state(tmp_path, monkeypatch, *, empty=False):
+def restore_http_state(tmp_path, monkeypatch, *, empty=False, legacy_video_tracks=False):
     from fastapi.testclient import TestClient
     from app import main
-    state = restore_state(tmp_path, empty=empty)
+    state = restore_state(tmp_path, empty=empty, legacy_video_tracks=legacy_video_tracks)
     monkeypatch.setattr(main, 'production_repo', state.repo)
     monkeypatch.setattr(main, 'artifact_store', state.store)
     monkeypatch.setattr(main, 'local_members_service', state.members)
