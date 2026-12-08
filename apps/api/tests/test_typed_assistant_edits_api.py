@@ -1707,6 +1707,23 @@ def subtitle_action(state, operation):
     return {'operation_type': operation, 'track_id': state.zh.id, 'cue_id': 'cue', 'end_seconds': 1.5}
 
 
+def test_subtitle_cue_validation_records_definitive_rejection(subtitle_http_state):
+    state = subtitle_http_state
+    payload = {**subtitle_action(state, 'UpdateSubtitleCue'), 'end_seconds': 99,
+        'text': '待保留的修改', 'request_id': str(uuid4()),
+        'expected_timeline_version_id': state.base.id, 'expected_timeline_sequence': state.base.sequence}
+    denied = state.client.post(state.url + '/edits/exact', json=payload)
+    assert denied.status_code == 422, denied.text
+    detail = denied.json()['detail']
+    assert detail['error'] == 'subtitle_cue_rejected'
+    assert detail['submission_effect'] == 'not_submitted'
+    receipt = state.client.get(state.url + f"/assistant/edit-requests/{payload['request_id']}?phase=apply")
+    assert receipt.status_code == 200, receipt.text
+    assert receipt.json()['result'] == {'detail': detail}
+    assert state.repo.task_records.get_creation_task('local', state.task.id).current_timeline_version_id == state.base.id
+    assert not state.repo.edit_records.list_edit_operations('local', state.task.id)
+
+
 @pytest.mark.parametrize('operation', ['ReplaceSubtitleText', 'ConfigureSubtitleTrack', 'UpdateSubtitleCue'])
 def test_subtitle_family_public_preview_confirm_fixed_read_preserves_other_facts(subtitle_http_state, monkeypatch, operation):
     state = subtitle_http_state

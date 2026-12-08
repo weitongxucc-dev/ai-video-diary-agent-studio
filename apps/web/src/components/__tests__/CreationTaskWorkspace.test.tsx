@@ -3589,6 +3589,34 @@ describe("CreationTaskWorkspace", () => {
     reopened.unmount();
   });
 
+  it("allows correction after a recorded subtitle validation rejection", async () => {
+    const initial = subtitleCoverWorkspace();
+    const detail = { error: "subtitle_cue_rejected", reason: "字幕区间必须位于成片内", submission_effect: "not_submitted" };
+    mocks.exactEdit.mockRejectedValueOnce(new CreationPlanApiError(422, null, detail.reason));
+    mocks.readEditRequest.mockImplementationOnce(async (taskId: string, requestId: string) => ({
+      task_id: taskId, request_id: requestId, phase: "apply", input_digest: "fixture", status: "recorded",
+      submitted_input: mocks.exactEdit.mock.calls[0][1], result_status_code: 422, result: { detail },
+    }));
+    renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+    const text = screen.getByLabelText("字幕 1 文本");
+    const end = screen.getByLabelText("字幕 1 结束时间");
+    const draft = "保留草稿\n继续修改";
+    fireEvent.change(text, { target: { value: draft } });
+    fireEvent.change(end, { target: { value: "99" } });
+    await clickAndSettle(screen.getByRole("button", { name: "保存字幕草稿" }));
+    expect(screen.getAllByText(detail.reason).length).toBeGreaterThan(0);
+    expect(text).toHaveValue(draft);
+    expect(end).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "查询原保存结果" })).not.toBeInTheDocument();
+    const original = mocks.exactEdit.mock.calls[0][1];
+    fireEvent.change(end, { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存字幕草稿" }));
+    await waitFor(() => expect(mocks.exactEdit).toHaveBeenCalledTimes(2));
+    expect(mocks.exactEdit.mock.calls[1][1]).toMatchObject({ text: draft, end_seconds: 2,
+      expected_timeline_version_id: original.expected_timeline_version_id });
+    expect(mocks.exactEdit.mock.calls[1][1].request_id).not.toBe(original.request_id);
+  });
+
   it("keeps a recorded subtitle conflict on its original CAS without resubmitting", async () => {
     const initial = subtitleCoverWorkspace();
     mocks.exactEdit.mockRejectedValue(new CreationPlanApiError(409,null,"version conflict"));
