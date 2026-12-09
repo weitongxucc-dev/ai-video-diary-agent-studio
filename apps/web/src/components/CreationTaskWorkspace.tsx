@@ -44,7 +44,7 @@ import Link from "next/link";
 import { EditorPaneMount } from "./workbench/EditorPaneMount";
 import { creationTaskShortStatus, creationTaskStatusPresentation } from "@/lib/creation-task-status";
 import { CheckCircle2, Clapperboard, FileText, LoaderCircle, Sparkles } from "lucide-react";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { HomeCardDialog } from "@/components/HomeCardDialog";
 import { useAssistantSelection, useAssistantReferenceStatus, useAssistantKnowledgeReference, useAssistantMaterialReference, useAssistantProfileReference } from "./AssistantConversationProvider";
 import { useAssistantConversation } from "@/components/useAssistantConversation";
@@ -2387,6 +2387,25 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     if (task.stage === "montage" && hasTimeline) setStageDetailsRequest({});
   }
   const auxiliaryHidden = hasTimeline && !isEditor && (panel.resourceOpen || panel.inspectorOpen || panel.conversationFocused);
+  const [stageScrollNode, setStageScrollNode] = useState<HTMLDivElement | null>(null);
+  const stageScrollKey = `task:${task.id}:stage:${activeView}:scroll`;
+  const stageViewState = workbenchPage?.viewState;
+  const stageVisible = workbenchPage?.active !== false && !auxiliaryHidden;
+  useLayoutEffect(() => {
+    if (!stageScrollNode || !stageViewState || !stageVisible) return;
+    const saved = stageViewState.get(stageScrollKey) as { top: number; left: number } | undefined;
+    const restore = () => {
+      if (!stageScrollNode.clientHeight) return false;
+      stageScrollNode.scrollTop = saved?.top ?? 0;
+      stageScrollNode.scrollLeft = saved?.left ?? 0;
+      return true;
+    };
+    if (restore()) return;
+    // The stage may still be inside a closed tray or a portal that is being redocked.
+    const observer = new ResizeObserver(() => { if (restore()) observer.disconnect(); });
+    observer.observe(stageScrollNode);
+    return () => observer.disconnect();
+  }, [stageScrollNode, stageScrollKey, stageViewState, stageVisible, hasTimeline]);
   const titleEditVersionId = lastLocalEdit?.target.kind === "title" ? lastLocalEdit.versionId : null;
   const candidatePublication = titleEditVersionId && task.output_ready && workspace.montage?.status === "rendered"
     && workspace.montage.output_url ? titlePublicationCandidate(task, execution, titleEditVersionId) : undefined;
@@ -2604,7 +2623,10 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
           <Button variant="ghost" disabled={busy !== null} onClick={() => { saveSourceRangeDraft(null); setInserting(false); changeEditorDraft(false); }}>放弃源区间草稿</Button>
         </section>}
         <EditorPaneMount docked={hasTimeline && !isEditor} hidden={auxiliaryHidden} homeClassName={styles.taskPaneHome} mountClassName={hasTimeline && !isEditor ? styles.taskPaneDock : styles.taskPaneHome}><EditingStatusTray actionLabel={error || executionError ? "查看原因" : localConfirmation ? "查看修改" : execution?.job?.status === "running" || execution?.job?.status === "queued" ? "查看进度" : task.output_ready ? "检查成片" : "制作与检查"} revealReason={detailsRevealReason} compact={hasTimeline && isEditor} attention={Boolean(error || executionError || task.stage_status === "failed" || task.stage_status === "waiting_for_user" || localConfirmation || pendingMetadataSave || pendingTimelineRestore)} status={error ? "修改未完成" : executionError ? "制作未完成" : (pendingMetadataSave || pendingTimelineRestore ? "操作结果待核对" : execution?.job?.status === "running" ? "后台制作中" : execution?.job?.status === "queued" ? "制作已排队" : localConfirmation ? "修改方案待确认" : task.stage_status === "failed" ? task.stage_reason ?? "制作未完成" : creationTaskShortStatus(task.stage_status, task.stage))}>
-        <MediaVisibility visible={!auxiliaryHidden}><TabsContent value={activeView} hidden={auxiliaryHidden} className={hasTimeline ? [styles.auxiliaryBody, isEditor ? styles.editingAuxiliary : ""].filter(Boolean).join(" ") : styles.workspaceBody}>
+        <MediaVisibility visible={!auxiliaryHidden}><TabsContent value={activeView} hidden={auxiliaryHidden} ref={setStageScrollNode} onScroll={event => {
+          const node = event.currentTarget;
+          if (stageVisible && node.clientHeight) stageViewState?.set(stageScrollKey, { top: node.scrollTop, left: node.scrollLeft });
+        }} className={hasTimeline ? [styles.auxiliaryBody, isEditor ? styles.editingAuxiliary : ""].filter(Boolean).join(" ") : styles.workspaceBody}>
         <header className={hasTimeline ? styles.stageRuntime : styles.stageHeading} data-timeline-version={task.timeline_sequence}>
           {!hasTimeline ? <div><h2>{productStages.find(stage => stage.id === activeView)?.title}</h2><span className={styles.stateBadge}>{activeView === task.stage ? creationTaskStatusPresentation(task.stage_status, task.stage).label : productStageState(activeView, workspace, workspace.subtitle_tracks.some(track => track.status === "valid") && workspace.cover_asset?.status === "valid").detail}</span></div> : null}
           <JobProgressPanel graphicEditor={<GraphicOverlayEditor onMediaPreview={input=>void previewExactEdit(input,true)} taskId={task.id} versionId={task.current_timeline_version_id} items={workspace.montage?.graphic_overlays ?? []}
