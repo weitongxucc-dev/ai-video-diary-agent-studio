@@ -8,6 +8,7 @@ import {execFileSync, spawn} from "node:child_process";
 import {once} from "node:events";
 import {pathToFileURL, fileURLToPath} from "node:url";
 import {homeEvidenceContinuationDecision} from "../home-evidence-continuation.mjs";
+import {outputReviewContinuationMessage} from "../output-review-continuation.mjs";
 
 const piExecutable = execFileSync("which", ["pi"], {encoding: "utf8"}).trim();
 const modulePath = join(dirname(dirname(realpathSync(piExecutable))), "index.js");
@@ -19,7 +20,7 @@ const usage = {
   cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0},
 };
 
-async function runHost({message, initialCreate = false, referenceIntent = null}) {
+async function runHost({message, initialCreate = false, referenceIntent = null, reviewIntent = null}) {
   const root = await mkdtemp(join(tmpdir(), "diary-home-evidence-"));
   const sdkRoot = join(root, "sdk");
   const dist = join(sdkRoot, "dist");
@@ -39,6 +40,7 @@ async function runHost({message, initialCreate = false, referenceIntent = null})
     const usage = ${JSON.stringify(usage)};
     const initialCreate = ${JSON.stringify(initialCreate)};
     const referenceIntent = ${JSON.stringify(referenceIntent)};
+    const reviewIntent = ${JSON.stringify(reviewIntent)};
     const text = content => ({
       role: "assistant", content, api: "openai-completions",
       provider: "ai-video-diary", model: "synthetic",
@@ -75,7 +77,11 @@ async function runHost({message, initialCreate = false, referenceIntent = null})
       const preview = {name:"preview_referenced_text_overlay", label:"预览图文", description:"Synthetic edit preview",
         parameters:{type:"object",properties:{},additionalProperties:false},
         execute: async () => ({content:[{type:"text",text:"preview"}],details:{kind:"edit_preview"}})};
-      const fixtureTools = [find, create, ...(referenceIntent ? [understand, preview] : [])];
+      const observe = {name:"observe_task_output", label:"检查实际输出", description:"Synthetic output observation",
+        parameters:{type:"object",properties:{target:{type:"object",properties:{kind:{const:"final"}},required:["kind"]}},required:["target"]},
+        execute: async () => ({content:[{type:"text",text:"original observation queued"}],
+          details:{media_job:{job_id:"check-original-output",status:"queued"}}})};
+      const fixtureTools = reviewIntent ? [observe] : [find, create, ...(referenceIntent ? [understand, preview] : [])];
       const current = await open({
         ...options,
         tools: [...(options.tools ?? []), ...fixtureTools.map(tool => tool.name)],
@@ -86,6 +92,19 @@ async function runHost({message, initialCreate = false, referenceIntent = null})
         const originalUser = context.messages.find(item => item.role === "user");
         const consultation = JSON.stringify(originalUser?.content ?? "").includes("咨询");
         const index = calls.model++;
+        if (reviewIntent) {
+          const latestUser = context.messages.filter(item => item.role === "user").at(-1);
+          const internal = JSON.stringify(latestUser?.content).includes("当前回合没有提交任何工具");
+          const call = {type:"toolCall",id:"observation",name:observe.name,arguments:{target:{kind:"final"}}};
+          const content = (reviewIntent === "accepted" && index === 0 || reviewIntent === "planned" && internal && index === 1)
+            ? [call] : [{type:"text",text:reviewIntent === "plain" ? "成片可播放。" : "还需要调用 observe_task_output。"}];
+          const answer = text(content);
+          queueMicrotask(() => {
+            stream.push({type:"done",reason:answer.stopReason,message:answer});
+            stream.end(answer);
+          });
+          return stream;
+        }
         if (referenceIntent) {
           const content = [{type:"text",text:index === 0 && referenceIntent === "preview" ? "先核对原片。"
             : referenceIntent === "query" ? "手册只允许在室内使用。" : "原回复"}];
@@ -164,7 +183,7 @@ async function runHost({message, initialCreate = false, referenceIntent = null})
     systemPrompt: "synthetic home evidence continuation",
     tools: ["find_evidence_cuts", "create_evidence_source_task"],
     message, inputEnabled: true, controlEnabled: true, businessEnabled: false,
-    continuationPolicy: {kind: "home_evidence_source_task", maxTurns: 1},
+    continuationPolicy: {kind: reviewIntent ? "final_output_review" : "home_evidence_source_task", maxTurns: 1},
     referencedShot: Boolean(referenceIntent),
   }) + "\n");
   const [code] = await once(child, "exit");
@@ -265,4 +284,33 @@ test("continuation guard requires verified evidence and rejects unknown writes",
       }]}}},
     ],
   }).run, true);
+});
+
+
+test("output review gives the model one chance to execute its unsent observation", async () => {
+  const {events, result} = await runHost({message:"请检查已交付成片", reviewIntent:"planned"});
+  assert.equal(result.status, "settled");
+  assert.equal(result.tool_results.filter(event => event.toolName === "observe_task_output").length, 1);
+  const followUps = events.filter(event => event.type === "message_start"
+    && event.message?.customType === "final_output_review_continuation");
+  assert.equal(followUps.length, 1);
+  assert.equal(followUps[0].message.display, false);
+});
+
+test("ordinary replies and attempted observations do not re-enter output review", async () => {
+  for (const reviewIntent of ["plain", "accepted"]) {
+    const {events, result} = await runHost({message:"保留原成片", reviewIntent});
+    assert.equal(result.tool_results.length, reviewIntent === "accepted" ? 1 : 0);
+    assert.ok(!events.some(event => event.message?.customType === "final_output_review_continuation"));
+  }
+});
+
+test("output review respects changed input, stop, failure and its single follow-up", () => {
+  const context = {policy:{kind:"final_output_review",maxTurns:1}, inputEnabled:true, settled:true,
+    answer:"还需要调用 observe_task_output 进行采样。", toolResults:[]};
+  assert.ok(outputReviewContinuationMessage(context));
+  for (const blocked of [{abortRequested:true}, {inputFailure:new Error()}, {consumedInputId:"new"},
+    {continuationAttempted:true}, {settled:false}, {toolResults:[{isError:true}]}]) {
+    assert.equal(outputReviewContinuationMessage({...context,...blocked}), null);
+  }
 });

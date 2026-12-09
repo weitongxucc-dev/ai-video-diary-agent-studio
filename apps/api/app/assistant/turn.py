@@ -66,6 +66,14 @@ def run_turn(
         # The persisted goal already supplies the original instruction and the
         # current receipts. Old Pi messages can refer to the pre-render version.
         session_key = f"{session_key}:output:{turn_id}"
+        observation = (continuation_context.get("current_facts") or {}).get("observations") or {}
+        if (continuation_context["business_event"].get("phase") == "execution"
+                and not continuation_context.get("completed_output_checkpoint")
+                and observation.get("timeline_version_id") == task_version["timeline_version_id"]
+                and observation.get("observations") == []
+                and any(target.get("target") == {"kind": "final"} and target.get("sha256")
+                        for target in observation.get("targets", []))):
+            continuation_policy = {"kind": "final_output_review", "maxTurns": 1}
     checks = check_runtime()
     for check in checks:
         if check["status"] != "ready":

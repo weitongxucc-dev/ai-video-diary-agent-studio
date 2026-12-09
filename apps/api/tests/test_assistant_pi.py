@@ -1052,7 +1052,9 @@ def test_current_output_continuation_keeps_verified_receipts_in_one_model_messag
     scope = {"timeline_version_id": "delivery", "timeline_sequence": 2}
     job = {"job_id": "render", "result_version": scope}
     execution = {"business_event": {"phase": "execution", "status": "succeeded", "task_id": "task", "job_id": "render"},
-                 "current_facts": {"execution_status": {"video_ready": True, "output_version": job}}}
+                 "current_facts": {"execution_status": {"video_ready": True, "output_version": job},
+                    "observations": {"timeline_version_id": "delivery", "observations": [],
+                        "targets": [{"target": {"kind": "final"}, "sha256": "verified"}]}}}
     observation = {"business_event": {"phase": "observation", "status": "succeeded", "task_id": "task",
                                       "job_id": "check", "result_kind": "observation"},
                    "completed_output_checkpoint": {"status": "completed", "observation_job_id": "check",
@@ -1071,6 +1073,8 @@ def test_current_output_continuation_keeps_verified_receipts_in_one_model_messag
         assert message["task_binding"]["current_timeline_version_id"] == "delivery"
         assert message["trusted_continuation_checkpoint"] == context
         assert "observe_task_output" in payload["tools"]
+        expected_policy = {"kind": "final_output_review", "maxTurns": 1} if context is execution else None
+        assert payload["continuationPolicy"] == expected_policy
         if context is stale_execution:
             assert payload["taskContext"]["montage"] == "large workspace snapshot"
         else:

@@ -6,6 +6,7 @@ import {
   homeEvidenceContinuationDecision,
   homeEvidenceContinuationMessage,
 } from "./home-evidence-continuation.mjs";
+import { outputReviewContinuationMessage } from "./output-review-continuation.mjs";
 import { pathToFileURL } from "node:url";
 
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -158,26 +159,28 @@ try {
     if (abortRequested) await abortSession();
     else await session.prompt(input.message, { source: "rpc" });
     if (inputExtension.getFailure()) throw inputExtension.getFailure();
-    const continuation = homeEvidenceContinuationDecision({
+    const settled = result.value();
+    const continuationState = {
       policy: input.continuationPolicy,
       inputEnabled: input.inputEnabled === true,
       abortRequested,
       consumedInputId: inputExtension.getLastConsumedInputId(),
       inputFailure: inputExtension.getFailure(),
-      toolResults: result.value().tool_results,
+      toolResults: settled.tool_results,
       continuationAttempted,
+    };
+    const home = homeEvidenceContinuationDecision(continuationState);
+    const outputReview = outputReviewContinuationMessage({
+      ...continuationState, settled: settled.status === "settled", answer: settled.answer,
     });
-    if (continuation.run) {
+    if (home.run || outputReview) {
       continuationAttempted = true;
+      const customType = home.run ? "home_evidence_continuation" : "final_output_review_continuation";
       await session.sendCustomMessage({
-        customType: "home_evidence_continuation",
-        content: homeEvidenceContinuationMessage(continuation.candidateCount),
+        customType,
+        content: home.run ? homeEvidenceContinuationMessage(home.candidateCount) : outputReview,
         display: false,
-        details: {
-          kind: "home_evidence_continuation",
-          candidate_count: continuation.candidateCount,
-          max_turns: 1,
-        },
+        details: {kind: customType, max_turns: 1, ...(home.run ? {candidate_count: home.candidateCount} : {})},
       }, { triggerTurn: true });
       if (inputExtension.getFailure()) throw inputExtension.getFailure();
     }
