@@ -1,17 +1,18 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
-import type { CreationTaskWorkspace, TimelineAudioTrack } from "@/lib/types";
-import { listenCreationTaskAudio, getCreationTaskMediaJob } from "@/lib/api";
+import type { CreationTaskWorkspace, TaskMediaJob, TimelineAudioTrack } from "@/lib/types";
+import { cancelCreationTaskMediaJob, listenCreationTaskAudio, getCreationTaskMediaJob } from "@/lib/api";
 import { AudioLevelMeter, AudioTimelineInspector, AudioTimelineTracks } from "../AudioTimelineEditor";
+import { WorkspacePageContext, type WorkspacePageSlot } from "../workbench/context";
 
-vi.mock("@/lib/api", async importOriginal => ({ ...(await importOriginal<typeof import("@/lib/api")>()), apiUrl:(value:string)=>value, importCreationTaskAudio:vi.fn(),listenCreationTaskAudio:vi.fn(),getCreationTaskMediaJob:vi.fn() }));
+vi.mock("@/lib/api", async importOriginal => ({ ...(await importOriginal<typeof import("@/lib/api")>()), apiUrl:(value:string)=>value, importCreationTaskAudio:vi.fn(),listenCreationTaskAudio:vi.fn(),getCreationTaskMediaJob:vi.fn(), cancelCreationTaskMediaJob:vi.fn() }));
 afterEach(()=>vi.unstubAllGlobals());
 const track: TimelineAudioTrack={ id:"music",name:"音乐",role:"music",gain_db:0,muted:false,locked:false,duck_under_voice:true,
   clips:[{id:"clip",name:"背景音乐",source_ref:"artifacts/music",source_start_ms:1000,source_end_ms:3000,timeline_start_ms:4000,
     gain_db:0,muted:false,locked:false,fade_in_ms:0,fade_out_ms:0,denoise_db:0,gain_points:[],envelope_offset_ms:0,envelope_duration_ms:null}] };
 
-it("shows a measured level from the active audio element", () => {
+it("measures real samples only while the audio element is playing", () => {
   class FakeAudioContext {
     destination = {};
     createAnalyser() {
@@ -20,16 +21,30 @@ it("shows a measured level from the active audio element", () => {
     createMediaElementSource() { return { connect: vi.fn() }; }
     resume() { return Promise.resolve(); }
   }
-  const frames: FrameRequestCallback[] = [];
+  const frames = new Map<number, FrameRequestCallback>();
+  let nextFrame = 0;
   vi.stubGlobal("AudioContext", FakeAudioContext);
-  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frames.push(callback); return frames.length; });
-  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frames.set(++nextFrame, callback); return nextFrame; });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
   const audio = document.createElement("audio");
-  Object.defineProperty(audio, "paused", { configurable: true, value: false });
-  Object.defineProperty(audio, "ended", { configurable: true, value: false });
+  let paused = true;
+  Object.defineProperty(audio, "paused", { get: () => paused });
   render(<AudioLevelMeter audio={audio} />);
-  act(() => frames.shift()?.(0));
-  expect(screen.getByRole("meter", { name: "试听音量表" })).toHaveAttribute("aria-valuenow", "1");
+  expect(frames.size).toBe(0);
+  paused = false;
+  fireEvent.playing(audio);
+  act(() => {
+    const callback = frames.get(1);
+    frames.delete(1);
+    callback?.(0);
+  });
+  const meter = screen.getByRole("meter", { name: "试听音量表" });
+  expect(meter).toHaveAttribute("aria-valuenow", "1");
+  expect(frames.size).toBe(1);
+  paused = true;
+  fireEvent.pause(audio);
+  expect(meter).toHaveAttribute("aria-valuenow", "0");
+  expect(frames.size).toBe(0);
 });
 
 it("selects an actual audio range and keeps solo in listening requests",async()=>{
@@ -48,6 +63,75 @@ it("selects an actual audio range and keeps solo in listening requests",async()=
   expect(screen.getByLabelText("选区音频试听")).toHaveAttribute("src","/preview.wav");
   fireEvent.timeUpdate(screen.getByLabelText("选区音频试听"),{target:{currentTime:.5}});
   expect(position).toHaveBeenCalledWith(4.5);
+});
+
+it("clears audition on close and when a cached workspace becomes inactive", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ peaks: [.2, .7], seconds_per_peak: 1 }))));
+  let resolveListen!: (result: { audio_url: string }) => void;
+  vi.mocked(listenCreationTaskAudio).mockImplementationOnce(() => new Promise(resolve => { resolveListen = resolve; }));
+  const view: WorkspacePageSlot = { id: "task", href: "/tasks/task", active: true, updateShell: vi.fn(), viewState: new Map() };
+  const display = (active: boolean) => <WorkspacePageContext.Provider value={{ ...view, active }}>
+    <AudioTimelineTracks taskId="task" versionId="version" audioTimeline={{ format_version: 1, tracks: [track] }}
+      durationSeconds={10} selectedId={null} onSelect={vi.fn()} onPreview={vi.fn()} busy={false} />
+  </WorkspacePageContext.Provider>;
+  const { rerender } = render(display(true));
+  const solo = screen.getByRole("button", { name: "独听音乐" });
+  const tools = screen.getByRole("button", { name: "音频工具" });
+  fireEvent.click(solo);
+  fireEvent.click(tools);
+  fireEvent.click(screen.getByRole("button", { name: "试听独听轨道" }));
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(solo).toHaveAttribute("aria-pressed", "false");
+  await act(async () => resolveListen({ audio_url: "/late.wav" }));
+  fireEvent.click(tools);
+  expect(screen.getByRole("button", { name: "试听混音" })).toBeEnabled();
+  expect(screen.queryByLabelText("选区音频试听")).not.toBeInTheDocument();
+
+  fireEvent.click(solo);
+  rerender(display(false));
+  rerender(display(true));
+  expect(solo).toHaveAttribute("aria-pressed", "false");
+  expect(screen.queryByRole("dialog", { name: "音频工具" })).not.toBeInTheDocument();
+});
+
+it("does not apply a previous audition cancellation to a newly opened audition", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ peaks: [.2, .7], seconds_per_peak: 1 }))));
+  const original = { job_id: "first", result_kind: "audio_listen", base_version_id: "version", status: "running" } as TaskMediaJob;
+  let finishCancel!: (result: TaskMediaJob) => void;
+  let finishListen!: (result: { audio_url: string }) => void;
+  vi.mocked(cancelCreationTaskMediaJob).mockImplementationOnce(() => new Promise(resolve => { finishCancel = resolve; }));
+  vi.mocked(listenCreationTaskAudio).mockResolvedValueOnce(original)
+    .mockImplementationOnce(() => new Promise(resolve => { finishListen = resolve; }));
+  render(<AudioTimelineTracks taskId="task" versionId="version" audioTimeline={{ format_version: 1, tracks: [track] }}
+    durationSeconds={10} selectedId={null} onSelect={vi.fn()} onPreview={vi.fn()} busy={false} />);
+  const tools = screen.getByRole("button", { name: "音频工具" });
+  fireEvent.click(tools);
+  fireEvent.click(screen.getByRole("button", { name: "试听混音" }));
+  fireEvent.click(await screen.findByRole("button", { name: "取消试听" }));
+  expect(cancelCreationTaskMediaJob).toHaveBeenCalledWith("task", "first");
+  fireEvent.keyDown(document, { key: "Escape" });
+  fireEvent.click(tools);
+  fireEvent.click(screen.getByRole("button", { name: "试听混音" }));
+  await act(async () => finishCancel({ ...original, status: "cancelled" }));
+  await act(async () => finishListen({ audio_url: "/current.wav" }));
+  expect(await screen.findByLabelText("选区音频试听")).toHaveAttribute("src", "/current.wav");
+});
+
+it("saves track mute through the existing versioned edit and respects track locks", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ peaks: [.2, .7], seconds_per_peak: 1 }))));
+  const onPreview = vi.fn();
+  const display = (target: TimelineAudioTrack) => <AudioTimelineTracks taskId="task" versionId="version"
+    audioTimeline={{ format_version: 1, tracks: [target] }} durationSeconds={10}
+    selectedId={null} onSelect={vi.fn()} onPreview={onPreview} busy={false} />;
+  const { rerender } = render(display(track));
+  const mute = screen.getByRole("button", { name: "静音音乐" });
+  expect(mute).toHaveAttribute("aria-pressed", "false");
+  fireEvent.click(mute);
+  expect(onPreview).toHaveBeenCalledWith({ base_version_id: "version", action: "track", target_id: "music", values: { muted: true } });
+  rerender(display({ ...track, muted: true, locked: true }));
+  expect(mute).toHaveAttribute("aria-pressed", "true");
+  expect(mute).toBeDisabled();
+  await waitFor(() => expect(screen.getByRole("button", { name: "选择音频：背景音乐" }).querySelector("svg")).not.toBeNull());
 });
 
 it("sends an exact gain submission without changing the source range",()=>{
@@ -188,9 +272,9 @@ it("keeps one audio controller when shared tracks place the subtitle before impo
   fireEvent.click(subtitle);
   fireEvent.click(screen.getByRole("button", { name: "音频工具" }));
   expect(screen.getByLabelText("试听起点")).toHaveValue(4.5);
-  fireEvent.click(screen.getByRole("button", { name: "试听独听轨道" }));
+  fireEvent.click(screen.getByRole("button", { name: "试听混音" }));
   await waitFor(() => expect(listenCreationTaskAudio).toHaveBeenLastCalledWith("task", {
-    base_version_id: "version", start_seconds: 4.5, end_seconds: 6, solo_track_ids: ["music"],
+    base_version_id: "version", start_seconds: 4.5, end_seconds: 6, solo_track_ids: [],
   }));
   expect(await screen.findByLabelText("选区音频试听")).toHaveAttribute("src", "/shared-preview.wav");
 });
