@@ -59,6 +59,31 @@ it("sends an exact gain submission without changing the source range",()=>{
   expect(track.clips[0].source_start_ms).toBe(1000);
 });
 
+it("reads the saved rate and submits an absolute speed for just the selected clip", () => {
+  const preview = vi.fn();
+  const clip = { ...track.clips[0], playback_rate: 1.25 };
+  const { rerender } = render(<AudioTimelineInspector track={track} clip={clip} versionId="version" playhead={4}
+    busy={false} onPreview={preview} onDraftChange={vi.fn()} />);
+  const speed = screen.getByRole<HTMLInputElement>("spinbutton", { name: "倍速（相对原音频）" });
+  expect(speed).toHaveValue(1.25);
+  fireEvent.change(speed, { target: { value: "5" } });
+  fireEvent.blur(speed);
+  expect(preview).not.toHaveBeenCalled();
+  fireEvent.change(speed, { target: { value: "2" } });
+  fireEvent.blur(speed);
+  expect(preview).toHaveBeenCalledExactlyOnceWith({
+    base_version_id: "version", target_id: "clip", action: "update", values: { playback_rate: 2 },
+  });
+  rerender(<AudioTimelineInspector track={track} clip={{ ...clip, playback_rate: 2, source_end_ms: 3001 }} versionId="new-version"
+    playhead={4} busy={false} onPreview={preview} onDraftChange={vi.fn()} />);
+  expect(screen.getByText("4.000–5.000 秒 · 音乐")).toBeVisible();
+  expect(screen.getByRole("spinbutton", { name: "倍速（相对原音频）" })).toHaveValue(2);
+  fireEvent.click(screen.getByRole("button", { name: "复制到后方" }));
+  expect(preview).toHaveBeenLastCalledWith({
+    base_version_id: "new-version", target_id: "clip", action: "duplicate", values: { timeline_start_ms: 5000 },
+  });
+});
+
 it.each([
   ["时间线起点（秒）", "0.967", "timeline_start_ms", 967],
   ["源音频终点（秒）", "0.233", "source_end_ms", 233],

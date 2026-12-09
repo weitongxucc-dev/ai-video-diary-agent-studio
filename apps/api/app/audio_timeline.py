@@ -13,10 +13,10 @@ import subprocess
 from tempfile import TemporaryDirectory
 import threading
 import time
-from typing import Callable, Literal, TYPE_CHECKING
+from typing import Annotated, Callable, Literal, TYPE_CHECKING
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from app.device_scheduler import DeviceScheduler, Grant, RecoveryBlocked
 
@@ -35,6 +35,10 @@ FINITE_LOUDNESS_FILTER = "aeval=exprs=\'if(isnan(val(ch)),0,val(ch))\':c=same"
 # plan that used to play one narration source whole is normalized here, on that whole source,
 # before any segment is cut out of it. Narration only; original sound keeps its recorded level.
 WHOLE_SOURCE_LOUDNESS_FILTER = "loudnorm"
+
+
+IndependentAudioRate = Annotated[float, Field(ge=0.25, le=4, strict=True, allow_inf_nan=False,
+    description="相对源音频的绝对倍速：1 为原速。仅独立音乐或音效，单独提交此字段。")]
 
 
 class AudioGainPoint(BaseModel):
@@ -148,6 +152,14 @@ def visible_gain_points(clip: TimelineAudioClip) -> list[AudioGainPoint]:
     return [AudioGainPoint(offset_ms=offset-start,gain_db=value_at(offset)) for offset in offsets]
 
 
+def apply_montage_audio_edit(plan: CreationTaskMontagePlan, timeline: AudioTimeline,
+                             edit: AudioEditRequest, *, new_clip_id: str | None = None) -> AudioTimeline:
+    if edit.action == "update" and "playback_rate" in edit.values:
+        if any(edit.target_id in clip.linked_audio_clip_ids for clip in plan.clips):
+            raise ValueError("此声音已关联镜头，请先解除音画关联，再单独调整速度")
+    return apply_audio_edit(timeline, edit, round(plan.duration_seconds * 1000), new_clip_id=new_clip_id)
+
+
 def apply_audio_edit(timeline: AudioTimeline, edit: AudioEditRequest, duration_ms: int,
                      *, new_clip_id: str | None = None) -> AudioTimeline:
     result = timeline.model_copy(deep=True)
@@ -206,6 +218,28 @@ def apply_audio_edit(timeline: AudioTimeline, edit: AudioEditRequest, duration_m
                 raise ValueError("复制音频需要具体的时间线位置")
             track.clips.insert(index+1, TimelineAudioClip.model_validate({**clip.model_dump(),
                 "id": new_clip_id or f"audio-{uuid4().hex[:16]}", "timeline_start_ms": edit.values["timeline_start_ms"]}))
+        elif edit.action == "update" and "playback_rate" in edit.values:
+            if set(edit.values) != {"playback_rate"}:
+                raise ValueError("独立音频变速请单独提交绝对倍速")
+            if track.role not in {"music", "effect"}:
+                raise ValueError("独立变速仅适用于音乐或音效；旁白和原声请使用关联变速")
+            rate = TypeAdapter(IndependentAudioRate).validate_python(edit.values["playback_rate"])
+            length = round((clip.source_end_ms - clip.source_start_ms) / rate)
+            if length < 10:
+                raise ValueError("音频片段至少需要 10 毫秒")
+            if rate != clip.playback_rate:
+                factor = length / clip.duration_ms
+                offset = round(clip.envelope_offset_ms * factor)
+                envelope = max(offset + length, round((clip.envelope_duration_ms or clip.duration_ms) * factor))
+                fade_in = round(clip.fade_in_ms * factor)
+                fade_out = min(round(clip.fade_out_ms * factor), envelope - fade_in)
+                points = {round(point.offset_ms * factor): point.gain_db for point in clip.gain_points}
+                track.clips[index] = TimelineAudioClip.model_validate({
+                    **clip.model_dump(), "playback_rate": rate, "envelope_offset_ms": offset,
+                    "envelope_duration_ms": envelope if clip.envelope_duration_ms is not None else None,
+                    "fade_in_ms": fade_in, "fade_out_ms": fade_out,
+                    "gain_points": [{"offset_ms": at, "gain_db": gain} for at, gain in points.items()],
+                })
         elif edit.action == "update":
             if not edit.values.keys() <= {"source_start_ms", "source_end_ms", "timeline_start_ms", "gain_db", "fade_in_ms", "fade_out_ms", "muted", "locked", "denoise_db", "loudness_target_lufs", "gain_points"}:
                 raise ValueError("音频修改参数无效")
@@ -454,6 +488,10 @@ def build_audio_mix_command(
             gain = _gain_expression(clip, track.gain_db)
             chain.append(f"aeval='val(0)*({gain})|val(1)*({gain})'" if clip.gain_points or clip.fade_in_ms or clip.fade_out_ms
                          else f"volume='{gain}'")
+            if clip.playback_rate != 1:
+                # atempo processes in windows and can return a shorter or longer stream than the edit clock.
+                samples = clip.duration_ms * 48
+                chain.extend([f"apad=whole_len={samples}", f"atrim=end_sample={samples}"])
             chain.extend([f"adelay={clip.timeline_start_ms*48}S:all=1", "asetpts=N/SR/TB", f"apad=whole_dur={duration_seconds}",
                           f"atrim=duration={duration_seconds}"])
             label = f"a{index}"

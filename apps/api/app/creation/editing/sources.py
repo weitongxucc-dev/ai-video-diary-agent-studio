@@ -1,5 +1,5 @@
 """Original source facts, rechecked at the repository's direct-edit commit boundary."""
-from app.audio_timeline import AudioEditRequest, apply_audio_edit, effective_audio_timeline
+from app.audio_timeline import AudioEditRequest, apply_montage_audio_edit, effective_audio_timeline
 from app.creation.editing.picture import EditConflict
 from app.creation.source_task_use_case import adopted_source_window, evidence_adoption_id, evidence_window_for_clip
 from app.montage import creation_task_montage_plan_from_payload
@@ -232,8 +232,8 @@ class EditSourceVerifier:
                 command.workspace_id, command.task_id, connection=connection))
             graph = effective_audio_timeline(plan)
             edit = action['audio_edit']
-            after = apply_audio_edit(graph, AudioEditRequest(base_version_id=command.base_version_id,
-                action=edit['action'], target_id=edit['target_id'], values=edit['values']), round(plan.duration_seconds*1000))
+            after = apply_montage_audio_edit(plan, graph, AudioEditRequest(base_version_id=command.base_version_id,
+                action=edit['action'], target_id=edit['target_id'], values=edit['values']))
             return self.audio_facts(command, graph, after, recording=edit["action"] == "replace_narration", connection=connection)
         if action['operation_type'] == 'EditCompoundTimeline' and clip_ids is None:
             plan = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(

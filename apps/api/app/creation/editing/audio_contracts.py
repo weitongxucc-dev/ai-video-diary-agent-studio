@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.audio_timeline import AudioGainPoint, TimelineAudioClip, TimelineAudioTrack
+from app.audio_timeline import AudioGainPoint, IndependentAudioRate, TimelineAudioClip, TimelineAudioTrack
 
 
 class AudioMixPatch(BaseModel):
@@ -43,6 +43,16 @@ class AudioTrackPatch(BaseModel):
         return self
 
 
+class AudioClipPatch(AudioMixPatch):
+    playback_rate: IndependentAudioRate = 1.0
+
+    @model_validator(mode="after")
+    def separate_speed_edit(self):
+        if "playback_rate" in self.model_fields_set and self.model_fields_set != {"playback_rate"}:
+            raise ValueError("独立音频变速请单独提交绝对倍速")
+        return self
+
+
 class AudioAddValues(AudioMixPatch):
     source_ref: str = Field(min_length=1, max_length=500,
         description="从当前受权素材/音频对象读取的逻辑引用，不是本机路径。")
@@ -73,7 +83,7 @@ class AudioAction(BaseModel):
 
 class AudioUpdateAction(AudioAction):
     action: Literal["update"]
-    values: AudioMixPatch
+    values: AudioClipPatch
 
 
 class AudioTrackAction(AudioAction):

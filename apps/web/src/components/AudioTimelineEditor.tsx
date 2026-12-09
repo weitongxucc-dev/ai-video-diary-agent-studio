@@ -23,6 +23,13 @@ type MeterConnection = {
 
 const meterConnections = new WeakMap<HTMLAudioElement, MeterConnection>();
 
+function audioClipDurationMs(clip: TimelineAudioClip): number {
+  const milliseconds = (clip.source_end_ms - clip.source_start_ms) / (clip.playback_rate ?? 1);
+  const whole = Math.floor(milliseconds);
+  // Match the saved timeline's half-to-even rounding for edits and playback.
+  return milliseconds - whole === .5 && whole % 2 === 0 ? whole : Math.round(milliseconds);
+}
+
 export function AudioLevelMeter({ audio }: { audio: HTMLAudioElement | null }) {
   const [level, setLevel] = useState(0);
   const [unavailable, setUnavailable] = useState(false);
@@ -156,11 +163,11 @@ function AudioTimelineClip({ taskId, versionId, clip, duration, selected, muted,
   const state = currentError ? "波形不可用" : currentJob ? taskMediaJobLabel(currentJob) : "读取波形…";
   return <>
     <div className={ui.audioClip} data-selected={selected || undefined}
-      style={{left:`${clip.timeline_start_ms/1000/duration*100}%`,width:`${((clip.source_end_ms-clip.source_start_ms)/(clip.playback_rate ?? 1))/1000/duration*100}%`,opacity:muted || clip.muted ? .45 : 1}}>
+      style={{left:`${clip.timeline_start_ms/1000/duration*100}%`,width:`${audioClipDurationMs(clip)/1000/duration*100}%`,opacity:muted || clip.muted ? .45 : 1}}>
       <button type="button" className={ui.audioClipSelect} aria-label={`选择音频：${clip.name}`} aria-pressed={selected}
         onClick={event => { const bounds=event.currentTarget.getBoundingClientRect();
           const fraction=event.detail && bounds.width ? Math.max(0,Math.min(1,(event.clientX-bounds.left)/bounds.width)) : 0;
-          onSelect((clip.timeline_start_ms+fraction*((clip.source_end_ms-clip.source_start_ms)/(clip.playback_rate ?? 1)))/1000); }}>
+          onSelect((clip.timeline_start_ms+fraction*audioClipDurationMs(clip))/1000); }}>
         <span className={ui.audioClipName}>{clip.name}{clip.locked ? " · 已锁定" : ""}</span>
         {waveform ?? <span className={ui.audioWaveState} role="status" title={currentError ?? state}>{state}</span>}
       </button>
@@ -278,7 +285,7 @@ export function AudioTimelineTracks({ taskId, versionId, audioTimeline: graph, d
       <div className={ui.audioTrackLabel}><button type="button" aria-pressed={selectedId === track.id} onClick={() => onSelect(track.id)}>{track.name}{track.muted ? " · 静音" : ""}</button>
         <IconButton label={`独听${track.name}`} aria-pressed={solo.includes(track.id)} className={ui.audioSoloButton} onClick={() => { setSolo(solo.includes(track.id) ? solo.filter(id => id !== track.id) : [...solo,track.id]); setAudio(null); }}><Headphones size={12}/></IconButton></div>
       <div className={ui.audioLane}>{track.clips.map(clip => <AudioTimelineClip key={`${clip.id}:${clip.source_ref}`} taskId={taskId} versionId={versionId} clip={clip} duration={duration} selected={selectedId === clip.id} muted={track.muted} waveformTools={waveformTools}
-        onSelect={time => { onSelect(clip.id,time); setStart(clip.timeline_start_ms/1000); setEnd(Math.min(duration,(clip.timeline_start_ms+(clip.source_end_ms-clip.source_start_ms)/(clip.playback_rate ?? 1))/1000)); setAudio(null); }}/>) }<span className={ui.audioPlayhead} style={{left:`${playhead/duration*100}%`}} aria-hidden /></div>
+        onSelect={time => { onSelect(clip.id,time); setStart(clip.timeline_start_ms/1000); setEnd(Math.min(duration,(clip.timeline_start_ms+audioClipDurationMs(clip))/1000)); setAudio(null); }}/>) }<span className={ui.audioPlayhead} style={{left:`${playhead/duration*100}%`}} aria-hidden /></div>
     </div>)}</div></div>
     {subtitleTrack}
     {toolsHost && sharedTimeScale ? createPortal(audioToolAccess, toolsHost) : audioToolAccess}
@@ -301,6 +308,10 @@ export function AudioTimelineInspector({ track, clip, versionId, playhead, busy,
   const target = clip ?? track;
   const gainSliderId = useId();
   const [values, setValues] = useWorkspaceViewState<Record<string, unknown>>(`audio-inspector:${versionId}:${target.id}`+".values", {});
+  const speedEditable = Boolean(clip && (track.role === "music" || track.role === "effect"));
+  const [speed, setSpeed] = useWorkspaceViewState<number | "" | null>(`audio-inspector:${versionId}:${target.id}.speed`, null);
+  const currentSpeed = clip?.playback_rate ?? 1;
+  const speedChanged = speedEditable && speed !== null && speed !== currentSpeed;
 
   function update(key: string, value: unknown, apply = false) {
     const next = { ...values, [key]: value };
@@ -311,6 +322,10 @@ export function AudioTimelineInspector({ track, clip, versionId, playhead, busy,
     if (!busy && !locked && Object.keys(values).length && Object.values(values).every(value => value !== "")
       && (values.gain_db === undefined || (Number(values.gain_db) >= -60 && Number(values.gain_db) <= 12)))
       submit(clip ? "update" : "track", values);
+  }
+  function commitSpeed(input: HTMLInputElement) {
+    if (!busy && !locked && speedChanged && input.reportValidity())
+      submit("update", { playback_rate: input.valueAsNumber });
   }
   function submit(action: AudioEditInput["action"], changes: Record<string,unknown>) { onPreview({ base_version_id:versionId, target_id:target.id, action,values:changes }); }
   const locked = track.locked || Boolean(clip?.locked);
@@ -331,12 +346,23 @@ export function AudioTimelineInspector({ track, clip, versionId, playhead, busy,
   };
   return <form className={ui.inspector} aria-label="已选音频详情" onSubmit={event => { event.preventDefault(); commit(); }}>
     <h3>{target.name}</h3>
-    <p>{clip ? `${(clip.timeline_start_ms/1000).toFixed(3)}–${((clip.timeline_start_ms+(clip.source_end_ms-clip.source_start_ms)/(clip.playback_rate ?? 1))/1000).toFixed(3)} 秒 · ${track.name}` : "整条音轨"}</p>
+    <p>{clip ? `${(clip.timeline_start_ms/1000).toFixed(3)}–${((clip.timeline_start_ms+audioClipDurationMs(clip))/1000).toFixed(3)} 秒 · ${track.name}` : "整条音轨"}</p>
     <label className={ui.field} htmlFor={gainSliderId}>音量调节（dB）<input id={gainSliderId} type="range" min={-60} max={12} step={1} value={gain} aria-valuetext={`${gain} dB`} disabled={busy || locked}
       onChange={event => update("gain_db", event.target.valueAsNumber)} onBlur={commit} /></label>
     {number("gain_db",target.gain_db,"音量（dB）")}
     <label className={ui.actionRow}>静音<input aria-label="音频静音" type="checkbox" disabled={busy || locked} checked={Boolean(values.muted ?? target.muted)} onChange={event => update("muted",event.target.checked,true)} /></label>
     {clip ? <>
+      {speedEditable ? <label className={ui.field}>倍速（相对原音频）
+        <input name="playback_rate" type="number" min={.25} max={4} step="any" required
+          disabled={busy || locked} value={speed ?? currentSpeed}
+          onChange={event => { setSpeed(event.target.value === "" ? "" : event.target.valueAsNumber); onDraftChange(); }}
+          onBlur={event => commitSpeed(event.currentTarget)}
+          onKeyDown={event => {
+            if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            event.currentTarget.blur();
+          }} />
+      </label> : <p>当前速度 {currentSpeed} 倍 · 旁白与原声请使用关联变速</p>}
       {number("timeline_start_ms",clip.timeline_start_ms,"时间线起点（秒）",1000)}
       <div className={ui.twoFields}>{number("source_start_ms",clip.source_start_ms,"源音频起点（秒）",1000)}{number("source_end_ms",clip.source_end_ms,"源音频终点（秒）",1000)}</div>
       <div className={ui.twoFields}>{number("fade_in_ms",clip.fade_in_ms,"淡入（秒）",1000)}{number("fade_out_ms",clip.fade_out_ms,"淡出（秒）",1000)}</div>
@@ -345,7 +371,7 @@ export function AudioTimelineInspector({ track, clip, versionId, playhead, busy,
         <p>适合稳定背景噪声；先试听人声细节。</p>
         <button className={ui.button} type="button" disabled={busy || locked} onClick={() => {
           const points=(values.gain_points as TimelineAudioClip["gain_points"]) ?? clip.editor_gain_points ?? clip.gain_points;
-          const offset=Math.max(0,Math.min((clip.source_end_ms-clip.source_start_ms)/(clip.playback_rate ?? 1),Math.round(playhead*1000)-clip.timeline_start_ms));
+          const offset=Math.max(0,Math.min(audioClipDurationMs(clip),Math.round(playhead*1000)-clip.timeline_start_ms));
           if (!points.some(point=>point.offset_ms===offset)) update("gain_points",[...points,{offset_ms:offset,gain_db:0}].sort((a,b)=>a.offset_ms-b.offset_ms),true);
         }}>在播放位置添加音量点</button>
         {((values.gain_points as TimelineAudioClip["gain_points"]) ?? clip.editor_gain_points ?? clip.gain_points).map((point,index,points)=><label className={ui.field} key={index}>{(point.offset_ms/1000).toFixed(1)} 秒<input aria-label={`音量点 ${index+1}`} type="number" required onBlur={event=>{if(event.currentTarget.validity.valid)commit();}} value={point.gain_db} disabled={busy || locked} onChange={event => update("gain_points",points.map((item,i)=>i===index ? {...item,gain_db:Number(event.target.value)}:item))} /></label>)}
@@ -354,6 +380,6 @@ export function AudioTimelineInspector({ track, clip, versionId, playhead, busy,
     </> : track.role === "music" ? <label className={ui.actionRow}>说话时压低音乐<input aria-label="说话时压低音乐" type="checkbox" disabled={busy || locked} checked={Boolean(values.duck_under_voice ?? track.duck_under_voice)} onChange={event=>update("duck_under_voice",event.target.checked,true)} /></label> : null}
     <button className={ui.primary} disabled={busy || locked || !Object.keys(values).length} type="submit">保存音频草稿</button>
     <div className={ui.actions}><button className={ui.button} disabled={busy || (Boolean(clip) && track.locked)} type="button" onClick={()=>submit(clip ? "update":"track",{locked:!target.locked})}>{target.locked ? "解锁":"锁定"}</button>
-      {clip ? <><button className={ui.button} type="button" disabled={busy || locked} onClick={()=>submit("split",{at_ms:Math.round(playhead*1000)})}>在播放位置分割</button><button className={ui.button} type="button" disabled={busy || locked} onClick={()=>submit("delete",{})}>删除片段</button><button className={ui.button} type="button" disabled={busy || locked} onClick={()=>submit("duplicate",{timeline_start_ms:clip.timeline_start_ms+(clip.source_end_ms-clip.source_start_ms)/(clip.playback_rate ?? 1)})}>复制到后方</button></>:null}</div>
+      {clip ? <><button className={ui.button} type="button" disabled={busy || locked} onClick={()=>submit("split",{at_ms:Math.round(playhead*1000)})}>在播放位置分割</button><button className={ui.button} type="button" disabled={busy || locked} onClick={()=>submit("delete",{})}>删除片段</button><button className={ui.button} type="button" disabled={busy || locked} onClick={()=>submit("duplicate",{timeline_start_ms:clip.timeline_start_ms+audioClipDurationMs(clip)})}>复制到后方</button></>:null}</div>
   </form>;
 }
