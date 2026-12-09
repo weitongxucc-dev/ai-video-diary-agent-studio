@@ -1,8 +1,4 @@
-"""Persistent, member-scoped automation definitions and per-occurrence runs.
-
-The due driver only claims an occurrence and reads current local input facts.
-Confirmation and media execution always go through the existing production owners.
-"""
+"""Persistent, member-scoped automation definitions and per-occurrence runs."""
 from __future__ import annotations
 
 import hashlib
@@ -110,11 +106,13 @@ class AutomationBlocked(ValueError):
 
 
 class AutomationService:
-    def __init__(self, database_path: str | Path, *, verify_identity, read_inputs, project_run, check_capabilities=lambda actor: None):
+    def __init__(self, database_path: str | Path, *, verify_identity, read_inputs, project_run,
+                 build_review=None, check_capabilities=lambda actor: None):
         self.database_path = Path(database_path)
         self.verify_identity = verify_identity
         self.read_inputs = read_inputs
         self.project_run = project_run
+        self.build_review = build_review
         self.check_capabilities = check_capabilities
 
     def connect(self):
@@ -138,7 +136,17 @@ class AutomationService:
         for field in ("definition", "input_snapshot", "confirmation", "execution"):
             raw = result.pop(field + "_json")
             result[field] = json.loads(raw) if raw else None
+        if result["reason_code"] == "outside_window" and result["definition"]["trigger"]["cadence"] == "once":
+            result["repair_action"] = "修改安排，明确设置下一次时间"
         return result
+
+    @staticmethod
+    def public_run(run):
+        execution = dict(run["execution"])
+        review = execution.pop("topic_review", None)
+        attempt = execution.pop("topic_attempt", None)
+        return {**run, "execution": execution, "review_available": review is not None,
+                "review_attempted": attempt is not None}
 
     def require_actor(self, actor):
         verdict = self.verify_identity(actor)
@@ -216,6 +224,8 @@ class AutomationService:
                 if bound["confirmation"].get("plan",{}).get("fingerprint") != fingerprint:
                     raise ValueError("本次运行已用不同输入确认")
             else:
+                if bound["revision"] != run["revision"]:
+                    raise ValueError("本次运行已变化，请重新核对候选与方案")
                 current = conn.execute("SELECT paused FROM automations WHERE id=?",(run["automation_id"],)).fetchone()
                 if current[0] or not AutomationTrigger.model_validate(run["definition"]["trigger"]).allows(utc_now()):
                     raise ValueError("安排已暂停或窗口已关闭，未创建任务")
@@ -224,25 +234,56 @@ class AutomationService:
                 confirmation = {"plan":{"fingerprint":fingerprint,"confirmed_at":now.isoformat(),"member_id":actor.member_id}}
                 conn.execute("UPDATE automation_runs SET plan_id=?,task_id=?,confirmation_json=?,state='waiting_review',stage='topic',reason_code='topic_confirmation_required',reason='方案已确认，选题等待逐次确认',repair_action='打开创作任务继续',revision=revision+1,updated_at=? WHERE id=?",(plan.id,task.id,dump(confirmation),now.isoformat(),run_id))
 
-    def write_run_state(self, run_id, *, state, stage, reason_code=None, reason=None, repair_action=None, snapshot=None, job_id=None, confirmation=None, execution=None, expected_revision=None):
+    def write_run_state(self, run_id, *, state, stage, reason_code=None, reason=None, repair_action=None, snapshot=None,
+                        job_id=None, confirmation=None, execution=None, expected_revision=None, require_unpaused=False):
         with self.connect() as conn:
-            updated = conn.execute("UPDATE automation_runs SET state=?,stage=?,reason_code=?,reason=?,repair_action=?,input_snapshot_json=COALESCE(?,input_snapshot_json),job_id=COALESCE(?,job_id),confirmation_json=COALESCE(?,confirmation_json),execution_json=COALESCE(?,execution_json),revision=revision+1,updated_at=? WHERE id=? AND (? IS NULL OR revision=?)", (state,stage,reason_code,reason,repair_action,dump(snapshot) if snapshot is not None else None,job_id,dump(confirmation) if confirmation is not None else None,dump(execution) if execution is not None else None,utc_now().isoformat(),run_id,expected_revision,expected_revision))
+            updated = conn.execute("""UPDATE automation_runs SET state=?,stage=?,reason_code=?,reason=?,repair_action=?,
+                input_snapshot_json=COALESCE(?,input_snapshot_json),job_id=COALESCE(?,job_id),
+                confirmation_json=COALESCE(?,confirmation_json),execution_json=COALESCE(?,execution_json),
+                revision=revision+1,updated_at=? WHERE id=? AND (? IS NULL OR revision=?)
+                AND (NOT ? OR EXISTS (SELECT 1 FROM automations WHERE id=automation_id AND paused=0))""",
+                (state,stage,reason_code,reason,repair_action,dump(snapshot) if snapshot is not None else None,
+                 job_id,dump(confirmation) if confirmation is not None else None,dump(execution) if execution is not None else None,
+                 utc_now().isoformat(),run_id,expected_revision,expected_revision,require_unpaused))
             if not updated.rowcount:
-                return
+                return False
             row = conn.execute("SELECT automation_id FROM automation_runs WHERE id=?", (run_id,)).fetchone()
             conn.execute("UPDATE automations SET status=?,updated_at=? WHERE id=? AND paused=0", ("active" if state in {"completed", "cancelled"} else state,utc_now().isoformat(),row[0]))
+            return True
 
-    def prepare(self, actor, run):
+    def prepare(self, actor, run, *, now=None):
         inputs = None
+        attempt = None
+        revision = run["revision"]
+
+        def claim():
+            nonlocal attempt, revision
+            self.require_open(run, now=now)
+            started_at = now or utc_now()
+            pending = {"started_at": started_at.isoformat(), "expires_at": (started_at + timedelta(minutes=2)).isoformat()}
+            if not self.write_run_state(run["id"], state="running", stage="topic", snapshot=inputs,
+                    execution={"topic_attempt": pending}, expected_revision=revision, require_unpaused=True):
+                return False
+            attempt = pending
+            revision += 1
+            return True
+
         try:
             self.require_actor(actor)
             inputs = self.read_inputs(actor, run["definition"])
             if inputs["template"] != run["definition"]["template_snapshot"]:
                 raise AutomationBlocked("template_changed", "固定模板版本内容已变化", "核对模板并修订后续安排；本次不会自动换模板")
             self.check_capabilities(actor)
-            self.write_run_state(run["id"],state="waiting_review",stage="plan",reason_code="plan_confirmation_required",reason="本次方案等待确认；选题、文案、制作和发布仍需逐次确认",repair_action="核对本次来源并预检方案",snapshot=inputs,expected_revision=run["revision"])
+            if self.build_review is None:
+                raise AutomationBlocked("capability_unavailable", "当前未接通定时选题，本次未生成候选", "恢复本机文字模型后重试")
+            review = self.build_review(actor, {**run, "input_snapshot": inputs}, claim)
+            if review is not None:
+                self.write_run_state(run["id"], state="waiting_review", stage="plan", reason_code="plan_confirmation_required",
+                    reason="已保存本次选题候选，等待审核方案", repair_action="打开待审核候选",
+                    snapshot=inputs, execution={"topic_attempt": attempt, "topic_review": review}, expected_revision=revision)
         except AutomationBlocked as exc:
-            self.write_run_state(run["id"],state="blocked",stage="inputs",reason_code=exc.code,reason=exc.reason,repair_action=exc.repair,snapshot=inputs,expected_revision=run["revision"])
+            self.write_run_state(run["id"], state="blocked", stage="topic" if attempt else "inputs",
+                reason_code=exc.code, reason=exc.reason, repair_action=exc.repair, snapshot=inputs, expected_revision=revision)
 
     def require_open(self, run, *, now=None):
         with self.connect() as conn:
@@ -254,6 +295,8 @@ class AutomationService:
 
     def retry(self, actor, run_id):
         run = self.get_run(actor, run_id)
+        if not run["task_id"] and run["execution"].get("topic_attempt"):
+            return run
         self.require_open(run)
         if run["task_id"]:
             self.project(actor, run)
@@ -269,10 +312,11 @@ class AutomationService:
             self.write_run_state(run["id"],**projection)
 
     def tick(self, *, now=None):
-        now = now or utc_now()
+        scan_time = now or utc_now()
         with self.connect() as conn:
-            due_rows = conn.execute("SELECT * FROM automations WHERE paused=0 AND next_due_at IS NOT NULL AND next_due_at<=? ORDER BY next_due_at,id", (now.isoformat(),)).fetchall()
+            due_rows = conn.execute("SELECT * FROM automations WHERE paused=0 AND next_due_at IS NOT NULL AND next_due_at<=? ORDER BY next_due_at,id", (scan_time.isoformat(),)).fetchall()
         for row in due_rows:
+            occurrence_time = now or utc_now()
             definition = self.definition(row)
             trigger = AutomationTrigger.model_validate(definition["trigger"])
             due = datetime.fromisoformat(row["next_due_at"])
@@ -281,7 +325,7 @@ class AutomationService:
             actor = CreationExecutionActor.from_event(row["workspace_id"],json.loads(row["actor_json"]))
             schedule_error = None
             try:
-                next_due = trigger.next_due(due,now)
+                next_due = trigger.next_due(due,occurrence_time)
             except ValueError as exc:
                 next_due = None
                 schedule_error = str(exc)
@@ -290,27 +334,39 @@ class AutomationService:
                 current = conn.execute("SELECT paused,next_due_at,revision FROM automations WHERE id=?", (row["id"],)).fetchone()
                 if current["paused"] or current["next_due_at"] != row["next_due_at"] or current["revision"] != row["revision"]:
                     continue
-                inserted = conn.execute("INSERT OR IGNORE INTO automation_runs (id,automation_id,workspace_id,member_id,automation_revision,due_key,due_at,definition_json,state,stage,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,'running','inputs',?,?)", (run_id,row["id"],row["workspace_id"],row["member_id"],row["revision"],due_key,due.isoformat(),dump(definition),now.isoformat(),now.isoformat()))
-                conn.execute("UPDATE automations SET next_due_at=?,updated_at=? WHERE id=?", (next_due.isoformat() if next_due else None,now.isoformat(),row["id"]))
+                inserted = conn.execute("INSERT OR IGNORE INTO automation_runs (id,automation_id,workspace_id,member_id,automation_revision,due_key,due_at,definition_json,state,stage,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,'running','inputs',?,?)", (run_id,row["id"],row["workspace_id"],row["member_id"],row["revision"],due_key,due.isoformat(),dump(definition),occurrence_time.isoformat(),occurrence_time.isoformat()))
+                conn.execute("UPDATE automations SET next_due_at=?,updated_at=? WHERE id=?", (next_due.isoformat() if next_due else None,occurrence_time.isoformat(),row["id"]))
             if not inserted.rowcount:
                 continue
             run = self.get_run_for_driver(run_id)
             if schedule_error:
                 self.write_run_state(run_id,state="blocked",stage="trigger",reason_code="schedule_timezone_ambiguity",reason=schedule_error,repair_action="重新选择没有夏令时歧义的每日时间")
-            elif not trigger.allows(now):
-                self.write_run_state(run_id,state="blocked",stage="inputs",reason_code="outside_window",reason="错过本次允许窗口，未启动下一执行单元",repair_action="等待下一窗口或明确修改安排")
+            elif not trigger.allows(occurrence_time):
+                repair = "修改安排，明确设置下一次时间" if trigger.cadence == "once" else "等待下一窗口或明确修改安排"
+                self.write_run_state(run_id,state="blocked",stage="inputs",reason_code="outside_window",reason="错过本次允许窗口，未启动下一执行单元",repair_action=repair)
             else:
-                self.prepare(actor, run)
+                self.prepare(actor, run, now=now)
         # A crash after the unique claim must recover the same occurrence, never make another run.
         with self.connect() as conn:
             recoveries = conn.execute("SELECT r.*,a.actor_json FROM automation_runs r JOIN automations a ON a.id=r.automation_id WHERE a.paused=0 AND r.task_id IS NULL AND r.state='running' AND r.stage='inputs'").fetchall()
         for row in recoveries:
             run = self.run({key:row[key] for key in row.keys() if key != "actor_json"})
             actor = CreationExecutionActor.from_event(row["workspace_id"],json.loads(row["actor_json"]))
-            if AutomationTrigger.model_validate(run["definition"]["trigger"]).allows(now):
-                self.prepare(actor, run)
+            if AutomationTrigger.model_validate(run["definition"]["trigger"]).allows(now or utc_now()):
+                self.prepare(actor, run, now=now)
             else:
                 self.write_run_state(run["id"],state="blocked",stage="inputs",reason_code="outside_window",reason="恢复时已超出本次窗口，未启动下一单元",repair_action="在窗口内重试本次运行")
+        # An unfinished model claim may already have reached the provider.
+        # Recovery exposes the unknown result and never resends that occurrence.
+        with self.connect() as conn:
+            attempts = conn.execute("SELECT * FROM automation_runs WHERE task_id IS NULL AND state='running' AND stage='topic'").fetchall()
+        for row in attempts:
+            run = self.run(row)
+            attempt = run["execution"]["topic_attempt"]
+            if datetime.fromisoformat(attempt["expires_at"]) <= (now or utc_now()):
+                self.write_run_state(run["id"], state="blocked", stage="topic", reason_code="topic_outcome_unknown",
+                    reason="上一次选题已发起，未保存可核验的结果", repair_action="检查模型服务后设置下一次安排",
+                    expected_revision=run["revision"])
         with self.connect() as conn:
             rows = conn.execute("SELECT r.*,a.actor_json FROM automation_runs r JOIN automations a ON a.id=r.automation_id WHERE r.task_id IS NOT NULL AND r.state NOT IN ('completed','cancelled')").fetchall()
         for row in rows:

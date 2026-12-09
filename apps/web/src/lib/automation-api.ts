@@ -6,7 +6,13 @@ export type AutomationScope = { connector_ids:string[]; knowledge_ids:string[]; 
 export type AutomationTrigger = { cadence:"once"|"daily"; timezone:string; start_local:string; window_start:string|null; window_end:string|null };
 export type AutomationInput = { name:string;goal:string;template_id:string;template_version:number;trigger:AutomationTrigger;source_scope:AutomationScope };
 export type Automation = AutomationInput & { id:string;workspace_id:string;member_id:string;revision:number;paused:boolean;status:string;next_due_at:string|null;created_at:string;updated_at:string;confirmation_policy:Record<string,"required"> };
-export type AutomationRun = { id:string;automation_id:string;automation_revision:number;due_at:string;due_key:string;definition:Automation;input_snapshot:Record<string,unknown>|null;state:string;stage:string;reason_code:string|null;reason:string|null;repair_action:string|null;plan_id:string|null;task_id:string|null;job_id:string|null;confirmation:Record<string,unknown>;execution:{job_ids?:string[];device_request_ids?:string[];output_refs?:string[]};revision:number;updated_at:string };
+export type AutomationRun = { id:string;automation_id:string;automation_revision:number;due_at:string;due_key:string;definition:Automation;input_snapshot:Record<string,unknown>|null;state:string;stage:string;reason_code:string|null;reason:string|null;repair_action:string|null;plan_id:string|null;task_id:string|null;job_id:string|null;confirmation:Record<string,unknown>;execution:{job_ids?:string[];device_request_ids?:string[];output_refs?:string[]};revision:number;updated_at:string;review_available?:boolean;review_attempted?:boolean };
+export type AutomationPlanPreview = CreationPlanPreview & {
+  topic_review?: {
+    topics: { title:string; angle:string; audience:string; outline:string[]; evidence_reference_ids:string[] }[];
+    references: { reference_id:string; title:string; version_or_identity:string; kind:"knowledge"|"source" }[];
+  };
+};
 export type AutomationOptions = { templates:{id:string;version:number;name:string}[];connectors:{id:string;label:string;status:string}[];knowledge:{id:string;label:string;version:string}[];materials:{id:string;label:string;version:string}[];driver:{running:boolean;error:string|null} };
 
 async function request<T>(path:string,init?:RequestInit):Promise<T> {
@@ -28,7 +34,7 @@ export const reviseAutomation=(id:string,input:AutomationInput,expected_revision
 export const pauseAutomation=(id:string,paused:boolean,expected_revision:number)=>request<Automation>(`/${encodeURIComponent(id)}/pause`,{method:"PATCH",body:body({paused,expected_revision})});
 export const listAutomationRuns=(id:string)=>request<{items:AutomationRun[];total_count:number}>(`/${encodeURIComponent(id)}/runs`);
 export const retryAutomationRun=(id:string)=>request<AutomationRun>(`/runs/${encodeURIComponent(id)}/retry`,{method:"POST"});
-export const previewAutomationRun=(id:string)=>request<CreationPlanPreview>(`/runs/${encodeURIComponent(id)}/preview`,{method:"POST"});
+export const previewAutomationRun=(id:string)=>request<AutomationPlanPreview>(`/runs/${encodeURIComponent(id)}/preview`,{method:"POST"});
 export const confirmAutomationRun=(id:string,preflight_fingerprint:string)=>request<CreationPlan>(`/runs/${encodeURIComponent(id)}/confirm`,{method:"POST",body:body({preflight_fingerprint})});
 
 export const syncAutomationRunSources=(id:string)=>request<AutomationRun>(`/runs/${encodeURIComponent(id)}/sync-sources`,{method:"POST"});
