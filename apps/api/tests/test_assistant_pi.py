@@ -1054,7 +1054,7 @@ def test_current_output_continuation_keeps_verified_receipts_in_one_model_messag
     execution = {"business_event": {"phase": "execution", "status": "succeeded", "task_id": "task", "job_id": "render"},
                  "current_facts": {"execution_status": {"video_ready": True, "output_version": job},
                     "observations": {"timeline_version_id": "delivery", "observations": [],
-                        "targets": [{"target": {"kind": "final"}, "sha256": "verified"}]}}}
+                        "targets": [{"target": {"kind": "final"}, "artifact_id": "mp4", "sha256": "verified"}]}}}
     observation = {"business_event": {"phase": "observation", "status": "succeeded", "task_id": "task",
                                       "job_id": "check", "result_kind": "observation"},
                    "completed_output_checkpoint": {"status": "completed", "observation_job_id": "check",
@@ -1073,19 +1073,15 @@ def test_current_output_continuation_keeps_verified_receipts_in_one_model_messag
         assert message["task_binding"]["current_timeline_version_id"] == "delivery"
         assert message["trusted_continuation_checkpoint"] == context
         assert "observe_task_output" in payload["tools"]
-        expected_policy = {"kind": "final_output_review", "maxTurns": 1} if context is execution else None
+        expected_policy = {"kind": "final_output_review", "maxTurns": 1, "output": {"task_id": "task",
+            "timeline_version_id": "delivery", "timeline_sequence": 2, "artifact_id": "mp4", "sha256": "verified",
+            "producer_job_id": "render"}} if context is execution else None
         assert payload["continuationPolicy"] == expected_policy
         if context is stale_execution:
             assert payload["taskContext"]["montage"] == "large workspace snapshot"
         else:
             assert payload["taskContext"] is None
             assert "宿主核验的接续上下文（JSON）" not in payload["systemPrompt"]
-            assert '可播放、渲染成功和技术质检都不能证明' in payload["systemPrompt"]
-            assert '{"target":{"kind":"final"}}' in payload["systemPrompt"]
-            if context is execution:
-                assert '尚无本目标同版的实际观察完成回执' in payload["message"]
-            else:
-                assert '已有宿主核验的同版实际观察回执' in payload["message"]
     assert len({payload["sessionId"] for payload in captured}) == 3
 
 

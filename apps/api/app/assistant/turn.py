@@ -67,13 +67,18 @@ def run_turn(
         # current receipts. Old Pi messages can refer to the pre-render version.
         session_key = f"{session_key}:output:{turn_id}"
         observation = (continuation_context.get("current_facts") or {}).get("observations") or {}
-        if (continuation_context["business_event"].get("phase") == "execution"
-                and not continuation_context.get("completed_output_checkpoint")
+        event = continuation_context["business_event"]
+        if (event.get("phase") == "execution" and not continuation_context.get("completed_output_checkpoint")
                 and observation.get("timeline_version_id") == task_version["timeline_version_id"]
-                and observation.get("observations") == []
-                and any(target.get("target") == {"kind": "final"} and target.get("sha256")
-                        for target in observation.get("targets", []))):
-            continuation_policy = {"kind": "final_output_review", "maxTurns": 1}
+                and observation.get("observations") == []):
+            target = next((item for item in observation.get("targets", []) if item.get("target") == {"kind": "final"}
+                           and item.get("artifact_id") and item.get("sha256")), None)
+            if target is not None:
+                continuation_policy = {"kind": "final_output_review", "maxTurns": 1, "output": {
+                    "task_id": task_id, "timeline_version_id": task_version["timeline_version_id"],
+                    "timeline_sequence": task_version["timeline_sequence"], "producer_job_id": event["job_id"],
+                    "artifact_id": target["artifact_id"], "sha256": target["sha256"],
+                }}
     checks = check_runtime()
     for check in checks:
         if check["status"] != "ready":
@@ -198,7 +203,7 @@ def run_turn(
                 task_context = ({key: facts[key] for key in ("task_id", "name", "current_timeline_version_id",
                                 "timeline_sequence", "selected_refs", "selected_stage") if key in facts}
                                 if referenced_shot else facts)
-            model_message = task_message(facts, message, continuation_context, source_binding, final_output=final_output)
+            model_message = task_message(facts, message, continuation_context, source_binding)
         model_message = memory_message(model_message, memory_facts)
         if creation_request is not None:
             context = creation_goal_context(creation_request)
