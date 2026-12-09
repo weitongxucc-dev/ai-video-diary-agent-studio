@@ -2,7 +2,7 @@
 import { HomeCardDialog } from "./HomeCardDialog";
 
 import { CircleHelp } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import {
   closeHelpPanel,
@@ -109,9 +109,16 @@ function isEditable(target: EventTarget | null): boolean {
 export function HelpPanel() {
   const pathname = usePathname() ?? "";
   const [open, setOpen] = useState(isHelpPanelOpen());
+  const opener = useRef<HTMLElement | null>(null);
   const help = useMemo(() => resolveHelp(pathname), [pathname]);
 
-  useEffect(() => subscribeHelpPanel(setOpen), []);
+  useEffect(() => subscribeHelpPanel(next => {
+    if (next) {
+      const active = document.activeElement;
+      opener.current = active instanceof HTMLElement && active !== document.body ? active : null;
+    }
+    setOpen(next);
+  }), []);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -124,10 +131,8 @@ export function HelpPanel() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open]);
 
-  if (!open) return null;
-
   return (
-    <HomeCardDialog kind="detail" title="应用帮助" onClose={closeHelpPanel}>
+    <HomeCardDialog kind="detail" title="应用帮助" anchor={opener} open={open} onClose={closeHelpPanel}>
       <aside aria-label="应用帮助" className="help-panel-content" role="complementary">
         <header className="help-panel-head">
           <span className="help-panel-icon-frame" aria-hidden="true"><CircleHelp size={19} /></span>
