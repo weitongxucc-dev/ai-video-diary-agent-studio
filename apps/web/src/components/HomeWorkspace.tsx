@@ -26,7 +26,13 @@ function taskName(name: string) {
     .replace(/\bepisode\b/gi, "内容").replace(/\brecipe\b/gi, "制作方案").replace(/\bprovider\b/gi, "服务");
 }
 function tagLabel(tag: string) {
-  return tag.replaceAll("a_roll", "人物主镜头").replaceAll("b_roll", "补充画面");
+  if (tag === "用途:a_roll") return "人物主镜头";
+  if (tag === "用途:b_roll") return "补充画面";
+  return tag;
+}
+function isFeaturedTag(tag: string) {
+  const label = tagLabel(tag);
+  return label.length <= 18 && !/[。！？!?，,；;、]|\.$/u.test(label);
 }
 function readinessRepair(code: string) {
   switch (code) {
@@ -122,12 +128,13 @@ function itemPresentation(item: HomeTaskItem) {
     ? creationTaskStatusPresentation(item.status, item.stage as CreationTask["stage"])
     : { stageLabel: homeStageLabel(item.stage), label: homeStatusLabel(item.status) };
 }
-function taskNextAction(item: HomeTaskItem) {
-  if (item.status === "running") return "查看制作进度";
-  if (item.task?.can_revise_script) return "修改文案";
-  if (item.status === "completed" && !item.outputReady) return "查看已完成步骤（尚无成片）";
-  if (item.outputReady && item.status !== "failed") return "检查成片";
-  return ({ topic: "查看选题", script: "检查文案", narration: "检查配音条件", montage: "查看视频剪辑", review: "检查成片" } as Record<string, string>)[item.stage] ?? "打开任务";
+function taskNextAction(item: HomeTaskItem): { label: string; view?: "review" } {
+  if (item.status === "running") return { label: "查看制作进度" };
+  if (item.task?.can_revise_script) return { label: "修改文案" };
+  if (item.status === "completed" && !item.outputReady) return { label: "查看已完成步骤（尚无成片）" };
+  if (item.outputReady && item.status !== "failed") return { label: "检查成片", view: "review" };
+  if (item.stage === "review") return { label: "检查与输出", view: "review" };
+  return { label: ({ topic: "查看选题", script: "检查文案", narration: "检查配音条件", montage: "查看视频剪辑" } as Record<string, string>)[item.stage] ?? "打开任务" };
 }
 function MaterialPreview({ asset, controls = false }: { asset: MaterialAsset; controls?: boolean }) {
   const [failed, setFailed] = useState(false);
@@ -168,6 +175,7 @@ export function HomeWorkspace({ tasks, foundation, insights, live, recentAssets 
     { title: "最近完成", items: filteredTasks.filter(item => item.status === "completed"), empty: "暂无已完成" },
   ];
   const selectedTask = items.find(item => item.id === selectedTaskId);
+  const selectedTaskAction = selectedTask && taskNextAction(selectedTask);
   const displayedCounts = home?.counts ?? [];
   const hasCounts = displayedCounts.some(item => item.value > 0);
   const trendValues = home?.trend.points ?? [];
@@ -177,7 +185,7 @@ export function HomeWorkspace({ tasks, foundation, insights, live, recentAssets 
     && items.length === 0 && !trendValues.some(point => point.count > 0));
   const dependencyBlockers = foundation?.readiness.blockers.filter(blocker => blocker.code !== "brand_profile_missing") ?? [];
   const realTags = insights ? insights.tags.filter(item => item.asset_count > 0).sort((a, b) => b.asset_count - a.asset_count || a.tag.localeCompare(b.tag)) : [];
-  const featuredTags = realTags.filter(item => item.tag.length <= 18).slice(0, 12);
+  const featuredTags = realTags.filter(item => isFeaturedTag(item.tag)).slice(0, 12);
   const featuredTagSet = new Set(featuredTags.map(item => item.tag));
   const moreTags = realTags.filter(item => !featuredTagSet.has(item.tag));
   const liveDays = live?.days;
@@ -192,7 +200,7 @@ export function HomeWorkspace({ tasks, foundation, insights, live, recentAssets 
   }
   function taskRow(item: HomeTaskItem) {
     const shortStatus = creationTaskShortStatus(item.status, item.stage);
-    const nextAction = taskNextAction(item);
+    const { label: nextAction } = taskNextAction(item);
     const showNext = nextAction && nextAction !== shortStatus && !(shortStatus === "成片待检查" && nextAction === "检查成片");
     return <button className={view === "board" ? styles.taskCard : styles.taskRow} key={item.id} onClick={() => setSelectedTaskId(item.id)} type="button" title={taskName(item.title)}>
       <span className={styles.taskName}><CreationTaskStageIcon stage={item.stage} className={styles.taskStatusIcon} /><strong>{taskName(item.title)}</strong><ChevronRight aria-hidden size={14} /></span>
@@ -352,7 +360,7 @@ export function HomeWorkspace({ tasks, foundation, insights, live, recentAssets 
           {featuredTags.length ? (
             <div className={styles.cloudField} aria-label="按真实素材频数排列的词云"><div className={styles.cloudCore}>{featuredTags.slice(0,1).map(cloudWord)}</div><div className={`${styles.cloudRow} ${styles.cloudTop}`}>{featuredTags.filter((_,index) => index > 0 && index % 2 === 1).map(cloudWord)}</div><div className={`${styles.cloudRow} ${styles.cloudBottom}`}>{featuredTags.filter((_,index) => index > 0 && index % 2 === 0).map(cloudWord)}</div></div>
           ) : null}
-          {!insights ? <div className={styles.tagReadError} role="alert"><span>暂时无法读取内容标签</span>{live ? <button onClick={live.onRetry} type="button">重新读取</button> : null}</div> : realTags.length === 0 ? <div className={styles.overviewEmptyState}><span className={styles.trendEmptyPill}>素材还没有可用标签</span></div> : null}
+          {!insights ? <div className={styles.tagReadError} role="alert"><span>暂时无法读取内容标签</span>{live ? <button onClick={live.onRetry} type="button">重新读取</button> : null}</div> : featuredTags.length === 0 ? <div className={styles.overviewEmptyState}><span className={styles.trendEmptyPill}>{realTags.length ? "暂无简短类别，展开可查看标签详情" : "素材还没有可用标签"}</span></div> : null}
           {moreTags.length ? <details className={styles.moreTags}><summary>更多标签（{moreTags.length}）</summary><ul>{moreTags.map(item => <li key={item.tag}><Link href={'/library?mode=manage&tag=' + encodeURIComponent(item.tag)}>{tagLabel(item.tag)}</Link><small>{item.asset_count} 条素材</small></li>)}</ul></details> : null}
         </div>
         <div id="home-device-body" role="tabpanel" aria-labelledby="home-device-tab" className={styles.overviewBody} hidden={activeOverview !== 'device'}>
@@ -412,7 +420,7 @@ export function HomeWorkspace({ tasks, foundation, insights, live, recentAssets 
       <details className={styles.metaDetails}><summary>后台准备记录</summary>{dependencyBlockers.map((blocker,index) => <p key={`${blocker.code}-${index}`}>{blocker.code}：{blocker.message}</p>)}</details>
     </section></HomeCardDialog> : null}
     {factsOpen ? <HomeCardDialog kind="detail" title="内容总览" onClose={() => setFactsOpen(false)}><section aria-label="工作空间七项概览" className={styles.metrics}>{displayedCounts.map(item => <div className={styles.metric} key={item.label}><strong>{item.value}</strong><small>{item.label}</small></div>)}</section>{!hasCounts ? <p className={styles.compactEmpty}>当前已读取的统计暂无记录。</p> : null}{home ? <><details className={styles.metaDetails}><summary>每个数字的口径与更新时间</summary><dl className={styles.homeFacts}>{home.counts.map(entry => <div key={entry.key}><dt>{entry.label}</dt><dd>{entry.value} · {scopeLabel(entry.meta.scope)} · {sourceLabel(entry.meta.source)} · {new Date(entry.meta.as_of).toLocaleString("zh-CN")}</dd></div>)}</dl></details><p className={styles.compactEmpty}>{scopeLabel(home.entries.meta.scope)} · {sourceLabel(home.entries.meta.source)} · 更新于 {new Date(home.entries.meta.as_of).toLocaleString("zh-CN")}</p>{home.unknown.length ? <details className={styles.metaDetails}><summary>暂时没有数据的统计（{home.unknown.length}）</summary><dl className={styles.homeFacts}>{home.unknown.map(item => <div key={item.key}><dt>{unknownKeyLabel(item.key)}</dt><dd>{item.reason}</dd></div>)}</dl></details> : null}</> : null}</HomeCardDialog> : null}
-    {selectedTask ? <HomeCardDialog kind="detail" onClose={() => setSelectedTaskId(null)} title={taskName(selectedTask.title)} footer={<Link className={styles.taskOpen} href={"/tasks/" + encodeURIComponent(selectedTask.id)}>{taskNextAction(selectedTask)}<ArrowRight aria-hidden size={15} /></Link>}><div className={styles.taskDetail}>
+    {selectedTask && selectedTaskAction ? <HomeCardDialog kind="detail" onClose={() => setSelectedTaskId(null)} title={taskName(selectedTask.title)} footer={<Link className={styles.taskOpen} href={`/tasks/${encodeURIComponent(selectedTask.id)}${selectedTaskAction.view ? `?view=${selectedTaskAction.view}` : ""}`}>{selectedTaskAction.label}<ArrowRight aria-hidden size={15} /></Link>}><div className={styles.taskDetail}>
       <div className={styles.taskDetailHero}>
         <span className={styles.taskState} data-status={selectedTask.status}><i className={styles.stateDot} aria-hidden />{itemPresentation(selectedTask).stageLabel}</span>
         {selectedTask.outputReady ? <span className={styles.outputBadge}>已有本地成片可查看</span> : null}

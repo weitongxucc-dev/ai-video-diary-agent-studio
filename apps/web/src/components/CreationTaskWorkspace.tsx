@@ -2307,6 +2307,16 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     panel.revealTaskPanel();
     openView(view);
   }
+  const requestedReviewTask = locateSearch.get("view") === "review" && workbenchPage?.active !== false
+    && task.id === initialWorkspace.task.id && canOpenStage("review", workspace) ? task.id : null;
+  useEffect(() => {
+    if (!requestedReviewTask) return;
+    openEditingView("review");
+    setReviewChoice({ taskId: requestedReviewTask, pane: "result" });
+    // Apply the entry once. In-page stage and pane selections remain under the user's control.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedReviewTask]);
+
   const [resultInspectorRequest, setResultInspectorRequest] = useState(0);
   const [stageDetailsRequest, setStageDetailsRequest] = useState<object | null>(null);
 

@@ -348,6 +348,30 @@ describe("persisted final video quality checks", () => {
       duration_seconds: .85, detail: "真实黑场", clip_ids: ["clip-2"] }],
     unavailable: [{ kind: "clipping", reason: "音频无法测量", status: "unavailable" }] };
 
+  it("opens the current final video from an explicit review entry without changing the ordinary entry", async () => {
+    const initial = subtitleCoverWorkspace();
+    mocks.getQualityCheck.mockResolvedValue(completed);
+    const subject = () => <CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />;
+    const view = render(subject());
+    expect(getWorkspaceViewControl(/^视频剪辑：/)).toHaveAttribute("aria-selected", "true");
+
+    navigationSearch.value = "view=review";
+    view.rerender(subject());
+    const result = await screen.findByRole("tab", { name: "成片检查" });
+    expect(result).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByLabelText("剪辑成片预览")).toHaveAttribute("src",
+      `${initial.montage!.output_url}?expected_version_id=${initial.task.current_timeline_version_id}`);
+    expect(mocks.checkQuality).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("tab", { name: "制作准备" }));
+    expect(result).toHaveAttribute("aria-selected", "false");
+    navigationSearch.value = "";
+    view.rerender(subject());
+    navigationSearch.value = "view=review";
+    view.rerender(subject());
+    expect(result).toHaveAttribute("aria-selected", "true");
+  });
+
   it("shows identity read failure without claiming unchecked or triggering inspection", async () => {
     mocks.getQualityCheck.mockRejectedValueOnce(new Error("身份服务不可用"));
     render(<FinalVideoQualityCheck taskId="task-1" versionId="timeline-version-6"
