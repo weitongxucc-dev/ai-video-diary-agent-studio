@@ -64,8 +64,31 @@ def final_output_continuation(context, task_id, task_version):
             and checkpoint.get("timeline_version_id") == current_version)
 
 
+def output_continuation_context(context):
+    """Project first-read facts for the model; the goal and tools keep the full receipts."""
+    facts = dict(context["current_facts"])
+    if execution := facts.get("execution_status"):
+        summary = {key: execution[key] for key in (
+            "task_id", "video_ready", "output_version", "duration_consistency", "cover_status", "cover_message"
+        ) if key in execution}
+        if job := execution.get("job"):
+            summary["job"] = {key: job[key] for key in ("id", "status") if key in job}
+        facts["execution_status"] = summary
+    if observations := facts.get("observations"):
+        facts["observations"] = {key: observations[key] for key in (
+            "timeline_version_id", "timeline_sequence", "observations", "targets"
+        ) if key in observations}
+    return {**context, "current_facts": facts}
+
+
 def enrich_prompt(prompt, envelope, *, continuation_context, task_id, knowledge_reference, profile_reference,
                   selected_references, final_output=False):
+    if final_output:
+        return """你是视频创作助手。这一轮由宿主核验的成片回执触发。读取原真人委托和当前作业、版本、文件及检查回执，只完成仍需做且已获授权的事。
+先检查原委托是否明确要求实际检查成片。若仍缺这一动作且未提交过观察，用 observe_task_output 调用一次，传 target={"kind":"final"}；开头、中间、结尾可用服务端默认采样。已有受理或未知结果时只回查原观察，不重交。没有检查要求或明确只导出时，如实交付，不附加观察。
+只有正式观察回执能证明实际采样。排队只表示已提交；已有检查按实际范围报告。object_refs是计划关联，不是画面识别。缺少OCR、语义或听感证据时明确说明。只读核对后报告作业和可播放产物，不重复提交已完成的制作。
+仍有其他已授权要求或收到经宿主核验的追加要求时，先按当前目标和版本使用已有工具读取所需事实，再继续；不从旧回复猜权限，不替用户确认提案或扩大范围。未知写入只查原请求。
+调用前用一句日常用语说明正在核对的对象，直接执行已决定的动作。简洁说明结果和未完成范围，省略内部命令、技术编号和推理。"""
     prompt += ("\n" + envelope + "\n先区分用户在问你能帮什么，还是请你判断当前作品或已有素材。"
                "问候、泛问能力或问怎么开始时，直接根据本轮已声明能力作答，不调用工具，也不记录修改类的输入理解或创建任务。"
                "整条回复最多四句或三条短项加一句示例，中文控制在120字以内；只给一条可直接发送的示例，示例使用通用创作目标或对话中已明确的对象，不假定用户有某条素材。省略完整分类、配置和清单，示例之后结束；不承诺尚未核实的设备或交付条件。"
@@ -98,13 +121,7 @@ def enrich_prompt(prompt, envelope, *, continuation_context, task_id, knowledge_
                    "观察样本的object_refs只表示时间线计划关联，不能说像素中检出了图层、图层已消失或位置正确；"
                    "像素均值/极值不能证明边框为2px，程序要求也不代表输出检查已证明。只报告实际测量，语义/OCR/听感unavailable时明确保留。"
                    "已满足原要求则报告实际结果并结束；无进展、缺少必要选择或权限则说明具体阻断，不无限轮询。\n")
-        if final_output:
-            prompt += ("本轮输入带有原作业和当前成片的核验事实。原要求明确要检查实际成片、且尚未检查时，"
-                       "用 observe_task_output 的 final 目标检查这份成片；开头、中间、结尾可沿服务端默认采样。"
-                       "已受理的检查仅回查原检查作业。已有宿主核验的检查结果时，按实际采样与测量范围回答。"
-                       "没有检查要求时，不因收到成片回执额外发起检查。其他仍有授权的工作按工具读取所需事实。\n")
-        else:
-            prompt += "宿主核验的接续上下文（JSON）：\n" + json.dumps(continuation_context, ensure_ascii=False) + "\n"
+        prompt += "宿主核验的接续上下文（JSON）：\n" + json.dumps(continuation_context, ensure_ascii=False) + "\n"
     if task_id:
         prompt += ("\n任务摘要或单页不代表全文。正文使用read_script_sections按指定script_id读取；"
                    "续页带原updated_at和next_after_ordinal，版本冲突409停止拼接并重新核对当前稿。"
