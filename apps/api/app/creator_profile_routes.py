@@ -11,6 +11,12 @@ from app.schemas import (
     CreatorPreferenceChangeRequest,
 )
 
+_QUOTED_PREFERENCE_TEXT = re.compile(
+    r'```[\s\S]*?```|`[^`\n]*`|「[^」]*」|『[^』]*』|“[^”]*”|‘[^’]*’'
+    r'|"(?:[^"\\]|\\.)*"'
+    r"|(?<![A-Za-z0-9_])'(?:[^'\\]|\\.)*'(?![A-Za-z0-9_])"
+)
+
 
 def build_creator_profile_router(*, workspace_for, reader_for, member_for,
                                  database_for, conversations_for, profile_response) -> APIRouter:
@@ -85,12 +91,14 @@ def build_creator_profile_router(*, workspace_for, reader_for, member_for,
     def _explicit_memory_action(message: str, action: str, key: str) -> bool:
         # This is the write boundary, not an intent planner: inferred habits and a
         # one-off production request must not silently become long-term preferences.
+        # Quoted text may name the preference, but cannot authorize a write.
+        instruction = _QUOTED_PREFERENCE_TEXT.sub(" ", message)
         if action == "remember":
-            if re.search(r"(?:不要|别|不用|无需|不必).{0,4}(?:记住|保存|记录)", message):
+            if re.search(r"(?:不要|别|不用|无需|不必).{0,4}(?:记住|保存|记录)", instruction):
                 return False
-            return bool(re.search(r"记住|\bremember\b|(?:保存|记录).{0,8}(?:偏好|习惯)|(?:以后|今后).{0,12}(?:默认|都用)", message, re.IGNORECASE))
-        return bool(re.search(r"忘记|\bforget\b", message, re.IGNORECASE)
-                    or (re.search(r"删除|移除|不再使用", message) and (key in message or "偏好" in message)))
+            return bool(re.search(r"记住|\bremember\b|(?:保存|记录).{0,8}(?:偏好|习惯)|(?:以后|今后).{0,12}(?:默认|都用)", instruction, re.IGNORECASE))
+        return bool(re.search(r"忘记|\bforget\b", instruction, re.IGNORECASE)
+                    or (re.search(r"删除|移除|不再使用", instruction) and (key in message or "偏好" in instruction)))
 
 
     @router.patch("/api/assistant/memory", response_model=CreatorProfileResponse)

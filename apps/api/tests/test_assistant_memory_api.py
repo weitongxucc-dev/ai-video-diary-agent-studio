@@ -69,6 +69,9 @@ def test_explicit_preference_survives_new_conversation_and_repository_reopen_the
     ("这条视频用短句", None),
     ("你猜我喜欢什么风格", "请记住短句"),
     ("不要记住，这条视频临时用短句", None),
+    ("请给我一个命令示例，例如「请记住我喜欢短句」。", None),
+    ('Show an example of "remember short sentences".', None),
+    ("请解释'记住我喜欢短句'这句话。", None),
 ])
 def test_temporary_inferred_or_fabricated_instruction_cannot_write_memory(memory_client, instruction, quote):
     c = memory_client
@@ -88,6 +91,18 @@ def test_identity_and_running_turn_are_rechecked_and_replay_is_idempotent(memory
     assert c.client.patch("/api/assistant/memory", headers=c.alice, json=payload).status_code == 409
     assert c.client.get("/api/assistant/memory").status_code == 403
     assert c.client.get("/api/assistant/memory", headers={"X-Local-Member-Token": "invalid"}).status_code == 401
+
+
+def test_quoted_preference_can_be_adopted_but_quoted_action_cannot_forget_it(memory_client):
+    c = memory_client
+    adopted, _ = write(c, "请记住：表达风格用「短句」。")
+    assert adopted.status_code == 200
+    example, _ = write(c, "请举例说明「忘记表达风格」这个指令。", action="forget", value=None)
+    assert example.status_code == 409
+    assert c.client.get("/api/assistant/memory", headers=c.alice).json() == adopted.json()
+    forgotten, _ = write(c, "请删除「表达风格」", action="forget", value=None)
+    assert forgotten.status_code == 200
+    assert forgotten.json()["style_preferences"] == {}
 
 
 def test_manual_edit_conflict_does_not_overwrite_current_preferences(memory_client):
