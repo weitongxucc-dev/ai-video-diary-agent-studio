@@ -20,7 +20,7 @@ MCP源码入口已提供下述stdio能力，复用CLI传输和业务命令；它
 
 ## 本地工程备份
 
-在源码的 `apps/api` 目录运行维护命令。备份写入权限受限的新目录，包含一致 SQLite 快照、已登记素材与产物的摘要清单和对应文件。备份保留成员标识和对象归属；会话凭据、应用配置、模型和缓存不随包转移。
+在源码的 `apps/api` 目录运行维护命令。备份写入权限受限的新目录，包含一致 SQLite 快照、已登记素材、产物与知识原件的摘要清单和对应文件。备份保留成员标识和对象归属；会话凭据、应用配置、模型和缓存不随包转移。
 
 ```bash
 python -m app.workspace_backup create --database /qa/studio.sqlite3 --materials /qa/materials --outputs /qa/outputs --destination /qa/archive
@@ -29,7 +29,7 @@ python -m app.workspace_backup verify /qa/restored --task <作品ID>
 python -m app.workspace_backup relink /qa/restored materials/scene.mp4 /qa/recovered/scene.mp4
 ```
 
-`restore` 创建全新的离线还原目录，保留作业的原状态供查看。它不会切换当前工作区、启动作业或为新设备签发权限。退出码 `0` 表示文件核验通过，`2` 表示有依据可重连的缺失原件，`1` 表示校验或执行失败。重连仅补还原目录中已登记的缺失原件，必须符合原摘要及字节数。备份包本身仍保留。
+`restore` 创建全新的离线还原目录，保留作业的原状态供查看。素材齐全后，另外生成已绑定新素材目录的 `studio.restored.sqlite3`，原快照与原备份保持原样。如果绑定中断，用同一备份再次运行 `restore` 可继续。同一步的校验状态仅代表文件和登记已就绪。命令不会切换当前工作区、启动作业或为新设备签发权限。退出码 `0` 表示当前步骤校验通过，`2` 表示原件待重连或素材登记待绑定，`1` 表示校验或执行失败。重连仅补还原目录中已登记的缺失原件，必须符合原摘要及字节数。备份包本身仍保留。
 
 ## MCP本地连接
 

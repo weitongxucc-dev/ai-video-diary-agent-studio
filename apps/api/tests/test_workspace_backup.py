@@ -5,7 +5,7 @@ import sqlite3
 import pytest
 
 from app.database_migrations import PRODUCTION_SCHEMA_VERSION
-from app.workspace_backup import DATABASE, MANIFEST, main
+from app.workspace_backup import DATABASE, MANIFEST, RESTORED_DATABASE, main
 from app.production import ProductionRepository
 
 
@@ -99,10 +99,17 @@ def test_relink_requires_original_digest_and_never_changes_the_backup(source, tm
     wrong.write_bytes(b"different-bytes")
     assert main(["relink", str(restored), reference, str(wrong)]) == 1
     assert not (restored / reference).exists()
+    assert not (restored / RESTORED_DATABASE).exists()
     assert main(["relink", str(restored), reference, str(candidate)]) == 0
     assert main(["verify", str(archive)]) == 2
     assert not (archive / reference).exists()
     assert (restored / reference).read_bytes() == candidate.read_bytes()
+    with sqlite3.connect(restored / RESTORED_DATABASE) as conn:
+        new_path = str(restored / reference)
+        assert conn.execute("SELECT file_path FROM material_assets").fetchone()[0] == new_path
+        assert conn.execute("SELECT file_path FROM material_ingestion_files").fetchone()[0] == new_path
+        assert conn.execute("SELECT status FROM job_runs WHERE id='waiting'").fetchone()[0] == "queued"
+    assert main(["relink", str(restored), reference, str(candidate)]) == 0
     assert "原修订" in capsys.readouterr().err
 
 
@@ -132,3 +139,52 @@ def test_already_existing_restore_directory_is_preserved(source, tmp_path):
     assert main(["restore", str(archive), str(restored)]) == 1
     assert saved.read_text() == "keep"
     assert sorted(item.name for item in restored.iterdir()) == [saved.name]
+
+
+def test_binding_failure_can_retry_without_replacing_the_backup(source, tmp_path, monkeypatch):
+    from app.materials.source_files import MaterialSourceFileAccess
+
+    archive, restored = tmp_path / "archive", tmp_path / "restored"
+    assert main(create_args(source, archive)) == 0
+    original = MaterialSourceFileAccess.rebind_restored_sources
+    with monkeypatch.context() as patch:
+        def fail(*_):
+            raise OSError("controlled binding interruption")
+        patch.setattr(MaterialSourceFileAccess, "rebind_restored_sources", fail)
+        assert main(["restore", str(archive), str(restored)]) == 1
+    assert (restored / "materials/clip.mp4").exists()
+    assert not (restored / RESTORED_DATABASE).exists()
+    assert main(["restore", str(archive), str(restored)]) == 0
+    assert MaterialSourceFileAccess.rebind_restored_sources is original
+    assert (restored / DATABASE).read_bytes() == (archive / DATABASE).read_bytes()
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_restore_knowledge_originals_under_production_lookup_root(source, tmp_path, missing):
+    from app.source_repository import SourceRepository
+    from tests.test_knowledge_original_files import uploaded
+    from tests.test_knowledge_office_ingestion import word_file
+
+    database, _, _ = source
+    original = word_file()
+    _, item = uploaded(SourceRepository(database), original, "资料.docx", workspace="local")
+    unused = database.parent / "unregistered"
+    unused.write_text("outside the project")
+    archive, restored = tmp_path / "archive", tmp_path / "restored"
+    if missing:
+        raw = next(path for path in (database.parent / "originals").rglob("*") if path.is_file())
+        relative = raw.relative_to(database.parent).as_posix()
+        replacement = tmp_path / "资料.docx"
+        raw.rename(replacement)
+        assert main(create_args(source, archive)) == 2
+        assert main(["restore", str(archive), str(restored)]) == 2
+        assert main(["relink", str(restored), relative, str(replacement)]) == 0
+    else:
+        assert main(create_args(source, archive)) == 0
+        assert main(["restore", str(archive), str(restored)]) == 0
+    repository = SourceRepository(restored / RESTORED_DATABASE)
+    loaded = repository.read_knowledge_original("local", item.id, "1", user_id="alice")
+    assert loaded.content == original and loaded.owner_user_id == "alice"
+    with pytest.raises(KeyError):
+        repository.read_knowledge_original("local", item.id, "1", user_id="bob")
+    assert not (archive / "unregistered").exists()

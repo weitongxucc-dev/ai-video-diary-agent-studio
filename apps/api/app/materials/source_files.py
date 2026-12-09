@@ -441,90 +441,7 @@ class MaterialSourceFileAccess:
             if self._rebind_digest(current_manifest) != manifest_sha256:
                 raise ValueError("迁移源文件或目标文件在提交前已变化")
 
-            path_map = {
-                str(item["old_path"]): (str(item["new_path"]), item["old_revision"], item["new_revision"])
-                for item in current_manifest["entries"]
-            }
-            asset_map: dict[str, tuple[dict[str, int], dict[str, int]]] = {}
-            for item in current_manifest["entries"]:
-                for asset_id in item.get("asset_ids", []):
-                    asset_map[str(asset_id)] = (item["old_revision"], item["new_revision"])
-
-            # Reject target rows that would collide with an unrelated existing record.
-            target_paths = [str(item["new_path"]) for item in current_manifest["entries"]]
-            if target_paths:
-                placeholders = ",".join("?" for _ in target_paths)
-                for table in ("material_assets", "material_ingestion_files"):
-                    rows = conn.execute(
-                        f"SELECT file_path FROM {table} WHERE workspace_id=? AND file_path IN ({placeholders})",
-                        (workspace_id, *target_paths),
-                    ).fetchall()
-                    allowed = set(target_paths)
-                    old_paths = {str(item["old_path"]) for item in current_manifest["entries"]}
-                    if any(str(row["file_path"]) in allowed and str(row["file_path"]) not in old_paths for row in rows):
-                        raise ValueError("新素材目录已有冲突登记")
-
-            for item in current_manifest["entries"]:
-                old_path, new_path = str(item["old_path"]), str(item["new_path"])
-                asset_rows = conn.execute(
-                    "SELECT id, payload FROM material_assets WHERE workspace_id=? AND file_path=?",
-                    (workspace_id, old_path),
-                ).fetchall()
-                for row in asset_rows:
-                    payload = json.loads(str(row["payload"]))
-                    payload = self._rewrite_payload(payload, {old_path: (new_path, item["old_revision"], item["new_revision"])}, {
-                        str(row["id"]): (item["old_revision"], item["new_revision"]),
-                    })
-                    self._rewrite_segment_revisions(
-                        payload, item["old_revision"], self._revision_strings(item["new_revision"]),
-                    )
-                    payload["path"] = new_path
-                    payload["modified_at"] = datetime.fromtimestamp(item["new_revision"]["mtime_ns"] / 1e9, tz=timezone.utc).isoformat()
-                    conn.execute(
-                        "UPDATE material_assets SET file_path=?, payload=? WHERE workspace_id=? AND id=?",
-                        (new_path, json.dumps(payload, ensure_ascii=False), workspace_id, row["id"]),
-                    )
-                columns = {str(column[1]) for column in conn.execute("PRAGMA table_info(material_ingestion_files)")}
-                updates = ["file_path=?", "size_bytes=?", "mtime_ns=?", "ctime_ns=?", "inode=?"]
-                values: list[object] = [new_path, item["new_revision"]["size_bytes"], item["new_revision"]["mtime_ns"], item["new_revision"]["ctime_ns"], item["new_revision"]["inode"]]
-                if "confirmed_revision" in columns:
-                    updates.append("confirmed_revision=?")
-                    values.append(json.dumps(self.material_copy_revision(Path(new_path).stat()), sort_keys=True))
-                if "provisional_revision" in columns:
-                    updates.extend(["provisional_revision=NULL", "attempted_digest=NULL"])
-                conn.execute(
-                    f"UPDATE material_ingestion_files SET {', '.join(updates)} WHERE workspace_id=? AND file_path=?",
-                    (*values, workspace_id, old_path),
-                )
-
-            # Current creation plans carry the source signature used by resumed
-            # source-video work. Historical TimelineVersion rows remain immutable
-            # history, while mutable plans follow the verified destination inode.
-            for table in ("creation_plans", "creation_tasks"):
-                exists = conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
-                ).fetchone()
-                if exists is None:
-                    continue
-                rows = conn.execute(f"SELECT rowid, payload FROM {table} WHERE workspace_id=?", (workspace_id,)).fetchall()
-                for row in rows:
-                    payload = json.loads(str(row["payload"]))
-                    before_payload = json.dumps(payload, ensure_ascii=False, sort_keys=True)
-                    rewritten = self._rewrite_payload(payload, path_map, asset_map)
-                    if json.dumps(rewritten, ensure_ascii=False, sort_keys=True) != before_payload:
-                        conn.execute(f"UPDATE {table} SET payload=? WHERE rowid=?", (json.dumps(rewritten, ensure_ascii=False), row["rowid"]))
-
-            # Material analysis facts are keyed by the source revision they were
-            # produced from.  Follow the verified, byte-identical file to its new
-            # identity so current evidence, quality and index state stay attached.
-            self._rebind_derived_material_records(conn, workspace_id, current_manifest["entries"])
-
-            binding_update = conn.execute(
-                "UPDATE material_ingestion_binding SET library_path=? WHERE id=1 AND workspace_id=? AND library_path=?",
-                (current_manifest["new_root"], workspace_id, current_manifest["old_root"]),
-            )
-            if binding_update.rowcount != 1:
-                raise ValueError("素材目录绑定在提交前已变化")
+            self._apply_material_rebind(conn, workspace_id, current_manifest)
             result = {
                 "format": current_manifest["format"], "workspace_id": workspace_id,
                 "old_root": current_manifest["old_root"], "new_root": current_manifest["new_root"],
@@ -536,6 +453,143 @@ class MaterialSourceFileAccess:
                 (result["applied_at"], json.dumps(result, ensure_ascii=False, sort_keys=True), operation_id),
             )
             return result
+
+    def _apply_material_rebind(self, conn, workspace_id: str, manifest: dict[str, object]) -> None:
+        path_map = {
+            str(item["old_path"]): (str(item["new_path"]), item["old_revision"], item["new_revision"])
+            for item in manifest["entries"]
+        }
+        asset_map: dict[str, tuple[dict[str, int], dict[str, int]]] = {}
+        for item in manifest["entries"]:
+            for asset_id in item.get("asset_ids", []):
+                asset_map[str(asset_id)] = (item["old_revision"], item["new_revision"])
+
+        # Reject target rows that would collide with an unrelated existing record.
+        target_paths = [str(item["new_path"]) for item in manifest["entries"]]
+        if target_paths:
+            placeholders = ",".join("?" for _ in target_paths)
+            for table in ("material_assets", "material_ingestion_files"):
+                rows = conn.execute(
+                    f"SELECT file_path FROM {table} WHERE workspace_id=? AND file_path IN ({placeholders})",
+                    (workspace_id, *target_paths),
+                ).fetchall()
+                allowed = set(target_paths)
+                old_paths = {str(item["old_path"]) for item in manifest["entries"]}
+                if any(str(row["file_path"]) in allowed and str(row["file_path"]) not in old_paths for row in rows):
+                    raise ValueError("新素材目录已有冲突登记")
+
+        for item in manifest["entries"]:
+            old_path, new_path = str(item["old_path"]), str(item["new_path"])
+            asset_rows = conn.execute(
+                "SELECT id, payload FROM material_assets WHERE workspace_id=? AND file_path=?",
+                (workspace_id, old_path),
+            ).fetchall()
+            for row in asset_rows:
+                payload = json.loads(str(row["payload"]))
+                payload = self._rewrite_payload(payload, {old_path: (new_path, item["old_revision"], item["new_revision"])}, {
+                    str(row["id"]): (item["old_revision"], item["new_revision"]),
+                })
+                self._rewrite_segment_revisions(
+                    payload, item["old_revision"], self._revision_strings(item["new_revision"]),
+                )
+                payload["path"] = new_path
+                payload["modified_at"] = datetime.fromtimestamp(item["new_revision"]["mtime_ns"] / 1e9, tz=timezone.utc).isoformat()
+                conn.execute(
+                    "UPDATE material_assets SET file_path=?, payload=? WHERE workspace_id=? AND id=?",
+                    (new_path, json.dumps(payload, ensure_ascii=False), workspace_id, row["id"]),
+                )
+            columns = {str(column[1]) for column in conn.execute("PRAGMA table_info(material_ingestion_files)")}
+            updates = ["file_path=?", "size_bytes=?", "mtime_ns=?", "ctime_ns=?", "inode=?"]
+            values: list[object] = [new_path, item["new_revision"]["size_bytes"], item["new_revision"]["mtime_ns"], item["new_revision"]["ctime_ns"], item["new_revision"]["inode"]]
+            if "confirmed_revision" in columns:
+                updates.append("confirmed_revision=?")
+                values.append(json.dumps(self.material_copy_revision(Path(new_path).stat()), sort_keys=True))
+            if "provisional_revision" in columns:
+                updates.extend(["provisional_revision=NULL", "attempted_digest=NULL"])
+            conn.execute(
+                f"UPDATE material_ingestion_files SET {', '.join(updates)} WHERE workspace_id=? AND file_path=?",
+                (*values, workspace_id, old_path),
+            )
+
+        # Current creation plans carry the source signature used by resumed
+        # source-video work. Historical TimelineVersion rows remain immutable
+        # history, while mutable plans follow the verified destination inode.
+        for table in ("creation_plans", "creation_tasks"):
+            exists = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+            ).fetchone()
+            if exists is None:
+                continue
+            rows = conn.execute(f"SELECT rowid, payload FROM {table} WHERE workspace_id=?", (workspace_id,)).fetchall()
+            for row in rows:
+                payload = json.loads(str(row["payload"]))
+                before_payload = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+                rewritten = self._rewrite_payload(payload, path_map, asset_map)
+                if json.dumps(rewritten, ensure_ascii=False, sort_keys=True) != before_payload:
+                    conn.execute(f"UPDATE {table} SET payload=? WHERE rowid=?", (json.dumps(rewritten, ensure_ascii=False), row["rowid"]))
+
+        # Material analysis facts are keyed by the source revision they were
+        # produced from.  Follow the verified, byte-identical file to its new
+        # identity so current evidence, quality and index state stay attached.
+        self._rebind_derived_material_records(conn, workspace_id, manifest["entries"])
+
+        binding_update = conn.execute(
+            "UPDATE material_ingestion_binding SET library_path=? WHERE id=1 AND workspace_id=? AND library_path=?",
+            (manifest["new_root"], workspace_id, manifest["old_root"]),
+        )
+        if binding_update.rowcount != 1:
+            raise ValueError("素材目录绑定在提交前已变化")
+    def rebind_restored_sources(self, sources: dict[str, tuple[str, int]]) -> None:
+        """Apply the public rebind transaction to a verified, inactive copy.
+
+        Backup recovery verifies the registered digest against the recovered
+        file. Unlike relocation, the previously registered inode may be gone.
+        """
+        new = self._assert_rebind_root(self.video_library_path, label="还原素材目录")
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            binding = conn.execute(
+                "SELECT workspace_id, library_path FROM material_ingestion_binding WHERE id=1"
+            ).fetchone()
+            if binding is None and not sources:
+                return
+            if binding is None:
+                raise ValueError("还原工程未登记素材根")
+            workspace_id, old_root = binding
+            old = Path(old_root)
+            rows = conn.execute(
+                "SELECT * FROM material_ingestion_files WHERE workspace_id=? ORDER BY file_path",
+                (workspace_id,),
+            ).fetchall()
+            entries = []
+            for row in rows:
+                old_path = row["file_path"]
+                relative = Path(old_path).relative_to(old).as_posix()
+                digest = row["completed_digest"]
+                if row["state"] != "ready" or sources.get(relative) != (digest, row["size_bytes"]):
+                    raise ValueError(f"原件与还原清单的已确认修订不一致：{relative}")
+                target = new / relative
+                if not target.is_file() or target.resolve() != target:
+                    raise ValueError(f"还原原件不存在或经过链接：{relative}")
+                revision = self._rebind_revision(target)
+                if (revision["size_bytes"] != row["size_bytes"] or self._file_sha256(target) != digest
+                        or revision != self._rebind_revision(target)):
+                    raise ValueError(f"还原原件摘要不一致或在核验期间变化：{relative}")
+                assets = conn.execute(
+                    "SELECT id FROM material_assets WHERE workspace_id=? AND file_path=?",
+                    (workspace_id, old_path),
+                ).fetchall()
+                entries.append({
+                    "old_path": old_path, "new_path": str(target), "relative_path": relative,
+                    "asset_ids": [asset["id"] for asset in assets],
+                    "old_revision": {key: int(row[key]) for key in self._REVISION_KEYS},
+                    "new_revision": revision, "size_bytes": revision["size_bytes"], "sha256": digest,
+                })
+            if {entry["relative_path"] for entry in entries} != set(sources):
+                raise ValueError("还原清单与当前素材登记不完整")
+            self._apply_material_rebind(conn, workspace_id, {
+                "old_root": old_root, "new_root": str(new), "entries": entries,
+            })
 
     def material_rebind_receipt(self, workspace_id: str, operation_id: str) -> dict[str, object]:
         with self._connect() as conn:

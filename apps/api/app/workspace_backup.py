@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 import hashlib
 import json
@@ -16,12 +16,16 @@ import sys
 import tempfile
 
 from app.database_migrations import PRODUCTION_SCHEMA_VERSION
+from app.knowledge_file_store import KnowledgeFileStore
+from app.materials.source_files import MaterialSourceFileAccess
 
 FORMAT = "yaohe-workspace-backup/v1"
 DATABASE = "workspace.snapshot.sqlite3"
+RESTORED_DATABASE = "studio.restored.sqlite3"
 MANIFEST = "workspace-backup.json"
 SHA256 = re.compile(r"[0-9a-f]{64}")
 SESSION_TABLES = ("device_permit", "companion_pairing_tickets")
+RECONNECTABLE = ("materials/", "originals/knowledge/")
 
 
 class BackupError(ValueError):
@@ -159,9 +163,14 @@ def _catalog(conn):
     binding = conn.execute("SELECT library_path FROM material_ingestion_binding WHERE id=1").fetchone()
     material_root = Path(binding[0]) if binding else None
     rows = conn.execute("""
-        SELECT a.file_path, f.completed_digest, f.size_bytes, f.state
-        FROM material_assets a LEFT JOIN material_ingestion_files f
-        ON f.workspace_id=a.workspace_id AND f.file_path=a.file_path ORDER BY a.file_path
+        SELECT file_path, completed_digest, size_bytes, state FROM material_ingestion_files
+        UNION ALL
+        SELECT a.file_path, NULL, NULL, NULL
+        FROM material_assets a WHERE NOT EXISTS (
+            SELECT 1 FROM material_ingestion_files f
+            WHERE f.workspace_id=a.workspace_id AND f.file_path=a.file_path
+        )
+        ORDER BY file_path
     """)
     entries = []
     for raw, digest, size, state in rows:
@@ -178,6 +187,12 @@ def _catalog(conn):
         "SELECT DISTINCT logical_ref, sha256, size_bytes FROM artifact_records ORDER BY logical_ref"
     ):
         entries.append(Entry(f"outputs/{logical}", digest, size))
+    if "knowledge_original_files" in _tables(conn):
+        for workspace, owner, digest, size in conn.execute(
+            "SELECT workspace_id, owner_user_id, content_hash, size_bytes FROM knowledge_original_files"
+        ):
+            scope = KnowledgeFileStore.scope(workspace, owner)
+            entries.append(Entry(f"originals/knowledge/{scope}/{digest}", digest, size))
     if len({entry.path for entry in entries}) != len(entries):
         raise BackupError("工程存在互相冲突的文件登记。")
     return material_root, entries
@@ -209,8 +224,9 @@ def create(database: Path, materials: Path, outputs: Path, destination: Path):
     roots = {"materials": materials, "outputs": outputs}
     for entry in catalog:
         group, relative = entry.path.split("/", 1)
-        source = _under(roots[group], relative)
-        if group == "materials" and not source.exists():
+        source = (_under(database.parent, entry.path) if group == "originals"
+                  else _under(roots[group], relative))
+        if entry.path.startswith(RECONNECTABLE) and not source.exists():
             entry = Entry(entry.path, entry.sha256, entry.size, missing=True)
         else:
             _copy(source, _under(destination, entry.path), entry)
@@ -241,9 +257,9 @@ def _entries(root: Path):
     for raw in data["entries"]:
         entry = Entry(**raw)
         if entry.path in entries or (entry.path != DATABASE and
-                not entry.path.startswith(("materials/", "outputs/"))):
+                not entry.path.startswith(("materials/", "outputs/", "originals/knowledge/"))):
             raise BackupError("备份清单存在重复或未登记的存储根。")
-        if entry.missing and not entry.path.startswith("materials/"):
+        if entry.missing and not entry.path.startswith(RECONNECTABLE):
             raise BackupError("数据库或已登记产物缺失，备份损坏。")
         entries[entry.path] = entry
     if DATABASE not in entries:
@@ -290,8 +306,60 @@ def inspect(root: Path, task_id: str | None = None):
                     "jobs": conn.execute(
                         "SELECT id, status FROM job_runs WHERE task_id=? ORDER BY id", (task_id,)
                     ).fetchall()}
-    return {"format": FORMAT, "kind": kind, "status": "needs_sources" if missing else "verified",
-            "missing_sources": missing, "job_statuses": jobs, "task": task}
+    result = {"format": FORMAT, "kind": kind, "status": "needs_sources" if missing else "verified",
+              "missing_sources": missing, "job_statuses": jobs, "task": task}
+    if kind == "staged_restore" and not missing:
+        database = _under(root, RESTORED_DATABASE)
+        if database.exists():
+            _check_restored_binding(root, database, entries)
+            result["restored_database"] = str(database.resolve())
+        else:
+            result["status"] = "needs_binding"
+    return result
+
+
+def _check_restored_binding(root: Path, database: Path, entries: dict[str, Entry]) -> None:
+    with closing(_read_db(database)) as conn:
+        _check_db(conn)
+        bound_root, catalog = _catalog(conn)
+        if bound_root is not None and bound_root != (root / "materials").resolve():
+            raise BackupError("还原数据库未绑定到此目录中的素材。")
+        if {entry.path: (entry.sha256, entry.size) for entry in catalog} != {
+            path: (entry.sha256, entry.size) for path, entry in entries.items() if path != DATABASE
+        }:
+            raise BackupError("还原数据库中的文件登记与封存清单不一致。")
+
+
+def _finish_restore(root: Path):
+    checked = inspect(root)
+    if checked["status"] != "needs_binding":
+        return checked
+    _, entries = _entries(root)
+    material_root = (_under(root, "materials")).absolute()
+    material_root.mkdir(exist_ok=True)
+    sources = {
+        path.removeprefix("materials/"): (entry.sha256, entry.size)
+        for path, entry in entries.items() if path.startswith("materials/")
+    }
+    destination = root / RESTORED_DATABASE
+    with tempfile.TemporaryDirectory(dir=root, prefix=".restore-binding-") as scratch:
+        pending = Path(scratch) / RESTORED_DATABASE
+        _copy(root / DATABASE, pending, entries[DATABASE])
+
+        @contextmanager
+        def write_connection():
+            with closing(sqlite3.connect(pending)) as conn, conn:
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA trusted_schema=OFF")
+                yield conn
+
+        MaterialSourceFileAccess(write_connection, material_root).rebind_restored_sources(sources)
+        _check_restored_binding(root, pending, entries)
+        try:
+            os.link(pending, destination)
+        except FileExistsError:
+            _check_restored_binding(root, destination, entries)
+    return inspect(root)
 
 
 def restore(backup: Path, destination: Path):
@@ -299,21 +367,34 @@ def restore(backup: Path, destination: Path):
     kind, entries = _entries(backup)
     if kind != "backup":
         raise BackupError("请从原备份生成新的离线还原目录。")
-    _reserve(destination)
+    if destination.exists():
+        restored_kind, restored_entries = _entries(destination)
+        if restored_kind != "staged_restore" or restored_entries != entries:
+            raise BackupError("目标目录已存在且不属于此备份。")
+    else:
+        _reserve(destination)
+        _write_manifest(destination, list(entries.values()), kind="staged_restore")
     for entry in entries.values():
-        if entry.path not in result["missing_sources"]:
-            _copy(_under(backup, entry.path), _under(destination, entry.path), entry)
-    _write_manifest(destination, list(entries.values()), kind="staged_restore")
-    return inspect(destination)
+        path = _under(destination, entry.path)
+        if path.exists():
+            if _metadata(path) != (entry.sha256, entry.size):
+                raise BackupError(f"还原目的地已有不同文件：{entry.path}")
+        elif entry.path not in result["missing_sources"]:
+            _copy(_under(backup, entry.path), path, entry)
+    return _finish_restore(destination)
 
 
 def relink(root: Path, relative: str, selected: Path):
     verified = inspect(root)
     kind, entries = _entries(root)
-    if kind != "staged_restore" or relative not in verified["missing_sources"]:
+    entry = entries.get(relative)
+    if kind != "staged_restore" or entry is None or not entry.missing:
         raise BackupError("重连只适用于离线还原中清单已标记的缺失原件。")
-    _copy(selected, _under(root, relative), entries[relative])
-    return inspect(root)
+    if relative in verified["missing_sources"]:
+        _copy(selected, _under(root, relative), entry)
+    elif _metadata(selected) != (entry.sha256, entry.size):
+        raise BackupError(f"文件不是备份登记的原修订：{entry.path}")
+    return _finish_restore(root)
 
 
 def main(argv: list[str] | None = None) -> int:
