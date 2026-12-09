@@ -1076,6 +1076,12 @@ def test_current_output_continuation_keeps_verified_receipts_in_one_model_messag
         else:
             assert payload["taskContext"] is None
             assert "宿主核验的接续上下文（JSON）" not in payload["systemPrompt"]
+            assert '可播放、渲染成功和技术质检都不能证明' in payload["systemPrompt"]
+            assert '{"target":{"kind":"final"}}' in payload["systemPrompt"]
+            if context is execution:
+                assert '尚无本目标同版的实际观察完成回执' in payload["message"]
+            else:
+                assert '已有宿主核验的同版实际观察回执' in payload["message"]
     assert len({payload["sessionId"] for payload in captured}) == 3
 
 

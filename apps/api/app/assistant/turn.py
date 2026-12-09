@@ -190,7 +190,7 @@ def run_turn(
                 task_context = ({key: facts[key] for key in ("task_id", "name", "current_timeline_version_id",
                                 "timeline_sequence", "selected_refs", "selected_stage") if key in facts}
                                 if referenced_shot else facts)
-            model_message = task_message(facts, message, continuation_context, source_binding)
+            model_message = task_message(facts, message, continuation_context, source_binding, final_output=final_output)
         model_message = memory_message(model_message, memory_facts)
         if creation_request is not None:
             context = creation_goal_context(creation_request)
