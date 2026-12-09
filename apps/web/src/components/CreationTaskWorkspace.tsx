@@ -105,6 +105,7 @@ type PendingMetadataSave = {
 };
 
 type WorkspaceIssue = ReturnType<typeof errorDetails> & {
+  topicGeneration?: true;
   metadataSave?: { input: CreationTaskMetadataSaveInput; status?: number; effect?: "not_submitted" | "not_applied" };
 };
 
@@ -940,7 +941,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       await refresh(activeView === "montage");
       if (success) setNotice(success);
     } catch (cause) {
-      setError(errorDetails(cause));
+      const failure = errorDetails(cause);
+      setError(action === "topics" ? { ...failure, topicGeneration: true } : failure);
       await refresh().catch(() => undefined);
     } finally {
       setBusy(null);
@@ -2409,7 +2411,21 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   const metadataSubject = metadataError ? metadataSaveSubject(metadataError.input) : null;
   const metadataErrorTitle = metadataSubject ? metadataSubject.action + (metadataError?.effect ? "未完成" : "结果待核对") : undefined;
   const taskFailure = task.stage_status === "failed" && (task.stage_reason || task.stage_impact);
-  const automaticDetailsReason = error ?? executionError ?? pendingMetadataSave ?? pendingTimelineRestore;
+  const topicRun = topics?.latest_run;
+  const failedTopicRun = task.stage === "topic" && task.stage_status === "failed"
+    && topicRun?.status === "failed" && topicRun.task_id === task.id ? topicRun : null;
+  const topicRecovered = task.stage_status === "waiting_for_user" && topics?.task.id === task.id && topics.candidates.length > 0;
+  const topicError = task.stage === "topic" && error?.topicGeneration && !topicRecovered ? error : null;
+  const topicFailure = topicError || (task.stage === "topic" && (taskFailure || failedTopicRun) ? {
+    message: task.stage_reason ?? failedTopicRun?.reason ?? null,
+    impact: task.stage_impact ?? failedTopicRun?.impact,
+    repairAction: task.stage_repair_action ?? failedTopicRun?.repair_action,
+    code: null,
+  } : null);
+  const topicReceiptId = failedTopicRun && (!topicError || topicError.message === failedTopicRun.reason)
+    ? failedTopicRun.id : undefined;
+  const workspaceIssue = error?.topicGeneration ? topicError : error;
+  const automaticDetailsReason = workspaceIssue ?? executionError ?? pendingMetadataSave ?? pendingTimelineRestore;
   const detailsRevealReason = useMemo(() => stageDetailsRequest
     ? { request: stageDetailsRequest, reason: automaticDetailsReason }
     : automaticDetailsReason, [stageDetailsRequest, automaticDetailsReason]);
@@ -2645,7 +2661,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         <TaskViewNavigation editingActions={<>{isEditor ? (!hasTimeline ? timelineActions : undefined) : selectedReferenceAction}{localEditResultAction}</>}
           workspace={workspace} execution={execution} activeView={activeView} onOpen={openEditingView} onLocateStage={openCurrentStage} />
         <div role="status" className={visibleEditorSaveNotice ? editorUi.feedback : undefined}>{visibleEditorSaveNotice}</div>
-        {workspace.montage ? <div className={styles.persistentStage}><VideoEditingStage replayStatus={replayStatus} onReplayInterruption={handlePlaybackInteraction} replayRequest={titleReplayRequest} replayPermissionRef={replayPermissionRef} titleReplay={visibleLocalEdit?.kind === "title" ? { ...visibleLocalEdit.replay, mediaReady: titlePublicationReady } : undefined} seekRequest={timelineFocus?.versionId === task.current_timeline_version_id ? timelineFocus : undefined} audioSelection={selectedAudioTrack ? { id: selectedAudioId!, seconds: selectedAudioClip ? selectedAudioClip.timeline_start_ms / 1000 : undefined } : undefined} selectedSubtitle={selectedEditContext?.kind === "cue" && activeSubtitleTrack ? { cueId: selectedEditContext.id, trackId: activeSubtitleTrack.id } : undefined} onSelectSubtitle={selectTimelineCue} onEditSubtitle={(id, trackId) => { const message = locateSavedEdit(workspace, { kind: "subtitle", id, trackId }); if (message) setNotice(message); }} timelineActions={timelineActions} editError={metadataError ? undefined : error?.message} selectedOverlayId={selectedOverlayId} onSelectOverlay={selectOverlay} onDraftChange={() => markReplayEditorInteraction()} busy={busy !== null} onPreview={input=>previewExactEdit(input)} audioTracks={workspace.montage.audio_timeline ? subtitleTrack => <AudioTimelineTracks sharedTimeScale subtitleTrack={subtitleTrack} onListenPosition={positionAudioListen} key={`${task.id}:${task.current_timeline_version_id}`} taskId={task.id} versionId={task.current_timeline_version_id} audioTimeline={workspace.montage!.audio_timeline!} durationSeconds={workspace.montage!.duration_seconds} selectedId={selectedAudioId} playhead={audioPlayhead} onSelect={selectAudio} onPreview={input=>void previewAudio(input)} busy={busy !== null} /> : undefined} taskId={task.id} versionId={task.current_timeline_version_id} narrationCacheKey={task.narration_cache_key} montage={workspace.montage} planAspectRatio={workspace.plan.aspect_ratio} subtitleTracks={workspace.subtitle_tracks} selectedId={selectedClipId} onSelect={selectClip} onPosition={updatePlayhead} videoRef={montageVideoRef} initialTime={playheadRef.current ?? 0} renderAction={replayProductionAction} /></div> : null}
+        {workspace.montage ? <div className={styles.persistentStage}><VideoEditingStage replayStatus={replayStatus} onReplayInterruption={handlePlaybackInteraction} replayRequest={titleReplayRequest} replayPermissionRef={replayPermissionRef} titleReplay={visibleLocalEdit?.kind === "title" ? { ...visibleLocalEdit.replay, mediaReady: titlePublicationReady } : undefined} seekRequest={timelineFocus?.versionId === task.current_timeline_version_id ? timelineFocus : undefined} audioSelection={selectedAudioTrack ? { id: selectedAudioId!, seconds: selectedAudioClip ? selectedAudioClip.timeline_start_ms / 1000 : undefined } : undefined} selectedSubtitle={selectedEditContext?.kind === "cue" && activeSubtitleTrack ? { cueId: selectedEditContext.id, trackId: activeSubtitleTrack.id } : undefined} onSelectSubtitle={selectTimelineCue} onEditSubtitle={(id, trackId) => { const message = locateSavedEdit(workspace, { kind: "subtitle", id, trackId }); if (message) setNotice(message); }} timelineActions={timelineActions} editError={metadataError || error?.topicGeneration ? undefined : error?.message} selectedOverlayId={selectedOverlayId} onSelectOverlay={selectOverlay} onDraftChange={() => markReplayEditorInteraction()} busy={busy !== null} onPreview={input=>previewExactEdit(input)} audioTracks={workspace.montage.audio_timeline ? subtitleTrack => <AudioTimelineTracks sharedTimeScale subtitleTrack={subtitleTrack} onListenPosition={positionAudioListen} key={`${task.id}:${task.current_timeline_version_id}`} taskId={task.id} versionId={task.current_timeline_version_id} audioTimeline={workspace.montage!.audio_timeline!} durationSeconds={workspace.montage!.duration_seconds} selectedId={selectedAudioId} playhead={audioPlayhead} onSelect={selectAudio} onPreview={input=>void previewAudio(input)} busy={busy !== null} /> : undefined} taskId={task.id} versionId={task.current_timeline_version_id} narrationCacheKey={task.narration_cache_key} montage={workspace.montage} planAspectRatio={workspace.plan.aspect_ratio} subtitleTracks={workspace.subtitle_tracks} selectedId={selectedClipId} onSelect={selectClip} onPosition={updatePlayhead} videoRef={montageVideoRef} initialTime={playheadRef.current ?? 0} renderAction={replayProductionAction} /></div> : null}
         {sourceRangeDraft && <section aria-label="手动源区间草稿">
           <strong>{sourceRangeDraft.input.target.operation === "insert" ? "插入" : "覆盖"}草稿 · {sourceRangeDraft.candidateName}</strong>
           <p>源入点 {sourceRangeDraft.input.range.start || "待填写"} 秒 · 源出点 {sourceRangeDraft.input.range.end || "待填写"} 秒 · 播放头 {sourceRangeDraft.input.target.seconds} 秒
@@ -2658,7 +2674,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
             : <Button variant="outline" disabled={busy !== null} onClick={() => void restoreSourceRange()}>恢复源区间草稿</Button>}
           <Button variant="ghost" disabled={busy !== null} onClick={() => { saveSourceRangeDraft(null); setInserting(false); changeEditorDraft(false); }}>放弃源区间草稿</Button>
         </section>}
-        <EditorPaneMount docked={hasTimeline && !isEditor} hidden={auxiliaryHidden} homeClassName={styles.taskPaneHome} mountClassName={hasTimeline && !isEditor ? styles.taskPaneDock : styles.taskPaneHome}><EditingStatusTray actionLabel={error || executionError ? "查看原因" : localConfirmation ? "查看修改" : execution?.job?.status === "running" || execution?.job?.status === "queued" ? "查看进度" : task.output_ready ? "检查成片" : "制作与检查"} revealReason={detailsRevealReason} compact={hasTimeline && isEditor} attention={Boolean(error || executionError || task.stage_status === "failed" || task.stage_status === "waiting_for_user" || localConfirmation || pendingMetadataSave || pendingTimelineRestore)} status={taskFailure || executionError ? "制作未完成" : error ? metadataErrorTitle ?? "修改未完成" : (pendingMetadataSave || pendingTimelineRestore ? "操作结果待核对" : execution?.job?.status === "running" ? "后台制作中" : execution?.job?.status === "queued" ? "制作已排队" : localConfirmation ? "修改方案待确认" : task.stage_status === "failed" ? task.stage_reason ?? "制作未完成" : creationTaskShortStatus(task.stage_status, task.stage))}>
+        <EditorPaneMount docked={hasTimeline && !isEditor} hidden={auxiliaryHidden} homeClassName={styles.taskPaneHome} mountClassName={hasTimeline && !isEditor ? styles.taskPaneDock : styles.taskPaneHome}><EditingStatusTray actionLabel={workspaceIssue || executionError ? "查看原因" : localConfirmation ? "查看修改" : execution?.job?.status === "running" || execution?.job?.status === "queued" ? "查看进度" : task.output_ready ? "检查成片" : "制作与检查"} revealReason={detailsRevealReason} compact={hasTimeline && isEditor} attention={Boolean(workspaceIssue || executionError || task.stage_status === "failed" || task.stage_status === "waiting_for_user" || localConfirmation || pendingMetadataSave || pendingTimelineRestore)} status={taskFailure || executionError ? "制作未完成" : workspaceIssue ? metadataErrorTitle ?? "修改未完成" : (pendingMetadataSave || pendingTimelineRestore ? "操作结果待核对" : execution?.job?.status === "running" ? "后台制作中" : execution?.job?.status === "queued" ? "制作已排队" : localConfirmation ? "修改方案待确认" : task.stage_status === "failed" ? task.stage_reason ?? "制作未完成" : creationTaskShortStatus(task.stage_status, task.stage))}>
         <MediaVisibility visible={!auxiliaryHidden}><TabsContent value={activeView} hidden={auxiliaryHidden} ref={setStageScrollNode}
           onWheelCapture={() => pendingStageScroll.current?.()}
           onPointerDownCapture={event => {
@@ -2688,7 +2704,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
           ? <EditSourcePages intent={savedEditSource.intent}/> : null}
         {pendingMetadataSave?.taskId === task.id ? <div role="status">保存结果待核对。原输入已保留，不会重复提交。<Button variant="outline" disabled={busy !== null} onClick={() => void queryMetadataSave()}>查询原保存结果</Button><details><summary>保存请求详情</summary><p>原请求：{pendingMetadataSave.input.request_id}</p></details></div> : null}
         {pendingTimelineRestore?.taskId===task.id ? <p role="status">撤销或重做请求等待核对。<Button variant="outline" disabled={busy!==null} onClick={()=>void queryTimelineRestore()}>查询原撤销重做结果</Button></p> : null}
-        {error ? <TaskIssue stage={metadataSubject?.view ?? activeView} title={metadataErrorTitle} label={metadataErrorTitle} reason={error.message} impact={error.impact} repair={error.repairAction} code={error.code}>
+        {error && !error.topicGeneration ? <TaskIssue stage={metadataSubject?.view ?? activeView} title={metadataErrorTitle} label={metadataErrorTitle} reason={error.message} impact={error.impact} repair={error.repairAction} code={error.code}>
           {metadataSubject && activeView !== metadataSubject.view && canOpenStage(metadataSubject.view, workspace) ? <Button variant="outline" type="button" onClick={() => {
             openEditingView(metadataSubject.view);
             if (metadataSubject.view === "subtitle_cover") setSubtitleFocusRequest(request => request + 1);
@@ -2700,7 +2716,12 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
           </details> : null}
           {error.code === "timeline_version_required" ? <button className={editorUi.button} disabled={!editRequestRecoveryReady || busy !== null || pendingMetadataSave !== null || pendingTimelineRestore !== null} onClick={() => { if (!editRequestRecoveryReady || editRequestOperation.current || pendingMetadataSaveRef.current || pendingTimelineRestoreRef.current) return; void run("clip", async () => { const clips = clipDrafts; const dirty = editorDraft; const saved = await initializeCreationTaskTimeline(task.id); if (currentTaskId.current === task.id && currentWorkspace.current.task.current_timeline_version_id === null) initializedDraft.current = { versionId: saved.version_id, clips, dirty }; }, "已为当前故事板建立初始版本，可继续预览裁剪。"); } } type="button">保留当前故事板并建立版本</button> : null}</TaskIssue> : null}
         {executionError ? <TaskIssue stage={task.stage} reason={executionError.code === "device_budget_unavailable" ? "这台设备还没有完成制作资源标定，暂时不能开始制作。" : executionError.message} impact={executionError.impact} repair={executionError.repairAction} code={executionError.code}>{executionError.code === "device_budget_unavailable" ? <><Link href="/health">检查运行情况</Link><details className={styles.traceDetails}><summary>制作资源诊断</summary><p>{executionError.message}</p></details></> : null}{task.confirmed_script_id || workspace.plan.source_media ? <button className={styles.secondaryButton} disabled={busy !== null} onClick={() => void changeExecution(executionController.recheckRequirements)} type="button">{workspace.plan.source_media ? "重新核对原片制作要求" : "重新核对文案和制作要求"}</button> : null}</TaskIssue> : null}
-        {taskFailure ? <TaskIssue stage={task.stage} reason={task.stage_reason} impact={task.stage_impact} repair={task.stage_repair_action} label={`${stageLabels[task.stage]}失败`}>
+        {topicFailure ? <TaskIssue stage="topic" label="选题失败" reason={topicFailure.message} impact={topicFailure.impact}
+          repair={topicFailure.repairAction} code={topicFailure.code} diagnostic={topicReceiptId ? <p>选题运行：{topicReceiptId}</p> : null} showRecovery={activeView === "topic"}>
+          {activeView === "topic" ? <p>确认选题后才能编写文案。</p>
+            : <Button variant="outline" type="button" onClick={() => openEditingView("topic")}>前往选题恢复</Button>}
+        </TaskIssue> : null}
+        {taskFailure && !topicFailure ? <TaskIssue stage={task.stage} reason={task.stage_reason} impact={task.stage_impact} repair={task.stage_repair_action} label={`${stageLabels[task.stage]}失败`}>
           {activeView !== task.stage ? <Button variant="outline" type="button" onClick={openCurrentStage}>前往{stageLabels[task.stage]}恢复</Button> : null}
         </TaskIssue> : null}
         {sourceRecovery && workspace.plan.source_media ? ("selections" in workspace.plan.source_media

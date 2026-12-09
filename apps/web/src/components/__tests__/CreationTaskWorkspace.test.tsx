@@ -5322,7 +5322,8 @@ describe("CreationTaskWorkspace", () => {
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={topics} initialWorkspace={initial} />);
     fireEvent.click(screen.getByRole("button", { name: "生成选题" }));
     const blocker = await within(screen.getByRole("main")).findByRole("alert");
-    expect(blocker).toHaveTextContent("重新开启安排后继续。");
+    expect(within(blocker).getByText("重新开启安排后继续。")).toBeVisible();
+    expect(within(blocker).getByText("确认选题后才能编写文案。")).toBeVisible();
     await waitFor(() => expect(screen.getByRole("button", { name: "生成选题" })).toBeEnabled());
     expect(screen.queryByText("选题已确认，下一步生成文案。")).not.toBeInTheDocument();
   });
@@ -5335,12 +5336,58 @@ describe("CreationTaskWorkspace", () => {
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
     const blocker = screen.getByRole("alert", { name: "选题失败" });
     expect(within(blocker).getByText("选题没有生成成功")).toBeVisible();
-    expect(blocker).toHaveTextContent("核对资料引用后重试。");
+    expect(within(blocker).getByText("未保存无效选题。")).toBeVisible();
+    expect(within(blocker).getByText("确认选题后才能编写文案。")).toBeVisible();
+    expect(within(blocker).getByText("核对资料引用后重试。")).toBeVisible();
     const diagnostic = within(blocker).getByText(/provider_output_invalid/);
     expect(diagnostic.closest("details")).not.toHaveAttribute("open");
     expect(diagnostic).not.toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "重试生成选题" }));
     await waitFor(() => expect(generateCreationTaskTopics).toHaveBeenCalledWith(task.id));
+  });
+
+  it("shows one actionable topic failure whether the original request is immediate or recorded", async () => {
+    const task: CreationTask = { ...baseTask, stage: "topic", stage_status: "not_started", status: "waiting_for_user",
+      stage_reason: null, stage_impact: null, stage_repair_action: null };
+    const reason = "文字模型服务拒绝了选题请求。";
+    const impact = "未生成选题候选。";
+    const repair = "检查模型服务状态、账号权限或请求配额后重试。";
+    const failed: CreationTask = { ...task, stage_status: "failed", status: "failed",
+      stage_reason: reason, stage_impact: impact, stage_repair_action: repair, stage_retryable: true };
+    const route: CreationTaskTopicsResponse["route_preflight"] = { provider_kind: "minimax", execution_location: "cloud",
+      model_id: "fixture", endpoint_identity: "ep", connection_version: "1", availability: "succeeded", checked_at: task.created_at };
+    const receipt: CreationTaskTopicsResponse = { task: failed, candidates: [], evidence_references: [], selected_topic_id: null,
+      latest_run: { id: "topic-run-original", workspace_id: task.workspace_id, task_id: task.id, plan_id: task.plan_id, status: "failed",
+        route_snapshot: route, prompt_schema_version: "1", input_references: [], reason, impact, repair_action: repair,
+        retryable: true, started_at: task.created_at, finished_at: task.updated_at },
+      route_preflight: route, egress_preflight: { cloud_egress: true, source_count: 1, text_excerpt_count: 1, reason: null, impact: null, repair_action: null } };
+    const initial = workspace(task);
+    const persisted = workspace(failed);
+    mocks.getWorkspace.mockResolvedValue(initial);
+    mocks.getTopics.mockResolvedValue({ ...receipt, task, latest_run: null });
+    vi.mocked(generateCreationTaskTopics).mockImplementationOnce(async () => {
+      mocks.getWorkspace.mockResolvedValue(persisted);
+      mocks.getTopics.mockResolvedValue(receipt);
+      throw new mocks.MockCreationPlanApiError(502, "http_failed", reason, impact, repair);
+    });
+    const view = renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+    await clickAndSettle(screen.getByRole("button", { name: "生成选题" }));
+    const verify = async () => {
+      const issue = await screen.findByRole("alert", { name: "选题失败" });
+      expect(within(screen.getByRole("main")).getAllByRole("alert")).toHaveLength(1);
+      expect(within(issue).getByText(impact)).toBeVisible();
+      expect(within(issue).getByText(repair)).toBeVisible();
+      expect(within(issue).getByText("确认选题后才能编写文案。")).toBeVisible();
+      expect(within(issue).getByText("选题运行：topic-run-original")).not.toBeVisible();
+      fireEvent.click(within(issue).getByText("诊断详情"));
+      expect(within(issue).getByText("选题运行：topic-run-original")).toBeVisible();
+      expect(screen.getByRole("button", { name: "重试生成选题" })).toBeEnabled();
+    };
+    await verify();
+    view.unmount();
+    renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={receipt} initialWorkspace={persisted} />);
+    await verify();
+    expect(generateCreationTaskTopics).toHaveBeenCalledOnce();
   });
 
   it("keeps narration failure codes and repair teaching folded while preserving a real next action", async () => {
