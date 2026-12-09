@@ -284,7 +284,7 @@ class AutomationService:
             review = self.build_review(actor, {**run, "input_snapshot": inputs}, claim)
             if review is not None:
                 self.write_run_state(run["id"], state="waiting_review", stage="plan", reason_code="plan_confirmation_required",
-                    reason="已保存本次选题候选，等待审核方案", repair_action="打开待审核候选",
+                    reason="已保存本次选题候选，等待审核方案",
                     snapshot=inputs, execution={"topic_attempt": attempt, "topic_review": review}, expected_revision=revision)
         except AutomationBlocked as exc:
             self.write_run_state(run["id"], state="blocked", stage="topic" if attempt else "inputs",
