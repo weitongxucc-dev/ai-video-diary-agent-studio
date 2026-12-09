@@ -55,6 +55,7 @@ def run_turn(
     continuation_context: dict[str, object] | None = None,
     continuation_policy: dict[str, object] | None = None,
     selected_references: list[dict] | None = None,
+    inline_knowledge: dict[str, str] | None = None,
     input_handler=None,
     business_handler=None,
     native_handler=None,
@@ -121,7 +122,7 @@ def run_turn(
     prompt = (REFERENCED_SHOT_PROMPT if referenced_shot else
         enrich_prompt(prompt, envelope, continuation_context=continuation_context, task_id=task_id,
             knowledge_reference=knowledge_reference, profile_reference=profile_reference, selected_references=selected_references,
-            final_output=final_output))
+            final_output=final_output, inline_knowledge=bool(inline_knowledge)))
     if (continuation_policy or {}).get("kind") == "final_output_review":
         prompt += ("\n原委托明确要求实际检查时直接调用观察工具。若已经明确选择检查但尚未提交调用，"
                    "单独写一行待执行检查：observe_task_output，供宿主接续一次。"
@@ -210,6 +211,8 @@ def run_turn(
                                 if referenced_shot else facts)
             model_context = output_continuation_context(continuation_context) if final_output else continuation_context
             model_message = task_message(facts, message, model_context, source_binding)
+        if inline_knowledge:
+            task_context = {**(task_context or {}), "fixed_knowledge_note": inline_knowledge}
         model_message = memory_message(model_message, memory_facts)
         if creation_request is not None:
             context = creation_goal_context(creation_request)

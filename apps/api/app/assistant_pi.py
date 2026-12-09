@@ -103,6 +103,7 @@ def run_task_turn(
     material_selection: dict[str, str] | None = None,
     continuation_context: dict[str, object] | None = None,
     selected_references: list[dict] | None = None,
+    inline_knowledge: dict[str, str] | None = None,
     input_handler=None,
     business_handler=None, native_handler=None, source_binding=None,
 ) -> tuple[str, dict | None]:
@@ -142,7 +143,7 @@ def run_task_turn(
                      if conversation_id else f"task:{task_id}:{'topic' if topic_turn else 'script' if script_turn else 'edit'}"),
         turn_id=turn_id, profile_reference=profile_reference, knowledge_reference=knowledge_reference, task_version=task_version,
         material_selection=_material_tool_selection(material_selection),
-        continuation_context=continuation_context, selected_references=selected_references, input_handler=input_handler, business_handler=business_handler,native_handler=native_handler,source_binding=source_binding,
+        continuation_context=continuation_context, selected_references=selected_references, inline_knowledge=inline_knowledge, input_handler=input_handler, business_handler=business_handler,native_handler=native_handler,source_binding=source_binding,
     )
 
 
@@ -241,6 +242,7 @@ def _run_turn(
     continuation_context: dict[str, object] | None = None,
     continuation_policy: dict[str, object] | None = None,
     selected_references: list[dict] | None = None,
+    inline_knowledge: dict[str, str] | None = None,
     input_handler=None,
     business_handler=None, native_handler=None, source_binding=None,
 ) -> tuple[str, dict | None]:
@@ -264,4 +266,4 @@ def _run_turn(
         profile_reference=profile_reference, knowledge_reference=knowledge_reference, task_version=task_version,
         creation_request=creation_request, keep_turn_control=keep_turn_control, turn_id=turn_id,
         continuation_context=continuation_context, continuation_policy=continuation_policy,
-        selected_references=selected_references, input_handler=input_handler,business_handler=business_handler,native_handler=native_handler,source_binding=source_binding)
+        selected_references=selected_references, inline_knowledge=inline_knowledge, input_handler=input_handler,business_handler=business_handler,native_handler=native_handler,source_binding=source_binding)

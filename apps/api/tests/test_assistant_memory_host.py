@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 import app.assistant_pi as pi
+from app.assistant.model_context import enrich_prompt
 from app.config import Settings
 from test_assistant_memory_api import memory_client as memory_client, write
 
@@ -92,3 +93,18 @@ def test_each_model_turn_receives_current_memory_as_data_and_keeps_original_inst
     assert '"style_preferences": {}' in sent[1][0] and "短句" not in sent[1][0]
     assert [original for _, original in sent] == ["这次用长句", "我保存了哪些偏好"]
     assert all('"revision"' not in payload and "cp_hidden" not in payload for payload, _ in sent)
+
+
+@pytest.mark.parametrize("legacy_payload", [False, True])
+def test_frozen_knowledge_supplies_fact_rules_with_or_without_legacy_pointer(legacy_payload):
+    reference = {"kind": "knowledge", "knowledge_item_id": "manual", "version": "1", "locator": "第2页"}
+    prompt = enrich_prompt(
+        "创作助手", "", continuation_context=None, task_id="task",
+        knowledge_reference=reference if legacy_payload else None,
+        profile_reference=None, selected_references=[reference],
+    )
+
+    assert "先调用 read_selected_reference" in prompt
+    assert "具体参数和结论以该对象的已读资料为依据" in prompt
+    assert "档案中的偏好、其他型号及旧记录不能补作证据" in prompt
+    assert "先调用 read_selected_knowledge" not in prompt

@@ -185,6 +185,26 @@ class TaskTurnHTTPAdapter:
         except admission.TurnRejected as exc:
             raise HTTPException(exc.status_code, exc.detail) from exc
 
+    def _read_inline_knowledge(self, request, settings, references):
+        # A short note explicitly attached to this send can be read with the
+        # rest of the task context. Longer or structured sources stay tool-read.
+        if len(references) != 1 or not settings.llm_allows_anonymous_local or settings.effective_llm_api_key:
+            return None
+        reference = references[0]
+        if reference["kind"] != "knowledge" or reference.get("locator"):
+            return None
+        try:
+            facts = self._knowledge_snapshot(
+                request, reference["knowledge_item_id"], reference["version"], include_content=True,
+            )
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            return None
+        if not facts["body"] or len(facts["body"]) > 1200 or facts["sections"] or facts["parameters"]:
+            return None
+        return {key: facts[key] for key in ("version", "title", "body")}
+
     def _run(self, stage, request, on_event):
         sanitizer = self._stream_for().sanitizer(stage.workspace_id) if on_event is None else None
         def record_event(event):
@@ -208,8 +228,11 @@ class TaskTurnHTTPAdapter:
         listening = (request.app.state.workspace_save_notifications.listen(
             stage.workspace_id, stage.member_id, stage.task_id, stage.turn_id, on_event)
             if on_event is not None else nullcontext())
+        settings = self._settings_for(stage.workspace_id)
+        references = self.frozen_references(request, stage.conversation_id, stage.turn_id)
+        inline_knowledge = self._read_inline_knowledge(request, settings, references)
         with listening:
-            return self._run_task(self._settings_for(stage.workspace_id),
+            return self._run_task(settings,
                 workspace_id=stage.workspace_id,
                 local_member_token=self._local_token(request) or None,
                 caller_user_id=stage.caller_user_id if not stage.local_diagnostic else None,
@@ -219,7 +242,7 @@ class TaskTurnHTTPAdapter:
                 authorization=request.headers.get('authorization'), cookie=request.headers.get('cookie'),
                 on_event=record_event, turn_id=stage.turn_id,
                 native_handler=native_handler, source_binding=native_binding,
-                selected_references=self.frozen_references(request, stage.conversation_id, stage.turn_id),
+                selected_references=references, inline_knowledge=inline_knowledge,
                 input_handler=self.input_delivery(request, stage.conversation_id, stage.turn_id),
                 profile_reference=stage.profile_reference, knowledge_reference=stage.knowledge_reference,
                 task_version=stage.task_version, material_selection=stage.material_selection)
