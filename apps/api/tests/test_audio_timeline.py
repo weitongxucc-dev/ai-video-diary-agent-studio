@@ -1,11 +1,12 @@
 import array
 import math
 import subprocess
+from types import SimpleNamespace
 import wave
 
 import pytest
 
-from app.audio_timeline import AudioEditRequest, AudioTimeline, TimelineAudioClip, TimelineAudioTrack, apply_audio_edit, compile_audio_command, render_audio_mix
+from app.audio_timeline import AudioEditRequest, AudioTimeline, TimelineAudioClip, TimelineAudioTrack, apply_audio_edit, apply_montage_audio_edit, compile_audio_command, render_audio_mix
 
 
 
@@ -82,6 +83,39 @@ def test_actual_mix_preserves_both_tracks_and_solo_does_not_change_export(tmp_pa
     assert timeline.model_dump() == snapshot
     export = render_audio_mix(timeline, 4, resolver, tmp_path / "export.wav")
     assert samples(export, 1.2, 1.7) == both
+
+
+def test_absolute_rerate_matches_the_mixed_sample_clock(tmp_path):
+    source = tmp_path / "tone.wav"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+        "sine=f=660:d=0.5[a];sine=f=440:d=1[b];sine=f=660:d=2.5[c];[a][b][c]concat=n=3:v=0:a=1",
+        str(source)], check=True)
+    clip = TimelineAudioClip(id="clip", name="片段", source_ref="artifacts/tone", source_start_ms=500,
+        source_end_ms=1500, timeline_start_ms=250, playback_rate=1.25, fade_in_ms=40,
+        gain_points=[{"offset_ms": 400, "gain_db": -3}])
+    later = clip.model_copy(update={"id": "later", "timeline_start_ms": 1500})
+    voice = TimelineAudioTrack(id="voice", name="旁白", role="narration")
+    timeline = AudioTimeline(tracks=[TimelineAudioTrack(id="music", name="音乐", role="music",
+        clips=[clip, later]), voice])
+    edit = AudioEditRequest(action="update", target_id=clip.id, values={"playback_rate": 2})
+    after = apply_audio_edit(timeline, edit, 3000)
+    changed = after.tracks[0].clips[0]
+    assert (changed.source_start_ms, changed.source_end_ms, changed.timeline_start_ms) == (500, 1500, 250)
+    assert (changed.playback_rate, changed.duration_ms, changed.fade_in_ms) == (2, 500, 25)
+    assert changed.gain_points[0].offset_ms == 250
+    assert after.tracks[0].clips[1] == later and after.tracks[1] == voice
+    full = render_audio_mix(after, 3, lambda _: source, tmp_path / "after.wav")
+    listen = render_audio_mix(after, 3, lambda _: source, tmp_path / "listen.wav",
+        start_seconds=.25, end_seconds=1)
+    assert amplitude(samples(full, .45, .65), 440) > 1500
+    assert amplitude(samples(full, .45, .65), 660) < 10
+    assert max(map(abs, samples(full, .75, .80))) == 0
+    assert samples(full, .25, 1) == samples(listen, 0, .75)
+    assert amplitude(samples(full, 1.60, 1.90), 440) > 1500
+
+    plan = SimpleNamespace(duration_seconds=3, clips=[SimpleNamespace(linked_audio_clip_ids=[clip.id])])
+    with pytest.raises(ValueError, match="解除音画关联"):
+        apply_montage_audio_edit(plan, timeline, edit)
 
 
 def test_audio_mix_probe_and_export_share_granted_process_runner(tmp_path, granted_media, monkeypatch):

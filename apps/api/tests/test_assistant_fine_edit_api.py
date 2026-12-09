@@ -80,9 +80,12 @@ def test_catalog_exposes_shared_schema_units_and_true_nested_targets(fine_state)
     assert "仅music" in cap["units"]["audio_edit.values.duck_under_voice"]
     assert "保持" in cap["units"]["patch"]
     assert "受许可" in cap["units"]["effects.beauty_strength"]
-    limits = cap["schema"]["$defs"]["AudioMixPatch"]["properties"]
+    limits = cap["schema"]["$defs"]["AudioClipPatch"]["properties"]
     assert limits["gain_db"]["minimum"] == -60 and limits["gain_db"]["maximum"] == 12
-    assert "gain_points" in limits and "playback_rate" not in limits
+    assert "gain_points" in limits
+    assert limits["playback_rate"]["minimum"] == .25 and limits["playback_rate"]["maximum"] == 4
+    assert "playback_rate" not in cap["schema"]["$defs"]["AudioAddValues"]["properties"]
+    assert "绝对倍速" in cap["units"]["audio_edit.values.playback_rate"]
 
 
 @pytest.mark.parametrize("action,target,values", [("update", "fine-music-clip", {"gain_db": -8, "fade_out_ms": 300}),
@@ -137,7 +140,7 @@ def test_fine_edits_reject_invalid_request_without_version_or_media_effect(fine_
     elif failure == "range":
         payload["audio_edit"]["values"] = {"gain_db": -61}
     elif failure == "unknown":
-        payload["audio_edit"]["values"] = {"playback_rate": 2}
+        payload["audio_edit"]["values"] = {"relative_playback_rate": 2}
     else:
         state.plan.audio_timeline.tracks[-1].locked = True
         state.production.montage_plan_adoption.save_creation_task_montage_plan(state.workspace_id, state.task.id, state.plan.id,

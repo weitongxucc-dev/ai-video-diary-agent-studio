@@ -7,7 +7,7 @@ import re
 import subprocess
 from uuid import uuid4
 
-from app.audio_timeline import (AudioEditRequest, AudioTimeline, apply_audio_edit, compile_audio_command,
+from app.audio_timeline import (AudioEditRequest, AudioTimeline, apply_audio_edit, apply_montage_audio_edit, compile_audio_command,
     audio_edit_preview_range)
 from app.creation.contracts import EditCommand, EditIntent, EditProposal
 from app.creation.editing.metadata_use_case import effective_audio_timeline, logical_montage_output_refs, prepare_changed_montage
@@ -117,7 +117,7 @@ class AudioEditUseCase:
                     'detail': '确认后用作整条旁白；画面时长不变', 'audio_url': f'/api/creation-tasks/{task_id}/audio/artifacts/{recording.id}'}}
                 start = 0.0
             else:
-                after = apply_audio_edit(before, payload, round(plan.duration_seconds * 1000))
+                after = apply_montage_audio_edit(plan, before, payload)
                 service.validate(workspace_id, task_id, after, plan.duration_seconds, draft_only=draft_only, actor=actor, context=context, job=job)
                 start, end = audio_edit_preview_range(before, after, payload, plan.duration_seconds)
                 previews = []
@@ -137,6 +137,11 @@ class AudioEditUseCase:
         intent = self.repository.edit_records.create_edit_intent(EditIntent(id=f'intent_{uuid4().hex}', workspace_id=workspace_id, task_id=task_id, raw_command=payload.raw_command, context_stage='montage', selected_object_refs=[f'audio:{payload.target_id}'], playhead_ms=round(start * 1000), intent_type='edit_audio', scope={'kind': 'audio', 'target_id': payload.target_id}, constraints={'preserve_video': True, 'audio_source_facts': self.source_facts(task, before, after, actor, recording=payload.action == "replace_narration")}, confidence=1, status='interpreted'), source=source)
         labels = {'add': '添加音频片段', 'update': '修改音频片段', 'delete': '删除音频片段（保留时间空隙）', 'split': '分割音频片段', 'duplicate': '复制音频片段', 'track': '修改音轨设置', 'replace_narration': '用本机录音替换整条旁白'}
         summary = '采用本机录音为首条旁白' if payload.action == 'replace_narration' and not original_ref else labels[payload.action]
+        if payload.action == 'update' and 'playback_rate' in payload.values:
+            previous = next(clip for track in before.tracks for clip in track.clips if clip.id == edit.target_id)
+            changed = next(clip for track in after.tracks for clip in track.clips if clip.id == edit.target_id)
+            summary = (f'{changed.name}：相对原音频从 {previous.playback_rate:g} 倍设为 {changed.playback_rate:g} 倍'
+                       f'，时长从 {previous.duration_ms / 1000:.3f} 秒变为 {changed.duration_ms / 1000:.3f} 秒。')
         if payload.action == 'add' and any((track.id == payload.target_id and track.role == 'original' for track in before.tracks)):
             summary = '添加原声，与现有音轨混合；画面和配音不变'
         proposal = self.repository.edit_records.create_edit_proposal(EditProposal(id=f'proposal_{uuid4().hex}', workspace_id=workspace_id, task_id=task_id, intent_id=intent.id, summary=summary, target_refs=[f'audio:{payload.target_id}'], operation={'operation_type': 'EditAudioTimeline', 'payload': {'base_version_id': base.id, 'audio_timeline': after.model_dump(), 'edit': edit.model_dump(), 'expected_audio_timeline': before.model_dump(), **({'recording_duration_ms': measured_ms, 'recording_sha256': recording.sha256, 'recording_file_signature': recording_file_signature} if payload.action == 'replace_narration' else {})}}, invalidated_refs=logical_montage_output_refs(plan), preview=preview_media, external_effects=['新录音使用原画面与字幕时轴；确认后旧成片失效，需核对字幕与重新渲染。'] if payload.action == 'replace_narration' else []))
@@ -287,7 +292,7 @@ class AudioEditUseCase:
             recording_edit = edit.action == 'replace_narration'
             if recording_edit:
                 edit=edit.model_copy(update={'values':{**edit.values,'source_end_ms':round(plan.duration_seconds*1000)}})
-            graphs.append(apply_audio_edit(before,edit,round(plan.duration_seconds*1000)))
+            graphs.append(apply_montage_audio_edit(plan,before,edit))
         uses=Counter()
         for graph in graphs:
             audible=Counter(clip.source_ref for track in graph.tracks if not track.muted for clip in track.clips if not clip.muted)

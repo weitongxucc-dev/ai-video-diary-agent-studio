@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, replace
 from contextlib import nullcontext
 from uuid import uuid4
 
-from app.audio_timeline import AudioEditRequest, apply_audio_edit
+from app.audio_timeline import AudioEditRequest, apply_montage_audio_edit
 from app.creation.clip_preview import ClipPreviewCommand, ClipPreviewConflict, ClipPreviewUnavailable, needs_full_visual_preview
 from app.creation.contracts import EditIntent, EditProposal, TaskEvent
 from app.creation.editing.audio_edit_use_case import AudioEditRejected
@@ -372,7 +372,7 @@ class ExactPreviewUseCase:
         graph = effective_audio_timeline(montage)
         edit = self.audio_request(payload, task.current_timeline_version_id)
         try:
-            after = apply_audio_edit(graph, edit, round(montage.duration_seconds * 1000))
+            after = apply_montage_audio_edit(montage, graph, edit)
         except PermissionError as exc:
             raise EditPreviewRejected(status_code=403, detail=str(exc)) from exc
         except (KeyError, ValueError, OSError) as exc:

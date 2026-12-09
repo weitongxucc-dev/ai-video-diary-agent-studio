@@ -54,6 +54,7 @@ class TaskEditCapabilityResponseAdapter:
                 "audio_edit.action": "update修改片段，split分割，duplicate复制，delete删除并保留空隙；track修改音轨，add向已有音轨添加受权音频。删除values为空对象，其余字段按各action schema。",
                 "audio_edit.target_id": "当前音轨或音频片段ID；与action对应。",
                 "audio_edit.values.gain_db": "-60至12 dB，绝对目标音量；轨道与片段音量叠加。减6dB须读取原值后计算目标。",
+                "audio_edit.values.playback_rate": "0.25–4，相对源音频的绝对倍速。独立音乐或音效片段单独提交；保持源区间、时间线起点及其他对象位置。",
                 "audio_edit.values.muted": "布尔值；true静音，false恢复。",
                 "audio_edit.values.fade_in_ms": "音频片段淡入毫秒，非负整数；淡入+淡出不能超过片段包络长度。",
                 "audio_edit.values.fade_out_ms": "音频片段淡出毫秒，非负整数；不是时间线结束位置。",
@@ -75,7 +76,7 @@ class TaskEditCapabilityResponseAdapter:
                 "effects.fade_out_seconds": "0至5秒黑场淡出；独立于音频淡出。",
                 "effects.beauty_strength": "0至1；非零本机人像效果尚无受许可执行路径。",
                 "effects.skin_exposure": "-0.5至0.5 EV；非零本机人像效果尚无受许可执行路径。",
-                "patch": "只修改明确提交字段，遗漏保持各对象现值；重置须明确提交默认值。结构动作按action执行；不接独立音频变速、solo持久化或update来源替换。"},
+                "patch": "只修改明确提交字段，遗漏保持各对象现值；重置须明确提交默认值。结构动作按action执行；独立音频变速单独提交playback_rate；不接solo持久化或update来源替换。"},
             "preview_modes": {"draft": "只生成参数差异，不生成媒体", "media": "需现有设备许可和标定预算，返回实际预览或异步作业"}}
 
 
