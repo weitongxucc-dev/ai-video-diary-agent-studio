@@ -640,7 +640,7 @@ export function VideoClipQuickEditor({ clip, index, busy, draft, onDraftStateCha
       </section>}
     </div>
     <footer className={quickUi.footer}>
-      <small>{clip.locked ? "镜头已锁定" : tab === "trim" && trimChanged || tab === "frame" && frameChanged ? "松开后自动应用" : tab === "replace" ? "" : "已保存"}</small>
+      <small>{clip.locked ? "镜头已锁定" : tab === "trim" && trimChanged || tab === "frame" && frameChanged ? "结束输入或拖动后应用到草稿" : tab === "replace" ? "" : "已保存"}</small>
       {tab === "trim" && onCutSource ? <button type="button" disabled={busy} aria-haspopup="dialog" onClick={onCutSource}>截取并保存</button> : null}
       {tab === "replace" ? <button onClick={onOpenDetails} type="button">打开镜头详情</button> : null}
     </footer>

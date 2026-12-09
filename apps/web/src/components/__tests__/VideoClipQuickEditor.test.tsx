@@ -85,12 +85,12 @@ it("labels the float card draft state honestly and never fakes a replacement pre
   }
   render(<Harness />);
   // 裁剪 tab 未改：已保存
-  expect(screen.getByText("当前设置已保存")).toBeInTheDocument();
+  expect(screen.getByText("已保存")).toBeInTheDocument();
   fireEvent.change(screen.getByRole("spinbutton", { name:"镜头 1 快速裁剪起点" }), { target:{ value:"1.5" } });
-  expect(screen.getByText("完成输入或拖动后直接应用到草稿")).toBeInTheDocument();
+  expect(screen.getByText("结束输入或拖动后应用到草稿")).toBeInTheDocument();
   // 换素材 tab：诚实委托详情，不伪造“预览修改”
   fireEvent.click(screen.getByRole("button", { name:"换素材" }));
-  expect(screen.getByText("在详情中点击“换素材”")).toBeInTheDocument();
+  expect(screen.getByText("在镜头详情中选择已审核候选并预览替换。")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name:"预览修改" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name:"打开镜头详情" }));
   expect(onOpenDetails).toHaveBeenCalledTimes(1);
