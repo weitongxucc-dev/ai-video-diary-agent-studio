@@ -11,6 +11,8 @@ test('font reads use the observation tool and stay in the bound task', async () 
     fetchRequest: () => { throw new Error('must use the host'); },
     businessCall: async (operation, args) => {
       calls.push({operation, args});
+      if (args.font_query?.family === 'Rejected') return {ok: false,
+        failure: {status_code: 422, reason: '字体查询参数不可用。'}};
       return {ok: true, value: {task_id: 'font-task'}};
     },
   });
@@ -21,11 +23,16 @@ test('font reads use the observation tool and stay in the bound task', async () 
   await read('ordinary', {});
   await read('list-fonts', {font_query: 'installed', prefix: 'PingFang'});
   await read('read-mixed-text', {font_query: 'coverage', family: 'Helvetica', text: 'QA 中文 + Latin'});
+  const failed = await read('rejected', {font_query: 'coverage', family: 'Rejected', text: 'QA'});
+  assert.equal(failed.isError, true);
+  assert.equal(failed.details.font_query, 'coverage');
   assert.deepEqual(calls, [
     {operation: 'read_task_observations', args: {task_id: 'font-task'}},
     {operation: 'read_task_observations', args: {task_id: 'font-task',
       font_query: {mode: 'installed', prefix: 'PingFang'}}},
     {operation: 'read_task_observations', args: {task_id: 'font-task',
       font_query: {mode: 'coverage', family: 'Helvetica', text: 'QA 中文 + Latin'}}},
+    {operation: 'read_task_observations', args: {task_id: 'font-task',
+      font_query: {mode: 'coverage', family: 'Rejected', text: 'QA'}}},
   ]);
 });

@@ -1,5 +1,5 @@
 import type {BusinessRequest, ToolRegistrar, ActionSource} from './contracts.ts';
-import {BusinessRequestError, RequestNotSubmitted} from './transport.ts';
+import {BusinessRequestError, BusinessResultUnknown, RequestNotSubmitted} from './transport.ts';
 import {boundedText} from '../task_facts.ts';
 
 export function registerObservationTools(pi: ToolRegistrar, {request, taskId, verifyTaskVersion, readActionSource, typedRequestId}: {
@@ -16,9 +16,19 @@ export function registerObservationTools(pi: ToolRegistrar, {request, taskId, ve
       execute: async (_id: string, params: Record<string, string | number>) => {
         const query = new URLSearchParams(Object.entries(params ?? {}).map(([name, value]) => [name, String(value)]));
         const search = query.size ? `?${query}` : "";
-        const details = await request(`/api/creation-tasks/${encodeURIComponent(taskId!)}/observations${search}`);
-        if (details.task_id !== taskId) throw new Error("结果观察不属于当前任务");
-        return {content: [{type: "text", text: JSON.stringify(details)}], details};
+        try {
+          const details = await request(`/api/creation-tasks/${encodeURIComponent(taskId!)}/observations${search}`);
+          if (details.task_id !== taskId) throw new Error("结果观察不属于当前任务");
+          return {content: [{type: "text", text: JSON.stringify(details)}], details};
+        } catch (error) {
+          const mode = query.get("font_query");
+          if ((mode !== "installed" && mode !== "coverage") ||
+              !(error instanceof BusinessRequestError || error instanceof BusinessResultUnknown ||
+                error instanceof RequestNotSubmitted)) throw error;
+          const details = {task_id: taskId, font_query: mode,
+            failure: error.businessFailure ?? {reason: boundedText(error.message, 240)}};
+          return {isError: true, content: [{type: "text", text: JSON.stringify(details)}], details};
+        }
       },
     });
     const qualityRoot = `/api/creation-tasks/${encodeURIComponent(taskId!)}/quality-check`;

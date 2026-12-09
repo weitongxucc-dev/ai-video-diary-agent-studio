@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from PIL import Image, ImageChops
+import pytest
 
 from app.creation.contracts import SubtitleCue
 from app.creation.typography_observation import attach_final_typography, attach_preview_typography
@@ -122,3 +123,31 @@ def test_replacing_an_incomplete_font_uses_the_existing_title_proposal_and_raste
         "proposal_id": proposal["id"], "operation_id": adopt.json()["operation"]["id"],
         "before_coverage": before_coverage, "after_coverage": coverage(new_title),
     }, ensure_ascii=False, indent=2))
+
+
+@pytest.mark.parametrize("query_fails", [False, True])
+def test_font_query_does_not_supersede_the_same_turn_output_observation(query_fails):
+    from app.assistant.projection import _safe_tool_result_summary
+    from app.assistant.result_projection import project_business_result
+
+    def event(name, details):
+        return {"type": "tool_execution_end", "toolName": name, "isError": False, "result": {"details": details}}
+
+    observed = {"observation_id": "sample-job", "task_id": "task", "timeline_version_id": "version",
+                "samples": [{"sha256": "frame"}]}
+    job = {"job_id": "sample-job", "status": "succeeded", "result_kind": "observation", "result": observed}
+    answer = "文字图层在取样点有效，选用的字面缺少中字。"
+    lookup = event("read_task_observations", {"task_id": "task", "font_query": "coverage",
+                   **({"failure": {"reason": "无法读取字体。"}} if query_fails
+                      else {"font_coverage": {"status": "missing_glyphs"}})})
+    lookup["isError"] = query_fails
+    reply, preview = project_business_result({"status": "settled", "answer": answer, "tool_results": [
+        event("read_task_media_job", {"kind": "task_media_job", "media_job": job}),
+        event("read_task_observations", {"task_id": "task", "timeline_version_id": "version",
+              "observations": [{"job_id": "sample-job", "status": "succeeded", "stale": False, "result": observed}]}),
+        lookup,
+    ]})
+    assert reply == answer
+    assert preview["observation_review"] is True
+    assert _safe_tool_result_summary("read_task_observations", lookup["result"], query_fails) == (
+        "无法读取字体。" if query_fails else "指定字面缺少本次检查的部分字符。")

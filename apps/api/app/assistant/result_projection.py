@@ -243,7 +243,8 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
                     source_creation_failure = _safe_business_failure(details.get("failure"))
             else:
                 source_create_returned = True
-        if event.get('type') == 'tool_execution_end' and event.get('toolName') == 'read_task_observations':
+        if (event.get('type') == 'tool_execution_end' and event.get('toolName') == 'read_task_observations'
+                and details.get('font_query') not in ('installed', 'coverage')):
             page = {} if event.get('isError') else (event.get('result') or {}).get('details') or {}
             observation_readbacks = {}  # A newer stale/currentness read supersedes older evidence.
             for item in page.get('observations', []):
