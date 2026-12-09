@@ -517,9 +517,9 @@ describe("complete source in clip details and replacement", () => {
     view.unmount();
     const props = { clip: sped, index: 0, busy: false, draft: { start: 0, mode: "fill" as const, x: .5, y: .5 }, onDraftStateChange: vi.fn(), onDraftChange: vi.fn(), onPreview: vi.fn(), onOpenDetails: vi.fn() };
     const quick = render(<VideoClipQuickEditor {...props} />);
-    expect(screen.getByText("当前源画面").parentElement).toHaveTextContent("00:00.0–00:06.0");
+    expect(screen.getByText("源区间").parentElement).toHaveTextContent("00:00.0–00:06.0");
     quick.rerender(<VideoClipQuickEditor {...props} draft={{ ...props.draft, start: 1 }} />);
-    expect(screen.getByText("当前源画面").parentElement).toHaveTextContent("00:01.0–00:07.0");
+    expect(screen.getByText("源区间").parentElement).toHaveTextContent("00:01.0–00:07.0");
   });
 
   it.each([[1920, 1080], [1080, 1920], [1080, 1080]])("uses the actual %sx%s source independently of the output canvas and crop settings", (width, height) => {

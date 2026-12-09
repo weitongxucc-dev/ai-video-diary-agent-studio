@@ -1,4 +1,7 @@
-.page { width: min(100%, 1160px); margin: 0 auto; padding: 16px 20px 24px; container-type: inline-size; }
+.page { width: min(100%, 1160px); margin: 0 auto; padding: 24px 32px 32px; container-type: inline-size; }
+.pageHero { margin-bottom: 16px; }
+.pageHeroTitle { margin: 0 0 6px; font-size: 24px; font-weight: 600; line-height: 32px; letter-spacing: -0.02em; color: var(--text-1); }
+.pageHeroSubtitle { margin: 0; font-size: 13px; line-height: 20px; color: var(--text-2); }
 .optionalSetup { margin: 8px 0 14px; color: var(--text-2); font-size: 13px; }
 .previewEyebrow, .inspector > span:not(.status) { color: var(--text-3); font-size: 12px; font-weight: 400; }
 .secondaryButton, .primaryButton { display: inline-flex; min-height: 32px; align-items: center; justify-content: center; gap: 7px; padding: 0 14px; border-radius: 8px; font-size: 13px; font-weight: 400; white-space: nowrap; }
@@ -24,7 +27,8 @@
 .serviceEmpty strong { display: block; color: var(--text-1); font-size: 13px; font-weight: 400; }
 .serviceEmpty p { margin: 4px 0 0; font-size: 13px; }
 
-.workspace { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; margin-top: 14px; overflow: hidden; border: 1px solid var(--border-1); border-radius:0; background:var(--surface-1); }
+.workspace { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; margin-top: 14px; overflow: hidden; border: 1px solid var(--border-1); border-radius: var(--radius-md); background: var(--surface-1); }
+.workspace:has(.objectRail:empty) { display: none; }
 .singleStage { width: min(100%, 900px); min-height: 0; grid-template-columns: minmax(0, 1fr); margin-right: auto; margin-left: auto; }
 .objectRail { display: flex; min-width: 0; flex-direction: column; border-bottom: 1px solid var(--border-1); background:var(--surface-1); }
 .objectRail > header { display: flex; min-height: 44px; align-items: center; justify-content: space-between; gap: 10px; padding: 12px; border-bottom: 1px solid var(--border-1); }
@@ -77,9 +81,11 @@
 .blockedEditor strong { color: var(--text-1); font-size: 13px; font-weight: 400; }
 .blockedEditor p { margin: 4px 0 0; color: var(--text-2); font-size: 12px; }
 
-.empty { display: flex; flex-direction:column; align-items: flex-start; gap: 4px; padding: 18px 0; color: var(--text-3); }
-.empty strong { color: var(--text-1); font-size: 13px; font-weight: 400; }
-.empty p { margin: 3px 0 0; color: var(--text-2); font-size:12px; }
+.empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; margin: 16px 0; padding: 44px 24px; border: 1px dashed var(--border-2); border-radius: 14px; background: color-mix(in srgb, var(--surface-2) 55%, var(--surface-1)); color: var(--text-2); text-align: center; }
+.emptyIcon { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; background: var(--surface-1); border: 1px solid var(--border-1); color: var(--text-2); }
+.empty strong { color: var(--text-1); font-size: 14px; font-weight: 600; }
+.empty p { margin: 0; max-width: 360px; color: var(--text-2); font-size: 12px; line-height: 18px; }
+.emptyActionWrap { margin-top: 4px; }
 .fullStage { margin-top: 14px; padding: 18px; border: 1px solid var(--border-1); border-radius: 10px; background: var(--surface-1); }
 .sectionHeader { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; padding-bottom: 16px; border-bottom: 1px solid var(--border-1); }
 .sectionHeader h2 { margin:0 0 8px; font-size:14px; font-weight:600; }
@@ -127,7 +133,8 @@
 .originalPreview { width: 100%; display: grid; justify-items: center; gap: 8px; }
 .originalPreview video { width: 100%; max-height: 330px; object-fit: contain; background: #18202c; border-radius: 8px; }
 .originalPreview small { color: var(--text-3); font-size: 12px; }
-.sectionHeader button, .stage button:not([data-slot="button"]) { padding:7px 10px; border:1px solid var(--border-1); border-radius:8px; background:var(--surface-1); color:var(--text-1); cursor:pointer; }
+.sectionHeader button:not(.primaryButton), .stage button:not([data-slot="button"]) { padding:7px 10px; border:1px solid var(--border-1); border-radius:8px; background:var(--surface-1); color:var(--text-1); cursor:pointer; }
+.sectionHeader button.primaryButton { padding:0 14px; border:1px solid var(--accent); border-radius:var(--control-radius); background:var(--accent); color:var(--accent-contrast); font-weight:500; cursor:pointer; }
 .objectRail > button { display:grid; gap:4px; padding:10px; border:0; border-bottom:1px solid var(--border-1); background:transparent; color:var(--text-1); text-align:left; cursor:pointer; }
 .stage { padding:16px; }
 .stage video, .stage img { display:block; max-width:100%; max-height:300px; }
@@ -204,7 +211,7 @@
 .usageHelp p { margin:6px 0; }
 
 .srOnly { position:absolute; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
-.sectionHeader .profileSearch { flex:1 1 220px; margin:0 auto 0 0; }
+.sectionHeader .profileSearch { flex:0 1 280px; width:280px; max-width:100%; margin:0 auto 0 0; }
 @container (max-width:440px) { .sectionHeader .profileSearch { flex-basis:100%; } }
 
 .resourcePane { box-sizing:border-box; padding:var(--space-2); }

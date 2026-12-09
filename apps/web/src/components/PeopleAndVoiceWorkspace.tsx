@@ -1,7 +1,7 @@
 "use client";
 import { AppSelect, AppSelectOption } from "@/components/AppSelect";
 import { AudioLines, Plus, MessageSquarePlus, RefreshCw, ShieldCheck, UserRound, Upload } from "lucide-react";
-import { type FormEvent, type SyntheticEvent, useEffect, useId, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, type SyntheticEvent, useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { useWorkspacePage, useWorkspaceSearchParams } from "./workbench/context";
 import { WorkspaceAudio, WorkspaceVideo } from "./workbench/WorkspaceMedia";
@@ -270,7 +270,7 @@ export function PeopleAndVoiceWorkspace({ initialView = "people", embedded = fal
         await refresh();
         if(editorGeneration.current===editorTicket && latestSelection.current.view===view){
           if(view==="voices")setVoice(object as VoiceProfile);else setPerson(object as PersonProfile);
-          setNotice("档案新版本已保存；未调用生成模型。");setShowCreate(false);setShowDetail(true);
+          setNotice("已保存新版本");setShowCreate(false);setShowDetail(true);
         }
       }}/></HomeCardDialog> : null;
   const visibleViews: readonly View[] = inResourcePane ? profileViews : (Object.keys(viewLabel) as View[]);
@@ -280,17 +280,23 @@ export function PeopleAndVoiceWorkspace({ initialView = "people", embedded = fal
   const body = <div className={`${styles.page}${inResourcePane ? ` ${styles.resourcePane}` : ""}`}>
     {showSampling && !inResourcePane ? <HomeCardDialog title="制作我的声音" onClose={() => setShowSampling(false)}><VoiceSamplingSetup onSkip={() => setShowSampling(false)} onReceived={() => { void refresh(); }}/></HomeCardDialog> : null}
     {returnTaskId ? <Link className={styles.returnLink} href={`/tasks/${encodeURIComponent(returnTaskId)}${view === "voices" ? "?refresh=voices" : ""}`}>返回当前任务</Link> : null}
+    {!embedded && !inResourcePane ? (
+      <header className={styles.pageHero}>
+        <div className={styles.pageHeroTitle}>人物与声音</div>
+        <p className={styles.pageHeroSubtitle}>管理出镜人物形象、配音音色、朗读替换与声音授权。</p>
+      </header>
+    ) : null}
     {!embedded ? <nav className={styles.workspaceTabs} aria-label="档案分类">{visibleViews.map(key => <button key={key} type="button" onClick={() => { closeDetail(); setView(key); setQuery(""); }} aria-pressed={view===key}>{viewLabel[key]}</button>)}</nav> : null}
     {error ? error.includes("预算尚未标定") ? <section><p role="alert">本机生成资源限额尚未配置，参考已保存。 <Link href="/health">查看运行条件</Link></p><details><summary>资源限额诊断</summary><p>{error}</p></details></section> : <p role="alert">{error}</p> : null}{notice ? <p role="status">{notice}</p> : null}
     {view === "dictionary" ? <Dictionary entries={entries} onSubmit={entry} busy={busy}/> : view === "authorizations" ? <AuthorizationList authorizations={authorizations}/> : <>
       <header className={styles.sectionHeader}>
         <h2 className={styles.srOnly}>{viewLabel[view]}</h2>
-        <label className={styles.profileSearch}>搜索名称<input aria-label="搜索人物与声音名称" type="search" placeholder="输入名称" value={query} onChange={event=>setQuery(event.target.value)}/></label>
+        <label className={styles.profileSearch}><span className={styles.srOnly}>搜索名称</span><input aria-label="搜索人物与声音名称" type="search" placeholder="搜索名称..." value={query} onChange={event=>setQuery(event.target.value)}/></label>
         {!inResourcePane ? <>
           {view === "voices" ? <button type="button" onClick={() => { setShowDetail(false); setShowCreate(false); setShowSampling(true); }}>录制我的声音</button> : null}
-          <button type="button" onClick={() => { ++editorGeneration.current;setEditorProfile(null);setShowDetail(false);setShowCreate(true); }}><Plus size={16}/>新增{view === "voices" ? "声音" : "人物"}</button>
+          {(loading || error || profiles.length > 0) ? <button className={styles.primaryButton} type="button" onClick={() => { ++editorGeneration.current;setEditorProfile(null);setShowDetail(false);setShowCreate(true); }}><Plus size={15}/>新增{view === "voices" ? "声音" : "人物"}</button> : null}
         </> : null}
-        <button type="button" aria-label="刷新列表" title="刷新列表" onClick={() => { setError(null); void refresh(); }}><RefreshCw size={16}/></button>
+        <button type="button" aria-label="刷新列表" title="刷新列表" onClick={() => { setError(null); void refresh(); }}><RefreshCw size={15}/></button>
       </header>
       {view === "voices" && !inResourcePane ? <p role="status" aria-label="默认声音状态">
         {defaultVoice ? `默认声音 · ${defaultVoice.display_name} · ${defaultVoice.version}`
@@ -321,7 +327,7 @@ export function PeopleAndVoiceWorkspace({ initialView = "people", embedded = fal
           </span>
         </button>)}
       </aside></div>
-      {!loading && !error && profiles.length === 0 ? <Empty title="还没有档案" text={inResourcePane ? "可在完整管理中登记人物或声音。" : "登记有效参考即可保存，人物关联与模型不是登记前提。"}/> : null}
+      {!loading && !error && profiles.length === 0 ? <Empty icon={view === "voices" ? <AudioLines size={18}/> : <UserRound size={18}/>} title={view === "voices" ? "还没有声音档案" : "还没有人物形象"} text={inResourcePane ? "在完整管理中添加人物或声音" : view === "voices" ? "录制或导入声音样本，用于视频配音" : "添加人物参考，用于出镜与口型画面"} action={!inResourcePane ? <button className={styles.primaryButton} type="button" onClick={() => { ++editorGeneration.current;setEditorProfile(null);setShowDetail(false);setShowCreate(true); }}><Plus size={15}/>新增{view === "voices" ? "声音" : "人物"}</button> : undefined}/> : null}
       {!loading && nameQuery && profiles.length > 0 && visibleProfiles.length === 0 ? <p>没有匹配的档案，请换个名称或清空搜索。</p> : null}
       {!inResourcePane ? detail && selected
         ? <HomeCardDialog kind="detail" title={selected.display_name || "未命名档案"} onClose={closeDetail}>{detail}{editorCard}</HomeCardDialog>
@@ -489,6 +495,6 @@ function ReferenceSelectionPreview({url,mediaType,voice,start,end,onError}:{url:
   return mediaType==="image" ? <img src={url} alt="本次人物参考" onError={onError}/> : voice ? <audio key={url} aria-label="本次声音参考" ref={node=>{player.current=node;}} {...props}/> : <video key={url} aria-label="本次人物参考" ref={node=>{player.current=node;}} {...props}/>;
 }
 
-function Empty({title,text}:{title:string;text:string}){return <div className={styles.empty}><strong>{title}</strong><p>{text}</p></div>;}
+function Empty({icon,title,text,action}:{icon?:ReactNode;title:string;text:string;action?:ReactNode}){return <div className={styles.empty}>{icon ? <span className={styles.emptyIcon} aria-hidden>{icon}</span> : null}<strong>{title}</strong><p>{text}</p>{action ? <div className={styles.emptyActionWrap}>{action}</div> : null}</div>;}
 function Dictionary({ entries, onSubmit, busy }: { entries:PronunciationEntry[];onSubmit:(event:FormEvent<HTMLFormElement>)=>void;busy:boolean }) { return <><header className={styles.sectionHeader}><div><h2>工作区朗读规则</h2><p>填写普通文字，例如“AI”读作“诶艾”。只替换送入声音模型的文字，原文仍用于文案和字幕；不支持音标或SSML。</p><p>保存不是试听成功。到声音入口显式生成短试听，核对实际读法。</p></div><em>{entries.length} 条</em></header><div className={styles.records}>{entries.map((entry)=><article key={entry.id}><AudioLines size={16}/><div><strong>{entry.term}</strong><p>{entry.target_pronunciation} · {entry.language} · {entry.version}</p></div></article>)}{!entries.length&&<Empty title="还没有发音规则" text="添加品牌名、人名或缩写的统一读法。"/>}</div><form className={styles.inlineForm} onSubmit={onSubmit}><label><span>词语</span><input name="term" required/></label><label><span>朗读文字</span><input name="target" placeholder="例如：诶艾" required/></label><label><span>语言</span><AppSelect name="language"><AppSelectOption value="zh">中文</AppSelectOption><AppSelectOption value="en">英文</AppSelectOption><AppSelectOption value="zh-en">中英混合</AppSelectOption></AppSelect></label><button className={styles.primaryButton} disabled={busy} type="submit">保存发音规则</button></form></>; }
 function AuthorizationList({ authorizations }: { authorizations:MediaAuthorization[] }) { return <><header className={styles.sectionHeader}><div><h2>当前有效性与使用范围</h2><p>已有授权的有效状态与使用范围仍会限制生成。</p></div><em>{authorizations.length} 条</em></header><div className={styles.records}>{authorizations.map((auth)=>{const state=authTone(auth);return <article key={auth.id}><ShieldCheck size={16}/><div><strong>{auth.rights_holder}</strong><p>{authorizationListLabel(auth.content_types)} · {authorizationListLabel(auth.usage_scopes)} · {auth.version}</p><small title={auth.evidence_reference}>{authorizationEvidenceLabel(auth.evidence_reference)}</small></div><span className={`${styles.status} ${state.tone}`}>{state.label}</span></article>;})}{!authorizations.length&&<Empty title="还没有授权记录" text="普通登记不要求授权证明；已有明确授权与限制仍保留。"/>}</div></>; }

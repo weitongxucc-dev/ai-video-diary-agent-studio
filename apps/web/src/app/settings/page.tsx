@@ -553,10 +553,7 @@ export default async function SettingsPage({
               <div className="settings-section-header">
                 <div>
                   <h2>对话服务</h2>
-                  <p>
-                    用于聊天和写稿，素材仍在本机整理。
-                    仅发送相关文字，不发送原视频。
-                  </p>
+                  <p>仅发送相关文字，不发送原视频。</p>
                 </div>
                 <LlmServiceBadge settings={settingItems} />
               </div>
@@ -593,7 +590,6 @@ export default async function SettingsPage({
                 >
                   保存连接
                 </button>
-                <span>保存后用于下一次对话和写稿。</span>
               </div>
             </FormErrorBanner>
           ) : null}

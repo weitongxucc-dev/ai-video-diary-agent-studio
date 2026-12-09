@@ -269,8 +269,8 @@ function conversationHistoryTitle(conversation: AssistantConversation): string {
   return `未发送 · ${preview}`;
 }
 
-export function AssistantConversationHeaderActions({ state, conversationScopeLabel, materialScope, busy, onConversationChange, onInput, children, legacyHistory }: {
-  state: Conversation; conversationScopeLabel: string; materialScope?: boolean; busy: boolean; onConversationChange?: () => void; onInput: (value: string) => void; children?: ReactNode; legacyHistory?: ReactNode;
+export function AssistantConversationHeaderActions({ state, conversationScopeLabel, materialScope, showTitle = true, busy, onConversationChange, onInput, children, legacyHistory }: {
+  state: Conversation; conversationScopeLabel: string; materialScope?: boolean; showTitle?: boolean; busy: boolean; onConversationChange?: () => void; onInput: (value: string) => void; children?: ReactNode; legacyHistory?: ReactNode;
 }) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const running = state.conversation?.turns.at(-1)?.status === "running";
@@ -282,8 +282,8 @@ export function AssistantConversationHeaderActions({ state, conversationScopeLab
       ? "素材会话"
       : "工作区会话";
   return <div className="assistant-header-actions">
-    <span className="assistant-session-scope" aria-label={`当前会话范围：${scopeLabel}`} title={state.conversation?.title ?? scopeLabel}>
-      {scopeLabel}{state.conversation?.title ? ` · ${state.conversation.title}` : ""}
+    <span className="assistant-session-scope" aria-label={`当前会话范围：${scopeLabel}`} title={state.conversation?.title ? `${scopeLabel} · ${state.conversation.title}` : scopeLabel}>
+      {scopeLabel}{showTitle && state.conversation?.title ? ` · ${state.conversation.title}` : ""}
     </span>
     <Button variant="ghost" className="assistant-icon-action" type="button" aria-label="历史对话" title="历史对话" disabled={disabled}
       onClick={() => { void state.loadList().then(() => setHistoryOpen(true)).catch(fail); }}><History size={15}/></Button>
@@ -1044,7 +1044,7 @@ export function AssistantConversationPanel({
 
   const sessionTitle = conversation?.title?.trim() || "新对话";
   const headerTitle = <span className="assistant-header-title" aria-label={`当前会话标题：${sessionTitle}`} title={sessionTitle}>{sessionTitle}</span>;
-  const headerActions = <AssistantConversationHeaderActions state={state} conversationScopeLabel={scopeLabel} materialScope={materialScope} busy={busy} onConversationChange={onConversationChange} onInput={onInput} legacyHistory={legacyHistory}>{capabilities ? <Button variant="ghost" className="assistant-icon-action" type="button" aria-expanded={diagnosticsExpanded} aria-controls={diagnosticsId} aria-label="技术能力状态（诊断）" title="技术能力状态（诊断）" onClick={() => setDiagnosticsExpanded(value => !value)}><MoreHorizontal size={15}/></Button> : null}</AssistantConversationHeaderActions>;
+  const headerActions = <AssistantConversationHeaderActions state={state} conversationScopeLabel={scopeLabel} materialScope={materialScope} showTitle={!headerTitleSlot} busy={busy} onConversationChange={onConversationChange} onInput={onInput} legacyHistory={legacyHistory}>{capabilities ? <Button variant="ghost" className="assistant-icon-action" type="button" aria-expanded={diagnosticsExpanded} aria-controls={diagnosticsId} aria-label="技术能力状态（诊断）" title="技术能力状态（诊断）" onClick={() => setDiagnosticsExpanded(value => !value)}><MoreHorizontal size={15}/></Button> : null}</AssistantConversationHeaderActions>;
   return <section ref={panelRef} className={`assistant-conversation-panel${compact ? " is-compact" : ""}`} aria-label={`助手对话：${sessionTitle}`}>
     {headerTitleSlot ? createPortal(headerTitle, headerTitleSlot) : null}
     {headerSlot ? createPortal(headerActions, headerSlot) : <div className="assistant-conversation-caption">{headerActions}</div>}
@@ -1090,13 +1090,13 @@ export function AssistantConversationPanel({
             onRead={() => void readTurnResult(goalProgress.root)} readingResult={readingResultTurn === goalProgress.root.id}/> : null}
           productionRecovered={Boolean(goalProgress?.goal.status === "production_completed" && goalProgress.goal.production_result?.status === "succeeded" && goalProgress.goal.production_result.video_ready && goalProgress.turns.some(item => item.id === turn.id))}
           outputRecovered={Boolean(goalProgress && completedGoalOutput(goalProgress) && goalProgress.turns.some(item => item.id === turn.id))}/>)}
-        {!turns.length ? <div className="assistant-empty" aria-label="空对话"><p title={scopeLabel}>输入制作目标或编辑要求。</p></div> : null}
-      </div> : <div className="assistant-empty" aria-label="空对话">
+        {!turns.length ? <div className="assistant-empty" aria-label="空对话"><div className="assistant-empty-body"><strong className="assistant-empty-title">你想做什么？</strong><p title={scopeLabel}>输入制作目标或编辑要求。</p></div></div> : null}
+      </div> : <div className="assistant-empty" aria-label="空对话"><div className="assistant-empty-body"><strong className="assistant-empty-title">你想做什么？</strong>
         {emptySuggestion ? <Button variant="outline" type="button" title="填入草稿" onClick={() => {
           onInput(emptySuggestion.draft);
           focus?.focus();
         }}>{emptySuggestion.label}</Button> : <p title={scopeLabel}>输入制作目标或编辑要求。</p>}
-      </div>}
+      </div></div>}
     </div>
     {showJumpToLatest && turns.length ? <Button variant="ghost" className="assistant-jump-latest" type="button" aria-label="回到最新回复" title="回到最新回复" onClick={() => { const node = historyRef.current; if (!node || !conversation) return; node.scrollTop = Math.max(0, node.scrollHeight - node.clientHeight); followBottom.current = true; state.historyFollowBottom?.current.set(conversation.id, true); state.historyScrollPositions?.current.set(conversation.id, node.scrollTop); setShowJumpToLatest(false); node.focus({preventScroll:true}); }}><ArrowDown size={16} aria-hidden="true"/></Button> : null}
     </div>
@@ -1136,10 +1136,10 @@ export function AssistantConversationPanel({
         {skillCatalogError && !skillMenuOpen ? <p>技能目录暂不可用，关闭后可重试。</p> : null}
         {!skillMenuOpen && (busy || currentRunning) ? <p>本轮运行中，可以编辑草稿，暂不能执行命令。</p> : null}
       </div> : null}
-      <InputGroupTextarea ref={setFocus} autoComplete="off" aria-autocomplete="list" aria-controls={menuOpen ? `${diagnosticsId}-commands` : undefined} aria-activedescendant={menuOpen && choices[activeCommand] ? `${diagnosticsId}-choice-${activeCommand}` : undefined} aria-describedby={`${diagnosticsId}-input-help`} aria-label={inputLabel} value={input} disabled={state.loading || !conversation} onChange={(event) => { setSkillMenuOpen(false); onInput(event.target.value); if (event.target.value.endsWith("@") && !composing) setReferencePickerOpen(true); }} onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)} onKeyDown={keyDown} placeholder={acceptsQueuedInput ? "还有什么要补充？" : placeholder ?? "想做什么，或想怎么改？"} rows={1} />
+      <InputGroupTextarea ref={setFocus} autoComplete="off" aria-autocomplete="list" aria-controls={menuOpen ? `${diagnosticsId}-commands` : undefined} aria-activedescendant={menuOpen && choices[activeCommand] ? `${diagnosticsId}-choice-${activeCommand}` : undefined} aria-describedby={`${diagnosticsId}-input-help`} aria-label={inputLabel} value={input} disabled={state.loading || !conversation} onChange={(event) => { setSkillMenuOpen(false); onInput(event.target.value); const caret = event.target.selectionStart; if (caret > 0 && event.target.value[caret - 1] === "@" && !composing) setReferencePickerOpen(true); }} onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)} onKeyDown={keyDown} placeholder={acceptsQueuedInput ? "还有什么要补充？" : placeholder ?? "描述你想做的视频，或输入 @ 引用素材…"} rows={1} />
       <div className="assistant-conversation-actions">
         <div className="assistant-input-tools">
-          <ReferencePicker key={conversationId} conversationId={conversationId} open={referencePickerOpen} onOpenChange={setReferencePickerOpen} onAdded={()=>{if(input.endsWith("@"))onInput(input.slice(0,-1));focus?.focus();}}/>
+          <ReferencePicker key={conversationId} conversationId={conversationId} open={referencePickerOpen} onOpenChange={setReferencePickerOpen} onAdded={()=>{const caret=focus?.selectionStart??input.length;if(caret>0&&input[caret-1]==="@")onInput(input.slice(0,caret-1)+input.slice(caret));else if(input.endsWith("@"))onInput(input.slice(0,-1));focus?.focus();}}/>
           {selection ? <Tooltip label="添加制作技能"><Button type="button" variant="ghost" size="icon" aria-label="添加制作技能"
             aria-expanded={skillMenuOpen} aria-controls={skillMenuOpen ? `${diagnosticsId}-commands` : undefined}
             disabled={skillDisabled} onClick={() => { setSkillMenuOpen(!skillMenuOpen); setReferencePickerOpen(false); focus?.focus(); }}><Sparkles size={16} aria-hidden/></Button></Tooltip> : null}

@@ -57,13 +57,24 @@ function healthRows(items: RuntimeHealthItem[]): RuntimeHealthItem[] {
 
 export default async function HealthPage() {
   const { health, offline } = await loadRuntimeHealth();
+  const rows = health ? healthRows(health.items) : [];
+  const readyCount = rows.filter(item => item.status === "ready").length;
+  const attentionCount = rows.length - readyCount;
   return <AppShell><div className={styles.page}>
-    <header className={styles.header}><h2>运行情况</h2><Link href="/settings?section=runtime">返回运行与诊断</Link></header>
-    <p className={styles.scope}>这里检查配置、文件与运行条件；生成仍需通过模型和设备资源检查。</p>
+    <header className={styles.header}>
+      <div>
+        <h2>运行情况</h2>
+        <p className={styles.scope}>这里检查配置、文件与运行条件；生成仍需通过模型和设备资源检查。</p>
+      </div>
+      <div className={styles.headerActions}>
+        {health ? <span className={styles.summaryPill} data-attention={attentionCount > 0 ? "true" : undefined}>{readyCount} 项通过 · {attentionCount} 项待处理</span> : null}
+        <Link className={styles.backLink} href="/settings?section=runtime">返回运行与诊断</Link>
+      </div>
+    </header>
     {offline ? <p className={styles.offline} role="alert"><AlertCircle size={16}/>暂时连不上本机服务，请恢复服务后刷新。</p> : health ? <ul className={styles.list} aria-label="本机检查项">
-      {healthRows(health.items).map(item => <li className={styles.row} key={item.id}>
+      {rows.map(item => <li className={styles.row} data-status={item.status} key={item.id}>
         <details className={styles.item}>
-          <summary><span className={styles.label}>{item.status === "ready" ? <Check size={16}/> : <AlertCircle size={16}/>}<span><strong>{checks[item.id]?.label ?? item.label}</strong><small>{checks[item.id]?.scope ?? "当前配置检查"}</small></span></span><span className={styles.status}>{itemStatusLabel(item)}</span><span className={styles.expand}>详情</span></summary>
+          <summary><span className={styles.label}><span className={styles.statusIcon} data-status={item.status}>{item.status === "ready" ? <Check size={14}/> : <AlertCircle size={14}/>}</span><span><strong>{checks[item.id]?.label ?? item.label}</strong><small>{checks[item.id]?.scope ?? "当前配置检查"}</small></span></span><span className={styles.status} data-status={item.status}>{itemStatusLabel(item)}</span><span className={styles.expand}>详情</span></summary>
           <div className={styles.detail}>
             <dl><div><dt>影响</dt><dd>{item.impact}</dd></div><div><dt>处理</dt><dd>{item.status !== "ready" && technicalRepairs[item.id] ? technicalRepairs[item.id] : item.repair_action}</dd></div></dl>
             <details className={styles.diagnostic}><summary>原始检查详情</summary><p>{item.reason}</p><p>{item.repair_action}</p><p>检查对象：{item.label}</p><p>检查时间：<time dateTime={item.last_checked_at}>{new Date(item.last_checked_at).toLocaleString("zh-CN")}</time></p></details>

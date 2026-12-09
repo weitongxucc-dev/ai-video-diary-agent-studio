@@ -59,7 +59,7 @@ export function VideoTrackEditor({ montage, versionId, busy, selectedClipId, onS
             style={{ left: `${shot.timeline_start_seconds / montage.duration_seconds * 100}%`, width: `${(shot.timeline_end_seconds - shot.timeline_start_seconds) / montage.duration_seconds * 100}%` }}
             title={label} aria-label={`定位${label}`} aria-pressed={shot.id === selectedClipId}
             onClick={() => { if (open) setOpen({ trackId: item.id, selectedWhenOpened: shot.id, followClip: true }); onSelectClip(shot); }}>
-            <span className={ui.timelineThumbnail}>{renderThumbnail(shot)}</span><span className={ui.timelineClipLabel}>{name}{item.locked || shot.locked ? <Lock aria-hidden /> : shot.needs_confirmation ? <span className={ui.clipReviewMark} aria-hidden /> : null}</span>
+            <span className={ui.timelineThumbnail}>{renderThumbnail(shot)}</span><span className={ui.timelineClipLabel}><span>{name}</span><small>{(shot.timeline_end_seconds - shot.timeline_start_seconds).toFixed(1)}s</small>{item.locked || shot.locked ? <Lock aria-hidden /> : shot.needs_confirmation ? <span className={ui.clipReviewMark} aria-hidden /> : null}</span>
           </button>;
         })}
       </div>

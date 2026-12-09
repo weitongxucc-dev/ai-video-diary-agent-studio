@@ -2,7 +2,7 @@
 
 import { AppSelect, AppSelectOption } from "@/components/AppSelect";
 import Link from "next/link";
-import { ArrowRight, Film, RefreshCw, Search, Send, UserRound, X } from "lucide-react";
+import { ArrowRight, ChevronRight, Film, FolderOpen, Globe, Plus, RefreshCw, Search, Send, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppShell } from "@/components/AppShell";
 import { HomeCardDialog } from "@/components/HomeCardDialog";
@@ -21,6 +21,23 @@ type PublishDraft = { title: string; description: string; topics: string };
 type PublishConfirmation = PublishDraft & { taskId: string; taskName: string; versionId: string; accountRef: string };
 const emptyDraft: PublishDraft = { title: "", description: "", topics: "" };
 
+function PlatformBrandIcon({ platform }: { platform: string }) {
+  if (platform === "douyin") {
+    return <span className={`${styles.brandBadge} ${styles.brandDouyin}`} aria-hidden>
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none"><path d="M15.2 4.5c.6 1.8 1.9 3 3.6 3.3v2.5c-1.4-.1-2.6-.6-3.6-1.4v5.7a5 5 0 1 1-4.3-4.9v2.7a2.4 2.4 0 1 0 1.7 2.3V4.5h2.6Z" fill="currentColor"/></svg>
+    </span>;
+  }
+  if (platform === "wechat") {
+    return <span className={`${styles.brandBadge} ${styles.brandWechat}`} aria-hidden>
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none"><path d="M7.8 9.2c-1.7 0-3 1.3-3 2.8s1.3 2.8 3 2.8c1.5 0 2.6-.9 4.2-2.8 1.6-1.9 2.7-2.8 4.2-2.8 1.7 0 3 1.3 3 2.8s-1.3 2.8-3 2.8c-1.5 0-2.6-.9-4.2-2.8-1.6-1.9-2.7-2.8-4.2-2.8Z" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round"/></svg>
+    </span>;
+  }
+  if (platform === "xiaohongshu") {
+    return <span className={`${styles.brandBadge} ${styles.brandXhs}`} aria-hidden>红</span>;
+  }
+  return <span className={styles.brandBadge} aria-hidden><Globe size={18} /></span>;
+}
+
 function formatTime(value: string): string {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? "时间未知" : new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(date);
@@ -32,13 +49,13 @@ export function PublishingWorkspace() {
   const [query, setQuery] = useState("");
   const [selectedPlatform, setSelectedPlatform] = useState<PublishPlatform>("douyin");
   const [selectedJobId, setSelectedJobId] = useState<string|null>(null);
-  const [readAt, setReadAt] = useState<string|null>(null);
-  const [jobsReadAt, setJobsReadAt] = useState<Record<string,string>>({});
   const [jobsErrors, setJobsErrors] = useState<Record<string,string|null>>({});
   const [jobsLoading, setJobsLoading] = useState<Record<string,boolean>>({});
+  const [jobsReadAt, setJobsReadAt] = useState<Record<string, string>>({});
   const publishingRequest = useRef(0);
   const [publishingError, setPublishingError] = useState<string|null>(null);
   const [tasks, setTasks] = useState<CreationTask[]>([]);
+  const [readAt, setReadAt] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<PlatformBrowserAccount[]>([]);
   const [platforms, setPlatforms] = useState<PublishPlatformCapability[]>([]);
@@ -67,7 +84,8 @@ export function PublishingWorkspace() {
     try {
       const response = await listCreationTasks();
       if (requestId !== latestRequest.current) return;
-      setTasks(response.items); setReadAt(new Date().toISOString());
+      setTasks(response.items);
+      setReadAt(new Date().toISOString());
       setSelectedId((current) => response.items.some((task) => task.id === current) ? current : response.items[0]?.id ?? null);
     } catch (cause) {
       if (requestId !== latestRequest.current) return;
@@ -95,7 +113,7 @@ export function PublishingWorkspace() {
       const response = await listPlatformPublishJobs(taskId);
       if (requestId === latestJobsRequest.current.get(taskId)) {
         setJobsByTask((current) => ({ ...current, [taskId]: response.items }));
-        setJobsReadAt(current=>({...current,[taskId]:new Date().toISOString()}));
+        setJobsReadAt(current => ({ ...current, [taskId]: new Date().toISOString() }));
       }
     } catch (cause) {
       if (requestId === latestJobsRequest.current.get(taskId)) setJobsErrors(current=>({...current,[taskId]:cause instanceof Error ? cause.message : "无法读取发布记录。"}));
@@ -289,7 +307,6 @@ export function PublishingWorkspace() {
       latestJobsRequest.current.set(snapshot.taskId, (latestJobsRequest.current.get(snapshot.taskId) ?? 0) + 1);
       setJobsByTask((current) => ({ ...current, [snapshot.taskId]: [job, ...(current[snapshot.taskId] ?? []).filter((item) => item.id !== job.id)] }));
       setJobsErrors(current=>({...current,[snapshot.taskId]:null}));
-      setJobsReadAt(current=>({...current,[snapshot.taskId]:new Date().toISOString()}));
       setConfirmOpen(false); setConfirmation(null);
       if (operationId === operationRevision.current) { setCard(null); setView("jobs"); setNotice(`发布作业 ${job.id} 已写入任务“${snapshot.taskName}”的本机队列；实际平台结果以记录回读为准。`); }
     } catch (cause) {
@@ -320,40 +337,109 @@ export function PublishingWorkspace() {
 
   return <AppShell creationTasks={tasks}>
     <div className={styles.page}>
+      <header className={styles.pageHero}>
+        <div>
+          <div className={styles.pageHeroTitle}>发布与数据</div>
+        </div>
+        <div className={styles.heroActions}>
+          <button type="button" className={styles.iconButton} title="刷新本机记录" aria-label="刷新" disabled={loading || busy!==null} onClick={()=>void refreshAll()}><RefreshCw size={15}/></button>
+          {view==='videos' || view==='jobs' ? <button type="button" className={styles.primaryButton} onClick={()=>setCard("prepare")}>准备发布</button> : null}
+        </div>
+      </header>
       <div className={styles.toolbar}>
         <nav aria-label="发布视图" className={styles.tabs}>{([['videos','成片'],['jobs','发布记录'],['accounts','账号'],['data','外部数据']] as const).map(([id,label])=><button key={id} type="button" aria-pressed={view===id} onClick={()=>changeView(id)}>{label}</button>)}</nav>
-        <button type="button" className={styles.iconButton} title="刷新本机记录" aria-label="刷新" disabled={loading || busy!==null} onClick={()=>void refreshAll()}><RefreshCw size={16}/></button>
-        {view==='videos' || view==='jobs' ? <button type="button" className={styles.primaryButton} onClick={()=>setCard("prepare")}>准备发布</button> : null}
       </div>
       {card ? null : feedback}
       {view==='videos' ? <>
         <div className={styles.tools}><label data-input-group className={styles.search}><Search size={16}/><input aria-label="搜索成片任务名称" placeholder="搜索任务名称" value={query} onChange={event=>setQuery(event.target.value)}/>{query ? <button type="button" aria-label="清空搜索" onClick={event=>{setQuery("");const input=event.currentTarget.previousElementSibling;if(input instanceof HTMLInputElement)input.focus();}}><X size={14}/></button> : null}</label><span className={styles.muted}>{loading ? "正在读取…" : `${visibleVideos.length} 项`}</span></div>
-        {visibleVideos.length ? <ol className={styles.records} aria-label="成片列表">{visibleVideos.map(task=><li key={task.id}><button type="button" className={styles.objectRow} aria-label={`检查成片 ${task.name}`} aria-pressed={selected?.id===task.id} onClick={()=>{selectTask(task.id);setCard('prepare');}}><Film size={18}/><span className={styles.recordBody}><strong>{task.name}</strong><small>V{task.timeline_sequence} · {currentOutputReady && selected?.id===task.id ? "视频文件可用" : "待核对视频文件"}</small></span><time>{formatTime(task.updated_at)}</time><ArrowRight size={15}/></button></li>)}</ol> : error && !tasks.length ? null : <div className={styles.emptyStage}><Film size={22}/><p>{loading ? "正在读取成片" : query ? "没有匹配的成片任务" : "暂无成片"}</p><Link href="/production">查看创作任务</Link></div>}
-        {readAt && visibleVideos.length ? <p className={styles.source}>来源：当前工作区创作任务 · 读取于 {formatTime(readAt)}。视频文件在打开后核对。</p> : null}
+        {visibleVideos.length ? <ol className={styles.records} aria-label="成片列表">{visibleVideos.map(task=><li key={task.id}><button type="button" className={styles.objectRow} aria-label={`检查成片 ${task.name}`} aria-pressed={selected?.id===task.id} onClick={()=>{selectTask(task.id);setCard('prepare');}}><Film size={18}/><span className={styles.recordBody}><strong>{task.name}</strong><small>V{task.timeline_sequence}{currentOutputReady && selected?.id===task.id ? " · 视频已就绪" : ""}</small></span><time>{formatTime(task.updated_at)}</time><ArrowRight size={15}/></button></li>)}</ol> : error && !tasks.length ? null : <div className={styles.emptyStage}><Film size={22}/><p>{loading ? "正在读取成片" : query ? "没有匹配的成片任务" : "暂无成片"}</p><Link href="/production">查看创作任务</Link></div>}
+        {readAt && visibleVideos.length ? <p className={styles.source}>来源：当前工作区创作任务 · 上次读取 {formatTime(readAt)}。视频文件在打开后核对。</p> : null}
       </> : null}
       {view==='jobs' ? <>
         <div className={styles.tools}>{targetSelector}<button className={styles.secondaryButton} type="button" disabled={!selected || busy!==null} onClick={()=>void refreshJobs(selected?.id ?? null)}>刷新结果</button></div>
         {selected && jobsErrors[selected.id] ? <div role="alert" className={styles.gate}>发布记录读取失败，当前结果未确认。<details><summary>诊断信息</summary>{jobsErrors[selected.id]}</details></div> : null}
-        {jobs.length ? <ol className={styles.records} aria-label="发布记录列表">{jobs.map(job=><li key={job.id}><button className={styles.objectRow} type="button" onClick={()=>{setSelectedJobId(job.id);setCard('job');}}><Send size={18}/><span className={styles.recordBody}><strong>{statusLabels[job.status]}</strong><small>{selected?.name} · {job.events.length ? formatTime(job.events.at(-1)!.created_at) : "事件时间未知"}</small></span><ArrowRight size={15}/></button></li>)}</ol> : selected && jobsLoading[selected.id] ? <p role="status">正在读取发布记录…</p> : selected && jobsErrors[selected.id] ? null : <p className={styles.emptyStage}>{selected ? "当前任务没有已保存的发布作业。" : "选择任务查看发布记录。"}</p>}
-        {selected && jobsReadAt[selected.id] ? <p className={styles.source}>来源：本机持久发布作业 · 读取于 {formatTime(jobsReadAt[selected.id])}。排队状态不代表平台已发布。</p> : null}
+        {jobs.length ? <ol className={styles.records} aria-label="发布记录列表">{jobs.map(job=><li key={job.id}><button className={styles.objectRow} type="button" onClick={()=>{setSelectedJobId(job.id);setCard('job');}}><Send size={18}/><span className={styles.recordBody}><strong>{statusLabels[job.status]}</strong><small>{selected?.name} · {job.events.length ? formatTime(job.events.at(-1)!.created_at) : "事件时间未知"}</small></span><ArrowRight size={15}/></button></li>)}</ol> : selected && jobsLoading[selected.id] ? <p role="status">正在读取发布记录…</p> : selected && jobsErrors[selected.id] ? null : <div className={styles.emptyStage}><Send size={20}/><p>{selected ? "当前任务没有已保存的发布作业。" : "选择任务查看发布记录。"}</p></div>}
+        {selected && jobsReadAt[selected.id] ? <p className={styles.source}>来源：本机持久发布作业 · 上次读取 {formatTime(jobsReadAt[selected.id])}。排队状态只表示本机已受理。</p> : null}
       </> : null}
-      {view==='accounts' ? <>
+      {view==='accounts' ? <div className={styles.connectorPage}>
         {publishingError ? <div role="alert" className={styles.gate}>账号信息读取失败。<details><summary>诊断信息</summary>{publishingError}</details><button type="button" onClick={()=>void refreshPublishing()}>重新读取账号</button></div> : null}
-        <ol className={styles.records} aria-label="发布平台">{platforms.map(platform=>{const account=accounts.find(item=>item.platform===platform.platform);return <li key={platform.platform}><button className={styles.objectRow} type="button" onClick={()=>{invalidatePendingOperation();setSelectedPlatform(platform.platform);setCard('account');}}><UserRound size={18}/><span className={styles.recordBody}><strong>{platform.label}</strong><small>{account ? `${account.account_ref} · 上次核验 ${formatTime(account.verified_at)}` : platform.status==='candidate_unverified' ? "候选接入，未完成真实验收" : "尚未接通"}</small></span><ArrowRight size={15}/></button></li>;})}</ol>
-        {!platforms.length && !publishingError ? <p className={styles.emptyStage}>平台信息尚未读取。</p> : null}
-      </> : null}
-      {view==='data' ? <div className={styles.emptyStage}><p>外部数据尚未接入</p><span>播放、互动和平台统计均未知；暂无平台数据来源与采集时间。</span></div> : null}
+        <section className={styles.connectorGroup}>
+          <div className={styles.connectorHead}><h2>发布与表现</h2><button type="button" className={styles.secondaryButton} onClick={()=>changeView('data')}>在数据看板中查看</button></div>
+          <ol className={styles.connectorGrid} aria-label="发布平台">{platforms.map(platform => {
+            const account = accounts.find(item => item.platform === platform.platform);
+            const checked = platform.browser_connect && platform.platform === "douyin" && Boolean(account && verifiedAccountRef === account.account_ref);
+            const status = checked ? "本轮已核验"
+              : platform.status === "not_connected" ? "尚未接通"
+              : account ? "需重新核验" : "候选接入，未完成真实验收";
+            const description = account ? `${account.account_ref} · 上次核验 ${formatTime(account.verified_at)}` : platform.requirement;
+            return <li key={platform.platform}><button className={styles.connectorItem} type="button"
+              onClick={() => { invalidatePendingOperation(); setSelectedPlatform(platform.platform); setCard("account"); }}>
+              <PlatformBrandIcon platform={platform.platform} />
+              <span className={styles.connectorCopy}>
+                <span className={styles.connectorTitle}><strong>{platform.label}</strong><span className={checked ? styles.connectedPill : styles.statusPill}>{status}</span></span>
+                {description && description !== status ? <small>{description}</small> : null}
+              </span>
+              <span className={styles.connectorAction} aria-hidden>{account || !platform.browser_connect ? <ChevronRight size={16} /> : <Plus size={16} />}</span>
+            </button></li>;
+          })}</ol>
+          {!platforms.length && !publishingError ? <p className={styles.emptyStage}>平台信息尚未读取。</p> : null}
+        </section>
+        <section className={styles.connectorGroup}>
+          <div className={styles.connectorHead}><h2>你的素材与来源</h2></div>
+          <div className={styles.connectorGrid}>
+            <Link className={styles.connectorItem} href="/library?mode=manage"><span className={`${styles.brandBadge} ${styles.brandLocal}`} aria-hidden><FolderOpen size={18}/></span><span className={styles.connectorCopy}><span className={styles.connectorTitle}><strong>本地素材库</strong></span><small>从本机目录导入视频、图片和音频素材。</small></span><span className={styles.connectorAction} aria-hidden><ChevronRight size={16}/></span></Link>
+            <Link className={styles.connectorItem} href="/sources"><span className={`${styles.brandBadge} ${styles.brandSource}`} aria-hidden><Globe size={18}/></span><span className={styles.connectorCopy}><span className={styles.connectorTitle}><strong>知识与信息源</strong></span><small>接入文档、网页与外部订阅源作为创作依据。</small></span><span className={styles.connectorAction} aria-hidden><Plus size={16}/></span></Link>
+          </div>
+        </section>
+      </div> : null}
+      {view==='data' ? <div className={styles.dashboard}>
+        <div className={styles.dashboardNotice}>
+          <strong>外部数据尚未接入</strong>
+          <span>播放、互动和平台统计均未知；暂无平台数据来源与采集时间。</span>
+        </div>
+        <section className={styles.kpiSection} aria-label="核心指标">
+          <h2>核心指标</h2>
+          <div className={styles.kpiGrid}>
+            {["播放量", "粉丝数", "互动次数"].map(metric => (
+              <article key={metric} className={styles.kpiCard}>
+                <div className={styles.kpiHead}><span>{metric}</span></div>
+                <strong className={styles.kpiValue}>—</strong>
+                <div className={styles.kpiChart} aria-hidden="true">
+                  <div className={styles.kpiLines}><i/><i/><i/></div>
+                  <span className={styles.kpiEmptyPill}>还没有数据</span>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
+        <section className={styles.tableSection} aria-label="内容表现">
+          <h2>内容表现</h2>
+          <div className={styles.perfTableWrap}>
+            <table className={styles.perfTable}>
+              <thead><tr><th>作品</th><th>播放量</th><th>互动次数</th><th>互动率</th><th>点赞</th><th>评论</th><th>收藏数</th><th>转发数</th></tr></thead>
+              <tbody><tr><td colSpan={8} className={styles.perfEmpty}>尚无可核对的平台内容数据</td></tr></tbody>
+            </table>
+          </div>
+        </section>
+      </div> : null}
       {card==='prepare' ? <HomeCardDialog kind="config" title={selected ? `发布准备 · ${selected.name}` : "发布准备"} onClose={closeCard} footer={<>{selected ? <Link className={styles.secondaryButton} href={`/tasks/${encodeURIComponent(selected.id)}`}>打开任务检查</Link> : <Link href="/production">查看创作任务</Link>}{currentOutputReady && accountReady ? <button className={styles.primaryButton} type="button" disabled={busy!==null || !currentDraft.title.trim() || !douyinCapability?.browser_publish} title={!douyinCapability?.browser_publish ? "当前平台未接通发布" : undefined} onClick={()=>void openPublishConfirmation()}><Send size={14}/>{busy==='preflight' ? "正在复核…" : "检查并确认抖音发布"}</button> : null}</>}>
         {feedback}<div className={styles.publishFlow}>{targetSelector}
-          {selected ? <p className={styles.targetSummary}>发布目标：{selected.name} · {versionId ? `V${selected.timeline_sequence}` : "无当前版本"} · {currentOutputReady ? "当前视频产物可用" : "尚未核对可用视频"}</p> : <p>暂无创作任务。</p>}
+          {selected ? <div className={styles.targetSummary} data-ready={currentOutputReady || undefined}><i aria-hidden /><span>发布目标：{selected.name} · {versionId ? `V${selected.timeline_sequence}` : "无当前版本"} · {currentOutputReady ? "当前视频产物可用" : "尚未核对可用视频"}</span></div> : <p>暂无创作任务。</p>}
           {versionLoading ? <p role="status">正在核对成片文件…</p> : null}
           {versionError ? <div role="alert" className={styles.gate}>成片版本核对失败。<details><summary>诊断信息</summary>{versionError}</details><button className={styles.secondaryButton} type="button" onClick={retryVersionDetail}>重新核对</button></div> : null}
-          {currentOutputReady && videoArtifact?.url ? <video className={styles.preview} src={videoArtifact.url} controls preload="metadata" aria-label="当前成片预览"/> : null}
+          {currentOutputReady && videoArtifact?.url ? <div className={styles.previewStage}><video className={styles.preview} src={videoArtifact.url} controls preload="metadata" aria-label="当前成片预览"/></div> : null}
           {!selected?.output_ready || !versionId ? <p className={styles.gate}>这个任务还没有当前可发布成片。请打开任务继续制作。</p> : !versionLoading && !versionError && !currentOutputReady ? <p className={styles.gate}>当前版本未提供可核验的视频文件，暂不能作为发布目标；请打开任务检查成片。</p> : null}
-          <div><strong>抖音账号</strong><p>{verifiedAccountRef ? `本轮核验：${verifiedAccountRef}` : connectedDouyin ? `上次核验：${connectedDouyin.account_ref}；需读取当前账号。` : "尚无账号核验记录。"}</p></div>
-          {publishingError ? <p role="alert">平台信息读取失败，请重新读取账号视图。</p> : douyinCapability && !douyinCapability.browser_connect ? <p className={styles.gate}>抖音账号接入当前不可用，请在账号视图核对接入状态。</p> : null}
-          <button className={styles.secondaryButton} type="button" disabled={busy!==null || !platforms.some(item=>item.platform==='douyin' && item.browser_connect)} onClick={()=>void connectDouyin()}>打开专用浏览器</button>
-          <button className={styles.secondaryButton} type="button" disabled={busy!==null || !douyinCapability?.browser_connect} onClick={()=>void verifyDouyin()}>{busy==='verify' ? "正在核验…" : "重新核验当前抖音账号"}</button>
+          {currentOutputReady ? <div className={styles.accountCard}>
+            <div className={styles.accountHeader}>
+              <strong>抖音账号</strong>
+              <span>{verifiedAccountRef ? `本轮核验：${verifiedAccountRef}` : connectedDouyin ? `上次核验：${connectedDouyin.account_ref}；需读取当前账号。` : "尚无账号核验记录。"}</span>
+            </div>
+            {publishingError ? <p role="alert">平台信息读取失败，请重新读取账号视图。</p> : douyinCapability && !douyinCapability.browser_connect ? <p className={styles.gate}>抖音账号接入当前不可用，请在账号视图核对接入状态。</p> : null}
+            <div className={styles.accountActions}>
+              <button className={styles.secondaryButton} type="button" disabled={busy!==null || !platforms.some(item=>item.platform==='douyin' && item.browser_connect)} onClick={()=>void connectDouyin()}>打开专用浏览器</button>
+              <button className={styles.secondaryButton} type="button" disabled={busy!==null || !douyinCapability?.browser_connect} onClick={()=>void verifyDouyin()}>{busy==='verify' ? "正在核验…" : "重新核验当前抖音账号"}</button>
+            </div>
+          </div> : null}
           {currentOutputReady && accountReady ? <>
             {!douyinCapability?.browser_publish ? <p className={styles.gate}>当前平台未接通发布。</p> : null}<p className={styles.draftNote}>草稿仅保存在本轮页面内，并绑定 {selected?.name} · V{selected?.timeline_sequence}；切换目标保留各自草稿，刷新页面不会恢复。</p>
             <label className={styles.field}>发布标题<input aria-label="发布标题" value={currentDraft.title} maxLength={30} onChange={event=>updateDraft('title',event.target.value)}/></label>

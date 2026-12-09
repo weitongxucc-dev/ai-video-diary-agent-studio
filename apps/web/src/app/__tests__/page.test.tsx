@@ -147,7 +147,7 @@ describe("HomePage workspace overview", () => {
     const assistant = await screen.findByRole("region", { name: "曜核哈力斯" });
     const input = within(assistant).getByRole("textbox", { name: "制作要求" });
     await waitFor(() => expect(input).toBeEnabled());
-    expect(input).toHaveAttribute("placeholder", "想做什么，或想怎么改？");
+    expect(input).toHaveAttribute("placeholder", "描述你想做的视频，或输入 @ 引用素材…");
 
     // 概览读服务端聚合：七项都是真实数值，不是占位横线。
     fireEvent.click(await screen.findByRole("button", { name: "查看内容统计范围" }));
@@ -173,6 +173,23 @@ describe("HomePage workspace overview", () => {
     fireEvent.click(within(queue).getByRole("button", { name: /waiting_for_user 任务/ }));
     const detail = await screen.findByRole("dialog", { name: /waiting_for_user 任务/ });
     expect(within(detail).getByRole("link")).toHaveAttribute("href", "/tasks/task-waiting_for_user");
+  });
+
+  it("links the empty workspace examples to distinct new-video starters without a duplicate title", async () => {
+    apiMocks.getHomeDashboard.mockResolvedValue({
+      ...home,
+      counts: home.counts.map(item => ({ ...item, value: 0 })),
+      entries: { ...home.entries, queue: [], todos: [], works: [] },
+    });
+    render(await HomePage({}));
+
+    const main = screen.getByRole("main");
+    const start = await within(main).findByRole("region", { name: "开始创作" });
+    expect(within(main).queryByText(/^首页$|^工作空间总览$/)).not.toBeInTheDocument();
+    expect(within(start).getByRole("link", { name: "说说视频目标" })).toHaveAttribute("href", "/production?new=1");
+    expect(within(start).getByRole("link", { name: /活动现场回顾/ })).toHaveAttribute("href", "/production?new=1&starter=event-recap");
+    expect(within(start).getByRole("link", { name: /产品功能演示/ })).toHaveAttribute("href", "/production?new=1&starter=product-demo");
+    expect(within(start).getByRole("link", { name: "去素材库导入" })).toHaveAttribute("href", "/library?mode=manage");
   });
 
   it("redirects the legacy new-video URL to the draft entry", async () => {
