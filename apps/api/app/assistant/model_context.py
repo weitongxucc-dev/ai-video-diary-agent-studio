@@ -56,9 +56,10 @@ def final_output_continuation(context, task_id, task_version):
         return (execution.get("video_ready") is True
                 and output.get("job_id") == event.get("job_id")
                 and (output.get("result_version") or {}).get("timeline_version_id") == current_version)
-    checkpoint = context.get("completed_output_checkpoint") or {}
+    checkpoint = (context.get("completed_output_checkpoint")
+                  or (context.get("current_facts") or {}).get("partial_output_observation") or {})
     return (event.get("phase") == "observation" and event.get("result_kind") == "observation"
-            and checkpoint.get("status") == "completed"
+            and checkpoint.get("status") in {"completed", "incomplete"}
             and checkpoint.get("observation_job_id") == event.get("job_id")
             and checkpoint.get("timeline_version_id") == current_version)
 
@@ -165,8 +166,13 @@ def task_message(facts, message, continuation_context, input_binding=None, *, fi
             "提案尚未采用时停止动作；已核验直接保存后从其result_version继续。观察完成、计划关联或模型回复不能代替保存或实际产物检查。\n")
         if final_output:
             observation = continuation_context.get("completed_output_checkpoint") or {}
-            status = ("此轮已有宿主核验的同版实际观察回执。" if observation.get("status") == "completed" else
-                      "当前仅核验了成片交付，尚无本目标同版的实际观察完成回执。")
+            partial = (continuation_context.get("current_facts") or {}).get("partial_output_observation")
+            if observation.get("status") == "completed":
+                status = "此轮已有宿主核验的同版实际观察回执。"
+            elif partial:
+                status = "已核验同版抽查，交付时长仍有差额或待核范围。"
+            else:
+                status = "当前仅核验了成片交付，尚无本目标同版的实际观察完成回执。"
             prefix = f"已生成并保留当前成片。{status}请继续原委托中尚未完成的动作。\n"
         model_message = prefix + "本轮输入（JSON）：\n" + json.dumps({"task_binding": binding, "trusted_input_identity": identity,
             "original_authorization_context": message, "trusted_continuation_checkpoint": continuation_context}, ensure_ascii=False)

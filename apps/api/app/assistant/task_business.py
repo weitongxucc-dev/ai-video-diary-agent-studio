@@ -78,6 +78,28 @@ def record_narration_semantic_review(production, task, origin, payload, *, write
     return {'semantic_review_ref':event.id,**event.payload}
 
 
+def _partial_output_review_message(observation):
+    duration = observation['delivery_duration']
+    actual = duration['actual_duration_seconds']
+    agreed_range = duration['agreed_range_seconds']
+    status = duration['status']
+    reply = '已抽查当前成片的实际画面。'
+    if status in {'short', 'long'}:
+        boundary = ((agreed_range[0] if status == 'short' else agreed_range[1])
+                    if agreed_range else duration['target_duration_seconds'])
+        target = (f'{agreed_range[0]:g}–{agreed_range[1]:g} 秒的目标范围' if agreed_range
+                  else f'{boundary:g} 秒的目标时长')
+        direction = '短' if status == 'short' else '长'
+        reply += f'实测 {actual:.3f} 秒，比{target}{direction} {abs(actual - boundary):.3f} 秒。'
+    else:
+        reply += '当前回执无法核验成片时长是否符合原要求。'
+    names = {'visual_semantics': '画面语义', 'speech_and_listening': '语音与听感', 'ocr': '文字识别'}
+    unavailable = [names[item['scope']] for item in observation['unavailable'] if item['scope'] in names]
+    if unavailable:
+        reply += f'本次尚未核验{"、".join(unavailable)}。'
+    return reply
+
+
 class TaskBusiness:
     """Finite operations on one persisted goal, with the same check at owner commit."""
     def __init__(self, production, conversations, authorizations, *, runtime, execution,
@@ -522,10 +544,13 @@ class TaskBusiness:
         if output_review:
             current_version = task.current_timeline_version_id
             checkpoint = goal.get('completed_output_checkpoint') or {}
+            partial = claim.get('partial_output_observation') or {}
             if current_version != (original_goal.get('target_snapshot') or {}).get('timeline_version_id'):
                 reply = '作品版本已更新，请查看当前版本的制作和检查回执。'
             elif checkpoint.get('status') == 'completed' and checkpoint.get('timeline_version_id') == current_version:
                 reply = '成片已生成，实际画面抽查已完成。请在作品中查看采样结果和未检查的范围。'
+            elif partial.get('timeline_version_id') == current_version:
+                reply = _partial_output_review_message(partial)
             elif any(event.payload['arguments'].get('payload', {}).get('target') == {'kind': 'final'}
                      and event.payload.get('result_kind') == 'observation' for event in jobs):
                 reply = '成片已生成，检查请求已受理。请在作品中查看该次检查的实际结果。'

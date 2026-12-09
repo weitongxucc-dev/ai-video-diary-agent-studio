@@ -422,6 +422,8 @@ class TaskAssistantTurnUseCase:
                 on_event({'type': 'text_end'})
                 runtime_receipt = preview if isinstance(preview, dict) and preview.get('kind') == 'runtime_receipt' else None
                 claim['output_review'] = output_review
+                if output_review:
+                    claim['partial_output_observation'] = fresh['facts'].get('partial_output_observation')
                 yield from self.finish_goal(business, claim, reply, None if runtime_receipt else preview, runtime_receipt)
             except AssistantUnavailable as exc:
                 failure_message = safe_text(str(exc))
