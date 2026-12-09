@@ -1051,14 +1051,18 @@ def test_current_output_continuation_keeps_verified_receipts_in_one_model_messag
     raw = "实际导出并检查成片开头、中间和结尾。"
     scope = {"timeline_version_id": "delivery", "timeline_sequence": 2}
     job = {"job_id": "render", "result_version": scope}
+    targets = [{"target": {"kind": "final"}, "artifact_id": "mp4", "sha256": "verified"}]
+    observations = {"timeline_version_id": "delivery", "timeline_sequence": 2, "observations": [], "targets": targets}
     execution = {"business_event": {"phase": "execution", "status": "succeeded", "task_id": "task", "job_id": "render"},
-                 "current_facts": {"execution_status": {"video_ready": True, "output_version": job},
-                    "observations": {"timeline_version_id": "delivery", "observations": [],
-                        "targets": [{"target": {"kind": "final"}, "artifact_id": "mp4", "sha256": "verified"}]}}}
+                 "current_facts": {"execution_status": {"video_ready": True, "output_version": job,
+                                        "job": {"id": "render", "status": "succeeded", "output_urls": ["wide-job-details"]},
+                                        "stages": ["wide-execution-stages"], "cover_status": "unavailable"},
+                    "observations": {**observations, "quality_history": ["wide-quality-history"]}}}
     observation = {"business_event": {"phase": "observation", "status": "succeeded", "task_id": "task",
                                       "job_id": "check", "result_kind": "observation"},
                    "completed_output_checkpoint": {"status": "completed", "observation_job_id": "check",
-                                                    "job_id": "render", "timeline_version_id": "delivery", "sha256": "verified"}}
+                                                    "job_id": "render", "timeline_version_id": "delivery", "sha256": "verified"},
+                   "current_facts": {"observations": {**observations, "observations": [{"samples": [1, 2, 3]}]}}}
     stale_execution = {**execution, "current_facts": {"execution_status": {"video_ready": True, "output_version": {
         **job, "result_version": {"timeline_version_id": "another-delivery", "timeline_sequence": 3}}}}}
 
@@ -1071,7 +1075,14 @@ def test_current_output_continuation_keeps_verified_receipts_in_one_model_messag
         message = json.loads(payload["message"].split("本轮输入（JSON）：\n", 1)[1])
         assert message["original_authorization_context"] == raw
         assert message["task_binding"]["current_timeline_version_id"] == "delivery"
-        assert message["trusted_continuation_checkpoint"] == context
+        checkpoint = message["trusted_continuation_checkpoint"]
+        if context is execution:
+            current = checkpoint["current_facts"]
+            assert current["execution_status"] == {"video_ready": True, "output_version": job,
+                "job": {"id": "render", "status": "succeeded"}, "cover_status": "unavailable"}
+            assert current["observations"] == observations
+        else:
+            assert checkpoint == context
         assert "observe_task_output" in payload["tools"]
         expected_policy = {"kind": "final_output_review", "maxTurns": 1, "output": {"task_id": "task",
             "timeline_version_id": "delivery", "timeline_sequence": 2, "artifact_id": "mp4", "sha256": "verified",
@@ -1082,6 +1093,8 @@ def test_current_output_continuation_keeps_verified_receipts_in_one_model_messag
         else:
             assert payload["taskContext"] is None
             assert "宿主核验的接续上下文（JSON）" not in payload["systemPrompt"]
+            assert "preview_typed_edit" not in payload["systemPrompt"]
+            assert 'target={"kind":"final"}' in payload["systemPrompt"]
     assert len({payload["sessionId"] for payload in captured}) == 3
 
 

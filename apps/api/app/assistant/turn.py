@@ -20,7 +20,7 @@ from app.assistant.runtime_context import prepare_runtime
 from app.assistant.runtime_checks import runtime_bundle
 from app.assistant.model_context import (
     REFERENCED_SHOT_PROMPT, bind_task_capabilities, capability_envelope, creation_goal_context,
-    enrich_prompt, final_output_continuation, memory_message, task_message, task_stage_guidance,
+    enrich_prompt, final_output_continuation, memory_message, output_continuation_context, task_message, task_stage_guidance,
 )
 from app.assistant.section_revision_evidence import has_referenced_shot
 
@@ -208,7 +208,8 @@ def run_turn(
                 task_context = ({key: facts[key] for key in ("task_id", "name", "current_timeline_version_id",
                                 "timeline_sequence", "selected_refs", "selected_stage") if key in facts}
                                 if referenced_shot else facts)
-            model_message = task_message(facts, message, continuation_context, source_binding)
+            model_context = output_continuation_context(continuation_context) if final_output else continuation_context
+            model_message = task_message(facts, message, model_context, source_binding)
         model_message = memory_message(model_message, memory_facts)
         if creation_request is not None:
             context = creation_goal_context(creation_request)
