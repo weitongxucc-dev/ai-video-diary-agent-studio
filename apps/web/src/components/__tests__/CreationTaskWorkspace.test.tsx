@@ -5282,16 +5282,24 @@ describe("CreationTaskWorkspace", () => {
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={workspace(baseTask)} />);
     fireEvent.click(getWorkspaceViewControl("资料准备：已完成"));
 
-    const error = await screen.findByRole("alert");
+    const heading = await screen.findByRole("heading", { name: "本次任务素材" });
+    const materials = within(heading.closest("section")!);
+    const error = await materials.findByRole("alert");
     expect(error).toHaveTextContent(`素材列表读取失败。${serviceMessage}`);
     expect(error).not.toHaveTextContent(/detail|[{}]/);
-    expect(screen.getByText(/方案已记录 1 个检索候选/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "重试读取素材" }));
+    expect(materials.getByText(/方案已记录 1 个检索候选/)).toBeInTheDocument();
+    expect(screen.getByRole("alert", { name: "配音失败" })).toBeVisible();
+
+    fireEvent.click(materials.getByRole("button", { name: "重试读取素材" }));
     await waitFor(() => expect(mocks.getProductionMaterials).toHaveBeenLastCalledWith({ limit: 100, offset: 0 }));
-    fireEvent.click(await screen.findByRole("button", { name: /读取更多素材/ }));
-    expect(await screen.findByText("外景口播.mp4")).toBeInTheDocument();
+    const loadMore = await materials.findByRole("button", { name: /读取更多素材/ });
+    expect(materials.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("alert", { name: "配音失败" })).toBeVisible();
+
+    fireEvent.click(loadMore);
+    expect(await materials.findByText("外景口播.mp4")).toBeInTheDocument();
     expect(mocks.getProductionMaterials).toHaveBeenNthCalledWith(3, { limit: 100, offset: 100 });
-    expect(screen.getByText(/方案已记录 1 个检索候选/)).toBeInTheDocument();
+    expect(materials.getByText(/方案已记录 1 个检索候选/)).toBeInTheDocument();
   });
 
   it("shows an honest publish placeholder and does not claim the video is published", async () => {
