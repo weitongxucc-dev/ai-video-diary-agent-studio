@@ -921,6 +921,9 @@ class TaskBusiness:
             except RuntimeUnavailable as exc:
                 raise TaskBusinessRejected(str(exc),kind='unavailable') from exc
         if operation=='read_task_observations':
+            if 'font_query' in args:
+                from app.font_coverage import FontQuery, read_font_query
+                return read_font_query(task.id, FontQuery.model_validate(args['font_query']))
             return self.observation_facts(task,actor)
         if operation=='observe_task_output':
             return self.observe_output(task, actor, args['payload'],

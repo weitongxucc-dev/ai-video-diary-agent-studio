@@ -79,6 +79,9 @@ def _safe_tool_result_summary(tool_name: str, result: object, failed: bool) -> s
                 return "本机渲染尚未完成资源标定，未开始制作；诊断项：" + "、".join(missing)
         details = result.get("details") if isinstance(result, dict) else None
         failure = _safe_business_failure(details.get("failure")) if isinstance(details, dict) else {}
+        if (tool_name == "read_task_observations" and isinstance(details, dict)
+                and details.get("font_query") in ("installed", "coverage")):
+            return failure.get("reason") or "本次字体查询未完成。"
         if tool_name in SOURCE_TASK_CREATE_TOOLS:
             return source_task_failure_message(failure)
         if failure.get("reason"):
@@ -90,6 +93,16 @@ def _safe_tool_result_summary(tool_name: str, result: object, failed: bool) -> s
         media_job = details.get("media_job") or {}
         return media_processing_state_message(media_job)
     if tool_name == "read_task_observations":
+        if details.get("font_query") == "installed":
+            return f"已读取本机字体目录，共 {details['total_count']} 个匹配。"
+        if details.get("font_query") == "coverage":
+            coverage = details.get("font_coverage") or {}
+            return {
+                "covered": "指定字面覆盖了本次检查的字符。",
+                "missing_glyphs": "指定字面缺少本次检查的部分字符。",
+                "variation_unverified": "本次文字包含尚不能确认的字形变体。",
+                "font_unavailable": "本机找不到可用于排版的指定字体。",
+            }.get(coverage.get("status"), "指定字面的字符覆盖尚不可核实。")
         return "已读取当前结果检查与历史检查；可用能力、当前性和缺少的证据分别保留。"
     if tool_name == "read_material_library_status":
         return f"已逐页读取可见素材库，共 {details.get('total_count', 0)} 条素材；转写和OCR需另看分项状态。"

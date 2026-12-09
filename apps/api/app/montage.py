@@ -13,7 +13,6 @@ from collections.abc import Callable
 from dataclasses import replace, asdict, dataclass, field
 from datetime import datetime
 from decimal import Decimal, ROUND_CEILING
-from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -42,6 +41,7 @@ from app.canvas import AspectRatio, canvas_size
 from app.visual_effects import clip_video_filters
 from app.transitions import dissolve_frames, join_picture_filters
 from app.graphic_overlays import validate_overlays, write_graphic_overlay
+from app.font_coverage import resolve_subtitle_font as _resolve_subtitle_font
 from app.media.picture_layers import picture_window_layer_arguments
 from app.media.video_track_picture import (PictureSpan, black_picture_input, extend_visible_dissolve_sources,
     picture_frame, track_picture_spans, trim_picture_frames, visible_transition_frames)
@@ -1864,44 +1864,6 @@ def _subtitle_font_and_lines(
         size -= 1
         font = _subtitle_font(size, family=family) if size else font
     raise OSError("字幕无法放入画面安全区；请缩短字幕后重试")
-
-
-@lru_cache(maxsize=32)
-def _resolve_subtitle_font(family: str) -> tuple[str, int]:
-    # Resolve the actual family, including TTC faces; never substitute a different
-    # installed font for a family the user explicitly confirmed.
-    roots = (
-        Path("/System/Library/Fonts"), Path("/Library/Fonts"),
-        Path.home() / "Library/Fonts", Path("/usr/share/fonts"),
-        Path("/usr/local/share/fonts"), Path.home() / ".local/share/fonts",
-        Path("C:/Windows/Fonts"),
-    )
-    candidates = sorted({
-        path for root in roots if root.is_dir() for path in root.rglob("*")
-        if path.suffix.lower() in {".ttf", ".ttc", ".otf"}
-    })
-    candidates.extend(sorted(Path("/System/Library/AssetsV2").glob(
-        "com_apple_MobileAsset_Font*/*.asset/AssetData/*.[to]t[fc]"
-    )))
-    matched: tuple[str, int] | None = None
-    for path in candidates:
-        index = 0
-        while True:
-            try:
-                font = ImageFont.truetype(str(path), size=40, index=index)
-            except OSError:
-                break  # End of a collection or a font Pillow cannot load.
-            actual_family, face = font.getname()
-            if actual_family.casefold() == family.casefold():
-                matched = (str(path), index)
-                if face.casefold() in {"regular", "normal", "book"}:
-                    return matched
-            if path.suffix.lower() != ".ttc":
-                break
-            index += 1
-    if matched is not None:
-        return matched
-    raise OSError(f"字幕字体“{family}”未安装或无法读取；请安装该字体或选择已安装字体后重试")
 
 
 def _subtitle_font(
