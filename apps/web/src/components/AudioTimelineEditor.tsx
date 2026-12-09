@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { useActiveEditorDock } from "./workbench/EditorDock";
 import { IconButton } from "./ui/icon-button";
 import { WorkspaceAudio } from "./workbench/WorkspaceMedia";
-import { useWorkspaceViewState } from "./workbench/context";
+import { useWorkspacePage, useWorkspaceViewState } from "./workbench/context";
 
 import { AppSelect, AppSelectOption } from "@/components/AppSelect";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
@@ -12,7 +12,7 @@ import { apiUrl, importCreationTaskAudio, listenCreationTaskAudio, getCreationTa
 import type { AudioEditInput, AudioTimeline, TimelineAudioClip, TimelineAudioTrack, TaskMediaJob } from "@/lib/types";
 import ui from "./VideoEditor.module.css";
 import { HomeCardDialog } from "./HomeCardDialog";
-import { AudioLines, CircleAlert, Headphones } from "lucide-react";
+import { AudioLines, CircleAlert, Headphones, VolumeX } from "lucide-react";
 
 type MeterConnection = {
   context: AudioContext;
@@ -63,28 +63,47 @@ export function AudioLevelMeter({ audio }: { audio: HTMLAudioElement | null }) {
       setUnavailable(true);
       return;
     }
-    let frame = 0;
+    const { context, analyser, samples } = connection;
+    let frame: number | null = null;
+    const stop = () => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      frame = null;
+      setLevel(0);
+    };
     const update = () => {
-      if (!audio.paused && !audio.ended) {
-        connection!.analyser.getByteTimeDomainData(connection!.samples);
-        let sum = 0;
-        for (const sample of connection!.samples) {
-          const centered = (sample - 128) / 128;
-          sum += centered * centered;
-        }
-        const rms = Math.sqrt(sum / connection!.samples.length);
-        setLevel(Math.min(1, rms * 3));
-      } else {
-        setLevel(0);
+      if (audio.paused || audio.ended) {
+        stop();
+        return;
       }
+      analyser.getByteTimeDomainData(samples);
+      let sum = 0;
+      for (const sample of samples) {
+        const centered = (sample - 128) / 128;
+        sum += centered * centered;
+      }
+      const rms = Math.sqrt(sum / samples.length);
+      setLevel(Math.min(1, rms * 3));
       frame = requestAnimationFrame(update);
     };
-    const resume = () => { void connection!.context.resume(); };
+    const resume = () => {
+      void context.resume().catch(() => setUnavailable(true));
+    };
+    const play = () => {
+      if (frame === null) frame = requestAnimationFrame(update);
+    };
+    const stopEvents = ["pause", "ended", "waiting", "emptied"];
     audio.addEventListener("play", resume);
-    frame = requestAnimationFrame(update);
+    audio.addEventListener("playing", play);
+    for (const event of stopEvents) audio.addEventListener(event, stop);
+    if (!audio.paused && !audio.ended) {
+      resume();
+      if (audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) play();
+    }
     return () => {
       audio.removeEventListener("play", resume);
-      cancelAnimationFrame(frame);
+      audio.removeEventListener("playing", play);
+      for (const event of stopEvents) audio.removeEventListener(event, stop);
+      stop();
     };
   }, [audio]);
 
@@ -192,13 +211,14 @@ export function AudioTimelineTracks({ taskId, versionId, audioTimeline: graph, d
   onPreview: (input: AudioEditInput) => void; busy: boolean; onListenPosition?: (time: number) => void; sharedTimeScale?: boolean; subtitleTrack?: ReactNode;
 }) {
   const toolsHost = useActiveEditorDock("timelineTools");
+  const workspaceActive = useWorkspacePage()?.active ?? true;
   const [toolsOpen, setToolsOpen] = useState(false);
   const toolsAnchor = useRef<HTMLButtonElement>(null);
   const [waveformTools, setWaveformTools] = useState<HTMLDivElement | null>(null);
   const [zoom, setZoom] = useWorkspaceViewState("audio.zoom", 1);
   const [role, setRole] = useWorkspaceViewState("audio.role", graph.tracks.find(track => track.role === "music")?.id ?? graph.tracks[0]?.id ?? "");
   const importTrackId = graph.tracks.some(track => track.id === role) ? role : "";
-  const [solo, setSolo] = useWorkspaceViewState<string[]>("audio.solo", []);
+  const [solo, setSolo] = useState<string[]>([]);
   const [start, setStart] = useWorkspaceViewState("audio.start", 0);
   const [end, setEnd] = useWorkspaceViewState("audio.end", Math.min(10,duration));
   const [audio, setAudio] = useState<{url:string;start:number;end:number;soloKey:string;context:string} | null>(null);
@@ -206,20 +226,42 @@ export function AudioTimelineTracks({ taskId, versionId, audioTimeline: graph, d
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const file = useRef<HTMLInputElement>(null);
-  const listenContext = JSON.stringify([taskId, versionId, selectedId, start, end, solo]);
+  const listenContext = JSON.stringify([taskId, versionId, selectedId, start, end]);
   const currentListenContext = useRef({ value: listenContext, revision: 0 });
   if (currentListenContext.current.value !== listenContext) currentListenContext.current = { value: listenContext, revision: currentListenContext.current.revision + 1 };
-  const listenController = useRef<AbortController | null>(null);
+  const pending = useRef<{ controller: AbortController; kind: "import" | "listen" } | null>(null);
   const audioRef = useCallback((node: HTMLAudioElement | null) => setMeterAudio(node), []);
   const [job, setJob] = useState<{ context: string; value: TaskMediaJob } | null>(null);
+  const resetListen = useCallback(() => {
+    setAudio(null);
+    if (pending.current?.kind === "listen") {
+      pending.current.controller.abort();
+      pending.current = null;
+      setWorking(false);
+      setJob(null);
+      setError(null);
+    }
+  }, []);
+  const closeTools = useCallback(() => {
+    setToolsOpen(false);
+    setSolo([]);
+    resetListen();
+  }, [resetListen]);
+  useEffect(() => {
+    if (!workspaceActive) closeTools();
+  }, [workspaceActive, closeTools]);
+  useEffect(() => {
+    closeTools();
+  }, [taskId, closeTools]);
   useEffect(() => {
     setWorking(false);
-    return () => listenController.current?.abort();
+    return () => pending.current?.controller.abort();
   }, [listenContext]);
   async function importAudio(selected: File) {
     const context = currentListenContext.current;
     const controller = new AbortController();
-    listenController.current?.abort(); listenController.current = controller;
+    pending.current?.controller.abort();
+    pending.current = { controller, kind: "import" };
     setWorking(true); setError(null); setJob(null);
     try {
       const response = await importCreationTaskAudio(taskId, selected);
@@ -232,12 +274,13 @@ export function AudioTimelineTracks({ taskId, versionId, audioTimeline: graph, d
         values: { source_ref: source.source_ref, name: source.name, source_start_ms: 0,
           source_end_ms: Math.min(source.duration_ms, Math.round(duration*1000)), timeline_start_ms: 0 } });
     } catch (cause) { if (!controller.signal.aborted && currentListenContext.current === context && !(cause instanceof TaskMediaJobError && ["cancelled", "stale"].includes(cause.job.status))) setError(cause instanceof Error ? cause.message : "音频导入失败"); }
-    finally { if (listenController.current === controller && !controller.signal.aborted) setWorking(false); }
+    finally { if (pending.current?.controller === controller && !controller.signal.aborted) setWorking(false); }
   }
   async function listen() {
     const context = currentListenContext.current;
     const controller = new AbortController();
-    listenController.current?.abort(); listenController.current = controller;
+    pending.current?.controller.abort();
+    pending.current = { controller, kind: "listen" };
     setWorking(true); setError(null); setAudio(null); setJob(null);
     try {
       const response = await listenCreationTaskAudio(taskId, { base_version_id: versionId,
@@ -249,7 +292,7 @@ export function AudioTimelineTracks({ taskId, versionId, audioTimeline: graph, d
       if (!controller.signal.aborted && currentListenContext.current === context) setAudio({url:result.audio_url,start,end,soloKey:solo.join(","),context:listenContext});
     } catch (cause) {
       if (!controller.signal.aborted && currentListenContext.current === context && !(cause instanceof TaskMediaJobError && ["cancelled", "stale"].includes(cause.job.status))) setError(cause instanceof Error ? cause.message : "试听失败");
-    } finally { if (listenController.current === controller && !controller.signal.aborted) setWorking(false); }
+    } finally { if (pending.current?.controller === controller && !controller.signal.aborted) setWorking(false); }
   }
   async function cancelListen() {
     if (!job || job.context !== listenContext) return;
@@ -258,11 +301,11 @@ export function AudioTimelineTracks({ taskId, versionId, audioTimeline: graph, d
       const result = await cancelCreationTaskMediaJob(taskId, job.value.job_id);
       if (currentListenContext.current !== context) return;
       setJob({ context: listenContext, value: result });
-      if (result.status === "cancelled") { listenController.current?.abort(); setWorking(false); }
+      if (result.status === "cancelled") { pending.current?.controller.abort(); setWorking(false); }
     } catch (cause) { if (currentListenContext.current === context) setError(cause instanceof Error ? cause.message : "试听取消未完成"); }
   }
   const audioToolAccess = <div className={ui.audioToolAccess} ref={setWaveformTools}>
-    <IconButton ref={toolsAnchor} label="音频工具" type="button" aria-expanded={toolsOpen} aria-haspopup="dialog" onClick={() => setToolsOpen(value => !value)}><AudioLines size={14}/></IconButton>
+    <IconButton ref={toolsAnchor} label="音频工具" type="button" aria-expanded={toolsOpen} aria-haspopup="dialog" onClick={() => { if (toolsOpen) closeTools(); else setToolsOpen(true); }}><AudioLines size={14}/></IconButton>
     {working ? <span role="status">处理中…</span> : error ? <span>音频处理未完成</span> : null}
   </div>;
   const importControls = (
@@ -282,14 +325,21 @@ export function AudioTimelineTracks({ taskId, versionId, audioTimeline: graph, d
   );
   return <section className={ui.audioTimeline} aria-label="多轨音频">
     <div data-workspace-scroll="audio-tracks" className={sharedTimeScale ? undefined : ui.audioScroll}><div style={{ width: `${(sharedTimeScale ? 1 : zoom)*100}%` }}>{graph.tracks.filter(track => track.clips.length).map(track => <div className={ui.audioTrack} key={track.id}>
-      <div className={ui.audioTrackLabel}><button type="button" aria-pressed={selectedId === track.id} onClick={() => onSelect(track.id)}>{track.name}{track.muted ? " · 静音" : ""}</button>
-        <IconButton label={`独听${track.name}`} aria-pressed={solo.includes(track.id)} className={ui.audioSoloButton} onClick={() => { setSolo(solo.includes(track.id) ? solo.filter(id => id !== track.id) : [...solo,track.id]); setAudio(null); }}><Headphones size={12}/></IconButton></div>
+      <div className={ui.audioTrackLabel}><button type="button" aria-pressed={selectedId === track.id} onClick={() => onSelect(track.id)}>{track.name}</button>
+        <IconButton label={`独听${track.name}`} description={`独听${track.name}，只影响试听`} aria-pressed={solo.includes(track.id)} className={ui.audioTrackToggle} onClick={() => {
+          resetListen();
+          setSolo(ids => ids.includes(track.id) ? ids.filter(id => id !== track.id) : [...ids, track.id]);
+        }}><Headphones size={12}/></IconButton>
+        <IconButton label={`静音${track.name}`} description={`静音${track.name}，影响试听和成片`} aria-pressed={track.muted}
+          className={ui.audioTrackToggle} disabled={busy || working || track.locked}
+          onClick={() => onPreview({ base_version_id: versionId, action: "track", target_id: track.id, values: { muted: !track.muted } })}><VolumeX size={12}/></IconButton>
+      </div>
       <div className={ui.audioLane}>{track.clips.map(clip => <AudioTimelineClip key={`${clip.id}:${clip.source_ref}`} taskId={taskId} versionId={versionId} clip={clip} duration={duration} selected={selectedId === clip.id} muted={track.muted} waveformTools={waveformTools}
         onSelect={time => { onSelect(clip.id,time); setStart(clip.timeline_start_ms/1000); setEnd(Math.min(duration,(clip.timeline_start_ms+audioClipDurationMs(clip))/1000)); setAudio(null); }}/>) }<span className={ui.audioPlayhead} style={{left:`${playhead/duration*100}%`}} aria-hidden /></div>
     </div>)}</div></div>
     {subtitleTrack}
     {toolsHost && sharedTimeScale ? createPortal(audioToolAccess, toolsHost) : audioToolAccess}
-    {toolsOpen ? <HomeCardDialog kind="selection" title="音频工具" anchor={toolsAnchor} onClose={() => setToolsOpen(false)}><div className={ui.audioToolPanel}>
+    {toolsOpen && workspaceActive ? <HomeCardDialog kind="selection" title="音频工具" anchor={toolsAnchor} onClose={closeTools}><div className={ui.audioToolPanel}>
     <div className={ui.audioControls} role="group" aria-label="音频导入与试听">
       {importControls}
       {listenControls}

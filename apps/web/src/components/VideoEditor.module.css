@@ -179,7 +179,7 @@
 .tracks .track > span svg { width:var(--space-3); height:var(--space-3); flex:none; }
 .tracks .audioTrackLabel { padding-inline-start:var(--space-1); gap:0; }
 .tracks .audioTrackLabel button { min-height:var(--space-5); }
-.tracks .audioTrackLabel > button:first-child {
+.audioTrackLabel > button:first-child {
   flex:1;
   min-width:0;
   overflow:hidden;
@@ -187,7 +187,7 @@
   text-overflow:ellipsis;
   white-space:nowrap;
 }
-.tracks .audioTrackLabel .audioSoloButton { width:var(--space-5); min-width:var(--space-5); }
+.tracks .audioTrackLabel .audioTrackToggle { width:var(--space-5); min-width:var(--space-5); }
 .ruler > .timeRuler {
   position: relative;
   display: block;
@@ -359,7 +359,7 @@
 .audioToolbar [data-app-select-trigger], .audioToolbar input[type=number] { min-height: 30px; padding: 3px 6px; border: 1px solid var(--border-2); border-radius: 5px; background: var(--surface-1); color: var(--text-1); font: inherit; }
 .audioScroll { overflow-x: auto; max-height: 230px; overflow-y: auto; }
 .audioTrack { display: grid; grid-template-columns: var(--timeline-label-width,64px) minmax(0,1fr); gap: var(--timeline-column-gap,8px); min-height: 48px; margin-bottom: 4px; }
-.audioTrackLabel { display: flex; align-items: center; gap: 4px; position: static; z-index: 1; background: var(--surface-1); }
+.audioTrackLabel { display: flex; align-items: center; position: static; z-index: 1; background: var(--surface-1); }
 .audioScroll .audioTrackLabel { position: sticky; left: 0; }
 .audioTrackLabel button { padding: 3px; border: 0; color: var(--text-2); background: transparent; font-size: 12px; cursor: pointer; }
 .audioTrackLabel button[aria-pressed=true] { color: var(--accent); background: var(--accent-muted); }
@@ -453,7 +453,7 @@
 .track > .narrationLane { display:block; position:relative; height:26px; }
 .narrationLane > .waveformClip { position:absolute; top:0; }
 
-.audioTrackLabel .audioSoloButton { width:22px; height:22px; padding:2px; }
+.audioTrackLabel .audioTrackToggle { flex:none; width:22px; min-width:22px; height:22px; padding:2px; }
 .spinning { animation:editor-spin 1s linear infinite; }
 @keyframes editor-spin { to { transform:rotate(360deg); } }
 @media (prefers-reduced-motion:reduce) { .spinning { animation:none; } }
