@@ -68,18 +68,18 @@ def build_automation_router(runtime_for, *, actor_for):
     @router.get("/{automation_id}/runs")
     def runs(automation_id:str,request:Request):
         runtime,actor=context(request)
-        items=invoke(lambda:runtime.service.runs(actor,automation_id))
+        items=[runtime.service.public_run(run) for run in invoke(lambda:runtime.service.runs(actor,automation_id))]
         return {"items":items,"total_count":len(items)}
 
     @router.post("/runs/{run_id}/retry")
     def retry(run_id:str,request:Request):
         runtime,actor=context(request)
-        return invoke(lambda:runtime.service.retry(actor,run_id))
+        return runtime.service.public_run(invoke(lambda:runtime.service.retry(actor,run_id)))
 
     @router.post("/runs/{run_id}/sync-sources")
     def sync_sources(run_id:str,request:Request):
         runtime,actor=context(request)
-        return invoke(lambda:runtime.sync_sources(actor,run_id))
+        return runtime.service.public_run(invoke(lambda:runtime.sync_sources(actor,run_id)))
 
     @router.post("/runs/{run_id}/preview")
     def preview(run_id:str,request:Request):

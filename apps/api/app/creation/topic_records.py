@@ -112,19 +112,7 @@ class TopicRecordStore:
         candidates: list[TopicCandidate],
         evidence_references: list[TopicEvidenceReference], *, write_guard=None) -> tuple[CreationTask, TopicGenerationRun, list[TopicCandidate], list[TopicEvidenceReference]]:
         """Commit validated candidates, their evidence, and the stage transition together."""
-        if not candidates:
-            raise ValueError("选题生成没有返回候选")
-        candidate_ids = {candidate.id for candidate in candidates}
-        if len(candidate_ids) != len(candidates):
-            raise ValueError("选题候选标识重复")
-        if any(reference.candidate_id not in candidate_ids for reference in evidence_references):
-            raise ValueError("选题证据关联了不存在的候选")
-        if any(
-            not any(reference.candidate_id == candidate.id for reference in evidence_references)
-            for candidate in candidates
-        ):
-            raise ValueError("每个选题候选都必须保留来源证据")
-
+        self._validate_topic_candidates(candidates, evidence_references)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             if write_guard is not None:
@@ -144,88 +132,124 @@ class TopicRecordStore:
             task = self._require_task(conn, run.workspace_id, run.task_id)
             if task.stage_status != "running":
                 raise ValueError("创作任务的选题阶段不是运行中")
-            for candidate in candidates:
-                if (
-                    candidate.workspace_id != run.workspace_id
-                    or candidate.task_id != run.task_id
-                    or candidate.run_id != run.id
-                    or not candidate.title.strip()
-                    or not candidate.angle.strip()
-                    or not candidate.audience.strip()
-                    or not candidate.outline
-                    or not 0 <= candidate.score <= 100
-                ):
-                    raise ValueError("选题候选不符合当前任务的持久化契约")
-            for reference in evidence_references:
-                if (
-                    reference.workspace_id != run.workspace_id
-                    or reference.task_id != run.task_id
-                    or not reference.reference_id.strip()
-                    or not reference.version_or_identity.strip()
-                ):
-                    raise ValueError("选题证据不符合当前任务的持久化契约")
-
-            now = utc_now()
-            run.status = "succeeded"
-            run.route_snapshot = {
-                **run.route_snapshot,
-                "availability": "succeeded",
-                "checked_at": now,
-            }
-            run.finished_at = now
-            task.stage_status = "waiting_for_user"
-            task.status = "waiting_for_user"
-            task.progress = max(task.progress, 15)
-            task.updated_at = now
-            conn.execute(
-                """
-                UPDATE topic_generation_runs SET payload = ?, updated_at = ? WHERE id = ?
-                """,
-                (_json_payload(run), now.isoformat(), run.id),
-            )
-            conn.executemany(
-                """
-                INSERT INTO topic_candidates
-                    (id, workspace_id, task_id, run_id, payload, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                [
-                    (
-                        candidate.id,
-                        candidate.workspace_id,
-                        candidate.task_id,
-                        candidate.run_id,
-                        _json_payload(candidate),
-                        candidate.created_at.isoformat(),
-                    )
-                    for candidate in candidates
-                ],
-            )
-            conn.executemany(
-                """
-                INSERT INTO topic_evidence_references
-                    (id, workspace_id, task_id, candidate_id, payload, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                [
-                    (
-                        reference.id,
-                        reference.workspace_id,
-                        reference.task_id,
-                        reference.candidate_id,
-                        _json_payload(reference),
-                        reference.created_at.isoformat(),
-                    )
-                    for reference in evidence_references
-                ],
-            )
-            self._write_task(conn, task)
+            self._finish_topic_generation(conn, task, run, candidates, evidence_references)
         return (
             self._read_task(run.workspace_id, run.task_id),
             self.get_topic_generation_run(run.workspace_id, run.id),
             self.list_topic_candidates(run.workspace_id, run.task_id),
             self.list_topic_evidence_references(run.workspace_id, run.task_id),
         )
+
+    def bind_scheduled_review(self, conn: sqlite3.Connection, task: CreationTask, run: TopicGenerationRun,
+                              candidates: list[TopicCandidate], evidence_references: list[TopicEvidenceReference]) -> None:
+        """Adopt a saved generation into a new task within Plan confirmation."""
+        if not conn.in_transaction or run.finished_at is None or run.status != "succeeded":
+            raise ValueError("定时选题必须在方案确认事务中保存已完成的生成结果")
+        if (run.workspace_id, run.task_id, run.plan_id) != (task.workspace_id, task.id, task.plan_id):
+            raise ValueError("定时选题与当前作品或方案不一致")
+        if task.stage != "topic" or task.stage_status != "not_started":
+            raise ValueError("当前作品已开始选题，不能绑定定时候选")
+        self._validate_topic_candidates(candidates, evidence_references)
+        self._finish_topic_generation(conn, task, run, candidates, evidence_references, insert_run=True)
+
+    @staticmethod
+    def _validate_topic_candidates(candidates, evidence_references):
+        if not candidates:
+            raise ValueError("选题生成没有返回候选")
+        candidate_ids = {candidate.id for candidate in candidates}
+        if len(candidate_ids) != len(candidates):
+            raise ValueError("选题候选标识重复")
+        if any(reference.candidate_id not in candidate_ids for reference in evidence_references):
+            raise ValueError("选题证据关联了不存在的候选")
+        if any(
+            not any(reference.candidate_id == candidate.id for reference in evidence_references)
+            for candidate in candidates
+        ):
+            raise ValueError("每个选题候选都必须保留来源证据")
+
+    def _finish_topic_generation(self, conn, task, run, candidates, evidence_references, *, insert_run=False):
+        for candidate in candidates:
+            if (
+                candidate.workspace_id != run.workspace_id
+                or candidate.task_id != run.task_id
+                or candidate.run_id != run.id
+                or not candidate.title.strip()
+                or not candidate.angle.strip()
+                or not candidate.audience.strip()
+                or not candidate.outline
+                or not 0 <= candidate.score <= 100
+            ):
+                raise ValueError("选题候选不符合当前任务的持久化契约")
+        for reference in evidence_references:
+            if (
+                reference.workspace_id != run.workspace_id
+                or reference.task_id != run.task_id
+                or not reference.reference_id.strip()
+                or not reference.version_or_identity.strip()
+            ):
+                raise ValueError("选题证据不符合当前任务的持久化契约")
+
+        now = utc_now()
+        finished_at = run.finished_at or now
+        run.status = "succeeded"
+        run.route_snapshot = {
+            **run.route_snapshot,
+            "availability": "succeeded",
+            "checked_at": finished_at,
+        }
+        run.finished_at = finished_at
+        task.stage_status = "waiting_for_user"
+        task.status = "waiting_for_user"
+        task.progress = max(task.progress, 15)
+        task.updated_at = now
+        if insert_run:
+            conn.execute(
+                "INSERT INTO topic_generation_runs (id,workspace_id,task_id,plan_id,payload,started_at,updated_at) VALUES (?,?,?,?,?,?,?)",
+                (run.id, run.workspace_id, run.task_id, run.plan_id, _json_payload(run),
+                 run.started_at.isoformat(), now.isoformat()),
+            )
+        else:
+            conn.execute(
+                "UPDATE topic_generation_runs SET payload = ?, updated_at = ? WHERE id = ?",
+                (_json_payload(run), now.isoformat(), run.id),
+            )
+        conn.executemany(
+            """
+            INSERT INTO topic_candidates
+                (id, workspace_id, task_id, run_id, payload, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    candidate.id,
+                    candidate.workspace_id,
+                    candidate.task_id,
+                    candidate.run_id,
+                    _json_payload(candidate),
+                    candidate.created_at.isoformat(),
+                )
+                for candidate in candidates
+            ],
+        )
+        conn.executemany(
+            """
+            INSERT INTO topic_evidence_references
+                (id, workspace_id, task_id, candidate_id, payload, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    reference.id,
+                    reference.workspace_id,
+                    reference.task_id,
+                    reference.candidate_id,
+                    _json_payload(reference),
+                    reference.created_at.isoformat(),
+                )
+                for reference in evidence_references
+            ],
+        )
+        self._write_task(conn, task)
 
     def fail_topic_generation(
         self,

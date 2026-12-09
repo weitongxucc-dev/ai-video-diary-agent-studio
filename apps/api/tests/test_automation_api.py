@@ -62,6 +62,87 @@ def test_actual_router_fixed_inputs_missing_model_persist_and_restart(automation
     assert not runtime.thread
 
 
+def test_due_once_saves_model_topics_for_review_without_creating_work(automation_state, monkeypatch):
+    from app.topics import CreationTaskGeneratedTopic
+
+    production, template, client, actor, payload = automation_state
+    calls = []
+
+    def generate(model_input):
+        calls.append(model_input)
+        evidence = next(source.reference_id for source in model_input.sources if source.kind == "knowledge")
+        return [CreationTaskGeneratedTopic("用已授权资料制作演示", "先展示用途", "初次操作人员", ("展示入口",), 82, (evidence,))]
+
+    def install_fixture(runtime):
+        monkeypatch.setattr(runtime, "inspect_topic_route", lambda workspace: {"availability": "unverified"})
+        monkeypatch.setattr(runtime, "plan_case_for", main._creation_plan_preflight_http_adapter().case_for)
+        monkeypatch.setattr(runtime, "topic_generator_for", lambda workspace: ({"provider_kind": "fixture"}, generate))
+
+    runtime = main._automation_runtime()
+    install_fixture(runtime)
+    definition, run = create_and_due(client, actor, payload)
+    assert run["state"] == "waiting_review" and run["review_available"]
+    assert not {"topic_attempt", "topic_review"} & run["execution"].keys()
+    assert run["plan_id"] is run["task_id"] is run["job_id"] is None
+    route = f"/api/automations/runs/{run['id']}"
+    preview = client.post(f"{route}/preview").json()
+    assert preview["topic_review"]["topics"][0]["title"] == "用已授权资料制作演示"
+    assert preview["topic_review"]["references"][0]["object_id"] == "knowledge-local"
+    assert all(source.reference_id in {"source:source-local", "knowledge:knowledge-local:v1"}
+               for source in calls[0].sources)
+
+    monkeypatch.setattr(main, "automation_runtime", None)
+    reopened = main._automation_runtime()
+    install_fixture(reopened)
+    reopened.service.tick(now=datetime(2026, 10, 10, 14, tzinfo=timezone.utc))
+    assert client.post(f"{route}/retry").json()["id"] == run["id"]
+    assert client.get(f"/api/automations/{definition['id']}/runs").json()["total_count"] == 1
+    assert client.post(f"{route}/preview").json() == preview
+    assert len(calls) == 1
+    with production._connect() as connection:
+        for table in ("creation_plans", "creation_tasks", "job_runs", "topic_generation_runs"):
+            assert connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+
+    knowledge = main.source_repository.get_knowledge_item(actor.workspace_id, "knowledge-local")
+    main.source_repository.set_knowledge_item_use_state(actor.workspace_id, knowledge.id, "not_for_automation")
+    unavailable = client.post(f"{route}/preview")
+    assert unavailable.status_code == 409
+    assert "用已授权资料制作演示" not in unavailable.text
+    assert "用已授权资料制作演示" not in client.get(f"/api/automations/{definition['id']}/runs").text
+    assert len(calls) == 1
+
+    main.source_repository.set_knowledge_item_use_state(actor.workspace_id, knowledge.id, knowledge.use_state)
+    original_bind = production.topic_records.bind_scheduled_review
+
+    def interrupt_transaction(*args):
+        original_bind(*args)
+        raise ValueError("中断原子保存")
+
+    fingerprint = {"preflight_fingerprint": preview["preflight_fingerprint"]}
+    monkeypatch.setattr(production.topic_records, "bind_scheduled_review", interrupt_transaction)
+    assert client.post(f"{route}/confirm", json=fingerprint).status_code == 409
+    with production._connect() as connection:
+        for table in ("creation_plans", "creation_tasks", "topic_generation_runs", "topic_candidates"):
+            assert connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+    assert client.post(f"{route}/preview").json() == preview
+
+    monkeypatch.setattr(production.topic_records, "bind_scheduled_review", original_bind)
+    accepted = client.post(f"{route}/confirm", json=fingerprint)
+    assert accepted.status_code == 200, accepted.text
+    task_id = accepted.json()["creation_task"]["id"]
+    candidates = production.topic_records.list_topic_candidates(actor.workspace_id, task_id)
+    assert [candidate.id for candidate in candidates] == [preview["topic_review"]["topics"][0]["id"]]
+    assert candidates[0].selection_status == "unselected"
+    refs = production.topic_records.list_topic_evidence_references(actor.workspace_id, task_id)
+    assert [(item.reference_id, item.version_or_identity) for item in refs] == [(knowledge.id, knowledge.version)]
+    reviewed = client.get(f"/api/automations/{definition['id']}/runs").json()["items"][0]
+    assert reviewed["task_id"] == task_id and not reviewed["review_available"]
+    assert reviewed["execution"]["topic_generation_run_id"] == candidates[0].run_id
+    assert client.post(f"{route}/confirm", json=fingerprint).json()["creation_task"]["id"] == task_id
+    assert production.job_records.list_job_runs(actor.workspace_id, task_id) == []
+    assert len(calls) == 1
+
+
 def test_actual_plan_confirm_same_transaction_replay_and_input_mismatch(automation_state):
     production,template,client,actor,payload=automation_state
     definition,run=create_and_due(client,actor,payload)
@@ -340,7 +421,7 @@ def test_metadata_plan_binding_one_transaction_replay_and_fresh_read(tmp_path, m
         source_scope={'connector_ids': [], 'knowledge_ids': [], 'material_asset_ids': []}))
     runtime.service.tick(now=now)
     runs = runtime.service.runs(actor, definition['id'])
-    assert len(runs) == 1 and runs[0]['state'] == 'waiting_review'
+    assert len(runs) == 1 and runs[0]['reason_code'] == 'capability_unavailable'
     run = runs[0]
     revision_before = run['revision']
     connections, ordering = [], []

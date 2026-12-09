@@ -53,6 +53,43 @@ it("moves one calendar month at a time from January 31 and across the year", () 
 });
 
 async function open(){render(<ScheduledTasksWorkspace/>);fireEvent.click(await screen.findByRole("button",{name:/夜间记录/}));await screen.findByRole("button",{name:/修订 2/});}
+it("opens the saved topic and its source without confirming the plan", async () => {
+  vi.mocked(api.listAutomationRuns).mockResolvedValue({items:[run({review_available:true,review_attempted:true})],total_count:1});
+  vi.mocked(api.previewAutomationRun).mockResolvedValue({
+    goal:"核对资料", knowledge_references:[], source_references:[], approved_asset_count:0,
+    blockers:[], confirmable:true, preflight_fingerprint:"f".repeat(64),
+    topic_review:{
+      topics:[{id:"topic-scheduled",title:"演示的三个步骤",angle:"从状态灯讲起",audience:"新成员",outline:["先读状态"],evidence_reference_ids:["knowledge:fixture:v1"]}],
+      references:[{reference_id:"knowledge:fixture:v1",title:"授权手册",version_or_identity:"v1",kind:"knowledge"}],
+    },
+  } as never);
+  await open();
+  fireEvent.click(screen.getByRole("button",{name:/修订 2/}));
+  const dialog=within(screen.getByRole("dialog",{name:"本次执行"}));
+  fireEvent.click(dialog.getByRole("button",{name:"打开待审核候选"}));
+  expect(await dialog.findByRole("heading",{name:"演示的三个步骤"})).toBeVisible();
+  expect(dialog.getByText("来源 授权手册")).toBeVisible();
+  expect(api.previewAutomationRun).toHaveBeenCalledWith("run");
+  expect(api.retryAutomationRun).not.toHaveBeenCalled();
+  expect(api.confirmAutomationRun).not.toHaveBeenCalled();
+});
+
+it("lets the member change the time after a one-time window was missed", async () => {
+  const once=automation({status:"blocked",next_due_at:null});
+  once.trigger.cadence="once";
+  vi.mocked(api.listAutomations).mockResolvedValue({items:[once],total_count:1});
+  vi.mocked(api.listAutomationRuns).mockResolvedValue({
+    items:[run({definition:once,state:"blocked",stage:"inputs",reason_code:"outside_window",
+      repair_action:"修改安排，明确设置下一次时间"})],total_count:1,
+  });
+  await open();
+  fireEvent.click(screen.getByRole("button",{name:/修订 2/}));
+  const dialog=within(screen.getByRole("dialog",{name:"本次执行"}));
+  expect(dialog.queryByRole("button",{name:"重试本次输入"})).not.toBeInTheDocument();
+  fireEvent.click(dialog.getByRole("button",{name:"修改安排"}));
+  expect(screen.getByRole("dialog",{name:"编辑安排"})).toBeVisible();
+  expect(api.reviseAutomation).not.toHaveBeenCalled();
+});
 it("reads real automation entry and filters name and status without executing legacy flags",async()=>{render(<ScheduledTasksWorkspace/>);await screen.findByText("共 1 项安排");expect(screen.queryByText("只读预览 · 尚未接通执行")).not.toBeInTheDocument();fireEvent.change(screen.getByRole("textbox",{name:"搜索自动化"}),{target:{value:"不存在"}});expect(screen.getByText("没有匹配的安排")).toBeInTheDocument();fireEvent.click(screen.getByRole("button",{name:"清除搜索"}));await chooseSelectValue(screen.getByRole("combobox",{name:"自动化状态筛选"}), "paused");expect(screen.getByText("没有匹配的安排")).toBeInTheDocument();expect(listScheduledTasks).not.toHaveBeenCalled();});
 it("creates a fixed template and explicit selected scope, keeping unchecked categories empty",async()=>{vi.mocked(api.createAutomation).mockResolvedValue(automation());render(<ScheduledTasksWorkspace/>);fireEvent.click(await screen.findByRole("button",{name:"新建安排"}));fireEvent.change(screen.getByRole("textbox",{name:"名称"}),{target:{value:"每日制作"}});fireEvent.change(screen.getByRole("textbox",{name:"创作目标"}),{target:{value:"根据知识制作视频"}});await chooseSelectValue(screen.getByRole("combobox",{name:"固定模板版本"}), "template|2");fireEvent.click(screen.getByRole("checkbox",{name:"已授权知识"}));fireEvent.click(screen.getByRole("button",{name:"保存安排"}));await waitFor(()=>expect(api.createAutomation).toHaveBeenCalledWith(expect.objectContaining({template_id:"template",template_version:2,source_scope:{connector_ids:[],knowledge_ids:["knowledge"],material_asset_ids:[]}})));expect(api.confirmAutomationRun).not.toHaveBeenCalled();});
 it("pauses and reopens with the actual current definition revision",async()=>{vi.mocked(api.pauseAutomation).mockResolvedValue(automation({paused:true,status:"paused",revision:4}));await open();fireEvent.click(screen.getByRole("button",{name:"暂停安排"}));await waitFor(()=>expect(api.pauseAutomation).toHaveBeenCalledWith("a",true,3));vi.mocked(api.listAutomations).mockResolvedValue({items:[automation({paused:true,status:"paused",revision:4})],total_count:1});fireEvent.click(screen.getByRole("button",{name:"刷新自动化"}));fireEvent.click(await screen.findByRole("button",{name:"重新开启"}));await waitFor(()=>expect(api.pauseAutomation).toHaveBeenLastCalledWith("a",false,4));});

@@ -6307,7 +6307,7 @@ def _stop_device_runtime_locked() -> None:
         device_runtime = None
 
 
-# Automation only scans due local facts; media work remains with DeviceRuntime.
+# Automation prepares local topic reviews; media work remains with DeviceRuntime.
 
 automation_runtime: AutomationRuntime | None = None
 
@@ -6315,6 +6315,13 @@ automation_runtime: AutomationRuntime | None = None
 def _automation_runtime() -> AutomationRuntime:
     global automation_runtime
     if automation_runtime is None:
+        from app.automation_runtime import automatic_topic_generator
+
+        def topic_generator_for(workspace_id):
+            model_settings = _workspace_observed_settings_for(workspace_id)
+            route = WorkspaceLlmRouteSnapshot(settings_for=lambda _workspace: model_settings, clock=utc_now)
+            return automatic_topic_generator(model_settings, route.snapshot(workspace_id))
+
         automation_runtime = AutomationRuntime(
             production_repo,source_repository,verify_identity=_verify_creation_identity,
             list_templates=lambda actor:[*VideoTemplateUseCase(production_repo).builtin_templates(actor.workspace_id),
@@ -6322,8 +6329,11 @@ def _automation_runtime() -> AutomationRuntime:
                     viewer_user_id=actor.user_id or actor.member_id,local_diagnostic=False)],
             preflight=_creation_plan_preflight_http_adapter().preflight,preview_response=_creation_task_response_adapter().creation_plan_preview_response,
             plan_response=_creation_task_response_adapter().creation_plan_response,execution_status=_creation_execution_status,
-            sync_connector=_sync_connector,inspect_topic_route=_workspace_llm_route_snapshot().snapshot,
+            sync_connector=_sync_connector,inspect_topic_route=_workspace_llm_route_snapshot(observed=True).snapshot,
             execution_available=lambda:device_runtime is not None,
+            plan_case_for=lambda: CreationPlanPreflightUseCase(production_repo, source_repository, model_catalog,
+                lipsync_provider_for=_lipsync_provider),
+            topic_generator_for=topic_generator_for,
         )
     return automation_runtime
 
