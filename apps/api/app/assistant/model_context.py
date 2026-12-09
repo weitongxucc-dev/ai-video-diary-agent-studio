@@ -132,11 +132,15 @@ def enrich_prompt(prompt, envelope, *, continuation_context, task_id, knowledge_
     return prompt
 
 def task_stage_guidance(facts):
-    if facts.get("stage") != "topic" or "current_timeline_version_id" not in facts or facts["current_timeline_version_id"] is not None:
+    if (facts.get("stage") != "topic"
+            or "current_timeline_version_id" not in facts
+            or facts["current_timeline_version_id"] is not None):
         return ""
     return (
-        "\n已核对作品事实：当前仍在选题阶段，尚未建立时间线。"
-        "如果用户想修改现有剪辑、字幕或人物画面，先用日常语言说明当前阶段、缺少时间线以及本轮未修改作品。"
+        "\n发送前的作品快照：当前仍在选题阶段，尚未建立时间线。"
+        "同一作品有较新的正式读取或保存回执时，以更新的事实为准，重新核对允许的编辑。"
+        "这些前置条件仍未满足时，若用户要修改现有剪辑、字幕或人物画面，"
+        "先用日常语言说明当前阶段、缺少时间线以及这次编辑尚未执行。"
         "根据实际选题状态和恢复信息给出现在可做的一步，不能把选素材、镜头或模板说成可以立即修改的前提。"
         "讨论后续怎么剪时可以给建议，但要明确属于后续创作意图。"
     )

@@ -193,7 +193,8 @@ def test_actual_packaged_extension_node_read_is_before_pi_and_fail_closed(tmp_pa
         assert context["plan"]["source_reference_count"] == 1
         envelope = json.loads(kwargs["message"])
         assert context["stage"] == "topic" and context["current_timeline_version_id"] is None
-        assert "当前仍在选题阶段，尚未建立时间线" in envelope["systemPrompt"]
+        assert "发送前的作品快照：当前仍在选题阶段，尚未建立时间线" in envelope["systemPrompt"]
+        assert "同一作品有较新的正式读取或保存回执时，以更新的事实为准" in envelope["systemPrompt"]
         assert "根据实际选题状态和恢复信息" in envelope["systemPrompt"]
         model_payload = json.dumps({key: envelope[key] for key in ("message", "taskContext", "systemPrompt")}, ensure_ascii=False)
         assert "large-body" not in model_payload and "secret-token" not in model_payload and "/private/" not in model_payload
