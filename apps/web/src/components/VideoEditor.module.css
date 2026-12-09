@@ -183,6 +183,7 @@
   flex:1;
   min-width:0;
   overflow:hidden;
+  padding-inline:0;
   text-align:start;
   text-overflow:ellipsis;
   white-space:nowrap;
@@ -358,7 +359,7 @@
 .audioToolbar input[type=range] { width: 80px; }
 .audioToolbar [data-app-select-trigger], .audioToolbar input[type=number] { min-height: 30px; padding: 3px 6px; border: 1px solid var(--border-2); border-radius: 5px; background: var(--surface-1); color: var(--text-1); font: inherit; }
 .audioScroll { overflow-x: auto; max-height: 230px; overflow-y: auto; }
-.audioTrack { display: grid; grid-template-columns: var(--timeline-label-width,64px) minmax(0,1fr); gap: var(--timeline-column-gap,8px); min-height: 48px; margin-bottom: 4px; }
+.audioTrack { display: grid; grid-template-columns: var(--timeline-label-width,72px) minmax(0,1fr); gap: var(--timeline-column-gap,8px); min-height: 48px; margin-bottom: 4px; }
 .audioTrackLabel { display: flex; align-items: center; position: static; z-index: 1; background: var(--surface-1); }
 .audioScroll .audioTrackLabel { position: sticky; left: 0; }
 .audioTrackLabel button { padding: 3px; border: 0; color: var(--text-2); background: transparent; font-size: 12px; cursor: pointer; }
