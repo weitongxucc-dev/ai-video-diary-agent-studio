@@ -37,8 +37,25 @@ it("opens the Agent-first empty workbench before the draft form for a plain new-
   expect(target.searchParams.get("draft_start")).toBe("1");
   render(await ProductionPage({ searchParams: Promise.resolve(Object.fromEntries(target.searchParams)) }));
 
-  expect(screen.getByRole("region", { name: "新建视频工作区" })).toHaveTextContent("先在左侧告诉曜核你想做什么");
+  expect(screen.getByRole("region", { name: "新建视频工作区" })).toHaveTextContent("在左侧描述目标");
   expect(screen.queryByText("绑定表单")).not.toBeInTheDocument();
+});
+
+it.each([
+  ["event-recap", "event-recap"],
+  ["missing-starter", null],
+])("preserves only known starter %s when allocating the new draft", async (requested, preserved) => {
+  const redirectSignal = new Error("NEXT_REDIRECT");
+  mocks.redirect.mockImplementationOnce(() => { throw redirectSignal; });
+  await expect(ProductionPage({ searchParams: Promise.resolve({ new: "1", starter: requested }) })).rejects.toBe(redirectSignal);
+  const target = new URL(mocks.redirect.mock.calls[0][0], "http://localhost");
+  expect(target.searchParams.get("starter")).toBe(preserved);
+  expect(target.searchParams.has("goal")).toBe(false);
+  render(await ProductionPage({ searchParams: Promise.resolve(Object.fromEntries(target.searchParams)) }));
+
+  const manual = new URL(screen.getByRole("link", { name: "手动填写制作要求" }).getAttribute("href")!, target.origin);
+  expect(manual.searchParams.get("draft_id")).toBe(target.searchParams.get("draft_id"));
+  expect(manual.searchParams.has("starter")).toBe(false);
 });
 
 it("reloads a local member's pinned version using the member session after the owner revokes it", async () => {

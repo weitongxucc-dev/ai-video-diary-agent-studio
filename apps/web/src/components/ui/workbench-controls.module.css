@@ -41,7 +41,7 @@
 .scrollbar[data-orientation="vertical"] { width:8px; }
 .scrollThumb { flex:1; border-radius:99px; background:var(--border-2); }
 .menuPositioner { z-index:100; outline:none; }
-.menu { max-height:var(--available-height); min-width:200px; overflow:auto; padding:4px; border:1px solid var(--border-2); border-radius:8px; background:var(--surface-1); color:var(--text-1); box-shadow:var(--shadow-md,0 8px 24px #171c3020); outline:none; }
+.menu { max-height:var(--available-height); min-width:200px; overflow:auto; padding:4px; border:1px solid var(--border-2); border-radius:8px; background:var(--surface-1); color:var(--text-1); box-shadow:var(--shadow-float); outline:none; }
 .menuItem { display:flex; align-items:center; justify-content:space-between; gap:16px; min-height:32px; padding:4px 8px; border-radius:6px; outline:none; font-size:13px; line-height:21px; cursor:default; }
 .menuItem small { color:var(--text-3); font-size:12px; line-height:18px; }
 .menuItem[data-highlighted] { background:var(--surface-3); }

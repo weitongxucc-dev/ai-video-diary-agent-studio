@@ -2,10 +2,11 @@
 import { NEW_VIDEO_HREF } from "@/lib/preflight-draft-url";
 import { WorkspaceVideo, WorkspaceAudio } from "./workbench/WorkspaceMedia";
 import { useWorkspacePage } from "./workbench/context";
+import { CREATION_STARTERS } from "./workbench/creation-starters";
 
 import Link from "next/link";
 import { AppSelect, AppSelectOption } from "@/components/AppSelect";
-import { ArrowRight, ChevronRight, Columns3, Info, List, LoaderCircle, Plus, Search, Volume2, X } from "lucide-react";
+import { AlertCircle, ArrowRight, ChevronRight, Columns3, Cpu, Film, FolderPlus, Globe, Info, List, LoaderCircle, Mic, Plus, Search, Sparkles, Volume2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { HomeCardDialog } from "@/components/HomeCardDialog";
 import { creationTaskFailureReason, creationTaskRepairAction, creationTaskShortStatus, creationTaskStatusPresentation } from "@/lib/creation-task-status";
@@ -32,15 +33,22 @@ function readinessRepair(code: string) {
     case "versioned_voice_authorization_missing":
     case "voice_reference_missing":
     case "voice_reference_unavailable":
-      return { impact: "影响配音生成；可以先讨论目标和编写文案。", href: "/settings?section=voices", label: "添加或检查声音" };
+      return { icon: "voice" as const, impact: "影响配音生成；可以先讨论目标和编写文案。", href: "/settings?section=voices", label: "添加或检查声音" };
     case "voice_model_not_ready":
-      return { impact: "影响配音生成；可以先讨论目标和编写文案。", href: "/settings?section=paths", label: "检查本地模型" };
+      return { icon: "model" as const, impact: "影响配音生成；可以先讨论目标和编写文案。", href: "/settings?section=paths", label: "检查本地模型" };
     case "source_pool_empty":
-      return { impact: "影响自动选题的来源范围。", href: "/sources", label: "管理选题来源" };
+      return { icon: "source" as const, impact: "影响自动选题的来源范围。", href: "/sources", label: "管理选题来源" };
     case "approved_materials_empty":
-      return { impact: "影响后续画面选择与剪辑。", href: "/library", label: "补充或检查素材" };
+      return { icon: "material" as const, impact: "影响后续画面选择与剪辑。", href: "/library", label: "补充或检查素材" };
     default: return null;
   }
+}
+function ReadinessIcon({ kind }: { kind?: "voice" | "model" | "source" | "material" }) {
+  if (kind === "voice") return <Mic aria-hidden size={15} />;
+  if (kind === "model") return <Cpu aria-hidden size={15} />;
+  if (kind === "source") return <Globe aria-hidden size={15} />;
+  if (kind === "material") return <Film aria-hidden size={15} />;
+  return <AlertCircle aria-hidden size={15} />;
 }
 export function TrendChart({ values }: { values: TrendPoint[] }) {
   const chartRef = useRef<HTMLDivElement>(null);
@@ -51,7 +59,9 @@ export function TrendChart({ values }: { values: TrendPoint[] }) {
     observer.observe(chartRef.current);
     return () => observer.disconnect();
   }, [values.length]);
-  if (!values.length) return <p className={styles.trendEmptyText}>接收趋势暂无数据</p>;
+  if (!values.length) {
+    return <div className={styles.trendEmptyStage}><div className={styles.trendGridLines} aria-hidden><i /><i /><i /></div><p className={styles.trendEmptyPill}>接收趋势暂无数据</p></div>;
+  }
   const peak = Math.max(...values.map(point => point.count));
   const maximum = Math.max(1, ...values.map((point) => point.count));
   const x = (index: number) => values.length === 1 ? width / 2 : 24 + index * (width - 40) / (values.length - 1);
@@ -60,10 +70,10 @@ export function TrendChart({ values }: { values: TrendPoint[] }) {
   return <div className={styles.chart} ref={chartRef}>
     {peak > 0 ? <><div className={styles.chartAxis} aria-hidden><span>{peak}</span><span>0</span></div>
     <svg aria-label="素材接收趋势" preserveAspectRatio="none" role="img" viewBox={`0 0 ${width} 160`}>
-      {[22,80,138].map(y => <path key={y} d={`M24 ${y}H${width - 16}`} fill="none" stroke="var(--border-1)" vectorEffect="non-scaling-stroke" />)}
+      {[22,80,138].map(y => <path key={y} d={`M24 ${y}H${width - 16}`} fill="none" stroke="var(--rule)" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />)}
       {values.length > 1 ? <polyline fill="none" points={points} stroke="var(--accent)" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" vectorEffect="non-scaling-stroke" /> : null}
-      {values.map((point, index) => <g key={point.date}><circle aria-label={point.date + " 接收 " + point.count + " 条"} cx={x(index)} cy={y(point.count)} fill="var(--accent)" r={values.length > 7 ? 1.5 : 2}><title>{point.date + "：" + point.count + " 条素材"}</title></circle></g>)}
-    </svg></> : <p className={styles.trendEmptyText}>这段时间没有素材接收记录</p>}
+      {values.map((point, index) => <g key={point.date}><circle aria-label={point.date + " 接收 " + point.count + " 条"} cx={x(index)} cy={y(point.count)} fill="var(--accent)" r={values.length > 7 ? 2 : 3}><title>{point.date + "：" + point.count + " 条素材"}</title></circle></g>)}
+    </svg></> : <div className={styles.trendEmptyStage}><div className={styles.trendGridLines} aria-hidden><i /><i /><i /></div><p className={styles.trendEmptyPill}>这段时间没有素材接收记录</p></div>}
     <div className={styles.chartLabels}><time>{values[0].date}</time><time>{values[values.length - 1].date}</time></div>
   </div>;
 }
@@ -153,9 +163,9 @@ export function HomeWorkspace({ tasks, foundation, insights, live, recentAssets 
   const currentPage = Math.min(taskPage, pageCount - 1);
   const pageTasks = filteredTasks.slice(currentPage * 25, (currentPage + 1) * 25);
   const groups = [
-    { title: "待处理", items: filteredTasks.filter(item => !["running", "completed"].includes(item.status)), empty: "没有待处理事项" },
-    { title: "进行中", items: filteredTasks.filter(item => item.status === "running"), empty: "没有正在制作的任务" },
-    { title: "最近完成", items: filteredTasks.filter(item => item.status === "completed"), empty: "完成的任务会显示在这里" },
+    { title: "待处理", items: filteredTasks.filter(item => !["running", "completed"].includes(item.status)), empty: "暂无待处理" },
+    { title: "进行中", items: filteredTasks.filter(item => item.status === "running"), empty: "暂无进行中" },
+    { title: "最近完成", items: filteredTasks.filter(item => item.status === "completed"), empty: "暂无已完成" },
   ];
   const selectedTask = items.find(item => item.id === selectedTaskId);
   const displayedCounts = home?.counts ?? [];
@@ -181,10 +191,13 @@ export function HomeWorkspace({ tasks, foundation, insights, live, recentAssets 
     return <Link href={"/library?mode=manage&tag=" + encodeURIComponent(item.tag)} key={item.tag} data-frequency={item.asset_count} title={`${tagLabel(item.tag)} · ${item.asset_count} 条素材`} style={{fontSize:12 + 18 * weight,fontWeight:weight > .65 ? 500 : 400,marginInline:2 + 5 * weight}}>{tagLabel(item.tag)}<sup>{item.asset_count}</sup></Link>;
   }
   function taskRow(item: HomeTaskItem) {
+    const shortStatus = creationTaskShortStatus(item.status, item.stage);
+    const nextAction = taskNextAction(item);
+    const showNext = nextAction && nextAction !== shortStatus && !(shortStatus === "成片待检查" && nextAction === "检查成片");
     return <button className={view === "board" ? styles.taskCard : styles.taskRow} key={item.id} onClick={() => setSelectedTaskId(item.id)} type="button" title={taskName(item.title)}>
       <span className={styles.taskName}><CreationTaskStageIcon stage={item.stage} className={styles.taskStatusIcon} /><strong>{taskName(item.title)}</strong><ChevronRight aria-hidden size={14} /></span>
-      <span className={styles.taskMeta}><span className={styles.taskState} data-status={item.status}>{item.status === "running" ? <LoaderCircle aria-hidden="true" className="is-spinning" size={12} strokeWidth={1.7} /> : null}{creationTaskShortStatus(item.status, item.stage)}</span>
-      <span className={styles.taskNext}>{taskNextAction(item)}</span></span>
+      <span className={styles.taskMeta}><span className={styles.taskState} data-status={item.status}>{item.status === "running" ? <LoaderCircle aria-hidden="true" className="is-spinning" size={12} strokeWidth={1.7} /> : <i className={styles.stateDot} aria-hidden />}{shortStatus}</span>
+      {showNext ? <span className={styles.taskNext}>{nextAction}</span> : item.updatedAt ? <time className={styles.taskTime} dateTime={item.updatedAt}>{new Date(item.updatedAt).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" })}</time> : null}</span>
     </button>;
   }
   const trendRangePicker = <div aria-label="趋势范围" className={styles.range}>{([7, 30] as const).map(days => <button aria-pressed={range === days} key={days} onClick={() => { setRange(days); live?.onDays(days); }} type="button">{days} 天</button>)}</div>;
@@ -192,82 +205,229 @@ export function HomeWorkspace({ tasks, foundation, insights, live, recentAssets 
   if (live?.error && !home) return <div className={styles.home}><div className={styles.readiness} role="alert"><strong>首页数据读取失败</strong><button onClick={live.onRetry} type="button">重新读取</button><details><summary>查看详情</summary><p>{live.error}</p></details></div></div>;
 
   return <div className={styles.home}>
-    <div className={styles.toolbar}>
-      <label className={styles.search} data-input-group><Search aria-hidden size={16} /><input aria-label="搜索任务" ref={searchRef} value={query} placeholder="搜索任务" onChange={event => { setQuery(event.target.value); setTaskPage(0); }} />{query ? <button aria-label="清空任务搜索" title="清空搜索" onClick={() => { setQuery(""); setTaskPage(0); searchRef.current?.focus(); }} type="button"><X aria-hidden size={14} /></button> : null}</label>
-      <AppSelect aria-label="任务状态" value={filter} onValueChange={value => { setFilter(value as TaskFilter); setTaskPage(0); }}><AppSelectOption value="all">全部状态</AppSelectOption><AppSelectOption value="not_started">等待开始</AppSelectOption><AppSelectOption value="waiting_for_user">等你确认</AppSelectOption><AppSelectOption value="running">正在制作</AppSelectOption><AppSelectOption value="completed">已完成步骤</AppSelectOption><AppSelectOption value="failed">需要处理</AppSelectOption></AppSelect>
-      <button aria-label={view === "board" ? "切换为列表" : "切换为看板"} title={view === "board" ? "切换为列表" : "切换为看板"} className={styles.viewButton} onClick={() => setView(view === "board" ? "list" : "board")} type="button">{view === "board" ? <List aria-hidden size={16} /> : <Columns3 aria-hidden size={16} />}</button>
-      <Link className={styles.newTask} href={NEW_VIDEO_HREF}><Plus aria-hidden size={16} />新建视频</Link>
-    </div>
     <div className={styles.content}>
-      <section aria-label="创作任务看板"><div className={styles.sectionHeading}><h2>创作任务</h2><small>{items.length} 个视频任务</small></div>
+      <section aria-label="创作任务看板" className={styles.section}>
+        <div className={styles.sectionHeading}>
+          <div className={styles.headingTitle}>
+            <h2>创作任务</h2>
+            <small className={styles.countBadge}>{items.length} 个视频任务</small>
+          </div>
+          <div className={styles.boardActions}>
+            {!foundation ? (
+              <div className={styles.readinessPill}>
+                <strong>暂时连不上制作服务</strong>
+                <Link href="/health">查看原因</Link>
+              </div>
+            ) : dependencyBlockers.length && !foundation.readiness.ready ? (
+              <div className={styles.preparation}>
+                <i className={styles.prepDot} aria-hidden />
+                <span>制作准备</span>
+                <button onClick={() => setPreparationOpen(true)} type="button">查看准备事项<ArrowRight aria-hidden size={13} /></button>
+              </div>
+            ) : null}
+            <Link className={styles.newTask} href={NEW_VIDEO_HREF}><Plus aria-hidden size={15} />新建视频</Link>
+          </div>
+        </div>
+        <div className={styles.taskControls}>
+            <label className={styles.search} data-input-group><Search aria-hidden size={15} /><input aria-label="搜索任务" ref={searchRef} value={query} placeholder="搜索任务" onChange={event => { setQuery(event.target.value); setTaskPage(0); }} />{query ? <button aria-label="清空任务搜索" title="清空搜索" onClick={() => { setQuery(""); setTaskPage(0); searchRef.current?.focus(); }} type="button"><X aria-hidden size={14} /></button> : null}</label>
+            <AppSelect aria-label="任务状态" value={filter} onValueChange={value => { setFilter(value as TaskFilter); setTaskPage(0); }}><AppSelectOption value="all">全部状态</AppSelectOption><AppSelectOption value="not_started">等待开始</AppSelectOption><AppSelectOption value="waiting_for_user">等你确认</AppSelectOption><AppSelectOption value="running">正在制作</AppSelectOption><AppSelectOption value="completed">已完成步骤</AppSelectOption><AppSelectOption value="failed">需要处理</AppSelectOption></AppSelect>
+            <button aria-label={view === "board" ? "切换为列表" : "切换为看板"} title={view === "board" ? "切换为列表" : "切换为看板"} className={styles.viewButton} onClick={() => setView(view === "board" ? "list" : "board")} type="button">{view === "board" ? <List aria-hidden size={16} /> : <Columns3 aria-hidden size={16} />}</button>
+        </div>
         <div id="home-task-body">
-          {emptyWorkspace ? <section aria-label="开始创作" className={styles.startHere}><h3>从一个视频目标开始</h3><p>当前可见范围还没有素材、资料、声音或创作任务。说说你想做的视频，也可以先导入画面。</p><div><Link href={NEW_VIDEO_HREF}>说说视频目标 <ArrowRight aria-hidden size={14} /></Link><Link href="/library?mode=manage">去素材库导入</Link></div></section>
-            : !filteredTasks.length ? <div className={styles.empty}><p>{query || filter !== "all" ? "没有匹配的任务" : "还没有创作任务"}</p>{query || filter !== "all" ? <button onClick={() => { setQuery(""); setFilter("all"); searchRef.current?.focus(); }} type="button">清除筛选</button> : <Link href={NEW_VIDEO_HREF}>新建视频</Link>}</div>
-              : view === "board" ? <div className={styles.taskGroups}>{groups.map(group => <section className={styles.taskGroup} aria-label={group.title} key={group.title}><h3>{group.title}<span>{group.items.length}</span></h3><div className={styles.taskColumn} tabIndex={group.items.length ? 0 : undefined} aria-label={`${group.title}任务滚动列表`}>{group.items.length ? group.items.map(taskRow) : <p className={styles.taskGroupEmpty}>{group.empty}</p>}</div></section>)}</div>
-                : <><div className={styles.taskList} aria-label="创作任务列表">{pageTasks.map(taskRow)}</div>{pageCount > 1 ? <nav className={styles.pagination} aria-label="已读取任务分页"><button disabled={currentPage === 0} onClick={() => setTaskPage(currentPage - 1)} type="button">上一页</button><span>{currentPage + 1} / {pageCount} · 已读 {filteredTasks.length} 项</span><button disabled={currentPage === pageCount - 1} onClick={() => setTaskPage(currentPage + 1)} type="button">下一页</button></nav> : null}</>}
+          {emptyWorkspace ? (
+            <section aria-label="开始创作" className={styles.startHere}>
+              <div className={styles.startHeader}>
+                <div className={styles.startIntro}>
+                  <span className={styles.startIcon} aria-hidden><Sparkles size={16} /></span>
+                  <div>
+                    <h3>从一个视频目标开始</h3>
+                    <p>点选场景，把示例填入新视频草稿，或先导入素材。</p>
+                  </div>
+                </div>
+                <div className={styles.startActions}>
+                  <Link className={styles.startPrimary} href={NEW_VIDEO_HREF}>说说视频目标 <ArrowRight aria-hidden size={14} /></Link>
+                  <Link className={styles.startSecondary} href="/library?mode=manage">去素材库导入</Link>
+                </div>
+              </div>
+              <div className={styles.starterGrid}>
+                {CREATION_STARTERS.map(starter => (
+                  <Link key={starter.id} className={styles.starterCard} href={`${NEW_VIDEO_HREF}&starter=${starter.id}`} prefetch={false}>
+                    <span className={styles.starterCover}>
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={starter.image} alt="" loading="lazy" />
+                      <span className={styles.starterTag}>{starter.tag}</span>
+                    </span>
+                    <strong>{starter.title}</strong>
+                  </Link>
+                ))}
+              </div>
+            </section>
+          ) : !filteredTasks.length ? (
+            <div className={styles.emptyCard}>
+              <p>{query || filter !== "all" ? "没有匹配的任务" : "还没有创作任务"}</p>
+              {query || filter !== "all" ? (
+                <button className={styles.secondaryButton} onClick={() => { setQuery(""); setFilter("all"); searchRef.current?.focus(); }} type="button">清除筛选</button>
+              ) : null}
+            </div>
+          ) : view === "board" ? (
+            <div className={styles.taskGroups}>{groups.map(group => <section className={styles.taskGroup} aria-label={group.title} key={group.title}><h3>{group.title}<span>{group.items.length}</span></h3><div className={styles.taskColumn} tabIndex={group.items.length ? 0 : undefined} aria-label={`${group.title}任务滚动列表`}>{group.items.length ? group.items.map(taskRow) : <p className={styles.taskGroupEmpty}>{group.empty}</p>}</div></section>)}</div>
+          ) : (
+            <><div className={styles.taskList} aria-label="创作任务列表">{pageTasks.map(taskRow)}</div>{pageCount > 1 ? <nav className={styles.pagination} aria-label="已读取任务分页"><button disabled={currentPage === 0} onClick={() => setTaskPage(currentPage - 1)} type="button">上一页</button><span>{currentPage + 1} / {pageCount} · 已读 {filteredTasks.length} 项</span><button disabled={currentPage === pageCount - 1} onClick={() => setTaskPage(currentPage + 1)} type="button">下一页</button></nav> : null}</>
+          )}
         </div>
       </section>
-      <section aria-label="最近素材"><div className={styles.sectionHeading}><h2>最近素材</h2><Link href="/library?mode=manage">素材库 <ArrowRight aria-hidden size={14} /></Link></div>
+
+      <section aria-label="最近素材" className={styles.section}>
+        <div className={styles.sectionHeading}>
+          <h2>最近素材</h2>
+          <Link className={styles.sectionLink} href="/library?mode=manage">素材库 <ArrowRight aria-hidden size={14} /></Link>
+        </div>
         <div id="home-recent-body">
-          {recentAssets?.length ? <div className={styles.recentGrid}>{recentAssets.slice(0, 3).map(asset => <button className={styles.materialRow} key={asset.id} type="button" onClick={() => setSelectedAsset(asset)} title={asset.file_name}><span className={styles.materialPreview}><MaterialPreview asset={asset} /></span><span><strong>{asset.file_name}</strong><small>{asset.user_tags.slice(0, 2).join(" · ") || (asset.media_type === "audio" ? "音频" : asset.media_type === "image" ? "图片" : "视频")}</small><small>最近更新 · {new Date(asset.updated_at).toLocaleDateString("zh-CN")}</small></span></button>)}</div>
-            : <p className={styles.compactEmpty}>{recentAssets === null ? "暂时无法读取最近素材" : "还没有素材，可以去素材库导入"}{recentAssets === null && live ? <button onClick={live.onRetry} type="button">重新读取</button> : null}</p>}
+          {recentAssets?.length ? (
+            <div className={styles.recentGrid}>{recentAssets.slice(0, 3).map(asset => (
+              <button className={styles.materialCard} key={asset.id} type="button" onClick={() => setSelectedAsset(asset)} title={asset.file_name}>
+                <span className={styles.materialCover}>
+                  <MaterialPreview asset={asset} />
+                  <span className={styles.materialTypeBadge}>{asset.media_type === "audio" ? "音频" : asset.media_type === "image" ? "图片" : "视频"}</span>
+                </span>
+                <span className={styles.materialInfo}>
+                  <strong>{asset.file_name}</strong>
+                  <small>{asset.user_tags.slice(0, 2).join(" · ") || "最近更新"} · {new Date(asset.updated_at).toLocaleDateString("zh-CN")}</small>
+                </span>
+              </button>
+            ))}</div>
+          ) : (
+            <div className={styles.recentEmptyCard}>
+              <div className={styles.recentEmptyCopy}>
+                <span className={styles.recentEmptyIcon} aria-hidden><Film size={16} /></span>
+                <p>{recentAssets === null ? "暂时无法读取最近素材" : "还没有素材，可以去素材库导入"}</p>
+              </div>
+              {recentAssets === null && live ? (
+                <button className={styles.secondaryButton} onClick={live.onRetry} type="button">重新读取</button>
+              ) : (
+                <Link className={styles.startSecondary} href="/library?mode=manage"><FolderPlus aria-hidden size={14} />导入素材</Link>
+              )}
+            </div>
+          )}
           {live?.materialsError ? <div className={styles.tagReadError} role="alert"><span>最近素材暂未更新</span><details className={styles.metaDetails}><summary>查看素材读取详情</summary><p>{live.materialsError}</p></details></div> : null}
         </div>
       </section>
-      {!emptyWorkspace && home ? <div className={styles.resourceLine}><span>可用内容</span>{[["素材", "visible_assets"], ["资料", "knowledge_sources"], ["声音", "voices"]].map(([label, key]) => <button key={key} onClick={() => setFactsOpen(true)} type="button"><strong>{home.counts.find(fact => fact.key === key)?.value ?? "未知"}</strong>{label}</button>)}<button aria-label="查看内容统计范围" title="查看内容统计范围" onClick={() => setFactsOpen(true)} type="button"><Info aria-hidden size={16} /></button></div> : null}
-      <section aria-label="内容与设备概览" className={styles.overviews}>
-        <div className={styles.overviewTabs} role="tablist" aria-label="首页概览" aria-orientation="horizontal">
-          {([['trend','素材接收趋势'],['tags','内容标签与行业'],['device','设备与存储']] as const).map(([key,title]) => <button key={key} id={`home-${key}-tab`} role="tab" aria-selected={activeOverview === key} aria-controls={`home-${key}-body`} tabIndex={activeOverview === key ? 0 : -1} onClick={() => setOverview(key)} onKeyDown={event => {
-            if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
-            event.preventDefault();
-            const tabs = Array.from(event.currentTarget.parentElement!.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
-            const current = tabs.indexOf(event.currentTarget);
-            const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (current + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
-            tabs[next].focus(); setOverview((['trend','tags','device'] as const)[next]);
-          }}>{title}</button>)}
+
+      {!emptyWorkspace && home ? (
+        <div className={styles.resourceLine}>
+          <span className={styles.resourceLabel}>可用内容</span>
+          <div className={styles.resourcePills}>
+            {[["素材", "visible_assets"], ["资料", "knowledge_sources"], ["声音", "voices"]].map(([label, key]) => (
+              <button key={key} onClick={() => setFactsOpen(true)} type="button">
+                <strong>{home.counts.find(fact => fact.key === key)?.value ?? "未知"}</strong>
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+          <button className={styles.infoButton} aria-label="查看内容统计范围" title="查看内容统计范围" onClick={() => setFactsOpen(true)} type="button"><Info aria-hidden size={15} /></button>
         </div>
-        {activeOverview ? <div className={styles.cardHeading}>
-          <div className={styles.cardMeta}>
+      ) : null}
+
+      <section aria-label="内容与设备概览" className={styles.overviews}>
+        <div className={styles.overviewHeader}>
+          <div className={styles.overviewTabs} role="tablist" aria-label="首页概览" aria-orientation="horizontal">
+            {([['trend','素材接收趋势'],['tags','内容标签与行业'],['device','设备与存储']] as const).map(([key,title]) => <button key={key} id={`home-${key}-tab`} role="tab" aria-selected={activeOverview === key} aria-controls={`home-${key}-body`} tabIndex={activeOverview === key ? 0 : -1} onClick={() => setOverview(key)} onKeyDown={event => {
+              if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+              event.preventDefault();
+              const tabs = Array.from(event.currentTarget.parentElement!.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+              const current = tabs.indexOf(event.currentTarget);
+              const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (current + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+              tabs[next].focus(); setOverview((['trend','tags','device'] as const)[next]);
+            }}>{title}</button>)}
+          </div>
+          {activeOverview ? <div className={styles.cardMeta}>
             {activeOverview === 'trend' ? <><time dateTime={home?.trend.meta.as_of}>{home ? `更新 ${new Date(home.trend.meta.as_of).toLocaleString('zh-CN', {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})}` : '更新时间未知'}</time>{trendRangePicker}</> : null}
             <button className={styles.infoButton} aria-label={activeOverview === 'trend' ? '趋势统计口径' : activeOverview === 'tags' ? '标签统计口径' : '设备范围与诊断'} title="范围与数据来源" onClick={() => setOverviewInfo(activeOverview)} type="button"><Info aria-hidden size={15} /></button>
-          </div>
-        </div> : null}
+          </div> : null}
+        </div>
         <div id="home-trend-body" role="tabpanel" aria-labelledby="home-trend-tab" className={styles.overviewBody} hidden={activeOverview !== 'trend'}>
-          {home ? <TrendChart values={trendValues} /> : <p className={styles.compactEmpty}>暂未读取接收趋势</p>}
+          {home ? <TrendChart values={trendValues} /> : <div className={styles.trendEmptyStage}><div className={styles.trendGridLines} aria-hidden><i /><i /><i /></div><p className={styles.trendEmptyPill}>暂未读取接收趋势</p></div>}
         </div>
         <div id="home-tags-body" role="tabpanel" aria-labelledby="home-tags-tab" className={styles.overviewBody} hidden={activeOverview !== 'tags'}>
-          <div className={styles.cloudField} aria-label="按真实素材频数排列的词云"><div className={styles.cloudCore}>{featuredTags.slice(0,1).map(cloudWord)}</div><div className={`${styles.cloudRow} ${styles.cloudTop}`}>{featuredTags.filter((_,index) => index > 0 && index % 2 === 1).map(cloudWord)}</div><div className={`${styles.cloudRow} ${styles.cloudBottom}`}>{featuredTags.filter((_,index) => index > 0 && index % 2 === 0).map(cloudWord)}</div></div>
-          {!insights ? <div className={styles.tagReadError} role="alert"><span>暂时无法读取内容标签</span>{live ? <button onClick={live.onRetry} type="button">重新读取</button> : null}</div> : realTags.length === 0 ? <p className={styles.compactEmpty}>素材还没有可用标签</p> : null}
+          {featuredTags.length ? (
+            <div className={styles.cloudField} aria-label="按真实素材频数排列的词云"><div className={styles.cloudCore}>{featuredTags.slice(0,1).map(cloudWord)}</div><div className={`${styles.cloudRow} ${styles.cloudTop}`}>{featuredTags.filter((_,index) => index > 0 && index % 2 === 1).map(cloudWord)}</div><div className={`${styles.cloudRow} ${styles.cloudBottom}`}>{featuredTags.filter((_,index) => index > 0 && index % 2 === 0).map(cloudWord)}</div></div>
+          ) : null}
+          {!insights ? <div className={styles.tagReadError} role="alert"><span>暂时无法读取内容标签</span>{live ? <button onClick={live.onRetry} type="button">重新读取</button> : null}</div> : realTags.length === 0 ? <div className={styles.overviewEmptyState}><span className={styles.trendEmptyPill}>素材还没有可用标签</span></div> : null}
           {moreTags.length ? <details className={styles.moreTags}><summary>更多标签（{moreTags.length}）</summary><ul>{moreTags.map(item => <li key={item.tag}><Link href={'/library?mode=manage&tag=' + encodeURIComponent(item.tag)}>{tagLabel(item.tag)}</Link><small>{item.asset_count} 条素材</small></li>)}</ul></details> : null}
         </div>
         <div id="home-device-body" role="tabpanel" aria-labelledby="home-device-tab" className={styles.overviewBody} hidden={activeOverview !== 'device'}>
           {home ? <><dl className={styles.deviceMetrics}>
             <div><dt>处理中</dt><dd>{home.device_queue.running ?? '未知'}</dd></div><div><dt>排队</dt><dd>{home.device_queue.queued ?? '未知'}</dd></div>
             <div><dt>数据盘</dt><dd>{directoryStateLabel(home.storage.directory_state)}</dd></div><div><dt>可用空间</dt><dd>{home.storage.capacity ? formatBytes(home.storage.capacity.free_bytes) : '未知'}</dd></div>
-          </dl>{home.storage.capacity && home.storage.capacity.total_bytes > 0 ? <progress aria-label="数据盘已用容量" value={home.storage.capacity.used_bytes} max={home.storage.capacity.total_bytes} /> : null}<Link href="/settings?section=paths">检查保存位置 <ArrowRight aria-hidden size={14} /></Link></> : <p className={styles.compactEmpty}>暂未读取设备与存储信息</p>}
+          </dl>{home.storage.capacity && home.storage.capacity.total_bytes > 0 ? <progress aria-label="数据盘已用容量" value={home.storage.capacity.used_bytes} max={home.storage.capacity.total_bytes} /> : null}<div className={styles.deviceFooter}><Link className={styles.sectionLink} href="/settings?section=paths">检查保存位置 <ArrowRight aria-hidden size={14} /></Link></div></> : <div className={styles.overviewEmptyState}><span className={styles.trendEmptyPill}>暂未读取设备与存储信息</span></div>}
         </div>
       </section>
-      {!foundation ? <div className={styles.readiness}><strong>暂时连不上制作服务</strong><Link href="/health">查看原因</Link></div> : dependencyBlockers.length && !foundation.readiness.ready ? <div className={styles.preparation}><span>制作准备</span><button onClick={() => setPreparationOpen(true)} type="button">查看准备事项<ArrowRight aria-hidden size={14} /></button></div> : null}
       {live?.loading ? <p className={styles.compactEmpty} role="status">正在更新首页数据…</p> : null}
       {live?.error ? <div className={styles.readiness} role="alert"><strong>部分首页数据读取失败</strong><button onClick={live.onRetry} type="button">重新读取</button><details><summary>查看详情</summary><p>{live.error}</p></details></div> : null}
     </div>
     {overviewInfo ? <HomeCardDialog kind="detail" title={overviewInfo === 'trend' ? '趋势统计口径' : overviewInfo === 'tags' ? '标签统计口径' : '设备范围与诊断'} onClose={() => setOverviewInfo(null)}><div className={styles.infoDetails}>
-      {overviewInfo === 'trend' && home ? <><p>按接收日统计 · 近 {home.trend.days} 天 · 单位：条。</p><p>{scopeLabel(home.trend.meta.scope)} · {sourceLabel(home.trend.meta.source)}</p><p>更新于 <time dateTime={home.trend.meta.as_of}>{new Date(home.trend.meta.as_of).toLocaleString('zh-CN')}</time></p></> : null}
-      {overviewInfo === 'tags' ? <><p>字号依据当前可见素材的真实出现频数；点击词语可查看对应素材。</p><p>标签接口未提供统计更新时间。暂无可信行业分类。</p>{home?.unknown.filter(item => item.key.startsWith('materials.')).map(item => <p key={item.key}>{unknownKeyLabel(item.key)}：{item.reason}</p>)}</> : null}
-      {overviewInfo === 'device' && home ? <><p>{Object.keys(home.device_queue.counts).length ? Object.entries(home.device_queue.counts).map(([key,value]) => `${runtimeStateLabel(key)} ${value}`).join(' · ') : '状态分布未读到'}</p><p>作业记录 {home.device_queue.records_total ?? '未知'} · {scopeLabel(home.device_queue.meta.scope)} · {sourceLabel(home.device_queue.meta.source)} · 更新于 {new Date(home.device_queue.meta.as_of).toLocaleString('zh-CN')}</p><dl className={styles.homeFacts}><div><dt>已用</dt><dd>{home.storage.capacity ? formatBytes(home.storage.capacity.used_bytes) : '未知'}</dd></div><div><dt>容量</dt><dd>{home.storage.capacity ? formatBytes(home.storage.capacity.total_bytes) : '未知'}</dd></div><div><dt>可用</dt><dd>{home.storage.capacity ? formatBytes(home.storage.capacity.free_bytes) : '未知'}</dd></div><div><dt>数据盘</dt><dd>{directoryStateLabel(home.storage.directory_state)}{home.storage.bound_to_another_workspace ? '（绑定在其他空间）' : ''}{home.storage.configured_path_changed ? '（保存位置已变更）' : ''} · {home.storage.bound_to_current_workspace ? '已绑定当前空间' : '未绑定当前空间'}</dd></div><div><dt>统计口径</dt><dd>{scopeLabel(home.storage.meta.scope)} · {sourceLabel(home.storage.meta.source)} · 更新于 {new Date(home.storage.meta.as_of).toLocaleString('zh-CN')}</dd></div></dl>{home.unknown.filter(item => !item.key.startsWith('materials.')).map(item => <p key={item.key}>{unknownKeyLabel(item.key)}：{item.reason}</p>)}</> : null}
+      {overviewInfo === 'trend' && home ? <dl className={styles.homeFacts}>
+        <div><dt>统计方式</dt><dd>按接收日统计 · 近 {home.trend.days} 天 · 单位：条。</dd></div>
+        <div><dt>统计口径</dt><dd>{scopeLabel(home.trend.meta.scope)}</dd></div>
+        <div><dt>数据来源</dt><dd>{sourceLabel(home.trend.meta.source)}</dd></div>
+        <div><dt>更新时间</dt><dd><time dateTime={home.trend.meta.as_of}>{new Date(home.trend.meta.as_of).toLocaleString('zh-CN')}</time></dd></div>
+      </dl> : null}
+      {overviewInfo === 'tags' ? <><dl className={styles.homeFacts}>
+        <div><dt>排序依据</dt><dd>字号依据当前可见素材的真实出现频数；点击词语可查看对应素材。</dd></div>
+        <div><dt>更新时间</dt><dd>标签接口未提供统计更新时间。暂无可信行业分类。</dd></div>
+      </dl>{home?.unknown.filter(item => item.key.startsWith('materials.')).length ? <div className={styles.unknownCard}>{home.unknown.filter(item => item.key.startsWith('materials.')).map(item => <p key={item.key}><strong>{unknownKeyLabel(item.key)}</strong><span>{item.reason}</span></p>)}</div> : null}</> : null}
+      {overviewInfo === 'device' && home ? <><dl className={styles.homeFacts}>
+        <div><dt>作业分布</dt><dd>{Object.keys(home.device_queue.counts).length ? Object.entries(home.device_queue.counts).map(([key,value]) => `${runtimeStateLabel(key)} ${value}`).join(' · ') : '状态分布未读到'}</dd></div>
+        <div><dt>作业记录</dt><dd>作业记录 {home.device_queue.records_total ?? '未知'} · {scopeLabel(home.device_queue.meta.scope)} · {sourceLabel(home.device_queue.meta.source)}</dd></div>
+        <div><dt>作业更新</dt><dd>{new Date(home.device_queue.meta.as_of).toLocaleString('zh-CN')}</dd></div>
+        <div><dt>已用</dt><dd>{home.storage.capacity ? formatBytes(home.storage.capacity.used_bytes) : '未知'}</dd></div>
+        <div><dt>容量</dt><dd>{home.storage.capacity ? formatBytes(home.storage.capacity.total_bytes) : '未知'}</dd></div>
+        <div><dt>可用</dt><dd>{home.storage.capacity ? formatBytes(home.storage.capacity.free_bytes) : '未知'}</dd></div>
+        <div><dt>数据盘</dt><dd>{directoryStateLabel(home.storage.directory_state)}{home.storage.bound_to_another_workspace ? '（绑定在其他空间）' : ''}{home.storage.configured_path_changed ? '（保存位置已变更）' : ''} · {home.storage.bound_to_current_workspace ? '已绑定当前空间' : '未绑定当前空间'}</dd></div>
+        <div><dt>存储口径</dt><dd>{scopeLabel(home.storage.meta.scope)} · {sourceLabel(home.storage.meta.source)} · 更新于 {new Date(home.storage.meta.as_of).toLocaleString('zh-CN')}</dd></div>
+      </dl>{home.unknown.filter(item => !item.key.startsWith('materials.')).length ? <div className={styles.unknownCard}>{home.unknown.filter(item => !item.key.startsWith('materials.')).map(item => <p key={item.key}><strong>{unknownKeyLabel(item.key)}</strong><span>{item.reason}</span></p>)}</div> : null}</> : null}
     </div></HomeCardDialog> : null}
-    {preparationOpen ? <HomeCardDialog kind="detail" title="制作准备事项" onClose={() => setPreparationOpen(false)}><section aria-label="制作准备事项">{dependencyBlockers.map((blocker,index) => { const repair = readinessRepair(blocker.code); return <article className={styles.preparationRow} key={`${blocker.code}-${index}`}><div><p>{blocker.message}</p>{repair ? <small>{repair.impact}</small> : null}</div>{repair ? <Link href={repair.href}>{repair.label}<ArrowRight aria-hidden size={14} /></Link> : <Link href="/health">检查运行情况<ArrowRight aria-hidden size={14} /></Link>}</article>; })}<details className={styles.metaDetails}><summary>后台准备记录</summary>{dependencyBlockers.map((blocker,index) => <p key={`${blocker.code}-${index}`}>{blocker.code}：{blocker.message}</p>)}</details></section></HomeCardDialog> : null}
+    {preparationOpen ? <HomeCardDialog kind="detail" title="制作准备事项" onClose={() => setPreparationOpen(false)}><section aria-label="制作准备事项" className={styles.preparationSheet}>
+      <div className={styles.preparationBanner}>
+        <strong>还有 {dependencyBlockers.length} 项待准备</strong>
+        <span>补齐以下条件可顺畅完成配音与自动剪辑；现在也可以先讨论目标和写文案。</span>
+      </div>
+      <div className={styles.preparationList}>
+        {dependencyBlockers.map((blocker,index) => {
+          const repair = readinessRepair(blocker.code);
+          return <article className={styles.preparationCard} key={`${blocker.code}-${index}`}>
+            <div className={styles.preparationCardBody}>
+              <span className={styles.preparationIcon}><ReadinessIcon kind={repair?.icon} /></span>
+              <div>
+                <p>{blocker.message}</p>
+                {repair ? <small>{repair.impact}</small> : null}
+              </div>
+            </div>
+            <div className={styles.preparationCardFoot}>
+              {repair ? <Link className={styles.preparationAction} href={repair.href}>{repair.label}<ArrowRight aria-hidden size={13} /></Link> : <Link className={styles.preparationAction} href="/health">检查运行情况<ArrowRight aria-hidden size={13} /></Link>}
+            </div>
+          </article>;
+        })}
+      </div>
+      <details className={styles.metaDetails}><summary>后台准备记录</summary>{dependencyBlockers.map((blocker,index) => <p key={`${blocker.code}-${index}`}>{blocker.code}：{blocker.message}</p>)}</details>
+    </section></HomeCardDialog> : null}
     {factsOpen ? <HomeCardDialog kind="detail" title="内容总览" onClose={() => setFactsOpen(false)}><section aria-label="工作空间七项概览" className={styles.metrics}>{displayedCounts.map(item => <div className={styles.metric} key={item.label}><strong>{item.value}</strong><small>{item.label}</small></div>)}</section>{!hasCounts ? <p className={styles.compactEmpty}>当前已读取的统计暂无记录。</p> : null}{home ? <><details className={styles.metaDetails}><summary>每个数字的口径与更新时间</summary><dl className={styles.homeFacts}>{home.counts.map(entry => <div key={entry.key}><dt>{entry.label}</dt><dd>{entry.value} · {scopeLabel(entry.meta.scope)} · {sourceLabel(entry.meta.source)} · {new Date(entry.meta.as_of).toLocaleString("zh-CN")}</dd></div>)}</dl></details><p className={styles.compactEmpty}>{scopeLabel(home.entries.meta.scope)} · {sourceLabel(home.entries.meta.source)} · 更新于 {new Date(home.entries.meta.as_of).toLocaleString("zh-CN")}</p>{home.unknown.length ? <details className={styles.metaDetails}><summary>暂时没有数据的统计（{home.unknown.length}）</summary><dl className={styles.homeFacts}>{home.unknown.map(item => <div key={item.key}><dt>{unknownKeyLabel(item.key)}</dt><dd>{item.reason}</dd></div>)}</dl></details> : null}</> : null}</HomeCardDialog> : null}
     {selectedTask ? <HomeCardDialog kind="detail" onClose={() => setSelectedTaskId(null)} title={taskName(selectedTask.title)} footer={<Link className={styles.taskOpen} href={"/tasks/" + encodeURIComponent(selectedTask.id)}>{taskNextAction(selectedTask)}<ArrowRight aria-hidden size={15} /></Link>}><div className={styles.taskDetail}>
-      <span className={styles.taskState}>{itemPresentation(selectedTask).stageLabel}</span>
-      {selectedTask.reason ? <p>{selectedTask.reason}</p> : null}
-      {selectedTask.outputReady ? <p>已有本地成片可查看</p> : null}
+      <div className={styles.taskDetailHero}>
+        <span className={styles.taskState} data-status={selectedTask.status}><i className={styles.stateDot} aria-hidden />{itemPresentation(selectedTask).stageLabel}</span>
+        {selectedTask.outputReady ? <span className={styles.outputBadge}>已有本地成片可查看</span> : null}
+      </div>
+      {selectedTask.reason ? <p className={styles.taskDetailReason}>{selectedTask.reason}</p> : null}
+      <dl className={styles.taskDetailGrid}>
+        <div><dt>当前阶段</dt><dd>{homeStageLabel(selectedTask.stage)}</dd></div>
+        {selectedTask.task?.timeline_sequence ? <div><dt>时间线版本</dt><dd>V{selectedTask.task.timeline_sequence}</dd></div> : null}
+        {selectedTask.updatedAt ? <div><dt>最近更新</dt><dd><time dateTime={selectedTask.updatedAt}>{new Date(selectedTask.updatedAt).toLocaleString("zh-CN")}</time></dd></div> : null}
+      </dl>
       <details className={styles.metaDetails}><summary>原因与任务记录</summary><dl className={styles.homeFacts}>
         {selectedTask.rawReason ? <div><dt>后台原始原因</dt><dd>{selectedTask.rawReason}</dd></div> : null}
         {selectedTask.task?.stage_impact ? <div><dt>本次影响</dt><dd>{selectedTask.task.stage_impact}</dd></div> : null}
         {selectedTask.repair ? <div><dt>处理建议</dt><dd>{creationTaskRepairAction(selectedTask.repair)}</dd></div> : null}
         {selectedTask.repair ? <div><dt>后台处理原文</dt><dd>{selectedTask.repair}</dd></div> : null}
-        {selectedTask.updatedAt ? <div><dt>最近更新</dt><dd><time dateTime={selectedTask.updatedAt}>{new Date(selectedTask.updatedAt).toLocaleString("zh-CN")}</time></dd></div> : null}
       </dl></details>
     </div></HomeCardDialog> : null}
     {selectedAsset ? <HomeCardDialog kind="detail" title={selectedAsset.file_name} onClose={() => setSelectedAsset(null)} footer={<button type="button" onClick={() => { referenceAssistantMaterial({ selection: { scope: "asset", asset_id: selectedAsset.id, expected_updated_at: selectedAsset.updated_at }, label: selectedAsset.file_name }); setSelectedAsset(null); }}>引用到对话</button>}><div className={styles.assetDetail}><MaterialPreview asset={selectedAsset} controls /><p>{selectedAsset.user_description || "尚未填写素材说明"}</p><p>{selectedAsset.user_tags.join(" · ")}</p><Link href="/library?mode=manage">打开素材库 <ArrowRight aria-hidden size={14} /></Link></div></HomeCardDialog> : null}

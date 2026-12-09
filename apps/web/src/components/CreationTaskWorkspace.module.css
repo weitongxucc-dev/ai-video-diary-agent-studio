@@ -334,9 +334,8 @@
   padding: 12px;
   border: 1px solid var(--border-2);
   border-radius: 10px;
-  background: color-mix(in srgb, var(--surface-1) 94%, transparent);
+  background: var(--surface-1);
   box-shadow: var(--shadow-float);
-  backdrop-filter: blur(14px);
 }
 .contextCommandBar.hasPreview {
   position: relative;
@@ -397,7 +396,7 @@
 .videoReview a { color: var(--accent); }
 .editingHeader { display: flex; align-items: center; gap: 12px; }
 .editingHeader h1 { margin: 0; font-size: 22px; font-weight: 500; line-height: 1.3; }
-.subtitleWorkspace .contextCommandBar { position: static; box-shadow: none; backdrop-filter: none; }
+.subtitleWorkspace .contextCommandBar { position: static; box-shadow: none; }
 .inspectorRepair { margin-top: 12px !important; color: var(--warning) !important; font-size: 13px; }
 
 .inspector { display: grid; gap: 16px; }
@@ -535,10 +534,14 @@
   background: var(--surface-1);
 }
 
-.sharingControls { display:grid; gap:12px; }
-.sharingControls .taskVisibility { justify-content:space-between; flex-wrap:wrap; }
+.sharingControls { display:grid; gap:10px; }
+.sharingControls .taskVisibility { justify-content:space-between; flex-wrap:wrap; padding:12px 14px; border:1px solid var(--border-1); border-radius:9px; background:var(--surface-2); color:var(--text-1); font-size:13px; }
 .sharingControls .taskVisibility + .taskVisibility { border-top:1px solid var(--border-1); padding-top:12px; }
 .sharingControls [role="alert"] { margin:0; color:var(--danger); }
+.runStatusCard { display:grid; gap:8px; padding:12px 14px; border:1px solid var(--border-1); border-radius:10px; background:var(--surface-2); }
+.runStatusCard h3 { margin:0; }
+.runEstimate { font-size:12px; color:var(--text-3); }
+.runActions { display:flex; flex-wrap:wrap; gap:8px; margin-top:4px; }
 .executionPanel {margin:12px 0;}
 .executionScript {border-top:1px solid var(--border-1);padding:12px 0;}
 .executionScript summary {display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;cursor:pointer;}
@@ -609,7 +612,7 @@
 
 .scriptReview [role="tabpanel"] > .workSection { border:0; padding:12px 0 0; background:transparent; }
 
-.viewNavigation { display:flex; flex-wrap:wrap; align-items:center; gap:0 var(--space-1); min-height:var(--space-6); flex-shrink:0; padding-inline:var(--space-2); background:var(--surface-1); }
+.viewNavigation { display:flex; flex-wrap:wrap; align-items:center; gap:0 var(--space-1); min-height:var(--space-6); flex-shrink:0; padding-inline:var(--space-2); border-bottom:1px solid var(--rule); background:var(--surface-1); }
 .viewNavigation [role="tab"] { height:var(--space-6); padding-inline:var(--space-2); gap:var(--space-1); }
 .viewNavigation [role="tab"]:focus-visible { outline-offset:-2px; }
 .viewNavigation > [data-slot="tabs-list"] { min-width:0; max-width:100%; overflow-x:auto; }
@@ -646,16 +649,23 @@
 .editingAuxiliary :global([data-production-summary]) { display:contents; }
 .editingAuxiliary :global([data-production-summary] > div:empty) { display:none; }
 
-.statusTray { display:flex; flex:0 0 auto; flex-direction:column; min-width:0; max-block-size:36%; border-top:1px solid var(--border-1); background:var(--surface-1); }
-.statusSummary { display:flex; flex:none; width:100%; min-height:34px; padding:4px 16px; gap:8px; border-radius:0; font-weight:400; color:var(--text-2); }
+.statusTray { display:flex; flex:0 0 auto; flex-direction:column; min-width:0; max-block-size:36%; border-top:1px solid var(--border-1); background:var(--surface-2); }
+.statusSummary { display:flex; flex:none; width:100%; min-height:30px; padding:2px 16px; gap:8px; border-radius:0; font-size:var(--font-size-meta); font-weight:400; color:var(--text-3); }
+.statusSummary:hover { color:var(--text-2); }
 .statusSummary > span:nth-child(2) { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .statusDot { flex:0 0 6px; width:6px; height:6px; border-radius:50%; background:var(--text-3); }
 .statusDot[data-attention] { background:var(--warning); }
 .statusAction { display:flex; align-items:center; flex-shrink:0; gap:6px; margin-left:auto; }
 .statusSummary[aria-expanded="true"] .statusAction svg { transform:rotate(180deg); }
 .statusContents { min-block-size:0; overflow:auto; overscroll-behavior:contain; border-top:1px solid var(--border-1); }
-.statusContents > header { position:sticky; top:0; display:flex; align-items:center; justify-content:space-between; padding:4px 12px 4px 16px; background:var(--surface-1); z-index:1; border-bottom:1px solid var(--border-1); }
-.statusContents .auxiliaryBody { display:grid; max-height:none; padding:12px 16px; border:0; gap:12px; }
+.statusContents > header { position:sticky; top:0; display:flex; align-items:center; justify-content:space-between; padding:6px 12px 6px 16px; background:var(--surface-1); z-index:1; border-bottom:1px solid var(--rule); font-size:12px; font-weight:600; color:var(--text-1); }
+.statusContents .auxiliaryBody { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; max-height:none; padding:12px 16px; border:0; background:var(--surface-1); }
+.statusContents .auxiliaryBody > .stageRuntime,
+.statusContents .auxiliaryBody > .blocker,
+.statusContents .auxiliaryBody > .runDetails,
+.statusContents .auxiliaryBody > [role="alert"] { flex-basis:100%; }
+.statusContents .auxiliaryBody > button,
+.statusContents .auxiliaryBody .secondaryButton { width:auto; justify-self:start; }
 
 .statusFlow { display:contents; }
 .stageRuntime:not(:has(:is(span,button))) { display:none; }
