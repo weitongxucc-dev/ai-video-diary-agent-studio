@@ -56,9 +56,10 @@ def final_output_continuation(context, task_id, task_version):
         return (execution.get("video_ready") is True
                 and output.get("job_id") == event.get("job_id")
                 and (output.get("result_version") or {}).get("timeline_version_id") == current_version)
-    checkpoint = context.get("completed_output_checkpoint") or {}
+    checkpoint = (context.get("completed_output_checkpoint")
+                  or (context.get("current_facts") or {}).get("partial_output_observation") or {})
     return (event.get("phase") == "observation" and event.get("result_kind") == "observation"
-            and checkpoint.get("status") == "completed"
+            and checkpoint.get("status") in {"completed", "incomplete"}
             and checkpoint.get("observation_job_id") == event.get("job_id")
             and checkpoint.get("timeline_version_id") == current_version)
 

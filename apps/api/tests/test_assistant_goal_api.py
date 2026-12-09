@@ -524,6 +524,61 @@ def test_original_request_correction_requires_actual_422_no_side_effect(edit_res
         assert verified["no_side_effect"] is True
 
 
+def test_background_partial_output_review_reports_measured_duration_without_certifying_goal(state, monkeypatch):
+    from app.assistant_goal_continuation import GoalResultProjection
+    from app.creation.duration_requirement import DurationRequirement
+
+    # Exercise the persisted continuation turn and reply. The successful
+    # sample and its already-verified origin are controlled reader fixtures.
+    turn_id = state.turn["id"]
+    state.conversations.finish_turn(turn_id, "completed", "已安排检查", result={
+        "kind": "task_turn", "response": {"media_job": {"job_id": "observation", "status": "queued"}},
+        "goal_business_actions": [{"kind": "media_job", "id": "observation"}],
+    })
+    goal = state.conversations.register_task_goal(turn_id)
+    assert goal is not None
+    main._bind_goal_business_scope(state.request, goal)
+    actor = main._require_permit_actor(state.request, state.workspace_id)
+    event = {"type": "business_result", "event_id": "checked-final", "task_id": state.task.id, "phase": "observation",
+             "status": "succeeded", "result_kind": "observation", "job_id": "observation"}
+    assert state.conversations.project_business_result(turn_id, state.workspace_id, state.member.member_id,
+        event, response_patch={}, message="实际画面抽查已完成")
+    observation = {"receipt": {"job_id": "observation"}, "result": {
+        "measurement_scope": "actual_output_bounded_frames",
+        "media": {"video_duration_seconds": 15.633333, "video_frame_rate": "30/1"},
+        "unavailable": [{"scope": "visual_semantics", "reason": "无画面语义能力"},
+                        {"scope": "speech_and_listening", "reason": "本轮未试听"}]}}
+    completed = GoalResultProjection.completed_output(observation, {"sha256": "a" * 64}, state.version,
+        {"job_id": "execution", "input_digest": "b" * 64},
+        {"job": {"id": "execution", "status": "succeeded", "input_digest": "b" * 64}, "video_ready": True},
+        goal={**goal, "creation_adoption": {"source": {}}}, duration_requirement=DurationRequirement(16))
+    assert completed["status"] == "incomplete"
+    fresh = GoalResultProjection.ready(state.task, state.version, actor, {"business_event": event},
+        False, [], [], completed)
+    assert fresh["facts"]["partial_output_observation"] == completed
+    assert "completed_output_checkpoint" not in fresh
+    fresh["business"] = main._task_business()
+    candidate = next(item for item in state.conversations.goal_event_candidates() if item["event"] == event)
+    claim = state.conversations.claim_goal_event(candidate, fresh["task_version"], max_rounds=3)
+    assert claim is not None
+    unsupported = "已检查三处，全部合格。"
+    def model(_settings, **kwargs):
+        kwargs["on_event"]({"type": "text_delta", "delta": unsupported})
+        return unsupported, None
+    monkeypatch.setattr(main, "run_task_turn", model)
+    main._task_turn_http_adapter().run_goal(claim, fresh)
+    child = state.conversations.get_turn(claim["turn_id"])
+    assert child["status"] == "completed"
+    assert "已抽查当前成片的实际画面" in child["assistant_text"]
+    assert "实测 15.633 秒，比16 秒的目标时长短 0.367 秒" in child["assistant_text"]
+    assert "画面语义、语音与听感" in child["assistant_text"]
+    assert unsupported not in json.dumps(child, ensure_ascii=False)
+    assert child["result"]["response"]["reply"] == child["assistant_text"]
+    settled = state.conversations.settle_goal_round(claim)
+    assert settled["status"] != "output_checked" and not settled.get("completed_output_checkpoint")
+    assert state.production.job_records.list_job_runs(state.workspace_id, state.task.id) == state.original_jobs
+
+
 @pytest.mark.parametrize("stale, output_ready", [(False, False), (True, False), (False, True)])
 def test_normal_execution_locator_terminal_event_is_consumed_once_and_fences_versions(state, monkeypatch, stale, output_ready):
     state.finish()
