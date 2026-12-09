@@ -121,6 +121,78 @@ def test_real_leaf_consumer_binds_captions_source_permissions_and_publication(tm
     case.scheduler.close()
 
 
+@pytest.mark.parametrize('after_write_started', [False, True])
+def test_picture_fragment_failure_uses_this_grants_write_boundary(tmp_path, monkeypatch, after_write_started):
+    from datetime import timedelta
+    from app.device_scheduler import RecoveryBlocked
+    from app.host_resource_probes import HostResourceDecision, HostResourceRefusal
+
+    case, service, _packet, _store, _metadata, _renderer, budget, _montage = _leaf_case(tmp_path, monkeypatch)
+    job = case.repo.job_records.get_job_run('local', case.job.id)
+    manifest = service.prepare(job, actor=case.actor, write_guard=lambda conn: None)
+    case.owner.cpu_render_limits = CpuRenderLimits(budget.max_output_bytes, budget.max_threads, budget.max_timeout_seconds)
+    case.executor.picture_fragments = service
+    case.owner.picture_fragments = service
+    monkeypatch.setattr(case.owner, 'render_facts', lambda _conn, _task, _plan, **options:
+        service.next_unit(job, actor=case.actor, request=options.get('request'), connection=_conn))
+    key, _resources = service.next_unit(job, actor=case.actor)
+    original = case.scheduler.submit(SubmissionIntent('local', 'creation_job', job.id, job.input_digest, key, SchedulePolicy()), case.actor)
+    _logical, directory, _publication = service._layout(job, manifest['units'][0])
+    partial = directory / 'picture.mp4'
+    prior_bytes = b'p' * 774
+
+    def leave_measured_partial(_window, _source, output, _context, **_options):
+        output.write_bytes(prior_bytes)
+        raise HostResourceRefusal(HostResourceDecision(None, {}, {}, 'memory_measurement_unavailable'))
+
+    try:
+        first = case.scheduler.pick_and_grant()
+        assert first is not None and first.request_id == original.id
+        monkeypatch.setattr('app.creation.picture_fragment_assembly.render_granted_picture_fragment', leave_measured_partial)
+        case.executor.execute(first, case.scheduler)
+        case.scheduler.assert_released(first)
+        def usage_id(grant):
+            return f'event_{job.id}_picture_fragment_usage_{grant.generation}'
+        previous = case.repo.execution_records.get_task_event('local', usage_id(first))
+        assert previous.payload['output_bytes'] == len(prior_bytes)
+        assert partial.read_bytes() == prior_bytes
+        monkeypatch.setattr(case.scheduler, 'clock', lambda: datetime.now(timezone.utc) + timedelta(seconds=2))
+        second = case.scheduler.pick_and_grant()
+        assert second is not None and second.request_id == first.request_id and second.generation > first.generation
+
+        if after_write_started:
+            def lose_measurement(_job, *, actor, context, publication_guard, on_write_started):
+                on_write_started()
+                raise RuntimeError('模拟进入写入后缺同代计量')
+            monkeypatch.setattr(service, 'execute', lose_measurement)
+            with pytest.raises(RecoveryBlocked, match='画面窗口真实输出计量未知'):
+                case.executor.execute(second, case.scheduler)
+            started = case.repo.execution_records.get_task_event('local',
+                f'event_{job.id}_picture_fragment_started_{second.generation}')
+            assert service.reconcile_interrupted_unit(job, case.actor, started) is None
+            waiting = replace(case.scheduler._get(original.id), state='waiting')
+            with case.repo.execution_inputs.creation_execution_read() as conn:
+                assert case.owner.check_current(waiting, conn) == 'dependency'
+            with pytest.raises(KeyError):
+                case.repo.execution_records.get_task_event('local', usage_id(second))
+            assert not case.scheduler.shutdown_released()
+        else:
+            def unexpected_render(*_args, **_kwargs):
+                pytest.fail('原窗口有残片时不得启动另一次渲染')
+            monkeypatch.setattr('app.creation.picture_fragment_assembly.render_granted_picture_fragment', unexpected_render)
+            case.executor.execute(second, case.scheduler)
+            case.scheduler.assert_released(second)
+            settled = case.repo.execution_records.get_task_event('local', usage_id(second))
+            assert settled.payload['output_bytes'] == 0
+            assert settled.payload['usage_source'] == 'picture_fragment_preflight_no_output'
+            failed = case.repo.job_records.get_job_run('local', job.id)
+            assert failed.status == 'failed' and '原画面窗口留有执行文件' in failed.failure_reason
+        assert partial.read_bytes() == prior_bytes
+        assert case.repo.execution_records.get_task_event('local', usage_id(first)).payload == previous.payload
+    finally:
+        case.scheduler.close()
+
+
 def test_optional_reuse_proof_does_not_treat_presenter_or_unproven_sources_as_material(tmp_path, monkeypatch):
     case, service, _packet, _store, _metadata, _renderer, _budget, montage = _leaf_case(tmp_path, monkeypatch)
     job = case.repo.job_records.get_job_run('local', case.job.id)
