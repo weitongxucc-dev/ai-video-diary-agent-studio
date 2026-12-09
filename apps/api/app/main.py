@@ -6437,7 +6437,7 @@ def _submit_goal_observation(task,actor,values,origin,guard):
         'expected_timeline_version_id':task.current_timeline_version_id,'expected_timeline_sequence':version.sequence if version else 0,
         'actor_identity':actor.identity_payload(),'request_id':str(payload.request_id) if payload.request_id else None,
         'assistant_turn_id':str(payload.assistant_turn_id),'conversation_id':origin['conversation_id'],'raw_command':origin['raw_command'],
-        **{key:origin[key] for key in ('input_id','input_turn_id') if key in origin}}
+        **{key:origin[key] for key in ('input_id','input_turn_id','frozen_output') if key in origin}}
     runtime=_creation_runtime()
     return _output_observation_use_case().submit(runtime,runtime.registrations['creation_job'].owner.task_media,
         task,actor,payload,source,receipt_for=_media_result_receipt,write_guard=guard)

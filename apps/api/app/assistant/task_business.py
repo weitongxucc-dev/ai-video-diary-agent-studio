@@ -923,7 +923,8 @@ class TaskBusiness:
         if operation=='read_task_observations':
             return self.observation_facts(task,actor)
         if operation=='observe_task_output':
-            return self.observe_output(task,actor,args['payload'],origin,guard)
+            return self.observe_output(task, actor, args['payload'],
+                {**origin, **({'frozen_output': args['frozen_output']} if 'frozen_output' in args else {})}, guard)
         if operation=='read_task_observation_request':
             return self.request_result(task,actor,args['request_id'],'observation')
         if operation=='read_task_media_job':

@@ -6,6 +6,7 @@ import {
   homeEvidenceContinuationDecision,
   homeEvidenceContinuationMessage,
 } from "./home-evidence-continuation.mjs";
+import { createOutputReviewBoundary, outputReviewContinuationMessage } from "./output-review-continuation.mjs";
 import { pathToFileURL } from "node:url";
 
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -27,6 +28,7 @@ let session;
 let abortRequested = false;
 let abortRun;
 let continuationAttempted = false;
+let outputReviewBoundary;
 function abortSession() {
   abortRequested = true;
   // Release an input checkpoint that cannot complete during cancellation.
@@ -68,6 +70,11 @@ void (async () => {
 });
 function callBusiness(operation, arguments_, {callId, toolCallId, signal}) {
   if (abortRequested || inputClosed || signal.aborted) return Promise.reject(new Error('本轮业务调用已停止。'));
+  const boundary = outputReviewBoundary;
+  const forwarded = boundary ? boundary.arguments(operation, arguments_) : arguments_;
+  if (!forwarded) return Promise.resolve({ok: false, failure: {status_code: 403,
+    error: 'output_review_scope', submission_effect: 'not_submitted',
+    reason: '本次内部接续仅允许检查原版本成片一次及回查该观察，请求未提交。'}});
   return new Promise((resolve, reject) => {
     const cleanup = () => { businessResponses.delete(callId); signal.removeEventListener('abort', abort); };
     const abort = () => {
@@ -78,11 +85,11 @@ function callBusiness(operation, arguments_, {callId, toolCallId, signal}) {
     };
     businessResponses.set(callId, {
       abort,
-      complete: result => { cleanup(); resolve(result); },
+      complete: result => { cleanup(); boundary?.record(operation, result); resolve(result); },
       fail: error => { cleanup(); reject(error); },
     });
     signal.addEventListener('abort', abort, {once: true});
-    emit({type: 'diary_business_call', call_id: callId, tool_call_id: toolCallId ?? null, operation, arguments: arguments_});
+    emit({type: 'diary_business_call', call_id: callId, tool_call_id: toolCallId ?? null, operation, arguments: forwarded});
   });
 }
 function ask(phase, inputId = null, mode = null) {
@@ -124,7 +131,10 @@ const result = createSessionResult(input.sessionId, input.modelProvider, input.m
   attempt => emit({type:"diary_model_attempt", attempt}));
 let rebindTools;
 const inputExtension = creationInputExtension({
-  ask, getSession: () => session, rebind: environment => rebindTools({ ...process.env, ...environment }),
+  ask, getSession: () => session, rebind: async environment => {
+    await rebindTools({ ...process.env, ...environment });
+    outputReviewBoundary = undefined;
+  },
 });
 ({ session, rebindTools } = await openCreationSession({ ...input, businessCall,
   nativeCall:input.nativeEnabled?callBusiness:undefined,instrumentRuntime:result.instrumentRuntime, extensionFactories:input.inputEnabled ? [inputExtension] : [] }));
@@ -158,26 +168,29 @@ try {
     if (abortRequested) await abortSession();
     else await session.prompt(input.message, { source: "rpc" });
     if (inputExtension.getFailure()) throw inputExtension.getFailure();
-    const continuation = homeEvidenceContinuationDecision({
+    const settled = result.value();
+    const continuationState = {
       policy: input.continuationPolicy,
       inputEnabled: input.inputEnabled === true,
       abortRequested,
       consumedInputId: inputExtension.getLastConsumedInputId(),
       inputFailure: inputExtension.getFailure(),
-      toolResults: result.value().tool_results,
+      toolResults: settled.tool_results,
       continuationAttempted,
+    };
+    const home = homeEvidenceContinuationDecision(continuationState);
+    const outputReview = outputReviewContinuationMessage({
+      ...continuationState, settled: settled.status === "settled", answer: settled.answer,
     });
-    if (continuation.run) {
+    if (home.run || outputReview) {
       continuationAttempted = true;
+      const customType = home.run ? "home_evidence_continuation" : "final_output_review_continuation";
+      if (outputReview) outputReviewBoundary = createOutputReviewBoundary(input.continuationPolicy.output);
       await session.sendCustomMessage({
-        customType: "home_evidence_continuation",
-        content: homeEvidenceContinuationMessage(continuation.candidateCount),
+        customType,
+        content: home.run ? homeEvidenceContinuationMessage(home.candidateCount) : outputReview,
         display: false,
-        details: {
-          kind: "home_evidence_continuation",
-          candidate_count: continuation.candidateCount,
-          max_turns: 1,
-        },
+        details: {kind: customType, max_turns: 1, ...(home.run ? {candidate_count: home.candidateCount} : {})},
       }, { triggerTurn: true });
       if (inputExtension.getFailure()) throw inputExtension.getFailure();
     }

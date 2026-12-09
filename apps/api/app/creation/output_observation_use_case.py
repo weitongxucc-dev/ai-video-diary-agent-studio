@@ -318,6 +318,11 @@ class OutputObservationUseCase:
         task = self.repository.task_records.get_creation_task(workspace_id, task_id)
         version = self.version(task, payload)
         path, output, binding = self.registered_output(workspace_id, task_id, payload.target, actor)
+        frozen = (source or {}).get('frozen_output')
+        if frozen is not None and (payload.target.kind != 'final' or any(
+                frozen.get(key) != output[key] for key in ('artifact_id', 'sha256', 'producer_job_id'))):
+            raise OutputObservationRejected(409, {'error': 'observation_output_changed',
+                'reason': '原成片登记已变化，未提交新的观察。', 'submission_effect': 'not_submitted'})
         return ObservationSource(task, version, payload, path, output, binding)
 
     @staticmethod

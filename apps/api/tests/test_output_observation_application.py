@@ -7,12 +7,13 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+import pytest
 
 from app import main
 from app.artifact_store import ArtifactStore
 from app.canvas import canvas_size
 from app.creation.contracts import ArtifactRecord, JobRun, TimelineVersion, TransformRun
-from app.creation.output_observation_use_case import OutputObservationUseCase
+from app.creation.output_observation_use_case import OutputObservationRejected, OutputObservationUseCase
 from app.host_resource_probes import CpuRenderBudget, HostProcessProbe
 from app.local_members import LocalMemberService
 from app.models import utc_now
@@ -117,6 +118,23 @@ def test_public_actual_output_observation_and_fixed_request_replay(tmp_path, mon
     client=TestClient(main.app,headers={'X-Local-Member-Token':token})
     request={'request_id':str(uuid4()),'expected_timeline_version_id':base.id,
         'expected_timeline_sequence':base.sequence,'target':{'kind':'final'}}
+    # The host's internal scope is data from the verified final publication.
+    # A stale file, artifact or original producer must fail before the request journal.
+    source = {'workspace_id': 'local', 'task_id': 'task', 'member_id': actor.member_id,
+        'expected_timeline_version_id': base.id, 'expected_timeline_sequence': base.sequence}
+    frozen = {'producer_job_id': producer.id, 'artifact_id': artifact.id, 'sha256': publication.sha256}
+    command = main.CreationTaskObservationRequest.model_validate(request)
+    task = repo.task_records.get_creation_task('local', 'task')
+    output = media.output_observation.prepare_source('local', 'task',
+        {'_typed_source': {**source, 'frozen_output': frozen}, 'payload': request}, actor).output
+    assert all(output[key] == value for key, value in frozen.items())
+    for key in frozen:
+        with pytest.raises(OutputObservationRejected) as stale:
+            media.output_observation.submit(runtime, media, task, actor, command,
+                {**source, 'frozen_output': {**frozen, key: 'other'}}, receipt_for=main._media_result_receipt)
+        assert stale.value.status_code == 409 and stale.value.detail['submission_effect'] == 'not_submitted'
+    assert client.get('/api/creation-tasks/task/assistant/edit-requests/'+request['request_id']+'?phase=observation').status_code == 404
+    assert len(repo.job_records.list_job_runs('local','task')) == 1
     def missing_preparation(*args):
         raise ValueError('实际画面观察的 CPU 执行预算尚未标定')
     with monkeypatch.context() as patch:
