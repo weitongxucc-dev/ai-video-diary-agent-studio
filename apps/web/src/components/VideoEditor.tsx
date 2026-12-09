@@ -19,6 +19,7 @@ import { VisualEffectsInspector } from "./VisualEffectsInspector";
 import { useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type RefObject, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, Check, Clapperboard, Lock, Unlock, Maximize, Pause, Play, Plus, Replace, Volume2, VolumeX, ListVideo, SlidersHorizontal, ChevronDown, SkipBack, SkipForward } from "lucide-react";
 import { apiUrl, listenCreationTaskAudio, resolveCreationTaskMediaResponse, cancelCreationTaskMediaJob, taskMediaJobLabel, TaskMediaJobError } from "@/lib/api";
+import { authorizedFetch } from "@/lib/api/transport";
 import type { CreationTaskMontageClip, CreationTaskExactEditInput, CreationTaskMontage, CreationTaskSubtitleTrack, CreationTaskPersonRender, CreationTaskPersonRenderCapability, GraphicOverlay, MontageClipCandidate, TaskMediaJob } from "@/lib/types";
 import ui from "./VideoEditor.module.css";
 import quickUi from "./VideoClipQuickEditor.module.css";
@@ -66,6 +67,21 @@ function scheduleThumbnailRead(start: () => void) {
   return {start: advanceThumbnailRead, release};
 }
 
+const thumbnailSourceChecks = new Map<string, Promise<boolean>>();
+function thumbnailSourceMissing(url: string): Promise<boolean> {
+  const pending = thumbnailSourceChecks.get(url);
+  if (pending) return pending;
+  const check = authorizedFetch(url, { headers: { Range: "bytes=0-0" } })
+    .then(async response => {
+      await response.body?.cancel();
+      return response.status === 404;
+    })
+    .catch(() => false)
+    .finally(() => thumbnailSourceChecks.delete(url));
+  thumbnailSourceChecks.set(url, check);
+  return check;
+}
+
 export function ClipThumbnail({ clip, taskId, className, statusId }: { clip: CreationTaskMontageClip; taskId: string; className?: string; statusId?: string }) {
   return <StaticClipThumbnail key={clipMediaKey(clip, taskId)} clip={clip} taskId={taskId} className={className} statusId={statusId} />;
 }
@@ -73,13 +89,14 @@ export function ClipThumbnail({ clip, taskId, className, statusId }: { clip: Cre
 function StaticClipThumbnail({ clip, taskId, className, statusId }: { clip: CreationTaskMontageClip; taskId: string; className?: string; statusId?: string }) {
   const viewActive = useWorkspacePage()?.active ?? true;
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+  const [state, setState] = useState<"loading" | "ready" | "error" | "missing">("loading");
   const missing = !clip.person_render_id && !clip.asset_id;
   const url = sourceUrl(clip, taskId);
   useEffect(() => {
     if (!viewActive || missing || state === "ready") return;
     let video: HTMLVideoElement | null = null;
     let disposed = false;
+    let active = true;
     const destroyVideo = () => {
       if (!video) return;
       video.onloadedmetadata = null; video.onloadeddata = null; video.onseeked = null; video.oncanplay = null; video.onerror = null;
@@ -118,14 +135,20 @@ function StaticClipThumbnail({ clip, taskId, className, statusId }: { clip: Crea
       };
       video.onloadedmetadata = () => { if (!disposed && video) video.currentTime = clip.source_start_seconds; };
       video.onloadeddata = frameReady; video.onseeked = frameReady; video.oncanplay = frameReady;
-      video.onerror = () => finish("error");
+      video.onerror = () => {
+        finish("error");
+        if (clip.person_render_id) return;
+        void thumbnailSourceMissing(url).then(sourceMissing => {
+          if (active && sourceMissing) setState("missing");
+        });
+      };
       video.src = url;
       video.load();
     });
     scheduled.start();
-    return () => { disposed = true; destroyVideo(); scheduled.release(); };
-  }, [viewActive, missing, url, clip.source_start_seconds]);
-  const message = missing ? "未关联媒体" : state === "loading" ? "读取缩略图…" : state === "error" ? "缩略图读取失败" : "缩略图已定位";
+    return () => { active = false; disposed = true; destroyVideo(); scheduled.release(); };
+  }, [viewActive, missing, url, clip.source_start_seconds, clip.person_render_id]);
+  const message = missing ? "未关联媒体" : state === "missing" ? "找不到源素材" : state === "loading" ? "读取缩略图…" : state === "error" ? "缩略图读取失败" : "缩略图已定位";
   return <span className={`${mediaUi.thumbnail} ${className ?? mediaUi.thumbnailFill}`} data-media-state={missing ? "missing" : state}>
     <canvas ref={canvasRef} width={1} height={1} aria-hidden="true" />
     <span id={statusId} className={state === "ready" && !missing ? mediaUi.srOnly : mediaUi.thumbnailState} aria-live="off">{message}</span>

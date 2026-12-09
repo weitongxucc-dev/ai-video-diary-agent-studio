@@ -124,10 +124,12 @@ export function productStageState(stageId: typeof productStages[number]["id"], w
     if (stageId === "subtitle_cover") {
         if (canAddFirstSubtitle(workspace))
             return { state: "upcoming", detail: "可添加首条字幕" };
+        const savedTracks = workspace.subtitle_tracks.filter(track => track.status === "valid" && track.cues.length > 0);
+        if (savedTracks.length && savedTracks.every(track => track.style.enabled === false))
+            return { state: subtitleCoverComplete ? "done" : "current", detail: "字幕已隐藏，文字保留" };
         if (subtitleCoverComplete)
             return { state: "done", detail: "已完成" };
-        if (!rendered && workspace.plan.source_media
-            && workspace.subtitle_tracks.some(track => track.status === "valid" && track.cues.length > 0))
+        if (!rendered && savedTracks.length)
             return { state: "current", detail: "字幕已保存" };
         if (!rendered)
             return { state: "upcoming", detail: "未开始" };
