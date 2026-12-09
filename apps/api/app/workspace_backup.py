@@ -18,11 +18,9 @@ import tempfile
 from app.database_migrations import PRODUCTION_SCHEMA_VERSION
 from app.knowledge_file_store import KnowledgeFileStore
 from app.materials.source_files import MaterialSourceFileAccess
+from app.workspace_restore_state import DATABASE, MANIFEST, RESTORED_DATABASE, mark_workspace_offline
 
 FORMAT = "yaohe-workspace-backup/v1"
-DATABASE = "workspace.snapshot.sqlite3"
-RESTORED_DATABASE = "studio.restored.sqlite3"
-MANIFEST = "workspace-backup.json"
 SHA256 = re.compile(r"[0-9a-f]{64}")
 SESSION_TABLES = ("device_permit", "companion_pairing_tickets")
 RECONNECTABLE = ("materials/", "originals/knowledge/")
@@ -113,6 +111,7 @@ def _snapshot(source: Path, target: Path):
             with copy:
                 copy.execute("PRAGMA trusted_schema=OFF")
                 _scrub_identity(copy)
+                mark_workspace_offline(copy)
             copy.execute("VACUUM INTO ?", (str(target),))
     target.chmod(0o600)
 
@@ -351,6 +350,7 @@ def _finish_restore(root: Path):
             with closing(sqlite3.connect(pending)) as conn, conn:
                 conn.row_factory = sqlite3.Row
                 conn.execute("PRAGMA trusted_schema=OFF")
+                mark_workspace_offline(conn)
                 yield conn
 
         MaterialSourceFileAccess(write_connection, material_root).rebind_restored_sources(sources)

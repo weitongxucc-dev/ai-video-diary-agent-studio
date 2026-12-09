@@ -515,6 +515,28 @@ async function assertMissingResource(name) {
   }
 }
 
+async function assertOfflineRestoreStartup() {
+  const resources = createResources();
+  writeFixture(path.join(resources, 'api-server'), '#!/usr/bin/env node\nprocess.exit(78);\n', true);
+  const runtime = await loadIsolatedMain({ resourcesPath: resources, development: false });
+  try {
+    await waitFor(() => runtime.app.exited, 'offline restore startup exit');
+    assert.equal(runtime.dialogs.length, 1);
+    assert.equal(runtime.dialogs[0].title, '还原工程保持离线');
+    assert.match(runtime.dialogs[0].message, /验证原工作区成员身份/);
+    assert.equal(runtime.windows.length, 0);
+    const status = await runtime.handlers.get('get-service-status')();
+    assert.equal(status.api.state, 'failed');
+    assert.equal(status.api.pid, null);
+    assert.equal(status.web.state, 'not-started');
+    assert.equal(await portIsAvailable(status.api.port), true);
+  } finally {
+    runtime.restore();
+    fs.rmSync(resources, { recursive: true, force: true });
+  }
+  console.log('desktop offline restore startup: PASS');
+}
+
 async function startPackaged() {
   const resources = createResources({ legacyWorker: true });
   const workerMarkerPath = path.join(resources, 'worker-started');
@@ -1346,6 +1368,7 @@ async function main() {
   await assertVisibleByConstruction('sync-later-events');
   await assertVisibleWindowLifecycleBoundary();
   for (const resource of ['api', 'web']) await assertMissingResource(resource);
+  await assertOfflineRestoreStartup();
   for (const service of ['api', 'web']) await assertRuntimeExit(service);
   await assertNativeRenderedVideoSaveBoundary();
   const normal = await startPackaged();
@@ -1356,6 +1379,7 @@ async function main() {
 }
 
 const runner = process.argv.includes('--shutdown-web-exit') ? () => assertDesktopShutdownProtocol({ webOnly: true })
+  : process.argv.includes('--offline-restore-startup') ? assertOfflineRestoreStartup
   : process.argv.includes('--shutdown-protocol') ? assertDesktopShutdownProtocol
   : process.argv.includes('--async-lifecycle-log') ? assertAsyncLifecycleLogGate
   : process.argv.includes('--single-instance-checkpoints') ? assertSingleInstanceLockCheckpoints

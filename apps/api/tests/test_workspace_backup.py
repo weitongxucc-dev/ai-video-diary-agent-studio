@@ -1,12 +1,24 @@
+from contextlib import closing
 import hashlib
 import json
+import os
+from pathlib import Path
+import shutil
 import sqlite3
+import subprocess
+import sys
 
 import pytest
 
 from app.database_migrations import PRODUCTION_SCHEMA_VERSION
 from app.workspace_backup import DATABASE, MANIFEST, RESTORED_DATABASE, main
 from app.production import ProductionRepository
+from app.workspace_restore_state import (
+    OFFLINE_APPLICATION_ID,
+    RESTORE_ACTIVATION_EXIT,
+    WorkspaceRestoreActivationRequired,
+    require_active_workspace,
+)
 
 
 @pytest.fixture
@@ -84,6 +96,52 @@ def test_restore_preserves_original_identity_versions_jobs_and_output_without_se
     assert b"fixture-active-device-hash" not in (archive / DATABASE).read_bytes()
     with sqlite3.connect(database) as original:
         assert original.execute("SELECT token FROM local_members").fetchone()[0] == "fixture-local-bearer-not-in-backup"
+        assert original.execute("PRAGMA application_id").fetchone()[0] == 0
+    for detached in (archive / DATABASE, restored / RESTORED_DATABASE):
+        with closing(sqlite3.connect(detached.as_uri() + "?mode=ro&immutable=1", uri=True)) as conn:
+            assert conn.execute("PRAGMA application_id").fetchone()[0] == OFFLINE_APPLICATION_ID
+
+
+def test_detached_database_cannot_start_or_mint_credentials(source, tmp_path):
+    archive, restored = tmp_path / "archive", tmp_path / "restored"
+    assert main(create_args(source, archive)) == 0
+    assert main(["restore", str(archive), str(restored)]) == 0
+    launch = tmp_path / "launch"
+    launch.mkdir()
+    database = launch / "renamed.sqlite3"
+    shutil.copy2(restored / RESTORED_DATABASE, database)
+    original_sha = hashlib.sha256(database.read_bytes()).hexdigest()
+    empty_env = tmp_path / "empty.env"
+    empty_env.touch()
+    entry = Path(__file__).resolve().parents[1] / "server.py"
+    completed = subprocess.run(
+        [sys.executable, str(entry)], cwd=entry.parent,
+        env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), "AUTH_MODE": "local",
+             "AI_VIDEO_DIARY_DOTENV": str(empty_env), "DATABASE_PATH": str(database),
+             "API_HOST": "127.0.0.1", "API_PORT": "0"},
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert completed.returncode == RESTORE_ACTIVATION_EXIT, completed.stderr
+    assert "需要验证原工作区成员身份" in completed.stderr
+    assert list(launch.iterdir()) == [database]
+    assert hashlib.sha256(database.read_bytes()).hexdigest() == original_sha
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro&immutable=1", uri=True)) as conn:
+        assert conn.execute("SELECT count(*) FROM local_members WHERE token IS NOT NULL").fetchone() == (0,)
+        assert conn.execute("SELECT id, idempotency_key, status FROM job_runs WHERE id='waiting'").fetchone() == (
+            "waiting", "key-2", "queued",
+        )
+    assert not (tmp_path / "Movies").exists()
+
+
+def test_existing_v1_restore_layout_stays_offline(source, tmp_path):
+    database, _, _ = source
+    candidate = tmp_path / RESTORED_DATABASE
+    shutil.copy2(database, candidate)
+    (tmp_path / MANIFEST).write_text('{"format":"yaohe-workspace-backup/v1"}')
+    with pytest.raises(WorkspaceRestoreActivationRequired):
+        require_active_workspace(str(candidate))
+    require_active_workspace(str(database))
+    require_active_workspace(str(tmp_path / "not-yet-created.sqlite3"))
 
 
 def test_relink_requires_original_digest_and_never_changes_the_backup(source, tmp_path, capsys):

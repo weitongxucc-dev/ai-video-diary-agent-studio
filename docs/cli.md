@@ -31,6 +31,8 @@ python -m app.workspace_backup relink /qa/restored materials/scene.mp4 /qa/recov
 
 `restore` 创建全新的离线还原目录，保留作业的原状态供查看。素材齐全后，另外生成已绑定新素材目录的 `studio.restored.sqlite3`，原快照与原备份保持原样。如果绑定中断，用同一备份再次运行 `restore` 可继续。同一步的校验状态仅代表文件和登记已就绪。命令不会切换当前工作区、启动作业或为新设备签发权限。退出码 `0` 表示当前步骤校验通过，`2` 表示原件待重连或素材登记待绑定，`1` 表示校验或执行失败。重连仅补还原目录中已登记的缺失原件，必须符合原摘要及字节数。备份包本身仍保留。
 
+直接将还原数据库设为桌面运行库时，应用会在初始化成员和后台作业之前提示需要验证原工作区成员身份，工程保持离线。仍可用 `verify --task <作品ID>` 读回原版本和作业状态。早期 v1 备份请保留原目录和清单，或从原备份重新生成还原目录。
+
 ## MCP本地连接
 
 安装仓库依赖后，使用Node.js22以上启动`scripts/yaohe-mcp.mjs --config 私有配置路径`。SDK固定为`@modelcontextprotocol/sdk@1.32.1`，按[官方stdio方式](https://github.com/modelcontextprotocol/typescript-sdk/blob/v1.x/docs/server.md#stdio)协商；不会开放新的HTTP端口。客户端配置示例中的路径需替换为实际绝对路径：
