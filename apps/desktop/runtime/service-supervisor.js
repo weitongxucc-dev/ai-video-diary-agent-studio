@@ -4,6 +4,9 @@ const http = require('http');
 const { randomBytes, randomUUID } = require('crypto');
 const { performance } = require('perf_hooks');
 
+// Designated exit from the local API entry point before runtime activation.
+const RESTORE_ACTIVATION_EXIT = 78;
+
 function createServiceSupervisor({ isDev, webPort, resourcesPath, apiEnvironment, webEnvironment, spawnApi, forkWeb, recordLifecycle, attachChildOutput, onFailure }) {
   let apiProcess = null;
   let nextProcess = null;
@@ -19,7 +22,7 @@ function createServiceSupervisor({ isDev, webPort, resourcesPath, apiEnvironment
   };
   function setServiceState(name, state, error = null) {
     serviceStates[name].state = state;
-    serviceStates[name].error = error ? error.message : null;
+    serviceStates[name].error = error;
     recordLifecycle('service-state', {
       service: name,
       state,
@@ -119,7 +122,11 @@ function createServiceSupervisor({ isDev, webPort, resourcesPath, apiEnvironment
       apiProcess = null;
       if (!apiStopping) {
         if (pid) terminateExitedServiceGroup(pid);
-        reportServiceFailure('api', new Error(`进程已退出（code=${code}, signal=${signal}）`));
+        const error = code === RESTORE_ACTIVATION_EXIT && !signal
+          ? Object.assign(new Error('此工程需要验证原工作区成员身份后才能接管。可以先用工程备份校验命令查看版本和原作业。'),
+              { code: 'WORKSPACE_RESTORE_ACTIVATION_REQUIRED' })
+          : new Error(`进程已退出（code=${code}, signal=${signal}）`);
+        reportServiceFailure('api', error);
       }
     });
 
@@ -183,7 +190,7 @@ function createServiceSupervisor({ isDev, webPort, resourcesPath, apiEnvironment
       const check = () => {
         if (settled) return;
         if (serviceStates[service].state === 'failed') {
-          finish(new Error(serviceStates[service].error || `${label} 进程提前退出`));
+          finish(serviceStates[service].error || new Error(`${label} 进程提前退出`));
           return;
         }
         attempts++;
@@ -502,8 +509,8 @@ function createServiceSupervisor({ isDev, webPort, resourcesPath, apiEnvironment
 
   function getServiceStatus() {
     return {
-      api: { ...serviceStates.api, pid: apiProcess ? apiProcess.pid : null, port: apiPort },
-      web: { ...serviceStates.web, pid: nextProcess ? nextProcess.pid : null, port: nextPort },
+      api: { ...serviceStates.api, error: serviceStates.api.error?.message ?? null, pid: apiProcess ? apiProcess.pid : null, port: apiPort },
+      web: { ...serviceStates.web, error: serviceStates.web.error?.message ?? null, pid: nextProcess ? nextProcess.pid : null, port: nextPort },
     };
   }
 

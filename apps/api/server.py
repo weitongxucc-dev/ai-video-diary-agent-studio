@@ -226,18 +226,23 @@ def main() -> None:
     _configure_env()
 
     import uvicorn
+    from app.workspace_restore_state import RESTORE_ACTIVATION_EXIT, WorkspaceRestoreActivationRequired
 
     host = os.environ.get("API_HOST", "127.0.0.1")
     port = int(os.environ.get("API_PORT", "8000"))
 
-    uvicorn.run(
-        "app.main:create_app",
-        factory=True,
-        host=host,
-        port=port,
-        log_level="info",
-        reload=False,  # never auto-reload in a frozen build
-    )
+    try:
+        uvicorn.run(
+            "app.main:create_app",
+            factory=True,
+            host=host,
+            port=port,
+            log_level="info",
+            reload=False,  # never auto-reload in a frozen build
+        )
+    except WorkspaceRestoreActivationRequired as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(RESTORE_ACTIVATION_EXIT) from None
 
 
 if __name__ == "__main__":

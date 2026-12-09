@@ -172,6 +172,29 @@ def test_invalid_tmp_refuses_before_env_workspace_installer_and_driver_changes(i
     assert_device_driver_usable(worker, ingestion)
 
 
+def test_settings_refuse_switch_to_offline_restore(isolated_database_host, tmp_path, monkeypatch):
+    from app.workspace_restore_state import mark_workspace_offline
+
+    database = tmp_path / "restored-renamed.sqlite3"
+    with closing(sqlite3.connect(database)) as connection, connection:
+        mark_workspace_offline(connection)
+    env_path = tmp_path / "accepted.env"
+    current_database, current_members = main.production_repo, main.local_members_service
+    before = env_path.read_bytes(), database.read_bytes()
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("an offline restore must not initialize repositories or quiesce the active workspace")
+
+    monkeypatch.setattr(main, "prepare_runtime_dependencies", forbidden)
+    monkeypatch.setattr(main, "_quiesced_runtime_drivers", forbidden)
+    response = client().post("/api/settings/runtime", json={"database_path": str(database)})
+    assert response.status_code == 409, response.text
+    assert "需要验证原工作区成员身份" in response.json()["detail"]
+    assert main.production_repo is current_database
+    assert main.local_members_service is current_members
+    assert (env_path.read_bytes(), database.read_bytes()) == before
+
+
 def test_same_database_reload_retains_pending_invite_and_identity_owner(isolated_host):
     members = main.local_members_service
     invite = members.create_invite_code()
@@ -558,7 +581,7 @@ def test_explicit_factory_has_pure_import_and_complete_bindings(tmp_path):
         "if sys.argv[1:]:\n    raise SystemExit('api-server accepts only its fixed --grant-exec child entry')",
         '_configure_env()',
     ]
-    run = server_main.body[-1].value
+    run = server_main.body[-1].body[0].value
     assert ast.unparse(run.func) == 'uvicorn.run' and ast.literal_eval(run.args[0]) == 'app.main:create_app'
     options = {keyword.arg: ast.unparse(keyword.value) for keyword in run.keywords}
     assert options == {'factory': 'True', 'host': 'host', 'port': 'port', 'log_level': "'info'", 'reload': 'False'}

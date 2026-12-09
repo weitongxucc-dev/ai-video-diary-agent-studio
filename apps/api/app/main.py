@@ -103,6 +103,7 @@ from app.mobile_transfer_routes import build_mobile_transfer_router
 from app.mobile_transfers import MobileTransferActor
 from app.artifact_store import ArtifactStore as ArtifactStore
 from app.bootstrap import DatabaseOwners, RuntimeDependencies, prepare_runtime_dependencies, bind_device_runtime
+from app.workspace_restore_state import require_active_workspace
 from app.creation.audio_ingress_use_case import AudioIngressUseCase, AudioIngressRejected, AUDIO_INGRESS_ACTIONS
 from app.audio_timeline import AudioEditRequest, narration_audio_timeline as narration_audio_timeline
 from app.task_audio import TaskAudio, TaskMediaJobs, TASK_MEDIA_CONTEXT, TASK_MEDIA_KIND, TaskMediaRequired, media_digest
@@ -574,6 +575,7 @@ def _current_database_owners() -> DatabaseOwners:
 
 def _initialize_runtime_dependencies() -> ModelInstaller:
     initial_settings = Settings.from_env()
+    require_active_workspace(initial_settings.database_path)
     validate_storage_configuration(initial_settings, allow_read_only_video_inbox=True)
     configure_process_temporary_directory(initial_settings)
     _publish_runtime_dependencies(prepare_runtime_dependencies(initial_settings))
@@ -5312,6 +5314,7 @@ def _prepare_runtime_reload(prospective_settings: Settings) -> PreparedRuntimeRe
     _assert_runtime_reload_allowed()
     if _assistant_stream_workers:
         raise HTTPException(status_code=503, detail="对话仍在运行，请等待当前结果返回后重载设置。")
+    require_active_workspace(prospective_settings.database_path)
     validate_storage_configuration(prospective_settings)
     temporary_root = prepare_process_temporary_directory(prospective_settings)
     dependencies = prepare_runtime_dependencies(prospective_settings, current_database=_current_database_owners())

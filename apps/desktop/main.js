@@ -227,10 +227,14 @@ async function startReadyServices() {
       services.setServiceState(startupService, 'failed', error);
     }
     console.error(`[main] Failed to start ${services.getServiceStatus()[startupService].label}:`, error.message);
-    dialog.showErrorBox(
-      '启动失败',
-      `${services.getServiceStatus()[startupService].label}无法就绪：${error.message}\n\n请重新打开应用；若仍失败，请重新安装。开发模式请按 README 分别启动 API 和 Web 服务。`,
-    );
+    if (error.code === 'WORKSPACE_RESTORE_ACTIVATION_REQUIRED') {
+      dialog.showErrorBox('还原工程保持离线', error.message);
+    } else {
+      dialog.showErrorBox(
+        '启动失败',
+        `${services.getServiceStatus()[startupService].label}无法就绪：${error.message}\n\n请重新打开应用；若仍失败，请重新安装。开发模式请按 README 分别启动 API 和 Web 服务。`,
+      );
+    }
     quitInProgress = true;
     await stopAllServices();
     await exitAfterLifecycleLog(1);
