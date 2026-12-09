@@ -8,6 +8,7 @@ import { listScheduledTasks, type ScheduledTask } from "@/lib/api";
 import { getAutomationOptions, listAutomations, createAutomation, reviseAutomation, pauseAutomation, listAutomationRuns, retryAutomationRun, previewAutomationRun, confirmAutomationRun, syncAutomationRunSources, type Automation, type AutomationInput, type AutomationOptions, type AutomationRun, type AutomationScope } from "@/lib/automation-api";
 import type { CreationPlanPreview } from "@/lib/types";
 import { HomeCardDialog } from "./HomeCardDialog";
+import { useWorkspacePage } from "./workbench/context";
 import styles from "./ScheduledTasksWorkspace.module.css";
 
 const statuses: Record<string, string> = { active: "已开启", paused: "已暂停", running: "运行中", waiting_review: "待确认", blocked: "受阻", failed: "失败", completed: "已完成", cancelled: "已取消" };
@@ -199,6 +200,7 @@ function ScheduleCalendar({ items, onSelect }: { items: Automation[]; onSelect: 
 }
 
 export function ScheduledTasksWorkspace() {
+  const active = useWorkspacePage()?.active ?? true;
   const [items, setItems] = useState<Automation[] | null>(null), [options, setOptions] = useState<AutomationOptions | null>(null), [error, setError] = useState("");
   const [reading, setReading] = useState(false), [busy, setBusy] = useState(false), [query, setQuery] = useState(""), [filter, setFilter] = useState("all");
   const [selectedId, setSelectedId] = useState<string | null>(null), [runs, setRuns] = useState<AutomationRun[]>([]), [runId, setRunId] = useState<string | null>(null);
@@ -218,7 +220,24 @@ export function ScheduledTasksWorkspace() {
     try { const result = await listAutomationRuns(id); if (current === runRevision.current && selectedRef.current === id) setRuns(result.items); }
     catch (cause) { if (current === runRevision.current) setError(message(cause)); }
   }
-  useEffect(() => { const reads = revision; const runReads = runRevision; void refresh(); const interval = window.setInterval(() => { if (document.visibilityState === "visible") { void refresh(); if (selectedRef.current) void readRuns(selectedRef.current); } }, 5000); return () => { window.clearInterval(interval); reads.current++; runReads.current++; }; }, []);
+  useEffect(() => {
+    if (!active) return;
+    const reads = revision;
+    const runReads = runRevision;
+    function refreshVisibleSchedule() {
+      void refresh();
+      if (selectedRef.current) void readRuns(selectedRef.current);
+    }
+    refreshVisibleSchedule();
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") refreshVisibleSchedule();
+    }, 5000);
+    return () => {
+      window.clearInterval(interval);
+      reads.current++;
+      runReads.current++;
+    };
+  }, [active]);
   useEffect(() => { setRuns([]); setRunId(null); setPreview(null); if (selectedId) void readRuns(selectedId); else runRevision.current++; }, [selectedId]);
   async function action(operation: () => Promise<unknown>) {
     setBusy(true); setError(""); try { await operation(); await refresh(); if (selectedRef.current) await readRuns(selectedRef.current); return true; } catch (cause) { setError(message(cause)); return false; } finally { setBusy(false); }
