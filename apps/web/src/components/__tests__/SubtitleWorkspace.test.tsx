@@ -20,11 +20,46 @@ function fixture():WorkspaceState {
 }
 function mount(workspace=fixture(),activeTrack=workspace.subtitle_tracks[0],busy=false,slot?:WorkspacePageSlot){
  const callbacks={onSeekPreview:vi.fn(),onDraftChange:vi.fn(),onPreviewExact:vi.fn(),onSelectCover:vi.fn(),onSelectCue:vi.fn(),onSelectTrack:vi.fn(),onSaveCover:vi.fn(),onSaveSubtitle:vi.fn(),onUndo:vi.fn(),onRedo:vi.fn()};
- const content=<SubtitleWorkspace {...callbacks} taskId={workspace.task.id} versionId={workspace.task.current_timeline_version_id} canUndo={workspace.task.can_undo} canRedo={workspace.task.can_redo} cover={workspace.cover_asset} montage={workspace.montage} planAspectRatio={workspace.plan.aspect_ratio} subtitleTracks={workspace.subtitle_tracks} translationCapability={workspace.subtitle_translation_capability} frameCapability={workspace.cover_frame_capability} activeTrack={activeTrack} busy={busy} selectedCover={false} selectedCueId={null}/>;
- const result=render(slot?<WorkspacePageContext.Provider value={slot}>{content}</WorkspacePageContext.Provider>:content);return {...result,...callbacks};
+ const view=(selectedCueId:string|null)=>{
+  const content=<SubtitleWorkspace {...callbacks} taskId={workspace.task.id} versionId={workspace.task.current_timeline_version_id} canUndo={workspace.task.can_undo} canRedo={workspace.task.can_redo} cover={workspace.cover_asset} montage={workspace.montage} planAspectRatio={workspace.plan.aspect_ratio} subtitleTracks={workspace.subtitle_tracks} translationCapability={workspace.subtitle_translation_capability} frameCapability={workspace.cover_frame_capability} activeTrack={activeTrack} busy={busy} selectedCover={false} selectedCueId={selectedCueId}/>;
+  return slot?<WorkspacePageContext.Provider value={slot}>{content}</WorkspacePageContext.Provider>:content;
+ };
+ const result=render(view(null));return {...result,...callbacks,selectCue:(id:string)=>result.rerender(view(id))};
 }
 beforeEach(()=>{Object.defineProperty(window,"matchMedia",{configurable:true,value:()=>({matches:false,addEventListener:vi.fn(),removeEventListener:vi.fn()})});});
 describe("compact subtitle workspace real callbacks",()=>{
+ it("shows both cues, seeks the selected and draft ranges, and saves only the edited cue",async()=>{
+  const c=mount();
+  const user=userEvent.setup();
+  const list=screen.getByRole("list",{name:"中文字幕列表"});
+  const first=within(list).getByRole("button",{name:"选择中文字幕 1"});
+  const second=within(list).getByRole("button",{name:"选择中文字幕 2"});
+  expect(first).toHaveAccessibleDescription("0–3 秒 自建字幕第一条");
+  expect(second).toHaveAccessibleDescription("3–6 秒 自建字幕第二条");
+  expect(first).toHaveAttribute("aria-pressed","true");
+  first.focus();
+  await user.keyboard("{ArrowDown}");
+  expect(second).toHaveFocus();
+  expect(c.onSelectCue).toHaveBeenLastCalledWith("zh-cue-2");
+  expect(c.onSeekPreview).toHaveBeenLastCalledWith(3);
+  c.selectCue("zh-cue-2");
+  expect(second).toHaveAttribute("aria-pressed","true");
+  const start=screen.getByLabelText("字幕 2 出现时间");
+  await user.click(start);
+  fireEvent.change(start,{target:{value:"3.125"}});
+  const end=screen.getByLabelText("字幕 2 结束时间");
+  await user.click(end);
+  fireEvent.change(end,{target:{value:"5.75"}});
+  await user.click(screen.getByRole("button",{name:"定位画面"}));
+  expect(c.onSeekPreview).toHaveBeenLastCalledWith(3.125);
+  expect(c.onPreviewExact).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button",{name:"保存字幕草稿"}));
+  expect(c.onPreviewExact).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+   operation_type:"UpdateSubtitleCue",track_id:"zh",cue_id:"zh-cue-2",start_seconds:3.125,end_seconds:5.75,
+  }));
+  fireEvent.click(screen.getByRole("tab",{name:"封面"}));
+  expect(screen.getByLabelText("封面画面时间")).toHaveValue(2.4);
+ });
  it("restores closed-view cue, style and cover drafts only on their original timeline version",()=>{
   const w=fixture();const slot:WorkspacePageSlot={id:"/tasks/fixture-task",href:"/tasks/fixture-task",active:true,updateShell:vi.fn(),viewState:new Map()};
   const first=mount(w,w.subtitle_tracks[0],false,slot);
