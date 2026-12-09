@@ -11,6 +11,7 @@ import styles from "../SideCards.module.css";
 export type OverlayProps = {
   title: string; children: ReactNode; footer?: ReactNode; open: boolean;
   onClose: () => void; anchor?: RefObject<HTMLElement | null>;
+  placement?: "right";
 };
 
 // The desktop window holds one registration, even when multiple cards are open.
@@ -78,7 +79,7 @@ export function Dialog({ title, children, footer, open, onClose, anchor, sheet =
 
 export function Sheet(props: OverlayProps) { return <Dialog {...props} sheet/>; }
 
-export function AlertDialog({ title, children, footer, open, onClose, anchor }: OverlayProps) {
+export function AlertDialog({ title, children, footer, open, onClose, anchor, placement }: OverlayProps) {
   const popup = useRef<HTMLDivElement>(null);
   const visible = useContext(MediaVisibilityContext) && open;
   return <BaseAlertDialog.Root open={open} onOpenChange={(next, details) => {
@@ -87,7 +88,8 @@ export function AlertDialog({ title, children, footer, open, onClose, anchor }: 
   }}>
     <BaseAlertDialog.Portal keepMounted>
       <BaseAlertDialog.Backdrop className={styles.modalShade}/>
-      <BaseAlertDialog.Popup ref={popup} aria-modal="true" className={`${styles.card} ${styles.modal}`} finalFocus={anchor}
+      <BaseAlertDialog.Popup ref={popup} aria-modal="true" className={`${styles.card} ${placement === "right" ? styles.sheet : styles.modal}`}
+        style={placement === "right" ? { zIndex: 111 } : undefined} finalFocus={anchor}
         initialFocus={() => popup.current?.querySelector<HTMLElement>("[data-card-cancel]") ?? popup.current?.querySelector<HTMLElement>("button") ?? true}>
         <header><BaseAlertDialog.Title>{title}</BaseAlertDialog.Title></header>
         <MediaVisibilityContext.Provider value={visible}><div className={styles.body}>{children}</div></MediaVisibilityContext.Provider>

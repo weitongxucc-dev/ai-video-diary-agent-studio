@@ -16,6 +16,7 @@ export function homeCardParentForTarget(target: EventTarget | null) {
 export function HomeCardDialog({ kind = "modal", open = true, parentLayerId: _parentLayerId, ...props }: {
   title: string; children: ReactNode; onClose: () => void; kind?: Kind;
   anchor?: RefObject<HTMLElement | null>; footer?: ReactNode; open?: boolean; parentLayerId?: string;
+  placement?: "right";
 }) {
   const page = useContext(WorkspacePageContext);
   const Component = kind === "selection" ? Popover : kind === "confirmation" ? AlertDialog : kind === "detail" ? Sheet : Dialog;

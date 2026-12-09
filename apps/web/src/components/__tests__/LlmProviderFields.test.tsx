@@ -1,18 +1,23 @@
-import { describe, it, expect } from "vitest";
-import { render, fireEvent, screen } from "@testing-library/react";
+import { describe, it, expect, vi } from "vitest";
+import { render, fireEvent, screen, within } from "@testing-library/react";
 import { LlmProviderFields } from "../LlmProviderFields";
 import { LLM_PROVIDER_PRESETS } from "@/lib/llm-providers";
 
-function renderFields(apiKeyConfigured: boolean, apiKeyObservation?: string) {
+function renderFields(apiKeyConfigured: boolean, apiKeyObservation?: string, onSubmit = vi.fn()) {
   return render(
-    <form onSubmit={event => event.preventDefault()}>
+    <form id="test-llm-form" onSubmit={event => {
+      event.preventDefault();
+      onSubmit((event.nativeEvent as SubmitEvent).submitter);
+    }}>
       <LlmProviderFields
+        formId="test-llm-form"
         apiKeyConfigured={apiKeyConfigured}
         apiKeyObservation={apiKeyObservation}
         baseUrl="https://api.minimax.io/v1"
         model="MiniMax-M3"
         provider="minimax"
       />
+      <button type="submit">保存连接设置</button>
     </form>,
   );
 }
@@ -32,24 +37,34 @@ describe("LlmProviderFields 删除密钥", () => {
     expect(address).toHaveValue("https://api.minimax.cn/v1");
     expect(screen.getByLabelText("模型")).toHaveValue("MiniMax-M3");
   });
-  it("已配置时才给删除入口，且要点两次才真的带删除动作", () => {
-    const form = renderFields(true).container.querySelector("form")!;
+  it("keeps ordinary saves separate and submits deletion only from the explicit confirmation", () => {
+    const submitted = vi.fn();
+    renderFields(true, undefined, submitted);
+    const remove = screen.getByRole("button", { name: "移除密钥" });
+    const save = screen.getByRole("button", { name: "保存连接设置" });
 
-    expect(form.querySelector('[name="llm_key_action"]')).toBeNull();
+    fireEvent.click(save);
+    expect(submitted.mock.calls[0][0]).toBe(save);
 
-    fireEvent.click(screen.getByRole("button", { name: "移除密钥" }));
-    fireEvent.click(screen.getByRole("button", { name: "确认删除密钥" }));
-    const action = form.querySelector<HTMLButtonElement>('[name="llm_key_action"]');
-    expect(action?.getAttribute("value")).toBe("delete");
+    fireEvent.click(remove);
+    const dialog = screen.getByRole("alertdialog", { name: "删除连接密钥" });
+    expect(remove).toBeInTheDocument();
+    expect(submitted).toHaveBeenCalledTimes(1);
+    const confirm = within(dialog).getByRole("button", { name: "确认删除密钥" });
+    fireEvent.click(confirm);
+    expect(submitted.mock.calls[1][0]).toBe(confirm);
+    expect(confirm).toHaveAttribute("name", "llm_key_action");
+    expect(confirm).toHaveAttribute("value", "delete");
   });
 
   it("取消后不再带删除动作", () => {
-    const form = renderFields(true).container.querySelector("form")!;
-
+    const submitted = vi.fn();
+    renderFields(true, undefined, submitted);
     fireEvent.click(screen.getByRole("button", { name: "移除密钥" }));
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
 
-    expect(form.querySelector('[name="llm_key_action"]')).toBeNull();
+    expect(screen.queryByRole("button", { name: "确认删除密钥" })).not.toBeInTheDocument();
+    expect(submitted).not.toHaveBeenCalled();
   });
 
   it("没配置密钥时不出现删除入口", () => {
