@@ -94,7 +94,7 @@ describe("HomeWorkspace v3.2 real facts and overview linkage", () => {
       {tag:"用途:b_roll",asset_count:2,segment_count:2,duration_seconds:0,usage_count:0},
     ]}} />);
     overview("内容标签与行业");
-    const high=screen.getByRole("link",{name:/用途:人物主镜头/}),low=screen.getByRole("link",{name:/用途:补充画面/});
+    const high=screen.getByRole("link",{name:/人物主镜头/}),low=screen.getByRole("link",{name:/补充画面/});
     expect(high).toHaveAttribute("href","/library?mode=manage&tag="+encodeURIComponent("用途:a_roll"));
     expect(high).toHaveAttribute("data-frequency","80");
     expect(Number.parseFloat(high.style.fontSize)).toBeGreaterThan(Number.parseFloat(low.style.fontSize));
@@ -157,6 +157,13 @@ describe("HomeWorkspace v3.2 real facts and overview linkage", () => {
     render(<HomeWorkspace foundation={null} tasks={[{ ...task, stage_status: "completed", status: "completed", output_ready: false }]} />);
     expect(screen.getByRole("region", { name: "最近完成" })).toHaveTextContent("查看已完成步骤（尚无成片）");
     expect(screen.queryByText("已有本地成片可查看")).not.toBeInTheDocument();
+  });
+
+  it("links the explicit final video action to the task's review entry", () => {
+    render(<HomeWorkspace foundation={null} tasks={[{ ...task, output_ready: true }]} />);
+    fireEvent.click(screen.getByRole("button", { name: /设备演示/ }));
+    const card = screen.getByRole("dialog", { name: "设备演示" });
+    expect(within(card).getByRole("link", { name: "检查成片" })).toHaveAttribute("href", "/tasks/task-one?view=review");
   });
 
   it("keeps task search, filters, list mode, trend range and DOM nodes when overviews switch", async () => {
@@ -259,18 +266,26 @@ describe("HomeWorkspace v3.2 real facts and overview linkage", () => {
     expect(within(device).getByRole("link", { name: "检查保存位置" })).toHaveAttribute("href", "/settings?section=paths");
   });
 
-  it("uses asset_count for tags, preserves exact long labels, and excludes taxonomy zero rows", () => {
+  it("uses exact populated categories for the cloud and keeps observation tags in details", () => {
     const longTag = "场景:电视访谈节目现场，背景为城市夜景和窗帘";
+    const shortObservation = "主体:两名听众坐在会议桌旁。";
     render(<HomeWorkspace foundation={null} tasks={[]} insights={{ asset_count: 5, segment_count: 40, tags: [
       { tag: "门店", asset_count: 3, segment_count: 12, duration_seconds: 60, usage_count: 0 },
+      { tag: "用途:a_roll", asset_count: 2, segment_count: 9, duration_seconds: 60, usage_count: 0 },
       { tag: "设备", asset_count: 0, segment_count: 20, duration_seconds: 60, usage_count: 0 },
+      { tag: shortObservation, asset_count: 4, segment_count: 8, duration_seconds: 60, usage_count: 0 },
       { tag: longTag, asset_count: 2, segment_count: 8, duration_seconds: 60, usage_count: 0 },
     ], recommended_gaps: [] }} />);
     overview("内容标签与行业");
-    expect(screen.getByRole("link", { name: /门店/ })).toHaveTextContent("门店3");
+    const cloud = within(screen.getByLabelText("按真实素材频数排列的词云"));
+    expect(cloud.getByRole("link", { name: /门店/ })).toHaveTextContent("门店3");
+    expect(cloud.getByRole("link", { name: /人物主镜头/ })).toHaveTextContent("人物主镜头2");
+    expect(cloud.getByRole("link", { name: /人物主镜头/ })).toHaveAttribute("href", "/library?mode=manage&tag=" + encodeURIComponent("用途:a_roll"));
+    expect(cloud.queryByRole("link", { name: new RegExp(shortObservation) })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /设备/ })).not.toBeInTheDocument();
-    const more = screen.getByText("更多标签（1）").closest("details")!;
-    fireEvent.click(within(more).getByText("更多标签（1）"));
+    const more = screen.getByText("更多标签（2）").closest("details")!;
+    fireEvent.click(within(more).getByText("更多标签（2）"));
+    expect(within(more).getByRole("link", { name: shortObservation })).toHaveAttribute("href", "/library?mode=manage&tag=" + encodeURIComponent(shortObservation));
     expect(within(more).getByRole("link", { name: longTag })).toHaveAttribute("href", "/library?mode=manage&tag=" + encodeURIComponent(longTag));
   });
 

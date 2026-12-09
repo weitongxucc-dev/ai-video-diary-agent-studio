@@ -256,6 +256,19 @@
 @container (max-width: 960px) {
   .starterGrid { grid-template-columns:repeat(2, minmax(0, 1fr)); }
   .deviceMetrics { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+  .taskGroups:has(> .taskGroup .taskGroupEmpty) {
+    display:flex;
+    flex-wrap:wrap;
+    overflow:visible;
+  }
+  .taskGroups > .taskGroup:not(:has(.taskGroupEmpty)) {
+    flex:1 1 min(210px, 100%);
+  }
+  .taskGroups > .taskGroup:has(.taskGroupEmpty) {
+    flex:0 0 auto;
+  }
+  .taskGroup:has(.taskGroupEmpty) h3 { margin-bottom:0; }
+  .taskGroupEmpty { display:block; min-height:0; padding:4px 0 0; text-align:start; }
 }
 @container (max-width: 760px) {
   .content { padding:16px; }
