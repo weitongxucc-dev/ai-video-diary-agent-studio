@@ -8,6 +8,7 @@ import time
 from app.canvas import canvas_size
 from app.creation.contracts import CreationTask, TimelineVersion
 from app.creation_execution import CreationExecutionActor
+from app.creation.typography_observation import attach_final_typography, attach_preview_typography
 from app.graphic_sources import graphic_source_facts
 from app.models import utc_now
 from app.montage import creation_task_montage_plan_from_payload, creation_task_montage_plan_to_payload
@@ -364,7 +365,7 @@ class OutputObservationUseCase:
         if task.owner_user_id and task.owner_user_id != principal:
             raise OutputObservationRejected(403, '当前成员不能修改此任务')
         try:
-            self.version(task, payload)
+            version = self.version(task, payload)
         except ValueError as exc:
             raise OutputObservationRejected(status_code=409, detail=str(exc)) from exc
         path, output, binding = self.registered_output(task.workspace_id, task_id, payload.target, actor, context=context)
@@ -412,6 +413,11 @@ class OutputObservationUseCase:
             elif single_clip:
                 sample['object_refs'] = [f"clip:{single_clip['id']}"]
                 sample['timeline_timestamp_seconds'] = single_clip['timeline_start_seconds'] + timestamp
+        if binding['kind'] == 'composed_output':
+            measured['typography'] = attach_final_typography(
+                self.repository, version, output['logical_ref'], montage, measured['samples'])
+        elif binding['kind'] == 'composed_preview' and montage:
+            measured['typography'] = attach_preview_typography(binding['media_input'], measured['samples'])
         result = {'observation_id': job.id, 'task_id': task_id, 'timeline_version_id': event['input_facts']['base_version_id'], 'timeline_sequence': event['input_facts']['timeline_sequence'], 'observed_at': utc_now().isoformat(), 'target': payload.target.model_dump(mode='json'), 'ocr_execution': event['input_facts']['ocr'], 'output': {key: value for key, value in output.items() if key not in {'logical_ref', 'mtime_ns', 'ctime_ns'}}, 'output_role': binding['kind'], 'material_references': material_references, **measured}
         return result
 

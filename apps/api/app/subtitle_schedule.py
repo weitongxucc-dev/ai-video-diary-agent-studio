@@ -44,7 +44,7 @@ def new_subtitle_gap_intervals(before_track, after_track, duration_seconds: floa
     return gaps
 
 
-def subtitle_schedule(tracks, duration_seconds: float) -> list[TimedCaption]:
+def subtitle_schedule(tracks, duration_seconds: float, *, observe_group=None) -> list[TimedCaption]:
     if any(type(track.style.get("enabled", True)) is not bool for track in tracks):
         raise ValueError("字幕显示设置必须为布尔值")
     visible=[track for track in tracks if track.status=="valid" and track.style.get("enabled",True)]
@@ -68,6 +68,8 @@ def subtitle_schedule(tracks, duration_seconds: float) -> list[TimedCaption]:
             source=next((track for track,cue in group if track.source_language is None),group[0][0])
             translation_first=source.style.get("bilingual_order")=="translation_then_source"
             group.sort(key=lambda item:(item[0].source_language is None)==translation_first)
+            if observe_group is not None:
+                observe_group(start, end, group, source.style)
             lines=[]
             ranges=[]
             offset=0

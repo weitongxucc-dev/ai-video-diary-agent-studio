@@ -263,6 +263,10 @@ function hostOperation(path: string, method: string, payload: any): {operation: 
         && query.has('job_id') && query.has('failed_request_id'))
       return result('read_task_quality_continuation', {...args,
         job_id: query.get('job_id'), failed_request_id: query.get('failed_request_id')});
+    if (suffix === '/observations' && query.has('font_query') && only('font_query', 'family', 'text', 'prefix', 'offset')) {
+      const {font_query: mode, ...fields} = Object.fromEntries(query);
+      return result('read_task_observations', {...args, font_query: {mode, ...fields}});
+    }
     const reads: Record<string, string> = {
       '/edit-controls': 'read_edit_control_context',
       '/execution/preview': 'read_creation_execution_preview',

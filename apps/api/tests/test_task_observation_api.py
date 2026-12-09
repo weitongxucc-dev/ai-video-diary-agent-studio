@@ -11,6 +11,7 @@ def observation_metadata_guard(request, monkeypatch, tmp_path):
     if request.node.originalname not in {
         "test_observation_get_keeps_original_quality_facts_and_current_version_separate",
         "test_observation_request_rejects_arbitrary_paths_and_stale_version",
+        "test_reads_installed_faces_and_coverage_under_task_access",
     }:
         return None
     import subprocess
@@ -64,6 +65,31 @@ def observation_metadata_guard(request, monkeypatch, tmp_path):
         return facts, tree
 
     return snapshot
+
+
+def test_reads_installed_faces_and_coverage_under_task_access(system, observation_metadata_guard):
+    from app.font_coverage import installed_font_families
+    client, repo, _, _, headers, other_token, _ = system
+    before = observation_metadata_guard(repo)
+    path = "/api/creation-tasks/task/observations"
+    families = installed_font_families()
+    assert families
+    family = next(name for name in ("PingFang SC", "Noto Sans CJK SC") if name in families)
+    catalogue = client.get(path, params={"font_query": "installed", "prefix": family}, headers=headers)
+    assert catalogue.status_code == 200
+    assert family in catalogue.json()["families"]
+    params = {"font_query": "coverage", "family": family, "text": "QA 中文 Font"}
+    coverage = client.get(path, params=params, headers=headers)
+    assert coverage.status_code == 200
+    assert coverage.json()["font_coverage"]["status"] == "covered"
+    assert coverage.json()["font_coverage"]["family"] == family
+    absent = client.get(path, params={**params, "family": "Missing QA Font 129"},
+                        headers=headers)
+    assert absent.json()["font_coverage"]["status"] == "font_unavailable"
+    assert client.get(path, params={"font_query": "coverage", "family": family},
+                      headers=headers).status_code == 422
+    assert client.get(path, params=params, headers={"X-Local-Member-Token": other_token}).status_code == 404
+    assert observation_metadata_guard(repo) == before
 
 
 def test_observation_get_keeps_original_quality_facts_and_current_version_separate(system, observation_metadata_guard, monkeypatch):

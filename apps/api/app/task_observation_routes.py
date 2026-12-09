@@ -2,10 +2,12 @@
 import json
 
 from fastapi import APIRouter, HTTPException, Request
+from pydantic import ValidationError
 from app.schemas import CreationTaskObservationRequest, CreationTaskObservationTarget
 from app.creation_execution import CreationExecutionActor
 from app.creation.quality_projection import bounded_quality_evidence, bounded_quality_findings
 from app.task_audio import TASK_MEDIA_KIND
+from app.font_coverage import FontQuery, read_font_query
 
 class TaskObservationResponseAdapter:
     def __init__(self, *, repo_for, quality_response, registered_output, quality_history):
@@ -72,7 +74,15 @@ def build_task_observation_router(*, access_for, metadata_for, actor_for, case_f
         return metadata_for()(task, member_id)
 
     @router.get('/api/creation-tasks/{task_id}/observations')
-    def get_creation_task_observations(task_id: str, request: Request):
+    def get_creation_task_observations(task_id: str, request: Request, font_query: str | None = None):
+        if font_query is not None:
+            task, _ = access_for()(task_id, request)
+            fields = {key: value for key, value in request.query_params.items() if key != 'font_query'}
+            try:
+                query = FontQuery.model_validate({**fields, 'mode': font_query})
+            except ValidationError as exc:
+                raise HTTPException(status_code=422, detail='字体查询参数不适用于当前模式。') from exc
+            return read_font_query(task.id, query)
         return _task_observation_facts(task_id, request)
 
     @router.post('/api/creation-tasks/{task_id}/observations')

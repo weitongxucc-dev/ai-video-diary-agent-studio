@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
-from PyInstaller.utils.hooks import collect_all
+from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 # ── Paths ────────────────────────────────────────────────────────────────────
 _SPEC_DIR = Path(SPECPATH)  # type: ignore[name-defined]  # noqa: F821
@@ -91,7 +91,8 @@ _HIDDEN_IMPORTS = sorted(
 # imports implementation modules dynamically; collect its runtime payload as
 # well as hidden imports so the approved browser path survives the API bundle.
 _PLAYWRIGHT_DATAS, _PLAYWRIGHT_BINARIES, _PLAYWRIGHT_HIDDEN = collect_all("playwright")
-_HIDDEN_IMPORTS = sorted(set(_HIDDEN_IMPORTS + _PLAYWRIGHT_HIDDEN))
+# FontTools imports OpenType tables by tag, including cmap for font coverage.
+_HIDDEN_IMPORTS = sorted(set(_HIDDEN_IMPORTS + _PLAYWRIGHT_HIDDEN + collect_submodules("fontTools.ttLib.tables")))
 
 # ── Excludes: trim large, unused packages ────────────────────────────────────
 _EXCLUDES: list[str] = [

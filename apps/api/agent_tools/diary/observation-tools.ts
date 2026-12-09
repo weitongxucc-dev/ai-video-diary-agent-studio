@@ -7,10 +7,16 @@ export function registerObservationTools(pi: ToolRegistrar, {request, taskId, ve
 }) {
     pi.registerTool({
       name: "read_task_observations", label: "读取实际结果检查",
-      description: "只读当前任务已保存的技术检查、实际输出采样及其版本/摘要。stale只代表历史；unavailable不代表看过或听过。只返回本地测量与文字，不读取或外发媒体。",
-      parameters: {type: "object", properties: {}, additionalProperties: false},
-      execute: async () => {
-        const details = await request(`/api/creation-tasks/${encodeURIComponent(taskId!)}/observations`);
+      description: "不传参时读取当前任务的技术检查、输出样本及版本/摘要。font_query=installed 可按字体名称前缀查询本机可用字体，font_query=coverage 需要 family 和 text，检查指定字面的字符映射。映射不能证明实际画面易读。stale只代表历史；unavailable不代表看过或听过。",
+      parameters: {type: "object", properties: {
+        font_query: {enum: ["installed", "coverage"]},
+        family: {type: "string", maxLength: 120}, text: {type: "string", maxLength: 4000},
+        prefix: {type: "string", maxLength: 120}, offset: {type: "integer", minimum: 0},
+      }, additionalProperties: false},
+      execute: async (_id: string, params: Record<string, string | number>) => {
+        const query = new URLSearchParams(Object.entries(params ?? {}).map(([name, value]) => [name, String(value)]));
+        const search = query.size ? `?${query}` : "";
+        const details = await request(`/api/creation-tasks/${encodeURIComponent(taskId!)}/observations${search}`);
         if (details.task_id !== taskId) throw new Error("结果观察不属于当前任务");
         return {content: [{type: "text", text: JSON.stringify(details)}], details};
       },
