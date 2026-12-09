@@ -1,9 +1,13 @@
+// Recognize the affirmative handoff or the observed standalone plan, not a mention
+// in a refusal, quote, question or explanation of the tool.
+const pendingObservation = /^(?:待执行检查：observe_task_output|(?:当前无实际观察回执，\s*)?(?:还)?(?:需|需要)调用\s+observe_task_output(?:\s+进行采样(?:质检)?)?[。.])$/u;
+
 // Text can identify an unattempted next action, never authorize it or prove a result.
 export function outputReviewContinuationMessage({policy, inputEnabled, abortRequested, consumedInputId,
   inputFailure, continuationAttempted, toolResults, answer, settled}) {
   if (policy?.kind !== "final_output_review" || policy.maxTurns !== 1 || !settled
       || !policy.output || !inputEnabled || abortRequested || inputFailure || consumedInputId || continuationAttempted
-      || toolResults.length || !/\bobserve_task_output\b/.test(answer)) {
+      || toolResults.length || !answer.split("\n").some(line => pendingObservation.test(line.trim()))) {
     return null;
   }
   return "同一原委托中，你刚指出还需调用观察工具；当前回合没有提交任何工具。"

@@ -114,7 +114,8 @@ async function runHost({message, initialCreate = false, referenceIntent = null, 
           const latestUser = context.messages.filter(item => item.role === "user").at(-1);
           const internal = JSON.stringify(latestUser?.content).includes("当前回合没有提交任何工具");
           const call = {type:"toolCall",id:"observation",name:"observe_task_output",arguments:{target:{kind:"final"}}};
-          let content = [{type:"text",text:reviewIntent === "plain" ? "成片可播放。" : "还需要调用 observe_task_output。"}];
+          let content = [{type:"text",text:reviewIntent === "plain" ? "成片可播放。" : reviewIntent === "declined"
+            ? "按原要求不会调用 observe_task_output。" : "还需要调用 observe_task_output。"}];
           if (reviewIntent === "accepted" && index === 0 || reviewIntent === "planned" && internal && index === 1) content = [call];
           if (reviewIntent === "bounded" && internal && index === 1) content = [
             {type:"toolCall",id:"off-scope-edit",name:"apply_typed_edit",arguments:{}},
@@ -359,8 +360,8 @@ test("internal review denies edits, alternate targets and another observation be
 });
 
 test("ordinary replies and attempted observations do not re-enter output review", async () => {
-  for (const reviewIntent of ["plain", "accepted"]) {
-    const {events, result} = await runHost({message:"保留原成片", reviewIntent});
+  for (const reviewIntent of ["plain", "declined", "accepted"]) {
+    const {events, result} = await runHost({message:"只导出，保持原成片，无需检查。", reviewIntent});
     assert.equal(result.tool_results.length, reviewIntent === "accepted" ? 1 : 0);
     assert.ok(!events.some(event => event.message?.customType === "final_output_review_continuation"));
   }
@@ -382,6 +383,12 @@ test("output review respects changed input, stop, failure and its single follow-
   const context = {policy:{kind:"final_output_review",maxTurns:1,output:frozenOutput}, inputEnabled:true, settled:true,
     answer:"还需要调用 observe_task_output 进行采样。", toolResults:[]};
   assert.ok(outputReviewContinuationMessage(context));
+  assert.ok(outputReviewContinuationMessage({...context, answer:"待执行检查：observe_task_output"}));
+  assert.ok(outputReviewContinuationMessage({...context,
+    answer:"已生成成片。  \n当前无实际观察回执，需调用 observe_task_output 进行采样质检。  \n等待实际结果。"}));
+  for (const answer of ["按原要求不会调用 observe_task_output。", "工具文档提及 observe_task_output。",
+    "“需要调用 observe_task_output。”", "需要调用 observe_task_output 吗？", "无需调用 observe_task_output。"])
+    assert.equal(outputReviewContinuationMessage({...context,answer}), null);
   for (const blocked of [{abortRequested:true}, {inputFailure:new Error()}, {consumedInputId:"new"},
     {continuationAttempted:true}, {settled:false}, {toolResults:[{isError:true}]}]) {
     assert.equal(outputReviewContinuationMessage({...context,...blocked}), null);

@@ -122,6 +122,10 @@ def run_turn(
         enrich_prompt(prompt, envelope, continuation_context=continuation_context, task_id=task_id,
             knowledge_reference=knowledge_reference, profile_reference=profile_reference, selected_references=selected_references,
             final_output=final_output))
+    if (continuation_policy or {}).get("kind") == "final_output_review":
+        prompt += ("\n原委托明确要求实际检查时直接调用观察工具。若已经明确选择检查但尚未提交调用，"
+                   "单独写一行待执行检查：observe_task_output，供宿主接续一次。"
+                   "仅导出、无需检查、已有受理或未知结果时不用此行。\n")
     if selected_references:
         indexed_references = [
             {**item, "reference_index": index}
