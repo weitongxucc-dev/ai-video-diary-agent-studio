@@ -20,7 +20,7 @@ from app.assistant.runtime_context import prepare_runtime
 from app.assistant.runtime_checks import runtime_bundle
 from app.assistant.model_context import (
     REFERENCED_SHOT_PROMPT, bind_task_capabilities, capability_envelope, creation_goal_context,
-    enrich_prompt, memory_message, task_message,
+    enrich_prompt, final_output_continuation, memory_message, task_message,
 )
 from app.assistant.section_revision_evidence import has_referenced_shot
 
@@ -60,6 +60,12 @@ def run_turn(
     native_handler=None,
     source_binding=None,
 ) -> tuple[str, dict | None]:
+    final_output = bool(turn_id and business_handler is not None and source_binding
+                        and final_output_continuation(continuation_context, task_id, task_version))
+    if final_output:
+        # The persisted goal already supplies the original instruction and the
+        # current receipts. Old Pi messages can refer to the pre-render version.
+        session_key = f"{session_key}:output:{turn_id}"
     checks = check_runtime()
     for check in checks:
         if check["status"] != "ready":
@@ -101,7 +107,8 @@ def run_turn(
         selected_refs=selected_refs, material_selection=material_selection, task_version=task_version)
     prompt = (REFERENCED_SHOT_PROMPT if referenced_shot else
         enrich_prompt(prompt, envelope, continuation_context=continuation_context, task_id=task_id,
-            knowledge_reference=knowledge_reference, profile_reference=profile_reference, selected_references=selected_references))
+            knowledge_reference=knowledge_reference, profile_reference=profile_reference, selected_references=selected_references,
+            final_output=final_output))
     if selected_references:
         indexed_references = [
             {**item, "reference_index": index}
@@ -179,9 +186,10 @@ def run_turn(
                     control.forget(turn_id)
                     raise AssistantStopped("assistant turn stopped during task preflight")
             bind_task_capabilities(env, facts)
-            task_context = ({key: facts[key] for key in ("task_id", "name", "current_timeline_version_id",
-                            "timeline_sequence", "selected_refs", "selected_stage") if key in facts}
-                            if referenced_shot else facts)
+            if not final_output:
+                task_context = ({key: facts[key] for key in ("task_id", "name", "current_timeline_version_id",
+                                "timeline_sequence", "selected_refs", "selected_stage") if key in facts}
+                                if referenced_shot else facts)
             model_message = task_message(facts, message, continuation_context, source_binding)
         model_message = memory_message(model_message, memory_facts)
         if creation_request is not None:

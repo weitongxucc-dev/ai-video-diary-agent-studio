@@ -767,6 +767,7 @@ class GoalResultProjection:
         if checkpoint and "delivery_duration" in checkpoint:
             facts = {**facts, "delivery_duration": checkpoint["delivery_duration"]}
             if checkpoint["status"] != "completed":
+                facts["partial_output_observation"] = checkpoint
                 checkpoint = None
         execution = facts.get("execution_status") or {}
         job = execution.get("job") or {}
