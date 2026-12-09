@@ -398,12 +398,17 @@ def test_unknown_started_script_without_publication_is_not_rerun(state, monkeypa
     assert queued.status_code == 202 and state.runtime.run_once()
     job_id = queued.json()["job_id"]
     assert state.production.job_records.get_job_run(state.workspace_id, job_id).status == "failed"
-    assert state.client.post(state.base_url + f"/media-jobs/{job_id}/retry").status_code == 202
-    assert state.runtime.run_once()
-    assert len(state.calls) == 1
     terminal = state.client.get(queued.json()["result_url"]).json()
     assert terminal["failure"]["error"] == "media_script_execution_unknown"
     assert terminal["failure"]["submission_effect"] == "unknown"
+    device_request_id = terminal["device_request_id"]
+    prior = state.runtime.scheduler._get(device_request_id)
+    retry = state.client.post(state.base_url + f"/media-jobs/{job_id}/retry")
+    assert retry.status_code == 409 and "查询原作业" in retry.json()["detail"]
+    assert state.runtime.scheduler._get(device_request_id) == prior
+    assert state.client.get(queued.json()["result_url"]).json() == terminal
+    assert not state.runtime.run_once()
+    assert len(state.calls) == 1
     assert state.client.get(state.base_url + "/graphics/sources").json() == []
 
 

@@ -1597,13 +1597,23 @@ class TaskMediaJobs:
 
     def verify_retry(self, request, actor, reason, conn):
         from app.device_scheduler import VerifiedRetry
+        from app.media_script_jobs import MEDIA_SCRIPT_ACTIONS, script_started_without_publication
         job, event = self.read(request.workspace_id, request.owner_id, conn)
         if event["arguments"].get("_media_kind") == "clip_preview" and "_clip_preview" not in event["arguments"]:
             raise PermissionError("历史短预览仅供回读，请为当前版本提交新的独立预览请求")
         expected = "succeeded" if reason == "result_invalid" else reason
         if job.status != expected or self.check(job, event, actor) != "ready":
             raise PermissionError("只能显式重试当前成员、当前固定输入的对应终态媒体作业")
+
+        def require_recoverable_script(current):
+            if (event["operation"] in MEDIA_SCRIPT_ACTIONS
+                    and script_started_without_publication(self.repository.execution_records, job, connection=current)):
+                raise ValueError("原脚本已进入启动阶段，未找到可核验的产物登记。请查询原作业，不重新排队。")
+
+        require_recoverable_script(conn)
+
         def reopen(current):
+            require_recoverable_script(current)
             changed = current.execute("UPDATE job_runs SET status='interrupted',failure_reason=NULL,impact=NULL,repair_action=NULL,finished_at=NULL,updated_at=? "
                 "WHERE workspace_id=? AND id=? AND status=?",
                 (utc_now().isoformat(), job.workspace_id, job.id, expected))
@@ -1613,7 +1623,7 @@ class TaskMediaJobs:
 
     def execute(self, grant, scheduler, executor):
         from app.creation_execution import CreationExecutionActor, CpuRenderGrantContext
-        from app.granted_subprocess import GrantedCommandCancelled
+        from app.granted_subprocess import GrantedCommandCancelled, GrantedCommandError
         from app.host_resource_probes import HostResourceRefusal
         from app.device_scheduler import RecoveryBlocked, StaleGrantInput
         from app.repository import set_workspace_context, reset_workspace_context
@@ -1621,7 +1631,10 @@ class TaskMediaJobs:
         from app.creation.editing.audio_edit_use_case import AudioEditUseCase, AudioEditRejected
         from app.creation.output_observation_use_case import OutputObservationRejected
         from app.media_execution.contracts import MediaExecutionError
-        from app.media_script_jobs import MEDIA_SCRIPT_ACTIONS, MediaScriptPreviewRejected
+        from app.media_script import MediaScriptError
+        from app.media_script_jobs import (
+            MEDIA_SCRIPT_ACTIONS, MediaScriptPreviewRejected, script_execution_unknown, script_started_without_publication,
+        )
         from app.media.picture_preview import PicturePreviewRejected
         from app.creation.editing.metadata_use_case import EditPreviewRejected
         from app.creation.editing.command_compile import CommandParseRejected
@@ -1806,6 +1819,9 @@ class TaskMediaJobs:
                 scheduler.complete_unit(grant, checkpoint_database_path=self.repository.database_path,
                     checkpoint_write=lambda conn, current: checkpoint(conn, current, "cancelled", "user_cancelled"), cancelled=True)
             else:
+                if (direct_script and not isinstance(exc, (MediaScriptPreviewRejected, MediaScriptError, GrantedCommandError))
+                        and script_started_without_publication(self.repository.execution_records, job)):
+                    exc = script_execution_unknown()
                 known_rejection = (direct_audio and isinstance(exc,AudioIngressRejected) or direct_edit and isinstance(exc,AudioEditRejected) or direct_observation and isinstance(exc,OutputObservationRejected) or direct_script and isinstance(exc,MediaScriptPreviewRejected) or direct_visual and isinstance(exc,PicturePreviewRejected) or direct_compound and isinstance(exc,PicturePreviewRejected) or direct_exact and isinstance(exc,(EditPreviewRejected,PicturePreviewRejected)) or direct_command and isinstance(exc,(EditPreviewRejected,PicturePreviewRejected,CommandParseRejected)))
                 failure = None
                 failure_reason = exc.reason if direct_media_execution and isinstance(exc, MediaExecutionError) else type(exc).__name__

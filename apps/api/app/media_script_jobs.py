@@ -33,6 +33,28 @@ class MediaScriptPreviewRejected(ValueError):
         self.detail = detail
 
 
+def script_execution_unknown() -> MediaScriptPreviewRejected:
+    return MediaScriptPreviewRejected({
+        "error": "media_script_execution_unknown", "stage": "media_script_execution",
+        "reason": "原脚本可能已经启动，但结果无法核验。",
+        "impact": "未确认原脚本是否成功，没有再次运行。",
+        "repair_action": "查询原作业及其产物登记，确认结果后再处理。",
+        "submission_effect": "unknown", "retryable": False,
+    })
+
+
+def script_started_without_publication(records, job, *, connection=None):
+    try:
+        records.get_task_event(job.workspace_id, f"event_{job.id}_script_started", connection=connection)
+    except KeyError:
+        return False
+    try:
+        record = records.get_artifact_record(job.workspace_id, f"artifact_{job.id}_graphic", connection=connection)
+    except KeyError:
+        return True
+    return (record.task_id, record.producer_job_id, record.kind) != (job.task_id, job.id, "graphic_source")
+
+
 class MediaScriptPreviewUseCase:
     """Own script source sealing and the existing single-PNG execution path."""
 
@@ -250,13 +272,7 @@ def execute_script(repository, store, temporary_root, task, payload, toolchain, 
         except KeyError:
             pass
         else:
-            raise MediaScriptPreviewRejected({
-                "error": "media_script_execution_unknown", "stage": "media_script_execution",
-                "reason": "原脚本可能已经启动，但结果无法核验。",
-                "impact": "未确认原脚本是否成功，没有再次运行。",
-                "repair_action": "查询原作业及其产物登记，确认结果后再处理。",
-                "submission_effect": "unknown", "retryable": False,
-            })
+            raise script_execution_unknown()
 
         def record_launch_intent():
             if configured_toolchain() != toolchain:
