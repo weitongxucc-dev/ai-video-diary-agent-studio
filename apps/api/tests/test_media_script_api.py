@@ -3,6 +3,7 @@ from dataclasses import asdict, replace
 import hashlib
 import io
 import json
+import py_compile
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -16,7 +17,7 @@ from app.device_runtime import OwnerRegistration, build_device_runtime
 from app.graphic_sources import import_graphic_source, resolve_graphic_source
 from app.host_resource_probes import HostProcessProbe, MediaScriptBudget
 from app.member_permits import MemberDeviceAccess
-from app.media_script import MeasuredScriptOutput
+from app.media_script import MeasuredScriptOutput, ScriptToolchain
 from app.task_audio import TaskMediaJobs, TaskAudio
 from app.media.clip_preview import ClipPreviewExecutor
 from app.creation.contracts import ArtifactRecord, JobRun, TransformRun
@@ -44,8 +45,9 @@ def state(material_edit_state, tmp_path, monkeypatch, request):
         (root / name).write_bytes(b"explicit fixture runtime")
     for name in ("stdlib", "pillow"):
         (root / name).mkdir()
-    descriptor = {name: str(root / name) for name in ("python", "stdlib", "python_library", "pillow")}
-    descriptor.update(version="fixture-python-pillow", digest="a" * 64)
+    toolchain = ScriptToolchain.from_paths(**{name: root / name
+        for name in ("python", "stdlib", "python_library", "pillow")}, version="fixture-python-pillow")
+    descriptor = {key: str(value) for key, value in asdict(toolchain).items()}
     (root / "media-script-runtime.json").write_text(json.dumps(descriptor))
     monkeypatch.setattr(main, "settings", replace(main.settings, model_root_path=str(root),
         device_resource_mode="experiment", device_resource_experiment_id="media-script-api-fixture"))
@@ -99,7 +101,7 @@ def state(material_edit_state, tmp_path, monkeypatch, request):
         job_directory.mkdir()
         (job_directory / "out").mkdir()
         return SimpleNamespace(sealed=sealed, directory=job_directory, limits=limits)
-    def run(*, prepared, scheduler, grant, cancel_event):
+    def run(*, prepared, scheduler, grant, cancel_event, before_launch):
         scheduler.assert_grant(grant)
         job = state.production.job_records.get_job_run(grant.workspace_id, grant.owner_id)
         event = state.production.execution_records.get_task_event(grant.workspace_id, f"event_{job.id}_start").payload
@@ -108,6 +110,8 @@ def state(material_edit_state, tmp_path, monkeypatch, request):
         assert event["resources"]["kind"] == "media_script"
         assert event["resources"]["script_digest"] == prepared.sealed.digest
         assert grant.input_digest != prepared.sealed.digest
+        prepared.sealed.toolchain.require_current()
+        before_launch()
         state.calls.append(job.id)
         output = prepared.sealed.requested_outputs[0]
         path = prepared.directory / "out" / output.name
@@ -165,7 +169,9 @@ def test_script_job_publishes_editable_png_and_actual_definition_only_after_succ
     assert submit(state).json()["job_id"] == queued.json()["job_id"]
     assert len(state.calls) == 1
     query = state.client.get(state.base_url + f"/assistant/edit-requests/{state.payload['request_id']}?phase=script")
-    assert query.status_code == 200 and query.json()["submitted_input"] == state.payload
+    assert query.status_code == 200
+    assert query.json()["submitted_input"] == {key: value for key, value in state.payload.items()
+        if key not in {"script_source", "parameters"}}
     assert submit(state, parameters={"color": "blue"}).status_code == 409
 
 
@@ -189,6 +195,69 @@ def test_unavailable_script_configuration_is_explicit_and_never_queues(state, mo
     assert submit(state).status_code == 503
     assert state.production.job_records.list_job_runs(state.workspace_id, state.task.id) == state.original_jobs
     assert state.calls == []
+
+
+def test_generated_cache_stays_available_and_late_runtime_change_never_launches(state):
+    module = state.root / "pillow" / "qa_palette.py"
+    module.write_text("COLOR = 'blue'\n")
+    runtime = ScriptToolchain.from_paths(**{name: state.root / name
+        for name in ("python", "stdlib", "python_library", "pillow")}, version="fixture-python-pillow")
+    descriptor = state.root / "media-script-runtime.json"
+    descriptor.write_text(json.dumps(asdict(runtime), default=str))
+    py_compile.compile(str(module), doraise=True)
+
+    path = state.base_url + "/assistant/media-script-capabilities"
+    available = state.client.get(path).json()
+    assert available["available"] and available["runtime"]["digest"] == runtime.digest
+    queued = submit(state)
+    assert queued.status_code == 202
+    module.write_text("COLOR = 'green'\n")
+    capabilities = state.client.get(path).json()
+    assert not capabilities["available"]
+    assert capabilities["failure"]["error"] == "media_script_runtime_changed"
+
+    blocked_id = str(uuid4())
+    rejected = submit(state, request_id=blocked_id, script_source="print('private source sentinel')")
+    assert rejected.status_code == 503
+    failure = rejected.json()["detail"]
+    assert failure["submission_effect"] == "not_submitted"
+    assert failure["stage"] == "media_script_preflight"
+    assert failure["retryable"] is False
+    receipt_url = state.base_url + f"/assistant/edit-requests/{blocked_id}?phase=script"
+    original = state.client.get(receipt_url).json()
+    assert original["result"] == rejected.json()
+    assert "private source sentinel" not in json.dumps(original)
+    assert str(state.root) not in json.dumps(original)
+    assert submit(state, request_id=blocked_id, script_source="print('private source sentinel')").json() == rejected.json()
+
+    assert state.runtime.run_once()
+    terminal = state.client.get(queued.json()["result_url"]).json()
+    assert terminal["status"] == "failed"
+    assert terminal["failure"] == {**failure, "submission_effect": "rejected"}
+    assert terminal["result"] is None and state.calls == []
+    job_id = queued.json()["job_id"]
+    with pytest.raises(KeyError):
+        state.production.execution_records.get_task_event(state.workspace_id, f"event_{job_id}_script_started")
+    assert submit(state).json()["job_id"] == job_id
+
+
+def test_recalibration_rejects_queued_old_descriptor_and_accepts_a_new_request(state):
+    queued = submit(state)
+    assert queued.status_code == 202
+    replacement = ScriptToolchain.from_paths(**{name: state.root / name
+        for name in ("python", "stdlib", "python_library", "pillow")}, version="fixture-update")
+    (state.root / "media-script-runtime.json").write_text(json.dumps(asdict(replacement), default=str))
+
+    assert state.runtime.run_once()
+    terminal = state.client.get(queued.json()["result_url"]).json()
+    assert terminal["status"] == "failed" and state.calls == []
+    assert terminal["failure"]["error"] == "media_script_runtime_changed"
+    assert "已更新" in terminal["failure"]["reason"]
+    assert submit(state).json()["job_id"] == queued.json()["job_id"]
+
+    next_request = submit(state, request_id=str(uuid4()))
+    assert next_request.status_code == 202 and state.runtime.run_once()
+    assert state.calls == [next_request.json()["job_id"]]
 
 
 def test_unsupported_linux_platform_is_rejected_without_unrestricted_fallback(state, monkeypatch):
@@ -321,6 +390,7 @@ def test_crash_after_graphic_record_recovers_definition_without_rerunning_python
 
 def test_unknown_started_script_without_publication_is_not_rerun(state, monkeypatch):
     def unknown_run(**kwargs):
+        kwargs["before_launch"]()
         state.calls.append(kwargs["grant"].owner_id)
         raise RuntimeError("fixture lost execution outcome")
     monkeypatch.setattr(scripts, "run_media_script", unknown_run)
@@ -331,6 +401,9 @@ def test_unknown_started_script_without_publication_is_not_rerun(state, monkeypa
     assert state.client.post(state.base_url + f"/media-jobs/{job_id}/retry").status_code == 202
     assert state.runtime.run_once()
     assert len(state.calls) == 1
+    terminal = state.client.get(queued.json()["result_url"]).json()
+    assert terminal["failure"]["error"] == "media_script_execution_unknown"
+    assert terminal["failure"]["submission_effect"] == "unknown"
     assert state.client.get(state.base_url + "/graphics/sources").json() == []
 
 

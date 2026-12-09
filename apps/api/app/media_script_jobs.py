@@ -1,7 +1,6 @@
 """Single-PNG task media adapter; scheduling remains owned by TaskMediaJobs."""
 import json
 import os
-from dataclasses import asdict
 from pathlib import Path
 import re
 import stat
@@ -10,7 +9,7 @@ from tempfile import TemporaryDirectory
 from PIL import Image
 
 from app.media_script import (
-    MediaScriptError, PngOutputContract, ScriptExecutionLimits, ScriptInputRevision,
+    MediaScriptError, MediaScriptRuntimeError, PngOutputContract, ScriptExecutionLimits, ScriptInputRevision,
     ScriptToolchain, MeasuredScriptOutput, prepare_media_script, run_media_script, seal_media_script,
     media_script_resource_facts,
 )
@@ -37,11 +36,12 @@ class MediaScriptPreviewRejected(ValueError):
 class MediaScriptPreviewUseCase:
     """Own script source sealing and the existing single-PNG execution path."""
 
-    def __init__(self, repository, store, temporary_root, recipe_tools: MediaScriptTools):
+    def __init__(self, repository, store, temporary_root, recipe_tools: MediaScriptTools, configured_toolchain):
         self.repository = repository
         self.store = store
         self.temporary_root = temporary_root
         self.recipe_tools = recipe_tools
+        self.configured_toolchain = configured_toolchain
 
     def expand_recipe(self, actor, tool_id, payload):
         value = self.recipe_tools.get(actor, tool_id, version=payload.tool_version)
@@ -76,17 +76,15 @@ class MediaScriptPreviewUseCase:
             raise ValueError('脚本输入时间线已变化')
         return task, payload, version
 
-    def seal(self, prepared, toolchain, budget, frozen_descriptor):
+    def seal(self, prepared, budget, frozen_descriptor):
         task, payload, version = prepared
-        descriptor = {key: str(value) if isinstance(value, Path) else value for key, value in asdict(toolchain).items()}
-        if frozen_descriptor != descriptor:
-            raise ValueError('脚本受校准工具链描述已变化')
+        toolchain = script_toolchain_from_descriptor(frozen_descriptor)
         sealed, _paths, files = seal_script(self.repository, self.store, task, payload, toolchain)
         resources = media_script_resource_facts(sealed=sealed, limits=script_limits(budget), input_sizes={item['name']: item['size_bytes'] for item in files}, threads=budget.max_threads)
         resources['definition_bytes'] = len(script_definition(sealed, payload))
         if resources['definition_bytes'] > budget.additional_disk_bytes:
             raise ValueError('成功程序元数据超过本次磁盘预留，不安排脚本')
-        return ({'base_version_id': task.current_timeline_version_id, 'timeline_sequence': version.sequence if version else 0, 'script_digest': sealed.digest, 'toolchain': descriptor, 'files': files}, resources)
+        return ({'base_version_id': task.current_timeline_version_id, 'timeline_sequence': version.sequence if version else 0, 'script_digest': sealed.digest, 'toolchain': frozen_descriptor, 'files': files}, resources)
 
     def execute(self, job, event, actor, context):
         arguments = event['arguments']
@@ -99,12 +97,11 @@ class MediaScriptPreviewUseCase:
             if ref != arguments['_recipe_ref']:
                 raise MediaScriptPreviewRejected("当前配方与原封存版本不一致")
         task = self.repository.task_records.get_creation_task(job.workspace_id, job.task_id)
-        descriptor = dict(arguments['_script_toolchain'])
-        toolchain = ScriptToolchain(**{key: Path(value) if key in {"python", "stdlib", "python_library", "pillow"} else value
-                                    for key, value in descriptor.items()})
+        toolchain = script_toolchain_from_descriptor(arguments['_script_toolchain'])
         context.check()
         return execute_script(self.repository, self.store, self.temporary_root, task, payload, toolchain,
-                              context=context, job=job, event=event, actor=actor)
+                              context=context, job=job, event=event, actor=actor,
+                              configured_toolchain=self.configured_toolchain)
 
     def validate_result(self, job, event, result, context):
         outputs = []
@@ -135,32 +132,37 @@ class MediaScriptPreviewUseCase:
         return outputs
 
 
-def read_script_toolchain(model_root: Path) -> ScriptToolchain:
+def read_script_toolchain(model_root: Path, *, verify_runtime: bool = True) -> ScriptToolchain:
     if sys.platform != "darwin":
-        raise MediaScriptError("仅当前macOS隔离运行时支持媒体脚本")
+        raise MediaScriptRuntimeError("media_script_platform_unsupported", "仅当前macOS隔离运行时支持媒体脚本")
     path = model_root / "media-script-runtime.json"
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as source:
             metadata = os.fstat(source.fileno())
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > 16384:
-                raise MediaScriptError("运行时描述必须是有界普通文件")
+                raise ValueError("运行时描述必须是有界普通文件")
             payload = json.loads(source.read(16385))
-    except (OSError, ValueError) as exc:
-        raise MediaScriptError("受校准的脚本运行时描述不可用") from exc
+    except (OSError, ValueError):
+        raise MediaScriptRuntimeError("media_script_runtime_unavailable", "受校准的脚本运行时描述不可用") from None
+    toolchain = script_toolchain_from_descriptor(payload)
+    if verify_runtime:
+        toolchain.require_current()
+    return toolchain
+
+
+def script_toolchain_from_descriptor(payload) -> ScriptToolchain:
     names = {"python", "stdlib", "python_library", "pillow", "version", "digest"}
     if (not isinstance(payload, dict) or set(payload) != names
             or not isinstance(payload["version"], str) or not 1 <= len(payload["version"]) <= 128
             or not isinstance(payload["digest"], str) or not re.fullmatch(r"[0-9a-f]{64}", payload["digest"])):
-        raise MediaScriptError("脚本运行时描述字段不可核验")
+        raise MediaScriptRuntimeError("media_script_runtime_unavailable", "脚本运行时描述字段不可核验")
     paths = {}
     for name in ("python", "stdlib", "python_library", "pillow"):
         value = payload[name]
         if not isinstance(value, str) or not value or "\x00" in value or not Path(value).is_absolute():
-            raise MediaScriptError("脚本运行时描述路径不可核验")
+            raise MediaScriptRuntimeError("media_script_runtime_unavailable", "脚本运行时描述路径不可核验")
         paths[name] = Path(value)
-        if paths[name].is_symlink() or not (paths[name].is_dir() if name in {"stdlib", "pillow"} else paths[name].is_file()):
-            raise MediaScriptError("受校准运行时文件不可用")
     return ScriptToolchain(**paths, version=payload["version"], digest=payload["digest"])
 
 
@@ -210,7 +212,8 @@ def script_definition(sealed, payload):
     return encoded
 
 
-def execute_script(repository, store, temporary_root, task, payload, toolchain, *, context, job, event, actor):
+def execute_script(repository, store, temporary_root, task, payload, toolchain, *, context, job, event, actor,
+                   configured_toolchain):
     context.check()
     sealed, inputs, _facts = seal_script(repository, store, task, payload, toolchain)
     if sealed.digest != event["input_facts"]["script_digest"]:
@@ -241,21 +244,40 @@ def execute_script(repository, store, temporary_root, task, payload, toolchain, 
             measured = MeasuredScriptOutput(contract.name, record.sha256, record.size_bytes, image.width, image.height)
         context.check()
     else:
+        started_id = f"event_{job.id}_script_started"
         try:
-            repository.execution_records.get_task_event(task.workspace_id, f"event_{job.id}_script_started")
+            repository.execution_records.get_task_event(task.workspace_id, started_id)
         except KeyError:
-            repository.execution_records.append_task_event(TaskEvent(id=f"event_{job.id}_script_started", workspace_id=task.workspace_id,
+            pass
+        else:
+            raise MediaScriptPreviewRejected({
+                "error": "media_script_execution_unknown", "stage": "media_script_execution",
+                "reason": "原脚本可能已经启动，但结果无法核验。",
+                "impact": "未确认原脚本是否成功，没有再次运行。",
+                "repair_action": "查询原作业及其产物登记，确认结果后再处理。",
+                "submission_effect": "unknown", "retryable": False,
+            })
+
+        def record_launch_intent():
+            if configured_toolchain() != toolchain:
+                raise MediaScriptRuntimeError("media_script_runtime_changed",
+                    "当前受信标定已更新，与原作业绑定的媒体脚本运行时不同。")
+            context.check()
+            repository.execution_records.append_task_event(TaskEvent(id=started_id, workspace_id=task.workspace_id,
                 task_id=task.id, job_id=job.id, event_type="media_script_started",
                 payload={"script_digest": sealed.digest}, created_at=job.created_at))
-        else:
-            raise MediaScriptError("原脚本执行结果未知，不自动重复执行，请查询原作业")
+
         resources = event["resources"]
         limits = ScriptExecutionLimits(resources["timeout_seconds"], resources["max_stdout_bytes"], resources["max_stderr_bytes"], resources["input_bytes"])
         temporary_root.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix="media-script-", dir=temporary_root) as folder:
             prepared = prepare_media_script(sealed=sealed, input_paths=inputs, job_directory=Path(folder) / "attempt", limits=limits)
             context.check()
-            measured, = run_media_script(prepared=prepared, scheduler=context.scheduler, grant=context.grant, cancel_event=context.cancel_event)
+            try:
+                measured, = run_media_script(prepared=prepared, scheduler=context.scheduler, grant=context.grant,
+                    cancel_event=context.cancel_event, before_launch=record_launch_intent)
+            except MediaScriptRuntimeError as exc:
+                raise MediaScriptPreviewRejected(exc.public_detail(admitted=True)) from exc
             context.check()
             path = prepared.directory / "out" / measured.name
             published = store.publish_file(f"artifacts/{task.id}/{job.id}/{measured.name}", path)

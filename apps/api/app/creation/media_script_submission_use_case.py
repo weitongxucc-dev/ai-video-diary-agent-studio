@@ -4,7 +4,7 @@ from pathlib import Path
 import json
 
 from app.creation.editing.exact_preview_use_case import EditPreviewRejected
-from app.media_script import MediaScriptError
+from app.media_script import MediaScriptError, MediaScriptRuntimeError
 from app.media_script_tools import ScriptToolError, ScriptToolConflict, ScriptToolUnknown
 
 
@@ -203,7 +203,9 @@ class MediaScriptSubmissionUseCase:
                 except (KeyError, PermissionError, ScriptToolError) as exc:
                     raise tool_rejection(exc) from exc
             try:
-                (yield ReadConfiguration())
+                toolchain, _budget = (yield ReadConfiguration())
+            except MediaScriptRuntimeError as exc:
+                raise ScriptSubmissionRejected(status_code=503, detail=exc.public_detail(admitted=False)) from exc
             except MediaScriptError as exc:
                 raise ScriptSubmissionRejected(status_code=503, detail=str(exc)) from exc
         except ScriptSubmissionRejected as exc:
@@ -217,7 +219,6 @@ class MediaScriptSubmissionUseCase:
             raise ScriptSubmissionRejected(status_code=403, detail='当前成员不能安排此任务的媒体处理')
         values = {'_media_kind': 'media_script', '_draft': (yield ReadDraft()),
                   '_typed_source': typed_source}
-        toolchain, _budget = (yield ReadConfiguration())
         values['_script_toolchain'] = {key: str(value) if isinstance(value, Path) else value for key, value in asdict(toolchain).items()}
         if tool_id is not None:
             values['_recipe_ref'] = self.expand_recipe(actor, tool_id, payload.payload).reference

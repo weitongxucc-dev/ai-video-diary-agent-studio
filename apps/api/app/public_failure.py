@@ -28,7 +28,7 @@ def safe_rejection(status_code, detail, *, secrets=()):
         value = safe_failure_text(detail.get(key), secrets)
         if value is not None:
             safe[key] = value
-    for key in ("error", "code"):
+    for key in ("error", "code", "stage"):
         value = detail.get(key)
         if (isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,79}", value)
                 and not any(secret and secret in value for secret in secrets)):
