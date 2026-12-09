@@ -42,6 +42,50 @@ async function fixture() {
     sessionDir:join(cwd,"sessions"), systemPrompt:"合成事件验证，不访问供应商。"};
 }
 
+test('Pi exposes the task production and output receipt tools without forcing an action', async t => {
+  const options = await fixture();
+  const executionTools = ['start_creation_execution', 'read_creation_execution', 'observe_task_output',
+    'read_task_observation_request'];
+  const tools = ['codemode', 'preview_typed_edit', 'apply_typed_edit', ...executionTools];
+  const env = {
+    AI_VIDEO_DIARY_AGENT_TASK_ID:'task-proof',
+    AI_VIDEO_DIARY_AGENT_STAGE:'review',
+    AI_VIDEO_DIARY_AGENT_PI_MODULE:modulePath,
+    AI_VIDEO_DIARY_AGENT_BUSINESS_TOOLS:tools.join(','),
+  };
+  const values = Object.fromEntries(Object.keys(env).map(key=>[key,process.env[key]]));
+  Object.assign(process.env,env);
+  t.after(async ()=>{
+    for (const [key,value] of Object.entries(values)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(options.cwd,{recursive:true,force:true});
+  });
+  let declarations;
+  const current = await openCreationSession({...options, modelProvider:'lmstudio', tools,
+    extensionPath:fileURLToPath(new URL('../../agent_tools/diary_tools.ts',import.meta.url)),
+    businessCall:async action=>{throw new Error('read-only question unexpectedly used '+action);},
+    instrumentRuntime(runtime) {
+      const stream = runtime.streamSimple.bind(runtime);
+      runtime.streamSimple = (model,context,opts)=>stream(model,context,{...opts,fetch:async (input,init)=>{
+        const body=await new Request(input,init).json();
+        declarations=body.tools.map(tool=>tool.function.name);
+        assert.ok(!body.tool_choice || body.tool_choice === 'auto');
+        const chunk={id:'fixture-reply',model:'synthetic',choices:[{index:0,delta:{role:'assistant',content:'可在作品台查看导出方式。'},finish_reason:'stop'}]};
+        return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,
+          {headers:{'content-type':'text/event-stream'}});
+      }});
+    }});
+  try {
+    await current.session.prompt('只是问在哪里导出，暂不生成。',{source:'rpc'});
+    assert.equal(current.session.messages.at(-1).content[0].text,'可在作品台查看导出方式。');
+    assert.ok(declarations.includes('codemode'));
+    for (const tool of executionTools) assert.ok(declarations.includes(tool),JSON.stringify(declarations));
+    assert.ok(!declarations.includes('preview_typed_edit'));
+  } finally { current.session.dispose(); }
+});
+
 test('selected model metadata preserves the OpenAI endpoint and output cap',async()=>{
   const options=await fixture();let current;
   try {
