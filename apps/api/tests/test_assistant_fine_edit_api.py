@@ -140,7 +140,7 @@ def test_fine_edits_reject_invalid_request_without_version_or_media_effect(fine_
     elif failure == "range":
         payload["audio_edit"]["values"] = {"gain_db": -61}
     elif failure == "unknown":
-        payload["audio_edit"]["values"] = {"playback_rate": 2}
+        payload["audio_edit"]["values"] = {"relative_playback_rate": 2}
     else:
         state.plan.audio_timeline.tracks[-1].locked = True
         state.production.montage_plan_adoption.save_creation_task_montage_plan(state.workspace_id, state.task.id, state.plan.id,
