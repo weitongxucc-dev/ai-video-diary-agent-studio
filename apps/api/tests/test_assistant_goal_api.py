@@ -637,6 +637,8 @@ def test_actual_start_is_persisted_before_model_failure_then_original_job_contin
     saved = state.conversations.get_turn(root_id)
     assert saved["status"] == "failed"
     assert saved["result"]["response"]["execution_status"]["job"]["id"] == job_ids[0]
+    assert "制作请求已受理" in saved["assistant_text"] and "原作业状态" in saved["assistant_text"]
+    assert "制作请求已受理" in response.text and "重试一次" not in response.text
     if streaming:
         projected = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
         failure = next(event['failure'] for event in projected if event.get('tool_id') == 42)

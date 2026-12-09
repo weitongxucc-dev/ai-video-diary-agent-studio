@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass
 from functools import partial
 from uuid import UUID
 from pydantic import ValidationError
+from app.assistant.execution_binding import execution_locator_id
 from app.assistant.failures import AssistantUnavailable
 from app.assistant.adopted_source_delivery import adopted_source_delivery_action, continue_adopted_source
 from app.assistant.inputs import latest_consumed_input
@@ -507,15 +508,37 @@ class TaskAssistantTurnUseCase:
             return response
         except AssistantUnavailable as exc:
             yield ForgetControl(turn_id)
-            self._conversations_for().finish_turn(turn_id, 'failed', result={'kind': 'failure', 'message': (yield SafeText(str(exc), workspace_id)),
-                **exc.runtime_receipt})
-            raise TurnRejected(status_code=503, detail=str(exc)) from exc
+            conversation_id = str(payload.conversation_id)
+            saved = self._conversations_for().get_turn(turn_id)
+            active = latest_consumed_input(saved['events']) if saved else None
+            input_id = active['input_id'] if active else frozen_context.get('source_input_id')
+            accepted = self.has_accepted_execution(workspace_id, task_id, member_id, conversation_id, turn_id, input_id)
+            message = ('模型回复中断，制作请求已受理。请在作品中查看原作业状态。'
+                       if accepted else (yield SafeText(str(exc), workspace_id)))
+            self._conversations_for().finish_turn(turn_id, 'failed', assistant_text=message if accepted else None,
+                result={'kind': 'failure', 'message': message, **exc.runtime_receipt})
+            if accepted:
+                yield WakeContinuations()
+            raise TurnRejected(status_code=503, detail=message) from exc
         runtime_receipt = preview if isinstance(preview, dict) and preview.get('kind') == 'runtime_receipt' else None
         references = (frozen_context.get('target_snapshot') or {}).get('selected_references', [])
         referenced_shot = (has_referenced_shot(references)
                            and (yield ReadSettings(workspace_id)).effective_llm_provider == 'lmstudio')
         return (yield from self.finish(task_id, payload, turn_id, reply, None if runtime_receipt else preview, trusted_stage,
             runtime_receipt=runtime_receipt, referenced_shot=referenced_shot))
+
+    def has_accepted_execution(self, workspace_id, task_id, member_id, conversation_id, turn_id, input_id):
+        try:
+            event = self._read_event(workspace_id, execution_locator_id(turn_id, input_id))
+        except KeyError:
+            return False
+        if event.event_type != 'assistant_execution_located' or not event.job_id:
+            return False
+        source = event.payload['source']
+        return (source['action'] in {'start', 'resume'}
+            and (source['workspace_id'], source['task_id'], source['member_id'], source['conversation_id'],
+                 source['assistant_turn_id'], source.get('input_id'))
+            == (workspace_id, task_id, member_id, conversation_id, turn_id, input_id))
 
     def authorize_replay(self, task_id, workspace_id, member_id, context):
         """Read the original references under current access, without rebinding them."""
