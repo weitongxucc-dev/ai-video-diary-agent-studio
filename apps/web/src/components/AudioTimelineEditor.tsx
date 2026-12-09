@@ -297,12 +297,14 @@ export function AudioTimelineTracks({ taskId, versionId, audioTimeline: graph, d
   async function cancelListen() {
     if (!job || job.context !== listenContext) return;
     const context = currentListenContext.current;
+    const operation = pending.current;
+    const ownsCancel = () => currentListenContext.current === context && pending.current === operation;
     try {
       const result = await cancelCreationTaskMediaJob(taskId, job.value.job_id);
-      if (currentListenContext.current !== context) return;
+      if (!ownsCancel()) return;
       setJob({ context: listenContext, value: result });
-      if (result.status === "cancelled") { pending.current?.controller.abort(); setWorking(false); }
-    } catch (cause) { if (currentListenContext.current === context) setError(cause instanceof Error ? cause.message : "试听取消未完成"); }
+      if (result.status === "cancelled") { operation?.controller.abort(); setWorking(false); }
+    } catch (cause) { if (ownsCancel()) setError(cause instanceof Error ? cause.message : "试听取消未完成"); }
   }
   const audioToolAccess = <div className={ui.audioToolAccess} ref={setWaveformTools}>
     <IconButton ref={toolsAnchor} label="音频工具" type="button" aria-expanded={toolsOpen} aria-haspopup="dialog" onClick={() => { if (toolsOpen) closeTools(); else setToolsOpen(true); }}><AudioLines size={14}/></IconButton>
