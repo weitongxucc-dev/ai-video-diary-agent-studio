@@ -2660,7 +2660,7 @@ describe("CreationTaskWorkspace", () => {
     fireEvent.click(screen.getByRole("tab",{name:"样式"}));expect(screen.getByText("全部字幕样式 · 中英文共用")).toBeInTheDocument();fireEvent.click(screen.getByRole("tab",{name:"字幕"}));
     await chooseSelectValue(screen.getByRole("combobox",{name:"当前编辑字幕轨道"}),"subtitle-track-zh");
     expect(screen.getByLabelText("字幕 1 文本")).toHaveValue("真实运行不是口号");
-    await chooseSelectValue(screen.getByLabelText("选择字幕"), "subtitle-cue-2");
+    fireEvent.click(screen.getByRole("button", { name: "选择中文字幕 2" }));
     expect(screen.getByLabelText("字幕 2 文本")).toHaveValue("第二条\n字幕");
     fireEvent.click(screen.getByRole("button", { name: "引用所选对象到对话" }));
     await waitFor(() => expect(mocks.saveReference).toHaveBeenLastCalledWith(expect.any(String), {
@@ -2729,7 +2729,7 @@ describe("CreationTaskWorkspace", () => {
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
     fireEvent.click(getWorkspaceViewControl("字幕与封面：待补封面"));
     const player = screen.getByLabelText("剪辑成片预览") as HTMLVideoElement;
-    await chooseSelectValue(screen.getByLabelText("选择字幕"), "subtitle-cue-2");
+    fireEvent.click(screen.getByRole("button", { name: "选择中文字幕 2" }));
     await waitFor(() => expect(player.currentTime).toBe(4.5));
     expect(screen.getByRole("button", { name: "选择中文字幕 2" })).toHaveAttribute("aria-pressed", "true");
   });
