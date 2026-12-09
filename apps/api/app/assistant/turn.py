@@ -20,7 +20,7 @@ from app.assistant.runtime_context import prepare_runtime
 from app.assistant.runtime_checks import runtime_bundle
 from app.assistant.model_context import (
     REFERENCED_SHOT_PROMPT, bind_task_capabilities, capability_envelope, creation_goal_context,
-    enrich_prompt, final_output_continuation, memory_message, task_message,
+    enrich_prompt, final_output_continuation, memory_message, task_message, task_stage_guidance,
 )
 from app.assistant.section_revision_evidence import has_referenced_shot
 
@@ -203,6 +203,7 @@ def run_turn(
                     control.forget(turn_id)
                     raise AssistantStopped("assistant turn stopped during task preflight")
             bind_task_capabilities(env, facts)
+            prompt += task_stage_guidance(facts)
             if not final_output:
                 task_context = ({key: facts[key] for key in ("task_id", "name", "current_timeline_version_id",
                                 "timeline_sequence", "selected_refs", "selected_stage") if key in facts}
