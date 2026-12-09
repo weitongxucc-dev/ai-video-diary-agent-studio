@@ -436,6 +436,9 @@ class TaskBusiness:
         if (goal is None or goal['current_turn_id']!=claim['turn_id'] or goal['status']!='running'
                 or any(goal[key]!=claim['goal'][key] for key in ('original_turn_id','task_id','workspace_id','member_id','conversation_id'))):
             raise TaskBusinessRejected('后台回合已不属于当前目标',kind='conflict')
+        original_goal = claim['goal']
+        output_review = claim.get('output_review') and all(
+            goal.get(key) == original_goal.get(key) for key in ('revision', 'source_input_id'))
         claim.update(goal=goal,request_context=goal['request_context'])
         ws,task_id=goal['workspace_id'],goal['task_id']
         actor,task,_sealed=self.original(goal)
@@ -516,6 +519,19 @@ class TaskBusiness:
             response['edit_preview'] = {'intent': asdict(intent), 'proposal': asdict(proposal)}
             proofs.append({'kind': 'edit_preview', 'id': proposal.id,
                 **({'input_id': goal['source_input_id']} if goal.get('source_input_id') else {})})
+        if output_review:
+            current_version = task.current_timeline_version_id
+            checkpoint = goal.get('completed_output_checkpoint') or {}
+            if current_version != (original_goal.get('target_snapshot') or {}).get('timeline_version_id'):
+                reply = '作品版本已更新，请查看当前版本的制作和检查回执。'
+            elif checkpoint.get('status') == 'completed' and checkpoint.get('timeline_version_id') == current_version:
+                reply = '成片已生成，实际画面抽查已完成。请在作品中查看采样结果和未检查的范围。'
+            elif any(event.payload['arguments'].get('payload', {}).get('target') == {'kind': 'final'}
+                     and event.payload.get('result_kind') == 'observation' for event in jobs):
+                reply = '成片已生成，检查请求已受理。请在作品中查看该次检查的实际结果。'
+            else:
+                reply = '成片已生成，可以查看或保存。当前版本还没有可核验的实际输出检查结果。'
+            response['reply'] = reply
         from threading import Event
         binding={**{key:goal[key] for key in ('workspace_id','member_id','task_id','conversation_id')},
             'turn_id':claim['turn_id'],'goal_revision':str(goal.get('revision',0)),

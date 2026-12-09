@@ -524,8 +524,8 @@ def test_original_request_correction_requires_actual_422_no_side_effect(edit_res
         assert verified["no_side_effect"] is True
 
 
-@pytest.mark.parametrize("stale", [False, True])
-def test_normal_execution_locator_terminal_event_is_consumed_once_and_fences_versions(state, monkeypatch, stale):
+@pytest.mark.parametrize("stale, output_ready", [(False, False), (True, False), (False, True)])
+def test_normal_execution_locator_terminal_event_is_consumed_once_and_fences_versions(state, monkeypatch, stale, output_ready):
     state.finish()
     monkeypatch.setattr(main, "quality_check_repo", QualityCheckRepository(state.production.database_path))
     monkeypatch.setattr(main, "_workspace_settings_for", lambda _: SimpleNamespace(
@@ -536,12 +536,23 @@ def test_normal_execution_locator_terminal_event_is_consumed_once_and_fences_ver
                                   run_render=no_media, render_is_valid=lambda *_: True)
     monkeypatch.setattr(main, "creation_execution", execution)
     calls, jobs = [], []
+    unsupported_reply = "已检查开头、中间和结尾，均无问题。"
+    if output_ready:
+        # Isolate the conversation receipt projection from native rendering.
+        # The execution and continuation still use their real persisted owners.
+        monkeypatch.setattr(main.CreationExecutionControl, "render_valid", lambda *_args, **_kwargs: True)
+        actual_version = {"timeline_version_id": state.version.id, "timeline_sequence": state.version.sequence}
+        monkeypatch.setattr("app.creation.render_result_provenance.rendered_execution_version",
+            lambda _repo, _task, job_id: {"job_id": job_id, "result_version": actual_version})
     def model(_settings, **kwargs):
         calls.append(kwargs)
         if kwargs.get("continuation_context"):
             assert kwargs["continuation_context"]["business_event"]["phase"] == "execution"
             assert kwargs["continuation_context"]["current_facts"]["execution_status"]["job"]["status"] == "succeeded"
             json.dumps(kwargs["continuation_context"])
+            if output_ready:
+                kwargs["on_event"]({"type": "text_delta", "delta": unsupported_reply})
+                return unsupported_reply, None
             return "已读取原作业与实际登记输出。", None
         current = state.production.task_records.get_creation_task(state.workspace_id, state.task.id)
         script = state.production.script_records.get_creation_task_script(state.workspace_id, current.confirmed_script_id)
@@ -573,9 +584,16 @@ def test_normal_execution_locator_terminal_event_is_consumed_once_and_fences_ver
         state.production.timeline_records.create_timeline_version(replace(state.version, id="unrelated-version", sequence=2,
                                                          parent_version_id=state.version.id, snapshot={}))
     main.start_assistant_continuation_driver()
-    expected = "invalidated" if stale else "no_progress"
+    expected = "invalidated" if stale else "production_completed" if output_ready else "no_progress"
     wait_until(lambda: state.conversations.get_task_goal(root_id)["status"] == expected)
     assert len(calls) == (1 if stale else 2)
+    if output_ready:
+        child = state.conversations.get_turn(calls[-1]["turn_id"])
+        assert child["status"] == "completed"
+        assert "成片已生成" in child["assistant_text"] and "还没有可核验" in child["assistant_text"]
+        assert unsupported_reply not in json.dumps(child["events"], ensure_ascii=False)
+        assert child["result"]["response"]["reply"] == child["assistant_text"]
+        assert not state.conversations.get_task_goal(root_id).get("completed_output_checkpoint")
     assert main._assistant_execution_projector()() == 0
     assert main._goal_service().reconcile() == 0
     assert len([job for job in state.production.job_records.list_job_runs(state.workspace_id, state.task.id)

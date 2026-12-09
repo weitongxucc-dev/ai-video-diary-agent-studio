@@ -13,6 +13,7 @@ from app.assistant.execution_binding import execution_locator_id
 from app.assistant.failures import AssistantUnavailable
 from app.assistant.adopted_source_delivery import adopted_source_delivery_action, continue_adopted_source
 from app.assistant.inputs import latest_consumed_input
+from app.assistant.model_context import final_output_continuation
 from app.assistant.section_revision_evidence import has_referenced_shot
 from app.creation.editing.edit_scope import clip_tail_blocker
 from app.assistant.turn_control import AssistantStopped
@@ -374,8 +375,16 @@ class TaskAssistantTurnUseCase:
                 self._conversations_for().finish_turn(turn_id, 'failed', result={'reason': 'api_shutdown'})
                 return
             sanitizer, safe_text = (yield GoalStream(workspace_id))
+            output_review = final_output_continuation({
+                'business_event': claim['event'], 'current_facts': fresh['facts'],
+                'completed_output_checkpoint': goal.get('completed_output_checkpoint'),
+            }, task_id, fresh['task_version'])
 
             def on_event(event):
+                # Final media claims are published from the persisted receipt.
+                # Keep tool activity visible while provisional text is withheld.
+                if output_review and event.get('type') in {'text_delta', 'text_end', 'assistant_text'}:
+                    return
                 self.record_window_event(event, workspace_id=workspace_id, member_id=goal['member_id'],
                     task_id=task_id, turn_id=turn_id)
                 safe = (_safe_compaction_event(event) if event.get('type') == 'context_compaction'
@@ -412,6 +421,7 @@ class TaskAssistantTurnUseCase:
                      'unfinished_steps': goal['unfinished_steps'], 'next_checkpoint': goal.get('next_checkpoint')}, on_event))
                 on_event({'type': 'text_end'})
                 runtime_receipt = preview if isinstance(preview, dict) and preview.get('kind') == 'runtime_receipt' else None
+                claim['output_review'] = output_review
                 yield from self.finish_goal(business, claim, reply, None if runtime_receipt else preview, runtime_receipt)
             except AssistantUnavailable as exc:
                 failure_message = safe_text(str(exc))
