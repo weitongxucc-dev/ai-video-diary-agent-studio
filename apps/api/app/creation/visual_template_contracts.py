@@ -55,6 +55,9 @@ class VisualTemplate(BaseModel):
         return hashlib.sha256(self.source.encode()).hexdigest()
 
 
+_TIME_EPSILON = 1e-9
+
+
 class OverlayKeyframe(BaseModel):
     model_config = ConfigDict(extra='forbid')
     seconds: float = Field(ge=0, allow_inf_nan=False)
@@ -104,7 +107,7 @@ class VisualTemplateOverlay(BaseModel):
         if duration < .04:
             raise ValueError('模板显示时间至少0.04秒')
         times = [item.seconds for item in self.keyframes]
-        if times != sorted(set(times)) or any(t - duration > 1e-9 for t in times):
+        if times != sorted(set(times)) or any(t - duration > _TIME_EPSILON for t in times):
             raise ValueError('关键帧时间必须递增且属于模板显示区间')
         clock = self.animation_time_map
         if clock and (len(clock) < 2 or clock[0].seconds != 0 or clock[0].source_seconds != 0
@@ -143,22 +146,36 @@ def retime_template_motion(value, move, seams):
     start, end = value['start_seconds'], value['end_seconds']
     new_start, new_end = move(start), move(end)
     result = {**value, 'start_seconds': new_start, 'end_seconds': new_end}
+    duration = end - start
+    local_seams = [point - start for point in seams]
     clock = value.get('animation_time_map', [])
-    times = {start, end, *(start + point['seconds'] for point in clock), *seams}
+
+    def transform(seconds):
+        if seconds == duration:
+            return new_end - new_start
+        return move(start + seconds) - new_start
+
+    def has_time(points, seconds):
+        # A retained/generated seam can differ by floating-point roundoff after a previous edit.
+        return any(abs(other - seconds) <= _TIME_EPSILON for other in points)
+
+    times = {0., duration, *(point['seconds'] for point in clock
+                             if _TIME_EPSILON < point['seconds'] < duration - _TIME_EPSILON)}
+    for local in local_seams:
+        if 0 < local < duration and not has_time(times, local):
+            times.add(local)
     result['animation_time_map'] = [
-        {'seconds': move(at) - new_start, 'source_seconds': _source_seconds(clock, at - start)}
-        for at in sorted(times) if start <= at <= end
+        {'seconds': transform(at), 'source_seconds': _source_seconds(clock, at)}
+        for at in sorted(times)
     ]
     keys = value.get('keyframes', [])
     if keys:
         points = {key['seconds']: key for key in keys}
-        for seam in seams:
-            local = seam - start
-            if keys[0]['seconds'] < local < keys[-1]['seconds']:
-                points.setdefault(local, _motion_at(keys, local))
+        for local in local_seams:
+            if keys[0]['seconds'] < local < keys[-1]['seconds'] and not has_time(points, local):
+                points[local] = _motion_at(keys, local)
         result['keyframes'] = [
-            {**points[local], 'seconds': move(min(start + local, end)) - new_start}
-            for local in sorted(points)
+            {**points[local], 'seconds': transform(local)} for local in sorted(points)
         ]
     return result
 
@@ -170,7 +187,7 @@ def slice_template_motion(value, offset, duration):
     source_offset = _source_seconds(clock, offset)
     result['animation_offset_seconds'] = value.get('animation_offset_seconds', 0) + source_offset
     if clock:
-        times = [offset, *(point['seconds'] for point in clock if offset < point['seconds'] < offset + duration),
+        times = [offset, *(point['seconds'] for point in clock if offset + _TIME_EPSILON < point['seconds'] < offset + duration - _TIME_EPSILON),
                  offset + duration]
         result['animation_time_map'] = [
             {'seconds': t - offset, 'source_seconds': _source_seconds(clock, t) - source_offset}

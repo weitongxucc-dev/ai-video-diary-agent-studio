@@ -248,13 +248,12 @@ def retime_clip(plan, tracks, audio, clip_id: str, rate: float):
     if new_length < 40:
         raise ValueError("变速后镜头至少保留0.04秒")
     delta = new_length - (end - start)
-    def move(time, *, quantize=True):
+    def move(time):
         if time <= start:
             return time
         if time >= end:
             return time + delta
-        position = (time - start) * new_length / (end - start)
-        return start + (round(position) if quantize else position)
+        return start + round((time - start) * new_length / (end - start))
     # Check all locks before executing any media transform.
     for clip in plan.clips:
         a, b = round(clip.timeline_start_seconds * 1000), round(clip.timeline_end_seconds * 1000)
@@ -277,7 +276,11 @@ def retime_clip(plan, tracks, audio, clip_id: str, rate: float):
         clip.timeline_end_seconds = move(round(clip.timeline_end_seconds * 1000)) / 1000
     seams = (start / 1000, end / 1000)
     def move_template_time(seconds):
-        return move(seconds * 1000, quantize=False) / 1000
+        if seconds <= seams[0]:
+            return seconds
+        if seconds >= seams[1]:
+            return seconds + delta / 1000
+        return seams[0] + (seconds - seams[0]) * new_length / (end - start)
     def move_overlay(item):
         a, b = item['start_seconds'], item['end_seconds']
         if item.get('kind') == 'template':
