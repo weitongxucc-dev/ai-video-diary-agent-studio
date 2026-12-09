@@ -1,3 +1,11 @@
+const directlyVisibleTools = new Set([
+  "read_selected_reference",
+  "start_creation_execution",
+  "read_creation_execution",
+  "observe_task_output",
+  "read_task_observation_request",
+]);
+
 export async function registerControlledCodemode(agent: any) {
   const module = process.env.AI_VIDEO_DIARY_AGENT_PI_MODULE;
   if (!module) return;
@@ -12,10 +20,10 @@ export async function registerControlledCodemode(agent: any) {
     return (tool: any) => target.registerTool({...tool,
       prepareLoadout: (loadout: any) => {
         const prepared = tool.prepareLoadout(loadout);
-        // This reader takes one index into the current input's frozen references.
-        // Keep its small schema visible, including after the input is rebound.
+        // Keep small, already authorized tools visible without removing them
+        // from orchestration. The larger editing schemas still use discovery.
         prepared.hiddenDeclarations = prepared.hiddenDeclarations.filter(
-          (name: string) => name !== "read_selected_reference");
+          (name: string) => !directlyVisibleTools.has(name));
         return prepared;
       },
       description: "在 QuickJS 中组合本轮已接通的业务及原生工具。QuickJS本身没有 models、宿主文件、Shell、网络或计时器接口；文件和程序操作只能调用当前任务的真实工具。必须 await 每个调用；最多8次、30秒、2048输出token。脚本失败不撤销已返回回执，不盲重放未知结果。",
