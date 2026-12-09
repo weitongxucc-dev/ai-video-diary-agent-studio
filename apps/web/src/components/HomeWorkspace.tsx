@@ -5,7 +5,7 @@ import { useWorkspacePage } from "./workbench/context";
 
 import Link from "next/link";
 import { AppSelect, AppSelectOption } from "@/components/AppSelect";
-import { ArrowRight, ChevronRight, Columns3, Film, FolderPlus, Info, List, LoaderCircle, Plus, Search, Sparkles, Volume2, X } from "lucide-react";
+import { AlertCircle, ArrowRight, ChevronRight, Columns3, Cpu, Film, FolderPlus, Globe, Info, List, LoaderCircle, Mic, Plus, Search, Sparkles, Volume2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { HomeCardDialog } from "@/components/HomeCardDialog";
 import { creationTaskFailureReason, creationTaskRepairAction, creationTaskShortStatus, creationTaskStatusPresentation } from "@/lib/creation-task-status";
@@ -32,15 +32,22 @@ function readinessRepair(code: string) {
     case "versioned_voice_authorization_missing":
     case "voice_reference_missing":
     case "voice_reference_unavailable":
-      return { impact: "影响配音生成；可以先讨论目标和编写文案。", href: "/settings?section=voices", label: "添加或检查声音" };
+      return { icon: "voice" as const, impact: "影响配音生成；可以先讨论目标和编写文案。", href: "/settings?section=voices", label: "添加或检查声音" };
     case "voice_model_not_ready":
-      return { impact: "影响配音生成；可以先讨论目标和编写文案。", href: "/settings?section=paths", label: "检查本地模型" };
+      return { icon: "model" as const, impact: "影响配音生成；可以先讨论目标和编写文案。", href: "/settings?section=paths", label: "检查本地模型" };
     case "source_pool_empty":
-      return { impact: "影响自动选题的来源范围。", href: "/sources", label: "管理选题来源" };
+      return { icon: "source" as const, impact: "影响自动选题的来源范围。", href: "/sources", label: "管理选题来源" };
     case "approved_materials_empty":
-      return { impact: "影响后续画面选择与剪辑。", href: "/library", label: "补充或检查素材" };
+      return { icon: "material" as const, impact: "影响后续画面选择与剪辑。", href: "/library", label: "补充或检查素材" };
     default: return null;
   }
+}
+function ReadinessIcon({ kind }: { kind?: "voice" | "model" | "source" | "material" }) {
+  if (kind === "voice") return <Mic aria-hidden size={15} />;
+  if (kind === "model") return <Cpu aria-hidden size={15} />;
+  if (kind === "source") return <Globe aria-hidden size={15} />;
+  if (kind === "material") return <Film aria-hidden size={15} />;
+  return <AlertCircle aria-hidden size={15} />;
 }
 const HOME_STARTERS = [
   { title: "口播精剪", tag: "竖屏 · 45秒", image: "/showcase/talking-head.jpg" },
@@ -374,11 +381,51 @@ export function HomeWorkspace({ tasks, foundation, insights, live, recentAssets 
       {live?.error ? <div className={styles.readiness} role="alert"><strong>部分首页数据读取失败</strong><button onClick={live.onRetry} type="button">重新读取</button><details><summary>查看详情</summary><p>{live.error}</p></details></div> : null}
     </div>
     {overviewInfo ? <HomeCardDialog kind="detail" title={overviewInfo === 'trend' ? '趋势统计口径' : overviewInfo === 'tags' ? '标签统计口径' : '设备范围与诊断'} onClose={() => setOverviewInfo(null)}><div className={styles.infoDetails}>
-      {overviewInfo === 'trend' && home ? <><p>按接收日统计 · 近 {home.trend.days} 天 · 单位：条。</p><p>{scopeLabel(home.trend.meta.scope)} · {sourceLabel(home.trend.meta.source)}</p><p>更新于 <time dateTime={home.trend.meta.as_of}>{new Date(home.trend.meta.as_of).toLocaleString('zh-CN')}</time></p></> : null}
-      {overviewInfo === 'tags' ? <><p>字号依据当前可见素材的真实出现频数；点击词语可查看对应素材。</p><p>标签接口未提供统计更新时间。暂无可信行业分类。</p>{home?.unknown.filter(item => item.key.startsWith('materials.')).map(item => <p key={item.key}>{unknownKeyLabel(item.key)}：{item.reason}</p>)}</> : null}
-      {overviewInfo === 'device' && home ? <><p>{Object.keys(home.device_queue.counts).length ? Object.entries(home.device_queue.counts).map(([key,value]) => `${runtimeStateLabel(key)} ${value}`).join(' · ') : '状态分布未读到'}</p><p>作业记录 {home.device_queue.records_total ?? '未知'} · {scopeLabel(home.device_queue.meta.scope)} · {sourceLabel(home.device_queue.meta.source)} · 更新于 {new Date(home.device_queue.meta.as_of).toLocaleString('zh-CN')}</p><dl className={styles.homeFacts}><div><dt>已用</dt><dd>{home.storage.capacity ? formatBytes(home.storage.capacity.used_bytes) : '未知'}</dd></div><div><dt>容量</dt><dd>{home.storage.capacity ? formatBytes(home.storage.capacity.total_bytes) : '未知'}</dd></div><div><dt>可用</dt><dd>{home.storage.capacity ? formatBytes(home.storage.capacity.free_bytes) : '未知'}</dd></div><div><dt>数据盘</dt><dd>{directoryStateLabel(home.storage.directory_state)}{home.storage.bound_to_another_workspace ? '（绑定在其他空间）' : ''}{home.storage.configured_path_changed ? '（保存位置已变更）' : ''} · {home.storage.bound_to_current_workspace ? '已绑定当前空间' : '未绑定当前空间'}</dd></div><div><dt>统计口径</dt><dd>{scopeLabel(home.storage.meta.scope)} · {sourceLabel(home.storage.meta.source)} · 更新于 {new Date(home.storage.meta.as_of).toLocaleString('zh-CN')}</dd></div></dl>{home.unknown.filter(item => !item.key.startsWith('materials.')).map(item => <p key={item.key}>{unknownKeyLabel(item.key)}：{item.reason}</p>)}</> : null}
+      {overviewInfo === 'trend' && home ? <dl className={styles.homeFacts}>
+        <div><dt>统计方式</dt><dd>按接收日统计 · 近 {home.trend.days} 天 · 单位：条。</dd></div>
+        <div><dt>统计口径</dt><dd>{scopeLabel(home.trend.meta.scope)}</dd></div>
+        <div><dt>数据来源</dt><dd>{sourceLabel(home.trend.meta.source)}</dd></div>
+        <div><dt>更新时间</dt><dd><time dateTime={home.trend.meta.as_of}>{new Date(home.trend.meta.as_of).toLocaleString('zh-CN')}</time></dd></div>
+      </dl> : null}
+      {overviewInfo === 'tags' ? <><dl className={styles.homeFacts}>
+        <div><dt>排序依据</dt><dd>字号依据当前可见素材的真实出现频数；点击词语可查看对应素材。</dd></div>
+        <div><dt>更新时间</dt><dd>标签接口未提供统计更新时间。暂无可信行业分类。</dd></div>
+      </dl>{home?.unknown.filter(item => item.key.startsWith('materials.')).length ? <div className={styles.unknownCard}>{home.unknown.filter(item => item.key.startsWith('materials.')).map(item => <p key={item.key}><strong>{unknownKeyLabel(item.key)}</strong><span>{item.reason}</span></p>)}</div> : null}</> : null}
+      {overviewInfo === 'device' && home ? <><dl className={styles.homeFacts}>
+        <div><dt>作业分布</dt><dd>{Object.keys(home.device_queue.counts).length ? Object.entries(home.device_queue.counts).map(([key,value]) => `${runtimeStateLabel(key)} ${value}`).join(' · ') : '状态分布未读到'}</dd></div>
+        <div><dt>作业记录</dt><dd>作业记录 {home.device_queue.records_total ?? '未知'} · {scopeLabel(home.device_queue.meta.scope)} · {sourceLabel(home.device_queue.meta.source)}</dd></div>
+        <div><dt>作业更新</dt><dd>{new Date(home.device_queue.meta.as_of).toLocaleString('zh-CN')}</dd></div>
+        <div><dt>已用</dt><dd>{home.storage.capacity ? formatBytes(home.storage.capacity.used_bytes) : '未知'}</dd></div>
+        <div><dt>容量</dt><dd>{home.storage.capacity ? formatBytes(home.storage.capacity.total_bytes) : '未知'}</dd></div>
+        <div><dt>可用</dt><dd>{home.storage.capacity ? formatBytes(home.storage.capacity.free_bytes) : '未知'}</dd></div>
+        <div><dt>数据盘</dt><dd>{directoryStateLabel(home.storage.directory_state)}{home.storage.bound_to_another_workspace ? '（绑定在其他空间）' : ''}{home.storage.configured_path_changed ? '（保存位置已变更）' : ''} · {home.storage.bound_to_current_workspace ? '已绑定当前空间' : '未绑定当前空间'}</dd></div>
+        <div><dt>存储口径</dt><dd>{scopeLabel(home.storage.meta.scope)} · {sourceLabel(home.storage.meta.source)} · 更新于 {new Date(home.storage.meta.as_of).toLocaleString('zh-CN')}</dd></div>
+      </dl>{home.unknown.filter(item => !item.key.startsWith('materials.')).length ? <div className={styles.unknownCard}>{home.unknown.filter(item => !item.key.startsWith('materials.')).map(item => <p key={item.key}><strong>{unknownKeyLabel(item.key)}</strong><span>{item.reason}</span></p>)}</div> : null}</> : null}
     </div></HomeCardDialog> : null}
-    {preparationOpen ? <HomeCardDialog kind="detail" title="制作准备事项" onClose={() => setPreparationOpen(false)}><section aria-label="制作准备事项">{dependencyBlockers.map((blocker,index) => { const repair = readinessRepair(blocker.code); return <article className={styles.preparationRow} key={`${blocker.code}-${index}`}><div><p>{blocker.message}</p>{repair ? <small>{repair.impact}</small> : null}</div>{repair ? <Link href={repair.href}>{repair.label}<ArrowRight aria-hidden size={14} /></Link> : <Link href="/health">检查运行情况<ArrowRight aria-hidden size={14} /></Link>}</article>; })}<details className={styles.metaDetails}><summary>后台准备记录</summary>{dependencyBlockers.map((blocker,index) => <p key={`${blocker.code}-${index}`}>{blocker.code}：{blocker.message}</p>)}</details></section></HomeCardDialog> : null}
+    {preparationOpen ? <HomeCardDialog kind="detail" title="制作准备事项" onClose={() => setPreparationOpen(false)}><section aria-label="制作准备事项" className={styles.preparationSheet}>
+      <div className={styles.preparationBanner}>
+        <strong>还有 {dependencyBlockers.length} 项待准备</strong>
+        <span>补齐以下条件可顺畅完成配音与自动剪辑；现在也可以先讨论目标和写文案。</span>
+      </div>
+      <div className={styles.preparationList}>
+        {dependencyBlockers.map((blocker,index) => {
+          const repair = readinessRepair(blocker.code);
+          return <article className={styles.preparationCard} key={`${blocker.code}-${index}`}>
+            <div className={styles.preparationCardBody}>
+              <span className={styles.preparationIcon}><ReadinessIcon kind={repair?.icon} /></span>
+              <div>
+                <p>{blocker.message}</p>
+                {repair ? <small>{repair.impact}</small> : null}
+              </div>
+            </div>
+            <div className={styles.preparationCardFoot}>
+              {repair ? <Link className={styles.preparationAction} href={repair.href}>{repair.label}<ArrowRight aria-hidden size={13} /></Link> : <Link className={styles.preparationAction} href="/health">检查运行情况<ArrowRight aria-hidden size={13} /></Link>}
+            </div>
+          </article>;
+        })}
+      </div>
+      <details className={styles.metaDetails}><summary>后台准备记录</summary>{dependencyBlockers.map((blocker,index) => <p key={`${blocker.code}-${index}`}>{blocker.code}：{blocker.message}</p>)}</details>
+    </section></HomeCardDialog> : null}
     {factsOpen ? <HomeCardDialog kind="detail" title="内容总览" onClose={() => setFactsOpen(false)}><section aria-label="工作空间七项概览" className={styles.metrics}>{displayedCounts.map(item => <div className={styles.metric} key={item.label}><strong>{item.value}</strong><small>{item.label}</small></div>)}</section>{!hasCounts ? <p className={styles.compactEmpty}>当前已读取的统计暂无记录。</p> : null}{home ? <><details className={styles.metaDetails}><summary>每个数字的口径与更新时间</summary><dl className={styles.homeFacts}>{home.counts.map(entry => <div key={entry.key}><dt>{entry.label}</dt><dd>{entry.value} · {scopeLabel(entry.meta.scope)} · {sourceLabel(entry.meta.source)} · {new Date(entry.meta.as_of).toLocaleString("zh-CN")}</dd></div>)}</dl></details><p className={styles.compactEmpty}>{scopeLabel(home.entries.meta.scope)} · {sourceLabel(home.entries.meta.source)} · 更新于 {new Date(home.entries.meta.as_of).toLocaleString("zh-CN")}</p>{home.unknown.length ? <details className={styles.metaDetails}><summary>暂时没有数据的统计（{home.unknown.length}）</summary><dl className={styles.homeFacts}>{home.unknown.map(item => <div key={item.key}><dt>{unknownKeyLabel(item.key)}</dt><dd>{item.reason}</dd></div>)}</dl></details> : null}</> : null}</HomeCardDialog> : null}
     {selectedTask ? <HomeCardDialog kind="detail" onClose={() => setSelectedTaskId(null)} title={taskName(selectedTask.title)} footer={<Link className={styles.taskOpen} href={"/tasks/" + encodeURIComponent(selectedTask.id)}>{taskNextAction(selectedTask)}<ArrowRight aria-hidden size={15} /></Link>}><div className={styles.taskDetail}>
       <div className={styles.taskDetailHero}>

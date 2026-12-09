@@ -1,4 +1,7 @@
-.page { container-type:inline-size; min-width: 0; padding: 16px 20px 24px; color: var(--text-1); }
+.page { container-type:inline-size; min-width: 0; padding: 24px 32px 32px; color: var(--text-1); }
+.pageHero { margin-bottom: 16px; }
+.pageHeroTitle { margin: 0 0 6px; font-size: 24px; font-weight: 600; line-height: 32px; letter-spacing: -0.02em; color: var(--text-1); }
+.pageHeroSubtitle { margin: 0; font-size: 13px; line-height: 20px; color: var(--text-2); }
 .exampleBanner { margin-bottom: 10px; padding: 7px 9px; border: 1px solid var(--border-1); border-radius: 7px; background: var(--surface-2); color: var(--text-2); font-size: 12px; }
 .top { display:flex; flex-wrap:wrap; align-items: stretch; gap:9px; }
 .categories { display: grid; flex: 1; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; min-width: 0; }
@@ -45,9 +48,13 @@
 .cover strong { overflow: hidden; font-size: 13px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
 .cover > small { overflow: hidden; color: var(--text-2); font-size:12px; text-overflow: ellipsis; white-space: nowrap; }
 .coverStatus { color: var(--text-2); font-size:12px; }
-.empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 12px 0; color: var(--text-2); font-size: 12px; text-align: center; }
-.empty button { padding: 6px 9px; border: 1px solid var(--border-1); border-radius: 6px; background: var(--surface-1); color: var(--accent); font: inherit; cursor: pointer; }
-.empty a { color: var(--accent); text-decoration: none; }
+.empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; margin-top: 12px; padding: 44px 24px; border: 1px dashed var(--border-2); border-radius: 14px; background: color-mix(in srgb, var(--surface-2) 55%, var(--surface-1)); color: var(--text-2); font-size: 13px; text-align: center; }
+.emptyIcon { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; background: var(--surface-1); border: 1px solid var(--border-1); color: var(--text-2); }
+.empty strong { color: var(--text-1); font-size: 14px; font-weight: 600; }
+.empty p { margin: 0; max-width: 360px; color: var(--text-2); font-size: 12px; line-height: 18px; }
+.empty button { padding: 6px 12px; border: 1px solid var(--border-1); border-radius: 7px; background: var(--surface-1); color: var(--text-1); font: inherit; font-weight: 500; cursor: pointer; }
+.empty a.emptyAction, .empty a { display: inline-flex; align-items: center; justify-content: center; min-height: 32px; margin-top: 4px; padding: 0 14px; border: 1px solid var(--accent); border-radius: var(--control-radius); background: var(--accent); color: var(--accent-contrast); font-size: 13px; font-weight: 500; text-decoration: none; transition: opacity 120ms ease; }
+.empty a:hover { opacity: 0.92; }
 .spinning { animation: spin 1.2s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .inspector { display: grid; gap: 12px; min-width: 0; color: var(--text-1); }

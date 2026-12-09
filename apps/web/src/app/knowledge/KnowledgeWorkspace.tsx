@@ -138,6 +138,12 @@ function KnowledgeWorkspaceContent({ items, loading, error, onRefresh, exampleMo
     <div className={styles.page}>
       {location.error || (location.reference && detailError) ? <p role="alert">{location.error ?? detailError}</p> : null}
       {exampleMode ? <div className={styles.exampleBanner}>{exampleLabel ?? "隔离视觉示例"} · 所有名称、分类、摘要和状态均非真实服务数据</div> : null}
+      {!exampleMode ? (
+        <header className={styles.pageHero}>
+          <div className={styles.pageHeroTitle}>知识库</div>
+          <p className={styles.pageHeroSubtitle}>沉淀参考文档、行业资料与常用文案，供选题和写稿直接引用。</p>
+        </header>
+      ) : null}
       {!exampleMode ? <nav aria-label="知识库集合" className={styles.collectionTabs}><button aria-pressed={collection === "sources"} onClick={() => setCollection("sources")} type="button">资料</button><button aria-pressed={collection === "scripts"} onClick={() => setCollection("scripts")} type="button">文案库</button></nav> : null}
       <div hidden={collection !== "sources"}>
       {exampleMode ? <div className={styles.top}>
@@ -165,7 +171,14 @@ function KnowledgeWorkspaceContent({ items, loading, error, onRefresh, exampleMo
                 <strong>{item.title}</strong><small>{exampleMode ? item.exampleCategory : itemType(item.content_type)} · 版本 {item.version}</small>
                 <span className={styles.coverStatus}>{exampleMode ? item.exampleIssue ?? "示例状态" : visibilityLabel(item.visibility)}</span>
               </button>)}</div>
-            : error ? null : <div className={styles.empty}>{items.length ? "没有匹配的来源" : "知识库还没有内容"}{!items.length ? <Link href="/sources">去信息源添加内容</Link> : null}</div>}
+            : error ? null : (
+              <div className={styles.empty}>
+                <span className={styles.emptyIcon} aria-hidden><BookOpen size={18} /></span>
+                <strong>{items.length ? "没有匹配的来源" : "知识库还没有内容"}</strong>
+                {!items.length ? <p>接入本地文档、网页或外部订阅源，方便创作时随时引用。</p> : null}
+                {!items.length ? <Link className={styles.emptyAction} href="/sources">去信息源添加内容</Link> : null}
+              </div>
+            )}
       </section>
       {loading && items.length ? <p role="status" className={styles.notWired}>正在更新资料列表…</p> : null}
       </div>

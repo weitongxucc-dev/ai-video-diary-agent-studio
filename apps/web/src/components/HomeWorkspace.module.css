@@ -217,24 +217,39 @@
 .tagReadError { display:flex; align-items:center; gap:8px; color:var(--text-2); font-size:12px; }
 .tagReadError button { border:0; border-radius:4px; background:transparent; color:var(--accent); }
 .metaDetails summary { cursor:pointer; min-height:28px; line-height:28px; }
-.infoDetails { font-size:13px; line-height:1.6; }
-.infoDetails p { overflow-wrap:anywhere; }
-.preparationRow { display:flex; align-items:flex-start; gap:10px; padding:10px 0; border-bottom:1px solid var(--rule); }
-.preparationRow:last-of-type { border-bottom:0; }
-.preparationRow > div { flex:1; min-width:0; }
-.preparationRow p { margin:0; line-height:1.6; overflow-wrap:anywhere; }
-.preparationRow small { font-size:12px; color:var(--text-2); }
-.preparationRow > a { flex-shrink:0; max-width:38%; line-height:1.6; }
+.infoDetails { display:grid; gap:12px; font-size:13px; line-height:1.6; }
+.infoDetails p { margin:0; overflow-wrap:anywhere; }
+.unknownCard { display:grid; gap:8px; padding:12px 14px; border:1px solid var(--border-1); border-radius:10px; background:var(--surface-2); }
+.unknownCard p { display:grid; gap:2px; font-size:12px; }
+.unknownCard strong { color:var(--text-1); font-weight:600; }
+.unknownCard span { color:var(--text-2); }
+
+.preparationSheet { display:grid; gap:14px; }
+.preparationBanner { display:grid; gap:4px; padding:12px 14px; border:1px solid color-mix(in srgb, var(--warning) 28%, var(--border-1)); border-radius:11px; background:color-mix(in srgb, var(--warning) 7%, var(--surface-1)); }
+.preparationBanner strong { color:var(--text-1); font-size:13px; font-weight:600; }
+.preparationBanner span { color:var(--text-2); font-size:12px; line-height:1.5; }
+.preparationList { display:grid; gap:10px; }
+.preparationCard { display:grid; gap:10px; padding:14px; border:1px solid var(--border-1); border-radius:11px; background:var(--surface-2); }
+.preparationCardBody { display:flex; align-items:flex-start; gap:10px; min-width:0; }
+.preparationIcon { display:grid; place-items:center; flex:0 0 32px; width:32px; height:32px; border-radius:8px; background:var(--surface-1); border:1px solid var(--border-1); color:var(--warning); }
+.preparationCardBody > div { display:grid; gap:3px; flex:1; min-width:0; }
+.preparationCardBody p { margin:0; color:var(--text-1); font-size:13px; font-weight:500; line-height:1.5; overflow-wrap:anywhere; }
+.preparationCardBody small { color:var(--text-2); font-size:12px; line-height:1.45; }
+.preparationCardFoot { display:flex; justify-content:flex-end; padding-top:8px; border-top:1px solid var(--rule); }
+.preparationAction { display:inline-flex; align-items:center; gap:5px; min-height:30px; padding:0 11px; border:1px solid var(--border-1); border-radius:7px; background:var(--surface-1); color:var(--text-1)!important; font-size:12px; font-weight:500; text-decoration:none!important; transition:background 120ms ease, border-color 120ms ease, color 120ms ease; }
+.preparationAction:hover { background:var(--surface-1); border-color:var(--accent); color:var(--accent)!important; text-decoration:none!important; }
+
 .cardEmpty { display:grid; min-height:80px; place-items:center; padding:8px; color:var(--text-2); font-size:12px; }
 .metaDetails { margin:4px 0; color:var(--text-2); font-size:12px; }
 .metaDetails p { margin:4px 0; line-height:1.6; overflow-wrap:anywhere; }
-.homeFacts { display:grid; gap:8px; }
-.homeFacts > div { display:grid; grid-template-columns:80px minmax(0,1fr); gap:8px; font-size:12px; }
-.homeFacts dt { color:var(--text-2); }
-.homeFacts dd { margin:0; overflow-wrap:anywhere; line-height:1.6; }
-.metrics { display:flex; flex-direction:column; }
-.metric { display:flex; align-items:center; gap:8px; min-height:32px; border-bottom:1px solid var(--rule); }
-.metric strong { font-size:13px; font-weight:500; }
+.homeFacts { display:grid; gap:0; margin:0; border:1px solid var(--border-1); border-radius:10px; background:var(--surface-1); overflow:hidden; }
+.homeFacts > div { display:grid; grid-template-columns:80px minmax(0,1fr); gap:10px; padding:10px 14px; border-bottom:1px solid var(--rule); font-size:12px; }
+.homeFacts > div:last-child { border-bottom:0; }
+.homeFacts dt { color:var(--text-3); }
+.homeFacts dd { margin:0; color:var(--text-1); font-weight:500; overflow-wrap:anywhere; line-height:1.55; }
+.metrics { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; margin-bottom:12px; }
+.metric { display:grid; gap:2px; padding:10px 12px; border:1px solid var(--border-1); border-radius:10px; background:var(--surface-2); }
+.metric strong { font-size:18px; font-weight:600; line-height:24px; color:var(--text-1); font-variant-numeric:tabular-nums; }
 .metric small { font-size:12px; color:var(--text-2); }
 .assetDetail { display:grid; min-width:0; gap:10px; }
 .assetDetail img, .assetDetail video { width:100%; max-height:240px; object-fit:contain; background:var(--surface-2); border-radius:7px; }
