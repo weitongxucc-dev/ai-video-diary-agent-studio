@@ -131,6 +131,17 @@ def enrich_prompt(prompt, envelope, *, continuation_context, task_id, knowledge_
                "普通回复只说相关偏好内容或已保存/忘记，不展示档案编号、修订号或内部字段名。写记忆不等于修改或开始视频制作。")
     return prompt
 
+def task_stage_guidance(facts):
+    if facts.get("stage") != "topic" or "current_timeline_version_id" not in facts or facts["current_timeline_version_id"] is not None:
+        return ""
+    return (
+        "\n已核对作品事实：当前仍在选题阶段，尚未建立时间线。"
+        "如果用户想修改现有剪辑、字幕或人物画面，先用日常语言说明当前阶段、缺少时间线以及本轮未修改作品。"
+        "根据实际选题状态和恢复信息给出现在可做的一步，不能把选素材、镜头或模板说成可以立即修改的前提。"
+        "讨论后续怎么剪时可以给建议，但要明确属于后续创作意图。"
+    )
+
+
 def bind_task_capabilities(env, facts):
     env["AI_VIDEO_DIARY_AGENT_TASK_READ_READY"] = "1"
     env["AI_VIDEO_DIARY_AGENT_SCRIPT_DRAFT_UPDATED_AT"] = str(((facts.get("script_context") or {}).get("draft") or {}).get("updated_at") or "")

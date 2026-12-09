@@ -192,6 +192,9 @@ def test_actual_packaged_extension_node_read_is_before_pi_and_fail_closed(tmp_pa
         assert context["plan"]["knowledge_reference_count"] == 1
         assert context["plan"]["source_reference_count"] == 1
         envelope = json.loads(kwargs["message"])
+        assert context["stage"] == "topic" and context["current_timeline_version_id"] is None
+        assert "当前仍在选题阶段，尚未建立时间线" in envelope["systemPrompt"]
+        assert "根据实际选题状态和恢复信息" in envelope["systemPrompt"]
         model_payload = json.dumps({key: envelope[key] for key in ("message", "taskContext", "systemPrompt")}, ensure_ascii=False)
         assert "large-body" not in model_payload and "secret-token" not in model_payload and "/private/" not in model_payload
         return sdk_completed(cmd, 0, stdout=json.dumps({"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"已核对当前任务。"}]}})+"\n"+json.dumps({"type":"agent_settled"}), stderr="")
@@ -227,9 +230,9 @@ def test_task_switch_updates_current_model_input_without_rewriting_bound_instruc
     monkeypatch.setattr(pi, "_agent_root", lambda *_: tmp_path)
     monkeypatch.setattr(pi, "_record_service", lambda *_, **__: None)
     facts_by_task = {
-        "task-fa": {"task_id":"task-fa", "current_timeline_version_id":"timeline-fa", "timeline_sequence":5,
+        "task-fa": {"task_id":"task-fa", "stage":"review", "current_timeline_version_id":"timeline-fa", "timeline_sequence":5,
                     "selected_refs":["clip:clip-fa"], "selected_stage":"review", "playhead_ms":10},
-        "task-45": {"task_id":"task-45", "current_timeline_version_id":"timeline-45", "timeline_sequence":59,
+        "task-45": {"task_id":"task-45", "stage":"montage", "current_timeline_version_id":"timeline-45", "timeline_sequence":59,
                     "selected_refs":["clip:clip-45"], "selected_stage":"montage", "playhead_ms":12},
     }
     monkeypatch.setattr(pi, "_read_task_before_pi", lambda _extension, env, _cwd: facts_by_task[env["AI_VIDEO_DIARY_AGENT_TASK_ID"]])
@@ -255,6 +258,7 @@ def test_task_switch_updates_current_model_input_without_rewriting_bound_instruc
             "trusted_input_identity": {}}
         assert raw == ORIGINAL
         assert envelope["taskContext"] == facts
+        assert "当前仍在选题阶段，尚未建立时间线" not in envelope["systemPrompt"]
         assert kwargs["env"]["AI_VIDEO_DIARY_AGENT_USER_INSTRUCTION"] == ORIGINAL
         assert kwargs["env"]["AI_VIDEO_DIARY_AGENT_TURN_ID"] == (str(payload.assistant_turn_id) if streaming else "")
         assert "preview_typed_edit" in json.loads(kwargs.get("message", kwargs.get("input")))["tools"]
