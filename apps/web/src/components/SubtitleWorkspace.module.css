@@ -26,13 +26,47 @@
 .trackVisibility { display:flex;flex-wrap:wrap;align-items:center;gap:4px; }
 .trackVisibility [role="switch"] { min-height:28px;padding:3px 8px;border:1px solid var(--border-1);border-radius:6px;background:transparent;color:var(--text-2);font:inherit;cursor:pointer; }
 .trackVisibility [aria-checked="true"] { background:var(--selection-bg);color:var(--text-1); }
-.cueSelection { display:grid;gap:5px;color:var(--text-2);min-width:0; }
+.cueLayout { display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start;min-width:0; }
+.cueSelection { display:grid;gap:6px;color:var(--text-2);min-width:0; }
+.subtitleCueList {
+  max-block-size:10rem;
+  min-width:0;
+  margin:0;
+  padding:4px;
+  overflow:auto;
+  overscroll-behavior:contain;
+  list-style:none;
+  border:1px solid var(--border-1);
+  border-radius:8px;
+}
+.cueRow {
+  display:grid;
+  grid-template-columns:2ch minmax(0,1fr);
+  align-items:center;
+  gap:8px;
+  width:100%;
+  min-height:44px;
+  padding:5px 8px;
+  border:0;
+  border-radius:5px;
+  background:transparent;
+  color:var(--text-1);
+  font:inherit;
+  text-align:start;
+  cursor:pointer;
+}
+.cueRow[aria-pressed="true"] { background:var(--selection-bg); }
+.workspace .cueRow:focus-visible { outline-offset:-2px; }
+.cueNumber, .cueRange { color:var(--text-2);font-variant-numeric:tabular-nums; }
+.cueSummary { display:grid;min-width:0; }
+.cueRange { font-size:12px; }
+.cueText { overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 .subtitleCue { display:grid;gap:12px;min-width:0;padding:12px;border:1px solid var(--border-1);border-radius:8px;background:var(--surface-1); }
-.cueTime { justify-self:start;min-height:28px;border:0;padding:3px 6px;border-radius:4px;background:var(--surface-2);color:var(--text-2);font:inherit;font-variant-numeric:tabular-nums;cursor:pointer; }
-.cueTime strong { font-weight:500; }
 .cueFields { display:grid;gap:10px;min-width:0; }
 .cueFields label { display:grid;gap:4px;color:var(--text-2);min-width:0; }
-.timeFields { display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px; }
+.cueTiming { display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px; }
+.timeFields { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));flex:0 1 13rem;gap:8px; }
+.timeFields input { box-sizing:border-box;font-variant-numeric:tabular-nums; }
 .firstCueTitle { margin:0; }
 .firstCueLanguage { display:flex;flex-wrap:wrap;gap:var(--space-3);margin:0;padding:0;border:0;color:var(--text-2); }
 .firstCueLanguage label { display:inline-flex;align-items:center;gap:var(--space-1); }
@@ -66,10 +100,12 @@
 .popover button:focus-visible, .popover input:focus-visible { outline:2px solid var(--accent);outline-offset:2px; }
 .capabilityLine { margin:0;color:var(--text-2);font-size:12px;line-height:18px; }
 @container (max-width:430px) { .columns { grid-template-columns:minmax(0,1fr);gap:12px; }.mediaPanel { top:0;background:var(--surface-1);z-index:1; }.mediaPanel video { max-height:180px; }.toolbar { gap:4px; }.tabs button { padding-inline:8px; }.history { margin-left:0; } }
+@container (min-width:580px) {
+  .cueLayout { grid-template-columns:minmax(0,2fr) minmax(0,3fr); }
+  .subtitleCueList { max-block-size:19rem; }
+}
 
 .styleScope { margin:0;color:var(--text-3);font-size:12px;line-height:18px; }
-.subtitleCueList { min-width:0; }
-.selectedSubtitleCue .cueTime { color:var(--text-1); }
 .selectedCover .coverImage { outline:1px solid var(--accent);outline-offset:2px; }
 .colorFields { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px; }
 .colorFields .field { grid-template-columns:minmax(0,1fr) 32px; }
