@@ -1032,6 +1032,53 @@ def test_continuation_input_preserves_authorization_without_replaying_its_first_
     assert captured["env"]["AI_VIDEO_DIARY_AGENT_USER_INSTRUCTION"] == raw
 
 
+def test_current_output_continuation_keeps_verified_receipts_in_one_model_message(controlled_pi_runtime, monkeypatch):
+    settings, _ = controlled_pi_runtime
+    captured = []
+    preflight = {"task_id": "task", "current_timeline_version_id": "delivery", "timeline_sequence": 2,
+                 "montage": "large workspace snapshot", "_edit_capabilities": {"operations": []}}
+    monkeypatch.setattr(pi_module, "_read_task_before_pi", lambda *_args, **_kwargs: dict(preflight))
+
+    def completed(cmd, **kwargs):
+        assert kwargs["timeout_seconds"] == 180
+        assert kwargs["env"]["AI_VIDEO_DIARY_AGENT_TASK_READ_READY"] == "1"
+        captured.append(json.loads(kwargs["message"]))
+        return _stream_completed(cmd, on_event=kwargs["on_event"], stdout=json.dumps({
+            "type": "message_end", "message": {"role": "assistant", "stopReason": "stop",
+                "content": [{"type": "text", "text": "回读实际结果。"}]}}) + '\n{"type":"agent_settled"}', stderr="")
+
+    monkeypatch.setattr(pi_module, "_run_pi_streaming", completed)
+    raw = "实际导出并检查成片开头、中间和结尾。"
+    scope = {"timeline_version_id": "delivery", "timeline_sequence": 2}
+    job = {"job_id": "render", "result_version": scope}
+    execution = {"business_event": {"phase": "execution", "status": "succeeded", "task_id": "task", "job_id": "render"},
+                 "current_facts": {"execution_status": {"video_ready": True, "output_version": job}}}
+    observation = {"business_event": {"phase": "observation", "status": "succeeded", "task_id": "task",
+                                      "job_id": "check", "result_kind": "observation"},
+                   "completed_output_checkpoint": {"status": "completed", "observation_job_id": "check",
+                                                    "job_id": "render", "timeline_version_id": "delivery", "sha256": "verified"}}
+    stale_execution = {**execution, "current_facts": {"execution_status": {"video_ready": True, "output_version": {
+        **job, "result_version": {"timeline_version_id": "another-delivery", "timeline_sequence": 3}}}}}
+
+    for number, context in enumerate((execution, observation, stale_execution)):
+        turn_id = f"business-{number}"
+        run_task_turn(settings, workspace_id="local", task_id="task", conversation_id="conversation", message=raw,
+            stage="montage", selected_refs=[], playhead_ms=None, turn_id=turn_id, task_version=scope,
+            source_binding={"turn_id": turn_id}, business_handler=object(), continuation_context=context)
+        payload = captured[-1]
+        message = json.loads(payload["message"].split("本轮输入（JSON）：\n", 1)[1])
+        assert message["original_authorization_context"] == raw
+        assert message["task_binding"]["current_timeline_version_id"] == "delivery"
+        assert message["trusted_continuation_checkpoint"] == context
+        assert "observe_task_output" in payload["tools"]
+        if context is stale_execution:
+            assert payload["taskContext"]["montage"] == "large workspace snapshot"
+        else:
+            assert payload["taskContext"] is None
+            assert "宿主核验的接续上下文（JSON）" not in payload["systemPrompt"]
+    assert len({payload["sessionId"] for payload in captured}) == 3
+
+
 def test_pi_events_keep_thinking_outside_answer_without_rewriting_text():
     text = "说明中保留 <think> 示例，不改写正常正文。"
     output = "\n".join(json.dumps(event) for event in [

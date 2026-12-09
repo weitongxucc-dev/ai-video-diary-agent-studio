@@ -43,7 +43,28 @@ def capability_envelope(*, tool_names, task_id, stage, selected_refs, material_s
     )
     return capability_envelope
 
-def enrich_prompt(prompt, envelope, *, continuation_context, task_id, knowledge_reference, profile_reference, selected_references):
+def final_output_continuation(context, task_id, task_version):
+    """Reuse the host's current, source-owned completion facts for this turn."""
+    event = (context or {}).get("business_event", {})
+    current_version = (task_version or {}).get("timeline_version_id")
+    if (not current_version or not event.get("job_id") or event.get("task_id") != task_id
+            or event.get("status") != "succeeded"):
+        return False
+    if event.get("phase") == "execution":
+        execution = (context.get("current_facts") or {}).get("execution_status") or {}
+        output = execution.get("output_version") or {}
+        return (execution.get("video_ready") is True
+                and output.get("job_id") == event.get("job_id")
+                and (output.get("result_version") or {}).get("timeline_version_id") == current_version)
+    checkpoint = context.get("completed_output_checkpoint") or {}
+    return (event.get("phase") == "observation" and event.get("result_kind") == "observation"
+            and checkpoint.get("status") == "completed"
+            and checkpoint.get("observation_job_id") == event.get("job_id")
+            and checkpoint.get("timeline_version_id") == current_version)
+
+
+def enrich_prompt(prompt, envelope, *, continuation_context, task_id, knowledge_reference, profile_reference,
+                  selected_references, final_output=False):
     prompt += ("\n" + envelope + "\n先区分用户在问你能帮什么，还是请你判断当前作品或已有素材。"
                "问候、泛问能力或问怎么开始时，直接根据本轮已声明能力作答，不调用工具，也不记录修改类的输入理解或创建任务。"
                "整条回复最多四句或三条短项加一句示例，中文控制在120字以内；只给一条可直接发送的示例，示例使用通用创作目标或对话中已明确的对象，不假定用户有某条素材。省略完整分类、配置和清单，示例之后结束；不承诺尚未核实的设备或交付条件。"
@@ -75,8 +96,14 @@ def enrich_prompt(prompt, envelope, *, continuation_context, task_id, knowledge_
                    "proposed、预览成功和观察完成都不是采用；没有真实confirmed/applied且当前版本匹配的采用事实时，不能启动后续制作或声称已采用。"
                    "观察样本的object_refs只表示时间线计划关联，不能说像素中检出了图层、图层已消失或位置正确；"
                    "像素均值/极值不能证明边框为2px，程序要求也不代表输出检查已证明。只报告实际测量，语义/OCR/听感unavailable时明确保留。"
-                   "已满足原要求则报告实际结果并结束；无进展、缺少必要选择或权限则说明具体阻断，不无限轮询。\n"
-                   "宿主核验的接续上下文（JSON）：\n" + json.dumps(continuation_context, ensure_ascii=False) + "\n")
+                   "已满足原要求则报告实际结果并结束；无进展、缺少必要选择或权限则说明具体阻断，不无限轮询。\n")
+        if final_output:
+            prompt += ("本轮输入带有原作业和当前成片的核验事实。原要求明确要检查实际成片、且尚未检查时，"
+                       "用 observe_task_output 的 final 目标检查这份成片；开头、中间、结尾可沿服务端默认采样。"
+                       "已受理的检查仅回查原检查作业。已有宿主核验的检查结果时，按实际采样与测量范围回答。"
+                       "没有检查要求时，不因收到成片回执额外发起检查。其他仍有授权的工作按工具读取所需事实。\n")
+        else:
+            prompt += "宿主核验的接续上下文（JSON）：\n" + json.dumps(continuation_context, ensure_ascii=False) + "\n"
     if task_id:
         prompt += ("\n任务摘要或单页不代表全文。正文使用read_script_sections按指定script_id读取；"
                    "续页带原updated_at和next_after_ordinal，版本冲突409停止拼接并重新核对当前稿。"
