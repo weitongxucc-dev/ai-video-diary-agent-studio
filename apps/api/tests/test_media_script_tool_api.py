@@ -112,7 +112,10 @@ def test_invocation_reuses_common_script_job_and_fresh_request_binding(state):
     assert result.json()["status"] == "succeeded", result.text
     assert result.json()["result"]["applied"] is False
     query = state.client.get(state.base_url + f"/assistant/edit-requests/{payload['request_id']}?phase=script")
-    assert query.json()["submitted_input"] == {**payload, "tool_id": state.tool["tool_id"]}
+    assert query.json()["submitted_input"] == {
+        **{key: value for key, value in payload.items() if key != "parameters"},
+        "tool_id": state.tool["tool_id"],
+    }
     assert state.client.post(url, json=payload).json()["job_id"] == queued.json()["job_id"]
     assert state.client.post(url, json={**payload, "parameters": {"color": "yellow"}}).status_code == 409
 

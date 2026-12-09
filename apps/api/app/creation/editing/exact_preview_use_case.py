@@ -140,8 +140,13 @@ def project_submitted_edit_input(phase, inputs):
                   CreationTaskObservationRequest.model_fields if phase == "observation" else
                   MediaScriptToolPreviewRequest.model_fields if "tool_id" in inputs else MediaScriptPreviewRequest.model_fields)
         submitted_input = {key: value for key, value in inputs.items() if key in fields}
-        if phase == "script" and "tool_id" in inputs:
-            submitted_input["tool_id"] = inputs["tool_id"]
+        if phase == "script":
+            # The sealed claim still owns the full program and checks replay.
+            # Recovery needs its identity and version, not private program data.
+            submitted_input.pop("script_source", None)
+            submitted_input.pop("parameters", None)
+            if "tool_id" in inputs:
+                submitted_input["tool_id"] = inputs["tool_id"]
     else:
         submitted_input = {key: inputs[key] for key in ("proposal_id", "base_version_id", "input_digest")}
         submitted_input["request"] = {key: value for key, value in inputs["request"].items() if key in CreationTaskEditApplyRequest.model_fields}

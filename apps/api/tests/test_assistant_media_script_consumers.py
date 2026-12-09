@@ -32,7 +32,11 @@ globalThis.fetch=async(url,init)=>{
  const path=new URL(url).pathname,body=init?.body?JSON.parse(init.body):null;
  calls.push({path,method:init?.method||'GET',body,token:init?.headers.get('X-Local-Member-Token')});
  let value;
- if(path.endsWith('/media-scripts/preview')){if(input.lost)throw new TypeError('lost script response');value=job();}
+ if(path.endsWith('/media-scripts/preview')){
+  if(input.lost)throw new TypeError('lost script response');
+  if(input.rejection)return {ok:false,status:503,json:async()=>({detail:input.rejection})};
+  value=job();
+ }
  else if(path.includes('/media-jobs/'))value=job();
  else if(path.endsWith('/graphics/sources'))value=Array.from({length:30},(_,i)=>({...input.source,artifact_id:'source-'+i,path:'/private/not-exposed'}));
  else if(path.includes('/assistant/edit-requests/'))value={request_id:path.split('/').pop(),phase:'script',status:'recorded',result:job(),submitted_input:input.script};
@@ -63,7 +67,7 @@ console.log(JSON.stringify({calls,results,parameters:tools.get('preview_media_sc
 """
 
 
-def invoke(tmp_path, steps=(), *, available=True, lost=False, pending=False, code=None):
+def invoke(tmp_path, steps=(), *, available=True, lost=False, pending=False, code=None, rejection=None):
     media = {"task_id": "task", "schema": MediaScriptPreviewRequest.model_json_schema(), "available": available,
              "reason": None if available else "工具链或专用预算缺档", "runtime": None, "limits": None}
     runner = tmp_path / "script-consumer.mjs"
@@ -79,7 +83,8 @@ def invoke(tmp_path, steps=(), *, available=True, lost=False, pending=False, cod
         env["AI_VIDEO_DIARY_AGENT_PI_MODULE"] = str(installed_pi())
     result = subprocess.run([os.environ.get("MATERIAL_TOOLS_TEST_NODE", "node"), "--experimental-strip-types", str(runner), MODULE.as_uri()],
                             input=json.dumps({"steps": steps, "media": media, "edit": caps(), "source": SOURCE,
-                                              "script": SCRIPT, "preview": preview(), "lost": lost, "alwaysPending": pending, "code": code}),
+                                              "script": SCRIPT, "preview": preview(), "lost": lost, "alwaysPending": pending, "code": code,
+                                              "rejection": rejection}),
                             env=env, cwd=tmp_path, text=True, capture_output=True, check=True, timeout=35)
     return json.loads(result.stdout)
 
@@ -130,6 +135,20 @@ def test_unknown_script_request_keeps_original_phase_and_only_queries(tmp_path):
     uncertain = seen["results"][0]["result"]["details"]
     assert uncertain["phase"] == "script" and uncertain["status"] == "result_unknown"
     assert seen["results"][1]["result"]["details"]["media_job"]["request_id"] == uncertain["request_id"]
+    assert sum(call["method"] == "POST" for call in seen["calls"]) == 1
+
+
+def test_runtime_rejection_remains_not_submitted_and_does_not_retry_a_changed_script(tmp_path):
+    failure = {"error": "media_script_runtime_changed", "stage": "media_script_preflight",
+        "submission_effect": "not_submitted", "reason": "受信运行时已变化。",
+        "repair_action": "核对本机运行时，然后回查原请求。", "retryable": False}
+    seen = invoke(tmp_path, [{"tool": "preview_media_script", "args": SCRIPT},
+        {"tool": "preview_media_script", "args": {**SCRIPT, "script_source": SCRIPT["script_source"] + "\n# 仅改注释"}}],
+        rejection={**failure, "script_source": SCRIPT["script_source"], "private_path": "/private/fixture"})
+    details = seen["results"][0]["result"]["details"]
+    assert details["status"] == "not_submitted" and details["query_url"].endswith("?phase=script")
+    assert {key: details["failure"][key] for key in failure} == failure
+    assert "/private/" not in json.dumps(details) and SCRIPT["script_source"] not in json.dumps(details)
     assert sum(call["method"] == "POST" for call in seen["calls"]) == 1
 
 

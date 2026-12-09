@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import struct
 import sys
 import threading
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -24,6 +26,21 @@ from app.host_resource_probes import HostResourceProbe
 
 class MediaScriptError(ValueError):
     """Invalid sealed inputs, isolation environment or measured output."""
+
+
+class MediaScriptRuntimeError(MediaScriptError):
+    def __init__(self, code: str, reason: str):
+        super().__init__(reason)
+        self.code = code
+
+    def public_detail(self, *, admitted: bool) -> dict:
+        return {
+            "error": self.code, "stage": "media_script_preflight",
+            "reason": str(self), "impact": "本次图片程序未启动。",
+            "repair_action": "请由本机维护者核对或重新标定媒体脚本运行时，再检查能力状态。查询原请求，修改脚本或注释无法解除此阻断。",
+            "submission_effect": "rejected" if admitted else "not_submitted",
+            "retryable": False,
+        }
 
 
 def _json(value: object) -> str:
@@ -72,15 +89,42 @@ class ScriptToolchain:
                  python_library.resolve(strict=True), pillow.resolve(strict=True)]
         if not paths[0].is_file() or not paths[2].is_file() or not paths[1].is_dir() or not paths[3].is_dir():
             raise MediaScriptError("Python/Pillow toolchain is incomplete")
-        digest = hashlib.sha256(version.encode())
+        digest = hashlib.sha256(_json(["media-script-runtime/v2", version, [str(path) for path in paths]]).encode())
         for root in paths:
-            files = sorted(root.rglob("*")) if root.is_dir() else [root]
-            for file in files:
-                if file.is_symlink():
-                    raise MediaScriptError("toolchain roots must not contain symlinks")
-                if file.is_file():
-                    digest.update(_json([str(file), _sha(file)]).encode())
+            for file in _runtime_files(root):
+                if file.is_symlink() or not file.is_file():
+                    raise MediaScriptError("toolchain roots must contain only regular files and directories")
+                digest.update(_json([str(file), _sha(file)]).encode())
         return cls(*paths, version, digest.hexdigest())
+
+    def require_current(self) -> None:
+        try:
+            current = type(self).from_paths(python=self.python, stdlib=self.stdlib,
+                python_library=self.python_library, pillow=self.pillow, version=self.version)
+        except (OSError, RuntimeError, MediaScriptError):
+            raise MediaScriptRuntimeError("media_script_runtime_unavailable",
+                "媒体脚本运行时文件无法核验。") from None
+        if current != self:
+            raise MediaScriptRuntimeError("media_script_runtime_changed",
+                "媒体脚本运行时与受信标定的摘要不一致。")
+
+
+def _walk_error(error: OSError) -> None:
+    raise error
+
+
+def _runtime_files(root: Path) -> Iterator[Path]:
+    if not root.is_dir():
+        yield root
+        return
+    # The worker redirects normal cache loads before Python starts importing
+    # and Seatbelt denies direct reads from these mutable directories.
+    for directory, dirs, files in os.walk(root, onerror=_walk_error):
+        folder = Path(directory)
+        if any((folder / name).is_symlink() for name in dirs):
+            raise MediaScriptError("toolchain roots must not contain symlink directories")
+        dirs[:] = sorted(name for name in dirs if name.casefold() != "__pycache__")
+        yield from (folder / name for name in sorted(files))
 
 
 @dataclass(frozen=True)
@@ -222,11 +266,13 @@ def prepare_media_script(*, sealed: SealedMediaScript, input_paths: dict[str, Pa
         "(allow file-map-executable " + " ".join(_subpath(p) for p in read_roots[2:] + [Path('/usr/lib')]) + " " + _literal(tc.python) + " " + _literal(tc.python_library) + ")",
         "(allow file-read* " + _subpath(root / "out") + " " + _subpath(root / "tmp") + ")",
         "(allow file-write* " + " ".join(_literal(root / "out" / v.name) for v in sealed.requested_outputs) + ")",
+        '(deny file-read* file-map-executable (regex #"/__[pP][yY][cC][aA][cC][hH][eE]__(/|$)"))',
         # No process-fork, network*, mach-lookup, signal or other filesystem grant.
     ])
     policy = root / "policy.sb"
     policy.write_text(profile, encoding="utf-8")
-    argv = (str(tc.python), "-I", "-B", "-S", str(worker), str(request), str(policy))
+    argv = (str(tc.python), "-I", "-B", "-S", "-X", f"pycache_prefix={root / 'control' / 'empty-bytecode-cache'}",
+            str(worker), str(request), str(policy))
     controls = tuple((str(p.relative_to(root)), _sha(p)) for p in (script, worker, request, policy))
     return PreparedMediaScript(sealed, root, argv, {"TMPDIR": str(root / "tmp"), "LC_ALL": "C"}, limits, controls)
 
@@ -234,6 +280,8 @@ def prepare_media_script(*, sealed: SealedMediaScript, input_paths: dict[str, Pa
 def validate_prepared_media_script(prepared: PreparedMediaScript) -> None:
     """Re-read frozen inputs before launch; no latest-version substitution."""
     sealed = prepared.sealed
+    if os.path.lexists(prepared.directory / "control" / "empty-bytecode-cache"):
+        raise MediaScriptError("isolated startup bytecode cache must stay absent")
     current_seal = seal_media_script(script_source=sealed.script_source, language=sealed.language,
         parameters=json.loads(sealed.parameters_json), input_revisions=sealed.input_revisions,
         requested_outputs=sealed.requested_outputs, toolchain=sealed.toolchain)
@@ -243,11 +291,7 @@ def validate_prepared_media_script(prepared: PreparedMediaScript) -> None:
         path = prepared.directory / name
         if path.is_symlink() or _sha(path) != digest:
             raise MediaScriptError("prepared script/control changed after sealing")
-    tc = prepared.sealed.toolchain
-    current = ScriptToolchain.from_paths(python=tc.python, stdlib=tc.stdlib,
-        python_library=tc.python_library, pillow=tc.pillow, version=tc.version)
-    if current.digest != tc.digest:
-        raise MediaScriptError("toolchain changed after sealing")
+    sealed.toolchain.require_current()
     for item in prepared.sealed.input_revisions:
         path = prepared.directory / "inputs" / item.name
         if path.is_symlink() or _sha(path) != item.sha256:
@@ -298,7 +342,8 @@ def verify_media_script_outputs(prepared: PreparedMediaScript) -> tuple[Measured
 
 
 def run_media_script(*, prepared: PreparedMediaScript, scheduler: DeviceScheduler,
-                     grant: Grant, cancel_event: threading.Event | None = None) -> tuple[MeasuredScriptOutput, ...]:
+                     grant: Grant, cancel_event: threading.Event | None = None,
+                     before_launch: Callable[[], None] | None = None) -> tuple[MeasuredScriptOutput, ...]:
     scheduler.assert_grant(grant)
     resources = scheduler.resources
     if not isinstance(resources, HostResourceProbe):
@@ -317,6 +362,8 @@ def run_media_script(*, prepared: PreparedMediaScript, scheduler: DeviceSchedule
     if any(facts.get(name) != value for name, value in measured.items()):
         raise MediaScriptError("prepared execution differs from durable script resources")
     limits = prepared.limits
+    if before_launch is not None:
+        before_launch()
     result = run_granted_command(scheduler, grant, prepared.argv, timeout_seconds=limits.timeout_seconds,
         max_stdout_bytes=limits.max_stdout_bytes, max_stderr_bytes=limits.max_stderr_bytes,
         cancel_event=cancel_event, env=prepared.env,

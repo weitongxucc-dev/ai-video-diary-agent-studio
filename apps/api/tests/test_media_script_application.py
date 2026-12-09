@@ -42,13 +42,14 @@ def script_application(legacy_state, monkeypatch):
             'directory': str(job_directory), 'timeout': limits.timeout_seconds})
         return SimpleNamespace(sealed=sealed, directory=job_directory, limits=limits)
 
-    def run(*, prepared, scheduler, grant, cancel_event):
+    def run(*, prepared, scheduler, grant, cancel_event, before_launch):
         assert main.TASK_MEDIA_CONTEXT.get() is None
         scheduler.assert_grant(grant)
         job, event = media.read(grant.workspace_id, grant.owner_id)
         assert event['resources']['kind'] == 'media_script'
         assert event['resources']['script_digest'] == prepared.sealed.digest
         assert grant.input_digest != prepared.sealed.digest
+        before_launch()
         output, = prepared.sealed.requested_outputs
         path = prepared.directory / 'out' / output.name
         Image.new('RGBA', (16, 16), (255, 0, 0, 128)).save(path)
@@ -128,7 +129,9 @@ def test_raw_source_recipe_and_replay_use_explicit_owner(script_application):
         assert replay.status_code == 202 and replay.json()['job_id'] == queued.json()['job_id']
         query = state.client.get(state.base_url + '/assistant/edit-requests/' + payload['request_id'] + '?phase=script')
         assert query.status_code == 200, query.text
-        expected = {**payload, **({'tool_id': tool['tool_id']} if queued is second else {})}
+        expected = {key: value for key, value in payload.items() if key not in {'script_source', 'parameters'}}
+        if queued is second:
+            expected['tool_id'] = tool['tool_id']
         assert query.json()['submitted_input'] == expected
         assert state.client.get(queued.json()['result_url']).json() == body
         receipt_evidence.append({'job_id': queued.json()['job_id'], 'result': body,

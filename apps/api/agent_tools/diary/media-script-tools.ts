@@ -71,11 +71,14 @@ export function registerMediaScriptTools(pi: ToolRegistrar, {request, taskId, se
               meaning: "已提交PNG来源Job，未应用到时间线或生成成片。"};
             return {content: [{type: "text", text: JSON.stringify(details)}], details};
           } catch (error) {
+            const failure = error instanceof RequestNotSubmitted || error instanceof BusinessRequestError
+              ? error.businessFailure : undefined;
             const details = {kind: "edit_request_status", task_id: taskId, phase: "script", request_id: requestId,
               assistant_turn_id: turn, tool_call_id: _id, query_url: query,
               status: error instanceof RequestNotSubmitted ? "not_submitted" : error instanceof BusinessRequestError && error.httpStatus < 500 ? "rejected" : "result_unknown",
               base_version_id: selectedTaskVersion.timeline_version_id, base_sequence: selectedTaskVersion.timeline_sequence,
               failure_reason: boundedText(error instanceof Error ? error.message : String(error), 500),
+              ...(failure ? {failure} : {}),
               instruction: "只查询原程序请求，不重POST或换绑最新版本。"};
             return {isError: true, content: [{type: "text", text: JSON.stringify(details)}], details};
           }

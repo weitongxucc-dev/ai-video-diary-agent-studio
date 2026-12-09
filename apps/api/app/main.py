@@ -151,7 +151,7 @@ from app.content_identity_http import ContentIdentityHttpAdapter
 from app.llm_route_snapshot import WorkspaceLlmRouteSnapshot
 import app.creation.transactions as _owner_app_creation_transactions
 from app.creation import media_script_submission_use_case as script_submission
-from app.media_script import MediaScriptError
+from app.media_script import MediaScriptError, MediaScriptRuntimeError
 from app.media_script_jobs import read_script_toolchain, MediaScriptPreviewUseCase, MEDIA_SCRIPT_ACTIONS
 from app.media_script_tools import MediaScriptTools, ScriptToolError, ScriptToolConflict, ScriptToolUnknown
 from app.visual_effects import with_visual_effects as with_visual_effects
@@ -1921,8 +1921,9 @@ def _task_media_facts(workspace_id, task_id, operation, arguments, actor, *, tas
     if operation in MEDIA_SCRIPT_ACTIONS:
         owner = _media_script_use_case(task_id=task_id, task_authorizations=task_authorizations)
         prepared = owner.prepare_source(workspace_id, task_id, operation, arguments, actor)
-        toolchain, budget = _script_configuration()
-        return owner.seal(prepared, toolchain, budget, arguments.get('_script_toolchain'))
+        # The worker checks the current runtime against this sealed descriptor
+        # before launch, so drift gets an attributable terminal receipt.
+        return owner.seal(prepared, _script_budget(), arguments.get('_script_toolchain'))
     if operation == 'output_observation':
         return _output_observation_facts(workspace_id, task_id, arguments, actor)
     if AudioEditUseCase.handles(operation, arguments):
@@ -2368,13 +2369,17 @@ app.include_router(_task_visual_http_router(("import_creation_task_graphic",)))
 
 def _script_configuration():
     toolchain = read_script_toolchain(Path(settings.model_root_path).expanduser())
+    return toolchain, _script_budget()
+
+
+def _script_budget():
     try:
         budget = _device_operation_budget("media_script")
     except (ValueError, HostBudgetUncalibrated) as exc:
         raise MediaScriptError("媒体脚本专用预算不完整或不可核验") from exc
     if budget is None:
         raise MediaScriptError("媒体脚本专用预算尚未标定")
-    return toolchain, budget
+    return budget
 
 
 
@@ -2398,17 +2403,20 @@ app.include_router(_task_media_script_http_router(('get_media_script_capabilitie
 
 
 def _task_script_capability_facts(task, member_id):
-    reason, runtime, limits = None, None, None
+    reason, runtime, limits, failure = None, None, None, None
     try:
         toolchain, budget = _script_configuration()
         runtime = {"language": "python", "libraries": ["Pillow"], "version": toolchain.version, "digest": toolchain.digest}
         limits = {key: value for key, value in asdict(budget).items() if key.startswith("max_")}
         if task.owner_user_id is not None and task.owner_user_id != member_id:
             reason = "当前成员没有该任务制作写权限"
+    except MediaScriptRuntimeError as exc:
+        reason, failure = str(exc), exc.public_detail(admitted=False)
     except MediaScriptError as exc:
         reason = str(exc)
     return {"task_id": task.id, "schema": MediaScriptPreviewRequest.model_json_schema(),
         "available": reason is None, "reason": reason, "runtime": runtime, "limits": limits,
+        **({"failure": failure} if failure else {}),
         "purpose": "preview", "input_kinds": ["task_graphic_png"], "output_kinds": ["graphic_source"],
         "output_count": 1, "note": "生成PNG来源，尚未应用图层或生成成片；视频和音频脚本未接入。"}
 
@@ -2473,7 +2481,9 @@ app.include_router(_task_media_script_http_router(('preview_media_script',)))
 
 def _media_script_use_case(repository=None, *, task_id=None, task_authorizations=None):
     repo = repository if repository is not None else production_repo
-    return MediaScriptPreviewUseCase(repo, artifact_store, settings.effective_temporary_root_path, _media_script_tools(repo, task_id=task_id, task_authorizations=task_authorizations))
+    return MediaScriptPreviewUseCase(repo, artifact_store, settings.effective_temporary_root_path,
+        _media_script_tools(repo, task_id=task_id, task_authorizations=task_authorizations),
+        configured_toolchain=lambda: read_script_toolchain(Path(settings.model_root_path).expanduser(), verify_runtime=False))
 
 
 

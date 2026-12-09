@@ -4,7 +4,9 @@ import errno
 import hashlib
 import json
 import os
+import py_compile
 import selectors
+import shutil
 import socket
 import subprocess
 import sys
@@ -38,12 +40,12 @@ def prepare(tmp_path, toolchain):
     Image.new("RGBA", (4, 4), "blue").save(source)
     count = 0
 
-    def build(code, parameters=None):
+    def build(code, parameters=None, *, runtime=toolchain):
         nonlocal count
         count += 1
         sealed = seal_media_script(script_source=code, language="python", parameters=parameters or {},
             input_revisions=(ScriptInputRevision("input.png", "r1", hashlib.sha256(source.read_bytes()).hexdigest()),),
-            requested_outputs=(PngOutputContract("result.png", 4096, 32, 32),), toolchain=toolchain)
+            requested_outputs=(PngOutputContract("result.png", 4096, 32, 32),), toolchain=runtime)
         return prepare_media_script(sealed=sealed, input_paths={"input.png": source},
             job_directory=tmp_path / f"job-{count}",
             limits=ScriptExecutionLimits(5, 4096, 4096, 4096))
@@ -82,6 +84,37 @@ print(json.dumps({'pid':os.getpid(), 'sid':os.getsid(0), 'pgid':os.getpgrp()}))
     output, = verify_media_script_outputs(prepared)
     assert (output.width, output.height) == (16, 16)
     assert output.bytes < 4096 and len(output.sha256) == 64
+
+
+def test_native_runner_ignores_generated_cache_and_denies_direct_cache_reads(prepare, toolchain, tmp_path):
+    pillow = shutil.copytree(toolchain.pillow, tmp_path / "PIL",
+        ignore=shutil.ignore_patterns("__pycache__"))
+    module = pillow / "qa_palette.py"
+    module.write_text("COLOR = 'blue'\n")
+
+    def fingerprint():
+        return ScriptToolchain.from_paths(python=toolchain.python, stdlib=toolchain.stdlib,
+            python_library=toolchain.python_library, pillow=pillow, version=toolchain.version)
+
+    original = fingerprint()
+    cache = py_compile.compile(str(module), doraise=True)
+    assert fingerprint() == original
+    prepared = prepare("""
+import sys
+from PIL import Image, qa_palette
+assert sys.pycache_prefix.endswith("/control/empty-bytecode-cache")
+try:
+    with open(parameters["cache"], "rb") as handle:
+        handle.read(1)
+except PermissionError:
+    pass
+else:
+    raise AssertionError("mutable Python cache was readable")
+Image.new("RGBA", (4, 4), qa_palette.COLOR).save(outputs["result.png"])
+""", {"cache": cache}, runtime=original)
+    result = execute(prepared)
+    assert result.returncode == 0, result.stderr.decode()
+    assert verify_media_script_outputs(prepared)[0].width == 4
 
 
 def test_filesystem_denials_and_symlink_escape(prepare, tmp_path):
