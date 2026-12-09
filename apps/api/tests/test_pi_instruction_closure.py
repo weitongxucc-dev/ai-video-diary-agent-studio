@@ -195,7 +195,8 @@ def test_actual_packaged_extension_node_read_is_before_pi_and_fail_closed(tmp_pa
         assert context["stage"] == "topic" and context["current_timeline_version_id"] is None
         assert "发送前的作品快照：当前仍在选题阶段，尚未建立时间线" in envelope["systemPrompt"]
         assert "同一作品有较新的正式读取或保存回执时，以更新的事实为准" in envelope["systemPrompt"]
-        assert "根据实际选题状态和恢复信息" in envelope["systemPrompt"]
+        assert "用界面能找到的动作名称" in envelope["systemPrompt"]
+        assert "建立可编辑时间线之后才能执行这类修改" in envelope["systemPrompt"]
         model_payload = json.dumps({key: envelope[key] for key in ("message", "taskContext", "systemPrompt")}, ensure_ascii=False)
         assert "large-body" not in model_payload and "secret-token" not in model_payload and "/private/" not in model_payload
         return sdk_completed(cmd, 0, stdout=json.dumps({"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"已核对当前任务。"}]}})+"\n"+json.dumps({"type":"agent_settled"}), stderr="")
