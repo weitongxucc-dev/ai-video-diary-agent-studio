@@ -43,6 +43,12 @@ function formatTime(value: string): string {
   return Number.isNaN(date.getTime()) ? "时间未知" : new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(date);
 }
 
+function accountStatus(platform: PublishPlatformCapability, account: PlatformBrowserAccount | undefined, verifiedAccountRef: string | null) {
+  if (!platform.browser_connect || platform.status === "not_connected") return "尚未接通";
+  if (!account) return "待核验账号";
+  return platform.platform === "douyin" && account.account_ref === verifiedAccountRef ? "本轮已核验" : "需重新核验";
+}
+
 export function PublishingWorkspace() {
   const [view, setView] = useState<"videos"|"jobs"|"accounts"|"data">("videos");
   const [card, setCard] = useState<"prepare"|"account"|"job"|null>(null);
@@ -353,13 +359,13 @@ export function PublishingWorkspace() {
       {view==='videos' ? <>
         <div className={styles.tools}><label data-input-group className={styles.search}><Search size={16}/><input aria-label="搜索成片任务名称" placeholder="搜索任务名称" value={query} onChange={event=>setQuery(event.target.value)}/>{query ? <button type="button" aria-label="清空搜索" onClick={event=>{setQuery("");const input=event.currentTarget.previousElementSibling;if(input instanceof HTMLInputElement)input.focus();}}><X size={14}/></button> : null}</label><span className={styles.muted}>{loading ? "正在读取…" : `${visibleVideos.length} 项`}</span></div>
         {visibleVideos.length ? <ol className={styles.records} aria-label="成片列表">{visibleVideos.map(task=><li key={task.id}><button type="button" className={styles.objectRow} aria-label={`检查成片 ${task.name}`} aria-pressed={selected?.id===task.id} onClick={()=>{selectTask(task.id);setCard('prepare');}}><Film size={18}/><span className={styles.recordBody}><strong>{task.name}</strong><small>V{task.timeline_sequence}{currentOutputReady && selected?.id===task.id ? " · 视频已就绪" : ""}</small></span><time>{formatTime(task.updated_at)}</time><ArrowRight size={15}/></button></li>)}</ol> : error && !tasks.length ? null : <div className={styles.emptyStage}><Film size={22}/><p>{loading ? "正在读取成片" : query ? "没有匹配的成片任务" : "暂无成片"}</p><Link href="/production">查看创作任务</Link></div>}
-        {readAt && visibleVideos.length ? <p className={styles.source}>来源：当前工作区创作任务 · 上次读取 {formatTime(readAt)}。视频文件在打开后核对。</p> : null}
+        {readAt && visibleVideos.length ? <p className={styles.source}>上次刷新 {formatTime(readAt)}</p> : null}
       </> : null}
       {view==='jobs' ? <>
         <div className={styles.tools}>{targetSelector}<button className={styles.secondaryButton} type="button" disabled={!selected || busy!==null} onClick={()=>void refreshJobs(selected?.id ?? null)}>刷新结果</button></div>
         {selected && jobsErrors[selected.id] ? <div role="alert" className={styles.gate}>发布记录读取失败，当前结果未确认。<details><summary>诊断信息</summary>{jobsErrors[selected.id]}</details></div> : null}
         {jobs.length ? <ol className={styles.records} aria-label="发布记录列表">{jobs.map(job=><li key={job.id}><button className={styles.objectRow} type="button" onClick={()=>{setSelectedJobId(job.id);setCard('job');}}><Send size={18}/><span className={styles.recordBody}><strong>{statusLabels[job.status]}</strong><small>{selected?.name} · {job.events.length ? formatTime(job.events.at(-1)!.created_at) : "事件时间未知"}</small></span><ArrowRight size={15}/></button></li>)}</ol> : selected && jobsLoading[selected.id] ? <p role="status">正在读取发布记录…</p> : selected && jobsErrors[selected.id] ? null : <div className={styles.emptyStage}><Send size={20}/><p>{selected ? "当前任务没有已保存的发布作业。" : "选择任务查看发布记录。"}</p></div>}
-        {selected && jobsReadAt[selected.id] ? <p className={styles.source}>来源：本机持久发布作业 · 上次读取 {formatTime(jobsReadAt[selected.id])}。排队状态只表示本机已受理。</p> : null}
+        {selected && !jobsErrors[selected.id] && jobsReadAt[selected.id] ? <p className={styles.source}>上次刷新 {formatTime(jobsReadAt[selected.id])}</p> : null}
       </> : null}
       {view==='accounts' ? <div className={styles.connectorPage}>
         {publishingError ? <div role="alert" className={styles.gate}>账号信息读取失败。<details><summary>诊断信息</summary>{publishingError}</details><button type="button" onClick={()=>void refreshPublishing()}>重新读取账号</button></div> : null}
@@ -367,17 +373,14 @@ export function PublishingWorkspace() {
           <div className={styles.connectorHead}><h2>发布与表现</h2><button type="button" className={styles.secondaryButton} onClick={()=>changeView('data')}>在数据看板中查看</button></div>
           <ol className={styles.connectorGrid} aria-label="发布平台">{platforms.map(platform => {
             const account = accounts.find(item => item.platform === platform.platform);
-            const checked = platform.browser_connect && platform.platform === "douyin" && Boolean(account && verifiedAccountRef === account.account_ref);
-            const status = checked ? "本轮已核验"
-              : platform.status === "not_connected" ? "尚未接通"
-              : account ? "需重新核验" : "候选接入，未完成真实验收";
-            const description = account ? `${account.account_ref} · 上次核验 ${formatTime(account.verified_at)}` : platform.requirement;
+            const status = accountStatus(platform, account, verifiedAccountRef);
+            const description = account ? `${account.account_ref} · 上次核验 ${formatTime(account.verified_at)}` : null;
             return <li key={platform.platform}><button className={styles.connectorItem} type="button"
               onClick={() => { invalidatePendingOperation(); setSelectedPlatform(platform.platform); setCard("account"); }}>
               <PlatformBrandIcon platform={platform.platform} />
               <span className={styles.connectorCopy}>
-                <span className={styles.connectorTitle}><strong>{platform.label}</strong><span className={checked ? styles.connectedPill : styles.statusPill}>{status}</span></span>
-                {description && description !== status ? <small>{description}</small> : null}
+                <span className={styles.connectorTitle}><strong>{platform.label}</strong><span className={status === "本轮已核验" ? styles.connectedPill : styles.statusPill}>{status}</span></span>
+                {description ? <small>{description}</small> : null}
               </span>
               <span className={styles.connectorAction} aria-hidden>{account || !platform.browser_connect ? <ChevronRight size={16} /> : <Plus size={16} />}</span>
             </button></li>;
@@ -449,18 +452,20 @@ export function PublishingWorkspace() {
           <details><summary>发布能力与检查范围</summary><p>{douyinCapability?.requirement ?? "平台能力尚未读取，请在账号视图重试。"}</p><p>登录窗口、账号核验与本地排队均不代表平台已发布。</p><p>封面、尺寸、声音和检查结果请在任务中核对；账号核验与提交时再次检查真实当前成片版本。</p></details>
         </div>{confirmCard}
       </HomeCardDialog> : null}
-      {card==='account' && activePlatform ? <HomeCardDialog kind="config" title={activePlatform.label} onClose={closeCard} footer={<span>账号来自成员专用浏览器核验记录</span>}>
-        {feedback}<dl className={styles.properties}><div><dt>接入状态</dt><dd>{activePlatform.status==='candidate_unverified' ? "候选接入，未完成真实验收" : "尚未接通"}</dd></div><div><dt>上次账号</dt><dd>{activeAccount?.account_ref ?? "未知"}</dd></div><div><dt>核验时间</dt><dd>{activeAccount ? formatTime(activeAccount.verified_at) : "未知"}</dd></div></dl><p>{activePlatform.requirement}</p>
+      {card==='account' && activePlatform ? <HomeCardDialog kind="config" title={activePlatform.label} onClose={closeCard}>
+        {feedback}<dl className={styles.properties}><div><dt>接入状态</dt><dd>{accountStatus(activePlatform, activeAccount, verifiedAccountRef)}</dd></div>{activeAccount ? <><div><dt>上次账号</dt><dd>{activeAccount.account_ref}</dd></div><div><dt>核验时间</dt><dd>{formatTime(activeAccount.verified_at)}</dd></div></> : null}</dl>
+        {!activePlatform.browser_publish ? <p>当前无法从这里发布到该平台。</p> : null}
         {selectedPlatform==='douyin' && activePlatform.browser_connect ? <div className={styles.tools}>
           <button className={styles.secondaryButton} type="button" disabled={busy!==null} onClick={()=>void connectDouyin()}>打开专用浏览器</button>
           <button className={styles.secondaryButton} type="button" disabled={busy!==null} onClick={()=>void verifyDouyin()}>读取当前账号</button>
         </div> : null}
+        <details><summary>接入诊断</summary><p>{activePlatform.requirement}</p></details>
       </HomeCardDialog> : null}
       {card==='job' && selectedJob ? <HomeCardDialog kind="detail" title={statusLabels[selectedJob.status]} onClose={closeCard} footer={<button className={styles.secondaryButton} type="button" onClick={()=>void refreshJobs(selected?.id ?? null)}>刷新结果</button>}>
         <dl className={styles.properties}><div><dt>创作任务</dt><dd>{selected?.name}</dd></div><div><dt>平台</dt><dd>{typeof jobPlatform==='string' ? platformNames[jobPlatform] ?? jobPlatform : "未知"}</dd></div><div><dt>账号</dt><dd>{typeof jobAccount==='string' ? jobAccount : "未知"}</dd></div><div><dt>成片版本</dt><dd>{typeof jobFacts?.timeline_version_id==='string' ? "发布时固定版本" : "未知"}</dd></div></dl>
         {typeof jobFacts?.title==='string' ? <p>发布标题：{jobFacts.title}</p> : null}{queueReason(selectedJob) ? <p>{queueReason(selectedJob)}</p> : null}{selectedJob.impact ? <p>{selectedJob.impact}</p> : null}{selectedJob.repair_action ? <p>处理：{selectedJob.repair_action}</p> : null}
         {typeof selectedJob.events.find(event=>event.type==='platform_publish_succeeded')?.payload.remote_publish_id==='string' ? <p>平台返回编号：{String(selectedJob.events.find(event=>event.type==='platform_publish_succeeded')?.payload.remote_publish_id)}</p> : null}
-        <p>来源：本机发布作业事件 · {selectedJob.events.length ? formatTime(selectedJob.events.at(-1)!.created_at) : "事件时间未知"}</p>
+        {selectedJob.events.length ? <p>上次更新 {formatTime(selectedJob.events.at(-1)!.created_at)}</p> : null}
         <details><summary>诊断与事件</summary><p>作业：{selectedJob.id}</p><p>队列：{selectedJob.queue_state}</p>{selectedJob.queue_wait_reason ? <p>等待原因：{selectedJob.queue_wait_reason}</p> : null}{typeof jobFacts?.timeline_version_id==='string' ? <p>成片版本身份：{jobFacts.timeline_version_id}</p> : null}{selectedJob.failure_reason ? <p>{selectedJob.failure_reason}</p> : null}<ol>{selectedJob.events.map((event,index)=><li key={index}>{event.type} · {formatTime(event.created_at)}</li>)}</ol></details>
       </HomeCardDialog> : null}
     </div>

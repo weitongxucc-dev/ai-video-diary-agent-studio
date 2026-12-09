@@ -136,14 +136,24 @@ describe("PublishingWorkspace", () => {
     expect(api.verifyPublishingAccount).not.toHaveBeenCalled();
   });
 
-  it("states that only Douyin is a candidate and keeps the other platforms disconnected", async () => {
+  it("shows what users can do with each platform and discloses technical details on request", async () => {
     setup({prepare:false});
     fireEvent.click(screen.getByRole("button",{name:"账号"}));
-    expect(await screen.findByText("候选接入，未完成真实验收")).toBeInTheDocument();
-    expect(screen.getByText("微信视频号")).toBeInTheDocument();
-    expect(screen.getByText("小红书")).toBeInTheDocument();
-    expect(screen.getAllByText("尚未接通")).toHaveLength(2);
+    const douyin = await screen.findByRole("button", { name: "抖音 待核验账号" });
+    expect(screen.getByRole("button", { name: "微信视频号 尚未接通" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "小红书 尚未接通" })).toBeVisible();
+    expect(screen.queryByText("创作者页面仍待验收")).not.toBeInTheDocument();
     expect(screen.queryByText("已发布", { exact: true })).not.toBeInTheDocument();
+
+    fireEvent.click(douyin);
+    const detail = within(screen.getByRole("dialog", { name: "抖音" }));
+    expect(detail.getByText("待核验账号")).toBeVisible();
+    expect(detail.getByRole("button", { name: "读取当前账号" })).toBeEnabled();
+    expect(detail.getByText("创作者页面仍待验收")).not.toBeVisible();
+    fireEvent.click(detail.getByText("接入诊断"));
+    expect(detail.getByText("创作者页面仍待验收")).toBeVisible();
+    expect(api.connectPublishingAccount).not.toHaveBeenCalled();
+    expect(api.verifyPublishingAccount).not.toHaveBeenCalled();
   });
 
   it("distinguishes a saved account from verification in the current session", async () => {
@@ -416,7 +426,11 @@ describe("PublishingWorkspace", () => {
 
     expect(await screen.findByText("平台已返回发布结果")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button",{name:/平台已返回发布结果/}));
-    expect(screen.getByText("平台返回编号：remote-42")).toBeInTheDocument();
+    const receipt = within(screen.getByRole("dialog", { name: "平台已返回发布结果" }));
+    expect(receipt.getByText("平台返回编号：remote-42")).toBeVisible();
+    expect(receipt.getByText(/platform_publish_succeeded/)).not.toBeVisible();
+    fireEvent.click(receipt.getByText("诊断与事件"));
+    expect(receipt.getByText(/platform_publish_succeeded/)).toBeVisible();
     expect(api.listPlatformPublishJobs).toHaveBeenLastCalledWith("task-1");
   });
 });
