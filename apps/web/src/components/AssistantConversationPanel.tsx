@@ -777,7 +777,7 @@ export function AssistantConversationPanel({
   const turns = conversation?.turns ?? [];
   const soleReference = referenceCount === 1 ? selection?.items[0] : undefined;
   let emptySuggestion: { label: string; draft: string } | undefined;
-  if (!turns.length && conversation && !input && !busy && configured
+  if (!turns.length && conversation && !state.loading && !input && !busy && configured
       && !referenceStatus.pending && !referenceStatus.reason) {
     if (soleReference?.kind === "material" && selection?.version !== undefined) {
       const subject = soleReference.selection.scope === "segment" ? "这段素材" : "这条素材";

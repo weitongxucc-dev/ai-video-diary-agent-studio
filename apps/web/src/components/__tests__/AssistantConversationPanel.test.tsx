@@ -2244,6 +2244,10 @@ describe("persistent workbench conversation and command completion", () => {
     const panel = render(<AssistantConversationPanel {...props} state={state({ conversation: home })}/>);
     expect(screen.queryByRole("button", { name: "查看当前作品进度" })).not.toBeInTheDocument();
 
+    panel.rerender(<AssistantConversationPanel {...props} state={state({ conversation: task, loading: true })}/>);
+    expect(screen.queryByRole("button", { name: "查看当前作品进度" })).not.toBeInTheDocument();
+    expect(onInput).not.toHaveBeenCalled();
+
     panel.rerender(<AssistantConversationPanel {...props} state={state({ conversation: task })}/>);
     fireEvent.click(screen.getByRole("button", { name: "查看当前作品进度" }));
     expect(onInput).toHaveBeenCalledWith("当前作品做到哪一步了？继续制作还缺什么？");
