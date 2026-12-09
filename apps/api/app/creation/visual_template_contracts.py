@@ -5,7 +5,7 @@ import hashlib
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 
 class TemplateBinding(BaseModel):
@@ -64,6 +64,14 @@ class OverlayKeyframe(BaseModel):
     opacity: float = Field(default=1, ge=0, le=1, allow_inf_nan=False)
 
 
+class TemplateTimePoint(BaseModel):
+    """A displayed layer-local second and its corresponding template-source second."""
+
+    model_config = ConfigDict(extra='forbid')
+    seconds: float = Field(ge=0, allow_inf_nan=False)
+    source_seconds: float = Field(ge=0, allow_inf_nan=False)
+
+
 class VisualTemplateOverlay(BaseModel):
     model_config = ConfigDict(extra='forbid')
     kind: Literal['template'] = 'template'
@@ -81,6 +89,14 @@ class VisualTemplateOverlay(BaseModel):
     keyframes: list[OverlayKeyframe] = Field(default_factory=list, max_length=120)
     z_index: int = Field(default=0, ge=-1000, le=1000)
     animation_offset_seconds: float = Field(default=0, ge=0, allow_inf_nan=False)
+    animation_time_map: list[TemplateTimePoint] = Field(default_factory=list, max_length=512)
+
+    @model_serializer(mode='wrap')
+    def serialize_clock(self, handler):
+        result = handler(self)
+        if not self.animation_time_map:
+            result.pop('animation_time_map', None)
+        return result
 
     @model_validator(mode='after')
     def interval(self):
@@ -88,32 +104,87 @@ class VisualTemplateOverlay(BaseModel):
         if duration < .04:
             raise ValueError('模板显示时间至少0.04秒')
         times = [item.seconds for item in self.keyframes]
-        if times != sorted(set(times)) or any(t > duration for t in times):
+        if times != sorted(set(times)) or any(t - duration > 1e-9 for t in times):
             raise ValueError('关键帧时间必须递增且属于模板显示区间')
+        clock = self.animation_time_map
+        if clock and (len(clock) < 2 or clock[0].seconds != 0 or clock[0].source_seconds != 0
+                or any(left.seconds >= right.seconds or left.source_seconds >= right.source_seconds
+                       for left, right in zip(clock, clock[1:]))):
+            raise ValueError('模板动画时钟须从零开始，画面与来源时间必须同时递增')
         return self
+
+
+_MOTION_FIELDS = ('x', 'y', 'scale', 'opacity')
+
+
+def _motion_at(keys, seconds):
+    if seconds <= keys[0]['seconds']:
+        return {key: keys[0][key] for key in _MOTION_FIELDS}
+    for left, right in zip(keys, keys[1:]):
+        if seconds <= right['seconds']:
+            fraction = (seconds - left['seconds']) / (right['seconds'] - left['seconds'])
+            return {key: left[key] + fraction * (right[key] - left[key]) for key in _MOTION_FIELDS}
+    return {key: keys[-1][key] for key in _MOTION_FIELDS}
+
+
+def _source_seconds(clock, seconds):
+    if not clock:
+        return seconds
+    for left, right in zip(clock, clock[1:]):
+        if seconds <= right['seconds']:
+            break
+    # Extending a layer continues the terminal rate rather than freezing its program.
+    rate = (right['source_seconds'] - left['source_seconds']) / (right['seconds'] - left['seconds'])
+    return left['source_seconds'] + (seconds - left['seconds']) * rate
+
+
+def retime_template_motion(value, move, seams):
+    """Map layout keys and the original template program onto the same piecewise timeline."""
+    start, end = value['start_seconds'], value['end_seconds']
+    new_start, new_end = move(start), move(end)
+    result = {**value, 'start_seconds': new_start, 'end_seconds': new_end}
+    clock = value.get('animation_time_map', [])
+    times = {start, end, *(start + point['seconds'] for point in clock), *seams}
+    result['animation_time_map'] = [
+        {'seconds': move(at) - new_start, 'source_seconds': _source_seconds(clock, at - start)}
+        for at in sorted(times) if start <= at <= end
+    ]
+    keys = value.get('keyframes', [])
+    if keys:
+        points = {key['seconds']: key for key in keys}
+        for seam in seams:
+            local = seam - start
+            if keys[0]['seconds'] < local < keys[-1]['seconds']:
+                points.setdefault(local, _motion_at(keys, local))
+        result['keyframes'] = [
+            {**points[local], 'seconds': move(min(start + local, end)) - new_start}
+            for local in sorted(points)
+        ]
+    return result
 
 
 def slice_template_motion(value, offset, duration):
     """Keep the original source clock and linear motion when timeline ranges cut."""
     result = dict(value)
-    result['animation_offset_seconds'] = value.get('animation_offset_seconds', 0) + offset
+    clock = value.get('animation_time_map', [])
+    source_offset = _source_seconds(clock, offset)
+    result['animation_offset_seconds'] = value.get('animation_offset_seconds', 0) + source_offset
+    if clock:
+        times = [offset, *(point['seconds'] for point in clock if offset < point['seconds'] < offset + duration),
+                 offset + duration]
+        result['animation_time_map'] = [
+            {'seconds': t - offset, 'source_seconds': _source_seconds(clock, t) - source_offset}
+            for t in times
+        ]
     keys = value.get('keyframes', [])
     if not keys:
         return result
-    def at(t):
-        if t <= keys[0]['seconds']:
-            return {key: keys[0][key] for key in ('x','y','scale','opacity')}
-        for left, right in zip(keys, keys[1:]):
-            if t <= right['seconds']:
-                p = (t-left['seconds'])/(right['seconds']-left['seconds'])
-                return {key: left[key]+p*(right[key]-left[key]) for key in ('x','y','scale','opacity')}
-        return {key: keys[-1][key] for key in ('x','y','scale','opacity')}
-    frames = [{'seconds': 0., **at(offset)}]
-    frames += [{**key, 'seconds': key['seconds']-offset} for key in keys if offset < key['seconds'] < offset+duration]
-    frames.append({'seconds': duration, **at(offset+duration)})
+    frames = [{'seconds': 0., **_motion_at(keys, offset)}]
+    frames += [{**key, 'seconds': key['seconds'] - offset} for key in keys if offset < key['seconds'] < offset + duration]
+    frames.append({'seconds': duration, **_motion_at(keys, offset + duration)})
     def same(left, right):
-        return all(left[key] == right[key] for key in ('x','y','scale','opacity'))
-    if len(frames) > 1 and same(frames[0], frames[1]):
+        return all(left[key] == right[key] for key in _MOTION_FIELDS)
+    if same(frames[0], frames[1]):
         frames.pop(0)
     if len(frames) > 1 and same(frames[-1], frames[-2]):
         frames.pop()

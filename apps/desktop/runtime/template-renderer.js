@@ -31,6 +31,18 @@ function placement(overlay, seconds) {
   return keys.at(-1);
 }
 
+function sourceTime(overlay, seconds) {
+  const local = Math.max(0, seconds);
+  const offset = overlay.animation_offset_seconds ?? 0;
+  const clock = overlay.animation_time_map;
+  if (!clock?.length) return offset + local;
+  const rightIndex = clock.findIndex((point, index) => index > 0 && local <= point.seconds);
+  const right = clock[rightIndex === -1 ? clock.length - 1 : rightIndex];
+  const left = clock[rightIndex === -1 ? clock.length - 2 : rightIndex - 1];
+  const fraction = (local - left.seconds) / (right.seconds - left.seconds);
+  return offset + left.source_seconds + fraction * (right.source_seconds - left.source_seconds);
+}
+
 async function render() {
   const isolated=session.fromPartition(`template-${process.pid}`);
   isolated.setPermissionRequestHandler((_wc,_permission,done)=>done(false));
@@ -71,7 +83,7 @@ async function render() {
     const style={width:`${definition.width}px`,height:`${definition.height}px`,
       left:`${spec.width*at.x-definition.width/2}px`,top:`${spec.height*at.y-definition.height/2}px`,
       transform:`scale(${scale})`,opacity:t<0||global>=overlay.end_seconds?'0':String(at.opacity)};
-    const data={kind:'draw',ticket:i,t:Math.max(0,t)+(overlay.animation_offset_seconds??0),style,bindings:definition.bindings,values:definition.values};
+    const data={kind:'draw',ticket:i,t:sourceTime(overlay,t),style,bindings:definition.bindings,values:definition.values};
     await window.webContents.executeJavaScript(`window.draw(${JSON.stringify(data)})`);
     if(networkFailure)throw Error(networkFailure);
     const file=`frame-${String(i).padStart(7,'0')}.png`;

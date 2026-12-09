@@ -23,6 +23,8 @@ def reusable_components(montage):
             'x': overlay.x, 'y': overlay.y, 'width': overlay.width, 'opacity': overlay.opacity,
             'z_index': overlay.z_index,
             'animation_offset_seconds': overlay.animation_offset_seconds,
+            **({'animation_time_map': [{**point.model_dump(), 'seconds': point.seconds/duration}
+                for point in overlay.animation_time_map]} if overlay.animation_time_map else {}),
             'keyframes': [{**frame.model_dump(), 'seconds': frame.seconds/duration} for frame in overlay.keyframes]})
     return result
 
@@ -43,6 +45,9 @@ def instantiate_components(settings, duration):
         start = _delivery_boundary(scaled_start)
         end = _delivery_boundary(scaled_start+scaled_span)
         span = end-start
+        if 'animation_time_map' in item:
+            item['animation_time_map'] = [{**point, 'seconds': point['seconds'] * span}
+                for point in item['animation_time_map']]
         item['keyframes'] = [{**key, 'seconds': key['seconds']*span} for key in item['keyframes']]
         overlay = VisualTemplateOverlay(id=f'overlay_{uuid4().hex[:12]}', start_seconds=start,
             end_seconds=end, **item)
