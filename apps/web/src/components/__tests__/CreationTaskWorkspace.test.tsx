@@ -4097,8 +4097,8 @@ describe("CreationTaskWorkspace", () => {
     const initial = subtitleCoverWorkspace();
     initial.subtitle_translation_capability = { available: true, model_id: "local",
       message: "英文翻译模型已配置。", repair_action: null };
-    const detail = { error: "http_503", reason: "字幕翻译服务暂时不可用。",
-      impact: "未生成英文字幕轨。", repair_action: "检查模型服务后重试。", submission_effect: "not_applied" };
+    const detail = { error: "http_503", reason: "文字模型服务拒绝了字幕翻译请求（HTTP 503）。",
+      impact: "未生成英文字幕轨；中文字幕轨保持不变。", repair_action: "检查模型服务后重试。", submission_effect: "not_applied" };
     mocks.exactEdit.mockRejectedValueOnce(new CreationPlanApiError(503, detail.error, detail.reason));
     mocks.readEditRequest.mockRejectedValueOnce(new Error("原保存回执暂不可读")).mockImplementationOnce(async (taskId, requestId) => ({
       task_id: taskId, request_id: requestId, phase: "apply", input_digest: "fixture", status: "recorded",
@@ -4115,9 +4115,42 @@ describe("CreationTaskWorkspace", () => {
     expect(mocks.exactEdit).toHaveBeenCalledOnce();
     expect(generate).toBeEnabled();
     expect(screen.getByLabelText("字幕 1 文本")).toHaveValue("真实运行不是口号");
-    await clickAndSettle(generate);
+    for (const view of [/^视频剪辑：/, /^文案：/]) {
+      const tab = getWorkspaceViewControl(view);
+      expect(tab).toBeEnabled();
+      fireEvent.click(tab);
+      const issue = await screen.findByRole("alert", { name: "生成英文字幕未完成" });
+      expect(within(issue).getByText(detail.impact)).toBeVisible();
+      const receipt = within(issue).getByText("原请求回执");
+      if (!receipt.closest("details")?.open) fireEvent.click(receipt);
+      expect(within(issue).getByText(`请求编号：${original.request_id}`)).toBeVisible();
+      expect(within(issue).getByText("原操作结果：HTTP 503 · 未应用")).toBeVisible();
+      expect(screen.queryByText("文案没有生成成功")).not.toBeInTheDocument();
+      expect(screen.queryByText("视频剪辑没有完成")).not.toBeInTheDocument();
+    }
+    await clickAndSettle(screen.getByRole("button", { name: "前往字幕与封面" }));
+    expect(getWorkspaceViewControl(/^字幕与封面：/)).toHaveAttribute("aria-selected", "true");
+    expect(mocks.exactEdit).toHaveBeenCalledOnce();
+    expect(screen.getByLabelText("字幕 1 文本")).toHaveValue("真实运行不是口号");
+    await clickAndSettle(screen.getByRole("button", { name: "生成英文字幕" }));
     expect(mocks.exactEdit).toHaveBeenCalledTimes(2);
     expect(mocks.exactEdit.mock.calls[1][1].request_id).not.toBe(original.request_id);
+  });
+
+  it("keeps a persisted production failure visible from the subtitle view", async () => {
+    const initial = subtitleCoverWorkspace();
+    initial.task = { ...initial.task, stage: "montage", stage_status: "failed", status: "failed",
+      stage_reason: "render_write_failed", stage_impact: "未生成新的成片。" };
+    mocks.getWorkspace.mockResolvedValue(initial);
+    renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+    fireEvent.click(getWorkspaceViewControl(/^字幕与封面：/));
+    if (!screen.queryByRole("alert", { name: "视频剪辑失败" })) {
+      fireEvent.click(screen.getByRole("button", { name: "制作未完成 检查成片" }));
+    }
+    const failure = await screen.findByRole("alert", { name: "视频剪辑失败" });
+    expect(within(failure).getByText("视频剪辑没有完成")).toBeVisible();
+    fireEvent.click(within(failure).getByRole("button", { name: "前往视频剪辑恢复" }));
+    expect(getWorkspaceViewControl(/^视频剪辑：/)).toHaveAttribute("aria-selected", "true");
   });
 
   it("applies a cover title position change and refreshes persisted layout", async () => {
