@@ -2235,6 +2235,44 @@ describe("AssistantConversationPanel", () => {
 
 
 describe("persistent workbench conversation and command completion", () => {
+  it("offers a progress question only for an empty task conversation and fills the draft", () => {
+    const onInput = vi.fn();
+    const onSend = vi.fn();
+    const home = { ...conversation(), turns: [] };
+    const task = { ...conversation("task"), turns: [] };
+    const props = { input: "", onInput, onSend, busy: false, configured: true, scopeLabel: "当前任务" };
+    const panel = render(<AssistantConversationPanel {...props} state={state({ conversation: home })}/>);
+    expect(screen.queryByRole("button", { name: "查看当前作品进度" })).not.toBeInTheDocument();
+
+    panel.rerender(<AssistantConversationPanel {...props} state={state({ conversation: task })}/>);
+    fireEvent.click(screen.getByRole("button", { name: "查看当前作品进度" }));
+    expect(onInput).toHaveBeenCalledWith("当前作品做到哪一步了？继续制作还缺什么？");
+    expect(onSend).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox")).toHaveFocus();
+
+    panel.rerender(<AssistantConversationPanel {...props} input="正在编辑我的问题" state={state({ conversation: task })}/>);
+    expect(screen.queryByRole("button", { name: "查看当前作品进度" })).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox")).toHaveValue("正在编辑我的问题");
+  });
+
+  it("offers a read-only question for a single verified material reference without sending", async () => {
+    const saved = { ...conversation(), turns: [] };
+    const selected = { kind: "material" as const, label: "原片 6–12 秒",
+      selection: { scope: "segment" as const, asset_id: "source", segment_id: "segment", expected_updated_at: "2026-10-09T00:00:00Z" } };
+    api.getCurrentAssistantConversation.mockResolvedValue(saved);
+    api.listAssistantConversations.mockResolvedValue({ items: [saved] });
+    api.referenceSaved.set(saved.id, { selected_reference: selected, reference_version: 2, status: "ready", reason: null });
+    const onInput = vi.fn();
+    const onSend = vi.fn();
+    render(<AssistantConversationProvider><AssistantConversationPanel state={state({ conversation: saved })}
+      input="" onInput={onInput} onSend={onSend} busy={false} configured scopeLabel="素材库"/></AssistantConversationProvider>);
+
+    fireEvent.click(await screen.findByRole("button", { name: "核对这段素材" }));
+    expect(onInput).toHaveBeenCalledWith("请核对这段素材已有的信息，说明还缺什么。");
+    expect(onSend).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox")).toHaveFocus();
+  });
+
   it("keeps the valid reference when recovering a draft with one expired item", async () => {
     const saved = conversation();
     const manual = { kind: "knowledge" as const, knowledge_item_id: "manual", version: "1", locator: "第3页", label: "固定版说明书" };

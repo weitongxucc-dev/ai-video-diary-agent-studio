@@ -775,6 +775,23 @@ export function AssistantConversationPanel({
     } finally { setStoppingTurn(current => current === lastTurnId ? null : current); }
   }
   const turns = conversation?.turns ?? [];
+  const soleReference = referenceCount === 1 ? selection?.items[0] : undefined;
+  let emptySuggestion: { label: string; draft: string } | undefined;
+  if (!turns.length && conversation && !input && !busy && configured
+      && !referenceStatus.pending && !referenceStatus.reason) {
+    if (soleReference?.kind === "material" && selection?.version !== undefined) {
+      const subject = soleReference.selection.scope === "segment" ? "这段素材" : "这条素材";
+      emptySuggestion = {
+        label: `核对${subject}`,
+        draft: `请核对${subject}已有的信息，说明还缺什么。`,
+      };
+    } else if (conversation.scope_kind === "task" && !referenceCount) {
+      emptySuggestion = {
+        label: "查看当前作品进度",
+        draft: "当前作品做到哪一步了？继续制作还缺什么？",
+      };
+    }
+  }
   // Task conversation projections may include the original creation handoff.
   const creationContexts = (conversation as (Conversation["conversation"] & {
     creation_contexts?: { conversation_id: string; turns: AssistantConversationTurn[] }[];
@@ -1074,7 +1091,12 @@ export function AssistantConversationPanel({
           productionRecovered={Boolean(goalProgress?.goal.status === "production_completed" && goalProgress.goal.production_result?.status === "succeeded" && goalProgress.goal.production_result.video_ready && goalProgress.turns.some(item => item.id === turn.id))}
           outputRecovered={Boolean(goalProgress && completedGoalOutput(goalProgress) && goalProgress.turns.some(item => item.id === turn.id))}/>)}
         {!turns.length ? <div className="assistant-empty" aria-label="空对话"><p title={scopeLabel}>输入制作目标或编辑要求。</p></div> : null}
-      </div> : <div className="assistant-empty" aria-label="空对话"><p title={scopeLabel}>输入制作目标或编辑要求。</p></div>}
+      </div> : <div className="assistant-empty" aria-label="空对话">
+        {emptySuggestion ? <Button variant="outline" type="button" title="填入草稿" onClick={() => {
+          onInput(emptySuggestion.draft);
+          focus?.focus();
+        }}>{emptySuggestion.label}</Button> : <p title={scopeLabel}>输入制作目标或编辑要求。</p>}
+      </div>}
     </div>
     {showJumpToLatest && turns.length ? <Button variant="ghost" className="assistant-jump-latest" type="button" aria-label="回到最新回复" title="回到最新回复" onClick={() => { const node = historyRef.current; if (!node || !conversation) return; node.scrollTop = Math.max(0, node.scrollHeight - node.clientHeight); followBottom.current = true; state.historyFollowBottom?.current.set(conversation.id, true); state.historyScrollPositions?.current.set(conversation.id, node.scrollTop); setShowJumpToLatest(false); node.focus({preventScroll:true}); }}><ArrowDown size={16} aria-hidden="true"/></Button> : null}
     </div>
