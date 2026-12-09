@@ -107,9 +107,11 @@ export default async function ProductionPage({
 
   if (params.view === "automations") {
     return (
-      <AppShell creationTasks={creationTasks} workspaceStatus={{ label: "定时安排到期建立运行，逐次确认后沿创作任务继续" }}>
-        <ScheduledTasksWorkspace />
-      </AppShell>
+      <WorkspaceRoute label="定时任务工作区">
+        <AppShell creationTasks={creationTasks} workspaceStatus={{ label: "定时安排到期建立运行，逐次确认后沿创作任务继续" }}>
+          <ScheduledTasksWorkspace />
+        </AppShell>
+      </WorkspaceRoute>
     );
   }
 

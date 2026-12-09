@@ -66,8 +66,12 @@ export function isCreationDraftPage(id: string) {
   return id.startsWith(NEW_VIDEO_HREF);
 }
 
+function isAutomationRoute(pathname: string, search?: Pick<URLSearchParams, "get"> | null) {
+  return pathname === "/production" && search?.get("view") === "automations";
+}
+
 export function isWorkbenchManagedPath(pathname: string, search?: Pick<URLSearchParams, "get"> | null) {
-  return isCreationDraftRoute(pathname, search) || pathname === "/" || workspaceResourcePaths.includes(pathname) || pathname.startsWith("/tasks/");
+  return isCreationDraftRoute(pathname, search) || isAutomationRoute(pathname, search) || pathname === "/" || workspaceResourcePaths.includes(pathname) || pathname.startsWith("/tasks/");
 }
 
 export function useWorkspacePage() { return useContext(WorkspacePageContext); }
@@ -107,6 +111,6 @@ export function workspacePageId(pathname: string, search: Pick<URLSearchParams, 
     if (id) return `${NEW_VIDEO_HREF}&draft_id=${encodeURIComponent(id)}`;
     return requestId ? `${NEW_VIDEO_HREF}&request_id=${encodeURIComponent(requestId)}` : NEW_VIDEO_HREF;
   }
-  if (pathname === "/production" && search.get("view") === "automations") return "/production?view=automations";
+  if (isAutomationRoute(pathname, search)) return "/production?view=automations";
   return pathname;
 }
