@@ -21,11 +21,11 @@ it("keeps 21 shots on one scalable canvas, fits on request and restores scroll",
   const view=render(<WorkspacePageContext.Provider value={page}><TimelineViewport {...props}>{Array.from({length:21},(_,i)=><button key={i}>镜头 {i+1}</button>)}</TimelineViewport></WorkspacePageContext.Provider>);
   const viewport=view.container.querySelector('[data-workspace-scroll="timeline"]') as HTMLDivElement;
   const canvas=viewport.firstElementChild as HTMLDivElement;
-  expect(canvas.style.width).toBe("1477.6px");
+  expect(canvas.style.width).toBe(`${88 + 115.8 * 12 + 12}px`);
   expect(viewport.scrollLeft).toBe(200);
   expect(screen.getAllByRole("button",{name:/镜头/})).toHaveLength(21);
   fireEvent.click(screen.getByRole("button",{name:"放大时间线"}));
-  expect(canvas.style.width).toBe("2172.4px");
+  expect(canvas.style.width).toBe(`${88 + 115.8 * 18 + 12}px`);
   fireEvent.click(screen.getByRole("button",{name:"时间线适应窗口"}));
   expect(canvas.style.width).toBe("688px");
   width=488; act(()=>resize());

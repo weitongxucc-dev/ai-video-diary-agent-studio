@@ -14,7 +14,7 @@ export function OverlayTimeline({ items, duration, selectedId, disabled, onSelec
     return <div className={styles.track} key={item.id}><span title={label}>{kind} {index + 1}</span>
       <div className={styles.overlayLane}><button type="button" disabled={disabled} aria-label={`${label}：${formatTime(item.start_seconds)}–${formatTime(item.end_seconds)}`} title={label}
         aria-pressed={selectedId === item.id} onClick={() => onSelect(item.id)}
-        style={{left:`${item.start_seconds / duration * 100}%`,width:`${(item.end_seconds - item.start_seconds) / duration * 100}%`}}>{name || kind}</button></div>
+        style={{left:`${item.start_seconds / duration * 100}%`,width:`${(item.end_seconds - item.start_seconds) / duration * 100}%`}}><span className={styles.overlayClipText}>{name || kind}</span></button></div>
     </div>;
   })}</div>;
 }

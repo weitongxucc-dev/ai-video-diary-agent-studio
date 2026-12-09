@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
-import { AudioLines, Film, Grid2X2, Music2, SlidersHorizontal, Sparkles, Sticker, Subtitles, Wand2 } from "lucide-react";
+import { ArrowLeftRight, AudioLines, BookOpen, Film, Grid2X2, Layers, Music2, SlidersHorizontal, Sticker, Subtitles } from "lucide-react";
 import styles from "./EditorResourceLibraryPanel.module.css";
 import { readPreflightDraftScope } from "@/lib/preflight-draft";
 import { ResourceAudioPreview } from "./resource-library/ResourceAudioPreview";
@@ -16,14 +16,13 @@ type Category = { id: EditorResourceCategory; label: string; description: string
 
 export const editorResourceCategories: Category[] = [
   { id: "materials", label: "素材", description: "工作区已接入的图片、视频和音频", state: "available", nextStep: "导入素材后即可预览和采用", icon: Film },
-  { id: "skills", label: "技能", description: "查看创作方法、来源和接入状态", state: "available", nextStep: "当前目录没有技能记录。", icon: Sparkles },
+  { id: "skills", label: "技能", description: "查看创作方法、来源和接入状态", state: "available", nextStep: "当前目录没有技能记录。", icon: BookOpen },
   { id: "stickers", label: "贴纸", description: "叠加到画面的贴纸资源", state: "available", nextStep: "通过当前任务的编辑提案采用", icon: Sticker },
   { id: "filters", label: "滤镜", description: "颜色与画面风格预设", state: "planned", nextStep: "滤镜应用能力计划中，当前不能采用", icon: SlidersHorizontal },
-  { id: "effects", label: "特效", description: "画面动效与遮罩效果", state: "available", nextStep: "通过当前任务的编辑提案采用", icon: Sparkles },
-  { id: "transitions", label: "转场", description: "片段之间的过渡效果", state: "available", nextStep: "通过当前任务的编辑提案采用", icon: Wand2 },
+  { id: "effects", label: "特效", description: "画面动效与遮罩效果", state: "available", nextStep: "通过当前任务的编辑提案采用", icon: Layers },
+  { id: "transitions", label: "转场", description: "片段之间的过渡效果", state: "available", nextStep: "通过当前任务的编辑提案采用", icon: ArrowLeftRight },
   { id: "templates", label: "模板", description: "内容结构与可复用视觉模板", state: "available", nextStep: "打开视频模板管理页查看已接入模板", icon: Grid2X2 },
-  { id: "subtitles", label: "字幕", description: "字幕轨和字幕样式资源", state: "available", nextStep: "字幕编辑在当前任务的字幕工作区完成", icon: Subtitles },
-  { id: "text", label: "字幕 / 文本", description: "字幕轨、文字卡和排版资源", state: "available", nextStep: "字幕编辑在当前任务的字幕工作区完成", icon: Subtitles },
+  { id: "subtitles", label: "字幕与文本", description: "字幕轨、文字卡和排版资源", state: "available", nextStep: "字幕编辑在当前任务的字幕工作区完成", icon: Subtitles },
   { id: "voice", label: "配音", description: "版本化声音档案与试听结果", state: "available", nextStep: "打开人物与声音管理页选择可用声音", icon: AudioLines },
   { id: "music", label: "音乐", description: "背景音乐资源", state: "available", nextStep: "选择音乐后通过当前任务的音轨编辑采用", icon: Music2 },
   { id: "sfx", label: "音效", description: "可追溯的短音效与声音过渡", state: "available", nextStep: "通过当前任务的音频编辑提案采用", icon: AudioLines },
@@ -74,7 +73,8 @@ export function EditorResourceLibraryPanel({
   renderResourceAction?: (resource: CatalogResource) => ReactNode;
   onReferenceResource?: (resource: CatalogResource) => void;
 }) {
-  const [categoryId, setCategoryId] = useState<EditorResourceCategory>(initialCategory);
+  const normalizeCategory = (value: EditorResourceCategory): EditorResourceCategory => (value === "text" ? "subtitles" : value);
+  const [categoryId, setCategoryId] = useState<EditorResourceCategory>(() => normalizeCategory(initialCategory));
   const [scope, setScope] = useState<string | null | undefined>(undefined);
   const [filtersByKey, setFiltersByKey] = useState<Record<string, ResourceFilters>>({});
   const filterKey = scope ? `editor-resource-panel:v2:${JSON.stringify([scope, categoryId])}` : categoryId;
@@ -108,7 +108,7 @@ export function EditorResourceLibraryPanel({
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [catalogRetry, setCatalogRetry] = useState(0);
   const [catalogLoading, setCatalogLoading] = useState(true);
-  useEffect(() => { setCategoryId(initialCategory); }, [initialCategory]);
+  useEffect(() => { setCategoryId(normalizeCategory(initialCategory)); }, [initialCategory]);
   useEffect(() => {
     if (categoryId === "materials") return;
     let active = true;
@@ -132,7 +132,7 @@ export function EditorResourceLibraryPanel({
   const category = categories.find(item => item.id === categoryId) ?? categories[0];
   return <section className={styles.panel} aria-label="编辑器资源面板">
     <header className={styles.header}>
-      <div><span className={styles.eyebrow}>资源面板</span><h2>{category.label}</h2><p>{category.description}</p></div>
+      <div><h2>{category.label}</h2><p>{category.description}</p></div>
       <span className={`${styles.state} ${styles[`state_${category.state}`]}`}>{stateLabel(category.state)}</span>
     </header>
     <div className={styles.body}>

@@ -100,6 +100,7 @@ describe("PublishingWorkspace", () => {
     fireEvent.click(screen.getByRole("button",{name:"外部数据"}));
     expect(screen.getByText("外部数据尚未接入")).toBeVisible();
     expect(screen.getByText(/暂无平台数据来源与采集时间/)).toBeVisible();
+    expect(screen.getByText("尚无可核对的平台内容数据")).toBeVisible();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.queryByText("0 播放")).not.toBeInTheDocument();
     expect(api.createPlatformPublishJob).not.toHaveBeenCalled();
@@ -145,6 +146,17 @@ describe("PublishingWorkspace", () => {
     expect(screen.queryByText("已发布", { exact: true })).not.toBeInTheDocument();
   });
 
+  it("distinguishes a saved account from verification in the current session", async () => {
+    setup({ prepare: false, accounts: { items: [
+      { workspace_id: "local", user_id: "member", platform: "douyin", account_ref: "creator-001", verified_at: "2026-10-09T00:00:00Z" },
+    ] } });
+    fireEvent.click(screen.getByRole("button", { name: "账号" }));
+    const card = await screen.findByRole("button", { name: /抖音.*需重新核验/ });
+    expect(card).toHaveTextContent(/creator-001 · 上次核验/);
+    expect(screen.queryByText("本轮已核验")).not.toBeInTheDocument();
+    expect(api.verifyPublishingAccount).not.toHaveBeenCalled();
+  });
+
   it("opens the isolated browser via an explicit action and does not simulate account completion", async () => {
     api.connectPublishingAccount.mockResolvedValue({ platform: "douyin", state: "waiting_for_user_login", detail: "请在专用浏览器登录后回来核验。" });
     setup();
@@ -185,6 +197,10 @@ describe("PublishingWorkspace", () => {
     const target = await screen.findByLabelText("发布目标（任务与成片版本）");
     await inspectSelectOptions(target,()=>{ expect(screen.getByRole("option", {name:"仍在制作的任务 · 无当前版本 · 未就绪"})).toBeInTheDocument(); });
     expect(screen.queryByLabelText("发布标题")).not.toBeInTheDocument();
+    await chooseSelectValue(target, unreadyTask.id);
+    expect(screen.getByText(/这个任务还没有当前可发布成片/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "打开专用浏览器" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /检查并确认/ })).not.toBeInTheDocument();
 
     await chooseSelectValue(target, "task-2");
     await waitFor(() => expect(api.getCreationTaskTimelineVersion).toHaveBeenCalledWith("task-2", "timeline-v2"));

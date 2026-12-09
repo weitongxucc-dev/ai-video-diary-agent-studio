@@ -16,6 +16,7 @@ import { AppShell } from "@/components/AppShell";
 import draftStyles from "@/components/CreateProductionTaskForm.module.css";
 import { WorkbenchCreationDraftForm } from "@/components/workbench/WorkbenchCreationDraftForm";
 import { CreationWorkbenchEmptyState } from "@/components/workbench/CreationWorkbenchEmptyState";
+import { findCreationStarter } from "@/components/workbench/creation-starters";
 import { WorkspaceRoute } from "@/components/workbench/WorkspaceRoute";
 import { MemberTemplateDraft } from "@/components/MemberTemplates";
 import { isLocalAuthMode } from "@/lib/auth/routing";
@@ -82,9 +83,10 @@ function CreationTaskRow({ task }: { task: CreationTask }) {
 export default async function ProductionPage({
   searchParams,
 }: {
-  searchParams?: Promise<{ new?: string; goal?: string; view?: string; mode?: string; template_id?: string; template_version?: string; draft_id?: string; draft_start?: string; request_id?: string; knowledge_item_id?: string; knowledge_version?: string; reply_conversation_id?: string; reply_turn_id?: string; reply_request_id?: string }>;
+  searchParams?: Promise<{ new?: string; goal?: string; starter?: string; view?: string; mode?: string; template_id?: string; template_version?: string; draft_id?: string; draft_start?: string; request_id?: string; knowledge_item_id?: string; knowledge_version?: string; reply_conversation_id?: string; reply_turn_id?: string; reply_request_id?: string }>;
 }) {
   const params = searchParams ? await searchParams : {};
+  const starter = findCreationStarter(params.starter);
   if (params.new === "1" && params.view !== "automations" && !params.draft_id && params.request_id === undefined) {
     const draftParams = new URLSearchParams();
     for (const key of ["goal", "template_id", "template_version", "knowledge_item_id", "knowledge_version", "reply_conversation_id", "reply_turn_id", "reply_request_id"] as const) {
@@ -94,6 +96,7 @@ export default async function ProductionPage({
     draftParams.set("draft_id", randomUUID());
     draftParams.set("draft_start", "1");
     if (params.mode === "manual") draftParams.set("mode", "manual");
+    else if (starter) draftParams.set("starter", starter.id);
     redirect(`${NEW_VIDEO_HREF}&${draftParams}`);
   }
   const [foundation, persistedTasks] = await Promise.all([
@@ -152,7 +155,8 @@ export default async function ProductionPage({
     return (
       <WorkspaceRoute label="新建视频">
         <AppShell creationTasks={creationTasks}>
-          {agentFirst ? <CreationWorkbenchEmptyState manualHref={`${NEW_VIDEO_HREF}&draft_id=${params.draft_id}&draft_start=1&mode=manual`} /> : <div className="modern-queue">
+          {agentFirst ? <CreationWorkbenchEmptyState draftId={params.draft_id} starterId={starter?.id}
+              manualHref={`${NEW_VIDEO_HREF}&draft_id=${params.draft_id}&draft_start=1&mode=manual`} /> : <div className="modern-queue">
             <section>
               <header className={draftStyles.draftHeader}>
                 <h1>新建视频</h1>

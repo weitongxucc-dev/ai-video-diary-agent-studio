@@ -25,6 +25,18 @@ const views = [
   { id: "versions", label: "版本记录", icon: History },
 ] as const;
 
+const structureCovers: Record<string, string> = {
+  builtin_video_diary: "/showcase/talking-head.jpg",
+  builtin_tool_review: "/showcase/product-demo.jpg",
+  builtin_product_intro: "/showcase/event-recap.jpg",
+  builtin_customer_faq: "/showcase/style-knowledge.jpg",
+  builtin_customer_case: "/showcase/case-interview.jpg",
+  builtin_tutorial_demo: "/showcase/style-editorial.jpg",
+};
+function coverForTemplate(item: VideoTemplate) {
+  return structureCovers[item.id] ?? (item.settings.aspect_ratio === "16:9" ? "/showcase/event-recap.jpg" : "/showcase/talking-head.jpg");
+}
+
 const emptyCopy: Record<TemplateView, { title: string; hint: string; href: string; action: string }> = {
   mine: {
     title: "还没有保存的模板。",
@@ -198,7 +210,7 @@ export function TemplateLibraryWorkspace({ offline, templates, catalog = [] }: {
       {visibilityError?.id === selected.id ? <p role="alert">{visibilityError.message}</p> : null}
     </section> : !inResourcePane && selected.origin === "built_in" ? <section className={own.visibilitySection}><p>内置模板由系统提供，不单独设置可见范围。</p></section> : null}
     {inResourcePane ? <p>可从完整管理使用此版本新建视频。当前作品继续使用原设置。</p> : null}
-    <section className={styles.inspectorNotice}><strong>当前未复用</strong><p>逐镜头调色、美颜、{settings.composition_timing ? "原音频与完整音轨编排" : "音轨编排"}、转场、静态图文、人物口型、封面、双语字幕、模型与成本偏好、发布规则及自动任务。</p></section>
+    <details className={styles.inspectorNotice}><summary>当前未复用项</summary><p>逐镜头调色、美颜、{settings.composition_timing ? "原音频与完整音轨编排" : "音轨编排"}、转场、静态图文、人物口型、封面、双语字幕、模型与成本偏好、发布规则及自动任务。</p></details>
   </div> : null;
 
   const templateRows = (items: VideoTemplate[]) => items.map((item) => {
@@ -206,12 +218,19 @@ export function TemplateLibraryWorkspace({ offline, templates, catalog = [] }: {
     const structure = item.settings.script_structure?.join(" → ") || (item.settings.script_section_count ? `${item.settings.script_section_count} 段，按新主题重新撰写` : "按新主题生成");
     const body = <><span className={own.previewMark} aria-label={item.settings.visual?"动画组件":"文案结构预览"} title={item.settings.visual?categories[item.settings.visual.category]:structure}><Layers3 size={19}/></span><span className={own.rowCopy}><strong>{item.name} · 第{item.version}版{item.settings.visual ? " · 动画组件" : item.settings.kind === "composition" ? " · 整片组合" : " · 制作结构"}</strong><small>{item.settings.visual ? `${categories[item.settings.visual.category]} · ${item.settings.visual.width}×${item.settings.visual.height} · ${item.settings.visual.duration_seconds} 秒 · ${item.settings.visual.provenance[0].license}` : `${item.settings.aspect_ratio} · ${item.settings.duration_target_seconds} 秒 · ${item.settings.script_section_count ?? item.settings.script_structure?.length ?? "未固定"} 段`}</small></span><ChevronRight size={16} aria-hidden="true"/></>;
     if (!canAct) return <div key={key} className={own.templateRow} data-offline-inert>{body}</div>;
-    return <article className={own.templateCard} key={key}>{!inResourcePane && item.settings.visual ? <div className={own.effectPreview} style={{"--template-preview-width": `${160 * item.settings.visual.width / item.settings.visual.height}px`} as CSSProperties}><VisualTemplatePreview definition={item.settings.visual} compact/></div> : null}<button type="button" data-open-details={inResourcePane || undefined} aria-pressed={selected?.id === item.id && selected.version === item.version} onClick={() => { ++editorRevision.current;setEditing(null);setSaveNotice(null);setSelectedKey(key);setDetailsOpen(true); }} className={own.templateRow}>{body}</button></article>;
+    return <article className={own.templateCard} key={key}>
+      {!inResourcePane && item.settings.visual
+        ? <div className={own.effectPreview} style={{"--template-preview-width": `${160 * item.settings.visual.width / item.settings.visual.height}px`} as CSSProperties}><VisualTemplatePreview definition={item.settings.visual} compact/></div>
+        : !inResourcePane
+          ? <div className={own.structureCover}>{/* eslint-disable-next-line @next/next/no-img-element */}<img src={coverForTemplate(item)} alt="" loading="lazy" /><span>{item.settings.aspect_ratio} · {item.settings.duration_target_seconds}s</span></div>
+          : null}
+      <button type="button" data-open-details={inResourcePane || undefined} aria-pressed={selected?.id === item.id && selected.version === item.version} onClick={() => { ++editorRevision.current;setEditing(null);setSaveNotice(null);setSelectedKey(key);setDetailsOpen(true); }} className={own.templateRow}>{body}</button>
+    </article>;
   });
   const structures = visible.filter(item => !item.settings.visual);
   const visuals = visible.filter(item => item.settings.visual);
   const grid = <>
-    {structures.length ? <section className={own.templateGroup} aria-label="制作结构与组合">{visuals.length ? <h2>制作结构与组合</h2> : null}<div className={own.templateList}>{templateRows(structures)}</div></section> : null}
+    {structures.length ? <section className={own.templateGroup} aria-label="制作结构与组合">{visuals.length ? <h2>制作结构与组合</h2> : null}<div className={own.templateList} data-gallery={!inResourcePane || undefined}>{templateRows(structures)}</div></section> : null}
     {visuals.length ? <section className={own.templateGroup} aria-label="动画组件">{structures.length ? <h2>动画组件</h2> : null}<div className={own.templateList} data-gallery={!inResourcePane || undefined}>{templateRows(visuals)}</div></section> : null}
   </>;
 
@@ -224,6 +243,7 @@ export function TemplateLibraryWorkspace({ offline, templates, catalog = [] }: {
     inspectorOpenKey={inResourcePane && showDetail ? selectedKey ?? undefined : undefined}
     onResourceInspectorClose={inResourcePane ? closeDetail : undefined}>
     <div className={`${styles.page}${inResourcePane ? ` ${own.resourcePane}` : ""}`}>
+    {!inResourcePane ? <header className={own.pageHero}><div className={own.pageHeroTitle}>视频模板</div><p>复用画面比例、叙事节奏与动效包装，快速开启同类作品。</p></header> : null}
     {offline ? <section className={`${styles.capabilityBanner} ${own.offlineBanner}`}><span><WifiOff size={16} /></span><div><strong>暂时无法读取模板</strong><p>请检查本地服务后刷新；已保存的模板暂不可操作。</p></div><Link href="/health">检查运行情况</Link></section> : null}
     <div className={`${styles.viewBar} ${own.toolbar}`}><nav className={styles.tabs} aria-label="模板视图">{views.map(({ id, label, icon: Icon }) => <button type="button" key={id} aria-pressed={view === id} className={view === id ? styles.activeTab : undefined} onClick={() => { ++editorRevision.current;setEditing(null);setSaveNotice(null);setView(id); setResourceCategory("all"); setSelectedKey(null); setQuery(""); setDetailsOpen(false); }}><Icon size={15} />{label}</button>)}</nav>
       <label data-input-group className={own.search}><Search size={15} /><input type="search" aria-label="搜索模板名称" placeholder="搜索模板名称…" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
@@ -256,7 +276,6 @@ function TemplateStructurePreview({ template, contentTemplate }: { template: Vid
     <p>{settings.style_instruction || "按本次主题重新撰写。"}</p>
     {sections.length ? <><small>示例文案 · 展示结构，不是成片</small><ol>{sections.map((section, index) => <li key={`${index}:${section}`}><strong>{section}</strong><p>{structureExamples[template.id]?.[index] ?? `围绕「本次主题」填写${section}的内容，并核对事实出处。`}</p></li>)}</ol></> : <p>此版本未保存固定段落结构，创作时按新主题生成。</p>}
     {contentTemplate ? <section aria-label="必要输入"><h4>需要准备</h4><ul>{contentTemplate.material_requirements.map(requirement => <li key={requirement}>{requirement}</li>)}</ul></section> : null}
-    <p>需要准备本次主题、可用资料与素材；声音、人物和制作条件将在新任务中核对。</p>
   </section>;
 }
 
@@ -278,10 +297,8 @@ function TemplateVersionEditor({ template, ticket, open, onClose, onSaved }: {
   return <HomeCardDialog kind="config" title="编辑模板" open={open} onClose={onClose} footer={<><button type="button" onClick={onClose}>取消</button><button className={styles.primaryButton} type="submit" form={formId} disabled={pending || !name.trim() || name.trim().length > 80}>{pending ? "正在保存…" : "保存新版本"}</button></>}>
     <form id={formId} onSubmit={submit} className={own.editForm} aria-label="编辑模板字段">
       <label>模板名称<input aria-label="模板名称" required maxLength={80} disabled={pending} value={name} onChange={event=>setName(event.target.value)}/></label>
-      <label>新文案的风格要求<textarea aria-label="新文案的风格要求" maxLength={500} disabled={pending} value={style} onChange={event=>setStyle(event.target.value)}/></label>
-      <p>名称 1–80 字；风格要求最多 500 字，可留空。</p>
-      <p>从第{template.version}版保存新版本，保留这一版的其他设置和来源。风格要求供新文案参考；使用时仍需核对本次资料与制作条件。</p>
-      {error ? <p role="alert">{error} 名称和风格草稿已保留。</p> : null}
+      <label>新文案的风格要求<textarea aria-label="新文案的风格要求" maxLength={500} disabled={pending} placeholder="选填，例如：节奏紧凑、先讲结论" value={style} onChange={event=>setStyle(event.target.value)}/></label>
+      {error ? <p role="alert">{error}</p> : null}
     </form>
   </HomeCardDialog>;
 }

@@ -7,15 +7,14 @@
   min-height: 0;
   overflow: hidden;
   box-sizing: border-box;
-  border: 1px solid var(--border-2);
-  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--border-2) 72%, transparent);
+  border-radius: 12px;
   background: var(--surface-1);
   color: var(--text-1);
-  box-shadow: var(--shadow-float);
+  box-shadow: var(--shadow-modal, var(--shadow-float));
   font: 400 var(--font-size-body)/var(--line-body) var(--font-ui);
 }
 .card[hidden] { display: none; }
-.card:focus-within { border-color:var(--focus); }
 .card > header {
   display: flex;
   flex: 0 0 48px;
@@ -23,8 +22,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 0 16px;
+  padding: 0 14px 0 20px;
   border-bottom: 1px solid var(--rule);
+  background: var(--surface-1);
 }
 .card h2 {
   display: -webkit-box;
@@ -32,72 +32,198 @@
   margin: 0;
   overflow: hidden;
   font-size: 14px;
-  line-height: 21px;
+  line-height: 20px;
   font-weight: 600;
+  letter-spacing: -0.01em;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
 .card > header button {
   display: grid;
-  flex: 0 0 32px;
+  flex: 0 0 28px;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 6px;
   background: transparent;
-  color: var(--text-2);
+  color: var(--text-3);
   cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
 }
-.card > header button:hover { background: var(--surface-3); }
+.card > header button:hover { background: var(--surface-3); color: var(--text-1); }
 .body {
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  padding: 20px 24px;
+  padding: 18px 20px 20px;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
   scrollbar-width: thin;
 }
-.body :is(h1,h2,h3) { margin-block: 0 10px; font-size:14px; line-height:22px; font-weight: 500; }
-.card > footer {
-  display: flex;
-  flex: 0 0 auto;
-  min-height:64px;
-  flex-wrap:wrap;
+.body :is(h1,h2,h3) { margin-block: 0 8px; font-size: 13px; line-height: 20px; font-weight: 600; color: var(--text-1); }
+.body section + section { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--rule); }
+.body p { margin: 0 0 8px; color: var(--text-2); font-size: 13px; line-height: 1.55; }
+.body p:last-child { margin-bottom: 0; }
+.body a:not([class]) {
+  display: inline-flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 12px 20px;
-  border-top: 1px solid var(--rule);
-}
-:where(.card > footer) button {
-  min-height: 32px;
-  padding: 4px 10px;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 11px;
   border: 1px solid var(--border-1);
-  border-radius: 8px;
+  border-radius: 7px;
+  background: var(--surface-1);
+  color: var(--text-1);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.body a:not([class]):hover {
+  background: var(--surface-2);
+  border-color: var(--border-2);
+  color: var(--accent);
+  text-decoration: none;
+}
+.body button:not([data-slot]):not([class]) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--control-radius);
   background: var(--surface-1);
   color: var(--text-1);
   font: inherit;
+  font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
 }
+.body button:not([data-slot]):not([class]):hover:not(:disabled) {
+  background: var(--surface-2);
+  border-color: var(--selection-line);
+}
+.body button:not([data-slot]):not([class]):disabled { opacity: 0.48; cursor: default; }
+.body [role="alert"]:not([class]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--danger) 28%, var(--border-1));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--danger) 6%, var(--surface-1));
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.body details {
+  margin-top: 12px;
+  border-top: 1px solid var(--rule);
+  padding-top: 8px;
+}
+.body details > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  list-style: none;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  border-radius: 5px;
+  padding: 2px 4px;
+  margin-inline: -4px;
+  transition: background 120ms ease, color 120ms ease;
+}
+.body details > summary::-webkit-details-marker { display: none; }
+.body details > summary::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  flex: none;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 140ms ease;
+  margin-right: 2px;
+  opacity: 0.7;
+}
+.body details[open] > summary::before { transform: rotate(45deg); }
+.body details > summary:hover { background: var(--surface-2); color: var(--text-1); }
+.body details > :not(summary) { margin-top: 8px; }
+.body ol:not([class]), .body ul:not([class]) {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+.body ol:not([class]) > li, .body ul:not([class]) > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--rule);
+  border-radius: 7px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.card > footer {
+  display: flex;
+  flex: 0 0 auto;
+  min-height: 54px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 20px;
+  border-top: 1px solid var(--rule);
+  background: var(--surface-2);
+}
+.card > footer button:not([class]) {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--control-radius);
+  background: var(--surface-1);
+  color: var(--text-1);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.card > footer button:not([class]):hover:not(:disabled) { background: var(--surface-3); }
 /* Geometry belongs to the selected primitive, never to workspace DOM measurements. */
-.modalShade { position: fixed; z-index: 110; inset: 0; background: rgb(23 23 33 / 22%); }
-.modal { position: fixed; z-index: 111; top: calc(50% + 22px); left: 50%; transform: translate(-50%, -50%); width: min(36rem, calc(100vw - 32px)); max-height: calc(100dvh - 88px); }
-.sheet { position: fixed; z-index: 105; inset: 56px 16px 16px auto; width: min(36rem, calc(100vw - 32px)); max-height: calc(100dvh - 72px); }
+.modalShade { position: fixed; z-index: 110; inset: 0; background: rgb(15 17 26 / 34%); }
+.modal { position: fixed; z-index: 111; top: calc(50% + 16px); left: 50%; transform: translate(-50%, -50%); width: min(32rem, calc(100vw - 32px)); max-height: calc(100dvh - 80px); }
+.sheet { position: fixed; z-index: 105; inset: 48px 12px 12px auto; width: min(27.5rem, calc(100vw - 32px)); max-height: calc(100dvh - 60px); }
 .positioner { z-index: 120; }
-.selection { width: min(20rem, var(--available-width)); max-height: min(28rem, var(--available-height)); }
+.selection { width: min(20rem, var(--available-width)); max-height: min(28rem, var(--available-height)); box-shadow: var(--shadow-float); }
 .card[data-closed], .modalShade[data-closed], .positioner[data-closed] { display: none; }
-.selection > header { flex-basis: 40px; padding: 0 12px; }
-.selection > header h2 { font-size: 12px; color: var(--text-2); }
-.selection > .body { padding: 6px 8px; }
+.selection > header { flex-basis: 38px; padding: 0 10px 0 12px; }
+.selection > header h2 { font-size: 12px; font-weight: 500; color: var(--text-2); }
+.selection > .body { padding: 6px; }
 .selection .body { font-size: 12px; line-height: 18px; }
-.option { display: block; width: 100%; min-height: 32px; text-align: left; border: 0; border-radius: 6px; padding: 6px 8px; background: transparent; color: var(--text-1); font: inherit; cursor: pointer; }
-.option:hover,.option[aria-selected="true"] { background: var(--surface-3); box-shadow: inset 0 0 0 1px var(--selection-line); }
-.select { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 32px; border: 1px solid var(--border-1); border-radius: 8px; padding: 4px 8px; background: var(--surface-1); color: var(--text-1); font: inherit; cursor: pointer; }
+.option { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 32px; text-align: left; border: 0; border-radius: 6px; padding: 6px 10px; background: transparent; color: var(--text-1); font: inherit; cursor: pointer; transition: background 120ms ease; }
+.option:hover { background: var(--surface-2); }
+.option[aria-selected="true"] { background: var(--selection-bg); font-weight: 500; }
+.select { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 32px; border: 1px solid var(--border-2); border-radius: var(--control-radius); padding: 4px 10px; background: var(--surface-1); color: var(--text-1); font: inherit; cursor: pointer; transition: border-color 120ms ease, background 120ms ease; }
+.select:hover:not(:disabled) { background: var(--surface-2); }
 .select span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .disclosure { padding: 0; border: 0; background: transparent; color: var(--text-2); font: inherit; font-size: 12px; cursor: pointer; }
 .selection p { margin: 0; white-space: normal; overflow-wrap: anywhere; }
-.card > header svg { flex: 0 0 16px; stroke-width: 1.7; }
-@media (prefers-reduced-motion: reduce) { .card { transition: none; } }
+.card > header svg { flex: 0 0 15px; stroke-width: 1.75; }
+@media (prefers-reduced-motion: reduce) { .card, .card *, .body details > summary::before { transition: none; } }

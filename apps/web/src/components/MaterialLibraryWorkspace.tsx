@@ -23,7 +23,7 @@ import { useMaterialIntake } from "./material-library/useMaterialIntake";
 import { useMaterialUsageRecords } from "./material-library/useMaterialUsageRecords";
 import { useMaterialBusinessObjects } from "./material-library/useMaterialBusinessObjects";
 import { AppSelect, AppSelectOption } from "@/components/AppSelect";
-import { AlertCircle, Check, Grid2X2, Plus, Info, List, LoaderCircle, RefreshCw, Search, Sparkles, X } from "lucide-react";
+import { AlertCircle, Check, Grid2X2, Plus, Info, List, LoaderCircle, RefreshCw, Search, X } from "lucide-react";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -884,7 +884,7 @@ export function MaterialLibraryWorkspace({
       </dl>
       {selected.usage_role_reason ? (
         <div className="library-ai-reason">
-          <Sparkles size={14} />
+          <Info size={14} />
           <p>{selected.usage_role_reason}</p>
         </div>
       ) : null}

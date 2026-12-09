@@ -45,6 +45,7 @@ for (const token of [
   "--text-2",
   "--border-1",
   "--accent",
+  "--accent-muted",
   "--focus",
   "--sidebar-width",
   "--inspector-width",
@@ -199,6 +200,13 @@ if (!routeIcon.includes("LucideIcon") || routeIcon.includes("pixel-sprite")) {
 }
 if (!mascot.includes("modern-mascot") || mascot.includes("pixel-mascot-head")) {
   failures.push("compatibility mascot must not render pixel artwork");
+}
+
+if (overrides.includes('font-family: "PingFang SC"')) {
+  failures.push("modern-overrides.css must use var(--font-ui) so Windows font fallback is preserved");
+}
+if (!/:root\[data-palette="warm-orange"\][^}]*--send-action:/.test(globals)) {
+  failures.push("warm-orange palette must override --send-action");
 }
 
 if (failures.length) {
