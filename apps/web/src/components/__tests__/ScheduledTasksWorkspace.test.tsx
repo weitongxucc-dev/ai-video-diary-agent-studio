@@ -59,7 +59,7 @@ it("opens the saved topic and its source without confirming the plan", async () 
     goal:"核对资料", knowledge_references:[], source_references:[], approved_asset_count:0,
     blockers:[], confirmable:true, preflight_fingerprint:"f".repeat(64),
     topic_review:{
-      topics:[{title:"演示的三个步骤",angle:"从状态灯讲起",audience:"新成员",outline:["先读状态"],evidence_reference_ids:["knowledge:fixture:v1"]}],
+      topics:[{id:"topic-scheduled",title:"演示的三个步骤",angle:"从状态灯讲起",audience:"新成员",outline:["先读状态"],evidence_reference_ids:["knowledge:fixture:v1"]}],
       references:[{reference_id:"knowledge:fixture:v1",title:"授权手册",version_or_identity:"v1",kind:"knowledge"}],
     },
   } as never);

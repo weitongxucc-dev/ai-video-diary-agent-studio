@@ -9,7 +9,7 @@ export type Automation = AutomationInput & { id:string;workspace_id:string;membe
 export type AutomationRun = { id:string;automation_id:string;automation_revision:number;due_at:string;due_key:string;definition:Automation;input_snapshot:Record<string,unknown>|null;state:string;stage:string;reason_code:string|null;reason:string|null;repair_action:string|null;plan_id:string|null;task_id:string|null;job_id:string|null;confirmation:Record<string,unknown>;execution:{job_ids?:string[];device_request_ids?:string[];output_refs?:string[]};revision:number;updated_at:string;review_available?:boolean;review_attempted?:boolean };
 export type AutomationPlanPreview = CreationPlanPreview & {
   topic_review?: {
-    topics: { title:string; angle:string; audience:string; outline:string[]; evidence_reference_ids:string[] }[];
+    topics: { id:string; title:string; angle:string; audience:string; outline:string[]; evidence_reference_ids:string[] }[];
     references: { reference_id:string; title:string; version_or_identity:string; kind:"knowledge"|"source" }[];
   };
 };

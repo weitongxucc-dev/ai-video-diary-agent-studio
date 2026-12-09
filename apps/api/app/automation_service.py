@@ -209,7 +209,7 @@ class AutomationService:
             raise KeyError(run_id)
         return self.run(row)
 
-    def bind_confirmed_plan(self, production, actor, run_id, run, fingerprint, plan, task, now):
+    def bind_confirmed_plan(self, production, actor, run_id, run, fingerprint, plan, task, now, *, bind_review=None):
         """Bind the prepared Plan/Task and this occurrence on one connection."""
         # Preserve this command's original default connection; other service
         # operations retain their existing connect() timeout.
@@ -231,8 +231,13 @@ class AutomationService:
                     raise ValueError("安排已暂停或窗口已关闭，未创建任务")
                 self.require_actor(actor)
                 production.plan_records.insert_confirmed_creation_plan(conn,plan,task)
+                execution = dict(bound["execution"])
+                if bind_review is not None:
+                    execution["topic_generation_run_id"] = bind_review(conn)
+                    del execution["topic_attempt"]
+                    del execution["topic_review"]
                 confirmation = {"plan":{"fingerprint":fingerprint,"confirmed_at":now.isoformat(),"member_id":actor.member_id}}
-                conn.execute("UPDATE automation_runs SET plan_id=?,task_id=?,confirmation_json=?,state='waiting_review',stage='topic',reason_code='topic_confirmation_required',reason='方案已确认，选题等待逐次确认',repair_action='打开创作任务继续',revision=revision+1,updated_at=? WHERE id=?",(plan.id,task.id,dump(confirmation),now.isoformat(),run_id))
+                conn.execute("UPDATE automation_runs SET plan_id=?,task_id=?,confirmation_json=?,execution_json=?,state='waiting_review',stage='topic',reason_code='topic_confirmation_required',reason='方案已确认，选题等待逐次确认',repair_action='打开创作任务继续',revision=revision+1,updated_at=? WHERE id=?",(plan.id,task.id,dump(confirmation),dump(execution),now.isoformat(),run_id))
 
     def write_run_state(self, run_id, *, state, stage, reason_code=None, reason=None, repair_action=None, snapshot=None,
                         job_id=None, confirmation=None, execution=None, expected_revision=None, require_unpaused=False):

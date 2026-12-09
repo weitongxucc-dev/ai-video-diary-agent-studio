@@ -1,9 +1,11 @@
 """Native due-driver pause/resume; automation business is a controlled tick."""
 import threading
+from types import SimpleNamespace
 
 import pytest
 
-from app.automation_runtime import AutomationRuntime
+from app.automation_runtime import AutomationRuntime, automatic_topic_generator
+from app.automation_service import AutomationBlocked
 from app.production import ProductionRepository
 from app.source_repository import SourceRepository
 
@@ -65,3 +67,10 @@ def test_quiescent_tick_resume_reuses_loop_and_terminal_stop_is_distinct(tmp_pat
     assert not owner.thread.is_alive()
     with pytest.raises(RuntimeError, match="已终止"):
         owner.resume()
+
+
+def test_automatic_topic_generation_rejects_nonlocal_model_even_if_route_claims_local():
+    settings = SimpleNamespace(effective_llm_base_url="https://example.com/v1",
+        llm_allows_anonymous_local=True, llm_configured=True)
+    with pytest.raises(AutomationBlocked, match="本机免密"):
+        automatic_topic_generator(settings, {"execution_location": "local"})

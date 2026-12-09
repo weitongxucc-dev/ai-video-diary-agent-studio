@@ -103,11 +103,43 @@ def test_due_once_saves_model_topics_for_review_without_creating_work(automation
         for table in ("creation_plans", "creation_tasks", "job_runs", "topic_generation_runs"):
             assert connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
 
-    main.source_repository.set_knowledge_item_use_state(actor.workspace_id, "knowledge-local", "not_for_automation")
+    knowledge = main.source_repository.get_knowledge_item(actor.workspace_id, "knowledge-local")
+    main.source_repository.set_knowledge_item_use_state(actor.workspace_id, knowledge.id, "not_for_automation")
     unavailable = client.post(f"{route}/preview")
     assert unavailable.status_code == 409
     assert "用已授权资料制作演示" not in unavailable.text
     assert "用已授权资料制作演示" not in client.get(f"/api/automations/{definition['id']}/runs").text
+    assert len(calls) == 1
+
+    main.source_repository.set_knowledge_item_use_state(actor.workspace_id, knowledge.id, knowledge.use_state)
+    original_bind = production.topic_records.bind_scheduled_review
+
+    def interrupt_transaction(*args):
+        original_bind(*args)
+        raise ValueError("中断原子保存")
+
+    fingerprint = {"preflight_fingerprint": preview["preflight_fingerprint"]}
+    monkeypatch.setattr(production.topic_records, "bind_scheduled_review", interrupt_transaction)
+    assert client.post(f"{route}/confirm", json=fingerprint).status_code == 409
+    with production._connect() as connection:
+        for table in ("creation_plans", "creation_tasks", "topic_generation_runs", "topic_candidates"):
+            assert connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+    assert client.post(f"{route}/preview").json() == preview
+
+    monkeypatch.setattr(production.topic_records, "bind_scheduled_review", original_bind)
+    accepted = client.post(f"{route}/confirm", json=fingerprint)
+    assert accepted.status_code == 200, accepted.text
+    task_id = accepted.json()["creation_task"]["id"]
+    candidates = production.topic_records.list_topic_candidates(actor.workspace_id, task_id)
+    assert [candidate.id for candidate in candidates] == [preview["topic_review"]["topics"][0]["id"]]
+    assert candidates[0].selection_status == "unselected"
+    refs = production.topic_records.list_topic_evidence_references(actor.workspace_id, task_id)
+    assert [(item.reference_id, item.version_or_identity) for item in refs] == [(knowledge.id, knowledge.version)]
+    reviewed = client.get(f"/api/automations/{definition['id']}/runs").json()["items"][0]
+    assert reviewed["task_id"] == task_id and not reviewed["review_available"]
+    assert reviewed["execution"]["topic_generation_run_id"] == candidates[0].run_id
+    assert client.post(f"{route}/confirm", json=fingerprint).json()["creation_task"]["id"] == task_id
+    assert production.job_records.list_job_runs(actor.workspace_id, task_id) == []
     assert len(calls) == 1
 
 

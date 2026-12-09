@@ -7,19 +7,37 @@ import logging
 import threading
 import sqlite3
 from dataclasses import asdict, replace
+from datetime import datetime
+from urllib.parse import urlsplit
+
+import httpx
 
 from app.automation_service import AutomationBlocked, AutomationService, AutomationTrigger, dump, utc_now
 from app.creation.plan_preflight_use_case import CreationPlanPreflightInput, CreationPlanPreflightRejected
 from app.creation.source_errors import SourcePreflightError
 from app.creation.source_inputs_use_case import CreationSourceInputs
+from app.creation.topic_contracts import TopicCandidate, TopicEvidenceReference, TopicGenerationRun
 from app.creation_execution import CreationJobOwnerVerifier
 from app.platform_publish.queue import PlatformPublishOwnerVerifier
 from app.creation.contracts import CreationTask
 from app.schemas import CreationPlanPreviewRequest
-from app.topics import CreationTaskTopicGenerationError, CreationTaskTopicInput
+from app.topics import CreationTaskTopicGenerationError, CreationTaskTopicInput, OpenAICompatibleCreationTaskTopicGenerator
 from fastapi import HTTPException
 
 log = logging.getLogger(__name__)
+
+
+def automatic_topic_generator(settings, route):
+    endpoint = urlsplit(settings.effective_llm_base_url)
+    if (endpoint.hostname not in {"localhost", "127.0.0.1", "::1"} or endpoint.username is not None
+            or not settings.llm_allows_anonymous_local or not settings.llm_configured):
+        raise AutomationBlocked("local_model_required", "定时选题需要当前工作区的本机免密文字模型",
+            "在设置中连接本机 LM Studio 或 Ollama，再重试本次运行")
+    model = OpenAICompatibleCreationTaskTopicGenerator(
+        base_url=settings.effective_llm_base_url, model=settings.effective_llm_model,
+        transport=httpx.HTTPTransport(),
+    )
+    return route, model.generate
 
 
 def automation_job_gate(request, conn):
@@ -151,8 +169,11 @@ class AutomationRuntime:
                     "检查本机模型后设置下一次安排") from exc
             raise AutomationBlocked(exc.code, f"{exc.reason} {exc.impact}", "检查本机模型后设置下一次安排") from exc
         self.require_review_inputs(actor, run)
+        suffix = run["id"].removeprefix("automation_run_")
         return {"preview": preview, "route": route, "input_refs": input_refs, "evidence": evidence,
-                "topics": [asdict(topic) for topic in topics]}
+                "finished_at": utc_now().isoformat(),
+                "topics": [{"id": f"topic_{suffix}_{index}", **asdict(topic)}
+                           for index, topic in enumerate(topics, 1)]}
 
     def require_review_inputs(self, actor, run):
         self.service.require_actor(actor)
@@ -282,8 +303,39 @@ class AutomationRuntime:
         task = CreationTask(id="task_"+hashlib.sha256(run_id.encode()).hexdigest()[:24],workspace_id=actor.workspace_id,
             plan_id=plan.id,name=plan.name,scenario=plan.goal,created_at=now,updated_at=now)
         plan,task = self.production.plan_confirmation.prepare_confirmed_creation_plan(plan,task,verified_owner_user_id=self.reader(actor),local_diagnostic=False)
-        self.service.bind_confirmed_plan(self.production,actor,run_id,run,fingerprint,plan,task,now)
+        self.service.bind_confirmed_plan(self.production,actor,run_id,run,fingerprint,plan,task,now,
+            bind_review=(lambda conn: self.bind_review(conn, actor, run, task, review)) if review else None)
         return self.bound_result(actor,self.service.get_run(actor,run_id))
+
+    def bind_review(self, conn, actor, run, task, review):
+        # The Plan/Task write holds the database write lock. Re-check the
+        # authorized source snapshot so revocation cannot race candidate import.
+        self.require_review_inputs(actor, run)
+        started_at = datetime.fromisoformat(run["execution"]["topic_attempt"]["started_at"])
+        finished_at = datetime.fromisoformat(review["finished_at"])
+        generation = TopicGenerationRun(
+            id=f"topic_run_{run['id'].removeprefix('automation_run_')}", workspace_id=actor.workspace_id,
+            task_id=task.id, plan_id=task.plan_id, status="succeeded",
+            route_snapshot={**review["route"], "automation_run_id": run["id"]},
+            prompt_schema_version="creation-task-topic/v1", input_references=review["input_refs"],
+            started_at=started_at, finished_at=finished_at,
+        )
+        candidates, evidence_refs = [], []
+        for topic in review["topics"]:
+            candidate = TopicCandidate(id=topic["id"], workspace_id=actor.workspace_id, task_id=task.id,
+                run_id=generation.id, title=topic["title"], angle=topic["angle"], audience=topic["audience"],
+                outline=topic["outline"], score=round(topic["score"]), created_at=finished_at)
+            candidates.append(candidate)
+            for index, ref_id in enumerate(topic["evidence_reference_ids"], 1):
+                ref = review["evidence"][ref_id]
+                evidence_refs.append(TopicEvidenceReference(
+                    id=f"topic_evidence_{candidate.id}_{index}", workspace_id=actor.workspace_id,
+                    task_id=task.id, candidate_id=candidate.id, kind=ref["kind"],
+                    reference_id=ref["reference_id"], version_or_identity=ref["version_or_identity"],
+                    title=ref["title"], authorization_or_license=ref["authorization_or_license"],
+                    source_url=ref["source_url"], created_at=finished_at))
+        self.production.topic_records.bind_scheduled_review(conn, task, generation, candidates, evidence_refs)
+        return generation.id
 
     def bound_result(self, actor, run):
         return self.plan_response(self.production.plan_records.get_creation_plan(actor.workspace_id,run["plan_id"]),self.production.task_records.get_creation_task(actor.workspace_id,run["task_id"]))
@@ -306,7 +358,7 @@ class AutomationRuntime:
         jobs = self.production.job_records.list_job_runs(actor.workspace_id,task.id)
         with self.production._connect() as conn:
             requests = [row[0] for row in conn.execute("SELECT id FROM device_work_requests WHERE workspace_id=? AND owner_type='creation_job' AND owner_id IN (SELECT id FROM job_runs WHERE workspace_id=? AND task_id=?)",(actor.workspace_id,actor.workspace_id,task.id))]
-        projection.update(confirmation=confirmation,execution={"job_ids":[job.id for job in jobs],"device_request_ids":requests,"output_refs":[ref for job in jobs for ref in job.output_refs]})
+        projection.update(confirmation=confirmation,execution={**run["execution"], "job_ids":[job.id for job in jobs],"device_request_ids":requests,"output_refs":[ref for job in jobs for ref in job.output_refs]})
         return projection
 
     def project_state(self, actor, run):
@@ -349,7 +401,7 @@ class AutomationRuntime:
             self.service.require_open(run)
         except AutomationBlocked as exc:
             return dict(state="blocked",stage=stage,reason_code=exc.code,reason=exc.reason,repair_action=exc.repair)
-        if stage in {"topic","script"}:
+        if stage == "script" or (stage == "topic" and task.stage_status != "waiting_for_user"):
             try:
                 self.check_capabilities(actor)
             except AutomationBlocked as exc:

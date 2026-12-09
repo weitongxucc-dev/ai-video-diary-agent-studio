@@ -202,7 +202,7 @@ function TopicReview({ review }: { review: NonNullable<AutomationPlanPreview["to
   return <>
     <h3>待审核选题</h3>
     <ol>
-      {review.topics.map((topic, index) => <li key={index}>
+      {review.topics.map(topic => <li key={topic.id}>
         <h4>{topic.title}</h4>
         <p>{topic.angle}</p>
         <p>面向 {topic.audience}</p>
