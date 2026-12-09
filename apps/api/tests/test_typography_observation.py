@@ -22,7 +22,7 @@ def test_composed_text_objects_use_the_actual_render_style_and_sample_window():
     cn = SimpleNamespace(id="zh", language="zh-CN", source_language=None, status="valid",
         style={"font_family": latin}, cues=[SubtitleCue("cue-zh", None, "QA 中文", .5, 1.5)])
     en = SimpleNamespace(id="en", language="en-US", source_language="zh-CN", status="valid",
-        style={"font_family": cjk}, cues=[SubtitleCue("cue-en", "cue-zh", "QA English", .6, 1.5)])
+        style={"font_family": cjk}, cues=[SubtitleCue("cue-en", "cue-zh", "QA English", .5, 1.5)])
     hidden = SimpleNamespace(id="hidden", language="en-US", source_language=None, status="valid",
         style={"font_family": cjk, "enabled": False}, cues=[SubtitleCue("cue-hidden", None, "不显示", 0, 1)])
     tracks = [cn, en, hidden]
@@ -37,8 +37,9 @@ def test_composed_text_objects_use_the_actual_render_style_and_sample_window():
         "montage": montage, "output_refs": [output],
         "render_input_subtitle_tracks": frozen, "render_input_subtitles_visible": True,
     })
-    samples = [{"timestamp_seconds": time, "object_refs": ["clip:one"], "sha256": "actual-frame"}
-               for time in (.49, 1, 1.5)]
+    samples = [{"timestamp_seconds": requested, "frame_timestamp_seconds": decoded,
+                "object_refs": ["clip:one"], "sha256": "actual-frame"}
+               for requested, decoded in ((.4, .4), (.49, .5), (1.49, 1.5), (1, None))]
     result = attach_final_typography(repo, version, output, montage, samples)
     assert result["subtitle_binding"] == "bound"
     assert samples[0]["text_objects"] == samples[2]["text_objects"] == []
@@ -50,9 +51,10 @@ def test_composed_text_objects_use_the_actual_render_style_and_sample_window():
         assert objects[name]["coverage"]["status"] == "missing_glyphs"
         assert [item["codepoint"] for item in objects[name]["coverage"]["missing"]] == ["U+4E2D", "U+6587"]
     assert objects["overlay:title"]["time_range_seconds"] == [.5, 1.5]
+    assert samples[3]["text_binding"] == "frame_timestamp_unavailable"
     assert samples[1]["sha256"] == "actual-frame"
     assert attach_final_typography(repo, version, "another.mp4", montage, samples)["timeline_text_status"] == "unavailable"
-    preview_samples = [{"timestamp_seconds": 1, "object_refs": []}]
+    preview_samples = [{"timestamp_seconds": 1, "frame_timestamp_seconds": 1, "object_refs": []}]
     attach_preview_typography({"plan": {**montage, "graphic_overlays": [{**overlay, "font_family": cjk}]},
                                "subtitle_tracks": []}, preview_samples)
     item, = preview_samples[0]["text_objects"]

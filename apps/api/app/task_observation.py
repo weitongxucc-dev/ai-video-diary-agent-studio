@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
+from fractions import Fraction
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -22,17 +24,27 @@ MAX_SAMPLE_EDGE = 1280
 MAX_OBSERVATION_BYTES = 64 * 1024
 
 
-def _sample(path: Path, timestamp: float, index: int) -> dict:
+def _sample(path: Path, timestamp: float, frame_timestamp: float | None, index: int) -> dict:
     with Image.open(path) as image:
         image.load()
         rgb = image.convert("RGB")
         stats = ImageStat.Stat(rgb)
         return {"id": f"frame-{index}", "timestamp_seconds": timestamp,
+                "frame_timestamp_seconds": frame_timestamp,
                 "width": image.width, "height": image.height,
                 "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                 "pixel_mean_rgb": [round(value, 3) for value in stats.mean],
                 "pixel_extrema_rgb": [list(value) for value in stats.extrema],
                 "object_refs": [], "ocr_status": "unavailable", "ocr_text": []}
+
+
+def _decoded_frame_timestamp(stderr: bytes) -> float | None:
+    """Use the first filtered frame PTS, with FFmpeg's stream clock origin normalized."""
+    time_base = re.search(rb"\[Parsed_showinfo[^\r\n]*\] config in time_base: (\d+)/(\d+)", stderr)
+    frame = re.search(rb"\[Parsed_showinfo[^\r\n]*\]\s+n:\s*0\s+pts:\s*(\d+)", stderr)
+    if time_base is None or frame is None or int(time_base[2]) == 0:
+        return None
+    return float(Fraction(int(frame[1]) * int(time_base[1]), int(time_base[2])))
 
 
 def observe_output(path: Path, *, sample_times: list[float], temporary_root: Path,
@@ -68,7 +80,7 @@ def observe_output(path: Path, *, sample_times: list[float], temporary_root: Pat
                 if encoded.tell() > max_output_bytes:
                     raise ValueError("PNG 有限采样超过本次设备许可输出上限")
                 frame_path.write_bytes(encoded.getvalue())
-            frames.append((frame_path, 0.0))
+            frames.append((frame_path, 0.0, 0.0))
         elif path.suffix.lower() == ".mp4":
             probe = run_command(["ffprobe", "-v", "error", "-show_entries",
                 "format=duration:stream=codec_type,codec_name,width,height,duration,duration_ts,time_base,avg_frame_rate",
@@ -95,16 +107,20 @@ def observe_output(path: Path, *, sample_times: list[float], temporary_root: Pat
                 raise ValueError("采样时间必须位于实际输出时长内")
             for index, timestamp in enumerate(times):
                 frame_path = root / f"frame-{index}.png"
-                run_command(["ffmpeg", "-v", "error", "-threads", "1", "-ss", str(timestamp),
+                decoded = run_command(["ffmpeg", "-v", "info", "-nostats", "-copyts", "-start_at_zero",
+                    "-threads", "1", "-ss", str(timestamp),
                     "-i", str(path), "-frames:v", "1", "-vf",
-                    f"scale=w='min({MAX_SAMPLE_EDGE},iw)':h='min({MAX_SAMPLE_EDGE},ih)':force_original_aspect_ratio=decrease",
-                    "-threads", "1", str(frame_path)], output_paths=[frame for frame, _ in frames] + [frame_path])
-                frames.append((frame_path, timestamp))
+                    f"scale=w='min({MAX_SAMPLE_EDGE},iw)':h='min({MAX_SAMPLE_EDGE},ih)':force_original_aspect_ratio=decrease,showinfo=checksum=0",
+                    "-threads", "1", str(frame_path)], output_paths=[frame for frame, _, _ in frames] + [frame_path])
+                if not frame_path.is_file():
+                    raise ValueError("实际输出在该时点之后没有可采样的视频帧")
+                frames.append((frame_path, timestamp, _decoded_frame_timestamp(decoded.stderr)))
         else:
             raise ValueError("本轮实际画面观察只支持登记 MP4 或 PNG")
-        if sum(frame.stat().st_size for frame, _ in frames) > max_output_bytes:
+        if sum(frame.stat().st_size for frame, _, _ in frames) > max_output_bytes:
             raise ValueError("有限采样帧超过本次设备许可输出上限")
-        samples = [_sample(frame, timestamp, index) for index, (frame, timestamp) in enumerate(frames)]
+        samples = [_sample(frame, timestamp, frame_timestamp, index)
+                   for index, (frame, timestamp, frame_timestamp) in enumerate(frames)]
         unavailable = [{"scope": "visual_semantics", "reason": "本地合成画面的语义理解尚无受许可执行能力；像素测量不代表看懂内容。"},
                        {"scope": "speech_and_listening", "reason": "本次只观察实际画面，没有转写或听感检查。"}]
         if ocr_worker is None:
@@ -113,11 +129,11 @@ def observe_output(path: Path, *, sample_times: list[float], temporary_root: Pat
         else:
             from app.visual_understanding import validate_ocr_frames
             requested = [{"id": sample["id"], "path": str(frame), "timestamp_seconds": timestamp}
-                         for sample, (frame, timestamp) in zip(samples, frames, strict=True)]
+                         for sample, (frame, timestamp, _) in zip(samples, frames, strict=True)]
             request_path, response_path = root / "ocr-request.json", root / "ocr-response.json"
             request_path.write_text(json.dumps({"frames": requested}), encoding="utf-8")
             run_command([str(ocr_worker), "--request", str(request_path), "--response", str(response_path)],
-                        output_paths=[frame for frame, _ in frames] + [response_path])
+                        output_paths=[frame for frame, _, _ in frames] + [response_path])
             if not response_path.is_file() or response_path.stat().st_size > MAX_OBSERVATION_BYTES:
                 raise ValueError("本地 OCR 响应缺失或超过有界大小")
             ocr_model_id, ocr_frames = validate_ocr_frames(json.loads(response_path.read_bytes()), requested)

@@ -57,7 +57,10 @@ def _attach_text(montage, overlays, tracks, samples):
             observe_group=lambda start, end, group, style: caption_groups.append((start, end, group, style)))
     cache = {}
     for sample in samples:
-        timestamp = sample["timestamp_seconds"]
+        timestamp = sample["frame_timestamp_seconds"]
+        if timestamp is None:
+            sample["text_binding"] = "frame_timestamp_unavailable"
+            continue
         objects = []
 
         def add_object(ref, interval, family, text, track_ref=None):

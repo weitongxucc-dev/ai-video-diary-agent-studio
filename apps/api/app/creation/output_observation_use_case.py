@@ -406,7 +406,9 @@ class OutputObservationUseCase:
                     trace=trace,
                 )
         for sample in measured['samples']:
-            timestamp = sample['timestamp_seconds']
+            timestamp = sample['frame_timestamp_seconds']
+            if timestamp is None:
+                continue
             if montage:
                 sample['object_refs'] = [f"clip:{clip['id']}" for clip in montage.get('clips', []) if clip['timeline_start_seconds'] <= timestamp < clip['timeline_end_seconds']]
                 sample['object_refs'].extend((f"overlay:{overlay['id']}" for overlay in montage.get('graphic_overlays', []) if overlay['start_seconds'] <= timestamp < overlay['end_seconds']))
