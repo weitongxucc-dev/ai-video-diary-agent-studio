@@ -188,10 +188,12 @@ class TaskTurnHTTPAdapter:
     def _read_inline_knowledge(self, request, settings, references):
         # A short note explicitly attached to this send can be read with the
         # rest of the task context. Longer or structured sources stay tool-read.
-        if len(references) != 1 or not settings.llm_allows_anonymous_local or settings.effective_llm_api_key:
+        if len(references) != 1:
             return None
         reference = references[0]
         if reference["kind"] != "knowledge" or reference.get("locator"):
+            return None
+        if not settings.llm_allows_anonymous_local or settings.effective_llm_api_key:
             return None
         try:
             facts = self._knowledge_snapshot(
