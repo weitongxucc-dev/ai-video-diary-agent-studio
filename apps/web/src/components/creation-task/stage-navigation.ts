@@ -1,3 +1,4 @@
+import { creationTaskShortStatus } from "@/lib/creation-task-status";
 import type { CreationTask, CreationTaskWorkspace as WorkspaceState } from "@/lib/types";
 export type WorkspaceView = CreationTask["stage"] | "subtitle_cover" | "prepare" | "person" | "publish";
 export const productStages = [
@@ -29,6 +30,10 @@ export function defaultWorkspaceView(workspace: WorkspaceState): WorkspaceView {
 
 export function hasSavedTimeline(workspace: WorkspaceState): boolean {
     return Boolean(workspace.montage && workspace.task.current_timeline_version_id);
+}
+
+export function hasCurrentReviewOutput({ task, montage }: WorkspaceState): boolean {
+    return Boolean(task.output_ready && montage?.status === "rendered" && montage.output_url);
 }
 
 export type ProductStageState = "done" | "skipped" | "current" | "upcoming";
@@ -135,13 +140,17 @@ export function productStageState(stageId: typeof productStages[number]["id"], w
             return { state: "upcoming", detail: "未开始" };
         return { state: "current", detail: workspace.cover_asset?.status === "valid" ? "待补字幕" : "待补封面" };
     }
-    if (!rendered && hasSavedTimeline(workspace))
+    if (hasCurrentReviewOutput(workspace)) {
+        if (!task.current_timeline_version_id)
+            return { state: "current", detail: "成片版本待核对" };
+        if (task.stage === "review")
+            return { state: task.stage_status === "completed" ? "done" : "current",
+                detail: creationTaskShortStatus(task.stage_status, task.stage) };
+        return { state: "current", detail: "可检查成片" };
+    }
+    if (hasSavedTimeline(workspace))
         return { state: "upcoming", detail: "可查看历史版本" };
-    if (!subtitleCoverComplete)
-        return { state: "upcoming", detail: "待上一步" };
-    if (task.stage === "review")
-        return { state: "current", detail: "当前" };
-    return rendered ? { state: "done", detail: "已完成" } : { state: "upcoming", detail: "未开始" };
+    return { state: "upcoming", detail: subtitleCoverComplete ? "未开始" : "待上一步" };
 }
 export function canAddFirstSubtitle({ task, plan, montage, subtitle_tracks }: WorkspaceState): boolean {
     return Boolean(task.current_timeline_version_id && plan.source_media?.preserve_audio

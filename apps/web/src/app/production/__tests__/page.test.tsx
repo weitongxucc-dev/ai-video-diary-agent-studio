@@ -83,8 +83,23 @@ describe("ProductionPage draft entry", () => {
     mocks.listCreationTasks.mockResolvedValue({ items: [], total_count: 0 });
     render(await ProductionPage({ searchParams: Promise.resolve({ new: "1", draft_id: draftId, draft_start: "1" }) }));
 
-    expect(screen.getByRole("region", { name: "新建视频工作区" })).toBeInTheDocument();
+    const start = screen.getByRole("region", { name: "新建视频工作区" });
+    const link = within(start).getByRole("link", { name: "手动填写制作要求" });
     expect(screen.queryByRole("form", { name: "制作方案" })).not.toBeInTheDocument();
+    const params = new URL(link.getAttribute("href")!, "http://local").searchParams;
+    expect(params.get("draft_id")).toBe(draftId);
+    expect(params.get("draft_start")).toBe("1");
+    expect(params.get("mode")).toBe("manual");
+  });
+
+  it("opens the existing production form when the fresh draft explicitly chooses manual entry", async () => {
+    mocks.getProductionFoundation.mockResolvedValue(foundation);
+    mocks.listCreationTasks.mockResolvedValue({ items: [], total_count: 0 });
+    render(await ProductionPage({ searchParams: Promise.resolve({ new: "1", draft_id: draftId, draft_start: "1", mode: "manual" }) }));
+
+    const form = screen.getByRole("form", { name: "制作方案" });
+    expect(form).toHaveAttribute("data-draft-id", draftId);
+    expect(form).toHaveAttribute("data-draft-start", "true");
   });
 });
 
