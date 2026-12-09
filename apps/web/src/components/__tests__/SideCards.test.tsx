@@ -1,9 +1,12 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useRef, useState } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CardSelect, HomeCardDialog } from "../HomeCardDialog";
 import { WorkspacePageContext } from "../workbench/context";
+import { HelpPanel } from "../HelpPanel";
+
+vi.mock("next/navigation", () => ({ usePathname: () => "/profiles" }));
 
 function Example({kind="modal"}:{kind?:"modal"|"detail"|"confirmation"}) {
   const [open,setOpen]=useState(false);
@@ -47,6 +50,20 @@ describe("standard overlay primitives",()=>{
     expect(screen.getByRole("dialog")).not.toHaveAttribute("aria-modal","true");
     await user.click(screen.getByRole("button",{name:"关闭卡片"}));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+  it("restores the focused control after opening help by keyboard and closing with Escape", async () => {
+    const user = userEvent.setup();
+    render(<><button>人物与声音</button><HelpPanel /></>);
+    const opener = screen.getByRole("button", { name: "人物与声音" });
+    opener.focus();
+
+    await user.keyboard("?");
+    const help = screen.getByRole("dialog", { name: "应用帮助" });
+    expect(help).toBeVisible();
+    expect(screen.getAllByRole("button", { name: "关闭卡片" })).toHaveLength(1);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(help).not.toBeVisible());
+    await waitFor(() => expect(opener).toHaveFocus());
   });
   it("requires the explicit AlertDialog decision and has only one cancel action",async()=>{
     const user=userEvent.setup();render(<Example kind="confirmation"/>);

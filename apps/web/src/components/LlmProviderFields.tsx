@@ -1,12 +1,13 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import formStyles from "./SettingsForm.module.css";
 import styles from "./LlmProviderFields.module.css";
 import { CardSelect, HomeCardDialog } from "./HomeCardDialog";
 import { LLM_PROVIDER_PRESETS, llmProviderPreset } from "@/lib/llm-providers";
 
 type LlmProviderFieldsProps = {
+  formId: string;
   provider: string;
   baseUrl: string;
   model: string;
@@ -16,6 +17,7 @@ type LlmProviderFieldsProps = {
 };
 
 export function LlmProviderFields({
+  formId,
   provider: initialProvider,
   baseUrl: initialBaseUrl,
   model: initialModel,
@@ -30,7 +32,8 @@ export function LlmProviderFields({
   const [baseUrl, setBaseUrl] = useState(initialBaseUrl);
   const [model, setModel] = useState(initialModel);
   const [keyDeleteArmed, setKeyDeleteArmed] = useState(false);
-  const keyDeleteSubmit = useRef<HTMLButtonElement>(null);
+  const keyInputId = useId();
+  const keyDeleteTrigger = useRef<HTMLButtonElement>(null);
   const preset = useMemo(
     () => llmProviderPreset(provider),
     [provider],
@@ -69,12 +72,10 @@ export function LlmProviderFields({
         </small>
       </label>
 
-      <label className="settings-field wide">
+      <div className="settings-field wide">
         <span>
-          连接密钥
-          <span
-            className={`settings-secret-badge ${keyStatusPending ? "" : keyConfigured ? "green" : "red"}`}
-          >
+          <label htmlFor={keyInputId}>连接密钥</label>
+          <span className={`settings-secret-badge ${keyStatusPending ? "" : keyConfigured ? "green" : "red"}`}>
             {keyStatusPending ? apiKeyObservation : keyConfigured ? "已配置" : preset.apiKeyOptional ? "可选" : "未配置"}
           </span>
         </span>
@@ -83,6 +84,7 @@ export function LlmProviderFields({
             aria-label="模型 API Key"
             autoComplete="off"
             disabled={keepingProvider}
+            id={keyInputId}
             maxLength={512}
             name="llm_api_key"
             placeholder={keyConfigured || keyStatusPending ? "留空保留当前密钥" : "粘贴服务商提供的密钥"}
@@ -90,25 +92,22 @@ export function LlmProviderFields({
           />
           {keyConfigured || keyStatusPending ? (
             <span className="settings-field-actions">
-              {keyDeleteArmed ? (
-                <>
-                  <button hidden ref={keyDeleteSubmit} name="llm_key_action" type="submit" value="delete" />
-                  <HomeCardDialog title="删除连接密钥" onClose={() => setKeyDeleteArmed(false)} footer={<><button data-card-cancel onClick={() => setKeyDeleteArmed(false)} type="button">取消</button><button onClick={() => keyDeleteSubmit.current?.click()} type="button">确认删除密钥</button></>}>
-                    <p>删除当前工作区在本机保存的连接密钥。之后需要重新填写，才能继续需要密钥的文字模型调用。</p>
-                  </HomeCardDialog>
-                </>
-              ) : (
-                <button className={styles.removeButton} onClick={() => setKeyDeleteArmed(true)} type="button">
-                  移除密钥
-                </button>
-              )}
+              <button className={styles.removeButton} onClick={() => setKeyDeleteArmed(true)} ref={keyDeleteTrigger} type="button">
+                移除密钥
+              </button>
+              {keyDeleteArmed ? <HomeCardDialog kind="confirmation" placement="right" title="删除连接密钥" anchor={keyDeleteTrigger}
+                onClose={() => setKeyDeleteArmed(false)}
+                footer={<>
+                  <button data-card-cancel onClick={() => setKeyDeleteArmed(false)} type="button">取消</button>
+                  <button form={formId} name="llm_key_action" type="submit" value="delete">确认删除密钥</button>
+                </>}>
+                <p>删除当前工作区在本机保存的连接密钥。之后需要重新填写，才能继续需要密钥的文字模型调用。</p>
+              </HomeCardDialog> : null}
             </span>
           ) : null}
         </div>
-        <small className="settings-field-helper">
-          仅保存在这台电脑，不会显示完整内容。
-        </small>
-      </label>
+        <small className="settings-field-helper">仅保存在这台电脑，不会显示完整内容。</small>
+      </div>
 
       <label className="settings-field wide">
         <span>模型</span>

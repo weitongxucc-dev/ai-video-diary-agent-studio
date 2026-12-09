@@ -545,6 +545,7 @@ export default async function SettingsPage({
           {activeCategory === "model" ? (
             <FormErrorBanner
               action={updateRuntimeSettingsAction}
+              formId="llm-settings-form"
               className={`settings-form settings-focused-form ${own.modelForm}`}
               emptyMessage="请检查模型连接配置"
             >
@@ -562,6 +563,7 @@ export default async function SettingsPage({
                   （"local" / "source-grounded-v1" / "local-extractive"），
                   那些不能当成用户的真实配置填回去。 */}
               <LlmProviderFields
+                formId="llm-settings-form"
                 providerUnresolved={providerUnresolved}
                 apiKeyConfigured={Boolean(
                   getSetting(settingItems, "LLM_API_KEY")?.configured,
