@@ -72,7 +72,22 @@ it("preserves selected material IDs while filtering a long scope list", async ()
   fireEvent.click(screen.getByRole("checkbox", {name:"素材 0"}));
   fireEvent.change(screen.getByRole("searchbox", {name:"搜索素材"}), {target:{value:"素材 11"}});
   expect(screen.queryByRole("checkbox", {name:"素材 0"})).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "去导入素材" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("checkbox", {name:"素材 11"}));
   fireEvent.click(screen.getByRole("button", {name:"保存安排"}));
   await waitFor(() => expect(api.createAutomation).toHaveBeenCalledWith(expect.objectContaining({source_scope:{connector_ids:[],knowledge_ids:[],material_asset_ids:["asset-0","asset-11"]}})));
+});
+
+it("links empty source categories to their existing add or import screens", async () => {
+  const options = await api.getAutomationOptions();
+  vi.mocked(api.getAutomationOptions).mockResolvedValue({ ...options, connectors: [], knowledge: [], materials: [] });
+
+  render(<ScheduledTasksWorkspace />);
+  fireEvent.click(await screen.findByRole("button", { name: "新建安排" }));
+  const form = within(screen.getByRole("dialog", { name: "新建定时任务" }));
+  expect(form.getByRole("link", { name: "去添加信息源" })).toHaveAttribute("href", "/sources");
+  expect(form.getByRole("link", { name: "去添加知识资料" })).toHaveAttribute("href", "/sources");
+  expect(form.getByRole("link", { name: "去导入素材" })).toHaveAttribute("href", "/library?mode=manage");
+  expect(form.queryByRole("checkbox", { name: "原片.mp4" })).not.toBeInTheDocument();
+  expect(api.createAutomation).not.toHaveBeenCalled();
 });
