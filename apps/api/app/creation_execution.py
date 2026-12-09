@@ -969,6 +969,15 @@ class CreationInputRejected(ValueError):
         super().__init__(rejection['reason'])
 
 
+def _unsettled_media_unit(repository, conn, job):
+    row = conn.execute("SELECT s.id FROM task_events s WHERE s.workspace_id=? AND s.job_id=? "
+        "AND s.event_type='task_execution_unit_started' AND NOT EXISTS (SELECT 1 FROM task_events e "
+        "WHERE e.workspace_id=s.workspace_id AND e.job_id=s.job_id AND e.event_type='task_execution_unit_settled' "
+        "AND json_extract(e.payload_json,'$.usage_id')=json_extract(s.payload_json,'$.usage_id')) LIMIT 1",
+        (job.workspace_id, job.id)).fetchone()
+    return repository.execution_records.get_task_event(job.workspace_id, row['id'], connection=conn) if row else None
+
+
 class CreationJobOwnerVerifier:
     """Validate a persisted JobRun before it can become a device work unit."""
 
@@ -1981,6 +1990,14 @@ class CreationJobOwnerVerifier:
         if verdict != "ready":
             return verdict
         try:
+            if (self.picture_fragments is not None and request.state in {'waiting', 'blocked'}
+                    and request.unit_key.startswith('render:picture-fragment:v1:')):
+                unresolved = _unsettled_media_unit(self.repository, conn, job)
+                if unresolved is not None and (
+                        (unresolved.payload.get('request_id'), unresolved.payload.get('permit_generation'),
+                            unresolved.payload.get('unit_key')) != (request.id, request.last_grant_generation, request.unit_key)
+                        or not self.picture_fragments.has_no_interrupted_output(job, original, unresolved, connection=conn)):
+                    return 'dependency'
             if job.kind == NARRATION_EDIT_KIND:
                 key, resources = self.narration_edit_facts(job, task, event, plan, connection=conn, request=request)
             elif job.kind == PERSON_EDIT_KIND:
@@ -3621,16 +3638,12 @@ class CreationJobUnitExecutor:
             if request is None or permit is None or permit['granted_at_utc'] is None:
                 raise PermissionError('音频组装缺少原设备许可')
             resources = json.loads(request['resources_json'])
-            unknown = conn.execute("SELECT s.id FROM task_events s WHERE s.workspace_id=? AND s.job_id=? "
-                "AND s.event_type='task_execution_unit_started' AND NOT EXISTS (SELECT 1 FROM task_events e "
-                "WHERE e.workspace_id=s.workspace_id AND e.job_id=s.job_id AND e.event_type='task_execution_unit_settled' "
-                "AND json_extract(e.payload_json,'$.usage_id')=json_extract(s.payload_json,'$.usage_id')) LIMIT 1",
-                (job.workspace_id, job.id)).fetchone()
-            if unknown is not None:
-                previous = self.repository.execution_records.get_task_event(job.workspace_id, unknown['id'], connection=conn)
+            previous = _unsettled_media_unit(self.repository, conn, job)
+            if previous is not None:
                 previous_generation = previous.payload.get('permit_generation')
                 if (not picture_leaf or not isinstance(previous_generation, int)
-                        or previous_generation >= grant.generation):
+                        or previous_generation >= grant.generation
+                        or (previous.payload.get('request_id'), previous.payload.get('unit_key')) != (grant.request_id, grant.unit_key)):
                     raise RecoveryBlocked('原组装单元消耗未知，须先核对原回执，不能新许可清账')
                 receipt_id = assembly.reconcile_interrupted_unit(job, actor, previous, connection=conn)
                 if receipt_id is None:
@@ -3669,8 +3682,14 @@ class CreationJobUnitExecutor:
         self.register_cancellation(grant.request_id, cancellation)
         context = CpuRenderGrantContext(scheduler, grant, started + resources['timeout_seconds'],
             resources['max_output_bytes'], resources['threads'], cancellation)
-        rendering = [False]
+        rendering = False
+
+        def begin_write():
+            nonlocal rendering
+            rendering = True
+
         def settle(conn, current):
+            picture_preflight_only = False
             if adoption:
                 generated = 0  # This unit reads immutable media and writes only original checkpoint metadata.
             else:
@@ -3680,9 +3699,11 @@ class CreationJobUnitExecutor:
                          f'event_{grant.request_id}_{grant.generation}_picture_output' if packet_copy else
                          f'event_{job.id}_audio_assembly_measured_{grant.generation}'), connection=conn)
                 except KeyError:
-                    if rendering[0]:
-                        raise RecoveryBlocked('音频组装真实输出计量未知，保留原预留与started')
-                    generated = 0  # No renderer was entered, so no output could be created.
+                    if rendering:
+                        reason = ('画面窗口真实输出计量未知' if picture_leaf else '音频组装真实输出计量未知')
+                        raise RecoveryBlocked(f'{reason}，保留原预留与started')
+                    generated = 0  # The live executor still knows it did not enter the output write path.
+                    picture_preflight_only = picture_leaf
                 else:
                     matches = ((measured.payload['request_id'], measured.payload['permit_generation']) ==
                         (current.request_id, current.generation)) if packet_copy or delivery or picture_leaf else measured.payload['usage_id'] == f'{current.request_id}:{current.generation}'
@@ -3695,7 +3716,9 @@ class CreationJobUnitExecutor:
                 'task_execution_unit_settled', {'usage_id': f'{current.request_id}:{current.generation}',
                     'request_id': current.request_id, 'permit_generation': current.generation, 'unit_key': current.unit_key,
                     'elapsed_seconds': max(0, time.monotonic() - started), 'output_bytes': generated,
-                'usage_source': ('read_only_delivery_adoption' if adoption else 'picture_fragment_worker_output_measurement' if picture_leaf else 'subtitle_sidecar_worker_output_measurement' if sidecar else 'audio_delivery_worker_output_measurement' if delivery else
+                'usage_source': ('read_only_delivery_adoption' if adoption else
+                    'picture_fragment_preflight_no_output' if picture_preflight_only else
+                    'picture_fragment_worker_output_measurement' if picture_leaf else 'subtitle_sidecar_worker_output_measurement' if sidecar else 'audio_delivery_worker_output_measurement' if delivery else
                                      'picture_packet_worker_output_measurement' if packet_copy else
                                      'audio_assembly_worker_output_measurement')}), connection=conn)
             if binding is not None:
@@ -3733,16 +3756,20 @@ class CreationJobUnitExecutor:
                     current = scheduler._get(grant.request_id)
                     if owner.check_current(current, conn) != 'ready':
                         raise PermissionError('画面归约原许可、来源或授权在发布前已变化')
-                rendering[0] = True
-                record = (assembly.sidecars.execute(job, actor=actor, context=context,
-                    publication_guard=publication_guard, picture_fragments=self.picture_fragments) if sidecar else
-                    assembly.execute(job, actor=actor, context=context, publication_guard=publication_guard))
+                if picture_leaf:
+                    record = assembly.execute(job, actor=actor, context=context,
+                        publication_guard=publication_guard, on_write_started=begin_write)
+                else:
+                    begin_write()
+                    record = (assembly.sidecars.execute(job, actor=actor, context=context,
+                        publication_guard=publication_guard, picture_fragments=self.picture_fragments) if sidecar else
+                        assembly.execute(job, actor=actor, context=context, publication_guard=publication_guard))
             else:
                 montage = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(job.workspace_id, job.task_id))
                 manifest = assembly.render_assembly(job, montage, actor=actor, budget=owner.narration_audio_budget)
                 record = assembly.execute_assembly_unit(job.workspace_id, job.task_id, manifest,
                     resources['assembly_unit_id'], actor=actor, budget=owner.narration_audio_budget, context=context,
-                    on_render_started=lambda: rendering.__setitem__(0, True))
+                    on_render_started=begin_write)
             context.check()
             def commit(conn, current):
                 settle(conn, current)
