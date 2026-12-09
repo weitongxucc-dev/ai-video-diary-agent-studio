@@ -507,6 +507,19 @@ describe("CreationTaskWorkspace 输出页原生保存反馈", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
+  it("offers history when the current version has no registered output", () => {
+    const initial = reviewWorkspace();
+    initial.task.output_ready = false;
+    mocks.getWorkspace.mockResolvedValue(initial);
+    render(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "制作进度" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "检查与输出：可查看历史版本" }));
+    expect(screen.getByRole("tab", { name: "成片检查" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "查看历史版本" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "保存到本地" })).not.toBeInTheDocument();
+  });
+
   it("缺少所见时间线版本时拒绝保存，不调用原生 latest 下载", async () => {
     const saveRenderedVideo = vi.fn();
     useElectronSave(saveRenderedVideo);
@@ -515,7 +528,7 @@ describe("CreationTaskWorkspace 输出页原生保存反馈", () => {
     mocks.getWorkspace.mockResolvedValue(initial);
     render(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
     fireEvent.click(screen.getByRole("button", { name: "制作进度" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: /^检查与输出：/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "检查与输出：成片版本待核对" }));
     fireEvent.click(screen.getByRole("button", { name: "保存到本地" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("当前成片缺少时间线版本");
     expect(saveRenderedVideo).not.toHaveBeenCalled();
