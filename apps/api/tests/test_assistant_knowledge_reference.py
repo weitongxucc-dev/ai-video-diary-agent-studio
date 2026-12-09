@@ -251,3 +251,38 @@ def test_reference_preview_does_not_enter_mixed_attachments_and_page_indexes_mat
     assert selected_knowledge_pages({'target_snapshot': {'selected_references': mixed}},
         {'reference_index': 1, 'locator': '第3页'}) == [
         {'object_id': 'manual', 'version_or_identity': '1', 'locator': '第3页'}]
+
+
+def test_inline_note_uses_current_member_and_only_the_fixed_short_version(reference_client):
+    from fastapi import Request
+
+    _, headers, other, _ = reference_client
+    owner = main.local_members_service.resolve_member(headers["X-Local-Member-Token"]).member_id
+    main.source_repository.create_knowledge_item_owned(KnowledgeItem(
+        id="note", workspace_id="qa", content_type="text", title="固定短资料", body="短资料一版：24 V",
+        file_reference=None, authorization="user-provided", ownership="user-owned", source_item_id=None,
+        version="1",
+    ), verified_user_id=owner)
+    main.source_repository.edit_knowledge_item(
+        "qa", "note", expected_version="1", title="当前资料", body="变更后的正文",
+        verified_user_id=owner,
+    )
+    adapter = main._task_turn_http_adapter()
+    fixed = {"kind": "knowledge", "knowledge_item_id": "note", "version": "1"}
+
+    def request_for(member_headers):
+        return Request({"type": "http", "headers": [
+            (key.lower().encode(), value.encode()) for key, value in member_headers.items()
+        ]})
+    local = SimpleNamespace(llm_allows_anonymous_local=True, effective_llm_api_key=None)
+    keyed = SimpleNamespace(llm_allows_anonymous_local=True, effective_llm_api_key="fixture")
+    remote = SimpleNamespace(llm_allows_anonymous_local=False, effective_llm_api_key=None)
+    assert adapter._read_inline_knowledge(request_for(headers), local, [fixed]) == {
+        "version": "1", "title": "固定短资料", "body": "短资料一版：24 V"
+    }
+    assert adapter._read_inline_knowledge(request_for(other), local, [fixed]) is None
+    assert adapter._read_inline_knowledge(request_for(headers), remote, [fixed]) is None
+    assert adapter._read_inline_knowledge(request_for(headers), keyed, [fixed]) is None
+    assert adapter._read_inline_knowledge(request_for(headers), local, [
+        {**fixed, "knowledge_item_id": "knowledge-real"}
+    ]) is None
