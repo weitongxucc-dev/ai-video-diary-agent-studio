@@ -3,7 +3,7 @@ import { WorkspacePanelContext, useWorkspacePage, useWorkspaceViewState } from "
 
 import { ASSISTANT_LOCATE_REFERENCE_EVENT, readAssistantLocateReference, referenceAssistantSelection, type SelectedAssistantReference } from "@/lib/assistant-reference";
 import { useWorkspaceSearchParams as useSearchParams } from "./workbench/context";
-import { canAddFirstSubtitle, canOpenStage, hasSavedTimeline } from "./creation-task/stage-navigation";
+import { canAddFirstSubtitle, canOpenStage, hasCurrentReviewOutput, hasSavedTimeline } from "./creation-task/stage-navigation";
 import { editExecutionReadinessMessage } from './creation-task/stage-labels';
 import { saveTaskVideo, saveTaskCover, saveTaskSubtitles, type SaveFeedback } from "./creation-task/output-saving";
 import { ReviewOutputView } from "./creation-task/ReviewOutputView";
@@ -2099,6 +2099,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     }
   }
 
+  const hasReviewOutput = hasCurrentReviewOutput(workspace);
   const workspaceStatus = task.stage_status === "failed"
     ? { label: "需要处理" }
     : task.stage_status === "waiting_for_user"
@@ -2107,7 +2108,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         ? "正在处理"
         : executionError?.code === "device_budget_unavailable"
           ? "设备资源待处理"
-          : task.output_ready && workspace.montage?.status === "rendered" && workspace.montage.output_url
+          : hasReviewOutput && task.current_timeline_version_id
             ? "成片已就绪"
             : task.output_ready
               ? "成片输出待核对"
@@ -2207,7 +2208,6 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     </div>
   );
 
-  const hasReviewOutput = task.output_ready && workspace.montage?.status === "rendered" && Boolean(workspace.montage.output_url);
   const reviewPane = !hasReviewOutput ? "prepare" : reviewChoice?.taskId === task.id ? reviewChoice.pane : "result";
   function selectReviewPane(pane: "prepare" | "result") {
     keepCurrentEditorPosition();

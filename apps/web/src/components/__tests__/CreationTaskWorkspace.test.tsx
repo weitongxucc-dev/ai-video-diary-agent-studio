@@ -3195,7 +3195,7 @@ describe("CreationTaskWorkspace", () => {
     expect(getWorkspaceViewControl("字幕与封面：待补封面")).toHaveAttribute("aria-disabled", "true");
     expect(screen.queryByText("数据监控")).not.toBeInTheDocument();
     expect(getWorkspaceViewControl("字幕与封面：待补封面")).toHaveAttribute("data-stage-state", "current");
-    expect(getWorkspaceViewControl("检查与输出：待上一步")).toBeEnabled();
+    expect(getWorkspaceViewControl("检查与输出：成片待检查")).toHaveAttribute("data-stage-state", "current");
     fireEvent.click(screen.getByRole("button", { name: "保存到本地" }));
 
     await waitFor(() => expect(saveRenderedVideo).toHaveBeenCalledWith("task-1", "timeline-version-save"));

@@ -82,7 +82,7 @@ function CreationTaskRow({ task }: { task: CreationTask }) {
 export default async function ProductionPage({
   searchParams,
 }: {
-  searchParams?: Promise<{ new?: string; goal?: string; view?: string; template_id?: string; template_version?: string; draft_id?: string; draft_start?: string; request_id?: string; knowledge_item_id?: string; knowledge_version?: string; reply_conversation_id?: string; reply_turn_id?: string; reply_request_id?: string }>;
+  searchParams?: Promise<{ new?: string; goal?: string; view?: string; mode?: string; template_id?: string; template_version?: string; draft_id?: string; draft_start?: string; request_id?: string; knowledge_item_id?: string; knowledge_version?: string; reply_conversation_id?: string; reply_turn_id?: string; reply_request_id?: string }>;
 }) {
   const params = searchParams ? await searchParams : {};
   if (params.new === "1" && params.view !== "automations" && !params.draft_id && params.request_id === undefined) {
@@ -93,6 +93,7 @@ export default async function ProductionPage({
     }
     draftParams.set("draft_id", randomUUID());
     draftParams.set("draft_start", "1");
+    if (params.mode === "manual") draftParams.set("mode", "manual");
     redirect(`${NEW_VIDEO_HREF}&${draftParams}`);
   }
   const [foundation, persistedTasks] = await Promise.all([
@@ -139,7 +140,7 @@ export default async function ProductionPage({
     const initialKnowledgePin = params.knowledge_item_id && params.knowledge_version
       ? { knowledge_item_id: params.knowledge_item_id, version: params.knowledge_version } : null;
     const draftStart = params.draft_start === "1";
-    const agentFirst = draftStart && !initialGoal && !hasTemplatePin && !initialKnowledgePin && !replyOrigin;
+    const agentFirst = draftStart && params.mode !== "manual" && !initialGoal && !hasTemplatePin && !initialKnowledgePin && !replyOrigin;
     const draftProps = {
       autoFocus: draftStart && !initialGoal,
       initialGoal,
@@ -151,7 +152,7 @@ export default async function ProductionPage({
     return (
       <WorkspaceRoute label="新建视频">
         <AppShell creationTasks={creationTasks}>
-          {agentFirst ? <CreationWorkbenchEmptyState /> : <div className="modern-queue">
+          {agentFirst ? <CreationWorkbenchEmptyState manualHref={`${NEW_VIDEO_HREF}&draft_id=${params.draft_id}&draft_start=1&mode=manual`} /> : <div className="modern-queue">
             <section>
               <header className={draftStyles.draftHeader}>
                 <h1>新建视频</h1>
