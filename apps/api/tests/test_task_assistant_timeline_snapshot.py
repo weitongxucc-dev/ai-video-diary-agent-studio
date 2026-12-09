@@ -42,6 +42,7 @@ def task_client(tmp_path, monkeypatch, request):
     monkeypatch.setattr(main, "current_workspace_id", lambda _: "qa")
     monkeypatch.setattr(main, "_workspace_settings_for", lambda _: SimpleNamespace(
         effective_llm_provider="controlled", effective_llm_model="fixture", effective_llm_api_key=None,
+        llm_allows_anonymous_local=False,
     ))
     calls = []
 
