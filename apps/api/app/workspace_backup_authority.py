@@ -59,6 +59,14 @@ class BackupProvenance:
         return result
 
 
+def _same_account_actor(value: str, user_id: str) -> bool:
+    try:
+        kind, device, account = value.split(":")
+        return kind == "account" and str(UUID(device)) == device and account == user_id
+    except (ValueError, AttributeError):
+        return False
+
+
 def _require_single_member_database(database: Path, principal: AuthPrincipal) -> None:
     """The first portable scope cannot include another space or member's rows."""
     if not principal.authenticated or not principal.workspace_id or not principal.user_id:
@@ -76,10 +84,14 @@ def _require_single_member_database(database: Path, principal: AuthPrincipal) ->
             if "workspace_id" not in columns:
                 continue
             for column in columns & {"owner_user_id", "member_id", "user_id"}:
-                if conn.execute(
-                    f"SELECT 1 FROM {quoted} WHERE {column} IS NOT NULL AND {column}<>? LIMIT 1",
+                other_values = conn.execute(
+                    f"SELECT DISTINCT {column} FROM {quoted} WHERE {column} IS NOT NULL AND {column}<>?",
                     (principal.user_id,),
-                ).fetchone():
+                )
+                # Device execution records use account:<device>:<user>. Only
+                # the device component may differ from the member's stable ID.
+                if any(column != "member_id" or not _same_account_actor(value, principal.user_id)
+                       for value, in other_values):
                     raise BackupError("当前数据库含其他成员记录，无法登记单成员工程备份。")
             if table == "creation_tasks":
                 has_task = conn.execute("SELECT 1 FROM creation_tasks LIMIT 1").fetchone() is not None

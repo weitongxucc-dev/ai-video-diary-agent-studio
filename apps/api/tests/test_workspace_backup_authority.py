@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.auth import AuthPrincipal
+from app.creation_execution import CreationExecutionActor
 from app.device_accounts import DeviceAccountError
 from app.production import ProductionRepository
 from app import workspace_backup
@@ -90,6 +91,10 @@ def client(settings, accounts, principal, host="127.0.0.1"):
 
 def test_registered_source_can_be_verified_on_another_device_while_restore_stays_offline(scenario, tmp_path):
     settings, registry = scenario
+    actor = CreationExecutionActor.account(SPACE, ORIGIN, MEMBER)
+    with closing(sqlite3.connect(Path(settings.database_path))) as conn, conn:
+        conn.execute("CREATE TABLE scoped_job_actor (workspace_id TEXT, member_id TEXT)")
+        conn.execute("INSERT INTO scoped_job_actor VALUES (?,?)", (SPACE, actor.member_id))
     archive, staged = tmp_path / "archive", tmp_path / "staged"
     principal = AuthPrincipal(MEMBER, SPACE)
     origin = client(settings, registry.device(ORIGIN), principal)
