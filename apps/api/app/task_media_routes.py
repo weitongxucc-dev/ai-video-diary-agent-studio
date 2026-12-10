@@ -5,7 +5,6 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from app.creation.media_result_use_case import MediaResultRejected
-from app.creation_execution import CreationExecutionActor
 from app.device_resource_status import preparation_error_detail
 from app.task_media_submission_use_case import TaskMediaSubmissionRejected, TaskMediaSubmissionUseCase, read_bound_media_submission
 
@@ -15,7 +14,7 @@ def _public_job(media, task_id, job_id, actor):
         job, event = media.read_public(actor.workspace_id, job_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail='任务媒体作业不存在') from exc
-    if job.task_id != task_id or CreationExecutionActor.from_event(job.workspace_id, event) != actor:
+    if job.task_id != task_id or media.actor_for_media(job, event) != actor:
         raise HTTPException(status_code=404, detail='任务媒体作业不存在')
     return job
 
@@ -154,5 +153,25 @@ def build_task_media_router(*, workspace_for, actor_for, task_for, list_for, rea
         receipt = receipt_for()(media, job, actor, runtime)
         receipt['result'] = None
         return JSONResponse(status_code=202, content=receipt)
+
+    @router.post('/api/creation-tasks/{task_id}/media-jobs/{job_id}/restore-resume', status_code=202)
+    def resume_restored_media_job(task_id: str, job_id: str, request_id: UUID, request: Request):
+        actor = actor_for()(request, workspace_for()(request))
+        media, _ = read_components_for()()
+        try:
+            queue_id, replay = media.release_restored_request(actor, task_id, job_id, str(request_id))
+        except KeyError as exc:
+            raise HTTPException(404, '找不到可继续的原作业与请求') from exc
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        try:
+            runtime_for()().wake()
+        except HTTPException as exc:
+            return {"job_id": job_id, "request_id": str(request_id), "device_request_id": queue_id,
+                    "recovered": replay, "status": "waiting_for_runtime", "detail": exc.detail}
+        return {"job_id": job_id, "request_id": str(request_id), "device_request_id": queue_id,
+                "recovered": replay, "status": "released"}
     router.routes = [route for route in router.routes if route.name in route_names]
     return router

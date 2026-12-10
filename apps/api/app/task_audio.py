@@ -3,6 +3,7 @@ import hashlib
 import json
 import math
 from contextlib import nullcontext
+from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -1101,15 +1102,14 @@ class TaskMediaJobs:
         self.known_failure_secrets_for = known_failure_secrets_for
 
     def list(self, workspace_id, task_id, actor, *, cursor=None, limit=20):
-        from app.creation_execution import CreationExecutionActor
         if not 1 <= limit <= 40:
             raise ValueError('媒体作业分页大小须为 1–40')
         self.repository.task_records.get_creation_task(workspace_id, task_id)
-        parameters = [workspace_id, task_id, TASK_MEDIA_KIND, actor.member_id, CANDIDATE_CLIP_PREVIEW]
+        parameters = [workspace_id, task_id, TASK_MEDIA_KIND, actor.member_id, actor.user_id, CANDIDATE_CLIP_PREVIEW]
         before = ''
         if cursor is not None:
             saved, event = self.read_public(workspace_id, cursor)
-            if saved.task_id != task_id or CreationExecutionActor.from_event(workspace_id, event) != actor:
+            if saved.task_id != task_id or self.actor_for_media(saved, event) != actor:
                 raise KeyError('媒体作业分页位置不存在')
             before = ' AND (j.created_at < ? OR (j.created_at = ? AND j.id < ?))'
             parameters.extend([saved.created_at.isoformat(), saved.created_at.isoformat(), saved.id])
@@ -1117,18 +1117,100 @@ class TaskMediaJobs:
         with self.repository._connect() as conn:
             rows = conn.execute("SELECT j.* FROM job_runs j JOIN task_events e ON e.workspace_id=j.workspace_id "
                 "AND e.job_id=j.id AND e.id='event_' || j.id || '_start' "
-                "WHERE j.workspace_id=? AND j.task_id=? AND j.kind=? AND json_extract(e.payload_json,'$.member_id')=? "
+                "WHERE j.workspace_id=? AND j.task_id=? AND j.kind=? AND (json_extract(e.payload_json,'$.member_id')=? "
+                "OR json_extract(e.payload_json,'$.user_id')=?) "
                 "AND json_extract(e.payload_json,'$.operation') IS NOT ?" + before +
                 ' ORDER BY j.created_at DESC,j.id DESC LIMIT ?', parameters).fetchall()
         jobs = []
         for row in rows[:limit]:
             job, event = self.read(workspace_id, row['id'])
-            if CreationExecutionActor.from_event(workspace_id, event) != actor:
+            if self.actor_for_media(job, event) != actor:
                 continue
             jobs.append(job)
         return jobs, rows[limit-1]['id'] if len(rows) > limit else None
 
+    def _portable_restore_binding(self, job, event, connection=None):
+        if event.get("operation") != "media_script_preview":
+            return None
+        from app.workspace_restore_activation import restored_portable_media_binding
+        if connection is not None:
+            return restored_portable_media_binding(connection, job, event)
+        with self.repository._connect() as conn:
+            return restored_portable_media_binding(conn, job, event)
+
+    def actor_for_media(self, job, event, connection=None):
+        from app.creation_execution import CreationExecutionActor
+        relocated = self._portable_restore_binding(job, event, connection)
+        if relocated is not None:
+            return CreationExecutionActor.account(job.workspace_id, relocated["target_device_id"], relocated["member_id"])
+        return CreationExecutionActor.from_event(job.workspace_id, event)
+
+    def _portable_script_event(self, job, event, connection=None):
+        if self._portable_restore_binding(job, event, connection) is None:
+            return event
+        case = self.media_script_for_task(job.task_id) if self.media_script_for_task is not None else self.media_script
+        if case is None:
+            raise ValueError("目标设备尚未配置媒体脚本运行时")
+        target = {key: str(value) if isinstance(value, Path) else value
+                  for key, value in asdict(case.configured_toolchain()).items()}
+        original = event["arguments"]["_script_toolchain"]
+        if any(original.get(key) != target.get(key) for key in ("version", "digest")):
+            raise ValueError("目标设备的媒体脚本运行时与原执行版本不一致")
+        return {
+            **event,
+            "arguments": {**event["arguments"], "_script_toolchain": target},
+            "input_facts": {**event["input_facts"], "toolchain": target},
+        }
+
+    def release_restored_request(self, actor, task_id, job_id, original_uuid):
+        if self.verify_identity(actor) != "ready":
+            raise PermissionError("当前成员或接管设备授权失效")
+        job, event = self.read(actor.workspace_id, job_id)
+        relocated = self._portable_restore_binding(job, event)
+        if (relocated is None or job.task_id != task_id or relocated["original_uuid"] != original_uuid
+                or self.actor_for_media(job, event) != actor):
+            raise KeyError(job_id)
+        if relocated["released_at"] is not None:
+            return relocated["request_id"], True
+        if job.status != "queued" or job.attempt != 0 or self.check(job, event, actor) != "ready":
+            raise ValueError("原媒体作业状态、固定输入或授权已变化，需要重新核对")
+        def task_basis(task):
+            return task.owner_user_id, task.visibility, task.plan_id, task.current_timeline_version_id
+
+        observed_task = task_basis(self.repository.task_records.get_creation_task(job.workspace_id, task_id))
+        with self.repository._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            current, original = self.read(actor.workspace_id, job_id, conn)
+            current_binding = self._portable_restore_binding(current, original, conn)
+            if current_binding is None or current_binding["request_id"] != relocated["request_id"]:
+                raise ValueError("原媒体作业接管范围已变化，需要重新核对")
+            if current_binding["released_at"] is not None:
+                return current_binding["request_id"], True
+            current_task = self.repository.task_records.get_creation_task(job.workspace_id, task_id, connection=conn)
+            if ((current, original, task_basis(current_task)) != (job, event, observed_task)
+                    or self.authorization_verdict(job, event, actor, connection=conn) != "ready"):
+                raise ValueError("原媒体作业状态、固定输入或授权已变化，需要重新核对")
+            saved = conn.execute(
+                "SELECT state, input_digest, last_grant_generation FROM device_work_requests WHERE id=?",
+                (relocated["request_id"],),
+            ).fetchone()
+            if saved is None or tuple(saved) != ("waiting", job.input_digest, None):
+                raise ValueError("此接管只能释放尚未执行的原等待请求")
+            conn.execute(
+                "UPDATE workspace_restore_requests SET released_at=? WHERE request_id=?",
+                (utc_now().isoformat(), relocated["request_id"]),
+            )
+        return relocated["request_id"], False
+
     def authorization_verdict(self, job, event, actor, *, connection=None, check_scope=True):
+        relocated = self._portable_restore_binding(job, event, connection)
+        if relocated is not None:
+            former = self.repository.task_authorization_records.get_task_authorization(
+                job.workspace_id, job.task_id, connection=connection, metadata_only=True,
+            )
+            if self.actor_for_media(job, event, connection) != actor or former is None or former.revoked_at is not None:
+                return "unauthorized"
+            return "ready" if connection is not None else self.verify_identity(actor)
         if self.task_authorizations is None:
             return self.verify_identity(actor)
         references = set()
@@ -1192,10 +1274,9 @@ class TaskMediaJobs:
             failure_reason="user_cancelled", impact="当前时间线保持不变。", repair_action="需要时重新安排媒体处理。")
 
     def _read_access(self, job, event, actor, *, check_scope=True, connection=None):
-        from app.creation_execution import CreationExecutionActor
         if media_digest({key: value for key, value in event.items() if key != "input_digest"}) != job.input_digest:
             return "stale"
-        if actor != CreationExecutionActor.from_event(job.workspace_id, event):
+        if actor != self.actor_for_media(job, event, connection):
             return "unauthorized"
         identity = self.authorization_verdict(job, event, actor, check_scope=check_scope, connection=connection)
         if identity != "ready":
@@ -1362,6 +1443,7 @@ class TaskMediaJobs:
                 command = CandidateClipPreviewCommand(**event["arguments"]["candidate"])
                 current, resources = self.clip_preview.use_case.seal_candidate(actor, job.task_id, command, connection=connection)
             else:
+                event = self._portable_script_event(job, event, connection)
                 current, resources = self.facts(job.workspace_id, job.task_id, event["operation"], event["arguments"], actor)
         except PermissionError:
             return "unauthorized"
@@ -1445,13 +1527,12 @@ class TaskMediaJobs:
                             intent.unit_key, actor.member_id, "preview_dependency", event["resources"])
 
     def check_current(self, request, conn):
-        from app.creation_execution import CreationExecutionActor
         try:
             job, event = self.read(request.workspace_id, request.owner_id, conn)
-            actor = CreationExecutionActor.from_event(job.workspace_id, event)
+            actor = self.actor_for_media(job, event, conn)
         except (KeyError, ValueError):
             return "stale"
-        if (request.owner_type != "creation_job" or request.member_id != actor.member_id
+        if (request.owner_type != "creation_job" or request.member_id != event["member_id"]
                 or request.work_class != "preview_dependency" or request.source_refs):
             return "unauthorized"
         terminal = {"done": "succeeded", "failed": "failed", "cancelled": "cancelled"}.get(request.state)
@@ -1581,8 +1662,7 @@ class TaskMediaJobs:
                 candidate.candidate_id, event["input_facts"]["formal_base_version_id"], candidate.version_id):
             return lambda current: "stale"
         def check(current):
-            from app.creation_execution import CreationExecutionActor
-            actor = CreationExecutionActor.from_event(job.workspace_id, event)
+            actor = self.actor_for_media(job, event, current)
             verdict = self.authorization_verdict(job, event, actor, connection=current, check_scope=False)
             if verdict != "ready":
                 return verdict
@@ -1622,7 +1702,7 @@ class TaskMediaJobs:
         return VerifiedRetry(actor.member_id, reopen)
 
     def execute(self, grant, scheduler, executor):
-        from app.creation_execution import CreationExecutionActor, CpuRenderGrantContext
+        from app.creation_execution import CpuRenderGrantContext
         from app.granted_subprocess import GrantedCommandCancelled, GrantedCommandError
         from app.host_resource_probes import HostResourceRefusal
         from app.device_scheduler import RecoveryBlocked, StaleGrantInput
@@ -1650,7 +1730,7 @@ class TaskMediaJobs:
         direct_command = event["operation"] == "command_edit_preview" and not direct_edit and "_clip_preview" not in event["arguments"]
         direct_media_execution = (self.media_execution_delegate is not None and
                                   self.media_execution_delegate.handles(event["operation"], event["arguments"]))
-        actor = CreationExecutionActor.from_event(job.workspace_id, event)
+        actor = self.actor_for_media(job, event)
         media_script = self.media_script_for_task(job.task_id) if direct_script and self.media_script_for_task is not None else self.media_script
         cancellation = threading.Event()
         executor.register_cancellation(grant.request_id, cancellation)
@@ -1727,7 +1807,7 @@ class TaskMediaJobs:
                 elif direct_script:
                     if media_script is None:
                         raise ValueError("媒体脚本执行负责人未组装")
-                    result = media_script.execute(job, event, actor, context)
+                    result = media_script.execute(job, self._portable_script_event(job, event), actor, context)
                 elif direct_observation:
                     if self.output_observation is None:
                         raise ValueError("输出观察执行负责人未组装")
@@ -1770,7 +1850,7 @@ class TaskMediaJobs:
             elif direct_visual:
                 verification_facts=self.visual_preview.validate_result(job,event,result,context)
             elif direct_script:
-                verification_facts=media_script.validate_result(job,event,result,context)
+                verification_facts=media_script.validate_result(job,self._portable_script_event(job,event),result,context)
             elif direct_observation:
                 verification_facts=self.output_observation.validate_result(job,event,result,context)
             elif direct_edit:

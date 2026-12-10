@@ -3,7 +3,6 @@ import hashlib
 import re
 from pathlib import Path
 
-from app.creation_execution import CreationExecutionActor
 from app.media_execution import EditPlan, FFMPEG_OPERATION
 from app.media_execution.bound_cut import BOUND_CUT_FACT, BOUND_CUT_KIND
 from app.schemas import TaskMediaJobResponse, TaskMediaPublishedVersion
@@ -157,7 +156,7 @@ class MediaResultUseCase:
 
     def receipt(self, media, job, actor, scheduler):
         current, event = media.read(job.workspace_id, job.id)
-        if CreationExecutionActor.from_event(job.workspace_id, event) != actor or media.authorization_verdict(current,event,actor,check_scope=False) != "ready":
+        if media.actor_for_media(current, event) != actor or media.authorization_verdict(current,event,actor,check_scope=False) != "ready":
             raise MediaResultRejected(404, "任务媒体作业不存在")
         if event["operation"] == "ffmpeg_execution" and event["result_kind"] == "media_output":
             operations = event["arguments"]["edit_plan"].get("operations", [])

@@ -23,6 +23,8 @@ from typing import Callable, Literal, Protocol
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
+from app.workspace_restore_state import request_held_for_restore
+
 
 WorkClass = Literal["preview_dependency", "normal_make", "background"]
 PolicyMode = Literal["asap", "idle", "scheduled"]
@@ -1270,6 +1272,8 @@ class DeviceScheduler(DeviceRequestReadAccess):
                                     self.dispatch_owner or ()).fetchall()
                 candidates = []
                 for row in rows:
+                    if request_held_for_restore(conn, row["id"]):
+                        continue
                     request = self._request(row)
                     wait = self._schedule_wait(conn, request, now)
                     if wait is not None:
@@ -1309,7 +1313,7 @@ class DeviceScheduler(DeviceRequestReadAccess):
                 ready_ids = []
                 for request, owner_state, decision, observed_at, local_check in observations:
                     row = conn.execute("SELECT * FROM device_work_requests WHERE id=?", (request.id,)).fetchone()
-                    if row is None or self._request(row) != request:
+                    if row is None or self._request(row) != request or request_held_for_restore(conn, request.id):
                         continue
                     if self._eligible(conn, row, now, owner_state, decision, observed_at, local_check):
                         ready_ids.append(request.id)
@@ -1345,7 +1349,7 @@ class DeviceScheduler(DeviceRequestReadAccess):
                     raise RecoveryBlocked("设备许可在最终候选核验后已变化")
                 permit = current_permit
                 chosen = conn.execute("SELECT * FROM device_work_requests WHERE id=?", (selected.id,)).fetchone()
-                if chosen is None or self._request(chosen) != selected:
+                if chosen is None or self._request(chosen) != selected or request_held_for_restore(conn, selected.id):
                     conn.commit()
                     return None
                 if not self._eligible(conn, chosen, now, owner_state, decision, observed_at, local_check):

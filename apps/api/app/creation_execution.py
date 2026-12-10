@@ -2195,8 +2195,16 @@ class CreationJobOwnerVerifier:
         return False
 
     def can_view_detail(self, request: WorkRequest, actor: object) -> bool:
-        return self.can_manage(request, actor) and (
-            self.verify_identity is None or self.verify_identity(actor) == "ready")
+        if self.can_manage(request, actor):
+            return self.verify_identity is None or self.verify_identity(actor) == "ready"
+        if self.task_media is None or not request.unit_key.startswith("task_media:"):
+            return False
+        try:
+            job, event = self.task_media.read(request.workspace_id, request.owner_id)
+            return (request.member_id == event["member_id"] and self.task_media.actor_for_media(job, event) == actor
+                    and self.verify_identity is not None and self.verify_identity(actor) == "ready")
+        except (KeyError, ValueError):
+            return False
 
     def verify_retry(self, request: WorkRequest, actor: object, reason: str, conn: sqlite3.Connection):
         if reason == "failed" and request.unit_key.startswith("render:"):

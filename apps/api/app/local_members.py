@@ -46,7 +46,7 @@ def _utc_now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def _ensure_member_columns(conn: sqlite3.Connection) -> None:
+def _ensure_member_columns(conn: sqlite3.Connection, *, provision_tokens: bool) -> None:
     """Give every member a stable bearer token for the local member header.
 
     The token column intentionally lives outside the static DDL and migration
@@ -64,10 +64,11 @@ def _ensure_member_columns(conn: sqlite3.Connection) -> None:
         conn.execute("UPDATE local_members SET onboarding_complete = 1")
     if "token" not in columns:
         conn.execute("ALTER TABLE local_members ADD COLUMN token TEXT")
-    conn.execute(
-        "UPDATE local_members SET token = lower(hex(randomblob(24))) "
-        "WHERE token IS NULL"
-    )
+    if provision_tokens:
+        conn.execute(
+            "UPDATE local_members SET token = lower(hex(randomblob(24))) "
+            "WHERE token IS NULL"
+        )
 
 
 def _open(database_path: str | Path) -> sqlite3.Connection:
@@ -126,7 +127,7 @@ def _member_from_row(row: sqlite3.Row) -> LocalMember:
 
 
 class LocalMemberService:
-    def __init__(self, database_path: str | Path) -> None:
+    def __init__(self, database_path: str | Path, *, provision_tokens: bool = True) -> None:
         self._database_path = Path(database_path).expanduser()
         self._database_path.parent.mkdir(parents=True, exist_ok=True)
         # Provision/migrate before request or scheduler transactions begin.
@@ -134,7 +135,7 @@ class LocalMemberService:
         with closing(_open(self._database_path)) as conn, conn:
             conn.executescript(LOCAL_MEMBERS_TABLE_DDL + "\n" + LOCAL_MEMBERS_SEED_DDL)
             conn.execute("BEGIN IMMEDIATE")
-            _ensure_member_columns(conn)
+            _ensure_member_columns(conn, provision_tokens=provision_tokens)
         # One-time join codes are deliberately in-memory: they are cheap, local,
         # and reset when the process restarts.
         self._invite_codes: set[str] = set()
