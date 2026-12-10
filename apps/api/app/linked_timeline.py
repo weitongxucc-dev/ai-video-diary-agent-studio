@@ -7,6 +7,7 @@ from app.montage import creation_task_montage_plan_from_payload, creation_task_m
 from app.subtitle_schedule import subtitle_schedule
 from app.visual_effects import clip_playback_rate
 from app.graphic_overlays import splice_overlays
+from app.creation.visual_template_contracts import retime_template_motion
 
 
 def splice_intervals(duration_ms: int, start_ms: int, end_ms: int, action: str):
@@ -273,8 +274,23 @@ def retime_clip(plan, tracks, audio, clip_id: str, rate: float):
                 clip.fade_envelope_rate /= scale
         clip.timeline_start_seconds = move(round(clip.timeline_start_seconds * 1000)) / 1000
         clip.timeline_end_seconds = move(round(clip.timeline_end_seconds * 1000)) / 1000
-    result.graphic_overlays = [{**item,"start_seconds":move(round(item["start_seconds"]*1000))/1000,
-        "end_seconds":move(round(item["end_seconds"]*1000))/1000} for item in result.graphic_overlays]
+    seams = (start / 1000, end / 1000)
+    def move_template_time(seconds):
+        if seconds <= seams[0]:
+            return seconds
+        if seconds >= seams[1]:
+            return seconds + delta / 1000
+        return seams[0] + (seconds - seams[0]) * new_length / (end - start)
+    def move_overlay(item):
+        a, b = item['start_seconds'], item['end_seconds']
+        if item.get('kind') == 'template':
+            if delta and a < seams[1] and b > seams[0]:
+                return retime_template_motion(item, move_template_time, seams)
+            return {**item, 'start_seconds': move_template_time(a), 'end_seconds': move_template_time(b)}
+        return {**item, 'start_seconds': move(round(a * 1000)) / 1000,
+                'end_seconds': move(round(b * 1000)) / 1000}
+
+    result.graphic_overlays = [move_overlay(item) for item in result.graphic_overlays]
     result.duration_seconds = (round(plan.duration_seconds * 1000) + delta) / 1000
     result.audio_timeline = audio.model_copy(deep=True)
     spans = [(0, start, 0), (start, end, start), (end, round(plan.duration_seconds * 1000), end)]

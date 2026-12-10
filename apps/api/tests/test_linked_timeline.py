@@ -96,6 +96,42 @@ def test_linked_speed_moves_subtitles_audio_and_envelopes_together():
         retime_clip(plan,subtitles(),audio(),"1",4)
 
 
+def test_linked_speed_preserves_the_template_program_and_interpolates_across_both_seams():
+    from app.creation.visual_template_catalog import visual_templates
+    from app.creation.visual_template_contracts import VisualTemplateOverlay
+    from app.graphic_overlays import validate_overlays, splice_overlays
+    from app.linked_timeline import retime_clip
+    from app.montage import CreationTaskMontagePlan, MontageClip
+
+    overlay = VisualTemplateOverlay(name="动画", template_id="fixed", template_version=1,
+        definition=next(visual_templates())[2], start_seconds=1, end_seconds=5,
+        animation_offset_seconds=.25, keyframes=[{"seconds": 0, "opacity": .1}, {"seconds": 4, "opacity": .9}])
+    original = overlay.model_dump()
+    assert "animation_time_map" not in original
+    plan = CreationTaskMontagePlan(id="p", workspace_id="w", task_id="t", script_id="s", script_title="t",
+        status="ready", cues=[], clips=[MontageClip(id=str(i), cue_id="c", asset_id="a", segment_id="s",
+            source_path="workspace://a.mp4", source_start_seconds=i * 2, source_end_seconds=i * 2 + 2,
+            timeline_start_seconds=i * 2, timeline_end_seconds=i * 2 + 2, match_score=1, match_reasons=[],
+            needs_confirmation=False) for i in range(3)], duration_seconds=6, low_confidence_clip_count=0,
+        graphic_overlays=[original])
+
+    changed, _ = retime_clip(plan, [], audio(), "1", 2)
+    saved, = validate_overlays(changed.graphic_overlays, changed.duration_seconds)
+    assert saved.id == overlay.id and saved.definition == overlay.definition
+    assert (saved.start_seconds, saved.end_seconds, saved.animation_offset_seconds) == (1, 4, .25)
+    assert [(key.seconds, key.opacity) for key in saved.keyframes] == [
+        (0, .1), (1, pytest.approx(.3)), (2, pytest.approx(.7)), (3, .9)]
+    assert [(point.seconds, point.source_seconds) for point in saved.animation_time_map] == [(0, 0), (1, 1), (2, 3), (3, 4)]
+    assert plan.graphic_overlays == [original]
+
+    sliced, = splice_overlays(changed.graphic_overlays, [(2500, 3500, 0)])
+    piece, = validate_overlays([sliced], 1)
+    assert piece.animation_offset_seconds == pytest.approx(2.25)
+    assert [(point.seconds, point.source_seconds) for point in piece.animation_time_map] == [(0, 0), (.5, 1), (1, 1.5)]
+    assert [(key.seconds, key.opacity) for key in piece.keyframes] == [
+        (0, pytest.approx(.5)), (.5, pytest.approx(.7)), (1, pytest.approx(.8))]
+
+
 def test_remove_multiple_ranges_keeps_one_clock_and_fade_offsets():
     from app.linked_timeline import remove_time_ranges
     from app.montage import CreationTaskMontagePlan, MontageClip

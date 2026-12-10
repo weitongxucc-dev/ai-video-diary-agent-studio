@@ -60,6 +60,7 @@ export type VisualTemplateOverlay = {
     definition: import('./templates').VisualTemplate;
     z_index: number;
     animation_offset_seconds: number;
+    animation_time_map?: {seconds: number; source_seconds: number}[];
     start_seconds: number; end_seconds: number; x: number; y: number; width: number; opacity: number;
     keyframes: {seconds: number; x: number; y: number; scale: number; opacity: number}[];
 };

@@ -207,6 +207,32 @@ def test_template_order_and_keyframe_timing_validation():
     assert VisualTemplateOverlay.model_validate(pieces[0])
 
 
+def test_template_retiming_keeps_one_point_at_a_fractional_seam():
+    from app.creation.visual_template_contracts import retime_template_motion
+
+    start = .4893152927853489
+    end = 1.568619543616124
+    overlay = visual_overlay().model_copy(update={
+        'start_seconds': start, 'end_seconds': end,
+    }).model_dump()
+    left = start + (end - start) * .23
+    right = start + (end - start) * .64
+    for factor in (2, .5, 2):
+        def move(seconds):
+            if seconds <= left:
+                return seconds
+            if seconds >= right:
+                return seconds + (right - left) * (factor - 1)
+            return left + (seconds - left) * factor
+
+        overlay = retime_template_motion(overlay, move, (left, right))
+        clock = VisualTemplateOverlay.model_validate(overlay).animation_time_map
+        assert len(clock) == 4
+        right = move(right)
+    assert clock[2].seconds == pytest.approx(right - start)
+    assert clock[2].source_seconds == pytest.approx((end - start) * .64)
+
+
 def test_native_png_keeps_real_execution_lineage_and_is_usable_graphic_source(tmp_path):
     import base64
     from io import BytesIO
