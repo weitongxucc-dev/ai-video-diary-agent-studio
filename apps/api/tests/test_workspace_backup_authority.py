@@ -192,11 +192,13 @@ def test_confirmed_restore_keeps_original_queue_until_current_device_releases_sa
     from urllib.request import urlopen
 
     from app import main
-    from app.creation.contracts import JobRun, TaskEvent
+    from app.artifact_store import ArtifactStore
+    from app.creation.contracts import ArtifactRecord, JobRun, TaskEvent, TransformRun
     from app.creation_execution import CreationJobOwnerVerifier
     from app.device_accounts import DeviceCredential
     from app.device_scheduler import DeviceScheduler
     from app.host_resource_probes import HostResourceDecision
+    from app.graphic_sources import graphic_source_facts
     from app.media_script import ScriptToolchain
     from app.task_audio import TASK_MEDIA_KIND, TaskMediaJobs, media_digest
     from app.task_media_routes import build_task_media_router
@@ -463,6 +465,7 @@ def test_confirmed_restore_keeps_original_queue_until_current_device_releases_sa
     media.verify_identity = lambda _actor: "unauthorized"
     with active_repository._connect() as conn:
         assert owner.check_current(original_queue, conn) == "unauthorized"
+
     media.verify_identity = lambda current_actor: "ready" if current_actor == target else "unauthorized"
 
     snapshot = restored / DATABASE
@@ -478,3 +481,32 @@ def test_confirmed_restore_keeps_original_queue_until_current_device_releases_sa
                      (too_early, too_early))
     with active_repository._connect() as conn:
         assert owner.check_current(original_queue, conn) == "unauthorized"
+
+    # Settle the same original with a fixture publication. The archived producer
+    # event must remain on the source device while the image is usable on target.
+    store = ArtifactStore(restored / "outputs")
+    artifact = store.publish_bytes("artifacts/task/job/card.png", b"script output fixture")
+    stat = store.resolve_file(artifact.logical_ref).stat()
+    running = active_repository.job_records.claim_job_run(SPACE, "job")
+    assert running.attempt == 1
+    record = ArtifactRecord("script-image", SPACE, "task", "graphic_source", artifact.logical_ref,
+                            artifact.sha256, artifact.size_bytes, "job", [], running.created_at)
+    active_repository.execution_records.create_artifact_record(record)
+    active_repository.lineage_records.create_transform_run(TransformRun(
+        id="script-transform", workspace_id=SPACE, task_id="task", job_id="job", transform_type="media_script",
+        input_digest=digest, input_refs=[], output_refs=[record.logical_ref], engine="fixture",
+        parameters={"width": 16, "height": 16, "owner_member_id": MEMBER, "file_revision": {
+            "size_bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns, "ctime_ns": stat.st_ctime_ns}},
+        status="succeeded", started_at=running.started_at, finished_at=running.started_at))
+    active_repository.job_records.finish_job_run(SPACE, "job", status="succeeded", output_refs=[record.logical_ref])
+    selected = graphic_source_facts(active_repository, store, SPACE, "task", record.logical_ref, actor=target)
+    assert (selected["artifact_id"], selected["producer_job_id"], selected["sha256"]) == (record.id, "job", artifact.sha256)
+    for other in (source, CreationExecutionActor.account(SPACE, TARGET, OTHER),
+                  CreationExecutionActor.account(SPACE, str(UUID(int=99)), MEMBER)):
+        with pytest.raises(PermissionError):
+            graphic_source_facts(active_repository, store, SPACE, "task", record.logical_ref, actor=other)
+    with active_repository._connect() as conn:
+        assert active_repository.execution_records.get_task_event(SPACE, "event_job_start", connection=conn).payload == event
+        conn.execute("UPDATE workspace_restore_requests SET released_at=NULL WHERE request_id=?", (queue_id,))
+        with pytest.raises(PermissionError, match="尚未完成接管释放"):
+            graphic_source_facts(active_repository, store, SPACE, "task", record.logical_ref, actor=target, connection=conn)
