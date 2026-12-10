@@ -270,6 +270,9 @@ def load_device_resource_profile(path: str | Path, *, device: DeviceProfileIdent
                 if name not in evidence_refs:
                     unavailable[name] = 'model_preparation_receipt_missing'
                     continue
+            if name == "media_script" and name not in evidence_refs:
+                unavailable[name] = "script_preparation_receipt_missing"
+                continue
             current_identity = (backend_identities(name, operation_budget) if callable(backend_identities)
                                 else backend_identities.get(name))
             if (configured_identity != current_identity

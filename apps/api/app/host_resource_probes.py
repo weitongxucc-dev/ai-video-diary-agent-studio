@@ -472,8 +472,8 @@ class MediaScriptBudget:
             if name.endswith("seconds"):
                 if type(value) not in {int, float} or not math.isfinite(value) or value <= 0:
                     raise ValueError("Media script timing limits must be explicitly positive")
-            elif type(value) is not int or value <= 0:
-                raise ValueError("Media script limits must be explicitly positive integers")
+            elif type(value) is not int or value < (0 if name in {"max_input_count", "max_input_bytes"} else 1):
+                raise ValueError("Media script limits need positive integers or an explicit zero-input scope")
         if self.additional_memory_bytes < self.max_process_rss_bytes or self.runtime_sample_seconds > .25:
             raise ValueError("Media script needs reserved process memory and bounded sampling")
 
