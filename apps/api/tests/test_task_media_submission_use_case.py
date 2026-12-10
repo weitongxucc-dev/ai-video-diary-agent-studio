@@ -306,6 +306,9 @@ def test_public_media_output_receipt_reads_inner_timeline_and_artifact_facts():
         def read(self, workspace_id, job_id):
             return job, start
 
+        def actor_for_media(self, current, event):
+            return CreationExecutionActor.from_event(current.workspace_id, event)
+
         def authorization_verdict(self, *_args, **_kwargs):
             return "ready"
 
@@ -364,6 +367,9 @@ def test_public_media_output_download_requires_registered_timeline_and_artifact(
     class Media:
         def read(self, workspace_id, job_id):
             return outer, start
+
+        def actor_for_media(self, current, event):
+            return CreationExecutionActor.from_event(current.workspace_id, event)
 
         def authorization_verdict(self, *_args, **_kwargs):
             return 'ready'
@@ -434,6 +440,9 @@ def test_public_media_output_download_rejects_cancelled_job_and_cross_workspace(
     class Media:
         def read(self, workspace_id, job_id):
             return job, event
+
+        def actor_for_media(self, current, event):
+            return CreationExecutionActor.from_event(current.workspace_id, event)
 
         def authorization_verdict(self, *_args, **_kwargs):
             return 'ready'

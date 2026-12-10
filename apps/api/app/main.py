@@ -5848,6 +5848,11 @@ def _creation_runtime_locked():
         device_runtime = runtime
     if runtime.last_error is not None or "creation_job" not in runtime.registrations:
         raise _device_runtime_unavailable(runtime.last_error)
+    if _restore_activation is not None and runtime.scheduler.startup_request_ids is not None:
+        runtime.scheduler.startup_request_ids = None
+        if runtime.task_authorizations is not None:
+            runtime.task_authorizations.start()
+        runtime.wake()
     if not runtime.running:
         try:
             recover_interrupted_quality_checks(runtime)
@@ -6297,7 +6302,7 @@ def _start_device_runtime(*, start: bool = True) -> bool:
 
 
 
-def _start_device_runtime_locked(*, start: bool = True) -> bool:
+def _start_device_runtime_locked(*, start: bool = True, restored_requests: frozenset[str] | None = None) -> bool:
     """启动这一个整机驱动线程；预算没标定时明确说明，不静默降级。
 
     启动失败不影响其它路由——整机许可是可选能力，交互式制作相关路由会自己
@@ -6317,8 +6322,12 @@ def _start_device_runtime_locked(*, start: bool = True) -> bool:
             logger.warning("整机许可运行时未能启动，交互式制作许可不可用：%s", exc)
             return False
         device_runtime = runtime
-        if material_service is not None:
+        if material_service is not None and restored_requests is None:
             material_ingestion = material_service
+    if restored_requests is not None:
+        runtime.scheduler.startup_request_ids = restored_requests
+        runtime.start(observe_task_authorizations=False)
+        return True
     try:
         recover_interrupted_quality_checks(runtime)
     except RecoveryBlocked as exc:
@@ -6961,11 +6970,16 @@ def stop_active_assistant_turns() -> None:
 @app.on_event("startup")
 def resume_persisted_creation_executions() -> None:
     with _runtime_reload_lock:
-        if _restore_activation is not None:
-            return
         if device_runtime is not None and device_runtime.running:
             return
         try:
+            if _restore_activation is not None:
+                from app.workspace_restore_activation import released_portable_media_request_ids
+
+                requests = released_portable_media_request_ids(production_repo)
+                if requests:
+                    _start_device_runtime_locked(restored_requests=requests)
+                return
             # Register the runtime first, recover all persisted owner jobs while its
             # dispatch loop is still stopped, then allow any queued unit to run.
             ready = _start_device_runtime(start=False)

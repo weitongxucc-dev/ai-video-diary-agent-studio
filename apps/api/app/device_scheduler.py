@@ -593,6 +593,9 @@ class DeviceScheduler(DeviceRequestReadAccess):
                 any(not isinstance(value, str) or not value for value in dispatch_owner)):
             raise ValueError("调度范围须明确执行对象类型和身份")
         self.dispatch_owner = tuple(dispatch_owner) if dispatch_owner is not None else None
+        # A restored host can start a driver for its released originals only.
+        # The interactive runtime entry can lift this startup scope later.
+        self.startup_request_ids: frozenset[str] | None = None
         self._held_fd: int | None = None
         self._last_issued_grant: Grant | None = None
 
@@ -1271,7 +1274,10 @@ class DeviceScheduler(DeviceRequestReadAccess):
                                     + scope_sql + " ORDER BY first_ready_at_utc, id",
                                     self.dispatch_owner or ()).fetchall()
                 candidates = []
+                startup_request_ids = self.startup_request_ids
                 for row in rows:
+                    if startup_request_ids is not None and row["id"] not in startup_request_ids:
+                        continue
                     if request_held_for_restore(conn, row["id"]):
                         continue
                     request = self._request(row)

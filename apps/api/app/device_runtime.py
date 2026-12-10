@@ -246,7 +246,7 @@ class DeviceRuntime:
                 self._wake.wait(self.poll_interval_seconds)
                 self._wake.clear()
 
-    def start(self) -> None:
+    def start(self, *, observe_task_authorizations: bool = True) -> None:
         """Start once; repeat calls while running do not launch another driver."""
         with self._lifecycle_lock:
             if self._closed or self._last_error is not None:
@@ -256,7 +256,7 @@ class DeviceRuntime:
             if self._dispatch_lock.locked():
                 raise RuntimeUnavailable("同步派发尚未结束，不能启动后台调度驱动")
             self._stop.clear()
-            if self.task_authorizations is not None:
+            if observe_task_authorizations and self.task_authorizations is not None:
                 self.task_authorizations.start()
             if self.host_observer is not None:
                 self.host_observer.start_observing(interval_seconds=self.poll_interval_seconds)

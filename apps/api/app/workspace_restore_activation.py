@@ -111,6 +111,41 @@ def restored_portable_media_binding(connection, job, event) -> dict | None:
             "original_uuid": arguments.get("_typed_source", {}).get("request_id")}
 
 
+def released_portable_media_request_ids(repository) -> frozenset[str]:
+    """Find already released, unattempted originals that can enter normal admission."""
+    from app.task_audio import TASK_MEDIA_KIND
+
+    with repository._connect() as connection:
+        rows = connection.execute(
+            """
+            SELECT j.*, r.id AS restored_request_id, e.payload_json AS start_payload
+            FROM workspace_restore_requests h
+            JOIN device_work_requests r ON r.id=h.request_id
+                AND r.workspace_id=h.workspace_id AND r.owner_id=h.owner_id
+                AND r.member_id=h.original_member_id
+            JOIN job_runs j ON j.workspace_id=r.workspace_id AND j.id=r.owner_id
+                AND j.input_digest=r.input_digest
+            JOIN task_events e ON e.workspace_id=j.workspace_id AND e.job_id=j.id AND e.task_id=j.task_id
+                AND e.id='event_' || j.id || '_start' AND e.event_type='task_media_submitted'
+            WHERE h.released_at IS NOT NULL AND r.owner_type='creation_job' AND json_valid(e.payload_json)
+                AND r.unit_key='task_media:' || j.input_digest
+                AND r.state IN ('waiting', 'blocked') AND r.last_grant_generation IS NULL
+                AND j.kind=? AND j.status='queued' AND j.attempt=0
+            """,
+            (TASK_MEDIA_KIND,),
+        )
+        requests = set()
+        for row in rows:
+            job = repository.job_records.job_run_from_row(row)
+            event = json.loads(row["start_payload"])
+            if not isinstance(event, dict):
+                continue
+            binding = restored_portable_media_binding(connection, job, event)
+            if binding is not None and binding["original_uuid"] and binding["request_id"] == row["restored_request_id"]:
+                requests.add(binding["request_id"])
+        return frozenset(requests)
+
+
 def released_before_foreign_observation(database: Path, binding, authorization) -> bool:
     """Recognize one old destination observation of an already released source grant.
 

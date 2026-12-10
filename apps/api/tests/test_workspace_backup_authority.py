@@ -178,7 +178,7 @@ def test_export_leaves_destination_created_by_another_writer_intact(scenario, tm
     assert not list(tmp_path.glob(".yaohe-backup-export-*"))
 
 
-def test_confirmed_restore_keeps_original_queue_until_current_device_releases_same_uuid(scenario, tmp_path):
+def test_confirmed_restore_keeps_original_queue_until_current_device_releases_same_uuid(scenario, tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from dataclasses import asdict, replace
     from datetime import datetime, timedelta, timezone
@@ -191,13 +191,16 @@ def test_confirmed_restore_keeps_original_queue_until_current_device_releases_sa
     import time
     from urllib.request import urlopen
 
+    from app import main
     from app.creation.contracts import JobRun, TaskEvent
     from app.creation_execution import CreationJobOwnerVerifier
     from app.device_accounts import DeviceCredential
     from app.device_scheduler import DeviceScheduler
+    from app.host_resource_probes import HostResourceDecision
     from app.media_script import ScriptToolchain
     from app.task_audio import TASK_MEDIA_KIND, TaskMediaJobs, media_digest
     from app.task_media_routes import build_task_media_router
+    from app.workspace_restore_activation import released_portable_media_request_ids
     from app.workspace_restore_state import request_held_for_restore
 
     settings, registry = scenario
@@ -331,6 +334,7 @@ def test_confirmed_restore_keeps_original_queue_until_current_device_releases_sa
     scheduler = DeviceScheduler(working, tmp_path / "isolated-device.lock", owners=None,
                                 resources=None, processes=None)
     assert scheduler.pick_and_grant() is None
+    assert released_portable_media_request_ids(active_repository) == frozenset()
 
     def facts(_workspace, _task_id, _operation, arguments, current_actor):
         assert current_actor == target
@@ -392,6 +396,69 @@ def test_confirmed_restore_keeps_original_queue_until_current_device_releases_sa
         captured = owner.capture_local(original_queue, conn)
         assert owner.check_local(original_queue, conn, captured) == "ready"
     assert authorizations.get_task_authorization(SPACE, "task") == declined
+
+    # Normal startup must assemble only the device driver for this one
+    # released original. Neither a held row nor unrelated waiting work may
+    # enter admission now that a dispatcher is running.
+    with active_repository._connect() as conn:
+        for name in ("held", "unrelated"):
+            conn.execute(
+                """INSERT INTO device_work_requests
+                   (id,workspace_id,member_id,owner_type,owner_id,input_digest,unit_key,source_refs_json,
+                    work_class,policy,first_ready_at_utc,state,resources_json,created_at,updated_at)
+                   SELECT ?,workspace_id,member_id,owner_type,?,input_digest,unit_key,source_refs_json,
+                          work_class,policy,first_ready_at_utc,'waiting',resources_json,created_at,updated_at
+                   FROM device_work_requests WHERE id=?""",
+                (name, name, queue_id),
+            )
+        conn.execute("INSERT INTO workspace_restore_requests "
+                     "(request_id,workspace_id,owner_id,original_member_id) VALUES ('held',?,'held',?)",
+                     (SPACE, source.member_id))
+        conn.execute("UPDATE device_work_requests SET last_grant_generation=1 WHERE id=?", (queue_id,))
+    assert not released_portable_media_request_ids(active_repository)
+    with active_repository._connect() as conn:
+        conn.execute("UPDATE device_work_requests SET last_grant_generation=NULL WHERE id=?", (queue_id,))
+    assert released_portable_media_request_ids(active_repository) == frozenset({queue_id})
+
+    observed_requests, start_options, interactive_wakes = [], [], []
+    scheduler.owners = owner
+    candidate_check = scheduler._observe_candidate
+    def observe_candidate(request):
+        observed_requests.append(request.id)
+        return candidate_check(request)
+
+    monkeypatch.setattr(scheduler, "_observe_candidate", observe_candidate)
+    scheduler.resources = SimpleNamespace(admit=lambda request: HostResourceDecision(False, request.resources, {}))
+    cold_runtime = SimpleNamespace(scheduler=scheduler, running=False, last_error=None,
+                                   registrations={"creation_job": owner},
+                                   task_authorizations=SimpleNamespace(start=lambda: interactive_wakes.append("authorize")),
+                                   wake=lambda: interactive_wakes.append("wake"))
+
+    def start(*, observe_task_authorizations=True):
+        start_options.append(observe_task_authorizations)
+        cold_runtime.running = True
+        assert scheduler.pick_and_grant() is None  # The isolated resource probe refuses the actual grant.
+
+    cold_runtime.start = start
+    def frozen():
+        pytest.fail("the restore's normal startup must not unfreeze other recovery drivers")
+
+    monkeypatch.setattr(main, "_restore_activation", {"target_device_id": TARGET})
+    monkeypatch.setattr(main, "production_repo", active_repository)
+    monkeypatch.setattr(main, "device_runtime", None)
+    monkeypatch.setattr(main, "_start_material_ingestion", frozen)
+    monkeypatch.setattr(main, "_recover_creation_executions", frozen)
+    monkeypatch.setattr(main, "recover_interrupted_quality_checks", lambda _runtime: frozen())
+    monkeypatch.setattr(main, "_build_device_components", lambda **_kwargs: (cold_runtime, None))
+    main.resume_persisted_creation_executions()
+    main.resume_persisted_creation_executions()
+    assert start_options == [False] and observed_requests == [queue_id]
+    assert scheduler.startup_request_ids == frozenset({queue_id})
+    assert scheduler._get("held").state == scheduler._get("unrelated").state == "waiting"
+    assert scheduler._get(queue_id).wait_reason == "resource_busy"
+    assert scheduler._get(queue_id).last_grant_generation is None
+    assert main._creation_runtime_locked() is cold_runtime
+    assert scheduler.startup_request_ids is None and interactive_wakes == ["authorize", "wake"]
 
     media.verify_identity = lambda _actor: "unauthorized"
     with active_repository._connect() as conn:
