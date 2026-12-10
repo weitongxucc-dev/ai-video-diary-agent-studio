@@ -1,4 +1,5 @@
 """Task-owned, immutable local PNG sources for image overlays."""
+from contextlib import nullcontext
 import hashlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -128,7 +129,17 @@ def graphic_source_facts(repository, store, workspace_id, task_id, reference, *,
         raise ValueError('PNG生产作业类型与来源记录不一致')
     if job.kind in {TASK_MEDIA_KIND, 'native_task_command'}:
         event = repository.execution_records.get_task_event(workspace_id, f'event_{job.id}_start', connection=connection)
-        if CreationExecutionActor.from_event(workspace_id, event.payload) != actor:
+        producer = CreationExecutionActor.from_event(workspace_id, event.payload)
+        if transform.transform_type == 'media_script' and producer.device_id is not None:
+            from app.workspace_restore_activation import restored_portable_media_binding
+
+            with (repository._connect() if connection is None else nullcontext(connection)) as conn:
+                restored = restored_portable_media_binding(conn, job, event.payload)
+            if restored is not None:
+                if not restored['released_at'] or not restored['original_uuid']:
+                    raise PermissionError('原图片作业尚未完成接管释放')
+                producer = CreationExecutionActor.account(workspace_id, restored['target_device_id'], restored['member_id'])
+        if producer != actor:
             raise PermissionError('图片生产作业不属于当前成员')
         if transform.parameters.get('owner_member_id') != principal:
             raise PermissionError('脚本PNG来源归属不属于当前成员')
