@@ -1205,10 +1205,16 @@ class TaskMediaJobs:
     def authorization_verdict(self, job, event, actor, *, connection=None, check_scope=True):
         relocated = self._portable_restore_binding(job, event, connection)
         if relocated is not None:
+            from app.workspace_restore_activation import released_before_foreign_observation
+
             former = self.repository.task_authorization_records.get_task_authorization(
                 job.workspace_id, job.task_id, connection=connection, metadata_only=True,
             )
-            if self.actor_for_media(job, event, connection) != actor or former is None or former.revoked_at is not None:
+            if self.actor_for_media(job, event, connection) != actor or former is None:
+                return "unauthorized"
+            if former.revoked_at is not None and not released_before_foreign_observation(
+                self.repository.database_path, relocated, former,
+            ):
                 return "unauthorized"
             return "ready" if connection is not None else self.verify_identity(actor)
         if self.task_authorizations is None:

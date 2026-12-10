@@ -180,7 +180,8 @@ def test_export_leaves_destination_created_by_another_writer_intact(scenario, tm
 
 def test_confirmed_restore_keeps_original_queue_until_current_device_releases_same_uuid(scenario, tmp_path):
     from concurrent.futures import ThreadPoolExecutor
-    from dataclasses import asdict
+    from dataclasses import asdict, replace
+    from datetime import datetime, timedelta, timezone
     import json
     import os
     import shutil
@@ -191,6 +192,7 @@ def test_confirmed_restore_keeps_original_queue_until_current_device_releases_sa
     from urllib.request import urlopen
 
     from app.creation.contracts import JobRun, TaskEvent
+    from app.creation_execution import CreationJobOwnerVerifier
     from app.device_accounts import DeviceCredential
     from app.device_scheduler import DeviceScheduler
     from app.media_script import ScriptToolchain
@@ -240,8 +242,8 @@ def test_confirmed_restore_keeps_original_queue_until_current_device_releases_sa
         )
         connection.execute("""INSERT INTO task_authorizations
             (workspace_id,task_id,id,revision,identity_json,goal_revision,allowed_operations_json,
-             resource_scope_json,last_verdict) VALUES (?,'task','sealed',1,?,'original','[]','{}','ready')""",
-            (SPACE, json.dumps(source.identity_payload())),
+             resource_scope_json,last_verdict) VALUES (?,'task','sealed',1,?,'original','["task_media"]','{}','ready')""",
+            (SPACE, json.dumps({"workspace_id": SPACE, **source.identity_payload()})),
         )
 
     credentials = DeviceCredential(TARGET, "b" * 64)
@@ -322,6 +324,8 @@ def test_confirmed_restore_keeps_original_queue_until_current_device_releases_sa
                     process.wait(timeout=3)
 
     active_repository = ProductionRepository(working, restored / "materials")
+    authorizations = active_repository.task_authorization_records
+    assert authorizations.list_task_authorizations(due_before=datetime.now(timezone.utc)) == []
     # A scheduler with the real on-disk queue must discard the held row before
     # consulting any owner, resource or process probe.
     scheduler = DeviceScheduler(working, tmp_path / "isolated-device.lock", owners=None,
@@ -370,3 +374,40 @@ def test_confirmed_restore_keeps_original_queue_until_current_device_releases_sa
     assert replayed.status_code == 202
     assert replayed.json() == {"job_id": "job", "request_id": request_id, "device_request_id": queue_id,
                                "recovered": True, "status": "released"}
+
+    # Reproduce the old runtime's damage: after the explicit release it
+    # observed the archived source grant using the destination credential.
+    original = authorizations.get_task_authorization(SPACE, "task")
+    observed_at = datetime.now(timezone.utc)
+    declined = replace(original, revision=original.revision + 1, revoked_at=observed_at,
+                       last_checked_at=observed_at, last_verdict="unauthorized")
+    authorizations.save_task_authorization(declined, expected_revision=original.revision)
+    with active_repository._connect() as conn:
+        conn.execute("UPDATE device_work_requests SET state='blocked', wait_reason='authorization_lost' WHERE id=?",
+                     (queue_id,))
+    original_queue = scheduler._get(queue_id)
+    owner = CreationJobOwnerVerifier(active_repository, task_media=media, verify_identity=media.verify_identity)
+    with active_repository._connect() as conn:
+        assert owner.check_current(original_queue, conn) == "ready"
+        captured = owner.capture_local(original_queue, conn)
+        assert owner.check_local(original_queue, conn, captured) == "ready"
+    assert authorizations.get_task_authorization(SPACE, "task") == declined
+
+    media.verify_identity = lambda _actor: "unauthorized"
+    with active_repository._connect() as conn:
+        assert owner.check_current(original_queue, conn) == "unauthorized"
+    media.verify_identity = lambda current_actor: "ready" if current_actor == target else "unauthorized"
+
+    snapshot = restored / DATABASE
+    archived_bytes = snapshot.read_bytes()
+    snapshot.write_bytes(archived_bytes + b"changed")
+    with active_repository._connect() as conn:
+        assert owner.check_current(original_queue, conn) == "unauthorized"
+    snapshot.write_bytes(archived_bytes)
+
+    with active_repository._connect() as conn:
+        too_early = (observed_at - timedelta(days=1)).isoformat()
+        conn.execute("UPDATE task_authorizations SET revoked_at=?,last_checked_at=? WHERE task_id='task'",
+                     (too_early, too_early))
+    with active_repository._connect() as conn:
+        assert owner.check_current(original_queue, conn) == "unauthorized"

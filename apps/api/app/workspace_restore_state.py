@@ -75,3 +75,12 @@ def request_held_for_restore(connection: sqlite3.Connection, request_id: str) ->
         "SELECT 1 FROM workspace_restore_requests WHERE request_id=? AND released_at IS NULL",
         (request_id,),
     ).fetchone() is not None
+
+
+def restore_activation_record(connection: sqlite3.Connection) -> dict | None:
+    if connection.execute("PRAGMA application_id").fetchone()[0] != ACTIVE_RESTORE_APPLICATION_ID:
+        return None
+    row = connection.execute("SELECT payload FROM workspace_restore_activation WHERE id=1").fetchone()
+    if row is None:
+        raise WorkspaceRestoreActivationRequired()
+    return json.loads(row[0])

@@ -12,6 +12,7 @@ import sqlite3
 from app.creation.contracts import TaskEvent as _TaskEvent
 from app.creation.execution_records import ExecutionRecordStore
 from app.creation.task_input_reads import require_creation_task
+from app.workspace_restore_state import restore_activation_record
 
 
 class TaskAuthorizationRecordStore:
@@ -73,12 +74,22 @@ class TaskAuthorizationRecordStore:
 
     def list_task_authorizations(self, *, due_before: datetime, limit: int = 16):
         with self._connect() as conn:
+            activation = restore_activation_record(conn)
+            foreign_source = ""
+            scope = ()
+            if activation is not None and activation["source_device_id"] != activation["target_device_id"]:
+                # The destination's credential can check new local grants, not
+                # the grant issued by the source device and kept as history.
+                foreign_source = ("AND NOT (a.workspace_id=? AND json_extract(a.identity_json,'$.user_id') IS ? "
+                                  "AND json_extract(a.identity_json,'$.device_id') IS ?) ")
+                scope = (activation["workspace_id"], activation["member_id"], activation["source_device_id"])
             rows = conn.execute("SELECT a.workspace_id,a.task_id FROM task_authorizations a "
                 "WHERE a.revoked_at IS NULL AND (a.last_checked_at IS NULL OR a.last_checked_at<=?) "
                 "AND EXISTS(SELECT 1 FROM job_runs j WHERE j.workspace_id=a.workspace_id "
                 "AND j.task_id=a.task_id AND j.status IN ('queued','running','interrupted')) "
+                + foreign_source +
                 "ORDER BY coalesce(a.last_checked_at,'') LIMIT ?",
-                (due_before.isoformat(), limit)).fetchall()
+                (due_before.isoformat(), *scope, limit)).fetchall()
             return [self.get_task_authorization(row["workspace_id"], row["task_id"], connection=conn) for row in rows]
 
     def task_authorization_material_scope(self, workspace_id, task_id):

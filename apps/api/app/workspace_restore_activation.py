@@ -2,17 +2,19 @@
 
 from contextlib import closing
 from dataclasses import asdict
+from datetime import datetime
 import json
 import os
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 
-from app.workspace_backup import BackupError, _build_restored_database, _entries, _under, restore
+from app.workspace_backup import BackupError, DATABASE, _build_restored_database, _entries, _metadata, _read_db, _under, restore
 from app.workspace_backup_authority import BackupFingerprint, verify_registered_backup
 from app.workspace_restore_state import (
     ACTIVE_RESTORE_APPLICATION_ID,
     require_active_workspace,
+    restore_activation_record,
     restore_activation_seal,
 )
 
@@ -88,18 +90,14 @@ def activate_registered_restore(
 
 def restored_portable_media_binding(connection, job, event) -> dict | None:
     """Read the narrow destination binding without rewriting source execution facts."""
-    if connection.execute("PRAGMA application_id").fetchone()[0] != ACTIVE_RESTORE_APPLICATION_ID:
-        return None
     if event.get("operation") != "media_script_preview" or event.get("result_kind") != "graphic_source":
         return None
     arguments = event.get("arguments", {})
     payload = arguments.get("payload", {})
     if payload.get("input_refs") != [] or event.get("resources", {}).get("input_count") != 0:
         return None
-    binding = json.loads(connection.execute(
-        "SELECT payload FROM workspace_restore_activation WHERE id=1",
-    ).fetchone()[0])
-    if (binding["workspace_id"], binding["member_id"], binding["source_device_id"]) != (
+    binding = restore_activation_record(connection)
+    if binding is None or (binding["workspace_id"], binding["member_id"], binding["source_device_id"]) != (
             job.workspace_id, event.get("user_id"), event.get("device_id")):
         return None
     held = connection.execute(
@@ -111,3 +109,48 @@ def restored_portable_media_binding(connection, job, event) -> dict | None:
         return None
     return {**binding, "request_id": held[0][0], "released_at": held[0][1],
             "original_uuid": arguments.get("_typed_source", {}).get("request_id")}
+
+
+def released_before_foreign_observation(database: Path, binding, authorization) -> bool:
+    """Recognize one old destination observation of an already released source grant.
+
+    A matching, still-authorized predecessor must exist in the exact sealed
+    snapshot. Neither the working authorization nor its audit is rewritten.
+    """
+    released = binding.get("released_at")
+    if (not released or binding["source_device_id"] == binding["target_device_id"]
+            or authorization.last_verdict != "unauthorized"
+            or authorization.revoked_at is None or authorization.revoked_at != authorization.last_checked_at
+            or authorization.identity.get("device_id") != binding["source_device_id"]
+            or authorization.identity.get("user_id") != binding["member_id"]):
+        return False
+    try:
+        if authorization.revoked_at < datetime.fromisoformat(released):
+            return False
+        snapshot = _under(database.parent, DATABASE)
+        before = snapshot.stat()
+        if _metadata(snapshot)[0] != binding["snapshot_sha256"]:
+            return False
+        with closing(_read_db(snapshot)) as conn:
+            expected = conn.execute(
+                """SELECT id,revision,identity_json,goal_revision,allowed_operations_json,
+                          issued_at,verified_at,expires_at
+                   FROM task_authorizations WHERE workspace_id=? AND task_id=?
+                   AND revoked_at IS NULL AND last_verdict='ready'""",
+                (authorization.workspace_id, authorization.task_id),
+            ).fetchone()
+        after = snapshot.stat()
+        if expected is None or (before.st_dev, before.st_ino, before.st_mtime_ns, before.st_size) != (
+                after.st_dev, after.st_ino, after.st_mtime_ns, after.st_size):
+            return False
+        return (
+            expected[:2] == (authorization.id, authorization.revision - 1)
+            and json.loads(expected[2]) == authorization.identity
+            and expected[3] == authorization.goal_revision
+            and tuple(json.loads(expected[4])) == authorization.allowed_operations
+            and "task_media" in authorization.allowed_operations
+            and tuple(datetime.fromisoformat(value) if value is not None else None for value in expected[5:])
+            == (authorization.issued_at, authorization.verified_at, authorization.expires_at)
+        )
+    except (BackupError, OSError, sqlite3.Error, ValueError, TypeError):
+        return False
