@@ -24,6 +24,10 @@ class BackupFingerprint:
     @classmethod
     def read(cls, root: Path) -> "BackupFingerprint":
         _, entries = _entries(root)
+        return cls.from_entries(entries)
+
+    @classmethod
+    def from_entries(cls, entries) -> "BackupFingerprint":
         canonical = json.dumps(
             [asdict(entries[path]) for path in sorted(entries)],
             ensure_ascii=False, separators=(",", ":"), sort_keys=True,

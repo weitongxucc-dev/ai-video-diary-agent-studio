@@ -99,6 +99,7 @@ class RuntimeDependencies:
 
 def prepare_runtime_dependencies(
     settings: Settings, *, current_database: DatabaseOwners | None = None,
+    restored_workspace: bool = False,
 ) -> RuntimeDependencies:
     """Create the same finite graph for cold start and a prospective reload.
 
@@ -141,7 +142,7 @@ def prepare_runtime_dependencies(
         conversations = ConversationRepository(settings.database_path, initialize=False)
         conversations.initialize()
         quality = QualityCheckRepository(settings.database_path)
-        members = LocalMemberService(settings.database_path)
+        members = LocalMemberService(settings.database_path, provision_tokens=not restored_workspace)
         platform_auth = PlatformAuthService(
             settings.database_path,
             Path(settings.database_path).expanduser().resolve().parent / "platform-browser-profiles",

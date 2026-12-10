@@ -97,6 +97,8 @@ def _scrub_identity(conn):
             conn.execute(f"DELETE FROM {table}")
     if "local_members" in fields:
         conn.execute("UPDATE local_members SET token=NULL")
+    conn.execute("DROP TABLE IF EXISTS workspace_restore_activation")
+    conn.execute("DROP TABLE IF EXISTS workspace_restore_requests")
 
 
 def _snapshot(source: Path, target: Path):
@@ -338,32 +340,36 @@ def _check_restored_binding(root: Path, database: Path, entries: dict[str, Entry
             raise BackupError("还原数据库中的文件登记与封存清单不一致。")
 
 
-def _finish_restore(root: Path):
-    checked = inspect(root)
-    if checked["status"] != "needs_binding":
-        return checked
-    _, entries = _entries(root)
+def _build_restored_database(root: Path, pending: Path, entries: dict[str, Entry]) -> None:
     material_root = (_under(root, "materials")).absolute()
     material_root.mkdir(exist_ok=True)
     sources = {
         path.removeprefix("materials/"): (entry.sha256, entry.size)
         for path, entry in entries.items() if path.startswith("materials/")
     }
+    _copy(root / DATABASE, pending, entries[DATABASE])
+
+    @contextmanager
+    def write_connection():
+        with closing(sqlite3.connect(pending)) as conn, conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA trusted_schema=OFF")
+            mark_workspace_offline(conn)
+            yield conn
+
+    MaterialSourceFileAccess(write_connection, material_root).rebind_restored_sources(sources)
+    _check_restored_binding(root, pending, entries)
+
+
+def _finish_restore(root: Path):
+    checked = inspect(root)
+    if checked["status"] != "needs_binding":
+        return checked
+    _, entries = _entries(root)
     destination = root / RESTORED_DATABASE
     with tempfile.TemporaryDirectory(dir=root, prefix=".restore-binding-") as scratch:
         pending = Path(scratch) / RESTORED_DATABASE
-        _copy(root / DATABASE, pending, entries[DATABASE])
-
-        @contextmanager
-        def write_connection():
-            with closing(sqlite3.connect(pending)) as conn, conn:
-                conn.row_factory = sqlite3.Row
-                conn.execute("PRAGMA trusted_schema=OFF")
-                mark_workspace_offline(conn)
-                yield conn
-
-        MaterialSourceFileAccess(write_connection, material_root).rebind_restored_sources(sources)
-        _check_restored_binding(root, pending, entries)
+        _build_restored_database(root, pending, entries)
         try:
             os.link(pending, destination)
         except FileExistsError:
@@ -371,10 +377,10 @@ def _finish_restore(root: Path):
     return inspect(root)
 
 
-def restore(backup: Path, destination: Path):
+def restore(backup: Path, destination: Path, *, allow_staged: bool = False):
     result = inspect(backup)
     kind, entries = _entries(backup)
-    if kind != "backup":
+    if kind != "backup" and not allow_staged:
         raise BackupError("请从原备份生成新的离线还原目录。")
     if destination.exists():
         restored_kind, restored_entries = _entries(destination)

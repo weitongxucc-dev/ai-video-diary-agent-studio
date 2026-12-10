@@ -74,7 +74,7 @@ def scenario(tmp_path):
     return settings, Registry()
 
 
-def client(settings, accounts, principal, host="127.0.0.1"):
+def client(settings, accounts, principal, host="127.0.0.1", credential_for=None):
     app = FastAPI()
 
     @app.middleware("http")
@@ -84,7 +84,7 @@ def client(settings, accounts, principal, host="127.0.0.1"):
 
     app.include_router(build_workspace_backup_router(
         local_host=lambda address: address == "127.0.0.1",
-        settings_for=lambda: settings, accounts_for=lambda: accounts,
+        settings_for=lambda: settings, accounts_for=lambda: accounts, credential_for=credential_for,
     ))
     return TestClient(app, client=(host, 54321))
 
@@ -176,3 +176,305 @@ def test_export_leaves_destination_created_by_another_writer_intact(scenario, tm
     assert [item.name for item in archive.iterdir()] == ["existing.txt"]
     assert (archive / "existing.txt").read_text() == "keep"
     assert not list(tmp_path.glob(".yaohe-backup-export-*"))
+
+
+def test_confirmed_restore_keeps_original_queue_until_current_device_releases_same_uuid(scenario, tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import asdict, replace
+    from datetime import datetime, timedelta, timezone
+    import json
+    import os
+    import shutil
+    import socket
+    import subprocess
+    import sys
+    import time
+    from urllib.request import urlopen
+
+    from app import main
+    from app.creation.contracts import JobRun, TaskEvent
+    from app.creation_execution import CreationJobOwnerVerifier
+    from app.device_accounts import DeviceCredential
+    from app.device_scheduler import DeviceScheduler
+    from app.host_resource_probes import HostResourceDecision
+    from app.media_script import ScriptToolchain
+    from app.task_audio import TASK_MEDIA_KIND, TaskMediaJobs, media_digest
+    from app.task_media_routes import build_task_media_router
+    from app.workspace_restore_activation import released_portable_media_request_ids
+    from app.workspace_restore_state import request_held_for_restore
+
+    settings, registry = scenario
+    settings.supabase_jwt_issuer_resolved = "https://fixture.invalid/auth/v1"
+    source = CreationExecutionActor.account(SPACE, ORIGIN, MEMBER)
+    target = CreationExecutionActor.account(SPACE, TARGET, MEMBER)
+    old_runtime = {"python": "/origin/python", "stdlib": "/origin/lib", "python_library": "/origin/pylib",
+                   "pillow": "/origin/pillow", "version": "same", "digest": "a" * 64}
+    current_toolchain = ScriptToolchain(
+        **{key: Path(value.replace("/origin/", "/target/")) if value.startswith("/") else value
+           for key, value in old_runtime.items()},
+    )
+    request_id, queue_id = str(UUID(int=22)), str(UUID(int=23))
+    resources = {"input_count": 0}
+    event = {
+        **source.identity_payload(), "operation": "media_script_preview", "result_kind": "graphic_source",
+        "arguments": {"payload": {"input_refs": []}, "_typed_source": {"request_id": request_id},
+                      "_script_toolchain": old_runtime},
+        "input_facts": {"toolchain": old_runtime, "base_version_id": None},
+        "resources": resources,
+    }
+    digest = media_digest(event)
+    event["input_digest"] = digest
+    repository = ProductionRepository(Path(settings.database_path), Path(settings.video_inbox_path))
+    with repository._connect() as connection:
+        connection.execute("UPDATE creation_tasks SET payload=json_object('id','task','workspace_id',?,"
+                           "'plan_id','plan','name','Restore test','scenario','Test','owner_user_id',?)",
+                           (SPACE, MEMBER))
+        repository.job_records.create_job_run(JobRun("job", SPACE, "task", TASK_MEDIA_KIND, "original", digest),
+                                              connection=connection)
+        repository.execution_records.append_task_event(
+            TaskEvent("event_job_start", SPACE, "task", "job", "task_media_submitted", event),
+            connection=connection,
+        )
+        connection.execute("""INSERT INTO device_work_requests
+            (id,workspace_id,member_id,owner_type,owner_id,input_digest,unit_key,source_refs_json,
+             work_class,policy,first_ready_at_utc,state,resources_json,created_at,updated_at)
+            VALUES (?,?,?,'creation_job','job',?,?,'[]','preview_dependency','asap',
+                    '2026-01-01T00:00:00+00:00','waiting',?,
+                    '2026-01-01T00:00:00+00:00','2026-01-01T00:00:00+00:00')""",
+            (queue_id, SPACE, source.member_id, digest, "task_media:" + digest, json.dumps(resources)),
+        )
+        connection.execute("""INSERT INTO task_authorizations
+            (workspace_id,task_id,id,revision,identity_json,goal_revision,allowed_operations_json,
+             resource_scope_json,last_verdict) VALUES (?,'task','sealed',1,?,'original','["task_media"]','{}','ready')""",
+            (SPACE, json.dumps({"workspace_id": SPACE, **source.identity_payload()})),
+        )
+
+    credentials = DeviceCredential(TARGET, "b" * 64)
+    principal = AuthPrincipal(MEMBER, SPACE)
+    archive, restored = tmp_path / "archive", tmp_path / "other-root"
+    source_client = client(settings, registry.device(ORIGIN), principal)
+    observed = source_client.post("/api/workspace-backups/registered", json={"directory": str(archive)})
+    assert observed.status_code == 200, observed.text
+    target_client = client(settings, registry.device(TARGET), principal, credential_for=lambda: credentials)
+    staged_source = tmp_path / "staged-sources"
+    restore(archive, staged_source)
+    # The working DB in a staging directory is not the sealed snapshot.
+    with closing(sqlite3.connect(staged_source / "studio.restored.sqlite3")) as conn, conn:
+        conn.execute("UPDATE job_runs SET status='cancelled' WHERE id='job'")
+    command = {"directory": str(staged_source), "destination": str(restored),
+               "receipt_id": observed.json()["provenance"]["receipt_id"]}
+    accepted = target_client.post("/api/workspace-backups/activate", json=command)
+    assert accepted.status_code == 200, accepted.text
+    assert target_client.post("/api/workspace-backups/activate", json=command).json() == accepted.json()
+    working = Path(accepted.json()["database"])
+    with pytest.raises(WorkspaceRestoreActivationRequired):
+        require_active_workspace(str(working), issuer=settings.supabase_jwt_issuer_resolved,
+                                 device_id=TARGET, device_proof="e" * 64)
+    moved = tmp_path / "copied.sqlite3"
+    shutil.copy2(working, moved)
+    with pytest.raises(WorkspaceRestoreActivationRequired):
+        require_active_workspace(str(moved), issuer=settings.supabase_jwt_issuer_resolved,
+                                 device_id=TARGET, device_proof=credentials.proof)
+    assert require_active_workspace(str(working), issuer=settings.supabase_jwt_issuer_resolved,
+                                    device_id=TARGET, device_proof=credentials.proof)["source_device_id"] == ORIGIN
+
+    empty = tmp_path / "empty.env"
+    empty.touch()
+    entry = Path(__file__).resolve().parents[1] / "server.py"
+    storage = {}
+    for key in ("DRAFT_OUTPUT_PATH", "JIANYING_DRAFT_ROOT_PATH", "OBSIDIAN_VAULT_PATH",
+                "MODEL_ROOT_PATH", "TEMPORARY_ROOT_PATH", "HERMES_RADAR_PATH"):
+        configured = tmp_path / key.lower()
+        configured.mkdir()
+        storage[key] = str(configured)
+    for attempt in range(2):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        env = {
+            **storage,
+            "PATH": os.environ["PATH"], "HOME": str(tmp_path), "AUTH_MODE": "supabase",
+            "SUPABASE_URL": "https://fixture.invalid", "SUPABASE_PUBLISHABLE_KEY": "local-fixture",
+            "DEVICE_ID": TARGET, "DEVICE_PROOF": credentials.proof, "DATABASE_PATH": str(working),
+            "VIDEO_INBOX_PATH": accepted.json()["materials"], "VIDEO_OUTPUT_PATH": accepted.json()["outputs"],
+            "AI_VIDEO_DIARY_DOTENV": str(empty), "API_HOST": "127.0.0.1", "API_PORT": str(port),
+        }
+        log = tmp_path / f"startup-{attempt}.log"
+        with log.open("w") as output:
+            process = subprocess.Popen([sys.executable, str(entry)], cwd=entry.parent,
+                                       env=env, stdout=output, stderr=subprocess.STDOUT)
+            try:
+                deadline = time.monotonic() + 20
+                while True:
+                    try:
+                        with urlopen(f"http://127.0.0.1:{port}/api/version", timeout=0.2) as response:
+                            assert response.status == 200
+                        break
+                    except OSError:
+                        if process.poll() is not None or time.monotonic() >= deadline:
+                            pytest.fail(log.read_text())
+                        time.sleep(0.1)
+                with closing(sqlite3.connect(working)) as conn:
+                    assert request_held_for_restore(conn, queue_id)
+                    assert conn.execute("SELECT state,attempt_number FROM device_work_requests").fetchone() == ("waiting", 1)
+                    assert conn.execute("SELECT count(*) FROM local_members WHERE token IS NOT NULL").fetchone() == (0,)
+            finally:
+                process.terminate()
+                try:
+                    process.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=3)
+
+    active_repository = ProductionRepository(working, restored / "materials")
+    authorizations = active_repository.task_authorization_records
+    assert authorizations.list_task_authorizations(due_before=datetime.now(timezone.utc)) == []
+    # A scheduler with the real on-disk queue must discard the held row before
+    # consulting any owner, resource or process probe.
+    scheduler = DeviceScheduler(working, tmp_path / "isolated-device.lock", owners=None,
+                                resources=None, processes=None)
+    assert scheduler.pick_and_grant() is None
+    assert released_portable_media_request_ids(active_repository) == frozenset()
+
+    def facts(_workspace, _task_id, _operation, arguments, current_actor):
+        assert current_actor == target
+        descriptor = {key: str(value) if isinstance(value, Path) else value for key, value in asdict(current_toolchain).items()}
+        assert arguments["_script_toolchain"] == descriptor
+        return {"toolchain": descriptor, "base_version_id": None}, resources
+
+    media = TaskMediaJobs(active_repository, facts=facts,
+                          verify_identity=lambda actor: "ready" if actor == target else "unauthorized",
+                          media_script=SimpleNamespace(configured_toolchain=lambda: current_toolchain))
+    saved_job, saved_event = media.read(SPACE, "job")
+    assert media.actor_for_media(saved_job, saved_event) == target
+    assert media.authorization_verdict(saved_job, saved_event, target) == "ready"
+    assert media.check(saved_job, saved_event, target) == "ready"
+    with pytest.raises(PermissionError):
+        media.release_restored_request(source, "task", "job", request_id)
+    with pytest.raises(KeyError):
+        media.release_restored_request(target, "task", "job", str(UUID(int=24)))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [future.result() for future in (
+            pool.submit(media.release_restored_request, target, "task", "job", request_id),
+            pool.submit(media.release_restored_request, target, "task", "job", request_id),
+        )]
+    assert set(results) == {(queue_id, True), (queue_id, False)}
+    with closing(sqlite3.connect(working)) as conn:
+        assert not request_held_for_restore(conn, queue_id)
+        assert conn.execute("SELECT id,state,attempt_number FROM device_work_requests").fetchall() == [(queue_id, "waiting", 1)]
+        assert conn.execute("SELECT id,status,attempt FROM job_runs").fetchall() == [("job", "queued", 0)]
+        assert json.loads(conn.execute("SELECT payload_json FROM task_events WHERE id='event_job_start'").fetchone()[0]) == event
+
+    rest_api = FastAPI()
+    rest_api.include_router(build_task_media_router(
+        workspace_for=lambda: lambda request: SPACE, actor_for=lambda: lambda request, workspace: target,
+        task_for=None, list_for=None, read_for=None, read_components_for=lambda: lambda: (media, scheduler),
+        runtime_for=lambda: lambda: SimpleNamespace(wake=lambda: None), repository_for=None, receipt_for=None,
+        observations_for=None, route_names=("resume_restored_media_job",),
+    ))
+    replayed = TestClient(rest_api).post(
+        "/api/creation-tasks/task/media-jobs/job/restore-resume", params={"request_id": request_id},
+    )
+    assert replayed.status_code == 202
+    assert replayed.json() == {"job_id": "job", "request_id": request_id, "device_request_id": queue_id,
+                               "recovered": True, "status": "released"}
+
+    # Reproduce the old runtime's damage: after the explicit release it
+    # observed the archived source grant using the destination credential.
+    original = authorizations.get_task_authorization(SPACE, "task")
+    observed_at = datetime.now(timezone.utc)
+    declined = replace(original, revision=original.revision + 1, revoked_at=observed_at,
+                       last_checked_at=observed_at, last_verdict="unauthorized")
+    authorizations.save_task_authorization(declined, expected_revision=original.revision)
+    with active_repository._connect() as conn:
+        conn.execute("UPDATE device_work_requests SET state='blocked', wait_reason='authorization_lost' WHERE id=?",
+                     (queue_id,))
+    original_queue = scheduler._get(queue_id)
+    owner = CreationJobOwnerVerifier(active_repository, task_media=media, verify_identity=media.verify_identity)
+    with active_repository._connect() as conn:
+        assert owner.check_current(original_queue, conn) == "ready"
+        captured = owner.capture_local(original_queue, conn)
+        assert owner.check_local(original_queue, conn, captured) == "ready"
+    assert authorizations.get_task_authorization(SPACE, "task") == declined
+
+    # Normal startup must assemble only the device driver for this one
+    # released original. Neither a held row nor unrelated waiting work may
+    # enter admission now that a dispatcher is running.
+    with active_repository._connect() as conn:
+        for name in ("held", "unrelated"):
+            conn.execute(
+                """INSERT INTO device_work_requests
+                   (id,workspace_id,member_id,owner_type,owner_id,input_digest,unit_key,source_refs_json,
+                    work_class,policy,first_ready_at_utc,state,resources_json,created_at,updated_at)
+                   SELECT ?,workspace_id,member_id,owner_type,?,input_digest,unit_key,source_refs_json,
+                          work_class,policy,first_ready_at_utc,'waiting',resources_json,created_at,updated_at
+                   FROM device_work_requests WHERE id=?""",
+                (name, name, queue_id),
+            )
+        conn.execute("INSERT INTO workspace_restore_requests "
+                     "(request_id,workspace_id,owner_id,original_member_id) VALUES ('held',?,'held',?)",
+                     (SPACE, source.member_id))
+        conn.execute("UPDATE device_work_requests SET last_grant_generation=1 WHERE id=?", (queue_id,))
+    assert not released_portable_media_request_ids(active_repository)
+    with active_repository._connect() as conn:
+        conn.execute("UPDATE device_work_requests SET last_grant_generation=NULL WHERE id=?", (queue_id,))
+    assert released_portable_media_request_ids(active_repository) == frozenset({queue_id})
+
+    observed_requests, start_options, interactive_wakes = [], [], []
+    scheduler.owners = owner
+    candidate_check = scheduler._observe_candidate
+    def observe_candidate(request):
+        observed_requests.append(request.id)
+        return candidate_check(request)
+
+    monkeypatch.setattr(scheduler, "_observe_candidate", observe_candidate)
+    scheduler.resources = SimpleNamespace(admit=lambda request: HostResourceDecision(False, request.resources, {}))
+    cold_runtime = SimpleNamespace(scheduler=scheduler, running=False, last_error=None,
+                                   registrations={"creation_job": owner},
+                                   task_authorizations=SimpleNamespace(start=lambda: interactive_wakes.append("authorize")),
+                                   wake=lambda: interactive_wakes.append("wake"))
+
+    def start(*, observe_task_authorizations=True):
+        start_options.append(observe_task_authorizations)
+        cold_runtime.running = True
+        assert scheduler.pick_and_grant() is None  # The isolated resource probe refuses the actual grant.
+
+    cold_runtime.start = start
+    def frozen():
+        pytest.fail("the restore's normal startup must not unfreeze other recovery drivers")
+
+    monkeypatch.setattr(main, "_restore_activation", {"target_device_id": TARGET})
+    monkeypatch.setattr(main, "production_repo", active_repository)
+    monkeypatch.setattr(main, "device_runtime", None)
+    monkeypatch.setattr(main, "_start_material_ingestion", frozen)
+    monkeypatch.setattr(main, "_recover_creation_executions", frozen)
+    monkeypatch.setattr(main, "recover_interrupted_quality_checks", lambda _runtime: frozen())
+    monkeypatch.setattr(main, "_build_device_components", lambda **_kwargs: (cold_runtime, None))
+    main.resume_persisted_creation_executions()
+    main.resume_persisted_creation_executions()
+    assert start_options == [False] and observed_requests == [queue_id]
+    assert scheduler.startup_request_ids == frozenset({queue_id})
+    assert scheduler._get("held").state == scheduler._get("unrelated").state == "waiting"
+    assert scheduler._get(queue_id).wait_reason == "resource_busy"
+    assert scheduler._get(queue_id).last_grant_generation is None
+    assert main._creation_runtime_locked() is cold_runtime
+    assert scheduler.startup_request_ids is None and interactive_wakes == ["authorize", "wake"]
+
+    media.verify_identity = lambda _actor: "unauthorized"
+    with active_repository._connect() as conn:
+        assert owner.check_current(original_queue, conn) == "unauthorized"
+    media.verify_identity = lambda current_actor: "ready" if current_actor == target else "unauthorized"
+
+    snapshot = restored / DATABASE
+    archived_bytes = snapshot.read_bytes()
+    snapshot.write_bytes(archived_bytes + b"changed")
+    with active_repository._connect() as conn:
+        assert owner.check_current(original_queue, conn) == "unauthorized"
+    snapshot.write_bytes(archived_bytes)
+
+    with active_repository._connect() as conn:
+        too_early = (observed_at - timedelta(days=1)).isoformat()
+        conn.execute("UPDATE task_authorizations SET revoked_at=?,last_checked_at=? WHERE task_id='task'",
+                     (too_early, too_early))
+    with active_repository._connect() as conn:
+        assert owner.check_current(original_queue, conn) == "unauthorized"

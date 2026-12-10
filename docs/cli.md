@@ -35,6 +35,8 @@ python -m app.workspace_backup relink /qa/restored materials/scene.mp4 /qa/recov
 
 正式账号模式下，本地主机 API 的 `POST /api/workspace-backups/registered` 可从当前运行库导出并登记来源，`POST /api/workspace-backups/provenance` 可校验指定备份或离线还原目录。请求体为 `{"directory":"/已选定的绝对目录"}`，使用现有成员登录与工作区选择。首次支持同一工作区、同一成员的工程库。登记服务只收到授权范围和摘要。单独校验来源不会激活运行库、切换配置或恢复作业。
 
+原成员可在目标设备调用 `POST /api/workspace-backups/activate`，提交已校验的原备份或原件已补齐的离线还原 `directory`、空的还原 `destination` 和当前来源回执的 `receipt_id`。返回新副本的数据库、素材和产物目录。请在目标设备的独立运行配置中同时选定这三个路径。接管不会替你切换当前配置。旧设备请求保持原状态，目标设备只允许通过同一作品的 `POST /api/creation-tasks/<作品ID>/media-jobs/<JobRun>/restore-resume?request_id=<原UUID>` 明确释放一条原请求。当前支持尚未执行、无外部输入的媒体脚本预览，目标设备需具备对应运行时和资源准备。其他历史作业保留待处理或原终态。
+
 ## MCP本地连接
 
 安装仓库依赖后，使用Node.js22以上启动`scripts/yaohe-mcp.mjs --config 私有配置路径`。SDK固定为`@modelcontextprotocol/sdk@1.32.1`，按[官方stdio方式](https://github.com/modelcontextprotocol/typescript-sdk/blob/v1.x/docs/server.md#stdio)协商；不会开放新的HTTP端口。客户端配置示例中的路径需替换为实际绝对路径：

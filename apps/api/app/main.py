@@ -104,7 +104,7 @@ from app.mobile_transfers import MobileTransferActor
 from app.artifact_store import ArtifactStore as ArtifactStore
 from app.bootstrap import DatabaseOwners, RuntimeDependencies, prepare_runtime_dependencies, bind_device_runtime
 from app.workspace_backup_routes import build_workspace_backup_router
-from app.workspace_restore_state import require_active_workspace
+from app.workspace_restore_state import WorkspaceRestoreActivationRequired, require_active_workspace
 from app.creation.audio_ingress_use_case import AudioIngressUseCase, AudioIngressRejected, AUDIO_INGRESS_ACTIONS
 from app.audio_timeline import AudioEditRequest, narration_audio_timeline as narration_audio_timeline
 from app.task_audio import TaskAudio, TaskMediaJobs, TASK_MEDIA_CONTEXT, TASK_MEDIA_KIND, TaskMediaRequired, media_digest
@@ -575,19 +575,40 @@ def _current_database_owners() -> DatabaseOwners:
 
 
 def _initialize_runtime_dependencies() -> ModelInstaller:
+    global _restore_activation
     initial_settings = Settings.from_env()
-    require_active_workspace(initial_settings.database_path)
+    _restore_activation = _read_workspace_restore_activation(initial_settings)
     validate_storage_configuration(initial_settings, allow_read_only_video_inbox=True)
     configure_process_temporary_directory(initial_settings)
-    _publish_runtime_dependencies(prepare_runtime_dependencies(initial_settings))
+    _publish_runtime_dependencies(prepare_runtime_dependencies(
+        initial_settings, restored_workspace=_restore_activation is not None,
+    ))
     return ModelInstaller(model_catalog, on_complete=lambda: _reload_runtime_dependencies())
 
 
 model_installer: ModelInstaller
+_restore_activation: dict | None = None
+
+
+def _read_workspace_restore_activation(candidate: Settings) -> dict | None:
+    restored = require_active_workspace(
+        candidate.database_path,
+        issuer=candidate.supabase_jwt_issuer_resolved if candidate.auth_enabled else None,
+        device_id=os.environ.get("DEVICE_ID"), device_proof=os.environ.get("DEVICE_PROOF"),
+    )
+    if restored is not None:
+        parent = Path(candidate.database_path).expanduser().resolve().parent
+        if (Path(candidate.video_inbox_path).expanduser().resolve(),
+                Path(candidate.video_output_path).expanduser().resolve()) != (
+                parent / "materials", parent / "outputs"):
+            raise WorkspaceRestoreActivationRequired("请同时选择接管回执中的素材与产物目录。")
+    return restored
 
 
 @app.on_event("startup")
 def recover_model_installations() -> None:
+    if _restore_activation is not None:
+        return
     model_installer.recover_interrupted_jobs()
 
 
@@ -597,6 +618,8 @@ def _lipsync_provider(quality):
 
 @app.on_event("startup")
 def recover_legacy_video_jobs() -> None:
+    if _restore_activation is not None:
+        return
     video_job_runner.recover_after_restart()
     production_repo.person_renders.interrupt_running_person_renders()
 
@@ -909,6 +932,7 @@ def _prepare_runtime_routes(database: DatabaseOwners, auth: SupabaseAuthContext)
     router.include_router(build_workspace_backup_router(
         local_host=is_local_client_host, settings_for=lambda: settings,
         accounts_for=lambda: DeviceAccountService(settings, trusted_device_credential()),
+        credential_for=trusted_device_credential,
     ))
 
     @cache
@@ -2001,6 +2025,7 @@ def _media_result_read_components():
             known_failure_secrets_for=_known_secrets_for_redaction,
             facts=lambda *args: _task_media_facts(*args, task_authorizations=authorizations),
             verify_identity=_verify_creation_identity,
+            media_script_for_task=lambda task_id: _media_script_use_case(repository, task_id=task_id),
             clip_preview=ClipPreviewExecutor(_clip_preview_use_case(repository),
                 TaskAudio(repository, artifact_store, settings.effective_temporary_root_path)))
         media.task_authorizations = authorizations
@@ -2191,6 +2216,7 @@ app.include_router(_task_media_http_router(("cancel_task_media_job",)))
 
 
 app.include_router(_task_media_http_router(("retry_task_media_job",)))
+app.include_router(_task_media_http_router(("resume_restored_media_job",)))
 
 
 def _picture_preview_components(repository=None, *, write_guard=None):
@@ -5264,6 +5290,7 @@ class PreparedRuntimeReload:
     temporary_root: Path | None
     routes: list
     creation: CreationExecution
+    restore_activation: dict | None = None
 
 
 @dataclass
@@ -5319,17 +5346,20 @@ def _prepare_runtime_reload(prospective_settings: Settings) -> PreparedRuntimeRe
     _assert_runtime_reload_allowed()
     if _assistant_stream_workers:
         raise HTTPException(status_code=503, detail="对话仍在运行，请等待当前结果返回后重载设置。")
-    require_active_workspace(prospective_settings.database_path)
+    restore_activation = _read_workspace_restore_activation(prospective_settings)
     validate_storage_configuration(prospective_settings)
     temporary_root = prepare_process_temporary_directory(prospective_settings)
-    dependencies = prepare_runtime_dependencies(prospective_settings, current_database=_current_database_owners())
+    dependencies = prepare_runtime_dependencies(
+        prospective_settings, current_database=_current_database_owners(),
+        restored_workspace=restore_activation is not None,
+    )
     routes = _prepare_runtime_routes(dependencies.database, dependencies.auth)
     return PreparedRuntimeReload(dependencies, temporary_root, routes,
-        _new_creation_execution(dependencies.database.production))
+        _new_creation_execution(dependencies.database.production), restore_activation)
 
 
 def _activate_runtime_reload(prepared: PreparedRuntimeReload, drivers: QuiescedRuntimeDrivers) -> None:
-    global creation_execution, automation_runtime
+    global creation_execution, automation_runtime, _restore_activation
     old_platform_auth = platform_auth_service
     database_changed = (
         Path(production_repo.database_path).expanduser().resolve()
@@ -5355,13 +5385,15 @@ def _activate_runtime_reload(prepared: PreparedRuntimeReload, drivers: QuiescedR
     _publish_runtime_dependencies(prepared.dependencies)
     _publish_runtime_routes(prepared.routes)
     creation_execution = prepared.creation
+    _restore_activation = prepared.restore_activation
     automation_runtime = None
-    _start_material_ingestion()
-    _start_device_runtime(start=restart_device)
-    if restart_automation:
-        _automation_runtime().start()
-    if restart_assistant:
-        assistant_continuation_driver.resume()
+    if _restore_activation is None:
+        _start_material_ingestion()
+        _start_device_runtime(start=restart_device)
+        if restart_automation:
+            _automation_runtime().start()
+        if restart_assistant:
+            assistant_continuation_driver.resume()
     drivers.committed = True
 
 
@@ -5816,6 +5848,11 @@ def _creation_runtime_locked():
         device_runtime = runtime
     if runtime.last_error is not None or "creation_job" not in runtime.registrations:
         raise _device_runtime_unavailable(runtime.last_error)
+    if _restore_activation is not None and runtime.scheduler.startup_request_ids is not None:
+        runtime.scheduler.startup_request_ids = None
+        if runtime.task_authorizations is not None:
+            runtime.task_authorizations.start()
+        runtime.wake()
     if not runtime.running:
         try:
             recover_interrupted_quality_checks(runtime)
@@ -6271,7 +6308,7 @@ def _start_device_runtime(*, start: bool = True) -> bool:
 
 
 
-def _start_device_runtime_locked(*, start: bool = True) -> bool:
+def _start_device_runtime_locked(*, start: bool = True, restored_requests: frozenset[str] | None = None) -> bool:
     """启动这一个整机驱动线程；预算没标定时明确说明，不静默降级。
 
     启动失败不影响其它路由——整机许可是可选能力，交互式制作相关路由会自己
@@ -6291,8 +6328,12 @@ def _start_device_runtime_locked(*, start: bool = True) -> bool:
             logger.warning("整机许可运行时未能启动，交互式制作许可不可用：%s", exc)
             return False
         device_runtime = runtime
-        if material_service is not None:
+        if material_service is not None and restored_requests is None:
             material_ingestion = material_service
+    if restored_requests is not None:
+        runtime.scheduler.startup_request_ids = restored_requests
+        runtime.start(observe_task_authorizations=False)
+        return True
     try:
         recover_interrupted_quality_checks(runtime)
     except RecoveryBlocked as exc:
@@ -6364,6 +6405,8 @@ app.include_router(build_automation_router(_automation_runtime,
 
 @app.on_event("startup")
 def start_automation_due_driver() -> None:
+    if _restore_activation is not None:
+        return
     _automation_runtime().start()
 
 
@@ -6378,6 +6421,8 @@ def stop_automation_due_driver() -> None:
 
 @app.on_event("startup")
 def recover_interrupted_assistant_turns() -> None:
+    if _restore_activation is not None:
+        return
     conversation_repo.initialize()
     recovery = _script_generation_intent()
     conversation_repo.fail_interrupted_turns(recover_user_action=recovery.recover_interrupted)
@@ -6902,6 +6947,8 @@ class AssistantContinuationDriver:
 
 
 def start_assistant_continuation_driver():
+    if _restore_activation is not None:
+        return
     global assistant_continuation_driver
     if assistant_continuation_driver is None:
         driver = AssistantContinuationDriver()
@@ -6932,6 +6979,13 @@ def resume_persisted_creation_executions() -> None:
         if device_runtime is not None and device_runtime.running:
             return
         try:
+            if _restore_activation is not None:
+                from app.workspace_restore_activation import released_portable_media_request_ids
+
+                requests = released_portable_media_request_ids(production_repo)
+                if requests:
+                    _start_device_runtime_locked(restored_requests=requests)
+                return
             # Register the runtime first, recover all persisted owner jobs while its
             # dispatch loop is still stopped, then allow any queued unit to run.
             ready = _start_device_runtime(start=False)
