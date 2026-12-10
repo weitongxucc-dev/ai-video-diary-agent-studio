@@ -33,6 +33,8 @@ python -m app.workspace_backup relink /qa/restored materials/scene.mp4 /qa/recov
 
 直接将还原数据库设为桌面运行库时，应用会在初始化成员和后台作业之前提示需要验证原工作区成员身份，工程保持离线。仍可用 `verify --task <作品ID>` 读回原版本和作业状态。早期 v1 备份请保留原目录和清单，或从原备份重新生成还原目录。
 
+正式账号模式下，本地主机 API 的 `POST /api/workspace-backups/registered` 可从当前运行库导出并登记来源，`POST /api/workspace-backups/provenance` 可校验指定备份或离线还原目录。请求体为 `{"directory":"/已选定的绝对目录"}`，使用现有成员登录与工作区选择。首次支持同一工作区、同一成员的工程库。登记服务只收到授权范围和摘要。单独校验来源不会激活运行库、切换配置或恢复作业。
+
 ## MCP本地连接
 
 安装仓库依赖后，使用Node.js22以上启动`scripts/yaohe-mcp.mjs --config 私有配置路径`。SDK固定为`@modelcontextprotocol/sdk@1.32.1`，按[官方stdio方式](https://github.com/modelcontextprotocol/typescript-sdk/blob/v1.x/docs/server.md#stdio)协商；不会开放新的HTTP端口。客户端配置示例中的路径需替换为实际绝对路径：

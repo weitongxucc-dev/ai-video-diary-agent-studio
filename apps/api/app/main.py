@@ -103,6 +103,7 @@ from app.mobile_transfer_routes import build_mobile_transfer_router
 from app.mobile_transfers import MobileTransferActor
 from app.artifact_store import ArtifactStore as ArtifactStore
 from app.bootstrap import DatabaseOwners, RuntimeDependencies, prepare_runtime_dependencies, bind_device_runtime
+from app.workspace_backup_routes import build_workspace_backup_router
 from app.workspace_restore_state import require_active_workspace
 from app.creation.audio_ingress_use_case import AudioIngressUseCase, AudioIngressRejected, AUDIO_INGRESS_ACTIONS
 from app.audio_timeline import AudioEditRequest, narration_audio_timeline as narration_audio_timeline
@@ -905,6 +906,10 @@ def _validate_assistant_scope(request: Request, kind: str, scope_id: str) -> Non
 # 只能落到保留的 local 工作区，全部成员共享同一空间，跨空间授权本就不成立。
 def _prepare_runtime_routes(database: DatabaseOwners, auth: SupabaseAuthContext):
     router = APIRouter()
+    router.include_router(build_workspace_backup_router(
+        local_host=is_local_client_host, settings_for=lambda: settings,
+        accounts_for=lambda: DeviceAccountService(settings, trusted_device_credential()),
+    ))
 
     @cache
     def transfers_for():
