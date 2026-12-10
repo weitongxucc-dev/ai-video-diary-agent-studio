@@ -201,6 +201,17 @@ class DeviceAccountService:
             raise DeviceAccountError("unavailable", "invalid workspace response")
         return result
 
+    def workspace_backup_receipt(self, principal: AuthPrincipal, fingerprints: dict[str, str], *,
+                                 register: bool = False) -> object:
+        if not principal.workspace_id:
+            raise DeviceAccountError("forbidden", "verified workspace is required")
+        rpc = "register_workspace_backup" if register else "read_workspace_backup_receipt"
+        return self._call(principal, rpc, {
+            "target_workspace_id": principal.workspace_id,
+            "backup_snapshot_sha256": fingerprints["snapshot_sha256"],
+            "backup_manifest_sha256": fingerprints["manifest_sha256"],
+        })
+
     def create_invite(
         self,
         principal: AuthPrincipal,

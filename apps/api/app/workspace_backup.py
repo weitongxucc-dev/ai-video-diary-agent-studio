@@ -249,11 +249,20 @@ def _entries(root: Path):
     manifest_path = _under(root, MANIFEST)
     if not manifest_path.is_file():
         raise BackupError("备份清单缺失，该目录不完整。")
-    data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if data.get("format") != FORMAT or data.get("kind") not in {"backup", "staged_restore"}:
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise BackupError("备份清单无法读取。") from exc
+    if (not isinstance(data, dict) or data.get("format") != FORMAT
+            or data.get("kind") not in ("backup", "staged_restore") or not isinstance(data.get("entries"), list)):
         raise BackupError("备份清单格式不受支持。")
     entries = {}
     for raw in data["entries"]:
+        if not isinstance(raw, dict) or raw.keys() not in (
+                {"path", "sha256", "size"}, {"path", "sha256", "size", "missing"}):
+            raise BackupError("备份清单条目格式不受支持。")
+        if not isinstance(raw["path"], str) or not isinstance(raw["sha256"], str):
+            raise BackupError("备份清单条目格式不受支持。")
         entry = Entry(**raw)
         if entry.path in entries or (entry.path != DATABASE and
                 not entry.path.startswith(("materials/", "outputs/", "originals/knowledge/"))):
