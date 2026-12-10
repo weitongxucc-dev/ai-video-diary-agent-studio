@@ -11,6 +11,7 @@ import pytest
 from app.auth import AuthPrincipal
 from app.device_accounts import DeviceAccountError
 from app.production import ProductionRepository
+from app import workspace_backup
 from app.workspace_backup import DATABASE, restore
 from app.workspace_backup_routes import build_workspace_backup_router
 from app.workspace_restore_state import WorkspaceRestoreActivationRequired, require_active_workspace
@@ -124,3 +125,49 @@ def test_rejects_before_registration_for_out_of_scope_database_and_remote_caller
     assert response.status_code == 409, response.text
     assert not archive.exists()
     assert not registry.calls
+
+
+def test_export_does_not_publish_when_snapshot_scope_changes(scenario, tmp_path, monkeypatch):
+    settings, registry = scenario
+    archive = tmp_path / "archive"
+    source = client(settings, registry.device(ORIGIN), AuthPrincipal(MEMBER, SPACE))
+    snapshot = workspace_backup._snapshot
+
+    def concurrent_change(database, target):
+        with closing(sqlite3.connect(database)) as conn, conn:
+            conn.execute("UPDATE creation_tasks SET payload=json_object('owner_user_id',?)", (OTHER,))
+        snapshot(database, target)
+
+    monkeypatch.setattr(workspace_backup, "_snapshot", concurrent_change)
+    response = source.post("/api/workspace-backups/registered", json={"directory": str(archive)})
+    assert response.status_code == 409, response.text
+    assert not archive.exists()
+    assert not list(tmp_path.glob(".yaohe-backup-export-*"))
+    assert not registry.calls
+
+    monkeypatch.setattr(workspace_backup, "_snapshot", snapshot)
+    with closing(sqlite3.connect(Path(settings.database_path))) as conn, conn:
+        conn.execute("UPDATE creation_tasks SET payload=json_object('owner_user_id',?)", (MEMBER,))
+    assert source.post("/api/workspace-backups/registered", json={"directory": str(archive)}).status_code == 200
+    original = (archive / DATABASE).read_bytes()
+    assert source.post("/api/workspace-backups/registered", json={"directory": str(archive)}).status_code == 409
+    assert (archive / DATABASE).read_bytes() == original
+
+
+def test_export_leaves_destination_created_by_another_writer_intact(scenario, tmp_path, monkeypatch):
+    settings, registry = scenario
+    archive = tmp_path / "archive"
+    accounts = registry.device(ORIGIN)
+    send_receipt = accounts.workspace_backup_receipt
+
+    def reserve_during_registration(principal, fingerprints, *, register=True):
+        archive.mkdir()
+        (archive / "existing.txt").write_text("keep")
+        return send_receipt(principal, fingerprints, register=register)
+
+    monkeypatch.setattr(accounts, "workspace_backup_receipt", reserve_during_registration)
+    source = client(settings, accounts, AuthPrincipal(MEMBER, SPACE))
+    assert source.post("/api/workspace-backups/registered", json={"directory": str(archive)}).status_code == 409
+    assert [item.name for item in archive.iterdir()] == ["existing.txt"]
+    assert (archive / "existing.txt").read_text() == "keep"
+    assert not list(tmp_path.glob(".yaohe-backup-export-*"))

@@ -4,7 +4,9 @@ from contextlib import closing
 from dataclasses import asdict, dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import UUID
 
 from app.auth import AuthPrincipal
@@ -96,15 +98,42 @@ def export_registered_backup(
 ) -> tuple[dict, BackupProvenance]:
     accounts.require_workspace_access(principal)
     _require_single_member_database(database, principal)
-    verified = create(database, materials, outputs, destination)
-    # Validate the sealed snapshot, not a later read from the running workspace.
-    _require_single_member_database(destination / DATABASE, principal)
-    digest = BackupFingerprint.read(destination)
-    rows = accounts.workspace_backup_receipt(principal, asdict(digest), register=True)
-    receipt = BackupProvenance.parse(rows, principal, digest)
-    if receipt.source_device_id != accounts.device_id:
-        raise BackupError("登记回执不属于当前导出设备。")
+    destination = destination.expanduser().absolute()
+    if destination.parent != destination.parent.resolve() or destination.exists() or destination.is_symlink():
+        raise BackupError("请选择父路径无符号链接且尚不存在的备份目录。")
+    with TemporaryDirectory(prefix=".yaohe-backup-export-", dir=destination.parent) as temporary:
+        staging = Path(temporary) / "archive"
+        verified = create(database, materials, outputs, staging)
+        # A concurrent source write can change the scope between the first
+        # check and the backup. Only the sealed, private snapshot is published.
+        _require_single_member_database(staging / DATABASE, principal)
+        digest = BackupFingerprint.read(staging)
+        rows = accounts.workspace_backup_receipt(principal, asdict(digest), register=True)
+        receipt = BackupProvenance.parse(rows, principal, digest)
+        if receipt.source_device_id != accounts.device_id:
+            raise BackupError("登记回执不属于当前导出设备。")
+        _publish(staging, destination)
     return verified, receipt
+
+
+def _publish(staging: Path, destination: Path) -> None:
+    if os.name == "nt":
+        staging.rename(destination)  # Windows rename already refuses replacement.
+        return
+    # On POSIX only replace the empty directory this export has reserved.
+    # mkdir first fails if another export or the user has created the target.
+    destination.mkdir(mode=0o700)
+    reserved = destination.stat()
+    try:
+        staging.rename(destination)
+    except OSError:
+        try:
+            if os.path.samestat(destination.lstat(), reserved):
+                destination.rmdir()
+        except OSError:
+            # Another actor may now own the path or have written new files.
+            pass
+        raise
 
 
 def verify_registered_backup(
