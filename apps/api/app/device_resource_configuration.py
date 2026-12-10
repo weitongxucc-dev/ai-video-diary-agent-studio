@@ -217,9 +217,17 @@ def backend_identity(name, budget, *, settings, model_catalog=None):
                 facts['text_embedding'] = _hash_file(Path(status.worker_path).with_name('qwen3_text_embedding.py'))
                 facts['runtime_files'] = narration_runtime_identity_files(status.runtime_python_path)
         elif name == "media_script":
-            # The current descriptor contains a declared stdlib/Pillow digest,
-            # not a lifecycle-bound verification receipt. Do not call it matched.
-            return None
+            from app import media_script
+            from app.media_script_jobs import read_script_toolchain
+
+            toolchain = read_script_toolchain(Path(settings.model_root_path).expanduser())
+            leaf = Path(media_script.__file__)
+            build = os.environ.get("YAOHE_BUILD_IDENTITY")
+            if build is not None and not re.fullmatch(r"[0-9a-f]{64}", build):
+                return None
+            facts.update(toolchain=toolchain.digest, implementation=_hash_file(leaf),
+                         worker=_hash_file(leaf.parents[1] / "model_workers" / "media_script_worker.py"),
+                         build_identity=build)
         elif name == "observation":
             if not settings.native_ocr_worker_path:
                 return None

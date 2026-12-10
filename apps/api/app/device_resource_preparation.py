@@ -46,6 +46,7 @@ OWNER_TYPE = 'device_preparation'
 POLICY_ID = 'interactive-cpu-preparation/v1'
 FILE_AUDIO_MIX_PROBE = 'concurrent-pcm-file-inputs/v1'
 MP4_CUT_PROBE = 'bounded-h264-aac-mp4-cut/v1'
+MEDIA_SCRIPT_PREPARATION_UNIT = 'media-script-prepare:v1'
 PREPARATION_PIPE_BYTES = 64 * 1024
 
 
@@ -143,6 +144,11 @@ class CpuPreparationPolicy:
                     (self.probe_seconds, self.timeout_seconds, self.sample_seconds, self.poll_seconds))):
             raise ValueError('Invalid CPU preparation policy')
 
+    @property
+    def memory_policy(self):
+        cadence = self.poll_seconds + self.sample_seconds
+        return MemoryPolicy('darwin', cadence * 3, cadence * 2, self.id)
+
 
 def _read(path):
     return json.loads(Path(path).read_bytes())
@@ -222,7 +228,8 @@ def request_kind(*, database_path, request_id, actor, queue_cancel=False):
     if row[:3] != (OWNER_TYPE, actor.workspace_id, actor.member_id):
         raise PermissionError('Preparation request belongs to another owner, workspace or member')
     kinds = {'cpu-prepare:v1': 'cpu', 'narration-prepare:v1': 'narration', 'montage-prepare:v1': 'montage',
-             'presenter-prepare:v1': 'presenter', SCENE_PREPARATION_UNIT: 'scene_window'}
+             'presenter-prepare:v1': 'presenter', SCENE_PREPARATION_UNIT: 'scene_window',
+             MEDIA_SCRIPT_PREPARATION_UNIT: 'media_script'}
     if row[3] not in kinds:
         raise ValueError('Unknown device preparation execution unit')
     return kinds[row[3]]
@@ -236,6 +243,8 @@ class DeviceResourcePreparation:
     it does not start it. finalize() accepts a completed scheduler receipt, never
     caller-provided measurement facts. The main composition controls lifecycle.
     """
+    unit_key = "cpu-prepare:v1"
+
     def __init__(self, *, profile_path, device: DeviceProfileIdentity, settings, write_paths,
                  verify_identity, policy=CpuPreparationPolicy()):
         self.profile_path = Path(profile_path)
@@ -344,11 +353,10 @@ class DeviceResourcePreparation:
         if presenter:
             render = replace(render, serial_picture_format=Y4M_SERIAL_PICTURE_FORMAT)
         render = extend_render_budget(shape, render, output_limit)
-        cadence = self.policy.poll_seconds + self.policy.sample_seconds
         budget = HostBudget(100, reserve, None, output_limit, None, output_limit,
             sample_seconds=self.policy.sample_seconds, cpu_render=None if presenter else render,
             presenter_cpu_render=render if presenter else None,
-            memory_policy=MemoryPolicy('darwin', cadence * 3, cadence * 2, self.policy.id))
+            memory_policy=self.policy.memory_policy)
         try:
             budget = replace(budget, **inherited)
         except ValueError as exc:
@@ -413,7 +421,7 @@ class DeviceResourcePreparation:
         if not self._can_access(plan, actor):
             raise PermissionError('Preparation belongs to another local member')
         return SubmissionIntent(plan['workspace_id'], OWNER_TYPE, plan_id, plan['input_digest'],
-            'cpu-prepare:v1', SchedulePolicy())
+            self.unit_key, SchedulePolicy())
 
     def registration(self):
         return OwnerRegistration(self, self)
@@ -441,7 +449,7 @@ class DeviceResourcePreparation:
         if not self._can_access(plan, actor) or intent != self.intent(plan['id'], actor):
             raise PermissionError('Preparation submission is not the server-owned plan')
         return VerifiedWork(plan['workspace_id'], OWNER_TYPE, plan['id'], plan['input_digest'],
-            'cpu-prepare:v1', plan['member_id'], 'normal_make', self._resources(plan))
+            self.unit_key, plan['member_id'], 'normal_make', self._resources(plan))
 
     def check_current(self, request, conn):
         try:
@@ -449,7 +457,7 @@ class DeviceResourcePreparation:
             if (plan['device'] != asdict(self.device) or plan['write_paths'] != self.write_paths
                     or _profile_state(self.profile_path) != (plan['expected_revision'], plan['expected_profile_digest'])
                     or (request.workspace_id, request.member_id, request.owner_type, request.unit_key) !=
-                       (plan['workspace_id'], plan['member_id'], OWNER_TYPE, 'cpu-prepare:v1')
+                       (plan['workspace_id'], plan['member_id'], OWNER_TYPE, self.unit_key)
                     or request.input_digest != plan['input_digest'] or request.resources != self._resources(plan)):
                 return 'stale'
             from app.creation_execution import CreationExecutionActor
@@ -768,7 +776,7 @@ class DeviceResourcePreparation:
         if row['checkpoint_ref'] != 'device-resource-preparation:' + hashlib.sha256(raw).hexdigest():
             raise DeviceProfileUnavailable('设备准备回执与许可检查点不匹配；保留原档供核查。')
         receipt = json.loads(raw)
-        if ((row['workspace_id'], row['member_id'], row['unit_key']) != (plan['workspace_id'], plan['member_id'], 'cpu-prepare:v1')
+        if ((row['workspace_id'], row['member_id'], row['unit_key']) != (plan['workspace_id'], plan['member_id'], self.unit_key)
                 or row['owner_id'] != plan['id']
                 or receipt['request_id'] != row['id'] or receipt['generation'] != row['last_grant_generation']
                 or receipt['input_digest'] != row['input_digest'] or row['input_digest'] != plan['input_digest']
@@ -961,7 +969,7 @@ class DeviceResourcePreparation:
             max_unit_input_bytes=max(original.max_unit_input_bytes, render.max_input_bytes))
         return extend_native_budget(shape, budget, receipt, plan, delivery_duration, original, policy)
 
-    def _publish_profile(self, plan, receipt, identities, budget, owned):
+    def _publish_profile(self, plan, receipt, identities, budget, owned, *, measurement_evidence=None):
         with _profile_lock(self.profile_path):
             old = _read(self.profile_path) if self.profile_path.exists() else None
             if old and old['profile_id'] == plan['id']:
@@ -987,28 +995,36 @@ class DeviceResourcePreparation:
                     document['budget'][name] = value
             document['backends'] = {**document.get('backends', {}), **identities}
             document['evidence'] = dict(document.get('evidence', {}))
-            for name in ('host', *sorted(owned)):
+            evidence_names = ('host', *sorted(owned))
+            if measurement_evidence is not None and old is not None and 'host' in document['evidence']:
+                old_host_budget = {key: value for key, value in old['budget'].items() if key not in PROFILE_OPERATION_NAMES}
+                if old_host_budget == {key: value for key, value in document['budget'].items() if key not in PROFILE_OPERATION_NAMES}:
+                    evidence_names = sorted(owned)
+            for name in evidence_names:
                 payload = ({key: value for key, value in document['budget'].items() if key not in PROFILE_OPERATION_NAMES}
                            if name == 'host' else document['budget'][name])
-                evidence = {'format_version': 1, 'device': asdict(self.device),
-                    'backend_identity': None if name == 'host' else identities[name], 'budget_digest': _digest(payload),
-                    'method': ('native-task-shell-preparation/v1' if name == 'native_command'
-                        else receipt['delivery_probe']['contract'] if name == 'presenter_cpu_render'
-                        else plan['policy']['id'] + ':synthetic-granted-cpu'),
-                    'input_range': {'requested_unit': plan['shape'], 'sample_seconds': plan['probe_seconds'],
-                        'scope': 'synthetic_cpu_only', 'policy': plan['policy'], 'host_observation': plan['host_observation'],
-                        'host_policy_source': plan.get('host_policy_source')},
-                    'observations': {'request_id': receipt['request_id'], 'permit_generation': receipt['generation'],
-                        'input_digest': receipt['input_digest'], 'media': receipt['media'],
-                        'elapsed_seconds': receipt['elapsed_seconds'], 'process_samples': receipt['observed_resources']}}
-                if name == 'native_command':
-                    evidence['input_range']['scope'] = 'synthetic_native_task_shell'
-                    evidence['observations']['native_command'] = receipt['native_command']
-                if name == 'presenter_cpu_render':
-                    evidence['input_range']['scope'] = 'synthetic_presenter_h264_cpu'
-                    evidence['observations']['delivery_probe'] = receipt['delivery_probe']
-                if name == 'cpu_audio' and 'audio_mix_probe' in receipt:
-                    evidence['observations']['audio_mix_probe'] = receipt['audio_mix_probe']
+                if measurement_evidence is not None:
+                    evidence = measurement_evidence(name, payload)
+                else:
+                    evidence = {'format_version': 1, 'device': asdict(self.device),
+                        'backend_identity': None if name == 'host' else identities[name], 'budget_digest': _digest(payload),
+                        'method': ('native-task-shell-preparation/v1' if name == 'native_command'
+                            else receipt['delivery_probe']['contract'] if name == 'presenter_cpu_render'
+                            else plan['policy']['id'] + ':synthetic-granted-cpu'),
+                        'input_range': {'requested_unit': plan['shape'], 'sample_seconds': plan['probe_seconds'],
+                            'scope': 'synthetic_cpu_only', 'policy': plan['policy'], 'host_observation': plan['host_observation'],
+                            'host_policy_source': plan.get('host_policy_source')},
+                        'observations': {'request_id': receipt['request_id'], 'permit_generation': receipt['generation'],
+                            'input_digest': receipt['input_digest'], 'media': receipt['media'],
+                            'elapsed_seconds': receipt['elapsed_seconds'], 'process_samples': receipt['observed_resources']}}
+                    if name == 'native_command':
+                        evidence['input_range']['scope'] = 'synthetic_native_task_shell'
+                        evidence['observations']['native_command'] = receipt['native_command']
+                    if name == 'presenter_cpu_render':
+                        evidence['input_range']['scope'] = 'synthetic_presenter_h264_cpu'
+                        evidence['observations']['delivery_probe'] = receipt['delivery_probe']
+                    if name == 'cpu_audio' and 'audio_mix_probe' in receipt:
+                        evidence['observations']['audio_mix_probe'] = receipt['audio_mix_probe']
                 record_id = f"{plan['id']}_{name}"
                 digest = _atomic_json(self.profile_path.parent / 'resource-profile-evidence' / f'{record_id}.json', evidence)
                 document['evidence'][name] = {'record_id': record_id, 'sha256': digest}
@@ -1018,8 +1034,10 @@ class DeviceResourcePreparation:
             candidate = self.profile_path.with_name('.' + plan['id'] + '.candidate.json')
             try:
                 _atomic_json(candidate, document)
-                load_device_resource_profile(candidate, device=self.device,
+                resolved = load_device_resource_profile(candidate, device=self.device,
                     backend_identities=lambda name, operation: backend_identity(name, operation, settings=self.settings))
+                if measurement_evidence is not None and any(getattr(resolved.budget, name) is None for name in owned):
+                    raise DeviceProfileUnavailable('本次测量的新能力身份无法核验，原资源档保持。')
                 os.replace(candidate, self.profile_path)
                 directory = os.open(self.profile_path.parent, os.O_RDONLY)
                 try:

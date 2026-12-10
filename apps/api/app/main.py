@@ -6062,6 +6062,9 @@ def _device_preparation_service(kind="cpu"):
     if kind == "scene_window":
         from app.scene_window_preparation import SceneWindowPreparation
         return SceneWindowPreparation(repository=production_repo, **arguments)
+    if kind == "media_script":
+        from app.media_script_preparation import MediaScriptPreparation
+        return MediaScriptPreparation(**arguments)
     raise ValueError("未知设备准备类型")
 
 
@@ -6085,6 +6088,9 @@ def _device_preparation_application(*, kind="cpu", request_id=None, actor=None):
     if kind == "scene_window":
         from app.scene_window_preparation import SceneWindowPreparationShape
         shape_factories[kind] = SceneWindowPreparationShape
+    if kind == "media_script":
+        from app.media_script_preparation import MediaScriptPreparationShape
+        shape_factories[kind] = MediaScriptPreparationShape
 
     def bind(service, budget, scope):
         runtime, _ = bind_device_runtime(

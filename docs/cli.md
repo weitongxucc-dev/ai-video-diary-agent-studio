@@ -125,6 +125,8 @@ node scripts/yaohe.mjs job wait TASK JOB --timeout-seconds 20
 
 macOS 维护者在 `apps/api` 下使用现有虚拟环境执行 `python -m scripts.configure_media_script_runtime --model-root MODEL_ROOT check`。首次配置或可信安装有意更新后，将 `check` 换为 `calibrate --python PYTHON --stdlib STDLIB --python-library LIBPYTHON --pillow PIL_DIR --version VERSION`，传入实际受信安装的路径。该操作原子写入运行时描述，设备预算仍走正式标定。旧摘要不匹配时先核对安装再明确更新；原请求或作业按原 ID 查询。
 
+核验运行时后，用当前设备与成员调用 `POST /api/device/resource-preparations`，请求体为 `{"request_id":"<本次准备UUID>","kind":"media_script","shape":{"scope":"single_png_no_input"}}`。按返回的准备 ID 读取原状态，完成后调用该 ID 的 `finalize`。准备在隔离执行器内实测一个 16×16 PNG，覆盖无输入、空参数、单个 PNG 的预览，保留原有设备档中其他操作的独立预算。准备不使用作品脚本，也不启动或重提原作品作业。
+
 `script.json` 使用API的 `script_source`、`language`、`purpose`、`parameters`、`input_refs`、`requested_outputs` 字段，整体读取上限256KiB。脚本命名空间遵循[架构中的程序接口](system-architecture.md#38-editcompiler)：`parameters` 是参数对象，`inputs[声明名称]`、`outputs[声明名称]` 是可信文件路径，使用 `image.save(outputs[声明名称])` 写文件，不覆盖映射项为图片字节。输入的 `source_ref/artifact_id/sha256` 须来自实际 `script sources` 回执；0输入也可绘图。脚本字段和数值契约仅由普通API校验，CLI不执行代码、不接受运行时路径。
 
 ```json
