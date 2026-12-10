@@ -116,18 +116,24 @@ class SceneWindowPreparationShapeRequest(BaseModel):
     scene_request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
 
 
+class MediaScriptPreparationShapeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scope: Literal["single_png_no_input"]
+
+
 class DevicePreparationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_id: UUID
-    kind: Literal["cpu", "narration", "montage", "presenter", "scene_window"] = "cpu"
+    kind: Literal["cpu", "narration", "montage", "presenter", "scene_window", "media_script"] = "cpu"
     shape: (DevicePreparationShapeRequest | NarrationPreparationShapeRequest | MontagePreparationShapeRequest
-            | PresenterPreparationShapeRequest | SceneWindowPreparationShapeRequest)
+            | PresenterPreparationShapeRequest | SceneWindowPreparationShapeRequest | MediaScriptPreparationShapeRequest)
 
     @model_validator(mode="after")
     def shape_matches_kind(self):
         expected = {'cpu': DevicePreparationShapeRequest, 'narration': NarrationPreparationShapeRequest,
                     'montage': MontagePreparationShapeRequest, 'presenter': PresenterPreparationShapeRequest,
-                    'scene_window': SceneWindowPreparationShapeRequest}[self.kind]
+                    'scene_window': SceneWindowPreparationShapeRequest,
+                    'media_script': MediaScriptPreparationShapeRequest}[self.kind]
         if not isinstance(self.shape, expected):
             raise ValueError("准备类型与输入形状不一致")
         return self
