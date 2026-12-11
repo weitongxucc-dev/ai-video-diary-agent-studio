@@ -83,6 +83,17 @@ export function getCreationExecution(taskId: string): Promise<CreationExecutionS
 export function getTaskJobProgress(taskId: string): Promise<TaskJobProgress> {
     return request<TaskJobProgress>(`/api/creation-tasks/${encodeURIComponent(taskId)}/job-runs`);
 }
+export type TaskJobTiming = {
+    workspace_id: string;
+    task_id: string;
+    job_id: string;
+    device_queue_ms: number | null;
+    media_units: { phase: string; started_at: string | null; settled_at: string | null; duration_ms: number | null }[];
+};
+export function getTaskJobTiming(taskId: string, jobId: string, signal: AbortSignal): Promise<TaskJobTiming> {
+    return request<TaskJobTiming>(
+        `/api/creation-tasks/${encodeURIComponent(taskId)}/job-runs/${encodeURIComponent(jobId)}/timing`, { signal });
+}
 export function startCreationExecution(taskId: string, preview: CreationExecutionPreview): Promise<CreationExecutionStatus> {
     return creationPlanRequest<CreationExecutionStatus>(`/api/creation-tasks/${encodeURIComponent(taskId)}/execution/start`, { method: "POST", body: JSON.stringify({
             script_id: preview.script_id,

@@ -297,6 +297,31 @@ class ExecutionRecordStore:
             ).fetchall()
         return [self.task_event_from_row(row) for row in rows]
 
+    def read_job_media_events(self, workspace_id: str, task_id: str, job_id: str, member_id: str) -> list[_TaskEvent]:
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            job = conn.execute(
+                "SELECT input_digest FROM job_runs WHERE workspace_id=? AND task_id=? AND id=?",
+                (workspace_id, task_id, job_id),
+            ).fetchone()
+            if job is None:
+                raise KeyError(job_id)
+            rows = conn.execute(
+                """SELECT e.* FROM task_events e
+                JOIN device_work_requests r
+                  ON r.id=json_extract(e.payload_json,'$.request_id')
+                 AND r.unit_key=json_extract(e.payload_json,'$.unit_key')
+                 AND r.workspace_id=e.workspace_id AND r.owner_id=e.job_id
+                WHERE e.workspace_id=? AND e.task_id=? AND e.job_id=?
+                  AND e.event_type IN ('task_execution_unit_started','task_execution_unit_settled')
+                  AND r.owner_type='creation_job' AND r.member_id=? AND r.input_digest=?
+                  AND json_type(e.payload_json,'$.permit_generation')='integer'
+                  AND json_extract(e.payload_json,'$.permit_generation') BETWEEN 1 AND r.last_grant_generation
+                ORDER BY e.rowid""",
+                (workspace_id, task_id, job_id, member_id, job["input_digest"]),
+            ).fetchall()
+        return [self.task_event_from_row(row) for row in rows]
+
     def artifact_from_row(self, row: sqlite3.Row) -> _ArtifactRecord:
         return _ArtifactRecord(
             id=str(row["id"]),

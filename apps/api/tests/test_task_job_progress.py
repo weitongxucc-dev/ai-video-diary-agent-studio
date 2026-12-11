@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,7 +15,7 @@ from fastapi.testclient import TestClient
 import app.main as main_module
 from app.production import ProductionRepository
 from app.creation.plan_contracts import CreationPlan
-from app.creation.contracts import CreationPlanVoiceReference, CreationTask, JobRun
+from app.creation.contracts import CreationPlanVoiceReference, CreationTask, JobRun, TaskEvent
 
 WORKSPACE = "workspace-job"
 
@@ -71,6 +72,83 @@ def client(tmp_path, monkeypatch):
     client.member_id = member.member_id
     client.repo = repo  # type: ignore[attr-defined]
     return client
+
+
+def test_media_timing_reads_only_authorized_units_from_the_exact_job(client, monkeypatch):
+    repo = client.repo
+    ws = main_module.LEGACY_WORKSPACE_ID
+    monkeypatch.setattr(main_module, "current_workspace_id", lambda request: request.headers.get("x-test-workspace", ws))
+    task, job = "timing-task", "original-job"
+    seed_task(repo, ws, task, owner_user_id=client.member_id)
+    seed_task(repo, ws, "neighbor-task", owner_user_id=client.member_id)
+    for job_id, task_id in [(job, task), ("newer-job", task), ("neighbor", "neighbor-task")]:
+        repo.job_records.create_job_run(JobRun(
+            id=job_id, workspace_id=ws, task_id=task_id, kind="creation_task_execution",
+            idempotency_key=job_id, input_digest="original-input",
+        ))
+    at = datetime(2026, 12, 11, 12, tzinfo=UTC)
+
+    def device_request(conn, request_id, owner_id, unit_key, member_id=client.member_id):
+        conn.execute("""INSERT INTO device_work_requests
+            (id,workspace_id,member_id,owner_type,owner_id,input_digest,unit_key,source_refs_json,
+             work_class,policy,first_ready_at_utc,state,resources_json,created_at,updated_at,
+             last_grant_generation,attempt_number)
+            VALUES (?,?,?,'creation_job',?,'original-input',?,'[]','normal_make','asap',?,'done','{}',?,?,27,2)""",
+            (request_id, ws, member_id, owner_id, unit_key, at.isoformat(), at.isoformat(), at.isoformat()))
+
+    with repo.connection_factory() as conn:
+        device_request(conn, "request-a", job, "segment_video:opening:digest")
+        device_request(conn, "request-b", job, "render:picture:digest")
+        device_request(conn, "request-other-member", job, "segment_video:member:digest", "other-member")
+        device_request(conn, "request-newer", "newer-job", "segment_video:next:digest")
+
+    def event(name, kind, request_id, generation, unit_key, milliseconds, *, owner=job, **facts):
+        repo.execution_records.append_task_event(TaskEvent(
+            id=name, workspace_id=ws, task_id=task, job_id=owner,
+            event_type=f"task_execution_unit_{kind}", created_at=at + timedelta(milliseconds=milliseconds),
+            payload={"request_id": request_id, "permit_generation": generation, "unit_key": unit_key,
+                     "usage_id": f"{request_id}:{generation}", **facts},
+        ))
+
+    opening = "segment_video:opening:digest"
+    event("first-start", "started", "request-a", 20, opening, 100)
+    event("second-start", "started", "request-a", 21, opening, 200)
+    event("second-end", "settled", "request-a", 21, opening, 325, usage_source="local_execution_measurement",
+          elapsed_seconds=52)
+    event("wrong-first-end", "settled", "request-a", 20, opening, 450,
+          usage_source="local_execution_measurement", usage_id="request-a:21")
+    event("zero-start", "started", "request-a", 22, opening, 500)
+    event("zero-end", "settled", "request-a", 22, opening, 500, usage_source="local_execution_measurement")
+    event("duplicate-start-1", "started", "request-a", 23, opening, 550)
+    event("duplicate-start-2", "started", "request-a", 23, opening, 560)
+    event("duplicate-end", "settled", "request-a", 23, opening, 650, usage_source="local_execution_measurement")
+    event("skew-start", "started", "request-a", 24, opening, 800)
+    event("skew-end", "settled", "request-a", 24, opening, 700, usage_source="local_execution_measurement")
+    event("recovered-start", "started", "request-b", 25, "render:picture:digest", 900, phase="picture_fragment")
+    event("recovered-end", "settled", "request-b", 25, "render:picture:digest", 3000,
+          usage_source="picture_fragment_worker_output_measurement", output_bytes=0)
+    event("foreign-start", "started", "request-other-member", 26, "segment_video:member:digest", 4000)
+    event("neighbor-start", "started", "request-newer", 27, "segment_video:next:digest", 5000, owner="newer-job")
+    event("wrong-owner", "started", "request-newer", 27, "segment_video:next:digest", 5100)
+
+    url = f"/api/creation-tasks/{task}/job-runs/{job}/timing"
+    response = client.get(url)
+    assert response.status_code == 200, response.text
+    receipt = response.json()
+    assert (receipt["workspace_id"], receipt["task_id"], receipt["job_id"]) == (ws, task, job)
+    assert receipt["device_queue_ms"] is None
+    units = receipt["media_units"]
+    assert [unit["duration_ms"] for unit in units] == [None, 125, 0, None, None, None]
+    assert units[0]["settled_at"] is None
+    assert datetime.fromisoformat(units[1]["started_at"]) == at + timedelta(milliseconds=200)
+    assert datetime.fromisoformat(units[1]["settled_at"]) == at + timedelta(milliseconds=325)
+    assert units[-1]["phase"] == "picture_fragment"
+    assert client.get(url, headers={"x-test-workspace": "another-workspace"}).status_code == 404
+    assert client.get(url.replace(job, "neighbor")).status_code == 404
+
+    members = main_module.local_members_service
+    _, other_token = members.join(members.create_invite_code(), "另一隔离成员")
+    assert client.get(url, headers={"X-Local-Member-Token": other_token}).status_code == 404
 
 
 def test_a_running_job_reports_real_progress_elapsed_and_updated_time(client):
