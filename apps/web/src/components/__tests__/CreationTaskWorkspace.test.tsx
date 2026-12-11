@@ -4711,7 +4711,7 @@ describe("CreationTaskWorkspace", () => {
     }));
   });
 
-  it.each(["reorder, lock and confirmation", "replacement, insertion, undo and crop", "bounded playhead insertion", "recovering manual source input after a Pi save"] as const)("uses typed operations for %s", async (scenario) => {
+  it.each(["reorder, lock and confirmation", "replacement, insertion, undo and crop", "bounded playhead insertion", "recovering manual source input after a Pi save", "recovering a manual split point after a Pi save"] as const)("uses typed operations for %s", async (scenario) => {
     const task = {
       ...baseTask,
       stage: "montage" as const,
@@ -4756,6 +4756,62 @@ describe("CreationTaskWorkspace", () => {
     const view = renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
 
     fireEvent.click(openStoryboardClip(1));
+    if (scenario === "recovering a manual split point after a Pi save") {
+      const split = screen.getByRole("spinbutton", { name: "镜头分割位置" });
+      await waitFor(() => expect(split).toBeEnabled());
+      expect(split).toHaveValue(1.5);
+      expect(screen.queryByRole("region", { name: "手动分割点草稿" })).not.toBeInTheDocument();
+      mocks.askAssistant.mockResolvedValueOnce({reply:"镜头范围是 0 到 3 秒。", edit_preview:null});
+      fireEvent.change(await readyInput("局部修改要求"), {target:{value:"读取当前镜头"}});
+      fireEvent.click(screen.getByRole("button", {name:"发送"}));
+      await waitFor(() => expect(mocks.askAssistant).toHaveBeenCalledTimes(1));
+      expect(mocks.askAssistant.mock.calls[0][1]).not.toHaveProperty("protect_manual_timeline_draft");
+
+      await waitFor(() => expect(split).toBeEnabled());
+      fireEvent.change(split, {target:{value:"1.25"}});
+      const draft = screen.getByRole("region", {name:"手动分割点草稿"});
+      expect(within(draft).getByText("1.25 秒")).toBeVisible();
+      mocks.askAssistant.mockResolvedValueOnce({reply:"先保留或完成手动草稿。", edit_preview:null});
+      fireEvent.change(await readyInput("局部修改要求"), {target:{value:"锁定第一个镜头"}});
+      fireEvent.click(screen.getByRole("button", {name:"发送"}));
+      await waitFor(() => expect(mocks.askAssistant.mock.calls[1][1]).toHaveProperty("protect_manual_timeline_draft", true));
+      expect(split).toHaveValue(1.25);
+      expect(mocks.exactEdit).not.toHaveBeenCalled();
+
+      const hold = within(draft).getByRole("button", {name:"保留分割点，允许助手修改"});
+      await waitFor(() => expect(hold).toBeEnabled());
+      fireEvent.click(hold);
+      let emit!: (event: unknown) => void;
+      let finish!: (value: unknown) => void;
+      mocks.askAssistant.mockImplementationOnce((_taskId, _input, callback) => {
+        emit = callback;
+        return new Promise(resolve => {finish = resolve;});
+      });
+      fireEvent.change(await readyInput("局部修改要求"), {target:{value:"锁定第一个镜头"}});
+      fireEvent.click(screen.getByRole("button", {name:"发送"}));
+      await waitFor(() => expect(mocks.askAssistant).toHaveBeenCalledTimes(3));
+      expect(mocks.askAssistant.mock.calls[2][1]).not.toHaveProperty("protect_manual_timeline_draft");
+      const next = {...initial, task:{...task, current_timeline_version_id:"timeline-v5", timeline_sequence:5},
+        montage:{...montage, clips:[{...clip, locked:true},montage.clips[1]]}};
+      mocks.getWorkspace.mockResolvedValue(next);
+      await act(async () => {emit({type:"workspace_saved", status:"saved", task_id:task.id, event_id:"lock-clip-v5"});});
+      await screen.findByText("时间线版本已变化，原分割点已保留。");
+      await act(async () => {finish({reply:"第一个镜头已锁定", edit_preview:null});});
+
+      view.unmount();
+      renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={next} />);
+      const savedDraft = await screen.findByRole("region", {name:"手动分割点草稿"});
+      expect(within(savedDraft).getByText("1.25 秒")).toBeVisible();
+      fireEvent.click(within(savedDraft).getByRole("button", {name:"恢复分割点草稿"}));
+      fireEvent.click(openStoryboardClip(1));
+      const restored = screen.getByRole("spinbutton", {name:"镜头分割位置"});
+      expect(restored).toHaveValue(1.25);
+      expect(restored).toBeDisabled();
+      fireEvent.click(within(savedDraft).getByRole("button", {name:"放弃分割点草稿"}));
+      expect(screen.queryByRole("region", {name:"手动分割点草稿"})).not.toBeInTheDocument();
+      expect(mocks.exactEdit).not.toHaveBeenCalled();
+      return;
+    }
     if (scenario === "bounded playhead insertion" || scenario === "recovering manual source input after a Pi save") {
       fireEvent.click(screen.getByRole("button", {name: "插入到播放头"}));
       await chooseSelectValue(await screen.findByRole("combobox", {name: "插入到播放头"}), "asset-3:segment-3");
