@@ -402,10 +402,63 @@ it("retries an unreadable execution record locally and exposes measured usage wi
   expect(usage).toHaveTextContent("0.012 USD（估算）");
   expect(usage).toHaveTextContent("qwen-test");
   expect(within(record).getByText("内部重试 1 次")).toBeVisible();
+  expect(within(record).getByText("模型首段文字等待：未知（没有模型请求计时记录）。")).toBeVisible();
   expect(record).not.toHaveTextContent(/private-fixture|private-reasoning-fixture|read_sources|\/Users\//);
   expect(api.getAssistantTurnTrace).toHaveBeenCalledTimes(2);
   expect(screen.getByRole("textbox")).toHaveValue("待保留的草稿");
   expect(send).not.toHaveBeenCalled();
+});
+
+it("separates first model text from overlapping tool durations and leaves missing clocks unknown", async () => {
+  const saved = conversation();
+  const timestamp = (ms: number) => new Date(Date.UTC(2026, 11, 11, 7, 0, 0, ms)).toISOString();
+  api.getAssistantTurnTrace.mockResolvedValueOnce({
+    turn_id: saved.turns[0].id, conversation_id: saved.id, usage_status: "unknown", duration_ms: 5000,
+    model_attempts: [
+      { id: "attempt-1", status: "failed", started_at_ms: Date.parse(timestamp(0)), first_text_ms: null, latency_ms: 60 },
+      { id: "attempt-2", status: "succeeded", started_at_ms: Date.parse(timestamp(100)), first_text_ms: 350, latency_ms: 1400 },
+      { id: "attempt-3", status: "succeeded", started_at_ms: null, first_text_ms: 0, latency_ms: null },
+      { id: "attempt-4", status: "interrupted", first_text_ms: 300, latency_ms: 100 },
+    ],
+    events: [
+      { type: "tool_start", event_id: "start-a", tool_call_ref: "a", label: "读取资料", at: timestamp(200) },
+      { type: "tool_start", event_id: "start-b", tool_call_ref: "b", label: "读取资料", at: timestamp(400) },
+      { type: "tool_end", event_id: "end-b", parent_event_id: "start-b", tool_call_ref: "b", status: "succeeded", at: timestamp(600), duration_ms: 200 },
+      { type: "tool_end", event_id: "end-a", parent_event_id: "start-a", tool_call_ref: "a", status: "failed", at: timestamp(900), duration_ms: 700 },
+      { type: "tool_start", event_id: "start-c", tool_call_ref: "c", label: "等待回执", at: timestamp(950) },
+      { type: "tool_start", event_id: "start-d", tool_call_ref: "d", label: "读取来源" },
+      { type: "tool_end", event_id: "end-d", tool_call_ref: "d", status: "succeeded", at: timestamp(1200) },
+      { type: "tool_start", event_id: "start-e", tool_call_ref: "e", label: "时间点错序", at: timestamp(1300) },
+      { type: "tool_end", event_id: "end-e", tool_call_ref: "e", status: "succeeded", at: timestamp(1250), duration_ms: 0 },
+      { type: "tool_end", event_id: "end-f", label: "bash fixture-command", at: timestamp(1400), duration_ms: 500 },
+    ],
+    associations: [{ kind: "job", ref: "persisted-job-ref" }],
+  });
+
+  const { record } = await selectSettingsRecord(saved);
+  const timing = within(await within(record).findByRole("region", { name: "阶段耗时" }));
+  const attempts = within(timing.getByRole("list", { name: "模型请求耗时" })).getAllByRole("listitem");
+  expect(attempts[0]).toHaveTextContent("首段文字等待 未知");
+  expect(attempts[0]).toHaveTextContent("请求总耗时 60 毫秒");
+  expect(attempts[1]).toHaveTextContent("首段文字等待 350 毫秒");
+  expect(attempts[1]).toHaveTextContent("请求总耗时 1.4 秒");
+  expect(attempts[1].querySelector("time")).toHaveAttribute("datetime", timestamp(100));
+  expect(attempts[2]).toHaveTextContent("请求开始 未知");
+  expect(attempts[2]).toHaveTextContent("首段文字等待 0 毫秒");
+  expect(attempts[3]).toHaveTextContent("首段文字等待 未知");
+
+  const tools = within(timing.getByRole("list", { name: "工具执行耗时" })).getAllByRole("listitem");
+  expect(tools).toHaveLength(6);
+  expect(tools[0]).toHaveTextContent("执行耗时 700 毫秒");
+  expect(tools[1]).toHaveTextContent("执行耗时 200 毫秒");
+  expect([...tools[0].querySelectorAll("time")].map(time => time.dateTime)).toEqual([timestamp(200), timestamp(900)]);
+  expect([...tools[1].querySelectorAll("time")].map(time => time.dateTime)).toEqual([timestamp(400), timestamp(600)]);
+  expect(tools[2]).toHaveTextContent("返回 未知");
+  expect(tools[3]).toHaveTextContent("开始 未知");
+  for (const row of tools.slice(2)) expect(row).toHaveTextContent("执行耗时 未知");
+  expect(tools[5]).not.toHaveTextContent("fixture-command");
+  expect(timing.getByText(/设备排队耗时：未知。媒体执行耗时：未知/)).toBeVisible();
+  expect(api.getAssistantTurnTrace).toHaveBeenCalledExactlyOnceWith(saved.turns[0].id);
 });
 
 function projectedTaskConversation(status: "queued" | "unknown" | "proposed" | "confirmed" | "rejected"): AssistantConversation {
