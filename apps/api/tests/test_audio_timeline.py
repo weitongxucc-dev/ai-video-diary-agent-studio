@@ -243,6 +243,28 @@ def test_denoise_reduces_background_noise_without_erasing_the_tone(tmp_path):
     assert residual(b) < residual(a)*.8
 
 
+
+def test_denoise_below_ffmpeg_minimum_renders_at_lowest_active_strength(tmp_path):
+    from app.audio_timeline import narration_audio_timeline
+
+    source = tmp_path / "tone.wav"
+    tone(source, 440)
+    before = narration_audio_timeline("narration://voice", 4)
+    target_id = before.tracks[0].clips[0].id
+    actual, minimum = [
+        apply_audio_edit(before, AudioEditRequest(
+            action="update", target_id=target_id, values={"denoise_db": strength}), 4000)
+        for strength in (0.005, 0.01)
+    ]
+    actual_path = render_audio_mix(actual, 4, lambda _ref: source, tmp_path / "subminimum.wav")
+    minimum_path = render_audio_mix(minimum, 4, lambda _ref: source, tmp_path / "minimum.wav")
+
+    assert actual.tracks[0].clips[0].denoise_db == 0.005
+    with wave.open(str(actual_path)) as actual_pcm, wave.open(str(minimum_path)) as minimum_pcm:
+        assert actual_pcm.getnframes() == minimum_pcm.getnframes() == 192000
+        assert actual_pcm.readframes(192000) == minimum_pcm.readframes(192000)
+
+
 def test_split_automation_is_exposed_in_local_time_and_edits_keep_other_half():
     from app.audio_timeline import visible_gain_points
     from app.schemas import AudioTimelineResponse

@@ -2,6 +2,7 @@
 from urllib.parse import quote
 
 from fastapi import APIRouter, Request
+from app.audio_timeline import AFFTDN_MIN_REDUCTION_DB
 from app.schemas import CreationTaskExactEditRequest, EXACT_EDIT_FIELDS, EXACT_MONTAGE_REQUIRED_FIELDS
 
 class TaskEditCapabilityResponseAdapter:
@@ -58,7 +59,8 @@ class TaskEditCapabilityResponseAdapter:
                 "audio_edit.values.muted": "布尔值；true静音，false恢复。",
                 "audio_edit.values.fade_in_ms": "音频片段淡入毫秒，非负整数；淡入+淡出不能超过片段包络长度。",
                 "audio_edit.values.fade_out_ms": "音频片段淡出毫秒，非负整数；不是时间线结束位置。",
-                "audio_edit.values.denoise_db": "0至24 dB，片段降噪强度，0关闭。",
+                "audio_edit.values.denoise_db": ("0至24 dB，片段降噪强度，0关闭。"
+                    f"大于0且低于{AFFTDN_MIN_REDUCTION_DB:g} dB的值按{AFFTDN_MIN_REDUCTION_DB:g} dB执行。"),
                 "audio_edit.values.loudness_target_lufs": "-30至-10 LUFS，片段响度目标；显式null清除。",
                 "audio_edit.values.duck_under_voice": "仅music轨布尔值；按当前真实旁白压低背景音乐。",
                 "audio_edit.values.source_ref": "add使用已读取的受权素材/音频逻辑引用；不接本机绝对路径，不允许update换来源。",

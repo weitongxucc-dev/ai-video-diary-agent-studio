@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
 AUDIO_MIX_CONTRACT_VERSION = 'audio-mix/v2'
 PCM_CONTAINER_ALLOWANCE_BYTES = 65536
+AFFTDN_MIN_REDUCTION_DB = 0.01
 
 
 # FFmpeg loudnorm can emit NaN for fully silent input; preserve silence for encoders.
@@ -477,11 +478,13 @@ def build_audio_mix_command(
             chain = [f"atrim=start={clip.source_start_ms/1000}:end={clip.source_end_ms/1000}",
                      "asetpts=PTS-STARTPTS", *_tempo_filters(clip.playback_rate), "aformat=channel_layouts=stereo", "asetpts=N/SR/TB"]
             if clip.denoise_db:
-                # A conservative stationary-noise preset; preview remains required before applying.
+                # A conservative preset for stationary noise.
                 # afftdn must see the source rate: feeding it a resampled 48kHz signal from a
                 # 44.1kHz source drops the measured reduction from ~3.2dB to ~0.5dB, so the
                 # 48kHz conversion below happens after it, not before.
-                chain.append(f"afftdn=nr={clip.denoise_db}:nf=-40:tn=1")
+                # Zero skips the filter; all active strengths must meet FFmpeg's minimum.
+                reduction_db = max(AFFTDN_MIN_REDUCTION_DB, clip.denoise_db)
+                chain.append(f"afftdn=nr={reduction_db}:nf=-40:tn=1")
             chain.append("aresample=48000")
             if clip.loudness_target_lufs is not None:
                 chain.extend([f"loudnorm=I={clip.loudness_target_lufs}:LRA=11:TP=-1.5", FINITE_LOUDNESS_FILTER, "aresample=48000", "asetpts=N/SR/TB"])
