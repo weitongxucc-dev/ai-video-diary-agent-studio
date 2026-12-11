@@ -2161,14 +2161,14 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       || next.x !== savedClipDraft.x || next.y !== savedClipDraft.y);
   }
   const splitDraftClip = clipSplitDraft && workspace.montage?.clips.find(clip => clip.id === clipSplitDraft.clipId);
-  function updateClipSplitDraft(clipId: string, seconds: string) {
-    if (clipSplitDraft && (clipSplitDraft.held || clipSplitDraft.clipId !== clipId
-        || clipSplitDraft.versionId !== task.current_timeline_version_id)) {
-      setNotice("已有手动分割点，请先恢复或放弃这份草稿。");
-      return;
-    }
+  const selectedClipSplitDraft = clipSplitDraft && clipSplitDraft.clipId === selectedClip?.id ? clipSplitDraft : null;
+  const canEditSelectedSplitPoint = Boolean(editorMemberTaskScope) && (!clipSplitDraft
+    || (selectedClipSplitDraft !== null && !selectedClipSplitDraft.held
+      && selectedClipSplitDraft.versionId === task.current_timeline_version_id));
+  function updateClipSplitDraft(seconds: string) {
+    if (!selectedClip || !canEditSelectedSplitPoint) return;
     markReplayEditorInteraction();
-    saveClipSplitDraft({ clipId, seconds, versionId: task.current_timeline_version_id, held: false });
+    saveClipSplitDraft({ clipId: selectedClip.id, seconds, versionId: task.current_timeline_version_id, held: false });
   }
   function restoreClipSplitDraft() {
     if (!clipSplitDraft || !splitDraftClip) return;
@@ -2198,10 +2198,9 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     : selectedClip ? <VideoClipInspector
       activeRangeDraft={sourceRangeDraft && !sourceRangeDraft.held && sourceRangeDraft.clipId === selectedClip.id
         && sourceRangeDraft.versionId === task.current_timeline_version_id ? sourceRangeDraft.input : undefined}
-      activeSplitDraft={splitDraftPending && clipSplitDraft?.clipId === selectedClip.id
-        && clipSplitDraft.versionId === task.current_timeline_version_id ? clipSplitDraft.seconds : undefined}
-      splitDraftReady={Boolean(editorMemberTaskScope)}
-      onSplitDraftChange={seconds => updateClipSplitDraft(selectedClip.id, seconds)}
+      activeSplitDraft={selectedClipSplitDraft?.seconds}
+      splitDraftReady={canEditSelectedSplitPoint}
+      onSplitDraftChange={updateClipSplitDraft}
       canStartInsert={() => {
         if (!sourceRangeDraft) return true;
         setNotice("已有手动源区间，请先恢复、完成或放弃这份草稿。");

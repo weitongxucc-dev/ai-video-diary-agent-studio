@@ -4711,7 +4711,11 @@ describe("CreationTaskWorkspace", () => {
     }));
   });
 
-  it.each(["reorder, lock and confirmation", "replacement, insertion, undo and crop", "bounded playhead insertion", "recovering manual source input after a Pi save", "recovering a manual split point after a Pi save"] as const)("uses typed operations for %s", async (scenario) => {
+  it.each([
+    "reorder, lock and confirmation", "replacement, insertion, undo and crop", "bounded playhead insertion",
+    "recovering manual source input after a Pi save", "recovering a manual split point after a Pi save",
+    "submitting only the restored manual split point",
+  ] as const)("uses typed operations for %s", async (scenario) => {
     const task = {
       ...baseTask,
       stage: "montage" as const,
@@ -4756,6 +4760,58 @@ describe("CreationTaskWorkspace", () => {
     const view = renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
 
     fireEvent.click(openStoryboardClip(1));
+    if (scenario === "submitting only the restored manual split point") {
+      const split = screen.getByRole("spinbutton", {name:"镜头分割位置"});
+      await waitFor(() => expect(split).toBeEnabled());
+      fireEvent.change(split, {target:{value:"1.25"}});
+      const draft = screen.getByRole("region", {name:"手动分割点草稿"});
+      fireEvent.click(within(draft).getByRole("button", {name:"保留分割点，允许助手修改"}));
+      expect(split).toHaveValue(1.25);
+      expect(split).toBeDisabled();
+      expect(screen.getByRole("button", {name:"取播放点"})).toBeDisabled();
+      const cut = screen.getByRole("button", {name:"切开镜头"});
+      expect(cut).toBeDisabled();
+      fireEvent.click(cut);
+      fireEvent.click(openStoryboardClip(2));
+      expect(screen.getByRole("button", {name:"切开镜头"})).toBeDisabled();
+      expect(mocks.exactEdit).not.toHaveBeenCalled();
+
+      fireEvent.click(within(draft).getByRole("button", {name:"恢复分割点草稿"}));
+      expect(openStoryboardClip(1)).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByRole("spinbutton", {name:"镜头分割位置"})).toHaveValue(1.25);
+      const restoredCut = screen.getByRole("button", {name:"切开镜头"});
+      expect(restoredCut).toBeEnabled();
+
+      const readReceipt = mocks.readEditRequest.getMockImplementation()!;
+      let releaseReceipt!: () => void;
+      mocks.readEditRequest.mockImplementationOnce(async (...args) => {
+        await new Promise<void>(resolve => { releaseReceipt = resolve; });
+        return readReceipt(...args);
+      });
+      fireEvent.click(restoredCut);
+      await waitFor(() => expect(mocks.readEditRequest).toHaveBeenCalledOnce());
+      expect(mocks.exactEdit).toHaveBeenCalledExactlyOnceWith(task.id, {
+        operation_type:"SplitClip", clip_id:clip.id, split_time_seconds:1.25,
+        request_id:expect.any(String), expected_timeline_version_id:task.current_timeline_version_id,
+        expected_timeline_sequence:task.timeline_sequence,
+      });
+
+      fireEvent.click(openStoryboardClip(2));
+      expect(openStoryboardClip(2)).toHaveAttribute("aria-pressed", "true");
+      mocks.getWorkspace.mockResolvedValue({...initial, task:{...task, current_timeline_version_id:"timeline-v5", timeline_sequence:5},
+        montage:{...montage, clips:[
+          {...clip, timeline_end_seconds:1.25, source_end_seconds:2.25},
+          {...clip, id:"clip-1-tail", timeline_start_seconds:1.25, source_start_seconds:2.25},
+          montage.clips[1],
+        ]}});
+      await act(async () => { releaseReceipt(); });
+      await expectTaskVersion(/版本 5$/);
+      expect(openStoryboardClip(3)).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByRole("spinbutton", {name:"镜头分割位置"})).toHaveValue(4.5);
+      expect(screen.queryByRole("region", {name:"手动分割点草稿"})).not.toBeInTheDocument();
+      expect(mocks.exactEdit).toHaveBeenCalledOnce();
+      return;
+    }
     if (scenario === "recovering a manual split point after a Pi save") {
       const split = screen.getByRole("spinbutton", { name: "镜头分割位置" });
       await waitFor(() => expect(split).toBeEnabled());
@@ -4809,6 +4865,9 @@ describe("CreationTaskWorkspace", () => {
       expect(restored).toBeDisabled();
       fireEvent.click(within(savedDraft).getByRole("button", {name:"放弃分割点草稿"}));
       expect(screen.queryByRole("region", {name:"手动分割点草稿"})).not.toBeInTheDocument();
+      fireEvent.click(openStoryboardClip(2));
+      expect(screen.getByRole("spinbutton", {name:"镜头分割位置"})).toHaveValue(4.5);
+      expect(screen.getByRole("button", {name:"切开镜头"})).toBeEnabled();
       expect(mocks.exactEdit).not.toHaveBeenCalled();
       return;
     }
