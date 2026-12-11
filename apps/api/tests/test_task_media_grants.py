@@ -818,7 +818,20 @@ def test_candidate_clip_preview_uses_separate_granted_outputs_and_rejects_public
         assert waiting["checked_at"] and waiting["observed_interval_seconds"] is None
         assert waiting["checks"] == [{"metric": "available_memory_bytes", "unit": "bytes", "maximum": None, **memory}]
         assert "稳定窗口" in waiting["summary"]
-        assert "保留原预览请求" in waiting["repair_action"]
+        later_checks = {"swap_used_bytes": {"actual": 17957978112, "maximum": 16342122496, "passed": False}}
+        later_requests = []
+
+        def refuse_after_first_check(request):
+            later_requests.append(request.id)
+            return HostResourceDecision(False, request.resources, later_checks, "historical_swap_refusal")
+
+        # Replay a different refusal on the same request without making swap a live gate.
+        with monkeypatch.context() as isolated:
+            isolated.setattr(probe, "admit", refuse_after_first_check)
+            assert not runtime.run_once()
+        assert later_requests == [waiting["device_request_id"]]
+        assert read(pending)["resource_wait"] == waiting
+        assert waiting["repair_action"] == "保留原预览请求，查询该请求的当前状态。"
         assert ok(latest(a, a_version))["preview"]["resource_wait"] == waiting
         assert runtime.run_once()
         historical = read(pending)["resource_wait"]

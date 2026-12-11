@@ -1414,10 +1414,11 @@ class TaskMediaJobs:
         from app.schemas import ResourceAdmissionReceipt
         values = {key: value for key, value in saved.payload.items() if key in ResourceAdmissionReceipt.model_fields}
         values["context"] = "pending_request" if pending else "history"
-        if start.get("operation") == CANDIDATE_CLIP_PREVIEW and saved.payload.get("admission_reason") == "memory_recovery_stabilizing":
-            values["summary"] = "首次检查时，内存压力恢复尚未达到稳定窗口。"
+        if start.get("operation") == CANDIDATE_CLIP_PREVIEW:
+            if saved.payload.get("admission_reason") == "memory_recovery_stabilizing":
+                values["summary"] = "首次检查时，内存压力恢复尚未达到稳定窗口。"
             if pending:
-                values["repair_action"] = "保留原预览请求，等待内存压力恢复稳定。"
+                values["repair_action"] = "保留原预览请求，查询该请求的当前状态。"
         return ResourceAdmissionReceipt.model_validate(values).model_dump(mode="json")
 
     def check(self, job, event, actor, *, check_scope=True, connection=None):

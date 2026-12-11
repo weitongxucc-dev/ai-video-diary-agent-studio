@@ -71,7 +71,7 @@ function CandidateResourceWait({ receipt }: { receipt: ResourceAdmissionReceipt 
   const historical = receipt.context === "history";
   const checked = new Date(receipt.checked_at);
   return <details className={styles.meta} open={!historical}>
-    <summary>{historical ? "历史资源检查" : "本次预览的资源等待条件"}</summary>
+    <summary>{historical ? "历史资源检查" : "本次预览的首次资源检查"}</summary>
     <p>首次检查时间 {Number.isFinite(checked.getTime())
       ? <time dateTime={receipt.checked_at}>{checked.toLocaleString("zh-CN", { timeZone: "UTC", hour12: false })} UTC</time>
       : "未知"}</p>

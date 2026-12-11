@@ -182,7 +182,7 @@ it("keeps the original audible preview's resource check as history when reopenin
       checks: [{ metric: "available_memory_bytes", unit: "bytes", actual: 6360989696, minimum: 857522176,
         maximum: null, passed: true }],
       summary: "首次检查时，内存压力恢复尚未达到稳定窗口。",
-      repair_action: "保留原预览请求，等待内存压力恢复稳定。",
+      repair_action: "保留原预览请求，查询该请求的当前状态。",
     },
   };
   const done: api.TimelineCandidatePreview = { ...waiting, status: "succeeded", waiting_reason: null,
@@ -196,12 +196,13 @@ it("keeps the original audible preview's resource check as history when reopenin
     currentFormalId={base.id} onAdopted={vi.fn()} />;
   const first = render(view());
   const queuedPanel = within(await screen.findByRole("region", { name: "候选 A" }));
-  expect((await queuedPanel.findByText("本次预览的资源等待条件")).closest("details")).toHaveAttribute("open");
-  expect(queuedPanel.getByText("保留原预览请求，等待内存压力恢复稳定。")).toBeVisible();
+  expect((await queuedPanel.findByText("本次预览的首次资源检查")).closest("details")).toHaveAttribute("open");
+  expect(queuedPanel.getByText(waiting.resource_wait!.summary)).toBeVisible();
+  expect(queuedPanel.getByText(waiting.resource_wait!.repair_action)).toBeVisible();
   expect(queuedPanel.getByText("采样窗口 未知")).toBeVisible();
   expect(queuedPanel.getByText(/可用内存/)).toHaveTextContent(/6,360,989,696.*857,522,176/);
   await waitFor(() => expect(queuedPanel.getByText("历史资源检查")).toBeVisible(), { timeout: 3000 });
-  expect(queuedPanel.queryByText("保留原预览请求，等待内存压力恢复稳定。")).not.toBeInTheDocument();
+  expect(queuedPanel.queryByText(waiting.resource_wait!.repair_action)).not.toBeInTheDocument();
   first.unmount();
 
   render(view());
