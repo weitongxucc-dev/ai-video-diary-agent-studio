@@ -171,10 +171,14 @@ export function TurnActivity({ turn, continuation }: { turn: AssistantConversati
   </p>;
 }
 
-function toolLabel(tool: TurnTool) {
-  const label = publicExecutionText(tool.label);
+function publicToolLabel(value?: string | null) {
+  const label = publicExecutionText(value);
   return label && !/^(?:bash|sh|zsh|pwsh|powershell|cmd|exec(?:_command)?|shell|terminal|read_file|command)(?:$|[\s:])/i.test(label)
-    && !/^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/i.test(label) ? label : "处理请求";
+    && !/^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/i.test(label) ? label : null;
+}
+
+function toolLabel(tool: TurnTool) {
+  return publicToolLabel(tool.label) ?? "处理请求";
 }
 
 function completedToolSummary(tools: TurnTool[]) {
@@ -364,8 +368,101 @@ const failureLabels: Record<string, string> = {
 };
 const formatNumber = new Intl.NumberFormat("zh-CN");
 const formatTime = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
-const elapsed = (ms?: number | null) => ms == null ? null : ms < 1000 ? `${formatNumber.format(ms)} 毫秒`
-  : `${formatNumber.format(Math.round(ms / 10) / 100)} 秒`;
+const formatPreciseTime = new Intl.DateTimeFormat("zh-CN", {
+  hour: "2-digit", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3, hour12: false,
+});
+const elapsed = (ms?: number | null) => typeof ms !== "number" || !Number.isFinite(ms) || ms < 0 ? null
+  : ms < 1000 ? `${formatNumber.format(ms)} 毫秒` : `${formatNumber.format(Math.round(ms / 10) / 100)} 秒`;
+
+function TimingPoint({ milliseconds }: { milliseconds: number }) {
+  const date = new Date(milliseconds);
+  return Number.isFinite(date.getTime())
+    ? <time dateTime={date.toISOString()} title={date.toISOString()}>{formatPreciseTime.format(date)}</time>
+    : "未知";
+}
+
+type ToolTiming = {
+  key: string;
+  start?: AssistantTraceEvent;
+  end?: AssistantTraceEvent;
+  conflict?: boolean;
+};
+
+function toolTimings(events: AssistantTraceEvent[]): ToolTiming[] {
+  const rows: ToolTiming[] = [];
+  const startsById = new Map<string, ToolTiming>();
+  const openByCall = new Map<string, ToolTiming>();
+  for (const [index, event] of events.entries()) {
+    if (event.type === "tool_start") {
+      const row = { key: event.event_id ?? `start:${index}`, start: event };
+      rows.push(row);
+      if (event.event_id) startsById.set(event.event_id, row);
+      if (event.tool_call_ref) openByCall.set(event.tool_call_ref, row);
+    } else if (event.type === "tool_end") {
+      const parent = event.parent_event_id ? startsById.get(event.parent_event_id) : undefined;
+      const row = parent ?? (event.tool_call_ref ? openByCall.get(event.tool_call_ref) : undefined);
+      const ref = row?.start?.tool_call_ref;
+      const conflict = Boolean(ref && event.tool_call_ref && ref !== event.tool_call_ref);
+      if (row && !row.end && !conflict) {
+        row.end = event;
+        if (ref && openByCall.get(ref) === row) openByCall.delete(ref);
+      } else {
+        rows.push({ key: event.event_id ?? `end:${index}`, end: event, conflict });
+      }
+    }
+  }
+  return rows;
+}
+
+function elapsedToolTime(tool: ToolTiming, started: number, ended: number) {
+  // The trace does not distinguish measured durations from clock-derived values.
+  if (!tool.start || !tool.end || tool.conflict
+    || Number.isFinite(started) && Number.isFinite(ended) && ended < started) return null;
+  return elapsed(tool.end.duration_ms);
+}
+
+function TurnTiming({ trace, hasPublicTools }: { trace: AssistantTurnTrace; hasPublicTools: boolean }) {
+  const attempts = trace.model_attempts ?? [];
+  const tools = toolTimings(trace.events);
+  const hasJob = trace.associations?.some(item => item.kind === "job");
+  return <section aria-label="阶段耗时">
+    <h3>阶段耗时</h3>
+    {attempts.length ? <>
+      <p>首段文字等待从每次模型请求发出算到收到首段文字。</p>
+      <ol className="assistant-trace-events" aria-label="模型请求耗时">
+        {attempts.map((attempt, index) => {
+          const firstText = attempt.first_text_ms;
+          const duration = attempt.latency_ms;
+          const firstWait = firstText != null && duration != null && firstText > duration ? null : elapsed(firstText);
+          return <li key={attempt.id}>
+            <span>模型请求 {index + 1} · {attempt.status === "interrupted" ? "已中断" : statusLabels[attempt.status] ?? "未知"}</span>
+            <small>请求开始 <TimingPoint milliseconds={attempt.started_at_ms ?? NaN}/></small>
+            <small>首段文字等待 {firstWait ?? "未知"}</small>
+            <small>请求总耗时 {elapsed(duration) ?? "未知"}</small>
+          </li>;
+        })}
+      </ol>
+    </> : <p>模型首段文字等待：未知（没有模型请求计时记录）。</p>}
+    {tools.length ? <ol className="assistant-trace-events" aria-label="工具执行耗时">
+      {tools.map((tool, index) => {
+        const { key, start, end } = tool;
+        const title = start && end ? "工具调用" : start ? eventLabels.tool_start : eventLabels.tool_end;
+        const started = Date.parse(start?.at ?? "");
+        const ended = Date.parse(end?.at ?? "");
+        const duration = elapsedToolTime(tool, started, ended);
+        const hasTiming = duration !== null || Number.isFinite(started) || Number.isFinite(ended);
+        const label = hasTiming || !hasPublicTools ? publicToolLabel(start?.label) ?? publicToolLabel(end?.label) : null;
+        const status = end?.status ?? (end?.ok === true ? "succeeded" : end?.ok === false ? "failed" : null);
+        return <li key={key}>
+          <span>{label ? `${title}：${label}` : `${title} ${index + 1}`}{status ? ` · ${statusLabels[status] ?? "未知"}` : null}</span>
+          <small>开始 <TimingPoint milliseconds={started}/> · 返回 <TimingPoint milliseconds={ended}/></small>
+          <small>执行耗时 {duration ?? "未知"}</small>
+        </li>;
+      })}
+    </ol> : <p>工具执行耗时：未知（没有工具计时记录）。</p>}
+    {hasJob ? <p>设备排队耗时：未知。媒体执行耗时：未知。缺少同一作业各阶段的起止时间。</p> : null}
+  </section>;
+}
 
 function TraceEvent({ event }: { event: AssistantTraceEvent }) {
   const time = event.at ? Date.parse(event.at) : NaN;
@@ -432,12 +529,14 @@ export function AssistantTurnDiagnostics({ turn, hasPublicTools, model, conversa
   }
 
   const events = trace?.events.filter(event => Object.hasOwn(eventLabels, event.type)
-    && (!hasPublicTools || !["tool_start", "tool_end", "nested_tool"].includes(event.type))) ?? [];
+    && event.type !== "tool_start" && event.type !== "tool_end"
+    && (!hasPublicTools || event.type !== "nested_tool")) ?? [];
   return <section className="assistant-trace" aria-label="轮次诊断详情"><div className="assistant-trace-body">
       {running ? <p>本轮结束后可查看用量和技术详情。</p>
         : error ? <div role="alert"><p>执行记录暂时无法读取。</p><Button variant="ghost" type="button" onClick={() => setRetry(value => value + 1)}>重试读取记录</Button></div>
           : trace ? <>
             <TurnUsage trace={trace} model={model}/>
+            <TurnTiming trace={trace} hasPublicTools={hasPublicTools}/>
             {trace.failure_class ? <p>运行记录包含{failureLabels[trace.failure_class] ?? "一次失败"}。</p> : null}
             {trace.retry_count ? <p>内部重试 {trace.retry_count} 次</p> : null}
             {events.length ? <ol className="assistant-trace-events" aria-label="技术事件">

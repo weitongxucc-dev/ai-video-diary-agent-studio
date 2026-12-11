@@ -313,6 +313,13 @@ export type AssistantTurnTrace = {
     duration_ms?: number | null;
     failure_class?: string | null;
     retry_count?: number;
+    model_attempts?: {
+        id: string;
+        status: "succeeded" | "failed" | "interrupted" | "unknown";
+        started_at_ms?: number | null;
+        first_text_ms?: number | null;
+        latency_ms?: number | null;
+    }[];
 };
 export type AssistantReferenceItem = {
     kind: "material";
