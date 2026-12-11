@@ -209,7 +209,7 @@ def run_turn(
                 task_context = ({key: facts[key] for key in ("task_id", "name", "current_timeline_version_id",
                                 "timeline_sequence", "selected_refs", "selected_stage") if key in facts}
                                 if referenced_shot else facts)
-            model_context = output_continuation_context(continuation_context) if final_output else continuation_context
+            model_context = output_continuation_context(continuation_context, task_version) if final_output else continuation_context
             model_message = task_message(facts, message, model_context, source_binding)
         if inline_knowledge:
             task_context = {**(task_context or {}), "fixed_knowledge_note": inline_knowledge}

@@ -1065,8 +1065,10 @@ def test_current_output_continuation_keeps_verified_receipts_in_one_model_messag
                    "current_facts": {"observations": {**observations, "observations": [{"samples": [1, 2, 3]}]}}}
     stale_execution = {**execution, "current_facts": {"execution_status": {"video_ready": True, "output_version": {
         **job, "result_version": {"timeline_version_id": "another-delivery", "timeline_sequence": 3}}}}}
+    stale_observations = {**execution, "current_facts": {**execution["current_facts"],
+        "observations": {**observations, "timeline_version_id": "another-delivery", "timeline_sequence": 3}}}
 
-    for number, context in enumerate((execution, observation, stale_execution)):
+    for number, context in enumerate((execution, observation, stale_execution, stale_observations)):
         turn_id = f"business-{number}"
         run_task_turn(settings, workspace_id="local", task_id="task", conversation_id="conversation", message=raw,
             stage="montage", selected_refs=[], playhead_ms=None, turn_id=turn_id, task_version=scope,
@@ -1080,7 +1082,19 @@ def test_current_output_continuation_keeps_verified_receipts_in_one_model_messag
             current = checkpoint["current_facts"]
             assert current["execution_status"] == {"video_ready": True, "output_version": job,
                 "job": {"id": "render", "status": "succeeded"}, "cover_status": "unavailable"}
-            assert current["observations"] == observations
+            assert current["observations"] == {key: value for key, value in observations.items() if key != "targets"}
+            assert current["registered_output_targets"] == targets
+            assert current["observation_receipt_state"] == "no_receipt"
+        elif context is observation:
+            assert checkpoint["completed_output_checkpoint"] == context["completed_output_checkpoint"]
+            current = checkpoint["current_facts"]
+            assert current["observations"]["observations"] == [{"samples": [1, 2, 3]}]
+            assert current["registered_output_targets"] == targets
+            assert current["observation_receipt_state"] == "read_receipts"
+        elif context is stale_observations:
+            current = checkpoint["current_facts"]
+            assert current["observation_receipt_state"] == "unknown"
+            assert "observations" not in current and "registered_output_targets" not in current
         else:
             assert checkpoint == context
         assert "observe_task_output" in payload["tools"]
@@ -1095,7 +1109,8 @@ def test_current_output_continuation_keeps_verified_receipts_in_one_model_messag
             assert "宿主核验的接续上下文（JSON）" not in payload["systemPrompt"]
             assert "preview_typed_edit" not in payload["systemPrompt"]
             assert 'target={"kind":"final"}' in payload["systemPrompt"]
-    assert len({payload["sessionId"] for payload in captured}) == 3
+            assert "registered_output_targets" in payload["systemPrompt"] and "no_receipt" in payload["systemPrompt"]
+    assert len({payload["sessionId"] for payload in captured}) == 4
 
 
 def test_pi_events_keep_thinking_outside_answer_without_rewriting_text():
