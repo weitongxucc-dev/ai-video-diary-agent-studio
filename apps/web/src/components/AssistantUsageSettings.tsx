@@ -7,7 +7,7 @@ import type { AssistantConversation, CreationTask } from "@/lib/types";
 import type { AssistantConversationScope } from "@/lib/types/assistant";
 import { useLocalMemberIdentity } from "@/hooks/useLocalMemberIdentity";
 import { AssistantTurnDiagnostics, publicExecutionText } from "./AssistantTurnExecutionRecord";
-import { originalProductionJob } from "./creation-task/assistant-result-location";
+import { originalProductionJobForDiagnostics } from "./creation-task/assistant-result-location";
 import { useWorkspaceBoot } from "./WorkspaceBootContext";
 import { ModelUsageOverview } from "./ModelUsageOverview";
 import "./AssistantConversation.css";
@@ -122,7 +122,7 @@ function TurnSelection({ conversation }: { conversation: AssistantConversation }
       </option>)}
     </select></label>
     {turn ? <AssistantTurnDiagnostics key={turn.id} turn={turn} conversationId={conversation.id} model={model}
-      originalJob={originalProductionJob(conversation, turn.id)}
+      originalJob={originalProductionJobForDiagnostics(conversation, turn.id)}
       hasPublicTools={turn.events.some(event => event.type === "tool_start" || event.type === "tool_end")}/> : null}
   </>;
 }

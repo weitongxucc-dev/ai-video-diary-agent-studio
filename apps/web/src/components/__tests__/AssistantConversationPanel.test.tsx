@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AssistantConversationPanel } from "../AssistantConversationPanel";
 import { AssistantUsageSettings } from "../AssistantUsageSettings";
+import { originalProductionJob, originalProductionJobForDiagnostics } from "../creation-task/assistant-result-location";
 import { ConversationMessage } from "../ui/conversation-message";
 import { ReferenceChips } from "../ui/reference-chips";
 import { referenceAssistantKnowledge, referenceAssistantMaterial, referenceAssistantProfile, referenceAssistantSelection } from "@/lib/assistant-reference";
@@ -495,38 +496,71 @@ it("separates first model text from overlapping tool durations and leaves missin
   expect(api.getTaskJobTiming).not.toHaveBeenCalled();
 });
 
-it("reads the original job's media timing, rejects a neighboring response, and leaves unsupported phases unknown", async () => {
+it.each(["task_turn", "failure"] as const)("reads the original job's mixed media timing from a persisted %s turn", async kind => {
   const saved = conversation("task");
   const job = { id: "original-job", kind: "creation_task_execution", status: "succeeded" };
-  saved.turns[0].result = { kind: "task_turn", goal_business_actions: [{ kind: "execution_status", id: job.id }],
+  if (kind === "failure") saved.turns[0].status = "failed";
+  saved.turns[0].result = { kind, goal_business_actions: [{ kind: "execution_status", id: job.id }],
     response: { execution_status: { task_id: saved.scope_id, job } } };
   api.getAssistantTurnTrace.mockResolvedValueOnce({
     turn_id: saved.turns[0].id, conversation_id: saved.id, usage_status: "unknown", events: [],
     associations: [{ kind: "job", ref: "opaque-neighbor" }],
   });
-  const started = "2026-12-11T12:00:00.000Z";
-  const settled = "2026-12-11T12:00:00.375Z";
+  const started = "2026-12-09T05:24:40.953848Z";
+  const settled = "2026-12-09T05:24:44.675760Z";
   const response = { workspace_id: saved.workspace_id, task_id: saved.scope_id, job_id: job.id, device_queue_ms: null,
     media_units: [
-      { phase: "segment_video", started_at: started, settled_at: settled, duration_ms: 375 },
-      { phase: "audio_delivery", started_at: settled, settled_at: null, duration_ms: null },
+      { phase: "picture_fragment", started_at: started, settled_at: settled, duration_ms: 3722 },
+      { phase: "picture_fragment", started_at: "2026-12-09T05:24:54.063770Z", settled_at: null, duration_ms: null },
     ] };
   api.getTaskJobTiming.mockResolvedValueOnce({ ...response, job_id: "newer-job" }).mockResolvedValueOnce(response);
 
   const { record } = await selectSettingsRecord(saved);
   expect(await within(record).findByRole("alert")).toHaveTextContent("暂时无法读取这次作业的阶段记录");
-  expect(within(record).queryByText("执行耗时 375 毫秒")).not.toBeInTheDocument();
+  expect(within(record).queryByText("执行耗时 3.72 秒")).not.toBeInTheDocument();
   fireEvent.click(within(record).getByRole("button", { name: "重读阶段记录" }));
   const units = within(await within(record).findByRole("list", { name: "媒体执行耗时" })).getAllByRole("listitem");
-  expect(units[0]).toHaveTextContent("片段画面");
-  expect(units[0]).toHaveTextContent("执行耗时 375 毫秒");
-  expect(Array.from(units[0].querySelectorAll("time"), time => time.dateTime)).toEqual([started, settled]);
+  expect(units[0]).toHaveTextContent("画面渲染");
+  expect(units[0]).toHaveTextContent("执行耗时 3.72 秒");
+  expect(Array.from(units[0].querySelectorAll("time"), time => time.dateTime))
+    .toEqual([new Date(started).toISOString(), new Date(settled).toISOString()]);
   expect(units[1]).toHaveTextContent("结算 未知");
   expect(units[1]).toHaveTextContent("执行耗时 未知");
   expect(within(record).getByText(/设备排队耗时：未知/)).toBeVisible();
   expect(api.getTaskJobTiming.mock.calls.map(([taskId, jobId]) => [taskId, jobId])).toEqual([
     [saved.scope_id, job.id], [saved.scope_id, job.id],
   ]);
+});
+
+it("limits failed-turn job recovery to diagnostics and to the matching persisted input and job", () => {
+  const saved = conversation("task");
+  const turn = saved.turns[0];
+  turn.status = "failed";
+  const job = { id: "original-job", kind: "creation_task_execution" };
+  const execution = { task_id: saved.scope_id, job };
+  const proof = { kind: "execution_status", id: job.id };
+  turn.result = { kind: "failure", response: { turn_id: turn.id, execution_status: execution }, goal_business_actions: [proof] };
+  const diagnose = () => originalProductionJobForDiagnostics(saved, turn.id);
+  expect(diagnose()).toMatchObject({ jobId: job.id, turnId: turn.id, workspaceId: saved.workspace_id, conversationId: saved.id });
+  expect(originalProductionJob(saved, turn.id)).toBeNull();
+  expect(originalProductionJobForDiagnostics(saved, "other-turn")).toBeNull();
+  expect(originalProductionJobForDiagnostics({ ...saved, scope_id: "other-task" }, turn.id)).toBeNull();
+  expect(originalProductionJobForDiagnostics({ ...saved, scope_kind: "home" }, turn.id)).toBeNull();
+  turn.result.submission_effect = "unknown";
+  expect(diagnose()).toBeNull();
+  delete turn.result.submission_effect;
+  turn.result.goal_business_actions = [{ ...proof, id: "newer-job" }];
+  expect(diagnose()).toBeNull();
+
+  turn.events.push({
+    type: "assistant_input", input_id: "input-current", target_turn_id: turn.id,
+    message: "继续按本轮说明处理", mode: "steer", status: "interrupted", reason: null,
+    created_at: turn.created_at, updated_at: turn.updated_at,
+  });
+  turn.result.goal_business_actions = [{ ...proof, input_id: "input-old" }];
+  expect(diagnose()).toBeNull();
+  turn.result.goal_business_actions = [{ ...proof, input_id: "input-current" }];
+  expect(diagnose()?.jobId).toBe(job.id);
 });
 
 function projectedTaskConversation(status: "queued" | "unknown" | "proposed" | "confirmed" | "rejected"): AssistantConversation {
