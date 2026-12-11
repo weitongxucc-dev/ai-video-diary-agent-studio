@@ -232,6 +232,11 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
     const referenceSnapshot = latestSelectionSnapshot.current;
     const timelineReferences = selectionState?.items.filter(item => "task_id" in item) ?? [];
     const pinned = timelineReferences.length === 1 ? timelineReferences[0] : null;
+    const editorRefs = taskContext?.selectedObjectRefs;
+    const editorSelection = selectionState?.version === 0 && selectionState.items.length === 0
+      && task?.current_timeline_version_id && editorRefs?.length === 1 && editorRefs[0].startsWith("clip:")
+      ? { selected_object_refs: [...editorRefs], playhead_ms: taskContext?.getPlayheadMs() ?? null, use_current_editor_selection: true }
+      : null;
     const revision = scopeRevision.current;
     const requestRevision = ++sendRevision.current;
     const replayIntent = task ? titleReplayIntent(command) : undefined;
@@ -275,8 +280,10 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
           ...(knowledgeReference ? {selected_knowledge_reference:{knowledge_item_id:knowledgeReference.knowledge_item_id,version:knowledgeReference.version,...(knowledgeReference.locator ? {locator:knowledgeReference.locator} : {})}} : {}),
           // With a saved selection, the API derives refs from its frozen CAS.
           // Removing a chip must not resurrect a page's previous local selection.
-          selected_object_refs: selectionState ? [] : taskContext?.selectedObjectRefs ?? [],
-          playhead_ms: timelineReferences.length ? pinned?.kind === "shot" ? pinned.start_ms ?? null : null : taskContext?.getPlayheadMs() ?? null,
+          ...(editorSelection ?? {
+            selected_object_refs: selectionState ? [] : taskContext?.selectedObjectRefs ?? [],
+            playhead_ms: timelineReferences.length ? pinned?.kind === "shot" ? pinned.start_ms ?? null : null : taskContext?.getPlayheadMs() ?? null,
+          }),
         }, onStreamEvent);
         const fresh = assistant.isCurrentConversation(turn.conversationId) ? await assistant.refresh() : null;
         const isCurrent = () => revision === scopeRevision.current && assistant.isCurrentConversation(turn.conversationId);

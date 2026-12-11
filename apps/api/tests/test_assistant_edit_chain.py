@@ -366,3 +366,78 @@ def test_task_turn_captures_and_passes_service_material_snapshot(material_edit_s
     assert conversations.request_context(*args) == context
     assert len(conversations.list_turns(conversation["id"])) == 1
     assert len(calls) == 1
+
+
+def test_current_editor_selection_stays_on_one_task_turn(material_edit_state, monkeypatch, request):
+    state = material_edit_state
+    isolate_assistant_turn_control(monkeypatch, request)
+    monkeypatch.setattr(main, "settings", replace(main.settings, database_path=str(state.production.database_path)))
+    monkeypatch.setattr(main, "_workspace_settings_for", lambda _: SimpleNamespace(
+        effective_llm_provider="fixture", effective_llm_model="fixture", effective_llm_api_key=None))
+    repo, member = main.conversation_repo, state.member.member_id
+    task = state.production.task_records.get_creation_task(state.workspace_id, state.task.id)
+    timeline = state.production.timeline_records.get_timeline_version(state.workspace_id, task.current_timeline_version_id)
+    conversation = repo.create(state.workspace_id, member, "task", task.id)
+    message = "核对当前镜头和播放头，只读。"
+    draft = repo.save_draft(conversation["id"], state.workspace_id, member, message, 0)
+    selected_refs = [f"clip:{state.clip.id}"]
+    payload = {
+        "conversation_id": conversation["id"], "client_request_id": str(uuid4()), "message": message,
+        "expected_draft_version": draft["draft_version"], "expected_reference_version": 0,
+        "expected_timeline_version_id": timeline.id, "expected_timeline_sequence": timeline.sequence,
+        "context_stage": "montage", "selected_object_refs": selected_refs, "playhead_ms": 1000,
+        "use_current_editor_selection": True,
+    }
+    calls = []
+
+    def run(_settings, **kwargs):
+        calls.append(kwargs)
+        return "已核对当前镜头和播放头。", None
+
+    monkeypatch.setattr(main, "run_task_turn", run)
+    endpoint = state.base_url + "/assistant/turn"
+    for changes, status in [
+        ({"expected_timeline_version_id": "other-version"}, 409),
+        ({"selected_object_refs": ["clip:not-an-object-in-this-task"]}, 422),
+        ({"playhead_ms": 999_999}, 422),
+    ]:
+        refused = state.client.post(endpoint, json={**payload, **changes})
+        assert refused.status_code == status, refused.text
+    assert calls == []
+
+    first = state.client.post(endpoint, json=payload)
+    assert first.status_code == 200, first.text
+    assert calls[0]["selected_refs"] == selected_refs
+    assert calls[0]["playhead_ms"] == payload["playhead_ms"]
+    assert calls[0]["task_version"] == {"timeline_version_id": timeline.id, "timeline_sequence": timeline.sequence}
+    assert repo.get(conversation["id"], state.workspace_id, member)["selected_reference"] is None
+    args = (payload["client_request_id"], conversation["id"], state.workspace_id, member)
+    frozen = repo.request_context(*args)
+    assert frozen["selected_object_refs"] == selected_refs
+    assert frozen["target_snapshot"]["selected_references"] == []
+
+    reference_path = f"/api/assistant/conversations/{conversation['id']}/reference"
+    pinned = state.client.patch(reference_path, json={"expected_reference_version": 0,
+        "selected_reference": {"kind": "shot", "object_id": state.clip.id, "label": "固定镜头",
+                               "task_id": task.id, "version": timeline.id}})
+    assert pinned.status_code == 200, pinned.text
+    replay = state.client.post(endpoint, json=payload)
+    assert replay.status_code == 200 and replay.json() == first.json()
+    altered = state.client.post(endpoint, json={**payload, "selected_object_refs": ["clip:new-editor-selection"]})
+    assert altered.status_code == 409, altered.text
+    assert repo.request_context(*args) == frozen
+    assert len(calls) == 1
+
+    cleared = state.client.patch(reference_path, json={
+        "expected_reference_version": pinned.json()["reference_version"], "selected_reference": None})
+    assert cleared.status_code == 200, cleared.text
+    existing = repo.get(conversation["id"], state.workspace_id, member)
+    after_clear = repo.save_draft(conversation["id"], state.workspace_id, member, message, existing["draft_version"])
+    later = {**payload, "client_request_id": str(uuid4()), "expected_draft_version": after_clear["draft_version"],
+             "expected_reference_version": cleared.json()["reference_version"]}
+    refused = state.client.post(endpoint, json=later)
+    assert refused.status_code == 422, refused.text
+    legacy = state.client.post(endpoint, json={**later, "use_current_editor_selection": False})
+    assert legacy.status_code == 200, legacy.text
+    assert calls[1]["selected_refs"] == []
+    assert len(calls) == 2

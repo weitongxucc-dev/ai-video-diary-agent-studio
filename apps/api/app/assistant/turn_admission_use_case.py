@@ -204,6 +204,11 @@ class TurnAdmissionUseCase:
                 request_context["target_snapshot"] = previous.get("target_snapshot")
                 if request_context.get("kind") == "task":
                     request_context["selected_object_refs"] = previous.get("selected_object_refs", [])
+            elif request_context.get("use_current_editor_selection"):
+                if reference is not None:
+                    raise TurnRejected(409, "对话已有固定引用，请重新读取发送范围。")
+                # The task turn has already validated this selection against the requested
+                # timeline. Keep it on the consumed input only, under the same reference CAS.
             elif request_context.get("kind") == "task":
                 frozen = yield from self.freeze_input(request_context, reference)
                 request_context["selected_object_refs"] = frozen["selected_object_refs"]
