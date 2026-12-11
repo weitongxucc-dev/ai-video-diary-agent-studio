@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
 from app.assistant.provider_catalog import allows_anonymous_local
-from app.assistant.runtime_checks import sdk_module
+from app.assistant.runtime_checks import runtime_node_path, sdk_module
 
 def prepare_runtime(*, root: Path, pi_executable: str, base_url: str, model: str, key: str, provider: str,
     environment, workspace_id: str, session_key: str | None, task_id: str, caller_user_id: str | None,
@@ -40,7 +39,7 @@ def prepare_runtime(*, root: Path, pi_executable: str, base_url: str, model: str
         **environment,
         "PI_CODING_AGENT_DIR": str(runtime_root),
         "PI_OFFLINE": "1",
-        "PATH": str(Path(pi_executable).parent) + os.pathsep + environment.get("PATH", ""),
+        "PATH": runtime_node_path(pi_executable, environment.get("PATH", "")),
         # Pi's OpenAI adapter requires a nonempty internal value. The session
         # removes its generated Authorization header for anonymous loopback.
         "AI_VIDEO_DIARY_LLM_KEY": "local-no-auth" if anonymous_local else key,

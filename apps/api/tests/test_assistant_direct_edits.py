@@ -7,6 +7,7 @@ import json
 import pytest
 import os
 import subprocess
+import shutil
 import threading
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,7 +20,7 @@ from app.creation.contracts import NarrationSegment
 
 import app.main as main
 from app.assistant.result_projection import read_sdk_result
-from app.assistant.runtime_checks import _pi_executable, sdk_module
+from app.assistant.runtime_checks import _pi_executable, runtime_node_path, sdk_module
 from app.conversation_repository import ConversationRepository
 from app.assistant_goal_continuation import GoalResultProjection, GoalCandidate
 from test_typed_assistant_edits_api import metadata_http_state as metadata_http_state  # noqa: F401
@@ -49,6 +50,7 @@ def edit_result_native_guards(request, monkeypatch):
 
 SDK_RUNNER = r"""
 import {pathToFileURL} from 'node:url';
+import {findPackageJSON} from 'node:module';
 import {join,dirname} from 'node:path';
 import {writeFile} from 'node:fs/promises';
 let raw='';for await(const part of process.stdin)raw+=part;
@@ -56,8 +58,8 @@ const input=JSON.parse(raw);
 const {openCreationSession}=await import(pathToFileURL(input.sessionModule));
 const {createSessionResult}=await import(pathToFileURL(input.resultModule));
 const {creationInputExtension}=await import(pathToFileURL(input.inputModule));
-const {AssistantMessageEventStream}=await import(pathToFileURL(join(dirname(dirname(input.modulePath)),
-  'node_modules/@earendil-works/pi-ai/dist/utils/event-stream.js')));
+const {AssistantMessageEventStream}=await import(pathToFileURL(join(dirname(findPackageJSON('@earendil-works/pi-ai',pathToFileURL(input.modulePath))),
+  'dist/utils/event-stream.js')));
 await writeFile(join(input.cwd,'models.json'),JSON.stringify({providers:{'ai-video-diary':{
   baseUrl:'http://127.0.0.1:9',api:'openai-completions',apiKey:'unused',
   models:[{id:'synthetic-edit',contextWindow:32768,maxTokens:1024}],
@@ -196,7 +198,8 @@ def test_real_sdk_subtitle_rounds_canvas_replay_restore_and_undo(metadata_http_s
     api_root = Path(__file__).parents[1]
     executable = _pi_executable()
     module = sdk_module(executable)
-    node = str(Path(executable).parent / "node")
+    node = shutil.which("node", path=runtime_node_path(executable, os.environ.get("PATH", "")))
+    assert node and module, "Installed Node and Pi SDK required"
     runner = tmp_path / "sdk-direct-edit.mjs"
     runner.write_text(SDK_RUNNER)
     cwd = tmp_path / "session"

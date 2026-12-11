@@ -10,15 +10,37 @@ from tempfile import TemporaryDirectory
 from app.assistant.tool_sources import tool_sources_readable
 from app.assistant.failures import _FAILURES, FAILURE_RUNTIME_MISSING
 
-PI_SDK_VERSION = "1.5.2"
+PI_SDK_VERSION = "1.9.1"
 
 
 def sdk_module(pi_executable: str) -> Path | None:
-    for parent in Path(pi_executable).resolve().parents:
+    launcher = Path(pi_executable).resolve()
+    for parent in launcher.parents:
         if parent.name == "pi-coding-agent" and parent.parent.name == "@earendil-works":
             module = parent / "dist" / "index.js"
             return module if module.is_file() else None
+    # The official installer selects a release via its launcher, outside the npm tree.
+    if launcher.name == "pi" and launcher.parent.name == "bin":
+        install = launcher.parent.parent / "install"
+        try:
+            version = (install / "current-version").read_text().strip()
+        except OSError:
+            return None
+        if version == PI_SDK_VERSION:
+            module = install / "releases" / version / "node_modules/@earendil-works/pi-coding-agent/dist/index.js"
+            return module if module.is_file() else None
     return None
+
+
+def runtime_node_path(pi: str | None, path: str) -> str:
+    dirs = [str(Path(pi).parent)] if pi else []
+    if pi and Path(pi).resolve() == (Path.home() / ".pi/agent/bin/pi").resolve():
+        data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+        managed_bin = data_home / "pi-node/current/bin"
+        if (managed_bin / "node").is_file():
+            dirs.insert(0, str(managed_bin))
+        dirs.append(str(Path.home() / ".local/bin"))
+    return os.pathsep.join([*dirs, path])
 
 
 def runtime_bundle(extension: Path) -> Path:
@@ -38,6 +60,9 @@ def _pi_executable() -> str | None:
     discovered = shutil.which("pi")
     if discovered:
         return discovered
+    managed = Path.home() / ".pi/agent/bin/pi"
+    if managed.is_file():
+        return str(managed)
     # Desktop apps launched from Finder do not inherit the interactive nvm PATH.
     candidates = sorted((Path.home() / ".nvm" / "versions" / "node").glob("v*/bin/pi"), reverse=True)
     return str(candidates[0]) if candidates else None
@@ -47,7 +72,7 @@ def runtime_checks(extension: Path, find_pi) -> list[dict]:
     """Local conversation dependencies only; no provider request or secret lookup."""
     pi = find_pi()
     pi_ready = bool(pi and os.access(pi, os.X_OK))
-    node_path = (str(Path(pi).parent) + os.pathsep if pi else "") + os.environ.get("PATH", "")
+    node_path = runtime_node_path(pi, os.environ.get("PATH", ""))
     node = shutil.which("node", path=node_path)
     node_ready = False
     node_reason = "未找到 Node.js；对话程序还未启动，不代表密钥被拒。"
