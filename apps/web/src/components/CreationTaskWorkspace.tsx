@@ -804,8 +804,10 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         return;
       }
       let settledJob = response;
+      const usesRecordedVersion = response.result_kind === "media_output"
+        || response.result_kind === "graphic_source" && response.status === "succeeded";
       const result = await resolveCreationTaskMediaResponse(task.id, response, response.result_kind, {
-        signal: controller.signal, baseVersionId: response.result_kind === "media_output" ? response.base_version_id : baseVersionId,
+        signal: controller.signal, baseVersionId: usesRecordedVersion ? response.base_version_id : baseVersionId,
         onUpdate: value => { settledJob = value; if (stillCurrent()) setPendingMediaJob({ taskId: task.id, value }); },
       });
       if (!stillCurrent()) return;
@@ -2704,7 +2706,9 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
           <JobProgressPanel graphicEditor={<GraphicOverlayEditor onMediaPreview={input=>void previewExactEdit(input,true)} taskId={task.id} versionId={task.current_timeline_version_id} items={workspace.montage?.graphic_overlays ?? []}
             selectedId={null} duration={workspace.montage?.duration_seconds ?? 0} busy={busy !== null}
             onPreview={input => void previewExactEdit(input)} onDraftChange={() => changeEditorDraft(true)} />}
-            selectedRefs={selectedCommandRefs} restoreBusy={busy !== null} onRestoreMedia={candidate => void restoreMediaPreview(candidate)} recoveredMedia={recoveredMedia?.taskId === task.id && (recoveredMedia.job.result_kind === "media_output" ? taskMediaJobMatchesContext(recoveredMedia.job, task.current_timeline_version_id, []) : recoveredMedia.job.base_version_id === task.current_timeline_version_id) ? recoveredMedia : null} mediaJob={pendingMediaJob?.taskId === task.id ? pendingMediaJob.value : null} onCancelMedia={() => void cancelMediaPreview()} showLiveStatus={!execution?.job || !["queued", "running"].includes(execution.job.status)} key={task.id} task={task} taskId={task.id} pendingEditJobId={pendingLocalEdit?.taskId === task.id ? pendingLocalEdit.jobId : null} onEditSettled={localEditSettled} refreshToken={`${execution?.job?.id ?? "none"}:${execution?.job?.status ?? "none"}:${execution?.stages.length ?? 0}:${sourceCutJobKey}`} />
+            selectedRefs={selectedCommandRefs} restoreBusy={busy !== null} onRestoreMedia={candidate => void restoreMediaPreview(candidate)} recoveredMedia={recoveredMedia?.taskId === task.id
+              && taskMediaJobMatchesContext(recoveredMedia.job, task.current_timeline_version_id, selectedCommandRefs)
+              ? recoveredMedia : null} mediaJob={pendingMediaJob?.taskId === task.id ? pendingMediaJob.value : null} onCancelMedia={() => void cancelMediaPreview()} showLiveStatus={!execution?.job || !["queued", "running"].includes(execution.job.status)} key={task.id} task={task} taskId={task.id} pendingEditJobId={pendingLocalEdit?.taskId === task.id ? pendingLocalEdit.jobId : null} onEditSettled={localEditSettled} refreshToken={`${execution?.job?.id ?? "none"}:${execution?.job?.status ?? "none"}:${execution?.stages.length ?? 0}:${sourceCutJobKey}`} />
         </header>
         {!hasReviewOutput && (isEditor || activeView === "review") && duration?.status === "mismatch" ? (
           <p className={styles.durationWarning} role="status"><strong>时长说明：</strong>{durationDetails(null)}</p>

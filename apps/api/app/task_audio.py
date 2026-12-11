@@ -1101,15 +1101,18 @@ class TaskMediaJobs:
         self.task_authorizations = None
         self.known_failure_secrets_for = known_failure_secrets_for
 
-    def list(self, workspace_id, task_id, actor, *, cursor=None, limit=20):
+    def list(self, workspace_id, task_id, actor, *, cursor=None, limit=20, can_read_result=None):
         if not 1 <= limit <= 40:
             raise ValueError('媒体作业分页大小须为 1–40')
         self.repository.task_records.get_creation_task(workspace_id, task_id)
+        def belongs(job, event):
+            return (can_read_result(job, event) if can_read_result is not None
+                    else self.actor_for_media(job, event) == actor)
         parameters = [workspace_id, task_id, TASK_MEDIA_KIND, actor.member_id, actor.user_id, CANDIDATE_CLIP_PREVIEW]
         before = ''
         if cursor is not None:
             saved, event = self.read_public(workspace_id, cursor)
-            if saved.task_id != task_id or self.actor_for_media(saved, event) != actor:
+            if saved.task_id != task_id or not belongs(saved, event):
                 raise KeyError('媒体作业分页位置不存在')
             before = ' AND (j.created_at < ? OR (j.created_at = ? AND j.id < ?))'
             parameters.extend([saved.created_at.isoformat(), saved.created_at.isoformat(), saved.id])
@@ -1124,7 +1127,7 @@ class TaskMediaJobs:
         jobs = []
         for row in rows[:limit]:
             job, event = self.read(workspace_id, row['id'])
-            if self.actor_for_media(job, event) != actor:
+            if not belongs(job, event):
                 continue
             jobs.append(job)
         return jobs, rows[limit-1]['id'] if len(rows) > limit else None

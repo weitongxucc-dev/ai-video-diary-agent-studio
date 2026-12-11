@@ -115,6 +115,22 @@ def _verified_graphic_file(repository, store, record, transform, connection):
     return path, file_stat, restored is not None
 
 
+def restored_graphic_result_facts(repository, store, job, result, actor):
+    """Read an activated, reverified artifact through the same graphic-source guard."""
+    with repository._connect() as conn:
+        if restore_activation_record(conn) is None:
+            return None
+        record = repository.execution_records.get_artifact_record(job.workspace_id, result['artifact_id'], connection=conn)
+        if (record.task_id, record.producer_job_id, record.kind, record.logical_ref) != (
+                job.task_id, job.id, 'graphic_source', result['source_ref']):
+            raise ValueError('图片回执与原任务、作业或产物不一致')
+        transform = _successful_graphic_transform(repository, job.workspace_id, job.task_id, record, connection=conn)
+        if transform.transform_type != 'media_script' or restored_graphic_file(conn, record, transform.id) is None:
+            return None
+        return graphic_source_facts(repository, store, job.workspace_id, job.task_id, record.logical_ref,
+                                    actor=actor, connection=conn)
+
+
 def graphic_source_facts(repository, store, workspace_id, task_id, reference, *, actor, connection=None):
     """Read registered PNG provenance and stat only; content work needs a grant."""
     from app.creation_execution import CreationExecutionActor

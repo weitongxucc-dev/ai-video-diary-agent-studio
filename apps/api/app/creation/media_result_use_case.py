@@ -3,6 +3,7 @@ import hashlib
 import re
 from pathlib import Path
 
+from app.graphic_sources import restored_graphic_result_facts
 from app.media_execution import EditPlan, FFMPEG_OPERATION
 from app.media_execution.bound_cut import BOUND_CUT_FACT, BOUND_CUT_KIND
 from app.schemas import TaskMediaJobResponse, TaskMediaPublishedVersion
@@ -30,8 +31,51 @@ class MediaResultUseCase:
         return self.receipt(media, job, actor, scheduler)
 
     def list(self, media, task, actor, scheduler, *, cursor=None, limit=20):
-        jobs, next_cursor = media.list(task.workspace_id, task.id, actor, cursor=cursor, limit=limit)
-        return {'items': [self.receipt(media, job, actor, scheduler) for job in jobs], 'next_cursor': next_cursor}
+        restored = {}
+
+        def can_read(job, event):
+            try:
+                receipt = self._restored_graphic_receipt(media, job, event, actor)
+            except MediaResultRejected:
+                return False
+            if receipt is None:
+                return media.actor_for_media(job, event) == actor
+            restored[job.id] = receipt
+            return True
+
+        jobs, next_cursor = media.list(task.workspace_id, task.id, actor, cursor=cursor, limit=limit,
+                                       can_read_result=can_read)
+        return {'items': [restored[job.id] if job.id in restored else self.receipt(media, job, actor, scheduler)
+                          for job in jobs], 'next_cursor': next_cursor}
+
+    def _restored_graphic_receipt(self, media, job, event, actor):
+        if (job.status, event.get('operation'), event.get('result_kind')) != (
+                'succeeded', 'media_script_preview', 'graphic_source'):
+            return None
+        try:
+            saved = self.repository.execution_records.get_task_event(job.workspace_id, f'event_{job.id}_result')
+        except KeyError:
+            return None
+        result = saved.payload.get('result')
+        if ((saved.job_id, saved.task_id, saved.event_type) != (job.id, job.task_id, 'task_media_result')
+                or not isinstance(result, dict)):
+            return None
+        try:
+            facts = restored_graphic_result_facts(self.repository, self.outputs.artifact_store, job, result, actor)
+            if facts is None:
+                return None
+            if (media_digest({key: value for key, value in event.items() if key != 'input_digest'}) != job.input_digest
+                    or any(result.get(key) != facts[key] for key in (
+                        'artifact_id', 'source_ref', 'sha256', 'size_bytes', 'width', 'height'))
+                    or result.get('applied') is not False or media.verify_identity(actor) != 'ready'):
+                raise ValueError('还原图片回执与当前授权或原输入不一致')
+            base_version_id = event['input_facts']['base_version_id']
+        except (KeyError, TypeError, ValueError, PermissionError, OSError) as exc:
+            raise MediaResultRejected(404, '任务媒体作业不存在') from exc
+        return TaskMediaJobResponse(job_id=job.id, status='succeeded', result_kind='graphic_source',
+            operation=event['operation'], input_digest=job.input_digest, created_at=job.created_at,
+            result_url=f'/api/creation-tasks/{job.task_id}/media-jobs/{job.id}',
+            base_version_id=base_version_id, result=result).model_dump(mode='json')
 
     def output_path(self, media, task_id, job_id, output_index, actor, scheduler) -> Path:
         """Resolve one registered media output without manufacturing a URL."""
@@ -156,6 +200,9 @@ class MediaResultUseCase:
 
     def receipt(self, media, job, actor, scheduler):
         current, event = media.read(job.workspace_id, job.id)
+        restored = self._restored_graphic_receipt(media, current, event, actor)
+        if restored is not None:
+            return restored
         if media.actor_for_media(current, event) != actor or media.authorization_verdict(current,event,actor,check_scope=False) != "ready":
             raise MediaResultRejected(404, "任务媒体作业不存在")
         if event["operation"] == "ffmpeg_execution" and event["result_kind"] == "media_output":

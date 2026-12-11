@@ -310,6 +310,9 @@ export function taskMediaJobMatchesContext(job: TaskMediaJob, baseVersionId: str
         // Publication advances the formal head to this job's recorded child.
         return (job.result as TaskMediaResultMap["media_output"]).timeline_version_id === baseVersionId;
     }
+    // A completed registered script PNG can be inspected after the timeline advances.
+    if (job.operation === "media_script_preview" && job.result_kind === "graphic_source" && job.status === "succeeded" && job.result)
+        return true;
     if (job.base_version_id !== baseVersionId || !["queued", "running", "interrupted", "succeeded"].includes(job.status))
         return false;
     if (job.result_kind === "edit_preview") {
