@@ -57,7 +57,7 @@ import { AudioTimelineTracks, AudioTimelineInspector } from "./AudioTimelineEdit
 import { previewCreationTaskAudio, previewCreationTaskVisual, saveCreationTaskRecording } from "@/lib/api";
 import type { AudioEditInput, VisualEditInput } from "@/lib/types";
 import { SaveVideoTemplateForm } from "./SaveVideoTemplateForm";
-import { useSourceRangeDraft } from "./creation-task/useSourceRangeDraft";
+import { useClipSplitDraft, useSourceRangeDraft } from "./creation-task/useManualTimelineDraft";
 import { VideoEditingStage, VideoClipInspector, VideoClipQuickEditor, createVideoClipDraft, editorTime, type CaptureReplayPermission, type TitleReplayRequest, type VideoClipDraft } from "./VideoEditor";
 import editorUi from "./VideoEditor.module.css";
 import type { BusyAction, PendingLocalEdit } from './creation-task/edit-context';
@@ -320,6 +320,10 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   const [replacementCandidates, setReplacementCandidates] = useState<MontageClipCandidate[]>([]);
   const [inserting, setInserting] = useState(false);
   const [sourceRangeDraft, saveSourceRangeDraft, rangeStorageError] = useSourceRangeDraft(editorMemberTaskScope);
+  const [clipSplitDraft, saveClipSplitDraft, splitStorageError] = useClipSplitDraft(editorMemberTaskScope);
+  const splitDraftPending = Boolean(clipSplitDraft && !clipSplitDraft.held);
+  const manualDraftEditBlock = splitDraftPending ? "先保留或完成手动分割点，再采用助手修改。"
+    : sourceRangeDraft && !sourceRangeDraft.held ? "先保留或完成手动源区间，再采用助手修改。" : undefined;
   const initializedDraft = useRef<{ versionId: string; clips: Record<string, VideoClipDraft>; dirty: boolean } | null>(null);
   const [editorDraft, setEditorDraft] = useWorkspaceViewState(`task:${workspace.task.current_timeline_version_id}.editorDraft`,
     () => initializedDraft.current?.versionId === workspace.task.current_timeline_version_id ? initializedDraft.current.dirty : false);
@@ -1375,7 +1379,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       const result = await sendCreationTaskAssistantTurn(task.id, {
         conversation_id: turn.conversationId,
         client_request_id: turn.clientRequestId,
-        ...(sourceRangeDraft && !sourceRangeDraft.held ? { protect_manual_timeline_draft: true } : {}),
+        ...(manualDraftEditBlock ? { protect_manual_timeline_draft: true } : {}),
         expected_draft_version: expectedDraftVersion,
         expected_reference_version: selectionState?.version,
         expected_timeline_version_id: task.current_timeline_version_id,
@@ -1539,8 +1543,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
 
   async function confirmEdit() {
     if (!editPreview) return;
-    if (sourceRangeDraft && !sourceRangeDraft.held) {
-      setNotice("先保留或完成手动源区间，再采用助手修改。");
+    if (manualDraftEditBlock) {
+      setNotice(manualDraftEditBlock);
       return;
     }
     const base = currentWorkspace.current;
@@ -1865,6 +1869,9 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         && (pending.input.operation_type === "InsertClipAtPlayhead" ? sourceRangeDraft.input.target.operation === "insert"
           : sourceRangeDraft.input.target.operation === "overwrite" && Number(sourceRangeDraft.input.overwriteEnd) === pending.input.overwrite_end_seconds)
     ) saveSourceRangeDraft(null);
+    if (clipSplitDraft && !clipSplitDraft.held && pending.input.operation_type === "SplitClip"
+        && pending.input.clip_id === clipSplitDraft.clipId && pending.input.expected_timeline_version_id === clipSplitDraft.versionId
+        && Number(clipSplitDraft.seconds) === pending.input.split_time_seconds) saveClipSplitDraft(null);
     showLocalEditResult(receipt.result, base);
     if ('clip_id' in pending.input) {
       const draftKey = `${pending.taskId}:${pending.input.clip_id}`;
@@ -2153,6 +2160,21 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     setEditorDraft(next.start !== savedClipDraft.start || next.mode !== savedClipDraft.mode
       || next.x !== savedClipDraft.x || next.y !== savedClipDraft.y);
   }
+  const splitDraftClip = clipSplitDraft && workspace.montage?.clips.find(clip => clip.id === clipSplitDraft.clipId);
+  const selectedClipSplitDraft = clipSplitDraft && clipSplitDraft.clipId === selectedClip?.id ? clipSplitDraft : null;
+  const canEditSelectedSplitPoint = Boolean(editorMemberTaskScope) && (!clipSplitDraft
+    || (selectedClipSplitDraft !== null && !selectedClipSplitDraft.held
+      && selectedClipSplitDraft.versionId === task.current_timeline_version_id));
+  function updateClipSplitDraft(seconds: string) {
+    if (!selectedClip || !canEditSelectedSplitPoint) return;
+    markReplayEditorInteraction();
+    saveClipSplitDraft({ clipId: selectedClip.id, seconds, versionId: task.current_timeline_version_id, held: false });
+  }
+  function restoreClipSplitDraft() {
+    if (!clipSplitDraft || !splitDraftClip) return;
+    selectClip(splitDraftClip.id, false);
+    saveClipSplitDraft({ ...clipSplitDraft, versionId: task.current_timeline_version_id, held: false });
+  }
   const quickInspector = isEditor && selectedClip && clipDraft && !selectedOverlay && !selectedAudioId
     ? (openDetails: () => void) => <VideoClipQuickEditor
       key={clipDraftKey}
@@ -2176,6 +2198,9 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     : selectedClip ? <VideoClipInspector
       activeRangeDraft={sourceRangeDraft && !sourceRangeDraft.held && sourceRangeDraft.clipId === selectedClip.id
         && sourceRangeDraft.versionId === task.current_timeline_version_id ? sourceRangeDraft.input : undefined}
+      activeSplitDraft={selectedClipSplitDraft?.seconds}
+      splitDraftReady={canEditSelectedSplitPoint}
+      onSplitDraftChange={updateClipSplitDraft}
       canStartInsert={() => {
         if (!sourceRangeDraft) return true;
         setNotice("已有手动源区间，请先恢复、完成或放弃这份草稿。");
@@ -2246,7 +2271,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     : undefined;
   const taskAssistantProps: HomeCommandComposerProps = { task, legacyHistory, onTaskUpdated: () => refresh(true), taskContext: {
       timelinePresent: hasTimeline,
-      editConfirmationBlocked: sourceRangeDraft && !sourceRangeDraft.held ? "先保留或完成手动源区间，再采用助手修改。" : undefined,
+      editConfirmationBlocked: manualDraftEditBlock,
       materialUsage,
       onReplaceClipFromMaterial: selectedEditContext?.kind === "clip" ? async source => {
         if (currentTaskId.current !== task.id || currentWorkspace.current.task.current_timeline_version_id !== source.versionId ||
@@ -2641,7 +2666,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   } : null;
   return (
     <AppShell editingPane={hasTimeline && !isEditor ? activeView : undefined} closeBlockedReason={recordingOpen ? "录音窗口仍打开，请先保存或结束录音，再关闭作品页签。" : undefined} assistantContext={taskAssistantProps} inspectorOpenKey={resultInspectorRequest ? `edit-result:${resultInspectorRequest}` : undefined} inspectorConfirmation={inspectorConfirmation} inspectorConfirmationKey={localConfirmation ? editPreview?.proposal.id : undefined} conversation={conversation} creationTasks={shellTasks} inspector={inspector} quickInspector={quickInspector} quickInspectorKey={quickInspector ? clipDraftKey : undefined} quickInspectorLabel={quickInspector ? `镜头 ${String(selectedClipIndex + 1).padStart(2, "0")} 快速编辑` : undefined} editorLayout={hasTimeline} toolbar={<div className={editorUi.toolbarTitle}><h1>{task.name}</h1><span aria-label="当前作品版本">{task.current_timeline_version_id ? `作品版本 #${task.timeline_sequence}` : "作品版本尚未建立"}</span></div>}
-      toolbarActions={<><TaskSaveState busy={busy !== null} pending={Boolean(editPreview)} dirty={Boolean(editorDraft || quickInspector && clipDraftChanged)} saved={isEditor} /><TaskOutputActions shareOpen={sharingOpen} onShare={() => setSharingOpen(true)} onSave={isEditor ? () => { void saveVideoFromEditor(); } : undefined} busy={busy !== null} canSave={Boolean(task.output_ready && workspace.montage?.output_url)} /></>} inspectorTitle={isEditor ? selectedSubtitleCue ? "字幕详情" : selectedOverlay ? selectedEditContext?.label : selectedAudioTrack ? selectedAudioClip?.name ?? selectedAudioTrack.name : `镜头 ${String(selectedClipIndex + 1).padStart(2, "0")}` : activeView === "subtitle_cover" ? "当前选择" : "任务详情"} workspaceStatus={workspaceStatus}>
+      toolbarActions={<><TaskSaveState busy={busy !== null} pending={Boolean(editPreview)} dirty={Boolean(editorDraft || splitDraftPending || quickInspector && clipDraftChanged)} saved={isEditor} /><TaskOutputActions shareOpen={sharingOpen} onShare={() => setSharingOpen(true)} onSave={isEditor ? () => { void saveVideoFromEditor(); } : undefined} busy={busy !== null} canSave={Boolean(task.output_ready && workspace.montage?.output_url)} /></>} inspectorTitle={isEditor ? selectedSubtitleCue ? "字幕详情" : selectedOverlay ? selectedEditContext?.label : selectedAudioTrack ? selectedAudioClip?.name ?? selectedAudioTrack.name : `镜头 ${String(selectedClipIndex + 1).padStart(2, "0")}` : activeView === "subtitle_cover" ? "当前选择" : "任务详情"} workspaceStatus={workspaceStatus}>
       {recordingOpen ? <HomeCardDialog title="电脑录音" onClose={() => setRecordingOpen(false)}>
         {confirmedScript ? <><p>录音提词：以下按页显示已确认文案，不是全文载入。</p><ConfirmedScriptView script={confirmedScript}/></> : null}
         {recordingsError ? <p role="alert">{recordingsError}</p> : null}
@@ -2704,6 +2729,19 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
             ? <Button variant="outline" disabled={busy !== null} onClick={() => { saveSourceRangeDraft({ ...sourceRangeDraft, held: true }); setInserting(false); }}>保留草稿，允许助手修改</Button>
             : <Button variant="outline" disabled={busy !== null} onClick={() => void restoreSourceRange()}>恢复源区间草稿</Button>}
           <Button variant="ghost" disabled={busy !== null} onClick={() => { saveSourceRangeDraft(null); setInserting(false); changeEditorDraft(false); }}>放弃源区间草稿</Button>
+        </section>}
+        {clipSplitDraft && <section aria-label="手动分割点草稿">
+          <strong>分割点草稿{splitDraftClip && workspace.montage ? ` · 镜头 ${workspace.montage.clips.indexOf(splitDraftClip) + 1}` : ""}</strong>
+          <p>{clipSplitDraft.seconds ? `${clipSplitDraft.seconds} 秒` : "分割点待填写"}</p>
+          {splitStorageError && <p role="alert">本机暂时无法保存分割点草稿，请保持页面打开。</p>}
+          {splitDraftPending && <p>可继续与助手讨论。要让助手修改时间线，请先保留或完成这份草稿。</p>}
+          {clipSplitDraft.versionId !== task.current_timeline_version_id && <p>时间线版本已变化，原分割点已保留。</p>}
+          {!splitDraftClip && <p>镜头已不在当前版本，原分割点仍可查看。</p>}
+          {splitDraftPending && <Button variant="outline" disabled={busy !== null}
+            onClick={() => saveClipSplitDraft({ ...clipSplitDraft, held: true })}>保留分割点，允许助手修改</Button>}
+          {(clipSplitDraft.held || clipSplitDraft.versionId !== task.current_timeline_version_id) && splitDraftClip
+            && <Button variant="outline" disabled={busy !== null} onClick={restoreClipSplitDraft}>恢复分割点草稿</Button>}
+          <Button variant="ghost" disabled={busy !== null} onClick={() => saveClipSplitDraft(null)}>放弃分割点草稿</Button>
         </section>}
         <EditorPaneMount docked={hasTimeline && !isEditor} hidden={auxiliaryHidden} homeClassName={styles.taskPaneHome} mountClassName={hasTimeline && !isEditor ? styles.taskPaneDock : styles.taskPaneHome}><EditingStatusTray actionLabel={workspaceIssue || executionError ? "查看原因" : localConfirmation ? "查看修改" : execution?.job?.status === "running" || execution?.job?.status === "queued" ? "查看进度" : task.output_ready ? "检查成片" : "制作与检查"} revealReason={detailsRevealReason} compact={hasTimeline && isEditor} attention={Boolean(workspaceIssue || executionError || task.stage_status === "failed" || task.stage_status === "waiting_for_user" || localConfirmation || pendingMetadataSave || pendingTimelineRestore)} status={taskFailure || executionError ? "制作未完成" : workspaceIssue ? metadataErrorTitle ?? "修改未完成" : (pendingMetadataSave || pendingTimelineRestore ? "操作结果待核对" : execution?.job?.status === "running" ? "后台制作中" : execution?.job?.status === "queued" ? "制作已排队" : localConfirmation ? "修改方案待确认" : task.stage_status === "failed" ? task.stage_reason ?? "制作未完成" : creationTaskShortStatus(task.stage_status, task.stage))}>
         <MediaVisibility visible={!auxiliaryHidden}><TabsContent value={activeView} hidden={auxiliaryHidden} ref={setStageScrollNode}

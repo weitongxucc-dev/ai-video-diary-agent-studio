@@ -9,6 +9,7 @@ CLIP_TAIL_UNAVAILABLE = (
     "按区间裁短整条时间线会同时删除这段画面、配音和字幕；本次作品保持原样。"
 )
 LINKED_EDIT_OUTSIDE_SCOPE = "这项操作会联动画面、声音和字幕，超出本次指定的编辑范围。当前作品保持原样。"
+MANUAL_TIMELINE_DRAFT_PENDING_REASON = "尚有未处理的手动编辑草稿，请先保留或完成草稿，再发送新的修改要求。"
 
 
 def _track_only(message: str, *, clip_tail: bool = False) -> bool:
