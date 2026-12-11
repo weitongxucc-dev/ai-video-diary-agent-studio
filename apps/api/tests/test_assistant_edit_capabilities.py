@@ -566,7 +566,7 @@ def test_current_sdk_allowlist_has_registered_business_implementations(scope, to
         pytest.skip("Node.js is required to register the shipped TypeScript tools")
     extension = Path(__file__).parents[1] / "agent_tools" / "diary_tools.ts"
     selection = {"scope": "asset", "assetId": "asset-current"} if scope == "asset" else TOOL_SELECTION if scope == "segment" else None
-    script = "const {default:register}=await import(process.argv[1]);const names=[];await register({registerTool:tool=>names.push(tool.name)});console.log(JSON.stringify(names));"
+    script = "const {default:register}=await import(process.argv[1]);const names=[];await register({on:()=>{},registerTool:tool=>names.push(tool.name)});console.log(JSON.stringify(names));"
     from app.schemas import CreationTaskExactEditRequest, EXACT_EDIT_FIELDS, MediaScriptPreviewRequest, MediaScriptToolSaveRequest, MediaScriptToolUpdateRequest, MediaScriptToolRevokeRequest, MediaScriptToolPreviewRequest
     capability = {"schema": CreationTaskExactEditRequest.model_json_schema(), "supported_operations": list(EXACT_EDIT_FIELDS)}
     capability["direct_apply"]={"endpoint":"/api/creation-tasks/task-current/edits/exact", "operations":[{"operation_type":"UpdateSubtitleCue","parameter_fields":["cue_id","text"]}]}

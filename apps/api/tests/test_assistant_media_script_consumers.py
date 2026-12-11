@@ -48,7 +48,7 @@ globalThis.fetch=async(url,init)=>{
 process.env.AI_VIDEO_DIARY_AGENT_EDIT_CAPABILITIES=JSON.stringify(input.edit);
 process.env.AI_VIDEO_DIARY_AGENT_MEDIA_SCRIPT_CAPABILITIES=JSON.stringify(input.media);
 const {default:register}=await import(process.argv[2]);
-await register({registerTool:t=>tools.set(t.name,t),getAllTools:()=>[...tools.values()],getSettings:()=>({}),appendEntry:()=>{}});
+await register({on:()=>{},registerTool:t=>tools.set(t.name,t),getAllTools:()=>[...tools.values()],getSettings:()=>({}),appendEntry:()=>{}});
 for(const step of input.steps){
  try{const args=step.fromReceipt?{request_id:results[0].result.details.request_id}:step.args||{};
  results.push(toolOutcome(await tools.get(step.tool).execute('call-'+results.length,args)));}
