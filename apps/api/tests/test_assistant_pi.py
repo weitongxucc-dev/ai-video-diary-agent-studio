@@ -1051,24 +1051,34 @@ def test_current_output_continuation_keeps_verified_receipts_in_one_model_messag
     raw = "实际导出并检查成片开头、中间和结尾。"
     scope = {"timeline_version_id": "delivery", "timeline_sequence": 2}
     job = {"job_id": "render", "result_version": scope}
-    targets = [{"target": {"kind": "final"}, "artifact_id": "mp4", "sha256": "verified"}]
-    observations = {"timeline_version_id": "delivery", "timeline_sequence": 2, "observations": [], "targets": targets}
+    target = {"task_id": "task", **scope, "producer_job_id": "render", "artifact_id": "mp4", "sha256": "verified"}
+    empty_review = {"state": "no_receipt", "target": target, "receipts": [],
+                    "file_revision": {"mtime_ns": 1, "ctime_ns": 2}}
+    unrelated = {"timeline_version_id": "delivery", "timeline_sequence": 2,
+                 "observations": [{"job_id": "preview", "status": "succeeded"}], "quality_history": ["wide-quality-history"]}
     execution = {"business_event": {"phase": "execution", "status": "succeeded", "task_id": "task", "job_id": "render"},
                  "current_facts": {"execution_status": {"video_ready": True, "output_version": job,
                                         "job": {"id": "render", "status": "succeeded", "output_urls": ["wide-job-details"]},
                                         "stages": ["wide-execution-stages"], "cover_status": "unavailable"},
-                    "observations": {**observations, "quality_history": ["wide-quality-history"]}}}
+                    "observations": unrelated, "final_output_review": empty_review}}
+    sampled = {"job_id": "check", "status": "succeeded", "result": {"observation_id": "check",
+        "task_id": "task", **scope, "target": {"kind": "final"}, "measurement_scope": "actual_output_bounded_frames",
+        "output_role": "composed_output", "output": {"producer_job_id": "render", "artifact_id": "mp4", "sha256": "verified"},
+        "samples": [{"frame_timestamp_seconds": time} for time in (0.3, 1.0, 1.7)]}}
     observation = {"business_event": {"phase": "observation", "status": "succeeded", "task_id": "task",
                                       "job_id": "check", "result_kind": "observation"},
                    "completed_output_checkpoint": {"status": "completed", "observation_job_id": "check",
                                                     "job_id": "render", "timeline_version_id": "delivery", "sha256": "verified"},
-                   "current_facts": {"observations": {**observations, "observations": [{"samples": [1, 2, 3]}]}}}
+                   "current_facts": {"observations": unrelated, "final_output_review": {
+                       **empty_review, "state": "sampled", "receipts": [sampled]}}}
+    pending = {**execution, "current_facts": {**execution["current_facts"], "final_output_review": {
+        **empty_review, "state": "read_original", "receipts": [{"request_id": "original", "status": "result_unknown"}]}}}
     stale_execution = {**execution, "current_facts": {"execution_status": {"video_ready": True, "output_version": {
         **job, "result_version": {"timeline_version_id": "another-delivery", "timeline_sequence": 3}}}}}
     stale_observations = {**execution, "current_facts": {**execution["current_facts"],
-        "observations": {**observations, "timeline_version_id": "another-delivery", "timeline_sequence": 3}}}
+        "final_output_review": {"state": "unknown"}}}
 
-    for number, context in enumerate((execution, observation, stale_execution, stale_observations)):
+    for number, context in enumerate((execution, observation, stale_execution, stale_observations, pending)):
         turn_id = f"business-{number}"
         run_task_turn(settings, workspace_id="local", task_id="task", conversation_id="conversation", message=raw,
             stage="montage", selected_refs=[], playhead_ms=None, turn_id=turn_id, task_version=scope,
@@ -1078,29 +1088,20 @@ def test_current_output_continuation_keeps_verified_receipts_in_one_model_messag
         assert message["original_authorization_context"] == raw
         assert message["task_binding"]["current_timeline_version_id"] == "delivery"
         checkpoint = message["trusted_continuation_checkpoint"]
-        if context is execution:
-            current = checkpoint["current_facts"]
-            assert current["execution_status"] == {"video_ready": True, "output_version": job,
-                "job": {"id": "render", "status": "succeeded"}, "cover_status": "unavailable"}
-            assert current["observations"] == {key: value for key, value in observations.items() if key != "targets"}
-            assert current["registered_output_targets"] == targets
-            assert current["observation_receipt_state"] == "no_receipt"
-        elif context is observation:
-            assert checkpoint["completed_output_checkpoint"] == context["completed_output_checkpoint"]
-            current = checkpoint["current_facts"]
-            assert current["observations"]["observations"] == [{"samples": [1, 2, 3]}]
-            assert current["registered_output_targets"] == targets
-            assert current["observation_receipt_state"] == "read_receipts"
-        elif context is stale_observations:
-            current = checkpoint["current_facts"]
-            assert current["observation_receipt_state"] == "unknown"
-            assert "observations" not in current and "registered_output_targets" not in current
-        else:
+        if context is stale_execution:
             assert checkpoint == context
+        else:
+            current = checkpoint["current_facts"]
+            assert "observations" not in current
+            assert current["final_output_review"] == {key: value for key, value
+                in context["current_facts"]["final_output_review"].items() if key != "file_revision"}
+            if context is execution:
+                assert current["execution_status"] == {"video_ready": True, "output_version": job,
+                    "job": {"id": "render", "status": "succeeded"}, "cover_status": "unavailable"}
+            if context is observation:
+                assert checkpoint["completed_output_checkpoint"] == context["completed_output_checkpoint"]
         assert "observe_task_output" in payload["tools"]
-        expected_policy = {"kind": "final_output_review", "maxTurns": 1, "output": {"task_id": "task",
-            "timeline_version_id": "delivery", "timeline_sequence": 2, "artifact_id": "mp4", "sha256": "verified",
-            "producer_job_id": "render"}} if context is execution else None
+        expected_policy = {"kind": "final_output_review", "maxTurns": 1, "output": target} if context is execution else None
         assert payload["continuationPolicy"] == expected_policy
         if context is stale_execution:
             assert payload["taskContext"]["montage"] == "large workspace snapshot"
@@ -1109,8 +1110,8 @@ def test_current_output_continuation_keeps_verified_receipts_in_one_model_messag
             assert "宿主核验的接续上下文（JSON）" not in payload["systemPrompt"]
             assert "preview_typed_edit" not in payload["systemPrompt"]
             assert 'target={"kind":"final"}' in payload["systemPrompt"]
-            assert "registered_output_targets" in payload["systemPrompt"] and "no_receipt" in payload["systemPrompt"]
-    assert len({payload["sessionId"] for payload in captured}) == 4
+            assert "final_output_review" in payload["systemPrompt"] and "no_receipt" in payload["systemPrompt"]
+    assert len({payload["sessionId"] for payload in captured}) == 5
 
 
 def test_pi_events_keep_thinking_outside_answer_without_rewriting_text():

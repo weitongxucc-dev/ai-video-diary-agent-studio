@@ -128,6 +128,7 @@ def test_public_actual_output_observation_and_fixed_request_replay(tmp_path, mon
     output = media.output_observation.prepare_source('local', 'task',
         {'_typed_source': {**source, 'frozen_output': frozen}, 'payload': request}, actor).output
     assert all(output[key] == value for key, value in frozen.items())
+    frozen = {**frozen, **{key: output[key] for key in ('mtime_ns', 'ctime_ns')}}
     for key in frozen:
         with pytest.raises(OutputObservationRejected) as stale:
             media.output_observation.submit(runtime, media, task, actor, command,

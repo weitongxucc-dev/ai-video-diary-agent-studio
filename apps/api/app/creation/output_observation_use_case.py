@@ -96,6 +96,16 @@ class OutputObservationUseCase:
         # A missing preparation or invalid source is a known rejection. Claim
         # only after those reads; failures after commit still remain unknown.
         prepared=media.prepare_submission(actor,task.id,'output_observation',values,'observation')
+        if source and source.get('frozen_output'):
+            original_guard = write_guard
+            def require_original_output(connection):
+                if original_guard is not None:
+                    original_guard(connection)
+                current = self.repository.task_records.get_creation_task(task.workspace_id, task.id, connection=connection)
+                if current.current_timeline_version_id != payload.expected_timeline_version_id:
+                    raise OutputObservationRejected(409, {'error': 'observation_output_changed',
+                        'reason': '原成片版本已变化，未提交新的观察。', 'submission_effect': 'not_submitted'})
+            write_guard = require_original_output
         event_id=None
         if payload.request_id is not None:
             event_id,fresh=self.repository.execution_records.claim_edit_request(task,actor.user_id or actor.member_id,
@@ -321,7 +331,8 @@ class OutputObservationUseCase:
         path, output, binding = self.registered_output(workspace_id, task_id, payload.target, actor)
         frozen = (source or {}).get('frozen_output')
         if frozen is not None and (payload.target.kind != 'final' or any(
-                frozen.get(key) != output[key] for key in ('artifact_id', 'sha256', 'producer_job_id'))):
+                frozen.get(key) != output[key] for key in ('artifact_id', 'sha256', 'producer_job_id')) or any(
+                key in frozen and frozen[key] != output[key] for key in ('mtime_ns', 'ctime_ns'))):
             raise OutputObservationRejected(409, {'error': 'observation_output_changed',
                 'reason': '原成片登记已变化，未提交新的观察。', 'submission_effect': 'not_submitted'})
         return ObservationSource(task, version, payload, path, output, binding)
