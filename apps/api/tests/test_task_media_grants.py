@@ -749,6 +749,8 @@ def test_candidate_clip_preview_uses_separate_granted_outputs_and_rejects_public
     import subprocess
     from uuid import uuid4
 
+    from app.host_resource_probes import HostResourceDecision
+
     main, repo, actor, media, runtime, client, original, _track, store = _visual_scope_case(
         tmp_path, monkeypatch, source_filter="testsrc2=s=96x64:r=30:d=6")
     task_url = "/api/creation-tasks/task"
@@ -803,11 +805,31 @@ def test_candidate_clip_preview_uses_separate_granted_outputs_and_rejects_public
             assert ok(client.get(f"{task_url}/media-jobs"))["items"] == []
             assert client.get(f"{task_url}/media-jobs", params={"cursor": pending["job_id"]}).status_code == 404
         assert repo.job_records.list_creation_job_request_states("local", pending["job_id"]) == before
+        memory = {"actual": 6360989696, "minimum": 857522176, "passed": True}
+        probe = runtime.scheduler.resources
+        with monkeypatch.context() as isolated:
+            isolated.setattr(probe, "admit", lambda request: HostResourceDecision(
+                False, request.resources, {"available_memory_bytes": memory}, "memory_recovery_stabilizing"))
+            assert not runtime.run_once()
+        waiting = read(pending)["resource_wait"]
+        assert waiting["context"] == "pending_request"
+        assert (waiting["job_id"], waiting["device_request_id"], waiting["base_version_id"]) == (
+            pending["job_id"], before[0]["id"], a_version["id"])
+        assert waiting["checked_at"] and waiting["observed_interval_seconds"] is None
+        assert waiting["checks"] == [{"metric": "available_memory_bytes", "unit": "bytes", "maximum": None, **memory}]
+        assert "稳定窗口" in waiting["summary"]
+        assert "保留原预览请求" in waiting["repair_action"]
+        assert ok(latest(a, a_version))["preview"]["resource_wait"] == waiting
         assert runtime.run_once()
+        historical = read(pending)["resource_wait"]
+        assert historical["context"] == "history"
+        assert historical["observation_id"] == waiting["observation_id"]
+        assert historical["checked_at"] == waiting["checked_at"]
         compare = submit(b, b_version)
         assert runtime.run_once()
         assert ok(latest(a, a_version))["preview"] == read(pending)
         assert ok(latest(b, b_version))["preview"] == read(compare)
+        assert read(compare)["resource_wait"] is None
         first_frames = []
         for result, version in ((pending, a_version), (compare, b_version)):
             done = read(result)
@@ -847,6 +869,7 @@ def test_candidate_clip_preview_uses_separate_granted_outputs_and_rejects_public
         with monkeypatch.context() as isolated:
             isolated.setattr(main, "_require_permit_actor", lambda *args: CreationExecutionActor("local", member.member_id))
             assert client.get(compare["result_url"]).status_code == 404
+            assert client.get(pending["result_url"]).status_code == 404
         with monkeypatch.context() as isolated:
             isolated.setattr(media, "verify_identity", lambda actor: "unauthorized")
             assert client.get(compare["result_url"] + "/video").status_code == 404

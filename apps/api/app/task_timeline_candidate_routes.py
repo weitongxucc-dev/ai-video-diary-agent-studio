@@ -100,7 +100,7 @@ def _candidate_errors():
 
 
 def build_task_timeline_candidate_router(*, repository_for, access_for, preview_for,
-                                         actor_for, media_for, runtime_for, metadata_for):
+                                         actor_for, read_components_for, runtime_for, metadata_for):
     router = APIRouter(prefix="/api/creation-tasks/{task_id}/timeline/candidates")
 
     @router.get("")
@@ -176,7 +176,8 @@ def build_task_timeline_candidate_router(*, repository_for, access_for, preview_
             raise HTTPException(422, "请选择一个镜头或整段候选")
         target = CandidateClipPreviewTarget(str(candidate_id), version_id, sequence, clip_id)
         with _candidate_errors():
-            return {"preview": preview_for().latest(media_for(), actor, task_id, target)}
+            media, requests = read_components_for()
+            return {"preview": preview_for().latest(media, actor, task_id, target, requests=requests)}
 
     @router.get("/{candidate_id}/versions/{version_id}/previews/{job_id}")
     def read_timeline_candidate_preview(task_id: str, candidate_id: UUID, version_id: str, job_id: str,
@@ -184,7 +185,8 @@ def build_task_timeline_candidate_router(*, repository_for, access_for, preview_
         task, _member_id = access_for()(task_id, request)
         actor = actor_for()(request, task.workspace_id)
         with _candidate_errors():
-            return preview_for().read(media_for(), actor, task_id, str(candidate_id), version_id, job_id)
+            media, requests = read_components_for()
+            return preview_for().read(media, actor, task_id, str(candidate_id), version_id, job_id, requests=requests)
 
     @router.get("/{candidate_id}/versions/{version_id}/previews/{job_id}/video")
     def stream_timeline_candidate_preview(task_id: str, candidate_id: UUID, version_id: str, job_id: str,
@@ -192,7 +194,8 @@ def build_task_timeline_candidate_router(*, repository_for, access_for, preview_
         task, _member_id = access_for()(task_id, request)
         actor = actor_for()(request, task.workspace_id)
         with _candidate_errors():
-            path = preview_for().video(media_for(), actor, task_id, str(candidate_id), version_id, job_id)
+            media, _requests = read_components_for()
+            path = preview_for().video(media, actor, task_id, str(candidate_id), version_id, job_id)
         return FileResponse(path, media_type="video/mp4", headers={"Cache-Control": "no-store"})
 
     @router.post("/{candidate_id}/versions/{version_id}/previews/{job_id}/cancel")
@@ -201,7 +204,8 @@ def build_task_timeline_candidate_router(*, repository_for, access_for, preview_
         task, _member_id = access_for()(task_id, request, write=True)
         actor = actor_for()(request, task.workspace_id)
         with _candidate_errors():
-            return preview_for().cancel(media_for(), actor, task_id, str(candidate_id), version_id,
-                job_id, runtime_for())
+            media, requests = read_components_for()
+            return preview_for().cancel(media, actor, task_id, str(candidate_id), version_id,
+                job_id, runtime_for(), requests=requests)
 
     return router

@@ -1,4 +1,4 @@
-import type { CreationTaskExactEditInput } from "../types/task-edits";
+import type { CreationTaskExactEditInput, ResourceAdmissionReceipt } from "../types/task-edits";
 import { CreationPlanApiError, creationPlanRequest } from "./creation-transport";
 import { API_BASE, authorizedFetch } from "./transport";
 
@@ -77,6 +77,7 @@ export type TimelineCandidatePreview = {
   timeline_end_seconds: number;
   waiting_reason: string | null;
   failure_reason: string | null;
+  resource_wait?: ResourceAdmissionReceipt | null;
 } & (
   { clip_id: string; whole_candidate?: never; clip_count?: never; source_start_seconds: number; source_end_seconds: number }
   | { clip_id: null; whole_candidate: true; clip_count: number; source_start_seconds: null; source_end_seconds: null }

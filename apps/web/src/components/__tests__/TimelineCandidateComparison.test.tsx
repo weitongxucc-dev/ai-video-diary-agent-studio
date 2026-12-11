@@ -160,3 +160,55 @@ it("generates the full audible preview only on request and keeps it available wh
   expect(await side.findByRole("button", { name: "生成静音预览" })).toBeInTheDocument();
   expect(latest).toHaveBeenLastCalledWith({ taskId: "work", candidateId: "a" }, candidate.version, "clip-2", expect.any(AbortSignal));
 });
+
+it("keeps the original audible preview's resource check as history when reopening after completion", async () => {
+  const base = { id: "formal", sequence: 2 };
+  const candidate: api.TimelineCandidateDetail = {
+    id: "a", workspace_id: "local", task_id: "work", base_version_id: base.id, head_version_id: "a3",
+    version: { id: "a3", parent_version_id: base.id, sequence: 3, clips: [
+      { id: "clip", fit_mode: "fill", crop_x: .35, crop_y: .5 },
+    ] },
+  };
+  const waiting: api.TimelineCandidatePreview = {
+    task_id: "work", candidate_id: candidate.id, version_id: candidate.version.id, job_id: "original-preview",
+    clip_id: "clip", status: "queued", silent: false, result_url: "/result", video_url: null,
+    width_px: 1920, height_px: 1080, timeline_start_seconds: 0, timeline_end_seconds: 3,
+    source_start_seconds: 0, source_end_seconds: 3, waiting_reason: "resource_busy", failure_reason: null,
+    resource_wait: {
+      observation_id: "first-check", device_request_id: "original-request", task_id: "work", job_id: "original-preview",
+      input_digest: "digest", base_version_id: candidate.version.id, attempt_number: 1, last_grant_generation: null,
+      phase: "admission", observation_kind: "first_refused", checked_at: "2026-12-07T15:52:35.649296Z",
+      observed_interval_seconds: null, context: "pending_request", admitted: false,
+      checks: [{ metric: "available_memory_bytes", unit: "bytes", actual: 6360989696, minimum: 857522176,
+        maximum: null, passed: true }],
+      summary: "首次检查时，内存压力恢复尚未达到稳定窗口。",
+      repair_action: "保留原预览请求，等待内存压力恢复稳定。",
+    },
+  };
+  const done: api.TimelineCandidatePreview = { ...waiting, status: "succeeded", waiting_reason: null,
+    video_url: "/result/video", resource_wait: { ...waiting.resource_wait!, context: "history" } };
+  vi.spyOn(api, "listTimelineCandidates").mockResolvedValue([candidate]);
+  vi.spyOn(api, "readTimelineCandidate").mockResolvedValue(candidate);
+  vi.spyOn(api, "readLatestTimelineCandidatePreview").mockResolvedValueOnce(waiting).mockResolvedValue(done);
+  vi.spyOn(api, "readTimelineCandidatePreview").mockResolvedValue(done);
+  const submit = vi.spyOn(api, "submitTimelineCandidatePreview");
+  const view = () => <TimelineCandidateComparison taskId="work" base={base} clipId="clip" clipNumber={1}
+    currentFormalId={base.id} onAdopted={vi.fn()} />;
+  const first = render(view());
+  const queuedPanel = within(await screen.findByRole("region", { name: "候选 A" }));
+  expect((await queuedPanel.findByText("本次预览的资源等待条件")).closest("details")).toHaveAttribute("open");
+  expect(queuedPanel.getByText("保留原预览请求，等待内存压力恢复稳定。")).toBeVisible();
+  expect(queuedPanel.getByText("采样窗口 未知")).toBeVisible();
+  expect(queuedPanel.getByText(/可用内存/)).toHaveTextContent(/6,360,989,696.*857,522,176/);
+  await waitFor(() => expect(queuedPanel.getByText("历史资源检查")).toBeVisible(), { timeout: 3000 });
+  expect(queuedPanel.queryByText("保留原预览请求，等待内存压力恢复稳定。")).not.toBeInTheDocument();
+  first.unmount();
+
+  render(view());
+  const reopenedPanel = within(await screen.findByRole("region", { name: "候选 A" }));
+  const history = await reopenedPanel.findByText("历史资源检查");
+  expect(history.closest("details")).not.toHaveAttribute("open");
+  expect(history.closest("details")?.querySelector("time")).toHaveAttribute("datetime", waiting.resource_wait!.checked_at);
+  expect(reopenedPanel.getByRole("button", { name: "打开预览画面" })).toBeEnabled();
+  expect(submit).not.toHaveBeenCalled();
+});

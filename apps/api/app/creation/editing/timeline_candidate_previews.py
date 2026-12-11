@@ -30,7 +30,8 @@ class TimelineCandidatePreviewUseCase:
         job = media.submit(runtime, actor, task_id, CANDIDATE_CLIP_PREVIEW, {
             "candidate": arguments,
         }, CANDIDATE_CLIP_PREVIEW)
-        return self.read(media, actor, task_id, command.candidate_id, command.version_id, job.id)
+        return self.read(media, actor, task_id, command.candidate_id, command.version_id, job.id,
+            requests=runtime.scheduler)
 
     @staticmethod
     def _bound_job(media, actor, task_id, candidate_id, version_id, job_id, *, connection=None):
@@ -99,7 +100,7 @@ class TimelineCandidatePreviewUseCase:
             except (KeyError, FileNotFoundError) as exc:
                 raise ClipPreviewConflict("候选短预览的原产物当前不可读取") from exc
 
-    def latest(self, media, actor, task_id, target):
+    def latest(self, media, actor, task_id, target, *, requests):
         with closing(self.repository.connection_factory()) as conn:
             conn.execute("BEGIN")
             self.clip_preview.require_candidate_head(actor, task_id, target, connection=conn)
@@ -118,9 +119,10 @@ class TimelineCandidatePreviewUseCase:
                 (actor.workspace_id, task_id, CANDIDATE_CLIP_PREVIEW, actor.member_id,
                  target.candidate_id, target.version_id, target.clip_id, int(target.clip_id is None)),
             ).fetchone()
-        return None if row is None else self.read(media, actor, task_id, target.candidate_id, target.version_id, row["id"])
+        return None if row is None else self.read(media, actor, task_id, target.candidate_id, target.version_id,
+            row["id"], requests=requests)
 
-    def read(self, media, actor, task_id, candidate_id, version_id, job_id):
+    def read(self, media, actor, task_id, candidate_id, version_id, job_id, *, requests):
         job, event, target = self._bound_job(media, actor, task_id, candidate_id, version_id, job_id)
         verdict = media.check(job, event, actor)
         if verdict == "unauthorized":
@@ -138,18 +140,17 @@ class TimelineCandidatePreviewUseCase:
                     failure_reason = "result_invalid"
             else:
                 video_url = f"{url}/video"
+        request, _view = requests.task_media_result_request(job.workspace_id, job.id, job.input_digest, actor)
         waiting_reason = None
-        if status in {"queued", "interrupted"}:
-            requests = self.repository.job_records.list_creation_job_request_states(job.workspace_id, job.id)
-            waiting = next((row for row in requests if row["unit_key"] == f"task_media:{job.input_digest}"
-                            and row["state"] in {"waiting", "blocked", "granted", "yield_requested"}), None)
-            if waiting is not None:
-                waiting_reason = waiting["wait_reason"]
-                if waiting_reason == "resource_busy":
-                    admission = self.repository.execution_records.latest_task_resource_admission(
-                        job.workspace_id, job.task_id, job.id, waiting["id"])
-                    if admission is not None and admission.payload.get("admission_reason") == "declared_resources_exceed_budget":
-                        waiting_reason = "declared_resources_exceed_budget"
+        if (request is not None and status in {"queued", "interrupted"}
+                and request.state in {"waiting", "blocked", "granted", "yield_requested"}):
+            waiting_reason = request.wait_reason
+            if waiting_reason == "resource_busy":
+                admission = self.repository.execution_records.latest_task_resource_admission(
+                    job.workspace_id, job.task_id, job.id, request.id)
+                if admission is not None and admission.payload.get("admission_reason") == "declared_resources_exceed_budget":
+                    waiting_reason = "declared_resources_exceed_budget"
+        resource_wait = media.resource_admission_receipt(job, event, actor, request, status)
         facts, resources = event["input_facts"], event["resources"]
         if target.clip_id is None:
             start, end = (frame / DELIVERY_FRAME_RATE for frame in facts["window_frames"])
@@ -168,7 +169,7 @@ class TimelineCandidatePreviewUseCase:
             scope = {"source_start_seconds": clip.source_start_seconds, "source_end_seconds": source_end}
         return {"job_id": job.id, "task_id": task_id, "candidate_id": candidate_id, "version_id": version_id,
             "clip_id": target.clip_id, "status": status, "result_url": url, "video_url": video_url, "silent": resources["silent"],
-            "waiting_reason": waiting_reason, "failure_reason": failure_reason,
+            "waiting_reason": waiting_reason, "failure_reason": failure_reason, "resource_wait": resource_wait,
             "width_px": event["resources"]["width_px"], "height_px": event["resources"]["height_px"],
             "timeline_start_seconds": start, "timeline_end_seconds": end,
             **scope}
@@ -177,11 +178,12 @@ class TimelineCandidatePreviewUseCase:
         job, _event, target = self._bound_job(media, actor, task_id, candidate_id, version_id, job_id)
         return self._path(media, actor, job, target)
 
-    def cancel(self, media, actor, task_id, candidate_id, version_id, job_id, runtime_for):
+    def cancel(self, media, actor, task_id, candidate_id, version_id, job_id, runtime_for, *, requests):
         job, _event, _target = self._bound_job(media, actor, task_id, candidate_id, version_id, job_id)
         if media.cancellation_pending(job):
             runtime = runtime_for()
             media = runtime.registrations["creation_job"].owner.task_media
+            requests = runtime.scheduler
             job, _event, _target = self._bound_job(media, actor, task_id, candidate_id, version_id, job_id)
             media.cancel(runtime, job, actor)
-        return self.read(media, actor, task_id, candidate_id, version_id, job_id)
+        return self.read(media, actor, task_id, candidate_id, version_id, job_id, requests=requests)
