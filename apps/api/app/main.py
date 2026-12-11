@@ -6486,7 +6486,9 @@ def _task_business(*, generation_case=None):
         generate_topics=lambda ws,task,guard:_script_draft_use_case(ws,validate_inputs=lambda *args:None).generate_topics(ws,task,write_guard=guard),
         topic_facts=_creation_task_text_response_adapter().creation_task_topic_response,edit_capabilities=_task_edit_capability_response_adapter().facts,
         script_capabilities=_task_script_capability_facts,tool_capabilities=_script_tool_capability_facts,
-        material_facts=_material_asset_response,observation_facts=lambda task,actor:_task_observation_response_adapter().metadata(task,actor.user_id or actor.member_id),
+        material_facts=_material_asset_response,
+        observation_facts=lambda task, actor, job_ids=None: _task_observation_response_adapter().metadata(
+            task, actor.user_id or actor.member_id, job_ids=job_ids, actor=actor),
         observe_output=_submit_goal_observation,request_result=_public_goal_request_metadata,media_result=_goal_media_metadata,
         record_adoption=lambda *args, **kwargs: _goal_service().record_script_adoption(*args, **kwargs),
         segments=None if generation_case is not None else _segment_production_use_case(),

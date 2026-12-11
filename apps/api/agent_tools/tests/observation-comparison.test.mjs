@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createBusinessRequest} from '../diary/transport.ts';
 import {registerObservationTools} from '../diary/observation-tools.ts';
 
 const object = 'clip:selected';
@@ -46,21 +47,66 @@ test('reports aligned original observations with identities and an explicitly di
   const page = observations();
   const {read, calls} = tool(page);
   const reply = await read('read-comparison', {comparison: selection});
-  assert.deepEqual(calls, [['/api/creation-tasks/task/observations']]);
+  assert.deepEqual(calls, [['/api/creation-tasks/task/observations?observation_job_id=original-before&observation_job_id=original-after']]);
   const report = JSON.parse(reply.content[0].text);
   assert.deepEqual(reply.details.observations, page.observations);
   assert.equal(report.status, 'compared');
   assert.equal(report.object_ref, object);
   assert.equal(report.timeline_timestamp_seconds, 3.5);
-  assert.deepEqual([report.before.timeline_version_id, report.after.timeline_version_id], ['base-version', 'final-version']);
-  assert.deepEqual([report.before.output_sha256, report.after.output_sha256], ['a'.repeat(64), 'b'.repeat(64)]);
-  assert.equal(report.before.output_frame_timestamp_seconds, 1);
-  assert.equal(report.after.output_frame_timestamp_seconds, 3.5);
-  assert.deepEqual([report.before.output_role, report.after.output_role], ['composed_preview', 'composed_output']);
+  assert.deepEqual([report.sample_a.timeline_version_id, report.sample_b.timeline_version_id], ['base-version', 'final-version']);
+  assert.deepEqual([report.sample_a.output_sha256, report.sample_b.output_sha256], ['a'.repeat(64), 'b'.repeat(64)]);
+  assert.equal(report.sample_a.output_frame_timestamp_seconds, 1);
+  assert.equal(report.sample_b.output_frame_timestamp_seconds, 3.5);
+  assert.deepEqual([report.sample_a.output_role, report.sample_b.output_role], ['composed_preview', 'composed_output']);
   assert.deepEqual(report.measurement, {
-    kind: 'whole_frame_rgb_channel_means', relationship: 'after_minus_before', delta_rgb: [21, -2, 0],
+    kind: 'whole_frame_rgb_channel_means', relationship: 'later_version_minus_earlier_version', delta_rgb: [21, -2, 0],
   });
   assert.deepEqual(report.limits.not_checked, ['ocr', 'visual_semantics', 'speech_and_listening']);
+});
+
+test('uses chronological version order and includes both decoded frame identities in the report', async () => {
+  const {read} = tool(observations());
+  const reply = await read('swapped', {
+    comparison: {...selection, before_job_id: selection.after_job_id, after_job_id: selection.before_job_id},
+  });
+  const report = reply.details.comparison;
+  assert.equal(report.version_relationship, 'ordered_versions');
+  assert.deepEqual([report.sample_a.job_id, report.sample_b.job_id], [selection.before_job_id, selection.after_job_id]);
+  assert.deepEqual(report.measurement.delta_rgb, [21, -2, 0]);
+  assert.match(report.report, /较早版本：预览 V1/u);
+  assert.match(report.report, /较晚版本：成片 V2/u);
+  assert.match(report.report, new RegExp(`实际解码位置 1 秒，采样帧 SHA-256 ${'d'.repeat(64)}`));
+  assert.match(report.report, new RegExp(`实际解码位置 3.5 秒，采样帧 SHA-256 ${'e'.repeat(64)}`));
+});
+
+test('compares independent artifacts of the same version as two samples', async () => {
+  const page = observations();
+  const [first, second] = page.observations;
+  second.timeline_version_id = second.result.timeline_version_id = first.timeline_version_id;
+  second.result.timeline_sequence = first.result.timeline_sequence;
+  const {read} = tool(page);
+  const report = (await read('same-version', {comparison: selection})).details.comparison;
+  assert.equal(report.version_relationship, 'same_version');
+  assert.equal(report.measurement.relationship, 'sample_b_minus_sample_a');
+  assert.match(report.report, /样本 A：预览 V1/u);
+  assert.match(report.report, /样本 B：成片 V1/u);
+  assert.doesNotMatch(report.report, /修改[前后]|较[早晚]版本/u);
+});
+
+test('dispatches the specified observation IDs through the Pi business transport', async () => {
+  const calls = [];
+  const tools = new Map();
+  const request = createBusinessRequest({
+    taskId: 'task', getToolCallId: () => 'comparison', getSignal: () => undefined,
+    readActionSource: () => ({}),
+    businessCall: async (operation, args) => { calls.push({operation, args}); return {ok: true, value: observations()}; },
+  });
+  registerObservationTools({registerTool: item => tools.set(item.name, item)}, {taskId: 'task', request});
+  const result = await tools.get('read_task_observations').execute('comparison', {comparison: selection});
+  assert.equal(result.details.comparison.status, 'compared');
+  assert.deepEqual(calls, [{
+    operation: 'read_task_observations', args: {task_id: 'task', observation_job_ids: ['original-before', 'original-after']},
+  }]);
 });
 
 test('cannot substitute current stale, unrelated, unfinished, or nonaligned receipts', async () => {
@@ -70,6 +116,8 @@ test('cannot substitute current stale, unrelated, unfinished, or nonaligned rece
     after => { after.result.task_id = 'another-task'; },
     after => { after.result.observation_id = 'another-job'; },
     after => { after.result.output.sha256 = 'wrong'; },
+    after => { after.result.output.artifact_id = 'artifact-original-before'; },
+    after => { after.result.timeline_sequence = 1; },
     after => { after.result.samples[1].object_refs = ['clip:other']; },
     after => { after.result.samples[1].frame_timestamp_seconds = 3.533333; },
     after => { after.result.samples[1].frame_timestamp_seconds = null; },

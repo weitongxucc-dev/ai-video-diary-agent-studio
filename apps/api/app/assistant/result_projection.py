@@ -252,7 +252,13 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
                 comparison_report = None
             elif comparison.get('status') in {'compared', 'unavailable'} and isinstance(comparison.get('report'), str):
                 comparison_report = comparison['report']
-            observation_readbacks = {}  # A newer stale/currentness read supersedes older evidence.
+            # A targeted pair proves only the returned jobs. An ordinary list
+            # refresh, by contrast, supersedes the previous observation view.
+            if 'comparison_job_ids' in page:
+                for job_id in page['comparison_job_ids']:
+                    observation_readbacks.pop(job_id, None)
+            else:
+                observation_readbacks = {}
             for item in page.get('observations', []):
                 observed = item.get('result') or {}
                 if (item.get('status') == 'succeeded' and item.get('stale') is False

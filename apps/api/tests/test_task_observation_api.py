@@ -131,8 +131,8 @@ def test_observation_get_keeps_original_quality_facts_and_current_version_separa
     for index in range(6):
         job = declare_job('observation-' + str(index), 'output_observation', actor.member_id,
             'v1' if index >= 4 else 'prior-version', when + timedelta(seconds=index // 2),
-            succeeded=index == 5)
-        if index == 5:
+            succeeded=index in {0, 5})
+        if index in {0, 5}:
             repo.execution_records.append_task_event(TaskEvent('event_' + job.id + '_result',
                 'local', 'task', job.id, 'declared_observation_result',
                 {'result': {'observation_id': job.id, 'declared_history': True}}))
@@ -171,6 +171,23 @@ def test_observation_get_keeps_original_quality_facts_and_current_version_separa
         'artifact-target-' + str(index) for index in range(9, 0, -1)]
     assert facts['targets'][1]['output_role'] == 'graphic_source'
     assert len(facts['targets']) == 10 and facts['targets_limit'] == 11
+    route = "/api/creation-tasks/task/observations"
+    response = client.get(route, headers=headers, params=[("observation_job_id", job_id)
+        for job_id in ("observation-0", "observation-5")])
+    assert response.status_code == 200, response.text
+    selected = {item["job_id"]: item for item in response.json()["observations"]}
+    assert set(selected) == {"observation-0", "observation-5"}
+    assert selected["observation-0"]["stale"] is True
+    assert selected["observation-0"]["result"] == {"observation_id": "observation-0", "declared_history": True}
+    assert selected["observation-5"]["stale"] is False
+    for unavailable_job in ("foreign-observation", "target-1", "missing"):
+        response = client.get(route, headers=headers, params=[("observation_job_id", "observation-0"),
+            ("observation_job_id", unavailable_job)])
+        assert response.status_code == 200, response.text
+        assert response.json()["observations"] == [selected["observation-0"]]
+    assert client.get(route, headers={"X-Local-Member-Token": other_token},
+        params={"observation_job_id": ["observation-0", "observation-5"]}).status_code == 404
+    assert client.get(route, headers=headers, params={"observation_job_id": ["observation-0"]}).status_code == 422
     assert observation_metadata_guard(repo) == before_read
     current = repo.timeline_records.get_timeline_version("local", "v1")
     repo.timeline_records.create_timeline_version(replace(current, id="v2", parent_version_id="v1", sequence=2))
