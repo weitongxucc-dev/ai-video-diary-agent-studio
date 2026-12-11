@@ -294,7 +294,8 @@ for (const [status,ready,code] of [['succeeded',true,0],['failed',false,1],['can
 test('execution start requires actual fields and an explicit true confirmation instead of copying or defaulting from preview',async t=>{
   const f=await fixture(t,(call,res)=>send(res,200,{}));
   const file=join(f.directory,'execution.json');
-  for(const input of [{...executionInput,requirements_confirmed:false},{script_id:executionInput.script_id,requirements_confirmed:true}]) {
+  for(const input of [{...executionInput,requirements_confirmed:false},{script_id:executionInput.script_id,requirements_confirmed:true},
+    {input_digest:executionInput.input_digest,requirements_confirmed:true}]) {
     await writeFile(file,JSON.stringify(input));
     assert.equal((await f.cli('execution','start',TASK,'--file',file)).code,2);
   }
@@ -310,6 +311,82 @@ test('execution start keeps the supplied digest on API CAS rejection and submits
   assert.deepEqual(f.calls.at(-1).body,executionInput);
   assert.deepEqual(f.calls.map(call=>call.method),['GET','POST']);
 });
+
+const sourceExecutionInput = {...executionInput,script_id:null};
+const sourceExecutionStatus = {
+  ...executionStatus('queued'),
+  task_execution:{task_kind:'source_video_edit'},
+  duration_consistency:{timeline_version_id:'source_draft'},
+};
+
+test('source execution begins once with explicit null and recovers the same version and UUID after a lost response',async t=>{
+  const path=`${executionLocator}/requests/${REQUEST}`;
+  const f=await fixture(t,(call,res)=>{
+    if(call.url===executionLocator) return send(res,200,sourceExecutionStatus);
+    if(call.method==='POST') { res.destroy(); return; }
+    assert.equal(call.url,path);
+    return send(res,200,{...sourceExecutionStatus,request_id:REQUEST,action:'start',
+      inputs:{script_id:null,input_digest:executionInput.input_digest,timeline_version_id:'source_draft'},
+      input_digest:executionInput.input_digest,device_queue_active:true});
+  });
+  const file=join(f.directory,'source-execution.json');
+  await writeFile(file,JSON.stringify(sourceExecutionInput));
+
+  const started=await f.cli('execution','start',TASK,'--file',file,'--request-id',REQUEST);
+  assert.equal(started.code,3);
+  assert.equal(started.json.request_id,REQUEST);
+  assert.equal(started.json.recovered,true);
+  assert.equal(started.json.job_id,'execution_original');
+
+  const recovered=await f.cli('execution','request',TASK,REQUEST);
+  assert.equal(recovered.code,3);
+  assert.equal(recovered.json.job_id,started.json.job_id);
+  assert.equal(recovered.json.submitted,false);
+  assert.deepEqual(f.calls.map(call=>[call.method,call.url]),[
+    ['GET',executionLocator],
+    ['POST',`${executionLocator}/start?request_id=${REQUEST}&expected_timeline_version_id=source_draft`],
+    ['GET',path],['GET',path],
+  ]);
+  assert.deepEqual(f.calls[1].body,sourceExecutionInput);
+  assert.ok(f.calls.every(call=>call.headers['x-local-member-token']===TOKEN));
+});
+
+test('explicit null cannot submit a scripted task or a source task without its version fact',async t=>{
+  let status={...sourceExecutionStatus,task_execution:{task_kind:'scripted_creation'}};
+  const f=await fixture(t,(_call,res)=>send(res,200,status));
+  const file=join(f.directory,'null-execution.json');
+  await writeFile(file,JSON.stringify(sourceExecutionInput));
+
+  const scripted=await f.cli('execution','start',TASK,'--file',file,'--request-id',REQUEST);
+  assert.equal(scripted.code,2);
+  assert.match(scripted.json.error,/原片制作/);
+
+  status={...sourceExecutionStatus,duration_consistency:{}};
+  const noVersion=await f.cli('execution','start',TASK,'--file',file,'--request-id',REQUEST);
+  assert.equal(noVersion.code,4);
+  assert.match(noVersion.json.error,/缺少可核验的制作基准版本/);
+  assert.deepEqual(f.calls.map(call=>[call.method,call.url]),[
+    ['GET',executionLocator],['GET',executionLocator],
+  ]);
+});
+
+for(const [httpStatus,detail] of [[403,'成员无权提交'],[409,'文案或制作要求已变化，请重新检查并确认']]) {
+  test(`source execution reports server rejection ${httpStatus} without resubmitting`,async t=>{
+    const f=await fixture(t,(call,res)=>call.method==='GET' ? send(res,200,sourceExecutionStatus)
+      : send(res,httpStatus,{detail}));
+    const file=join(f.directory,'source-execution.json');
+    await writeFile(file,JSON.stringify({...sourceExecutionInput,input_digest:'d'.repeat(64)}));
+
+    const failed=await f.cli('execution','start',TASK,'--file',file,'--request-id',REQUEST);
+    assert.equal(failed.code,1);
+    assert.equal(failed.json.http_status,httpStatus);
+    assert.equal(failed.json.data.detail,detail);
+    assert.equal(failed.json.request_id,REQUEST);
+    assert.deepEqual(f.calls.map(call=>call.method),['GET','POST']);
+    assert.equal(f.calls[1].body.script_id,null);
+    assert.equal(f.calls[1].body.input_digest,'d'.repeat(64));
+  });
+}
 
 test('execution start reports a reused valid existing job without claiming a new job',async t=>{
   const f=await fixture(t,(call,res)=>send(res,call.method==='POST'?202:200,executionStatus('succeeded','execution_original',true)));

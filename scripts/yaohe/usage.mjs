@@ -38,7 +38,7 @@ export const HELP = `曜核 CLI — Node >=22，普通业务 API 消费者
 预览版本可写入 edit.json；缺少时只读一次当前任务绑定。
 音频/画面动作也用 edit preview/apply，字段以 capabilities describe 的共同API schema为准：EditAudioTimeline提交audio_edit(action/target_id/values)，AdjustVisualEffects提交clip_ids/effects。values/effects只写非空指定patch，遗漏保持；音频淡入淡出毫秒、画面秒、gain_db绝对dB。支持音频增删、分割、复制、移动/裁切、锁定和局部音量关键点；target_id按action选择当前音轨或片段。独立音乐和音效可单独update绝对playback_rate。solo仅试听。采用保存草稿，不自动出片。
 截取文件含 base_version_id、asset_id、start_seconds、end_seconds 和已核对的 preparation_request_id。提交响应未知时只按原 UUID 查一次截取作业，后续也可用 job request 回查。
-制作先读 execution preview；start 文件仅含实际 script_id、input_digest 和显式 requirements_confirmed:true。start/resume 只由明确命令提交；结果未知只回读制作状态，不重发。wait 最多300秒，始终绑定指定JOB，任务换作业不冒充原作业完成。
+制作先读 execution preview；start 文件仅含实际 script_id、input_digest 和显式 requirements_confirmed:true。原片制作沿用预检中的 script_id:null，文案制作须传实际文案 ID。start/resume 只由明确命令提交；结果未知只回读制作状态，不重发。wait 最多300秒，始终绑定指定JOB，任务换作业不冒充原作业完成。
 脚本仅消费API的Python/Pillow单PNG来源预览；不自动应用或出片。配方命令复用普通API；不继承旧任务授权，不自动应用。扩展加载和导出尚未接入。
 退出：0 已完成；1 API/终态失败；2 参数/配置；3 尚未完成；4 结果未知。
 `;
