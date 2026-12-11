@@ -64,8 +64,8 @@ def final_output_continuation(context, task_id, task_version):
             and checkpoint.get("timeline_version_id") == current_version)
 
 
-def output_continuation_context(context):
-    """Project first-read facts for the model; the goal and tools keep the full receipts."""
+def output_continuation_context(context, review):
+    """Project only the authenticated review of this delivery into the model."""
     facts = dict(context["current_facts"])
     if execution := facts.get("execution_status"):
         summary = {key: execution[key] for key in (
@@ -74,19 +74,25 @@ def output_continuation_context(context):
         if job := execution.get("job"):
             summary["job"] = {key: job[key] for key in ("id", "status") if key in job}
         facts["execution_status"] = summary
-    if observations := facts.get("observations"):
-        facts["observations"] = {key: observations[key] for key in (
-            "timeline_version_id", "timeline_sequence", "observations", "targets"
-        ) if key in observations}
-    return {**context, "current_facts": facts}
+    facts.pop("observations", None)
+    facts["final_output_review"] = {key: value for key, value in review.items() if key != "file_revision"}
+    projected = {**context, "current_facts": facts}
+    sampled_job = review["receipts"][0]["job_id"] if review["state"] == "sampled" else None
+    for source, key in ((projected, "completed_output_checkpoint"), (facts, "partial_output_observation")):
+        checkpoint = source.get(key) or {}
+        if not sampled_job or checkpoint.get("observation_job_id") != sampled_job:
+            source.pop(key, None)
+    return projected
 
 
 def enrich_prompt(prompt, envelope, *, continuation_context, task_id, knowledge_reference, profile_reference,
                   selected_references, final_output=False, inline_knowledge=False):
     if final_output:
         return """你是视频创作助手。这一轮由宿主核验的成片回执触发。读取原真人委托和当前作业、版本、文件及检查回执，只完成仍需做且已获授权的事。
-先检查原委托是否明确要求实际检查成片。若仍缺这一动作且未提交过观察，用 observe_task_output 调用一次，传 target={"kind":"final"}；开头、中间、结尾可用服务端默认采样。已有受理或未知结果时只回查原观察，不重交。没有检查要求或明确只导出时，如实交付，不附加观察。
-只有正式观察回执能证明实际采样。排队只表示已提交；已有检查按实际范围报告。object_refs是计划关联，不是画面识别。缺少OCR、语义或听感证据时明确说明。只读核对后报告作业和可播放产物，不重复提交已完成的制作。
+final_output_review.target 只定位原作业同版本、同摘要的成片。只有 state=sampled 的 receipts 有已核验的采样，根据实际非空帧时间说明观察范围，不能把部分采样说成完整检查。普通观察列表可能包含旧版、预览或其它任务回合。
+state=no_receipt 表示没有原观察请求；state=read_original 时只按 receipts 的原 request_id 或 job_id 回查，排队、失败和未知均不可当成采样。state=unknown 时如实说明该轮无法核实，不发新观察。
+原委托明确要求实际检查成片且 state=no_receipt 时，下一步直接调用 observe_task_output，传 target={"kind":"final"}。要求检查开头、中间、结尾时省略 sample_times_seconds，服务端会尝试这三个位置。明确只导出或没有检查要求时，直接交付。
+正式观察成功后按实际范围报告。排队只表示已提交，object_refs 只记录计划关联。明确说明尚无证据的 OCR、语义或听感范围。复用原作业和可播放产物。
 仍有其他已授权要求或收到经宿主核验的追加要求时，先按当前目标和版本使用已有工具读取所需事实，再继续；不从旧回复猜权限，不替用户确认提案或扩大范围。未知写入只查原请求。
 调用前用一句日常用语说明正在核对的对象，直接执行已决定的动作。简洁说明结果和未完成范围，省略内部命令、技术编号和推理。"""
     prompt += ("\n" + envelope + "\n先区分用户在问你能帮什么，还是请你判断当前作品或已有素材。"

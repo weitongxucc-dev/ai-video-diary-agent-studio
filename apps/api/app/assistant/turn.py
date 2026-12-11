@@ -18,6 +18,7 @@ from app.assistant.trace import runtime_receipt_fields
 from app.assistant.sessions import SessionLocks
 from app.assistant.runtime_context import prepare_runtime
 from app.assistant.runtime_checks import runtime_bundle
+from app.assistant.final_output_review import bind_review_observation
 from app.assistant.model_context import (
     REFERENCED_SHOT_PROMPT, bind_task_capabilities, capability_envelope, creation_goal_context,
     enrich_prompt, final_output_continuation, memory_message, output_continuation_context, task_message, task_stage_guidance,
@@ -67,19 +68,10 @@ def run_turn(
         # The persisted goal already supplies the original instruction and the
         # current receipts. Old Pi messages can refer to the pre-render version.
         session_key = f"{session_key}:output:{turn_id}"
-        observation = (continuation_context.get("current_facts") or {}).get("observations") or {}
-        event = continuation_context["business_event"]
-        if (event.get("phase") == "execution" and not continuation_context.get("completed_output_checkpoint")
-                and observation.get("timeline_version_id") == task_version["timeline_version_id"]
-                and observation.get("observations") == []):
-            target = next((item for item in observation.get("targets", []) if item.get("target") == {"kind": "final"}
-                           and item.get("artifact_id") and item.get("sha256")), None)
-            if target is not None:
-                continuation_policy = {"kind": "final_output_review", "maxTurns": 1, "output": {
-                    "task_id": task_id, "timeline_version_id": task_version["timeline_version_id"],
-                    "timeline_sequence": task_version["timeline_sequence"], "producer_job_id": event["job_id"],
-                    "artifact_id": target["artifact_id"], "sha256": target["sha256"],
-                }}
+        review = continuation_context["current_facts"].get("final_output_review") or {"state": "unknown"}
+        business_handler = bind_review_observation(business_handler, source_binding, review)
+        if continuation_context["business_event"]["phase"] == "execution" and review["state"] == "no_receipt":
+            continuation_policy = {"kind": "final_output_review", "maxTurns": 1, "output": review["target"]}
     checks = check_runtime()
     for check in checks:
         if check["status"] != "ready":
@@ -209,7 +201,7 @@ def run_turn(
                 task_context = ({key: facts[key] for key in ("task_id", "name", "current_timeline_version_id",
                                 "timeline_sequence", "selected_refs", "selected_stage") if key in facts}
                                 if referenced_shot else facts)
-            model_context = output_continuation_context(continuation_context) if final_output else continuation_context
+            model_context = output_continuation_context(continuation_context, review) if final_output else continuation_context
             model_message = task_message(facts, message, model_context, source_binding)
         if inline_knowledge:
             task_context = {**(task_context or {}), "fixed_knowledge_note": inline_knowledge}

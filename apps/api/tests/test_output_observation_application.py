@@ -128,6 +128,7 @@ def test_public_actual_output_observation_and_fixed_request_replay(tmp_path, mon
     output = media.output_observation.prepare_source('local', 'task',
         {'_typed_source': {**source, 'frozen_output': frozen}, 'payload': request}, actor).output
     assert all(output[key] == value for key, value in frozen.items())
+    frozen = {**frozen, **{key: output[key] for key in ('mtime_ns', 'ctime_ns')}}
     for key in frozen:
         with pytest.raises(OutputObservationRejected) as stale:
             media.output_observation.submit(runtime, media, task, actor, command,
@@ -168,6 +169,9 @@ def test_public_actual_output_observation_and_fixed_request_replay(tmp_path, mon
     assert len(output_provenance) == 1
     assert output_provenance[0]['usage']['timeline_version_id'] == base.id
     assert len(measured['samples'])==3 and all(s['object_refs']==['clip:clip-1'] for s in measured['samples'])
+    assert [sample['timestamp_seconds'] for sample in measured['samples']] == [0.3, 1.0, 1.7]
+    decoded = [sample['frame_timestamp_seconds'] for sample in measured['samples']]
+    assert all(timestamp is not None for timestamp in decoded) and len(set(decoded)) == 3
     assert measured['material_references'] == [{
         'clip_id': 'clip-1', 'asset_ref': 'asset:owned-asset', 'segment_ref': 'segment:owned-segment',
         'source_time_range': [0, 2], 'timeline_time_range': [0, 2], 'evidence_ref_ids': [],

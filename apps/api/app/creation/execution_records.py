@@ -274,6 +274,36 @@ class ExecutionRecordStore:
                 (workspace_id, task_id, job_kind, member_id)).fetchall()
         return [dict(row) for row in rows]
 
+    def final_observation_request_rows(self, workspace_id, task_id, member_id, version_id, sequence):
+        """Read current final-target starts and claims in a single database snapshot."""
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            jobs = conn.execute("""SELECT j.id, j.status, start.payload_json, result.payload_json AS result_json
+                FROM task_events start JOIN job_runs j ON j.workspace_id=start.workspace_id
+                AND j.task_id=start.task_id AND start.id='event_' || j.id || '_start'
+                LEFT JOIN task_events result ON result.workspace_id=start.workspace_id
+                AND result.task_id=start.task_id AND result.id='event_' || j.id || '_result'
+                WHERE start.workspace_id=? AND start.task_id=? AND start.event_type='task_media_submitted'
+                AND json_extract(start.payload_json,'$.operation')='output_observation'
+                AND coalesce(json_extract(start.payload_json,'$.user_id'),json_extract(start.payload_json,'$.member_id'))=?
+                AND json_extract(start.payload_json,'$.arguments.payload.target.kind')='final'
+                AND json_extract(start.payload_json,'$.input_facts.base_version_id')=?
+                AND json_extract(start.payload_json,'$.input_facts.timeline_sequence')=?
+                ORDER BY start.created_at DESC, start.id DESC""",
+                (workspace_id, task_id, member_id, version_id, sequence)).fetchall()
+            claims = conn.execute("""SELECT claim.payload_json, result.payload_json AS result_json
+                FROM task_events claim LEFT JOIN task_events result ON result.workspace_id=claim.workspace_id
+                AND result.task_id=claim.task_id AND result.id=claim.id || '_result'
+                WHERE claim.workspace_id=? AND claim.task_id=? AND claim.event_type='edit_request_claimed'
+                AND json_extract(claim.payload_json,'$.member_id')=?
+                AND json_extract(claim.payload_json,'$.phase')='observation'
+                AND json_extract(claim.payload_json,'$.inputs.target.kind')='final'
+                AND json_extract(claim.payload_json,'$.inputs.expected_timeline_version_id')=?
+                AND json_extract(claim.payload_json,'$.inputs.expected_timeline_sequence')=?
+                ORDER BY claim.created_at DESC, claim.id DESC""",
+                (workspace_id, task_id, member_id, version_id, sequence)).fetchall()
+        return jobs, claims
+
     def list_observation_target_artifacts(self, workspace_id: str, task_id: str, job_kind: str, member_id: str, base_version_id: str | None) -> list[dict[str, object]]:
         with self._connect() as conn:
             rows = conn.execute("""SELECT a.id,a.logical_ref,a.kind,a.sha256,a.producer_job_id FROM artifact_records a
