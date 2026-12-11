@@ -493,6 +493,12 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
   const unknownRequest = assistantTurnHasUnknownRequest(turn, taskScopeId);
   const pendingResult = assistantTurnNeedsResultRefresh(turn, taskScopeId);
   const waitingForOriginal = pendingResult || ["queued", "running", "interrupted"].includes(outcomeStatus ?? "");
+  const previewRefused = request?.phase === "preview" && request.task_id === taskScopeId
+    && (request.status === "rejected" || request.status === "not_submitted");
+  const showMissingCandidate = turn.status === "completed" && !unknownRequest && (!waitingForOriginal || previewRefused)
+    && !taskResult?.edit_preview && !taskResult?.response?.edit_preview && !continuation?.actionable;
+  const noCandidate = showMissingCandidate && taskResult?.reference_edit_outcome === "no_candidate";
+  const noRegisteredCandidate = showMissingCandidate && taskResult?.reference_edit_outcome === "no_registered_candidate";
   const graphicSourceReady = job?.result_kind === "graphic_source" && job.status === "succeeded"
     && job.result && "source_ref" in job.result && "artifact_id" in job.result;
   const graphicSourceSummary = "图片来源已生成，可以继续预览它在视频里的效果；尚未应用到草稿或生成成片。";
@@ -534,7 +540,7 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
           result.timeline_action === "apply" ? "修改已保存，可撤销；成片尚未重新生成" : result.timeline_action === "undo" ? "已整体撤销上一步编辑" : result.timeline_action === "redo" ? "已重做上一步编辑" : result.timeline_action === "reject" ? "已取消待确认修改" : null,
           typeof result.script_draft === "string" ? "文案草稿已保存" : null,
           typeof result.execution_action === "string" ? `已提交${result.execution_action === "start" ? "开始制作" : result.execution_action === "resume" ? "继续制作" : "取消制作"}${typeof result.execution_status === "string" ? `（作业${executionStatusLabels[result.execution_status] ?? result.execution_status}）` : ""}` : null,
-          result.edit_preview === true ? "已生成待确认修改提案" : null].filter(Boolean).join("；") || null
+          result.edit_preview === true ? "已生成待确认修改提案" : noRegisteredCandidate ? "本轮可确认的修改候选有 0 个。" : null].filter(Boolean).join("；") || null
         : result?.kind === "failure" && typeof result.message === "string"
           ? result.message
           : null);
@@ -564,7 +570,6 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
     && savedReply.slice(0, -closingReceipt.length).includes("修改已保存到可撤销的时间线版本；本次尚未重新生成视频。");
   const readingTurn = duplicateClosingReceipt && closingReceipt
     ? {...turn, assistant_text: savedReply.slice(0, -closingReceipt.length)} : turn;
-  const noCandidate = taskResult?.reference_edit_outcome === "no_candidate";
   const blocks = turnBlocks(readingTurn, continuation?.event_id).filter(block => !noCandidate || block.kind !== "text");
   const tools = blocks.flatMap(block => block.kind === "tools" ? block.tools : []);
   const unknownTool = tools.find(tool => tool.failure?.submission_effect === "unknown" || tool.state === "unreturned");
