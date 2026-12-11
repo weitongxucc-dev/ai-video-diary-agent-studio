@@ -268,7 +268,8 @@ class ConversationRepository:
                          AND json_extract(e.value,'$.failure.submission_effect')='rejected') tool_rejected,
                        EXISTS(SELECT 1 FROM json_each(t.events_json) e WHERE e.type='object'
                          AND json_extract(e.value,'$.type')='tool_end'
-                         AND json_type(e.value,'$.ok')='false') tool_failed,
+                         AND json_type(e.value,'$.ok')='false'
+                         AND json_extract(e.value,'$.failure.submission_effect') IS NOT 'rejected') tool_failed,
                        COALESCE((SELECT r.scope_id FROM assistant_conversation_request_receipts r
                          WHERE r.turn_id=t.id AND r.workspace_id=c.workspace_id AND r.member_id=c.member_id
                            AND r.scope_kind='task' AND r.outcome='consumed' LIMIT 1),

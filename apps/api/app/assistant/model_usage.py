@@ -10,15 +10,20 @@ DiagnosticReason = Literal['tool_rejected', 'tool_failed', 'provider_error', 'ti
                            'production_failed', 'failure_unknown', 'output_not_checked']
 
 
-def diagnostic_reasons(turn):
+def diagnostic_reasons(turn, attempts):
     runtime = json.loads(turn.get('runtime_failures') or '[]')
     reasons = []
-    if turn.get('tool_rejected'):
+    rejected = turn.get('tool_rejected')
+    if rejected:
         reasons.append('tool_rejected')
-    if (turn.get('tool_failed') and not turn.get('tool_rejected')
-            or any(code in runtime for code in ('tool_failed', 'business_tool_failed'))):
+    # A generic runtime failure can be the same refusal recorded by the business tool.
+    if turn.get('tool_failed') or (not rejected and any(code in runtime for code in ('tool_failed', 'business_tool_failed'))):
         reasons.append('tool_failed')
-    reasons.extend(code for code in ('provider_error', 'timeout') if code in runtime)
+    if 'provider_error' in runtime or any(
+            attempt['status'] == 'failed' and (attempt['http_status'] or 0) >= 400 for attempt in attempts):
+        reasons.append('provider_error')
+    if 'timeout' in runtime:
+        reasons.append('timeout')
     if turn.get('bound_production') and turn.get('production_status') == 'failed':
         reasons.append('production_failed')
     if turn.get('turn_status') == 'failed' and not reasons:
@@ -85,11 +90,11 @@ def report_usage(turns, scope_visible, group_by, selected, offset, limit, failur
         task = turn['scope_id'] if turn['scope_kind'] == 'task' else turn['adopted_task']
         if task and not allowed('task', task):
             continue
-        reasons = diagnostic_reasons(turn)
+        rows = public_attempts(json.loads(turn['attempts'] or '[]'))
+        reasons = diagnostic_reasons(turn, rows)
         if failure_reason and failure_reason not in reasons:
             continue
         dimensions = {'day': turn['created_at'][:10], 'task': task, 'conversation': turn['conversation_id']}
-        rows = public_attempts(json.loads(turn['attempts'] or '[]'))
         if not rows and (turn['attempts'] is None or failure_reason):
             historical = measured_tokens(json.loads(turn['provider_usage'] or 'null')) if turn['usage_status'] == 'known' else None
             rows = [{'id': None, 'provider': _model(turn['provider']), 'model': _model(turn['model']),

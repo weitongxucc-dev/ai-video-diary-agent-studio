@@ -396,8 +396,13 @@ def test_usage_diagnostics_filters_persisted_reasons_without_counting_them_as_mo
     goal = {'waiting_reason': 'output_not_checked', 'production_result': {'job_id': 'job-original', 'status': 'succeeded', 'video_ready': True}}
     unchecked = save('a', 'completed', {'model_attempts': [succeeded], 'goal_continuation': goal})
     save('b', 'completed', {'goal_continuation': {**goal, 'completed_output_checkpoint': {'status': 'completed'}}})
-    rejected = save('c', 'failed', {'kind': 'failure'}, (
-        {'type': 'tool_end', 'ok': False, 'failure': {'submission_effect': 'rejected', 'reason': 'private error'}},))
+    refusal = {'type': 'tool_end', 'ok': False, 'failure': {'submission_effect': 'rejected', 'reason': 'private error'}}
+    runtime = [{'type': 'tool_end', 'failure_class': 'business_tool_failed'}]
+    rejected = save('c', 'failed', {'kind': 'failure', 'trace_events': runtime}, (refusal,))
+    two_failures = save('f', 'failed', {'kind': 'failure', 'trace_events': runtime}, (
+        refusal, {'type': 'tool_end', 'ok': False, 'failure': {'submission_effect': 'not_submitted'}},))
+    provider_failure = save('g', 'failed', {'model_attempts': [
+        {'id': 'e3a3e884-638c-43ec-bb48-582076b64495:2', 'model': 'test-model', 'status': 'failed', 'http_status': 503}]})
     unknown = save('d', 'failed', {'kind': 'failure', 'message': 'looks like a timeout'})
     failed_job = save('e', 'completed', {'goal_continuation': {
         'production_result': {'job_id': 'job-failed-original', 'status': 'failed'}}})
@@ -412,11 +417,16 @@ def test_usage_diagnostics_filters_persisted_reasons_without_counting_them_as_mo
         unchecked, 'succeeded', 'completed', ['output_not_checked'])
 
     report = report_usage(rows, visible, 'task', None, 0, 25, 'tool_rejected')
-    row, = report['details']
-    group, = report['groups']
-    assert row['turn_id'] == rejected and row['diagnostic_only']
-    assert group['attempts'] == group['historical_turns'] == 0
+    assert {row['turn_id'] for row in report['details']} == {rejected, two_failures}
+    assert all(row['diagnostic_only'] for row in report['details'])
+    assert all(group['attempts'] == group['historical_turns'] == 0 for group in report['groups'])
     assert 'private' not in str(report)
+
+    report = report_usage(rows, visible, 'task', None, 0, 25, 'tool_failed')
+    assert [row['turn_id'] for row in report['details']] == [two_failures]
+    report = report_usage(rows, visible, 'model', 'test-model', 0, 25, 'provider_error')
+    row, = report['details']
+    assert (row['turn_id'], row['http_status'], row['diagnostic_reasons']) == (provider_failure, 503, ['provider_error'])
 
     report = report_usage(rows, visible, 'task', None, 0, 25, 'failure_unknown')
     assert [row['turn_id'] for row in report['details']] == [unknown]
