@@ -147,6 +147,8 @@ def test_real_sdk_subtitle_rounds_canvas_replay_restore_and_undo(metadata_http_s
     state.repo.subtitle_records.create_subtitle_track(replace(state.track,id="confirmed-zh",timeline_version_id=state.base.id))
     conversations = ConversationRepository(state.repo.database_path)
     monkeypatch.setattr(main, "conversation_repo", conversations)
+    # The cached continuation service owns the repository from its first use.
+    monkeypatch.setattr(main, "_goal_continuation_service", None)
     monkeypatch.setattr(main, "settings", replace(main.settings, database_path=state.repo.database_path))
     monkeypatch.setattr(main, "creation_execution", main._new_creation_execution(state.repo))
     monkeypatch.setattr(main, "_workspace_settings_for", lambda _: SimpleNamespace(
