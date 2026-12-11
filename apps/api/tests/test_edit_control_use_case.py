@@ -128,12 +128,23 @@ def test_selection_rechecks_actual_audio_source_in_saving_transaction(state):
     assert calls == [True] and facts(state) == before
 
 
-@pytest.mark.parametrize('message', ['不要取消这份修改方案', '说明取消这份修改方案的效果', '取消制作作业', '只取消调色'])
+@pytest.mark.parametrize('message', [
+    '不要取消这份修改方案',
+    '不要取消待确认方案，只撤销已采用修改',
+    '取消待确认方案，不撤销已采用修改，也不要取消方案',
+    '说明取消这份修改方案的效果',
+    '要不要取消待确认方案',
+    '取消制作作业',
+    '只取消调色',
+    '取消已采用的修改方案，不撤销已采用修改',
+    '取消待确认方案，并撤销已采用修改',
+])
 def test_discard_rejects_non_authorizing_or_partial_source_before_writing(state, message):
     task, origin, payload = source(state, message)
     before = facts(state)
-    with pytest.raises(EditPreviewRejected):
+    with pytest.raises(EditPreviewRejected) as rejected:
         state.controls.discard(task, state.proposal.id, payload, actor=state.actor, origin=origin)
+    assert rejected.value.status_code == 409
     assert facts(state) == before and state.wakes == []
 
 
@@ -238,7 +249,11 @@ def test_task_business_dispatches_actual_owner_and_preserves_actor_origin_and_co
         'payload': payload.model_dump(mode='json')}, **options)['value']['status'] == 'rejected'
 
 
-def test_http_and_host_share_control_owner_and_keep_shared_read_and_write_access(state, monkeypatch):
+@pytest.mark.parametrize('message', [
+    '不要撤销，只取消待确认方案',
+    '取消待确认方案，不撤销已采用修改',
+])
+def test_http_and_host_share_control_owner_and_keep_shared_read_and_write_access(state, monkeypatch, message):
     from app import main
     monkeypatch.setattr(main, 'production_repo', state.repo)
     monkeypatch.setattr(main, 'conversation_repo', state.conversations)
@@ -251,7 +266,18 @@ def test_http_and_host_share_control_owner_and_keep_shared_read_and_write_access
         json={'included_step_indices': [0, 2]})
     assert selected.status_code == 200, selected.text
     assert [step['enabled'] for step in selected.json()['proposal']['operation']['payload']['steps']] == [True, False, True]
-    task, _origin, payload = source(state, '取消这份修改方案')
-    result = client.post(root + f'/edits/{state.proposal.id}/reject', json=payload.model_dump(mode='json'))
-    assert result.status_code == 200 and result.json()['status'] == 'rejected', result.text
+    task, _origin, payload = source(state, message)
+    path = root + f'/edits/{state.proposal.id}/reject'
+    request = payload.model_dump(mode='json')
+    result = client.post(path, json=request)
+    assert result.status_code == 200, result.text
+    assert result.json() == {'task_id': task.id, 'proposal_id': state.proposal.id, 'status': 'rejected',
+        'timeline_version_id': state.base.id}
+    assert state.repo.edit_records.get_edit_proposal('local', state.proposal.id).status == 'rejected'
+    assert state.repo.edit_records.get_edit_proposal('local', selected.json()['proposal']['id']).status == 'proposed'
     assert state.repo.task_records.get_creation_task('local', task.id).current_timeline_version_id == state.base.id
+    assert not state.repo.edit_records.list_edit_operations('local', task.id)
+    after = facts(state)
+    replay = client.post(path, json=request)
+    assert replay.status_code == 200 and replay.json() == result.json()
+    assert facts(state) == after

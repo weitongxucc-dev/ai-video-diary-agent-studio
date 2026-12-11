@@ -78,12 +78,14 @@ class EditControlUseCase:
 
     @staticmethod
     def require_discard_instruction(command):
-        if re.search('不要|不用|别|不(?:撤销|重做|取消|放弃)', command):
-            raise EditPreviewRejected(409, '当前要求没有授权这一动作，任务保持不变。')
-        prefix = '(?:请|麻烦|现在|先|帮我|请帮我|可以帮我|能不能帮我)?'
-        scope = '(?:这(?:个|份|次)|当前|刚才的)?(?:修改)?(?:提案|方案|修改(?:建议)?)'
-        if not re.fullmatch(prefix + f'(?:取消|放弃|丢弃)(?:一下)?{scope}(?:一下|吧|吗|好吗)?[。！!？?]?', command.strip()):
-            raise EditPreviewRejected(409, '需要明确的撤销、重做或取消修改方案要求；未改变任务。')
+        prefix = r'(?:请|麻烦|现在|先|帮我|请帮我|可以帮我|能不能帮我)?'
+        scope = r'(?:这(?:个|份|次)|当前|刚才的)?(?:待确认的?)?(?:修改)?(?:提案|方案|修改(?:建议)?)'
+        discard = prefix + fr'只?(?:取消|放弃|丢弃)(?:一下)?{scope}(?:一下|吧|吗|好吗)?'
+        no_undo = r'(?:不要|不用|别|不)撤销(?:已(?:经)?采用的?修改)?'
+        comma = r'\s*[,，]\s*'
+        instruction = fr'(?:{discard}|{no_undo}{comma}{discard}|{discard}{comma}{no_undo})[。！!？?]?'
+        if not re.fullmatch(instruction, command.strip()):
+            raise EditPreviewRejected(409, '请明确要求取消待确认的修改方案，任务保持不变。')
 
     def discard(self, task, proposal_id, payload, *, actor, origin=None, write_guard=None):
         self.require_writer(task, actor)
