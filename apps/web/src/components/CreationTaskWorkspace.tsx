@@ -1321,6 +1321,12 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     const taskReferences = selectionState?.items.filter(item => "task_id" in item) ?? [];
     const materialSnapshot = taskReferences.length ? null : selectedMaterialReference?.selection ?? null;
     const snapshotPlayhead = taskReferences.length === 1 && taskReferences[0].kind === "shot" ? taskReferences[0].start_ms ?? null : null;
+    const editorSelection = selectionState?.version === 0 && selectionState.items.length === 0
+      && task.current_timeline_version_id && selectedEditContext?.kind === "clip"
+      ? { selected_object_refs: [selectedEditContext.ref],
+        playhead_ms: playheadRef.current === null ? null : Math.round(playheadRef.current * 1000),
+        use_current_editor_selection: true }
+      : null;
     invalidateEditPreview();
     const revision = editContextRevision.current;
     const requestSequence = ++assistantRequestSequence.current;
@@ -1389,8 +1395,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         message,
         context_stage: pinnedCommandTarget?.stage ?? selectedCommandStage,
         // The API derives object refs from the frozen selection CAS, including multi-select.
-        selected_object_refs: [],
-        playhead_ms: snapshotPlayhead,
+        ...(editorSelection ?? { selected_object_refs: [], playhead_ms: snapshotPlayhead }),
       }, event => {
         if (event.type !== "workspace_saved") {
           onConversationEvent(event);

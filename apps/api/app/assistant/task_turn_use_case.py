@@ -95,6 +95,7 @@ class TaskTurnCommand:
     selected_object_refs: list[str]
     playhead_ms: int | None
     protect_manual_timeline_draft: bool = False
+    use_current_editor_selection: bool = False
 
 
 @dataclass(frozen=True)
@@ -491,6 +492,13 @@ class TaskAssistantTurnUseCase:
         }
         if payload.protect_manual_timeline_draft:
             request_context['protect_manual_timeline_draft'] = True
+        if payload.use_current_editor_selection:
+            if (payload.expected_reference_version != 0
+                    or not payload.expected_timeline_version_id or payload.expected_timeline_sequence is None
+                    or payload.context_stage not in {'montage', 'review'}
+                    or len(payload.selected_object_refs) != 1 or not payload.selected_object_refs[0].startswith('clip:')):
+                raise TurnRejected(422, '临时镜头选择须绑定没有固定引用的对话、单个镜头和当前时间线版本。')
+            request_context['use_current_editor_selection'] = True
         if payload.expected_reference_version is not None and payload.selected_object_refs:
             # Admission replaces selected_object_refs with the saved selection's
             # effective refs. Keep the nonempty submitted list in request identity.
@@ -596,6 +604,8 @@ class TaskAssistantTurnUseCase:
         references = reference['items'] if reference and reference['kind'] == 'selection' else [reference] if reference else []
         material_selections = []
         timeline_versions = set()
+        if context.get('use_current_editor_selection'):
+            timeline_versions.add(context['target_snapshot']['timeline_version_id'])
         for item in references:
             if item['kind'] == 'material':
                 material_selections.append(item['selection'])
