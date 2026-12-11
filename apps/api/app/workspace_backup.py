@@ -360,6 +360,9 @@ def _bind_restored_graphic_files(conn, root: Path, entries: dict[str, Entry]) ->
     ).fetchall()
     if not rows:
         return
+    # ArtifactStore resolves its output root before joining logical references.
+    # Check the restore path for links before resolving an equivalent spelling.
+    output_root = _under(root, "outputs").resolve(strict=True)
     conn.execute("""CREATE TABLE workspace_restore_graphic_files (
         workspace_id TEXT NOT NULL, task_id TEXT NOT NULL, artifact_id TEXT NOT NULL,
         transform_id TEXT NOT NULL, logical_ref TEXT NOT NULL, sha256 TEXT NOT NULL,
@@ -370,10 +373,11 @@ def _bind_restored_graphic_files(conn, root: Path, entries: dict[str, Entry]) ->
     for workspace, task, artifact, transform, logical_ref, digest, size in rows:
         relative = f"outputs/{logical_ref}"
         entry = entries.get(relative)
-        path = _under(root, relative)
+        if entry is None or (entry.sha256, entry.size) != (digest, size):
+            raise BackupError(f"无法核验还原图片的登记摘要与目标文件：{relative}")
+        path = _under(output_root, logical_ref)
         before = graphic_file_revision(path.lstat())
-        if (entry is None or (entry.sha256, entry.size) != (digest, size)
-                or _metadata(path) != (digest, size) or graphic_file_revision(path.lstat()) != before):
+        if _metadata(path) != (digest, size) or graphic_file_revision(path.lstat()) != before:
             raise BackupError(f"无法核验还原图片的登记摘要与目标文件：{relative}")
         conn.execute("INSERT INTO workspace_restore_graphic_files VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                      (workspace, task, artifact, transform, logical_ref, digest, str(path), *before))

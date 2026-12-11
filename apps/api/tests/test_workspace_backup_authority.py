@@ -561,13 +561,18 @@ def test_registered_restore_rebinds_completed_png_without_rewriting_source(scena
     origin = client(settings, registry.device(ORIGIN), member)
     registered = origin.post("/api/workspace-backups/registered", json={"directory": str(archive)})
     assert registered.status_code == 200, registered.text
+    assert restore(archive, destination)["status"] == "verified"
     recipient = client(settings, registry.device(TARGET), member, credential_for=lambda: DeviceCredential(TARGET, "b" * 64))
-    request = {"directory": str(archive), "destination": str(destination),
+    alias = archive / ".." / destination.name
+    request = {"directory": str(destination), "destination": str(alias),
                "receipt_id": registered.json()["provenance"]["receipt_id"]}
+    linked = tmp_path / "linked"
+    linked.symlink_to(destination, target_is_directory=True)
+    assert recipient.post("/api/workspace-backups/activate", json={**request, "destination": str(linked)}).status_code == 409
     opened = recipient.post("/api/workspace-backups/activate", json=request)
     assert opened.status_code == 200, opened.text
     repo = ProductionRepository(Path(opened.json()["database"]), destination / "materials")
-    store = ArtifactStore(destination / "outputs")
+    store = ArtifactStore(opened.json()["outputs"])
     copied_path = resolve_graphic_source(repo, store, SPACE, "task", reference)
     assert copied_path != original_path and copied_path.stat().st_ino != recorded.st_ino
     assert store.describe(reference) == original_file
@@ -582,6 +587,7 @@ def test_registered_restore_rebinds_completed_png_without_rewriting_source(scena
     assert recipient.post("/api/workspace-backups/activate", json=request).json() == opened.json()
     with closing(sqlite3.connect(Path(opened.json()["database"]))) as conn:
         assert conn.execute("SELECT count(*) FROM workspace_restore_requests").fetchone()[0] == 0
+        assert conn.execute("SELECT target_path FROM workspace_restore_graphic_files").fetchone() == (str(copied_path),)
 
     replacement = copied_path.with_name("replacement.png")
     replacement.write_bytes(image.getvalue())
