@@ -14,7 +14,7 @@ from app.creation.editing.audio_edit_use_case import AudioEditRejected
 from app.creation.execution_control import ExecutionControlRejected
 from app.media.picture_preview import PicturePreviewRejected
 from app.creation.editing.clips import CLIP_METADATA_OPERATIONS, CLIP_SETTING_OPERATIONS
-from app.creation.editing.edit_scope import edit_scope_blocker
+from app.creation.editing.edit_scope import MANUAL_TIMELINE_DRAFT_PENDING_REASON, edit_scope_blocker
 from app.creation.editing.metadata_use_case import (
     EditPreviewRejected, MetadataEditReplay, PICTURE_METADATA_OPERATIONS,
     effective_audio_timeline, logical_montage_output_refs, metadata_edit_command,
@@ -794,7 +794,7 @@ class ExactPreviewUseCase:
                 self._seal_request_origin(task,event_id,provenance,actor)
             payload, source = self._source(task, payload, identity, actor, origin, expected_input_id)
             if source and source.get('protect_manual_timeline_draft'):
-                raise EditPreviewRejected(409, {'error': 'manual_timeline_draft_pending', 'reason': '当前作品有未提交的手动源区间，请先保留或完成草稿，再发送新的修改要求。',
+                raise EditPreviewRejected(409, {'error': 'manual_timeline_draft_pending', 'reason': MANUAL_TIMELINE_DRAFT_PENDING_REASON,
                                                'submission_effect': 'not_submitted'})
             if (payload.operation_type in PICTURE_METADATA_OPERATIONS | CLIP_METADATA_OPERATIONS
                     or payload.operation_type == 'EditAudioTimeline'

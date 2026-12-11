@@ -429,6 +429,52 @@ describe("HomeCommandComposer", () => {
     expect(getPlayheadMs).not.toHaveBeenCalled();
   });
 
+  it("freezes the visible clip and playhead at send without reviving a cleared reference", async () => {
+    configuredModel();
+    const task = { id:"task-1", stage:"montage", name:"当前作品",
+      current_timeline_version_id:"v1", timeline_sequence:1 } as CreationTask;
+    mocks.selection = {version:0, items:[], select:vi.fn(), remove:vi.fn()};
+    mocks.editAsk.mockResolvedValue({reply:"已核对镜头。", provider:"local", model:"fixture"});
+    let releaseDraft!: () => void;
+    mocks.updateConversation.mockImplementationOnce((id:string, update:{draft_text?:string;expected_draft_version?:number}) => new Promise(resolve => {
+      releaseDraft = () => {
+        const saved = mocks.saved.get(id)!;
+        const {expected_draft_version:_expected, ...changes} = update;
+        const next = {...saved, ...changes, draft_version:saved.draft_version + 1};
+        mocks.saved.set(id, next);
+        resolve(next);
+      };
+    }));
+    let playhead = 5650;
+    const taskContext = {stage:"montage", selectedObjectRefs:["clip:clip-2"], getPlayheadMs:() => playhead};
+    const view = render(<HomeCommandComposer task={task} taskContext={taskContext}/>);
+    const input = await readyInput("任务对话要求");
+    vi.useFakeTimers();
+    fireEvent.change(input, {target:{value:"告诉我当前选中镜头和播放头，只核对。"}});
+    await act(async () => { await vi.advanceTimersByTimeAsync(451); });
+    fireEvent.click(screen.getByRole("button", {name:"发送"}));
+    playhead = 7300;
+    const moved = {...taskContext, selectedObjectRefs:["clip:clip-3"]};
+    view.rerender(<HomeCommandComposer task={task} taskContext={moved}/>);
+    await act(async () => { releaseDraft(); });
+    vi.useRealTimers();
+    await screen.findByText("已核对镜头。");
+    expect(mocks.sendTaskTurn).toHaveBeenCalledExactlyOnceWith(task.id, expect.objectContaining({
+      expected_reference_version:0, expected_timeline_version_id:"v1", expected_timeline_sequence:1,
+      use_current_editor_selection:true, selected_object_refs:["clip:clip-2"], playhead_ms:5650,
+    }), expect.any(Function));
+
+    mocks.selection = {...mocks.selection, version:2};
+    view.rerender(<HomeCommandComposer task={task} taskContext={moved}/>);
+    fireEvent.change(await readyInput("任务对话要求"), {target:{value:"再核对播放头。"}});
+    fireEvent.click(screen.getByRole("button", {name:"发送"}));
+    await waitFor(() => expect(mocks.sendTaskTurn).toHaveBeenCalledTimes(2));
+    expect(mocks.sendTaskTurn.mock.calls[1][1]).toMatchObject({
+      expected_reference_version:2, selected_object_refs:[], playhead_ms:7300,
+    });
+    expect(mocks.sendTaskTurn.mock.calls[1][1]).not.toHaveProperty("use_current_editor_selection");
+  });
+
   it("allows library status questions without a selected object and does not write back", async () => {
     configuredModel();
     const onResult = vi.fn();

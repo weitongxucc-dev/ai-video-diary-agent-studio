@@ -7,6 +7,7 @@ import time
 import hashlib
 
 from app.creation.editing.metadata_use_case import EditPreviewRejected
+from app.creation.editing.edit_scope import MANUAL_TIMELINE_DRAFT_PENDING_REASON
 from app.assistant.adopted_source_delivery import adopted_source_delivery_receipt
 from app.assistant.task_business_errors import TaskBusinessRejected, TaskOperationRejected, TaskInvocation
 from app.assistant.knowledge_reference import KnowledgeReferenceUnavailable
@@ -579,7 +580,7 @@ class TaskBusiness:
             operation == 'revise_narration_segment' and (args.get('payload') or {}).get('adoption_mode') == 'apply'
         ):
             raise TaskOperationRejected({'error': 'manual_timeline_draft_pending', 'submission_effect': 'not_submitted',
-                'reason': '当前作品有未提交的手动源区间，请先保留或完成草稿，再发送新的修改要求。'}, kind='conflict')
+                'reason': MANUAL_TIMELINE_DRAFT_PENDING_REASON}, kind='conflict')
         if operation=='read_audio_resource_history':
             try:
                 return self.production.resource_governance.read_production_history(ws, task_id,
