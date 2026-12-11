@@ -124,6 +124,7 @@ export function compareObservationFrames(page: ObservationPage, query: Observati
     `${labelA}：${describe(sampleA)}`,
     `${labelB}：${describe(sampleB)}`,
     `${labelB}减${labelA}的 RGB 均值差为 [${delta.join(", ")}]。统计只覆盖此时点的整帧，无法单独判断曝光、饱和度或整片效果。`,
+    "本轮助手只收到文字测量回执，没有收到采样画面。",
     "本次对比未检查 OCR、画面语义和语音听感。",
   ].join("\n");
   return {
