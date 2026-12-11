@@ -403,6 +403,30 @@ def test_current_editor_selection_stays_on_one_task_turn(material_edit_state, mo
     ]:
         refused = state.client.post(endpoint, json={**payload, **changes})
         assert refused.status_code == status, refused.text
+    other_plan = replace(state.production.plan_records.get_creation_plan(state.workspace_id, task.plan_id),
+        id="other-editor-plan", material_matches=[])
+    other_task = replace(task, id="other-editor-task", plan_id=other_plan.id,
+        current_timeline_version_id=None, montage_plan_id=None)
+    with state.production._connect() as conn:
+        state.production.plan_records.insert_confirmed_creation_plan(conn, other_plan, other_task)
+    other = state.client.post("/api/assistant/conversations", json={
+        "scope_kind": "task", "scope_id": other_task.id, "title": "另一份作品",
+    })
+    assert other.status_code == 200, other.text
+    other_id = other.json()["id"]
+    other_draft = repo.save_draft(other_id, state.workspace_id, member, message, 0)
+    conversation_ids = (conversation["id"], other_id)
+    before = [repo.get(id_, state.workspace_id, member) for id_ in conversation_ids]
+    for editor_selection in (True, False):
+        wrong_id = str(uuid4())
+        refused = state.client.post(endpoint, json={
+            **payload, "conversation_id": other_id, "client_request_id": wrong_id,
+            "expected_draft_version": other_draft["draft_version"], "use_current_editor_selection": editor_selection,
+        })
+        assert refused.status_code == 409 and "当前作品" in refused.text, refused.text
+        assert repo.request_context(wrong_id, other_id, state.workspace_id, member) is None
+    assert [repo.get(id_, state.workspace_id, member) for id_ in conversation_ids] == before
+    assert all(repo.list_turns(id_) == [] for id_ in conversation_ids)
     assert calls == []
 
     first = state.client.post(endpoint, json=payload)
@@ -423,6 +447,14 @@ def test_current_editor_selection_stays_on_one_task_turn(material_edit_state, mo
     assert pinned.status_code == 200, pinned.text
     replay = state.client.post(endpoint, json=payload)
     assert replay.status_code == 200 and replay.json() == first.json()
+    wrong_scope_replay = state.client.post(endpoint, json={**payload, "conversation_id": other_id})
+    assert wrong_scope_replay.status_code == 409, wrong_scope_replay.text
+    original = state.client.get(f"/api/assistant/conversations/{conversation['id']}/requests/{payload['client_request_id']}")
+    assert original.status_code == 200 and original.json()["request_context"] == frozen
+    wrong_scope_read = state.client.get(f"/api/assistant/conversations/{other_id}/requests/{payload['client_request_id']}")
+    assert wrong_scope_read.status_code == 404
+    assert repo.get(other_id, state.workspace_id, member) == before[1]
+    assert repo.list_turns(other_id) == []
     altered = state.client.post(endpoint, json={**payload, "selected_object_refs": ["clip:new-editor-selection"]})
     assert altered.status_code == 409, altered.text
     assert repo.request_context(*args) == frozen

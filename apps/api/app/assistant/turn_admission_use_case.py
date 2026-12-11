@@ -153,6 +153,11 @@ class TurnAdmissionUseCase:
         if (scope_kind != "home" and conversation["scope_kind"] == "home"
                 and conversation["scope_id"].startswith("draft:")):
             raise TurnRejected(409, "这条对话属于新视频草稿，请在草稿里继续。")
+        if scope_kind == "task" and (
+            (conversation["scope_kind"] == "task" and conversation["scope_id"] != scope_id)
+            or (request_context.get("use_current_editor_selection") and conversation["scope_kind"] != "task")
+        ):
+            raise TurnRejected(409, "这条对话不属于当前作品，请切回该作品的对话后发送。")
         if (yield CleanText(message, workspace_id)) != message:
             raise TurnRejected(422, "请勿在对话中粘贴密钥或口令。")
         previous = self._conversations_for().request_context(
