@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -319,3 +320,38 @@ def test_another_workspace_never_appears_in_either_the_count_or_the_rows(tag_cli
     ).json()
     assert [asset["file_name"] for asset in mine["assets"]] == ["我的素材.mp4"]
     assert [asset["file_name"] for asset in theirs["assets"]] == ["他人素材.mp4"]
+
+
+def test_analysis_summary_counts_one_committed_visible_set(tag_client) -> None:
+    repo = tag_client.repository
+    members = main_module.local_members_service
+    viewer, token = members.join(members.create_invite_code(), "另一个普通成员")
+    own = register(repo, tag_client.library, "我的私有素材.mp4", uploader_user_id=tag_client.uploader_user_id)
+    other = register(repo, tag_client.library, "他人的私有素材.mp4", uploader_user_id=viewer.member_id)
+    shared = register(repo, tag_client.library, "共享素材.mp4", uploader_user_id=viewer.member_id)
+    register(repo, tag_client.library, "其他工作区素材.mp4", workspace_id=OTHER_WORKSPACE,
+             uploader_user_id=tag_client.uploader_user_id)
+    repo.set_asset_visibility(WORKSPACE, shared, "shared")
+    own_asset = repo._save_asset(replace(repo.get_asset(WORKSPACE, own), analysis_status="ready"))
+    other_asset = repo._save_asset(replace(repo.get_asset(WORKSPACE, other), analysis_status="failed"))
+    repo._save_asset(replace(repo.get_asset(WORKSPACE, shared), analysis_status="blocked"))
+
+    def summary(headers):
+        response = tag_client.client.get("/api/production/materials/analysis-summary", headers=headers)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    ready = {"total_count": 2, "analysis_counts": {"pending": 0, "ready": 1, "blocked": 1, "failed": 0}}
+    failed = {"total_count": 2, "analysis_counts": {"pending": 0, "ready": 0, "blocked": 1, "failed": 1}}
+    assert summary(tag_client.headers) == ready
+    assert summary({"X-Local-Member-Token": token}) == failed
+    assert summary({**tag_client.headers, "x-test-workspace": "empty-workspace"}) == {
+        "total_count": 0, "analysis_counts": {"pending": 0, "ready": 0, "blocked": 0, "failed": 0},
+    }
+    with repo._connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        repo.material_assets.save_asset(replace(own_asset, owner_user_id=viewer.member_id), connection=conn)
+        repo.material_assets.save_asset(replace(other_asset, owner_user_id=tag_client.uploader_user_id), connection=conn)
+        assert summary(tag_client.headers) == ready
+    assert summary(tag_client.headers) == failed
+    assert summary({"X-Local-Member-Token": token}) == ready

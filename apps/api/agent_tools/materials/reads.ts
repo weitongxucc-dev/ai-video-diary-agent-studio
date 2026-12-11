@@ -19,25 +19,19 @@ export function registerMaterialReads(pi: ToolRegistrar, {request, searchCutsFor
   pi.registerTool({
     name: "read_material_library_status",
     label: "读取素材库状态",
-    description: "统计当前成员真实可见素材的分析状态，按业务接口逐页读取，只返回数量，不发送整库正文或媒体。空库与请求失败分别表达；不是接收目录或模型就绪检查。",
+    description: "读取当前成员可见素材的一次分析状态统计，只返回数量，不发送整库正文或媒体。空库与请求失败分别表达；不是接收目录或模型就绪检查。",
     parameters: { type: "object", properties: {}, additionalProperties: false },
     execute: async () => {
-      const counts: Record<string, number> = { pending: 0, ready: 0, blocked: 0, failed: 0 };
-      let offset = 0;
-      let total: number | null = null;
-      do {
-        const page = await read(`/api/production/materials?limit=100&offset=${offset}`) as MaterialPage;
-        if (total === null) total = page.total_count;
-        if (page.total_count !== total || page.offset !== offset || (page.has_more && !page.assets.length)) {
-          throw new Error("素材库分页发生变化或未能继续，数量尚未确认；请重试");
-        }
-        for (const asset of page.assets) counts[asset.analysis_status] += 1;
-        offset += page.assets.length;
-        if (!page.has_more) break;
-      } while (true);
-      if (offset !== total) throw new Error("素材库分页数量不一致，数量尚未确认；请重试");
+      const {total_count: total, analysis_counts: counts} = await read("/api/production/materials/analysis-summary") as {
+        total_count: number; analysis_counts: Record<"pending" | "ready" | "blocked" | "failed", number>;
+      };
+      const values = [counts?.pending, counts?.ready, counts?.blocked, counts?.failed];
+      if (values.some(value => !Number.isSafeInteger(value) || value < 0)
+          || values.reduce((sum, value) => sum + value, 0) !== total) {
+        throw new Error("素材状态汇总不完整，数量尚未确认；请重试");
+      }
       return result({ total_count: total, analysis_counts: counts, empty: total === 0, complete: true,
-        source: "当前成员可见素材库分页回读", instruction: "分析数量不是可用候选数或用途许可；已分析不表示转写和OCR均成功，分项事实需读取所选对象。" });
+        source: "当前成员可见素材库同次统计", instruction: "分析数量不是可用候选数或用途许可；已分析不表示转写和OCR均成功，分项事实需读取所选对象。" });
     },
   });
   pi.registerTool({
