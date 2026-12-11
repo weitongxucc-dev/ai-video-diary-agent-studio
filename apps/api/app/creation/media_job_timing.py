@@ -1,5 +1,6 @@
 """Read-side media timings derived from already persisted unit receipts."""
 
+from dataclasses import dataclass
 from datetime import datetime
 
 from app.creation.contracts import TaskEvent
@@ -16,6 +17,26 @@ _SETTLEMENT_PHASES = {
     "picture_fragment_preflight_no_output": "picture_fragment",
     "subtitle_sidecar_worker_output_measurement": "subtitle_sidecar",
 }
+
+_QUEUE_PHASE_PREFIXES = (
+    ("render:audio-assembly:", "audio_assembly"),
+    ("render:audio-encode:v1:", "audio_delivery"),
+    ("render:final-mux:v1:", "final_mux"),
+    ("render:packet-copy:v1:", "picture_packet_copy"),
+    ("render:picture-fragment:v1:", "picture_fragment"),
+    ("render:subtitle-sidecar:v1:", "subtitle_sidecar"),
+)
+
+
+@dataclass(frozen=True)
+class DeviceQueueWindow:
+    request_id: str
+    unit_key: str
+    attempt_number: int | None
+    epoch: int | None
+    permit_generation: int | None
+    queued_at: str | None
+    granted_at: str | None
 
 
 def _segment_phase(unit_key: str) -> str | None:
@@ -83,11 +104,27 @@ def _queue_time(value: str | None) -> datetime | None:
     return timestamp if timestamp.utcoffset() is not None else None
 
 
-def project_job_device_queue(windows: list[tuple[str | None, str | None]]) -> list[dict]:
+def project_job_device_queue(windows: list[DeviceQueueWindow], events: list[TaskEvent]) -> list[dict]:
+    phases = {}
+    for event in events:
+        request_id = event.payload["request_id"]
+        generation = event.payload["permit_generation"]
+        phase = _started_phase(event) if event.event_type == _START else _settled_phase(event)
+        if phase and event.payload.get("usage_id") == f"{request_id}:{generation}":
+            phases.setdefault((request_id, event.payload["unit_key"], generation), set()).add(phase)
+
     rows = []
-    for queued_at, granted_at in windows:
-        queued, granted = _queue_time(queued_at), _queue_time(granted_at)
+    for window in windows:
+        queued, granted = _queue_time(window.queued_at), _queue_time(window.granted_at)
         duration_ms = (round((granted - queued).total_seconds() * 1000)
                        if queued is not None and granted is not None and granted >= queued else None)
-        rows.append({"queued_at": queued, "granted_at": granted, "duration_ms": duration_ms})
+        phase = _segment_phase(window.unit_key) or next(
+            (kind for prefix, kind in _QUEUE_PHASE_PREFIXES if window.unit_key.startswith(prefix)), None)
+        if phase is None:
+            receipt_phases = phases.get((window.request_id, window.unit_key, window.permit_generation), set())
+            if len(receipt_phases) == 1:
+                phase = next(iter(receipt_phases))
+        rows.append({"request_id": window.request_id, "attempt_number": window.attempt_number,
+                     "epoch": window.epoch, "permit_generation": window.permit_generation,
+                     "phase": phase, "queued_at": queued, "granted_at": granted, "duration_ms": duration_ms})
     return rows

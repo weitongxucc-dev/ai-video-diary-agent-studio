@@ -425,7 +425,7 @@ function elapsedToolTime(tool: ToolTiming, started: number, ended: number) {
 
 const mediaPhaseLabels: Record<string, string> = {
   segment_video: "片段画面", segment_revision: "片段声音", audio_assembly: "音频组装", audio_delivery: "音频交付",
-  picture_packet_copy: "画面封装", picture_fragment: "画面渲染", subtitle_sidecar: "字幕生成",
+  picture_packet_copy: "画面封装", picture_fragment: "画面渲染", subtitle_sidecar: "字幕生成", final_mux: "成片封装",
 };
 
 function JobTiming({ job }: { job: OriginalProductionJob }) {
@@ -452,11 +452,13 @@ function JobTiming({ job }: { job: OriginalProductionJob }) {
   const record = result === "error" ? null : result;
   const queue = record?.device_queue_windows;
   return <>
-    {queue?.some(window => window.queued_at !== null || window.granted_at !== null) ? <>
+    {queue?.length ? <>
       <p>设备排队耗时按各次入队到获得许可的时间显示。</p>
       <ol className="assistant-trace-events" aria-label="设备排队耗时">
-        {queue.map((window, index) => <li key={index}>
-          <span>排队记录 {index + 1}</span>
+        {queue.map(window => <li key={JSON.stringify([window.request_id, window.epoch, window.permit_generation])}>
+          <span>{(window.phase && mediaPhaseLabels[window.phase]) ?? "设备单元"}</span>
+          <small>设备请求 <code>{window.request_id}</code></small>
+          <small>尝试 {window.attempt_number ?? "未知"} · 入队轮次 {window.epoch ?? "未知"} · 许可代次 {window.permit_generation ?? "未知"}</small>
           <small>入队 <TimingPoint milliseconds={Date.parse(window.queued_at ?? "")}/> · 获得许可 <TimingPoint milliseconds={Date.parse(window.granted_at ?? "")}/></small>
           <small>排队耗时 {elapsed(window.duration_ms, true) ?? "未知"}</small>
         </li>)}

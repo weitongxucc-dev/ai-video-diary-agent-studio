@@ -99,14 +99,17 @@ def test_media_timing_reads_only_authorized_units_from_the_exact_job(client, mon
     with repo.connection_factory() as conn:
         device_request(conn, "request-a", job, "segment_video:opening:digest")
         device_request(conn, "request-b", job, "render:picture:digest")
+        device_request(conn, "request-audio", job, "render:audio-encode:v1:digest")
         device_request(conn, "request-other-member", job, "segment_video:member:digest", "other-member")
         device_request(conn, "request-newer", "newer-job", "segment_video:next:digest")
         conn.executemany("""INSERT INTO device_request_queue_windows
-            (request_id,attempt_number,queued_at_utc,permit_generation,granted_at_utc) VALUES (?,2,?,?,?)""", [
-                ("request-a", at.isoformat(), 21, (at + timedelta(milliseconds=179)).isoformat()),
-                ("request-a", (at + timedelta(seconds=5)).isoformat(), 24, (at + timedelta(seconds=4)).isoformat()),
-                ("request-other-member", at.isoformat(), 26, (at + timedelta(milliseconds=1234)).isoformat()),
-                ("request-newer", at.isoformat(), 27, (at + timedelta(milliseconds=987)).isoformat()),
+            (request_id,attempt_number,queued_at_utc,permit_generation,granted_at_utc) VALUES (?,?,?,?,?)""", [
+                ("request-a", 1, at.isoformat(), 21, (at + timedelta(milliseconds=179)).isoformat()),
+                ("request-audio", 1, at.isoformat(), 22, (at + timedelta(milliseconds=379)).isoformat()),
+                ("request-a", 1, (at + timedelta(seconds=2)).isoformat(), 23, (at + timedelta(seconds=3)).isoformat()),
+                ("request-a", 2, (at + timedelta(seconds=5)).isoformat(), 24, (at + timedelta(seconds=4)).isoformat()),
+                ("request-other-member", 1, at.isoformat(), 26, (at + timedelta(milliseconds=1234)).isoformat()),
+                ("request-newer", 1, at.isoformat(), 27, (at + timedelta(milliseconds=987)).isoformat()),
             ])
 
     def event(name, kind, request_id, generation, unit_key, milliseconds, *, owner=job, **facts):
@@ -145,8 +148,18 @@ def test_media_timing_reads_only_authorized_units_from_the_exact_job(client, mon
     assert (receipt["workspace_id"], receipt["task_id"], receipt["job_id"]) == (ws, task, job)
     assert receipt["device_queue_ms"] is None
     queue = receipt["device_queue_windows"]
-    assert queue[0] == {"queued_at": None, "granted_at": None, "duration_ms": None}
-    assert [window["duration_ms"] for window in queue if window["duration_ms"] is not None] == [179]
+    assert queue[0] == {"request_id": "request-a", "attempt_number": None, "epoch": None,
+                        "permit_generation": 20, "phase": "segment_video",
+                        "queued_at": None, "granted_at": None, "duration_ms": None}
+    assert next(window for window in queue if window["permit_generation"] == 25)["phase"] == "picture_fragment"
+    measured = [window for window in queue if window["duration_ms"] is not None]
+    assert [(row["request_id"], row["phase"], row["attempt_number"], row["permit_generation"], row["duration_ms"])
+            for row in measured] == [("request-a", "segment_video", 1, 21, 179),
+                                     ("request-audio", "audio_delivery", 1, 22, 379),
+                                     ("request-a", "segment_video", 1, 23, 1000)]
+    assert measured[0]["queued_at"] == measured[1]["queued_at"]
+    assert len({row["epoch"] for row in measured}) == 3
+    assert queue[-1]["attempt_number"] == 2 and queue[-1]["permit_generation"] == 24
     assert queue[-1]["queued_at"] is not None and queue[-1]["granted_at"] is not None
     assert queue[-1]["duration_ms"] is None
     units = receipt["media_units"]

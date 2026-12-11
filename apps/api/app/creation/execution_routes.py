@@ -14,7 +14,7 @@ from app.creation_execution import ExecutionStartRequest
 from app.creation.execution_submission_receipts import (
     ExecutionRequestReplay, ExecutionSubmission,
 )
-from app.creation.media_job_timing import project_job_device_queue, project_job_media_timing
+from app.creation.media_job_timing import DeviceQueueWindow, project_job_device_queue, project_job_media_timing
 from app.device_accounts import DeviceAccountError
 from app.device_scheduler import RecoveryBlocked
 from app.job_progress import summarize_job_progress
@@ -37,7 +37,7 @@ def build_creation_execution_router(
     runtime_for_execution: Callable[[], object],
     current_runtime: Callable[[], object | None],
     list_job_progress_runs: Callable[[str, str], tuple[list[JobRun], set[str]]],
-    read_job_timing_facts: Callable[[str, str, str, str], tuple[list[TaskEvent], list[tuple[str | None, str | None]]]],
+    read_job_timing_facts: Callable[[str, str, str, str], tuple[list[TaskEvent], list[DeviceQueueWindow]]],
     assistant_source: Callable[
         [str, Request, UUID | None, str, str | None],
         tuple[dict[str, object] | None, dict[str, object] | None],
@@ -166,7 +166,7 @@ def build_creation_execution_router(
             events, windows = read_job_timing_facts(workspace_id, task_id, job_id, actor.member_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="creation job not found") from exc
-        queue = project_job_device_queue(windows)
+        queue = project_job_device_queue(windows, events)
         return {"workspace_id": workspace_id, "task_id": task_id, "job_id": job_id,
                 "device_queue_ms": queue[0]["duration_ms"] if len(queue) == 1 else None,
                 "device_queue_windows": queue, "media_units": project_job_media_timing(events)}
