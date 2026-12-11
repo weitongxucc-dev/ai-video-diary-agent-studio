@@ -154,7 +154,9 @@ class GoalReadinessUseCase:
         if event.get("phase") == "execution" and execution.get("video_ready"):
             producer = event["job_id"]
         elif event.get("phase") == "observation":
-            producer = ((facts.get("media_job") or {}).get("result") or {}).get("output", {}).get("producer_job_id")
+            observed = (facts["media_job"].get("result") or {})
+            if observed.get("output_role") == "composed_output" and observed.get("target", {}).get("kind") == "final":
+                producer = observed.get("output", {}).get("producer_job_id")
         if version is not None and producer is not None:
             review = self.final_output_review(goal, task, version, actor, producer)
             facts["final_output_review"] = review
