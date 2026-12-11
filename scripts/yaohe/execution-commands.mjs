@@ -115,14 +115,24 @@ export async function executionCommand(api,args) {
       finally { await file?.close(); }
       if (!source || Array.isArray(source) || typeof source !== 'object'
           || Object.keys(source).some(key => !['script_id','input_digest','requirements_confirmed'].includes(key))
-          || typeof source.script_id !== 'string' || !source.script_id.trim()
+          || (source.script_id !== null && (typeof source.script_id !== 'string' || !source.script_id.trim()))
           || typeof source.input_digest !== 'string' || !/^[0-9a-f]{64}$/.test(source.input_digest)
           || source.requirements_confirmed !== true) {
         throw new CliError('制作文件须明确实际script_id、input_digest和requirements_confirmed:true，不自动确认或补值');
       }
+      const requestId = uuid(f['request-id'] ?? randomUUID());
       const previous = executionResult(await api(locator),task,{allowNotStarted:true,requireVideoReady:false});
-      return submitExecution(api,task,'start',source,{requestId:uuid(f['request-id'] ?? randomUUID()),
-        previousJobId:previous.job_id,inputs:{script_id:source.script_id,input_digest:source.input_digest,...executionTimeline(previous.data)}});
+      const timeline = executionTimeline(previous.data);
+      if (source.script_id === null) {
+        if (previous.data.task_execution?.task_kind !== 'source_video_edit') {
+          throw new CliError('仅服务端确认为原片制作的任务可以使用 script_id:null；请核对当前任务的制作预览');
+        }
+        if (!Object.hasOwn(timeline,'timeline_version_id')) {
+          throw new CliError('原片任务缺少可核验的制作基准版本，未提交',4,{execution_locator:locator});
+        }
+      }
+      return submitExecution(api,task,'start',source,{requestId,previousJobId:previous.job_id,
+        inputs:{script_id:source.script_id,input_digest:source.input_digest,...timeline}});
     }
     if (command === 'resume') {
       check(3,['request-id']);
