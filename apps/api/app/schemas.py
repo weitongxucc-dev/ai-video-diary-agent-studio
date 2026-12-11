@@ -2906,6 +2906,7 @@ class CreationTaskAssistantTurnRequest(BaseModel):
     expected_timeline_version_id: str | None = None
     expected_timeline_sequence: int | None = Field(default=None, ge=0)
     protect_manual_timeline_draft: bool = False
+    use_current_editor_selection: bool = False
     selected_profile_reference: AssistantProfileReferenceRequest | None = None
     selected_knowledge_reference: AssistantKnowledgeReferenceRequest | None = None
     context_stage: Literal["topic", "script", "narration", "montage", "review", "subtitle_cover"]
