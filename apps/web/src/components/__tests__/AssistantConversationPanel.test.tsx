@@ -715,6 +715,23 @@ function goalTaskConversation(status = "waiting_result") {
   return saved;
 }
 
+it("keeps a definite preview refusal and the candidate notice visible while the broader goal is waiting", () => {
+  const saved = goalTaskConversation();
+  const turn = saved.turns[0];
+  turn.assistant_text = "候选已生成，可预览确认后再保存。";
+  turn.result!.reference_edit_outcome = "no_candidate";
+  turn.result!.response = { edit_preview: null, edit_request: { task_id: "task-one", phase: "preview", status: "rejected" } };
+  render(<AssistantConversationPanel state={state({ conversation: saved })} input="" onInput={vi.fn()}
+    onSend={vi.fn()} onOpenEditProposal={vi.fn()} busy={false} configured scopeLabel="当前任务" />);
+
+  expect(screen.getByText("本次请求已被拒绝，没有沿该请求继续应用。")).toBeVisible();
+  expect(screen.getByText("本轮未生成可确认的修改候选。")).toBeVisible();
+  expect(screen.getByText(turn.assistant_text)).not.toBeVisible();
+  expect(screen.queryByRole("button", { name: "查看修改方案" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText("查看助手原回复"));
+  expect(screen.getByText(turn.assistant_text)).toBeVisible();
+});
+
 describe("actual goal progress", () => {
   it("shows the current adopted-task checkpoint instead of stale waiting prose", () => {
     const saved = goalTaskConversation("invalidated");

@@ -493,7 +493,9 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
   const unknownRequest = assistantTurnHasUnknownRequest(turn, taskScopeId);
   const pendingResult = assistantTurnNeedsResultRefresh(turn, taskScopeId);
   const waitingForOriginal = pendingResult || ["queued", "running", "interrupted"].includes(outcomeStatus ?? "");
-  const showMissingCandidate = turn.status === "completed" && !unknownRequest && !waitingForOriginal
+  const previewRefused = request?.phase === "preview" && request.task_id === taskScopeId
+    && (request.status === "rejected" || request.status === "not_submitted");
+  const showMissingCandidate = turn.status === "completed" && !unknownRequest && (!waitingForOriginal || previewRefused)
     && !taskResult?.edit_preview && !taskResult?.response?.edit_preview && !continuation?.actionable;
   const noCandidate = showMissingCandidate && taskResult?.reference_edit_outcome === "no_candidate";
   const noRegisteredCandidate = showMissingCandidate && taskResult?.reference_edit_outcome === "no_registered_candidate";
