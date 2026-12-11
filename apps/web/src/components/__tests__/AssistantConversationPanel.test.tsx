@@ -155,6 +155,24 @@ it("streams an ordinary reference answer and keeps it visible after completion",
     result: { kind: "task_turn", edit_preview: false } }] }, false));
   expect(screen.getByText(answer)).toBeVisible();
   expect(screen.queryByText("本轮未生成可确认的修改候选。")).not.toBeInTheDocument();
+  expect(screen.queryByText("本轮可确认的修改候选有 0 个。")).not.toBeInTheDocument();
+});
+
+it.each([
+  ["请先给我看修改候选，并等我确认。", "候选已生成，可预览后再确认。"],
+  ["给我解释一下下面这句。先给我看修改候选，等我确认后再保存。", "这句话要求先预览，确认后才保存。"],
+])("shows a verified empty proposal result alongside the reply to %s", (message, reply) => {
+  const saved = conversation("task");
+  saved.turns = [{ ...saved.turns[0], user_message: message, assistant_text: reply,
+    events: [{ type: "text_delta", delta: reply }],
+    result: { kind: "task_turn", edit_preview: false, reference_edit_outcome: "no_registered_candidate" } }];
+  render(<AssistantConversationPanel state={state({ conversation: saved })} input="" onInput={vi.fn()}
+    onSend={vi.fn()} onOpenEditProposal={vi.fn()} busy={false} configured scopeLabel="当前任务" />);
+
+  expect(screen.getByText("本轮可确认的修改候选有 0 个。")).toBeVisible();
+  expect(screen.getByText(reply)).toBeVisible();
+  expect(screen.queryByText("查看助手原回复")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "查看修改方案" })).not.toBeInTheDocument();
 });
 
 it("shows a real business continuation without fabricating a user message or empty edit action", () => {
@@ -610,6 +628,16 @@ function projectedTaskConversation(status: "queued" | "unknown" | "proposed" | "
           input_digest: null, result: null, submitted_input: {operation_type: "ReplaceClip", clip_id: "second"}} : null}}}];
   return saved;
 }
+
+it.each(["unknown", "proposed"] as const)("gives an actual %s request precedence over a stale empty result", status => {
+  const saved = projectedTaskConversation(status);
+  saved.turns[0].result!.reference_edit_outcome = "no_registered_candidate";
+  render(<AssistantConversationPanel state={state({ conversation: saved })} input="" onInput={vi.fn()}
+    onSend={vi.fn()} onOpenEditProposal={vi.fn()} busy={false} configured scopeLabel="当前任务" />);
+
+  expect(screen.queryByText("本轮可确认的修改候选有 0 个。")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: status === "unknown" ? "先查询原请求" : "查看修改方案" })).toBeVisible();
+});
 
 it("distinguishes a refused output check from discarding an edit proposal", () => {
   const saved = projectedTaskConversation("rejected");

@@ -229,55 +229,37 @@ def test_clip_candidate_fixed_page_is_rechecked_after_grant_revocation(tmp_path,
         clip_page_evidence(origin, actor, sources, selection)
 
 
-def test_reference_candidate_status_depends_on_intent_or_attempt_and_preserves_unknown():
-    from app.assistant.task_turn_use_case import reference_candidate_missing
+def test_reference_candidate_outcome_separates_settled_absence_from_intent():
+    from app.assistant.task_turn_use_case import reference_candidate_outcome
 
-    understanding = {'type': 'assistant_input_understanding', 'input_id': None}
-    attempt = {'type': 'tool_end', 'tool_name': 'preview_referenced_text_overlay'}
-    assert reference_candidate_missing([{**understanding, 'kind': 'candidate'}], [])
-    assert not reference_candidate_missing([{**understanding, 'kind': 'query'}], [])
-    assert not reference_candidate_missing([], [])
-    assert reference_candidate_missing([], [{**attempt, 'status': 'failed'}])
-    assert not reference_candidate_missing([{**understanding, 'kind': 'candidate'}], [{**attempt, 'status': 'unknown'}])
-
-
-def test_settled_referenced_edit_without_a_tool_can_report_no_candidate_from_the_new_request():
-    from app.assistant.task_turn_use_case import reference_candidate_missing
-
-    request = '在第二个镜头加上 ZX-410 使用条件。先给我看修改候选，等我确认后再保存。'
     settled = [{'type': 'agent_settled'}]
-    assert reference_candidate_missing([], settled, request_message=request)
-    assert reference_candidate_missing([], settled, request_message=(
-        '修改第二个镜头。请保持原声，先让我看一份编辑方案，我批准之后再应用。'
-    ))
-    assert reference_candidate_missing([], settled, request_message=(
-        '给当前镜头加一行字。先给我看候选，等我确认后再保存。'
-    ))
-    assert reference_candidate_missing([], settled, request_message=(
-        'Add a note to the selected shot. Show me the edit proposal first, '
-        'and wait for my approval before saving it.'
-    ))
-    assert reference_candidate_missing([], settled, request_message=(
-        'Add a note to the selected shot. Please let me preview the proposed edit first; '
-        'apply it only after I confirm.'
-    ))
-    assert not reference_candidate_missing([], settled)
-    assert not reference_candidate_missing([], [], request_message=request)
-    for query in (
-        '请先告诉我 ZX-410 的使用条件，只回答这个问题。',
-        '是不是应该先给我看修改候选，等我确认后再保存？',
-        '原话是：“先给我看修改候选，等我确认后再保存。”',
-        '这就是上次客户的要求，他说，先给我看修改候选，等我确认后再保存。',
-        'The editor said, show me the edit proposal first, and wait for my approval before saving it.',
-        '不要先给我看修改候选，等我确认后再保存。',
-    ):
-        assert not reference_candidate_missing([], settled, request_message=query)
-    for event in (
-        {'type': 'assistant_input', 'status': 'consumed'},
-        {'type': 'assistant_input_understanding', 'kind': 'query'},
-    ):
-        assert not reference_candidate_missing([event], settled, request_message=request)
-    assert not reference_candidate_missing([], [*settled, {'status': 'unknown'}], request_message=request)
+    understanding = {'type': 'assistant_input_understanding', 'input_id': None}
+    assert reference_candidate_outcome([], settled) == 'no_registered_candidate'
+    assert reference_candidate_outcome([], [
+        {'type': 'tool_end', 'tool_name': 'read_selected_reference', 'status': 'succeeded'},
+        *settled,
+    ]) == 'no_registered_candidate'
+    assert reference_candidate_outcome([{**understanding, 'kind': 'candidate'}], settled) == 'no_candidate'
+    assert reference_candidate_outcome([{**understanding, 'kind': 'query'}], settled) is None
+    assert reference_candidate_outcome([{'type': 'assistant_input', 'status': 'consumed'}], settled) is None
+    assert reference_candidate_outcome([], []) is None
+
+
+def test_reference_candidate_outcome_requires_a_definite_original_preview_result_after_dispatch():
+    from app.assistant.task_turn_use_case import reference_candidate_outcome
+
+    understanding = [{'type': 'assistant_input_understanding', 'kind': 'candidate'}]
+    start = {'type': 'tool_start', 'tool_name': 'preview_referenced_text_overlay', 'tool_call_id': 'preview-one'}
+    failed = {**start, 'type': 'tool_end', 'status': 'failed'}
+    settled = {'type': 'agent_settled'}
+    # The preview was sent, but the response could have been lost after saving.
+    # Mere absence of a selected preview is not evidence of zero proposals.
+    assert reference_candidate_outcome(understanding, [start, failed, settled]) is None
+    assert reference_candidate_outcome([], [start, {**failed, 'status': 'unknown'}, settled]) is None
+    assert reference_candidate_outcome([], [start, {**failed, 'status': 'succeeded'}, settled]) is None
+    assert reference_candidate_outcome([], [start, failed, settled], rejected_preview=True) == 'no_candidate'
+    attempted_second = {**failed, 'tool_call_id': 'preview-two'}
+    assert reference_candidate_outcome([], [start, failed, attempted_second, settled], rejected_preview=True) is None
 
 
 def test_reference_preview_does_not_enter_mixed_attachments_and_page_indexes_match_visible_tools():
