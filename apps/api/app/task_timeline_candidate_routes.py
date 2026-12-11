@@ -11,6 +11,7 @@ from starlette.responses import FileResponse, JSONResponse
 from app.creation.clip_preview import CandidateClipPreviewCommand, CandidateClipPreviewTarget, ClipPreviewUnavailable
 from app.creation.editing.timeline_candidate_adoption import CandidateAdoptionTarget, TimelineCandidateAdoptionUseCase
 from app.creation.editing.timeline_candidates import TimelineCandidateUseCase
+from app.device_resource_status import PREPARATION_ENDPOINT
 from app.montage import creation_task_montage_plan_from_payload
 
 
@@ -162,7 +163,15 @@ def build_task_timeline_candidate_router(*, repository_for, access_for, preview_
             payload.expected_timeline_sequence, payload.clip_id, str(payload.request_id),
             payload.with_audio or payload.whole_candidate, payload.whole_candidate)
         with _candidate_errors():
-            result = preview_for().submit(actor, task_id, command, runtime_for())
+            try:
+                result = preview_for().submit(actor, task_id, command, runtime_for())
+            except ClipPreviewUnavailable as exc:
+                if command.with_audio:
+                    raise
+                raise HTTPException(503, {"code": "clip_preview_preparation_required", "message": str(exc),
+                    "prepare_endpoint": PREPARATION_ENDPOINT, "kind": "clip_preview",
+                    "shape": {"task_id": task_id, "candidate_id": command.candidate_id, "version_id": command.version_id,
+                        "sequence": command.sequence, "clip_id": command.clip_id}}) from exc
         return JSONResponse(status_code=202, content=result)
 
     @router.get("/{candidate_id}/versions/{version_id}/previews")

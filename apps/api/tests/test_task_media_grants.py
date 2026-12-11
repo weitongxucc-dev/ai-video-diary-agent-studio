@@ -869,6 +869,14 @@ def test_candidate_clip_preview_uses_separate_granted_outputs_and_rejects_public
                 "-frames:v", "1", "-f", "framemd5", "-"]).splitlines()[-1]
             first_frames.append(frame.split(b",")[-1].strip())
         assert first_frames[0] != first_frames[1]
+        saved_preview = read(compare)
+        saved_video = client.get(saved_preview["video_url"]).content
+        operation_budget = main._device_operation_budget
+        with monkeypatch.context() as retired:
+            retired.setattr(main, "_device_operation_budget",
+                lambda operation: None if operation == "clip_preview" else operation_budget(operation))
+            assert ok(latest(b, b_version))["preview"] == saved_preview
+            assert client.get(saved_preview["video_url"]).content == saved_video
         assert client.get(compare["result_url"].replace(b, a)).status_code == 404
         assert client.get(compare["result_url"].replace(b_version["id"], a_version["id"])).status_code == 404
         plan = repo.plan_records.get_creation_plan("local", "plan")

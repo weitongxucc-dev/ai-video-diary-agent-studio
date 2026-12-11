@@ -124,3 +124,19 @@ def test_dispatched_preparation_failure_cannot_claim_not_submitted(source_case, 
     assert result['ok'] is False and len(calls) == 1
     assert result['failure']['status_code'] == (409 if isinstance(error, DevicePreparationConflict) else 503)
     assert result['failure'].get('submission_effect') != 'not_submitted'
+
+
+def test_clip_preview_preparation_cannot_switch_the_task_bound_by_the_assistant(source_case):
+    case = source_case
+    task, _ = prepared_source(case)
+    calls = []
+    _, invoke = preparation_host(case, task, lambda action, **values:
+        calls.append((action, values)) or {'id': 'original-work', 'state': 'queued'})
+    shape = {'task_id': 'another-task', 'candidate_id': 'candidate', 'version_id': 'v2', 'sequence': 2, 'clip_id': 'shot'}
+    payload = {'request_id': str(uuid4()), 'kind': 'clip_preview', 'shape': shape}
+    result = invoke('prepare_device_resources', {'payload': payload})
+    assert result['ok'] is False and result['failure']['status_code'] == 409
+    assert result['failure']['submission_effect'] == 'not_submitted' and not calls
+    shape['task_id'] = task.id
+    result = invoke('prepare_device_resources', {'payload': payload})
+    assert result['ok'] is True and calls[0][1]['shape'] == shape

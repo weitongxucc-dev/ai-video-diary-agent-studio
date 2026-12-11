@@ -22,6 +22,7 @@ from pathlib import Path
 
 import psutil
 
+from app.clip_preview_resource_contract import CLIP_PREVIEW_PREPARATION_UNIT
 from app.device_scheduler import DeviceScheduler, Grant, ProcessIdentity, RecoveryBlocked
 from app.host_resource_probes import (HostProcessProbe, HostResourceProbe, SceneRuntimeLimits, HostResourceDecision,
     HostResourceRefusal, PCM_ASSEMBLY_MODE, PCM_METADATA_MAX_BYTES, pcm_assembly_fields_valid)
@@ -519,8 +520,11 @@ def run_granted_command(
         timeout_seconds = min(timeout_seconds,pcm[1]['timeout_seconds'])
     # One frozen dependency view per command. The pipe/cancel watchdog checks
     # local versions and task expiry/revocation, never rebuilds the whole film.
+    clip_preparation = (isinstance(grant, Grant) and grant.owner_type == "device_preparation"
+                        and grant.unit_key == CLIP_PREVIEW_PREPARATION_UNIT)
     running_check = (scheduler.capture_running_check(grant)
-        if isinstance(scheduler, DeviceScheduler) and isinstance(grant, Grant) and grant.owner_type == "creation_job"
+        if isinstance(scheduler, DeviceScheduler) and isinstance(grant, Grant)
+        and (grant.owner_type == "creation_job" or clip_preparation)
         else lambda: scheduler.assert_grant(grant))
     if cancel_event is not None and cancel_event.is_set():
         raise GrantedCommandCancelled("Command cancelled before launch")
@@ -533,13 +537,14 @@ def run_granted_command(
     quality_unit = isinstance(grant, Grant) and grant.owner_type == "quality_check"
     native_unit = isinstance(grant,Grant) and grant.owner_type=='creation_job' and grant.unit_key.startswith('native_command:')
     cover_unit = isinstance(grant, Grant) and grant.owner_type == "creation_job" and grant.unit_key.startswith("cover:")
-    if (scene_unit or model_unit or quality_unit or cover_unit or native_unit) and not isinstance(resources, HostResourceProbe):
+    requires_scene_limits = scene_unit or model_unit or quality_unit or cover_unit or native_unit or clip_preparation
+    if requires_scene_limits and not isinstance(resources, HostResourceProbe):
         raise RecoveryBlocked("场景子进程缺少真实资源探针")
     if resource_purpose is not None and not isinstance(resources, HostResourceProbe):
         raise RecoveryBlocked("组合音频用途缺少真实资源探针")
     scene_limits = (resources.scene_runtime_limits(grant, purpose=resource_purpose) if resource_purpose is not None else
                     resources.scene_runtime_limits(grant)) if isinstance(resources, HostResourceProbe) else None
-    if (scene_unit or model_unit or quality_unit or cover_unit or native_unit) and scene_limits is None:
+    if requires_scene_limits and scene_limits is None:
         raise RecoveryBlocked("场景子进程缺少运行中资源预算")
     cpu_policy = scene_limits.cpu_policy if scene_limits is not None else None
     if cpu_policy is None:
@@ -618,7 +623,8 @@ def run_granted_command(
 
         def check_running_unit():
             nonlocal next_permission_sample
-            if isinstance(grant, Grant) and (grant.owner_type == "creation_job" or model_unit or quality_unit) and time.monotonic() >= next_permission_sample:
+            if (isinstance(grant, Grant) and (grant.owner_type == "creation_job" or model_unit or quality_unit or clip_preparation)
+                    and time.monotonic() >= next_permission_sample):
                 running_check()
                 next_permission_sample = time.monotonic() + _PERMISSION_SAMPLE_SECONDS
             if pcm is not None:
