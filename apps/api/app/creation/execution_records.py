@@ -263,15 +263,19 @@ class ExecutionRecordStore:
             referenced = conn.execute("SELECT 1 FROM task_events WHERE workspace_id=? AND event_type='task_media_submitted' AND json_extract(payload_json,'$.arguments.audio.staged_input')=? LIMIT 1", (workspace_id, relative)).fetchone()
         return referenced is not None
 
-    def list_observation_job_starts(self, workspace_id: str, task_id: str, job_kind: str, member_id: str) -> list[dict[str, object]]:
+    def list_observation_job_starts(self, workspace_id: str, task_id: str, job_kind: str, member_id: str, *,
+                                    job_ids: tuple[str, str] | None = None) -> list[dict[str, object]]:
+        scope = "AND j.id IN (?, ?)" if job_ids is not None else ""
         with self._connect() as conn:
-            rows = conn.execute("""SELECT j.id, e.payload_json FROM job_runs j JOIN task_events e
-            ON e.workspace_id=j.workspace_id AND e.id='event_' || j.id || '_start'
+            rows = conn.execute(f"""SELECT j.id, e.payload_json FROM job_runs j JOIN task_events e
+            ON e.workspace_id=j.workspace_id AND e.task_id=j.task_id AND e.job_id=j.id
+            AND e.id='event_' || j.id || '_start'
             WHERE j.workspace_id=? AND j.task_id=? AND j.kind=?
             AND json_extract(e.payload_json,'$.operation')='output_observation'
             AND json_extract(e.payload_json,'$.member_id')=?
+            {scope}
             ORDER BY j.created_at DESC,j.id DESC LIMIT 5""",
-                (workspace_id, task_id, job_kind, member_id)).fetchall()
+                (workspace_id, task_id, job_kind, member_id, *(job_ids or ()))).fetchall()
         return [dict(row) for row in rows]
 
     def final_observation_request_rows(self, workspace_id, task_id, member_id, version_id, sequence):

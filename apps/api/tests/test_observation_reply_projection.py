@@ -129,3 +129,28 @@ def test_terminal_media_finish_rechecks_currentness_before_retaining_analysis(cu
     if current_status!='succeeded':
         assert '已有真实采样' not in reply
     operation.close()
+
+
+def test_read_only_comparison_uses_bound_report_instead_of_unsupported_model_claims():
+    result, _ = session()
+    compare = result['tool_results'][-1]
+    report = '镜头2在3.5秒，预览V3与成片V5。整帧RGB均值差，未核验曝光、饱和度或听感。'
+    compare['result']['details']['comparison'] = {'status': 'compared', 'report': report}
+    result['tool_results'] = [compare]
+    result['answer'] = '我看到了饱和度提升，声音也正常。'
+
+    assert project_business_result(result) == (report, None)
+
+    compare['result']['details']['comparison'] = {'status': 'unavailable', 'report': '缺少同一对象的同刻帧。'}
+    assert project_business_result(result) == ('缺少同一对象的同刻帧。', None)
+
+
+def test_comparison_does_not_replace_accepted_observation_job():
+    result, _ = session()
+    observe, compare = result['tool_results'][1:]
+    compare['result']['details']['comparison'] = {'status': 'compared', 'report': '已核实两侧。'}
+    result['tool_results'] = [observe, compare]
+
+    _, preview = project_business_result(result)
+    assert preview['media_job']['job_id'] == 'observation'
+    assert preview['media_job']['status'] == 'queued'

@@ -924,6 +924,8 @@ class TaskBusiness:
             if 'font_query' in args:
                 from app.font_coverage import FontQuery, read_font_query
                 return read_font_query(task.id, FontQuery.model_validate(args['font_query']))
+            if 'observation_job_ids' in args:
+                return self.observation_facts(task, actor, job_ids=args['observation_job_ids'])
             return self.observation_facts(task,actor)
         if operation=='observe_task_output':
             return self.observe_output(task, actor, args['payload'],
