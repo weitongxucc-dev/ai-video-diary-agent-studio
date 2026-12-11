@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useState } from "react";
+import Link from "next/link";
 import { listAssistantConversations, listCreationTasks } from "@/lib/api";
 import { isLocalAuthMode } from "@/lib/auth/routing";
 import type { AssistantConversation, CreationTask } from "@/lib/types";
@@ -8,6 +9,7 @@ import type { AssistantConversationScope } from "@/lib/types/assistant";
 import { useLocalMemberIdentity } from "@/hooks/useLocalMemberIdentity";
 import { AssistantTurnDiagnostics, publicExecutionText } from "./AssistantTurnExecutionRecord";
 import { originalProductionJobForDiagnostics } from "./creation-task/assistant-result-location";
+import { taskTurnDiagnosticHref } from "./creation-task/task-turn-diagnostic-location";
 import { useWorkspaceBoot } from "./WorkspaceBootContext";
 import { ModelUsageOverview } from "./ModelUsageOverview";
 import "./AssistantConversation.css";
@@ -121,6 +123,8 @@ function TurnSelection({ conversation }: { conversation: AssistantConversation }
         第 {item.sequence} 轮 · {item.user_message.trim().slice(0, 60) || "接续原要求"}
       </option>)}
     </select></label>
+    {turn && conversation.scope_kind === "task" ? <Link prefetch={false}
+      href={taskTurnDiagnosticHref(conversation.scope_id, conversation.id, turn.id)}>打开原作品的第 {turn.sequence} 轮</Link> : null}
     {turn ? <AssistantTurnDiagnostics key={turn.id} turn={turn} conversationId={conversation.id} model={model}
       originalJob={originalProductionJobForDiagnostics(conversation, turn.id)}
       hasPublicTools={turn.events.some(event => event.type === "tool_start" || event.type === "tool_end")}/> : null}

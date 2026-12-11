@@ -372,3 +372,54 @@ def test_stopped_turn_preserves_scoped_attempt_through_late_receipt(tmp_path):
     row, = result['model_attempts']
     assert (row['id'], row['status'], row['http_status'], row['provider_usage']) == (
         receipt['id'], 'interrupted', 200, None)
+
+
+def test_usage_diagnostics_filters_persisted_reasons_without_counting_them_as_model_failures(tmp_path):
+    from app.assistant.model_usage import report_usage
+
+    repo = ConversationRepository(tmp_path / 'diagnosis.sqlite')
+
+    def save(task, status, result, events=(), member='owner'):
+        conversation = repo.create('w', member, 'task', task)
+        draft = repo.save_draft(conversation['id'], 'w', member, 'private request', 0)
+        turn, _ = repo.create_turn_idempotent(
+            conversation['id'], 'w', member, 'private request', conversation['id'], draft['draft_version'])
+        for event in events:
+            repo.append_event(turn['id'], event)
+        if goal := result.get('goal_continuation'):
+            result = {**result, 'goal_continuation': {**goal, 'task_id': task, 'workspace_id': 'w',
+                                                    'conversation_id': conversation['id']}}
+        repo.finish_turn(turn['id'], status, result=result)
+        return turn['id']
+
+    succeeded = {'id': 'e3a3e884-638c-43ec-bb48-582076b64495:1', 'model': 'test-model', 'status': 'succeeded'}
+    goal = {'waiting_reason': 'output_not_checked', 'production_result': {'job_id': 'job-original', 'status': 'succeeded', 'video_ready': True}}
+    unchecked = save('a', 'completed', {'model_attempts': [succeeded], 'goal_continuation': goal})
+    save('b', 'completed', {'goal_continuation': {**goal, 'completed_output_checkpoint': {'status': 'completed'}}})
+    rejected = save('c', 'failed', {'kind': 'failure'}, (
+        {'type': 'tool_end', 'ok': False, 'failure': {'submission_effect': 'rejected', 'reason': 'private error'}},))
+    unknown = save('d', 'failed', {'kind': 'failure', 'message': 'looks like a timeout'})
+    failed_job = save('e', 'completed', {'goal_continuation': {
+        'production_result': {'job_id': 'job-failed-original', 'status': 'failed'}}})
+    save('revoked', 'failed', {}, member='other')
+    save('hidden', 'failed', {})
+    rows = repo.usage_turns('w', 'owner', '2000', '2100', include_without_usage=True)
+    visible = lambda _, task: task != 'hidden'  # noqa: E731
+
+    report = report_usage(rows, visible, 'model', 'test-model', 0, 25, 'output_not_checked')
+    row, = report['details']
+    assert (row['turn_id'], row['status'], row['turn_status'], row['diagnostic_reasons']) == (
+        unchecked, 'succeeded', 'completed', ['output_not_checked'])
+
+    report = report_usage(rows, visible, 'task', None, 0, 25, 'tool_rejected')
+    row, = report['details']
+    group, = report['groups']
+    assert row['turn_id'] == rejected and row['diagnostic_only']
+    assert group['attempts'] == group['historical_turns'] == 0
+    assert 'private' not in str(report)
+
+    report = report_usage(rows, visible, 'task', None, 0, 25, 'failure_unknown')
+    assert [row['turn_id'] for row in report['details']] == [unknown]
+    assert report_usage(rows, visible, 'task', None, 0, 25, 'timeout')['count'] == 0
+    report = report_usage(rows, visible, 'task', None, 0, 25, 'production_failed')
+    assert [row['turn_id'] for row in report['details']] == [failed_job]

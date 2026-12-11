@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import { CreationTaskWorkspace } from "@/components/CreationTaskWorkspace";
+import { TaskTurnDiagnostic } from "@/components/creation-task/TaskTurnDiagnostic";
 import { WorkspaceRoute } from "@/components/workbench/WorkspaceRoute";
 import {
   CreationPlanApiError,
@@ -25,10 +26,9 @@ export default async function TaskPage({ params }: Props) {
     getCreationTaskTopics(taskId).catch(() => null),
   ]);
   return (
-    <WorkspaceRoute label={workspace.task.name}><CreationTaskWorkspace
-      initialTasks={taskList}
-      initialTopics={topics}
-      initialWorkspace={workspace}
-    /></WorkspaceRoute>
+    <WorkspaceRoute label={workspace.task.name}>
+      <CreationTaskWorkspace initialTasks={taskList} initialTopics={topics} initialWorkspace={workspace}/>
+      <TaskTurnDiagnostic taskId={workspace.task.id} workspaceId={workspace.task.workspace_id}/>
+    </WorkspaceRoute>
   );
 }

@@ -11,7 +11,7 @@ import type { CreationTask, JobProgress, TaskJobProgress } from "@/lib/types";
 import styles from "../CreationTaskWorkspace.module.css";
 import { errorDetails } from './request-errors';
 import { formatDuration, jobStatusLabel, jobKindLabel } from './execution-labels';
-import { originalProductionJob, type OriginalProductionJob } from './assistant-result-location';
+import { originalProductionJob, originalProductionJobForDiagnostics, type OriginalProductionJob } from './assistant-result-location';
 import { Button } from '../ui/button';
 import { Activity } from 'lucide-react';
 import { createPortal } from 'react-dom';
@@ -91,7 +91,7 @@ export function NativeOperationsPanel({taskId,adoptedRefs,onPreviewImage,canPrep
         </HomeCardDialog>
     </section>;
 }
-function OriginalJobDetails({ target }: { target: OriginalProductionJob }) {
+export function OriginalJobDetails({ target, diagnostics = false }: { target: OriginalProductionJob; diagnostics?: boolean }) {
     const [retry, setRetry] = useState(0);
     const [receipt, setReceipt] = useState<{
         target: OriginalProductionJob; retry: number;
@@ -107,7 +107,7 @@ function OriginalJobDetails({ target }: { target: OriginalProductionJob }) {
             try {
                 const conversation = await getAssistantConversation(target.conversationId, controller.signal);
                 if (controller.signal.aborted) return;
-                const proof = originalProductionJob(conversation, target.turnId);
+                const proof = (diagnostics ? originalProductionJobForDiagnostics : originalProductionJob)(conversation, target.turnId);
                 if (!proof || proof.jobId !== target.jobId || proof.conversationId !== target.conversationId
                     || proof.taskId !== target.taskId || proof.workspaceId !== target.workspaceId) {
                     publish({ message: "本轮的原作业记录已无法核验。" });
@@ -126,7 +126,7 @@ function OriginalJobDetails({ target }: { target: OriginalProductionJob }) {
         }
         void read();
         return () => controller.abort();
-    }, [target, retry]);
+    }, [target, retry, diagnostics]);
 
     const result = receipt?.target === target && receipt.retry === retry ? receipt.result : null;
     return <section className={styles.runStatusCard} aria-label="本次作业">

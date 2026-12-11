@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Literal
 from uuid import UUID
-from app.assistant.model_usage import report_usage
+from app.assistant.model_usage import DiagnosticReason, report_usage
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import ValidationError
@@ -181,12 +181,12 @@ class ConversationHTTPAdapter:
             rows = visible_rows
         return AssistantConversationListResponse.model_validate({'items': [self.history(row, request) for row in rows]})
 
-    def usage(self, request, start, end, group_by, selected, offset, limit):
+    def usage(self, request, start, end, group_by, selected, offset, limit, failure_reason=None):
         if end < start or (end - start).days >= 93 or end == date.max:
             raise HTTPException(422, '请选择最多 93 天的有效日期范围。')
         workspace = self._workspace_for(request)
         turns = self._conversations_for().usage_turns(workspace, self._member_for(request, workspace),
-            start.isoformat(), (end + timedelta(days=1)).isoformat())
+            start.isoformat(), (end + timedelta(days=1)).isoformat(), include_without_usage=failure_reason is not None)
 
         def visible(kind, identity):
             try:
@@ -196,7 +196,7 @@ class ConversationHTTPAdapter:
                     return False
                 raise
             return True
-        return report_usage(turns, visible, group_by, selected, offset, limit)
+        return report_usage(turns, visible, group_by, selected, offset, limit, failure_reason)
 
     def get_conversation(self, conversation_id: str, request: Request):
         _workspace_id, _member_id, row = self._owned_conversation(request, conversation_id)
@@ -478,8 +478,9 @@ def build_conversation_router(adapter_for):
     @router.get('/api/assistant/usage')
     def get_assistant_usage(request: Request, start: date, end: date,
             group_by: Literal['day', 'provider', 'model', 'connection', 'conversation', 'task'] = 'day',
-            selected: str | None = None, offset: int = Query(0, ge=0), limit: int = Query(25, ge=1, le=100)):
-        return adapter_for().usage(request, start, end, group_by, selected, offset, limit)
+            selected: str | None = None, offset: int = Query(0, ge=0), limit: int = Query(25, ge=1, le=100),
+            failure_reason: DiagnosticReason | None = None):
+        return adapter_for().usage(request, start, end, group_by, selected, offset, limit, failure_reason)
 
     @router.get('/api/assistant/conversations/{conversation_id}', response_model=AssistantConversationResponse)
     def get_assistant_conversation(conversation_id: str, request: Request):
