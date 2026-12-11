@@ -138,8 +138,8 @@ export function OriginalJobDetails({ target, diagnostics = false }: { target: Or
           {result.job.failure_reason ? <p>失败原因：{creationTaskFailureReason(result.job.failure_reason, result.job.kind)}</p> : null}
           {result.job.repair_action ? <p>下一步：{creationTaskRepairAction(result.job.repair_action)}</p> : null}
           {result.job.status === "succeeded" && result.proof.outputNotChecked ? <p>本次已登记成片，尚未完成输出检查。</p> : null}
-          <details><summary>作业与版本标识</summary><p>原作业：{result.job.id}</p>
-            {result.proof.versionId ? <p>原交付版本：{result.proof.versionId}</p> : null}
+          <details><summary>作业与版本标识</summary><p style={{overflowWrap:"anywhere"}}>原作业：{result.job.id}</p>
+            {result.proof.versionId ? <p style={{overflowWrap:"anywhere"}}>原交付版本：{result.proof.versionId}</p> : null}
           </details>
         </>}
       <Button variant="ghost" type="button" disabled={!result} onClick={() => setRetry(value => value + 1)}>重读作业记录</Button>

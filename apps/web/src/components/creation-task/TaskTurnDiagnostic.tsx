@@ -52,7 +52,7 @@ function SavedTurn({ conversationId, turnId, taskId, workspaceId }: Target & Wor
   const originalJob = originalProductionJobForDiagnostics(conversation, turnId);
   return <>
     <h3>{conversation.title} · 第 {turn.sequence} 轮</h3>
-    {turn.user_message && <p>{turn.user_message}</p>}
+    {turn.user_message.trim() !== conversation.title.trim() && turn.user_message && <p>{turn.user_message}</p>}
     {originalJob ? <OriginalJobDetails target={originalJob} diagnostics/>
       : <p>本轮没有可核验的原制作作业记录。</p>}
     <AssistantTurnDiagnostics turn={turn} conversationId={conversationId} originalJob={originalJob}
