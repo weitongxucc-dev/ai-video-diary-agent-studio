@@ -170,6 +170,7 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
     media_job = None
     submitted_media_jobs = set()
     observation_readbacks = {}
+    comparison_report = None
     action_result = None
     action_failed = False
     action_failure = {}
@@ -246,6 +247,11 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
         if (event.get('type') == 'tool_execution_end' and event.get('toolName') == 'read_task_observations'
                 and details.get('font_query') not in ('installed', 'coverage')):
             page = {} if event.get('isError') else (event.get('result') or {}).get('details') or {}
+            comparison = page.get('comparison') or {}
+            if event.get('isError'):
+                comparison_report = None
+            elif comparison.get('status') in {'compared', 'unavailable'} and isinstance(comparison.get('report'), str):
+                comparison_report = comparison['report']
             observation_readbacks = {}  # A newer stale/currentness read supersedes older evidence.
             for item in page.get('observations', []):
                 observed = item.get('result') or {}
@@ -649,6 +655,9 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
         answer = f"{tag_answer}\n{answer}" if preview is not None else tag_answer
     if (orchestration_failed or unresolved_syntax_error) and preview is not None:
         answer = "后续工具编排未完成；已经返回的真实预览保留，尚未应用修改。\n" + answer
+    if (kind == "edit_preview" and comparison_report and preview is None
+            and not orchestration_failed and not unresolved_syntax_error):
+        answer = comparison_report
     return answer, preview
 
 

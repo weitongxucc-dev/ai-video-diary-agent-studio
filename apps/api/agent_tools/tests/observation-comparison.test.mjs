@@ -1,0 +1,88 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {registerObservationTools} from '../diary/observation-tools.ts';
+
+const object = 'clip:selected';
+const selection = {
+  before_job_id: 'original-before',
+  after_job_id: 'original-after',
+  object_ref: object,
+  timeline_timestamp_seconds: 3.5,
+};
+
+function observations() {
+  const item = (id, version, sequence, pixel_mean_rgb, output_role, stale) => ({
+    job_id: id, status: 'succeeded', timeline_version_id: version, stale,
+    result: {
+      observation_id: id, task_id: 'task', timeline_version_id: version,
+      timeline_sequence: sequence, measurement_scope: 'actual_output_bounded_frames', output_role,
+      output: {artifact_id: `artifact-${id}`, producer_job_id: `producer-${id}`, sha256: (stale ? 'a' : 'b').repeat(64)},
+      samples: [
+        {object_refs: ['clip:other'], frame_timestamp_seconds: 1, width: 1280, height: 720,
+          sha256: 'c'.repeat(64), pixel_mean_rgb: [255, 255, 255]},
+        {object_refs: [object], timestamp_seconds: 3.49, frame_timestamp_seconds: stale ? 1 : 3.5,
+          ...(stale ? {timeline_timestamp_seconds: 3.5} : {}),
+          sha256: (stale ? 'd' : 'e').repeat(64), width: 1280, height: 720, pixel_mean_rgb},
+      ],
+    },
+  });
+  return {task_id: 'task', timeline_version_id: 'final-version', observations: [
+    item('original-before', 'base-version', 1, [100, 90, 50], 'composed_preview', true),
+    item('original-after', 'final-version', 2, [121, 88, 50], 'composed_output', false),
+  ]};
+}
+
+function tool(page) {
+  const calls = [];
+  const tools = new Map();
+  registerObservationTools({registerTool: item => tools.set(item.name, item)}, {
+    taskId: 'task',
+    request: async (...args) => { calls.push(args); return page; },
+  });
+  return {calls, read: tools.get('read_task_observations').execute};
+}
+
+test('reports aligned original observations with identities and an explicitly directed measurement', async () => {
+  const page = observations();
+  const {read, calls} = tool(page);
+  const reply = await read('read-comparison', {comparison: selection});
+  assert.deepEqual(calls, [['/api/creation-tasks/task/observations']]);
+  const report = JSON.parse(reply.content[0].text);
+  assert.deepEqual(reply.details.observations, page.observations);
+  assert.equal(report.status, 'compared');
+  assert.equal(report.object_ref, object);
+  assert.equal(report.timeline_timestamp_seconds, 3.5);
+  assert.deepEqual([report.before.timeline_version_id, report.after.timeline_version_id], ['base-version', 'final-version']);
+  assert.deepEqual([report.before.output_sha256, report.after.output_sha256], ['a'.repeat(64), 'b'.repeat(64)]);
+  assert.equal(report.before.output_frame_timestamp_seconds, 1);
+  assert.equal(report.after.output_frame_timestamp_seconds, 3.5);
+  assert.deepEqual([report.before.output_role, report.after.output_role], ['composed_preview', 'composed_output']);
+  assert.deepEqual(report.measurement, {
+    kind: 'whole_frame_rgb_channel_means', relationship: 'after_minus_before', delta_rgb: [21, -2, 0],
+  });
+  assert.deepEqual(report.limits.not_checked, ['ocr', 'visual_semantics', 'speech_and_listening']);
+});
+
+test('cannot substitute current stale, unrelated, unfinished, or nonaligned receipts', async () => {
+  for (const invalidate of [
+    after => { after.stale = true; },
+    after => { after.status = 'queued'; },
+    after => { after.result.task_id = 'another-task'; },
+    after => { after.result.observation_id = 'another-job'; },
+    after => { after.result.output.sha256 = 'wrong'; },
+    after => { after.result.samples[1].object_refs = ['clip:other']; },
+    after => { after.result.samples[1].frame_timestamp_seconds = 3.533333; },
+    after => { after.result.samples[1].frame_timestamp_seconds = null; },
+    after => { after.result.samples[1].width = 640; },
+  ]) {
+    const page = observations();
+    invalidate(page.observations[1]);
+    const {read} = tool(page);
+    const report = JSON.parse((await read('read-comparison', {comparison: selection})).content[0].text);
+    assert.equal(report.status, 'unavailable');
+    assert.equal(report.measurement, undefined);
+  }
+  const {read, calls} = tool(observations());
+  await assert.rejects(read('mixed-query', {comparison: selection, font_query: 'installed'}));
+  assert.equal(calls.length, 0);
+});
