@@ -22,6 +22,7 @@ export async function registerControlledCodemode(agent: any) {
         const prepared = tool.prepareLoadout(loadout);
         // Keep small, already authorized tools visible without removing them
         // from orchestration. The larger editing schemas still use discovery.
+        if (!prepared.hiddenDeclarations) return prepared;
         prepared.hiddenDeclarations = prepared.hiddenDeclarations.filter(
           (name: string) => !directlyVisibleTools.has(name));
         return prepared;

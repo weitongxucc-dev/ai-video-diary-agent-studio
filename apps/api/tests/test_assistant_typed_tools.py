@@ -148,7 +148,7 @@ globalThis.fetch=async(url,init)=>{
 };
 process.env.AI_VIDEO_DIARY_AGENT_EDIT_CAPABILITIES=JSON.stringify(input.capabilities);
 const {createDiaryExtension,typedRequestId}=await import(process.argv[2]);
-const api={registerTool:tool=>tools.set(tool.name,tool), getAllTools:()=>[...tools.values()],
+const api={on:()=>{},registerTool:tool=>tools.set(tool.name,tool), getAllTools:()=>[...tools.values()],
  getSettings:()=>({}),appendEntry:()=>{}};
 const binding=createDiaryExtension(process.env);await binding.extension(api);
 for (const step of input.steps||[]) {
@@ -611,10 +611,12 @@ def test_unsettled_observation_query_preserves_its_task_locator(tmp_path, foreig
 
 
 def installed_pi():
-    modules = sorted((Path.home() / ".nvm/versions/node").glob("*/lib/node_modules/@earendil-works/pi-coding-agent/dist/index.js"))
-    if not modules:
+    from app.assistant.runtime_checks import _pi_executable, sdk_module
+    pi = _pi_executable()
+    module = sdk_module(pi) if pi else None
+    if not module:
         pytest.skip("Installed Pi required for the real QuickJS fixture")
-    return modules[-1]
+    return module
 
 
 def test_real_quickjs_has_no_models_files_or_network_and_keeps_structured_preview(tmp_path):
@@ -642,7 +644,8 @@ def test_nested_preview_survives_later_script_failure_in_host_and_projector(tmp_
     nested = json.loads(lines[0])
     assert nested["toolName"] == "preview_typed_edit"
     projected = host._PiStreamProjector().project(lines[0])
-    assert projected["type"] == "tool_end" and projected["ok"]
+    assert not nested["isError"]
+    assert projected["type"] == "confirmation_wait"
     final = {"type": "message_end", "message": {"role": "assistant", "stopReason": "stop", "content": [{"type": "text", "text": "脚本后续失败"}]}}
     answer, receipt = project_event_fixture(json.dumps(parent) + "\n" + json.dumps(final) + '\n{"type":"agent_settled"}', "edit_preview")
     assert {key: receipt[key] for key in preview()} == preview() and "尚未应用" in answer

@@ -6,7 +6,7 @@ import {configureContextCompaction} from './context-policy.mjs';
 import {loadSkillManifests} from './skills/manifest.mjs';
 import {readPackagedCreationSkill} from './skills/read-packaged-skill.mjs';
 
-export const PI_VERSION = "1.5.2";
+export const PI_VERSION = "1.9.1";
 const resources = dirname(fileURLToPath(import.meta.url));
 
 /** One SDK session owns the model loop, history, compaction and input queues.

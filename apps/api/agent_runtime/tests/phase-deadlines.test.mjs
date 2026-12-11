@@ -1,10 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {mkdtemp, writeFile, readFile, mkdir, rm} from "node:fs/promises";
-import {realpathSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {dirname, join} from "node:path";
-import {execFileSync, spawn} from "node:child_process";
+import {spawn} from "node:child_process";
 import {once} from "node:events";
 import {createServer} from "node:http";
 import {pathToFileURL, fileURLToPath} from "node:url";
@@ -15,8 +14,7 @@ import {createBusinessRequest, BusinessResultUnknown, needsEditDirection} from "
 import {registerPreviewJobReader} from "../../agent_tools/diary/preview-job-reader.ts";
 import {registerExecutionTools} from "../../agent_tools/diary/execution-tools.ts";
 
-const modulePath = join(dirname(dirname(realpathSync(execFileSync("which", ["pi"], {encoding:"utf8"}).trim()))), "index.js");
-const streamModule = pathToFileURL(join(dirname(dirname(modulePath)), "node_modules/@earendil-works/pi-ai/dist/utils/event-stream.js")).href;
+import {modulePath, streamModule} from "../../tests/installed-pi-sdk.mjs";
 const {AssistantMessageEventStream} = await import(streamModule);
 const hostPath = fileURLToPath(new URL("../host.mjs", import.meta.url));
 const transportUrl = new URL("../../agent_tools/diary/transport.ts", import.meta.url).href;
@@ -42,49 +40,54 @@ async function fixture() {
     sessionDir:join(cwd,"sessions"), systemPrompt:"合成事件验证，不访问供应商。"};
 }
 
-test('Pi exposes the task production and output receipt tools without forcing an action', async t => {
-  const options = await fixture();
-  const executionTools = ['start_creation_execution', 'read_creation_execution', 'observe_task_output',
-    'read_task_observation_request'];
-  const tools = ['codemode', 'preview_typed_edit', 'apply_typed_edit', ...executionTools];
-  const env = {
-    AI_VIDEO_DIARY_AGENT_TASK_ID:'task-proof',
-    AI_VIDEO_DIARY_AGENT_STAGE:'review',
-    AI_VIDEO_DIARY_AGENT_PI_MODULE:modulePath,
-    AI_VIDEO_DIARY_AGENT_BUSINESS_TOOLS:tools.join(','),
-  };
-  const values = Object.fromEntries(Object.keys(env).map(key=>[key,process.env[key]]));
-  Object.assign(process.env,env);
-  t.after(async ()=>{
-    for (const [key,value] of Object.entries(values)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-    await rm(options.cwd,{recursive:true,force:true});
-  });
-  let declarations;
-  const current = await openCreationSession({...options, modelProvider:'lmstudio', tools,
-    extensionPath:fileURLToPath(new URL('../../agent_tools/diary_tools.ts',import.meta.url)),
-    businessCall:async action=>{throw new Error('read-only question unexpectedly used '+action);},
-    instrumentRuntime(runtime) {
-      const stream = runtime.streamSimple.bind(runtime);
-      runtime.streamSimple = (model,context,opts)=>stream(model,context,{...opts,fetch:async (input,init)=>{
-        const body=await new Request(input,init).json();
-        declarations=body.tools.map(tool=>tool.function.name);
-        assert.ok(!body.tool_choice || body.tool_choice === 'auto');
-        const chunk={id:'fixture-reply',model:'synthetic',choices:[{index:0,delta:{role:'assistant',content:'可在作品台查看导出方式。'},finish_reason:'stop'}]};
-        return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,
-          {headers:{'content-type':'text/event-stream'}});
+for (const provider of ['lmstudio', 'openai']) {
+  test(`Pi exposes production and output receipt tools without forcing an action (${provider})`, async t => {
+    const options = await fixture();
+    const executionTools = ['start_creation_execution', 'read_creation_execution', 'observe_task_output',
+      'read_task_observation_request'];
+    const tools = ['codemode', 'preview_typed_edit', 'apply_typed_edit', 'sample_tool', ...executionTools];
+    const env = {
+      AI_VIDEO_DIARY_AGENT_TASK_ID:'task-proof',
+      AI_VIDEO_DIARY_AGENT_STAGE:'review',
+      AI_VIDEO_DIARY_AGENT_PI_MODULE:modulePath,
+      AI_VIDEO_DIARY_AGENT_BUSINESS_TOOLS:tools.join(','),
+    };
+    const values = Object.fromEntries(Object.keys(env).map(key=>[key,process.env[key]]));
+    Object.assign(process.env,env);
+    t.after(async ()=>{
+      for (const [key,value] of Object.entries(values)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      await rm(options.cwd,{recursive:true,force:true});
+    });
+    let declarations;
+    const current = await openCreationSession({...options, modelProvider:provider, tools,
+      customTools:[{name:'sample_tool', label:'Sample', description:'Sample direct tool',
+        parameters:{type:'object',properties:{}}, execute:async()=>{ throw new Error('unexpected tool call'); }}],
+      extensionPath:fileURLToPath(new URL('../../agent_tools/diary_tools.ts',import.meta.url)),
+      businessCall:async action=>{throw new Error('read-only question unexpectedly used '+action);},
+      instrumentRuntime(runtime) {
+        const stream = runtime.streamSimple.bind(runtime);
+        runtime.streamSimple = (model,context,opts)=>stream(model,context,{...opts,fetch:async (input,init)=>{
+          const body=await new Request(input,init).json();
+          declarations=body.tools.map(tool=>tool.function.name);
+          assert.ok(!body.tool_choice || body.tool_choice === 'auto');
+          const chunk={id:'fixture-reply',model:'synthetic',choices:[{index:0,delta:{role:'assistant',content:'可在作品台查看导出方式。'},finish_reason:'stop'}]};
+          return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,
+            {headers:{'content-type':'text/event-stream'}});
+        }});
       }});
-    }});
-  try {
-    await current.session.prompt('只是问在哪里导出，暂不生成。',{source:'rpc'});
-    assert.equal(current.session.messages.at(-1).content[0].text,'可在作品台查看导出方式。');
-    assert.ok(declarations.includes('codemode'));
-    for (const tool of executionTools) assert.ok(declarations.includes(tool),JSON.stringify(declarations));
-    assert.ok(!declarations.includes('preview_typed_edit'));
-  } finally { current.session.dispose(); }
-});
+    try {
+      await current.session.prompt('只是问在哪里导出，暂不生成。',{source:'rpc'});
+      assert.equal(current.session.messages.at(-1).content[0].text,'可在作品台查看导出方式。');
+      assert.ok(declarations.includes('codemode'));
+      for (const tool of executionTools) assert.ok(declarations.includes(tool),JSON.stringify(declarations));
+      assert.ok(!declarations.includes('preview_typed_edit'));
+      assert.equal(declarations.includes('sample_tool'), provider !== 'lmstudio', JSON.stringify(declarations));
+    } finally { current.session.dispose(); }
+  });
+}
 
 test('selected model metadata preserves the OpenAI endpoint and output cap',async()=>{
   const options=await fixture();let current;
@@ -341,7 +344,7 @@ test("parallel and nested scopes retain the actual outer SDK call; HTTP budget s
   } finally {captured.restore();AbortSignal.timeout=timeout;}
 });
 
-test('Pi 1.5 validates plain JSON Schema before invoking a product tool', async () => {
+test('Pi validates plain JSON Schema before invoking a product tool', async () => {
   const options = await fixture();
   const executed = [], completed = [];
   let current;
@@ -374,7 +377,7 @@ test('Pi 1.5 validates plain JSON Schema before invoking a product tool', async 
   } finally {current?.session.dispose();await rm(options.cwd,{recursive:true,force:true});}
 });
 
-test("actual Pi 1.5 emits model/tool turn boundaries and compaction_start/end", async () => {
+test("actual Pi emits model/tool turn boundaries and compaction_start/end", async () => {
   const options = await fixture();
   const captured = captureRequests();
   let current;
@@ -446,7 +449,7 @@ test("stdin abort reaches actual SDK signal and retains an unknown write receipt
     // tool execution, cancellation signal and host protocol are the real SDK.
     const wrapper = join(options.cwd,"sdk/dist");
     await mkdir(wrapper,{recursive:true});
-    await writeFile(join(options.cwd,"sdk/package.json"),JSON.stringify({type:"module",version:"1.5.2"}));
+    await writeFile(join(options.cwd,"sdk/package.json"),JSON.stringify({type:"module",version:"1.9.1"}));
     await writeFile(join(wrapper,"index.js"),`
       export * from ${JSON.stringify(pathToFileURL(modulePath).href)};
       import {createAgentSession as open} from ${JSON.stringify(pathToFileURL(modulePath).href)};

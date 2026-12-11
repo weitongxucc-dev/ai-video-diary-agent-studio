@@ -1,19 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {mkdtemp, mkdir, rm, writeFile} from "node:fs/promises";
-import {realpathSync} from "node:fs";
 import {tmpdir} from "node:os";
-import {dirname, join} from "node:path";
-import {execFileSync, spawn} from "node:child_process";
+import {join} from "node:path";
+import {spawn} from "node:child_process";
 import {once} from "node:events";
 import {pathToFileURL, fileURLToPath} from "node:url";
 import {homeEvidenceContinuationDecision} from "../home-evidence-continuation.mjs";
 import {outputReviewContinuationMessage} from "../output-review-continuation.mjs";
 
-const piExecutable = execFileSync("which", ["pi"], {encoding: "utf8"}).trim();
-const modulePath = join(dirname(dirname(realpathSync(piExecutable))), "index.js");
-const streamModule = pathToFileURL(join(dirname(dirname(modulePath)),
-  "node_modules/@earendil-works/pi-ai/dist/utils/event-stream.js")).href;
+import {modulePath, streamModule} from "../../tests/installed-pi-sdk.mjs";
 const hostPath = fileURLToPath(new URL("../host.mjs", import.meta.url));
 const frozenOutput = {
   task_id:"task", timeline_version_id:"delivery", timeline_sequence:2,
@@ -29,7 +25,7 @@ async function runHost({message, initialCreate = false, referenceIntent = null, 
   const sdkRoot = join(root, "sdk");
   const dist = join(sdkRoot, "dist");
   await mkdir(dist, {recursive: true});
-  await writeFile(join(sdkRoot, "package.json"), JSON.stringify({type: "module", version: "1.5.2"}));
+  await writeFile(join(sdkRoot, "package.json"), JSON.stringify({type: "module", version: "1.9.1"}));
   await writeFile(join(root, "models.json"), JSON.stringify({
     providers: {"ai-video-diary": {
       baseUrl: "http://127.0.0.1:9", api: "openai-completions", apiKey: "synthetic",
