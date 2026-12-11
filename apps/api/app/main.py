@@ -5959,6 +5959,8 @@ app.include_router(build_creation_execution_router(
     current_runtime=lambda: device_runtime,
     list_job_progress_runs=lambda workspace_id, task_id: production_repo.job_records.list_task_job_progress_runs(
         workspace_id, task_id, TASK_MEDIA_KIND),
+    read_job_media_events=lambda workspace_id, task_id, job_id, member_id:
+        production_repo.execution_records.read_job_media_events(workspace_id, task_id, job_id, member_id),
     assistant_source=lambda task_id, request, turn_id, action, digest: _assistant_execution_source(
         task_id, request, turn_id, action, digest),
     bind_assistant_result=lambda task_id, request, turn_id, result, *, source: _bind_assistant_execution_result(

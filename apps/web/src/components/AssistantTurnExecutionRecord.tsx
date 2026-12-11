@@ -3,8 +3,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Activity, AudioLines, ChevronRight, CircleAlert, Clapperboard, FileText, Images, Layers2, LoaderCircle, SquareTerminal } from "lucide-react";
 import { getAssistantTurnTrace } from "@/lib/api";
+import { getTaskJobTiming, type TaskJobTiming } from "@/lib/api/creation-tasks";
 import type { AssistantConversationTurn, AssistantToolFailure } from "@/lib/types";
 import type { AssistantTraceEvent, AssistantTurnTrace } from "@/lib/types/assistant";
+import type { OriginalProductionJob } from "./creation-task/assistant-result-location";
 import { Button } from "./ui/button";
 
 type TurnTool = {
@@ -421,7 +423,54 @@ function elapsedToolTime(tool: ToolTiming, started: number, ended: number) {
   return elapsed(tool.end.duration_ms);
 }
 
-function TurnTiming({ trace, hasPublicTools }: { trace: AssistantTurnTrace; hasPublicTools: boolean }) {
+const mediaPhaseLabels: Record<string, string> = {
+  segment_video: "片段画面", segment_revision: "片段声音", audio_assembly: "音频组装", audio_delivery: "音频交付",
+  picture_packet_copy: "画面封装", picture_fragment: "画面渲染", subtitle_sidecar: "字幕生成",
+};
+
+function JobTiming({ job }: { job: OriginalProductionJob }) {
+  const { workspaceId, taskId, jobId } = job;
+  const [result, setResult] = useState<TaskJobTiming | "error" | null>(null);
+  const [retry, setRetry] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void getTaskJobTiming(taskId, jobId, controller.signal).then(value => {
+      if (controller.signal.aborted) return;
+      if (value.workspace_id !== workspaceId || value.task_id !== taskId || value.job_id !== jobId) {
+        setResult("error");
+        return;
+      }
+      setResult(value);
+    }).catch(() => {
+      if (!controller.signal.aborted) setResult("error");
+    });
+    return () => controller.abort();
+  }, [workspaceId, taskId, jobId, retry]);
+
+  if (result === null) return <p role="status">正在读取原作业阶段耗时…</p>;
+  const record = result === "error" ? null : result;
+  return <>
+    <p>设备排队耗时：{elapsed(record?.device_queue_ms) ?? "未知"}。{record && record.device_queue_ms == null
+      ? "缺少同次排队和获许可的时间记录。" : null}</p>
+    {record?.media_units.length ? <>
+      <p>媒体执行耗时按各次执行的开始与结算记录显示。</p>
+      <ol className="assistant-trace-events" aria-label="媒体执行耗时">
+        {record.media_units.map((unit, index) => <li key={index}>
+          <span>{mediaPhaseLabels[unit.phase] ?? "媒体单元"} · 执行记录 {index + 1}</span>
+          <small>开始 <TimingPoint milliseconds={Date.parse(unit.started_at ?? "")}/> · 结算 <TimingPoint milliseconds={Date.parse(unit.settled_at ?? "")}/></small>
+          <small>执行耗时 {elapsed(unit.duration_ms) ?? "未知"}</small>
+        </li>)}
+      </ol>
+    </> : <p>媒体执行耗时：未知。{record ? "缺少可核对的媒体执行记录。" : null}</p>}
+    {result === "error" ? <div role="alert">暂时无法读取这次作业的阶段记录。<Button variant="ghost" type="button"
+      onClick={() => { setResult(null); setRetry(value => value + 1); }}>重读阶段记录</Button></div> : null}
+  </>;
+}
+
+function TurnTiming({ trace, hasPublicTools, originalJob }: {
+  trace: AssistantTurnTrace; hasPublicTools: boolean; originalJob: OriginalProductionJob | null;
+}) {
   const attempts = trace.model_attempts ?? [];
   const tools = toolTimings(trace.events);
   const hasJob = trace.associations?.some(item => item.kind === "job");
@@ -460,7 +509,8 @@ function TurnTiming({ trace, hasPublicTools }: { trace: AssistantTurnTrace; hasP
         </li>;
       })}
     </ol> : <p>工具执行耗时：未知（没有工具计时记录）。</p>}
-    {hasJob ? <p>设备排队耗时：未知。媒体执行耗时：未知。缺少同一作业各阶段的起止时间。</p> : null}
+    {originalJob ? <JobTiming key={JSON.stringify([originalJob.workspaceId, originalJob.taskId, originalJob.jobId])} job={originalJob}/>
+      : hasJob ? <p>设备排队耗时：未知。媒体执行耗时：未知。缺少可核对的原作业阶段记录。</p> : null}
   </section>;
 }
 
@@ -497,8 +547,9 @@ function TurnUsage({ trace, model }: { trace: AssistantTurnTrace; model: string 
   </dl>;
 }
 
-export function AssistantTurnDiagnostics({ turn, hasPublicTools, model, conversationId }: {
+export function AssistantTurnDiagnostics({ turn, hasPublicTools, model, conversationId, originalJob }: {
   turn: AssistantConversationTurn; hasPublicTools: boolean; model: string | null; conversationId: string;
+  originalJob: OriginalProductionJob | null;
 }) {
   const [trace, setTrace] = useState<AssistantTurnTrace | null>(null);
   const [error, setError] = useState(false);
@@ -536,7 +587,7 @@ export function AssistantTurnDiagnostics({ turn, hasPublicTools, model, conversa
         : error ? <div role="alert"><p>执行记录暂时无法读取。</p><Button variant="ghost" type="button" onClick={() => setRetry(value => value + 1)}>重试读取记录</Button></div>
           : trace ? <>
             <TurnUsage trace={trace} model={model}/>
-            <TurnTiming trace={trace} hasPublicTools={hasPublicTools}/>
+            <TurnTiming trace={trace} hasPublicTools={hasPublicTools} originalJob={originalJob}/>
             {trace.failure_class ? <p>运行记录包含{failureLabels[trace.failure_class] ?? "一次失败"}。</p> : null}
             {trace.retry_count ? <p>内部重试 {trace.retry_count} 次</p> : null}
             {events.length ? <ol className="assistant-trace-events" aria-label="技术事件">

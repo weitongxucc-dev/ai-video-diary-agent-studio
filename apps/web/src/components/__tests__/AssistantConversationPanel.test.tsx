@@ -19,6 +19,7 @@ const api = vi.hoisted(() => ({
   withdrawAssistantInput: vi.fn(),
   getAssistantCapabilities: vi.fn(),
   getAssistantTurnTrace: vi.fn(),
+  getTaskJobTiming: vi.fn(),
   getCurrentAssistantConversation: vi.fn(),
   listAssistantConversations: vi.fn(),
   listCreationTasks: vi.fn(),
@@ -62,11 +63,15 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-vi.mock("@/lib/api/creation-tasks", async original => ({ ...await original<typeof import("@/lib/api/creation-tasks")>(), getCreationTaskScriptWindowRequest: api.readWindow }));
+vi.mock("@/lib/api/creation-tasks", async original => ({
+  ...await original<typeof import("@/lib/api/creation-tasks")>(),
+  getCreationTaskScriptWindowRequest: api.readWindow, getTaskJobTiming: api.getTaskJobTiming,
+}));
 
 beforeEach(() => {
   localStorage.clear();
   api.readWindow.mockReset();
+  api.getTaskJobTiming.mockReset();
   api.referenceSaved.clear();
   api.getAssistantConversationReference.mockImplementation(async (id:string) => api.referenceSaved.get(id) ?? {selected_reference:null,reference_version:0,status:"ready",reason:null});
   api.saveAssistantConversationReference.mockImplementation(async (id:string,reference:import("@/lib/types").AssistantSavedReference|null,version:number) => {
@@ -173,12 +178,22 @@ function openExecutionRecord(summary = screen.getByText("用量与诊断")) {
 }
 
 async function selectSettingsRecord(saved: AssistantConversation) {
+  if (saved.scope_kind === "task") {
+    api.listAssistantConversations.mockResolvedValueOnce({ items: [] });
+    api.listCreationTasks.mockResolvedValueOnce({ items: [
+      { id: saved.scope_id, name: "原作品", workspace_id: saved.workspace_id, updated_at: saved.updated_at },
+    ] });
+  }
   api.listAssistantConversations.mockResolvedValueOnce({items:[saved]});
   const view = render(<AssistantUsageSettings/>);
   const entry = screen.getByText("对话用量与诊断");
   expect(entry.closest("details")).not.toHaveAttribute("open");
   expect(api.getAssistantTurnTrace).not.toHaveBeenCalled();
   fireEvent.click(entry);
+  if (saved.scope_kind === "task") {
+    fireEvent.change(await screen.findByRole("combobox", { name: "对话范围" }), { target: { value: "task" } });
+    fireEvent.change(await screen.findByRole("combobox", { name: "作品" }), { target: { value: saved.scope_id } });
+  }
   fireEvent.change(await screen.findByRole("combobox",{name:"对话"}), {target:{value:saved.id}});
   expect(api.getAssistantTurnTrace).not.toHaveBeenCalled();
   fireEvent.change(screen.getByRole("combobox",{name:"轮次"}), {target:{value:saved.turns[0].id}});
@@ -477,6 +492,41 @@ it("separates first model text from overlapping tool durations and leaves missin
   expect(tools[5]).not.toHaveTextContent("fixture-command");
   expect(timing.getByText(/设备排队耗时：未知。媒体执行耗时：未知/)).toBeVisible();
   expect(api.getAssistantTurnTrace).toHaveBeenCalledExactlyOnceWith(saved.turns[0].id);
+  expect(api.getTaskJobTiming).not.toHaveBeenCalled();
+});
+
+it("reads the original job's media timing, rejects a neighboring response, and leaves unsupported phases unknown", async () => {
+  const saved = conversation("task");
+  const job = { id: "original-job", kind: "creation_task_execution", status: "succeeded" };
+  saved.turns[0].result = { kind: "task_turn", goal_business_actions: [{ kind: "execution_status", id: job.id }],
+    response: { execution_status: { task_id: saved.scope_id, job } } };
+  api.getAssistantTurnTrace.mockResolvedValueOnce({
+    turn_id: saved.turns[0].id, conversation_id: saved.id, usage_status: "unknown", events: [],
+    associations: [{ kind: "job", ref: "opaque-neighbor" }],
+  });
+  const started = "2026-12-11T12:00:00.000Z";
+  const settled = "2026-12-11T12:00:00.375Z";
+  const response = { workspace_id: saved.workspace_id, task_id: saved.scope_id, job_id: job.id, device_queue_ms: null,
+    media_units: [
+      { phase: "segment_video", started_at: started, settled_at: settled, duration_ms: 375 },
+      { phase: "audio_delivery", started_at: settled, settled_at: null, duration_ms: null },
+    ] };
+  api.getTaskJobTiming.mockResolvedValueOnce({ ...response, job_id: "newer-job" }).mockResolvedValueOnce(response);
+
+  const { record } = await selectSettingsRecord(saved);
+  expect(await within(record).findByRole("alert")).toHaveTextContent("暂时无法读取这次作业的阶段记录");
+  expect(within(record).queryByText("执行耗时 375 毫秒")).not.toBeInTheDocument();
+  fireEvent.click(within(record).getByRole("button", { name: "重读阶段记录" }));
+  const units = within(await within(record).findByRole("list", { name: "媒体执行耗时" })).getAllByRole("listitem");
+  expect(units[0]).toHaveTextContent("片段画面");
+  expect(units[0]).toHaveTextContent("执行耗时 375 毫秒");
+  expect(Array.from(units[0].querySelectorAll("time"), time => time.dateTime)).toEqual([started, settled]);
+  expect(units[1]).toHaveTextContent("结算 未知");
+  expect(units[1]).toHaveTextContent("执行耗时 未知");
+  expect(within(record).getByText(/设备排队耗时：未知/)).toBeVisible();
+  expect(api.getTaskJobTiming.mock.calls.map(([taskId, jobId]) => [taskId, jobId])).toEqual([
+    [saved.scope_id, job.id], [saved.scope_id, job.id],
+  ]);
 });
 
 function projectedTaskConversation(status: "queued" | "unknown" | "proposed" | "confirmed" | "rejected"): AssistantConversation {
