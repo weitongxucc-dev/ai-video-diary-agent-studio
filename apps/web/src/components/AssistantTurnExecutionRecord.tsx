@@ -373,8 +373,8 @@ const formatTime = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "
 const formatPreciseTime = new Intl.DateTimeFormat("zh-CN", {
   hour: "2-digit", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3, hour12: false,
 });
-const elapsed = (ms?: number | null) => typeof ms !== "number" || !Number.isFinite(ms) || ms < 0 ? null
-  : ms < 1000 ? `${formatNumber.format(ms)} 毫秒` : `${formatNumber.format(Math.round(ms / 10) / 100)} 秒`;
+const elapsed = (ms?: number | null, showMilliseconds = false) => typeof ms !== "number" || !Number.isFinite(ms) || ms < 0 ? null
+  : ms < 1000 ? `${formatNumber.format(ms)} 毫秒` : `${formatNumber.format(showMilliseconds ? ms / 1000 : Math.round(ms / 10) / 100)} 秒`;
 
 function TimingPoint({ milliseconds }: { milliseconds: number }) {
   const date = new Date(milliseconds);
@@ -425,7 +425,7 @@ function elapsedToolTime(tool: ToolTiming, started: number, ended: number) {
 
 const mediaPhaseLabels: Record<string, string> = {
   segment_video: "片段画面", segment_revision: "片段声音", audio_assembly: "音频组装", audio_delivery: "音频交付",
-  picture_packet_copy: "画面封装", picture_fragment: "画面渲染", subtitle_sidecar: "字幕生成",
+  picture_packet_copy: "画面封装", picture_fragment: "画面渲染", subtitle_sidecar: "字幕生成", final_mux: "成片封装",
 };
 
 function JobTiming({ job }: { job: OriginalProductionJob }) {
@@ -450,9 +450,21 @@ function JobTiming({ job }: { job: OriginalProductionJob }) {
 
   if (result === null) return <p role="status">正在读取原作业阶段耗时…</p>;
   const record = result === "error" ? null : result;
+  const queue = record?.device_queue_windows;
   return <>
-    <p>设备排队耗时：{elapsed(record?.device_queue_ms) ?? "未知"}。{record && record.device_queue_ms == null
-      ? "缺少同次排队和获许可的时间记录。" : null}</p>
+    {queue?.length ? <>
+      <p>设备排队耗时按各次入队到获得许可的时间显示。</p>
+      <ol className="assistant-trace-events" aria-label="设备排队耗时">
+        {queue.map(window => <li key={JSON.stringify([window.request_id, window.epoch, window.permit_generation])}>
+          <span>{(window.phase && mediaPhaseLabels[window.phase]) ?? "设备单元"}</span>
+          <small>设备请求 <code>{window.request_id}</code></small>
+          <small>尝试 {window.attempt_number ?? "未知"} · 入队轮次 {window.epoch ?? "未知"} · 许可代次 {window.permit_generation ?? "未知"}</small>
+          <small>入队 <TimingPoint milliseconds={Date.parse(window.queued_at ?? "")}/> · 获得许可 <TimingPoint milliseconds={Date.parse(window.granted_at ?? "")}/></small>
+          <small>排队耗时 {elapsed(window.duration_ms, true) ?? "未知"}</small>
+        </li>)}
+      </ol>
+    </> : <p>设备排队耗时：{elapsed(record?.device_queue_ms) ?? "未知"}。{record && record.device_queue_ms == null
+      ? "缺少同次排队和获许可的时间记录。" : null}</p>}
     {record?.media_units.length ? <>
       <p>媒体执行耗时按各次执行的开始与结算记录显示。</p>
       <ol className="assistant-trace-events" aria-label="媒体执行耗时">

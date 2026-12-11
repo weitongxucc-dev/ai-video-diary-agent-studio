@@ -509,6 +509,16 @@ it.each(["task_turn", "failure"] as const)("reads the original job's mixed media
   const started = "2026-12-09T05:24:40.953848Z";
   const settled = "2026-12-09T05:24:44.675760Z";
   const response = { workspace_id: saved.workspace_id, task_id: saved.scope_id, job_id: job.id, device_queue_ms: null,
+    ...(kind === "task_turn" ? { device_queue_windows: [
+      { request_id: "original-picture", phase: null, attempt_number: null, epoch: null, permit_generation: 10,
+        queued_at: null, granted_at: null, duration_ms: null },
+      { request_id: "original-picture", phase: "picture_fragment", attempt_number: 1, epoch: 74, permit_generation: 11,
+        queued_at: started, granted_at: started, duration_ms: 0 },
+      { request_id: "original-audio", phase: "audio_delivery", attempt_number: 1, epoch: 75, permit_generation: 12,
+        queued_at: started, granted_at: settled, duration_ms: 3722 },
+      { request_id: "original-picture", phase: "picture_fragment", attempt_number: 1, epoch: 76, permit_generation: 13,
+        queued_at: settled, granted_at: "2026-12-09T05:24:45.675760Z", duration_ms: 1000 },
+    ] } : {}),
     media_units: [
       { phase: "picture_fragment", started_at: started, settled_at: settled, duration_ms: 3722 },
       { phase: "picture_fragment", started_at: "2026-12-09T05:24:54.063770Z", settled_at: null, duration_ms: null },
@@ -526,7 +536,25 @@ it.each(["task_turn", "failure"] as const)("reads the original job's mixed media
     .toEqual([new Date(started).toISOString(), new Date(settled).toISOString()]);
   expect(units[1]).toHaveTextContent("结算 未知");
   expect(units[1]).toHaveTextContent("执行耗时 未知");
-  expect(within(record).getByText(/设备排队耗时：未知/)).toBeVisible();
+  if (kind === "task_turn") {
+    const queueRows = within(within(record).getByRole("list", { name: "设备排队耗时" })).getAllByRole("listitem");
+    expect(queueRows[0]).toHaveTextContent("排队耗时 未知");
+    expect(queueRows[0]).toHaveTextContent("尝试 未知 · 入队轮次 未知 · 许可代次 10");
+    expect(queueRows[1]).toHaveTextContent("画面渲染");
+    expect(queueRows[1]).toHaveTextContent("设备请求 original-picture");
+    expect(queueRows[1]).toHaveTextContent("尝试 1 · 入队轮次 74 · 许可代次 11");
+    expect(queueRows[1]).toHaveTextContent("排队耗时 0 毫秒");
+    expect(queueRows[2]).toHaveTextContent("音频交付");
+    expect(queueRows[2]).toHaveTextContent("设备请求 original-audio");
+    expect(queueRows[2]).toHaveTextContent("尝试 1 · 入队轮次 75 · 许可代次 12");
+    expect(queueRows[2]).toHaveTextContent("排队耗时 3.722 秒");
+    expect(Array.from(queueRows[2].querySelectorAll("time"), time => time.dateTime))
+      .toEqual([new Date(started).toISOString(), new Date(settled).toISOString()]);
+    expect(queueRows[3]).toHaveTextContent("设备请求 original-picture");
+    expect(queueRows[3]).toHaveTextContent("尝试 1 · 入队轮次 76 · 许可代次 13");
+  } else {
+    expect(within(record).getByText(/设备排队耗时：未知/)).toBeVisible();
+  }
   expect(api.getTaskJobTiming.mock.calls.map(([taskId, jobId]) => [taskId, jobId])).toEqual([
     [saved.scope_id, job.id], [saved.scope_id, job.id],
   ]);

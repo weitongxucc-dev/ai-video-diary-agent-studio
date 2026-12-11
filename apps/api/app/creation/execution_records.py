@@ -15,6 +15,7 @@ from app.creation.contracts import (
     TaskEvent as _TaskEvent,
     validate_logical_reference as _validate_logical_reference,
 )
+from app.creation.media_job_timing import DeviceQueueWindow
 from app.persistence_json import _json_object
 from app.models import utc_now
 
@@ -297,7 +298,8 @@ class ExecutionRecordStore:
             ).fetchall()
         return [self.task_event_from_row(row) for row in rows]
 
-    def read_job_media_events(self, workspace_id: str, task_id: str, job_id: str, member_id: str) -> list[_TaskEvent]:
+    def read_job_timing_facts(self, workspace_id: str, task_id: str, job_id: str, member_id: str
+                              ) -> tuple[list[_TaskEvent], list[DeviceQueueWindow]]:
         with self._connect() as conn:
             conn.execute("BEGIN")
             job = conn.execute(
@@ -320,7 +322,30 @@ class ExecutionRecordStore:
                 ORDER BY e.rowid""",
                 (workspace_id, task_id, job_id, member_id, job["input_digest"]),
             ).fetchall()
-        return [self.task_event_from_row(row) for row in rows]
+            queue = conn.execute(
+                """SELECT r.id AS request_id, r.unit_key, r.last_grant_generation, w.permit_generation,
+                          w.queued_at_utc, w.granted_at_utc, w.epoch, w.attempt_number
+                FROM device_work_requests r
+                LEFT JOIN device_request_queue_windows w ON w.request_id=r.id
+                WHERE r.workspace_id=? AND r.owner_type='creation_job' AND r.owner_id=?
+                  AND r.member_id=? AND r.input_digest=?
+                ORDER BY w.epoch, r.id""",
+                (workspace_id, job_id, member_id, job["input_digest"]),
+            ).fetchall()
+        events = [self.task_event_from_row(row) for row in rows]
+        measured = {(row["request_id"], row["permit_generation"]) for row in queue if row["epoch"] is not None}
+        legacy = {(row["request_id"], row["last_grant_generation"]) for row in queue
+                  if row["epoch"] is None or row["last_grant_generation"] is not None}
+        historical = {(event.payload["request_id"], event.payload["permit_generation"]) for event in events
+                      if event.payload.get("usage_id") == f'{event.payload["request_id"]}:{event.payload["permit_generation"]}'}
+        units = {row["request_id"]: row["unit_key"] for row in queue}
+        unidentified = sorted((legacy | historical) - measured, key=lambda entry: (entry[0], entry[1] or 0))
+        windows = [DeviceQueueWindow(request_id, units[request_id], None, None, generation, None, None)
+                   for request_id, generation in unidentified]
+        windows.extend(DeviceQueueWindow(row["request_id"], row["unit_key"], row["attempt_number"], row["epoch"],
+                                        row["permit_generation"], row["queued_at_utc"], row["granted_at_utc"])
+                       for row in queue if row["epoch"] is not None)
+        return events, windows
 
     def artifact_from_row(self, row: sqlite3.Row) -> _ArtifactRecord:
         return _ArtifactRecord(

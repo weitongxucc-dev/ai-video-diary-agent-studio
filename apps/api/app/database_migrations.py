@@ -4,7 +4,7 @@ import sqlite3
 from app.materials.discovery_store import DISCOVERY_SCHEMA
 
 
-PRODUCTION_SCHEMA_VERSION = 33
+PRODUCTION_SCHEMA_VERSION = 34
 
 
 # The local_members schema is also self-provisioned by app.local_members so a
@@ -1121,6 +1121,53 @@ _MIGRATIONS: tuple[tuple[int, str], ...] = (
             ON assistant_turn_video_probes(workspace_id, member_id, conversation_id, reference_version);
     """),
     (33, PRIVATE_SCENE_CANCELLATIONS_DDL),
+    (34, """
+        CREATE TABLE device_request_queue_windows (
+            epoch INTEGER PRIMARY KEY,
+            request_id TEXT NOT NULL,
+            attempt_number INTEGER NOT NULL CHECK (attempt_number >= 1),
+            queued_at_utc TEXT NOT NULL,
+            permit_generation INTEGER,
+            granted_at_utc TEXT,
+            CHECK ((permit_generation IS NULL) = (granted_at_utc IS NULL)),
+            UNIQUE (request_id, permit_generation)
+        );
+        CREATE INDEX idx_device_request_queue_windows_epoch
+            ON device_request_queue_windows (request_id, epoch);
+
+        -- Measure when each write executes, since scheduler policy timestamps
+        -- can be captured before getting the SQLite lock or checking admission.
+        CREATE TRIGGER device_request_queue_first_wait
+        AFTER INSERT ON device_work_requests
+        WHEN NEW.state IN ('waiting','blocked')
+        BEGIN
+            INSERT INTO device_request_queue_windows(request_id, attempt_number, queued_at_utc)
+            VALUES (NEW.id, NEW.attempt_number, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+        END;
+
+        CREATE TRIGGER device_request_queue_wait_again
+        AFTER UPDATE OF state ON device_work_requests
+        WHEN NEW.state IN ('waiting','blocked') AND OLD.state NOT IN ('waiting','blocked')
+        BEGIN
+            INSERT INTO device_request_queue_windows(request_id, attempt_number, queued_at_utc)
+            VALUES (NEW.id, NEW.attempt_number, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+        END;
+
+        CREATE TRIGGER device_request_queue_granted
+        AFTER UPDATE OF state ON device_permit
+        WHEN OLD.state='free' AND NEW.state='held' AND NEW.granted_at_utc IS NOT NULL
+        BEGIN
+            UPDATE device_request_queue_windows
+            SET permit_generation=NEW.generation, granted_at_utc=strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE permit_generation IS NULL AND epoch=(
+                SELECT w.epoch FROM device_request_queue_windows w
+                JOIN device_work_requests r ON r.id=w.request_id
+                WHERE r.id=NEW.request_id AND r.state='granted'
+                  AND r.last_grant_generation=NEW.generation AND r.attempt_number=w.attempt_number
+                ORDER BY w.epoch DESC LIMIT 1
+            );
+        END;
+    """),
 )
 
 

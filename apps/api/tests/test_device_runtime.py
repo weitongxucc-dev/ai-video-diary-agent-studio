@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.database_migrations import apply_production_migrations
+from app.database_migrations import _MIGRATIONS, apply_production_migrations
 from app.device_runtime import (
     OwnerRegistration,
     RuntimeUnavailable,
@@ -626,6 +626,9 @@ def test_script_row_migration_is_one_version_transaction(tmp_path, invalid_ids):
     with sqlite3.connect(path) as conn:
         conn.row_factory = sqlite3.Row
         conn.execute('CREATE TABLE production_schema_migrations(version INTEGER PRIMARY KEY)')
+        for version, sql in _MIGRATIONS:
+            if version in (8, 9):
+                conn.executescript(sql)
         conn.executemany('INSERT INTO production_schema_migrations VALUES (?)', [(v,) for v in range(1, 22)])
         conn.execute('CREATE TABLE creation_task_scripts(id TEXT PRIMARY KEY,workspace_id TEXT,task_id TEXT,run_id TEXT,payload TEXT,updated_at TEXT)')
         conn.execute('INSERT INTO creation_task_scripts VALUES (?,?,?,?,?,?)', ('script', 'workspace', 'task', 'run', json.dumps(body), 'version'))

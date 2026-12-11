@@ -186,6 +186,152 @@ def _complete(scheduler, grant):
                                    checkpoint_write=lambda conn, current: current.unit_key)
 
 
+def _queue_windows(scheduler, request_id):
+    with sqlite3.connect(scheduler.database_path) as conn:
+        return [
+            (attempt, datetime.fromisoformat(queued), generation, datetime.fromisoformat(granted) if granted else None)
+            for attempt, queued, generation, granted in conn.execute(
+                "SELECT attempt_number,queued_at_utc,permit_generation,granted_at_utc "
+                "FROM device_request_queue_windows WHERE request_id=? ORDER BY epoch", (request_id,))
+        ]
+
+
+def _use_controlled_queue_clock(scheduler, clock):
+    connect = scheduler._connect
+
+    def with_queue_clock():
+        conn = connect()
+        conn.create_function("strftime", 2, lambda _style, _now: clock.value.isoformat())
+        return conn
+
+    scheduler._connect = with_queue_clock
+
+
+def test_queue_windows_follow_real_grants_reentry_and_successor_after_restart(tmp_path):
+    clock = Clock(datetime(2026, 12, 11, 10, tzinfo=timezone.utc))
+    scheduler = _scheduler(tmp_path, clock=clock)
+    _use_controlled_queue_clock(scheduler, clock)
+    intent = _intent("timed-job", owner_type="creation_job", unit="first")
+    first_queued = clock.value
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        request, replay = pool.map(lambda _: scheduler.submit(intent, "member-a"), range(2))
+    assert replay.id == request.id
+    grant = scheduler.pick_and_grant()
+    assert _queue_windows(scheduler, request.id) == [(1, first_queued, grant.generation, first_queued)]
+
+    clock.advance(seconds=5)
+    deferred_at = clock.value
+    scheduler.defer_unit(grant, reason="resource_pressure", retry_not_before_utc=deferred_at + timedelta(seconds=12))
+    for _ in range(2):
+        clock.advance(seconds=3)
+        assert scheduler.submit(intent, "member-a").id == request.id
+        assert scheduler.pick_and_grant() is None
+    assert _queue_windows(scheduler, request.id)[1:] == [(1, deferred_at, None, None)]
+    clock.advance(seconds=6)
+    granted_again = clock.value
+    deferred_grant = scheduler.pick_and_grant()
+    assert _queue_windows(scheduler, request.id)[1] == (1, deferred_at, deferred_grant.generation, granted_again)
+    scheduler.close()
+
+    clock.advance(seconds=7)
+    scheduler = _scheduler(tmp_path, clock=clock)
+    _use_controlled_queue_clock(scheduler, clock)
+    recovered_at = clock.value
+    assert scheduler.reconcile_released() == deferred_grant.generation
+    assert _queue_windows(scheduler, request.id)[2:] == [(1, recovered_at, None, None)]
+    clock.advance(seconds=2)
+    recovered_grant = scheduler.pick_and_grant()
+    assert _queue_windows(scheduler, request.id)[2] == (1, recovered_at, recovered_grant.generation, clock.value)
+    scheduler.fail_unit(recovered_grant, reason="test_failure", failure_write=lambda *_: None)
+
+    clock.advance(seconds=3)
+    retried_at = clock.value
+    scheduler.retry_existing(request.id, "member-a", reason="failed")
+    clock.advance(seconds=4)
+    retry = scheduler.pick_and_grant()
+    assert _queue_windows(scheduler, request.id)[3:] == [(2, retried_at, retry.generation, clock.value)]
+    clock.advance(seconds=11)
+    successor_at = clock.value
+    successor = replace(intent, unit_key="successor")
+    scheduler.complete_unit(retry, checkpoint_database_path=scheduler.database_path,
+                            checkpoint_write=lambda *_: "first-completed", next_intent=successor, actor="member-a")
+    next_request = scheduler.submit(successor, "member-a")
+    assert next_request.first_ready_at_utc == first_queued
+    assert _queue_windows(scheduler, next_request.id) == [(1, successor_at, None, None)]
+    clock.advance(seconds=4)
+    next_grant = scheduler.pick_and_grant()
+    _complete(scheduler, next_grant)
+    scheduler.close()
+    reopened = _scheduler(tmp_path, clock=clock)
+    assert _queue_windows(reopened, next_request.id) == [(1, successor_at, next_grant.generation, clock.value)]
+    assert len(_queue_windows(reopened, request.id)) == 4
+    reopened.close()
+
+
+def test_queue_window_does_not_commit_a_failed_grant(tmp_path, monkeypatch):
+    scheduler = _scheduler(tmp_path)
+    before_submit = datetime.now(timezone.utc) - timedelta(milliseconds=1)
+    request = scheduler.submit(_intent("rollback-job", owner_type="creation_job"), "member-a")
+    [(attempt, queued_at, generation, granted)] = _queue_windows(scheduler, request.id)
+    assert (attempt, generation, granted) == (1, None, None)
+    assert before_submit <= queued_at <= datetime.now(timezone.utc)
+
+    class RejectCommit(sqlite3.Connection):
+        def commit(self):
+            granted_at = self.execute("SELECT granted_at_utc FROM device_request_queue_windows WHERE request_id=?",
+                                      (request.id,)).fetchone()[0]
+            if granted_at is not None:
+                raise sqlite3.OperationalError("test commit failure after recording the grant")
+            super().commit()
+
+    def connect():
+        conn = sqlite3.connect(scheduler.database_path, isolation_level=None, factory=RejectCommit)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    with monkeypatch.context() as failure:
+        failure.setattr(scheduler, "_connect", connect)
+        with pytest.raises(sqlite3.OperationalError, match="test commit failure"):
+            scheduler.pick_and_grant()
+    assert _queue_windows(scheduler, request.id) == [(1, queued_at, None, None)]
+    assert scheduler._get(request.id).state == "waiting"
+    before_grant = datetime.now(timezone.utc) - timedelta(milliseconds=1)
+    grant = scheduler.pick_and_grant()
+    [(attempt, original_queue_at, generation, granted)] = _queue_windows(scheduler, request.id)
+    assert (attempt, original_queue_at, generation) == (1, queued_at, grant.generation)
+    assert before_grant <= granted <= datetime.now(timezone.utc)
+    _complete(scheduler, grant)
+
+
+def test_queue_window_migration_does_not_invent_an_old_enqueue(tmp_path, monkeypatch):
+    import app.database_migrations as migrations
+    with monkeypatch.context() as old_schema:
+        old_schema.setattr(migrations, "_MIGRATIONS", tuple(item for item in migrations._MIGRATIONS if item[0] <= 33))
+        old_schema.setattr(migrations, "PRODUCTION_SCHEMA_VERSION", 33)
+        database = tmp_path / "business.sqlite"
+        with sqlite3.connect(database) as conn:
+            _material_ingestion_table(conn)
+            apply_production_migrations(conn)
+        scheduler = DeviceScheduler(database, tmp_path / "device.lock", owners=Owners(),
+                                    resources=Resources(), processes=Processes())
+        old = scheduler.submit(_intent("legacy-job", owner_type="creation_job"), "member-a")
+        scheduler.close()
+    clock = Clock(datetime(2026, 12, 11, 10, tzinfo=timezone.utc))
+    scheduler = _scheduler(tmp_path, clock=clock)
+    _use_controlled_queue_clock(scheduler, clock)
+    grant = scheduler.pick_and_grant()
+    assert grant.request_id == old.id
+    assert _queue_windows(scheduler, old.id) == []
+    _complete(scheduler, grant)
+    queued_at = clock.value
+    new = scheduler.submit(_intent("new-after-upgrade", owner_type="creation_job"), "member-a")
+    clock.advance(milliseconds=621)
+    new_grant = scheduler.pick_and_grant()
+    assert _queue_windows(scheduler, new.id) == [(1, queued_at, new_grant.generation, clock.value)]
+    assert _queue_windows(scheduler, old.id) == []
+    _complete(scheduler, new_grant)
+
+
 @pytest.mark.parametrize("busy_at", [1, 2])
 def test_busy_candidate_read_defers_same_request_without_taking_permit(tmp_path, busy_at):
     class ContendedOwner(Owners):
@@ -1281,7 +1427,9 @@ def test_unexecuted_probe_contract_replacement_preserves_age_and_audit(
         def check_current(self, request, conn):
             return "ready" if request.unit_key.startswith("probe-meta:") else "dependency"
 
-    scheduler = _scheduler(tmp_path, owners=MaterialOwner())
+    clock = Clock(datetime(2026, 12, 11, 10, tzinfo=timezone.utc))
+    scheduler = _scheduler(tmp_path, owners=MaterialOwner(), clock=clock)
+    _use_controlled_queue_clock(scheduler, clock)
     source_sha = "sha256:" + "a" * 64
     old_intent = SubmissionIntent("private-a", "material_asset", "asset", source_sha,
                                   material_stage_unit_key("probe-scene:v1", "b" * 64),
@@ -1292,16 +1440,22 @@ def test_unexecuted_probe_contract_replacement_preserves_age_and_audit(
     old = scheduler.submit(old_intent, "service")
     if old_state == "blocked":
         assert scheduler.pick_and_grant() is None
+    clock.advance(seconds=5)
+    existing_queue_at = clock.value
     existing = scheduler.submit(new_intent, "service") if preexisting_new else None
     with sqlite3.connect(scheduler.database_path) as conn:
         conn.execute("UPDATE device_work_requests SET eligible_wait_seconds=77 WHERE id=?", (old.id,))
+    clock.advance(seconds=9)
+    replacement_queue_at = existing_queue_at if existing else clock.value
     replacement = scheduler.replace_unexecuted_request(
         old.id, new_intent, "service", "bounded_metadata_contract",
     )
     assert replacement.id == (existing.id if existing else replacement.id)
     assert replacement.first_ready_at_utc == old.first_ready_at_utc
     assert replacement.eligible_wait_seconds == 77
+    clock.advance(seconds=4)
     assert scheduler.replace_unexecuted_request(old.id, new_intent, "service", "retry").id == replacement.id
+    assert _queue_windows(scheduler, replacement.id) == [(1, replacement_queue_at, None, None)]
     with sqlite3.connect(scheduler.database_path) as conn:
         old_state_row = conn.execute(
             "SELECT state, wait_reason FROM device_work_requests WHERE id=?", (old.id,),
@@ -1313,6 +1467,7 @@ def test_unexecuted_probe_contract_replacement_preserves_age_and_audit(
     assert event and event[0] == f"superseded_by:{replacement.id}:bounded_metadata_contract"
     grant = scheduler.pick_and_grant()
     assert grant and grant.request_id == replacement.id
+    assert _queue_windows(scheduler, replacement.id) == [(1, replacement_queue_at, grant.generation, clock.value)]
     _complete(scheduler, grant)
 
 
