@@ -153,6 +153,11 @@ class TurnAdmissionUseCase:
         if (scope_kind != "home" and conversation["scope_kind"] == "home"
                 and conversation["scope_id"].startswith("draft:")):
             raise TurnRejected(409, "这条对话属于新视频草稿，请在草稿里继续。")
+        if scope_kind == "task" and (
+            (conversation["scope_kind"] == "task" and conversation["scope_id"] != scope_id)
+            or (request_context.get("use_current_editor_selection") and conversation["scope_kind"] != "task")
+        ):
+            raise TurnRejected(409, "这条对话不属于当前作品，请切回该作品的对话后发送。")
         if (yield CleanText(message, workspace_id)) != message:
             raise TurnRejected(422, "请勿在对话中粘贴密钥或口令。")
         previous = self._conversations_for().request_context(
@@ -204,6 +209,11 @@ class TurnAdmissionUseCase:
                 request_context["target_snapshot"] = previous.get("target_snapshot")
                 if request_context.get("kind") == "task":
                     request_context["selected_object_refs"] = previous.get("selected_object_refs", [])
+            elif request_context.get("use_current_editor_selection"):
+                if reference is not None:
+                    raise TurnRejected(409, "对话已有固定引用，请重新读取发送范围。")
+                # The task turn has already validated this selection against the requested
+                # timeline. Keep it on the consumed input only, under the same reference CAS.
             elif request_context.get("kind") == "task":
                 frozen = yield from self.freeze_input(request_context, reference)
                 request_context["selected_object_refs"] = frozen["selected_object_refs"]
