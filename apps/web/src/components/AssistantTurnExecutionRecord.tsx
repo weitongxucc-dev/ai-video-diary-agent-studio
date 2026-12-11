@@ -415,9 +415,9 @@ function toolTimings(events: AssistantTraceEvent[]): ToolTiming[] {
 }
 
 function elapsedToolTime(tool: ToolTiming, started: number, ended: number) {
-  if (!tool.end || tool.conflict || (!tool.start && !tool.end.tool_call_ref)
+  // The trace does not distinguish measured durations from clock-derived values.
+  if (!tool.start || !tool.end || tool.conflict
     || Number.isFinite(started) && Number.isFinite(ended) && ended < started) return null;
-  // The trace pairs the same call's endpoints or records the SDK's measured duration.
   return elapsed(tool.end.duration_ms);
 }
 

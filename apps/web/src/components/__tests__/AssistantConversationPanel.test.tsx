@@ -344,11 +344,24 @@ it("keeps rewritten saved replies and never replays superseded text deltas", () 
 });
 
 it("loads earlier persisted trace events and keeps the newest page visible", async () => {
+  const sameTime = "2026-10-09T00:00:01.000Z";
   api.getAssistantTurnTrace.mockImplementation(async (_turnId: string, before?: number | null) => ({
     turn_id: "turn-one", conversation_id: "conversation-one", session_id: null, status: "completed",
     sequence: 1, created_at: "2026-10-09T00:00:00Z", updated_at: "2026-10-09T00:00:01Z",
-    events: (before == null ? [3, 4] : [1, 2]).map(step => ({type: "tool_start", step, label: `事件${step}`})),
-    event_count: 4, events_returned: 2, next_before: before == null ? 2 : null,
+    events: before == null ? [
+      { type: "tool_start", step: 5, label: "事件5" },
+      { type: "tool_start", step: 6, label: "事件6" },
+      { type: "tool_end", step: 7, parent_event_id: "clock-reversed", tool_call_ref: "reversed",
+        label: "倒序计时", at: "2026-10-09T00:00:00.900Z", duration_ms: 0 },
+      { type: "tool_end", step: 8, parent_event_id: "clock-zero", tool_call_ref: "zero",
+        label: "同刻计时", at: sameTime, duration_ms: 0 },
+    ] : [
+      { type: "tool_start", step: 1, label: "事件1" },
+      { type: "tool_start", step: 2, label: "事件2" },
+      { type: "tool_start", step: 3, event_id: "clock-reversed", tool_call_ref: "reversed", label: "倒序计时", at: sameTime },
+      { type: "tool_start", step: 4, event_id: "clock-zero", tool_call_ref: "zero", label: "同刻计时", at: sameTime },
+    ],
+    event_count: 8, events_returned: 4, next_before: before == null ? 4 : null,
     tool_counts: {}, compaction_count: 0, provider_usage: null, usage_status: "unknown", usage_source: null,
     associations: [], business_status: null, evidence_candidates: [], started_at: null, ended_at: null,
     duration_ms: null, failure_class: null, retry_count: 0,
@@ -362,13 +375,18 @@ it("loads earlier persisted trace events and keeps the newest page visible", asy
   const {record} = await selectSettingsRecord(saved);
   expect(await within(record).findByLabelText("本轮用量")).toBeVisible();
   expect(within(record).getByText("费用").parentElement).toHaveTextContent("未提供");
-  expect(within(record).getByText("开始工具调用：事件4")).toBeVisible();
+  expect(within(record).getByText("开始工具调用：事件6")).toBeVisible();
+  for (const label of ["倒序计时", "同刻计时"]) {
+    expect(within(record).getByText(`工具调用返回：${label}`).closest("li")).toHaveTextContent("执行耗时 未知");
+  }
   fireEvent.click(within(record).getByRole("button", {name: "加载更早记录"}));
   expect(await within(record).findByText("开始工具调用：事件1")).toBeVisible();
   expect(within(record).getByText("开始工具调用：事件2")).toBeVisible();
-  expect(within(record).getByText("开始工具调用：事件3")).toBeVisible();
-  expect(within(record).getByText("开始工具调用：事件4")).toBeVisible();
-  expect(api.getAssistantTurnTrace).toHaveBeenNthCalledWith(2, "turn-one", 2);
+  expect(within(record).getByText("工具调用：倒序计时").closest("li")).toHaveTextContent("执行耗时 未知");
+  expect(within(record).getByText("工具调用：同刻计时").closest("li")).toHaveTextContent("执行耗时 0 毫秒");
+  expect(within(record).getByText("开始工具调用：事件5")).toBeVisible();
+  expect(within(record).getByText("开始工具调用：事件6")).toBeVisible();
+  expect(api.getAssistantTurnTrace).toHaveBeenNthCalledWith(2, "turn-one", 4);
 });
 
 it("retries an unreadable execution record locally and exposes measured usage without rendering raw tool data", async () => {
