@@ -532,6 +532,42 @@ describe("actual goal progress", () => {
     expect(screen.queryByText("接续未取得新进展")).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "查看对应任务与成片" })).toHaveAttribute("href", "/tasks/task-one");
   });
+  it("exposes the original job action only for a verified in-scope turn receipt", () => {
+    const saved = goalTaskConversation("production_completed");
+    const turn = saved.turns[0];
+    const goal = turn.result!.goal_continuation as Record<string, unknown>;
+    const production = { scope: "production", status: "succeeded", job_id: "finished-job", timeline_version_id: "v5", video_ready: true };
+    goal.production_result = production;
+    const open = vi.fn();
+    const panel = () => <AssistantConversationPanel state={state({ conversation: saved })} input="" onInput={vi.fn()}
+      onSend={vi.fn()} onOpenResultStage={open} busy={false} configured scopeLabel="当前作品"/>;
+    const view = render(panel());
+    const action = screen.getByRole("button", { name: "查看本次作业" });
+    fireEvent.click(action);
+    expect(open).toHaveBeenCalledExactlyOnceWith("original-job", turn, action);
+
+    for (const [field, foreign] of [["task_id", "another-task"], ["workspace_id", "another-space"],
+      ["conversation_id", "another-conversation"], ["original_turn_id", "another-turn"]]) {
+      const original = goal[field];
+      goal[field] = foreign;
+      view.rerender(panel());
+      expect(screen.queryByRole("button", { name: "查看本次作业" })).not.toBeInTheDocument();
+      goal[field] = original;
+    }
+
+    turn.result = { kind: "task_turn", response: { execution_status: {
+      task_id: saved.scope_id, job: { id: "finished-job", kind: "creation_task_execution", status: "succeeded" },
+    } } };
+    view.rerender(panel());
+    expect(screen.queryByRole("button", { name: "查看本次作业" })).not.toBeInTheDocument();
+    turn.result.goal_business_actions = [{ kind: "execution_status", id: "finished-job" }];
+    view.rerender(panel());
+    expect(screen.getByRole("button", { name: "查看本次作业" })).toBeVisible();
+    turn.result.reference_edit_outcome = "no_candidate";
+    view.rerender(panel());
+    expect(screen.queryByRole("button", { name: "查看本次作业" })).not.toBeInTheDocument();
+  });
+
   it("distinguishes a returned submission, a queued job and an actual video, without adding a completion estimate", () => {
     const saved = goalTaskConversation();
     saved.turns[0].events = [{type: "tool_end", tool_id: 1, label: "开始制作", ok: true, summary: "制作请求已返回，当前作业已排队。"}];

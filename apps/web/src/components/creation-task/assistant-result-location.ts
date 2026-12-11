@@ -1,6 +1,7 @@
 import type { AssistantConversation, AssistantConversationTurn, CreationExecutionStatus, CreationTask, CreationTaskAssistantTurnResponse,
   CreationTaskEditConfirmResponse, CreationTaskEditOperation, CreationTaskTimelineVersionDetail, CreationTaskWorkspace } from "@/lib/types";
-import { assistantTaskTurnResult, assistantTurnScriptWindowRequest } from "../useAssistantConversation";
+import { assistantTaskTurnResult, assistantTurnGoalRefreshState, assistantTurnHasUnknownRequest,
+  assistantTurnScriptWindowRequest } from "../useAssistantConversation";
 
 export type TimelineEditTarget =
   | { kind: "shot"; id: string }
@@ -125,6 +126,43 @@ export function matchesTitlePublication(detail: CreationTaskTimelineVersionDetai
     && detail.version.sequence === candidate.timeline_sequence && detail.version.is_current
     && detail.version.parent_version_id === editVersionId && detail.version.operation_id === null
     && detail.artifacts.some(artifact => artifact.kind === "video" && artifact.status === "available" && artifact.url);
+}
+
+export type OriginalProductionJob = {
+  conversationId: string;
+  taskId: string;
+  workspaceId: string;
+  turnId: string;
+  jobId: string;
+  versionId: string | null;
+  outputNotChecked: boolean;
+};
+
+export function originalProductionJob(conversation: AssistantConversation, turnId: string): OriginalProductionJob | null {
+  const { id: conversationId, scope_id: taskId, workspace_id: workspaceId } = conversation;
+  const turn = conversation.turns.find(item => item.id === turnId);
+  if (conversation.scope_kind !== "task" || !turn || turn.status === "running") return null;
+  const result = assistantTaskTurnResult(turn);
+  if (!result || result.reference_edit_outcome === "no_candidate" || assistantTurnHasUnknownRequest(turn, taskId)) return null;
+
+  const goal = assistantTurnGoalRefreshState(turn);
+  if (goal && goal.task_id === taskId && goal.workspace_id === workspaceId && goal.conversation_id === conversationId) {
+    const production = goal.production_result;
+    if (production) {
+      return { conversationId, taskId, workspaceId, turnId: turn.id, jobId: production.job_id,
+        versionId: production.timeline_version_id,
+        outputNotChecked: production.status === "succeeded" && production.video_ready
+          && !goal.completed_output_checkpoint && goal.waiting_reason === "output_not_checked" };
+    }
+  }
+
+  const execution = result.response?.execution_status;
+  const job = execution?.job;
+  // A status read can mention any current job; the host's action proof binds writes to this saved turn.
+  const proofs = turn.result?.goal_business_actions;
+  if (execution?.task_id !== taskId || job?.kind !== "creation_task_execution" || !job.id
+    || !Array.isArray(proofs) || !proofs.some(proof => proof?.kind === "execution_status" && proof.id === job.id)) return null;
+  return { conversationId, taskId, workspaceId, turnId: turn.id, jobId: job.id, versionId: null, outputNotChecked: false };
 }
 
 export function savedAssistantResultLocation(turn: AssistantConversationTurn, taskId: string): ResultLocation | null {
