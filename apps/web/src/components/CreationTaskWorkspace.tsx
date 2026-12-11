@@ -62,7 +62,7 @@ import { VideoEditingStage, VideoClipInspector, VideoClipQuickEditor, createVide
 import editorUi from "./VideoEditor.module.css";
 import type { BusyAction, PendingLocalEdit } from './creation-task/edit-context';
 import type { OpenAssistantResult } from "@/lib/types/assistant";
-import { assistantSavedEdit, matchesTitlePublication, savedAssistantResultLocation, savedTitleEditTarget, timelineEditTarget, timelineEditTargetLabel, titlePublicationCandidate, type TimelineEditTarget, type TitleReplayInput, type TitleReplayIntent } from "./creation-task/assistant-result-location";
+import { assistantSavedEdit, matchesTitlePublication, originalProductionJob, savedAssistantResultLocation, savedTitleEditTarget, timelineEditTarget, timelineEditTargetLabel, titlePublicationCandidate, type TimelineEditTarget, type TitleReplayInput, type TitleReplayIntent, type OriginalProductionJob } from "./creation-task/assistant-result-location";
 import { savedAssistantAudioResult } from "./creation-task/assistant-result-audio";
 import type { WorkspaceView } from './creation-task/stage-navigation';
 import { queuedEditNotice } from './creation-task/edit-context';
@@ -161,6 +161,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   currentBusy.current = busy;
   const [error, setError] = useState<WorkspaceIssue | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [originalJob, setOriginalJob] = useState<OriginalProductionJob | null>(null);
+  const jobDetailsAnchor = useRef<HTMLButtonElement | null>(null);
   const [savedEditSource, setSavedEditSource] = useState<{
     taskId: string; versionId: string; intent: CreationTaskEditPreviewResponse["intent"];
   } | null>(null);
@@ -444,6 +446,12 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       expected_timeline_version_id: task.current_timeline_version_id, expected_timeline_sequence: task.timeline_sequence,
     } : null;
   const assistantConversation = useAssistantConversation({ scope_kind: "task", scope_id: task.id });
+  const visibleOriginalJob = originalJob?.taskId === task.id && originalJob.workspaceId === task.workspace_id
+    && originalJob.conversationId === assistantConversation.conversation?.id && workbenchPage?.active !== false
+    ? originalJob : null;
+  useEffect(() => {
+    if (originalJob && !visibleOriginalJob) setOriginalJob(null);
+  }, [originalJob, visibleOriginalJob]);
   const selectedProfileReference = useAssistantProfileReference()?.reference;
   const materialReference = useAssistantMaterialReference();
   const selectedMaterialReference = materialReference?.reference;
@@ -2356,8 +2364,19 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     setSubtitleFocusRequest(request => request + 1);
   }
 
-  function openAssistantResult(stage: Parameters<OpenAssistantResult>[0], turn: AssistantConversationTurn) {
+  function openAssistantResult(...[stage, turn, trigger]: Parameters<OpenAssistantResult>) {
     const current = currentWorkspace.current;
+    if (stage === "original-job") {
+      const conversation = assistantConversation.conversation;
+      const target = conversation ? originalProductionJob(conversation, turn.id) : null;
+      if (workbenchPage?.active === false || !target
+        || target.taskId !== current.task.id || target.workspaceId !== current.task.workspace_id) {
+        return "当前对话没有可核验的原作业记录。";
+      }
+      jobDetailsAnchor.current = trigger ?? null;
+      setOriginalJob(target);
+      return;
+    }
     const location = savedAssistantResultLocation(turn, current.task.id);
     if (workbenchPage?.active === false || !location || location.stage !== stage) {
       return "请回到这次操作所属的作品查看结果。";
@@ -2706,7 +2725,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
           <JobProgressPanel graphicEditor={<GraphicOverlayEditor onMediaPreview={input=>void previewExactEdit(input,true)} taskId={task.id} versionId={task.current_timeline_version_id} items={workspace.montage?.graphic_overlays ?? []}
             selectedId={null} duration={workspace.montage?.duration_seconds ?? 0} busy={busy !== null}
             onPreview={input => void previewExactEdit(input)} onDraftChange={() => changeEditorDraft(true)} />}
-            selectedRefs={selectedCommandRefs}
+            selectedRefs={selectedCommandRefs} originalJob={visibleOriginalJob} detailsAnchor={jobDetailsAnchor}
+            onCloseOriginalJob={() => setOriginalJob(null)}
             appliedGraphicRefs={(workspace.montage?.graphic_overlays ?? []).flatMap(item => item.kind === "image" ? [item.source_ref] : [])}
             restoreBusy={busy !== null} onRestoreMedia={candidate => void restoreMediaPreview(candidate)} recoveredMedia={recoveredMedia?.taskId === task.id
               && taskMediaJobMatchesContext(recoveredMedia.job, task.current_timeline_version_id, selectedCommandRefs)

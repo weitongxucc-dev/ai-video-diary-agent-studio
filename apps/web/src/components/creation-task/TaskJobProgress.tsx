@@ -4,13 +4,14 @@ import { useWorkspacePage } from "../workbench/context";
 import type { TaskMediaJob, TaskMediaJobPage, TaskMediaResultMap } from "@/lib/types";
 import NextImage from "next/image";
 import { creationTaskFailureReason, creationTaskRepairAction } from "@/lib/creation-task-status";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type MouseEvent, type RefObject } from "react";
 import { HomeCardDialog } from "@/components/HomeCardDialog";
-import { apiUrl, listCreationTaskMediaJobs, taskMediaJobMatchesContext, cancelCreationTaskMediaJob, taskMediaJobLabel, getTaskJobProgress } from "@/lib/api";
-import type { CreationTask, TaskJobProgress } from "@/lib/types";
+import { apiUrl, ApiRequestError, CreationPlanApiError, getAssistantConversation, listCreationTaskMediaJobs, taskMediaJobMatchesContext, cancelCreationTaskMediaJob, taskMediaJobLabel, getTaskJobProgress } from "@/lib/api";
+import type { CreationTask, JobProgress, TaskJobProgress } from "@/lib/types";
 import styles from "../CreationTaskWorkspace.module.css";
 import { errorDetails } from './request-errors';
 import { formatDuration, jobStatusLabel, jobKindLabel } from './execution-labels';
+import { originalProductionJob, type OriginalProductionJob } from './assistant-result-location';
 import { Button } from '../ui/button';
 import { Activity } from 'lucide-react';
 import { createPortal } from 'react-dom';
@@ -90,13 +91,71 @@ export function NativeOperationsPanel({taskId,adoptedRefs,onPreviewImage,canPrep
         </HomeCardDialog>
     </section>;
 }
+function OriginalJobDetails({ target }: { target: OriginalProductionJob }) {
+    const [retry, setRetry] = useState(0);
+    const [receipt, setReceipt] = useState<{
+        target: OriginalProductionJob; retry: number;
+        result: { job: JobProgress; proof: OriginalProductionJob } | { message: string };
+    } | null>(null);
+
+    useEffect(() => {
+        const controller = new AbortController();
+        const publish = (result: NonNullable<typeof receipt>["result"]) => {
+            if (!controller.signal.aborted) setReceipt({ target, retry, result });
+        };
+        async function read() {
+            try {
+                const conversation = await getAssistantConversation(target.conversationId, controller.signal);
+                if (controller.signal.aborted) return;
+                const proof = originalProductionJob(conversation, target.turnId);
+                if (!proof || proof.jobId !== target.jobId || proof.conversationId !== target.conversationId
+                    || proof.taskId !== target.taskId || proof.workspaceId !== target.workspaceId) {
+                    publish({ message: "本轮的原作业记录已无法核验。" });
+                    return;
+                }
+                const progress = await getTaskJobProgress(target.taskId);
+                const job = progress.task_id === target.taskId
+                    ? progress.items.find(item => item.id === target.jobId && item.kind === "creation_task_execution") : null;
+                publish(job ? { job, proof } : { message: "这次的原作业已找不到，或你已无权查看。" });
+            } catch (cause) {
+                const status = cause instanceof ApiRequestError || cause instanceof CreationPlanApiError ? cause.status : null;
+                if (status === 401 || status === 403) publish({ message: "当前成员已无权查看这次的原作业。" });
+                else if (status === 404) publish({ message: "这次的原作业已找不到，或你已无权查看。" });
+                else publish({ message: "暂时无法读取这次的原作业，请重读记录。" });
+            }
+        }
+        void read();
+        return () => controller.abort();
+    }, [target, retry]);
+
+    const result = receipt?.target === target && receipt.retry === retry ? receipt.result : null;
+    return <section className={styles.runStatusCard} aria-label="本次作业">
+      <h3>本次作业</h3>
+      {!result ? <p role="status">正在读取这次的原作业…</p> : "message" in result
+        ? <p role="alert">{result.message}</p> : <>
+          <p>{jobKindLabel(result.job.kind)} · {jobStatusLabel(result.job.status)} · 进度 {result.job.progress}%</p>
+          <p className={styles.runEstimate}>已耗时 {formatDuration(result.job.elapsed_seconds)} · 更新于 <time dateTime={result.job.updated_at}>{new Date(result.job.updated_at).toLocaleString("zh-CN")}</time></p>
+          {result.job.failure_reason ? <p>失败原因：{creationTaskFailureReason(result.job.failure_reason, result.job.kind)}</p> : null}
+          {result.job.repair_action ? <p>下一步：{creationTaskRepairAction(result.job.repair_action)}</p> : null}
+          {result.job.status === "succeeded" && result.proof.outputNotChecked ? <p>本次已登记成片，尚未完成输出检查。</p> : null}
+          <details><summary>作业与版本标识</summary><p>原作业：{result.job.id}</p>
+            {result.proof.versionId ? <p>原交付版本：{result.proof.versionId}</p> : null}
+          </details>
+        </>}
+      <Button variant="ghost" type="button" disabled={!result} onClick={() => setRetry(value => value + 1)}>重读作业记录</Button>
+    </section>;
+}
+
 /**
  * 作业进度读后台已经落库的作业行：重开应用读到同一批记录，页面关闭不改变它们。
  * 作业还在排队或执行时按固定间隔重新读取，结束后停止；切换任务时丢弃旧结果。
  * 读不到就明说并给出重试，不静默当成没有作业。
  */
-export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pendingEditJobId, onEditSettled, showLiveStatus, mediaJob, onCancelMedia, selectedRefs, appliedGraphicRefs = [], restoreBusy, onRestoreMedia, recoveredMedia }: {
+export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pendingEditJobId, onEditSettled, showLiveStatus, mediaJob, onCancelMedia, selectedRefs, appliedGraphicRefs = [], restoreBusy, onRestoreMedia, recoveredMedia, originalJob, onCloseOriginalJob, detailsAnchor }: {
     selectedRefs: string[];
+    originalJob?: OriginalProductionJob | null;
+    onCloseOriginalJob?: () => void;
+    detailsAnchor?: RefObject<HTMLButtonElement | null>;
     appliedGraphicRefs?: string[];
     restoreBusy: boolean;
     onRestoreMedia: (job: TaskMediaJob) => void;
@@ -122,13 +181,27 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
     const [readError, setReadError] = useState<string | null>(null);
     const [retryTick, setRetryTick] = useState(0);
     const [detailsOpen, setDetailsOpen] = useState(false);
+    const localAnchor = useRef<HTMLButtonElement | null>(null);
+    const anchor = detailsAnchor ?? localAnchor;
+    const openDetails = (event: MouseEvent<HTMLButtonElement>) => {
+        anchor.current = event.currentTarget;
+        onCloseOriginalJob?.();
+        setDetailsOpen(true);
+    };
+    const closeDetails = () => {
+        setDetailsOpen(false);
+        onCloseOriginalJob?.();
+    };
     const [mediaPage, setMediaPage] = useState<TaskMediaJobPage | null>(null);
     const [mediaReadError, setMediaReadError] = useState<string | null>(null);
     const [mediaCursor, setMediaCursor] = useState<string | null>(null);
     const [mediaRetry, setMediaRetry] = useState(0);
     const [mediaLoading, setMediaLoading] = useState(false);
     useEffect(() => {
-        if (!viewActive || !detailsOpen)
+        if (originalJob) setDetailsOpen(false);
+    }, [originalJob]);
+    useEffect(() => {
+        if (!viewActive || !detailsOpen || originalJob)
             return;
         const controller = new AbortController();
         setMediaLoading(true);
@@ -145,7 +218,7 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
             }
         });
         return () => controller.abort();
-    }, [viewActive, taskId, detailsOpen, mediaCursor, mediaRetry]);
+    }, [viewActive, taskId, detailsOpen, originalJob, mediaCursor, mediaRetry]);
     useEffect(() => {
         if (!viewActive) return;
         let active = true;
@@ -201,8 +274,9 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
     {mediaJob && mediaJob.status !== "succeeded" ? <span role="status">{taskMediaJobLabel(mediaJob)}{["queued", "running", "interrupted"].includes(mediaJob.status) ? <button type="button" onClick={onCancelMedia}>取消预览</button> : null}</span> : null}
     {showLiveStatus && live ? <span>{jobKindLabel(current.kind)} · {jobStatusLabel(current.status)} · 进度 {current.progress}%</span> : showLiveStatus && (current?.status === "failed" || current?.status === "interrupted") ? <span>后台有步骤需要处理</span> : null}
     {readError ? <span role="status">后台记录更新未完成</span> : null}
-    {toolsHost && viewActive ? createPortal(<Button variant="ghost" aria-label="运行详情" title="查看后台作业、预览与原请求" aria-haspopup="dialog" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(true)}><Activity size={14} aria-hidden /><span>运行详情</span></Button>, toolsHost) : <button type="button" aria-haspopup="dialog" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(true)}>运行详情</button>}
-    <HomeCardDialog kind="detail" title="运行详情" open={detailsOpen} onClose={() => setDetailsOpen(false)}>
+    {toolsHost && viewActive ? createPortal(<Button variant="ghost" aria-label="运行详情" title="查看后台作业、预览与原请求" aria-haspopup="dialog" aria-expanded={detailsOpen && !originalJob} onClick={openDetails}><Activity size={14} aria-hidden /><span>运行详情</span></Button>, toolsHost) : <button type="button" aria-haspopup="dialog" aria-expanded={detailsOpen && !originalJob} onClick={openDetails}>运行详情</button>}
+    <HomeCardDialog kind="detail" title="运行详情" anchor={anchor} open={detailsOpen || Boolean(originalJob)} onClose={closeDetails}>
+      {originalJob ? <OriginalJobDetails target={originalJob}/> : <>
       {readError ? <p role="alert" className={styles.jobRefreshError}>最新一次刷新失败：{readError} <button onClick={() => setRetryTick(value => value + 1)} type="button">重试</button></p> : null}
       <section aria-label="可恢复的媒体预览">
         <h3>恢复媒体预览</h3>
@@ -250,6 +324,7 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
       </section>
       {progress && progress.items.length > (current ? 1 : 0) ? <details><summary>查看历史作业（{progress.items.length} 条）</summary><ol>{progress.items.map(item => <li key={item.id}>{jobKindLabel(item.kind)} · {item.missing_device_request ? "未找到设备请求" : jobStatusLabel(item.status)} · 进度 {item.progress}% · 已耗时 {formatDuration(item.elapsed_seconds)} · 更新于 {new Date(item.updated_at).toLocaleString("zh-CN")}{item.failure_reason ? ` · 失败原因：${item.failure_reason}${item.repair_action ? ` · 下一步：${item.repair_action}` : ""}` : ""}</li>)}</ol></details> : null}
       <details className={styles.traceDetails}><summary>任务版本与时间</summary><p>版本 {task.timeline_sequence}</p><p>最近更新：<time dateTime={task.updated_at}>{new Date(task.updated_at).toLocaleString("zh-CN")}</time></p><p>恢复记录：{task.recovery_point}</p></details>
+      </>}
     </HomeCardDialog>
   </section>;
 }

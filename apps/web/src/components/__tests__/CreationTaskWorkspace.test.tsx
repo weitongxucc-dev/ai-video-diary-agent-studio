@@ -6579,6 +6579,83 @@ async function openMediaRecoveryDetails() {
   return within(screen.getByRole("dialog", { name: "运行详情" }));
 }
 
+it("opens the original production job from persisted history and rechecks access on every read", async () => {
+  const initial = recoveryWorkspace();
+  const { task } = initial;
+  const id = "e3820ac9-dbe7-4bd4-b175-1c8c0180beb6";
+  const originalTurnId = "ad84f668-0346-4c2c-8da4-1769added242";
+  const originalJobId = "job_850970467e024bfebc4086f611ba9f21";
+  const originalVersionId = `timeline_delivery_${originalJobId}`;
+  const original = {
+    id: originalJobId, kind: "creation_task_execution", status: "succeeded", progress: 100, attempt: 5,
+    started_at: task.created_at, finished_at: task.updated_at, updated_at: task.updated_at, elapsed_seconds: 10,
+    failure_reason: null, impact: null, repair_action: null, wait_estimate_seconds: null,
+    processing_estimate_seconds: null, estimate_basis: null,
+  };
+  const latest = { ...original, id: "replacement-production-job", status: "failed", progress: 27,
+    failure_reason: "更新的制作失败" };
+  const latestOnly = { task_id: task.id, current: latest, items: [latest], total_count: 1 };
+  const progress = { ...latestOnly, items: [latest, original], total_count: 2 };
+  const conversation = {
+    id, workspace_id: task.workspace_id, scope_kind: "task" as const, scope_id: task.id, title: "原制作回执",
+    draft_text: "未发送草稿照常保留", draft_version: 2, created_at: task.created_at, updated_at: task.updated_at,
+    turns: [{
+      id: originalTurnId, sequence: 1, status: "failed" as const, user_message: "制作并检查这条视频",
+      assistant_text: "原来的回复中断。", events: [], created_at: task.created_at, updated_at: task.updated_at,
+      result: { kind: "task_turn", goal_continuation: { original_turn_id: originalTurnId, current_turn_id: originalTurnId,
+        conversation_id: id, workspace_id: task.workspace_id, task_id: task.id, status: "production_completed",
+        waiting_reason: "output_not_checked", production_result: { scope: "production", status: "succeeded",
+          job_id: originalJobId, timeline_version_id: originalVersionId, video_ready: true } } },
+    }, {
+      id: "new-turn", sequence: 2, status: "completed" as const, user_message: "只看下一步", assistant_text: "已读取作品。",
+      events: [], created_at: task.created_at, updated_at: task.updated_at,
+      result: { kind: "task_turn", response: { execution_status: { task_id: task.id, job: latest } } },
+    }],
+  };
+  mocks.currentAssistantConversation.set(`task:${task.id}`, id);
+  mocks.assistantConversations.set(id, conversation);
+  mocks.getWorkspace.mockResolvedValue(initial);
+  mocks.getJobProgress.mockResolvedValue(progress);
+
+  const subject = <CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial}/>;
+  const first = renderTaskSubject(subject);
+  const action = await screen.findByRole("button", { name: "查看本次作业" });
+  const user = userEvent.setup();
+  expect(getAssistantConversation).not.toHaveBeenCalled();
+  await user.click(action);
+  const dialog = within(await screen.findByRole("dialog", { name: "运行详情" }));
+  expect(await dialog.findByText(/整条制作 · 已完成 · 进度 100%/)).toBeVisible();
+  expect(dialog.getByText("本次已登记成片，尚未完成输出检查。")).toBeVisible();
+  expect(dialog.queryByText(/更新的制作失败|当前状态|恢复媒体预览/)).not.toBeInTheDocument();
+  await user.click(dialog.getByText("作业与版本标识"));
+  expect(dialog.getByText(`原作业：${originalJobId}`)).toBeVisible();
+  expect(dialog.getByText(`原交付版本：${originalVersionId}`)).toBeVisible();
+  expect(getAssistantConversation).toHaveBeenCalledExactlyOnceWith(id, expect.any(AbortSignal));
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "运行详情" })).not.toBeInTheDocument());
+  await waitFor(() => expect(action).toHaveFocus());
+
+  first.unmount();
+  renderTaskSubject(subject);
+  await user.click(await screen.findByRole("button", { name: "查看本次作业" }));
+  const reopened = within(await screen.findByRole("dialog", { name: "运行详情" }));
+  expect(await reopened.findByText(/整条制作 · 已完成 · 进度 100%/)).toBeVisible();
+  mocks.getJobProgress.mockResolvedValue(latestOnly);
+  await user.click(reopened.getByRole("button", { name: "重读作业记录" }));
+  expect(await reopened.findByRole("alert")).toHaveTextContent("这次的原作业已找不到，或你已无权查看。");
+  expect(reopened.queryByText(/更新的制作失败|进度 27%/)).not.toBeInTheDocument();
+
+  const readsBeforeRevoke = mocks.getJobProgress.mock.calls.length;
+  vi.mocked(getAssistantConversation).mockRejectedValueOnce(new CreationPlanApiError(403, null, "访问已撤回"));
+  await user.click(reopened.getByRole("button", { name: "重读作业记录" }));
+  expect(await reopened.findByRole("alert")).toHaveTextContent("当前成员已无权查看这次的原作业。");
+  expect(mocks.getJobProgress).toHaveBeenCalledTimes(readsBeforeRevoke);
+  expect(mocks.startExecution).not.toHaveBeenCalled();
+  expect(mocks.resumeExecution).not.toHaveBeenCalled();
+  expect(mocks.askAssistant).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("局部修改要求")).toHaveValue("未发送草稿照常保留");
+});
+
 it.each([false, true])("reads registered PNG bytes without applying them (historical result: %s)", async (historical) => {
   const initial=recoveryWorkspace();mocks.getWorkspace.mockResolvedValue(initial);
   mocks.realMediaJobReads=true;
