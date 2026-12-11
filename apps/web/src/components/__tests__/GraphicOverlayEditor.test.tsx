@@ -1,8 +1,9 @@
 import {fireEvent,render,screen,waitFor} from "@testing-library/react";
 import {expect,it,vi} from "vitest";
+import userEvent from "@testing-library/user-event";
 import {GraphicOverlayEditor} from "../GraphicOverlayEditor";
-const imports=vi.hoisted(()=>({upload:vi.fn(),list:vi.fn().mockResolvedValue([])}));
-vi.mock("@/lib/api",()=>({importCreationTaskGraphic:imports.upload,getCreationTaskGraphicSources:imports.list}));
+const imports=vi.hoisted(()=>({upload:vi.fn(),list:vi.fn().mockResolvedValue([]),read:vi.fn().mockResolvedValue(new Blob())}));
+vi.mock("@/lib/api",()=>({importCreationTaskGraphic:imports.upload,getCreationTaskGraphicSources:imports.list,readCreationTaskGraphicSource:imports.read}));
 it("applies a real title draft, then selects existing metadata for editing or deletion",()=>{
  const preview=vi.fn();
  render(<GraphicOverlayEditor taskId="task" items={[{id:"title",text:"旧标题",start_seconds:0,end_seconds:2,x:.5,y:.15,width:.8,font_size:64,font_family:"PingFang SC",color:"#FFFFFF"}]} duration={6} busy={false} onPreview={preview} onDraftChange={vi.fn()}/>);
@@ -24,14 +25,61 @@ it("imports an image before proposing its opacity and timing",async()=>{
  imports.upload.mockResolvedValue({artifact_id:"image",source_ref:"artifacts/task/source.png",name:"logo.png",width:300,height:160});
  render(<GraphicOverlayEditor taskId="task" items={[]} duration={6} busy={false} onPreview={preview} onDraftChange={vi.fn()}/>);
  const file=new File(["mocked-upload"],"logo.png",{type:"image/png"});
- fireEvent.change(screen.getByLabelText("导入图片或标识"),{target:{files:[file]}});
+ fireEvent.change(screen.getByLabelText("选择图片文件"),{target:{files:[file]}});
  await waitFor(()=>expect(screen.getByLabelText("图片不透明度")).toBeInTheDocument());
  expect(imports.upload).toHaveBeenCalledWith("task",file);
+ expect(screen.getByText("已选择 · 尚未保存草稿")).toBeInTheDocument();
+ expect(screen.getByText("300×160")).toBeInTheDocument();
  expect(preview).not.toHaveBeenCalled();
  fireEvent.change(screen.getByLabelText("图片不透明度"),{target:{value:"0.5"}});
  fireEvent.click(screen.getByRole("button",{name:"保存图片草稿",hidden:true}));
  expect(preview).toHaveBeenCalledWith(expect.objectContaining({operation_type:"EditGraphicOverlay",overlay_action:"add",
   graphic_overlay:expect.objectContaining({kind:"image",source_ref:"artifacts/task/source.png",opacity:.5,start_seconds:0,end_seconds:3})}));
+});
+
+it("distinguishes a registered selection from a saved layer and removes the applied state on undo", async()=>{
+ const preview=vi.fn();
+ const source={artifact_id:"registered",source_ref:"artifact:registered",name:"card.png",width:16,height:16};
+ const previousRead=imports.read.getMockImplementation();
+ imports.list.mockResolvedValue([source]);
+ imports.read.mockResolvedValue(new Blob(["image/png"]));
+ const createObjectURL=vi.fn().mockReturnValue("blob:card");
+ vi.stubGlobal("URL",Object.assign(class extends URL {}, {createObjectURL,revokeObjectURL:vi.fn()}));
+ const user=userEvent.setup();
+ const props={taskId:"task",duration:6,busy:false,onPreview:preview,onDraftChange:vi.fn()};
+ const view=render(<GraphicOverlayEditor {...props} versionId="base" items={[]}/>);
+ try {
+  await user.click(screen.getByText("图文叠加"));
+  const picker=await screen.findByLabelText("已导入图片");
+  picker.focus();
+  await user.keyboard("{Enter}");
+  await user.click(await screen.findByRole("option",{name:"card.png · 16×16"}));
+  expect(await screen.findByAltText("实际登记的图片来源")).toHaveAttribute("src","blob:card");
+  expect(imports.read).toHaveBeenCalledWith("task","registered",expect.any(AbortSignal));
+  const save=screen.getByRole("button",{name:"保存图片草稿"});
+  expect(screen.getByText("已选择 · 尚未保存草稿")).toBeVisible();
+  save.focus();
+  await user.keyboard("{Enter}");
+  expect(preview).toHaveBeenCalledOnce();
+  expect(screen.getByText("已选择 · 尚未保存草稿")).toBeVisible();
+
+  const applied={kind:"image" as const,id:"layer",source_ref:source.source_ref,name:source.name,
+   start_seconds:0,end_seconds:3,x:.5,y:.5,width:.3,opacity:1};
+  view.rerender(<GraphicOverlayEditor {...props} versionId="applied" items={[applied]} selectedId="layer"/>);
+  expect(screen.getByText("草稿已保存 · 已应用到当前时间线")).toBeVisible();
+  expect(screen.getByRole("button",{name:"保存图片草稿"})).toBeDisabled();
+
+  view.rerender(<GraphicOverlayEditor {...props} versionId="undo" items={[]}/>);
+  expect(screen.queryByText(/已应用到当前时间线/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button",{name:"保存图片草稿"})).not.toBeInTheDocument();
+  expect(screen.getByLabelText("已导入图片")).toBeVisible();
+ } finally {
+  view.unmount();
+  vi.unstubAllGlobals();
+  imports.list.mockResolvedValue([]);
+  imports.read.mockReset();
+  if(previousRead) imports.read.mockImplementation(previousRead);
+ }
 });
 
 it("starts an arrow draft with contract defaults and submits kind arrow",()=>{

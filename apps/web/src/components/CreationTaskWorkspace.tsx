@@ -822,7 +822,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
             && item.sha256 === source.sha256 && item.size_bytes === source.size_bytes);
           if (!stillCurrent()) return;
           if (!registered) throw new Error("图片来源尚未登记或修订已变化，未恢复。");
-          setNotice("已读取当前任务登记的图片来源，尚未应用到草稿或生成成片。");
+          setNotice("已恢复原图片预览。");
         }
         setRecoveredMedia({ taskId: task.id, job: settledJob, result });
         if (response.result_kind === "recording") {
@@ -2706,7 +2706,9 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
           <JobProgressPanel graphicEditor={<GraphicOverlayEditor onMediaPreview={input=>void previewExactEdit(input,true)} taskId={task.id} versionId={task.current_timeline_version_id} items={workspace.montage?.graphic_overlays ?? []}
             selectedId={null} duration={workspace.montage?.duration_seconds ?? 0} busy={busy !== null}
             onPreview={input => void previewExactEdit(input)} onDraftChange={() => changeEditorDraft(true)} />}
-            selectedRefs={selectedCommandRefs} restoreBusy={busy !== null} onRestoreMedia={candidate => void restoreMediaPreview(candidate)} recoveredMedia={recoveredMedia?.taskId === task.id
+            selectedRefs={selectedCommandRefs}
+            appliedGraphicRefs={(workspace.montage?.graphic_overlays ?? []).flatMap(item => item.kind === "image" ? [item.source_ref] : [])}
+            restoreBusy={busy !== null} onRestoreMedia={candidate => void restoreMediaPreview(candidate)} recoveredMedia={recoveredMedia?.taskId === task.id
               && taskMediaJobMatchesContext(recoveredMedia.job, task.current_timeline_version_id, selectedCommandRefs)
               ? recoveredMedia : null} mediaJob={pendingMediaJob?.taskId === task.id ? pendingMediaJob.value : null} onCancelMedia={() => void cancelMediaPreview()} showLiveStatus={!execution?.job || !["queued", "running"].includes(execution.job.status)} key={task.id} task={task} taskId={task.id} pendingEditJobId={pendingLocalEdit?.taskId === task.id ? pendingLocalEdit.jobId : null} onEditSettled={localEditSettled} refreshToken={`${execution?.job?.id ?? "none"}:${execution?.job?.status ?? "none"}:${execution?.stages.length ?? 0}:${sourceCutJobKey}`} />
         </header>

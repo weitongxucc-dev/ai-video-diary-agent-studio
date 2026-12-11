@@ -6597,10 +6597,14 @@ it.each([false, true])("reads registered PNG bytes without applying them (histor
   });vi.stubGlobal("fetch",fetch);
   renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial}/>);
   const details = await openMediaRecoveryDetails();
-  fireEvent.click(await details.findByRole("button", { name: "恢复这次预览" }));
-  expect(await screen.findByAltText("实际登记的图片来源")).toHaveAttribute("src","blob:registered-image");
-  const restored = within(screen.getByLabelText("恢复的图片来源"));
-  expect(restored.getByText(/尚未应用到草稿或生成成片/)).toBeVisible();
+  const result = within(details.getByRole("region", { name: "可恢复的媒体预览" }));
+  expect(await result.findByText("panel.png")).toBeVisible();
+  expect(result.getByText("64×64")).toBeVisible();
+  expect(await result.findByAltText("实际登记的图片来源")).toHaveAttribute("src","blob:registered-image");
+  expect(fetch.mock.calls.some(([url]) => url.endsWith("/media-jobs/png-job"))).toBe(false);
+  fireEvent.click(result.getByRole("button", { name: "恢复这次预览" }));
+  const restored = within(await result.findByLabelText("恢复的图片来源"));
+  expect(restored.getByText("预览已恢复 · 未应用到当前时间线")).toBeVisible();
   if (historical) {
     expect(restored.queryByRole("button", { name: "准备图片图层" })).not.toBeInTheDocument();
   } else {
