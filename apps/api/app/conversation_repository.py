@@ -241,8 +241,8 @@ class ConversationRepository:
             conn.execute("UPDATE assistant_conversation_turns SET result_json=? WHERE id=?",
                          (json.dumps(result, ensure_ascii=False), turn_id))
 
-    def usage_turns(self, workspace_id, member_id, start, end):
-        """Select accounting fields only, never conversation text or tool output."""
+    def usage_turns(self, workspace_id, member_id, start, end, include_without_usage=False):
+        """Select accounting fields and structured diagnostic markers, without message bodies."""
         with self._connect() as conn:
             rows = conn.execute("""
                 SELECT c.id conversation_id, c.scope_kind, c.scope_id, t.id turn_id,
@@ -250,6 +250,26 @@ class ConversationRepository:
                        json_extract(t.result_json,'$.model') model, json_extract(t.result_json,'$.usage_status') usage_status,
                        json_extract(t.result_json,'$.provider_usage') provider_usage,
                        json_extract(t.result_json,'$.model_attempts') attempts,
+                       t.status turn_status,
+                       (c.scope_kind='task'
+                         AND json_extract(t.result_json,'$.goal_continuation.workspace_id')=c.workspace_id
+                         AND json_extract(t.result_json,'$.goal_continuation.task_id')=c.scope_id
+                         AND json_extract(t.result_json,'$.goal_continuation.conversation_id')=c.id
+                         AND json_type(t.result_json,'$.goal_continuation.production_result.job_id')='text') bound_production,
+                       json_extract(t.result_json,'$.goal_continuation.waiting_reason') waiting_reason,
+                       json_extract(t.result_json,'$.goal_continuation.production_result.status') production_status,
+                       json_extract(t.result_json,'$.goal_continuation.production_result.video_ready') video_ready,
+                       json_type(t.result_json,'$.goal_continuation.completed_output_checkpoint') checkpoint_type,
+                       (SELECT json_group_array(DISTINCT json_extract(e.value,'$.failure_class'))
+                        FROM json_each(t.result_json,'$.trace_events') e
+                        WHERE e.type='object' AND json_type(e.value,'$.failure_class')='text') runtime_failures,
+                       EXISTS(SELECT 1 FROM json_each(t.events_json) e WHERE e.type='object'
+                         AND json_extract(e.value,'$.type') IN ('tool_end','business_result')
+                         AND json_extract(e.value,'$.failure.submission_effect')='rejected') tool_rejected,
+                       EXISTS(SELECT 1 FROM json_each(t.events_json) e WHERE e.type='object'
+                         AND json_extract(e.value,'$.type')='tool_end'
+                         AND json_type(e.value,'$.ok')='false'
+                         AND json_extract(e.value,'$.failure.submission_effect') IS NOT 'rejected') tool_failed,
                        COALESCE((SELECT r.scope_id FROM assistant_conversation_request_receipts r
                          WHERE r.turn_id=t.id AND r.workspace_id=c.workspace_id AND r.member_id=c.member_id
                            AND r.scope_kind='task' AND r.outcome='consumed' LIMIT 1),
@@ -261,9 +281,9 @@ class ConversationRepository:
                 FROM assistant_conversations c JOIN assistant_conversation_turns t ON t.conversation_id=c.id
                 WHERE c.workspace_id=? AND c.member_id=? AND t.sequence>0
                   AND (json_type(t.result_json,'$.model_attempts')='array'
-                       OR json_type(t.result_json,'$.usage_status')='text')
+                       OR json_type(t.result_json,'$.usage_status')='text' OR ?)
                   AND t.created_at>=? AND t.created_at<? ORDER BY t.created_at DESC, t.id
-            """, (workspace_id, member_id, start, end)).fetchall()
+            """, (workspace_id, member_id, include_without_usage, start, end)).fetchall()
         return [dict(row) for row in rows]
 
     def list_for_scope(self, workspace_id: str, member_id: str, scope_kind: str, scope_id: str) -> list[dict]:

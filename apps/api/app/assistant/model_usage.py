@@ -2,9 +2,37 @@
 import json
 import math
 import re
+from typing import Literal
 
 TOKEN_FIELDS = ('input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens')
 STATUSES = ('succeeded', 'failed', 'interrupted', 'unknown')
+DiagnosticReason = Literal['tool_rejected', 'tool_failed', 'provider_error', 'timeout',
+                           'production_failed', 'failure_unknown', 'output_not_checked']
+
+
+def diagnostic_reasons(turn, attempts):
+    runtime = json.loads(turn.get('runtime_failures') or '[]')
+    reasons = []
+    rejected = turn.get('tool_rejected')
+    if rejected:
+        reasons.append('tool_rejected')
+    # A generic runtime failure can be the same refusal recorded by the business tool.
+    if turn.get('tool_failed') or (not rejected and any(code in runtime for code in ('tool_failed', 'business_tool_failed'))):
+        reasons.append('tool_failed')
+    if 'provider_error' in runtime or any(
+            attempt['status'] == 'failed' and (attempt['http_status'] or 0) >= 400 for attempt in attempts):
+        reasons.append('provider_error')
+    if 'timeout' in runtime:
+        reasons.append('timeout')
+    if turn.get('bound_production') and turn.get('production_status') == 'failed':
+        reasons.append('production_failed')
+    if turn.get('turn_status') == 'failed' and not reasons:
+        reasons.append('failure_unknown')
+    if (turn.get('bound_production') and turn.get('waiting_reason') == 'output_not_checked'
+            and turn.get('production_status') == 'succeeded'
+            and turn.get('video_ready') == 1 and turn.get('checkpoint_type') in (None, 'null')):
+        reasons.append('output_not_checked')
+    return reasons
 
 
 def _model(value):
@@ -45,7 +73,7 @@ def public_attempts(raw):
     return list(rows.values())
 
 
-def report_usage(turns, scope_visible, group_by, selected, offset, limit):
+def report_usage(turns, scope_visible, group_by, selected, offset, limit, failure_reason: DiagnosticReason | None = None):
     groups, details, seen = {}, [], set()
     count = 0
     visible = {}
@@ -62,12 +90,15 @@ def report_usage(turns, scope_visible, group_by, selected, offset, limit):
         task = turn['scope_id'] if turn['scope_kind'] == 'task' else turn['adopted_task']
         if task and not allowed('task', task):
             continue
-        dimensions = {'day': turn['created_at'][:10], 'task': task, 'conversation': turn['conversation_id']}
         rows = public_attempts(json.loads(turn['attempts'] or '[]'))
-        if not rows and turn['attempts'] is None:
+        reasons = diagnostic_reasons(turn, rows)
+        if failure_reason and failure_reason not in reasons:
+            continue
+        dimensions = {'day': turn['created_at'][:10], 'task': task, 'conversation': turn['conversation_id']}
+        if not rows and (turn['attempts'] is None or failure_reason):
             historical = measured_tokens(json.loads(turn['provider_usage'] or 'null')) if turn['usage_status'] == 'known' else None
             rows = [{'id': None, 'provider': _model(turn['provider']), 'model': _model(turn['model']),
-                     'provider_usage': historical}]
+                     'provider_usage': historical, 'diagnostic_only': turn.get('usage_status') is None}]
         for row in reversed(rows):
             identity = row['id']
             if identity:
@@ -84,13 +115,15 @@ def report_usage(turns, scope_visible, group_by, selected, offset, limit):
                 if row['latency_ms'] is not None:
                     group['latency_samples'] += 1
                     group['latency_sum_ms'] += row['latency_ms']
-            else:
+            elif not row.get('diagnostic_only'):
                 group['historical_turns'] += 1
             totals = group['tokens'] if identity else group['historical_tokens']
             for field, tokens in (row['provider_usage'] or {}).items():
                 totals[field] = totals.get(field, 0) + tokens
             if selected is None or (selected or None) == key:
                 if offset <= count < offset + limit:
-                    details.append({**row, **dimensions, 'turn_id': turn['turn_id'], 'sequence': turn['sequence']})
+                    details.append({**row, **dimensions, 'turn_id': turn['turn_id'], 'sequence': turn['sequence'],
+                                    'task_conversation': turn['scope_kind'] == 'task',
+                                    'turn_status': turn.get('turn_status'), 'diagnostic_reasons': reasons})
                 count += 1
     return {'groups': list(groups.values()), 'details': details, 'count': count}
