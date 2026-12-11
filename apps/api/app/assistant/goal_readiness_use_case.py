@@ -151,7 +151,7 @@ class GoalReadinessUseCase:
                 facts[key]=scope[key]
         execution = facts.get("execution_status") or {}
         producer = None
-        if execution.get("video_ready"):
+        if event.get("phase") == "execution" and execution.get("video_ready"):
             producer = event["job_id"]
         elif event.get("phase") == "observation":
             producer = ((facts.get("media_job") or {}).get("result") or {}).get("output", {}).get("producer_job_id")

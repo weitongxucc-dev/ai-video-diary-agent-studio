@@ -105,3 +105,32 @@ def test_first_tool_dispatch_uses_the_same_frozen_target_and_cannot_create_anoth
     assert invoke("observe_task_output", {"task_id": "task", "payload": payload},
         source_binding={**binding, "input_id": "explicit-new-input", "goal_revision": "2"})["ok"]
     assert "frozen_output" not in calls[-1][1]
+
+
+def test_resuming_original_success_without_job_id_preserves_bound_execution():
+    from app.assistant.goal_readiness_use_case import GoalReadinessUseCase
+    from app.assistant_goal_continuation import GoalResultProjection
+
+    event = {"phase": "creation_resume", "task_id": "task"}
+    prior_execution = {"video_ready": True, "job": {"id": "original-job", "status": "succeeded"}}
+    task = SimpleNamespace(id="task", workspace_id="local", stage="review", output_ready=True,
+                           current_timeline_version_id="delivery")
+    version = SimpleNamespace(id="delivery", sequence=2)
+    actor = SimpleNamespace(member_id="owner")
+    owner = SimpleNamespace(
+        verify_version=lambda *_: None, pending_preview=lambda *_: None, removed_references=lambda *_: [],
+        needs_media_receipt=GoalResultProjection.needs_media_receipt, adopted_operation=lambda *_: (None, None, []),
+        deferred_edit_execution=lambda *_: None, ready=GoalResultProjection.ready, output_observation=lambda *_: None)
+    business = SimpleNamespace(original=lambda _: (actor, task, {}))
+    readiness = GoalReadinessUseCase(
+        projection_for=lambda: owner, business_for=lambda: business, read_timeline=lambda *_: version,
+        read_script=None, completed_sources=lambda *_: [], read_request=None, read_media=None, read_execution=None,
+        verify_resume=lambda *_args, **_kwargs: {"status": "ready", "facts": {"execution_status": prior_execution}},
+        observations=lambda *_: {}, registered_output=None, read_plan=None, read_subtitles=None, safe_text=None)
+    goal = {"workspace_id": "local", "task_id": "task", "member_id": "owner", "request_context": {"target_snapshot": {}}}
+
+    fresh = readiness.verify(goal, event)
+    assert fresh["status"] == "ready"
+    assert fresh["production_result"]["job_id"] == "original-job"
+    assert fresh["facts"]["execution_status"] == prior_execution
+    assert "final_output_review" not in fresh["facts"]
