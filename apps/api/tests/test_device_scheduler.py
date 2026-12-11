@@ -306,7 +306,7 @@ def test_queue_window_does_not_commit_a_failed_grant(tmp_path, monkeypatch):
 def test_queue_window_migration_does_not_invent_an_old_enqueue(tmp_path, monkeypatch):
     import app.database_migrations as migrations
     with monkeypatch.context() as old_schema:
-        old_schema.setattr(migrations, "_MIGRATIONS", migrations._MIGRATIONS[:-1])
+        old_schema.setattr(migrations, "_MIGRATIONS", tuple(item for item in migrations._MIGRATIONS if item[0] <= 33))
         old_schema.setattr(migrations, "PRODUCTION_SCHEMA_VERSION", 33)
         database = tmp_path / "business.sqlite"
         with sqlite3.connect(database) as conn:
@@ -316,11 +316,20 @@ def test_queue_window_migration_does_not_invent_an_old_enqueue(tmp_path, monkeyp
                                     resources=Resources(), processes=Processes())
         old = scheduler.submit(_intent("legacy-job", owner_type="creation_job"), "member-a")
         scheduler.close()
-    scheduler = _scheduler(tmp_path)
+    clock = Clock(datetime(2026, 12, 11, 10, tzinfo=timezone.utc))
+    scheduler = _scheduler(tmp_path, clock=clock)
+    _use_controlled_queue_clock(scheduler, clock)
     grant = scheduler.pick_and_grant()
     assert grant.request_id == old.id
     assert _queue_windows(scheduler, old.id) == []
     _complete(scheduler, grant)
+    queued_at = clock.value
+    new = scheduler.submit(_intent("new-after-upgrade", owner_type="creation_job"), "member-a")
+    clock.advance(milliseconds=621)
+    new_grant = scheduler.pick_and_grant()
+    assert _queue_windows(scheduler, new.id) == [(1, queued_at, new_grant.generation, clock.value)]
+    assert _queue_windows(scheduler, old.id) == []
+    _complete(scheduler, new_grant)
 
 
 @pytest.mark.parametrize("busy_at", [1, 2])

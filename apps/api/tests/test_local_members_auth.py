@@ -18,6 +18,7 @@ import app.main as main_module
 from app.database_migrations import (
     LOCAL_MEMBERS_TABLE_DDL,
     PRODUCTION_SCHEMA_VERSION,
+    _MIGRATIONS,
     apply_production_migrations,
 )
 from app.local_members import LocalMemberService
@@ -292,8 +293,7 @@ def test_whoami_with_member_token_echoes_that_member(tmp_path, monkeypatch):
 
 
 def _chain_base_database(database_path) -> None:
-    """Minimal pre-migration-13 database: the two content tables plus version
-    rows 1..12, mirroring how real databases reach the new migration."""
+    """Pre-v13 migration markers with the content and scheduler prerequisites."""
     with sqlite3.connect(str(database_path)) as conn:
         conn.executescript(
             """
@@ -317,6 +317,9 @@ def _chain_base_database(database_path) -> None:
             );
             """
         )
+        for version, sql in _MIGRATIONS:
+            if version in (8, 9):
+                conn.executescript(sql)
         conn.executemany(
             "INSERT INTO production_schema_migrations (version) VALUES (?)",
             [(version,) for version in range(1, 13)],
