@@ -1,6 +1,8 @@
 "use client";
 
 import { useContext, useEffect, useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from "react";
+import { taskMediaResourceCheckLabel } from "@/lib/api/task-media";
+import type { ResourceAdmissionReceipt } from "@/lib/types/task-edits";
 import {
   cancelTimelineCandidatePreview, confirmTimelineCandidateAdoption, forkTimelineCandidate, listTimelineCandidates,
   prepareTimelineCandidateAdoption, readLatestTimelineCandidatePreview,
@@ -63,6 +65,24 @@ function previewStatus(preview: TimelineCandidatePreview) {
     case "stale": return "此预览已过期，请读取候选当前版本。";
     case "failed": return preview.failure_reason === "result_invalid" ? "原预览文件已失效。" : "短预览生成失败。";
   }
+}
+
+function CandidateResourceWait({ receipt }: { receipt: ResourceAdmissionReceipt }) {
+  const historical = receipt.context === "history";
+  const checked = new Date(receipt.checked_at);
+  return <details className={styles.meta} open={!historical}>
+    <summary>{historical ? "历史资源检查" : "本次预览的首次资源检查"}</summary>
+    <p>首次检查时间 {Number.isFinite(checked.getTime())
+      ? <time dateTime={receipt.checked_at}>{checked.toLocaleString("zh-CN", { timeZone: "UTC", hour12: false })} UTC</time>
+      : "未知"}</p>
+    <p>采样窗口 {receipt.observed_interval_seconds == null
+      ? "未知" : `${receipt.observed_interval_seconds.toLocaleString("zh-CN", { maximumFractionDigits: 3 })} 秒`}</p>
+    <p>{receipt.summary}</p>
+    {receipt.checks.length ? <ul aria-label="预览资源检查数值">
+      {receipt.checks.map(check => <li key={check.metric}>{taskMediaResourceCheckLabel(check)}</li>)}
+    </ul> : null}
+    {!historical ? <p>{receipt.repair_action}</p> : null}
+  </details>;
 }
 
 function CandidateVideo({ side, preview, target }: {
@@ -368,6 +388,8 @@ function CandidateEdit({ side, taskId, candidateId, initialClipId, openJobId, on
         </Button> : null}
       </div>
       {preview ? <p className={styles.meta} role="status">{previewStatus(preview)}</p> : null}
+      {preview?.resource_wait ? <CandidateResourceWait key={preview.resource_wait.observation_id}
+        receipt={preview.resource_wait} /> : null}
       {preview?.status === "succeeded" && openJobId === preview.job_id
         ? <CandidateVideo key={preview.job_id} side={side} target={target} preview={preview} /> : null}
       {detail.adoption ? <p role="status" className={styles.meta}>
