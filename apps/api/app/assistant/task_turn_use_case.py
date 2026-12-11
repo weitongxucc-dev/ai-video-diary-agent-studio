@@ -29,13 +29,40 @@ from app.assistant.turn_admission_use_case import (
 )
 
 
-def reference_candidate_missing(events, trace_events):
+_TOOLS_WITHOUT_EDIT_PROPOSALS = {
+    'read_selected_reference', 'read_current_task', 'read_task_object',
+    'read_creation_skill', 'record_input_understanding',
+}
+
+
+def reference_input_kind(events):
+    return next((event.get('kind') for event in events if event.get('type') == 'assistant_input_understanding'), None)
+
+
+def reference_candidate_outcome(events, trace_events, *, rejected_preview=False):
+    """Distinguish a failed candidate attempt from a settled run with no proposal."""
     if latest_consumed_input(events) or any(event.get('status') == 'unknown' for event in trace_events):
-        return False
-    return (any(event.get('type') == 'assistant_input_understanding' and event.get('kind') == 'candidate'
-                for event in events)
-            or any(event.get('tool_name') == 'preview_referenced_text_overlay' and event.get('type') == 'tool_end'
-                   for event in trace_events))
+        return None
+    input_kind = reference_input_kind(events)
+    if input_kind not in {None, 'candidate'}:
+        return None
+    proposal_capable = [event for event in trace_events
+                        if event.get('type') in {'tool_start', 'tool_progress', 'tool_end', 'nested_tool'}
+                        and event.get('tool_name') not in _TOOLS_WITHOUT_EDIT_PROPOSALS]
+    if proposal_capable:
+        # A negative response for one proposal cannot rule out an earlier
+        # proposal or a different operation whose receipt did not return.
+        if not rejected_preview or any(event.get('tool_name') != 'preview_referenced_text_overlay'
+                                       for event in proposal_capable):
+            return None
+        call_ids = {event.get('tool_call_id') for event in proposal_capable}
+        if None not in call_ids and len(call_ids) == 1 and any(
+                event.get('type') == 'tool_end' and event.get('status') == 'failed' for event in proposal_capable):
+            return 'no_candidate' if input_kind == 'candidate' else 'no_registered_candidate'
+        return None
+    if not any(event.get('type') == 'agent_settled' for event in trace_events):
+        return None
+    return 'no_candidate' if input_kind == 'candidate' else 'no_registered_candidate'
 
 
 @dataclass(frozen=True)
@@ -801,17 +828,28 @@ class TaskAssistantTurnUseCase:
             completed_local_edit = self._conversations_for().completed_audio_gain_edit(turn_id, edit_request.model_dump(mode='json'))
             if completed_local_edit is not None:
                 reply = (yield SafeText(completed_local_edit['summary'], workspace_id))
+        reference_outcome = None
+        rejected_preview = (edit_request is not None and edit_request.phase == 'preview'
+                            and edit_request.status in {'rejected', 'not_submitted'} and media_job is None)
+        if referenced_shot and (preview is None or rejected_preview):
+            saved = self._conversations_for().get_turn(turn_id) or {}
+            events = saved.get('events', [])
+            trace = (runtime_receipt or {}).get('trace_events', [])
+            reference_outcome = reference_candidate_outcome(events, trace, rejected_preview=rejected_preview)
+            if (rejected_preview and not latest_consumed_input(events)
+                    and any(event.get('type') == 'agent_settled' for event in trace)):
+                # Keep the original answer separate from the verified refusal,
+                # which the user can read in the edit receipt.
+                original = (yield SafeText(public_assistant_text(saved.get('assistant_text')), workspace_id))
+                if original:
+                    reply = original
         response = (yield BuildTaskResponse({'quality_continuation': quality_continuation, 'script_window_request': script_window_request, 'storyboard_regeneration': storyboard_regeneration, 'segment_revision': segment_revision, 'timeline_restore': timeline_restore, 'script_tool': script_tool, 'edit_request': edit_request, 'reply': reply, 'provider': (yield ReadSettings(workspace_id)).effective_llm_provider, 'model': (yield ReadSettings(workspace_id)).effective_llm_model, 'edit_preview': edit_preview, 'script_draft': script_draft, 'execution_action': execution_action, 'execution_status': execution_status, 'topic_candidates': topic_candidates, 'timeline_action': timeline_action, 'media_job': media_job, 'turn_id': turn_id, 'draft_version': payload.expected_draft_version + 1}))
         yield ForgetControl(turn_id)
         result = {'kind': 'task_turn', 'goal_business_actions': self.action_proofs(workspace_id, task_id, turn_id, media_job=media_job, edit_preview=edit_preview, edit_request=edit_request, execution_status=execution_status), 'edit_preview': bool(edit_preview), 'script_draft': script_draft.id if script_draft else None, 'execution_action': execution_action, 'execution_status': execution_status.get('job', {}).get('status') if isinstance(execution_status, dict) and isinstance(execution_status.get('job'), dict) else None, 'topic_candidates': bool(topic_candidates), 'timeline_action': timeline_action, 'storyboard_regeneration': (yield SerializeView(storyboard_regeneration, 'json')) if storyboard_regeneration else None, 'response': (yield SerializeView(response, 'json'))}
         if completed_local_edit is not None:
             result['completed_local_edit'] = completed_local_edit
-        rejected_preview = (isinstance(preview, dict) and preview.get('kind') == 'edit_request_status'
-                            and preview.get('phase') == 'preview' and preview.get('status') in {'rejected', 'not_submitted'})
-        if referenced_shot and (preview is None or rejected_preview):
-            saved = self._conversations_for().get_turn(turn_id) or {}
-            if reference_candidate_missing(saved.get('events', []), (runtime_receipt or {}).get('trace_events', [])):
-                result['reference_edit_outcome'] = 'no_candidate'
+        if reference_outcome is not None:
+            result['reference_edit_outcome'] = reference_outcome
         result.update(runtime_receipt_fields(runtime_receipt))
         self._conversations_for().finish_turn(turn_id, 'completed', reply, result)
         if media_authorization_refused:

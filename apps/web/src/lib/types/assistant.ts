@@ -127,7 +127,7 @@ export type AssistantTaskTurnResult = {
     response?: CreationTaskAssistantTurnResponse;
     continuation?: AssistantBusinessContinuation;
     edit_preview?: boolean;
-    reference_edit_outcome?: "no_candidate";
+    reference_edit_outcome?: "no_candidate" | "no_registered_candidate";
 };
 /** Host checkpoints for one original user instruction; never a model progress estimate. */
 export type AssistantGoalContinuation = {
