@@ -88,6 +88,7 @@ export type TaskJobTiming = {
     task_id: string;
     job_id: string;
     device_queue_ms: number | null;
+    device_queue_windows?: { queued_at: string | null; granted_at: string | null; duration_ms: number | null }[];
     media_units: { phase: string; started_at: string | null; settled_at: string | null; duration_ms: number | null }[];
 };
 export function getTaskJobTiming(taskId: string, jobId: string, signal: AbortSignal): Promise<TaskJobTiming> {

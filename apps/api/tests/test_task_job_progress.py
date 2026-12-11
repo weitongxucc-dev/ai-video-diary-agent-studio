@@ -101,6 +101,13 @@ def test_media_timing_reads_only_authorized_units_from_the_exact_job(client, mon
         device_request(conn, "request-b", job, "render:picture:digest")
         device_request(conn, "request-other-member", job, "segment_video:member:digest", "other-member")
         device_request(conn, "request-newer", "newer-job", "segment_video:next:digest")
+        conn.executemany("""INSERT INTO device_request_queue_windows
+            (request_id,attempt_number,queued_at_utc,permit_generation,granted_at_utc) VALUES (?,2,?,?,?)""", [
+                ("request-a", at.isoformat(), 21, (at + timedelta(milliseconds=179)).isoformat()),
+                ("request-a", (at + timedelta(seconds=5)).isoformat(), 24, (at + timedelta(seconds=4)).isoformat()),
+                ("request-other-member", at.isoformat(), 26, (at + timedelta(milliseconds=1234)).isoformat()),
+                ("request-newer", at.isoformat(), 27, (at + timedelta(milliseconds=987)).isoformat()),
+            ])
 
     def event(name, kind, request_id, generation, unit_key, milliseconds, *, owner=job, **facts):
         repo.execution_records.append_task_event(TaskEvent(
@@ -137,6 +144,11 @@ def test_media_timing_reads_only_authorized_units_from_the_exact_job(client, mon
     receipt = response.json()
     assert (receipt["workspace_id"], receipt["task_id"], receipt["job_id"]) == (ws, task, job)
     assert receipt["device_queue_ms"] is None
+    queue = receipt["device_queue_windows"]
+    assert queue[0] == {"queued_at": None, "granted_at": None, "duration_ms": None}
+    assert [window["duration_ms"] for window in queue if window["duration_ms"] is not None] == [179]
+    assert queue[-1]["queued_at"] is not None and queue[-1]["granted_at"] is not None
+    assert queue[-1]["duration_ms"] is None
     units = receipt["media_units"]
     assert [unit["duration_ms"] for unit in units] == [None, 125, 0, None, None, None]
     assert units[0]["settled_at"] is None

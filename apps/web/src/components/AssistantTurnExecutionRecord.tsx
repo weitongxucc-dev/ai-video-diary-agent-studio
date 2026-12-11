@@ -373,8 +373,8 @@ const formatTime = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "
 const formatPreciseTime = new Intl.DateTimeFormat("zh-CN", {
   hour: "2-digit", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3, hour12: false,
 });
-const elapsed = (ms?: number | null) => typeof ms !== "number" || !Number.isFinite(ms) || ms < 0 ? null
-  : ms < 1000 ? `${formatNumber.format(ms)} 毫秒` : `${formatNumber.format(Math.round(ms / 10) / 100)} 秒`;
+const elapsed = (ms?: number | null, showMilliseconds = false) => typeof ms !== "number" || !Number.isFinite(ms) || ms < 0 ? null
+  : ms < 1000 ? `${formatNumber.format(ms)} 毫秒` : `${formatNumber.format(showMilliseconds ? ms / 1000 : Math.round(ms / 10) / 100)} 秒`;
 
 function TimingPoint({ milliseconds }: { milliseconds: number }) {
   const date = new Date(milliseconds);
@@ -450,9 +450,19 @@ function JobTiming({ job }: { job: OriginalProductionJob }) {
 
   if (result === null) return <p role="status">正在读取原作业阶段耗时…</p>;
   const record = result === "error" ? null : result;
+  const queue = record?.device_queue_windows;
   return <>
-    <p>设备排队耗时：{elapsed(record?.device_queue_ms) ?? "未知"}。{record && record.device_queue_ms == null
-      ? "缺少同次排队和获许可的时间记录。" : null}</p>
+    {queue?.some(window => window.queued_at !== null || window.granted_at !== null) ? <>
+      <p>设备排队耗时按各次入队到获得许可的时间显示。</p>
+      <ol className="assistant-trace-events" aria-label="设备排队耗时">
+        {queue.map((window, index) => <li key={index}>
+          <span>排队记录 {index + 1}</span>
+          <small>入队 <TimingPoint milliseconds={Date.parse(window.queued_at ?? "")}/> · 获得许可 <TimingPoint milliseconds={Date.parse(window.granted_at ?? "")}/></small>
+          <small>排队耗时 {elapsed(window.duration_ms, true) ?? "未知"}</small>
+        </li>)}
+      </ol>
+    </> : <p>设备排队耗时：{elapsed(record?.device_queue_ms) ?? "未知"}。{record && record.device_queue_ms == null
+      ? "缺少同次排队和获许可的时间记录。" : null}</p>}
     {record?.media_units.length ? <>
       <p>媒体执行耗时按各次执行的开始与结算记录显示。</p>
       <ol className="assistant-trace-events" aria-label="媒体执行耗时">

@@ -509,6 +509,11 @@ it.each(["task_turn", "failure"] as const)("reads the original job's mixed media
   const started = "2026-12-09T05:24:40.953848Z";
   const settled = "2026-12-09T05:24:44.675760Z";
   const response = { workspace_id: saved.workspace_id, task_id: saved.scope_id, job_id: job.id, device_queue_ms: null,
+    ...(kind === "task_turn" ? { device_queue_windows: [
+      { queued_at: null, granted_at: null, duration_ms: null },
+      { queued_at: started, granted_at: started, duration_ms: 0 },
+      { queued_at: started, granted_at: settled, duration_ms: 3722 },
+    ] } : {}),
     media_units: [
       { phase: "picture_fragment", started_at: started, settled_at: settled, duration_ms: 3722 },
       { phase: "picture_fragment", started_at: "2026-12-09T05:24:54.063770Z", settled_at: null, duration_ms: null },
@@ -526,7 +531,16 @@ it.each(["task_turn", "failure"] as const)("reads the original job's mixed media
     .toEqual([new Date(started).toISOString(), new Date(settled).toISOString()]);
   expect(units[1]).toHaveTextContent("结算 未知");
   expect(units[1]).toHaveTextContent("执行耗时 未知");
-  expect(within(record).getByText(/设备排队耗时：未知/)).toBeVisible();
+  if (kind === "task_turn") {
+    const queueRows = within(within(record).getByRole("list", { name: "设备排队耗时" })).getAllByRole("listitem");
+    expect(queueRows[0]).toHaveTextContent("排队耗时 未知");
+    expect(queueRows[1]).toHaveTextContent("排队耗时 0 毫秒");
+    expect(queueRows[2]).toHaveTextContent("排队耗时 3.722 秒");
+    expect(Array.from(queueRows[2].querySelectorAll("time"), time => time.dateTime))
+      .toEqual([new Date(started).toISOString(), new Date(settled).toISOString()]);
+  } else {
+    expect(within(record).getByText(/设备排队耗时：未知/)).toBeVisible();
+  }
   expect(api.getTaskJobTiming.mock.calls.map(([taskId, jobId]) => [taskId, jobId])).toEqual([
     [saved.scope_id, job.id], [saved.scope_id, job.id],
   ]);

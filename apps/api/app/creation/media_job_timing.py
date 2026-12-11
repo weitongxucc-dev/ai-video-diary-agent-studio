@@ -1,5 +1,7 @@
 """Read-side media timings derived from already persisted unit receipts."""
 
+from datetime import datetime
+
 from app.creation.contracts import TaskEvent
 
 
@@ -68,4 +70,24 @@ def project_job_media_timing(events: list[TaskEvent]) -> list[dict]:
             if phase != "picture_fragment" or (ends[0].payload.get("output_bytes") or 0) > 0:
                 duration_ms = round((settled - started).total_seconds() * 1000)
         rows.append({"phase": phase, "started_at": started, "settled_at": settled, "duration_ms": duration_ms})
+    return rows
+
+
+def _queue_time(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    try:
+        timestamp = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return timestamp if timestamp.utcoffset() is not None else None
+
+
+def project_job_device_queue(windows: list[tuple[str | None, str | None]]) -> list[dict]:
+    rows = []
+    for queued_at, granted_at in windows:
+        queued, granted = _queue_time(queued_at), _queue_time(granted_at)
+        duration_ms = (round((granted - queued).total_seconds() * 1000)
+                       if queued is not None and granted is not None and granted >= queued else None)
+        rows.append({"queued_at": queued, "granted_at": granted, "duration_ms": duration_ms})
     return rows
