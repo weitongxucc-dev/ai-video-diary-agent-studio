@@ -241,6 +241,45 @@ def test_reference_candidate_status_depends_on_intent_or_attempt_and_preserves_u
     assert not reference_candidate_missing([{**understanding, 'kind': 'candidate'}], [{**attempt, 'status': 'unknown'}])
 
 
+def test_settled_referenced_edit_without_a_tool_can_report_no_candidate_from_the_new_request():
+    from app.assistant.task_turn_use_case import reference_candidate_missing
+
+    request = '在第二个镜头加上 ZX-410 使用条件。先给我看修改候选，等我确认后再保存。'
+    settled = [{'type': 'agent_settled'}]
+    assert reference_candidate_missing([], settled, request_message=request)
+    assert reference_candidate_missing([], settled, request_message=(
+        '修改第二个镜头。请保持原声，先让我看一份编辑方案，我批准之后再应用。'
+    ))
+    assert reference_candidate_missing([], settled, request_message=(
+        '给当前镜头加一行字。先给我看候选，等我确认后再保存。'
+    ))
+    assert reference_candidate_missing([], settled, request_message=(
+        'Add a note to the selected shot. Show me the edit proposal first, '
+        'and wait for my approval before saving it.'
+    ))
+    assert reference_candidate_missing([], settled, request_message=(
+        'Add a note to the selected shot. Please let me preview the proposed edit first; '
+        'apply it only after I confirm.'
+    ))
+    assert not reference_candidate_missing([], settled)
+    assert not reference_candidate_missing([], [], request_message=request)
+    for query in (
+        '请先告诉我 ZX-410 的使用条件，只回答这个问题。',
+        '是不是应该先给我看修改候选，等我确认后再保存？',
+        '原话是：“先给我看修改候选，等我确认后再保存。”',
+        '这就是上次客户的要求，他说，先给我看修改候选，等我确认后再保存。',
+        'The editor said, show me the edit proposal first, and wait for my approval before saving it.',
+        '不要先给我看修改候选，等我确认后再保存。',
+    ):
+        assert not reference_candidate_missing([], settled, request_message=query)
+    for event in (
+        {'type': 'assistant_input', 'status': 'consumed'},
+        {'type': 'assistant_input_understanding', 'kind': 'query'},
+    ):
+        assert not reference_candidate_missing([event], settled, request_message=request)
+    assert not reference_candidate_missing([], [*settled, {'status': 'unknown'}], request_message=request)
+
+
 def test_reference_preview_does_not_enter_mixed_attachments_and_page_indexes_match_visible_tools():
     from app.assistant.section_revision_evidence import has_referenced_shot, selected_knowledge_pages
 

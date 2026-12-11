@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from functools import partial
+import re
 from uuid import UUID
 from pydantic import ValidationError
 from app.assistant.execution_binding import execution_locator_id
@@ -29,13 +30,32 @@ from app.assistant.turn_admission_use_case import (
 )
 
 
-def reference_candidate_missing(events, trace_events):
+_CANDIDATE_REVIEW_DIRECTIVE = re.compile(
+    r'(?:^|[。！!；;]\s*)(?:(?:请)?(?:保留|保持)[^。！？；，,“”"\n]+[，,]\s*)?'
+    r'(?:请)?先(?:给我看|让我看|预览)(?:一下|一份)?(?:(?:修改|编辑)?候选|(?:修改|编辑)方案)'
+    r'[，,]\s*(?:等|待)?我(?:确认|批准)(?:之|以)?后再(?:保存|应用)[。！!]?\s*$'
+    r'|(?:^|[.!;]\s*)(?:please )?(?:show me|let me preview) (?:the |an? )?'
+    r'(?:proposed edit|edit proposal|edit preview) first[,;]\s*(?:and )?'
+    r'(?:wait for my (?:confirmation|approval) before (?:saving|applying)(?: it)?'
+    r'|(?:save|apply) it only after I (?:confirm|approve))[.!]?\s*$',
+    re.IGNORECASE,
+)
+
+
+def reference_candidate_missing(events, trace_events, *, request_message=''):
     if latest_consumed_input(events) or any(event.get('status') == 'unknown' for event in trace_events):
         return False
-    return (any(event.get('type') == 'assistant_input_understanding' and event.get('kind') == 'candidate'
-                for event in events)
-            or any(event.get('tool_name') == 'preview_referenced_text_overlay' and event.get('type') == 'tool_end'
-                   for event in trace_events))
+    if any(event.get('tool_name') == 'preview_referenced_text_overlay' and event.get('type') == 'tool_end'
+           for event in trace_events):
+        return True
+    understanding = next((event for event in events if event.get('type') == 'assistant_input_understanding'), None)
+    if understanding is not None:
+        return understanding.get('kind') == 'candidate'
+    # A settled model run can omit the intent receipt. Use only a direct
+    # preview-and-confirm instruction from the new request, never model prose.
+    return any(event.get('type') == 'agent_settled' for event in trace_events) and bool(
+        _CANDIDATE_REVIEW_DIRECTIVE.search(request_message.strip())
+    )
 
 
 @dataclass(frozen=True)
@@ -810,7 +830,8 @@ class TaskAssistantTurnUseCase:
                             and preview.get('phase') == 'preview' and preview.get('status') in {'rejected', 'not_submitted'})
         if referenced_shot and (preview is None or rejected_preview):
             saved = self._conversations_for().get_turn(turn_id) or {}
-            if reference_candidate_missing(saved.get('events', []), (runtime_receipt or {}).get('trace_events', [])):
+            if reference_candidate_missing(saved.get('events', []), (runtime_receipt or {}).get('trace_events', []),
+                                           request_message=saved.get('user_message', '')):
                 result['reference_edit_outcome'] = 'no_candidate'
         result.update(runtime_receipt_fields(runtime_receipt))
         self._conversations_for().finish_turn(turn_id, 'completed', reply, result)
