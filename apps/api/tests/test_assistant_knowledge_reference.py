@@ -257,7 +257,11 @@ def test_reference_candidate_outcome_requires_a_definite_original_preview_result
     assert reference_candidate_outcome(understanding, [start, failed, settled]) is None
     assert reference_candidate_outcome([], [start, {**failed, 'status': 'unknown'}, settled]) is None
     assert reference_candidate_outcome([], [start, {**failed, 'status': 'succeeded'}, settled]) is None
-    assert reference_candidate_outcome([], [start, failed, settled], rejected_preview=True) == 'no_candidate'
+    assert reference_candidate_outcome([], [start, failed, settled], rejected_preview=True) == 'no_registered_candidate'
+    assert reference_candidate_outcome(understanding, [start, failed, settled], rejected_preview=True) == 'no_candidate'
+    for kind in ('query', 'clarification'):
+        intent = [{'type': 'assistant_input_understanding', 'kind': kind}]
+        assert reference_candidate_outcome(intent, [start, failed, settled], rejected_preview=True) is None
     attempted_second = {**failed, 'tool_call_id': 'preview-two'}
     assert reference_candidate_outcome([], [start, failed, attempted_second, settled], rejected_preview=True) is None
 
