@@ -1,17 +1,18 @@
 "use client";
 import { AppSelect, AppSelectOption } from "@/components/AppSelect";
-import {useState} from "react";
+import {useEffect,useId,useRef,useState} from "react";
 import {useWorkspaceViewState} from "./workbench/context";
 import {getCreationTaskGraphicSources,importCreationTaskGraphic} from "@/lib/api";
 import type {CreationTaskExactEditInput,TextOverlay,ImageOverlay,ArrowOverlay,GraphicOverlay,GraphicSource} from "@/lib/types";
 import ui from "./VideoEditor.module.css";
 import {VisualTemplateLayerEditor} from './VisualTemplateEditor';
+import {GraphicSourcePreview} from './GraphicSourcePreview';
 
 type GraphicEditorProps={taskId:string;versionId?:string|null;items:GraphicOverlay[];duration:number;busy:boolean;
  onPreview:(input:CreationTaskExactEditInput)=>void;onMediaPreview?:(input:CreationTaskExactEditInput)=>void;onDraftChange:()=>void;selectedId?:string|null;onSelect?:(id:string|null)=>void};
 export function GraphicOverlayEditor(props:GraphicEditorProps){
  const selectedTemplate=props.items.some(item=>item.id===props.selectedId&&item.kind==='template');
- return <><VisualTemplateLayerEditor key={props.versionId} {...props}/>{!selectedTemplate?<StaticGraphicOverlayEditor {...props}
+ return <><VisualTemplateLayerEditor key={props.versionId} {...props}/>{!selectedTemplate?<StaticGraphicOverlayEditor key={props.taskId} {...props}
   items={props.items.filter((item):item is TextOverlay|ImageOverlay|ArrowOverlay=>item.kind!=='template')}/>:null}</>;
 }
 
@@ -34,10 +35,27 @@ function StaticGraphicOverlayEditor({taskId,versionId,items,duration,busy,onPrev
  const selectedItem=items.find(item=>item.id===selectedId);
  const [draft,setDraft]=useWorkspaceViewState<Draft>(`graphic:${taskId}:${versionId}:${selectedId??"new"}:${JSON.stringify(selectedItem)}:${duration}`,()=>selectedItem??blank());
  const [sources,setSources]=useState<GraphicSource[]>([]);
+ const [expanded,setExpanded]=useState(false);
+ const fileInput=useRef<HTMLInputElement>(null);
+ const formId=useId();
+ const open=expanded||Boolean(selectedId);
+ useEffect(()=>{
+  if(!open)return;
+  const controller=new AbortController();
+  void getCreationTaskGraphicSources(taskId,controller.signal).then(items=>{
+   if(!controller.signal.aborted)setSources(items);
+  }).catch(cause=>{
+   if(!controller.signal.aborted)setError(cause instanceof Error?cause.message:"读取图片失败");
+  });
+  return ()=>controller.abort();
+ },[open,taskId]);
  const [working,setWorking]=useState(false),[error,setError]=useState<string|null>(null);
  const disabled=busy||working;
  const isImage=draft.kind==="image";
  const isArrow=draft.kind==="arrow";
+ const appliedImage=isImage ? items.find(item=>item.id===draft.id&&item.kind==="image") : undefined;
+ const savedImage=Boolean(appliedImage&&JSON.stringify(appliedImage)===JSON.stringify(draft));
+ const imageSource=isImage ? sources.find(source=>source.source_ref===draft.source_ref) : undefined;
  const save=(value:Draft=draft)=>{
   if(value.kind==="arrow"){const problem=arrowProblem(value);if(problem){setError(problem);return;}}
   if(value.kind!=="image"&&value.kind!=="arrow"&&!value.text.trim())return;
@@ -47,24 +65,32 @@ function StaticGraphicOverlayEditor({taskId,versionId,items,duration,busy,onPrev
  const change=(value:Partial<Draft>,apply=false)=>{onDraftChange();const next={...draft,...value} as Draft;setDraft(next);if(apply&&next.id)save(next);};
  const choose=(source:GraphicSource)=>{onSelect?.(null);onDraftChange();setDraft({kind:"image",name:source.name,source_ref:source.source_ref,
   start_seconds:0,end_seconds:Math.min(3,duration),x:.5,y:.5,width:.3,opacity:1});};
- async function load(){try{setSources(await getCreationTaskGraphicSources(taskId));}catch(cause){setError(cause instanceof Error?cause.message:"读取图片失败");}}
  async function upload(file:File){setWorking(true);setError(null);try{const source=await importCreationTaskGraphic(taskId,file);setSources(current=>[...current,source]);choose(source);}catch(cause){setError(cause instanceof Error?cause.message:"图片导入失败");}finally{setWorking(false);}}
  const numbers:{key:"start_seconds"|"end_seconds"|"x"|"y"|"width";label:string;min:number;max:number;step:number|"any"}[]=[
   {key:"start_seconds",label:"开始（秒）",min:0,max:duration,step:"any"},{key:"end_seconds",label:"结束（秒）",min:.04,max:duration,step:"any"},
   {key:"x",label:"水平中心（0–1）",min:0,max:1,step:.01},{key:"y",label:"垂直中心（0–1）",min:0,max:1,step:.01},
   {key:"width",label:"最大宽度（画幅比例）",min:.05,max:1,step:.05}];
- return <details open={selectedId?true:undefined} className={ui.propertySection} onToggle={event=>{if(event.currentTarget.open)void load();}}><summary>图文叠加</summary>
-  {items.map((item,index)=><div key={item.id} className={ui.actionRow}><button className={ui.button} type="button" disabled={disabled} aria-pressed={selectedId===item.id} onClick={()=>{if(onSelect)onSelect(item.id);else onDraftChange();setDraft(item);}}>{item.kind==="image"?"图片":item.kind==="arrow"?"箭头":"标题"}{index+1} · {item.kind==="image"||item.kind==="arrow"?item.name:item.text}</button>
+ return <details open={open} className={ui.propertySection} onToggle={event=>setExpanded(event.currentTarget.open)}><summary>图文叠加</summary>
+  {items.map((item,index)=><div key={item.id} className={ui.actionRow}><button className={ui.button} type="button" disabled={disabled} aria-pressed={selectedId===item.id} onClick={()=>{if(onSelect)onSelect(item.id);else onDraftChange();setDraft(item);}}>{item.kind==="image"?"图片":item.kind==="arrow"?"箭头":"标题"}{index+1} · {item.kind==="image"||item.kind==="arrow"?item.name:item.text}</button>{item.kind==="image"&&draft.id!==item.id?<span>草稿已保存 · 已应用</span>:null}
    <button className={ui.button} type="button" disabled={disabled} onClick={()=>onPreview({operation_type:"EditGraphicOverlay",overlay_action:"delete",overlay_id:item.id})}>删除{item.kind==="image"?"图片":item.kind==="arrow"?"箭头":"标题"}{index+1}</button></div>)}
-  {!selectedId?<label className={ui.field}>导入图片或标识<input aria-label="导入图片或标识" type="file" accept="image/png,image/jpeg,image/webp" disabled={disabled} onChange={event=>{const file=event.target.files?.[0];if(file)void upload(file);event.target.value="";}}/></label>:null}
-  {!selectedId&&sources.length?<label className={ui.field}>已导入图片<AppSelect aria-label="已导入图片" value={isImage?draft.source_ref:""} disabled={disabled} onValueChange={newValue =>{const source=sources.find(item=>item.source_ref===newValue);if(source)choose(source);}}><AppSelectOption value="" disabled>选择图片</AppSelectOption>{sources.map(source=><AppSelectOption key={source.artifact_id} value={source.source_ref}>{source.name} · {source.width}×{source.height}</AppSelectOption>)}</AppSelect></label>:null}
-  {!selectedId?<div className={ui.actions}><button className={ui.button} type="button" disabled={disabled} onClick={()=>{onSelect?.(null);onDraftChange();setDraft(blankArrow());}}>新建箭头标注</button></div>:null}
+  {!selectedId&&sources.length?<div className={ui.field}><span>已导入图片</span><AppSelect aria-label="已导入图片" value={isImage?draft.source_ref:""} disabled={disabled} onValueChange={newValue =>{const source=sources.find(item=>item.source_ref===newValue);if(source)choose(source);}}><AppSelectOption value="" disabled>选择已导入图片</AppSelectOption>{sources.map(source=><AppSelectOption key={source.artifact_id} value={source.source_ref}>{source.name} · {source.width}×{source.height}</AppSelectOption>)}</AppSelect></div>:null}
+  {isImage?<GraphicSourcePreview taskId={taskId} source={imageSource} name={imageSource?.name??draft.name}>{()=> <>
+   <span role="status">{savedImage ? "草稿已保存 · 已应用到当前时间线" : appliedImage ? "草稿有未保存修改 · 当前时间线使用上次保存的图层" : "已选择 · 尚未保存草稿"}</span>
+   <button className={ui.primary} type="submit" form={formId} disabled={disabled||savedImage}>保存图片草稿</button>
+  </>}</GraphicSourcePreview>:null}
+  {!selectedId?<div className={ui.actions}>
+   <button type="button" className={ui.button} disabled={disabled} onClick={()=>fileInput.current?.click()}>选择图片文件</button>
+   <input ref={fileInput} aria-label="选择图片文件" hidden type="file" accept="image/png,image/jpeg,image/webp" disabled={disabled} onChange={event=>{const file=event.target.files?.[0];if(file)void upload(file);event.target.value="";}}/>
+   <button className={ui.button} type="button" disabled={disabled} onClick={()=>{onSelect?.(null);onDraftChange();setDraft(blankArrow());}}>新建箭头标注</button>
+  </div>:null}
   {working?<p role="status">正在导入图片…</p>:null}{error?<p role="alert">{error}</p>:null}
-  <form onBlur={event=>{if(draft.id&&!disabled&&event.target instanceof HTMLInputElement||draft.id&&!disabled&&event.target instanceof HTMLTextAreaElement){
+  <form id={formId} onBlur={event=>{
+   if(isImage&&event.relatedTarget instanceof HTMLButtonElement&&event.relatedTarget.form===event.currentTarget)return;
+   if(draft.id&&!disabled&&(event.target instanceof HTMLInputElement||event.target instanceof HTMLTextAreaElement)){
    const stored=items.find(item=>item.id===draft.id);
    if(JSON.stringify(stored)!==JSON.stringify(draft)&&event.currentTarget.checkValidity())save();
   }}} onSubmit={event=>{event.preventDefault();save();}}>
-   {isImage?<p>{draft.name} · 等比缩放，保留透明背景</p>:isArrow?<>
+   {isImage?null:isArrow?<>
     <label className={ui.field}>箭头名称（指向的画面部件）<input aria-label="箭头名称" maxLength={24} value={draft.name} disabled={disabled} onChange={event=>change({name:event.target.value})}/></label>
     <label className={ui.field}>作用说明（可省）<input aria-label="箭头作用说明" maxLength={64} value={draft.purpose} disabled={disabled} onChange={event=>change({purpose:event.target.value})}/></label>
     <label className={ui.field}>指向 X（0–1）<input aria-label="指向 X（0–1）" required type="number" min={0} max={1} step={.01} value={Number.isFinite(draft.x)?draft.x:""} disabled={disabled} onChange={event=>change({x:event.target.value===""?Number.NaN:event.target.value===""?Number.NaN:Number(event.target.value)})}/></label>
@@ -79,7 +105,7 @@ function StaticGraphicOverlayEditor({taskId,versionId,items,duration,busy,onPrev
     <label className={ui.field}>标题字号<input aria-label="标题字号" required type="number" min={12} max={256} step={1} value={draft.font_size} disabled={disabled} onChange={event=>change({font_size:event.target.value===""?Number.NaN:Number(event.target.value)})}/></label>
     <label className={ui.field}>标题字体<input aria-label="标题字体" value={draft.font_family} disabled={disabled} onChange={event=>change({font_family:event.target.value})}/></label>
     <label className={ui.field}>标题颜色<input aria-label="标题颜色" type="color" value={draft.color} disabled={disabled} onChange={event=>change({color:event.target.value},true)}/></label></>:null}
-   <div className={ui.actions}><button className={ui.primary} type="submit" disabled={disabled||(isArrow?!draft.name.trim():!isImage&&!draft.text.trim())}>{isImage?"保存图片草稿":isArrow?"保存箭头草稿":"保存标题草稿"}</button>
+   <div className={ui.actions}>{!isImage?<button className={ui.primary} type="submit" disabled={disabled||(isArrow?!draft.name.trim():!draft.text.trim())}>{isArrow?"保存箭头草稿":"保存标题草稿"}</button>:null}
     {!selectedId&&(draft.id||isImage||isArrow)?<button className={ui.button} type="button" disabled={disabled} onClick={()=>{onSelect?.(null);onDraftChange();setDraft(blank());}}>新建标题</button>:null}</div>
   </form>
  </details>;

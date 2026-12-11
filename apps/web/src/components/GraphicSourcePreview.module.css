@@ -1,0 +1,38 @@
+.row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.frame {
+  width: calc(var(--control-height) * 3);
+  height: calc(var(--control-height) * 2);
+  overflow: hidden;
+  border: 1px solid var(--border-1);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-2);
+  background-image: conic-gradient(var(--surface-3) 25%, transparent 0 50%, var(--surface-3) 0 75%, transparent 0);
+  background-size: var(--space-4) var(--space-4);
+}
+
+.frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.info {
+  display: grid;
+  justify-items: start;
+  min-width: 0;
+  gap: var(--space-1);
+}
+
+.name { overflow-wrap: anywhere; }
+.meta {
+  color: var(--text-3);
+  font-size: var(--font-size-meta);
+}
