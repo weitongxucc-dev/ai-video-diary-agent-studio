@@ -8,6 +8,7 @@ from PIL import Image, ImageOps
 from app.models import utc_now
 from app.creation.contracts import ArtifactRecord, JobRun, TransformRun
 from app.source_policy import knowledge_item_readable as content_readable
+from app.workspace_restore_state import graphic_file_revision, restore_activation_record, restored_graphic_file
 
 
 def import_graphic_source(repository,store,temporary_root,workspace_id,task_id,upload):
@@ -94,15 +95,40 @@ def resolve_graphic_source(repository,store,workspace_id,task_id,reference,*,con
     if record is None:
         raise ValueError('图片不是当前任务导入的来源，请重新导入或选择当前图片')
     transform=_successful_graphic_transform(repository,workspace_id,task_id,record,connection=connection)
+    path, _, _ = _verified_graphic_file(repository, store, record, transform, connection)
+    return path
+
+
+def _verified_graphic_file(repository, store, record, transform, connection):
     path=store.resolve_file(record.logical_ref)
     file_stat=path.stat()
     expected=transform.parameters.get('file_revision')
-    actual={'size_bytes':file_stat.st_size,'mtime_ns':file_stat.st_mtime_ns,'ctime_ns':file_stat.st_ctime_ns}
-    if path.is_symlink() or file_stat.st_size!=record.size_bytes or (expected is not None and actual!=expected):
-        raise ValueError('登记图片文件修订已变化')
     if transform.transform_type in {'media_script','native_artifact_registration'} and expected is None:
         raise ValueError('脚本图片缺少实测文件修订')
-    return path
+    with (repository._connect() if connection is None else nullcontext(connection)) as conn:
+        restored = restored_graphic_file(conn, record, transform.id)
+    actual={'size_bytes':file_stat.st_size,'mtime_ns':file_stat.st_mtime_ns,'ctime_ns':file_stat.st_ctime_ns}
+    revision_matches = (restored == (str(path), *graphic_file_revision(file_stat)) if restored is not None
+                        else expected is None or actual == expected)
+    if path.is_symlink() or file_stat.st_size != record.size_bytes or not revision_matches:
+        raise ValueError('登记图片文件修订已变化')
+    return path, file_stat, restored is not None
+
+
+def restored_graphic_result_facts(repository, store, job, result, actor):
+    """Read an activated, reverified artifact through the same graphic-source guard."""
+    with repository._connect() as conn:
+        if restore_activation_record(conn) is None:
+            return None
+        record = repository.execution_records.get_artifact_record(job.workspace_id, result['artifact_id'], connection=conn)
+        if (record.task_id, record.producer_job_id, record.kind, record.logical_ref) != (
+                job.task_id, job.id, 'graphic_source', result['source_ref']):
+            raise ValueError('图片回执与原任务、作业或产物不一致')
+        transform = _successful_graphic_transform(repository, job.workspace_id, job.task_id, record, connection=conn)
+        if transform.transform_type != 'media_script' or restored_graphic_file(conn, record, transform.id) is None:
+            return None
+        return graphic_source_facts(repository, store, job.workspace_id, job.task_id, record.logical_ref,
+                                    actor=actor, connection=conn)
 
 
 def graphic_source_facts(repository, store, workspace_id, task_id, reference, *, actor, connection=None):
@@ -127,6 +153,7 @@ def graphic_source_facts(repository, store, workspace_id, task_id, reference, *,
             or (transform.transform_type == 'media_script' and job.kind != TASK_MEDIA_KIND)
             or (transform.transform_type == 'native_artifact_registration' and job.kind != 'native_task_command')):
         raise ValueError('PNG生产作业类型与来源记录不一致')
+    path, stat, rebound = _verified_graphic_file(repository, store, record, transform, connection)
     if job.kind in {TASK_MEDIA_KIND, 'native_task_command'}:
         event = repository.execution_records.get_task_event(workspace_id, f'event_{job.id}_start', connection=connection)
         producer = CreationExecutionActor.from_event(workspace_id, event.payload)
@@ -135,10 +162,17 @@ def graphic_source_facts(repository, store, workspace_id, task_id, reference, *,
 
             with (repository._connect() if connection is None else nullcontext(connection)) as conn:
                 restored = restored_portable_media_binding(conn, job, event.payload)
+                activation = restore_activation_record(conn) if rebound else None
             if restored is not None:
                 if not restored['released_at'] or not restored['original_uuid']:
                     raise PermissionError('原图片作业尚未完成接管释放')
                 producer = CreationExecutionActor.account(workspace_id, restored['target_device_id'], restored['member_id'])
+            elif activation is not None and (activation['workspace_id'], activation['member_id']) == (
+                    workspace_id, producer.user_id):
+                # A settled PNG can be re-exported without the earlier device's
+                # queue row. The verified activation and file binding identify
+                # the same account and this exact completed artifact.
+                producer = CreationExecutionActor.account(workspace_id, activation['target_device_id'], producer.user_id)
         if producer != actor:
             raise PermissionError('图片生产作业不属于当前成员')
         if transform.parameters.get('owner_member_id') != principal:
@@ -146,10 +180,8 @@ def graphic_source_facts(repository, store, workspace_id, task_id, reference, *,
     width, height = transform.parameters.get('width'), transform.parameters.get('height')
     if type(width) is not int or type(height) is not int or width <= 0 or height <= 0:
         raise ValueError('登记图片缺少真实尺寸')
-    path = resolve_graphic_source(repository, store, workspace_id, task_id, reference, connection=connection)
-    stat = path.stat()
     revision = {'size_bytes': stat.st_size, 'mtime_ns': stat.st_mtime_ns, 'ctime_ns': stat.st_ctime_ns}
-    if path.suffix.lower() != '.png' or transform.parameters.get('file_revision') != revision:
+    if path.suffix.lower() != '.png' or transform.parameters.get('file_revision') is None:
         raise ValueError('图片缺少已登记PNG文件修订')
     return {'source_ref': reference, 'artifact_id': record.id, 'producer_job_id': job.id,
             'transform_id': transform.id, 'sha256': record.sha256, 'width': width, 'height': height,

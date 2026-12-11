@@ -6579,12 +6579,14 @@ async function openMediaRecoveryDetails() {
   return within(screen.getByRole("dialog", { name: "运行详情" }));
 }
 
-it("recovers a registered image source with authenticated bytes and the existing layer editor without applying it", async () => {
+it.each([false, true])("reads registered PNG bytes without applying them (historical result: %s)", async (historical) => {
   const initial=recoveryWorkspace();mocks.getWorkspace.mockResolvedValue(initial);
   mocks.realMediaJobReads=true;
   const source={source_ref:"artifact:png-source",artifact_id:"png-source",sha256:"a".repeat(64),size_bytes:128,
     name:"panel.png",width:64,height:64,applied:false};
-  const job={...savedMediaJob(initial,"png-job"),operation:"media_script_preview",result_kind:"graphic_source",result:source};
+  const savedJob = savedMediaJob(initial, "png-job");
+  const job = { ...savedJob, operation:"media_script_preview", result_kind:"graphic_source", result:source,
+    base_version_id: historical ? "original-version" : savedJob.base_version_id };
   const createUrl=vi.fn().mockReturnValue("blob:registered-image"),revokeUrl=vi.fn();
   vi.stubGlobal("URL",class extends URL { static createObjectURL=createUrl; static revokeObjectURL=revokeUrl; });
   vi.mocked(getCreationTaskGraphicSources).mockResolvedValue([source]);
@@ -6597,10 +6599,17 @@ it("recovers a registered image source with authenticated bytes and the existing
   const details = await openMediaRecoveryDetails();
   fireEvent.click(await details.findByRole("button", { name: "恢复这次预览" }));
   expect(await screen.findByAltText("实际登记的图片来源")).toHaveAttribute("src","blob:registered-image");
-  expect(within(screen.getByLabelText("恢复的图片来源")).getByText(/尚未应用到草稿或生成成片/)).toBeVisible();
-  fireEvent.click(screen.getByRole("button",{name:"准备图片图层"}));
-  fireEvent.click(screen.getByText("图文叠加"));
-  expect(await screen.findByLabelText("已导入图片")).toBeVisible();
+  const restored = within(screen.getByLabelText("恢复的图片来源"));
+  expect(restored.getByText(/尚未应用到草稿或生成成片/)).toBeVisible();
+  if (historical) {
+    expect(restored.queryByRole("button", { name: "准备图片图层" })).not.toBeInTheDocument();
+  } else {
+    fireEvent.click(restored.getByRole("button", { name: "准备图片图层" }));
+    fireEvent.click(screen.getByText("图文叠加"));
+    expect(await screen.findByLabelText("已导入图片")).toBeVisible();
+  }
+  expect(fetch).toHaveBeenCalledWith("/api/creation-tasks/task-1/media-jobs/png-job", expect.anything());
+  expect(fetch.mock.calls.every(call => call[1]?.method !== "POST")).toBe(true);
   expect(mocks.confirmEdit).not.toHaveBeenCalled();expect(mocks.exactPreview).not.toHaveBeenCalled();
   vi.mocked(getCreationTaskGraphicSources).mockResolvedValue([]);
 });

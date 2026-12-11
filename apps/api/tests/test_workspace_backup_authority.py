@@ -510,3 +510,129 @@ def test_confirmed_restore_keeps_original_queue_until_current_device_releases_sa
         conn.execute("UPDATE workspace_restore_requests SET released_at=NULL WHERE request_id=?", (queue_id,))
         with pytest.raises(PermissionError, match="尚未完成接管释放"):
             graphic_source_facts(active_repository, store, SPACE, "task", record.logical_ref, actor=target, connection=conn)
+
+
+def test_registered_restore_rebinds_completed_png_without_rewriting_source(scenario, tmp_path):
+    from io import BytesIO
+
+    from PIL import Image
+
+    from app.artifact_store import ArtifactStore
+    from app.creation.contracts import ArtifactRecord, JobRun, TaskEvent, TransformRun
+    from app.creation.media_result_use_case import MediaResultRejected, MediaResultUseCase
+    from app.device_accounts import DeviceCredential
+    from app.graphic_sources import graphic_source_facts, graphic_sources, resolve_graphic_source
+    from app.task_audio import TASK_MEDIA_KIND, TaskMediaJobs, media_digest
+
+    settings, registry = scenario
+    settings.supabase_jwt_issuer_resolved = "https://fixture.invalid/auth/v1"
+    member = AuthPrincipal(MEMBER, SPACE)
+    publisher = CreationExecutionActor.account(SPACE, str(UUID(int=6)), MEMBER)
+    target = CreationExecutionActor.account(SPACE, TARGET, MEMBER)
+    reference = "artifacts/task/job/card.png"
+    original_store = ArtifactStore(settings.video_output_path)
+    image = BytesIO()
+    Image.new("RGB", (16, 16), "blue").save(image, format="PNG")
+    original_file = original_store.publish_bytes(reference, image.getvalue())
+    original_path = original_store.resolve_file(reference)
+    recorded = original_path.stat()
+    original_repository = ProductionRepository(Path(settings.database_path), Path(settings.video_inbox_path))
+    with original_repository._connect() as conn:
+        conn.execute("UPDATE creation_tasks SET payload=json_object('id','task','workspace_id',?,"
+                     "'plan_id','plan','name','PNG restore test','scenario','Test','owner_user_id',?,"
+                     "'current_timeline_version_id','current-version')",
+                     (SPACE, MEMBER))
+    start = {**publisher.identity_payload(), "operation": "media_script_preview", "result_kind": "graphic_source",
+             "input_facts": {"base_version_id": "original-version"}, "arguments": {"payload": {"input_refs": []}},
+             "resources": {"input_count": 0}}
+    digest = media_digest(start)
+    start["input_digest"] = digest
+    original_repository.job_records.create_job_run(JobRun("job", SPACE, "task", TASK_MEDIA_KIND, "key", digest))
+    job = original_repository.job_records.claim_job_run(SPACE, "job")
+    original_repository.execution_records.append_task_event(TaskEvent("event_job_start", SPACE, "task", job.id,
+        "task_media_submitted", start))
+    original_repository.execution_records.create_artifact_record(ArtifactRecord("image", SPACE, "task", "graphic_source",
+        reference, original_file.sha256, original_file.size_bytes, job.id, []))
+    published = {"source_ref": reference, "artifact_id": "image", "sha256": original_file.sha256,
+                 "size_bytes": original_file.size_bytes, "width": 16, "height": 16, "name": "card.png", "applied": False}
+    original_repository.execution_records.append_task_event(TaskEvent("event_job_result", SPACE, "task", job.id,
+        "task_media_result", {"result": published}))
+    transform = TransformRun(id="transform", workspace_id=SPACE, task_id="task", job_id=job.id,
+        transform_type="media_script", input_digest=digest, input_refs=[], output_refs=[reference],
+        engine="python-pillow", parameters={"width": 16, "height": 16, "owner_member_id": MEMBER, "file_revision": {
+            "size_bytes": recorded.st_size, "mtime_ns": recorded.st_mtime_ns, "ctime_ns": recorded.st_ctime_ns}},
+        status="succeeded", started_at=job.started_at, finished_at=job.started_at)
+    original_repository.lineage_records.create_transform_run(transform)
+    original_repository.job_records.finish_job_run(SPACE, job.id, status="succeeded", output_refs=[reference])
+
+    # The export can be on a different device from the archived producer. A
+    # settled job has no new hold or release receipt in the restored workspace.
+    archive, destination = tmp_path / "archive", tmp_path / "activated"
+    origin = client(settings, registry.device(ORIGIN), member)
+    registered = origin.post("/api/workspace-backups/registered", json={"directory": str(archive)})
+    assert registered.status_code == 200, registered.text
+    assert restore(archive, destination)["status"] == "verified"
+    recipient = client(settings, registry.device(TARGET), member, credential_for=lambda: DeviceCredential(TARGET, "b" * 64))
+    alias = archive / ".." / destination.name
+    request = {"directory": str(destination), "destination": str(alias),
+               "receipt_id": registered.json()["provenance"]["receipt_id"]}
+    linked = tmp_path / "linked"
+    linked.symlink_to(destination, target_is_directory=True)
+    assert recipient.post("/api/workspace-backups/activate", json={**request, "destination": str(linked)}).status_code == 409
+    opened = recipient.post("/api/workspace-backups/activate", json=request)
+    assert opened.status_code == 200, opened.text
+    repo = ProductionRepository(Path(opened.json()["database"]), destination / "materials")
+    store = ArtifactStore(opened.json()["outputs"])
+    copied_path = resolve_graphic_source(repo, store, SPACE, "task", reference)
+    assert copied_path != original_path and copied_path.stat().st_ino != recorded.st_ino
+    assert store.describe(reference) == original_file
+    assert graphic_sources(repo, SPACE, "task", store) == graphic_sources(original_repository, SPACE, "task", original_store)
+    assert repo.lineage_records.get_transform_run(SPACE, transform.id) == transform
+    facts = graphic_source_facts(repo, store, SPACE, "task", reference, actor=target)
+    assert (facts["artifact_id"], facts["sha256"], facts["producer_job_id"]) == ("image", original_file.sha256, job.id)
+    original_job = repo.job_records.get_job_run(SPACE, job.id)
+    task = repo.task_records.get_creation_task(SPACE, "task")
+    assert task.current_timeline_version_id == "current-version"
+    revoked = set()
+    media = TaskMediaJobs(repo, facts=lambda *_: pytest.fail("historical read cannot recheck execution inputs"),
+        verify_identity=lambda actor: "unauthorized" if actor in revoked else "ready")
+    results = MediaResultUseCase(repo, SimpleNamespace(artifact_store=store))
+    receipt = results.read(media, task.id, job.id, target, scheduler=None)
+    assert (receipt["job_id"], receipt["status"], receipt["input_digest"], receipt["base_version_id"], receipt["result"]) == (
+        job.id, "succeeded", digest, "original-version", published)
+    assert results.list(media, task, target, scheduler=None) == {"items": [receipt], "next_cursor": None}
+    assert results.list(media, task, target, scheduler=None, cursor=job.id) == {"items": [], "next_cursor": None}
+    assert media.actor_for_media(original_job, start) == publisher
+    assert media.check(original_job, start, target) == "unauthorized"
+    with pytest.raises(KeyError):
+        media.release_restored_request(target, task.id, job.id, "key")
+    for other in (publisher, CreationExecutionActor.account(SPACE, TARGET, OTHER),
+                  CreationExecutionActor.account(SPACE, ORIGIN, MEMBER)):
+        with pytest.raises(PermissionError):
+            graphic_source_facts(repo, store, SPACE, "task", reference, actor=other)
+        with pytest.raises(MediaResultRejected) as missing:
+            results.read(media, task.id, job.id, other, scheduler=None)
+        assert missing.value.status_code == 404
+        assert results.list(media, task, other, scheduler=None)["items"] == []
+    revoked.add(target)
+    with pytest.raises(MediaResultRejected) as missing:
+        results.read(media, task.id, job.id, target, scheduler=None)
+    assert missing.value.status_code == 404
+    revoked.clear()
+    assert recipient.post("/api/workspace-backups/activate", json=request).json() == opened.json()
+    with closing(sqlite3.connect(Path(opened.json()["database"]))) as conn:
+        assert conn.execute("SELECT count(*) FROM workspace_restore_requests").fetchone()[0] == 0
+        assert conn.execute("SELECT target_path FROM workspace_restore_graphic_files").fetchone() == (str(copied_path),)
+
+    replacement = copied_path.with_name("replacement.png")
+    replacement.write_bytes(image.getvalue())
+    replacement.replace(copied_path)
+    with pytest.raises(ValueError, match="文件修订已变化"):
+        resolve_graphic_source(repo, store, SPACE, "task", reference)
+    assert graphic_sources(repo, SPACE, "task", store) == []
+    with pytest.raises(MediaResultRejected) as missing:
+        results.read(media, task.id, job.id, target, scheduler=None)
+    assert missing.value.status_code == 404
+    assert results.list(media, task, target, scheduler=None)["items"] == []
+    assert repo.job_records.get_job_run(SPACE, job.id) == original_job
+    assert resolve_graphic_source(original_repository, original_store, SPACE, "task", reference) == original_path

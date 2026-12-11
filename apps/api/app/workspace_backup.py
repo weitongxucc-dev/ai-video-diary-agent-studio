@@ -18,7 +18,7 @@ import tempfile
 from app.database_migrations import PRODUCTION_SCHEMA_VERSION
 from app.knowledge_file_store import KnowledgeFileStore
 from app.materials.source_files import MaterialSourceFileAccess
-from app.workspace_restore_state import DATABASE, MANIFEST, RESTORED_DATABASE, mark_workspace_offline
+from app.workspace_restore_state import DATABASE, MANIFEST, RESTORED_DATABASE, graphic_file_revision, mark_workspace_offline
 
 FORMAT = "yaohe-workspace-backup/v1"
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -99,6 +99,7 @@ def _scrub_identity(conn):
         conn.execute("UPDATE local_members SET token=NULL")
     conn.execute("DROP TABLE IF EXISTS workspace_restore_activation")
     conn.execute("DROP TABLE IF EXISTS workspace_restore_requests")
+    conn.execute("DROP TABLE IF EXISTS workspace_restore_graphic_files")
 
 
 def _snapshot(source: Path, target: Path):
@@ -340,6 +341,48 @@ def _check_restored_binding(root: Path, database: Path, entries: dict[str, Entry
             raise BackupError("还原数据库中的文件登记与封存清单不一致。")
 
 
+def _bind_restored_graphic_files(conn, root: Path, entries: dict[str, Entry]) -> None:
+    # The snapshot records original producer facts. Only the derived database
+    # may attest to a file copied and verified on this volume.
+    conn.execute("DROP TABLE IF EXISTS workspace_restore_graphic_files")
+    if "transform_runs" not in _tables(conn):
+        return
+    rows = conn.execute(
+        """SELECT a.workspace_id,a.task_id,a.id,t.id,a.logical_ref,a.sha256,a.size_bytes
+           FROM artifact_records a
+           JOIN job_runs j ON j.id=a.producer_job_id AND j.workspace_id=a.workspace_id AND j.task_id=a.task_id
+           JOIN transform_runs t ON t.job_id=j.id AND t.workspace_id=j.workspace_id AND t.task_id=j.task_id
+           WHERE a.kind='graphic_source' AND j.status='succeeded' AND t.status='succeeded'
+             AND t.transform_type IN ('graphic_import','media_script','native_artifact_registration')
+             AND json_type(t.parameters_json,'$.file_revision')='object'
+             AND EXISTS (SELECT 1 FROM json_each(j.output_refs_json) WHERE value=a.logical_ref)
+             AND EXISTS (SELECT 1 FROM json_each(t.output_refs_json) WHERE value=a.logical_ref)"""
+    ).fetchall()
+    if not rows:
+        return
+    # ArtifactStore resolves its output root before joining logical references.
+    # Check the restore path for links before resolving an equivalent spelling.
+    output_root = _under(root, "outputs").resolve(strict=True)
+    conn.execute("""CREATE TABLE workspace_restore_graphic_files (
+        workspace_id TEXT NOT NULL, task_id TEXT NOT NULL, artifact_id TEXT NOT NULL,
+        transform_id TEXT NOT NULL, logical_ref TEXT NOT NULL, sha256 TEXT NOT NULL,
+        target_path TEXT NOT NULL, size_bytes INTEGER NOT NULL, mtime_ns INTEGER NOT NULL,
+        ctime_ns INTEGER NOT NULL, device INTEGER NOT NULL, inode INTEGER NOT NULL,
+        PRIMARY KEY (workspace_id, task_id, artifact_id, transform_id)
+    )""")
+    for workspace, task, artifact, transform, logical_ref, digest, size in rows:
+        relative = f"outputs/{logical_ref}"
+        entry = entries.get(relative)
+        if entry is None or (entry.sha256, entry.size) != (digest, size):
+            raise BackupError(f"无法核验还原图片的登记摘要与目标文件：{relative}")
+        path = _under(output_root, logical_ref)
+        before = graphic_file_revision(path.lstat())
+        if _metadata(path) != (digest, size) or graphic_file_revision(path.lstat()) != before:
+            raise BackupError(f"无法核验还原图片的登记摘要与目标文件：{relative}")
+        conn.execute("INSERT INTO workspace_restore_graphic_files VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                     (workspace, task, artifact, transform, logical_ref, digest, str(path), *before))
+
+
 def _build_restored_database(root: Path, pending: Path, entries: dict[str, Entry]) -> None:
     material_root = (_under(root, "materials")).absolute()
     material_root.mkdir(exist_ok=True)
@@ -358,6 +401,9 @@ def _build_restored_database(root: Path, pending: Path, entries: dict[str, Entry
             yield conn
 
     MaterialSourceFileAccess(write_connection, material_root).rebind_restored_sources(sources)
+    with write_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _bind_restored_graphic_files(conn, root, entries)
     _check_restored_binding(root, pending, entries)
 
 

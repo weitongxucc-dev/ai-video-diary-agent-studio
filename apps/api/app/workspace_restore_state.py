@@ -15,6 +15,28 @@ ACTIVE_RESTORE_APPLICATION_ID = 0x59414F41
 RESTORE_ACTIVATION_EXIT = 78
 
 
+def graphic_file_revision(stat_result):
+    return (stat_result.st_size, stat_result.st_mtime_ns, stat_result.st_ctime_ns,
+            stat_result.st_dev, stat_result.st_ino)
+
+
+def restored_graphic_file(connection, record, transform_id):
+    if connection.execute("PRAGMA application_id").fetchone()[0] not in {
+        OFFLINE_APPLICATION_ID, ACTIVE_RESTORE_APPLICATION_ID,
+    } or connection.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workspace_restore_graphic_files'"
+    ).fetchone() is None:
+        return None
+    row = connection.execute(
+        """SELECT target_path,size_bytes,mtime_ns,ctime_ns,device,inode
+           FROM workspace_restore_graphic_files
+           WHERE workspace_id=? AND task_id=? AND artifact_id=? AND transform_id=?
+             AND logical_ref=? AND sha256=?""",
+        (record.workspace_id, record.task_id, record.id, transform_id, record.logical_ref, record.sha256),
+    ).fetchone()
+    return tuple(row) if row is not None else None
+
+
 class WorkspaceRestoreActivationRequired(RuntimeError):
     def __init__(self, detail: str | None = None) -> None:
         super().__init__(detail or "此工程是离线还原副本，需要验证原工作区成员身份后才能接管。"

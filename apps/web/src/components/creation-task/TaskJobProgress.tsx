@@ -225,7 +225,8 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
         </> : null}
         {recoveredMedia ? (
           <MediaVisibilityContext.Provider value={viewActive && detailsOpen}>
-            <RecoveredMediaResult taskId={taskId} graphicEditor={graphicEditor} job={recoveredMedia.job} result={recoveredMedia.result} />
+            <RecoveredMediaResult taskId={taskId} job={recoveredMedia.job} result={recoveredMedia.result}
+              graphicEditor={recoveredMedia.job.base_version_id === task.current_timeline_version_id ? graphicEditor : null} />
           </MediaVisibilityContext.Provider>
         ) : null}
       </section>
@@ -300,7 +301,7 @@ export function RecoveredGraphicSource({ taskId, source, graphicEditor }: {
     return <section aria-label="恢复的图片来源">
     <p>{source.name} · {source.width}×{source.height}；尚未应用到草稿或生成成片。</p>
     {url ? <NextImage src={url} alt="实际登记的图片来源" width={source.width} height={source.height} unoptimized/> : error ? <p role="alert">{error}</p> : <p role="status">正在读取图片来源…</p>}
-    <button type="button" disabled={!url} onClick={() => setPreparing(true)}>准备图片图层</button>
+    {graphicEditor ? <button type="button" disabled={!url} onClick={() => setPreparing(true)}>准备图片图层</button> : null}
     {preparing ? graphicEditor : null}
   </section>;
 }
