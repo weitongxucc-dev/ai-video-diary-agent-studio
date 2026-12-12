@@ -4,7 +4,7 @@
 
 ## 当前开发入口
 
-当前先完成 **0.11 电脑端 AI 自动剪辑完整闭环**。0.12 [手机与电脑同步创作对话 #138](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/138) 并行开发。手机和电脑共用同一段对话。手机提出要求，电脑同步处理，两端都能看到回复和制作进度。两条线按[产品交付边界](docs/product-requirements.md#11-版本交付边界)独立验收。
+当前先完成 **0.11 电脑端 AI 自动剪辑完整闭环**。0.12 [手机与电脑同步创作对话 #138](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/138) 提供传素材、在同一对话下达任务、查看进度与成片的快捷入口。电脑可独立完成创作与交付，执行与验收优先保障桌面端。两端按[产品交付边界](docs/product-requirements.md#11-版本交付边界)独立验收。
 
 | 要了解什么 | 入口 |
 | --- | --- |
