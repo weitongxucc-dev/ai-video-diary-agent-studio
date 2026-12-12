@@ -7,8 +7,10 @@ from __future__ import annotations
 
 from app.assistant.projection import public_assistant_text
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import json
+from sqlite3 import Connection
 from types import SimpleNamespace
 
 from app.assistant.references import AssistantReferenceConflict, timeline_object_refs
@@ -25,6 +27,14 @@ class TurnRejected(Exception):
     def __init__(self, status_code, detail):
         super().__init__(str(detail))
         self.status_code, self.detail = status_code, detail
+
+
+@dataclass(frozen=True)
+class DirectTurnAdmission:
+    """Trusted host capability for a submission with an empty desktop draft."""
+
+    companion_device_id: str
+    verify_target: Callable[[Connection], None]
 
 
 @dataclass(frozen=True)
@@ -148,7 +158,8 @@ class TurnAdmissionUseCase:
 
     def begin(self, conversation_id, scope_kind, scope_id, message,
               client_request_id, expected_draft_version, request_context,
-              *, expected_reference_version=None, authorize_replay=None):
+              *, expected_reference_version=None, authorize_replay=None,
+              direct_admission: DirectTurnAdmission | None = None):
         workspace_id, member_id, conversation = yield ReadConversationOwner(conversation_id)
         if (scope_kind != "home" and conversation["scope_kind"] == "home"
                 and conversation["scope_id"].startswith("draft:")):
@@ -162,6 +173,12 @@ class TurnAdmissionUseCase:
             raise TurnRejected(422, "请勿在对话中粘贴密钥或口令。")
         previous = self._conversations_for().request_context(
             str(client_request_id), conversation_id, workspace_id, member_id)
+        if direct_admission is not None:
+            if ((conversation["scope_kind"], conversation["scope_id"]) != (scope_kind, scope_id)
+                    or expected_reference_version is None
+                    or (previous or conversation).get("selected_reference") is not None):
+                raise TurnRejected(409, "当前对话或引用已变更。")
+            request_context = {**request_context, "companion_device_id": direct_admission.companion_device_id}
         pdf_evidence = None
         if expected_reference_version is None:
             if any(request_context.get(key) for key in (
@@ -223,7 +240,8 @@ class TurnAdmissionUseCase:
             turn, created = self._conversations_for().create_turn_idempotent(
                 conversation_id, workspace_id, member_id, message, str(client_request_id),
                 expected_draft_version, request_context,
-                expected_reference_version=expected_reference_version)
+                expected_reference_version=expected_reference_version,
+                empty_draft_guard=direct_admission.verify_target if direct_admission else None)
         except ConversationTurnObjectRefsUnverifiable as exc:
             if authorize_replay is None:
                 raise TurnRejected(409, str(exc)) from exc

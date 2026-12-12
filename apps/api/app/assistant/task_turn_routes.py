@@ -126,7 +126,8 @@ class TaskTurnHTTPAdapter:
               authorize_replay=None):
         return self._drive(self._admission().begin(conversation_id, scope_kind, scope_id, message,
             client_request_id, expected_draft_version, request_context,
-            expected_reference_version=expected_reference_version, authorize_replay=authorize_replay),
+            expected_reference_version=expected_reference_version, authorize_replay=authorize_replay,
+            direct_admission=getattr(request.state, "direct_turn_admission", None)),
             request, on_event=on_event)
 
     def input_context(self, request, context, reference):

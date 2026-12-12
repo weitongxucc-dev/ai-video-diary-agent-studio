@@ -1,0 +1,311 @@
+"""Formal companion command admission and read-only original request projection."""
+from collections import defaultdict
+from collections.abc import Callable
+from datetime import datetime
+from functools import partial
+import re
+from sqlite3 import Connection
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+from app.assistant.inputs import latest_consumed_input
+from app.assistant.projection import public_assistant_text
+from app.assistant.turn_admission_use_case import DirectTurnAdmission
+from app.companion.identity import CompanionIdentity
+from app.conversation_repository import ConversationRepository
+from app.creation.contracts import CreationTask, TimelineVersion
+from app.schemas import CreationTaskAssistantTurnRequest, WorkspaceAssistantPlanTurnRequest
+from app.source_policy import knowledge_item_readable
+
+
+TaskID = Annotated[str, StringConstraints(min_length=1, max_length=200)]
+Instruction = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=1000)]
+CommandStatus = Literal["running", "completed", "failed", "stopped", "recovered"]
+PRIVATE_TEXT = re.compile(
+    r"(?i)(?:file|smb)://|(?<![a-z0-9_])[a-z]:[\\/]|\\\\[^\s\\]+\\"
+    r"|(?<![a-z0-9_/:])/(?![/\s])"
+    r"|https?://(?:localhost\b|127\.\d+\.\d+\.\d+\b|\[::1\])"
+    r"|\beyJ[\w-]+\.[\w-]+\.[\w-]+\b"
+)
+
+
+class CommandTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: TaskID | None
+
+
+class CommandContext(CommandTarget):
+    conversation_id: UUID
+    expected_draft_version: int = Field(strict=True, ge=0)
+    expected_reference_version: int = Field(strict=True, ge=0)
+    expected_timeline_version_id: str | None
+    expected_timeline_sequence: int | None = Field(strict=True, ge=0)
+
+
+class CommandSubmission(CommandContext):
+    client_request_id: UUID
+    message: Instruction
+
+
+class CommandResult(CommandTarget):
+    conversation_id: UUID
+    client_request_id: UUID
+    turn_id: UUID | None
+    status: CommandStatus
+    reply: str | None
+
+
+class CommandHistoryTurn(CommandTarget):
+    turn_id: UUID
+    client_request_id: UUID | None
+    message: str | None
+    reply: str | None
+    status: CommandStatus
+    created_at: datetime
+
+
+class CommandHistory(CommandTarget):
+    conversation_id: UUID | None
+    turns: list[CommandHistoryTurn]
+
+
+def desktop_conflict() -> HTTPException:
+    return HTTPException(409, detail={
+        "error": "companion_command_conflict",
+        "message": "电脑上的草稿、选中引用、对话或作品状态已变化。请先在电脑处理，再在手机重新确认。",
+    })
+
+
+def receipt_not_found() -> HTTPException:
+    return HTTPException(404, detail="未找到这次指令的正式回执。")
+
+
+def build_command_router(
+    *,
+    identity_for: Callable[[Request], CompanionIdentity],
+    conversations_for: Callable[[], ConversationRepository],
+    validate_scope: Callable[[Request, str, str], None],
+    owned_conversation: Callable[[Request, str], tuple[str, str, dict]],
+    read_task: Callable[..., CreationTask],
+    read_timeline: Callable[..., TimelineVersion],
+    execute_home: Callable[[Request, WorkspaceAssistantPlanTurnRequest], object],
+    execute_task: Callable[[str, Request, CreationTaskAssistantTurnRequest], object],
+    safe_text: Callable[[str, str], str],
+) -> APIRouter:
+    router = APIRouter(prefix="/api/companion")
+
+    def scope(task_id: str | None) -> tuple[str, str]:
+        return ("home", "home") if task_id is None else ("task", task_id)
+
+    def read_target(identity, task_id, *, connection: Connection | None = None):
+        if task_id is None:
+            return None, (None, None)
+        try:
+            task = read_task(identity.workspace_id, task_id, connection=connection)
+        except KeyError as exc:
+            raise HTTPException(404, detail="作品不存在或当前成员无权访问。") from exc
+        if not knowledge_item_readable(user_id=identity.member_id, local_diagnostic=False,
+                                       visibility=task.visibility, owner_user_id=task.owner_user_id):
+            raise HTTPException(404, detail="作品不存在或当前成员无权访问。")
+        if task.owner_user_id and task.owner_user_id != identity.member_id:
+            raise HTTPException(403, detail="当前成员不能向此作品下达指令。")
+        version_id = task.current_timeline_version_id
+        if version_id is None:
+            return task, (None, 0)
+        try:
+            version = read_timeline(identity.workspace_id, version_id, connection=connection)
+        except KeyError as exc:
+            raise desktop_conflict() from exc
+        if version.task_id != task.id:
+            raise desktop_conflict()
+        return task, (version.id, version.sequence)
+
+    def context_for(request, identity, task_id):
+        kind, scope_id = scope(task_id)
+        validate_scope(request, kind, scope_id)
+        task, (version_id, sequence) = read_target(identity, task_id)
+        conversations = conversations_for()
+        row = conversations.current_or_create(identity.workspace_id, identity.member_id, kind, scope_id)
+        if row["draft_text"] or row["selected_reference"] is not None or conversations.has_running_turn(row["id"]):
+            raise desktop_conflict()
+        return task, CommandContext(
+            task_id=task_id, conversation_id=row["id"], expected_draft_version=row["draft_version"],
+            expected_reference_version=row["reference_version"],
+            expected_timeline_version_id=version_id, expected_timeline_sequence=sequence,
+        )
+
+    def conversation_task(request, identity, conversation_id):
+        workspace_id, member_id, row = owned_conversation(request, str(conversation_id))
+        if (workspace_id, member_id) != (identity.workspace_id, identity.member_id):
+            raise receipt_not_found()
+        kind, scope_id = row["scope_kind"], row["scope_id"]
+        if kind != "task" and (kind, scope_id) != ("home", "home"):
+            raise receipt_not_found()
+        validate_scope(request, kind, scope_id)
+        return scope_id if kind == "task" else None
+
+    def original_receipt(identity, conversation_id, request_id):
+        return conversations_for().get_request_receipt(
+            str(request_id), str(conversation_id), identity.workspace_id, identity.member_id,
+        )
+
+    def visible_text(identity, text):
+        if (text and "[已隐藏凭据]" not in text and "[本机路径]" not in text
+                and not PRIVATE_TEXT.search(text) and safe_text(text, identity.workspace_id) == text):
+            return text
+        return None
+
+    def turn_reply(identity, turn):
+        if turn["status"] == "completed" and latest_consumed_input(turn["events"]) is None:
+            return visible_text(identity, public_assistant_text(turn["assistant_text"]))
+        return None
+
+    def project(identity, task_id, receipt):
+        saved = receipt["request_context"]
+        turn_id, reply = receipt["turn_id"], None
+        if receipt["outcome"] == "recovered":
+            status = "recovered"
+        elif (saved.get("companion_device_id") == identity.device_id
+                and saved.get("kind") == scope(task_id)[0] and saved.get("task_id") == task_id):
+            turn = conversations_for().get_turn(turn_id)
+            if turn is None or turn["conversation_id"] != receipt["conversation_id"]:
+                raise receipt_not_found()
+            status = turn["status"]
+            reply = turn_reply(identity, turn)
+        else:
+            raise receipt_not_found()
+        return CommandResult(
+            task_id=task_id, conversation_id=receipt["conversation_id"], client_request_id=receipt["client_request_id"],
+            turn_id=turn_id, status=status, reply=reply,
+        )
+
+    def replay(identity, payload, receipt):
+        saved = receipt["request_context"]
+        if (saved.get("companion_device_id") != identity.device_id
+                or receipt["user_message"] != payload.message
+                or receipt["expected_draft_version"] != payload.expected_draft_version
+                or receipt["expected_reference_version"] != payload.expected_reference_version
+                or (saved.get("expected_timeline_version_id"), saved.get("expected_timeline_sequence"))
+                != (payload.expected_timeline_version_id, payload.expected_timeline_sequence)):
+            raise desktop_conflict()
+        return project(identity, payload.task_id, receipt)
+
+    def authorized_adoptions(request, identity, conversation_id, turns):
+        adopted_by_turn = defaultdict(set)
+        authorized = {}
+        for turn in turns:
+            result = turn["result"] or {}
+            if result.get("kind") != "creation_task_adopted":
+                continue
+            goal = result.get("goal_continuation") or {}
+            if ((goal.get("workspace_id"), goal.get("member_id"), goal.get("conversation_id"),
+                 goal.get("original_turn_id"))
+                    != (identity.workspace_id, identity.member_id, conversation_id, turn["id"])):
+                continue
+            task_id = goal.get("task_id")
+            source_turn = (goal.get("creation_adoption") or {}).get("turn_id")
+            if not task_id or not source_turn:
+                continue
+            if task_id not in authorized:
+                try:
+                    validate_scope(request, "task", task_id)
+                except HTTPException as exc:
+                    if exc.status_code not in {403, 404}:
+                        raise
+                    authorized[task_id] = False
+                else:
+                    authorized[task_id] = True
+            if authorized[task_id]:
+                adopted_by_turn[source_turn].add(task_id)
+                adopted_by_turn[turn["id"]].add(task_id)
+        return {turn_id: next(iter(task_ids)) for turn_id, task_ids in adopted_by_turn.items() if len(task_ids) == 1}
+
+    @router.get("/conversation", response_model=CommandHistory)
+    def command_conversation(request: Request, task_id: TaskID | None = None):
+        identity = identity_for(request)
+        kind, scope_id = scope(task_id)
+        validate_scope(request, kind, scope_id)
+        conversations = conversations_for()
+        row = conversations.get_current(identity.workspace_id, identity.member_id, kind, scope_id)
+        if row is None:
+            return CommandHistory(conversation_id=None, task_id=task_id, turns=[])
+        turns = conversations.list_turns(row["id"], include_request_ids=True)
+        adopted = authorized_adoptions(request, identity, row["id"], turns) if task_id is None else {}
+        return CommandHistory(
+            conversation_id=row["id"], task_id=task_id, turns=[
+                CommandHistoryTurn(
+                    turn_id=turn["id"], client_request_id=turn["client_request_id"] if turn["user_message"] else None,
+                    message=visible_text(identity, turn["user_message"]), reply=turn_reply(identity, turn),
+                    status=turn["status"], created_at=turn["created_at"],
+                    task_id=task_id if task_id is not None else adopted.get(turn["id"]),
+                ) for turn in turns
+            ],
+        )
+
+    @router.post("/command-context", response_model=CommandContext)
+    def command_context(request: Request, payload: CommandTarget):
+        return context_for(request, identity_for(request), payload.task_id)[1]
+
+    @router.post("/commands", response_model=CommandResult)
+    def command(request: Request, payload: CommandSubmission):
+        identity = identity_for(request)
+        task_id = conversation_task(request, identity, payload.conversation_id)
+        if task_id != payload.task_id:
+            raise desktop_conflict()
+        lookup = partial(original_receipt, identity, payload.conversation_id, payload.client_request_id)
+        if receipt := lookup():
+            return replay(identity, payload, receipt)
+
+        try:
+            task, current = context_for(request, identity, task_id)
+            if current != CommandContext.model_validate(payload.model_dump(exclude={"client_request_id", "message"})):
+                raise desktop_conflict()
+
+            def verify_target(connection: Connection) -> None:
+                latest_task, latest_timeline = read_target(identity, task_id, connection=connection)
+                if (latest_timeline != (current.expected_timeline_version_id, current.expected_timeline_sequence)
+                        or (latest_task is not None and latest_task.stage != task.stage)):
+                    raise desktop_conflict()
+
+            request.state.direct_turn_admission = DirectTurnAdmission(identity.device_id, verify_target)
+            common = {
+                "conversation_id": payload.conversation_id,
+                "client_request_id": payload.client_request_id,
+                "message": payload.message,
+                "expected_draft_version": payload.expected_draft_version,
+                "expected_reference_version": payload.expected_reference_version,
+            }
+            if task is None:
+                execute_home(request, WorkspaceAssistantPlanTurnRequest(**common))
+            else:
+                execute_task(task.id, request, CreationTaskAssistantTurnRequest(
+                    **common, context_stage=task.stage,
+                    expected_timeline_version_id=payload.expected_timeline_version_id,
+                    expected_timeline_sequence=payload.expected_timeline_sequence,
+                ))
+        except HTTPException as exc:
+            if receipt := lookup():
+                return replay(identity, payload, receipt)
+            if exc.status_code == 409:
+                raise desktop_conflict() from exc
+            if exc.status_code < 500:
+                raise HTTPException(exc.status_code, detail="主机未接收此指令，请检查当前作品及指令。") from exc
+        else:
+            if receipt := lookup():
+                return replay(identity, payload, receipt)
+        raise HTTPException(503, detail="暂未取得正式回执，请按原请求编号查询。")
+
+    @router.get("/commands/{conversation_id}/{client_request_id}", response_model=CommandResult)
+    def read_command(request: Request, conversation_id: UUID, client_request_id: UUID):
+        identity = identity_for(request)
+        task_id = conversation_task(request, identity, conversation_id)
+        receipt = original_receipt(identity, conversation_id, client_request_id)
+        if receipt is None:
+            raise receipt_not_found()
+        return project(identity, task_id, receipt)
+
+    return router
