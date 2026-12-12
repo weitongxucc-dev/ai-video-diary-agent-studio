@@ -229,13 +229,8 @@ class TaskExecutionSnapshot {
         current,
         'request_id',
       ),
-      assistantTurnId: _associationValue(
-        source,
-        currentSource,
-        data,
-        current,
-        'assistant_turn_id',
-      ),
+      // Only the scoped current job carries a verified conversation owner.
+      assistantTurnId: _string(current['assistant_turn_id']),
     );
   }
 

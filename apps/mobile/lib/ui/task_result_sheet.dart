@@ -4,14 +4,25 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 import '../data/auth_session.dart';
+import '../data/command_draft.dart';
 import '../data/host_api.dart';
 import '../data/mobile_store.dart';
 import '../data/request_id.dart';
 
 class TaskResultSheet extends StatefulWidget {
-  const TaskResultSheet({super.key, required this.store, required this.taskId});
+  const TaskResultSheet({
+    super.key,
+    required this.store,
+    required this.taskId,
+    this.origin,
+    this.createPlayer = VideoPlayerController.file,
+    this.supportDirectory = getApplicationSupportDirectory,
+  });
   final MobileStore store;
   final String taskId;
+  final ConversationTurn? origin;
+  final VideoPlayerController Function(File) createPlayer;
+  final Future<Directory> Function() supportDirectory;
   @override
   State<TaskResultSheet> createState() => _TaskResultSheetState();
 }
@@ -21,15 +32,15 @@ class _TaskResultSheetState extends State<TaskResultSheet>
   Map<String, dynamic>? task;
   TaskExecutionSnapshot? execution;
   AgentTraceSnapshot? trace;
+  String? verifiedJobTurn;
   VideoPlayerController? player;
   String? error;
   bool loading = false;
   int downloaded = 0;
   int? total;
   late final String binding;
-  String get _binding => widget.store.session == null
-      ? ''
-      : '${widget.store.session!.deviceId}:${widget.store.session!.workspaceId}:${widget.store.session!.memberId}';
+  String get _binding =>
+      widget.store.session == null ? '' : commandScope(widget.store.session!);
   bool get _current => mounted && binding == _binding;
   @override
   void initState() {
@@ -43,7 +54,10 @@ class _TaskResultSheetState extends State<TaskResultSheet>
   void _sessionChanged() {
     if (mounted && binding != _binding) {
       unawaited(player?.pause());
-      setState(() => error = '连接身份已变化，请返回进度重新打开作品。');
+      setState(() {
+        verifiedJobTurn = null;
+        error = '连接身份已变化，请返回进度重新打开作品。';
+      });
     }
   }
 
@@ -52,10 +66,68 @@ class _TaskResultSheetState extends State<TaskResultSheet>
     if (state != AppLifecycleState.resumed) unawaited(player?.pause());
   }
 
+  // A player holds the file accepted for this task snapshot. Drop it before
+  // waiting on any slower execution or trace reads for a different version.
+  Future<void> _replaceTask(Map<String, dynamic>? next) async {
+    final keep =
+        next != null &&
+        next['output_ready'] == true &&
+        next['current_timeline_version_id'] ==
+            task?['current_timeline_version_id'] &&
+        next['timeline_sequence'] == task?['timeline_sequence'];
+    final stale = keep ? null : player;
+    setState(() {
+      task = next;
+      if (!keep) {
+        player = null;
+        execution = null;
+        verifiedJobTurn = null;
+        trace = null;
+      }
+    });
+    if (stale != null) {
+      try {
+        await stale.pause();
+      } finally {
+        await stale.dispose();
+      }
+    }
+  }
+
+  // Only /job-runs.current identifies the originating turn. The current job
+  // can change between the two reads, so never replace the execution receipt.
+  Future<String?> _readJobTurn(
+    HostSession session,
+    TaskExecutionSnapshot receipt,
+  ) async {
+    if (!_current ||
+        widget.origin?.taskId != widget.taskId ||
+        widget.origin?.turnId == null ||
+        receipt.jobId == null) {
+      return null;
+    }
+    try {
+      final job = await widget.store.api.taskJobProgress(
+        session,
+        widget.taskId,
+      );
+      if (job.jobId != receipt.jobId ||
+          (receipt.assistantTurnId != null &&
+              receipt.assistantTurnId != job.assistantTurnId)) {
+        return null;
+      }
+      return job.assistantTurnId;
+    } on AppFailure {
+      // The execution remains readable even when ownership is unconfirmed.
+      return null;
+    }
+  }
+
   Future<void> _load() async {
     if (loading || !_current) return;
     setState(() {
       loading = true;
+      verifiedJobTurn = null;
       error = null;
     });
     try {
@@ -64,12 +136,17 @@ class _TaskResultSheetState extends State<TaskResultSheet>
           session,
           widget.taskId,
         );
+        if (!_current) return null;
+        await _replaceTask(current);
+        if (!_current) return null;
         TaskExecutionSnapshot runtime;
+        String? jobTurn;
         try {
           runtime = await widget.store.api.creationExecution(
             session,
             widget.taskId,
           );
+          jobTurn = await _readJobTurn(session, runtime);
         } on AppFailure catch (failure) {
           if (failure.code == 'invalid_execution_receipt') {
             runtime = TaskExecutionSnapshot.unknown(
@@ -92,6 +169,7 @@ class _TaskResultSheetState extends State<TaskResultSheet>
             }
           }
         }
+        if (!_current) return null;
         AgentTraceSnapshot? observedTrace;
         final turnId = runtime.assistantTurnId;
         if (turnId != null) {
@@ -107,12 +185,12 @@ class _TaskResultSheetState extends State<TaskResultSheet>
             );
           }
         }
-        return (task: current, execution: runtime, trace: observedTrace);
+        return (execution: runtime, trace: observedTrace, jobTurn: jobTurn);
       });
-      if (_current) {
+      if (_current && loaded != null) {
         setState(() {
-          task = loaded.task;
           execution = loaded.execution;
+          verifiedJobTurn = loaded.jobTurn;
           trace = loaded.trace;
         });
       }
@@ -132,8 +210,6 @@ class _TaskResultSheetState extends State<TaskResultSheet>
     setState(() {
       loading = true;
       error = null;
-      downloaded = 0;
-      total = null;
     });
     File? file;
     var retained = false;
@@ -151,7 +227,7 @@ class _TaskResultSheetState extends State<TaskResultSheet>
         throw const AppFailure('当前版本还没有可播放成片，请稍后刷新。');
       }
       if (!_current) return;
-      final directory = await getApplicationSupportDirectory();
+      final directory = await widget.supportDirectory();
       file = File('${directory.path}/result-${newRequestId()}.mp4');
       await widget.store.withSession(
         (session) => widget.store.api.downloadOutput(
@@ -171,7 +247,7 @@ class _TaskResultSheetState extends State<TaskResultSheet>
         ),
       );
       if (!_current) return;
-      candidate = VideoPlayerController.file(file);
+      candidate = widget.createPlayer(file);
       await candidate.initialize();
       if (!_current) return;
       final previous = player;
@@ -179,10 +255,10 @@ class _TaskResultSheetState extends State<TaskResultSheet>
         player = candidate;
         retained = true;
         candidate = null;
-        task = current;
       });
       await previous?.dispose();
     } on AppFailure catch (failure) {
+      if (_current && failure.statusCode == 409) await _replaceTask(null);
       if (_current) setState(() => error = failure.message);
     } on AuthenticationFailure catch (failure) {
       if (_current) setState(() => error = failure.message);
@@ -193,7 +269,13 @@ class _TaskResultSheetState extends State<TaskResultSheet>
       if (file != null && await file.exists() && !retained) {
         await file.delete();
       }
-      if (mounted) setState(() => loading = false);
+      if (mounted) {
+        setState(() {
+          loading = false;
+          downloaded = 0;
+          total = null;
+        });
+      }
     }
   }
 
@@ -203,6 +285,16 @@ class _TaskResultSheetState extends State<TaskResultSheet>
     widget.store.removeListener(_sessionChanged);
     unawaited(player?.dispose());
     super.dispose();
+  }
+
+  String get _versionLabel {
+    final sequence = task?['timeline_sequence'];
+    final version = sequence is int && sequence > 0
+        ? '作品当前第 $sequence 版'
+        : '作品当前版本';
+    if (widget.origin == null || task?['output_ready'] != true) return version;
+    // Execution association identifies a job, not the producer of the file.
+    return '$version · 无法确认成片来自本轮对话';
   }
 
   @override
@@ -238,15 +330,30 @@ class _TaskResultSheetState extends State<TaskResultSheet>
           ),
           if (loading) const LinearProgressIndicator(),
           const SizedBox(height: 12),
-          if (task?['stage_reason'] is String)
-            Text(
-              task!['stage_reason'] as String,
-              style: const TextStyle(height: 1.6),
+          if (task != null) Text(_versionLabel),
+          Flexible(
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (task?['stage_reason'] is String)
+                    Text(
+                      task!['stage_reason'] as String,
+                      style: const TextStyle(height: 1.6),
+                    ),
+                  _ExecutionStatusView(
+                    execution: execution,
+                    origin: widget.origin,
+                    verifiedJobTurn: verifiedJobTurn,
+                  ),
+                  _TraceStatusView(
+                    trace: trace,
+                    assistantTurnId:
+                        execution?.assistantTurnId ?? verifiedJobTurn,
+                  ),
+                ],
+              ),
             ),
-          _ExecutionStatusView(execution: execution),
-          _TraceStatusView(
-            trace: trace,
-            assistantTurnId: execution?.assistantTurnId,
           ),
           if (error != null)
             Padding(
@@ -266,6 +373,8 @@ class _TaskResultSheetState extends State<TaskResultSheet>
                   : Text(
                       downloaded > 0
                           ? '正在接收成片 ${(downloaded / 1048576).toStringAsFixed(1)} MB${total == null ? '' : ' / ${(total! / 1048576).toStringAsFixed(1)} MB'}'
+                          : task == null
+                          ? (loading ? '正在读取作品' : '请刷新作品状态')
                           : task?['output_ready'] == true
                           ? '当前作品有可播放成片'
                           : '当前版本尚无可播放成片',
@@ -307,7 +416,20 @@ class _TaskResultSheetState extends State<TaskResultSheet>
 }
 
 class _ExecutionStatusView extends StatelessWidget {
-  const _ExecutionStatusView({required this.execution});
+  const _ExecutionStatusView({
+    required this.execution,
+    required this.origin,
+    required this.verifiedJobTurn,
+  });
+  final String? verifiedJobTurn;
+  final ConversationTurn? origin;
+
+  String get _jobOwner {
+    if (origin == null) return '';
+    if (verifiedJobTurn == null) return '作业归属未确认 · ';
+    return verifiedJobTurn == origin!.turnId ? '本轮作业 · ' : '其他回合作业 · ';
+  }
+
   final TaskExecutionSnapshot? execution;
 
   @override
@@ -326,11 +448,12 @@ class _ExecutionStatusView extends StatelessWidget {
       TaskRuntimeStatus.failed => const Color(0xffa33a3a),
       TaskRuntimeStatus.unknown => const Color(0xff6d6672),
     };
+    final turnId = current?.assistantTurnId ?? verifiedJobTurn;
     final associations = <String>[
       if (current != null) '任务 ${current.taskId}',
       if (current?.jobId != null) '作业 ${current!.jobId}',
       if (current?.requestId != null) '请求 ${current!.requestId}',
-      if (current?.assistantTurnId != null) '回合 ${current!.assistantTurnId}',
+      if (turnId != null) '回合 $turnId',
     ];
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
@@ -340,7 +463,7 @@ class _ExecutionStatusView extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              label,
+              '$_jobOwner$label',
               style: TextStyle(color: color, fontWeight: FontWeight.w600),
             ),
             if (current?.stage != null) Text('阶段：${current!.stage}'),
@@ -350,9 +473,7 @@ class _ExecutionStatusView extends StatelessWidget {
                 associations.join(' · '),
                 style: const TextStyle(fontSize: 12),
               ),
-            if (current != null &&
-                current.requestId == null &&
-                current.assistantTurnId == null)
+            if (current != null && current.requestId == null && turnId == null)
               const Text(
                 '本次主机回执未返回原请求或助手回合关联。',
                 style: TextStyle(fontSize: 12),

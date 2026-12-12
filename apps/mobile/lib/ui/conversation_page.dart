@@ -341,8 +341,11 @@ class _TurnView extends StatelessWidget {
                   context: context,
                   useSafeArea: true,
                   isScrollControlled: true,
-                  builder: (_) =>
-                      TaskResultSheet(store: commands.store, taskId: taskId),
+                  builder: (_) => TaskResultSheet(
+                    store: commands.store,
+                    taskId: taskId,
+                    origin: turn,
+                  ),
                 ),
               ),
             ),

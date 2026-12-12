@@ -275,6 +275,104 @@ void main() {
   );
 
   testWidgets(
+    'result sheet keeps the opening turn distinct from current jobs and output',
+    (tester) async {
+      var executionJob = 'job-a';
+      var progressJob = executionJob;
+      String? owner = turnId;
+      var unavailable = false;
+      final store = host(
+        (request) async {
+          switch (request.url.path) {
+            case '/api/creation-tasks/task-a':
+              return json({
+                'task': {
+                  ...task,
+                  'output_ready': true,
+                  'current_timeline_version_id': 'v2',
+                  'timeline_sequence': 2,
+                },
+              });
+            case '/api/creation-tasks/task-a/execution':
+              return json({
+                'task_id': 'task-a',
+                'current_stage': 'render',
+                'status_updated_at': '2026-12-12T11:05:00+08:00',
+                'job': {
+                  'id': executionJob,
+                  'workspace_id': 'workspace-a',
+                  'task_id': 'task-a',
+                  'status': 'running',
+                  'progress': 42,
+                  'attempt': 1,
+                },
+              });
+            default:
+              fail('unexpected route ${request.url.path}');
+          }
+        },
+        history: (_) => [turn('开始剪辑视频', '已提交作业。', taskId: 'task-a')],
+        currentJob: () {
+          if (unavailable) throw http.ClientException('offline');
+          return {
+            'id': progressJob,
+            'kind': 'creation_task_execution',
+            'status': 'succeeded',
+            'progress': 100,
+            'attempt': 1,
+            'assistant_turn_id': owner,
+          };
+        },
+      );
+      addTearDown(store.dispose);
+      final commands = CommandController(store);
+      addTearDown(commands.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConversationPage(commands: commands, onConnect: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('查看进度和结果'));
+      await tester.pumpAndSettle();
+      void checkExecution(String label) {
+        expect(find.textContaining('$label · 执行中'), findsOneWidget);
+        expect(find.textContaining('作业 $executionJob'), findsOneWidget);
+        expect(find.text('进度：42%'), findsOneWidget);
+        expect(find.text('阶段：render'), findsOneWidget);
+        expect(find.textContaining('无法确认成片来自本轮对话'), findsOneWidget);
+      }
+
+      Future<void> refresh() async {
+        await tester.tap(find.text('刷新作品状态'));
+        await tester.pumpAndSettle();
+      }
+
+      checkExecution('本轮作业');
+      expect(find.textContaining('第 2 版'), findsOneWidget);
+
+      progressJob = 'job-b';
+      owner = conversation;
+      await refresh();
+      checkExecution('作业归属未确认');
+      expect(find.textContaining('回合 $conversation'), findsNothing);
+
+      executionJob = progressJob;
+      await refresh();
+      checkExecution('其他回合作业');
+
+      owner = null;
+      await refresh();
+      checkExecution('作业归属未确认');
+
+      unavailable = true;
+      await refresh();
+      checkExecution('作业归属未确认');
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
     'offline draft survives reopening, lost response is query-only through restart, 404 and mismatched receipt',
     (tester) async {
       final sent = <String>[];
