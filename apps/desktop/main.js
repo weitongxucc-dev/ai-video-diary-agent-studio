@@ -94,7 +94,11 @@ const serviceConfiguration = createServiceConfiguration({
 });
 const services = createServiceSupervisor({
   isDev, webPort, resourcesPath: process.resourcesPath,
-  apiEnvironment: serviceConfiguration.apiEnvironment, webEnvironment: serviceConfiguration.webEnvironment,
+  apiEnvironment: (port) => ({
+    ...serviceConfiguration.apiEnvironment(port),
+    YAOHE_DESKTOP_PENDING_EDITORS: companion.editorGuardPath,
+  }),
+  webEnvironment: serviceConfiguration.webEnvironment,
   spawnApi: spawn, forkWeb: (...args) => utilityProcess.fork(...args),
   recordLifecycle, attachChildOutput, onFailure: reportServiceFailure,
 });
@@ -102,6 +106,7 @@ const { createCompanionGateway } = require('./runtime/companion-gateway');
 const { loadOrCreateIdentity } = require('./device-identity');
 const companion = createCompanionGateway({
   userDataPath: app.getPath('userData'), getApiEndpoint: services.getApiEndpoint,
+  developmentGuardPath: isDev ? process.env.YAOHE_DESKTOP_PENDING_EDITORS : undefined,
   getDeviceId: () => loadOrCreateIdentity(app.getPath('userData')).device_id,
   getAuthConfig: () => {
     const env = serviceConfiguration.apiEnvironment(0);

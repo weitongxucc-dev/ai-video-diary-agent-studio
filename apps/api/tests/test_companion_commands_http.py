@@ -109,20 +109,27 @@ def context_is_blocked(state, task_id):
     return rejected.status_code == 409 and "先在电脑处理" in rejected.json()["detail"]["message"]
 
 
-def test_editor_guard_is_checked_again_on_submit_but_never_hides_an_original_receipt(commands):
+def test_editor_guard_is_checked_again_on_submit_but_never_hides_an_original_receipt(commands, tmp_path, monkeypatch):
+    import json
+    guard = tmp_path / "pending.json"
+    monkeypatch.setattr(main.app.state, "desktop_pending_editors", guard)
     task = register_task(commands)
+    assert commands.client.post(CONTEXT, json={"task_id": task.id}).status_code == 409
+    guard.write_text("[]")
     payload = submission(context(commands, task.id))
-    blocked = {"X-Desktop-Pending-Editors": USER}
-    for path, data in ((CONTEXT, {"task_id": task.id}), (COMMANDS, payload)):
-        for value in (USER, "*"):
-            response = commands.client.post(path, json=data, headers={"X-Desktop-Pending-Editors": value})
+    for contents in ("not-json", "null", json.dumps([[WORKSPACE, task.id, USER]])):
+        guard.write_text(contents)
+        for path, data in ((CONTEXT, {"task_id": task.id}), (COMMANDS, payload)):
+            response = commands.client.post(path, json=data)
             assert response.status_code == 409
             assert response.json()["detail"]["error"] == "companion_command_conflict"
     assert not commands.model_calls
-    assert commands.client.post(CONTEXT, json={"task_id": None}, headers=blocked).status_code == 200
-    accepted = commands.client.post(COMMANDS, json=payload, headers={"X-Desktop-Pending-Editors": OTHER})
+    assert commands.client.post(CONTEXT, json={"task_id": None}).status_code == 200
+    guard.write_text(json.dumps([[WORKSPACE, task.id, OTHER], [WORKSPACE, "else", USER], ["other", task.id, USER]]))
+    accepted = commands.client.post(COMMANDS, json=payload)
     assert accepted.status_code == 200
-    assert commands.client.post(COMMANDS, json=payload, headers=blocked).json() == accepted.json()
+    guard.write_text(json.dumps([[WORKSPACE, task.id, USER]]))
+    assert commands.client.post(COMMANDS, json=payload).json() == accepted.json()
     assert commands.client.get(read_url(payload)).json() == accepted.json()
     assert len(commands.model_calls) == 1
 
@@ -154,9 +161,13 @@ def test_task_command_keeps_original_target_and_cannot_cross_into_home_or_anothe
     assert len(commands.model_calls) == 1
 
 
-@pytest.mark.parametrize("race", ["draft", "reference", "active_conversation", "timeline"])
-def test_changes_between_preflight_and_consumption_are_left_intact(commands, monkeypatch, race):
-    task = register_task(commands) if race == "timeline" else None
+@pytest.mark.parametrize("race", ["draft", "reference", "active_conversation", "timeline", "editor"])
+def test_changes_between_preflight_and_consumption_are_left_intact(commands, monkeypatch, race, tmp_path):
+    import json
+    task = register_task(commands) if race in ("timeline", "editor") else None
+    guard = tmp_path / "pending.json"
+    guard.write_text("[]")
+    monkeypatch.setattr(main.app.state, "desktop_pending_editors", guard)
     selected = context(commands, task.id if task else None)
     payload = submission(selected)
     repo = commands.conversations
@@ -167,6 +178,8 @@ def test_changes_between_preflight_and_consumption_are_left_intact(commands, mon
         if race == "draft":
             # Even the same text in a newly saved desktop draft remains desktop-owned.
             repo.save_draft(conversation_id, WORKSPACE, USER, INSTRUCTION, 0)
+        elif race == "editor":
+            guard.write_text(json.dumps([[WORKSPACE, task.id, USER]]))
         elif race == "reference":
             repo.save_reference(conversation_id, WORKSPACE, USER, None, 0)
         elif race == "active_conversation":

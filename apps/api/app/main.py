@@ -410,6 +410,7 @@ logger = logging.getLogger(__name__)
 app.state.creation_permit_client = None
 app.state.auth_http_client = None
 app.state.desktop_control_token = os.environ.pop("YAOHE_DESKTOP_CONTROL_TOKEN", "")
+app.state.desktop_pending_editors = os.environ.pop("YAOHE_DESKTOP_PENDING_EDITORS", None)
 app.state.desktop_shutdown = None
 _desktop_shutdown_lock = threading.Lock()
 DESKTOP_SHUTDOWN_PATH = "/internal/desktop-shutdown"

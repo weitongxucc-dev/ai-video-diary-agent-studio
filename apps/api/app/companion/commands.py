@@ -3,6 +3,8 @@ from collections import defaultdict
 from collections.abc import Callable
 from datetime import datetime
 from functools import partial
+import json
+from pathlib import Path
 import re
 from sqlite3 import Connection
 from typing import Annotated, Literal
@@ -133,15 +135,28 @@ def build_command_router(
             raise desktop_conflict()
         return task, (version.id, version.sequence)
 
+    def check_editor(request: Request, identity: CompanionIdentity, task_id: str | None):
+        if task_id is None:
+            return
+        # Only the managed desktop chooses this per-launch path. The LAN request
+        # cannot supply a path, member or draft state. Never cache across admission.
+        path = request.app.state.desktop_pending_editors
+        if not path:
+            if request.headers.get("x-yaohe-desktop-editor"):
+                raise desktop_conflict()
+            return
+        try:
+            pending = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise desktop_conflict() from exc
+        if not isinstance(pending, list) or [identity.workspace_id, task_id, identity.member_id] in pending:
+            raise desktop_conflict()
+
     def context_for(request, identity, task_id):
         kind, scope_id = scope(task_id)
         validate_scope(request, kind, scope_id)
         task, (version_id, sequence) = read_target(identity, task_id)
-        # The desktop gateway scopes this denial to the requested workspace/task.
-        # The authenticated member still comes exclusively from the account binding.
-        pending = request.headers.get("x-desktop-pending-editors", "")
-        if task_id is not None and (pending == "*" or identity.member_id in pending.split(",")):
-            raise desktop_conflict()
+        check_editor(request, identity, task_id)
         conversations = conversations_for()
         row = conversations.current_or_create(identity.workspace_id, identity.member_id, kind, scope_id)
         if row["draft_text"] or row["selected_reference"] is not None or conversations.has_running_turn(row["id"]):
@@ -282,6 +297,7 @@ def build_command_router(
                 raise desktop_conflict()
 
             def verify_target(connection: Connection) -> None:
+                check_editor(request, identity, task_id)
                 latest_task, latest_timeline = read_target(identity, task_id, connection=connection)
                 if (latest_timeline != (current.expected_timeline_version_id, current.expected_timeline_sequence)
                         or (latest_task is not None and latest_task.stage != task.stage)):
