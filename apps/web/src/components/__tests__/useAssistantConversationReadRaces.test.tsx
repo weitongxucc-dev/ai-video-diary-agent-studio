@@ -150,6 +150,92 @@ describe("incoming companion turns", () => {
   });
 });
 
+describe("recovering a failed task turn's draft", () => {
+  const scope = { scope_kind: "task", scope_id: "task-one" } as const;
+  const originalMessage = "导出成片并检查结果";
+  const productionReceipt = {
+    kind: "message",
+    goal_business_actions: [{ kind: "execution_status", id: "original-job" }],
+    response: { execution_status: { task_id: scope.scope_id, job: { id: "original-job", status: "succeeded" } } },
+  };
+
+  async function failAfterStartingTurn() {
+    const initial = conversation(scope);
+    api.getCurrentAssistantConversation.mockResolvedValue(initial);
+    const hook = renderHook(() => useAssistantConversation(scope));
+    await waitFor(() => expect(hook.result.current.loading).toBe(false));
+    let pending!: ReturnType<typeof hook.result.current.beginTurn>;
+    let submittedVersion!: number;
+    await act(async () => {
+      pending = hook.result.current.beginTurn(originalMessage);
+      submittedVersion = await pending.draftCheckpoint;
+    });
+    const stream = hook.result.current.bindTurnEvents(initial.id, pending.localTurnId);
+    act(() => stream({ type: "turn_started", turn_id: "original-turn", turn_state: "running", draft_version: submittedVersion + 1 }));
+    const read = deferred<AssistantConversation>();
+    api.getAssistantConversation.mockReturnValue(read.promise);
+    act(() => stream({ type: "turn_status", turn_id: "original-turn", turn_state: "failed" }));
+    expect(hook.result.current.draftText).toBe("");
+    const terminal = (result: Record<string, unknown> | null) => ({
+      ...initial, draft_version: submittedVersion + 1,
+      turns: [{ ...hook.result.current.conversation!.turns[0], status: "failed" as const, result }],
+    });
+    return { ...hook, read, terminal };
+  }
+
+  it("never writes consumed text back when failure arrives before the production receipt", async () => {
+    const { result, read, terminal, unmount } = await failAfterStartingTurn();
+    const saved = terminal(productionReceipt);
+    await act(async () => read.resolve(saved));
+    api.getAssistantConversation.mockResolvedValue(saved);
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.draftText).toBe("");
+    expect(result.current.conversation?.turns[0]).toMatchObject({ id: "original-turn", status: "failed", result: productionReceipt });
+    expect(api.updateAssistantConversation).toHaveBeenCalledTimes(1);
+
+    unmount();
+    api.getCurrentAssistantConversation.mockResolvedValue(saved);
+    const reopened = renderHook(() => useAssistantConversation(scope));
+    await waitFor(() => expect(reopened.result.current.conversation?.turns[0]?.id).toBe("original-turn"));
+    expect(reopened.result.current.draftText).toBe("");
+    expect(api.updateAssistantConversation).toHaveBeenCalledTimes(1);
+
+    reopened.unmount();
+    api.getCurrentAssistantConversation.mockResolvedValue({ ...saved, draft_text: originalMessage, draft_version: saved.draft_version + 1 });
+    const withExistingDraft = renderHook(() => useAssistantConversation(scope));
+    await waitFor(() => expect(withExistingDraft.result.current.draftText).toBe(originalMessage));
+    expect(api.updateAssistantConversation).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the draft empty while the result is unknown", async () => {
+    const { result, read, terminal } = await failAfterStartingTurn();
+    const stillUnknown = terminal({ kind: "failure", submission_effect: "unknown" });
+    await act(async () => read.resolve(stillUnknown));
+    api.getAssistantConversation.mockResolvedValue(stillUnknown);
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.draftText).toBe("");
+    expect(api.updateAssistantConversation).toHaveBeenCalledTimes(1);
+  });
+
+  it("restores an ordinary failure when the terminal read has no accepted work", async () => {
+    const { result, read, terminal } = await failAfterStartingTurn();
+    const failed = terminal({ kind: "failure", submission_effect: "not_submitted" });
+    await act(async () => read.resolve(failed));
+    expect(result.current.draftText).toBe(originalMessage);
+    expect(api.updateAssistantConversation).toHaveBeenLastCalledWith(failed.id, {
+      draft_text: originalMessage, expected_draft_version: failed.draft_version,
+    });
+  });
+
+  it("keeps new input typed while ordinary failure recovery awaits the terminal read", async () => {
+    const { result, read, terminal } = await failAfterStartingTurn();
+    act(() => result.current.setDraftText("新写的要求"));
+    await act(async () => read.resolve(terminal({ kind: "failure", submission_effect: "not_submitted" })));
+    expect(result.current.draftText).toBe("新写的要求");
+    expect(api.updateAssistantConversation.mock.calls.filter(([, update]) => update.draft_text === originalMessage)).toHaveLength(1);
+  });
+});
+
 describe("draft persistence through page exit", () => {
   const scope = { scope_kind: "home" as const, scope_id: "home" };
 
