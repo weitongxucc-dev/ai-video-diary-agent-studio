@@ -6,6 +6,7 @@ import math
 import re
 import shutil
 import subprocess
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -24,6 +25,16 @@ from app.voice_clone import (
 
 if TYPE_CHECKING:
     from app.production import ProductionRepository
+
+
+def prepared_narration_output_limit(resources: Mapping[str, object]) -> float | None:
+    """Use the calibrated single-call limit from an authorized narration request."""
+    if resources.get("input_scope") != "single_call_prepared_v1":
+        return None
+    duration = resources.get("duration_seconds")
+    if type(duration) not in {int, float} or not math.isfinite(duration) or duration <= 0:
+        raise ValueError("已标定的配音许可缺少有效的单次输出时长")
+    return float(duration)
 
 
 @dataclass(frozen=True)
@@ -278,6 +289,7 @@ class NarrationGenerator:
         grant_context=None,
         repository: ProductionRepository | None = None,
         viewer_user_id: str | None = None, local_diagnostic: bool = False,
+        max_output_seconds: float | None = None,
     ) -> NarrationArtifact:
         """Generate a real CreationTask WAV without constructing an Episode."""
 
@@ -285,6 +297,8 @@ class NarrationGenerator:
             grant_context.check()
             if not callable(getattr(self.provider, "generate_granted", None)):
                 raise ValueError("当前声音提供者没有受许可的隔离子进程执行路径")
+        elif max_output_seconds is not None:
+            raise PermissionError("配音单次输出时长需要本次设备许可")
 
         tempo = _delivery_tempo(delivery_instruction)
         text = narration_text.strip()
@@ -364,6 +378,7 @@ class NarrationGenerator:
             language=resolved_language,
             pronunciation_dictionary=pronunciation_dictionary,
             **({"grant_context": grant_context} if grant_context is not None else {}),
+            **({"max_output_seconds": max_output_seconds} if max_output_seconds is not None else {}),
         )
         resolved_output = output_path.resolve()
         if (
@@ -594,6 +609,7 @@ class VoicePreviewService:
         viewer_user_id: str | None = None, local_diagnostic: bool = False,
         grant_context=None, prepare_only: bool = False, member_identity: dict | None = None,
         preview_records=None, prepared_reference_root: Path | None = None, saved_section: dict | None = None,
+        max_output_seconds: float | None = None,
     ):
         from app.materials.contracts import MediaAuthorityError
         from app.profiles.preview_contracts import MediaPreviewRunRecord
@@ -779,6 +795,7 @@ class VoicePreviewService:
                 pronunciation_dictionary=pronunciation_dictionary,
                 output_path=output_path,
                 grant_context=grant_context,
+                **({"max_output_seconds": max_output_seconds} if max_output_seconds is not None else {}),
             )
             if grant_context is not None:
                 grant_context.check()

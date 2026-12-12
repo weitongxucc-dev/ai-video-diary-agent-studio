@@ -533,7 +533,8 @@ def run_granted_command(
     scene_unit = (isinstance(grant, Grant) and grant.owner_type == "material_asset"
                   and grant.unit_key.startswith("scene-window:v1:"))
     model_unit = (isinstance(grant, Grant) and (
-        (grant.owner_type == "creation_job" and grant.unit_key.startswith(("narration:", "person_render:", "person_edit:")))
+        (grant.owner_type == "creation_job" and grant.unit_key.startswith(
+            ("narration:", "segment_revision:", "person_render:", "person_edit:")))
         or (grant.owner_type == "media_preview" and grant.unit_key.startswith(("voice:", "avatar_lipsync:")))))
     quality_unit = isinstance(grant, Grant) and grant.owner_type == "quality_check"
     native_unit = isinstance(grant,Grant) and grant.owner_type=='creation_job' and grant.unit_key.startswith('native_command:')

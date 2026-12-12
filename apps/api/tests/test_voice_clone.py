@@ -561,6 +561,50 @@ def test_creation_task_english_uses_target_language_and_separate_cache(tmp_path)
             segments=[en,zh],max_duration_seconds=30)
 
 
+def test_calibrated_model_limit_is_preserved_before_delivery_tempo(tmp_path, monkeypatch):
+    from subprocess import CompletedProcess
+    from types import SimpleNamespace
+
+    calls, commands = [], []
+
+    class Provider:
+        model_id = "voice-test"
+        ready = True
+        supported_languages = ("zh",)
+        supports_pronunciation_dictionary = False
+
+        def generate_granted(self, **kwargs):
+            calls.append(kwargs)
+            _write_wav(kwargs["output_path"])
+            return VoiceCloneResult(str(kwargs["output_path"]), 1, 24000)
+
+    def run(command, **kwargs):
+        commands.append(command)
+        if command[0] == "ffmpeg":
+            _write_wav(Path(command[-1]), frames=48000)
+        return CompletedProcess(command, 0, "2.0\n" if command[0] == "ffprobe" else "", "")
+
+    monkeypatch.setattr("app.narration._run_narration_command", run)
+    voice = VersionedVoiceProfile(id="voice", workspace_id="workspace_a", person_profile_id="person",
+        person_version="v1", version="v1", language="zh", reference_audio_path="workspace://ref.wav",
+        reference_text="参考文字", model_id="voice-test", authorization=_active_authorization(content_type="voice"))
+    reference = tmp_path / "ref.wav"
+    _write_wav(reference)
+    original = reference.read_bytes()
+    context = SimpleNamespace(check=lambda: None)
+    generator = NarrationGenerator(tmp_path / "output", Provider())
+    artifact = generator.generate_for_creation_task(
+        workspace_id="workspace_a", task_id="task", script_id="script", narration_text="继续",
+        max_duration_seconds=2, max_output_seconds=1.5, voice_identity=voice,
+        pronunciation_entries=(), resolved_reference_audio_path=reference, grant_context=context,
+        delivery_instruction="以0.5倍速重新配音",
+    )
+    model_call, = calls
+    assert model_call["grant_context"] is context and model_call["max_output_seconds"] == 1.5
+    assert model_call["reference_audio_path"] == reference and reference.read_bytes() == original
+    assert "atempo=0.500" in commands[0] and artifact.duration_seconds == 2
+
+
 @pytest.mark.parametrize("language", ["zh", "en", "zh-en"])
 def test_creation_task_narration_response_preserves_artifact_and_segment_language(monkeypatch, language):
     from types import SimpleNamespace

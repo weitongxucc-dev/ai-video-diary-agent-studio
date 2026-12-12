@@ -18,6 +18,7 @@ from app.creation.section_revision_evidence import fixed_page
 from app.creation.section_adoption import section_candidate_selection
 from app.device_scheduler import SchedulePolicy, SubmissionIntent, VerifiedWork, RecoveryBlocked
 from app.models import utc_now
+from app.profile_reference_media import segment_revision_unit_key
 
 SEGMENT_REVISION_KIND = 'creation_task_segment_revision'
 
@@ -28,10 +29,6 @@ def digest(value):
 
 def digest_section_version(script_id,section_id,text,audio_reference):
     return digest([script_id,section_id,text,audio_reference])
-
-
-def revision_execution_key(input_digest, reference):
-    return f'segment_revision:{input_digest}:{reference.identity}'
 
 
 def _file_identity(path):
@@ -1104,7 +1101,7 @@ class SegmentProductionUseCase:
                 from app.device_scheduler import RecoveryBlocked
                 raise RecoveryBlocked('original_source_content_proof_missing: 原局部配音缺少来源封存')
             reference = ProfileReferenceInput(**saved['reference'])
-        return revision_execution_key(job.input_digest, reference)
+        return segment_revision_unit_key(job.input_digest, reference)
 
     def verify_submission(self, intent, actor, owner, *, connection=None, reference_preparation=None):
         job = self.repository.job_records.get_job_run(intent.workspace_id, intent.owner_id, connection=connection)
@@ -1361,6 +1358,7 @@ class SegmentProductionUseCase:
         from app.creation.contracts import TaskEvent, ArtifactRecord, TransformRun, DependencyEdge
         from app.device_scheduler import RecoveryBlocked
         from app.host_resource_probes import HostResourceRefusal
+        from app.narration import prepared_narration_output_limit
         from app.schemas import NarrationRevisionRequest
 
         owner = scheduler.owners
@@ -1433,7 +1431,8 @@ class SegmentProductionUseCase:
             context.check()
             if grant.unit_key.startswith('segment_revision:'):
                 self.verify_revision(job.workspace_id,job.task_id,actor,command)
-                audio, segment, measured_bytes = self.narration_stage.prepare_revision(task,command,grant_context=context)
+                audio, segment, measured_bytes = self.narration_stage.prepare_revision(task,command,
+                    grant_context=context, max_output_seconds=prepared_narration_output_limit(resources))
                 audio_content = {}
                 if event.get('knowledge_evidence'):
                     content, _identity = _candidate_file_content(Path(audio.audio_path),

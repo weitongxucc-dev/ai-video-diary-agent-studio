@@ -3038,6 +3038,7 @@ class CreationJobUnitExecutor:
 
     def _execute_narration_unit(self, grant, scheduler):
         from app.granted_subprocess import GrantedCommandCancelled
+        from app.narration import prepared_narration_output_limit
         if self.narration_stage is None:
             raise PermissionError('配音缺少单段执行用例')
         with self.repository._connect() as conn:
@@ -3105,7 +3106,8 @@ class CreationJobUnitExecutor:
             context.check()
             if resources['narration_phase'] == 'segment':
                 artifact, segment, result_bytes = self.narration_stage.prepare_segment(job.workspace_id, job.task_id,
-                    script_id=resources['script_id'], section_id=resources['section_id'], grant_context=context)
+                    script_id=resources['script_id'], section_id=resources['section_id'], grant_context=context,
+                    max_output_seconds=prepared_narration_output_limit(resources))
             else:
                 artifact, result_bytes, pcm_receipt = self.narration_stage.prepare_merge(job.workspace_id, job.task_id,
                     script_id=resources['script_id'],
@@ -3487,6 +3489,8 @@ class CreationJobUnitExecutor:
         return event_id
 
     def _execute_narration_edit(self, grant, scheduler):
+        from app.narration import prepared_narration_output_limit
+
         scheduler.assert_grant(grant)
         with self.repository._connect() as conn:
             row=conn.execute('SELECT * FROM device_work_requests WHERE id=?',(grant.request_id,)).fetchone()
@@ -3529,7 +3533,8 @@ class CreationJobUnitExecutor:
                 payload=proposal.operation['payload']
                 segment,artifact=self.narration_stage.generate_segment_edit(workspace_id=job.workspace_id,task=task,
                     segment_id=payload['narration_segment_id'],delivery_instruction=payload.get('delivery_instruction'),
-                    generation_identity=proposal.id,context=context)
+                    generation_identity=proposal.id,context=context,
+                    max_output_seconds=prepared_narration_output_limit(resources))
                 pcm_preparation=owner.prepare_pcm_sources(job,generated=artifact,section_id=segment.source_section_id)
                 context.narration_output_usage[0]=max(context.narration_output_usage[0],Path(artifact.audio_path).stat().st_size)
                 def checkpoint(conn,current):
