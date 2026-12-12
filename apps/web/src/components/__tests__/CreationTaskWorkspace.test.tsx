@@ -6795,7 +6795,8 @@ async function openMediaRecoveryDetails() {
   return within(screen.getByRole("dialog", { name: "运行详情" }));
 }
 
-it("opens the original production job from persisted history and rechecks access on every read", async () => {
+it.each(["task_turn", "failure", "api_restarted", "api_shutdown"] as const)(
+  "opens the original production job from persisted %s history and rechecks access on every read", async receiptType => {
   const initial = recoveryWorkspace();
   const { task } = initial;
   const id = "e3820ac9-dbe7-4bd4-b175-1c8c0180beb6";
@@ -6818,7 +6819,11 @@ it("opens the original production job from persisted history and rechecks access
     turns: [{
       id: originalTurnId, sequence: 1, status: "failed" as const, user_message: "制作并检查这条视频",
       assistant_text: "原来的回复中断。", events: [], created_at: task.created_at, updated_at: task.updated_at,
-      result: { kind: "task_turn", goal_continuation: { original_turn_id: originalTurnId, current_turn_id: originalTurnId,
+      result: { ...(receiptType.startsWith("api_") ? { reason: receiptType } : { kind: receiptType }),
+        ...(receiptType !== "task_turn" ? {
+        goal_business_actions: [{ kind: "execution_status", id: originalJobId }],
+        response: { execution_status: { task_id: task.id, job: original } },
+      } : {}), goal_continuation: { original_turn_id: originalTurnId, current_turn_id: originalTurnId,
         conversation_id: id, workspace_id: task.workspace_id, task_id: task.id, status: "production_completed",
         waiting_reason: "output_not_checked", production_result: { scope: "production", status: "succeeded",
           job_id: originalJobId, timeline_version_id: originalVersionId, video_ready: true } } },
@@ -6856,6 +6861,19 @@ it("opens the original production job from persisted history and rechecks access
   await user.click(await screen.findByRole("button", { name: "查看本次作业" }));
   const reopened = within(await screen.findByRole("dialog", { name: "运行详情" }));
   expect(await reopened.findByText(/整条制作 · 已完成 · 进度 100%/)).toBeVisible();
+  expect(reopened.getByText("本次已登记成片，尚未完成输出检查。")).toBeVisible();
+  if (receiptType === "failure") {
+    const replaced = { ...conversation, turns: [{ ...conversation.turns[0], result: {
+      kind: "failure", goal_business_actions: [{ kind: "execution_status", id: latest.id }],
+      response: { execution_status: { task_id: task.id, job: latest } },
+    } }, conversation.turns[1]] };
+    mocks.assistantConversations.set(id, replaced);
+    const readsBeforeReplacement = mocks.getJobProgress.mock.calls.length;
+    await user.click(reopened.getByRole("button", { name: "重读作业记录" }));
+    expect(await reopened.findByRole("alert")).toHaveTextContent("本轮的原作业记录已无法核验。");
+    expect(mocks.getJobProgress).toHaveBeenCalledTimes(readsBeforeReplacement);
+    mocks.assistantConversations.set(id, conversation);
+  }
   mocks.getJobProgress.mockResolvedValue(latestOnly);
   await user.click(reopened.getByRole("button", { name: "重读作业记录" }));
   expect(await reopened.findByRole("alert")).toHaveTextContent("这次的原作业已找不到，或你已无权查看。");
