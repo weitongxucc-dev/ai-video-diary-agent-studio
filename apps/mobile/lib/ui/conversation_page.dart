@@ -1,0 +1,386 @@
+import 'package:flutter/material.dart';
+import '../data/command_controller.dart';
+import '../data/command_draft.dart';
+import '../data/host_api.dart';
+import 'companion_surfaces.dart';
+import 'conversation_target.dart';
+import 'conversation_job_status.dart';
+import 'task_result_sheet.dart';
+
+class ConversationPage extends StatefulWidget {
+  const ConversationPage({
+    super.key,
+    required this.commands,
+    required this.onConnect,
+  });
+  final CommandController commands;
+  final VoidCallback onConnect;
+  @override
+  State<ConversationPage> createState() => _ConversationPageState();
+}
+
+class _ConversationPageState extends State<ConversationPage>
+    with WidgetsBindingObserver {
+  CommandController get commands => widget.commands;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) commands.watch(true);
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) =>
+      commands.watch(state == AppLifecycleState.resumed);
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    commands.watch(false);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: commands,
+    builder: (context, _) {
+      final store = commands.store;
+      final session = store.session;
+      final turns = commands.turns;
+      final taskCards = <String, ConversationTurn>{
+        for (final turn in turns)
+          if (turn.taskId != null) turn.taskId!: turn,
+      };
+      final error = commands.targetChanged
+          ? '电脑对话已切换。请点顶部重新选择目标，原文已保留。'
+          : commands.error ?? commands.historyError;
+      return Scaffold(
+        appBar: AppBar(
+          titleSpacing: 0,
+          title: session == null
+              ? const Text('创作对话')
+              : ConversationTarget(
+                  commands: commands,
+                  onConnect: widget.onConnect,
+                ),
+          actions: [
+            IconButton(
+              tooltip: store.connected ? '同步对话' : '重新连接',
+              onPressed: session == null || store.loading || commands.busy
+                  ? null
+                  : store.connected
+                  ? commands.sync
+                  : store.refresh,
+              icon: Icon(
+                store.connected ? Icons.sync : Icons.wifi_off,
+                color: blue,
+              ),
+            ),
+          ],
+        ),
+        body: session == null
+            ? Center(
+                child: FilledButton(
+                  onPressed: widget.onConnect,
+                  child: const Text('连接曜核'),
+                ),
+              )
+            : SafeArea(
+                child: Column(
+                  children: [
+                    Expanded(
+                      child: turns.isEmpty
+                          ? Center(
+                              child:
+                                  !commands.loaded &&
+                                      store.connected &&
+                                      error == null
+                                  ? const CircularProgressIndicator()
+                                  : SingleChildScrollView(
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          const Icon(
+                                            Icons.forum_outlined,
+                                            color: blue,
+                                            size: 32,
+                                          ),
+                                          const SizedBox(height: 12),
+                                          Text(
+                                            commands.draft.taskId == null
+                                                ? '你想做什么视频？'
+                                                : '想怎么修改这部作品？',
+                                            style: const TextStyle(
+                                              fontSize: 20,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 8),
+                                          const Text(
+                                            '在这里告诉曜核，和电脑同步对话。',
+                                            style: TextStyle(
+                                              color: Color(0xff697183),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                            )
+                          : Align(
+                              alignment: Alignment.topCenter,
+                              child: ListView.builder(
+                                key: ValueKey((
+                                  commandScope(session),
+                                  commands.draft.taskId,
+                                )),
+                                keyboardDismissBehavior:
+                                    ScrollViewKeyboardDismissBehavior.onDrag,
+                                reverse: true,
+                                shrinkWrap: true,
+                                padding: const EdgeInsets.fromLTRB(
+                                  16,
+                                  14,
+                                  16,
+                                  10,
+                                ),
+                                itemCount: turns.length,
+                                itemBuilder: (context, index) {
+                                  final turn = turns[turns.length - 1 - index];
+                                  return _TurnView(
+                                    key: ValueKey(
+                                      turn.turnId ?? turn.requestId,
+                                    ),
+                                    turn: turn,
+                                    commands: commands,
+                                    showTask: taskCards[turn.taskId] == turn,
+                                  );
+                                },
+                              ),
+                            ),
+                    ),
+                    if (!store.connected)
+                      const _Notice('主机离线，重连后同步对话。草稿不会自动发送。'),
+                    if (error != null) _Notice(error),
+                    if (!commands.ready && commands.error != null)
+                      TextButton(
+                        onPressed: commands.restore,
+                        child: const Text('重新读取草稿'),
+                      ),
+                    if (commands.ready)
+                      _Composer(
+                        key: ValueKey(commandScope(session)),
+                        commands: commands,
+                      ),
+                  ],
+                ),
+              ),
+      );
+    },
+  );
+}
+
+class _Notice extends StatelessWidget {
+  const _Notice(this.message);
+  final String message;
+  @override
+  Widget build(BuildContext context) => Semantics(
+    liveRegion: true,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
+      child: Text(
+        message,
+        style: const TextStyle(color: Color(0xff93471d), fontSize: 13),
+      ),
+    ),
+  );
+}
+
+class _Composer extends StatelessWidget {
+  const _Composer({super.key, required this.commands});
+  final CommandController commands;
+
+  @override
+  Widget build(BuildContext context) {
+    final draft = commands.draft;
+    final locked = commands.locked;
+    final text = commands.pending
+        ? draft.followUp
+        : locked
+        ? ''
+        : draft.message;
+    final length = text.trim().runes.length;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
+      child: Material(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(26),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 6, 6, 6),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(
+                child: TextFormField(
+                  key: ValueKey((commands.inputRevision, locked)),
+                  initialValue: text,
+                  readOnly: !commands.canEdit,
+                  textInputAction: TextInputAction.newline,
+                  minLines: 1,
+                  maxLines: 4,
+                  decoration: InputDecoration(
+                    filled: false,
+                    border: InputBorder.none,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 12),
+                    hintText: !commands.canEdit
+                        ? '等待电脑确认…'
+                        : commands.pending
+                        ? '可先写下追问，确认后发送'
+                        : commands.turns.isEmpty
+                        ? '例如，开始剪辑视频'
+                        : '继续说说你的想法…',
+                    errorText: length > 1000
+                        ? '请缩短到 1000 字以内'
+                        : length == 1
+                        ? '请至少输入 2 个字'
+                        : null,
+                  ),
+                  onChanged: commands.edit,
+                ),
+              ),
+              IconButton.filled(
+                tooltip: '发送',
+                onPressed: commands.canSend ? commands.send : null,
+                icon: const Icon(Icons.arrow_upward_rounded),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TurnView extends StatelessWidget {
+  const _TurnView({
+    super.key,
+    required this.turn,
+    required this.commands,
+    required this.showTask,
+  });
+  final bool showTask;
+  final ConversationTurn turn;
+  final CommandController commands;
+
+  @override
+  Widget build(BuildContext context) {
+    final time = turn.createdAt?.toLocal();
+    final taskId = turn.taskId;
+    final task = !showTask
+        ? null
+        : commands.store.tasks
+              .where(
+                (item) =>
+                    item['id'] == taskId &&
+                    item['workspace_id'] == commands.store.session?.workspaceId,
+              )
+              .firstOrNull;
+    final status = switch (turn.status) {
+      null => commands.pending ? '等待确认，正在核对原请求' : '正在发送…',
+      CommandStatus.running => '曜核正在处理…',
+      CommandStatus.completed =>
+        turn.reply == null ? '本轮对话已结束，请在电脑查看详情。' : null,
+      CommandStatus.failed => '本轮对话失败，请在电脑查看原因。',
+      CommandStatus.stopped => '本轮对话已停止。',
+      CommandStatus.recovered => '主机已恢复本轮对话，请在电脑核对结果。',
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (time != null)
+          Center(
+            child: Text(
+              time.toString().substring(5, 16),
+              style: const TextStyle(color: Color(0xff697183), fontSize: 12),
+            ),
+          ),
+        if (turn.message != null) _Bubble(text: turn.message!, mine: true),
+        if (turn.reply != null) _Bubble(text: turn.reply!, mine: false),
+        if (status != null)
+          Padding(
+            padding: const EdgeInsets.only(left: 6, top: 8),
+            child: Text(
+              status,
+              style: const TextStyle(color: Color(0xff5e687c), fontSize: 13),
+            ),
+          ),
+        if (task != null && taskId != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Material(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(18),
+              child: ListTile(
+                leading: const Icon(Icons.movie_outlined, color: blue),
+                title: Text(
+                  task['name'] as String,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: ConversationJobStatus(
+                  key: ValueKey(taskId),
+                  store: commands.store,
+                  taskId: taskId,
+                  turnId: turn.turnId,
+                  taskStatus: task['status'] as String?,
+                ),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => showModalBottomSheet<void>(
+                  context: context,
+                  useSafeArea: true,
+                  isScrollControlled: true,
+                  builder: (_) =>
+                      TaskResultSheet(store: commands.store, taskId: taskId),
+                ),
+              ),
+            ),
+          ),
+        const SizedBox(height: 18),
+      ],
+    );
+  }
+}
+
+class _Bubble extends StatelessWidget {
+  const _Bubble({required this.text, required this.mine});
+  final String text;
+  final bool mine;
+  @override
+  Widget build(BuildContext context) => Align(
+    alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+    child: Container(
+      constraints: BoxConstraints(
+        maxWidth: MediaQuery.sizeOf(context).width * .8,
+      ),
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      decoration: BoxDecoration(
+        color: mine ? blue : Colors.white,
+        borderRadius: BorderRadius.circular(19),
+      ),
+      child: Semantics(
+        label: mine ? '我' : '曜核',
+        child: SelectableText(
+          text,
+          style: TextStyle(
+            fontSize: 16,
+            height: 1.5,
+            color: mine ? Colors.white : ink,
+          ),
+        ),
+      ),
+    ),
+  );
+}

@@ -75,7 +75,9 @@ class HostConnectionCard extends StatelessWidget {
                   const SizedBox(height: 6),
                   Text(
                     connected
-                        ? '已确认连接 · ${connectionName!}'
+                        ? connectionName == null
+                              ? '已确认连接'
+                              : '已确认连接 · $connectionName'
                         : !hasConnection
                         ? '在电脑上打开曜核，连接同一网络'
                         : '离线，连接记录已保留',
@@ -160,3 +162,12 @@ class LocalVideoList extends StatelessWidget {
     ),
   );
 }
+
+String taskStatusLabel(String? status) => switch (status) {
+  'created' => '已创建',
+  'running' => '制作中',
+  'waiting_for_user' => '待你处理',
+  'completed' => '已完成',
+  'failed' => '制作遇到问题',
+  _ => '状态尚未确认',
+};

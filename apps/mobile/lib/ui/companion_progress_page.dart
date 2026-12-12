@@ -212,7 +212,7 @@ class _CompanionProgressPageState extends State<CompanionProgressPage> {
                               ),
                               const Spacer(),
                               Text(
-                                _status(task['status'] as String?),
+                                taskStatusLabel(task['status'] as String?),
                                 style: const TextStyle(
                                   fontSize: 12,
                                   color: blue,
@@ -291,7 +291,7 @@ class _CompanionProgressPageState extends State<CompanionProgressPage> {
                       ),
                       const SizedBox(height: 20),
                       Text(
-                        _status(task['status'] as String?),
+                        taskStatusLabel(task['status'] as String?),
                         style: const TextStyle(color: blue),
                       ),
                       const SizedBox(height: 12),
@@ -321,14 +321,6 @@ class _CompanionProgressPageState extends State<CompanionProgressPage> {
               ),
       );
 
-  String _status(String? status) => switch (status) {
-    'created' => '已创建',
-    'running' => '制作中',
-    'waiting_for_user' => '待你处理',
-    'completed' => '已完成',
-    'failed' => '制作遇到问题',
-    _ => '状态尚未确认',
-  };
   String _stage(String? stage) => switch (stage) {
     'preparation' => '资料准备',
     'topic' => '选题',

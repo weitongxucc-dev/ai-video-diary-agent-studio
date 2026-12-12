@@ -1,0 +1,176 @@
+part of 'host_api.dart';
+
+enum CommandStatus { running, completed, failed, stopped, recovered }
+
+class CommandReceipt {
+  const CommandReceipt(this.status, this.reply, this.taskId, this.turnId);
+  final CommandStatus status;
+  final String? reply, taskId, turnId;
+
+  factory CommandReceipt.parse(Map<String, dynamic> data, CommandDraft draft) {
+    if (data
+        case {
+          'conversation_id': String conversation,
+          'client_request_id': String request,
+          'task_id': String? taskId,
+          'turn_id': String? turn,
+          'status': String status,
+          'reply': String? reply,
+        }
+        when conversation == draft.conversationId &&
+            request == draft.requestId &&
+            taskId == draft.taskId &&
+            (taskId == null || taskId.isNotEmpty) &&
+            (turn == null || isCommandUuid(turn))) {
+      final state = CommandStatus.values.asNameMap()[status];
+      if (state != null) return CommandReceipt(state, reply, taskId, turn);
+    }
+    throw const AppFailure('主机回执与原指令不匹配，请查询原请求。');
+  }
+}
+
+extension HostCommandApi on HostApi {
+  Future<ConversationHistory> conversation(
+    HostSession session,
+    String? taskId,
+  ) async {
+    final path = Uri(
+      path: '/api/companion/conversation',
+      queryParameters: taskId == null ? null : {'task_id': taskId},
+    );
+    final data = await _json(session, path.toString());
+    if (data
+        case {
+          'conversation_id': String? id,
+          'task_id': String? target,
+          'turns': List items,
+        }
+        when target == taskId &&
+            (id == null ? items.isEmpty : isCommandUuid(id))) {
+      final turns = items.map(ConversationTurn.parse).toList();
+      if (taskId == null || turns.every((t) => t.taskId == taskId)) {
+        return ConversationHistory(id, turns);
+      }
+    }
+    throw const AppFailure('无法核对这段对话的归属，请重新选择目标。');
+  }
+
+  Future<Map<String, dynamic>> commandContext(
+    HostSession session,
+    String? taskId,
+  ) async {
+    final data = await _json(
+      session,
+      '/api/companion/command-context',
+      body: {'task_id': taskId},
+    );
+    if (data
+        case {
+          'task_id': String? target,
+          'conversation_id': String conversation,
+          'expected_draft_version': int draft,
+          'expected_reference_version': int references,
+          'expected_timeline_version_id': String? timeline,
+          'expected_timeline_sequence': int? sequence,
+        }
+        when target == taskId &&
+            isCommandUuid(conversation) &&
+            draft >= 0 &&
+            references >= 0 &&
+            (sequence == null || sequence >= 0)) {
+      return {
+        'task_id': target,
+        'conversation_id': conversation,
+        'expected_draft_version': draft,
+        'expected_reference_version': references,
+        'expected_timeline_version_id': timeline,
+        'expected_timeline_sequence': sequence,
+      };
+    }
+    throw const AppFailure('无法核对目标作品和对话，指令未发送。');
+  }
+
+  Future<CommandReceipt> sendCommand(
+    HostSession session,
+    CommandDraft draft,
+    Map<String, dynamic> context,
+  ) async {
+    final result = await _json(
+      session,
+      '/api/companion/commands',
+      body: {
+        ...context,
+        'client_request_id': draft.requestId,
+        'message': draft.message.trim(),
+      },
+    );
+    return CommandReceipt.parse(result, draft);
+  }
+
+  Future<CommandReceipt> readCommand(
+    HostSession session,
+    CommandDraft draft,
+  ) async {
+    final result = await _json(
+      session,
+      '/api/companion/commands/${draft.conversationId}/${draft.requestId}',
+    );
+    return CommandReceipt.parse(result, draft);
+  }
+}
+
+class ConversationHistory {
+  const ConversationHistory(this.id, this.turns);
+  final String? id;
+  final List<ConversationTurn> turns;
+}
+
+class ConversationTurn {
+  const ConversationTurn({
+    required this.message,
+    required this.reply,
+    required this.status,
+    required this.taskId,
+    this.requestId,
+    this.createdAt,
+    this.turnId,
+  });
+  final String? turnId, requestId, message, reply, taskId;
+  final CommandStatus? status;
+  final DateTime? createdAt;
+
+  bool matches(ConversationTurn other) =>
+      (turnId != null && turnId == other.turnId) ||
+      (requestId != null && requestId == other.requestId);
+
+  factory ConversationTurn.parse(Object? data) {
+    if (data
+        case {
+          'turn_id': String id,
+          'client_request_id': String? request,
+          'message': String? message,
+          'reply': String? reply,
+          'task_id': String? taskId,
+          'status': String status,
+          'created_at': String created,
+        }
+        when isCommandUuid(id) &&
+            (request == null || isCommandUuid(request)) &&
+            (taskId == null || taskId.isNotEmpty)) {
+      final state = CommandStatus.values.asNameMap()[status];
+      final time = DateTime.tryParse(created);
+      if (time != null && state != null) {
+        return ConversationTurn(
+          turnId: id,
+          requestId: request,
+          message: message,
+          reply: reply,
+          status: state,
+          createdAt: time,
+          taskId: taskId,
+        );
+      }
+    }
+    throw const AppFailure('主机返回的对话记录不完整，请核对软件版本。');
+  }
+}

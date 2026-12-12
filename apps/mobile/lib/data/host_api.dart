@@ -4,6 +4,7 @@ import 'dart:io';
 import 'mobile_transfer.dart';
 import 'package:http/http.dart' as http;
 import 'auth_session.dart';
+import 'command_draft.dart';
 import 'connection_invitation.dart';
 import 'host_session.dart';
 import 'voice_sampling_draft.dart';
@@ -15,6 +16,7 @@ import 'task_execution.dart';
 export 'host_session.dart';
 export 'task_execution.dart';
 part 'host_media_api.dart';
+part 'host_command_api.dart';
 
 class AppFailure implements Exception {
   const AppFailure(

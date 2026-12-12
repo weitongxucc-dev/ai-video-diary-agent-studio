@@ -1,0 +1,346 @@
+import 'dart:async';
+import 'package:flutter/foundation.dart';
+import 'auth_session.dart';
+import 'command_draft.dart';
+import 'host_api.dart';
+import 'mobile_store.dart';
+import 'request_id.dart';
+
+class CommandController extends ChangeNotifier {
+  CommandController(this.store, {CommandDraftRepository? repository})
+    : _repository = repository ?? CommandDraftRepository() {
+    store.addListener(_syncBinding);
+    _syncBinding();
+  }
+
+  final MobileStore store;
+  final CommandDraftRepository _repository;
+  String? _scope;
+  int _generation = 0;
+  bool _watching = false, _connected = false, _reading = false;
+  Timer? _timer;
+  CommandDraft draft = const CommandDraft();
+  ConversationHistory? _history;
+  ConversationTurn? _latest;
+  String? error, historyError;
+  bool ready = false, busy = false, targetChanged = false;
+  bool _posting = false;
+  int get inputRevision => _generation;
+  bool get canEdit => ready && !_posting;
+  bool get pending => draft.requestId != null;
+  bool get locked => !ready || busy || pending;
+  bool get loaded => _history != null;
+  bool get available => draft.taskId == null || tasks.containsKey(draft.taskId);
+  bool get canSend =>
+      !locked &&
+      !targetChanged &&
+      loaded &&
+      store.connected &&
+      available &&
+      draft.valid &&
+      !_history!.turns.any((t) => t.status == CommandStatus.running);
+  Map<String, String> get tasks => {
+    for (final task in store.tasks)
+      if (task['workspace_id'] == store.session?.workspaceId)
+        task['id'] as String: task['name'] as String,
+  };
+
+  List<ConversationTurn> get turns {
+    final previous = _history?.turns ?? const <ConversationTurn>[];
+    final local = _latest;
+    if (local == null || previous.any(local.matches)) return previous;
+    return [...previous, local];
+  }
+
+  void watch(bool active) {
+    _watching = active;
+    _timer?.cancel();
+    if (active) {
+      _timer = Timer.periodic(
+        const Duration(seconds: 4),
+        (_) => unawaited(sync()),
+      );
+      unawaited(sync());
+    }
+  }
+
+  void _resetTarget() {
+    _generation++;
+    targetChanged = _reading = busy = _posting = false;
+    _latest = null;
+    _history = null;
+    historyError = error = null;
+  }
+
+  void _syncBinding() {
+    final session = store.session;
+    final scope = session == null ? null : commandScope(session);
+    final reconnect = !_connected && store.connected;
+    _connected = store.connected;
+    if (scope != _scope) {
+      _scope = scope;
+      _resetTarget();
+      ready = false;
+      draft = const CommandDraft();
+      if (scope != null) unawaited(restore());
+    } else if (reconnect) {
+      unawaited(sync());
+    }
+    notifyListeners();
+  }
+
+  Future<void> restore() async {
+    final generation = _generation;
+    error = null;
+    notifyListeners();
+    try {
+      final saved = await _repository.read(_scope!);
+      if (generation != _generation) return;
+      draft = saved;
+      if (pending) _latest = _outgoing(saved);
+      ready = true;
+      unawaited(sync());
+    } on Exception {
+      if (generation == _generation) error = '无法读取上次指令，请检查手机存储后重试。';
+    } finally {
+      if (generation == _generation) notifyListeners();
+    }
+  }
+
+  void edit(String message) {
+    if (!canEdit) return;
+    if (pending) {
+      _change(
+        CommandDraft(
+          message: draft.message,
+          followUp: message,
+          taskId: draft.taskId,
+          conversationId: draft.conversationId,
+          requestId: draft.requestId,
+        ),
+      );
+      return;
+    }
+    _change(
+      CommandDraft(
+        message: message,
+        taskId: draft.taskId,
+        conversationId: message.trim().isEmpty
+            ? null
+            : draft.conversationId ?? _history?.id,
+      ),
+    );
+  }
+
+  void select(String? taskId) {
+    if (locked) return;
+    _resetTarget();
+    _change(CommandDraft(message: draft.message, taskId: taskId));
+    unawaited(sync());
+  }
+
+  void _change(CommandDraft next) {
+    draft = next;
+    if (!pending) error = null;
+    notifyListeners();
+    unawaited(_saveEdit(next, _generation));
+  }
+
+  Future<void> _saveEdit(CommandDraft next, int generation) async {
+    try {
+      await _repository.save(_scope!, next);
+    } on Exception {
+      if (generation == _generation && draft == next) {
+        error = '草稿尚未保存，请检查手机存储。';
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> sync() async {
+    if (!_watching ||
+        !ready ||
+        busy ||
+        _reading ||
+        !store.connected ||
+        targetChanged) {
+      return;
+    }
+    final generation = _generation;
+    final target = draft.taskId;
+    _reading = true;
+    try {
+      if (pending) {
+        await _run(query: true);
+        if (generation != _generation || !_watching || busy || error != null) {
+          return;
+        }
+      }
+      final history = await store.withSession(
+        (session) => store.api.conversation(session, target),
+      );
+      if (generation != _generation || busy) return;
+      final expected = draft.conversationId ?? _history?.id;
+      if (expected != null && history.id != expected) {
+        if (!pending) targetChanged = true;
+        return;
+      }
+      _history = history;
+      historyError = null;
+      final latest = _latest;
+      if (latest != null && history.turns.any(latest.matches)) _latest = null;
+    } on AppFailure catch (failure) {
+      if (generation != _generation) return;
+      historyError = failure.message;
+      if (const {401, 403, 404}.contains(failure.statusCode)) {
+        _history = null;
+        _latest = null;
+      }
+    } on AuthenticationFailure catch (failure) {
+      if (generation == _generation) {
+        _history = null;
+        historyError = failure.message;
+      }
+    } on Exception {
+      if (generation == _generation) historyError = '无法同步电脑对话，请检查连接和手机存储。';
+    } finally {
+      if (generation == _generation) {
+        _reading = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  ConversationTurn _outgoing(
+    CommandDraft original, [
+    CommandReceipt? receipt,
+  ]) => ConversationTurn(
+    message: original.message.trim(),
+    reply: receipt?.reply,
+    requestId: original.requestId,
+    status: receipt?.status,
+    taskId: receipt?.taskId,
+    turnId: receipt?.turnId,
+  );
+
+  Future<void> send() async {
+    if (!canSend) return;
+    // Ignore any history fetch that started before this explicit send.
+    _generation++;
+    _reading = false;
+    await _run(query: false);
+    if (!pending && !targetChanged && error == null) unawaited(sync());
+  }
+
+  Future<CommandReceipt> _submit(
+    HostSession session,
+    CommandDraft original,
+    int generation,
+    String scope,
+  ) async {
+    final context = await store.api.commandContext(session, original.taskId);
+    final conversation = context['conversation_id'] as String;
+    if (generation != _generation || !store.connected || !available) {
+      throw const AppFailure('连接或目标作品已变化，请重新确认后发送。');
+    }
+    final expected = original.conversationId ?? _history?.id;
+    if (expected != null && expected != conversation) {
+      targetChanged = true;
+      throw const AppFailure('电脑对话已切换，指令未发送。');
+    }
+    final request = CommandDraft(
+      message: original.message,
+      taskId: original.taskId,
+      conversationId: conversation,
+      requestId: newRequestId(),
+    );
+    await _repository.save(scope, request);
+    if (generation != _generation || !store.connected || !available) {
+      await _repository.save(scope, original);
+      throw const AppFailure('连接或目标作品已变化，指令未发送。');
+    }
+    draft = request;
+    _latest = _outgoing(request);
+    try {
+      return await store.api.sendCommand(session, request, context);
+    } on AppFailure catch (failure) {
+      // Only a definite rejection releases the original request for editing.
+      const rejected = {400, 401, 403, 404, 409, 422};
+      if (rejected.contains(failure.statusCode)) {
+        await _repository.save(scope, original);
+        if (generation == _generation) draft = original;
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> _run({required bool query}) async {
+    final generation = _generation;
+    final scope = _scope!;
+    final original = draft;
+    busy = true;
+    _posting = !query;
+    error = null;
+    if (!query) _latest = _outgoing(original);
+    notifyListeners();
+    try {
+      final result = await store.withSession((session) async {
+        if (generation != _generation || commandScope(session) != scope) {
+          throw const AppFailure('连接已切换，请重新确认目标。');
+        }
+        if (query) return store.api.readCommand(session, original);
+        return _submit(session, original, generation, scope);
+      });
+      if (generation != _generation) return;
+      _latest = _outgoing(draft, result);
+      if (result.status != CommandStatus.running) {
+        // A follow-up may be typed while an earlier receipt is being read.
+        // Keep the original ID until the latest draft is safely persisted.
+        while (generation == _generation) {
+          final previous = draft;
+          final next = CommandDraft(
+            taskId: previous.taskId,
+            conversationId: previous.conversationId,
+            message:
+                result.status == CommandStatus.completed ||
+                    previous.followUp.isNotEmpty
+                ? previous.followUp
+                : previous.message,
+          );
+          await _repository.save(scope, next);
+          if (generation != _generation) return;
+          if (draft != previous) continue;
+          draft = next;
+          break;
+        }
+        unawaited(store.refresh());
+      }
+    } on AppFailure catch (failure) {
+      if (generation != _generation) return;
+      error = switch (failure.statusCode) {
+        404 when query => '主机暂未找到原请求，结果仍未确认。',
+        409 when !pending => '电脑上有草稿、引用或版本冲突。请先在电脑处理，再确认发送。',
+        422 when !query => '主机未接受指令，请检查内容和目标后再发送。',
+        _ => failure.message,
+      };
+    } on AuthenticationFailure catch (failure) {
+      if (generation == _generation) error = failure.message;
+    } on Exception {
+      if (generation == _generation) error = '无法保存指令状态，请检查手机存储。';
+    } finally {
+      if (generation == _generation) {
+        if (!pending && error != null) _latest = null;
+        _posting = busy = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    store.removeListener(_syncBinding);
+    _timer?.cancel();
+    _generation++;
+    super.dispose();
+  }
+}

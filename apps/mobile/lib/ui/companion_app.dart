@@ -2,6 +2,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../data/mobile_store.dart';
+import '../data/command_controller.dart';
+import 'command_entry.dart';
+import 'conversation_page.dart';
 import '../data/local_media_draft.dart';
 import '../data/local_media_draft_controller.dart';
 import '../data/voice_sample_controller.dart';
@@ -71,6 +74,7 @@ class _CompanionHomeState extends State<CompanionHome>
   int tab = 0;
   final notes = TextEditingController();
   final draft = LocalMediaDraftController();
+  late final CommandController commands;
   late final transfers = TransferController(store);
   late final sampling = VoiceSamplingController(store);
   late final voice = VoiceSampleController(
@@ -95,6 +99,7 @@ class _CompanionHomeState extends State<CompanionHome>
   @override
   void initState() {
     super.initState();
+    commands = CommandController(store);
     WidgetsBinding.instance.addObserver(this);
     store.setForeground(true);
     unawaited(_restoreDraft());
@@ -108,6 +113,7 @@ class _CompanionHomeState extends State<CompanionHome>
     draft.dispose();
     voice.dispose();
     sampling.dispose();
+    commands.dispose();
     transfers.dispose();
     super.dispose();
   }
@@ -163,6 +169,12 @@ class _CompanionHomeState extends State<CompanionHome>
     builder: (context) => ConnectionSheet(store: store),
   );
 
+  Future<void> _command() => Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      builder: (_) => ConversationPage(commands: commands, onConnect: _connect),
+    ),
+  );
+
   Widget _connectionCard() => HostConnectionCard(
     hasConnection: store.session != null,
     connected: store.connected,
@@ -175,7 +187,7 @@ class _CompanionHomeState extends State<CompanionHome>
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('退出当前连接'),
-        content: const Text('移除此手机保存的连接记录。素材清单、说明和录音仍保留，主机上的内容不会被删除。'),
+        content: const Text('移除此手机保存的连接记录。素材清单、说明、指令草稿和录音仍保留，主机上的内容不会被删除。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -301,6 +313,12 @@ class _CompanionHomeState extends State<CompanionHome>
                           choosing: choosing,
                           active: tab == 0,
                           localError: localError,
+                          commandEntry: store.session == null
+                              ? null
+                              : CommandEntry(
+                                  commands: commands,
+                                  onOpen: _command,
+                                ),
                           onChoose: _choose,
                           onReview: _review,
                           onRemove: draft.removeAt,
