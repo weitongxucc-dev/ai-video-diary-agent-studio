@@ -324,9 +324,17 @@ def test_sdk_usage_receipt_survives_business_projection_success_and_failure():
     assert caught.value.runtime_receipt['provider_usage'] == {'input': 2, 'output': 1}
 
 
+def _usage_repositories(tmp_path):
+    from app.production import ProductionRepository
+
+    database = tmp_path / 'usage.sqlite3'
+    production = ProductionRepository(database, tmp_path / 'media')
+    return ConversationRepository(database), production
+
+
 def test_usage_report_scopes_replay_historical_and_partial_usage(tmp_path):
     from app.assistant.model_usage import report_usage
-    repo = ConversationRepository(tmp_path/'report.sqlite')
+    repo, _ = _usage_repositories(tmp_path)
     identity = 'e3a3e884-638c-43ec-bb48-582076b64495:1'
     attempt = {'id': identity, 'model': 'observed', 'provider':'deepseek', 'status':'interrupted',
                'latency_ms':14, 'provider_usage':{'input':3,'output':1,'cacheRead':2,'totalTokens':6}}
@@ -377,7 +385,7 @@ def test_stopped_turn_preserves_scoped_attempt_through_late_receipt(tmp_path):
 def test_usage_diagnostics_filters_persisted_reasons_without_counting_them_as_model_failures(tmp_path):
     from app.assistant.model_usage import report_usage
 
-    repo = ConversationRepository(tmp_path / 'diagnosis.sqlite')
+    repo, _ = _usage_repositories(tmp_path)
 
     def save(task, status, result, events=(), member='owner'):
         conversation = repo.create('w', member, 'task', task)
@@ -433,3 +441,156 @@ def test_usage_diagnostics_filters_persisted_reasons_without_counting_them_as_mo
     assert report_usage(rows, visible, 'task', None, 0, 25, 'timeout')['count'] == 0
     report = report_usage(rows, visible, 'task', None, 0, 25, 'production_failed')
     assert [row['turn_id'] for row in report['details']] == [failed_job]
+
+
+def test_usage_route_finds_only_verified_original_production_interruptions(tmp_path):
+    from dataclasses import replace
+
+    from fastapi import FastAPI, HTTPException
+    from fastapi.testclient import TestClient
+
+    from app.assistant.conversation_routes import ConversationHTTPAdapter, build_conversation_router
+    from app.creation.contracts import CreationTask, JobRun, TaskEvent
+    from app.creation.plan_contracts import CreationPlan
+
+    repo, production = _usage_repositories(tmp_path)
+
+    def save(case, *, member='owner', workspace='w'):
+        task = f'task-{case}'
+        plan = CreationPlan(f'plan-{case}', workspace, 'Review receipt', 'Diagnostic plan',
+            1, 'zh-CN', '9:16', 4, [], [], None, [], 0, 0, '', [], [], [], f'fingerprint-{case}')
+        production.plan_confirmation.confirm_creation_plan(plan,
+            CreationTask(task, workspace, plan.id, 'Diagnostic task', 'knowledge_explanation'),
+            verified_owner_user_id=member)
+        conversation = repo.create(workspace, member, 'task', task)
+        draft = repo.save_draft(conversation['id'], workspace, member, 'private instruction', 0)
+        context = {'kind': 'task', 'task_id': task}
+        if case == 'different-input':
+            context['source_input_id'] = 'another-input'
+        turn, _ = repo.create_turn_idempotent(conversation['id'], workspace, member, 'private instruction',
+            f'command-{case}', draft['draft_version'], request_context=context)
+        turn_id = turn['id']
+        if case == 'added-input':
+            repo.append_event(turn_id, {'type': 'assistant_input', 'input_id': 'change', 'status': 'completed'})
+        job = JobRun(f'job-{case}', workspace, task, 'creation_task_execution', case, 'a' * 64)
+        source = {'workspace_id': workspace, 'task_id': task, 'member_id': member, 'conversation_id': conversation['id'],
+                  'assistant_turn_id': turn_id, 'action': 'start'}
+        if case == 'wrong-task':
+            source['task_id'] = 'another-task'
+        legacy_cases = {'no-locator', 'legacy-locator', 'reused-queued', 'reused-narration'}
+        start_payload = {'member_id': member, 'input_digest': job.input_digest}
+        production.creation_execution_jobs.create_creation_execution_job(job, start_payload=start_payload,
+            execution_source=None if case in legacy_cases else source)
+        if case == 'reused-narration':
+            production.execution_records.append_task_event(TaskEvent(
+                'earlier-narration-start', workspace, task, job.id, 'creation_narration_unit_started', {}))
+        if case in {'legacy-locator', 'reused-narration'}:
+            production.creation_execution_jobs.bind_creation_execution_source(job, source)
+        if case == 'reused-queued':
+            reused = production.creation_execution_jobs.create_creation_execution_job(
+                replace(job, id='unused-new-job'), start_payload=start_payload, execution_source=source)
+            assert reused.id == job.id
+        if case != 'no-locator':
+            located = production.execution_records.get_task_event(workspace, f'event_assistant_execution_locator_{turn_id}')
+            assert located.payload.get('original_start_event_id') == (
+                None if case in legacy_cases else f'event_{job.id}_start')
+        if case == 'new-output':
+            production.execution_records.append_task_event(TaskEvent(
+                f'generation-{case}', workspace, task, job.id, 'creation_render_generation', {}))
+        if case == 'legacy-output':
+            production.execution_records.append_task_event(TaskEvent(
+                f'request-output-{case}', workspace, task, job.id, 'creation_execution_stage',
+                {'stage': 'render', 'status': 'pending', 'execution_purpose': 'render_current'}))
+        if case == 'another-turn':
+            production.creation_execution_jobs.bind_creation_execution_source(job,
+                {**source, 'assistant_turn_id': 'another-turn', 'action': 'resume'})
+
+        request_id = f'permit-{case}'
+        narration = case == 'original-narration'
+        unit_key = 'narration:test' if narration else 'render:picture-fragment:test'
+        with repo._connect() as conn:
+            conn.execute("""INSERT INTO device_work_requests
+                (id,workspace_id,member_id,owner_type,owner_id,input_digest,unit_key,source_refs_json,
+                 work_class,policy,first_ready_at_utc,state,resources_json,created_at,updated_at,last_grant_generation)
+                VALUES (?,?,?,'creation_job',?,?,?,'[]','normal_make','asap','2026-12-09','done','{}',
+                        '2026-12-09','2026-12-09',7)""",
+                (request_id, workspace, 'other' if case == 'wrong-member' else member, job.id,
+                 'b' * 64 if case == 'wrong-digest' else job.input_digest, unit_key))
+            if case != 'normal-five-units':
+                conn.execute("""INSERT INTO device_request_events
+                    (request_id,attempt_number,permit_generation,event_type,reason,prior_state,created_at_utc)
+                    VALUES (?,1,?,'deferred','worker_interrupted','granted','2026-12-09')""",
+                    (request_id, 6 if case == 'different-permit' else 7))
+        production.execution_records.append_task_event(TaskEvent(
+            f'unit-{case}', workspace, task, job.id,
+            'creation_narration_unit_started' if narration else 'task_execution_unit_started',
+            {'request_id': request_id, 'permit_generation': 7, 'unit_key': unit_key, 'usage_id': f'{request_id}:7'}))
+        if case != 'normal-five-units':
+            production.execution_records.append_task_event(TaskEvent(
+                f'stage-{case}', workspace, task, job.id, 'creation_execution_stage',
+                {'stage': 'narration' if narration else 'render', 'status': 'interrupted',
+                 'request_id': request_id, 'permit_generation': 7}))
+        if case == 'original-cancelled':
+            production.job_records.finish_job_run(workspace, job.id, status='cancelled',
+                failure_reason='user_cancelled', impact='Original output unavailable', repair_action='Read the original job')
+            successor = JobRun('replacement-job', workspace, task, 'creation_task_execution', 'replacement', job.input_digest)
+            production.job_records.create_job_run(successor)
+            production.job_records.claim_job_run(workspace, successor.id)
+            production.job_records.finish_job_run(workspace, successor.id, status='succeeded')
+        else:
+            if case == 'normal-five-units':
+                with repo._connect() as conn:
+                    conn.execute("UPDATE job_runs SET attempt=4 WHERE id=?", (job.id,))
+            production.job_records.claim_job_run(workspace, job.id)
+            production.job_records.finish_job_run(workspace, job.id, status='succeeded')
+        result = {'kind': 'failure'}
+        if case == 'original-recovered':
+            result.update({
+                'model_attempts': [{'id': f'{turn_id}:1', 'model': 'model-proof', 'status': 'succeeded'}],
+                'goal_continuation': {'task_id': task, 'workspace_id': workspace, 'conversation_id': conversation['id'],
+                    'waiting_reason': 'output_not_checked',
+                    'production_result': {'job_id': job.id, 'status': 'succeeded', 'video_ready': True}},
+            })
+        repo.finish_turn(turn_id, 'failed' if case == 'original-cancelled' else 'completed', result=result)
+        return turn_id
+
+    cancelled = save('original-cancelled')
+    recovered = save('original-recovered')
+    narration = save('original-narration')
+    for case in ('normal-five-units', 'no-locator', 'legacy-locator', 'reused-queued', 'reused-narration',
+                 'added-input', 'different-input', 'new-output', 'legacy-output', 'another-turn',
+                 'wrong-task', 'wrong-member', 'wrong-digest', 'different-permit'):
+        save(case)
+    save('revoked')
+    save('other-owner', member='other')
+    save('other-workspace', workspace='other')
+
+    def visible(_request, kind, scope):
+        assert kind == 'task'
+        if scope == 'task-revoked':
+            raise HTTPException(403)
+
+    adapter = ConversationHTTPAdapter(conversations_for=lambda: repo, workspace_for=lambda _: 'w',
+        member_for=lambda _request, _workspace: 'owner', validate_scope=visible,
+        **{k: None for k in ('owned_conversation', 'clean_text', 'validate_reference', 'recover_request',
+            'require_actor', 'segment_for', 'restore_for', 'input_context', 'preflight', 'render_plan')})
+    app = FastAPI()
+    app.include_router(build_conversation_router(lambda: adapter))
+    client = TestClient(app)
+    date = repo.get_turn(cancelled)['created_at'][:10]
+    query = {'start': date, 'end': date}
+    response = client.get('/api/assistant/usage',
+        params={**query, 'group_by': 'task', 'failure_reason': 'production_interrupted'})
+    assert response.status_code == 200
+    rows = {row['turn_id']: row for row in response.json()['details']}
+    assert set(rows) == {cancelled, recovered, narration}
+    assert rows[narration]['diagnostic_reasons'] == ['production_interrupted']
+    assert rows[cancelled]['diagnostic_reasons'] == ['failure_unknown', 'production_interrupted']
+    assert rows[recovered]['diagnostic_reasons'] == ['output_not_checked', 'production_interrupted']
+    assert rows[recovered]['status'] == 'succeeded'
+    assert production.job_records.get_job_run('w', 'job-original-cancelled').status == 'cancelled'
+    assert production.job_records.get_job_run('w', 'replacement-job').status == 'succeeded'
+
+    by_model = client.get('/api/assistant/usage', params={**query, 'group_by': 'model',
+        'selected': 'model-proof', 'failure_reason': 'production_interrupted'})
+    assert by_model.json()['details'] == [rows[recovered]]
