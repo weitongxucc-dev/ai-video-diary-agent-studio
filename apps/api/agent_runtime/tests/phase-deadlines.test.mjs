@@ -91,9 +91,12 @@ for (const provider of ['lmstudio', 'openai']) {
         assert.match(system, /Tools scripts can call:[^\n]*read_task_media_jobs/);
         assert.doesNotMatch(system, /### `read_task_media_jobs`/);
         assert.ok(!declarations.includes('read_task_media_jobs'));
+        assert.match(system, /searchTools.*map\(\(\{name\}\) => name\)/);
+        assert.match(system, /api\('工具名'\)/);
+        assert.doesNotMatch(system, /api\(\{query:/);
       } else {
         assert.ok(declarations.includes('read_task_media_jobs'));
-        assert.doesNotMatch(system, /通过 return await api/);
+        assert.doesNotMatch(system, /先找名称，只返回名称列表/);
       }
     } finally { current.session.dispose(); }
   });
@@ -111,6 +114,16 @@ test('Pi finds scoped task tools on demand, keeps receipts and queries the origi
     AI_VIDEO_DIARY_AGENT_PI_MODULE:modulePath,
     AI_VIDEO_DIARY_AGENT_BUSINESS_TOOLS:tools.join(','),
     AI_VIDEO_DIARY_AGENT_TASK_VERSION:JSON.stringify(version),
+    AI_VIDEO_DIARY_AGENT_EDIT_CAPABILITIES:JSON.stringify({
+      schema:{properties:{operation_type:{type:'string'},overlay_action:{type:'string'},
+        overlay_id:{type:'string'},graphic_overlay:{type:'object',properties:{id:{type:'string'}}}},
+      required:['operation_type']},
+      supported_operations:['EditGraphicOverlay'],
+      direct_apply:{endpoint:`/api/creation-tasks/${taskId}/edits/exact`,operations:[
+        {operation_type:'EditGraphicOverlay',available:true,
+          parameter_fields:['overlay_action','overlay_id','graphic_overlay'],required_fields:['overlay_action']},
+      ]},
+    }),
     AI_VIDEO_DIARY_AGENT_TURN_ID:'turn-original',
   };
   const values = Object.fromEntries(Object.keys(env).map(key=>[key,process.env[key]]));
@@ -155,6 +168,8 @@ test('Pi finds scoped task tools on demand, keeps receipts and queries the origi
   current.session.subscribe(event=>{if(event.type==='tool_execution_end') completed.push(event);});
   let round = 0;
   const steps = [
+    ['codemode',{code:"return (await searchTools('修改已有图文叠加层', {limit: 6})).map(({name}) => name);"}],
+    ['codemode',{code:"return await api('apply_typed_edit');"}],
     ['codemode',{code:"return {found:(await api('read_task_media_jobs')).includes('cursor'), unavailable:await describeTool('save_visual_template')===undefined};"}],
     ['codemode',{code:"return (await tools.read_task_media_jobs({cursor:'follow-original-page'})).items;"}],
     ['codemode',{code:"return await tools.save_visual_template({});"}],
@@ -174,17 +189,24 @@ test('Pi finds scoped task tools on demand, keeps receipts and queries the origi
     await current.session.prompt('看看原检查的实际状态。',{source:'rpc'});
     assert.deepEqual(calls,['read_task_media_jobs','read_task_workspace','observe_task_output','read_task_observation_request']);
     const discovery=completed.find(event=>event.toolCallId==='step-0');
-    assert.equal(discovery.isError,false);
-    assert.match(discovery.result.content.map(item=>item.text).join(""), /"found":true,"unavailable":true/);
-    const nested=completed.find(event=>event.toolCallId==='step-1');
+    const names=discovery.result.content.map(item=>item.text).join('');
+    assert.match(names, /"apply_typed_edit"/);
+    assert.doesNotMatch(names, /graphic_overlay|truncated output/);
+    const signature=completed.find(event=>event.toolCallId==='step-1').result.content.map(item=>item.text).join('');
+    for (const name of ['apply_typed_edit','graphic_overlay','overlay_id']) assert.ok(signature.includes(name),signature);
+    assert.doesNotMatch(signature, /truncated output/);
+    const scope=completed.find(event=>event.toolCallId==='step-2');
+    assert.equal(scope.isError,false);
+    assert.match(scope.result.content.map(item=>item.text).join(""), /"found":true,"unavailable":true/);
+    const nested=completed.find(event=>event.toolCallId==='step-3');
     const [receipt]=nested.result.details.business_receipts;
     assert.equal(receipt.tool_name,'read_task_media_jobs');
     assert.equal(receipt.is_error,false);
     assert.equal(receipt.result.items[0].job_id,observation.job_id);
-    assert.equal(completed.find(event=>event.toolCallId==='step-2').isError,true);
-    const unknown=completed.find(event=>event.toolCallId==='step-3');
+    assert.equal(completed.find(event=>event.toolCallId==='step-4').isError,true);
+    const unknown=completed.find(event=>event.toolCallId==='step-5');
     assert.equal(unknown.result.details.request_id,original);
-    const queried=completed.find(event=>event.toolCallId==='step-4');
+    const queried=completed.find(event=>event.toolCallId==='step-6');
     assert.equal(queried.result.details.request_id,original);
     assert.equal(queried.result.details.media_job.job_id,observation.job_id);
   } finally {current.session.dispose();}
