@@ -867,8 +867,9 @@ def test_capabilities_are_real_schema_and_exclude_unmigrated_actions(capability_
     assert state.client.get("/api/creation-tasks/missing/assistant/edit-capabilities").status_code == 404
     direct = {item["operation_type"]: item for item in value["direct_apply"]["operations"]}
     assert "GenerateCoverFromFrame" not in direct
-    assert direct["UpdateSubtitleCue"]["parameter_fields"] == ["cue_id", "text"]
-    assert direct["UpdateSubtitleCue"]["required_fields"] == ["cue_id", "text"]
+    assert set(direct["UpdateSubtitleCue"]["parameter_fields"]) == {
+        "cue_id", "text", "track_id", "start_seconds", "end_seconds"}
+    assert direct["UpdateSubtitleCue"]["required_fields"] == ["cue_id"]
     assert direct["ConfigureSubtitleTrack"]["parameter_fields"] == ["subtitle_display"]
     assert direct["ConfigureSubtitleTrack"]["required_fields"] == ["subtitle_display"]
     assert all(item["requires_target_validation"] for item in value["operations"])

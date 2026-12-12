@@ -796,6 +796,10 @@ class ExactPreviewUseCase:
             if source and source.get('protect_manual_timeline_draft'):
                 raise EditPreviewRejected(409, {'error': 'manual_timeline_draft_pending', 'reason': MANUAL_TIMELINE_DRAFT_PENDING_REASON,
                                                'submission_effect': 'not_submitted'})
+            if (payload.operation_type == 'UpdateSubtitleCue' and payload.track_id is None
+                    and (payload.start_seconds is not None or payload.end_seconds is not None)):
+                raise EditPreviewRejected(422, {'error': 'subtitle_cue_rejected',
+                    'reason': '修改字幕时码须指定当前字幕轨。', 'submission_effect': 'not_submitted'})
             if (payload.operation_type in PICTURE_METADATA_OPERATIONS | CLIP_METADATA_OPERATIONS
                     or payload.operation_type == 'EditAudioTimeline'
                     or payload.operation_type == 'ConfigureSubtitleTrack' and payload.subtitle_display is not None
