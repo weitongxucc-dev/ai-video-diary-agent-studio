@@ -64,6 +64,7 @@ for (const provider of ['lmstudio', 'openai']) {
     let declarations, system;
     const current = await openCreationSession({...options, modelProvider:provider, tools,
       customTools:[{name:'sample_tool', label:'Sample', description:'Sample direct tool',
+        promptGuidelines:['Read the original source before comparing.'],
         parameters:{type:'object',properties:{}}, execute:async()=>{ throw new Error('unexpected tool call'); }}],
       extensionPath:fileURLToPath(new URL('../../agent_tools/diary_tools.ts',import.meta.url)),
       businessCall:async action=>{throw new Error('read-only question unexpectedly used '+action);},
@@ -89,7 +90,11 @@ for (const provider of ['lmstudio', 'openai']) {
       assert.ok(current.session.getCallableToolNames().includes('read_task_media_jobs'));
       if (provider === 'lmstudio') {
         assert.match(system, /Tools scripts can call:[^\n]*read_task_media_jobs/);
-        assert.doesNotMatch(system, /### `read_task_media_jobs`/);
+        const codemodePrompt = system.match(/<codemode>\n([\s\S]*?)\n<\/codemode>/)?.[1] ?? '';
+        assert.match(codemodePrompt, /sample_tool：Sample direct tool/);
+        assert.match(codemodePrompt, /Read the original source before comparing\./);
+        assert.match(codemodePrompt, /沿原回执查询，不重放/);
+        assert.doesNotMatch(codemodePrompt, /codemode tool declaration:/);
         assert.ok(!declarations.includes('read_task_media_jobs'));
         assert.match(system, /searchTools.*map\(\(\{name\}\) => name\)/);
         assert.match(system, /api\('工具名'\)/);
