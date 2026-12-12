@@ -38,10 +38,13 @@ def main() -> None:
 
     print("QWEN_PHASE importing_runtime", file=sys.stderr, flush=True)
     import numpy as np
+    print("QWEN_PHASE importing_mlx", file=sys.stderr, flush=True)
     import mlx.core as mx
+    print("QWEN_PHASE configuring_cache", file=sys.stderr, flush=True)
 
     # Bound retained free buffers; active MLX memory still needs host admission.
     mx.set_cache_limit(0)
+    print("QWEN_PHASE reading_memory", file=sys.stderr, flush=True)
     _log_mlx_memory(mx, "cache_disabled")
     from mlx_audio.audio_io import write as audio_write
     from mlx_audio.tts.utils import load_model

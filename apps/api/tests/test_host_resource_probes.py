@@ -1303,6 +1303,7 @@ def test_successful_command_records_only_closed_qwen_diagnostics(tmp_path, monke
     code = "import sys; print('PRIVATE_REFERENCE'); print('QWEN_PHASE loading_weights PRIVATE_TEXT',file=sys.stderr); "
     if with_markers:
         code += ("print('QWEN_PHASE audio_written'); "
+            "print('QWEN_PHASE importing_mlx\\nQWEN_PHASE configuring_cache\\nQWEN_PHASE reading_memory',file=sys.stderr); "
             "print('QWEN_MEMORY phase=audio_written active_bytes=12 cache_bytes=0 peak_bytes=42',file=sys.stderr); ")
     code += f"sys.exit({returncode})"
     result = run_granted_command(scheduler, grant, [sys.executable, "-c", code],
@@ -1313,7 +1314,8 @@ def test_successful_command_records_only_closed_qwen_diagnostics(tmp_path, monke
     assert payload["returncode"] == returncode and payload["failure_type"] is None
     assert payload["permit_generation"] == 7 and payload["group_released"] is True
     assert payload["qwen_markers"] == ({"stdout": ["QWEN_PHASE audio_written"],
-        "stderr": ["QWEN_MEMORY phase=audio_written active_bytes=12 cache_bytes=0 peak_bytes=42"]}
+        "stderr": ["QWEN_PHASE importing_mlx", "QWEN_PHASE configuring_cache", "QWEN_PHASE reading_memory",
+                   "QWEN_MEMORY phase=audio_written active_bytes=12 cache_bytes=0 peak_bytes=42"]}
         if with_markers else {"stdout": [], "stderr": []})
     assert all(secret not in record.getMessage() for secret in ("PRIVATE_REFERENCE", "PRIVATE_TEXT", "PRIVATE_TOKEN"))
 

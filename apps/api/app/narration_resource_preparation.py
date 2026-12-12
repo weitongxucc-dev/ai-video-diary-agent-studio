@@ -28,13 +28,14 @@ from app.creation_execution import CreationExecutionActor, CreationStageGrantCon
 from app.profile_reference_media import ProfileReferenceInput, materialize_reference
 from app.profiles.contracts import profile_cache_identity, profile_use_failure
 from app.model_runtime import QWEN3_TTS_06B_BASE_8BIT
-from app.granted_subprocess import GrantedCommandError
+from app.granted_subprocess import GrantedCommandError, GrantedCommandTimeout
 from app.voice_clone import NARRATION_OUTPUT_LIMIT, VoiceCloneError, text_to_speech_preflight
 from app.source_policy import knowledge_item_readable as content_readable
 
 
 UNIT_KEY = 'narration-prepare:v1'
 MEMORY_NOT_READY = 'narration_preparation_memory_not_ready'
+PREPARATION_TIMEOUT = 'narration_preparation_timeout'
 MEMORY_STABILITY_SECONDS = 4
 
 
@@ -125,14 +126,13 @@ def narration_preparation_shape_digest(*, voice_identity, reference, reference_s
 
 
 class _ObservationContext(CreationStageGrantContext):
-    def __init__(self, *args, recheck, model_command, **kwargs):
+    def __init__(self, *args, model_command, **kwargs):
         super().__init__(*args, **kwargs)
-        self.observations, self.model_observations, self.recheck = [], [], recheck
+        self.observations, self.model_observations = [], []
         self.model_command = model_command
 
-    def check(self):
-        super().check()
-        self.recheck()
+    # Inherited check() already invokes this owner’s check_current via the
+    # scheduler. Keep one fresh runtime inventory per check, never cache a verdict.
 
     def run(self, *args, **kwargs):
         result = super().run(*args, **kwargs)
@@ -328,12 +328,11 @@ class NarrationResourcePreparation(DeviceResourcePreparation):
 
     def execute(self, grant, scheduler):
         plan = self._plan(grant.owner_id)
-        actor = CreationExecutionActor.from_event(plan['workspace_id'], plan['actor_identity'])
         started = time.monotonic()
         host_budget = self.bootstrap_budget(plan['id'])
         budget = host_budget.narration
         context = _ObservationContext(scheduler, grant, started + budget.max_timeout_seconds,
-            budget.max_output_bytes, budget.max_threads, recheck=lambda: self._recheck(plan, actor),
+            budget.max_output_bytes, budget.max_threads,
             model_command=(str(self.provider.runtime_python_path), str(self.provider.worker_path)))
         try:
             context.check()
@@ -342,7 +341,7 @@ class NarrationResourcePreparation(DeviceResourcePreparation):
             with tempfile.TemporaryDirectory(prefix='narration-preparation-', dir=plan['actual_write_paths']['temporary']) as work:
                 source = ProfileReferenceInput(**plan['inputs']['reference'])
                 reference = materialize_reference(source, output_root=Path(work), grant_context=context,
-                    recheck=lambda: context.check())
+                    recheck=context.check)
                 # Observe the full window under the grant, after reference extraction.
                 stability_started = time.monotonic()
                 _require_normal_memory(reserve_bytes)
@@ -378,7 +377,9 @@ class NarrationResourcePreparation(DeviceResourcePreparation):
                 checkpoint_write=lambda conn, current: 'narration-resource-preparation:' + digest)
         except (GrantedCommandError, VoiceCloneError, OSError, ValueError, KeyError, _PreparationMemoryUnavailable) as exc:
             reason = 'narration_preparation_failed'
-            if isinstance(exc, _PreparationMemoryUnavailable):
+            if isinstance(exc, GrantedCommandTimeout):
+                reason = PREPARATION_TIMEOUT
+            elif isinstance(exc, _PreparationMemoryUnavailable):
                 reason = MEMORY_NOT_READY
             elif isinstance(exc, VoiceCloneError) and exc.failure.reason == NARRATION_OUTPUT_LIMIT:
                 reason = NARRATION_OUTPUT_LIMIT
@@ -386,7 +387,10 @@ class NarrationResourcePreparation(DeviceResourcePreparation):
 
     def status(self, *, database_path, request_id, actor):
         result = super().status(database_path=database_path, request_id=request_id, actor=actor)
-        if result.get('failure_code') == MEMORY_NOT_READY:
+        if result.get('failure_code') == PREPARATION_TIMEOUT:
+            result.update(failure_reason='本次旁白准备超时，未启用新的配音资源档。',
+                          repair_action='请先查看本次准备记录，确认设备空闲后再重新准备。')
+        elif result.get('failure_code') == MEMORY_NOT_READY:
             result.update(failure_reason='标定前系统内存压力未保持正常，或可用内存不足。未启动旁白模型。',
                           repair_action='等内存压力恢复且资源释放后，再发起新的准备。')
         elif result.get('failure_code') == NARRATION_OUTPUT_LIMIT:

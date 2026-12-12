@@ -116,8 +116,10 @@ def test_first_narration_plan_refuses_unready_memory(tmp_path, monkeypatch, pres
     assert list((service.root / 'plans').glob('*.json')) == []
 
 
-@pytest.mark.parametrize('settling_pressure', ['warning', 'normal'])
-def test_model_preparation_stops_on_warning_or_output_cap(tmp_path, monkeypatch, settling_pressure):
+@pytest.mark.parametrize('stop', ['warning', 'output_cap', 'timeout'])
+def test_model_preparation_stops_without_publishing(tmp_path, monkeypatch, stop):
+    from app.granted_subprocess import GrantedCommandTimeout
+    settling_pressure = 'warning' if stop == 'warning' else 'normal'
     repository, actor, access, service, _ = fixture(tmp_path, monkeypatch)
     shape = NarrationPreparationShape('voice', 'v1', '一次样本。', 'zh', 2)
     plan_id, _ = service.prepare(shape, actor, request_id='limited-sample')
@@ -138,15 +140,21 @@ def test_model_preparation_stops_on_warning_or_output_cap(tmp_path, monkeypatch,
             GrantedCommandResult(0, b'', b'', ObservedCommandResources(1024**2, 2, True, True)))
         invoked = []
 
-        def hit_output_cap(**kwargs):
+        def stop_generation(**kwargs):
             invoked.append(kwargs['max_output_seconds'])
+            if stop == 'timeout':
+                raise GrantedCommandTimeout('private runtime path')
             raise VoiceCloneError(MediaRuntimeFailure(NARRATION_OUTPUT_LIMIT, '', '', False))
 
-        monkeypatch.setattr(service.provider, 'generate_granted', hit_output_cap)
+        monkeypatch.setattr(service.provider, 'generate_granted', stop_generation)
         service.execute(grant, runtime.scheduler)
         status = service.status(database_path=repository.database_path, request_id=request.id, actor=actor)
         assert status['id'] == request.id and status['state'] == 'failed'
-        if settling_pressure == 'warning':
+        if stop == 'timeout':
+            assert invoked == [2]
+            assert status['failure_code'] == 'narration_preparation_timeout'
+            assert '超时' in status['failure_reason'] and 'private runtime path' not in str(status)
+        elif settling_pressure == 'warning':
             assert delays == [1, 1] and invoked == []
             assert status['failure_code'] == 'narration_preparation_memory_not_ready'
             assert '未启动旁白模型' in status['failure_reason']
