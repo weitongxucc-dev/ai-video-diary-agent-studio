@@ -19,6 +19,7 @@ from app.device_scheduler import (
     DeviceScheduler,
     Grant,
     OwnerVerifier,
+    PreparationCancelled,
     ProcessProbe,
     RecoveryBlocked,
     StaleGrantInput,
@@ -210,14 +211,18 @@ class DeviceRuntime:
                 if registration is None:
                     raise RecoveryBlocked("获准对象缺少执行器，许可保留供核查")
                 try:
-                    self.scheduler.assert_grant(grant)
-                except StaleGrantInput:
-                    self.scheduler.defer_unit(grant, reason="input_stale")
-                    self.scheduler.assert_released(grant)
-                    return True
-                if self._stop.is_set():
-                    raise RecoveryBlocked("停止信号已到，获准单元未执行并保留许可供核查")
-                registration.executor.execute(grant, self.scheduler)
+                    try:
+                        self.scheduler.assert_grant(grant)
+                    except StaleGrantInput:
+                        self.scheduler.defer_unit(grant, reason="input_stale")
+                        self.scheduler.assert_released(grant)
+                        return True
+                    if self._stop.is_set():
+                        raise RecoveryBlocked("停止信号已到，获准单元未执行并保留许可供核查")
+                    registration.executor.execute(grant, self.scheduler)
+                except PreparationCancelled:
+                    self.scheduler.complete_unit(grant, checkpoint_database_path=self.scheduler.database_path,
+                                                 checkpoint_write=lambda *_: None, cancelled=True)
                 self.scheduler.assert_released(grant)
                 return True
             except Exception as exc:

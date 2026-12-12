@@ -35,6 +35,10 @@ RetryReason = Literal["failed", "cancelled", "result_invalid"]
 DeferReason = Literal["dependency_unavailable", "input_stale", "authorization_lost", "resource_pressure", "window_closed", "device_active", "worker_interrupted", "transient_failure"]
 
 
+class PreparationCancelled(RuntimeError):
+    """Stop preparation at an execution boundary, retaining the grant for settlement."""
+
+
 class RecoveryBlocked(RuntimeError):
     """The host may still be occupied; no further heavy unit is admitted."""
 
@@ -450,8 +454,21 @@ class DeviceRequestReadAccess:
         return self._request(row), view
 
 
+def _preparation_cancelled(row: sqlite3.Row) -> bool:
+    return (row["owner_type"] == "device_preparation" and row["state"] == "yield_requested"
+            and row["wait_reason"] == "user_cancelled")
+
+
+def _settle_preparation_cancel(conn: sqlite3.Connection, row: sqlite3.Row, now: str) -> None:
+    # Caller holds the write transaction and has proved release of the worker group.
+    conn.execute("UPDATE device_work_requests SET state='cancelled', checkpoint_ref=NULL, "
+                 "retry_not_before_utc=NULL, updated_at=? WHERE id=?", (now, row["id"]))
+
+
 def _cancel_request_row(conn: sqlite3.Connection, row: sqlite3.Row, now: str) -> dict[str, object]:
     state = {"waiting": "cancelled", "blocked": "cancelled", "granted": "yield_requested"}.get(row["state"])
+    if row['owner_type'] == 'device_preparation' and row['state'] == 'yield_requested':
+        state = 'yield_requested'
     if state is not None:
         conn.execute("UPDATE device_work_requests SET state=?, wait_reason='user_cancelled', updated_at=? WHERE id=?",
                      (state, now, row["id"]))
@@ -1057,7 +1074,11 @@ class DeviceScheduler(DeviceRequestReadAccess):
                 state = "unknown"
             if state != "released" or data["state"] != "free":
                 raise RecoveryBlocked("业务库原许可尚未确认释放")
-            conn.execute("UPDATE device_work_requests SET state='waiting', wait_reason='recovered', updated_at=? WHERE id=? AND state IN ('granted', 'yield_requested')", (now, permit["request_id"]))
+            pending = conn.execute("SELECT * FROM device_work_requests WHERE id=?", (permit["request_id"],)).fetchone()
+            if pending is not None and _preparation_cancelled(pending):
+                _settle_preparation_cancel(conn, pending, now)
+            else:
+                conn.execute("UPDATE device_work_requests SET state='waiting', wait_reason='recovered', updated_at=? WHERE id=? AND state IN ('granted', 'yield_requested')", (now, permit["request_id"]))
             conn.execute("UPDATE device_permit SET state='free', request_id=NULL, token_hash=NULL, holder_json=NULL, children_json='[]', granted_at_utc=NULL, heartbeat_at_utc=NULL WHERE id=1")
             permit = conn.execute("SELECT * FROM device_permit WHERE id=1").fetchone()
         return permit
@@ -1414,7 +1435,7 @@ class DeviceScheduler(DeviceRequestReadAccess):
             if self._held_fd != fd:
                 self._unlock(fd)
 
-    def _assert_grant(self, conn: sqlite3.Connection, grant: Grant) -> dict[str, object]:
+    def _assert_grant(self, conn: sqlite3.Connection, grant: Grant, *, executing: bool = False) -> dict[str, object]:
         if self._held_fd is None or grant.database_path != self.database_path:
             raise PermissionError("执行许可不属于当前业务库或持有者")
         data = self._read_ledger(True)
@@ -1424,13 +1445,15 @@ class DeviceScheduler(DeviceRequestReadAccess):
             raise PermissionError("设备许可已失效")
         if permit is None or (permit["state"], permit["request_id"], permit["generation"], permit["token_hash"]) != ("held", grant.request_id, grant.generation, expected_hash):
             raise PermissionError("业务库设备许可已失效")
-        request = conn.execute("SELECT workspace_id, owner_type, owner_id, unit_key, input_digest, attempt_number, state FROM device_work_requests WHERE id=?", (grant.request_id,)).fetchone()
+        request = conn.execute("SELECT workspace_id, owner_type, owner_id, unit_key, input_digest, attempt_number, state, wait_reason FROM device_work_requests WHERE id=?", (grant.request_id,)).fetchone()
         if (request is None or (request["workspace_id"], request["owner_type"], request["owner_id"],
                                 request["unit_key"], request["input_digest"])
                 != (grant.workspace_id, grant.owner_type, grant.owner_id, grant.unit_key, grant.input_digest)
                 or request["attempt_number"] != grant.attempt_number
                 or request["state"] not in {"granted", "yield_requested"}):
             raise PermissionError("设备许可与执行单元不匹配")
+        if executing and _preparation_cancelled(request):
+            raise PreparationCancelled("设备准备已取消")
         return data
 
     def _assert_current(self, conn: sqlite3.Connection, grant: Grant) -> None:
@@ -1483,7 +1506,7 @@ class DeviceScheduler(DeviceRequestReadAccess):
     def assert_grant(self, grant: Grant) -> None:
         """Call immediately before a model/FFmpeg unit; nested calls reuse grant."""
         with self._connect() as conn:
-            self._assert_grant(conn, grant)
+            self._assert_grant(conn, grant, executing=True)
             self._assert_current(conn, grant)
             if self.resources.continue_unit(grant) is not True:
                 raise RecoveryBlocked("运行中资源未知或不足，须在安全边界让出")
@@ -1491,13 +1514,13 @@ class DeviceScheduler(DeviceRequestReadAccess):
     def capture_dependency_check(self, grant: Grant):
         """Check a held grant and live local dependencies without sampling resources."""
         with self._connect() as conn:
-            self._assert_grant(conn, grant)
+            self._assert_grant(conn, grant, executing=True)
             row = conn.execute("SELECT * FROM device_work_requests WHERE id=?", (grant.request_id,)).fetchone()
             request = self._request(row)
             local = self.owners.capture_local(request, conn)
         def check():
             with self._connect() as conn:
-                self._assert_grant(conn, grant)
+                self._assert_grant(conn, grant, executing=True)
                 self._require_current(self.owners.check_local(request, conn, local), grant)
         return check
 
@@ -1575,7 +1598,9 @@ class DeviceScheduler(DeviceRequestReadAccess):
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             self._assert_grant(conn, grant)
-            conn.execute("UPDATE device_work_requests SET state='yield_requested', wait_reason=?, updated_at=? WHERE id=?", (reason, _stamp(self._now()), grant.request_id))
+            conn.execute("UPDATE device_work_requests SET state='yield_requested', wait_reason=?, updated_at=? "
+                         "WHERE id=? AND NOT (owner_type='device_preparation' AND state='yield_requested' "
+                         "AND wait_reason IS 'user_cancelled')", (reason, _stamp(self._now()), grant.request_id))
             conn.commit()
 
     def _released_for_commit(self, conn: sqlite3.Connection, grant: Grant) -> dict[str, object]:
@@ -1611,6 +1636,28 @@ class DeviceScheduler(DeviceRequestReadAccess):
         fd, self._held_fd = self._held_fd, None
         self._unlock(fd)
 
+    @contextmanager
+    def _settlement(self, grant: Grant, now: str):
+        """Serialize owner outcomes with cancellation after confirming process release.
+
+        A preparation cancelled before this transaction has no owner result to
+        publish. Returning inside the context still commits the release below.
+        """
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            data = self._released_for_commit(conn, grant)
+            row = conn.execute("SELECT * FROM device_work_requests WHERE id=?", (grant.request_id,)).fetchone()
+            if row is None:
+                raise KeyError(grant.request_id)
+            if _preparation_cancelled(row):
+                _settle_preparation_cancel(conn, row, now)
+                yield conn, None
+            else:
+                yield conn, row
+            conn.execute("UPDATE device_permit SET state='free', request_id=NULL, token_hash=NULL, holder_json=NULL, children_json='[]', granted_at_utc=NULL, heartbeat_at_utc=NULL WHERE id=1")
+            conn.commit()
+        self._finish_host_release(data)
+
     def complete_unit(
         self,
         grant: Grant,
@@ -1637,14 +1684,11 @@ class DeviceScheduler(DeviceRequestReadAccess):
             self._assert_material_stage_key(continuation)
         observation = self._observe_grant(grant) if not cancelled else None
         now = self._now()
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            data = self._released_for_commit(conn, grant)
+        with self._settlement(grant, _stamp(now)) as (conn, request_row):
+            if request_row is None:
+                return None
             if not cancelled:
                 self._require_current(self._observed_current(conn, observation), grant)
-            request_row = conn.execute("SELECT * FROM device_work_requests WHERE id=?", (grant.request_id,)).fetchone()
-            if request_row is None:
-                raise KeyError(grant.request_id)
             checkpoint_ref = checkpoint_write(conn, grant)
             if next_unit_write is not None and not cancelled:
                 prepared_next = next_unit_write(conn, grant)
@@ -1681,9 +1725,6 @@ class DeviceScheduler(DeviceRequestReadAccess):
                      request_row["first_ready_at_utc"], json.dumps(continuation.resources, sort_keys=True),
                      _stamp(now), _stamp(now)),
                 )
-            conn.execute("UPDATE device_permit SET state='free', request_id=NULL, token_hash=NULL, holder_json=NULL, children_json='[]', granted_at_utc=NULL, heartbeat_at_utc=NULL WHERE id=1")
-            conn.commit()
-        self._finish_host_release(data)
         return checkpoint_ref
 
     def defer_unit(self, grant: Grant, *, reason: DeferReason,
@@ -1707,10 +1748,9 @@ class DeviceScheduler(DeviceRequestReadAccess):
             if retry_at is None or retry_at <= now:
                 raise ValueError("该等待原因必须指定未来的最早重试时间")
         observation = self._observe_grant(grant)
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            data = self._released_for_commit(conn, grant)
-            row = conn.execute("SELECT * FROM device_work_requests WHERE id=?", (grant.request_id,)).fetchone()
+        with self._settlement(grant, _stamp(now)) as (conn, row):
+            if row is None:
+                return
             request = self._request(row)
             verdict = self._observed_current(conn, observation)
             if ((reason == "authorization_lost" and verdict != "unauthorized")
@@ -1728,9 +1768,6 @@ class DeviceScheduler(DeviceRequestReadAccess):
                 retry_not_before_utc=?, updated_at=? WHERE id=?""",
                 (reason, _stamp(retry_at) if retry_at else None, stamp, grant.request_id),
             )
-            conn.execute("UPDATE device_permit SET state='free', request_id=NULL, token_hash=NULL, holder_json=NULL, children_json='[]', granted_at_utc=NULL, heartbeat_at_utc=NULL WHERE id=1")
-            conn.commit()
-        self._finish_host_release(data)
 
     def record_owner_stop(self, grant: Grant, *, owner_database_path: str | Path,
                           owner_write: FailureWrite) -> None:
@@ -1755,10 +1792,9 @@ class DeviceScheduler(DeviceRequestReadAccess):
         if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", reason):
             raise ValueError("失败原因必须是可公开的短代码")
         now = _stamp(self._now())
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            data = self._released_for_commit(conn, grant)
-            row = conn.execute("SELECT * FROM device_work_requests WHERE id=?", (grant.request_id,)).fetchone()
+        with self._settlement(grant, now) as (conn, row):
+            if row is None:
+                return
             failure_write(conn, grant)
             self._record_event(conn, row, "failed", reason, None, now)
             conn.execute(
@@ -1767,9 +1803,6 @@ class DeviceScheduler(DeviceRequestReadAccess):
                 updated_at=? WHERE id=?""",
                 (reason, reason, now, grant.request_id),
             )
-            conn.execute("UPDATE device_permit SET state='free', request_id=NULL, token_hash=NULL, holder_json=NULL, children_json='[]', granted_at_utc=NULL, heartbeat_at_utc=NULL WHERE id=1")
-            conn.commit()
-        self._finish_host_release(data)
 
     def continue_failed_unit(
         self, failed_request_id: str, replacement_intent: SubmissionIntent, actor: object, *,

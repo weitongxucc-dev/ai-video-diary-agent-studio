@@ -1904,3 +1904,30 @@ def test_scheduler_keeps_exact_host_refusal_and_checks_revocation_first(tmp_path
     assert scheduler._get(grant.request_id).state == "failed"
     with sqlite3.connect(scheduler.database_path) as conn:
         assert conn.execute("SELECT state FROM device_permit WHERE id=1").fetchone()[0] == "free"
+
+
+@pytest.mark.parametrize("boundary", ["complete", "failure", "defer", "restart"])
+def test_cancelled_preparation_cannot_publish_fail_or_restart(tmp_path, boundary):
+    scheduler = _scheduler(tmp_path)
+    request = scheduler.submit(_intent("plan", owner_type="device_preparation"), "member-a")
+    grant = scheduler.pick_and_grant()
+    assert scheduler.cancel(request.id, "member-a")["state"] == "yield_requested"
+
+    def unexpected_write(*args):
+        pytest.fail("cancel won before settlement")
+
+    if boundary == "restart":
+        scheduler.close()
+        scheduler = _scheduler(tmp_path)
+        assert scheduler.pick_and_grant() is None
+    elif boundary == "defer":
+        scheduler.defer_unit(grant, reason="input_stale", owner_write=unexpected_write,
+                             owner_database_path=scheduler.database_path)
+    elif boundary == "complete":
+        scheduler.complete_unit(grant, checkpoint_database_path=scheduler.database_path,
+                                checkpoint_write=unexpected_write)
+    else:
+        scheduler.fail_unit(grant, reason="preparation_failed", failure_write=unexpected_write)
+    original = scheduler._get(request.id)
+    assert (original.state, original.wait_reason) == ("cancelled", "user_cancelled")
+    assert scheduler.shutdown_released()
