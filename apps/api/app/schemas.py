@@ -4564,11 +4564,15 @@ class JobProgressResponse(BaseModel):
     missing_device_request: bool
 
 
+class CurrentJobProgressResponse(JobProgressResponse):
+    assistant_turn_id: str | None = None
+
+
 class TaskJobProgressResponse(BaseModel):
     """任务当前作业和它的全部历史作业；页面关闭后重开读到同一批记录。"""
 
     task_id: str
-    current: JobProgressResponse | None
+    current: CurrentJobProgressResponse | None
     items: list[JobProgressResponse]
     total_count: int
 

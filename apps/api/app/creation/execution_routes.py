@@ -19,6 +19,7 @@ from app.device_accounts import DeviceAccountError
 from app.device_scheduler import RecoveryBlocked
 from app.job_progress import summarize_job_progress
 from app.schemas import (
+    CurrentJobProgressResponse,
     JobProgressResponse,
     SegmentVisualDecisionAdoptRequest,
     TaskJobProgressResponse,
@@ -37,6 +38,7 @@ def build_creation_execution_router(
     runtime_for_execution: Callable[[], object],
     current_runtime: Callable[[], object | None],
     list_job_progress_runs: Callable[[str, str], tuple[list[JobRun], set[str]]],
+    read_job_progress_turn: Callable[[Request, JobRun], str | None],
     read_job_timing_facts: Callable[[str, str, str, str], tuple[list[TaskEvent], list[DeviceQueueWindow]]],
     assistant_source: Callable[
         [str, Request, UUID | None, str, str | None],
@@ -148,11 +150,14 @@ def build_creation_execution_router(
             raise HTTPException(status_code=404, detail="creation task not found") from exc
         items, current = summarize_job_progress(runs, now=datetime.now(UTC),
                                                 missing_request_job_ids=missing_request_job_ids)
+        current_response = None
+        if current is not None:
+            run = next(run for run in reversed(runs) if run.id == current.id)
+            current_response = CurrentJobProgressResponse.model_validate(current, from_attributes=True)
+            current_response.assistant_turn_id = read_job_progress_turn(request, run)
         return TaskJobProgressResponse(
             task_id=task_id,
-            current=JobProgressResponse.model_validate(current, from_attributes=True)
-            if current
-            else None,
+            current=current_response,
             items=[JobProgressResponse.model_validate(item, from_attributes=True) for item in items],
             total_count=len(items),
         )

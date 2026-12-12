@@ -12,6 +12,7 @@ import sqlite3
 from app.creation.contracts import (
     ArtifactRecord as _ArtifactRecord,
     CreationTask,
+    JobRun,
     TaskEvent as _TaskEvent,
     validate_logical_reference as _validate_logical_reference,
 )
@@ -344,6 +345,35 @@ class ExecutionRecordStore:
                 (workspace_id, task_id),
             ).fetchall()
         return [self.task_event_from_row(row) for row in rows]
+
+    def read_job_progress_assistant_turn(self, job: JobRun, member_id: str | None) -> str | None:
+        """Project a unique original submission, never a later observation of the job."""
+        if not member_id or job.kind != "creation_task_execution":
+            return None
+        with self._connect() as conn:
+            turns = conn.execute(
+                """SELECT DISTINCT t.id, c.member_id FROM task_events e
+                JOIN job_runs j ON j.id=e.job_id AND j.workspace_id=e.workspace_id AND j.task_id=e.task_id
+                JOIN assistant_conversation_turns t ON t.id=json_extract(e.payload_json,'$.source.assistant_turn_id')
+                JOIN assistant_conversations c ON c.id=t.conversation_id AND c.workspace_id=j.workspace_id
+                JOIN assistant_conversation_request_receipts r ON r.turn_id=t.id AND r.conversation_id=c.id
+                    AND r.workspace_id=c.workspace_id AND r.member_id=c.member_id AND r.outcome='consumed'
+                    AND r.scope_kind='task' AND r.scope_id=j.task_id
+                WHERE e.workspace_id=? AND e.task_id=? AND e.job_id=? AND j.input_digest=?
+                  AND e.event_type='assistant_execution_located'
+                  AND json_extract(e.payload_json,'$.job_id')=j.id
+                  AND json_extract(e.payload_json,'$.input_digest')=j.input_digest
+                  AND json_extract(e.payload_json,'$.source.workspace_id')=j.workspace_id
+                  AND json_extract(e.payload_json,'$.source.task_id')=j.task_id
+                  AND json_extract(e.payload_json,'$.source.conversation_id')=c.id
+                  AND json_extract(e.payload_json,'$.source.member_id')=c.member_id
+                  AND json_extract(e.payload_json,'$.source.action') IN ('start','resume')
+                LIMIT 2""",
+                (job.workspace_id, job.task_id, job.id, job.input_digest),
+            ).fetchall()
+        if len(turns) == 1 and turns[0]["member_id"] == member_id:
+            return turns[0]["id"]
+        return None
 
     def read_job_timing_facts(self, workspace_id: str, task_id: str, job_id: str, member_id: str
                               ) -> tuple[list[_TaskEvent], list[DeviceQueueWindow]]:
