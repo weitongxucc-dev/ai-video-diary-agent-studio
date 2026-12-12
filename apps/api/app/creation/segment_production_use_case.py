@@ -1121,7 +1121,20 @@ class SegmentProductionUseCase:
             reference = ProfileReferenceInput(**saved['reference'])
         return segment_revision_unit_key(job.input_digest, reference)
 
-    def verify_submission(self, intent, actor, owner, *, connection=None, reference_preparation=None):
+    def reject_experimental_audio_recovery(self, job, actor, original_request, budget):
+        if (original_request is None or not original_request.unit_key.startswith('segment_revision:')
+                or original_request.resources.get('input_scope') != 'single_call_experiment_v1'
+                or budget is None or budget.input_scope != 'single_call_prepared_v1'):
+            return
+        if (original_request.workspace_id, original_request.owner_type, original_request.owner_id,
+                original_request.input_digest, original_request.member_id) != (
+                job.workspace_id, 'creation_job', job.id, job.input_digest, actor.member_id):
+            return
+        original_reference = ProfileReferenceInput(**original_request.resources['narration_reference']['reference'])
+        if original_request.unit_key == self.revision_key(job, original_reference):
+            raise SegmentRevisionPreparationRequired('原段落配音按实验档排队，不能改用正式标定恢复。原请求回执仍可查看')
+
+    def verify_submission(self, intent, actor, owner, *, connection=None, reference_preparation=None, original_request=None):
         job = self.repository.job_records.get_job_run(intent.workspace_id, intent.owner_id, connection=connection)
         event = self.repository.execution_records.get_task_event(intent.workspace_id, f'event_{job.id}_start', connection=connection).payload
         task = self.require_actor(intent.workspace_id, job.task_id, actor, connection=connection)
@@ -1138,6 +1151,7 @@ class SegmentProductionUseCase:
             budget = require_segment_revision_budget(owner.narration_budget)
             if self.visual_decision(job,event['command']['section_id'],connection=connection) is not None:
                 raise ValueError('原段落已有音频检查点，不能重新配音')
+            self.reject_experimental_audio_recovery(job, actor, original_request, budget)
             from app.schemas import NarrationRevisionRequest
             command = NarrationRevisionRequest.model_validate(event['command'])
             self.verify_revision(task.workspace_id, task.id, actor, command, connection=connection)
@@ -1184,7 +1198,8 @@ class SegmentProductionUseCase:
             event = self.repository.execution_records.get_task_event(request.workspace_id, f'event_{request.owner_id}_start', connection=connection)
             actor = self.actor_from_event(request.workspace_id, event.payload)
             trusted = self.verify_submission(SubmissionIntent(request.workspace_id, request.owner_type, request.owner_id,
-                request.input_digest, request.unit_key, request.policy), actor, owner, connection=connection)
+                request.input_digest, request.unit_key, request.policy), actor, owner, connection=connection,
+                original_request=request)
             if request.unit_key.startswith('segment_video:'):
                 section_id = request.unit_key.removeprefix('segment_video:').rpartition(':')[0]
                 prepared = self.repository.execution_records.get_task_event(request.workspace_id,self.video_preparation_id(
@@ -1292,7 +1307,7 @@ class SegmentProductionUseCase:
             write_guard(conn)
         self.repository.segment_units.resume_segment_job(request.workspace_id,request.owner_id,connection=conn)
         return self.verify_submission(SubmissionIntent(request.workspace_id,request.owner_type,request.owner_id,
-            request.input_digest,request.unit_key,request.policy),actor,owner,connection=conn)
+            request.input_digest,request.unit_key,request.policy),actor,owner,connection=conn,original_request=request)
 
     def resume_request(self,workspace_id,task_id,request_id,actor,*,runtime,write_guard=None):
         result = self.read_request(workspace_id,task_id,request_id,actor)

@@ -1563,14 +1563,8 @@ class CreationJobOwnerVerifier:
             key = self.segments.revision_key(job, ProfileReferenceInput(**source_preparation['narration_reference']['reference']))
             intent = SubmissionIntent(job.workspace_id, DEVICE_OWNER_TYPE, job.id, job.input_digest, key, old.policy)
             trusted = self.segments.verify_submission(intent, actor, self, connection=conn,
-                reference_preparation=source_preparation['narration_reference'])
-            original_reference = ProfileReferenceInput(**old.resources['narration_reference']['reference'])
-            original_key = self.segments.revision_key(job, original_reference)
-            if (old.unit_key == original_key and old.resources.get('input_scope') == 'single_call_experiment_v1'
-                    and trusted.resources.get('input_scope') == 'single_call_prepared_v1'):
-                from app.creation.segment_production_use_case import SegmentRevisionPreparationRequired
-                raise SegmentRevisionPreparationRequired('原段落配音按实验档排队，不能改用正式标定恢复。原请求回执仍可查看')
-            if (old.unit_key != original_key
+                reference_preparation=source_preparation['narration_reference'], original_request=old)
+            if (old.unit_key != self.segments.revision_key(job, ProfileReferenceInput(**old.resources['narration_reference']['reference']))
                     or {key:value for key,value in old.resources.items() if key != 'narration_reference'} !=
                     {key:value for key,value in trusted.resources.items() if key != 'narration_reference'}):
                 raise RecoveryBlocked('原段配音的其他输入或预算已变化')
@@ -2423,6 +2417,8 @@ def migrate_creation_narration_request(repository, scheduler, job, actor, *, wri
         if len(narration) != 1:
             raise RecoveryBlocked('原作业来源请求不唯一，须先按原请求核对')
         source = repository.creation_execution_jobs.creation_narration_source_binding(job.workspace_id, job.id, connection=conn)
+        if job.kind == 'creation_task_segment_revision' and owner.segments is not None:
+            owner.segments.reject_experimental_audio_recovery(current, actor, old, owner.narration_budget)
     from app.creation.narration_pcm import prepare_narration_source
     with prepare_narration_source(repository, task, plan, actor, binding=source.payload) as prepared:
         def audit(conn, previous, replacement):

@@ -278,8 +278,9 @@ def test_original_revision_recovery_checks_only_unfinished_audio_budget(tmp_path
         case.scheduler.close()
 
 
-@pytest.mark.parametrize('entry', ['http', 'cold_start'])
-def test_experimental_revision_keeps_original_receipt_after_formal_preparation(tmp_path, monkeypatch, entry):
+@pytest.mark.parametrize('entry', ['http', 'cold_start', 'released'])
+@pytest.mark.parametrize('prepared_shape', [None, 'reference_text'], ids=['same_shape', 'other_shape'])
+def test_experimental_revision_keeps_original_receipt_after_formal_preparation(tmp_path, monkeypatch, entry, prepared_shape):
     case = _segment_units_case(tmp_path, monkeypatch, declared_source=True)
     try:
         submit_creation_stage(case.execution, case.scheduler, case.job, case.actor)
@@ -299,6 +300,15 @@ def test_experimental_revision_keeps_original_receipt_after_formal_preparation(t
         with case.repo._connect() as conn:
             conn.execute('UPDATE device_work_requests SET resources_json=? WHERE id=?',
                          (json.dumps(resources, sort_keys=True), original.id))
+        if entry == 'released':
+            case.scheduler.cancel(original.id, case.actor)
+            case.repo.job_records.finish_job_run('local', revision['job_id'], status='cancelled',
+                failure_reason='用户取消', impact='原音频尚未生成', repair_action='核对原请求后恢复')
+            revision = case.segments.read_request('local', case.task_id, 'revision_1', case.actor)
+        original_budget = case.owner.narration_budget
+        if prepared_shape:
+            budget, _ = _configure_prepared_narration(case, tmp_path, changed=prepared_shape)
+            assert budget.preparation_shape_digest != original_budget.preparation_shape_digest
 
         calls = list(case.generated)
         healthy_job_ids = {case.job.id}
@@ -312,11 +322,19 @@ def test_experimental_revision_keeps_original_receipt_after_formal_preparation(t
                 route_names=('resume_creation_task_segment', 'creation_task_segment_request')))
             path = f'/api/creation-tasks/{case.task_id}/segment-requests/revision_1'
             with TestClient(app) as client:
+                if prepared_shape:
+                    with monkeypatch.context() as revoked:
+                        revoked.setattr(case.owner, 'authorization_verdict', lambda *_args, **_kwargs: 'unauthorized')
+                        assert client.post(f'{path}/resume').status_code == 403
                 response = client.post(f'{path}/resume')
                 assert response.status_code == 409 and '实验档' in response.json()['detail']
                 receipt = client.get(path)
                 assert receipt.status_code == 200 and receipt.json()['job_id'] == revision['job_id']
-        else:
+        elif entry == 'released':
+            with pytest.raises(SegmentRevisionPreparationRequired, match='实验档'):
+                case.segments.resume_request('local', case.task_id, 'revision_1', case.actor, runtime=runtime)
+            case.segments.recover(runtime)
+        elif not prepared_shape:
             old_job = case.repo.execution_records.get_task_event('local', f'event_{revision["job_id"]}_start')
             command = NarrationRevisionRequest.model_validate({**old_job.payload['command'], 'request_id': 'revision_2'})
 
@@ -335,10 +353,14 @@ def test_experimental_revision_keeps_original_receipt_after_formal_preparation(t
             healthy_job_ids.add(recovered['job_id'])
             (formal_request,) = recovered['device_requests']
             assert case.scheduler._get(formal_request['id']).resources['input_scope'] == 'single_call_prepared_v1'
+        else:
+            case.segments.recover(runtime)
 
         receipt = case.segments.read_request('local', case.task_id, 'revision_1', case.actor)
         assert receipt['job_id'] == revision['job_id'] and receipt['device_requests'] == revision['device_requests']
+        assert receipt['status'] == revision['status'] and case.scheduler._get(original.id).attempt_number == 1
         assert case.scheduler._get(original.id).resources == resources
+        case.owner.narration_budget = case.stage.narration_budget = original_budget
         following = case.scheduler.pick_and_grant()
         assert following is not None and following.owner_id in healthy_job_ids
         assert case.scheduler._get(original.id).last_grant_generation is None
