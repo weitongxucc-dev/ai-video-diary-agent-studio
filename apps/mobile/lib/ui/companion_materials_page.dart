@@ -11,6 +11,7 @@ class CompanionMaterialsPage extends StatelessWidget {
     required this.choosing,
     required this.active,
     required this.localError,
+    required this.commandEntry,
     required this.onChoose,
     required this.onReview,
     required this.onRemove,
@@ -20,6 +21,7 @@ class CompanionMaterialsPage extends StatelessWidget {
   final bool choosing;
   final bool active;
   final String? localError;
+  final Widget? commandEntry;
   final VoidCallback onChoose;
   final VoidCallback onReview;
   final ValueChanged<int> onRemove;
@@ -28,6 +30,7 @@ class CompanionMaterialsPage extends StatelessWidget {
     padding: const EdgeInsets.fromLTRB(22, 5, 22, 14),
     children: [
       connectionCard,
+      if (commandEntry != null) ...[const SizedBox(height: 14), commandEntry!],
       const SizedBox(height: 10),
       Center(
         child: PearlActionButton(

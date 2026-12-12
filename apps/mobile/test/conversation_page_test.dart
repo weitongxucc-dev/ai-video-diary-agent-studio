@@ -1,0 +1,411 @@
+import 'dart:async';
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:yaohe_mobile/data/command_controller.dart';
+import 'package:yaohe_mobile/data/command_draft.dart';
+import 'package:yaohe_mobile/data/host_api.dart';
+import 'package:yaohe_mobile/data/mobile_store.dart';
+import 'package:yaohe_mobile/ui/conversation_page.dart';
+import 'package:yaohe_mobile/ui/companion_app.dart';
+import 'fixtures.dart';
+
+const conversation = '77e144fc-37da-4983-8bed-4fac2328bf1a';
+const task = {
+  'id': 'task-a',
+  'workspace_id': 'workspace-a',
+  'name': '河畔日记',
+  'status': 'created',
+  'stage': 'topic',
+};
+const contextData = {
+  'task_id': null,
+  'conversation_id': conversation,
+  'expected_draft_version': 3,
+  'expected_reference_version': 4,
+  'expected_timeline_version_id': null,
+  'expected_timeline_sequence': null,
+};
+http.Response json(Object data) =>
+    http.Response.bytes(utf8.encode(jsonEncode(data)), 200);
+Map<String, dynamic> body(http.Request request) =>
+    jsonDecode(utf8.decode(request.bodyBytes)) as Map<String, dynamic>;
+const turnId = '98dafadf-1c88-4009-a4c9-c09ed2bf57d3';
+Map<String, dynamic> turn(
+  String text,
+  String? reply, {
+  String? request,
+  String? taskId,
+  String id = turnId,
+}) => {
+  'turn_id': id,
+  'client_request_id': request,
+  'message': text,
+  'reply': reply,
+  'created_at': '2026-12-12T11:00:00+08:00',
+  'task_id': taskId,
+  'status': reply == null ? 'running' : 'completed',
+};
+
+MobileStore host(
+  Future<http.Response> Function(http.Request) command, {
+  List<Map<String, dynamic>> Function(String?)? history,
+}) {
+  final api = HostApi(
+    client: MockClient((request) async {
+      expectSync(request.url.origin, 'https://host');
+      expectSync(request.headers['Authorization'], 'Bearer token');
+      expectSync(request.headers['X-Workspace-Id'], 'workspace-a');
+      expectSync(request.followRedirects, isFalse);
+      if (request.url.path == '/api/companion/session') {
+        return json(identityFixture());
+      }
+      if (request.url.path == '/api/creation-tasks') {
+        return json({
+          'items': [task],
+        });
+      }
+      if (request.url.path == '/api/companion/conversation') {
+        expectSync(request.method, 'GET');
+        final target = request.url.queryParameters['task_id'];
+        return json({
+          'conversation_id': conversation,
+          'task_id': target,
+          'turns': history?.call(target) ?? [],
+        });
+      }
+      return command(request);
+    }),
+  );
+  return MobileStore(api: api)
+    ..session = sessionFixture()
+    ..ready = true
+    ..tasks = [task]
+    ..connected = true;
+}
+
+void main() {
+  setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+  testWidgets(
+    'home opens composer, requires an explicit work and sends once with verified versions',
+    (tester) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      tester.view.physicalSize = const Size(375, 812);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final waiting = Completer<void>();
+      final sends = <String>[];
+      final context = {
+        ...contextData,
+        'task_id': 'task-a',
+        'expected_timeline_version_id': 'version-a',
+        'expected_timeline_sequence': 7,
+      };
+      final history = <Map<String, dynamic>>[];
+      final store = host((request) async {
+        expect(request.method, 'POST');
+        if (request.url.path == '/api/companion/command-context') {
+          expect(body(request), {'task_id': 'task-a'});
+          return json(context);
+        }
+        expect(request.url.path, '/api/companion/commands');
+        final id = body(request)['client_request_id'] as String;
+        expect(isCommandUuid(id), isTrue);
+        expect(body(request), {
+          ...context,
+          'message': sends.isEmpty ? '开始剪辑视频' : '加上中文字幕',
+          'client_request_id': id,
+        });
+        sends.add(id);
+        await waiting.future;
+        final reply = sends.length == 1 ? '要保留哪些片段？' : '请确认字幕语言。';
+        history.add(
+          turn(
+            body(request)['message'] as String,
+            reply,
+            request: id,
+            taskId: 'task-a',
+            id: id,
+          ),
+        );
+        return json({
+          'conversation_id': conversation,
+          'client_request_id': id,
+          'task_id': 'task-a',
+          'turn_id': null,
+          'status': 'completed',
+          'reply': reply,
+        });
+      }, history: (target) => target == null ? [] : history);
+      addTearDown(store.dispose);
+      await tester.pumpWidget(CompanionApp(store: store));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('告诉曜核，你想怎么剪…'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('device-a'), findsNothing);
+      await tester.tap(find.text('新创作'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(ExpansionTile));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('device-a'), findsOneWidget);
+      await tester.tap(find.text('河畔日记'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), ' 开始剪辑视频 ');
+      await tester.pump();
+      expect(sends, isEmpty);
+      await tester.tap(find.byTooltip('发送'));
+      await tester.pump();
+      expect(find.text('开始剪辑视频'), findsOneWidget);
+      await tester.tap(find.byTooltip('发送'));
+      await tester.pump();
+      expect(sends, hasLength(1));
+      waiting.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('要保留哪些片段？'), findsOneWidget);
+      expect(find.text('制作已完成'), findsNothing);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        isEmpty,
+      );
+      expect(find.textContaining('查看进度和结果'), findsOneWidget);
+      history.add(
+        turn('保留傍晚的光线', '还需要加字幕吗？', id: conversation, taskId: 'task-a'),
+      );
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump(const Duration(seconds: 5));
+      expect(find.text('还需要加字幕吗？'), findsNothing);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('还需要加字幕吗？'), findsOneWidget);
+      expect(find.text('开始剪辑视频'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '加上中文字幕');
+      await tester.pump();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('加上中文字幕'));
+      await tester.pumpAndSettle();
+      expect(find.text('保留傍晚的光线'), findsOneWidget);
+      expect(sends, hasLength(1));
+      await tester.tap(find.byTooltip('发送'));
+      await tester.pumpAndSettle();
+      expect(sends.toSet(), hasLength(2));
+      expect(find.text('请确认字幕语言。'), findsOneWidget);
+      expect(find.textContaining('查看进度和结果'), findsOneWidget);
+      history.add(turn('电脑端的新消息', '继续剪辑吗？', id: turnId, taskId: 'task-a'));
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(find.text('电脑端的新消息'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'offline draft survives reopening, lost response is query-only through restart, 404 and mismatched receipt',
+    (tester) async {
+      final sent = <String>[];
+      var queries = 0;
+      final store = host((request) async {
+        if (request.url.path == '/api/companion/command-context') {
+          expect(body(request), {'task_id': null});
+          return json(contextData);
+        }
+        if (request.method == 'POST') {
+          final id = body(request)['client_request_id'] as String;
+          sent.add(id);
+          final saved = await CommandDraftRepository().read(
+            commandScope(sessionFixture()),
+          );
+          expect(saved.message, '剪一段雨景');
+          expect(saved.conversationId, conversation);
+          expect(saved.requestId, id);
+          throw http.ClientException('offline');
+        }
+        expect(
+          request.url.path,
+          '/api/companion/commands/$conversation/${sent.single}',
+        );
+        if (++queries == 1) return http.Response('', 404);
+        return json({
+          'conversation_id': conversation,
+          'client_request_id': queries == 2 ? conversation : sent.single,
+          'task_id': null,
+          'turn_id': null,
+          'status': queries == 3 ? 'running' : 'completed',
+          'reply': queries == 2
+              ? '错误的回复'
+              : queries == 3
+              ? null
+              : '请选择素材。',
+        });
+      })..connected = false;
+      addTearDown(store.dispose);
+      Future<CommandController> open() async {
+        final commands = CommandController(store);
+        addTearDown(commands.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ConversationPage(commands: commands, onConnect: () {}),
+          ),
+        );
+        await tester.pumpAndSettle();
+        return commands;
+      }
+
+      final first = await open();
+      await tester.enterText(find.byType(TextField), '剪一段雨景');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('发送'));
+      expect(sent, isEmpty);
+      await tester.pumpWidget(const SizedBox());
+      await store.refresh();
+      expect(first.draft.message, '剪一段雨景');
+      await open();
+      expect(find.text('剪一段雨景'), findsOneWidget);
+      await tester.tap(find.byTooltip('发送'));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox());
+      final resumed = await open();
+      expect(queries, 1);
+      await tester.enterText(find.byType(TextField), '保留原声');
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 3; i++) {
+        expect(resumed.canSend, isFalse);
+        await tester.pump(const Duration(seconds: 4));
+        await tester.pumpAndSettle();
+        expect(find.text('错误的回复'), findsNothing);
+      }
+      expect(sent, hasLength(1));
+      expect(find.text('请选择素材。'), findsOneWidget);
+      expect(find.text('保留原声'), findsOneWidget);
+      expect(resumed.canSend, isTrue);
+      expect(find.byTooltip('发送'), findsOneWidget);
+    },
+  );
+
+  test('desktop changed conversation between history and submission', () async {
+    final store = host((request) async {
+      expect(request.url.path, '/api/companion/command-context');
+      return json({...contextData, 'conversation_id': turnId});
+    });
+    addTearDown(store.dispose);
+    final commands = CommandController(store)..watch(true);
+    addTearDown(commands.dispose);
+    await pumpEventQueue();
+    commands.edit('开始剪辑视频');
+    await commands.send();
+    expect(commands.targetChanged, isTrue);
+    expect(commands.canSend, isFalse);
+    expect(commands.draft.message, '开始剪辑视频');
+  });
+
+  test(
+    'a conflict keeps the original words and requires another explicit send',
+    () async {
+      var attempts = 0;
+      final store = host((request) async {
+        if (request.url.path.endsWith('command-context')) {
+          return json(contextData);
+        }
+        attempts++;
+        return http.Response('', 409);
+      });
+      addTearDown(store.dispose);
+      final commands = CommandController(store);
+      addTearDown(commands.dispose);
+      commands.watch(true);
+      await pumpEventQueue();
+      commands.edit('  帮我整理思路  ');
+      await commands.send();
+      expect(commands.error, contains('电脑'));
+      expect(commands.canSend, isTrue);
+      final draft = await CommandDraftRepository().read(
+        commandScope(sessionFixture()),
+      );
+      expect(draft.message, '  帮我整理思路  ');
+      expect(draft.requestId, isNull);
+      expect(attempts, 1);
+    },
+  );
+
+  test(
+    'disconnected during context preparation cannot send or expose the previous draft',
+    () async {
+      final start = Completer<void>();
+      final response = Completer<http.Response>();
+      final store = host((request) async {
+        expect(request.url.path, '/api/companion/command-context');
+        start.complete();
+        return response.future;
+      });
+      addTearDown(store.dispose);
+      final commands = CommandController(store);
+      addTearDown(commands.dispose);
+      commands.watch(true);
+      await pumpEventQueue();
+      commands.edit('使用河边的素材');
+      final sending = commands.send();
+      await start.future;
+      await store.disconnect();
+      response.complete(json(contextData));
+      await sending;
+      expect(commands.draft.message, isEmpty);
+      expect(commands.ready, isFalse);
+      final repository = CommandDraftRepository();
+      final scope = commandScope(sessionFixture());
+      expect((await repository.read(scope)).message, '使用河边的素材');
+      expect(
+        (await repository.read(
+          scope.replaceFirst('workspace-a', 'workspace-b'),
+        )).message,
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'wrong work context and failed pre-send storage both prevent submission',
+    () async {
+      var contextCalls = 0;
+      final store = host((request) async {
+        expect(request.url.path, '/api/companion/command-context');
+        return json({
+          ...contextData,
+          'task_id': ++contextCalls == 1 ? 'other' : 'task-a',
+        });
+      });
+      addTearDown(store.dispose);
+      final commands = CommandController(store, repository: _FailPendingSave());
+      addTearDown(commands.dispose);
+      commands.watch(true);
+      await pumpEventQueue();
+      commands.select('task-a');
+      await pumpEventQueue();
+      commands.edit('改成竖版');
+      await commands.send();
+      expect(commands.error, contains('核对目标'));
+      await commands.send();
+      expect(commands.error, contains('存储'));
+      expect(commands.draft.requestId, isNull);
+      expect(commands.draft.message, '改成竖版');
+    },
+  );
+}
+
+class _FailPendingSave extends CommandDraftRepository {
+  @override
+  Future<void> save(String scope, CommandDraft draft) async {
+    if (draft.requestId != null) throw Exception('storage unavailable');
+    return super.save(scope, draft);
+  }
+}
