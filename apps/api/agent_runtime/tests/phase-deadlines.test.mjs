@@ -40,6 +40,73 @@ async function fixture() {
     sessionDir:join(cwd,"sessions"), systemPrompt:"合成事件验证，不访问供应商。"};
 }
 
+for (const [provider, taskId, virtualPrompt] of [
+  ["deepseek", "task-proof", true],
+  ["minimax", "task-proof", true],
+  ["lmstudio", "task-proof", false],
+  ["deepseek", "", false],
+]) {
+  test(`Pi uses virtual prompt paths only for selected cloud task sessions (${provider}, ${taskId || "home"})`, async t => {
+    const options = await fixture();
+    const env = { AI_VIDEO_DIARY_AGENT_TASK_ID:taskId, AI_VIDEO_DIARY_AGENT_TURN_ID:"turn-proof" };
+    const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+    Object.assign(process.env, env);
+    let current;
+    t.after(async () => {
+      current?.session.dispose();
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      await rm(options.cwd,{recursive:true,force:true});
+    });
+    const requests = [];
+    const open = () => openCreationSession({...options, modelProvider:provider, tools:[], nativeEnabled:Boolean(taskId),
+      nativeCall:async () => { throw new Error("unexpected native call"); },
+      instrumentRuntime(runtime) {
+        const stream = runtime.streamSimple.bind(runtime);
+        runtime.streamSimple = (model, context, opts) => stream(model, context, {...opts, fetch:async (input, init) => {
+          const body = await new Request(input, init).json();
+          requests.push(body);
+          const readSkill = virtualPrompt && requests.length === 1;
+          const delta = readSkill
+            ? {role:"assistant", tool_calls:[{index:0, id:"skill-call", type:"function", function:{
+              name:"read_creation_skill", arguments:JSON.stringify({name:"local-edit"}),
+            }}]}
+            : {role:"assistant", content:"已读回"};
+          const chunk = {id:"fixture", model:"synthetic", choices:[{index:0, delta,
+            finish_reason:readSkill ? "tool_calls" : "stop"}]};
+          return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,
+            {headers:{"content-type":"text/event-stream"}});
+        }});
+      }});
+    current = await open();
+    await current.session.prompt("第一轮装订技能验证",{source:"rpc"});
+    if (virtualPrompt) {
+      assert.match(JSON.stringify(requests[1].messages.find(item => item.role === "tool")), /固定引用版本/);
+      current.session.dispose();
+      current = await open();
+      await current.session.prompt("重开后继续修改",{source:"rpc"});
+      assert.match(JSON.stringify(requests[2].messages), /第一轮装订技能验证/);
+      assert.equal(requests.length, 3);
+    } else {
+      assert.equal(requests.length, 1);
+    }
+    for (const body of requests) {
+      const system = body.messages.find(item => item.role === "system").content;
+      assert.ok(body.tools.some(tool => tool.function.name === "read_creation_skill"));
+      if (virtualPrompt) {
+        assert.match(system, /<cwd>\n\/task\/work\n<\/cwd>/);
+        assert.doesNotMatch(system, /<skills>/);
+        assert.doesNotMatch(JSON.stringify(body), /\/(?:Users|Volumes|private|var\/folders)\//u);
+      } else {
+        assert.ok(system.includes(options.cwd));
+        if (taskId) assert.match(system, /<skills>/);
+      }
+    }
+  });
+}
+
 for (const provider of ['lmstudio', 'openai']) {
   test(`Pi exposes production and output receipt tools without forcing an action (${provider})`, async t => {
     const options = await fixture();

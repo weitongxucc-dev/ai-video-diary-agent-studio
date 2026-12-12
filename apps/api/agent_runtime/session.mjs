@@ -63,6 +63,14 @@ export async function openCreationSession({ modulePath, cwd, sessionDir, session
   const compactCodemode = discoverTaskTools
     ? [(await import('../agent_tools/controlled_codemode.ts')).compactTaskCodemodePrompt]
     : [];
+  const cloudTask = Boolean(process.env.AI_VIDEO_DIARY_AGENT_TASK_ID)
+    && (modelProvider === "deepseek" || modelProvider === "minimax");
+  const cloudPrompt = cloudTask ? [agent => agent.on("before_agent_start", ({systemPromptOptions}) => {
+    // Only the model-facing prompt uses virtual paths. The runtime and the
+    // name-based skill reader still use the packaged resources.
+    systemPromptOptions.cwd = "/task/work";
+    systemPromptOptions.skills = [];
+  })] : [];
   const resourceLoader = new sdk.DefaultResourceLoader({
     cwd, agentDir: cwd, settingsManager,
     noExtensions: true, noSkills: true, noContextFiles: true,
@@ -70,7 +78,7 @@ export async function openCreationSession({ modulePath, cwd, sessionDir, session
     additionalSkillPaths: [join(resources, "skills")],
     additionalPromptTemplatePaths: [join(resources, "prompts")],
     extensionFactories: [...(productExtension ? [productExtension.extension] : []),
-      ...compactCodemode, ...extensionFactories, taskContextExtension],
+      ...compactCodemode, ...extensionFactories, ...cloudPrompt, taskContextExtension],
     systemPrompt: `${systemPrompt}
 创作方法按需用 read_creation_skill 读取：原声口播 source-speech、旁白配素材 narration-materials、局部修改 local-edit、动画模板与程序化制作 visual-template、受控粗剪适配 cut-as-code-video-cut、参考视频复刻适配 openfilm-replicate。
 ${await readFile(join(resources,"prompts/action-selection.md"),"utf8")}
