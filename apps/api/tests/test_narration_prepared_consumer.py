@@ -278,7 +278,7 @@ def test_original_revision_recovery_checks_only_unfinished_audio_budget(tmp_path
         case.scheduler.close()
 
 
-@pytest.mark.parametrize('entry', ['http', 'cold_start', 'released'])
+@pytest.mark.parametrize('entry', ['http', 'cold_start', 'released', 'reconciled'])
 @pytest.mark.parametrize('prepared_shape', [None, 'reference_text'], ids=['same_shape', 'other_shape'])
 def test_experimental_revision_keeps_original_receipt_after_formal_preparation(tmp_path, monkeypatch, entry, prepared_shape):
     case = _segment_units_case(tmp_path, monkeypatch, declared_source=True)
@@ -289,6 +289,29 @@ def test_experimental_revision_keeps_original_receipt_after_formal_preparation(t
         _, revision, runtime = _submit_section_revision(case)
         (queued,) = revision['device_requests']
         original = case.scheduler._get(queued['id'])
+        original_generation = None
+        if entry == 'reconciled':
+            grant = case.scheduler.pick_and_grant()
+            assert grant.request_id == original.id
+            original_generation = grant.generation
+            job = case.repo.job_records.get_job_run('local', revision['job_id'])
+            assert job.status == 'queued' and job.attempt == 0 and job.started_at is None
+            case.scheduler.close()
+            case.scheduler = runtime.scheduler = DeviceScheduler(case.repo.database_path, tmp_path / 'units.lock',
+                owners=case.owner, resources=case.resources, processes=ControlledProcesses())
+            assert case.scheduler.reconcile_released() == original_generation
+            recovered = case.scheduler._get(original.id)
+            assert recovered.state == 'waiting' and recovered.last_grant_generation == original_generation
+            revision = case.segments.read_request('local', case.task_id, 'revision_1', case.actor)
+
+        original_budget = case.owner.narration_budget
+        if prepared_shape:
+            budget, _ = _configure_prepared_narration(case, tmp_path, changed=prepared_shape)
+            assert budget.preparation_shape_digest != original_budget.preparation_shape_digest
+            if original_generation is not None:
+                with pytest.raises(RecoveryBlocked, match='已有授予或结果未知'):
+                    case.segments.recover(runtime)
+
         resources = original.resources.copy()
         # Restore the historical receipt: experiments recorded the scope and its basis,
         # before the formal preparation identity and separate write reservations existed.
@@ -305,11 +328,6 @@ def test_experimental_revision_keeps_original_receipt_after_formal_preparation(t
             case.repo.job_records.finish_job_run('local', revision['job_id'], status='cancelled',
                 failure_reason='用户取消', impact='原音频尚未生成', repair_action='核对原请求后恢复')
             revision = case.segments.read_request('local', case.task_id, 'revision_1', case.actor)
-        original_budget = case.owner.narration_budget
-        if prepared_shape:
-            budget, _ = _configure_prepared_narration(case, tmp_path, changed=prepared_shape)
-            assert budget.preparation_shape_digest != original_budget.preparation_shape_digest
-
         calls = list(case.generated)
         healthy_job_ids = {case.job.id}
         if entry == 'http':
@@ -356,6 +374,9 @@ def test_experimental_revision_keeps_original_receipt_after_formal_preparation(t
         else:
             case.segments.recover(runtime)
 
+        if original_generation is not None:
+            with pytest.raises(SegmentRevisionPreparationRequired, match='实验档'):
+                case.segments.resume_request('local', case.task_id, 'revision_1', case.actor, runtime=runtime)
         receipt = case.segments.read_request('local', case.task_id, 'revision_1', case.actor)
         assert receipt['job_id'] == revision['job_id'] and receipt['device_requests'] == revision['device_requests']
         assert receipt['status'] == revision['status'] and case.scheduler._get(original.id).attempt_number == 1
@@ -363,7 +384,12 @@ def test_experimental_revision_keeps_original_receipt_after_formal_preparation(t
         case.owner.narration_budget = case.stage.narration_budget = original_budget
         following = case.scheduler.pick_and_grant()
         assert following is not None and following.owner_id in healthy_job_ids
-        assert case.scheduler._get(original.id).last_grant_generation is None
+        assert case.scheduler._get(original.id).last_grant_generation == original_generation
+        if original_generation is not None:
+            with case.repo._connect() as conn:
+                grants = conn.execute('SELECT permit_generation FROM device_request_queue_windows '
+                    'WHERE request_id=? AND permit_generation IS NOT NULL', (original.id,)).fetchall()
+            assert [row['permit_generation'] for row in grants] == [original_generation]
         assert case.generated == calls
     finally:
         case.scheduler.close()

@@ -2396,6 +2396,9 @@ def migrate_creation_narration_request(repository, scheduler, job, actor, *, wri
         if (CreationExecutionActor.from_event(job.workspace_id, event) != actor
                 or owner.authorization_verdict(task, actor, stage, connection=conn) != 'ready'):
             raise PermissionError('原配音请求的成员或任务授权不匹配')
+        # This known incompatible request cannot migrate, even when an earlier permit was reconciled.
+        if current.kind == 'creation_task_segment_revision' and owner.segments is not None:
+            owner.segments.reject_experimental_audio_recovery(current, actor, old, owner.narration_budget)
         legacy = old.unit_key.startswith('narration:') and old.unit_key.count(':') == 1
         if (job.kind == KIND and old.unit_key.startswith(('narration:segment:v1:', 'narration:merge:v1:'))
                 and old.state == 'failed' and old.last_grant_generation is not None):
@@ -2417,8 +2420,6 @@ def migrate_creation_narration_request(repository, scheduler, job, actor, *, wri
         if len(narration) != 1:
             raise RecoveryBlocked('原作业来源请求不唯一，须先按原请求核对')
         source = repository.creation_execution_jobs.creation_narration_source_binding(job.workspace_id, job.id, connection=conn)
-        if job.kind == 'creation_task_segment_revision' and owner.segments is not None:
-            owner.segments.reject_experimental_audio_recovery(current, actor, old, owner.narration_budget)
     from app.creation.narration_pcm import prepare_narration_source
     with prepare_narration_source(repository, task, plan, actor, binding=source.payload) as prepared:
         def audit(conn, previous, replacement):
