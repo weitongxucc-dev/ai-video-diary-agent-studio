@@ -578,14 +578,15 @@ it.each(["task_turn", "failure"] as const)("reads the original job's mixed media
   ]);
 });
 
-it("opens the interrupted original reply only with its persisted execution proof", () => {
+it.each(["failure", "api_restarted", "api_shutdown"])("opens the interrupted original reply only with its persisted execution proof (%s)", reason => {
   const saved = conversation("task");
   const turn = saved.turns[0];
   turn.status = "failed";
   const job = { id: "original-job", kind: "creation_task_execution" };
   const execution = { task_id: saved.scope_id, job };
   const proof = { kind: "execution_status", id: job.id };
-  turn.result = { kind: "failure", response: { turn_id: turn.id, execution_status: execution }, goal_business_actions: [proof] };
+  turn.result = { ...(reason === "failure" ? { kind: "failure" } : { reason }),
+    response: { turn_id: turn.id, execution_status: execution }, goal_business_actions: [proof] };
   const open = vi.fn();
   const panel = () => <AssistantConversationPanel state={state({ conversation: saved })} input="" onInput={vi.fn()}
     onSend={vi.fn()} onOpenResultStage={open} busy={false} configured scopeLabel="当前作品"/>;
@@ -599,7 +600,8 @@ it("opens the interrupted original reply only with its persisted execution proof
     view.rerender(panel());
     expect(screen.queryByRole("button", { name: "查看本次作业" })).not.toBeInTheDocument();
   };
-  expect(original()).toMatchObject({ jobId: job.id, turnId: turn.id, workspaceId: saved.workspace_id, conversationId: saved.id });
+  expect(original()).toMatchObject({ jobId: job.id, turnId: turn.id, workspaceId: saved.workspace_id, conversationId: saved.id,
+    versionId: null, outputNotChecked: false });
   expect(originalProductionJob(saved, "other-turn")).toBeNull();
   expect(originalProductionJob({ ...saved, scope_id: "other-task" }, turn.id)).toBeNull();
   expect(originalProductionJob({ ...saved, scope_kind: "home" }, turn.id)).toBeNull();

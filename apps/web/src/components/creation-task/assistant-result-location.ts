@@ -159,24 +159,23 @@ export function originalProductionJob(conversation: AssistantConversation, turnI
   if (conversation.scope_kind !== "task" || !turn || turn.status === "running") return null;
   const goal = assistantTurnGoalRefreshState(turn);
   const sameGoal = goal && goal.task_id === taskId && goal.workspace_id === workspaceId && goal.conversation_id === conversationId;
-  if (turn.result?.kind === "failure") {
-    if ((turn.result.goal_continuation != null && !sameGoal) || goal?.status === "waiting_unknown") return null;
+  const production = sameGoal ? goal.production_result : undefined;
+  const published = production ? {
+    jobId: production.job_id,
+    versionId: production.timeline_version_id,
+    outputNotChecked: production.status === "succeeded" && production.video_ready
+      && !goal?.completed_output_checkpoint && goal?.waiting_reason === "output_not_checked",
+  } : null;
+  const result = assistantTaskTurnResult(turn);
+  if (!result) {
+    if ((turn.result?.goal_continuation != null && !sameGoal) || goal?.status === "waiting_unknown") return null;
     const original = interruptedProductionJob(conversation, turn, true);
     // A replacement job in the current goal does not belong to this receipt.
-    return goal?.production_result && goal.production_result.job_id !== original?.jobId ? null : original;
+    if (!original || (published && published.jobId !== original.jobId)) return null;
+    return { ...original, ...published };
   }
-  const result = assistantTaskTurnResult(turn);
-  if (!result || result.reference_edit_outcome === "no_candidate" || assistantTurnHasUnknownRequest(turn, taskId)) return null;
-
-  if (sameGoal) {
-    const production = goal.production_result;
-    if (production) {
-      return { conversationId, taskId, workspaceId, turnId: turn.id, jobId: production.job_id,
-        versionId: production.timeline_version_id,
-        outputNotChecked: production.status === "succeeded" && production.video_ready
-          && !goal.completed_output_checkpoint && goal.waiting_reason === "output_not_checked" };
-    }
-  }
+  if (result.reference_edit_outcome === "no_candidate" || assistantTurnHasUnknownRequest(turn, taskId)) return null;
+  if (published) return { conversationId, taskId, workspaceId, turnId: turn.id, ...published };
 
   return executionJobForTurn(conversation, turn, result.response?.execution_status);
 }
@@ -211,7 +210,9 @@ export function originalProductionJobForDiagnostics(conversation: AssistantConve
 function interruptedProductionJob(conversation: AssistantConversation, turn: AssistantConversationTurn,
   isOriginalMessage: boolean): OriginalProductionJob | null {
   const failure = turn.result;
-  if (turn.status !== "failed" || failure?.kind !== "failure" || failure.submission_effect === "unknown") return null;
+  if (turn.status !== "failed" || !failure || failure.submission_effect === "unknown") return null;
+  const hostInterrupted = failure.kind == null && (failure.reason === "api_restarted" || failure.reason === "api_shutdown");
+  if (failure.kind !== "failure" && !hostInterrupted) return null;
   const continuation = failure.continuation;
   if (continuation && typeof continuation === "object" && "status" in continuation
     && continuation.status === "unknown") return null;
