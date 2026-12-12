@@ -56,13 +56,18 @@ const { createCompanionGateway, allowedRequest } = require('../runtime/companion
       ['POST', commands, { Authorization: auth.Authorization }],
       ['POST', commands, { ...auth, 'X-Local-Member-Token': 'local' }],
       ['POST', '/api/assistant/turns', auth],
+      ['POST', '/api/companion/conversation', auth],
+      ['GET', '/api/companion/conversation/other', auth],
       ['POST', receipt, auth], ['GET', commands, auth],
       ['GET', receipt + '/events', auth], ['GET', receipt.slice(0, -1), auth],
     ]) {
       assert.equal((await send(state.endpoint + route, ca, headers, method)).status, 403);
     }
     assert.equal(calls, beforeCommands);
-    for (const [method, route] of [['POST', '/api/companion/command-context'], ['POST', commands], ['GET', receipt]]) {
+    for (const [method, route] of [
+      ['GET', '/api/companion/conversation'], ['GET', '/api/companion/conversation?task_id=test-task'],
+      ['POST', '/api/companion/command-context'], ['POST', commands], ['GET', receipt],
+    ]) {
       assert.equal((await send(state.endpoint + route, ca, auth, method)).status, 200);
       assert.deepEqual(forwarded, [method, route, 'test-space']);
     }

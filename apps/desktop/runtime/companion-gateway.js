@@ -19,7 +19,7 @@ function allowedRequest(method, pathname) {
   if (method === 'POST' && ['/api/companion/command-context', '/api/companion/commands'].includes(pathname)) return true;
   if (method === 'GET' && commandReceipt.test(pathname)) return true;
   if (method === 'POST' && ['/api/device-invites/accept', '/api/companion/pairings/accept'].includes(pathname)) return true;
-  if (method === 'GET' && ['/api/companion/session', '/api/creation-tasks'].includes(pathname)) return true;
+  if (method === 'GET' && ['/api/companion/session', '/api/companion/conversation', '/api/creation-tasks'].includes(pathname)) return true;
   if (method === 'GET' && /^\/api\/creation-tasks\/[\w-]+(?:\/(execution|job-runs|output))?$/.test(pathname)) return true;
   if (['GET', 'POST'].includes(method) && pathname === '/api/media/voice-sampling-tasks') return true;
   if (method === 'GET' && /^\/api\/media\/voice-sampling-tasks\/[\w-]+$/.test(pathname)) return true;
