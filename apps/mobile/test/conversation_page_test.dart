@@ -53,6 +53,7 @@ Map<String, dynamic> turn(
 MobileStore host(
   Future<http.Response> Function(http.Request) command, {
   List<Map<String, dynamic>> Function(String?)? history,
+  Map<String, dynamic>? Function()? currentJob,
 }) {
   final api = HostApi(
     client: MockClient((request) async {
@@ -67,6 +68,10 @@ MobileStore host(
         return json({
           'items': [task],
         });
+      }
+      if (request.url.path == '/api/creation-tasks/task-a/job-runs') {
+        expectSync(request.method, 'GET');
+        return json({'task_id': 'task-a', 'current': currentJob?.call()});
       }
       if (request.url.path == '/api/companion/conversation') {
         expectSync(request.method, 'GET');
@@ -206,6 +211,65 @@ void main() {
       await tester.pump(const Duration(seconds: 4));
       await tester.pumpAndSettle();
       expect(find.text('电脑端的新消息'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'only visible associated work polls one job and distinguishes queued, unlinked and older runs',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      var calls = 0;
+      Map<String, dynamic> job = {'id': 'job-a', 'status': 'queued'};
+      final store = host(
+        (_) async => throw StateError('read-only'),
+        history: (_) => [
+          turn('准备第一版', '还需要素材吗？', id: conversation, taskId: 'task-a'),
+          turn('开始剪辑视频', '已提交作业。', taskId: 'task-a'),
+        ],
+        currentJob: () {
+          calls++;
+          return job;
+        },
+      );
+      addTearDown(store.dispose);
+      final commands = CommandController(store);
+      addTearDown(commands.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConversationPage(commands: commands, onConnect: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('作品当前作业排队中'), findsOneWidget);
+      expect(calls, 1);
+      job = {
+        'id': 'job-a',
+        'status': 'running',
+        'progress': 31,
+        'assistant_turn_id': turnId,
+      };
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('本轮作业执行中 31%'), findsOneWidget);
+      expect(calls, 2);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump(const Duration(seconds: 5));
+      expect(calls, 2);
+      job = {
+        'id': 'job-b',
+        'status': 'succeeded',
+        'assistant_turn_id': conversation,
+      };
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('其他回合作业已完成'), findsOneWidget);
+      expect(find.textContaining('本轮作业已完成'), findsNothing);
+      await tester.tap(find.text('新创作'));
+      await tester.pumpAndSettle();
+      final previous = calls;
+      await tester.pump(const Duration(seconds: 5));
+      expect(calls, previous);
       await tester.pumpWidget(const SizedBox());
     },
   );

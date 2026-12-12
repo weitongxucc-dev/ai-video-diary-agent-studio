@@ -1,0 +1,136 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import '../data/command_draft.dart';
+import '../data/host_api.dart';
+import '../data/mobile_store.dart';
+import 'companion_surfaces.dart';
+
+/// Only the latest card per work is mounted. ListView can keep off-screen
+/// children alive, so check the viewport before requesting job progress.
+class ConversationJobStatus extends StatefulWidget {
+  const ConversationJobStatus({
+    super.key,
+    required this.store,
+    required this.taskId,
+    required this.turnId,
+    required this.taskStatus,
+  });
+  final MobileStore store;
+  final String taskId;
+  final String? turnId, taskStatus;
+  @override
+  State<ConversationJobStatus> createState() => _ConversationJobStatusState();
+}
+
+class _ConversationJobStatusState extends State<ConversationJobStatus>
+    with WidgetsBindingObserver {
+  Timer? _timer;
+  bool _reading = false;
+  TaskExecutionSnapshot? _job;
+  String? _error;
+  late final String _scope = commandScope(widget.store.session!);
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _watch(WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) =>
+      _watch(state == AppLifecycleState.resumed);
+
+  void _watch(bool active) {
+    _timer?.cancel();
+    if (!active) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(_refresh()));
+    _timer = Timer.periodic(
+      const Duration(seconds: 4),
+      (_) => unawaited(_refresh()),
+    );
+  }
+
+  bool get _current {
+    if (!mounted || _timer?.isActive != true) return false;
+    final session = widget.store.session;
+    return session != null &&
+        widget.store.connected &&
+        commandScope(session) == _scope;
+  }
+
+  Future<void> _refresh() async {
+    if (!_current || _reading || ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    final box = context.findRenderObject() as RenderBox;
+    final viewport = RenderAbstractViewport.of(box);
+    final bounds = MatrixUtils.transformRect(
+      box.getTransformTo(viewport),
+      box.paintBounds,
+    );
+    if (!viewport.paintBounds.overlaps(bounds)) return;
+    _reading = true;
+    try {
+      final value = await widget.store.withSession((session) {
+        if (!_current) throw const AppFailure('当前连接已变化。');
+        return widget.store.api.taskJobProgress(session, widget.taskId);
+      });
+      if (_current) {
+        setState(() {
+          _error = null;
+          _job = value;
+        });
+      }
+    } on Exception {
+      if (_current) {
+        setState(() {
+          _job = null;
+          _error = '作业进度暂不可用';
+        });
+      }
+    } finally {
+      _reading = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  String get _label {
+    if (!widget.store.connected) return '已离线';
+    if (_error != null) return _error!;
+    final job = _job;
+    if (job == null) return '正在读取作业';
+    if (job.jobId == null) {
+      return '作品${taskStatusLabel(widget.taskStatus)}，暂无当前作业';
+    }
+    final owner = job.assistantTurnId == null
+        ? '作品当前作业'
+        : job.assistantTurnId == widget.turnId
+        ? '本轮作业'
+        : '其他回合作业';
+    final progress = job.progress;
+    final status = switch (job.rawStatus) {
+      'queued' => '排队中',
+      'running' =>
+        progress != null && progress >= 0 && progress <= 100
+            ? '执行中 $progress%'
+            : '执行中',
+      'succeeded' || 'completed' => '已完成',
+      'failed' => '失败',
+      'cancelled' => '已取消',
+      'interrupted' => '已中断',
+      _ => '状态未知',
+    };
+    return '$owner$status';
+  }
+
+  @override
+  Widget build(BuildContext context) => Text('$_label · 查看进度和结果');
+}

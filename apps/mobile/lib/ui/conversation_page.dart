@@ -4,6 +4,7 @@ import '../data/command_draft.dart';
 import '../data/host_api.dart';
 import 'companion_surfaces.dart';
 import 'conversation_target.dart';
+import 'conversation_job_status.dart';
 import 'task_result_sheet.dart';
 
 class ConversationPage extends StatefulWidget {
@@ -328,8 +329,12 @@ class _TurnView extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
-                subtitle: Text(
-                  '${taskStatusLabel(task['status'] as String?)} · 查看进度和结果',
+                subtitle: ConversationJobStatus(
+                  key: ValueKey(taskId),
+                  store: commands.store,
+                  taskId: taskId,
+                  turnId: turn.turnId,
+                  taskStatus: task['status'] as String?,
                 ),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => showModalBottomSheet<void>(
