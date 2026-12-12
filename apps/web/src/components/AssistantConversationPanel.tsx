@@ -97,6 +97,7 @@ const executionStatusLabels: Record<string, string> = {
   queued: "已排队", pending: "待执行", running: "正在运行", succeeded: "已完成", failed: "未完成",
   completed: "已完成", not_started: "未开始", cancelled: "已取消", interrupted: "已中断", skipped: "未执行", stale: "旧结果失效",
 };
+const completedExecutionStageStatuses = new Set(["completed", "succeeded"]);
 
 function completedGoalOutput(value: NonNullable<ReturnType<typeof assistantConversationGoal>>) {
   return value.goal.status === "output_checked" || value.goal.status === "no_progress" && value.goal.waiting_reason === "bounded_output_checkpoint_completed"
@@ -137,6 +138,13 @@ function GoalProgress({ value, taskScopeId, reading, refreshPaused, onRead, read
   const execution = [...turns].reverse().map(turn => assistantTaskTurnResult(turn)?.response?.execution_status)
     .find(value => value && (!goal.production_result || value.job?.id === goal.production_result.job_id && value.job?.status === goal.production_result.status));
   const job = execution?.job;
+  // Summarize adjacent completions within this job's receipt. An intervening
+  // stage or status starts a new group, and the saved receipt stays intact.
+  const stages = execution?.stages?.filter((stage, index, events) => {
+    const previous = events[index - 1];
+    return !previous || previous.stage !== stage.stage || previous.reason !== stage.reason
+      || !completedExecutionStageStatuses.has(previous.status) || !completedExecutionStageStatuses.has(stage.status);
+  });
   const videoReady = goal.status !== "invalidated" && (goal.production_result?.video_ready === true || execution?.video_ready === true);
   const media = [...turns].reverse().map(turn => assistantTaskTurnResult(turn)?.response?.media_job).find(Boolean);
   const reason = goal.waiting_reason && goalReasonLabels[goal.waiting_reason];
@@ -171,7 +179,7 @@ function GoalProgress({ value, taskScopeId, reading, refreshPaused, onRead, read
         {execution.waiting_reason ? <p><AssistantFailureMessage message={execution.waiting_reason}/></p> : null}
         {job.failure_reason ? <p><AssistantFailureMessage message={job.failure_reason}/></p> : null}
         {job.repair_action ? <p><AssistantFailureMessage message={job.repair_action}/></p> : null}
-        {execution.stages?.length ? <ul aria-label="实际制作阶段">{execution.stages.map((stage, index) => <li key={`${stage.stage}:${index}`}>
+        {stages?.length ? <ul aria-label="实际制作阶段">{stages.map((stage, index) => <li key={`${stage.stage}:${index}`}>
           {executionStageLabels[stage.stage] ?? "制作步骤"} · {executionStatusLabels[stage.status] ?? "状态待核实"}
         </li>)}</ul> : null}
       </div> : null}
