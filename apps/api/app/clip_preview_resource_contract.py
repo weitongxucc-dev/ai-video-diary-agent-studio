@@ -5,7 +5,7 @@ import json
 
 
 CLIP_PREVIEW_PREPARATION_UNIT = "clip-preview-prepare:v1"
-CLIP_PREVIEW_MEASUREMENT = "registered-silent-clip-pair/v1"
+CLIP_PREVIEW_MEASUREMENT = "registered-silent-clip-pair/v2"
 
 
 def clip_preview_scope_digest(facts):

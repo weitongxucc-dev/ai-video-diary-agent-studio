@@ -145,7 +145,7 @@ class ClipPreviewPreparation(DeviceResourcePreparation):
             "request_binding": request_binding, "actor_identity": actor.identity_payload(),
             "workspace_id": actor.workspace_id, "member_id": actor.member_id, "shape": asdict(shape),
             "backends": {"clip_preview": identity}, "write_paths": self.write_paths,
-            "facts": facts, "resources": resources, "scope_digest": scope,
+            "facts": facts, "resources": resources, "scope_digest": scope, "method": CLIP_PREVIEW_MEASUREMENT,
             "measured_margin": self.policy.measured_margin, "bootstrap_budget": asdict(budget),
             "build_identity": current.build_identity, "expected_revision": revision, "expected_profile_digest": digest}
         plan["input_digest"] = _digest(plan)
@@ -168,6 +168,8 @@ class ClipPreviewPreparation(DeviceResourcePreparation):
         if verdict != "ready":
             return verdict
         plan = self._plan(request.owner_id)
+        if plan.get("method") != CLIP_PREVIEW_MEASUREMENT:
+            return "stale"
         try:
             self._check_pair(plan, CreationExecutionActor.from_event(plan["workspace_id"], plan["actor_identity"]),
                 connection=conn)
@@ -222,7 +224,7 @@ class ClipPreviewPreparation(DeviceResourcePreparation):
             receipt = {"format_version": 1, "plan_id": plan["id"], "request_id": grant.request_id,
                 "generation": grant.generation, "elapsed_seconds": time.monotonic() - started, "sides": sides,
                 "pair_output_bytes": total_bytes, "peak_temporary_bytes": total_bytes, "host_samples": samples,
-                **{key: plan[key] for key in ("device", "backends", "shape", "scope_digest", "input_digest")}}
+                **{key: plan[key] for key in ("device", "backends", "shape", "scope_digest", "input_digest", "method")}}
             self._measured_budget(plan, receipt)
             digest = _atomic_json(self.root / "receipts" / f"{grant.request_id}-{grant.generation}.json", receipt)
         except (GrantedCommandError, MediaExecutionError, ValueError, OSError, KeyError, psutil.Error) as exc:
@@ -236,7 +238,8 @@ class ClipPreviewPreparation(DeviceResourcePreparation):
     def _measured_budget(self, plan, receipt):
         limit = self.bootstrap_budget(plan["id"]).clip_preview
         sides = receipt["sides"]
-        if (receipt["scope_digest"] != plan["scope_digest"] or set(sides) != {"before", "after"}
+        if (plan.get("method") != CLIP_PREVIEW_MEASUREMENT or receipt.get("method") != CLIP_PREVIEW_MEASUREMENT
+                or receipt["scope_digest"] != plan["scope_digest"] or set(sides) != {"before", "after"}
                 or set(receipt["host_samples"]) != {"baseline", "before", "after", "children_released"}):
             raise PreparationSamplingIncomplete("缺少同一许可下的双侧短预览测量")
         samples = [sample for side in sides.values() for sample in side["process_samples"]]

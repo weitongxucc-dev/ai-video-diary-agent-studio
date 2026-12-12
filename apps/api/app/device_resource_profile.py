@@ -190,6 +190,7 @@ def _measurement(profile_path, reference, *, device, backend_identity, budget_pa
         scope = budget_payload['preparation_scope_digest']
         observation = receipt['observations']
         if (receipt['method'] != CLIP_PREVIEW_MEASUREMENT
+                or observation.get('method') != CLIP_PREVIEW_MEASUREMENT
                 or receipt['input_range'].get('scope_digest') != scope
                 or observation.get('scope_digest') != scope
                 or not observation.get('request_id') or type(observation.get('generation')) is not int

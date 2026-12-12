@@ -565,6 +565,36 @@ def test_scene_window_requires_calibrated_input_decode_and_hard_timeout(tmp_path
     assert measured.admit(SimpleNamespace(id="fixture-request", resources={**resources, "timeout_seconds": 20})).verdict is False
 
 
+def test_clip_preparation_samples_short_executable_after_the_grant_check(tmp_path, monkeypatch):
+    from app.clip_preview_resource_contract import CLIP_PREVIEW_PREPARATION_UNIT
+
+    grant = Grant("request", "workspace", "device_preparation", "plan", CLIP_PREVIEW_PREPARATION_UNIT,
+                  "a" * 64, 1, 1, "token", tmp_path / "isolated.sqlite")
+
+    class Scheduler(RecordingScheduler):
+        checks_after_registration = 0
+
+        def assert_grant(self, current):
+            assert current == grant
+            if self.children:
+                self.checks_after_registration += 1
+                if self.checks_after_registration == 2:
+                    # A read of device/owner facts can outlast a short probe.
+                    time.sleep(.5)
+
+    scheduler = Scheduler()
+    scheduler.resources = HostResourceProbe(tmp_path / "db", disk_paths=(tmp_path,),
+        budget=HostBudget(100, 1, 2**63, 1, 2**63, 1024))
+    monkeypatch.setattr(scheduler.resources, "scene_runtime_limits", lambda current:
+        isolated_runtime_limits(1024**3, 32, 1, 2**63, .1))
+    result = run_granted_command(scheduler, grant, ["/bin/sleep", ".20"], timeout_seconds=3,
+        max_stdout_bytes=128, max_stderr_bytes=128)
+
+    assert result.returncode == 0
+    assert result.observed_resources.rss_sample_complete and result.observed_resources.threads_sample_complete
+    assert scheduler.processes.children_released(tuple(scheduler.children)) is True
+
+
 def test_registration_ack_precedes_real_exec(tmp_path, grant_entry):
     marker = tmp_path / "must-not-exist"
     scheduler = RecordingScheduler(reject_registration=True)
