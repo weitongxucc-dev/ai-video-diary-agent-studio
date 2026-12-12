@@ -9,9 +9,19 @@ import '../data/mobile_store.dart';
 import '../data/request_id.dart';
 
 class TaskResultSheet extends StatefulWidget {
-  const TaskResultSheet({super.key, required this.store, required this.taskId});
+  const TaskResultSheet({
+    super.key,
+    required this.store,
+    required this.taskId,
+    this.origin,
+    this.createPlayer = VideoPlayerController.file,
+    this.supportDirectory = getApplicationSupportDirectory,
+  });
   final MobileStore store;
   final String taskId;
+  final ConversationTurn? origin;
+  final VideoPlayerController Function(File) createPlayer;
+  final Future<Directory> Function() supportDirectory;
   @override
   State<TaskResultSheet> createState() => _TaskResultSheetState();
 }
@@ -52,6 +62,33 @@ class _TaskResultSheetState extends State<TaskResultSheet>
     if (state != AppLifecycleState.resumed) unawaited(player?.pause());
   }
 
+  // A player holds the file accepted for this task snapshot. Drop it before
+  // waiting on any slower execution or trace reads for a different version.
+  Future<void> _replaceTask(Map<String, dynamic>? next) async {
+    final keep =
+        next != null &&
+        next['output_ready'] == true &&
+        next['current_timeline_version_id'] ==
+            task?['current_timeline_version_id'] &&
+        next['timeline_sequence'] == task?['timeline_sequence'];
+    final stale = keep ? null : player;
+    setState(() {
+      task = next;
+      if (!keep) {
+        player = null;
+        execution = null;
+        trace = null;
+      }
+    });
+    if (stale != null) {
+      try {
+        await stale.pause();
+      } finally {
+        await stale.dispose();
+      }
+    }
+  }
+
   Future<void> _load() async {
     if (loading || !_current) return;
     setState(() {
@@ -64,6 +101,9 @@ class _TaskResultSheetState extends State<TaskResultSheet>
           session,
           widget.taskId,
         );
+        if (!_current) return null;
+        await _replaceTask(current);
+        if (!_current) return null;
         TaskExecutionSnapshot runtime;
         try {
           runtime = await widget.store.api.creationExecution(
@@ -107,11 +147,10 @@ class _TaskResultSheetState extends State<TaskResultSheet>
             );
           }
         }
-        return (task: current, execution: runtime, trace: observedTrace);
+        return (execution: runtime, trace: observedTrace);
       });
-      if (_current) {
+      if (_current && loaded != null) {
         setState(() {
-          task = loaded.task;
           execution = loaded.execution;
           trace = loaded.trace;
         });
@@ -132,8 +171,6 @@ class _TaskResultSheetState extends State<TaskResultSheet>
     setState(() {
       loading = true;
       error = null;
-      downloaded = 0;
-      total = null;
     });
     File? file;
     var retained = false;
@@ -151,7 +188,7 @@ class _TaskResultSheetState extends State<TaskResultSheet>
         throw const AppFailure('当前版本还没有可播放成片，请稍后刷新。');
       }
       if (!_current) return;
-      final directory = await getApplicationSupportDirectory();
+      final directory = await widget.supportDirectory();
       file = File('${directory.path}/result-${newRequestId()}.mp4');
       await widget.store.withSession(
         (session) => widget.store.api.downloadOutput(
@@ -171,7 +208,7 @@ class _TaskResultSheetState extends State<TaskResultSheet>
         ),
       );
       if (!_current) return;
-      candidate = VideoPlayerController.file(file);
+      candidate = widget.createPlayer(file);
       await candidate.initialize();
       if (!_current) return;
       final previous = player;
@@ -179,10 +216,10 @@ class _TaskResultSheetState extends State<TaskResultSheet>
         player = candidate;
         retained = true;
         candidate = null;
-        task = current;
       });
       await previous?.dispose();
     } on AppFailure catch (failure) {
+      if (_current && failure.statusCode == 409) await _replaceTask(null);
       if (_current) setState(() => error = failure.message);
     } on AuthenticationFailure catch (failure) {
       if (_current) setState(() => error = failure.message);
@@ -193,7 +230,13 @@ class _TaskResultSheetState extends State<TaskResultSheet>
       if (file != null && await file.exists() && !retained) {
         await file.delete();
       }
-      if (mounted) setState(() => loading = false);
+      if (mounted) {
+        setState(() {
+          loading = false;
+          downloaded = 0;
+          total = null;
+        });
+      }
     }
   }
 
@@ -203,6 +246,16 @@ class _TaskResultSheetState extends State<TaskResultSheet>
     widget.store.removeListener(_sessionChanged);
     unawaited(player?.dispose());
     super.dispose();
+  }
+
+  String get _versionLabel {
+    final sequence = task?['timeline_sequence'];
+    final version = sequence is int && sequence > 0
+        ? '作品当前第 $sequence 版'
+        : '作品当前版本';
+    if (widget.origin == null || task?['output_ready'] != true) return version;
+    // Execution association identifies a job, not the producer of the file.
+    return '$version · 无法确认成片来自本轮对话';
   }
 
   @override
@@ -238,15 +291,28 @@ class _TaskResultSheetState extends State<TaskResultSheet>
           ),
           if (loading) const LinearProgressIndicator(),
           const SizedBox(height: 12),
-          if (task?['stage_reason'] is String)
-            Text(
-              task!['stage_reason'] as String,
-              style: const TextStyle(height: 1.6),
+          if (task != null) Text(_versionLabel),
+          Flexible(
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (task?['stage_reason'] is String)
+                    Text(
+                      task!['stage_reason'] as String,
+                      style: const TextStyle(height: 1.6),
+                    ),
+                  _ExecutionStatusView(
+                    execution: execution,
+                    origin: widget.origin,
+                  ),
+                  _TraceStatusView(
+                    trace: trace,
+                    assistantTurnId: execution?.assistantTurnId,
+                  ),
+                ],
+              ),
             ),
-          _ExecutionStatusView(execution: execution),
-          _TraceStatusView(
-            trace: trace,
-            assistantTurnId: execution?.assistantTurnId,
           ),
           if (error != null)
             Padding(
@@ -266,6 +332,8 @@ class _TaskResultSheetState extends State<TaskResultSheet>
                   : Text(
                       downloaded > 0
                           ? '正在接收成片 ${(downloaded / 1048576).toStringAsFixed(1)} MB${total == null ? '' : ' / ${(total! / 1048576).toStringAsFixed(1)} MB'}'
+                          : task == null
+                          ? (loading ? '正在读取作品' : '请刷新作品状态')
                           : task?['output_ready'] == true
                           ? '当前作品有可播放成片'
                           : '当前版本尚无可播放成片',
@@ -307,7 +375,18 @@ class _TaskResultSheetState extends State<TaskResultSheet>
 }
 
 class _ExecutionStatusView extends StatelessWidget {
-  const _ExecutionStatusView({required this.execution});
+  const _ExecutionStatusView({required this.execution, required this.origin});
+  final ConversationTurn? origin;
+
+  String get _jobOwner {
+    if (origin == null) return '';
+    final turnId = execution?.assistantTurnId;
+    if (execution?.jobId == null || turnId == null || origin!.turnId == null) {
+      return '作品当前进度 · ';
+    }
+    return turnId == origin!.turnId ? '本轮作业 · ' : '其他回合作业 · ';
+  }
+
   final TaskExecutionSnapshot? execution;
 
   @override
@@ -340,7 +419,7 @@ class _ExecutionStatusView extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              label,
+              '$_jobOwner$label',
               style: TextStyle(color: color, fontWeight: FontWeight.w600),
             ),
             if (current?.stage != null) Text('阶段：${current!.stage}'),

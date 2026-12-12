@@ -275,6 +275,67 @@ void main() {
   );
 
   testWidgets(
+    'result sheet keeps the opening turn distinct from current jobs and output',
+    (tester) async {
+      String? owner = turnId;
+      final store = host((request) async {
+        switch (request.url.path) {
+          case '/api/creation-tasks/task-a':
+            return json({
+              'task': {
+                ...task,
+                'workspace_id': 'workspace-a',
+                'output_ready': true,
+                'current_timeline_version_id': 'v2',
+                'timeline_sequence': 2,
+              },
+            });
+          case '/api/creation-tasks/task-a/execution':
+            return json({
+              'task_id': 'task-a',
+              'job': {
+                'id': 'job-a',
+                'status': 'succeeded',
+                'assistant_turn_id': owner,
+              },
+            });
+          case '/api/assistant/turns/$turnId/trace':
+          case '/api/assistant/turns/$conversation/trace':
+            return http.Response('', 403);
+          default:
+            fail('unexpected route ${request.url.path}');
+        }
+      }, history: (_) => [turn('开始剪辑视频', '已提交作业。', taskId: 'task-a')]);
+      addTearDown(store.dispose);
+      final commands = CommandController(store);
+      addTearDown(commands.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConversationPage(commands: commands, onConnect: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('查看进度和结果'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('本轮作业 · 执行已完成'), findsOneWidget);
+      expect(find.textContaining('第 2 版'), findsOneWidget);
+      expect(find.textContaining('无法确认成片来自本轮对话'), findsOneWidget);
+
+      owner = conversation;
+      await tester.tap(find.text('刷新作品状态'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('其他回合作业 · 执行已完成'), findsOneWidget);
+
+      owner = null;
+      await tester.tap(find.text('刷新作品状态'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('作品当前进度 · 执行已完成'), findsOneWidget);
+      expect(find.textContaining('无法确认成片来自本轮对话'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
     'offline draft survives reopening, lost response is query-only through restart, 404 and mismatched receipt',
     (tester) async {
       final sent = <String>[];

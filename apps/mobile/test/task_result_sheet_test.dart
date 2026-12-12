@@ -1,0 +1,191 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:video_player/video_player.dart';
+import 'package:yaohe_mobile/data/host_api.dart';
+import 'package:yaohe_mobile/data/mobile_store.dart';
+import 'package:yaohe_mobile/ui/task_result_sheet.dart';
+
+import 'fixtures.dart';
+
+class _Player extends VideoPlayerController {
+  _Player(this.file) : super.file(file);
+  final File file;
+  bool released = false;
+
+  @override
+  Future<void> initialize() async {
+    value = value.copyWith(isInitialized: true, size: const Size(320, 180));
+  }
+
+  @override
+  Future<void> play() async => value = value.copyWith(isPlaying: true);
+
+  @override
+  Future<void> pause() async => value = value.copyWith(isPlaying: false);
+
+  @override
+  Future<void> dispose() async {
+    released = true;
+    await super.dispose();
+  }
+}
+
+void main() {
+  for (final scenario in [
+    (sequence: 2, ready: false, reread: false),
+    (sequence: 2, ready: true, reread: false),
+    (sequence: 1, ready: false, reread: false),
+    (sequence: 2, ready: false, reread: true),
+  ]) {
+    testWidgets(
+      'playing V1 survives same version, refresh to $scenario retires it',
+      (tester) async {
+        FlutterSecureStorage.setMockInitialValues({});
+        final support = Directory.systemTemp.createTempSync('result-test-');
+        final players = <_Player>[];
+        addTearDown(() => support.deleteSync(recursive: true));
+
+        var snapshot = (sequence: 1, ready: true, reread: false);
+        http.Response json(Object body) =>
+            http.Response.bytes(utf8.encode(jsonEncode(body)), 200);
+        final api = HostApi(
+          client: MockClient((request) async {
+            final version = 'v${snapshot.sequence}';
+            switch (request.url.path) {
+              case '/api/companion/session':
+                return json(identityFixture());
+              case '/api/creation-tasks/task-a':
+                return json({
+                  'task': {
+                    'id': 'task-a',
+                    'name': '河畔日记',
+                    'workspace_id': 'workspace-a',
+                    'status': 'completed',
+                    'stage': 'review',
+                    'current_timeline_version_id': version,
+                    'timeline_sequence': snapshot.sequence,
+                    'output_ready': snapshot.ready,
+                  },
+                });
+              case '/api/creation-tasks/task-a/execution':
+                return json({'task_id': 'task-a', 'status': 'completed'});
+              case '/api/creation-tasks/task-a/output':
+                if (snapshot.reread) return http.Response('', 409);
+                expect(snapshot.ready, isTrue);
+                expect(
+                  request.url.queryParameters['expected_version_id'],
+                  version,
+                );
+                return http.Response.bytes(
+                  utf8.encode(version),
+                  200,
+                  headers: {
+                    'content-type': 'video/mp4',
+                    'x-timeline-version-id': version,
+                    'x-timeline-sequence': '${snapshot.sequence}',
+                  },
+                );
+              default:
+                fail('unexpected route ${request.url.path}');
+            }
+          }),
+        );
+        final store = MobileStore(api: api)
+          ..session = sessionFixture()
+          ..ready = true
+          ..connected = true;
+        addTearDown(store.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: TaskResultSheet(
+                store: store,
+                taskId: 'task-a',
+                supportDirectory: () async => support,
+                createPlayer: (file) {
+                  final player = _Player(file);
+                  players.add(player);
+                  return player;
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // File operations can outlive a fake-clock frame.
+        Future<void> settleIO() async {
+          await tester.pump();
+          for (var i = 0; i < 200; i++) {
+            if (find.byType(LinearProgressIndicator).evaluate().isEmpty) break;
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 5)),
+            );
+            await tester.pump(const Duration(milliseconds: 16));
+          }
+          expect(find.byType(LinearProgressIndicator), findsNothing);
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> downloadAndPlay() async {
+          await tester.tap(find.text('下载并查看成片'));
+          await settleIO();
+          expect(players.last.file.readAsStringSync(), 'v${snapshot.sequence}');
+          await tester.tap(find.text('播放本次下载的成片'));
+          await tester.pump();
+          expect(players.last.value.isPlaying, isTrue);
+        }
+
+        Future<void> refresh() async {
+          await tester.tap(find.text('刷新作品状态'));
+          await settleIO();
+        }
+
+        await downloadAndPlay();
+        await refresh();
+        expect(players.single.released, isFalse);
+        expect(players.single.value.isPlaying, isTrue);
+        expect(find.text('暂停'), findsOneWidget);
+
+        snapshot = scenario;
+        if (snapshot.reread) {
+          await tester.tap(find.text('重新读取成片'));
+          await settleIO();
+          expect(find.textContaining('作品版本已变化'), findsOneWidget);
+          expect(players.single.released, isTrue);
+          expect(find.byType(VideoPlayer), findsNothing);
+        }
+        await refresh();
+        expect(players.single.value.isPlaying, isFalse);
+        expect(players.single.released, isTrue);
+        expect(find.byType(VideoPlayer), findsNothing);
+        expect(find.text('播放本次下载的成片'), findsNothing);
+        expect(find.text('暂停'), findsNothing);
+        expect(find.textContaining('正在接收成片'), findsNothing);
+        if (snapshot.ready) {
+          expect(find.text('当前作品有可播放成片'), findsOneWidget);
+          await downloadAndPlay();
+        } else {
+          expect(find.text('当前版本尚无可播放成片'), findsOneWidget);
+          expect(
+            tester
+                .widget<FilledButton>(
+                  find.widgetWithText(FilledButton, '下载并查看成片'),
+                )
+                .onPressed,
+            isNull,
+          );
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+        expect(players.last.released, isTrue);
+      },
+    );
+  }
+}
