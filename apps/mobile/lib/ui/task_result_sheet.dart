@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 import '../data/auth_session.dart';
+import '../data/command_draft.dart';
 import '../data/host_api.dart';
 import '../data/mobile_store.dart';
 import '../data/request_id.dart';
@@ -31,15 +32,15 @@ class _TaskResultSheetState extends State<TaskResultSheet>
   Map<String, dynamic>? task;
   TaskExecutionSnapshot? execution;
   AgentTraceSnapshot? trace;
+  String? verifiedJobTurn;
   VideoPlayerController? player;
   String? error;
   bool loading = false;
   int downloaded = 0;
   int? total;
   late final String binding;
-  String get _binding => widget.store.session == null
-      ? ''
-      : '${widget.store.session!.deviceId}:${widget.store.session!.workspaceId}:${widget.store.session!.memberId}';
+  String get _binding =>
+      widget.store.session == null ? '' : commandScope(widget.store.session!);
   bool get _current => mounted && binding == _binding;
   @override
   void initState() {
@@ -53,7 +54,10 @@ class _TaskResultSheetState extends State<TaskResultSheet>
   void _sessionChanged() {
     if (mounted && binding != _binding) {
       unawaited(player?.pause());
-      setState(() => error = '连接身份已变化，请返回进度重新打开作品。');
+      setState(() {
+        verifiedJobTurn = null;
+        error = '连接身份已变化，请返回进度重新打开作品。';
+      });
     }
   }
 
@@ -77,6 +81,7 @@ class _TaskResultSheetState extends State<TaskResultSheet>
       if (!keep) {
         player = null;
         execution = null;
+        verifiedJobTurn = null;
         trace = null;
       }
     });
@@ -89,10 +94,40 @@ class _TaskResultSheetState extends State<TaskResultSheet>
     }
   }
 
+  // Only /job-runs.current identifies the originating turn. The current job
+  // can change between the two reads, so never replace the execution receipt.
+  Future<String?> _readJobTurn(
+    HostSession session,
+    TaskExecutionSnapshot receipt,
+  ) async {
+    if (!_current ||
+        widget.origin?.taskId != widget.taskId ||
+        widget.origin?.turnId == null ||
+        receipt.jobId == null) {
+      return null;
+    }
+    try {
+      final job = await widget.store.api.taskJobProgress(
+        session,
+        widget.taskId,
+      );
+      if (job.jobId != receipt.jobId ||
+          (receipt.assistantTurnId != null &&
+              receipt.assistantTurnId != job.assistantTurnId)) {
+        return null;
+      }
+      return job.assistantTurnId;
+    } on AppFailure {
+      // The execution remains readable even when ownership is unconfirmed.
+      return null;
+    }
+  }
+
   Future<void> _load() async {
     if (loading || !_current) return;
     setState(() {
       loading = true;
+      verifiedJobTurn = null;
       error = null;
     });
     try {
@@ -105,11 +140,13 @@ class _TaskResultSheetState extends State<TaskResultSheet>
         await _replaceTask(current);
         if (!_current) return null;
         TaskExecutionSnapshot runtime;
+        String? jobTurn;
         try {
           runtime = await widget.store.api.creationExecution(
             session,
             widget.taskId,
           );
+          jobTurn = await _readJobTurn(session, runtime);
         } on AppFailure catch (failure) {
           if (failure.code == 'invalid_execution_receipt') {
             runtime = TaskExecutionSnapshot.unknown(
@@ -132,6 +169,7 @@ class _TaskResultSheetState extends State<TaskResultSheet>
             }
           }
         }
+        if (!_current) return null;
         AgentTraceSnapshot? observedTrace;
         final turnId = runtime.assistantTurnId;
         if (turnId != null) {
@@ -147,11 +185,12 @@ class _TaskResultSheetState extends State<TaskResultSheet>
             );
           }
         }
-        return (execution: runtime, trace: observedTrace);
+        return (execution: runtime, trace: observedTrace, jobTurn: jobTurn);
       });
       if (_current && loaded != null) {
         setState(() {
           execution = loaded.execution;
+          verifiedJobTurn = loaded.jobTurn;
           trace = loaded.trace;
         });
       }
@@ -305,10 +344,12 @@ class _TaskResultSheetState extends State<TaskResultSheet>
                   _ExecutionStatusView(
                     execution: execution,
                     origin: widget.origin,
+                    verifiedJobTurn: verifiedJobTurn,
                   ),
                   _TraceStatusView(
                     trace: trace,
-                    assistantTurnId: execution?.assistantTurnId,
+                    assistantTurnId:
+                        execution?.assistantTurnId ?? verifiedJobTurn,
                   ),
                 ],
               ),
@@ -375,16 +416,18 @@ class _TaskResultSheetState extends State<TaskResultSheet>
 }
 
 class _ExecutionStatusView extends StatelessWidget {
-  const _ExecutionStatusView({required this.execution, required this.origin});
+  const _ExecutionStatusView({
+    required this.execution,
+    required this.origin,
+    required this.verifiedJobTurn,
+  });
+  final String? verifiedJobTurn;
   final ConversationTurn? origin;
 
   String get _jobOwner {
     if (origin == null) return '';
-    final turnId = execution?.assistantTurnId;
-    if (execution?.jobId == null || turnId == null || origin!.turnId == null) {
-      return '作品当前进度 · ';
-    }
-    return turnId == origin!.turnId ? '本轮作业 · ' : '其他回合作业 · ';
+    if (verifiedJobTurn == null) return '作业归属未确认 · ';
+    return verifiedJobTurn == origin!.turnId ? '本轮作业 · ' : '其他回合作业 · ';
   }
 
   final TaskExecutionSnapshot? execution;
@@ -405,11 +448,12 @@ class _ExecutionStatusView extends StatelessWidget {
       TaskRuntimeStatus.failed => const Color(0xffa33a3a),
       TaskRuntimeStatus.unknown => const Color(0xff6d6672),
     };
+    final turnId = current?.assistantTurnId ?? verifiedJobTurn;
     final associations = <String>[
       if (current != null) '任务 ${current.taskId}',
       if (current?.jobId != null) '作业 ${current!.jobId}',
       if (current?.requestId != null) '请求 ${current!.requestId}',
-      if (current?.assistantTurnId != null) '回合 ${current!.assistantTurnId}',
+      if (turnId != null) '回合 $turnId',
     ];
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
@@ -429,9 +473,7 @@ class _ExecutionStatusView extends StatelessWidget {
                 associations.join(' · '),
                 style: const TextStyle(fontSize: 12),
               ),
-            if (current != null &&
-                current.requestId == null &&
-                current.assistantTurnId == null)
+            if (current != null && current.requestId == null && turnId == null)
               const Text(
                 '本次主机回执未返回原请求或助手回合关联。',
                 style: TextStyle(fontSize: 12),
