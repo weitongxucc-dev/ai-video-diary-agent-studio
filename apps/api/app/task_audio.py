@@ -17,7 +17,7 @@ import time
 from collections import Counter
 from app.creation.render_generation import current_render_generation, render_namespace, render_generation_fields, stored_render_scope
 from app.creation.audio_source_limits import validate_audio_source_specs
-from app.creation.clip_preview import CANDIDATE_CLIP_PREVIEW, CandidateClipPreviewCommand
+from app.creation.clip_preview import CANDIDATE_CLIP_PREVIEW, CandidateClipPreviewCommand, ClipPreviewCommand
 
 
 def audio_mix_resources(inputs, timelines, duration_seconds, *, normalize_voice_sources, budget, apply_master=True,
@@ -1453,6 +1453,20 @@ class TaskMediaJobs:
                 if self.clip_preview is None:
                     return "stale"
                 return "ready" if self.clip_preview.use_case.legacy_result_current(job, event, actor) else "stale"
+            if (job.status in {"succeeded", "failed", "cancelled"}
+                    and event["resources"].get("kind") == "task_clip_preview"):
+                # Completed observations are bound to the original input and
+                # artifact. Repreparing a resource profile cannot invalidate
+                # their bytes or authorize the old request to run again.
+                if event["operation"] == CANDIDATE_CLIP_PREVIEW:
+                    command = CandidateClipPreviewCommand(**event["arguments"]["candidate"])
+                    current, resources = self.clip_preview.use_case.prepare_candidate_pair(
+                        actor, job.task_id, command, connection=connection)
+                else:
+                    command = ClipPreviewCommand(**event["arguments"]["_clip_preview"])
+                    current, resources = self.clip_preview.use_case.prepare_edit_pair(actor, command)
+                return "ready" if (current == event["input_facts"]
+                    and all(value == event["resources"].get(name) for name, value in resources.items())) else "stale"
             if event["operation"] == CANDIDATE_CLIP_PREVIEW and connection is not None:
                 command = CandidateClipPreviewCommand(**event["arguments"]["candidate"])
                 current, resources = self.clip_preview.use_case.seal_candidate(actor, job.task_id, command, connection=connection)

@@ -244,7 +244,7 @@ export function DeviceResourcePreparationPanel() {
   });
 
   const locked = Boolean(attempt && !attempt.finalized) || busy || !status?.cpu_preparation_supported || !status.preparation_configured || storageError;
-  const recorded = status?.profile_status === 'available' && ['cpu_render', 'cpu_audio', 'clip_preview'].every(item => status.available_operations.includes(item));
+  const recorded = status?.profile_status === 'available' && ['cpu_render', 'cpu_audio'].every(item => status.available_operations.includes(item));
   const profileLabel = !status ? error ? '暂时无法读取资源档' : '正在读取资源档' : recorded ? '基础媒体准备已记录'
     : status.profile_status === 'invalid' ? '资源档需要重新准备' : status.profile_status === 'available' ? '资源档已就绪，基础媒体仍需准备' : '基础媒体尚未准备';
   const closed = attempt?.finalized;

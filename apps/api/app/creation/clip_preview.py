@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from app.creation.editing.clips import ClipPreviewCommand as ClipPreviewCommand, ClipPreviewConflict, prepare_clip_edit, needs_full_visual_preview
 from app.canvas import preview_size
+from app.clip_preview_resource_contract import clip_preview_scope_digest
 from app.models import utc_now
 from app.montage import creation_task_montage_plan_from_payload
 from app.source_policy import knowledge_item_readable as content_readable
@@ -34,6 +35,12 @@ class CandidateClipPreviewCommand(CandidateClipPreviewTarget):
 
 class ClipPreviewUnavailable(ValueError):
     """A required measured execution profile is absent."""
+
+    def for_preparation(self, shape):
+        self.detail = {"code": "clip_preview_preparation_required", "message": str(self),
+            "submission_effect": "not_submitted", "prepare_endpoint": "/api/device/resource-preparations",
+            "kind": "clip_preview", "shape": shape}
+        return self
 
 
 
@@ -119,10 +126,18 @@ class ClipPreviewUseCase:
         return [clip.source_path, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns] == facts["source"]
 
     def seal(self, actor, command):
+        facts, resources = self.prepare_edit_pair(actor, command)
+        try:
+            return self._with_pair_budget(facts, resources)
+        except ClipPreviewUnavailable as exc:
+            raise exc.for_preparation({"task_id": command.task_id, "base_version_id": command.base_version_id,
+                "operation_type": command.operation_type, "clip_ids": command.clip_ids, "values": command.values})
+
+    def prepare_edit_pair(self, actor, command):
         task, version, plan, before, after = self.prepare(actor, command)
         if command.operation_type == "AdjustVisualEffects" and needs_full_visual_preview(before[0], after[0]):
             raise ValueError("结尾淡出需要完整镜头预览，不能封存为开头静音窗口")
-        facts, resources = self._seal_pair(actor, task, version, plan, before, after)
+        facts, resources = self._pair_inputs(actor, task, version, plan, before, after)
         if command.operation_type == "AdjustVisualEffects":
             clip = before[0]
             facts["visual_preview"] = {"representative_clip_id":clip.id,
@@ -144,6 +159,22 @@ class ClipPreviewUseCase:
         return task, candidate, version
 
     def seal_candidate(self, actor, task_id, command, *, connection=None):
+        facts, resources = self._candidate_inputs(actor, task_id, command, connection=connection)
+        if resources["kind"] == "task_clip_preview":
+            try:
+                return self._with_pair_budget(facts, resources)
+            except ClipPreviewUnavailable as exc:
+                raise exc.for_preparation({"task_id": task_id, "candidate_id": command.candidate_id,
+                    "version_id": command.version_id, "sequence": command.sequence, "clip_id": command.clip_id})
+        return facts, resources
+
+    def prepare_candidate_pair(self, actor, task_id, command, *, connection=None):
+        """Read the same silent pair as production before a short-preview profile exists."""
+        if command.with_audio or command.whole_candidate:
+            raise ClipPreviewConflict("设备准备需要一个镜头的静音双侧比较")
+        return self._candidate_inputs(actor, task_id, command, connection=connection)
+
+    def _candidate_inputs(self, actor, task_id, command, *, connection=None):
         with (closing(self.repository.connection_factory()) if connection is None else nullcontext(connection)) as conn:
             if connection is None:
                 conn.execute("BEGIN")
@@ -183,22 +214,19 @@ class ClipPreviewUseCase:
                 facts.update(base_version_id=version.id, candidate_id=candidate.id,
                     formal_base_version_id=baseline.id, source_facts=source_facts)
                 return facts, resources
-            facts, resources = self._seal_pair(actor, task, version, plan, [before], [clip], source=source)
+            facts, resources = self._pair_inputs(actor, task, version, plan, [before], [clip], source=source)
         facts.update(candidate_id=candidate.id, formal_base_version_id=baseline.id, source_facts=source_facts)
         return facts, resources
 
-    def _seal_pair(self, actor, task, version, plan, before, after, *, source=None):
+    def _pair_inputs(self, actor, task, version, plan, before, after, *, source=None):
         if any(VisualEffects.model_validate(clip.visual_effects).beauty_strength or
                VisualEffects.model_validate(clip.visual_effects).skin_exposure for clip in after):
             raise ValueError("本机人像效果尚无受许可执行路径，请先移除该效果")
         clip = before[0]
         if source is None:
             source, _asset = self.authorized_source(actor, task, clip)
-        budget = self.budget()
         if source is None:
             raise ValueError("当前镜头媒体不可用")
-        if budget is None:
-            raise ClipPreviewUnavailable("CPU 短镜头预览预算尚未标定，未接收媒体作业")
         source = Path(source).resolve()
         stat = source.stat()
         width, height = preview_size(plan.aspect_ratio)
@@ -210,9 +238,20 @@ class ClipPreviewUseCase:
             "selected_clips":[asdict(item) for item in before], "candidates":[asdict(item) for item in after]}
         resources = {"kind":"task_clip_preview", "execution_mode":"cpu_ffmpeg", "duration_seconds":duration,
             "width_px":width, "height_px":height, "input_bytes":stat.st_size, "clip_count":1, "overlay_count":0,
-            "max_output_bytes":budget.max_output_bytes, "threads":budget.max_threads, "timeout_seconds":budget.max_timeout_seconds,
             "clip_preview":True, "silent":True, "preview_window_limit_seconds":5., "output_count":2}
         return facts, resources
+
+    def _with_pair_budget(self, facts, resources):
+        budget = self.budget()
+        if budget is None:
+            raise ClipPreviewUnavailable("CPU 短镜头预览预算尚未标定，请先准备当前镜头。未接收媒体作业。")
+        scope_digest = getattr(budget, "preparation_scope_digest", None)
+        if scope_digest is not None:
+            if scope_digest != clip_preview_scope_digest(facts):
+                raise ClipPreviewUnavailable("设备资源档尚未准备此静音双侧预览。请为当前镜头准备后重新提交。")
+            resources = {**resources, "preparation_scope_digest": scope_digest}
+        return facts, {**resources, "max_output_bytes":budget.max_output_bytes, "threads":budget.max_threads,
+            "timeout_seconds":budget.max_timeout_seconds}
 
     def proposal(self, actor, command, *, records=(), job=None):
         task, base, plan, before, after = self.prepare(actor, command)

@@ -8,6 +8,7 @@ import logging
 import math
 import re
 import hashlib
+import shutil
 import stat
 import selectors
 import signal
@@ -22,6 +23,7 @@ from pathlib import Path
 
 import psutil
 
+from app.clip_preview_resource_contract import CLIP_PREVIEW_PREPARATION_UNIT
 from app.device_scheduler import DeviceScheduler, Grant, ProcessIdentity, RecoveryBlocked
 from app.host_resource_probes import (HostProcessProbe, HostResourceProbe, SceneRuntimeLimits, HostResourceDecision,
     HostResourceRefusal, PCM_ASSEMBLY_MODE, PCM_METADATA_MAX_BYTES, pcm_assembly_fields_valid)
@@ -519,8 +521,11 @@ def run_granted_command(
         timeout_seconds = min(timeout_seconds,pcm[1]['timeout_seconds'])
     # One frozen dependency view per command. The pipe/cancel watchdog checks
     # local versions and task expiry/revocation, never rebuilds the whole film.
+    clip_preparation = (isinstance(grant, Grant) and grant.owner_type == "device_preparation"
+                        and grant.unit_key == CLIP_PREVIEW_PREPARATION_UNIT)
     running_check = (scheduler.capture_running_check(grant)
-        if isinstance(scheduler, DeviceScheduler) and isinstance(grant, Grant) and grant.owner_type == "creation_job"
+        if isinstance(scheduler, DeviceScheduler) and isinstance(grant, Grant)
+        and (grant.owner_type == "creation_job" or clip_preparation)
         else lambda: scheduler.assert_grant(grant))
     if cancel_event is not None and cancel_event.is_set():
         raise GrantedCommandCancelled("Command cancelled before launch")
@@ -533,13 +538,14 @@ def run_granted_command(
     quality_unit = isinstance(grant, Grant) and grant.owner_type == "quality_check"
     native_unit = isinstance(grant,Grant) and grant.owner_type=='creation_job' and grant.unit_key.startswith('native_command:')
     cover_unit = isinstance(grant, Grant) and grant.owner_type == "creation_job" and grant.unit_key.startswith("cover:")
-    if (scene_unit or model_unit or quality_unit or cover_unit or native_unit) and not isinstance(resources, HostResourceProbe):
+    requires_scene_limits = scene_unit or model_unit or quality_unit or cover_unit or native_unit or clip_preparation
+    if requires_scene_limits and not isinstance(resources, HostResourceProbe):
         raise RecoveryBlocked("场景子进程缺少真实资源探针")
     if resource_purpose is not None and not isinstance(resources, HostResourceProbe):
         raise RecoveryBlocked("组合音频用途缺少真实资源探针")
     scene_limits = (resources.scene_runtime_limits(grant, purpose=resource_purpose) if resource_purpose is not None else
                     resources.scene_runtime_limits(grant)) if isinstance(resources, HostResourceProbe) else None
-    if (scene_unit or model_unit or quality_unit or cover_unit or native_unit) and scene_limits is None:
+    if requires_scene_limits and scene_limits is None:
         raise RecoveryBlocked("场景子进程缺少运行中资源预算")
     cpu_policy = scene_limits.cpu_policy if scene_limits is not None else None
     if cpu_policy is None:
@@ -551,6 +557,15 @@ def run_granted_command(
     else:
         raise RecoveryBlocked("受许可子进程CPU调度策略不可识别")
     worker_env = _worker_environment(env)
+    measured_executable = None
+    sample_count = 0
+    poll_interval = .05
+    if clip_preparation:
+        executable = shutil.which(argv[0], path=(worker_env or os.environ).get("PATH"))
+        if executable is None:
+            raise GrantedCommandResourceUnavailable("Cannot identify the short-preview measurement executable")
+        measured_executable = Path(executable).resolve()
+        poll_interval = .01
     read_fd, write_fd = os.pipe()
     process: subprocess.Popen[bytes] | None = None
     child: ProcessIdentity | None = None
@@ -583,6 +598,12 @@ def run_granted_command(
         child = probe.identity(process.pid)
         scheduler.register_child(grant, child)
         scheduler.assert_grant(grant)
+        next_permission_sample = time.monotonic()
+        if clip_preparation:
+            # A short probe can finish before the database and native host
+            # checks return. Revalidate while the registered launcher still waits.
+            running_check()
+            next_permission_sample = time.monotonic() + _PERMISSION_SAMPLE_SECONDS
         if cancel_event is not None and cancel_event.is_set():
             raise GrantedCommandCancelled("Command cancelled before exec ACK")
         os.write(write_fd, b"G")
@@ -591,11 +612,23 @@ def run_granted_command(
         write_fd = -1
 
         next_scene_sample = time.monotonic()
-        next_permission_sample = time.monotonic()
 
         def sample_scene_runtime():
-            nonlocal process_cpu_observation, last_cpu_record
-            current = _check_scene_runtime(process, child, scene_limits, process_resource_observation)
+            nonlocal process_cpu_observation, last_cpu_record, sample_count
+            observation = process_resource_observation
+            if measured_executable is not None:
+                try:
+                    actual = Path(psutil.Process(process.pid).exe()).resolve(strict=True)
+                except (psutil.Error, OSError):
+                    actual = None
+                if actual != measured_executable:
+                    # The pipe acknowledgement releases the Python launcher.
+                    # Its RSS and threads must not prove FFmpeg capacity.
+                    observation = None
+            current = _check_scene_runtime(process, child, scene_limits, observation)
+            if (measured_executable is not None and observation is not None
+                    and observation["last_attempt"]["sample_complete"]):
+                sample_count += 1
             if current is None:
                 return
             previous = last_cpu_record
@@ -618,7 +651,8 @@ def run_granted_command(
 
         def check_running_unit():
             nonlocal next_permission_sample
-            if isinstance(grant, Grant) and (grant.owner_type == "creation_job" or model_unit or quality_unit) and time.monotonic() >= next_permission_sample:
+            if (isinstance(grant, Grant) and (grant.owner_type == "creation_job" or model_unit or quality_unit or clip_preparation)
+                    and time.monotonic() >= next_permission_sample):
                 running_check()
                 next_permission_sample = time.monotonic() + _PERMISSION_SAMPLE_SECONDS
             if pcm is not None:
@@ -651,13 +685,12 @@ def run_granted_command(
                         file_sample={"actual_bytes": output_size, "maximum_bytes": max_output_file_bytes,
                                      "output_count": output_count})
 
-        # Capture the process group immediately after the exec acknowledgement.
-        # Short media probes can finish before the periodic sampler's first tick.
-        # An immediate sample preserves the same measured resource contract for
-        # those commands without weakening the complete-sample requirement.
+        # Watch the permit holder immediately, and sample the short preview
+        # executable at a tighter cadence once the launcher has exec'd it.
         if scene_limits is not None:
+            scene_interval = min(scene_limits.sample_seconds, poll_interval) if clip_preparation else scene_limits.sample_seconds
             sample_scene_runtime()
-            next_scene_sample = time.monotonic() + scene_limits.sample_seconds
+            next_scene_sample = time.monotonic() + scene_interval
 
         with selectors.DefaultSelector() as selector:
             assert process.stdout is not None and process.stderr is not None
@@ -669,10 +702,10 @@ def run_granted_command(
                     raise GrantedCommandCancelled("Command cancelled")
                 if scene_limits is not None and time.monotonic() >= next_scene_sample:
                     sample_scene_runtime()
-                    next_scene_sample = time.monotonic() + scene_limits.sample_seconds
+                    next_scene_sample = time.monotonic() + scene_interval
                 if time.monotonic() >= deadline:
                     raise GrantedCommandTimeout("Command exceeded its unit deadline")
-                for key, _ in selector.select(timeout=min(0.05, max(0, deadline - time.monotonic()))):
+                for key, _ in selector.select(timeout=min(poll_interval, max(0, deadline - time.monotonic()))):
                     name = key.data
                     chunk = os.read(key.fileobj.fileno(), min(65536, limits[name] + 1 - len(outputs[name])))
                     if not chunk:
@@ -689,13 +722,13 @@ def run_granted_command(
                 raise GrantedCommandCancelled("Command cancelled")
             if scene_limits is not None and time.monotonic() >= next_scene_sample:
                 sample_scene_runtime()
-                next_scene_sample = time.monotonic() + scene_limits.sample_seconds
+                next_scene_sample = time.monotonic() + scene_interval
             if process.poll() is not None:
                 break
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise GrantedCommandTimeout("Command exceeded its unit deadline")
-            pause = min(0.05, remaining)
+            pause = min(poll_interval, remaining)
             if cancel_event is None:
                 time.sleep(pause)
             else:
@@ -714,8 +747,19 @@ def run_granted_command(
             "process_cpu_observation": process_cpu_observation,
             "process_resource_observation": process_resource_observation,
         })
-        return GrantedCommandResult(process.returncode, bytes(outputs["stdout"]), bytes(outputs["stderr"]),
-            _observed_command_resources(process_resource_observation))
+        observed = _observed_command_resources(process_resource_observation)
+        # A single verified FFprobe sample can describe a read-only probe.
+        # An encode needs repeat samples after exec to see its worker group.
+        if clip_preparation:
+            tool = Path(argv[0]).name
+            required_samples = 2 if tool == "ffmpeg" else 1
+            if sample_count < required_samples or not (observed.rss_sample_complete and observed.threads_sample_complete):
+                logger.warning(
+                    "Short preview measurement incomplete: request=%s generation=%s tool=%s complete_samples=%s required=%s",
+                    grant.request_id, grant.generation, tool, sample_count, required_samples,
+                )
+                observed = ObservedCommandResources(observed.peak_rss_bytes, observed.peak_threads, False, False)
+        return GrantedCommandResult(process.returncode, bytes(outputs["stdout"]), bytes(outputs["stderr"]), observed)
     except BaseException as exc:
         before_termination_returncode = process.poll() if process is not None else None
         group_released = True if process is None else None

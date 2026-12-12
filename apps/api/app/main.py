@@ -6073,6 +6073,10 @@ def _device_preparation_service(kind="cpu"):
     if kind == "scene_window":
         from app.scene_window_preparation import SceneWindowPreparation
         return SceneWindowPreparation(repository=production_repo, **arguments)
+    if kind == "clip_preview":
+        from app.clip_preview_preparation import ClipPreviewPreparation
+        return ClipPreviewPreparation(clip_preview=_clip_preview_use_case(),
+            task_authorizations=_task_authorizations_for_goal(), **arguments)
     if kind == "media_script":
         from app.media_script_preparation import MediaScriptPreparation
         return MediaScriptPreparation(**arguments)
@@ -6099,6 +6103,10 @@ def _device_preparation_application(*, kind="cpu", request_id=None, actor=None):
     if kind == "scene_window":
         from app.scene_window_preparation import SceneWindowPreparationShape
         shape_factories[kind] = SceneWindowPreparationShape
+    if kind == "clip_preview":
+        from app.clip_preview_preparation import ClipPreviewPreparationShape, ExactClipPreviewPreparationShape
+        shape_factories[kind] = lambda **shape: (ExactClipPreviewPreparationShape(**shape)
+            if "operation_type" in shape else ClipPreviewPreparationShape(**shape))
     if kind == "media_script":
         from app.media_script_preparation import MediaScriptPreparationShape
         shape_factories[kind] = MediaScriptPreparationShape

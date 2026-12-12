@@ -2,11 +2,64 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, expect, it, vi } from "vitest";
 
 import * as api from "@/lib/api/timeline-candidates";
+import * as preparation from "@/lib/api/device-preparation";
+import { CreationPlanApiError } from "@/lib/api/creation-transport";
+import { ClipPreviewPreparationPanel } from "../ClipPreviewPreparationPanel";
 import { TimelineCandidateComparison } from "../creation-task/TimelineCandidateComparison";
 
 afterEach(() => {
   vi.restoreAllMocks();
   localStorage.clear();
+});
+
+it("recovers the exact silent comparison preparation in settings and enables it without submitting a preview", async () => {
+  const base = { id: "formal", sequence: 2 };
+  const candidate: api.TimelineCandidateDetail = {
+    id: "candidate", workspace_id: "local", task_id: "work", base_version_id: base.id, head_version_id: "candidate3",
+    version: { id: "candidate3", parent_version_id: base.id, sequence: 3,
+      clips: [{ id: "clip", fit_mode: "fill", crop_x: .35, crop_y: .5 }] },
+  };
+  vi.spyOn(api, "listTimelineCandidates").mockResolvedValue([candidate]);
+  vi.spyOn(api, "readTimelineCandidate").mockResolvedValue(candidate);
+  vi.spyOn(api, "readLatestTimelineCandidatePreview").mockResolvedValue(null);
+  const shape = { task_id: "work", candidate_id: candidate.id, version_id: candidate.version.id, sequence: 3, clip_id: "clip" };
+  const rejected = new CreationPlanApiError(503, "clip_preview_preparation_required", "准备当前镜头", null,
+    null, null, "not_submitted", { shape, message: "准备当前镜头" });
+  const preview = vi.spyOn(api, "submitTimelineCandidatePreview").mockRejectedValue(rejected);
+  const scope = "a".repeat(64);
+  vi.spyOn(preparation, "getDeviceResourceStatus").mockResolvedValue({
+    profile_status: "available", available_operations: ["cpu_render", "cpu_audio"], platform: "darwin",
+    preparation_configured: true, cpu_preparation_supported: true, actor_scope: scope, revision: 1,
+    media_execution_ready: true, status_endpoint: "/preparations", prepare_endpoint: "/preparations",
+    message: "基础档已准备", repair_action: null,
+  });
+  const queued = { id: "original-work", plan_id: "original-plan", state: "waiting", wait_reason: null };
+  const submit = vi.spyOn(preparation, "prepareClipPreviewResources").mockResolvedValue(queued);
+  const read = vi.spyOn(preparation, "getDevicePreparation").mockResolvedValue({ ...queued, state: "done" });
+  const finalize = vi.spyOn(preparation, "finalizeDevicePreparation").mockResolvedValue({
+    ...queued, state: "done", profile_published: true, normal_work_started: false,
+  });
+  const original = render(<TimelineCandidateComparison taskId="work" base={base} clipId="clip"
+    clipNumber={1} currentFormalId={base.id} onAdopted={vi.fn()} />);
+  const side = within(await screen.findByRole("region", { name: "候选 A" }));
+  const previewButton = await side.findByRole("button", { name: "生成静音预览" });
+  await waitFor(() => expect(previewButton).toBeEnabled());
+  fireEvent.click(previewButton);
+  const start = await side.findByRole("button", { name: "开始准备静音预览" });
+  await waitFor(() => expect(start).toBeEnabled());
+  fireEvent.click(start);
+  await side.findByText("已排队，等待设备。");
+  expect(submit).toHaveBeenCalledExactlyOnceWith({ kind: "clip_preview", request_id: expect.any(String), shape }, scope);
+
+  original.unmount();
+  render(<ClipPreviewPreparationPanel />);
+  const enable = await screen.findByRole("button", { name: "核验并启用短预览档" });
+  expect(read).toHaveBeenCalledWith(queued.id, scope);
+  fireEvent.click(enable);
+  expect(await screen.findByText(/原准备已核验启用/)).toBeVisible();
+  expect(finalize).toHaveBeenCalledExactlyOnceWith(queued.id, scope);
+  expect(preview).toHaveBeenCalledTimes(1);
+  expect(submit).toHaveBeenCalledTimes(1);
 });
 
 it("restores the same A and B after reopening even when the candidate list order changes", async () => {

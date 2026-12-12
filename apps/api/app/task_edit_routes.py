@@ -114,7 +114,7 @@ def build_task_edit_router(*, edit_controls_for, audio_command_preview_for, audi
         except (edit_preview_rejected_for(), picture_preview_rejected_for(), audio_edit_rejected_for(), command_parse_rejected_for()) as exc:
             raise http_exception_for()(status_code=exc.status_code, detail=exc.detail) from exc
         except (clip_preview_unavailable_for(), host_budget_uncalibrated_for()) as exc:
-            raise http_exception_for()(status_code=503, detail=str(exc)) from exc
+            raise http_exception_for()(status_code=503, detail=getattr(exc, "detail", str(exc))) from exc
         except (EditConflict, clip_preview_conflict_for(), timeline_version_conflict_for()) as exc:
             raise http_exception_for()(status_code=409, detail=str(exc)) from exc
 

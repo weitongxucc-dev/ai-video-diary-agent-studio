@@ -123,6 +123,17 @@ class CpuRenderBudget:
             raise ValueError("未知的串行画面中间格式")
 
 
+@dataclass(frozen=True)
+class ClipPreviewBudget(CpuRenderBudget):
+    preparation_scope_digest: str | None = None
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        digest = self.preparation_scope_digest
+        if digest is not None and (len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest)):
+            raise ValueError("Short preview needs a valid measured scope")
+
+
 SCENE_PREPARATION_UNIT = "scene-window-prepare:v1"
 
 
@@ -1506,6 +1517,10 @@ class HostResourceProbe:
                     or resources["duration_seconds"] > 5 or resources["clip_count"] != 1 or resources["overlay_count"] != 0
                     or "audio_mix" in resources):
                 return decision(False, "clip_preview_scope_invalid")
+            if (kind == "task_clip_preview" and isinstance(render, ClipPreviewBudget)
+                    and render.preparation_scope_digest is not None
+                    and resources.get("preparation_scope_digest") != render.preparation_scope_digest):
+                return decision(False, "clip_preview_preparation_scope_changed")
             checks["render_budget"] = {"limits": asdict(render)}
             if (type(resources.get('template_count', 0)) is not int
                     or not 0 <= resources.get('template_count', 0) <= render.max_template_count):
@@ -2161,6 +2176,10 @@ class HostResourceProbe:
                       else self.budget.clip_preview if resources["kind"] == "task_clip_preview" else self.budget.cpu_render)
             if render is None or resources.get("execution_mode") != "cpu_ffmpeg":
                 raise RecoveryBlocked("CPU 成片进程预算尚未标定或执行模式无效")
+            if (resources["kind"] == "task_clip_preview" and isinstance(render, ClipPreviewBudget)
+                    and render.preparation_scope_digest is not None
+                    and resources.get("preparation_scope_digest") != render.preparation_scope_digest):
+                raise RecoveryBlocked("短预览的进程许可不匹配已测范围")
             return SceneRuntimeLimits(render.additional_memory_bytes, render.max_process_threads,
                 self.budget.min_available_memory_bytes, self.budget.max_swap_used_bytes, self.budget.sample_seconds, self.memory_monitor,
                 collect_cpu=cpu_policy is not None, cpu_policy=cpu_policy)

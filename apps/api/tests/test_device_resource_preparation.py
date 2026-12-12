@@ -293,7 +293,8 @@ def test_presenter_preparation_requires_its_own_full_shape_receipt_and_keeps_nor
     assert result.budget.presenter_cpu_render.serial_picture_format == (None if legacy else Y4M_SERIAL_PICTURE_FORMAT)
     for key in ('cpu_render', 'cpu_audio', 'clip_preview'):
         for section in ('budget', 'backends', 'evidence'):
-            assert updated[section][key] == original[section][key]
+            assert updated[section].get(key) == original[section].get(key)
+    assert 'clip_preview' not in original['backends'] and original['budget'].get('clip_preview') is None
 
 
 def test_writer_rejects_stale_revision_and_failure_preserves_existing_profile(tmp_path, monkeypatch):

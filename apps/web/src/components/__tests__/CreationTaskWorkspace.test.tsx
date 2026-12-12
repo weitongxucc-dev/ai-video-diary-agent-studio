@@ -748,7 +748,7 @@ function subtitleCoverWorkspace() {
   return result;
 }
 
-function exactPreview(task: CreationTask, operationType: "EditAudioTimeline" | "EditCompoundTimeline" | "EditGraphicOverlay" | "SetClipTransition" | "ChangeCanvas" | "SplitSubtitleCue" | "MergeSubtitleCue" | "DeleteSubtitleCue" | "ReplaceSubtitleText" | "UpdateSubtitleCue" | "ConfigureSubtitleTrack" | "GenerateCoverFromFrame" | "ReplaceClip" | "InsertClip" | "ChangeCrop" | "TrimClip" | "ReorderClip" | "SetClipLock" | "ConfirmClip") {
+function exactPreview(task: CreationTask, operationType: "AdjustVisualEffects" | "EditAudioTimeline" | "EditCompoundTimeline" | "EditGraphicOverlay" | "SetClipTransition" | "ChangeCanvas" | "SplitSubtitleCue" | "MergeSubtitleCue" | "DeleteSubtitleCue" | "ReplaceSubtitleText" | "UpdateSubtitleCue" | "ConfigureSubtitleTrack" | "GenerateCoverFromFrame" | "ReplaceClip" | "InsertClip" | "ChangeCrop" | "TrimClip" | "ReorderClip" | "SetClipLock" | "ConfirmClip") {
   return {
     intent: {
       id: "intent-exact", workspace_id: "local", task_id: task.id, raw_command: "精确控件修改",
@@ -4662,6 +4662,54 @@ describe("CreationTaskWorkspace", () => {
     ));
     fireEvent.click(screen.getByRole("button", { name: "撤销" }));
     await waitFor(() => expect(screen.getByLabelText("镜头 1 裁剪起点")).toHaveValue(2));
+  });
+
+  it("opens both previews for the inspector’s changed second shot without saving the draft", async () => {
+    const task = {
+      ...baseTask, stage: "montage" as const, current_timeline_version_id: "tone-version-2", timeline_sequence: 2,
+    };
+    const clips = [1, 2].map((index) => ({
+      id: `clip-${index}`, cue_id: `cue-${index}`, asset_id: "asset-1", segment_id: `segment-${index}`,
+      source_reference: "workspace://clip.mp4", source_start_seconds: 0, source_end_seconds: 3,
+      timeline_start_seconds: (index - 1) * 3, timeline_end_seconds: index * 3,
+      match_score: .9, match_reasons: [], needs_confirmation: false, role: "b_roll" as const, locked: false,
+      manually_selected: false,
+    }));
+    const initial = workspace(task, {
+      id: "montage-1", task_id: task.id, script_id: "script-1", script_title: "故事板", status: "ready",
+      cues: [], clips, duration_seconds: 6, low_confidence_clip_count: 0, narration_reference: "narration://audio",
+      output_url: null, subtitle_url: null, message: "已选素材", created_at: task.created_at, updated_at: task.updated_at,
+    });
+    const receipt = exactPreview(task, "AdjustVisualEffects");
+    const before = "/api/creation-tasks/task-1/visual/artifacts/tone-before";
+    const after = "/api/creation-tasks/task-1/visual/artifacts/tone-after";
+    mocks.getWorkspace.mockResolvedValue(initial);
+    mocks.exactPreview.mockResolvedValue({
+      ...receipt, proposal: { ...receipt.proposal, target_refs: ["clip:clip-2"], preview: {
+        before: { ...receipt.proposal.preview.before, video_url: before },
+        after: { ...receipt.proposal.preview.after, video_url: after },
+      } },
+    });
+
+    renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+    fireEvent.click(openStoryboardClip(2));
+    fireEvent.click(screen.getByText("画面与人像"));
+    const saturation = screen.getByLabelText("饱和度");
+    fireEvent.change(saturation, { target: { value: "1.2" } });
+    fireEvent.blur(saturation);
+    expect(mocks.exactPreview).not.toHaveBeenCalled();
+    expect(mocks.confirmEdit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "预览当前镜头" }));
+
+    expect(await screen.findByLabelText("修改前画面")).toHaveAttribute("src", before);
+    expect(screen.getByLabelText("修改后画面")).toHaveAttribute("src", after);
+    expect(mocks.exactPreview).toHaveBeenCalledExactlyOnceWith(task.id, expect.objectContaining({
+      operation_type: "AdjustVisualEffects", clip_ids: ["clip-2"], effects: expect.objectContaining({ saturation: 1.2 }),
+      request_id: expect.any(String), expected_timeline_version_id: "tone-version-2", expected_timeline_sequence: 2,
+    }), { draftOnly: false });
+    expect(mocks.confirmEdit).not.toHaveBeenCalled();
+    expect(mocks.exactEdit).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "应用到草稿" })).toBeEnabled();
   });
 
   it("offers an explicit version snapshot for a legacy storyboard without replacing its clips", async () => {

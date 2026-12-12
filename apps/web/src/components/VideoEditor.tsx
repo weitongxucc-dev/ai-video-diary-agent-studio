@@ -707,7 +707,7 @@ function InsertCandidateEditor({ draft, update, candidates, clip, duration, busy
   </section>;
 }
 
-export function VideoClipInspector({ activeRangeDraft, onRangeDraft, canStartInsert, activeSplitDraft, splitDraftReady = true, onSplitDraftChange, clip, index, count, taskId, versionId, subtitleTracks, personRender, personRenderCapability, portraitAvailable, graphicOverlays, durationSeconds, allClipIds, hasOutput, busy, initialDraft, onDraftStateChange, onPreview, onDraftChange, onReplace, candidates, replacing, onAddSegment, inserting, onPerson, onAddOriginal, onVisualPreview, getPlayhead, onSelectOverlay, onTemplatePreview, onCutSource }: {
+export function VideoClipInspector({ activeRangeDraft, onRangeDraft, canStartInsert, activeSplitDraft, splitDraftReady = true, onSplitDraftChange, clip, index, count, taskId, versionId, subtitleTracks, personRender, personRenderCapability, portraitAvailable, graphicOverlays, durationSeconds, allClipIds, hasOutput, busy, initialDraft, onDraftStateChange, onPreview, onDraftChange, onReplace, candidates, replacing, onAddSegment, inserting, onPerson, onAddOriginal, onVisualSave, onVisualPreview, getPlayhead, onSelectOverlay, onTemplatePreview, onCutSource }: {
   activeRangeDraft?: InsertDraft;
   onRangeDraft?: (input: InsertDraft, candidateName: string) => void;
   canStartInsert?: () => boolean;
@@ -722,7 +722,8 @@ export function VideoClipInspector({ activeRangeDraft, onRangeDraft, canStartIns
   onCutSource?: () => void;
   onSelectOverlay?: (id:string|null)=>void;
   onPreview: (input: CreationTaskExactEditInput) => void; onTemplatePreview?: (input: CreationTaskExactEditInput) => void; onDraftChange: (changed: boolean) => void; onReplace: () => void;
-  candidates: MontageClipCandidate[]; replacing: boolean; onAddSegment?: (atPlayhead?: boolean) => void; inserting?: boolean; onPerson: (command: string) => void; onAddOriginal?: () => void; onVisualPreview?: (input: import("@/lib/types").VisualEditInput) => void;
+  candidates: MontageClipCandidate[]; replacing: boolean; onAddSegment?: (atPlayhead?: boolean) => void; inserting?: boolean; onPerson: (command: string) => void; onAddOriginal?: () => void;
+  onVisualSave?: (input: import("@/lib/types").VisualEditInput) => void; onVisualPreview?: (input: CreationTaskExactEditInput) => void;
 }) {
   const [tab, setTab] = useState("properties");
   const [start, setStart] = useWorkspaceViewState(`clip:${clip.id}:${versionId}`+".start", initialDraft?.start ?? clip.source_start_seconds);
@@ -824,7 +825,9 @@ export function VideoClipInspector({ activeRangeDraft, onRangeDraft, canStartIns
         <p>0 为硬切；从切点开始混合两段画面，需要前镜头的结尾素材余量。声音与字幕不移动。</p>
       </details>:null}
       <GraphicOverlayEditor onMediaPreview={onTemplatePreview} versionId={versionId} onSelect={onSelectOverlay} taskId={taskId} items={graphicOverlays ?? []} duration={durationSeconds} busy={busy} onPreview={onPreview} onDraftChange={()=>onDraftChange(true)}/>
-      {onVisualPreview ? <VisualEffectsInspector portraitAvailable={portraitAvailable} clip={clip} allClipIds={allClipIds} versionId={versionId} busy={busy} onPreview={onVisualPreview} onDraftChange={()=>onDraftChange(true)} />:null}
+      {onVisualSave ? <VisualEffectsInspector portraitAvailable={portraitAvailable} clip={clip} allClipIds={allClipIds}
+        versionId={versionId} busy={busy} onSave={onVisualSave} onDraftChange={() => onDraftChange(true)}
+        onPreview={onVisualPreview ? ({clip_ids, effects}) => onVisualPreview({operation_type:"AdjustVisualEffects",clip_ids,effects}) : undefined} /> : null}
       {onAddOriginal && !clip.person_render_id ? <button className={ui.button} type="button" disabled={busy || clip.locked || audioTimingDirty} title={audioTimingDirty ? "请先确认裁切或变速修改" : undefined} onClick={onAddOriginal}>试听原声</button> : null}
       <section className={ui.propertySection}><h3>这段声音</h3>{captions.length ? <p>{captions.map(cue => cue.text).join(" ")}</p> : null}<ClipTimelineAudioPreview key={`${versionId}:${clip.id}`} taskId={taskId} versionId={versionId} start={clip.timeline_start_seconds} end={clip.timeline_end_seconds} busy={busy} /></section>
       <details className={ui.propertySection}><summary>人物口型</summary>{personRender ? <dl className={ui.properties}><div><dt>人物版本</dt><dd>{personRender.person_profile_id} · {personRender.person_version}</dd></div><div><dt>声音版本</dt><dd>{personRender.voice_profile_id} · {personRender.voice_version}</dd></div><div><dt>当前模型</dt><dd>{personRender.model_id}</dd></div></dl> : null}{!personRenderCapability.available ? <p aria-label="人物口型不可用原因">{personRenderCapability.message} {personRenderCapability.repair_action}</p> : null}<button className={ui.button} disabled={busy || clip.locked || !personRenderCapability.available} onClick={() => onPerson(clip.person_render_id ? "这里只重做口型，其他都不要动" : "这一段换成当前人物出镜")} type="button">{clip.person_render_id ? "重新对口型" : "换成当前人物出镜"}</button></details>

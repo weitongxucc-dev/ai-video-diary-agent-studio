@@ -770,6 +770,10 @@ class TaskBusiness:
                         shape['task_id']=task.id
                     if payload.kind=='montage' and shape['task_id'] != task.id:
                         raise TaskBusinessRejected('故事板准备不能切换当前任务', kind='conflict')
+                    if payload.kind=='clip_preview' and shape['task_id'] != task.id:
+                        raise TaskOperationRejected(kind='conflict', detail={
+                            'error': 'clip_preview_preparation_task_changed', 'submission_effect': 'not_submitted',
+                            'reason': '静音双侧预览准备必须属于当前作品。'})
                 if self.device_preparation is None:
                     raise TaskBusinessRejected('设备准备业务用例尚未装配',kind='unavailable')
                 if operation=='prepare_device_resources':

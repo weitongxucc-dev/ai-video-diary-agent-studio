@@ -94,7 +94,7 @@ def _candidate_errors():
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from exc
     except ClipPreviewUnavailable as exc:
-        raise HTTPException(503, str(exc)) from exc
+        raise HTTPException(503, getattr(exc, "detail", str(exc))) from exc
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
 

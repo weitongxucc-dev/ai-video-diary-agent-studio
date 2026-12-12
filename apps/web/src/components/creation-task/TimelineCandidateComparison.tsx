@@ -2,6 +2,8 @@
 
 import { useContext, useEffect, useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from "react";
 import { taskMediaResourceCheckLabel } from "@/lib/api/task-media";
+import { CreationPlanApiError } from "@/lib/api/creation-transport";
+import type { ClipPreviewPreparationShape } from "@/lib/api/device-preparation";
 import type { ResourceAdmissionReceipt } from "@/lib/types/task-edits";
 import {
   cancelTimelineCandidatePreview, confirmTimelineCandidateAdoption, forkTimelineCandidate, listTimelineCandidates,
@@ -12,6 +14,7 @@ import {
   type TimelineCandidateCropChange, type TimelineCandidateDetail, type TimelineCandidatePreview, type TimelineCandidateSummary,
 } from "@/lib/api/timeline-candidates";
 import { Button } from "../ui/button";
+import { ClipPreviewPreparationPanel } from "../ClipPreviewPreparationPanel";
 import { MediaVisibilityContext } from "../ui/media-visibility";
 import { WorkspaceVideo } from "../workbench/WorkspaceMedia";
 import styles from "./TimelineCandidateComparison.module.css";
@@ -137,6 +140,7 @@ function CandidateEdit({ side, taskId, candidateId, initialClipId, openJobId, on
   const previewClipId = wholeCandidate ? null : clipId;
   const [detail, setDetail] = useState<TimelineCandidateDetail | null>(null);
   const [preview, setPreview] = useState<TimelineCandidatePreview | null>(null);
+  const [preparation, setPreparation] = useState<ClipPreviewPreparationShape | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const [readingPreview, setReadingPreview] = useState(true);
@@ -232,9 +236,17 @@ function CandidateEdit({ side, taskId, candidateId, initialClipId, openJobId, on
       const result = await submitTimelineCandidatePreview(target, detail, previewClipId, id, withAudio);
       onVideo((active) => active === preview?.job_id ? null : active);
       setPreview(result);
+      setPreparation(null);
       previewRequests.current.delete(key);
     } catch (cause) {
-      setError(message(cause));
+      const shape = cause instanceof CreationPlanApiError ? cause.clipPreviewPreparation?.shape : null;
+      if (!withAudio && shape && "candidate_id" in shape && shape.task_id === taskId && shape.candidate_id === candidateId
+          && shape.version_id === detail.head_version_id && shape.clip_id === previewClipId
+          && shape.sequence === detail.version.sequence) {
+        setPreparation(shape);
+      } else {
+        setError(message(cause));
+      }
     } finally {
       setAction(null);
     }
@@ -373,6 +385,9 @@ function CandidateEdit({ side, taskId, candidateId, initialClipId, openJobId, on
         </select>
       </label> : null}
       {wholeCandidate ? <p className={styles.meta}>从头播放全部 {detail.version.clips.length} 个镜头和音轨。支持 5 秒以内的素材切镜。</p> : null}
+      {!wholeCandidate && !dirty && preparation && "candidate_id" in preparation
+        && preparation.candidate_id === candidateId && preparation.version_id === detail.head_version_id && preparation.clip_id === clipId
+        ? <ClipPreviewPreparationPanel key={JSON.stringify(preparation)} shape={preparation} /> : null}
       <div className={styles.actions}>
         {(preview?.status !== "succeeded" || preview.silent) && !pending(preview)
           ? <Button type="button" disabled={action !== null || adopting || dirty || readingPreview} onClick={() => void startPreview(true)}>

@@ -83,7 +83,7 @@ class ClipPreviewSubmissionHttpAdapter:
             receipt["result"] = None
             return JSONResponse(status_code=202, content=receipt)
         except (ClipPreviewUnavailable, HostBudgetUncalibrated) as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
+            raise HTTPException(status_code=503, detail=getattr(exc, "detail", str(exc))) from exc
         except (ClipPreviewConflict, TimelineVersionConflict) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except PermissionError as exc:

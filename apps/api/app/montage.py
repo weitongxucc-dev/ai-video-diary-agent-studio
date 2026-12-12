@@ -2320,12 +2320,15 @@ def _probe_serial_picture_input(path: Path, context, *, expected_size, expected_
         raise ValueError("成片内部中间片不符合许可输出上限")
 
 
-def probe_preview_video(path: Path, context, *, expected_size, expected_duration_seconds, silent=False):
+def probe_preview_video(path: Path, context, *, expected_size, expected_duration_seconds, silent=False,
+                        record_resources=None):
     """Check a granted preview as video; silent clips require no audio stream."""
     context.check()
     command = ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height,duration:format=duration", "-of", "json", str(path)]
     completed = _run_granted_media_command(context.scheduler, context.grant, command, timeout_seconds=30,
         cancel_event=context.cancel_event, deadline_monotonic=context.deadline_monotonic)
+    if record_resources is not None:
+        record_resources(completed.observed_resources)
     data = json.loads(completed.stdout)
     video = next((item for item in data.get("streams", []) if item.get("codec_type") == "video"), None)
     audio = next((item for item in data.get("streams", []) if item.get("codec_type") == "audio"), None)
@@ -2342,7 +2345,8 @@ def probe_preview_video(path: Path, context, *, expected_size, expected_duration
             "width_px": video["width"], "height_px": video["height"], "silent": silent}
 
 
-def render_granted_clip_preview(clip, source: Path, output: Path, context, *, aspect_ratio, max_seconds=5):
+def render_granted_clip_preview(clip, source: Path, output: Path, context, *, aspect_ratio, max_seconds=5,
+                                record_resources=None):
     from app.canvas import preview_size
     from app.visual_effects import clip_video_filters, clip_playback_rate, VisualEffects
     context.check()
@@ -2361,7 +2365,10 @@ def render_granted_clip_preview(clip, source: Path, output: Path, context, *, as
         "-vf", clip_video_filters(clip, width=width, height=height, max_seconds=max_seconds),
         "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
         "-threads:v", str(context.threads), "-fs", str(context.max_output_bytes), "-movflags", "+faststart", str(output)]
-    _run_granted_media_command(context.scheduler, context.grant, command, timeout_seconds=None,
-        cancel_event=context.cancel_event, deadline_monotonic=context.deadline_monotonic)
-    probe_preview_video(output, context, expected_size=(width,height), expected_duration_seconds=expected, silent=True)
-    return output
+    completed = _run_granted_media_command(context.scheduler, context.grant, command, timeout_seconds=None,
+        cancel_event=context.cancel_event, deadline_monotonic=context.deadline_monotonic,
+        output_paths=(output,), max_output_file_bytes=context.max_output_bytes)
+    if record_resources is not None:
+        record_resources(completed.observed_resources)
+    return probe_preview_video(output, context, expected_size=(width,height), expected_duration_seconds=expected, silent=True,
+        record_resources=record_resources)

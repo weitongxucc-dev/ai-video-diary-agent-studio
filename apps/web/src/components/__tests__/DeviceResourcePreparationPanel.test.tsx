@@ -29,6 +29,12 @@ beforeEach(() => {
   api.read.mockResolvedValue(queued);
 });
 
+it('recognizes CPU picture and audio preparation without requiring an unrelated short preview profile', async () => {
+  api.status.mockResolvedValue({ ...status, profile_status: 'available', available_operations: ['cpu_render', 'cpu_audio'] });
+  render(<DeviceResourcePreparationPanel />);
+  expect(await screen.findByText('基础媒体准备已记录')).toBeVisible();
+});
+
 it('shows the actual unsupported platform and never submits preparation', async () => {
   api.status.mockResolvedValue({ ...status, platform: 'win32', cpu_preparation_supported: false });
   render(<DeviceResourcePreparationPanel/>);

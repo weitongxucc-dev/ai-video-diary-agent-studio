@@ -22,6 +22,7 @@ import time
 import psutil
 
 from app.audio_timeline import PCM_CONTAINER_ALLOWANCE_BYTES, audio_mix_output_bounds
+from app.clip_preview_resource_contract import CLIP_PREVIEW_PREPARATION_UNIT
 from app.cpu_preparation_video import (LEGACY_PRESENTER_DELIVERY_CONTRACT, PRESENTER_DELIVERY_CONTRACT, PRESENTER_SOURCE_FRAME_RATE, measure_presenter_delivery,
     preparation_video_command, preparation_delivery_command)
 from app.artwork_resource_preparation import (extend_render_budget, measure_template_inputs,
@@ -229,7 +230,7 @@ def request_kind(*, database_path, request_id, actor, queue_cancel=False):
         raise PermissionError('Preparation request belongs to another owner, workspace or member')
     kinds = {'cpu-prepare:v1': 'cpu', 'narration-prepare:v1': 'narration', 'montage-prepare:v1': 'montage',
              'presenter-prepare:v1': 'presenter', SCENE_PREPARATION_UNIT: 'scene_window',
-             MEDIA_SCRIPT_PREPARATION_UNIT: 'media_script'}
+             MEDIA_SCRIPT_PREPARATION_UNIT: 'media_script', CLIP_PREVIEW_PREPARATION_UNIT: 'clip_preview'}
     if row[3] not in kinds:
         raise ValueError('Unknown device preparation execution unit')
     return kinds[row[3]]
@@ -366,7 +367,7 @@ class DeviceResourcePreparation:
             reserve_bytes=budget.min_free_disk_bytes, verify_writable=True)
         if not all(item['passed'] for item in disks.values()):
             raise DeviceProfileUnavailable('实际输出卷或临时卷空间不足；请释放对应卷空间或更改该目录后重新准备。')
-        operations = ('presenter_cpu_render',) if presenter else ('cpu_render', 'cpu_audio', 'clip_preview')
+        operations = ('presenter_cpu_render',) if presenter else ('cpu_render', 'cpu_audio')
         identities = {name: backend_identity(name, render, settings=self.settings) for name in operations}
         if shape.native_command:
             from app.native_preparation_probe import require_native_dependencies
@@ -871,7 +872,9 @@ class DeviceResourcePreparation:
             owned = {operation}
         else:
             budget = self._base_cpu_budget(plan, receipt, shape, policy, original, rss, threads)
-            owned = {'cpu_render', 'cpu_audio', 'clip_preview'}
+            owned = {'cpu_render', 'cpu_audio'}
+            # Old in-flight CPU plans may name this backend without measuring it.
+            identities = {name: identity for name, identity in identities.items() if name != 'clip_preview'}
             if shape.native_command:
                 owned.add('native_command')
         return self._publish_profile(plan, receipt, identities, budget, owned)
@@ -965,7 +968,6 @@ class DeviceResourcePreparation:
             delivery_duration, shape.sample_rate, shape.channels, audio_temporary_bytes, 1, timeout, rss, threads,
             policy.sample_seconds, rss, math.ceil(audio_temporary_bytes * policy.measured_margin))
         budget = replace(original, cpu_render=render, cpu_audio=audio,
-            clip_preview=replace(render, max_pixel_seconds=render.max_pixel_seconds * 2),
             max_unit_input_bytes=max(original.max_unit_input_bytes, render.max_input_bytes))
         return extend_native_budget(shape, budget, receipt, plan, delivery_duration, original, policy)
 

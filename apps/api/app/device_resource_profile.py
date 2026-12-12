@@ -14,9 +14,10 @@ import re
 from collections.abc import Callable, Mapping
 from typing import get_args, get_type_hints
 
+from app.clip_preview_resource_contract import CLIP_PREVIEW_MEASUREMENT
 from app.host_memory import MemoryPolicy
 from app.host_resource_probes import (
-    HostBudget, CpuRenderBudget, CpuAudioBudget, NarrationBudget, MontageBudget,
+    HostBudget, CpuRenderBudget, ClipPreviewBudget, CpuAudioBudget, NarrationBudget, MontageBudget,
     PresenterBudget, SceneWindowBudget, MediaScriptBudget, NativeCommandBudget,
     ObservationBudget, QualityBudget, CoverBudget, MaterialVisualQueryBudget,
     RuntimeCpuPolicy, PacketCopyBudget, AudioEncodeBudget, FinalMuxBudget,
@@ -31,7 +32,7 @@ _BUDGET_TYPES = {
     "scene_window": SceneWindowBudget, "media_script": MediaScriptBudget,
     "native_command": NativeCommandBudget, "observation": ObservationBudget,
     "quality": QualityBudget, "cover": CoverBudget,
-    "material_visual_query": MaterialVisualQueryBudget, "clip_preview": CpuRenderBudget,
+    "material_visual_query": MaterialVisualQueryBudget, "clip_preview": ClipPreviewBudget,
     "packet_copy": PacketCopyBudget, "audio_encode": AudioEncodeBudget, "final_mux": FinalMuxBudget,
 }
 # The installed desktop can already have a measured subtitle budget. This
@@ -135,7 +136,7 @@ def host_budget_from_payload(payload):
     return _budget(HostBudget, values)
 
 
-def _measurement(profile_path, reference, *, device, backend_identity, budget_payload):
+def _measurement(profile_path, reference, *, device, backend_identity, budget_payload, clip_preview=False):
     """Bind a local receipt to exactly these facts; do not infer wider validity."""
     _object(reference, ("record_id", "sha256"), required=("record_id", "sha256"))
     record_id, expected = reference["record_id"], reference["sha256"]
@@ -185,6 +186,17 @@ def _measurement(profile_path, reference, *, device, backend_identity, budget_pa
                    != (budget_payload['bound_model_id'], budget_payload['max_source_width_px'],
                        budget_payload['max_source_height_px'])):
             raise ValueError('Prepared presenter does not bind its measured model, source dimensions and duration')
+    if clip_preview:
+        scope = budget_payload['preparation_scope_digest']
+        observation = receipt['observations']
+        if (receipt['method'] != CLIP_PREVIEW_MEASUREMENT
+                or observation.get('method') != CLIP_PREVIEW_MEASUREMENT
+                or receipt['input_range'].get('scope_digest') != scope
+                or observation.get('scope_digest') != scope
+                or not observation.get('request_id') or type(observation.get('generation')) is not int
+                or not isinstance(observation.get('sides'), dict)
+                or set(observation['sides']) != {'before', 'after'}):
+            raise ValueError('Short preview profile lacks its measured pair')
     return {"status": "recorded", "reference": record_id, "sha256": expected,
             "verification_status": "unknown"}
 
@@ -254,6 +266,9 @@ def load_device_resource_profile(path: str | Path, *, device: DeviceProfileIdent
                 unavailable[name] = 'operation_not_supported_by_runtime'
                 continue
             operation_budget = _budget(_BUDGET_TYPES[name], payload[name])
+            if name == 'clip_preview' and (operation_budget.preparation_scope_digest is None or name not in evidence_refs):
+                unavailable[name] = 'clip_preview_preparation_required'
+                continue
             if name == "packet_copy" and operation_budget.backend_identity != configured_identity:
                 raise ValueError("Packet-copy policy and configured backend identity disagree")
             if name == 'narration' and operation_budget.input_scope == 'single_call_preparation_v1':
@@ -282,10 +297,15 @@ def load_device_resource_profile(path: str | Path, *, device: DeviceProfileIdent
             if name in evidence_refs:
                 try:
                     evidence[name] = _measurement(path, evidence_refs[name], device=device,
-                        backend_identity=configured_identity, budget_payload=payload[name])
+                        backend_identity=configured_identity, budget_payload=payload[name], clip_preview=name == 'clip_preview')
                 except FileNotFoundError:
                     evidence[name] = {"status": "missing", "verification_status": "unknown"}
                     unavailable[name] = "evidence_missing"
+                    continue
+                except ValueError:
+                    if name != 'clip_preview':
+                        raise
+                    unavailable[name] = 'clip_preview_preparation_required'
                     continue
             else:
                 evidence[name] = {"status": "declared", "verification_status": "unknown"}

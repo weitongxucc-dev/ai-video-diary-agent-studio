@@ -121,19 +121,39 @@ class MediaScriptPreparationShapeRequest(BaseModel):
     scope: Literal["single_png_no_input"]
 
 
+class ClipPreviewPreparationShapeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+    task_id: str = Field(min_length=1, max_length=200)
+    candidate_id: str = Field(min_length=1, max_length=200)
+    version_id: str = Field(min_length=1, max_length=200)
+    sequence: int = Field(gt=0)
+    clip_id: str = Field(min_length=1, max_length=200)
+
+
+class ExactClipPreviewPreparationShapeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False, str_strip_whitespace=True)
+    task_id: str = Field(min_length=1, max_length=200)
+    base_version_id: str = Field(min_length=1, max_length=200)
+    operation_type: Literal["AdjustVisualEffects", "ChangeCrop", "ChangeClipSpeed"]
+    clip_ids: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(min_length=1, max_length=100)
+    values: dict[str, float | str] = Field(min_length=1, max_length=12)
+
+
 class DevicePreparationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_id: UUID
-    kind: Literal["cpu", "narration", "montage", "presenter", "scene_window", "media_script"] = "cpu"
+    kind: Literal["cpu", "narration", "montage", "presenter", "scene_window", "media_script", "clip_preview"] = "cpu"
     shape: (DevicePreparationShapeRequest | NarrationPreparationShapeRequest | MontagePreparationShapeRequest
-            | PresenterPreparationShapeRequest | SceneWindowPreparationShapeRequest | MediaScriptPreparationShapeRequest)
+            | PresenterPreparationShapeRequest | SceneWindowPreparationShapeRequest | MediaScriptPreparationShapeRequest
+            | ClipPreviewPreparationShapeRequest | ExactClipPreviewPreparationShapeRequest)
 
     @model_validator(mode="after")
     def shape_matches_kind(self):
         expected = {'cpu': DevicePreparationShapeRequest, 'narration': NarrationPreparationShapeRequest,
                     'montage': MontagePreparationShapeRequest, 'presenter': PresenterPreparationShapeRequest,
                     'scene_window': SceneWindowPreparationShapeRequest,
-                    'media_script': MediaScriptPreparationShapeRequest}[self.kind]
+                    'media_script': MediaScriptPreparationShapeRequest,
+                    'clip_preview': (ClipPreviewPreparationShapeRequest, ExactClipPreviewPreparationShapeRequest)}[self.kind]
         if not isinstance(self.shape, expected):
             raise ValueError("准备类型与输入形状不一致")
         return self
