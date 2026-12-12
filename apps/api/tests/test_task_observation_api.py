@@ -10,6 +10,7 @@ from test_quality_inspection_api import system as system, seed_render  # noqa: F
 def observation_metadata_guard(request, monkeypatch, tmp_path):
     if request.node.originalname not in {
         "test_observation_get_keeps_original_quality_facts_and_current_version_separate",
+        "test_registered_png_can_be_observed_after_the_timeline_advances",
         "test_observation_request_rejects_arbitrary_paths_and_stale_version",
         "test_reads_installed_faces_and_coverage_under_task_access",
     }:
@@ -202,6 +203,84 @@ def test_observation_get_keeps_original_quality_facts_and_current_version_separa
     assert all(item['stale'] for item in facts['observations'])
     assert len(facts['observations']) == 5 and len(facts['targets']) == 1
     assert observation_metadata_guard(repo) == before_new_reads
+
+
+def test_registered_png_can_be_observed_after_the_timeline_advances(system, observation_metadata_guard):
+    from base64 import b64decode
+
+    import app.main as main
+    from app.creation.contracts import ArtifactRecord, JobRun, TaskEvent, TransformRun
+    from app.models import utc_now
+    from app.schemas import CreationTaskObservationTarget
+    from app.task_audio import TASK_MEDIA_KIND
+
+    client, repo, store, _, headers, other_token, _ = system
+    seed_render(system)
+    actor = client.quality_actor
+
+    def register_output(name, kind, data):
+        ref = "artifacts/" + name
+        output = store.publish_bytes(ref, data)
+        job = repo.job_records.create_job_run(JobRun(name, "local", "task", TASK_MEDIA_KIND, name, output.sha256))
+        repo.job_records.claim_job_run("local", job.id)
+        record = repo.execution_records.create_artifact_record(ArtifactRecord(
+            f"artifact-{name}", "local", "task", kind, ref, output.sha256, output.size_bytes, job.id, []))
+        stat = store.resolve_file(ref).stat()
+        revision = {"size_bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns, "ctime_ns": stat.st_ctime_ns}
+        repo.execution_records.append_task_event(TaskEvent(f"event_{job.id}_start", "local", "task", job.id,
+            "task_media_submitted", {**actor.identity_payload(), "input_facts": {"base_version_id": "v1"}}))
+        repo.execution_records.append_task_event(TaskEvent(f"event_{job.id}_verified", "local", "task", job.id,
+            "task_media_verified", {"outputs": [{"reference": ref, **revision}]}))
+        repo.job_records.finish_job_run("local", job.id, status="succeeded", output_refs=[ref])
+        if kind == "graphic_source":
+            repo.lineage_records.create_transform_run(TransformRun(f"transform-{name}", "local", "task", job.id,
+                "media_script", job.input_digest, [], [ref], "isolated-existing-png",
+                {"width": 1, "height": 1, "owner_member_id": actor.member_id, "file_revision": revision},
+                "succeeded", utc_now(), utc_now()))
+        return CreationTaskObservationTarget(kind="media_job", job_id=job.id, artifact_id=record.id), output.sha256
+
+    png = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jH2kAAAAASUVORK5CYII=")
+    graphic, digest = register_output("registered.png", "graphic_source", png)
+    preview, _ = register_output("old-preview.mp4", "preview", b"metadata-only-preview-fixture")
+    route = "/api/creation-tasks/task/observations"
+
+    def listed_targets():
+        response = client.get(route, headers=headers)
+        assert response.status_code == 200, response.text
+        return {item["artifact_id"]: item for item in response.json()["targets"]}
+
+    assert set(listed_targets()) >= {graphic.artifact_id, preview.artifact_id}
+    _, result, scope = main._registered_observation_output("local", "task", graphic, actor)
+    assert (result["sha256"], scope["kind"]) == (digest, "graphic_source")
+    v1 = repo.timeline_records.get_timeline_version("local", "v1")
+    repo.timeline_records.create_timeline_version(replace(v1, id="v2", parent_version_id="v1", sequence=2))
+    before = observation_metadata_guard(repo)
+
+    targets = listed_targets()
+    assert targets.get(graphic.artifact_id) == {
+        "target": graphic.model_dump(), "artifact_id": graphic.artifact_id, "sha256": digest,
+        "output_role": "graphic_source",
+    }
+    assert preview.artifact_id not in targets
+    observation = main._output_observation_use_case(repo).prepare_source("local", "task", {"payload": {
+        "target": targets[graphic.artifact_id]["target"], "expected_timeline_version_id": "v2",
+        "expected_timeline_sequence": 2,
+    }}, actor)
+    assert observation.version.id == "v2"
+    assert (observation.output["artifact_id"], observation.output["producer_job_id"],
+            observation.output["sha256"], observation.binding["kind"]) == (
+        graphic.artifact_id, graphic.job_id, digest, "graphic_source")
+    with pytest.raises(PermissionError):
+        main._registered_observation_output("local", "task", preview, actor)
+    assert client.get(route, headers={"X-Local-Member-Token": other_token}).status_code == 404
+    with pytest.raises(PermissionError):
+        main._registered_observation_output("local", "task", graphic, replace(actor, member_id="another-member"))
+    assert observation_metadata_guard(repo) == before
+
+    store.resolve_file("artifacts/registered.png").write_bytes(b"changed")
+    assert graphic.artifact_id not in listed_targets()
+    with pytest.raises(ValueError, match="登记图片文件修订已变化"):
+        main._registered_observation_output("local", "task", graphic, actor)
 
 
 def test_late_quality_completion_retains_each_original_binding(system):

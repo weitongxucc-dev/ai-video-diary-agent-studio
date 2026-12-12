@@ -136,7 +136,7 @@ export function registerObservationTools(pi: ToolRegistrar, {request, taskId, ve
     let observationBlocked = false;
     pi.registerTool({
       name: "observe_task_output", label: "检查实际输出",
-      description: "沿当前成员/版本及设备许可安排一次实际输出检查。final检查当前成片；media_job仅检查本任务已成功登记的指定artifact_id。最多3个本地画面采样，返回技术测量及可用OCR；语义/听感无能力时明确unavailable。排队不是已观察，结果通过read_task_media_job回读；未知先按原请求查询，不重提交。",
+      description: "沿当前成员/版本及设备许可安排一次实际输出检查。final检查当前成片；media_job仅检查本任务已成功登记的指定artifact_id。最多3个本地画面采样，返回技术测量及可用OCR；语义/听感无能力时明确unavailable。原委托分别要求来源图、预览或成片时，从read_task_observations.targets按角色取原ID并逐项核对回执；成片采样不能证明检查过来源图或预览。排队不是已观察，结果通过read_task_media_job回读；未知先按原请求查询，不重提交。",
       parameters: {type: "object", properties: {
         target: {oneOf: [
           {type: "object", properties: {kind: {const: "final"}}, required: ["kind"], additionalProperties: false},

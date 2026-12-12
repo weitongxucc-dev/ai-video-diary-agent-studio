@@ -286,13 +286,18 @@ class OutputObservationUseCase:
             if job.task_id != task_id or job.kind != TASK_MEDIA_KIND or job.status != 'succeeded':
                 raise ValueError('只能观察本任务真实成功的媒体作业输出')
             start = self.repository.execution_records.get_task_event(workspace_id, f'event_{job.id}_start').payload
-            if CreationExecutionActor.from_event(workspace_id, start) != actor or start['input_facts']['base_version_id'] != task.current_timeline_version_id:
+            if CreationExecutionActor.from_event(workspace_id, start) != actor:
                 raise PermissionError('原媒体作业身份或输入版本不再适用当前目标')
             record = self.repository.execution_records.get_artifact_record(workspace_id, target.artifact_id)
             if record.task_id != task_id or record.producer_job_id != job.id:
                 raise ValueError('产物不属于指定任务媒体作业')
+            is_graphic_source = record.kind == 'graphic_source' and record.logical_ref.endswith('.png')
+            # A registered source is bound to its producer and immutable file
+            # revision. A composed preview is bound to its producing timeline.
+            if not is_graphic_source and start['input_facts']['base_version_id'] != task.current_timeline_version_id:
+                raise PermissionError('原媒体作业身份或输入版本不再适用当前目标')
             path = self.artifact_store.resolve_file(record.logical_ref)
-            if path.suffix == '.png' and record.kind == 'graphic_source':
+            if is_graphic_source:
                 graphic = graphic_source_facts(self.repository, self.artifact_store, workspace_id, task_id, record.logical_ref, actor=actor)
                 width, height = (graphic['width'], graphic['height'])
                 binding = {'kind': 'graphic_source', 'applied': False}

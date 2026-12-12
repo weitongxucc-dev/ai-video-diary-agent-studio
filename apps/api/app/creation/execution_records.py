@@ -310,12 +310,14 @@ class ExecutionRecordStore:
 
     def list_observation_target_artifacts(self, workspace_id: str, task_id: str, job_kind: str, member_id: str, base_version_id: str | None) -> list[dict[str, object]]:
         with self._connect() as conn:
-            rows = conn.execute("""SELECT a.id,a.logical_ref,a.kind,a.sha256,a.producer_job_id FROM artifact_records a
+            rows = conn.execute("""SELECT a.id,a.logical_ref,a.kind,a.sha256,a.producer_job_id,
+            json_extract(e.payload_json,'$.input_facts.base_version_id') AS base_version_id FROM artifact_records a
             JOIN job_runs j ON j.workspace_id=a.workspace_id AND j.id=a.producer_job_id
             JOIN task_events e ON e.workspace_id=j.workspace_id AND e.id='event_' || j.id || '_start'
             WHERE a.workspace_id=? AND a.task_id=? AND j.kind=? AND j.status='succeeded'
             AND json_extract(e.payload_json,'$.member_id')=?
-            AND json_extract(e.payload_json,'$.input_facts.base_version_id') IS ?
+            AND (json_extract(e.payload_json,'$.input_facts.base_version_id') IS ?
+                 OR (a.kind='graphic_source' AND substr(a.logical_ref,-4)='.png'))
             ORDER BY j.created_at DESC,a.id DESC LIMIT 10""",
                 (workspace_id, task_id, job_kind, member_id, base_version_id)).fetchall()
         return [dict(row) for row in rows]

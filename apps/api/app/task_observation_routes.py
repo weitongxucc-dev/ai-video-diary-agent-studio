@@ -71,10 +71,26 @@ class TaskObservationResponseAdapter:
         rows = repository.execution_records.list_observation_target_artifacts(
             workspace_id, task_id, TASK_MEDIA_KIND, member_id, task.current_timeline_version_id)
         for row in rows:
-            if row["logical_ref"].endswith(".mp4") or row["kind"] == "graphic_source" and row["logical_ref"].endswith(".png"):
-                targets.append({"target": {"kind": "media_job", "job_id": row["producer_job_id"], "artifact_id": row["id"]},
-                    "artifact_id": row["id"], "sha256": row["sha256"],
-                    "output_role": "graphic_source" if row["kind"] == "graphic_source" else "composed_preview"})
+            is_graphic_source = row["kind"] == "graphic_source" and row["logical_ref"].endswith(".png")
+            if not is_graphic_source and not row["logical_ref"].endswith(".mp4"):
+                continue
+            target = CreationTaskObservationTarget(kind="media_job", job_id=row["producer_job_id"], artifact_id=row["id"])
+            if is_graphic_source and row["base_version_id"] != task.current_timeline_version_id:
+                # Only publish a cross-version target if the existing source
+                # owner can still verify the job, membership and file revision.
+                try:
+                    source_actor = actor
+                    if source_actor is None:
+                        start = repository.execution_records.get_task_event(
+                            workspace_id, f"event_{row['producer_job_id']}_start").payload
+                        source_actor = CreationExecutionActor.from_event(workspace_id, start)
+                        if (source_actor.user_id or source_actor.member_id) != member_id:
+                            continue
+                    self.registered_output(workspace_id, task_id, target, source_actor)
+                except (KeyError, OSError, ValueError, PermissionError, HTTPException):
+                    continue
+            targets.append({"target": target.model_dump(), "artifact_id": row["id"], "sha256": row["sha256"],
+                "output_role": "graphic_source" if is_graphic_source else "composed_preview"})
         version = repository.timeline_records.get_timeline_version(workspace_id, task.current_timeline_version_id) if task.current_timeline_version_id else None
         return {"task_id": task_id, "timeline_version_id": task.current_timeline_version_id,
             "timeline_sequence": version.sequence if version else 0,
