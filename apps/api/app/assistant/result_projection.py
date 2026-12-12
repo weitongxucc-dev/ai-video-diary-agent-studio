@@ -245,7 +245,8 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
             else:
                 source_create_returned = True
         if (event.get('type') == 'tool_execution_end' and event.get('toolName') == 'read_task_observations'
-                and details.get('font_query') not in ('installed', 'coverage')):
+                and details.get('font_query') not in ('installed', 'coverage')
+                and details.get('kind') != 'observation_source_targets'):
             page = {} if event.get('isError') else (event.get('result') or {}).get('details') or {}
             comparison = page.get('comparison') or {}
             if event.get('isError'):

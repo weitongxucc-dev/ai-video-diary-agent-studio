@@ -267,6 +267,8 @@ function hostOperation(path: string, method: string, payload: any): {operation: 
       const {font_query: mode, ...fields} = Object.fromEntries(query);
       return result('read_task_observations', {...args, font_query: {mode, ...fields}});
     }
+    if (suffix === '/observations' && query.size === 1 && query.has('source_after'))
+      return result('read_task_observations', {...args, source_after: query.get('source_after')});
     if (suffix === '/observations' && query.size === 2 && query.getAll('observation_job_id').length === 2)
       return result('read_task_observations', {...args, observation_job_ids: query.getAll('observation_job_id')});
     const reads: Record<string, string> = {

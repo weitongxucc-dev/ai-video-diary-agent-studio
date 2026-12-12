@@ -158,16 +158,19 @@ class LineageRecordStore:
         return self._transform_run_from_row(row)
 
     def list_transform_runs(
-        self, workspace_id: str, task_id: str, *, connection: sqlite3.Connection | None = None
+        self, workspace_id: str, task_id: str, *, job_id: str | None = None,
+        connection: sqlite3.Connection | None = None,
     ) -> list[_TransformRun]:
+        scope = " AND job_id = ?" if job_id is not None else ""
+        arguments = (workspace_id, task_id) if job_id is None else (workspace_id, task_id, job_id)
         with self._connect() if connection is None else nullcontext(connection) as conn:
             self._require_creation_task(conn, workspace_id, task_id)
             rows = conn.execute(
-                """
+                f"""
                 SELECT * FROM transform_runs
-                WHERE workspace_id = ? AND task_id = ? ORDER BY started_at ASC, id ASC
+                WHERE workspace_id = ? AND task_id = ?{scope} ORDER BY started_at ASC, id ASC
                 """,
-                (workspace_id, task_id),
+                arguments,
             ).fetchall()
         return [self._transform_run_from_row(row) for row in rows]
 

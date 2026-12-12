@@ -93,6 +93,8 @@ def _safe_tool_result_summary(tool_name: str, result: object, failed: bool) -> s
         media_job = details.get("media_job") or {}
         return media_processing_state_message(media_job)
     if tool_name == "read_task_observations":
+        if details.get("kind") == "observation_source_targets":
+            return f"本页有 {len(details['targets'])} 张可供检查的来源图。"
         if details.get("font_query") == "installed":
             return f"已读取本机字体目录，共 {details['total_count']} 个匹配。"
         if details.get("font_query") == "coverage":
