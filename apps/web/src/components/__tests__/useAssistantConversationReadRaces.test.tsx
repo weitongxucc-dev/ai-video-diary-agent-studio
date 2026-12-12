@@ -234,6 +234,50 @@ describe("recovering a failed task turn's draft", () => {
     expect(result.current.draftText).toBe("新写的要求");
     expect(api.updateAssistantConversation.mock.calls.filter(([, update]) => update.draft_text === originalMessage)).toHaveLength(1);
   });
+
+  it.each(["", "桌面新草稿"])("reconciles a newer empty draft after the recovery CAS conflicts, with local text %j", async localText => {
+    const { result, read, terminal } = await failAfterStartingTurn();
+    const failed = terminal({ kind: "failure", submission_effect: "not_submitted" });
+    const companionTurn = { ...failed.turns[0], id: "companion-turn", sequence: 2, user_message: "手机的新要求", status: "completed" as const };
+    const newer = { ...failed, draft_version: failed.draft_version + 1, turns: [...failed.turns, companionTurn] };
+    const write = deferred<AssistantConversation>();
+    api.updateAssistantConversation.mockReturnValueOnce(write.promise);
+    await act(async () => read.resolve(failed));
+    await waitFor(() => expect(api.updateAssistantConversation).toHaveBeenLastCalledWith(failed.id, {
+      draft_text: originalMessage, expected_draft_version: failed.draft_version,
+    }));
+    expect(result.current.draftText).toBe("");
+    if (localText) act(() => result.current.setDraftText(localText));
+
+    api.getAssistantConversation.mockResolvedValue(newer);
+    await act(async () => write.reject(new CreationPlanApiError(409, null, "草稿版本已变化")));
+    expect(result.current.draftText).toBe(localText);
+    if (!localText) expect(result.current.conversation?.turns.at(-1)?.id).toBe(companionTurn.id);
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.draftText).toBe(localText);
+    expect(result.current.conversation?.draft_version).toBe(newer.draft_version);
+    expect(result.current.conversation?.turns.at(-1)?.id).toBe(companionTurn.id);
+    expect(api.updateAssistantConversation).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not write the old instruction with the newer version learned while recovery is queued", async () => {
+    const { result, read, terminal } = await failAfterStartingTurn();
+    const failed = terminal({ kind: "failure", submission_effect: "not_submitted" });
+    const newer = { ...failed, draft_version: failed.draft_version + 1 };
+    const refresh = deferred<AssistantConversation>();
+    api.getAssistantConversation.mockReturnValueOnce(refresh.promise);
+    let refreshed!: Promise<unknown>;
+    act(() => { refreshed = result.current.refresh(); });
+    await act(async () => {
+      read.resolve(failed);
+      await Promise.resolve();
+      refresh.resolve(newer);
+      await refreshed;
+    });
+    expect(result.current.conversation?.draft_version).toBe(newer.draft_version);
+    expect(result.current.draftText).toBe("");
+    expect(api.updateAssistantConversation).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("draft persistence through page exit", () => {

@@ -273,9 +273,9 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
     setConversation(next);
   }, []);
 
-  const persistDraftValue = useCallback(async (conversationId: string, text: string, draft?: PendingDraft) => {
+  const persistDraftValue = useCallback(async (conversationId: string, text: string, draft?: PendingDraft, expectedVersion = draft?.version) => {
     const current = conversationRef.current;
-    const knownVersion = draft?.version ?? draftVersionByConversation.current.get(conversationId)
+    const knownVersion = expectedVersion ?? draftVersionByConversation.current.get(conversationId)
       ?? (current?.id === conversationId ? current.draft_version : 0);
     const previous = draftWrites.current.get(conversationId);
     const after = previous?.receipt.version === knownVersion ? previous.receipt.id : undefined;
@@ -406,43 +406,55 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
       const original = current.turns.find(turn => turn.id === turnId);
       if (original && assistantTurnHasUnknownRequest(original)) return;
     }
+    const taskDraft = current.scope_kind === "task";
+    const expectedVersion = draftVersionByConversation.current.get(conversationId) ?? current.draft_version;
     const restoredRevision = advanceDraftRevision(draftRevisionByConversation.current, conversationId);
     const stillOwnsDraft = () => activeScopeKey.current === scopeKey
       && conversationRef.current?.id === conversationId
       && navigationRevision.current === recovery.navigationRevision
       && draftRevisionFor(draftRevisionByConversation.current, conversationId) === restoredRevision
-      && draftValue.current === recovery.userMessage;
-    revision.current += 1;
-    draftValue.current = recovery.userMessage;
-    setDraftTextState(recovery.userMessage);
+      && draftValue.current === (taskDraft ? "" : recovery.userMessage);
+    const showDraft = (text: string) => {
+      revision.current += 1;
+      draftValue.current = text;
+      setDraftTextState(text);
+    };
+    const adoptNewerDraft = (fresh: AssistantConversation) => {
+      const latest = conversationRef.current;
+      if (!stillOwnsDraft() || !latest || fresh.id !== latest.id || fresh.workspace_id !== latest.workspace_id
+        || !matchesScope(fresh) || fresh.draft_version <= expectedVersion
+        || fresh.draft_version < (draftVersionByConversation.current.get(conversationId) ?? 0)) return;
+      draftVersionByConversation.current.set(conversationId, fresh.draft_version);
+      advanceDraftRevision(draftRevisionByConversation.current, conversationId);
+      showDraft(fresh.draft_text);
+      const knownTurns = new Set(latest.turns.map(turn => turn.id));
+      replace({ ...latest, draft_text: fresh.draft_text, draft_version: fresh.draft_version,
+        draft_write_id: fresh.draft_write_id, turns: [...latest.turns, ...fresh.turns.filter(turn => !knownTurns.has(turn.id))] });
+    };
+    // A task draft becomes sendable only after the same-version recovery commits.
+    if (!taskDraft) showDraft(recovery.userMessage);
     const save = draftQueue.current.catch(() => undefined).then(async () => {
       if (!stillOwnsDraft()) return;
-      const saved = await persistDraftValue(conversationId, recovery.userMessage);
-      const latest = conversationRef.current;
-      if (stillOwnsDraft() && latest && saved.draft_version < latest.draft_version && latest.draft_text !== "") {
-        advanceDraftRevision(draftRevisionByConversation.current, conversationId);
-        revision.current += 1;
-        draftValue.current = latest.draft_text;
-        setDraftTextState(latest.draft_text);
+      const beforeWrite = conversationRef.current;
+      if ((draftVersionByConversation.current.get(conversationId) ?? expectedVersion) > expectedVersion) {
+        if (beforeWrite) adoptNewerDraft(beforeWrite);
+        return;
       }
+      const saved = await persistDraftValue(conversationId, recovery.userMessage, undefined, expectedVersion);
+      const latest = conversationRef.current;
+      if (!stillOwnsDraft() || !latest) return;
+      if (saved.draft_version < latest.draft_version) adoptNewerDraft(latest);
+      else if (taskDraft) showDraft(saved.draft_text);
     });
     draftQueue.current = save;
     void save.catch(async cause => {
       if (!stillOwnsDraft()) return;
-      setError(cause instanceof Error ? cause.message : "本条要求已回到输入框，但草稿没有确认保存。");
+      setError(cause instanceof Error ? cause.message : "原要求的草稿恢复未能确认。");
       // A rejected CAS can mean another client saved a newer server draft.
       // Read it once, without retrying this rejected restoration over it.
       try {
         const fresh = await getAssistantConversation(conversationId);
-        if (!stillOwnsDraft() || fresh.draft_text === ""
-          || fresh.draft_version < (draftVersionByConversation.current.get(conversationId) ?? 0)) return;
-        draftVersionByConversation.current.set(conversationId, fresh.draft_version);
-        advanceDraftRevision(draftRevisionByConversation.current, conversationId);
-        revision.current += 1;
-        draftValue.current = fresh.draft_text;
-        setDraftTextState(fresh.draft_text);
-        const latest = conversationRef.current;
-        if (latest) replace({ ...latest, draft_text: fresh.draft_text, draft_version: fresh.draft_version });
+        adoptNewerDraft(fresh);
       } catch (readCause) {
         if (stillOwnsDraft()) setError(`${cause instanceof Error ? cause.message : "草稿没有确认保存。"}；服务器草稿也未能回读：${readCause instanceof Error ? readCause.message : "读取失败"}`);
       }
