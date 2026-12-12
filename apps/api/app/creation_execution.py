@@ -1564,7 +1564,13 @@ class CreationJobOwnerVerifier:
             intent = SubmissionIntent(job.workspace_id, DEVICE_OWNER_TYPE, job.id, job.input_digest, key, old.policy)
             trusted = self.segments.verify_submission(intent, actor, self, connection=conn,
                 reference_preparation=source_preparation['narration_reference'])
-            if (old.unit_key != self.segments.revision_key(job, ProfileReferenceInput(**old.resources['narration_reference']['reference']))
+            original_reference = ProfileReferenceInput(**old.resources['narration_reference']['reference'])
+            original_key = self.segments.revision_key(job, original_reference)
+            if (old.unit_key == original_key and old.resources.get('input_scope') == 'single_call_experiment_v1'
+                    and trusted.resources.get('input_scope') == 'single_call_prepared_v1'):
+                from app.creation.segment_production_use_case import SegmentRevisionPreparationRequired
+                raise SegmentRevisionPreparationRequired('原段落配音按实验档排队，不能改用正式标定恢复。原请求回执仍可查看')
+            if (old.unit_key != original_key
                     or {key:value for key,value in old.resources.items() if key != 'narration_reference'} !=
                     {key:value for key,value in trusted.resources.items() if key != 'narration_reference'}):
                 raise RecoveryBlocked('原段配音的其他输入或预算已变化')

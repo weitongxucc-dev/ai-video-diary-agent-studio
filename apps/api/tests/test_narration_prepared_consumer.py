@@ -1,5 +1,6 @@
 from dataclasses import replace
 from pathlib import Path
+import json
 import subprocess
 import sys
 import time
@@ -7,15 +8,19 @@ from types import SimpleNamespace
 import wave
 
 import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
 from _media_preview_test_fixtures import ControlledProcesses, register_synthetic_profiles
 from app.creation.segment_production_use_case import SegmentRevisionPreparationRequired
 from app.creation_execution import CreationStageGrantContext, next_creation_intent, submit_creation_stage
 from app.device_scheduler import DeviceScheduler, RecoveryBlocked, SubmissionIntent
 from app.granted_subprocess import run_granted_command
-from app.host_resource_probes import HostBudget, HostResourceProbe, narration_write_volumes_valid
+from app.host_resource_probes import HostBudget, HostResourceProbe, narration_scope_basis, narration_write_volumes_valid
 from app.narration import NarrationGenerator, VoicePreviewService
 from app.profile_preview_execution import profile_preview_registration, submit_profile_preview
+from app.schemas import NarrationRevisionRequest
+from app.task_segment_routes import build_task_segment_router
 from app.voice_clone import VoiceCloneResult
 from test_creation_execution import (
     _configure_prepared_narration, _narration_units_case, _segment_units_case, _submit_section_revision,
@@ -268,6 +273,75 @@ def test_original_revision_recovery_checks_only_unfinished_audio_budget(tmp_path
                 blocked, = unchanged["device_requests"]
                 assert blocked["state"] == "blocked" and blocked["wait_reason"] == "dependency"
                 assert case.scheduler._get(blocked["id"]).last_grant_generation is None
+        assert case.generated == calls
+    finally:
+        case.scheduler.close()
+
+
+@pytest.mark.parametrize('entry', ['http', 'cold_start'])
+def test_experimental_revision_keeps_original_receipt_after_formal_preparation(tmp_path, monkeypatch, entry):
+    case = _segment_units_case(tmp_path, monkeypatch, declared_source=True)
+    try:
+        submit_creation_stage(case.execution, case.scheduler, case.job, case.actor)
+        for _ in range(2):
+            case.executor.execute(case.scheduler.pick_and_grant(), case.scheduler)
+        _, revision, runtime = _submit_section_revision(case)
+        (queued,) = revision['device_requests']
+        original = case.scheduler._get(queued['id'])
+        resources = original.resources.copy()
+        # Restore the historical receipt: experiments recorded the scope and its basis,
+        # before the formal preparation identity and separate write reservations existed.
+        for field in ('preparation_backend_identity', 'preparation_shape_digest',
+                      'preparation_receipt_sha256', 'write_volumes'):
+            del resources[field]
+        resources.update(input_scope='single_call_experiment_v1',
+                         budget_basis=narration_scope_basis('single_call_experiment_v1'))
+        with case.repo._connect() as conn:
+            conn.execute('UPDATE device_work_requests SET resources_json=? WHERE id=?',
+                         (json.dumps(resources, sort_keys=True), original.id))
+
+        calls = list(case.generated)
+        healthy_job_ids = {case.job.id}
+        if entry == 'http':
+            app = FastAPI()
+            app.include_router(build_task_segment_router(
+                workspace_for=lambda: lambda _request: 'local', case_for=lambda: lambda: case.segments,
+                actor_for=lambda: lambda _request, _workspace: case.actor, http_error_for=lambda: HTTPException,
+                automation_guard_for=lambda: lambda *_args: None, runtime_for=lambda: lambda: runtime,
+                origin_for=None, production_for=None, conversations_for=None, file_response_for=None,
+                route_names=('resume_creation_task_segment', 'creation_task_segment_request')))
+            path = f'/api/creation-tasks/{case.task_id}/segment-requests/revision_1'
+            with TestClient(app) as client:
+                response = client.post(f'{path}/resume')
+                assert response.status_code == 409 and '实验档' in response.json()['detail']
+                receipt = client.get(path)
+                assert receipt.status_code == 200 and receipt.json()['job_id'] == revision['job_id']
+        else:
+            old_job = case.repo.execution_records.get_task_event('local', f'event_{revision["job_id"]}_start')
+            command = NarrationRevisionRequest.model_validate({**old_job.payload['command'], 'request_id': 'revision_2'})
+
+            def stop_before_queue(*_args, **_kwargs):
+                raise RuntimeError('host stopped before submission')
+
+            with monkeypatch.context() as interrupted:
+                interrupted.setattr(case.scheduler, 'submit', stop_before_queue)
+                with pytest.raises(RuntimeError, match='stopped before submission'):
+                    case.segments.submit_revision('local', case.task_id, case.actor, command, runtime=runtime)
+            healthy = case.segments.read_request('local', case.task_id, command.request_id, case.actor)
+            assert healthy['device_requests'] == []
+            case.segments.recover(runtime)
+            recovered = case.segments.read_request('local', case.task_id, command.request_id, case.actor)
+            assert recovered['job_id'] == healthy['job_id']
+            healthy_job_ids.add(recovered['job_id'])
+            (formal_request,) = recovered['device_requests']
+            assert case.scheduler._get(formal_request['id']).resources['input_scope'] == 'single_call_prepared_v1'
+
+        receipt = case.segments.read_request('local', case.task_id, 'revision_1', case.actor)
+        assert receipt['job_id'] == revision['job_id'] and receipt['device_requests'] == revision['device_requests']
+        assert case.scheduler._get(original.id).resources == resources
+        following = case.scheduler.pick_and_grant()
+        assert following is not None and following.owner_id in healthy_job_ids
+        assert case.scheduler._get(original.id).last_grant_generation is None
         assert case.generated == calls
     finally:
         case.scheduler.close()
