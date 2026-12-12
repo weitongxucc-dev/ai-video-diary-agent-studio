@@ -120,6 +120,7 @@ class CreationStageGrantContext:
     # Replaced views of this grant share one audio allowance; video wall time is separate.
     _audio_active_seconds: list[float] = field(default_factory=lambda: [0.0], repr=False, compare=False)
     narration_output_usage: list[int | None] | None = field(default=None, repr=False, compare=False)
+    narration_reference_usage: list[int | None] | None = field(default=None, repr=False, compare=False)
 
     @property
     def command_deadline_monotonic(self) -> float:

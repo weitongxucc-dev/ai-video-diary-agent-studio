@@ -83,9 +83,12 @@ def register_synthetic_profiles(
     voice_authorization_id: str | None = None,
     person_usage_scopes: tuple[str, ...] = ("avatar_lipsync",),
     voice_usage_scopes: tuple[str, ...] = ("narration", "avatar_lipsync"),
+    voice_reference_range: tuple[float, float] | None = None,
 ):
+    reference_start, reference_end = voice_reference_range or (None, None)
     voice_reference, _size, _duration = repository.import_voice_reference_wav(
-        workspace_id, synthetic_wav_bytes(), verified_owner_user_id=member_id
+        workspace_id, synthetic_wav_bytes((reference_end + 1) if reference_end is not None else 2),
+        verified_owner_user_id=member_id,
     )
     voice_path = repository.resolve_workspace_media_reference(workspace_id, voice_reference)
     voice_asset = repository._asset_by_path(workspace_id, str(voice_path))
@@ -131,7 +134,7 @@ def register_synthetic_profiles(
         display_name="合成声音",
         reference_audio_path=voice_reference, reference_text="合成测试参考文字",
         model_id=model_id, authorization=voice_authorization,
-        reference=ProfileReference(asset_id=voice_asset.id),
+        reference=ProfileReference(asset_id=voice_asset.id, start_seconds=reference_start, end_seconds=reference_end),
     )
     person = repository.save_person_profile(person, verified_owner_user_id=member_id)
     voice = repository.save_versioned_voice_profile(voice, verified_owner_user_id=member_id)

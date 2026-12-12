@@ -911,7 +911,9 @@ class ProductionRepository:
     def materialize_profile_reference(self, profile: PersonProfile | VersionedVoiceProfile, *,
                                       grant_context, viewer_user_id: str | None = None,
                                       local_diagnostic: bool = False) -> ProfileReferenceArtifact:
-        from app.profile_reference_media import materialize_reference, prepared_segment_revision_reference
+        from app.profile_reference_media import (
+            materialize_reference, prepared_reference_output_limit, prepared_segment_revision_reference,
+        )
         if grant_context is None:
             raise PermissionError("精确参考派生需要现有设备执行许可")
         grant_context.check()
@@ -944,6 +946,13 @@ class ProductionRepository:
             output_root = temporary / "profile-references"
             if not temporary.is_absolute() or output_root.resolve() != output_root:
                 raise PermissionError("段落改写的参考派生目录与许可不一致")
+            if source.needs_derivation:
+                if grant_context.narration_reference_usage is None:
+                    raise PermissionError("本次段落改写没有独立的参考派生计量")
+                reference_limit = prepared_reference_output_limit(model_output_bytes=resources["max_output_bytes"],
+                    temporary_bytes=resources["write_volumes"]["reservations"]["temporary"])
+                grant_context = replace(grant_context, max_output_bytes=reference_limit,
+                    narration_output_usage=grant_context.narration_reference_usage)
         def recheck():
             grant_context.check()
             if self.profile_reference_input(profile, viewer_user_id=viewer_user_id,

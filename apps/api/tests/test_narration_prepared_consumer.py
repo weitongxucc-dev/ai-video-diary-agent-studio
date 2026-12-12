@@ -1,23 +1,24 @@
-from dataclasses import asdict, replace
+from dataclasses import replace
 from pathlib import Path
+import subprocess
 import sys
 import time
 from types import SimpleNamespace
+import wave
 
 import pytest
 
 from _media_preview_test_fixtures import ControlledProcesses, register_synthetic_profiles
-from app.creation.narration_pcm import narration_reference_facts
 from app.creation_execution import CreationStageGrantContext, next_creation_intent, submit_creation_stage
 from app.device_scheduler import DeviceScheduler, RecoveryBlocked
 from app.granted_subprocess import run_granted_command
 from app.host_resource_probes import HostBudget, HostResourceProbe, narration_write_volumes_valid
 from app.narration import NarrationGenerator, VoicePreviewService
-from app.narration_resource_preparation import narration_preparation_shape_digest
 from app.profile_preview_execution import profile_preview_registration, submit_profile_preview
-from app.profiles.contracts import profile_cache_identity
 from app.voice_clone import VoiceCloneResult
-from test_creation_execution import _narration_units_case, _segment_units_case, _submit_section_revision
+from test_creation_execution import (
+    _configure_prepared_narration, _narration_units_case, _segment_units_case, _submit_section_revision,
+)
 from test_voice_clone import _write_wav
 
 
@@ -42,33 +43,7 @@ class RecordingVoiceProvider:
 def _prepared_case(tmp_path, *, changed=None, case=None):
     if case is None:
         case = _narration_units_case(tmp_path, local_policy=True, duration_seconds=900)
-    task = case.repo.task_records.get_creation_task('local', case.task_id)
-    plan = case.repo.plan_records.get_creation_plan('local', task.plan_id)
-    inputs, reference, _ = narration_reference_facts(case.repo, task, plan)
-    source = case.repo.creation_execution_jobs.creation_narration_source_binding('local', case.job.id).payload
-    shape = dict(voice_identity=profile_cache_identity(inputs.voice), reference=asdict(reference),
-        reference_sha256=source['sha256'], reference_text=inputs.voice.reference_text, language='zh',
-        pronunciation_dictionary=())
-    if changed == 'reference_text':
-        shape['reference_text'] += '另一份参考文案'
-    elif changed == 'language':
-        shape['language'] = 'en'
-    elif changed == 'dictionary':
-        shape['pronunciation_dictionary'] = ({'id': 'different-entry', 'version': 'v1'},)
-    elif changed == 'source_bytes':
-        shape['reference_sha256'] = 'e' * 64
-    budget = replace(case.owner.narration_budget, input_scope='single_call_prepared_v1',
-        preparation_backend_identity='a' * 64,
-        preparation_shape_digest=narration_preparation_shape_digest(**shape),
-        preparation_receipt_sha256='d' * 64)
-    paths = {'database': str(case.repo.database_path.parent),
-        'temporary': str(tmp_path / 'configured-runtime-temporary'),
-        'model_cache': str(tmp_path / 'configured-runtime-cache'), 'output': str(tmp_path)}
-    case.owner.narration_budget = case.stage.narration_budget = budget
-    case.owner.narration_runtime_facts = lambda ws, tid: {
-        'backend_identity': ('b' if changed == 'backend' else 'a') * 64, 'write_paths': paths}
-    if changed == 'missing_runtime':
-        case.owner.narration_runtime_facts = None
+    budget, paths = _configure_prepared_narration(case, tmp_path, changed=changed)
     return case, budget, paths
 
 
@@ -110,8 +85,10 @@ def test_prepared_budget_cannot_self_certify_different_authorized_inputs(tmp_pat
 
 
 def test_prepared_segment_revision_consumes_same_real_runtime_port(tmp_path, monkeypatch):
-    case, budget, paths = _prepared_case(tmp_path, case=_segment_units_case(tmp_path, monkeypatch, declared_source=True))
-    case.segments.narration_runtime_facts = case.owner.narration_runtime_facts
+    case = _segment_units_case(tmp_path, monkeypatch, declared_source=True,
+        voice_reference_range=(1, 31), model_seconds=1.5)
+    budget = case.owner.narration_budget
+    paths = case.owner.narration_runtime_facts('local', case.task_id)['write_paths']
     submit_creation_stage(case.execution, case.scheduler, case.job, case.actor)
     case.executor.execute(case.scheduler.pick_and_grant(), case.scheduler)
     case.executor.execute(case.scheduler.pick_and_grant(), case.scheduler)
@@ -155,17 +132,65 @@ def test_prepared_segment_revision_consumes_same_real_runtime_port(tmp_path, mon
             run_granted_command(case.scheduler, grant, [sys.executable, '-c', 'pass'],
                                 timeout_seconds=2, max_stdout_bytes=64, max_stderr_bytes=64)
 
+    original = Path(request.resources['narration_reference']['reference']['source_path'])
+    original_data = original.read_bytes()
+    trims = []
+
+    def trim(scheduler, current_grant, argv, *, output_paths, max_output_file_bytes, **options):
+        assert scheduler is case.scheduler and current_grant == grant
+        assert argv[0] == 'ffmpeg' and argv[argv.index('-i') + 1] == str(original)
+        assert max_output_file_bytes == budget.additional_disk_bytes - budget.max_output_bytes
+        result = subprocess.run(argv, capture_output=True, check=True)
+        derived_bytes = Path(output_paths[0]).stat().st_size
+        assert budget.max_output_bytes < derived_bytes <= max_output_file_bytes
+        trims.append(derived_bytes)
+        return result
+
+    monkeypatch.setattr('app.granted_subprocess.run_granted_command', trim)
     provider = RecordingVoiceProvider(paths['temporary'])
     case.stage.generator = NarrationGenerator(tmp_path / 'revision-output', provider)
     case.executor.execute(grant, case.scheduler)
     assert provider.calls, case.repo.job_records.get_job_run('local', revision['job_id']).failure_reason
     call, = provider.calls
     assert call['grant_context'].grant == grant
-    assert call['max_output_seconds'] == request.resources['duration_seconds'] == budget.max_duration_seconds
-    assert str(call['reference_audio_path']) == request.resources['narration_reference']['reference']['source_path']
+    assert call['max_output_seconds'] == request.resources['duration_seconds'] == 1.5
+    assert call['grant_context'].max_output_bytes == request.resources['max_output_bytes'] == 641_536
+    assert call['grant_context'].narration_output_usage == [0]
+    assert call['reference_audio_path'] != original and original.read_bytes() == original_data
+    with wave.open(str(call['reference_audio_path']), 'rb') as cropped:
+        assert cropped.getnframes() == 480_000 and cropped.getframerate() == 16_000
+    derived_bytes, = trims
+    usage = case.repo.execution_records.get_task_event(
+        'local', f'event_{revision["job_id"]}_unit_settle_{grant.generation}')
+    assert usage.payload['output_bytes'] == derived_bytes + Path(call['output_path']).stat().st_size
     following = case.scheduler.pick_and_grant()
     assert following is not None and following.unit_key.startswith('segment_video:section_1:')
     case.scheduler.close()
+
+
+@pytest.mark.parametrize("experimental", [True, False])
+def test_revision_without_applicable_reference_budget_does_not_persist_or_queue(tmp_path, monkeypatch, experimental):
+    case = _segment_units_case(tmp_path, monkeypatch, declared_source=True, experimental=experimental,
+        voice_reference_range=None if experimental else (1, 31))
+    try:
+        submit_creation_stage(case.execution, case.scheduler, case.job, case.actor)
+        case.executor.execute(case.scheduler.pick_and_grant(), case.scheduler)
+        case.executor.execute(case.scheduler.pick_and_grant(), case.scheduler)
+        jobs = case.repo.job_records.list_job_runs('local', case.task_id)
+        requests = case.repo.job_records.list_creation_job_request_states('local', case.job.id)
+        if experimental:
+            message = '需要正式标定'
+        else:
+            budget = case.owner.narration_budget
+            case.owner.narration_budget = case.stage.narration_budget = replace(
+                budget, additional_disk_bytes=budget.max_output_bytes)
+            message = '没有独立的参考派生字节额度'
+        with pytest.raises(ValueError, match=message):
+            _submit_section_revision(case)
+        assert case.repo.job_records.list_job_runs('local', case.task_id) == jobs
+        assert case.repo.job_records.list_creation_job_request_states('local', case.job.id) == requests
+    finally:
+        case.scheduler.close()
 
 
 @pytest.mark.parametrize('scope', ['single_call_prepared_v1', 'single_call_experiment_v1', 'legacy_stage'])

@@ -67,6 +67,15 @@ def segment_revision_unit_key(input_digest: str, reference: ProfileReferenceInpu
     return f"segment_revision:{input_digest}:{reference.identity}"
 
 
+def prepared_reference_output_limit(*, model_output_bytes: int, temporary_bytes: int) -> int:
+    # first-use preparation v1 preserves the original reference + model
+    # allocation as its temporary reserve and publishes the model cap separately.
+    if (type(model_output_bytes) is not int or type(temporary_bytes) is not int
+            or not 0 < model_output_bytes < temporary_bytes):
+        raise ValueError("原旁白标定没有独立的参考派生字节额度，请重新准备")
+    return temporary_bytes - model_output_bytes
+
+
 def prepared_segment_revision_reference(grant, resources) -> ProfileReferenceInput:
     """Read only the exact voice source sealed by the calibrated revision unit."""
     if (grant.owner_type != "creation_job" or resources.get("kind") != "creation_narration"
