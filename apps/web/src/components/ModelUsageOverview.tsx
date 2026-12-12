@@ -19,6 +19,7 @@ const diagnosticReasons = {
   provider_error: "模型服务失败",
   timeout: "运行超时",
   production_failed: "原回执显示制作失败",
+  production_interrupted: "本次制作曾中断",
   failure_unknown: "回合失败，原因未知",
   output_not_checked: "原回执显示成片待检查",
 };

@@ -261,6 +261,70 @@ class ConversationRepository:
                        json_extract(t.result_json,'$.goal_continuation.production_result.status') production_status,
                        json_extract(t.result_json,'$.goal_continuation.production_result.video_ready') video_ready,
                        json_type(t.result_json,'$.goal_continuation.completed_output_checkpoint') checkpoint_type,
+                       -- Match the original admission, then the same unit and permit in both
+                       -- execution and scheduler receipts. Ledger order fences later output batches.
+                       (c.scope_kind='task' AND t.user_message<>''
+                         AND NOT EXISTS(SELECT 1 FROM json_each(t.events_json) input
+                           WHERE json_extract(input.value,'$.type')='assistant_input'
+                             AND json_extract(input.value,'$.status') IN ('consumed','completed','interrupted'))
+                         AND EXISTS(
+                           SELECT 1 FROM task_events located
+                           JOIN job_runs j ON j.id=located.job_id AND j.workspace_id=c.workspace_id
+                             AND j.task_id=c.scope_id AND j.kind='creation_task_execution'
+                           JOIN assistant_conversation_request_receipts r ON r.turn_id=t.id AND r.conversation_id=c.id
+                             AND r.workspace_id=c.workspace_id AND r.member_id=c.member_id AND r.outcome='consumed'
+                             AND r.scope_kind='task' AND r.scope_id=j.task_id
+                           JOIN task_events opened ON opened.id='event_'||j.id||'_start'
+                             AND opened.workspace_id=j.workspace_id AND opened.task_id=j.task_id AND opened.job_id=j.id
+                             AND opened.event_type='creation_execution_started'
+                           JOIN task_events unit ON unit.workspace_id=j.workspace_id AND unit.task_id=j.task_id
+                             AND unit.job_id=j.id AND unit.event_type='task_execution_unit_started'
+                           JOIN device_work_requests work ON work.id=json_extract(unit.payload_json,'$.request_id')
+                             AND work.workspace_id=j.workspace_id AND work.member_id=c.member_id
+                             AND work.owner_type='creation_job' AND work.owner_id=j.id AND work.input_digest=j.input_digest
+                             AND work.unit_key=json_extract(unit.payload_json,'$.unit_key')
+                           JOIN device_request_events stopped ON stopped.request_id=work.id
+                             AND stopped.permit_generation=json_extract(unit.payload_json,'$.permit_generation')
+                             AND stopped.attempt_number BETWEEN 1 AND work.attempt_number
+                             AND stopped.event_type='deferred' AND stopped.prior_state IN ('granted','yield_requested')
+                             AND stopped.reason IN ('worker_interrupted','resource_pressure')
+                           JOIN task_events stage ON stage.workspace_id=j.workspace_id AND stage.task_id=j.task_id
+                             AND stage.job_id=j.id AND stage.event_type='creation_execution_stage'
+                             AND json_extract(stage.payload_json,'$.status')='interrupted'
+                             AND json_extract(stage.payload_json,'$.request_id')=work.id
+                             AND json_extract(stage.payload_json,'$.permit_generation')=stopped.permit_generation
+                           WHERE located.id='event_assistant_execution_locator_'||t.id
+                             AND located.event_type='assistant_execution_located'
+                             AND located.workspace_id=j.workspace_id AND located.task_id=j.task_id
+                             AND json_extract(located.payload_json,'$.job_id')=j.id
+                             AND json_extract(located.payload_json,'$.input_digest')=j.input_digest
+                             AND json_extract(located.payload_json,'$.source.workspace_id')=c.workspace_id
+                             AND json_extract(located.payload_json,'$.source.task_id')=j.task_id
+                             AND json_extract(located.payload_json,'$.source.member_id')=c.member_id
+                             AND json_extract(located.payload_json,'$.source.conversation_id')=c.id
+                             AND json_extract(located.payload_json,'$.source.assistant_turn_id')=t.id
+                             AND json_extract(located.payload_json,'$.source.action')='start'
+                             AND json_extract(located.payload_json,'$.source.input_id') IS NULL
+                             AND json_extract(located.payload_json,'$.source.input_turn_id') IS NULL
+                             AND json_extract(r.request_context_json,'$.kind')='task'
+                             AND json_extract(r.request_context_json,'$.task_id')=j.task_id
+                             AND json_extract(r.request_context_json,'$.source_input_id') IS NULL
+                             AND json_extract(r.request_context_json,'$.source_input_turn_id') IS NULL
+                             AND json_extract(opened.payload_json,'$.member_id')=c.member_id
+                             AND json_extract(opened.payload_json,'$.input_digest')=j.input_digest
+                             AND opened.rowid<located.rowid AND located.rowid<unit.rowid AND unit.rowid<stage.rowid
+                             AND stopped.permit_generation BETWEEN 1 AND work.last_grant_generation
+                             AND json_extract(unit.payload_json,'$.usage_id')=work.id||':'||stopped.permit_generation
+                             AND NOT EXISTS(
+                               SELECT 1 FROM task_events boundary
+                               WHERE boundary.workspace_id=j.workspace_id AND boundary.task_id=j.task_id
+                                 AND boundary.job_id=j.id AND boundary.rowid<stage.rowid AND (
+                                   boundary.event_type='creation_render_generation'
+                                   OR boundary.event_type='assistant_execution_located' AND boundary.id<>located.id
+                                   OR boundary.event_type='task_execution_unit_started' AND boundary.rowid<located.rowid
+                                   OR boundary.event_type='creation_execution_stage'
+                                     AND json_extract(boundary.payload_json,'$.execution_purpose')='render_current'))
+                         )) production_interrupted,
                        (SELECT json_group_array(DISTINCT json_extract(e.value,'$.failure_class'))
                         FROM json_each(t.result_json,'$.trace_events') e
                         WHERE e.type='object' AND json_type(e.value,'$.failure_class')='text') runtime_failures,
