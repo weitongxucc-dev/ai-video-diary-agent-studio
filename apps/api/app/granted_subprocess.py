@@ -50,7 +50,7 @@ def _worker_environment(environment):
     return child
 
 
-_QWEN_PHASE = re.compile(rb"QWEN_PHASE (?:worker_started|importing_runtime|loading_weights|weights_loaded|inference_started|inference_returned|audio_written)")
+_QWEN_PHASE = re.compile(rb"QWEN_PHASE (?:worker_started|importing_runtime|importing_mlx|configuring_cache|reading_memory|loading_weights|weights_loaded|inference_started|inference_returned|audio_written)")
 _QWEN_MEMORY = re.compile(rb"QWEN_MEMORY phase=(?:cache_disabled|weights_loaded|inference_started|inference_returned|audio_written) active_bytes=[0-9]{1,20} cache_bytes=[0-9]{1,20} peak_bytes=[0-9]{1,20}")
 _CPU_POLICY = re.compile(rb"GRANT_CPU_POLICY mode=(?:darwin_background state=(?:verified background=1 errno=0|failed errno=[0-9]{1,10})|darwin_nice state=(?:verified nice=(?:[1-9]|1[0-9]|20) background=0 errno=0|failed errno=[0-9]{1,10}))")
 
@@ -483,6 +483,7 @@ def run_granted_command(
     argv: Sequence[str],
     *,
     timeout_seconds: float,
+    deadline_monotonic: float | None = None,
     max_stdout_bytes: int,
     max_stderr_bytes: int,
     cancel_event: threading.Event | None = None,
@@ -511,6 +512,8 @@ def run_granted_command(
         raise RuntimeError("Grant-gated subprocess requires HostProcessProbe")
     if cancel_event is not None and cancel_event.is_set():
         raise GrantedCommandCancelled("Command cancelled before launch")
+    if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+        raise GrantedCommandTimeout("Stage expired before grant check")
     scheduler.assert_grant(grant)
     pcm = _pcm_assembly_monitor(scheduler,grant,argv,output_paths,max_output_file_bytes)
     if resource_purpose == 'task_audio' and pcm is None:
@@ -566,6 +569,8 @@ def run_granted_command(
             raise GrantedCommandResourceUnavailable("Cannot identify the short-preview measurement executable")
         measured_executable = Path(executable).resolve()
         poll_interval = .01
+    if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+        raise GrantedCommandTimeout("Stage expired before launch")
     read_fd, write_fd = os.pipe()
     process: subprocess.Popen[bytes] | None = None
     child: ProcessIdentity | None = None
@@ -591,6 +596,8 @@ def run_granted_command(
         os.close(read_fd)
         read_fd = -1
         deadline = time.monotonic() + timeout_seconds
+        if deadline_monotonic is not None:
+            deadline = min(deadline, deadline_monotonic)
         while os.getpgid(process.pid) != process.pid:
             if time.monotonic() >= deadline:
                 raise GrantedCommandTimeout("Child session did not start before deadline")
@@ -604,12 +611,19 @@ def run_granted_command(
             # checks return. Revalidate while the registered launcher still waits.
             running_check()
             next_permission_sample = time.monotonic() + _PERMISSION_SAMPLE_SECONDS
-        if cancel_event is not None and cancel_event.is_set():
-            raise GrantedCommandCancelled("Command cancelled before exec ACK")
-        if preparation:
-            scheduler.check_preparation(grant, acknowledge=lambda: os.write(write_fd, b"G"))
-        else:
+
+        def acknowledge():
+            # Include registration and the preparation transaction's lock wait.
+            if cancel_event is not None and cancel_event.is_set():
+                raise GrantedCommandCancelled("Command cancelled before exec ACK")
+            if time.monotonic() >= deadline:
+                raise GrantedCommandTimeout("Command expired before exec ACK")
             os.write(write_fd, b"G")
+
+        if preparation:
+            scheduler.check_preparation(grant, acknowledge=acknowledge)
+        else:
+            acknowledge()
         exec_ack = True
         os.close(write_fd)
         write_fd = -1

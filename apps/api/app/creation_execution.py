@@ -151,7 +151,7 @@ class CreationStageGrantContext:
         return authorizations.verdict(actor,task_id,operation,check_scope=False)
 
     def run(self, command, *, env=None, output_paths=(), output_bytes=None):
-        from app.granted_subprocess import run_granted_command, GrantedCommandOutputLimit
+        from app.granted_subprocess import run_granted_command, GrantedCommandOutputLimit, GrantedCommandTimeout
         self.check()
         limit = self.max_output_bytes if output_bytes is None else output_bytes
         if self.narration_output_usage is not None:
@@ -161,9 +161,13 @@ class CreationStageGrantContext:
             if limit <= 0:
                 raise GrantedCommandOutputLimit('配音父阶段剩余输出额度已耗尽')
         try:
+            deadline = self.command_deadline_monotonic
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise GrantedCommandTimeout("制作阶段总时限已到")
             return run_granted_command(
                 self.scheduler, self.grant, command,
-                timeout_seconds=self.command_deadline_monotonic - time.monotonic(),
+                timeout_seconds=remaining, deadline_monotonic=deadline,
                 max_stdout_bytes=65536, max_stderr_bytes=65536, cancel_event=self.cancel_event,
                 env=env, output_paths=output_paths, max_output_file_bytes=limit,
                 resource_purpose=self.resource_purpose)
