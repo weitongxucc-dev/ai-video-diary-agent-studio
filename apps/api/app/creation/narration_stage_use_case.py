@@ -38,7 +38,8 @@ class NarrationStageUseCase:
         self.narration_budget = narration_budget
 
     def prepare_segment(self, workspace_id: str, task_id: str, *, script_id: str,
-                        section_id: str, grant_context: CreationStageGrantContext) -> tuple[NarrationArtifactRecord, NarrationSegment, int]:
+                        section_id: str, grant_context: CreationStageGrantContext,
+                        max_output_seconds: float | None = None) -> tuple[NarrationArtifactRecord, NarrationSegment, int]:
         """Generate one granted section; the owner commits all returned facts."""
         self._check_preparation_grant(grant_context, f'narration:segment:v1:{section_id}:',
             workspace_id, task_id, script_id)
@@ -59,7 +60,7 @@ class NarrationStageUseCase:
             max_duration_seconds=plan.duration_target_seconds, voice_identity=inputs.voice,
             pronunciation_entries=inputs.pronunciation_entries, resolved_reference_audio_path=reference_path,
             repository=self.repository, viewer_user_id=task.owner_user_id, segment_id=segment_id,
-            grant_context=grant_context)
+            grant_context=grant_context, max_output_seconds=max_output_seconds)
         record, output_bytes = self._prepared_artifact(workspace_id, task, script, artifact, grant_context)
         now = utc_now()
         segment = NarrationSegment(
@@ -72,19 +73,18 @@ class NarrationStageUseCase:
             created_at=previous.created_at if previous is not None else now, updated_at=now)
         return record, segment, output_bytes
 
-    def prepare_revision(self, task, command, *, grant_context):
+    def prepare_revision(self, task, command, *, grant_context, max_output_seconds: float | None = None):
         """Prepare one unadopted rewrite under its own original device grant."""
         grant_context.check()
         grant = grant_context.grant
         job = self.repository.job_records.get_job_run(task.workspace_id, grant.owner_id)
-        from app.creation.segment_production_use_case import revision_execution_key
-        from app.profile_reference_media import ProfileReferenceInput
+        from app.profile_reference_media import ProfileReferenceInput, segment_revision_unit_key
         with self.repository._connect() as conn:
             saved = self.repository.creation_execution_jobs.creation_narration_reference(job.workspace_id, job.id, connection=conn)
         if saved is None:
             from app.device_scheduler import RecoveryBlocked
             raise RecoveryBlocked('original_source_content_proof_missing: 原局部配音缺少来源封存')
-        expected_key = revision_execution_key(job.input_digest, ProfileReferenceInput(**saved['reference']))
+        expected_key = segment_revision_unit_key(job.input_digest, ProfileReferenceInput(**saved['reference']))
         if (job.task_id != task.id or job.kind != 'creation_task_segment_revision'
                 or grant.unit_key != expected_key):
             raise PermissionError('局部改写配音许可与原作业不一致')
@@ -104,7 +104,8 @@ class NarrationStageUseCase:
                 task.workspace_id,inputs.voice.reference_audio_path,require_registered=True),
             repository=self.repository,viewer_user_id=task.owner_user_id,
             segment_id=self.segment_id(task.id,script.id,command.section_id),generation_identity=job.input_digest,
-            language={'zh-CN':'zh','en-US':'en','zh-CN/en-US':'zh-en'}[script.language],grant_context=grant_context)
+            language={'zh-CN':'zh','en-US':'en','zh-CN/en-US':'zh-en'}[script.language],grant_context=grant_context,
+            max_output_seconds=max_output_seconds)
         record, size = self._prepared_artifact(task.workspace_id,task,script,artifact,grant_context)
         segment = replace(previous,text=command.replacement_text,
             audio_reference=self.repository.narration_artifacts.narration_artifact_reference(record.cache_key),
@@ -277,7 +278,10 @@ class NarrationStageUseCase:
             language=artifact.language, pronunciation_version=artifact.pronunciation_version)
         return record, output_bytes
 
-    def generate_segment_edit(self, *, workspace_id: str, task: CreationTask, segment_id: str, delivery_instruction: str | None, generation_identity: str, context: CreationStageGrantContext) -> tuple[NarrationSegment, NarrationArtifactRecord]:
+    def generate_segment_edit(self, *, workspace_id: str, task: CreationTask, segment_id: str,
+                              delivery_instruction: str | None, generation_identity: str,
+                              context: CreationStageGrantContext,
+                              max_output_seconds: float | None = None) -> tuple[NarrationSegment, NarrationArtifactRecord]:
         context.check()
         budget = self.narration_budget
         if budget is None:
@@ -300,7 +304,13 @@ class NarrationStageUseCase:
         inputs = self.repository.profile_inputs.resolve_creation_task_narration_inputs(workspace_id=workspace_id, task_id=task.id, voice_profile_id=plan.selected_voice.profile_id, voice_version=plan.selected_voice.version)
         reference = self.repository.profile_reference_input(inputs.voice, viewer_user_id=task.owner_user_id)
         maximum_duration = min(plan.duration_target_seconds, budget.max_duration_seconds)
-        generated = self.generator.generate_for_creation_task(workspace_id=workspace_id, task_id=task.id, script_id=script.id, narration_text=target.text, language=target.language, max_duration_seconds=maximum_duration, voice_identity=inputs.voice, pronunciation_entries=inputs.pronunciation_entries, resolved_reference_audio_path=reference.source_path, repository=self.repository, viewer_user_id=task.owner_user_id, grant_context=context, segment_id=target.id, delivery_instruction=delivery_instruction, generation_identity=generation_identity)
+        generated = self.generator.generate_for_creation_task(
+            workspace_id=workspace_id, task_id=task.id, script_id=script.id, narration_text=target.text,
+            language=target.language, max_duration_seconds=maximum_duration, voice_identity=inputs.voice,
+            pronunciation_entries=inputs.pronunciation_entries, resolved_reference_audio_path=reference.source_path,
+            repository=self.repository, viewer_user_id=task.owner_user_id, grant_context=context, segment_id=target.id,
+            delivery_instruction=delivery_instruction, generation_identity=generation_identity,
+            max_output_seconds=max_output_seconds)
         generated_record = NarrationArtifactRecord(id=f'narration_{generated.cache_key[:16]}', workspace_id=workspace_id, task_id=task.id, script_id=script.id, voice_profile_id=generated.voice_profile_id, cache_key=generated.cache_key, audio_path=generated.audio_path, duration_seconds=generated.duration_seconds, sample_rate=generated.sample_rate, model_id=generated.model_id, language=generated.language, pronunciation_version=generated.pronunciation_version)
         updated_target = replace(target, audio_reference=self.repository.narration_artifacts.narration_artifact_reference(generated_record.cache_key), duration_seconds=generated_record.duration_seconds, sample_rate=generated_record.sample_rate, model_id=generated_record.model_id, voice_profile_id=inputs.voice.id, voice_version=inputs.voice.version, pronunciation_version=generated_record.pronunciation_version, status='ready', updated_at=utc_now())
         context.check()

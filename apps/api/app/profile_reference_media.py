@@ -63,6 +63,36 @@ class ProfileReferenceArtifact:
     duration_seconds: float | None
 
 
+def segment_revision_unit_key(input_digest: str, reference: ProfileReferenceInput) -> str:
+    return f"segment_revision:{input_digest}:{reference.identity}"
+
+
+def prepared_reference_output_limit(*, model_output_bytes: int, temporary_bytes: int) -> int:
+    # first-use preparation v1 preserves the original reference + model
+    # allocation as its temporary reserve and publishes the model cap separately.
+    if (type(model_output_bytes) is not int or type(temporary_bytes) is not int
+            or not 0 < model_output_bytes < temporary_bytes):
+        raise ValueError("原旁白标定没有独立的参考派生字节额度，请重新准备")
+    return temporary_bytes - model_output_bytes
+
+
+def prepared_segment_revision_reference(grant, resources) -> ProfileReferenceInput:
+    """Read only the exact voice source sealed by the calibrated revision unit."""
+    if (grant.owner_type != "creation_job" or resources.get("kind") != "creation_narration"
+            or resources.get("execution_mode") != "isolated_qwen3_tts"
+            or resources.get("input_scope") != "single_call_prepared_v1"
+            or resources.get("section_count") != 1):
+        raise PermissionError("段落改写缺少已标定的单次配音许可")
+    try:
+        source = ProfileReferenceInput(**resources["narration_reference"]["reference"])
+    except (KeyError, TypeError) as exc:
+        raise PermissionError("段落改写缺少封存声音参考") from exc
+    if (source.kind != "voice_audio" or source.workspace_id != grant.workspace_id
+            or grant.unit_key != segment_revision_unit_key(grant.input_digest, source)):
+        raise PermissionError("段落改写的配音许可与封存参考身份不一致")
+    return source
+
+
 def _command(source: ProfileReferenceInput, target: Path, *, threads: int) -> list[str]:
     """Typed audio/video transformations only, never user-supplied filters."""
     start = source.start_seconds or 0

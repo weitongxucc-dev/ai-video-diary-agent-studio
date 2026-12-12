@@ -3330,7 +3330,8 @@ def test_creation_static_refusal_rolls_back_with_request_transaction(tmp_path,mo
         if event.payload.get('failure_kind')=='input_budget_exceeded']
 
 
-def _narration_units_case(tmp_path, *, section_count=2, audio_input_count=10, seconds=1, pcm_inprocess=True, local_policy=False, duration_seconds=30, start_job=True):
+def _narration_units_case(tmp_path, *, section_count=2, audio_input_count=10, seconds=1, pcm_inprocess=True,
+                         local_policy=False, duration_seconds=30, start_job=True, voice_reference_range=None):
     from app.creation.narration_stage_use_case import NarrationStageUseCase
     from app.host_resource_probes import CpuAudioBudget, HostResourceDecision
     from app.narration import NarrationArtifact
@@ -3339,7 +3340,8 @@ def _narration_units_case(tmp_path, *, section_count=2, audio_input_count=10, se
     actor = CreationExecutionActor('local', member.member_id)
     register_synthetic_profiles(repo, workspace_id='local', member_id=actor.member_id,
         person_id='person_1', voice_id='voice_1', person_version='v1', voice_version='v1', language='zh', model_id='test',
-        person_authorization_id='person_auth_1', voice_authorization_id='voice_auth_1')
+        person_authorization_id='person_auth_1', voice_authorization_id='voice_auth_1',
+        voice_reference_range=voice_reference_range)
     with repo._connect() as conn:
         for table in ('creation_tasks', 'creation_plans'):
             row = conn.execute(f'SELECT id,payload FROM {table} WHERE workspace_id=?', ('local',)).fetchone()
@@ -3729,9 +3731,55 @@ def test_regenerate_narration_keeps_original_job_and_budget_through_pcm_adoption
     assert wav_reads
 
 
-def _segment_units_case(tmp_path, monkeypatch, *, declared_source=False):
+def _configure_prepared_narration(case, tmp_path, *, changed=None, model_seconds=None):
+    from math import ceil
+    from app.creation.narration_pcm import narration_reference_facts
+    from app.narration_resource_preparation import NarrationPreparationPolicy, narration_preparation_shape_digest
+    from app.profiles.contracts import profile_cache_identity
+
+    task = case.repo.task_records.get_creation_task('local', case.task_id)
+    plan = case.repo.plan_records.get_creation_plan('local', task.plan_id)
+    inputs, reference, _ = narration_reference_facts(case.repo, task, plan)
+    source = case.repo.creation_execution_jobs.creation_narration_source_binding('local', case.job.id).payload
+    shape = dict(voice_identity=profile_cache_identity(inputs.voice), reference=asdict(reference),
+        reference_sha256=source['sha256'], reference_text=inputs.voice.reference_text, language='zh',
+        pronunciation_dictionary=())
+    if changed == 'reference_text':
+        shape['reference_text'] += '另一份参考文案'
+    elif changed == 'language':
+        shape['language'] = 'en'
+    elif changed == 'dictionary':
+        shape['pronunciation_dictionary'] = ({'id': 'different-entry', 'version': 'v1'},)
+    elif changed == 'source_bytes':
+        shape['reference_sha256'] = 'e' * 64
+    original = case.owner.narration_budget
+    duration = original.max_duration_seconds if model_seconds is None else model_seconds
+    policy = NarrationPreparationPolicy()
+    model_bytes = (original.max_output_bytes if model_seconds is None else
+        ceil(duration * policy.output_sample_rate * policy.output_channels * policy.output_sample_bytes)
+        + policy.response_bytes)
+    reference_bytes = ceil((reference.source_duration_seconds or duration) * 16000 * 2) + policy.response_bytes
+    budget = replace(original, input_scope='single_call_prepared_v1',
+        preparation_backend_identity='a' * 64, preparation_shape_digest=narration_preparation_shape_digest(**shape),
+        preparation_receipt_sha256='d' * 64, max_duration_seconds=duration, max_output_bytes=model_bytes,
+        additional_disk_bytes=model_bytes + reference_bytes)
+    paths = {'database': str(case.repo.database_path.parent),
+        'temporary': str(tmp_path / 'configured-runtime-temporary'),
+        'model_cache': str(tmp_path / 'configured-runtime-cache'), 'output': str(tmp_path)}
+    case.owner.narration_budget = case.stage.narration_budget = budget
+    case.owner.narration_runtime_facts = lambda ws, tid: {
+        'backend_identity': ('b' if changed == 'backend' else 'a') * 64, 'write_paths': paths}
+    if changed == 'missing_runtime':
+        case.owner.narration_runtime_facts = None
+    if hasattr(case, 'segments'):
+        case.segments.narration_runtime_facts = case.owner.narration_runtime_facts
+    return budget, paths
+
+
+def _segment_units_case(tmp_path, monkeypatch, *, declared_source=False, experimental=False,
+                        voice_reference_range=None, model_seconds=None):
     from app.creation.segment_production_use_case import SegmentProductionUseCase
-    case = _narration_units_case(tmp_path, duration_seconds=2)
+    case = _narration_units_case(tmp_path, duration_seconds=2, voice_reference_range=voice_reference_range)
     if declared_source:
         path = tmp_path / 'library/section.mp4'
         path.write_bytes(b'declared-planning-source-not-native-media')
@@ -3793,6 +3841,8 @@ def _segment_units_case(tmp_path, monkeypatch, *, declared_source=False):
     case.owner.cpu_render_limits = CpuRenderLimits(1_000_000,1,30)
     case.owner.segments = case.executor.segments = service
     case.segments = service
+    if not experimental:
+        _configure_prepared_narration(case, tmp_path, model_seconds=model_seconds)
     return case
 
 

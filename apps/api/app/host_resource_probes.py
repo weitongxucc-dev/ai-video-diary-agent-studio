@@ -2106,6 +2106,21 @@ class HostResourceProbe:
         resources = self._grant_resources(grant)
         if resources is None:
             raise RecoveryBlocked("获许可资源事实不可读取，不能执行子进程")
+        if isinstance(grant, Grant) and grant.owner_type == "creation_job" and grant.unit_key.startswith("segment_revision:"):
+            from app.profile_reference_media import prepared_segment_revision_reference
+
+            try:
+                prepared_segment_revision_reference(grant, resources)
+            except PermissionError as exc:
+                raise RecoveryBlocked(str(exc)) from exc
+            narration = self.budget.narration
+            duration = resources.get("duration_seconds")
+            if (purpose is not None or narration is None or narration.input_scope != resources["input_scope"]
+                    or type(duration) not in {int, float} or not 0 < duration <= narration.max_duration_seconds
+                    or any(resources.get(name) != getattr(narration, name) for name in (
+                        "preparation_backend_identity", "preparation_shape_digest", "preparation_receipt_sha256"))
+                    or not narration_write_volumes_valid(resources, narration)):
+                raise RecoveryBlocked("段落改写的配音许可与单次标定预算不一致")
         if resources.get("kind") == "task_video_cut":
             if purpose is not None or sys.platform != "darwin" or self._cut_refusal(resources) is not None:
                 raise RecoveryBlocked("截取许可与当前 CPU 进程或产物卷预算不一致")

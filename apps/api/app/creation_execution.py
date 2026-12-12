@@ -120,6 +120,7 @@ class CreationStageGrantContext:
     # Replaced views of this grant share one audio allowance; video wall time is separate.
     _audio_active_seconds: list[float] = field(default_factory=lambda: [0.0], repr=False, compare=False)
     narration_output_usage: list[int | None] | None = field(default=None, repr=False, compare=False)
+    narration_reference_usage: list[int | None] | None = field(default=None, repr=False, compare=False)
 
     @property
     def command_deadline_monotonic(self) -> float:
@@ -1566,7 +1567,7 @@ class CreationJobOwnerVerifier:
             key = self.segments.revision_key(job, ProfileReferenceInput(**source_preparation['narration_reference']['reference']))
             intent = SubmissionIntent(job.workspace_id, DEVICE_OWNER_TYPE, job.id, job.input_digest, key, old.policy)
             trusted = self.segments.verify_submission(intent, actor, self, connection=conn,
-                reference_preparation=source_preparation['narration_reference'])
+                reference_preparation=source_preparation['narration_reference'], original_request=old)
             if (old.unit_key != self.segments.revision_key(job, ProfileReferenceInput(**old.resources['narration_reference']['reference']))
                     or {key:value for key,value in old.resources.items() if key != 'narration_reference'} !=
                     {key:value for key,value in trusted.resources.items() if key != 'narration_reference'}):
@@ -2399,6 +2400,9 @@ def migrate_creation_narration_request(repository, scheduler, job, actor, *, wri
         if (CreationExecutionActor.from_event(job.workspace_id, event) != actor
                 or owner.authorization_verdict(task, actor, stage, connection=conn) != 'ready'):
             raise PermissionError('原配音请求的成员或任务授权不匹配')
+        # This known incompatible request cannot migrate, even when an earlier permit was reconciled.
+        if current.kind == 'creation_task_segment_revision' and owner.segments is not None:
+            owner.segments.reject_experimental_audio_recovery(current, actor, old, owner.narration_budget)
         legacy = old.unit_key.startswith('narration:') and old.unit_key.count(':') == 1
         if (job.kind == KIND and old.unit_key.startswith(('narration:segment:v1:', 'narration:merge:v1:'))
                 and old.state == 'failed' and old.last_grant_generation is not None):
@@ -3042,6 +3046,7 @@ class CreationJobUnitExecutor:
 
     def _execute_narration_unit(self, grant, scheduler):
         from app.granted_subprocess import GrantedCommandCancelled
+        from app.narration import prepared_narration_output_limit
         if self.narration_stage is None:
             raise PermissionError('配音缺少单段执行用例')
         with self.repository._connect() as conn:
@@ -3109,7 +3114,8 @@ class CreationJobUnitExecutor:
             context.check()
             if resources['narration_phase'] == 'segment':
                 artifact, segment, result_bytes = self.narration_stage.prepare_segment(job.workspace_id, job.task_id,
-                    script_id=resources['script_id'], section_id=resources['section_id'], grant_context=context)
+                    script_id=resources['script_id'], section_id=resources['section_id'], grant_context=context,
+                    max_output_seconds=prepared_narration_output_limit(resources))
             else:
                 artifact, result_bytes, pcm_receipt = self.narration_stage.prepare_merge(job.workspace_id, job.task_id,
                     script_id=resources['script_id'],
@@ -3491,6 +3497,8 @@ class CreationJobUnitExecutor:
         return event_id
 
     def _execute_narration_edit(self, grant, scheduler):
+        from app.narration import prepared_narration_output_limit
+
         scheduler.assert_grant(grant)
         with self.repository._connect() as conn:
             row=conn.execute('SELECT * FROM device_work_requests WHERE id=?',(grant.request_id,)).fetchone()
@@ -3533,7 +3541,8 @@ class CreationJobUnitExecutor:
                 payload=proposal.operation['payload']
                 segment,artifact=self.narration_stage.generate_segment_edit(workspace_id=job.workspace_id,task=task,
                     segment_id=payload['narration_segment_id'],delivery_instruction=payload.get('delivery_instruction'),
-                    generation_identity=proposal.id,context=context)
+                    generation_identity=proposal.id,context=context,
+                    max_output_seconds=prepared_narration_output_limit(resources))
                 pcm_preparation=owner.prepare_pcm_sources(job,generated=artifact,section_id=segment.source_section_id)
                 context.narration_output_usage[0]=max(context.narration_output_usage[0],Path(artifact.audio_path).stat().st_size)
                 def checkpoint(conn,current):

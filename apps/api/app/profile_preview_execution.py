@@ -18,6 +18,7 @@ from app.device_resource_profile import DeviceProfileUnavailable
 from app.device_runtime import OwnerRegistration
 from app.device_scheduler import RecoveryBlocked, SchedulePolicy, SubmissionIntent, VerifiedWork
 from app.models import utc_now
+from app.narration import prepared_narration_output_limit
 from app.host_resource_probes import HostResourceRefusal
 import app.persistence_json as _owner_app_persistence_json
 
@@ -263,7 +264,7 @@ class ProfilePreviewExecutor:
             return owner.repository.preview_records.checkpoint(terminal, grant.request_id, connection=conn)
 
         try:
-            _, _, resources = owner.facts(run)
+            resources = scheduler._get(grant.request_id).resources
             context = CreationStageGrantContext(scheduler, grant, time.monotonic() + resources["timeout_seconds"],
                                                resources["max_output_bytes"], resources["threads"], event)
             context.check()
@@ -274,6 +275,7 @@ class ProfilePreviewExecutor:
             inputs = dict(run.preview_input)
             if resources.get("input_scope") == "single_call_prepared_v1":
                 inputs["prepared_reference_root"] = Path(resources["write_volumes"]["paths"]["temporary"])
+                inputs["max_output_seconds"] = prepared_narration_output_limit(resources)
             result = owner.services[run.preview_type].request(repository=owner.repository,
                 preview_records=_PreviewCheckpointRecords(owner.repository.preview_records),
                 workspace_id=run.workspace_id, viewer_user_id=actor.user_id or actor.member_id,

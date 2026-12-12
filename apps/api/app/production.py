@@ -911,27 +911,54 @@ class ProductionRepository:
     def materialize_profile_reference(self, profile: PersonProfile | VersionedVoiceProfile, *,
                                       grant_context, viewer_user_id: str | None = None,
                                       local_diagnostic: bool = False) -> ProfileReferenceArtifact:
-        from app.profile_reference_media import materialize_reference
+        from app.profile_reference_media import (
+            materialize_reference, prepared_reference_output_limit, prepared_segment_revision_reference,
+        )
         if grant_context is None:
             raise PermissionError("精确参考派生需要现有设备执行许可")
         grant_context.check()
-        if grant_context.grant.workspace_id != profile.workspace_id:
+        grant = grant_context.grant
+        if grant.workspace_id != profile.workspace_id:
             raise PermissionError("参考派生许可工作区不匹配")
-        expected_stages = (("person_render:", "person_edit:") if isinstance(profile, PersonProfile)
-                           else ("narration:", "narration_edit:"))
-        if (not ((grant_context.grant.owner_type == "creation_job"
-                      and grant_context.grant.unit_key.startswith(expected_stages))
-                     or (grant_context.grant.owner_type == "media_preview"
-                         and grant_context.grant.unit_key.startswith("avatar_lipsync:" if isinstance(profile, PersonProfile) else "voice:")))):
+        person = isinstance(profile, PersonProfile)
+        expected_stages = ("person_render:", "person_edit:") if person else ("narration:", "narration_edit:")
+        voice_revision = not person and grant.owner_type == "creation_job" and grant.unit_key.startswith("segment_revision:")
+        if not (voice_revision or
+                grant.owner_type == "creation_job" and grant.unit_key.startswith(expected_stages) or
+                grant.owner_type == "media_preview" and grant.unit_key.startswith("avatar_lipsync:" if person else "voice:")):
             raise PermissionError("参考派生需要对应声音或人物阶段的专属许可")
         source = self.profile_reference_input(profile, viewer_user_id=viewer_user_id,
                                               local_diagnostic=local_diagnostic)
+        output_root = self.video_library_path / ".profile_references"
+        if voice_revision:
+            if grant.database_path != self.database_path.resolve():
+                raise PermissionError("段落改写的配音许可不属于当前业务库")
+            resources = grant_context.scheduler._get(grant.request_id).resources
+            with self.execution_inputs.creation_execution_read() as conn:
+                job = self.job_records.get_job_run(grant.workspace_id, grant.owner_id, connection=conn)
+                sealed = self.creation_execution_jobs.creation_narration_reference(
+                    grant.workspace_id, grant.owner_id, connection=conn)
+            if (job.kind != "creation_task_segment_revision" or job.input_digest != grant.input_digest or sealed is None
+                    or resources.get("narration_reference") != sealed or viewer_user_id != sealed["reader"]
+                    or source != prepared_segment_revision_reference(grant, resources)):
+                raise PermissionError("段落改写不能使用原作业许可之外的声音参考")
+            temporary = Path(resources["write_volumes"]["paths"]["temporary"])
+            output_root = temporary / "profile-references"
+            if not temporary.is_absolute() or output_root.resolve() != output_root:
+                raise PermissionError("段落改写的参考派生目录与许可不一致")
+            if source.needs_derivation:
+                if grant_context.narration_reference_usage is None:
+                    raise PermissionError("本次段落改写没有独立的参考派生计量")
+                reference_limit = prepared_reference_output_limit(model_output_bytes=resources["max_output_bytes"],
+                    temporary_bytes=resources["write_volumes"]["reservations"]["temporary"])
+                grant_context = replace(grant_context, max_output_bytes=reference_limit,
+                    narration_output_usage=grant_context.narration_reference_usage)
         def recheck():
             grant_context.check()
             if self.profile_reference_input(profile, viewer_user_id=viewer_user_id,
                                              local_diagnostic=local_diagnostic) != source:
                 raise ValueError("参考源修订已变化，请重新排队")
-        return materialize_reference(source, output_root=self.video_library_path / ".profile_references",
+        return materialize_reference(source, output_root=output_root,
                                      grant_context=grant_context, recheck=recheck)
 
 
