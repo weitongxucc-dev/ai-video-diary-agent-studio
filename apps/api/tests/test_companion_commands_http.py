@@ -1,0 +1,461 @@
+"""Product FastAPI routes with signed accounts, isolated SQLite and a controlled model."""
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from hashlib import sha256
+from threading import Event
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+import app.main as main
+from app.assistant.failures import AssistantUnavailable
+from app.conversation_repository import ConversationRepository
+from app.creation import execution_control
+from app.creation.contracts import CreationTask, TimelineVersion
+from app.creation.task_authorization import TaskAuthorizationUseCase
+from app.creation_execution import CreationExecution, CreationExecutionActor
+from app.production import ProductionRepository
+from test_companion_identity_http import DEVICE, OTHER, USER, WORKSPACE, linked as linked
+from test_creation_execution import _qualify_start_voice, _seed
+from test_reply_script_transfer import make_plan
+
+
+CONTEXT = "/api/companion/command-context"
+COMMANDS = "/api/companion/commands"
+HISTORY = "/api/companion/conversation"
+INSTRUCTION = "请查看当前创作进度"
+REPLY = "可以在作品中查看当前进度。"
+
+
+@pytest.fixture
+def commands(linked, tmp_path, monkeypatch):
+    path = tmp_path / "studio.sqlite3"
+    linked.production = ProductionRepository(path, tmp_path / "library")
+    linked.conversations = ConversationRepository(path)
+    linked.model_calls = []
+
+    def model(_settings, **arguments):
+        linked.model_calls.append(arguments)
+        return REPLY, None
+
+    monkeypatch.setattr(main, "production_repo", linked.production)
+    monkeypatch.setattr(main, "conversation_repo", linked.conversations)
+    monkeypatch.setattr(main, "_workspace_settings_for", lambda _workspace_id: linked.settings)
+    monkeypatch.setattr(main, "_ordinary_native_handler", lambda actor, binding: None)
+    monkeypatch.setattr(main, "run_plan_turn", model)
+    monkeypatch.setattr(main, "run_task_turn", model)
+    return linked
+
+
+def context(state, task_id=None):
+    response = state.client.post(CONTEXT, json={"task_id": task_id})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def submission(data, message=INSTRUCTION):
+    return {**data, "client_request_id": str(uuid4()), "message": message}
+
+
+def read_url(payload):
+    return f"{COMMANDS}/{payload['conversation_id']}/{payload['client_request_id']}"
+
+
+def register_task(state, owner=USER, *, task_id="task"):
+    plan = replace(make_plan(task_id + "-plan"), workspace_id=WORKSPACE, creation_task_id=None)
+    task = CreationTask(id=task_id, workspace_id=WORKSPACE, plan_id=plan.id, name="测试作品", scenario="test")
+    state.production.plan_confirmation.confirm_creation_plan(plan, task, verified_owner_user_id=owner)
+    return task
+
+
+def test_home_command_consumes_empty_draft_once_and_recovers_after_reopen(commands, monkeypatch):
+    home = context(commands)
+    assert home == {
+        "task_id": None, "conversation_id": home["conversation_id"], "expected_draft_version": 0,
+        "expected_reference_version": 0, "expected_timeline_version_id": None, "expected_timeline_sequence": None,
+    }
+    assert context(commands) == home
+    payload = submission(home, "  " + INSTRUCTION + "  ")
+    response = commands.client.post(COMMANDS, json=payload)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result == {"task_id": None, "conversation_id": home["conversation_id"],
+                      "client_request_id": payload["client_request_id"], "turn_id": result["turn_id"],
+                      "status": "completed", "reply": REPLY}
+    original = commands.conversations.get_request_receipt(
+        payload["client_request_id"], home["conversation_id"], WORKSPACE, USER,
+    )
+    assert original["request_context"]["companion_device_id"] == DEVICE
+    assert original["user_message"] == INSTRUCTION
+    assert len(commands.model_calls) == 1
+    assert commands.model_calls[0]["selected_references"] == []
+    assert commands.conversations.get(home["conversation_id"], WORKSPACE, USER)["draft_version"] == 1
+
+    reopened = ConversationRepository(commands.conversations.database_path)
+    monkeypatch.setattr(main, "conversation_repo", reopened)
+    reopened.save_draft(home["conversation_id"], WORKSPACE, USER, "稍后继续这份电脑草稿", 1)
+    assert commands.client.get(read_url(payload)).json() == result
+    assert commands.client.post(COMMANDS, json=payload).json() == result
+    assert commands.client.post(COMMANDS, json={**payload, "message": "这是另一条指令"}).status_code == 409
+    assert commands.client.get(read_url(submission(home))).status_code == 404
+    assert context_is_blocked(commands, None)
+    assert reopened.get(home["conversation_id"], WORKSPACE, USER)["draft_text"] == "稍后继续这份电脑草稿"
+    assert len(commands.model_calls) == 1
+
+
+def context_is_blocked(state, task_id):
+    rejected = state.client.post(CONTEXT, json={"task_id": task_id})
+    return rejected.status_code == 409 and "先在电脑处理" in rejected.json()["detail"]["message"]
+
+
+def test_task_command_keeps_original_target_and_cannot_cross_into_home_or_another_task(commands):
+    task = register_task(commands)
+    other = register_task(commands, task_id="another")
+    version = TimelineVersion("v1", WORKSPACE, task.id, None, 1, {}, None)
+    commands.production.timeline_records.create_timeline_version(version)
+    selected = context(commands, task.id)
+    assert (selected["expected_timeline_version_id"], selected["expected_timeline_sequence"]) == ("v1", 1)
+    assert context(commands, other.id)["expected_timeline_sequence"] == 0
+    payload = submission(selected)
+    for wrong_target in (None, other.id):
+        wrong = commands.client.post(COMMANDS, json={**payload, "task_id": wrong_target})
+        assert wrong.status_code == 409
+    assert commands.model_calls == []
+    result = commands.client.post(COMMANDS, json=payload)
+    assert result.status_code == 200, result.text
+    assert result.json()["task_id"] == task.id and result.json()["status"] == "completed"
+    assert commands.model_calls[0]["task_version"]["timeline_version_id"] == "v1"
+    assert commands.model_calls[0]["selected_references"] == []
+
+    commands.production.timeline_records.create_timeline_version(replace(version, id="v2", parent_version_id="v1", sequence=2))
+    assert commands.client.get(read_url(payload)).json() == result.json()
+    assert commands.client.post(COMMANDS, json=payload).json() == result.json()
+    assert commands.client.post(COMMANDS, json={**payload, "expected_timeline_version_id": "v2",
+                                                  "expected_timeline_sequence": 2}).status_code == 409
+    assert len(commands.model_calls) == 1
+
+
+@pytest.mark.parametrize("race", ["draft", "reference", "active_conversation", "timeline"])
+def test_changes_between_preflight_and_consumption_are_left_intact(commands, monkeypatch, race):
+    task = register_task(commands) if race == "timeline" else None
+    selected = context(commands, task.id if task else None)
+    payload = submission(selected)
+    repo = commands.conversations
+    conversation_id = selected["conversation_id"]
+    create_turn = repo.create_turn_idempotent
+
+    def change_then_consume(*args, **kwargs):
+        if race == "draft":
+            # Even the same text in a newly saved desktop draft remains desktop-owned.
+            repo.save_draft(conversation_id, WORKSPACE, USER, INSTRUCTION, 0)
+        elif race == "reference":
+            repo.save_reference(conversation_id, WORKSPACE, USER, None, 0)
+        elif race == "active_conversation":
+            repo.create(WORKSPACE, USER, "home", "home")
+        else:
+            commands.production.timeline_records.create_timeline_version(
+                TimelineVersion("new", WORKSPACE, task.id, None, 1, {}, None),
+            )
+        return create_turn(*args, **kwargs)
+
+    monkeypatch.setattr(repo, "create_turn_idempotent", change_then_consume)
+    response = commands.client.post(COMMANDS, json=payload)
+    assert response.status_code == 409 and "先在电脑处理" in response.json()["detail"]["message"]
+    assert repo.get(conversation_id, WORKSPACE, USER)["draft_text"] == (INSTRUCTION if race == "draft" else "")
+    assert commands.client.get(read_url(payload)).status_code == 404
+    assert repo.list_turns(conversation_id) == [] and commands.model_calls == []
+
+
+def test_ordinary_desktop_send_keeps_its_saved_draft_contract_and_does_not_create_a_mobile_receipt(commands):
+    selected = context(commands)
+    conversation_id = selected["conversation_id"]
+    repo = commands.conversations
+    pinned = {"kind": "person", "profile_id": "profile", "version": "1", "label": "电脑固定引用"}
+    repo.save_reference(conversation_id, WORKSPACE, USER, pinned, 0)
+    assert context_is_blocked(commands, None)
+    assert commands.client.post(COMMANDS, json=submission(selected)).status_code == 409
+    assert repo.get(conversation_id, WORKSPACE, USER)["selected_reference"] is not None
+    repo.save_reference(conversation_id, WORKSPACE, USER, None, 1)
+    body = {"conversation_id": conversation_id, "client_request_id": str(uuid4()),
+            "expected_draft_version": 0, "expected_reference_version": 2, "message": INSTRUCTION}
+    assert commands.client.post("/api/assistant/plan/turn", json=body).status_code == 409
+    repo.save_draft(conversation_id, WORKSPACE, USER, INSTRUCTION, 0)
+    result = commands.client.post("/api/assistant/plan/turn", json={**body, "expected_draft_version": 1})
+    assert result.status_code == 200, result.text
+    assert commands.client.get(read_url(body)).status_code == 404
+    assert commands.client.post(COMMANDS, json={**selected, **body, "expected_draft_version": 1}).status_code == 404
+    assert len(commands.model_calls) == 1
+
+
+def test_desktop_recovered_draft_is_not_a_phone_command_receipt(commands):
+    selected = context(commands)
+    payload = submission(selected)
+    conversation_id = selected["conversation_id"]
+    desktop = commands.client.post(f"/api/assistant/conversations/{conversation_id}/restore-unpersisted-turn", json={
+        "client_request_id": payload["client_request_id"], "user_message": payload["message"],
+        "expected_draft_version": selected["expected_draft_version"],
+    })
+    assert desktop.status_code == 200 and desktop.json()["status"] == "restored", desktop.text
+    assert commands.client.get(read_url(payload)).status_code == 404
+    assert commands.client.post(COMMANDS, json=payload).status_code == 404
+    conversation = commands.conversations.get(conversation_id, WORKSPACE, USER)
+    assert conversation["draft_text"] == payload["message"] and conversation["draft_version"] == 1
+    assert commands.conversations.list_turns(conversation_id) == [] and commands.model_calls == []
+
+
+def test_receipt_cannot_replay_on_a_different_formally_verified_device(commands, monkeypatch):
+    payload = submission(context(commands))
+    assert commands.client.post(COMMANDS, json=payload).status_code == 200
+    different_device = str(uuid4())
+    monkeypatch.setenv("DEVICE_ID", different_device)
+    commands.permit = [{"device_id": different_device, "workspace_id": WORKSPACE, "member_id": USER, "role": "member"}]
+    assert commands.client.get("/api/companion/session").json()["device_id"] == different_device
+    assert commands.client.get(read_url(payload)).status_code == 404
+    assert commands.client.post(COMMANDS, json=payload).status_code == 404
+    assert len(commands.model_calls) == 1
+
+
+def test_parallel_send_and_same_uuid_reads_during_original_turn(commands, monkeypatch):
+    payload = submission(context(commands))
+    model_entered, model_release = Event(), Event()
+
+    def model(_settings, **arguments):
+        commands.model_calls.append(arguments)
+        model_entered.set()
+        assert model_release.wait(5)
+        return REPLY, None
+
+    monkeypatch.setattr(main, "run_plan_turn", model)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        first = worker.submit(commands.client.post, COMMANDS, json=payload)
+        try:
+            assert model_entered.wait(5)
+            current = commands.client.get(read_url(payload)).json()
+            assert current["status"] == "running" and current["reply"] is None
+            assert commands.client.post(COMMANDS, json=payload).json() == current
+            assert commands.client.post(COMMANDS, json=submission(payload)).status_code == 409
+            assert context_is_blocked(commands, None)
+        finally:
+            model_release.set()
+        result = first.result(timeout=5).json()
+    assert result["status"] == "completed" and result["turn_id"] == current["turn_id"]
+    assert len(commands.model_calls) == 1
+
+
+def test_each_call_requires_current_member_and_device_and_does_not_leak_validation_input(commands):
+    task = register_task(commands, OTHER)
+    assert commands.client.post(CONTEXT, json={"task_id": task.id}).status_code == 404
+    commands.production.task_records.set_creation_task_visibility(WORKSPACE, task.id, "shared")
+    assert commands.client.post(CONTEXT, json={"task_id": task.id}).status_code == 403
+    alien = commands.conversations.create(WORKSPACE, OTHER, "home", "home")
+    mine = submission(context(commands))
+    foreign = {**mine, "conversation_id": alien["id"]}
+    assert commands.client.post(COMMANDS, json=foreign).status_code == 404
+    assert commands.client.get(read_url(foreign)).status_code == 404
+    invalid = commands.client.post(COMMANDS, json={**mine, "provider": "secret-value", "message": " x "})
+    assert invalid.status_code == 422 and "secret-value" not in invalid.text and '"input"' not in invalid.text
+    assert commands.model_calls == []
+    assert commands.client.post(COMMANDS, json=mine).status_code == 200
+    commands.permit = False
+    assert commands.client.get(read_url(mine)).status_code == 403
+    assert commands.client.post(COMMANDS, json=mine).status_code == 403
+    assert commands.client.post(CONTEXT, json={"task_id": None}).status_code == 403
+    commands.permit = True
+    workspace = commands.client.headers.pop("X-Workspace-Id")
+    assert commands.client.post(CONTEXT, json={"task_id": None}).status_code == 400
+    commands.client.headers["X-Workspace-Id"] = workspace
+    del commands.client.headers["Authorization"]
+    assert commands.client.get(read_url(mine)).status_code == 401
+    assert len(commands.model_calls) == 1
+
+
+@pytest.mark.parametrize(("model_result", "status"), [("unsafe_reply", "completed"), ("failure", "failed")])
+def test_phone_projection_only_returns_safe_user_reply(commands, monkeypatch, model_result, status):
+    private = "API key: not-for-phone; /Volumes/private/my-file.mov"
+
+    def model(_settings, **kwargs):
+        if model_result == "failure":
+            raise AssistantUnavailable(private)
+        return private, None
+
+    monkeypatch.setattr(main, "run_plan_turn", model)
+    payload = submission(context(commands))
+    reply = commands.client.post(COMMANDS, json=payload)
+    assert reply.status_code == 200, reply.text
+    assert reply.json()["status"] == status and reply.json()["reply"] is None
+    assert "not-for-phone" not in reply.text and "my-file.mov" not in reply.text
+    assert commands.client.get(read_url(payload)).json() == reply.json()
+
+
+def test_desktop_and_phone_read_the_same_multi_turn_history_without_admitting_another_turn(commands):
+    assert commands.client.get(HISTORY).json() == {"conversation_id": None, "task_id": None, "turns": []}
+    assert commands.conversations.list_for_scope(WORKSPACE, USER, "home", "home") == []
+    home = context(commands)
+    conversation = home["conversation_id"]
+    desktop_text = "先聊这个项目的目标"
+    commands.conversations.save_draft(conversation, WORKSPACE, USER, desktop_text, 0)
+    draft_view = commands.client.get(HISTORY).json()
+    assert draft_view["conversation_id"] == conversation and draft_view["turns"] == []
+    assert desktop_text not in str(draft_view)
+    old_request = str(uuid4())
+    desktop = commands.client.post("/api/assistant/plan/turn", json={
+        "conversation_id": conversation, "client_request_id": old_request, "message": desktop_text,
+        "expected_draft_version": 1, "expected_reference_version": 0,
+    })
+    assert desktop.status_code == 200, desktop.text
+    follow = submission(context(commands), "照这个目标，先给我一个方案")
+    assert follow["conversation_id"] == conversation
+    mobile = commands.client.post(COMMANDS, json=follow)
+    assert mobile.status_code == 200, mobile.text
+
+    desktop_history = commands.client.get(f"/api/assistant/conversations/{conversation}").json()
+    phone_history = commands.client.get(HISTORY).json()
+    assert phone_history["conversation_id"] == conversation
+    assert [turn["turn_id"] for turn in phone_history["turns"]] == [turn["id"] for turn in desktop_history["turns"]]
+    assert [turn["message"] for turn in phone_history["turns"]] == [desktop_text, follow["message"]]
+    assert [turn["client_request_id"] for turn in phone_history["turns"]] == [old_request, follow["client_request_id"]]
+    assert all(turn["reply"] == REPLY and turn["task_id"] is None for turn in phone_history["turns"])
+    assert all(call["conversation_id"] == conversation for call in commands.model_calls)
+    assert len(commands.model_calls) == 2
+
+
+def test_phone_history_omits_private_user_and_model_text_and_rechecks_device(commands, monkeypatch):
+    text = "请使用这个路径/home/test/private/source.mp4"
+    selected = context(commands)
+    monkeypatch.setattr(main, "run_plan_turn", lambda *_args, **_kwargs: ("已找到 C:\\Private\\clip.mp4", None))
+    sent = commands.client.post(COMMANDS, json=submission(selected, text))
+    assert sent.status_code == 200, sent.text
+    projected = commands.client.get(HISTORY).json()["turns"][0]
+    assert projected["message"] is None and projected["reply"] is None
+    assert "/home/test" not in str(projected) and "clip.mp4" not in str(projected)
+    commands.permit = False
+    assert commands.client.get(HISTORY).status_code == 403
+
+
+@pytest.mark.parametrize("text,visible", [
+    ("检查目录：/Volumes/qa-projection-only/clip.mp4", False),
+    ("导出位置:/Volumes/qa-projection-only/clip.mp4", False),
+    ("Path:/private/qa-projection-only/clip.mp4", False),
+    ("请读取这个路径/home/test/private/source.mp4", False),
+    ("文件在/共享素材/片头.mp4", False),
+    ("文件在/共享 素材/片头 01.mp4", False),
+    ("素材在/项目一/原始视频/镜头.mov", False),
+    ("输出目录在/共享素材/已剪片段", False),
+    # Unspaced Chinese triples are indistinguishable from a local directory.
+    ("请核对片头/正片/片尾的衔接", False),
+    ("请核对片头 / 正片 / 片尾的衔接", True),
+    ("请检查开头/结尾，也核对 before/after 和 12/10", True),
+    ("说明在 https://example.org/help/intro", True),
+    ("公开说明 https://example.org/help/intro?lang=zh#preview", True),
+    ("https://example.org/help?file=/Users/qa/clip.mp4", False),
+    ("https://example.org/help?lang=zh#file=/共享素材/已剪片段", False),
+    ("公开示例 https://example.org/影片/共享素材/片头.mp4", True),
+    ("本机地址 https://localhost:8080/素材/片头.mp4", False),
+    ("参考 https://example.org/help，文件在/共享素材/片头.mp4", False),
+])
+def test_phone_text_projection_checks_message_and_all_reply_routes(commands, monkeypatch, text, visible):
+    monkeypatch.setattr(main, "run_plan_turn", lambda *_args, **_kwargs: (text, None))
+    payload = submission(context(commands), text)
+    sent = commands.client.post(COMMANDS, json=payload)
+    assert sent.status_code == 200, sent.text
+    expected = text if visible else None
+    assert sent.json()["reply"] == expected
+    assert commands.client.get(read_url(payload)).json()["reply"] == expected
+    history = commands.client.get(HISTORY).json()["turns"]
+    assert (history[0]["message"], history[0]["reply"]) == (expected, expected)
+
+
+def test_home_history_projects_only_currently_visible_adopted_task(commands):
+    payload = submission(context(commands))
+    sent = commands.client.post(COMMANDS, json=payload).json()
+    original_turn = sent["turn_id"]
+    own = register_task(commands)
+    external = register_task(commands, OTHER, task_id="external")
+    repo = commands.conversations
+    source = {
+        "turn_id": original_turn, "conversation_id": payload["conversation_id"], "member_id": USER,
+        "input_id": None, "message_digest": sha256(payload["message"].encode()).hexdigest(),
+    }
+    children = repo.register_creation_task_goals(
+        original_turn, WORKSPACE, USER, {"request_id": "request", "window_id": "window", "source": source},
+        [{"kind": "task", "task_id": task.id, "stage": task.stage,
+          "target_snapshot": {"timeline_version_id": None, "timeline_sequence": 0}} for task in (own, external)],
+    )
+    assert len(children) == 2
+    before = commands.client.get(HISTORY).json()["turns"]
+    assert [row["task_id"] for row in before] == [own.id, own.id, None]
+    assert all(row["client_request_id"] is None for row in before[1:])
+    commands.production.task_records.set_creation_task_visibility(WORKSPACE, external.id, "shared")
+    after = commands.client.get(HISTORY).json()["turns"]
+    assert [row["task_id"] for row in after] == [None, own.id, external.id]
+    assert len(commands.model_calls) == 1
+
+
+def test_phone_instruction_uses_the_existing_host_job_admission_and_desktop_readback(commands, monkeypatch, tmp_path):
+    root = tmp_path / "execution"
+    root.mkdir()
+    production, task_id, script_id, _ = _seed(root, workspace_id=WORKSPACE)
+    digest = _qualify_start_voice(production, task_id, USER, workspace_id=WORKSPACE)
+    conversations = ConversationRepository(production.database_path)
+    monkeypatch.setattr(main, "production_repo", production)
+    monkeypatch.setattr(main, "conversation_repo", conversations)
+    monkeypatch.setattr(main, "settings", replace(commands.settings, database_path=str(production.database_path)))
+    monkeypatch.setattr(main, "_goal_continuation_service", None)
+    monkeypatch.setattr(main, "_wake_assistant_continuations", lambda: None)
+
+    actor = CreationExecutionActor.account(WORKSPACE, DEVICE, USER)
+    def verify(current):
+        return "ready" if current == actor else "unauthorized"
+
+    monkeypatch.setattr(main, "_verify_creation_identity", verify)
+    dispatched = []
+    permits = TaskAuthorizationUseCase(production, lambda identity: verify(CreationExecutionActor.from_event(WORKSPACE, identity)))
+    owner = SimpleNamespace(task_authorizations=permits)
+    runtime = SimpleNamespace(
+        registrations={"creation_job": SimpleNamespace(owner=owner)},
+        scheduler=object(), task_authorizations=permits, wake=lambda: None,
+    )
+    monkeypatch.setattr(main, "_creation_runtime", lambda: runtime)
+    monkeypatch.setattr(main, "device_runtime", runtime)
+    monkeypatch.setattr(execution_control, "submit_creation_stage",
+                        lambda _execution, _scheduler, job, current_actor: dispatched.append((job.id, current_actor)))
+    monkeypatch.setattr(main, "creation_execution", CreationExecution(
+        production, run_montage_plan=lambda *_: pytest.fail("media must not execute"),
+        run_render=lambda *_: pytest.fail("render must not execute"), render_is_valid=lambda *_: False,
+    ))
+    monkeypatch.setattr(main.CreationExecutionControl, "render_valid", lambda *_a, **_k: False)
+    base = f"/api/creation-tasks/{task_id}"
+    accepted = []
+
+    def controlled_pi(_settings, **arguments):
+        assert arguments["message"] == "开始剪辑视频" and arguments["task_id"] == task_id
+        commands.model_calls.append(arguments)
+        result = commands.client.post(base + "/execution/start", params={"assistant_turn_id": arguments["turn_id"]},
+                                      json={"script_id": script_id, "input_digest": digest, "requirements_confirmed": True})
+        assert result.status_code == 202, result.text
+        assert result.json()["job"]["status"] == "queued"
+        accepted.append(result.json())
+        return "已提交原作业。", {"kind": "execution_action", "action": "start", "status": result.json()}
+
+    monkeypatch.setattr(main, "run_task_turn", controlled_pi)
+    payload = submission(context(commands, task_id), "开始剪辑视频")
+    sent = commands.client.post(COMMANDS, json=payload)
+    assert sent.status_code == 200, sent.text
+    result = sent.json()
+    assert result["status"] == "completed"
+    job_id = accepted[0]["job"]["id"]
+    assert dispatched == [(job_id, actor)]
+    assert commands.client.get(read_url(payload)).json() == result
+    assert commands.client.post(COMMANDS, json=payload).json() == result
+
+    desktop = commands.client.get(f"/api/assistant/conversations/{payload['conversation_id']}").json()
+    own_turn, = desktop["turns"]
+    assert own_turn["id"] == result["turn_id"] and own_turn["user_message"] == "开始剪辑视频"
+    assert own_turn["result"]["response"]["execution_status"]["job"]["id"] == job_id
+    phone = commands.client.get(HISTORY, params={"task_id": task_id}).json()
+    assert phone["conversation_id"] == desktop["id"] and phone["turns"][0]["task_id"] == task_id
+    progress = commands.client.get(base + "/job-runs")
+    assert progress.status_code == 200 and progress.json()["current"]["id"] == job_id
+    assert len(commands.model_calls) == 1
+    assert [job.id for job in production.job_records.list_job_runs(WORKSPACE, task_id)] == [job_id]

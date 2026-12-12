@@ -96,6 +96,7 @@ from app.auth import (
 )
 from app.device_accounts import DeviceAccountError, DeviceAccountService, DeviceCredential, report_creation_identity_unknown
 from app.auth import WORKSPACE_SELECTION_HEADER
+from app.companion.commands import build_command_router
 from app.companion.identity import CompanionIdentity, require_account_principal, require_companion_identity
 from app.companion.routes import build_companion_router, companion_http_error
 from app.companion.pairing import CompanionPairingService
@@ -478,9 +479,10 @@ app.add_middleware(
 
 @app.exception_handler(RequestValidationError)
 async def exact_edit_validation_error(request: Request, exc: RequestValidationError):
-    if request.url.path.endswith(("/edits/exact/preview", "/edits/exact")):
-        # Invalid NaN/Infinity cannot be echoed into JSON. Keep the actionable
-        # field/type/message rather than turning a rejected edit into a 500.
+    path = request.url.path
+    if (path == "/api/companion/conversation" or path.startswith("/api/companion/command")
+            or path.endswith(("/edits/exact/preview", "/edits/exact"))):
+        # Validation can reject non-JSON numbers and private command input.
         return JSONResponse(status_code=422, content={"detail": [
             {key: value for key, value in error.items() if key not in {"input", "ctx"}}
             for error in exc.errors()]})
@@ -955,6 +957,16 @@ def _prepare_runtime_routes(database: DatabaseOwners, auth: SupabaseAuthContext)
         accounts_for=lambda: DeviceAccountService(settings, trusted_device_credential()),
         identity_for=companion_identity_for,
         pairings=CompanionPairingService(database.production.database_path),
+    ))
+    router.include_router(build_command_router(
+        identity_for=companion_identity_for, conversations_for=lambda: conversation_repo,
+        validate_scope=lambda request, kind, scope_id: _validate_assistant_scope(request, kind, scope_id),
+        owned_conversation=lambda request, conversation_id: _assistant_conversation_for_request(request, conversation_id),
+        read_task=lambda *args, **kwargs: production_repo.task_records.get_creation_task(*args, **kwargs),
+        read_timeline=lambda *args, **kwargs: production_repo.timeline_records.get_timeline_version(*args, **kwargs),
+        execute_home=lambda request, payload: _home_plan_http_adapter().execute(request, payload, None),
+        execute_task=lambda task_id, request, payload: _task_turn_http_adapter().execute(task_id, request, payload),
+        safe_text=lambda text, workspace_id: _assistant_text_without_credentials(text, workspace_id),
     ))
     router.include_router(knowledge_grant_router(
         database.sources, workspace_for=current_workspace_id, content_reader=_content_identity_http_adapter().reader,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import hashlib
 import sqlite3
+from collections.abc import Callable
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
@@ -316,14 +317,18 @@ class ConversationRepository:
         return self._conversation(row) if row else None
 
     def get_current_task_draft(self, workspace_id: str, member_id: str, task_id: str, *, connection=None) -> dict | None:
+        return self.get_current(workspace_id, member_id, "task", task_id, connection=connection)
+
+    def get_current(self, workspace_id: str, member_id: str, scope_kind: str, scope_id: str,
+                    *, connection: sqlite3.Connection | None = None) -> dict | None:
         with self._connect() if connection is None else nullcontext(connection) as conn:
             row = conn.execute(
                 "SELECT c.* FROM assistant_conversation_current active "
                 "JOIN assistant_conversations c ON c.id=active.conversation_id "
-                "WHERE active.workspace_id=? AND active.member_id=? AND active.scope_kind='task' AND active.scope_id=? "
+                "WHERE active.workspace_id=? AND active.member_id=? AND active.scope_kind=? AND active.scope_id=? "
                 "AND c.workspace_id=active.workspace_id AND c.member_id=active.member_id "
                 "AND c.scope_kind=active.scope_kind AND c.scope_id=active.scope_id",
-                (workspace_id, member_id, task_id),
+                (workspace_id, member_id, scope_kind, scope_id),
             ).fetchone()
         return self._conversation(row) if row else None
 
@@ -865,6 +870,7 @@ class ConversationRepository:
         self, conversation_id: str, workspace_id: str, member_id: str, user_message: str,
         client_request_id: str, expected_draft_version: int, request_context: dict | None = None,
         *, expected_reference_version: int | None = None,
+        empty_draft_guard: Callable[[sqlite3.Connection], None] | None = None,
     ) -> tuple[dict | None, bool]:
         """Atomically consume a draft version and create at most one turn per request ID.
 
@@ -931,7 +937,7 @@ class ConversationRepository:
                 raise ConversationReferenceVersionConflict("发送引用需要明确引用版本，本轮没有发送。")
             if current["draft_version"] != expected_draft_version:
                 raise ConversationDraftVersionConflict(current)
-            if current["draft_text"] != user_message:
+            if current["draft_text"] != ("" if empty_draft_guard is not None else user_message):
                 raise ConversationDraftVersionConflict(current)
             running = conn.execute(
                 "SELECT 1 FROM assistant_conversation_turns WHERE conversation_id=? AND status='running' LIMIT 1",
@@ -939,6 +945,12 @@ class ConversationRepository:
             ).fetchone()
             if running is not None:
                 raise ConversationTurnAlreadyRunning("此对话已有正在运行的助手轮次。")
+            if empty_draft_guard is not None:
+                active = self.get_current(workspace_id, member_id, current["scope_kind"], current["scope_id"],
+                                          connection=conn)
+                if active is None or active["id"] != conversation_id:
+                    raise ConversationTurnRequestConflict("当前对话已切换。")
+                empty_draft_guard(conn)
             attachments = attachment_items(current["selected_reference"])
             if attachments and (conversation["scope_kind"] != "home"
                     or (request_context or {}).get("kind") != "home"):
@@ -2508,12 +2520,18 @@ class ConversationRepository:
             )
         return len(rows)
 
-    def list_turns(self, conversation_id: str) -> list[dict]:
+    def list_turns(self, conversation_id: str, *, include_request_ids: bool = False) -> list[dict]:
+        query = "SELECT t.* FROM assistant_conversation_turns t WHERE t.conversation_id=? ORDER BY t.sequence ASC"
+        if include_request_ids:
+            query = (
+                "SELECT t.*,r.client_request_id FROM assistant_conversation_turns t "
+                "JOIN assistant_conversations c ON c.id=t.conversation_id "
+                "LEFT JOIN assistant_conversation_request_receipts r ON r.turn_id=t.id "
+                "AND r.conversation_id=c.id AND r.workspace_id=c.workspace_id AND r.member_id=c.member_id "
+                "AND r.outcome='consumed' WHERE t.conversation_id=? ORDER BY t.sequence ASC"
+            )
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM assistant_conversation_turns WHERE conversation_id=? ORDER BY sequence ASC",
-                (conversation_id,),
-            ).fetchall()
+            rows = conn.execute(query, (conversation_id,)).fetchall()
         return [{**dict(row), "events": json.loads(row["events_json"]),
                  "result": json.loads(row["result_json"]) if row["result_json"] else None}
                 for row in rows]
@@ -2522,6 +2540,13 @@ class ConversationRepository:
         with self._connect() as conn:
             return conn.execute(
                 "SELECT 1 FROM assistant_conversation_turns WHERE conversation_id=? LIMIT 1",
+                (conversation_id,),
+            ).fetchone() is not None
+
+    def has_running_turn(self, conversation_id: str) -> bool:
+        with self._connect() as conn:
+            return conn.execute(
+                "SELECT 1 FROM assistant_conversation_turns WHERE conversation_id=? AND status='running' LIMIT 1",
                 (conversation_id,),
             ).fetchone() is not None
 
