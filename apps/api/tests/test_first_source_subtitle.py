@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 from threading import Barrier
 from uuid import uuid4
@@ -158,3 +158,75 @@ def test_first_cue_http_rejects_invalid_range_and_non_owner(subtitle_http):
     with case.repo._connect() as connection:
         assert connection.execute('SELECT count(*) FROM subtitle_tracks').fetchone()[0] == 0
         assert connection.execute('SELECT count(*) FROM job_runs').fetchone()[0] == 0
+
+
+def test_silent_subtitle_timing_preserves_prior_text_and_undoes_only_original_timing(subtitle_http):
+    case, client, _store = subtitle_http
+    asset = case.repo._save_asset(replace(case.asset, duration_seconds=20))
+    case.command = replace(case.command, expected_asset_updated_at=asset.updated_at, source_end_seconds=20)
+    created = create_source(case, client, preserve_audio=False)
+    task_id = created['task_id']
+    base = f'/api/creation-tasks/{task_id}'
+    edit_url = base + '/edits/exact'
+
+    def read():
+        response = client.get(base)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def edit(operation, **fields):
+        task = read()['task']
+        return {**binding(task['current_timeline_version_id'], task['timeline_sequence']),
+                'operation_type': operation, **fields}
+
+    first = edit('AddFirstSubtitleCue', text='甲乙丙', start_seconds=.4, end_seconds=19.2, language='zh-CN')
+    assert client.post(edit_url, json=first).status_code == 200
+    for cue_index, split_time in [(0, 5.5), (1, 12)]:
+        track, = read()['subtitle_tracks']
+        split = edit('SplitSubtitleCue', track_id=track['id'], cue_id=track['cues'][cue_index]['id'],
+                     split_offset=1, split_time_seconds=split_time)
+        response = client.post(edit_url, json=split)
+        assert response.status_code == 200, response.text
+
+    before = read()
+    (initial_track,) = before['subtitle_tracks']
+    second_id = initial_track['cues'][1]['id']
+    text_update = edit('UpdateSubtitleCue', cue_id=second_id, text='读取客户名单，为每位客户生成一份合同。')
+    text_saved = client.post(edit_url, json=text_update)
+    assert text_saved.status_code == 200, text_saved.text
+    after_text = read()
+    (text_track,) = after_text['subtitle_tracks']
+    second, third = text_track['cues'][1:]
+    assert second['text'] == text_update['text'] and second['end_seconds'] == 12
+    assert third == initial_track['cues'][2]
+
+    timing = edit('UpdateSubtitleCue', track_id=text_track['id'], cue_id=third['id'], end_seconds=19.6)
+    for change, status in [({'track_id': initial_track['id']}, 404), ({'end_seconds': 20.2}, 422)]:
+        refused = client.post(edit_url, json={**timing, **change, 'request_id': str(uuid4())})
+        assert refused.status_code == status, refused.text
+    no_track = {key: value for key, value in timing.items() if key != 'track_id'}
+    refused = client.post(edit_url, json={**no_track, 'text': '误改文字', 'request_id': str(uuid4())})
+    assert refused.status_code == 422, refused.text
+    assert read()['task']['current_timeline_version_id'] == after_text['task']['current_timeline_version_id']
+
+    saved = client.post(edit_url, json=timing)
+    assert saved.status_code == 200, saved.text
+    operation = saved.json()['operation']
+    after_timing = read()
+    (timing_track,) = after_timing['subtitle_tracks']
+    assert timing_track['cues'] == [*text_track['cues'][:2], {**third, 'end_seconds': 19.6}]
+    receipt = client.get(base + f"/assistant/edit-requests/{timing['request_id']}?phase=apply")
+    assert receipt.status_code == 200 and receipt.json()['result']['operation'] == operation
+    assert client.post(edit_url, json=timing).json()['operation'] == operation
+    stale = client.post(edit_url, json={**timing, 'request_id': str(uuid4())})
+    assert stale.status_code == 409, stale.text
+
+    undo = {**binding(operation['result_version_id'], after_timing['task']['timeline_sequence']),
+            'target_operation_id': operation['id']}
+    undone = client.post(base + '/timeline/undo', json=undo)
+    assert undone.status_code == 200, undone.text
+    restored = read()
+    (restored_track,) = restored['subtitle_tracks']
+    assert restored_track['cues'] == text_track['cues']
+    assert restored['task']['timeline_sequence'] == after_timing['task']['timeline_sequence'] + 1
+    assert restored['montage']['audio_timeline'] == before['montage']['audio_timeline']

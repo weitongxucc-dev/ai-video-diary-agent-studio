@@ -9,11 +9,14 @@ function setup(instruction = '保存当前修改') {
   let attempts = 0, verified = 0;
   const declaration = {schema: {properties: {operation_type: {type: 'string'}, overlay_action: {type: 'string'},
     overlay_id: {type: 'string'}, graphic_overlay: {type: 'object'}, cue_id: {type: 'string'}, text: {type: 'string'},
+    track_id: {type: 'string'}, start_seconds: {type: 'number'}, end_seconds: {type: 'number'},
+    style: {type: 'object'},
     audio_edit: {type: 'object'}},
     required: ['operation_type']}, direct_apply: {endpoint: '/api/creation-tasks/task/edits/exact', operations: [
       {operation_type: 'EditGraphicOverlay', available: true,
         parameter_fields: ['overlay_action', 'overlay_id', 'graphic_overlay'], required_fields: ['overlay_action']},
-      {operation_type: 'UpdateSubtitleCue', available: true, parameter_fields: ['cue_id', 'text'], required_fields: ['cue_id', 'text']},
+      {operation_type: 'UpdateSubtitleCue', available: true,
+        parameter_fields: ['cue_id', 'text', 'track_id', 'start_seconds', 'end_seconds'], required_fields: ['cue_id']},
       {operation_type: 'EditAudioTimeline', available: true, parameter_fields: ['audio_edit'], required_fields: ['audio_edit']},
     ]}};
   const request = async (path, init) => {
@@ -105,6 +108,26 @@ test('add without an ID and another declared edit retain their original submissi
     assert.deepEqual(state.calls[0].body, {...params, assistant_turn_id: 'turn', request_id: result.details.request_id,
       expected_timeline_version_id: 'base', expected_timeline_sequence: 7});
     assert.equal(state.calls.filter(call => call.method === 'POST').length, 1);
+  }
+});
+
+test('subtitle timing writes only the requested fields for the current track and cue', async () => {
+  for (const timing of [{start_seconds: 12.125}, {end_seconds: 19.6}]) {
+    const state = setup();
+    const cue = {operation_type: 'UpdateSubtitleCue', cue_id: 'cue'};
+    await assert.rejects(state.tool.execute('unbound', {...cue, ...timing}), /track_id/);
+    await assert.rejects(state.tool.execute('no-edit', {...cue, track_id: 'track'}), /开始时间或结束时间/);
+    await assert.rejects(state.tool.execute('style', {...cue, track_id: 'track', ...timing, style: {}}), /未声明/);
+    assert.deepEqual(state.calls, []);
+    assert.equal(state.attempts(), 0);
+
+    const params = {...cue, track_id: 'track', ...timing};
+    const result = await state.tool.execute('timing', params);
+    assert.equal(result.details.kind, 'edit_applied');
+    assert.equal(state.verified(), 1);
+    assert.deepEqual(state.calls[0].body, {...params, assistant_turn_id: 'turn', request_id: result.details.request_id,
+      expected_timeline_version_id: 'base', expected_timeline_sequence: 7});
+    assert.deepEqual(state.version, {timeline_version_id: 'edited', timeline_sequence: 8});
   }
 });
 

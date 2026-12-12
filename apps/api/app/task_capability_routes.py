@@ -37,11 +37,12 @@ class TaskEditCapabilityResponseAdapter:
                 "endpoint": f"/api/creation-tasks/{quote(task.id, safe='')}/edits/exact",
                 "operations": [
                     {**item, "parameter_fields": (
-                        ["cue_id", "text"] if item["operation_type"] == "UpdateSubtitleCue" else
+                        ["cue_id", "text", "track_id", "start_seconds", "end_seconds"]
+                        if item["operation_type"] == "UpdateSubtitleCue" else
                         ["subtitle_display"] if item["operation_type"] == "ConfigureSubtitleTrack" else
                         item["parameter_fields"]),
                      "required_fields": (
-                        ["cue_id", "text"] if item["operation_type"] == "UpdateSubtitleCue" else
+                        ["cue_id"] if item["operation_type"] == "UpdateSubtitleCue" else
                         ["subtitle_display"] if item["operation_type"] == "ConfigureSubtitleTrack" else
                         item["required_fields"])}
                     for item in operations if item["operation_type"] != "GenerateCoverFromFrame"
