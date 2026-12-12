@@ -19,6 +19,8 @@ part 'host_media_api.dart';
 part 'host_command_api.dart';
 
 class AppFailure implements Exception {
+  static const commandConflict = 'companion_command_conflict';
+
   const AppFailure(
     this.message, {
     this.retryable = false,
@@ -73,7 +75,13 @@ class HostApi {
       throw const AppFailure('尚未取得主机回执，请检查可信连接并查询原请求后重试。', retryable: true);
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      if (request.url.path.startsWith('/api/mobile-transfers/')) {
+      final commandConflict =
+          response.statusCode == 409 &&
+          request.method == 'POST' &&
+          (request.url.path == '/api/companion/command-context' ||
+              request.url.path == '/api/companion/commands');
+      if (commandConflict ||
+          request.url.path.startsWith('/api/mobile-transfers/')) {
         Object? decoded;
         try {
           decoded = jsonDecode(utf8.decode(response.bodyBytes));
@@ -83,7 +91,17 @@ class HostApi {
         final detail = decoded is Map<String, dynamic>
             ? decoded['detail']
             : null;
-        if (detail is Map<String, dynamic> &&
+        if (commandConflict &&
+            detail is Map<String, dynamic> &&
+            detail['error'] == AppFailure.commandConflict) {
+          throw const AppFailure(
+            '电脑上的草稿、选中引用、对话或作品状态已变化。请先在电脑处理，再在手机重新确认。',
+            code: AppFailure.commandConflict,
+            statusCode: 409,
+          );
+        }
+        if (!commandConflict &&
+            detail is Map<String, dynamic> &&
             detail['code'] is String &&
             detail['message'] is String &&
             detail['retryable'] is bool) {

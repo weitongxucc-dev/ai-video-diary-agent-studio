@@ -373,32 +373,102 @@ void main() {
     expect(commands.draft.message, '开始剪辑视频');
   });
 
+  for (final phase in ['command-context', 'commands']) {
+    testWidgets(
+      'desktop conflict at $phase keeps the work and unsent input without automatic retries',
+      (tester) async {
+        const words = '  把第一个镜头切成两段  ';
+        final posts = <String>[];
+        final store = host((request) async {
+          expectSync(request.method, 'POST');
+          expectSync(body(request)['task_id'], 'task-a');
+          posts.add(request.url.path);
+          if (request.url.path == '/api/companion/$phase') {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'detail': {
+                    'error': 'companion_command_conflict',
+                    'message': '电脑上的草稿、选中引用、对话或作品状态已变化。请先在电脑处理，再在手机重新确认。',
+                  },
+                }),
+              ),
+              409,
+            );
+          }
+          return json({...contextData, 'task_id': 'task-a'});
+        });
+        addTearDown(store.dispose);
+        final commands = CommandController(store);
+        addTearDown(commands.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ConversationPage(commands: commands, onConnect: () {}),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('新创作'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('河畔日记'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), words);
+        await tester.pump();
+        await tester.tap(find.byTooltip('发送'));
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('先在电脑处理'), findsOneWidget);
+        expect(
+          tester.widget<TextField>(find.byType(TextField)).controller!.text,
+          words,
+        );
+        expect(commands.canSend, isTrue);
+        final saved = await CommandDraftRepository().read(
+          commandScope(sessionFixture()),
+        );
+        expect(saved.message, words);
+        expect(saved.taskId, 'task-a');
+        expect(saved.requestId, isNull);
+        expect(posts, [
+          '/api/companion/command-context',
+          if (phase == 'commands') '/api/companion/commands',
+        ]);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+  }
+
   test(
-    'a conflict keeps the original words and requires another explicit send',
+    'unidentified 409 after submission keeps the original ID and only permits reconciliation',
     () async {
-      var attempts = 0;
+      final writes = <String>[];
+      final reads = <String>[];
       final store = host((request) async {
         if (request.url.path.endsWith('command-context')) {
           return json(contextData);
         }
-        attempts++;
-        return http.Response('', 409);
+        if (request.method == 'POST') {
+          writes.add(body(request)['client_request_id'] as String);
+          return http.Response('', 409);
+        }
+        reads.add(request.url.path);
+        return http.Response('', 404);
       });
       addTearDown(store.dispose);
-      final commands = CommandController(store);
+      final commands = CommandController(store)..watch(true);
       addTearDown(commands.dispose);
-      commands.watch(true);
       await pumpEventQueue();
-      commands.edit('  帮我整理思路  ');
+      commands.edit('修改开头');
       await commands.send();
-      expect(commands.error, contains('电脑'));
-      expect(commands.canSend, isTrue);
-      final draft = await CommandDraftRepository().read(
+      await commands.sync();
+      await commands.send();
+      expect(writes, hasLength(1));
+      expect(reads, ['/api/companion/commands/$conversation/${writes.single}']);
+      final saved = await CommandDraftRepository().read(
         commandScope(sessionFixture()),
       );
-      expect(draft.message, '  帮我整理思路  ');
-      expect(draft.requestId, isNull);
-      expect(attempts, 1);
+      expect(saved.requestId, writes.single);
+      expect(commands.canSend, isFalse);
     },
   );
 
