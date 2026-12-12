@@ -1,5 +1,5 @@
 import type { CreationTaskNarration, CreationTaskSubtitleStyle, CreationTaskMontage } from './creation-tasks';
-import type { TextOverlay, ImageOverlay, ArrowOverlay, CreationTaskRecording } from './timeline';
+import type { TextOverlay, ImageOverlay, ArrowOverlay, CreationTaskRecording, VisualEffects } from './timeline';
 export type CreationTaskEditIntent = {
     id: string;
     workspace_id: string;
@@ -113,6 +113,10 @@ export type CreationTaskExactEditInput = { operation_type: "EditVideoTrack"; vid
     operation_type: "SetClipTransition";
     clip_id: string;
     transition_seconds: number;
+} | {
+    operation_type: "AdjustVisualEffects";
+    clip_ids: string[];
+    effects: VisualEffects;
 } | {
     operation_type: "ChangeCanvas";
     aspect_ratio: "9:16" | "16:9" | "1:1";
