@@ -136,6 +136,21 @@ export function assistantTurnHasUnknownRequest(turn: AssistantConversationTurn, 
     || result?.response?.script_tool?.status === "unknown";
 }
 
+function blocksTaskDraftRestoration(turn: AssistantConversationTurn, taskId: string) {
+  const result = turn.result;
+  const actions = result?.goal_business_actions;
+  // The host records accepted production on the consuming turn before the model
+  // can fail. A receipt from an appended input belongs to that input alone.
+  return (Array.isArray(actions) && actions.some(action => action?.kind === "execution_status"
+    && typeof action.id === "string" && action.id && action.input_id == null))
+    || result?.submission_effect === "unknown"
+    || ["api_shutdown", "api_restarted", "goal_runner_interrupted"].includes(String(result?.reason))
+    || (result?.continuation && typeof result.continuation === "object" && "status" in result.continuation
+      && result.continuation.status === "unknown")
+    || assistantTurnHasUnknownRequest(turn, taskId)
+    || turn.events.some(event => event.type === "tool_end" && event.failure?.submission_effect === "unknown");
+}
+
 export function assistantTurnNeedsResultRefresh(turn: AssistantConversationTurn, taskId?: string) {
   if (turn.status === "stopped") return false;
   const original=assistantTaskTurnResult(turn)?.response;
@@ -258,9 +273,9 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
     setConversation(next);
   }, []);
 
-  const persistDraftValue = useCallback(async (conversationId: string, text: string, draft?: PendingDraft) => {
+  const persistDraftValue = useCallback(async (conversationId: string, text: string, draft?: PendingDraft, expectedVersion = draft?.version) => {
     const current = conversationRef.current;
-    const knownVersion = draft?.version ?? draftVersionByConversation.current.get(conversationId)
+    const knownVersion = expectedVersion ?? draftVersionByConversation.current.get(conversationId)
       ?? (current?.id === conversationId ? current.draft_version : 0);
     const previous = draftWrites.current.get(conversationId);
     const after = previous?.receipt.version === knownVersion ? previous.receipt.id : undefined;
@@ -363,53 +378,83 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
     return latest;
   }, []);
 
-  const restoreSubmittedDraft = useCallback((conversationId: string, turnId: string) => {
+  const restoreSubmittedDraft = useCallback(async (conversationId: string, turnId: string, saved?: AssistantConversation) => {
     const recovery = [...localTurnRecovery.current.values()].find(item =>
       item.conversationId === conversationId && item.persistedTurnId === turnId);
     const current = conversationRef.current;
-    if (!recovery || !current || current.id !== conversationId || !matchesScope(current)
-      || activeScopeKey.current !== scopeKey || draftValue.current !== "" || current.draft_text !== ""
-      || recovery.navigationRevision !== navigationRevision.current
-      || draftRevisionFor(draftRevisionByConversation.current, conversationId) !== recovery.draftRevision) return;
-    const original = current.turns.find(turn => turn.id === turnId);
-    if (original && assistantTurnHasUnknownRequest(original, current.scope_kind === "task" ? current.scope_id : undefined)) return;
+    if (!recovery || !current || current.id !== conversationId || !matchesScope(current)) return;
+    const canRestore = () => activeScopeKey.current === scopeKey && conversationRef.current?.id === conversationId
+      && draftValue.current === "" && conversationRef.current.draft_text === ""
+      && recovery.navigationRevision === navigationRevision.current
+      && draftRevisionFor(draftRevisionByConversation.current, conversationId) === recovery.draftRevision;
+    if (!canRestore()) return;
+    if (current.scope_kind === "task") {
+      // The stream's turn ID is bound to this request by turn_started. Its terminal
+      // event can arrive before the client has read the same turn's business receipt.
+      const fresh = saved ?? await getAssistantConversation(conversationId).catch(() => null);
+      if (!fresh || !canRestore() || fresh.id !== conversationId || fresh.workspace_id !== current.workspace_id
+        || !matchesScope(fresh) || fresh.draft_text !== "" || recovery.expectedDraftVersion === null
+        || fresh.draft_version !== recovery.expectedDraftVersion + 1
+        || (draftVersionByConversation.current.get(conversationId) ?? 0) > fresh.draft_version) return;
+      const original = fresh.turns.find(turn => turn.id === turnId);
+      const live = conversationRef.current?.turns.find(turn => turn.id === turnId);
+      if (!original || (original.status !== "failed" && original.status !== "stopped") || !original.result
+        || blocksTaskDraftRestoration(original, current.scope_id)
+        || (live && blocksTaskDraftRestoration(live, current.scope_id))) return;
+      draftVersionByConversation.current.set(conversationId, fresh.draft_version);
+    } else {
+      const original = current.turns.find(turn => turn.id === turnId);
+      if (original && assistantTurnHasUnknownRequest(original)) return;
+    }
+    const taskDraft = current.scope_kind === "task";
+    const expectedVersion = draftVersionByConversation.current.get(conversationId) ?? current.draft_version;
     const restoredRevision = advanceDraftRevision(draftRevisionByConversation.current, conversationId);
     const stillOwnsDraft = () => activeScopeKey.current === scopeKey
       && conversationRef.current?.id === conversationId
       && navigationRevision.current === recovery.navigationRevision
       && draftRevisionFor(draftRevisionByConversation.current, conversationId) === restoredRevision
-      && draftValue.current === recovery.userMessage;
-    revision.current += 1;
-    draftValue.current = recovery.userMessage;
-    setDraftTextState(recovery.userMessage);
+      && draftValue.current === (taskDraft ? "" : recovery.userMessage);
+    const showDraft = (text: string) => {
+      revision.current += 1;
+      draftValue.current = text;
+      setDraftTextState(text);
+    };
+    const adoptNewerDraft = (fresh: AssistantConversation) => {
+      const latest = conversationRef.current;
+      if (!stillOwnsDraft() || !latest || fresh.id !== latest.id || fresh.workspace_id !== latest.workspace_id
+        || !matchesScope(fresh) || fresh.draft_version <= expectedVersion
+        || fresh.draft_version < (draftVersionByConversation.current.get(conversationId) ?? 0)) return;
+      draftVersionByConversation.current.set(conversationId, fresh.draft_version);
+      advanceDraftRevision(draftRevisionByConversation.current, conversationId);
+      showDraft(fresh.draft_text);
+      const knownTurns = new Set(latest.turns.map(turn => turn.id));
+      replace({ ...latest, draft_text: fresh.draft_text, draft_version: fresh.draft_version,
+        draft_write_id: fresh.draft_write_id, turns: [...latest.turns, ...fresh.turns.filter(turn => !knownTurns.has(turn.id))] });
+    };
+    // A task draft becomes sendable only after the same-version recovery commits.
+    if (!taskDraft) showDraft(recovery.userMessage);
     const save = draftQueue.current.catch(() => undefined).then(async () => {
       if (!stillOwnsDraft()) return;
-      const saved = await persistDraftValue(conversationId, recovery.userMessage);
-      const latest = conversationRef.current;
-      if (stillOwnsDraft() && latest && saved.draft_version < latest.draft_version && latest.draft_text !== "") {
-        advanceDraftRevision(draftRevisionByConversation.current, conversationId);
-        revision.current += 1;
-        draftValue.current = latest.draft_text;
-        setDraftTextState(latest.draft_text);
+      const beforeWrite = conversationRef.current;
+      if ((draftVersionByConversation.current.get(conversationId) ?? expectedVersion) > expectedVersion) {
+        if (beforeWrite) adoptNewerDraft(beforeWrite);
+        return;
       }
+      const saved = await persistDraftValue(conversationId, recovery.userMessage, undefined, expectedVersion);
+      const latest = conversationRef.current;
+      if (!stillOwnsDraft() || !latest) return;
+      if (saved.draft_version < latest.draft_version) adoptNewerDraft(latest);
+      else if (taskDraft) showDraft(saved.draft_text);
     });
     draftQueue.current = save;
     void save.catch(async cause => {
       if (!stillOwnsDraft()) return;
-      setError(cause instanceof Error ? cause.message : "本条要求已回到输入框，但草稿没有确认保存。");
+      setError(cause instanceof Error ? cause.message : "原要求的草稿恢复未能确认。");
       // A rejected CAS can mean another client saved a newer server draft.
       // Read it once, without retrying this rejected restoration over it.
       try {
         const fresh = await getAssistantConversation(conversationId);
-        if (!stillOwnsDraft() || fresh.draft_text === ""
-          || fresh.draft_version < (draftVersionByConversation.current.get(conversationId) ?? 0)) return;
-        draftVersionByConversation.current.set(conversationId, fresh.draft_version);
-        advanceDraftRevision(draftRevisionByConversation.current, conversationId);
-        revision.current += 1;
-        draftValue.current = fresh.draft_text;
-        setDraftTextState(fresh.draft_text);
-        const latest = conversationRef.current;
-        if (latest) replace({ ...latest, draft_text: fresh.draft_text, draft_version: fresh.draft_version });
+        adoptNewerDraft(fresh);
       } catch (readCause) {
         if (stillOwnsDraft()) setError(`${cause instanceof Error ? cause.message : "草稿没有确认保存。"}；服务器草稿也未能回读：${readCause instanceof Error ? readCause.message : "读取失败"}`);
       }
@@ -539,7 +584,7 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
         }
         for (const turn of fresh.turns) {
           if ((turn.status === "failed" || turn.status === "stopped")
-            && assistantTaskTurnResult(turn)?.response?.edit_request?.status !== "unknown") restoreSubmittedDraft(fresh.id, turn.id);
+            && assistantTaskTurnResult(turn)?.response?.edit_request?.status !== "unknown") void restoreSubmittedDraft(fresh.id, turn.id, fresh);
         }
         setConversations((items) => [currentConversation, ...items.filter((item) => item.id !== currentConversation.id)]
           .sort((left, right) => right.updated_at.localeCompare(left.updated_at)));
@@ -797,7 +842,7 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
           if (isActiveHere()) {
             mergeRead(refreshed, canReplaceDraft() && refreshed.draft_text !== "");
             for (const turn of refreshed.turns) {
-              if (turn.status === "failed" || turn.status === "stopped") restoreSubmittedDraft(conversationId, turn.id);
+              if (turn.status === "failed" || turn.status === "stopped") void restoreSubmittedDraft(conversationId, turn.id, refreshed);
             }
           }
         } else {
@@ -851,7 +896,7 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
         replace({ ...current, draft_text: draftValue.current, draft_version: Math.max(current.draft_version, nextVersion),
           draft_write_id: nextVersion > current.draft_version ? null : current.draft_write_id, turns });
         streamRevision.current += 1;
-        if (event.turn_state === "failed" || event.turn_state === "stopped") restoreSubmittedDraft(conversationId, event.turn_id);
+        if (event.turn_state === "failed" || event.turn_state === "stopped") void restoreSubmittedDraft(conversationId, event.turn_id);
         return;
       } else if (event.type === "turn_status") {
         turns[index] = { ...turn, status: event.turn_state, updated_at: new Date().toISOString() };
@@ -868,7 +913,7 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
       streamRevision.current += 1;
       replace({ ...current, turns });
       if (event.type === "turn_status" && (event.turn_state === "failed" || event.turn_state === "stopped")) {
-        restoreSubmittedDraft(conversationId, event.turn_id);
+        void restoreSubmittedDraft(conversationId, event.turn_id);
       }
     };
   }, [replace, restoreSubmittedDraft, scopeKey]);
