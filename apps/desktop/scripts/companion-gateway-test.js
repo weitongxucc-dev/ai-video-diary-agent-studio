@@ -9,9 +9,11 @@ const { createCompanionGateway, allowedRequest } = require('../runtime/companion
 (async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'yaohe-companion-'));
   let calls = 0;
+  let forwarded;
   let apiReady = true;
   const api = http.createServer((request, response) => {
     calls++;
+    forwarded = [request.method, request.url, request.headers['x-workspace-id']];
     assert.equal(request.headers['x-local-member-token'], undefined);
     response.setHeader('Content-Type', 'application/json');
     response.setHeader('X-Timeline-Version-Id', 'test-version');
@@ -24,9 +26,10 @@ const { createCompanionGateway, allowedRequest } = require('../runtime/companion
     getApiEndpoint: () => ({ state: apiReady ? 'ready' : 'stopped', port: api.address().port }),
     getAuthConfig: () => ({ supabase_url: 'https://unit-test.invalid', publishable_key: 'public-test' }), addresses: () => ['127.0.0.1'] });
   let gateway = create();
-  const get = (url, ca, headers = {}) => new Promise((resolve, reject) => {
-    const request = https.get(url, { ca, headers }, (response) => { let body = ''; response.on('data', (data) => body += data); response.on('end', () => resolve({ status: response.statusCode, body, headers: response.headers })); });
+  const send = (url, ca, headers = {}, method = 'GET') => new Promise((resolve, reject) => {
+    const request = https.request(url, { ca, headers, method }, (response) => { let body = ''; response.on('data', (data) => body += data); response.on('end', () => resolve({ status: response.statusCode, body, headers: response.headers })); });
     request.on('error', reject);
+    request.end();
   });
   try {
     assert.equal(allowedRequest('GET', '/api/runtime/settings'), false);
@@ -39,25 +42,43 @@ const { createCompanionGateway, allowedRequest } = require('../runtime/companion
     assert.ok(!JSON.stringify(invitation.payload).includes('unit-test-token'));
     const ca = invitation.payload.tls_ca_pem;
     const before = calls;
-    assert.equal((await get(`${state.endpoint}/api/creation-tasks`, ca)).status, 403);
-    assert.equal((await get(`${state.endpoint}/api/runtime/settings`, ca, { Authorization: 'Bearer unit-test-token' })).status, 403);
+    assert.equal((await send(`${state.endpoint}/api/creation-tasks`, ca)).status, 403);
+    assert.equal((await send(`${state.endpoint}/api/runtime/settings`, ca, { Authorization: 'Bearer unit-test-token' })).status, 403);
     assert.equal(calls, before);
-    assert.equal((await get(`${state.endpoint}/api/creation-tasks`, ca, { Authorization: 'Bearer unit-test-token' })).status, 403);
+    assert.equal((await send(`${state.endpoint}/api/creation-tasks`, ca, { Authorization: 'Bearer unit-test-token' })).status, 403);
     assert.equal(calls, before);
-    assert.equal((await get(`${state.endpoint}/api/creation-tasks`, ca, { Authorization: 'Bearer unit-test-token', 'X-Workspace-Id': 'test-space' })).status, 200);
-    const output = await get(`${state.endpoint}/api/creation-tasks/test-task/output?expected_version_id=test-version`, ca, { Authorization: 'Bearer unit-test-token', 'X-Workspace-Id': 'test-space' });
+    assert.equal((await send(`${state.endpoint}/api/creation-tasks`, ca, { Authorization: 'Bearer unit-test-token', 'X-Workspace-Id': 'test-space' })).status, 200);
+    const auth = { Authorization: 'Bearer unit-test-token', 'X-Workspace-Id': 'test-space' };
+    const commands = '/api/companion/commands';
+    const receipt = commands + '/54af8d60-2744-46d3-af04-7464958364cc/c70100cd-a05b-4880-9425-a024a18237a4';
+    const beforeCommands = calls;
+    for (const [method, route, headers] of [
+      ['POST', commands, { Authorization: auth.Authorization }],
+      ['POST', commands, { ...auth, 'X-Local-Member-Token': 'local' }],
+      ['POST', '/api/assistant/turns', auth],
+      ['POST', receipt, auth], ['GET', commands, auth],
+      ['GET', receipt + '/events', auth], ['GET', receipt.slice(0, -1), auth],
+    ]) {
+      assert.equal((await send(state.endpoint + route, ca, headers, method)).status, 403);
+    }
+    assert.equal(calls, beforeCommands);
+    for (const [method, route] of [['POST', '/api/companion/command-context'], ['POST', commands], ['GET', receipt]]) {
+      assert.equal((await send(state.endpoint + route, ca, auth, method)).status, 200);
+      assert.deepEqual(forwarded, [method, route, 'test-space']);
+    }
+    const output = await send(`${state.endpoint}/api/creation-tasks/test-task/output?expected_version_id=test-version`, ca, { Authorization: 'Bearer unit-test-token', 'X-Workspace-Id': 'test-space' });
     assert.equal(output.status, 200);
     assert.equal(output.headers['x-timeline-version-id'], 'test-version');
     assert.equal(output.headers['x-timeline-sequence'], '2');
     apiReady = false;
-    assert.equal((await get(`${state.endpoint}/api/creation-tasks`, ca, { Authorization: 'Bearer unit-test-token', 'X-Workspace-Id': 'test-space' })).status, 503);
+    assert.equal((await send(`${state.endpoint}/api/creation-tasks`, ca, { Authorization: 'Bearer unit-test-token', 'X-Workspace-Id': 'test-space' })).status, 503);
     apiReady = true;
-    await assert.rejects(get(`${state.endpoint}/api/creation-tasks`, undefined), /certificate|issuer|verify/i);
+    await assert.rejects(send(`${state.endpoint}/api/creation-tasks`, undefined), /certificate|issuer|verify/i);
     await gateway.stop();
     gateway = create();
     const restored = await gateway.restore();
     assert.equal(restored.endpoint, state.endpoint);
-    assert.equal((await get(`${restored.endpoint}/api/creation-tasks`, ca, { Authorization: 'Bearer unit-test-token', 'X-Workspace-Id': 'test-space' })).status, 200);
+    assert.equal((await send(`${restored.endpoint}/api/creation-tasks`, ca, { Authorization: 'Bearer unit-test-token', 'X-Workspace-Id': 'test-space' })).status, 200);
     await gateway.disable();
     assert.equal((await gateway.restore()).enabled, false);
     const pending = gateway.configure({ address: '127.0.0.1', accessToken: 'unit-test-token', workspaceId: 'test-space' });
