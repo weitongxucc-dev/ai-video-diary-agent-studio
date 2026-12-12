@@ -20,12 +20,46 @@ export function taskToolNeedsDiscovery(name: string) {
   return !directlyVisibleTools.has(name) && !taskBootstrapTools.has(name);
 }
 
+function controlledToolNames() {
+  return new Set([process.env.AI_VIDEO_DIARY_AGENT_BUSINESS_TOOLS,process.env.AI_VIDEO_DIARY_AGENT_NATIVE_TOOLS]
+    .filter(Boolean).join(',').split(",").filter(name => name && name !== "codemode"));
+}
+
+type PromptTool = {
+  name: string;
+  description: string;
+  exposure?: string;
+  namespace?: unknown;
+  promptGuidelines?: readonly string[];
+};
+
+/** Change the model-facing section after Pi applies the regular Codemode extension. */
+export function compactTaskCodemodePrompt(agent: any) {
+  const allowed = controlledToolNames();
+  agent.on("before_agent_start", ({systemPromptOptions}: {systemPromptOptions: {sections: Record<string, string>}}) => {
+    const {sections} = systemPromptOptions;
+    if (!sections.codemode) return;
+    const active = new Set<string>(agent.getActiveTools());
+    const tools: PromptTool[] = agent.getAllTools();
+    const scoped = tools.filter(tool => allowed.has(tool.name));
+    // Namespaces and deferred tools use Pi's documented discovery presentation.
+    if (scoped.some(tool => tool.namespace || tool.exposure === "deferred")) return;
+    const direct = scoped.filter(tool => (tool.exposure ?? "direct") === "direct" && active.has(tool.name));
+    const byName = scoped.filter(tool => tool.exposure === "codemode");
+    sections.codemode = [
+      "脚本用 tools.NAME(args) 调用本轮授权工具。按名用 api 读取完整参数、约束和返回类型；未知结果沿原回执查询，不重放。",
+      ...direct.map(tool => `- ${tool.name}：${tool.description.trim().split(/[。！？\n]|[.!?](?=\s|$)/u, 1)[0]}`),
+      ...(byName.length ? [`Tools scripts can call: ${byName.map(tool => tool.name).join(", ")}`] : []),
+      ...direct.flatMap(tool => (tool.promptGuidelines ?? []).map(guideline => `- ${tool.name}：${guideline}`)),
+    ].join("\n");
+  });
+}
+
 export async function registerControlledCodemode(agent: any) {
   const module = process.env.AI_VIDEO_DIARY_AGENT_PI_MODULE;
   if (!module) return;
   const { createCodemodeExtension } = await import(module);
-  const allowed = new Set([process.env.AI_VIDEO_DIARY_AGENT_BUSINESS_TOOLS,process.env.AI_VIDEO_DIARY_AGENT_NATIVE_TOOLS]
-    .filter(Boolean).join(',').split(",").filter(name => name && name !== "codemode"));
+  const allowed = controlledToolNames();
   const proxy = new Proxy(agent, { get(target, property) {
     if (property !== "registerTool") {
       const value = Reflect.get(target, property);

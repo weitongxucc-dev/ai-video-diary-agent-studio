@@ -60,13 +60,17 @@ export async function openCreationSession({ modulePath, cwd, sessionDir, session
       + "单个编辑签名过长时，调用 read_task_edit_capabilities，只返回当前操作所需的字段。"
       + "发现工具不授予额外权限。\n"
     : "";
+  const compactCodemode = discoverTaskTools
+    ? [(await import('../agent_tools/controlled_codemode.ts')).compactTaskCodemodePrompt]
+    : [];
   const resourceLoader = new sdk.DefaultResourceLoader({
     cwd, agentDir: cwd, settingsManager,
     noExtensions: true, noSkills: true, noContextFiles: true,
     noPromptTemplates: true, noThemes: true,
     additionalSkillPaths: [join(resources, "skills")],
     additionalPromptTemplatePaths: [join(resources, "prompts")],
-    extensionFactories: [...(productExtension ? [productExtension.extension] : []), ...extensionFactories, taskContextExtension],
+    extensionFactories: [...(productExtension ? [productExtension.extension] : []),
+      ...compactCodemode, ...extensionFactories, taskContextExtension],
     systemPrompt: `${systemPrompt}
 创作方法按需用 read_creation_skill 读取：原声口播 source-speech、旁白配素材 narration-materials、局部修改 local-edit、动画模板与程序化制作 visual-template、受控粗剪适配 cut-as-code-video-cut、参考视频复刻适配 openfilm-replicate。
 ${await readFile(join(resources,"prompts/action-selection.md"),"utf8")}
