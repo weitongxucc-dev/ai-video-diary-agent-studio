@@ -63,8 +63,9 @@ def _successful_graphic_transform(repository,workspace_id,task_id,record,*,conne
     job=repository.job_records.get_job_run(workspace_id,record.producer_job_id,connection=connection)
     if job.task_id!=task_id or job.status!='succeeded' or record.logical_ref not in job.output_refs:
         raise ValueError('图片生产作业尚未成功，不作为可编辑来源')
-    transform=next((item for item in repository.lineage_records.list_transform_runs(workspace_id,task_id,connection=connection)
-        if item.job_id==job.id and item.status=='succeeded' and item.transform_type in {'graphic_import','media_script','native_artifact_registration'}
+    transform=next((item for item in repository.lineage_records.list_transform_runs(
+        workspace_id,task_id,job_id=job.id,connection=connection)
+        if item.status=='succeeded' and item.transform_type in {'graphic_import','media_script','native_artifact_registration'}
         and record.logical_ref in item.output_refs),None)
     if transform is None:
         raise ValueError('图片缺少成功来源记录')
@@ -131,7 +132,7 @@ def restored_graphic_result_facts(repository, store, job, result, actor):
                                     actor=actor, connection=conn)
 
 
-def graphic_source_facts(repository, store, workspace_id, task_id, reference, *, actor, connection=None):
+def graphic_source_facts(repository, store, workspace_id, task_id, reference, *, actor, artifact_id=None, connection=None):
     """Read registered PNG provenance and stat only; content work needs a grant."""
     from app.creation_execution import CreationExecutionActor
     from app.task_audio import TASK_MEDIA_KIND
@@ -143,9 +144,13 @@ def graphic_source_facts(repository, store, workspace_id, task_id, reference, *,
             or not content_readable(user_id=principal, local_diagnostic=False,
                 visibility=task.visibility, owner_user_id=task.owner_user_id)):
         raise PermissionError('当前成员不能读取此任务图片')
-    record = next((item for item in repository.execution_records.list_artifact_records(workspace_id, task_id, connection=connection)
-                   if item.kind == 'graphic_source' and item.logical_ref == reference), None)
-    if record is None:
+    if artifact_id is None:
+        record = next((item for item in repository.execution_records.list_artifact_records(
+            workspace_id, task_id, connection=connection)
+            if item.kind == 'graphic_source' and item.logical_ref == reference), None)
+    else:
+        record = repository.execution_records.get_artifact_record(workspace_id, artifact_id, connection=connection)
+    if record is None or (record.task_id, record.kind, record.logical_ref) != (task_id, 'graphic_source', reference):
         raise ValueError('图片不是当前任务登记来源')
     transform = _successful_graphic_transform(repository, workspace_id, task_id, record, connection=connection)
     job = repository.job_records.get_job_run(workspace_id, record.producer_job_id, connection=connection)

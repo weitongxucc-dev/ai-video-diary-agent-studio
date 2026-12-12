@@ -110,6 +110,24 @@ test('dispatches the specified observation IDs through the Pi business transport
   }]);
 });
 
+test('continues a bounded source page through the same read-only Pi operation', async () => {
+  const calls = [];
+  const tools = new Map();
+  const page = {kind: 'observation_source_targets', task_id: 'task', targets: [], next_source_after: null};
+  const request = createBusinessRequest({
+    taskId: 'task', getToolCallId: () => 'source-page', getSignal: () => undefined,
+    readActionSource: () => ({}),
+    businessCall: async (operation, args) => { calls.push({operation, args}); return {ok: true, value: page}; },
+  });
+  registerObservationTools({registerTool: item => tools.set(item.name, item)}, {taskId: 'task', request});
+  const read = tools.get('read_task_observations').execute;
+  assert.deepEqual((await read('source-page', {source_after: 'artifact-original'})).details, page);
+  await assert.rejects(read('mixed-query', {source_after: 'artifact-original', comparison: selection}));
+  assert.deepEqual(calls, [{
+    operation: 'read_task_observations', args: {task_id: 'task', source_after: 'artifact-original'},
+  }]);
+});
+
 test('cannot substitute current stale, unrelated, unfinished, or nonaligned receipts', async () => {
   for (const invalidate of [
     after => { after.stale = true; },

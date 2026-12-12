@@ -825,6 +825,29 @@ def test_observation_job_is_an_actual_receipt_and_never_a_completed_visual_judgm
     assert "尚未取得成功检查结果" in answer and "画面完全正确" not in answer
 
 
+def test_observation_source_page_keeps_the_same_turns_verified_sample():
+    job = {"job_id": "check:one", "status": "succeeded", "result_kind": "observation"}
+    known = {"task_id": "task", "timeline_version_id": "v2", "observations": [{
+        "job_id": job["job_id"], "status": "succeeded", "stale": False,
+        "result": {"observation_id": job["job_id"], "task_id": "task", "timeline_version_id": "v2",
+                   "samples": [{"width": 1280, "height": 720}]},
+    }]}
+    source_page = {"kind": "observation_source_targets", "task_id": "task",
+                   "timeline_version_id": "v2", "targets": [], "next_source_after": None}
+    report = "成片检查的采样分辨率为 1280×720。"
+    output = "\n".join(json.dumps(item) for item in [
+        {"type": "tool_execution_end", "toolName": "observe_task_output", "isError": False,
+         "result": {"details": {"kind": "task_media_job", "media_job": job}}},
+        *[{"type": "tool_execution_end", "toolName": "read_task_observations", "isError": False,
+           "result": {"details": details}} for details in (known, source_page)],
+        {"type": "message_end", "message": {"role": "assistant", "stopReason": "stop",
+         "content": [{"type": "text", "text": report}]}}, {"type": "agent_settled"},
+    ])
+    answer, preview = project_event_fixture(output, "edit_preview")
+    assert answer == report
+    assert preview == {"kind": "media_job", "media_job": job, "observation_review": True}
+
+
 @pytest.mark.parametrize('status,expected', [('stale','已失效'),('failed','未完成'),('cancelled','未完成'),('interrupted','未完成')])
 def test_output_observation_terminal_failure_never_claims_newly_arranged(status, expected):
     from app.assistant.projection import media_processing_state_message

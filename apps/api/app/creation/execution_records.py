@@ -308,18 +308,29 @@ class ExecutionRecordStore:
                 (workspace_id, task_id, member_id, version_id, sequence)).fetchall()
         return jobs, claims
 
-    def list_observation_target_artifacts(self, workspace_id: str, task_id: str, job_kind: str, member_id: str, base_version_id: str | None) -> list[dict[str, object]]:
+    def list_observation_target_artifacts(
+        self, workspace_id: str, task_id: str, job_kind: str, member_id: str,
+        base_version_id: str | None, *, sources: bool = False, after: str | None = None, limit: int = 10,
+    ) -> list[dict[str, object]]:
+        if sources:
+            # Artifact ids give a stable cursor even when a file is missing or replaced.
+            scope = """a.kind='graphic_source' AND substr(a.logical_ref,-4)='.png'
+                AND (? IS NULL OR a.id < ?) ORDER BY a.id DESC"""
+            scope_args = (after, after)
+        else:
+            scope = """substr(a.logical_ref,-4)='.mp4'
+                AND json_extract(e.payload_json,'$.input_facts.base_version_id') IS ?
+                ORDER BY j.created_at DESC,a.id DESC"""
+            scope_args = (base_version_id,)
         with self._connect() as conn:
-            rows = conn.execute("""SELECT a.id,a.logical_ref,a.kind,a.sha256,a.producer_job_id,
-            json_extract(e.payload_json,'$.input_facts.base_version_id') AS base_version_id FROM artifact_records a
-            JOIN job_runs j ON j.workspace_id=a.workspace_id AND j.id=a.producer_job_id
-            JOIN task_events e ON e.workspace_id=j.workspace_id AND e.id='event_' || j.id || '_start'
-            WHERE a.workspace_id=? AND a.task_id=? AND j.kind=? AND j.status='succeeded'
-            AND json_extract(e.payload_json,'$.member_id')=?
-            AND (json_extract(e.payload_json,'$.input_facts.base_version_id') IS ?
-                 OR (a.kind='graphic_source' AND substr(a.logical_ref,-4)='.png'))
-            ORDER BY j.created_at DESC,a.id DESC LIMIT 10""",
-                (workspace_id, task_id, job_kind, member_id, base_version_id)).fetchall()
+            rows = conn.execute(f"""SELECT a.id,a.sha256,a.producer_job_id,e.payload_json
+                FROM artifact_records a
+                JOIN job_runs j ON j.workspace_id=a.workspace_id AND j.task_id=a.task_id AND j.id=a.producer_job_id
+                JOIN task_events e ON e.workspace_id=j.workspace_id AND e.task_id=j.task_id
+                    AND e.id='event_' || j.id || '_start'
+                WHERE a.workspace_id=? AND a.task_id=? AND j.kind=? AND j.status='succeeded'
+                AND json_extract(e.payload_json,'$.member_id')=? AND {scope} LIMIT ?""",
+                (workspace_id, task_id, job_kind, member_id, *scope_args, limit)).fetchall()
         return [dict(row) for row in rows]
 
     def list_task_events(self, workspace_id: str, task_id: str) -> list[_TaskEvent]:

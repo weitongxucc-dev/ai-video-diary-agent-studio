@@ -8,12 +8,13 @@ export function registerObservationTools(pi: ToolRegistrar, {request, taskId, ve
 }) {
     pi.registerTool({
       name: "read_task_observations", label: "读取实际结果检查",
-      description: "不传参时读取当前任务的技术检查、输出样本及版本/摘要。font_query=installed 可按字体名称前缀查询本机可用字体，font_query=coverage 需要 family 和 text，检查指定字面的字符映射。映射不能证明实际画面易读。对照两次观察时，使用 comparison 指定原作业、同一对象和实际时间线时点。版本的先后由已记录的版本序号决定。",
+      description: "不传参时读取当前任务的技术检查、输出样本及版本/摘要。若目标来源图还未找到且有 next_source_after，原值传给 source_after 续读登记的来源图。font_query=installed 可按字体名称前缀查询本机可用字体，font_query=coverage 需要 family 和 text，检查指定字面的字符映射。映射不能证明实际画面易读。对照两次观察时，使用 comparison 指定原作业、同一对象和实际时间线时点。版本的先后由已记录的版本序号决定。",
       promptGuidelines: [
         "对照报告仅引用 comparison 给出的同一对象和实际时间线帧。写出对象、实际秒数、版本关系、预览或成片身份、各自产物及采样帧摘要，分别表述每侧测量和差值方向，再交代未检查的范围。",
         "comparison 为 unavailable 时说明缺少哪一侧的同对象同刻证据。跨镜头亮度和请求采样时点不能代替真实解码帧。",
       ],
       parameters: {type: "object", properties: {
+        source_after: {type: "string", minLength: 1, maxLength: 120},
         font_query: {enum: ["installed", "coverage"]},
         family: {type: "string", maxLength: 120}, text: {type: "string", maxLength: 4000},
         prefix: {type: "string", maxLength: 120}, offset: {type: "integer", minimum: 0},
@@ -24,11 +25,12 @@ export function registerObservationTools(pi: ToolRegistrar, {request, taskId, ve
           timeline_timestamp_seconds: {type: "number", minimum: 0},
         }, required: ["before_job_id", "after_job_id", "object_ref", "timeline_timestamp_seconds"], additionalProperties: false},
       }, additionalProperties: false},
-      execute: async (_id: string, params: {comparison?: ObservationComparison; font_query?: string;
+      execute: async (_id: string, params: {comparison?: ObservationComparison; font_query?: string; source_after?: string;
         family?: string; text?: string; prefix?: string; offset?: number}) => {
         const {comparison: selection, ...fields} = params ?? {};
-        if (selection && Object.keys(fields).length)
-          throw new Error("同一次只读查询请选择画面对比或字体检查。");
+        if ((selection && Object.keys(fields).length) ||
+            (fields.source_after !== undefined && Object.keys(fields).length > 1))
+          throw new Error("同一次只读查询请选择画面对比、来源续读或字体检查。");
         const query = new URLSearchParams(Object.entries(fields).map(([name, value]) => [name, String(value)]));
         if (selection) {
           query.append("observation_job_id", selection.before_job_id);
@@ -46,10 +48,12 @@ export function registerObservationTools(pi: ToolRegistrar, {request, taskId, ve
           return {content: [{type: "text", text: JSON.stringify(details)}], details};
         } catch (error) {
           const mode = query.get("font_query");
-          if ((mode !== "installed" && mode !== "coverage") ||
+          const sourcePage = query.has("source_after");
+          if ((!sourcePage && mode !== "installed" && mode !== "coverage") ||
               !(error instanceof BusinessRequestError || error instanceof BusinessResultUnknown ||
                 error instanceof RequestNotSubmitted)) throw error;
-          const details = {task_id: taskId, font_query: mode,
+          const details = {task_id: taskId,
+            ...(sourcePage ? {kind: "observation_source_targets"} : {font_query: mode}),
             failure: error.businessFailure ?? {reason: boundedText(error.message, 240)}};
           return {isError: true, content: [{type: "text", text: JSON.stringify(details)}], details};
         }

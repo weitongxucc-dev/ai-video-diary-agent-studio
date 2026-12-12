@@ -298,7 +298,8 @@ class OutputObservationUseCase:
                 raise PermissionError('原媒体作业身份或输入版本不再适用当前目标')
             path = self.artifact_store.resolve_file(record.logical_ref)
             if is_graphic_source:
-                graphic = graphic_source_facts(self.repository, self.artifact_store, workspace_id, task_id, record.logical_ref, actor=actor)
+                graphic = graphic_source_facts(self.repository, self.artifact_store, workspace_id, task_id,
+                    record.logical_ref, actor=actor, artifact_id=record.id)
                 width, height = (graphic['width'], graphic['height'])
                 binding = {'kind': 'graphic_source', 'applied': False}
             elif path.suffix == '.mp4':
