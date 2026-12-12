@@ -11,7 +11,7 @@ import { AssistantConversationProvider } from "../AssistantConversationProvider"
 import { useAssistantConversation, assistantTaskTurnResult, assistantTurnHasUnknownRequest, assistantTurnNeedsResultRefresh } from "../useAssistantConversation";
 import { CreationPlanApiError } from "@/lib/api";
 import type { AssistantScriptWindowRequest } from "@/lib/types/assistant";
-import type { AssistantConversation, AssistantStreamEvent, ResourceAdmissionReceipt } from "@/lib/types";
+import type { AssistantConversation, AssistantConversationTurn, AssistantStreamEvent, ResourceAdmissionReceipt } from "@/lib/types";
 import type { AssistantStoryboardRegeneration } from "@/lib/types/assistant";
 
 const api = vi.hoisted(() => ({
@@ -962,6 +962,81 @@ describe("actual goal progress", () => {
     expect(summary).toHaveTextContent("原目标已停止接续");
     expect(screen.queryByText(/制作与技术检查已恢复完成/)).not.toBeInTheDocument();
     expect(screen.queryByRole("link", {name: "查看对应任务与成片"})).not.toBeInTheDocument();
+  });
+
+  it("shows decoded frame times only from the completed goal's matching output observation", () => {
+    const saved = goalTaskConversation("output_checked");
+    const root = saved.turns[0];
+    const goal = root.result!.goal_continuation as Record<string, unknown>;
+    const checkpoint = {
+      status: "completed", scope: "production_and_output_observation", job_id: "production-job",
+      observation_job_id: "observation-job", timeline_version_id: "delivery-version", sha256: "a".repeat(64),
+      measurement_scope: "actual_output_bounded_frames", unavailable: [
+        { scope: "ocr", reason: "未提取文字。" },
+      ],
+    };
+    goal.completed_output_checkpoint = checkpoint;
+    const result = {
+      observation_id: checkpoint.observation_job_id, task_id: saved.scope_id,
+      timeline_version_id: checkpoint.timeline_version_id, target: {kind: "final"}, output_role: "composed_output",
+      output: {producer_job_id: checkpoint.job_id, sha256: checkpoint.sha256},
+      measurement_scope: checkpoint.measurement_scope,
+      samples: [
+        {timestamp_seconds: 8.47, frame_timestamp_seconds: 8.5},
+        {timestamp_seconds: 1.49, frame_timestamp_seconds: 1.5},
+        {timestamp_seconds: 4.98, frame_timestamp_seconds: 5},
+      ],
+    };
+    const job = {job_id: checkpoint.observation_job_id, base_version_id: checkpoint.timeline_version_id,
+      status: "succeeded", operation: "output_observation", result_kind: "observation"};
+    const continuation = (id: string, sequence: number, mediaJob: object, originalTurnId = root.id): AssistantConversationTurn => ({
+      ...root, id, sequence, status: "completed", user_message: "", assistant_text: "",
+      result: {kind: "task_turn", response: {media_job: mediaJob}},
+      events: [{type: "goal_continuation_started", source_kind: "business_event", original_turn_id: originalTurnId,
+        source_turn_id: originalTurnId, event_id: id}],
+    });
+    const stray = {...result, samples: [{timestamp_seconds: 90, frame_timestamp_seconds: 90}]};
+    const valid = continuation("actual-observation", 3, {...job, result});
+    saved.turns.push(
+      continuation("foreign-goal", 2, {...job, result: stray}, "another-goal"),
+      valid,
+      continuation("newer-preview", 4, {...job, result: {...stray, target: {kind: "preview"}}}),
+      continuation("other-observation", 5, {...job, job_id: "other-job", result: stray}),
+    );
+    const panel = () => <AssistantConversationPanel state={state({conversation: saved})} input="" onInput={vi.fn()}
+      onSend={vi.fn()} busy={false} configured scopeLabel="当前任务"/>;
+    const view = render(panel());
+    fireEvent.click(screen.getByLabelText("本次目标执行状态"));
+    const details = within(screen.getByLabelText("实际输出检查范围"));
+    expect(details.getByText("实际抽帧时间 1.5 秒、5 秒、8.5 秒")).toBeVisible();
+    expect(details.getByText("未提取文字。")).toBeVisible();
+
+    const mismatches = [
+      {...job, status: "stale", result},
+      {...job, base_version_id: "other-version", result},
+      {...job, result: {...result, observation_id: "other-observation"}},
+      {...job, result: {...result, task_id: "other-task"}},
+      {...job, result: {...result, timeline_version_id: "other-version"}},
+      {...job, result: {...result, output: {...result.output, producer_job_id: "other-production"}}},
+      {...job, result: {...result, output: {...result.output, sha256: "b".repeat(64)}}},
+      {...job, result: {...result, measurement_scope: "header_only"}},
+      {...job, result: {...result, target: {kind: "preview"}}},
+    ];
+    for (const mediaJob of mismatches) {
+      valid.result = {kind: "task_turn", response: {media_job: mediaJob}};
+      view.rerender(panel());
+      expect(details.queryByText(/实际抽帧时间/)).not.toBeInTheDocument();
+    }
+
+    valid.result = {kind: "task_turn", response: {media_job: {...job, result: {...result, samples: [
+      {timestamp_seconds: 1.46, frame_timestamp_seconds: 1.5},
+      {timestamp_seconds: 1.49, frame_timestamp_seconds: 1.5},
+      {timestamp_seconds: 9, frame_timestamp_seconds: null},
+    ]}}}};
+    view.rerender(panel());
+    expect(details.getByText("实际抽帧时间 1.5 秒")).toBeVisible();
+    expect(details.getByText(/未逐帧检查/)).toBeVisible();
+    expect(details.getByText("未提取文字。")).toBeVisible();
   });
 
   it("retains the expanded goal and middle reading while a bound continuation appends real steps", async () => {
