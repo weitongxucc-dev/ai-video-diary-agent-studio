@@ -26,7 +26,8 @@ Instruction = Annotated[str, StringConstraints(strip_whitespace=True, min_length
 CommandStatus = Literal["running", "completed", "failed", "stopped", "recovered"]
 PRIVATE_TEXT = re.compile(
     r"(?i)(?:file|smb)://|(?<![a-z0-9_])[a-z]:[\\/]|\\\\[^\s\\]+\\"
-    r"|(?<![a-z0-9_/:])/(?![/\s])"
+    r"|(?<![\w/])/(?![/\s])"
+    r"|(?<=[\u3400-\u9fff])/[a-z0-9._-]+/(?=[^/\s])"
     r"|https?://(?:localhost\b|127\.\d+\.\d+\.\d+\b|\[::1\])"
     r"|\beyJ[\w-]+\.[\w-]+\.[\w-]+\b"
 )
@@ -148,10 +149,16 @@ def build_command_router(
         validate_scope(request, kind, scope_id)
         return scope_id if kind == "task" else None
 
-    def original_receipt(identity, conversation_id, request_id):
-        return conversations_for().get_request_receipt(
+    def original_receipt(identity, task_id, conversation_id, request_id):
+        receipt = conversations_for().get_request_receipt(
             str(request_id), str(conversation_id), identity.workspace_id, identity.member_id,
         )
+        if receipt is not None:
+            saved = receipt["request_context"]
+            if (saved.get("companion_device_id") != identity.device_id
+                    or saved.get("kind") != scope(task_id)[0] or saved.get("task_id") != task_id):
+                raise receipt_not_found()
+        return receipt
 
     def visible_text(identity, text):
         if (text and "[已隐藏凭据]" not in text and "[本机路径]" not in text
@@ -165,19 +172,15 @@ def build_command_router(
         return None
 
     def project(identity, task_id, receipt):
-        saved = receipt["request_context"]
         turn_id, reply = receipt["turn_id"], None
         if receipt["outcome"] == "recovered":
             status = "recovered"
-        elif (saved.get("companion_device_id") == identity.device_id
-                and saved.get("kind") == scope(task_id)[0] and saved.get("task_id") == task_id):
+        else:
             turn = conversations_for().get_turn(turn_id)
             if turn is None or turn["conversation_id"] != receipt["conversation_id"]:
                 raise receipt_not_found()
             status = turn["status"]
             reply = turn_reply(identity, turn)
-        else:
-            raise receipt_not_found()
         return CommandResult(
             task_id=task_id, conversation_id=receipt["conversation_id"], client_request_id=receipt["client_request_id"],
             turn_id=turn_id, status=status, reply=reply,
@@ -185,8 +188,7 @@ def build_command_router(
 
     def replay(identity, payload, receipt):
         saved = receipt["request_context"]
-        if (saved.get("companion_device_id") != identity.device_id
-                or receipt["user_message"] != payload.message
+        if (receipt["user_message"] != payload.message
                 or receipt["expected_draft_version"] != payload.expected_draft_version
                 or receipt["expected_reference_version"] != payload.expected_reference_version
                 or (saved.get("expected_timeline_version_id"), saved.get("expected_timeline_sequence"))
@@ -256,7 +258,7 @@ def build_command_router(
         task_id = conversation_task(request, identity, payload.conversation_id)
         if task_id != payload.task_id:
             raise desktop_conflict()
-        lookup = partial(original_receipt, identity, payload.conversation_id, payload.client_request_id)
+        lookup = partial(original_receipt, identity, task_id, payload.conversation_id, payload.client_request_id)
         if receipt := lookup():
             return replay(identity, payload, receipt)
 
@@ -303,7 +305,7 @@ def build_command_router(
     def read_command(request: Request, conversation_id: UUID, client_request_id: UUID):
         identity = identity_for(request)
         task_id = conversation_task(request, identity, conversation_id)
-        receipt = original_receipt(identity, conversation_id, client_request_id)
+        receipt = original_receipt(identity, task_id, conversation_id, client_request_id)
         if receipt is None:
             raise receipt_not_found()
         return project(identity, task_id, receipt)

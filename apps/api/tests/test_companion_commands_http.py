@@ -184,6 +184,35 @@ def test_ordinary_desktop_send_keeps_its_saved_draft_contract_and_does_not_creat
     result = commands.client.post("/api/assistant/plan/turn", json={**body, "expected_draft_version": 1})
     assert result.status_code == 200, result.text
     assert commands.client.get(read_url(body)).status_code == 404
+    assert commands.client.post(COMMANDS, json={**selected, **body, "expected_draft_version": 1}).status_code == 404
+    assert len(commands.model_calls) == 1
+
+
+def test_desktop_recovered_draft_is_not_a_phone_command_receipt(commands):
+    selected = context(commands)
+    payload = submission(selected)
+    conversation_id = selected["conversation_id"]
+    desktop = commands.client.post(f"/api/assistant/conversations/{conversation_id}/restore-unpersisted-turn", json={
+        "client_request_id": payload["client_request_id"], "user_message": payload["message"],
+        "expected_draft_version": selected["expected_draft_version"],
+    })
+    assert desktop.status_code == 200 and desktop.json()["status"] == "restored", desktop.text
+    assert commands.client.get(read_url(payload)).status_code == 404
+    assert commands.client.post(COMMANDS, json=payload).status_code == 404
+    conversation = commands.conversations.get(conversation_id, WORKSPACE, USER)
+    assert conversation["draft_text"] == payload["message"] and conversation["draft_version"] == 1
+    assert commands.conversations.list_turns(conversation_id) == [] and commands.model_calls == []
+
+
+def test_receipt_cannot_replay_on_a_different_formally_verified_device(commands, monkeypatch):
+    payload = submission(context(commands))
+    assert commands.client.post(COMMANDS, json=payload).status_code == 200
+    different_device = str(uuid4())
+    monkeypatch.setenv("DEVICE_ID", different_device)
+    commands.permit = [{"device_id": different_device, "workspace_id": WORKSPACE, "member_id": USER, "role": "member"}]
+    assert commands.client.get("/api/companion/session").json()["device_id"] == different_device
+    assert commands.client.get(read_url(payload)).status_code == 404
+    assert commands.client.post(COMMANDS, json=payload).status_code == 404
     assert len(commands.model_calls) == 1
 
 
@@ -302,6 +331,26 @@ def test_phone_history_omits_private_user_and_model_text_and_rechecks_device(com
     assert "/home/test" not in str(projected) and "clip.mp4" not in str(projected)
     commands.permit = False
     assert commands.client.get(HISTORY).status_code == 403
+
+
+@pytest.mark.parametrize("text,visible", [
+    ("检查目录：/Volumes/qa-projection-only/clip.mp4", False),
+    ("导出位置:/Volumes/qa-projection-only/clip.mp4", False),
+    ("Path:/private/qa-projection-only/clip.mp4", False),
+    ("请读取这个路径/home/test/private/source.mp4", False),
+    ("请检查开头/结尾，也核对 before/after 和 12/10", True),
+    ("说明在 https://example.org/help/intro", True),
+])
+def test_phone_text_projection_checks_message_and_all_reply_routes(commands, monkeypatch, text, visible):
+    monkeypatch.setattr(main, "run_plan_turn", lambda *_args, **_kwargs: (text, None))
+    payload = submission(context(commands), text)
+    sent = commands.client.post(COMMANDS, json=payload)
+    assert sent.status_code == 200, sent.text
+    expected = text if visible else None
+    assert sent.json()["reply"] == expected
+    assert commands.client.get(read_url(payload)).json()["reply"] == expected
+    history = commands.client.get(HISTORY).json()["turns"]
+    assert (history[0]["message"], history[0]["reply"]) == (expected, expected)
 
 
 def test_home_history_projects_only_currently_visible_adopted_task(commands):
