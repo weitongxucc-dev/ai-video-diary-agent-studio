@@ -1,6 +1,6 @@
 # 当前执行范围与接续入口
 
-本轮按 [桌面连续创作 #117](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/117) 推进。排期与验收进度只在该工单和关联工单维护。产品范围与交付条件见[产品验收](../docs/product-requirements.md#14-产品验收)，专项规则按[文档入口](../docs/README.md)定位。
+本轮按 [桌面连续创作 #117](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/117) 优先安排开发、集成和整机验收。[手机与电脑同步创作对话 #138](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/138) 只接入桌面已有的素材接收、任务执行和结果读取。手机线程负责 Flutter 界面、请求与恢复，主机线程负责成员授权、会话准入与回执，主控负责桌面网关、共享契约与跨端集成。排期与验收进度只在对应工单维护。产品范围与交付条件见[产品验收](../docs/product-requirements.md#14-产品验收)，专项规则按[文档入口](../docs/README.md)定位。
 
 ## 交付目标
 

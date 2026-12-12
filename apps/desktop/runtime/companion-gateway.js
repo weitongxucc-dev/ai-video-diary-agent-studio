@@ -12,9 +12,14 @@ function lanAddresses() {
   return Object.values(os.networkInterfaces()).flat().filter((entry) => entry && entry.family === 'IPv4' && !entry.internal
     && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(entry.address)).map((entry) => entry.address);
 }
+const commandId = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const commandReceipt = new RegExp('^/api/companion/commands/' + commandId + '/' + commandId + '$');
+
 function allowedRequest(method, pathname) {
+  if (method === 'POST' && ['/api/companion/command-context', '/api/companion/commands'].includes(pathname)) return true;
+  if (method === 'GET' && commandReceipt.test(pathname)) return true;
   if (method === 'POST' && ['/api/device-invites/accept', '/api/companion/pairings/accept'].includes(pathname)) return true;
-  if (method === 'GET' && ['/api/companion/session', '/api/creation-tasks'].includes(pathname)) return true;
+  if (method === 'GET' && ['/api/companion/session', '/api/companion/conversation', '/api/creation-tasks'].includes(pathname)) return true;
   if (method === 'GET' && /^\/api\/creation-tasks\/[\w-]+(?:\/(execution|job-runs|output))?$/.test(pathname)) return true;
   if (['GET', 'POST'].includes(method) && pathname === '/api/media/voice-sampling-tasks') return true;
   if (method === 'GET' && /^\/api\/media\/voice-sampling-tasks\/[\w-]+$/.test(pathname)) return true;
