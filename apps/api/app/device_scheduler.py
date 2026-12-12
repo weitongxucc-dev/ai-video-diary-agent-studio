@@ -1503,6 +1503,16 @@ class DeviceScheduler(DeviceRequestReadAccess):
         current = self.owners.check_local(request, conn, local)
         return verdict if current == "ready" else current
 
+    def check_preparation(self, grant: Grant, *, acknowledge: Callable[[], None] | None = None) -> None:
+        """Poll only the fenced request. Serialize the one-byte exec ACK with cancellation."""
+        with closing(self._connect()) as conn:
+            if acknowledge is not None:
+                conn.execute("BEGIN IMMEDIATE")
+            self._assert_grant(conn, grant, executing=True)
+            if acknowledge is not None:
+                acknowledge()
+                conn.commit()
+
     def assert_grant(self, grant: Grant) -> None:
         """Call immediately before a model/FFmpeg unit; nested calls reuse grant."""
         with self._connect() as conn:
