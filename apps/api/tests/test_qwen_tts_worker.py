@@ -1,5 +1,6 @@
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -24,6 +25,27 @@ def test_worker_validates_explicit_language(language,code):
 def test_worker_rejects_unknown_language(language):
     with pytest.raises(ValueError,match="language"):
         worker._validate_request(request(language))
+
+
+@pytest.mark.parametrize("seconds", [0, -1, True, "5", float("inf")])
+def test_worker_rejects_invalid_output_duration(seconds):
+    with pytest.raises(ValueError, match="max_output_seconds"):
+        worker._validate_request({**request("zh"), "max_output_seconds": seconds})
+
+
+@pytest.mark.parametrize("token_count", [62, 63])
+def test_worker_uses_one_codec_budget_and_rejects_truncation(token_count):
+    class Model:
+        def generate(self, *, max_tokens, split_pattern, **kwargs):
+            assert max_tokens == 63 and split_pattern == ""
+            return [SimpleNamespace(token_count=token_count)]
+
+    payload = {**request("zh"), "max_output_seconds": 5}
+    if token_count == 63:
+        with pytest.raises(worker.OutputLimitReached, match="token limit"):
+            worker._generate_with_pronunciation(Model(), payload, Path("/ref.wav"))
+    else:
+        assert worker._generate_with_pronunciation(Model(), payload, Path("/ref.wav"))[0].token_count == 62
 
 
 def rule(term, target, *, language="en", scope="workspace", entry_id="entry"):
@@ -85,8 +107,8 @@ def test_worker_rejects_malformed_pronunciation_entry():
         worker._validate_request(payload)
 
 
-@pytest.mark.parametrize("weight_dtype", ["bf16", "fp16"])
-def test_worker_disables_free_cache_before_weight_load_and_inference_and_logs_memory(tmp_path, monkeypatch, capsys, weight_dtype):
+@pytest.mark.parametrize("weight_dtype,output_cap", [("bf16", None), ("fp16", None), ("bf16", 1.9), ("bf16", 4)])
+def test_worker_checks_output_before_writing_and_logs_memory(tmp_path, monkeypatch, capsys, weight_dtype, output_cap):
     import json
     import sys
     from types import ModuleType, SimpleNamespace
@@ -131,7 +153,7 @@ def test_worker_disables_free_cache_before_weight_load_and_inference_and_logs_me
             assert cache["bytes"]==0
             assert kwargs["text"]=="Read this." and kwargs["ref_text"]=="Reference."
             events.append("generate")
-            return [SimpleNamespace(audio=[0]*48,sample_rate=24)]
+            return [SimpleNamespace(audio=[0]*48,sample_rate=24,token_count=10)]
     def load_model(path, *, lazy):
         assert cache["bytes"]==0 and path==str(tmp_path/"model")
         assert lazy is True
@@ -160,6 +182,8 @@ def test_worker_disables_free_cache_before_weight_load_and_inference_and_logs_me
     (tmp_path/"ref.wav").write_bytes(b"reference fixture")
     payload=request("en")
     payload.update(model_path=str(tmp_path/"model"),reference_audio_path=str(tmp_path/"ref.wav"),output_path=str(tmp_path/"audio.wav"))
+    if output_cap is not None:
+        payload["max_output_seconds"] = output_cap
     input_path=tmp_path/"input.json"
     input_path.write_text(json.dumps(payload))
     response_path=tmp_path/"response.json"
@@ -168,6 +192,12 @@ def test_worker_disables_free_cache_before_weight_load_and_inference_and_logs_me
         with pytest.raises(ValueError, match="retain BF16"):
             worker.main()
         assert events==["disable_cache","load_model"]
+        assert not response_path.exists() and not (tmp_path/"audio.wav").exists()
+        return
+    if output_cap == 1.9:
+        with pytest.raises(worker.OutputLimitReached, match="Decoded narration"):
+            worker.main()
+        assert "write_audio" not in events
         assert not response_path.exists() and not (tmp_path/"audio.wav").exists()
         return
     worker.main()

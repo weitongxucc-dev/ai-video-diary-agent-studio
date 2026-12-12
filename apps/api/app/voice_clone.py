@@ -17,6 +17,11 @@ if TYPE_CHECKING:
     from app.creation_execution import CreationStageGrantContext
 
 
+NARRATION_OUTPUT_LIMIT = "narration_output_limit"
+# Part of the packaged Qwen worker's process protocol.
+_QWEN_OUTPUT_LIMIT_EXIT = 20
+
+
 @dataclass(frozen=True)
 class MediaRuntimeFailure:
     """A user-actionable capability or execution failure at a media boundary."""
@@ -82,6 +87,7 @@ class VoiceCloneProvider(Protocol):
         pronunciation_dictionary: tuple[dict[str, str], ...],
         output_path: str | Path,
         grant_context: CreationStageGrantContext,
+        max_output_seconds: float | None = None,
     ) -> VoiceCloneResult: ...
 
 
@@ -131,6 +137,7 @@ class UnavailableVoiceCloneProvider:
         pronunciation_dictionary: tuple[dict[str, str], ...],
         output_path: str | Path,
         grant_context: CreationStageGrantContext,
+        max_output_seconds: float | None = None,
     ) -> VoiceCloneResult:
         if grant_context is None:
             raise PermissionError("声音生成需要本次设备许可")
@@ -190,6 +197,7 @@ class Qwen3TTSSubprocessProvider:
         pronunciation_dictionary: tuple[dict[str, str], ...],
         output_path: str | Path,
         grant_context=None,
+        max_output_seconds: float | None = None,
     ) -> VoiceCloneResult:
         narration = text.strip()
         transcript = reference_text.strip()
@@ -234,6 +242,7 @@ class Qwen3TTSSubprocessProvider:
                         "language": language,
                         "pronunciation_dictionary": pronunciation_dictionary,
                         "output_path": str(output),
+                        **({"max_output_seconds": max_output_seconds} if max_output_seconds is not None else {}),
                     },
                     ensure_ascii=False,
                 ),
@@ -277,6 +286,7 @@ class Qwen3TTSSubprocessProvider:
         pronunciation_dictionary: tuple[dict[str, str], ...],
         output_path: str | Path,
         grant_context: CreationStageGrantContext,
+        max_output_seconds: float | None = None,
     ) -> VoiceCloneResult:
         if grant_context is None:
             raise PermissionError("声音生成需要本次设备许可")
@@ -286,6 +296,7 @@ class Qwen3TTSSubprocessProvider:
             reference_text=reference_text, language=language,
             pronunciation_dictionary=pronunciation_dictionary, output_path=output_path,
             grant_context=grant_context,
+            max_output_seconds=max_output_seconds,
         )
 
     def _run_command(self, command: list[str], *, grant_context=None, output_paths=()) -> None:
@@ -318,6 +329,13 @@ class Qwen3TTSSubprocessProvider:
                 # Process-scoped lower I/O priority, not a throughput limit.
                 command = ["/usr/sbin/taskpolicy", "-d", "throttle", *command]
             completed = grant_context.run(command, env=environment, output_paths=output_paths)
+        if completed.returncode == _QWEN_OUTPUT_LIMIT_EXIT:
+            raise VoiceCloneError(MediaRuntimeFailure(
+                reason=NARRATION_OUTPUT_LIMIT,
+                impact="旁白生成达到本次时长上限，未生成可用音频。",
+                repair_action="缩短样本文案后再准备。",
+                retryable=False,
+            ))
         if completed.returncode != 0:
             detail = completed.stderr.strip() or completed.stdout.strip()
             if isinstance(detail, bytes):

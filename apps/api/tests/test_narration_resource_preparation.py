@@ -12,7 +12,7 @@ from app.device_resource_profile import DeviceProfileUnavailable
 from app.narration_resource_preparation import NarrationResourcePreparation, NarrationPreparationShape
 from app.profiles.contracts import Authorization, ProfileReference, VoiceProfile
 from app.profile_reference_media import ProfileReferenceInput
-from app.voice_clone import VoiceCloneResult
+from app.voice_clone import MediaRuntimeFailure, NARRATION_OUTPUT_LIMIT, VoiceCloneError, VoiceCloneResult
 from app.granted_subprocess import GrantedCommandResult, ObservedCommandResources
 from app.device_runtime import build_device_runtime
 from app.host_resource_probes import HostResourceProbe
@@ -81,6 +81,7 @@ def fixture(tmp_path, monkeypatch, *, metadata=False, registered=False):
         write_paths=paths, verify_identity=access.verify_identity)
     monkeypatch.setattr('app.narration_resource_preparation.sample_host_memory',
         lambda: SimpleNamespace(pressure='normal', available_bytes=4 * 1024**3))
+    monkeypatch.setattr('app.narration_resource_preparation.sleep', lambda seconds: None)
     return repository, actor, access, service, voice
 
 
@@ -102,6 +103,65 @@ def test_model_preparation_binds_real_reference_and_dirs_without_publishing_or_r
         service.prepare(shape, actor, request_id='revoked')
 
 
+@pytest.mark.parametrize('pressure,available', [('warning', 4 * 1024**3), ('normal', None)])
+def test_first_narration_plan_refuses_unready_memory(tmp_path, monkeypatch, pressure, available):
+    _, actor, _, service, _ = fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr('app.narration_resource_preparation.sample_host_memory',
+        lambda: SimpleNamespace(pressure=pressure, available_bytes=available))
+    shape = NarrationPreparationShape('voice', 'v1', '一次样本。', 'zh', 2)
+
+    with pytest.raises(DeviceProfileUnavailable, match='内存'):
+        service.prepare(shape, actor, request_id='not-ready')
+
+    assert list((service.root / 'plans').glob('*.json')) == []
+
+
+@pytest.mark.parametrize('settling_pressure', ['warning', 'normal'])
+def test_model_preparation_stops_on_warning_or_output_cap(tmp_path, monkeypatch, settling_pressure):
+    repository, actor, access, service, _ = fixture(tmp_path, monkeypatch)
+    shape = NarrationPreparationShape('voice', 'v1', '一次样本。', 'zh', 2)
+    plan_id, _ = service.prepare(shape, actor, request_id='limited-sample')
+    profile_before = service.profile_path.read_bytes()
+    runtime = build_device_runtime(database_path=repository.database_path, device_lock_path=tmp_path / 'lock',
+        device_access=access, registrations={'device_preparation': service.registration()},
+        resources=Resources(), processes=Processes())
+    try:
+        request = runtime.scheduler.submit(service.intent(plan_id, actor), actor)
+        grant = runtime.scheduler.pick_and_grant()
+        assert grant is not None
+        samples = iter(['normal', 'normal', 'normal', settling_pressure, 'normal', 'normal'])
+        delays = []
+        monkeypatch.setattr('app.narration_resource_preparation.sample_host_memory',
+            lambda: SimpleNamespace(pressure=next(samples), available_bytes=4 * 1024**3))
+        monkeypatch.setattr('app.narration_resource_preparation.sleep', delays.append)
+        monkeypatch.setattr('app.granted_subprocess.run_granted_command', lambda *args, **kwargs:
+            GrantedCommandResult(0, b'', b'', ObservedCommandResources(1024**2, 2, True, True)))
+        invoked = []
+
+        def hit_output_cap(**kwargs):
+            invoked.append(kwargs['max_output_seconds'])
+            raise VoiceCloneError(MediaRuntimeFailure(NARRATION_OUTPUT_LIMIT, '', '', False))
+
+        monkeypatch.setattr(service.provider, 'generate_granted', hit_output_cap)
+        service.execute(grant, runtime.scheduler)
+        status = service.status(database_path=repository.database_path, request_id=request.id, actor=actor)
+        assert status['id'] == request.id and status['state'] == 'failed'
+        if settling_pressure == 'warning':
+            assert delays == [1, 1] and invoked == []
+            assert status['failure_code'] == 'narration_preparation_memory_not_ready'
+            assert '未启动旁白模型' in status['failure_reason']
+        else:
+            assert delays == [1, 1, 1, 1] and invoked == [2]
+            assert status['failure_code'] == NARRATION_OUTPUT_LIMIT
+            assert '未保存试听' in status['failure_reason']
+        assert list((service.root / 'receipts').glob('*.json')) == []
+        with pytest.raises(DeviceProfileUnavailable, match='完成回执'):
+            service.finalize(database_path=repository.database_path, request_id=request.id, actor=actor)
+        assert service.profile_path.read_bytes() == profile_before
+    finally:
+        assert runtime.stop(2)
+
+
 def test_model_owner_publishes_only_after_original_scheduler_checkpoint_and_invalidates_dependency(tmp_path, monkeypatch):
     repository, actor, access, service, voice = fixture(tmp_path, monkeypatch)
     plan_id, budget = service.prepare(NarrationPreparationShape('voice', 'v1', '一次样本。', 'zh', 2), actor, request_id='model')
@@ -113,6 +173,13 @@ def test_model_owner_publishes_only_after_original_scheduler_checkpoint_and_inva
         service.finalize(database_path=repository.database_path, request_id=request.id, actor=actor)
     monkeypatch.setattr('app.granted_subprocess.run_granted_command', lambda *args, **kwargs:
         GrantedCommandResult(0, b'', b'', ObservedCommandResources(1024**2, 2, True, True)))
+    generate = service.provider.generate_granted
+
+    def generate_sample(**kwargs):
+        assert kwargs['max_output_seconds'] == 2
+        return generate(**kwargs)
+
+    monkeypatch.setattr(service.provider, 'generate_granted', generate_sample)
     try:
         grant = runtime.scheduler.pick_and_grant()
         assert grant is not None

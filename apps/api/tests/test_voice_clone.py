@@ -11,6 +11,7 @@ from app.avatar_lipsync import Authorization, PronunciationEntry, VoiceProfile a
 from app.narration import NarrationGenerator
 from app.production import ProductionProfile, VoiceProfile
 from app.voice_clone import (
+    NARRATION_OUTPUT_LIMIT,
     Qwen3TTSSubprocessProvider,
     VoiceCloneError,
     VoiceCloneResult,
@@ -616,6 +617,30 @@ def test_granted_qwen_lower_io_priority_is_process_scoped_and_offline(tmp_path, 
     assert options["output_paths"] == output_paths
     assert voices.os.environ["RAYON_NUM_THREADS"] == "64"
     assert not any(key.endswith("KEY") for key in options["env"])
+
+
+def test_granted_qwen_transports_duration_and_reports_worker_cap(tmp_path):
+    from types import SimpleNamespace
+
+    provider = _provider(tmp_path, lambda *_args: pytest.fail("expected granted execution"))
+    reference = tmp_path / "reference.wav"
+    reference.write_bytes(b"reference input")
+    output = tmp_path / "sample.wav"
+
+    def run(command, **options):
+        request_path = Path(command[command.index("--request") + 1])
+        assert json.loads(request_path.read_text())["max_output_seconds"] == 5
+        assert output in options["output_paths"]
+        return SimpleNamespace(returncode=20, stdout=b"", stderr=b"token limit")
+
+    context = SimpleNamespace(threads=1, check=lambda: None, run=run)
+    with pytest.raises(VoiceCloneError) as error:
+        provider.generate_granted(text="准备样本。", reference_audio_path=reference,
+            reference_text="参考声音", language="zh", pronunciation_dictionary=(),
+            output_path=output, grant_context=context, max_output_seconds=5)
+
+    assert error.value.failure.reason == NARRATION_OUTPUT_LIMIT
+    assert not output.exists()
 
 
 def test_voice_catalog_factory_binds_declared_temporary_and_catalog_cache_roots(tmp_path):
