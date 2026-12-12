@@ -45,7 +45,7 @@ for (const provider of ['lmstudio', 'openai']) {
     const options = await fixture();
     const executionTools = ['start_creation_execution', 'read_creation_execution', 'observe_task_output',
       'read_task_observation_request'];
-    const tools = ['codemode', 'preview_typed_edit', 'apply_typed_edit', 'sample_tool', ...executionTools];
+    const tools = ['codemode', 'preview_typed_edit', 'apply_typed_edit', 'sample_tool', 'read_task_media_jobs', ...executionTools];
     const env = {
       AI_VIDEO_DIARY_AGENT_TASK_ID:'task-proof',
       AI_VIDEO_DIARY_AGENT_STAGE:'review',
@@ -61,7 +61,7 @@ for (const provider of ['lmstudio', 'openai']) {
       }
       await rm(options.cwd,{recursive:true,force:true});
     });
-    let declarations;
+    let declarations, system;
     const current = await openCreationSession({...options, modelProvider:provider, tools,
       customTools:[{name:'sample_tool', label:'Sample', description:'Sample direct tool',
         parameters:{type:'object',properties:{}}, execute:async()=>{ throw new Error('unexpected tool call'); }}],
@@ -72,6 +72,7 @@ for (const provider of ['lmstudio', 'openai']) {
         runtime.streamSimple = (model,context,opts)=>stream(model,context,{...opts,fetch:async (input,init)=>{
           const body=await new Request(input,init).json();
           declarations=body.tools.map(tool=>tool.function.name);
+          system=body.messages.find(message=>message.role==="system").content;
           assert.ok(!body.tool_choice || body.tool_choice === 'auto');
           const chunk={id:'fixture-reply',model:'synthetic',choices:[{index:0,delta:{role:'assistant',content:'可在作品台查看导出方式。'},finish_reason:'stop'}]};
           return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,
@@ -85,9 +86,109 @@ for (const provider of ['lmstudio', 'openai']) {
       for (const tool of executionTools) assert.ok(declarations.includes(tool),JSON.stringify(declarations));
       assert.ok(!declarations.includes('preview_typed_edit'));
       assert.equal(declarations.includes('sample_tool'), provider !== 'lmstudio', JSON.stringify(declarations));
+      assert.ok(current.session.getCallableToolNames().includes('read_task_media_jobs'));
+      if (provider === 'lmstudio') {
+        assert.match(system, /Tools scripts can call:[^\n]*read_task_media_jobs/);
+        assert.doesNotMatch(system, /### `read_task_media_jobs`/);
+        assert.ok(!declarations.includes('read_task_media_jobs'));
+      } else {
+        assert.ok(declarations.includes('read_task_media_jobs'));
+        assert.doesNotMatch(system, /通过 return await api/);
+      }
     } finally { current.session.dispose(); }
   });
 }
+
+test('Pi finds scoped task tools on demand, keeps receipts and queries the original observation', async t => {
+  const options = await fixture();
+  const taskId = 'task-proof';
+  const version = {timeline_version_id:'version-original', timeline_sequence:2};
+  const tools = ['codemode', 'preview_typed_edit', 'apply_typed_edit', 'read_task_media_jobs',
+    'observe_task_output', 'read_task_observation_request'];
+  const env = {
+    AI_VIDEO_DIARY_AGENT_TASK_ID:taskId,
+    AI_VIDEO_DIARY_AGENT_STAGE:'review',
+    AI_VIDEO_DIARY_AGENT_PI_MODULE:modulePath,
+    AI_VIDEO_DIARY_AGENT_BUSINESS_TOOLS:tools.join(','),
+    AI_VIDEO_DIARY_AGENT_TASK_VERSION:JSON.stringify(version),
+    AI_VIDEO_DIARY_AGENT_TURN_ID:'turn-original',
+  };
+  const values = Object.fromEntries(Object.keys(env).map(key=>[key,process.env[key]]));
+  Object.assign(process.env,env);
+  t.after(async ()=>{
+    for (const [key,value] of Object.entries(values)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(options.cwd,{recursive:true,force:true});
+  });
+  const calls = [];
+  let original;
+  const observation = {job_id:'job-original-observation',status:'queued',result_kind:'observation'};
+  const current = await openCreationSession({...options,modelProvider:'lmstudio',tools,
+    extensionPath:fileURLToPath(new URL('../../agent_tools/diary_tools.ts',import.meta.url)),
+    businessCall:async (operation,args)=>{
+      assert.equal(args.task_id,taskId);
+      calls.push(operation);
+      if (operation==='read_task_media_jobs') {
+        assert.equal(args.cursor,'follow-original-page');
+        return {ok:true,value:{items:[observation],next_cursor:null}};
+      }
+      if (operation==='read_task_workspace')
+        return {ok:true,value:{task:{id:taskId,current_timeline_version_id:version.timeline_version_id,timeline_sequence:2}}};
+      if (operation==='observe_task_output') {
+        assert.equal(original,undefined);
+        assert.equal(args.payload.expected_timeline_version_id,version.timeline_version_id);
+        assert.equal(args.payload.expected_timeline_sequence,version.timeline_sequence);
+        assert.equal(args.payload.assistant_turn_id,'turn-original');
+        original=args.payload.request_id;
+        throw new Error('fixture: response lost after original request accepted');
+      }
+      if (operation==='read_task_observation_request') {
+        assert.equal(args.request_id,original);
+        return {ok:true,value:{task_id:taskId,request_id:original,phase:'observation',status:'recorded',
+          result_status_code:202,result:observation}};
+      }
+      assert.fail('unexpected host call: '+operation);
+    }});
+  const completed = [];
+  current.session.subscribe(event=>{if(event.type==='tool_execution_end') completed.push(event);});
+  let round = 0;
+  const steps = [
+    ['codemode',{code:"return {found:(await api('read_task_media_jobs')).includes('cursor'), unavailable:await describeTool('save_visual_template')===undefined};"}],
+    ['codemode',{code:"return (await tools.read_task_media_jobs({cursor:'follow-original-page'})).items;"}],
+    ['codemode',{code:"return await tools.save_visual_template({});"}],
+    ['observe_task_output',{target:{kind:'final'},sample_times_seconds:[0.5]}],
+    ['read_task_observation_request',()=>({request_id:original})],
+  ];
+  current.session.agent.streamFunction = ()=>{
+    const id='step-'+round;
+    const step=steps[round++];
+    const answer=message(step?[{type:'toolCall',id,name:step[0],
+      arguments:typeof step[1]==='function'?step[1]():step[1]}]:[{type:'text',text:'已查询原检查，仍在排队。'}]);
+    const stream=new AssistantMessageEventStream();
+    queueMicrotask(()=>{stream.push({type:'done',reason:answer.stopReason,message:answer});stream.end(answer);});
+    return stream;
+  };
+  try {
+    await current.session.prompt('看看原检查的实际状态。',{source:'rpc'});
+    assert.deepEqual(calls,['read_task_media_jobs','read_task_workspace','observe_task_output','read_task_observation_request']);
+    const discovery=completed.find(event=>event.toolCallId==='step-0');
+    assert.equal(discovery.isError,false);
+    assert.match(discovery.result.content.map(item=>item.text).join(""), /"found":true,"unavailable":true/);
+    const nested=completed.find(event=>event.toolCallId==='step-1');
+    const [receipt]=nested.result.details.business_receipts;
+    assert.equal(receipt.tool_name,'read_task_media_jobs');
+    assert.equal(receipt.is_error,false);
+    assert.equal(receipt.result.items[0].job_id,observation.job_id);
+    assert.equal(completed.find(event=>event.toolCallId==='step-2').isError,true);
+    const unknown=completed.find(event=>event.toolCallId==='step-3');
+    assert.equal(unknown.result.details.request_id,original);
+    const queried=completed.find(event=>event.toolCallId==='step-4');
+    assert.equal(queried.result.details.request_id,original);
+    assert.equal(queried.result.details.media_job.job_id,observation.job_id);
+  } finally {current.session.dispose();}
+});
 
 test('selected model metadata preserves the OpenAI endpoint and output cap',async()=>{
   const options=await fixture();let current;

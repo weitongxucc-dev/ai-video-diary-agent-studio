@@ -6,6 +6,20 @@ const directlyVisibleTools = new Set([
   "read_task_observation_request",
 ]);
 
+const taskBootstrapTools = new Set([
+  "read_current_task",
+  "read_execution_capabilities",
+  "read_task_media_job",
+  "read_task_observations",
+  "read_task_object",
+  "read_task_edit_capabilities",
+  "record_input_understanding",
+]);
+
+export function taskToolNeedsDiscovery(name: string) {
+  return !directlyVisibleTools.has(name) && !taskBootstrapTools.has(name);
+}
+
 export async function registerControlledCodemode(agent: any) {
   const module = process.env.AI_VIDEO_DIARY_AGENT_PI_MODULE;
   if (!module) return;
