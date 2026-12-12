@@ -12,6 +12,7 @@ import math
 from pathlib import Path
 import tempfile
 import time
+from time import sleep
 
 import psutil
 
@@ -28,11 +29,25 @@ from app.profile_reference_media import ProfileReferenceInput, materialize_refer
 from app.profiles.contracts import profile_cache_identity, profile_use_failure
 from app.model_runtime import QWEN3_TTS_06B_BASE_8BIT
 from app.granted_subprocess import GrantedCommandError
-from app.voice_clone import VoiceCloneError, text_to_speech_preflight
+from app.voice_clone import NARRATION_OUTPUT_LIMIT, VoiceCloneError, text_to_speech_preflight
 from app.source_policy import knowledge_item_readable as content_readable
 
 
 UNIT_KEY = 'narration-prepare:v1'
+MEMORY_NOT_READY = 'narration_preparation_memory_not_ready'
+MEMORY_STABILITY_SECONDS = 4
+
+
+class _PreparationMemoryUnavailable(DeviceProfileUnavailable):
+    pass
+
+
+def _require_normal_memory(reserve_bytes):
+    memory = sample_host_memory()
+    if (memory.pressure != 'normal' or memory.available_bytes is None
+            or memory.available_bytes <= reserve_bytes):
+        raise _PreparationMemoryUnavailable('当前系统内存压力未持续正常或可用内存不足，请等待恢复后再准备旁白。')
+    return memory
 
 
 @dataclass(frozen=True)
@@ -226,10 +241,7 @@ class NarrationResourcePreparation(DeviceResourcePreparation):
                 backend_identities=lambda name, operation: backend_identity(name, operation,
                     settings=self.settings, model_catalog=self.model_catalog))
             expected_revision, expected_digest = _profile_state(self.profile_path)
-        memory = sample_host_memory()
-        if (memory.available_bytes is None or memory.pressure not in {'normal', 'warning'}
-                or memory.available_bytes <= current.budget.min_available_memory_bytes):
-            raise DeviceProfileUnavailable('当前系统内存压力不可供有限模型准备；请等待压力恢复后重新准备')
+        memory = _require_normal_memory(current.budget.min_available_memory_bytes)
         policy = self.policy
         rss = math.floor((memory.available_bytes-current.budget.min_available_memory_bytes) * policy.memory_fraction)
         output = math.ceil(shape.output_duration_seconds * policy.output_sample_rate
@@ -318,21 +330,33 @@ class NarrationResourcePreparation(DeviceResourcePreparation):
         plan = self._plan(grant.owner_id)
         actor = CreationExecutionActor.from_event(plan['workspace_id'], plan['actor_identity'])
         started = time.monotonic()
-        budget = self.bootstrap_budget(plan['id']).narration
+        host_budget = self.bootstrap_budget(plan['id'])
+        budget = host_budget.narration
         context = _ObservationContext(scheduler, grant, started + budget.max_timeout_seconds,
             budget.max_output_bytes, budget.max_threads, recheck=lambda: self._recheck(plan, actor),
             model_command=(str(self.provider.runtime_python_path), str(self.provider.worker_path)))
         try:
             context.check()
+            reserve_bytes = host_budget.min_available_memory_bytes
+            _require_normal_memory(reserve_bytes)
             with tempfile.TemporaryDirectory(prefix='narration-preparation-', dir=plan['actual_write_paths']['temporary']) as work:
                 source = ProfileReferenceInput(**plan['inputs']['reference'])
                 reference = materialize_reference(source, output_root=Path(work), grant_context=context,
                     recheck=lambda: context.check())
+                # Observe the full window under the grant, after reference extraction.
+                stability_started = time.monotonic()
+                _require_normal_memory(reserve_bytes)
+                for _ in range(MEMORY_STABILITY_SECONDS):
+                    sleep(1)
+                    context.check_execution_limits()
+                    _require_normal_memory(reserve_bytes)
+                stability_seconds = time.monotonic() - stability_started
                 result = self.provider.generate_granted(text=plan['shape']['text'],
                     reference_audio_path=reference.path, reference_text=plan['inputs']['reference_text'],
                     language=plan['shape']['language'],
                     pronunciation_dictionary=tuple(plan['inputs']['pronunciation_dictionary']),
-                    output_path=Path(work) / 'sample.wav', grant_context=context)
+                    output_path=Path(work) / 'sample.wav', grant_context=context,
+                    max_output_seconds=budget.max_duration_seconds)
                 context.check()
                 output = Path(result.audio_path)
                 if (output.resolve() != (Path(work) / 'sample.wav').resolve() or not context.model_observations
@@ -342,7 +366,8 @@ class NarrationResourcePreparation(DeviceResourcePreparation):
                 receipt = {'format_version': 1, 'plan_id': plan['id'], 'request_id': grant.request_id,
                     'generation': grant.generation, 'input_digest': grant.input_digest, 'device': plan['device'],
                     'backends': plan['backends'], 'shape': plan['shape'], 'inputs': plan['inputs'],
-                    'policy': plan['policy'], 'elapsed_seconds': time.monotonic() - started,
+                    # The stability gate consumes the grant deadline without inflating the measured execution budget.
+                    'policy': plan['policy'], 'elapsed_seconds': time.monotonic() - started - stability_seconds,
                     'observed_resources': context.observations,
                     'model_observed_resources': context.model_observations,
                     'media': {'sha256': _hash_file(output), 'bytes': output.stat().st_size,
@@ -351,8 +376,23 @@ class NarrationResourcePreparation(DeviceResourcePreparation):
                 digest = _atomic_json(self.root / 'receipts' / f'{grant.request_id}-{grant.generation}.json', receipt)
             scheduler.complete_unit(grant, checkpoint_database_path=scheduler.database_path,
                 checkpoint_write=lambda conn, current: 'narration-resource-preparation:' + digest)
-        except (GrantedCommandError, VoiceCloneError, OSError, ValueError, KeyError):
-            scheduler.fail_unit(grant, reason='narration_preparation_failed', failure_write=lambda conn, current: None)
+        except (GrantedCommandError, VoiceCloneError, OSError, ValueError, KeyError, _PreparationMemoryUnavailable) as exc:
+            reason = 'narration_preparation_failed'
+            if isinstance(exc, _PreparationMemoryUnavailable):
+                reason = MEMORY_NOT_READY
+            elif isinstance(exc, VoiceCloneError) and exc.failure.reason == NARRATION_OUTPUT_LIMIT:
+                reason = NARRATION_OUTPUT_LIMIT
+            scheduler.fail_unit(grant, reason=reason, failure_write=lambda conn, current: None)
+
+    def status(self, *, database_path, request_id, actor):
+        result = super().status(database_path=database_path, request_id=request_id, actor=actor)
+        if result.get('failure_code') == MEMORY_NOT_READY:
+            result.update(failure_reason='标定前系统内存压力未保持正常，或可用内存不足。未启动旁白模型。',
+                          repair_action='等内存压力恢复且资源释放后，再发起新的准备。')
+        elif result.get('failure_code') == NARRATION_OUTPUT_LIMIT:
+            result.update(failure_reason='旁白生成达到本次时长上限，未保存试听或启用资源档。',
+                          repair_action='缩短样本文案，确认资源释放后发起新的准备。')
+        return result
 
     def finalize(self, *, database_path, request_id, actor):
         row, plan = self._request(database_path=database_path, request_id=request_id, actor=actor)

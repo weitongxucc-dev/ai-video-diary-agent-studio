@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -10,6 +11,14 @@ from pathlib import Path
 
 MODEL_ID = "qwen3-tts-12hz-0.6b-base-8bit"
 LANGUAGE_CODES = {"zh": "chinese", "en": "english", "zh-en": "auto"}
+# Qwen3-TTS 12Hz decodes one code frame into 1920 samples at 24 kHz.
+CODEC_FRAMES_PER_SECOND = 12.5
+DEFAULT_MAX_TOKENS = 4096
+OUTPUT_LIMIT_EXIT = 20
+
+
+class OutputLimitReached(RuntimeError):
+    pass
 
 
 def _log_mlx_memory(mx, phase: str) -> None:
@@ -73,6 +82,9 @@ def main() -> None:
     audio = np.concatenate([np.asarray(result.audio) for result in results])
     if audio.size == 0:
         raise RuntimeError("model generated empty audio")
+    output_seconds = audio.size / sample_rate
+    if "max_output_seconds" in request and output_seconds > request["max_output_seconds"]:
+        raise OutputLimitReached("Decoded narration exceeded the requested output duration")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     temporary_audio = output_path.with_suffix(".tmp.wav")
     audio_write(str(temporary_audio), audio, sample_rate)
@@ -84,7 +96,7 @@ def main() -> None:
         "schema_version": 1,
         "model_id": MODEL_ID,
         "audio_path": str(output_path),
-        "duration_seconds": round(float(audio.size) / sample_rate, 3),
+        "duration_seconds": round(output_seconds, 3),
         "sample_rate": sample_rate,
     }
     temporary_response = response_path.with_suffix(response_path.suffix + ".tmp")
@@ -99,6 +111,10 @@ def _validate_request(payload: object) -> None:
         raise ValueError("unsupported request schema")
     if not isinstance(payload.get("language"), str) or payload["language"] not in LANGUAGE_CODES:
         raise ValueError("language must be zh, en or zh-en")
+    if "max_output_seconds" in payload:
+        seconds = payload["max_output_seconds"]
+        if type(seconds) not in {int, float} or not math.isfinite(seconds) or seconds <= 0:
+            raise ValueError("max_output_seconds must be finite and positive")
     dictionary = payload.get("pronunciation_dictionary", [])
     if not isinstance(dictionary, list):
         raise ValueError("pronunciation_dictionary must be a list")
@@ -172,15 +188,30 @@ def _generate_with_pronunciation(model, request: dict, reference_path: Path) -> 
     spoken_text = _apply_pronunciation_dictionary(
         request["text"], request["pronunciation_dictionary"], request["language"]
     )
-    return list(
+    options = {}
+    if "max_output_seconds" in request:
+        # Leave room to emit EOS at the last allowed frame without accepting a
+        # truncated output. Disable splitting so the budget cannot reset.
+        max_seconds = (DEFAULT_MAX_TOKENS - 1) / CODEC_FRAMES_PER_SECOND
+        max_frames = math.floor(min(request["max_output_seconds"], max_seconds) * CODEC_FRAMES_PER_SECOND)
+        options = {"max_tokens": max_frames + 1, "split_pattern": ""}
+    results = list(
         model.generate(
             text=spoken_text,
             lang_code=LANGUAGE_CODES[request["language"]],
             ref_audio=str(reference_path),
             ref_text=request["reference_text"],
+            **options,
         )
     )
+    if options and sum(result.token_count for result in results) >= options["max_tokens"]:
+        raise OutputLimitReached("Narration reached the token limit without completing")
+    return results
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except OutputLimitReached as exc:
+        print(str(exc), file=sys.stderr, flush=True)
+        sys.exit(OUTPUT_LIMIT_EXIT)
