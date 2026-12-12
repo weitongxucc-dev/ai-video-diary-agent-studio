@@ -57,11 +57,16 @@ def test_prepare_silent_pair_through_original_http_and_permit(tmp_path, monkeypa
     monkeypatch.setattr(main, "settings", replace(main.settings, device_resource_mode="normal",
         device_resource_profile_path=str(profile_path), temporary_root_path=str(temp_dir)))
     allowed = {"value": True}
+    ensured = []
+    def ensure(task, current_actor):
+        assert (task.id, current_actor) == ("task", actor)
+        ensured.append(task.id)
     def authorize(current_actor, task_id, operation, *, references, connection):
         assert (current_actor, task_id, operation) == (actor, "task", "task_media")
         assert "asset:asset" in references
+        assert ensured == ["task"]
         return "ready" if allowed["value"] else "unauthorized"
-    monkeypatch.setattr(main, "_task_authorizations_for_goal", lambda *args: SimpleNamespace(verdict=authorize))
+    monkeypatch.setattr(main, "_task_authorizations_for_goal", lambda *args: SimpleNamespace(ensure=ensure, verdict=authorize))
     access = MemberDeviceAccess(LocalMemberService(repository.database_path))
     monkeypatch.setattr(main, "_verify_creation_identity", access.verify_identity)
     monkeypatch.setattr(DeviceRuntime, "start", lambda self: None)

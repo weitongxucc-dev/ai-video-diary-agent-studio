@@ -104,6 +104,13 @@ class ClipPreviewPreparation(DeviceResourcePreparation):
         return facts, resources
 
     def _prepare_new(self, shape, actor, *, plan_id, request_binding):
+        task = self.clip_preview.repository.task_records.get_creation_task(actor.workspace_id, shape.task_id)
+        if task.owner_user_id != (actor.user_id or actor.member_id):
+            raise PermissionError("只有作品所有者可准备短预览")
+        # Exact-edit preflight can report the missing profile before registering
+        # its first media job. Use the same initial task grant as media submit.
+        # The default non-interactive ensure does not renew an expired grant.
+        self.task_authorizations.ensure(task, actor)
         facts, resources = self._pair(asdict(shape), actor, request_binding["request_id"])
         with _profile_lock(self.profile_path):
             current = load_device_resource_profile(self.profile_path, device=self.device,
