@@ -9,8 +9,9 @@ import wave
 import pytest
 
 from _media_preview_test_fixtures import ControlledProcesses, register_synthetic_profiles
+from app.creation.segment_production_use_case import SegmentRevisionPreparationRequired
 from app.creation_execution import CreationStageGrantContext, next_creation_intent, submit_creation_stage
-from app.device_scheduler import DeviceScheduler, RecoveryBlocked
+from app.device_scheduler import DeviceScheduler, RecoveryBlocked, SubmissionIntent
 from app.granted_subprocess import run_granted_command
 from app.host_resource_probes import HostBudget, HostResourceProbe, narration_write_volumes_valid
 from app.narration import NarrationGenerator, VoicePreviewService
@@ -189,6 +190,85 @@ def test_revision_without_applicable_reference_budget_does_not_persist_or_queue(
             _submit_section_revision(case)
         assert case.repo.job_records.list_job_runs('local', case.task_id) == jobs
         assert case.repo.job_records.list_creation_job_request_states('local', case.job.id) == requests
+    finally:
+        case.scheduler.close()
+
+
+@pytest.mark.parametrize("phase", ["without_queue", "audio_queued", "audio_saved"])
+def test_original_revision_recovery_checks_only_unfinished_audio_budget(tmp_path, monkeypatch, phase):
+    case = _segment_units_case(tmp_path, monkeypatch, declared_source=True)
+    try:
+        submit_creation_stage(case.execution, case.scheduler, case.job, case.actor)
+        for _ in range(2):
+            case.executor.execute(case.scheduler.pick_and_grant(), case.scheduler)
+        for request in case.repo.job_records.list_creation_job_request_states('local', case.job.id):
+            if request['state'] == 'waiting':
+                case.scheduler.cancel(request['id'], case.actor)
+
+        runtime = SimpleNamespace(scheduler=case.scheduler, wake=lambda: None,
+            registrations={'creation_job': SimpleNamespace(owner=case.owner)})
+        if phase == "without_queue":
+            def interrupted(*_args, **_kwargs):
+                raise RuntimeError("host stopped before submission")
+
+            with monkeypatch.context() as interrupted_submission:
+                interrupted_submission.setattr(case.scheduler, "submit", interrupted)
+                with pytest.raises(RuntimeError, match="stopped before submission"):
+                    _submit_section_revision(case)
+        else:
+            _submit_section_revision(case)
+        original = case.segments.read_request('local', case.task_id, 'revision_1', case.actor)
+        job_id = original["job_id"]
+        if phase == "audio_saved":
+            audio = case.scheduler.pick_and_grant()
+            assert audio.unit_key.startswith("segment_revision:") and audio.owner_id == job_id
+            case.executor.execute(audio, case.scheduler)
+            original_video = case.scheduler.pick_and_grant()
+            assert original_video.unit_key.startswith("segment_video:section_1:")
+
+            def render_failed(*_args, **_kwargs):
+                raise ValueError("controlled render failure")
+
+            with monkeypatch.context() as failed_video:
+                failed_video.setattr(case.segments.renderer, "render", render_failed)
+                case.executor.execute(original_video, case.scheduler)
+            assert case.segments.read_request('local', case.task_id, 'revision_1', case.actor)['status'] == 'failed'
+        calls = list(case.generated)
+        original = case.segments.read_request('local', case.task_id, 'revision_1', case.actor)
+        budget = case.owner.narration_budget
+        case.owner.narration_budget = case.stage.narration_budget = replace(
+            budget, input_scope='single_call_experiment_v1', preparation_backend_identity=None,
+            preparation_shape_digest=None, preparation_receipt_sha256=None)
+
+        if phase == "audio_saved":
+            resumed = case.segments.resume_request('local', case.task_id, 'revision_1', case.actor, runtime=runtime)
+            assert resumed["job_id"] == job_id
+            case.segments.recover(runtime)
+            video = case.scheduler.pick_and_grant()
+            assert video.request_id == original_video.request_id and video.owner_id == job_id
+            case.executor.execute(video, case.scheduler)
+            assert case.segments.read_request('local', case.task_id, 'revision_1', case.actor)['status'] == 'succeeded'
+        else:
+            if phase == "audio_queued":
+                queued, = original["device_requests"]
+                work = case.scheduler._get(queued["id"])
+                intent = SubmissionIntent(work.workspace_id, work.owner_type, work.owner_id,
+                    work.input_digest, work.unit_key, work.policy)
+                with pytest.raises(SegmentRevisionPreparationRequired):
+                    case.segments.verify_submission(intent, case.actor, case.owner)
+            with pytest.raises(SegmentRevisionPreparationRequired, match="需要正式标定"):
+                case.segments.resume_request('local', case.task_id, 'revision_1', case.actor, runtime=runtime)
+            case.segments.recover(runtime)
+            assert case.scheduler.pick_and_grant() is None
+            unchanged = case.segments.read_request('local', case.task_id, 'revision_1', case.actor)
+            assert unchanged["job_id"] == job_id
+            assert [item["id"] for item in unchanged["device_requests"]] == [
+                item["id"] for item in original["device_requests"]]
+            if phase == "audio_queued":
+                blocked, = unchanged["device_requests"]
+                assert blocked["state"] == "blocked" and blocked["wait_reason"] == "dependency"
+                assert case.scheduler._get(blocked["id"]).last_grant_generation is None
+        assert case.generated == calls
     finally:
         case.scheduler.close()
 
