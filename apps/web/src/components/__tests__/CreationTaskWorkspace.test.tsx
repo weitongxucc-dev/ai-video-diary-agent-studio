@@ -1406,6 +1406,41 @@ describe("CreationTaskWorkspace", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "确认文案" })).toBeEnabled());
   });
 
+  it("wakes the task job readers for a companion turn's own receipt without submitting or moving focus", async () => {
+    const initial = subtitleCoverWorkspace();
+    window.electronAPI = { companionStatus: vi.fn(async () => ({ enabled: true, endpoint: null, addresses: [], device_id: "qa-device" })) };
+    mocks.getWorkspace.mockResolvedValue(initial);
+    renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+    const input = await readyInput("局部修改要求");
+    const conversationId = mocks.currentAssistantConversation.get(`task:${initial.task.id}`)!;
+    const saved = mocks.assistantConversations.get(conversationId)!;
+    const turn = {
+      id: "companion-turn", sequence: 1, user_message: "开始剪辑视频", assistant_text: "制作已进入队列。",
+      status: "completed" as const, result: null, created_at: saved.created_at, updated_at: saved.updated_at,
+    };
+    const event = { type: "business_result" as const, phase: "execution", actionable: false, event_id: "job-enqueued",
+      job_id: "job-1", status: "queued", task_id: "different-task" };
+    const before = mocks.getExecution.mock.calls.length;
+    act(() => input.focus());
+    mocks.assistantConversations.set(conversationId, { ...saved, turns: [{ ...turn, events: [event] }] });
+    await act(async () => window.dispatchEvent(new Event("online")));
+    expect(await screen.findByText(turn.user_message)).toBeVisible();
+    expect(mocks.getExecution).toHaveBeenCalledTimes(before);
+
+    const queued = queueStatus("queued");
+    mocks.getExecution.mockResolvedValue(queued);
+    const jobReads = mocks.getJobProgress.mock.calls.length;
+    mocks.assistantConversations.set(conversationId, { ...saved, turns: [{ ...turn, events: [{ ...event, task_id: initial.task.id }] }] });
+    await act(async () => window.dispatchEvent(new Event("online")));
+    expect(await screen.findByRole("status", { name: "当前制作阶段" })).toHaveTextContent("连续制作，已排队");
+    expect(screen.getByText(turn.assistant_text)).toBeVisible();
+    expect(mocks.getExecution.mock.calls.length).toBeGreaterThan(before);
+    expect(mocks.getJobProgress.mock.calls.length).toBeGreaterThan(jobReads);
+    expect(mocks.askAssistant).not.toHaveBeenCalled();
+    expect(mocks.startExecution).not.toHaveBeenCalled();
+    expect(input).toHaveFocus();
+  });
+
   it("streams the real task action, keeps Space/Shift+Enter/IME Enter in the input, then restores focus", async () => {
     const initial = subtitleCoverWorkspace();
     const queued = queueStatus("queued");

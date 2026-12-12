@@ -59,6 +59,97 @@ beforeEach(() => {
 
 afterEach(() => { vi.useRealTimers(); });
 
+describe("incoming companion turns", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it.each(["home", "task"] as const)("discovers an external turn in an idle %s conversation and follows its persisted reply", async scopeKind => {
+    const scope = { scope_kind: scopeKind, scope_id: scopeKind === "home" ? "home" : "task-one" };
+    const reference: AssistantSavedReference = {
+      kind: "knowledge", knowledge_item_id: "knowledge-one", version: "1", label: "留在桌面的资料",
+    };
+    const initial = conversation({ ...scope, draft_text: "留在桌面的草稿", selected_reference: reference });
+    const turn: AssistantConversation["turns"][number] = {
+      id: "remote-turn", sequence: 1, user_message: "开始剪辑视频", assistant_text: "",
+      status: "running", events: [], result: null, created_at: initial.created_at, updated_at: initial.updated_at,
+    };
+    let enabled = false;
+    vi.stubGlobal("electronAPI", { companionStatus: vi.fn(async () => ({ enabled })) });
+    api.getCurrentAssistantConversation.mockResolvedValue(initial);
+    api.getAssistantConversation
+      .mockResolvedValueOnce({ ...initial, turns: [turn] })
+      .mockResolvedValueOnce({ ...initial, turns: [{ ...turn, assistant_text: "正在看素材。",
+        events: [{ type: "text_delta", delta: "正在看素材。" }] }] })
+      .mockResolvedValue({ ...initial, turns: [{ ...turn, status: "completed", assistant_text: "已核对素材。" }] });
+    vi.useFakeTimers();
+    const { result, unmount } = renderHook(() => useAssistantConversation(scope));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(api.getAssistantConversation).not.toHaveBeenCalled();
+
+    enabled = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(result.current.conversation?.turns).toEqual([turn]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(result.current.conversation?.turns[0]).toMatchObject({
+      id: turn.id, status: "running", assistant_text: "正在看素材。",
+      events: [{ type: "text_delta", delta: "正在看素材。" }],
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(result.current.conversation?.turns).toEqual([{ ...turn, status: "completed", assistant_text: "已核对素材。" }]);
+    expect(api.getAssistantConversation.mock.calls).toEqual([[initial.id], [initial.id], [initial.id]]);
+    expect(result.current.draftText).toBe(initial.draft_text);
+    expect(result.current.conversation?.selected_reference).toEqual(reference);
+    expect(api.createAssistantConversation).not.toHaveBeenCalled();
+    expect(api.updateAssistantConversation).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it("discovers a new companion turn after a prior result lookup paused", async () => {
+    vi.stubGlobal("electronAPI", { companionStatus: vi.fn(async () => ({ enabled: true })) });
+    const initial = businessConversation();
+    api.getCurrentAssistantConversation.mockResolvedValue(initial);
+    api.getAssistantConversation.mockResolvedValue(initial);
+    vi.useFakeTimers();
+    const { result, unmount } = renderHook(() => useAssistantConversation({ scope_kind: "home", scope_id: "home" }));
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(125000); });
+    expect(result.current.businessRefreshPaused).toBe(true);
+
+    api.getAssistantConversation.mockResolvedValue(businessConversation("running"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(result.current.businessRefreshPaused).toBe(true);
+    expect(result.current.conversation?.turns).toEqual(initial.turns);
+
+    const next = { ...initial.turns[0], id: "new-companion-input", sequence: 2, user_message: "继续剪辑",
+      status: "running" as const, events: [], assistant_text: "", result: null };
+    api.getAssistantConversation.mockResolvedValue({ ...initial, turns: [...initial.turns, next] });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(result.current.businessRefreshPaused).toBe(false);
+    expect(result.current.conversation?.turns.at(-1)).toEqual(next);
+    expect(api.updateAssistantConversation).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it("drops a pending companion read when the desktop enters a different work", async () => {
+    vi.stubGlobal("electronAPI", { companionStatus: vi.fn(async () => ({ enabled: true })) });
+    const first = conversation({ id: "conversation-a", scope_kind: "task", scope_id: "task-a" });
+    const second = conversation({ id: "conversation-b", scope_kind: "task", scope_id: "task-b", draft_text: "作品 B 草稿" });
+    const incoming = deferred<AssistantConversation>();
+    api.getCurrentAssistantConversation.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    api.getAssistantConversation.mockReturnValueOnce(incoming.promise);
+    const { result, rerender } = renderHook(({ scope_id }) => useAssistantConversation({ scope_kind: "task", scope_id }), {
+      initialProps: { scope_id: first.scope_id },
+    });
+    await waitFor(() => expect(result.current.conversation?.id).toBe(first.id));
+    await act(async () => window.dispatchEvent(new Event("online")));
+    expect(api.getAssistantConversation).toHaveBeenCalledExactlyOnceWith(first.id);
+    rerender({ scope_id: second.scope_id });
+    await waitFor(() => expect(result.current.conversation?.id).toBe(second.id));
+    await act(async () => incoming.resolve({ ...first, title: "旧作品迟到回执", draft_text: "旧作品输入" }));
+    expect(result.current.conversation).toEqual(second);
+    expect(result.current.draftText).toBe(second.draft_text);
+  });
+});
+
 describe("draft persistence through page exit", () => {
   const scope = { scope_kind: "home" as const, scope_id: "home" };
 

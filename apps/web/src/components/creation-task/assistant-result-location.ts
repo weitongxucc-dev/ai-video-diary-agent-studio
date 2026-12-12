@@ -1,6 +1,6 @@
 import type { AssistantConversation, AssistantConversationTurn, CreationExecutionStatus, CreationTask, CreationTaskAssistantTurnResponse,
   CreationTaskEditConfirmResponse, CreationTaskEditOperation, CreationTaskTimelineVersionDetail, CreationTaskWorkspace } from "@/lib/types";
-import { assistantTaskTurnResult, assistantTurnGoalRefreshState, assistantTurnHasUnknownRequest,
+import { assistantConversationGoal, assistantTaskTurnResult, assistantTurnGoalRefreshState, assistantTurnHasUnknownRequest,
   assistantTurnScriptWindowRequest } from "../useAssistantConversation";
 
 export type TimelineEditTarget =
@@ -172,6 +172,25 @@ export function originalProductionJob(conversation: AssistantConversation, turnI
   }
 
   return executionJobForTurn(conversation, turn, result.response?.execution_status);
+}
+
+/** A saved result can wake the existing task readers without changing the editor. */
+export function assistantTaskJobReadKey(conversation: AssistantConversation | null, task: Pick<CreationTask, "id" | "workspace_id">) {
+  if (!conversation || conversation.scope_kind !== "task" || conversation.scope_id !== task.id
+    || conversation.workspace_id !== task.workspace_id) return null;
+  const goal = assistantConversationGoal(conversation);
+  const latest = [...conversation.turns].reverse().find(turn => turn.user_message.trim() !== "");
+  const turns = goal?.goal.task_id === task.id ? goal.turns : latest ? [latest] : [];
+  for (const turn of [...turns].reverse()) {
+    const event = [...turn.events].reverse().find(item => item.type === "business_result" && item.task_id === task.id
+      && Boolean(item.job_id) && (item.phase === "execution" || item.phase === "preview"));
+    if (event?.type === "business_result") return JSON.stringify([conversation.id, turn.id, event.job_id, event.event_id]);
+    const media = assistantTaskTurnResult(turn)?.response?.media_job;
+    if (media?.job_id) return JSON.stringify([conversation.id, turn.id, media.job_id, media.status]);
+    const job = originalProductionJob(conversation, turn.id);
+    if (job) return JSON.stringify([conversation.id, turn.id, job.jobId]);
+  }
+  return null;
 }
 
 export function originalProductionJobForDiagnostics(conversation: AssistantConversation, turnId: string): OriginalProductionJob | null {
