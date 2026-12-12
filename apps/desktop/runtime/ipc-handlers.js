@@ -1,6 +1,11 @@
 // Public renderer channels remain stable; native modules own validation and I/O.
 function registerDesktopIpc({ ipcMain, services, files, media, sectionCandidateConfirmation, buildIdentity, getVersion, quit, checkForUpdates, companion, getWindow, webOrigin }) {
   if (companion) {
+    const { createTrustedWindowContext } = require('./trusted-window-context');
+    const desktop = createTrustedWindowContext({ getWindow, webOrigin });
+    ipcMain.on('pending-timeline-drafts', (event, scopes) => {
+      if (desktop.checkSender(event)) companion.setPendingTimelineDrafts(scopes);
+    });
     for (const [channel, action] of Object.entries({
       'companion-status': () => companion.status(),
       'companion-configure': (input) => companion.configure(input),

@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getApiPort: () => ipcRenderer.invoke('get-api-port'),
   getServiceStatus: () => ipcRenderer.invoke('get-service-status'),
 
+  setPendingTimelineDrafts: (scopes) => ipcRenderer.send('pending-timeline-drafts', scopes),
   companionStatus: () => ipcRenderer.invoke('companion-status'),
   configureCompanion: (input) => ipcRenderer.invoke('companion-configure', input),
   disableCompanion: () => ipcRenderer.invoke('companion-disable'),

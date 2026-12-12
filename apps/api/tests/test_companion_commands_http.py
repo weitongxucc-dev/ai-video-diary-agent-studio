@@ -109,6 +109,24 @@ def context_is_blocked(state, task_id):
     return rejected.status_code == 409 and "先在电脑处理" in rejected.json()["detail"]["message"]
 
 
+def test_editor_guard_is_checked_again_on_submit_but_never_hides_an_original_receipt(commands):
+    task = register_task(commands)
+    payload = submission(context(commands, task.id))
+    blocked = {"X-Desktop-Pending-Editors": USER}
+    for path, data in ((CONTEXT, {"task_id": task.id}), (COMMANDS, payload)):
+        for value in (USER, "*"):
+            response = commands.client.post(path, json=data, headers={"X-Desktop-Pending-Editors": value})
+            assert response.status_code == 409
+            assert response.json()["detail"]["error"] == "companion_command_conflict"
+    assert not commands.model_calls
+    assert commands.client.post(CONTEXT, json={"task_id": None}, headers=blocked).status_code == 200
+    accepted = commands.client.post(COMMANDS, json=payload, headers={"X-Desktop-Pending-Editors": OTHER})
+    assert accepted.status_code == 200
+    assert commands.client.post(COMMANDS, json=payload, headers=blocked).json() == accepted.json()
+    assert commands.client.get(read_url(payload)).json() == accepted.json()
+    assert len(commands.model_calls) == 1
+
+
 def test_task_command_keeps_original_target_and_cannot_cross_into_home_or_another_task(commands):
     task = register_task(commands)
     other = register_task(commands, task_id="another")

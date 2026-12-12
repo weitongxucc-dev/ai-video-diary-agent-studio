@@ -86,11 +86,53 @@ function apiOrigin(getApiEndpoint) {
   if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.username || url.password) throw new Error('手机网关只连接本机受管理的 API。');
   return url;
 }
+// Only the desktop supplies this denial. A phone never chooses its member ID.
+// Read after the complete command arrives, including when upload was interrupted
+// between context acquisition and submission. Media transfers stay streaming.
+async function readCommand(request) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > 64 * 1024) {
+      request.resume();
+      return null;
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+function pendingEditors(scopes, workspaceId, body) {
+  if (!scopes) return '*';
+  let target;
+  try { target = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body)).task_id; }
+  catch { return '*'; }
+  const members = scopes.filter(([workspace, task]) => workspace === workspaceId.toLowerCase() && task === target)
+    .map(([, , member]) => member);
+  return members.join(',');
+}
+
 function createCompanionGateway({ userDataPath, getApiEndpoint, getAuthConfig, getDeviceId, addresses = lanAddresses }) {
   const directory = path.join(userDataPath, 'companion');
   const configPath = path.join(directory, 'connection.json');
   let server = null, current = null, identity = null, activeChange = null, shuttingDown = false;
   const sockets = new Set();
+  let pendingScopes = null;
+  function setPendingTimelineDrafts(keys) {
+    pendingScopes = null;
+    if (!Array.isArray(keys)) return;
+    const scopes = [];
+    const memberId = new RegExp('^' + commandId + '$');
+    for (const key of keys) {
+      let scope;
+      try { scope = JSON.parse(key); }
+      catch { continue; }
+      if (!Array.isArray(scope) || scope.length !== 3 || !scope.every(id => typeof id === 'string')) continue;
+      if (memberId.test(scope[2])) scopes.push(scope);
+    }
+    pendingScopes = scopes;
+  }
   const readAuth = () => {
     const auth = getAuthConfig();
     if (!auth?.supabase_url || !auth.publishable_key || new URL(auth.supabase_url).protocol !== 'https:') throw new Error('请先完成正式账号与主机登记，再启用手机连接。');
@@ -110,7 +152,7 @@ function createCompanionGateway({ userDataPath, getApiEndpoint, getAuthConfig, g
     apiOrigin(getApiEndpoint);
     identity = await tlsIdentity(directory, getDeviceId(), config.address);
     if (shuttingDown) throw new Error('桌面正在退出，未开启手机连接。');
-    const candidate = https.createServer({ key: identity.key, cert: identity.cert, minVersion: 'TLSv1.2' }, (request, response) => {
+    const candidate = https.createServer({ key: identity.key, cert: identity.cert, minVersion: 'TLSv1.2' }, async (request, response) => {
       const pathname = request.url?.split('?')[0];
       const accepting = request.method === 'POST'
         && ['/api/device-invites/accept', '/api/companion/pairings/accept'].includes(pathname);
@@ -126,6 +168,14 @@ function createCompanionGateway({ userDataPath, getApiEndpoint, getAuthConfig, g
       const headers = {};
       for (const key of ['authorization', 'x-workspace-id', 'content-type', 'content-length', 'range', 'if-range', 'accept']) {
         if (request.headers[key] !== undefined) headers[key] = request.headers[key];
+      }
+      let command;
+      if (request.method === 'POST' && ['/api/companion/command-context', '/api/companion/commands'].includes(pathname)) {
+        try { command = await readCommand(request); }
+        catch { response.destroy(); return; }
+        if (!command) { response.writeHead(413); response.end(); return; }
+        const blocked = pendingEditors(pendingScopes, headers['x-workspace-id'], command);
+        if (blocked) headers['x-desktop-pending-editors'] = blocked;
       }
       const upstream = http.request({ hostname: target.hostname, port: target.port, method: request.method, path: request.url, headers }, (incoming) => {
         if (incoming.statusCode >= 300 && incoming.statusCode < 400) {
@@ -143,7 +193,8 @@ function createCompanionGateway({ userDataPath, getApiEndpoint, getAuthConfig, g
       upstream.on('error', () => { if (!response.headersSent) response.writeHead(502); response.end('Host API unavailable.'); });
       request.on('aborted', () => upstream.destroy());
       response.on('close', () => { if (!response.writableFinished) upstream.destroy(); });
-      request.pipe(upstream);
+      if (command) upstream.end(command);
+      else request.pipe(upstream);
     });
     candidate.on('connection', (socket) => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); });
     await new Promise((resolve, reject) => { candidate.once('error', reject); candidate.listen(config.port || 0, config.address, resolve); });
@@ -198,7 +249,7 @@ function createCompanionGateway({ userDataPath, getApiEndpoint, getAuthConfig, g
     if (activeChange) await activeChange.catch(() => {});
     await stop();
   }
-  return { status, configure: (input) => change(() => configure(input)),
+  return { status, setPendingTimelineDrafts, configure: (input) => change(() => configure(input)),
     disable: () => change(disable), restore: () => change(restore), stop: shutdown, invitation };
 }
 module.exports = { createCompanionGateway, tlsIdentity, allowedRequest, lanAddresses };

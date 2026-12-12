@@ -137,6 +137,11 @@ def build_command_router(
         kind, scope_id = scope(task_id)
         validate_scope(request, kind, scope_id)
         task, (version_id, sequence) = read_target(identity, task_id)
+        # The desktop gateway scopes this denial to the requested workspace/task.
+        # The authenticated member still comes exclusively from the account binding.
+        pending = request.headers.get("x-desktop-pending-editors", "")
+        if task_id is not None and (pending == "*" or identity.member_id in pending.split(",")):
+            raise desktop_conflict()
         conversations = conversations_for()
         row = conversations.current_or_create(identity.workspace_id, identity.member_id, kind, scope_id)
         if row["draft_text"] or row["selected_reference"] is not None or conversations.has_running_turn(row["id"]):
