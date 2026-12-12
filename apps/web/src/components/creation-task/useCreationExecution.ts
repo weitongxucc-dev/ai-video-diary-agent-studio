@@ -1,6 +1,6 @@
 "use client";
 import { useWorkspacePage } from "../workbench/context";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getCreationExecution, getCreationTaskWorkspace, previewCreationExecution } from "@/lib/api";
 import type { CreationExecutionPreview, CreationExecutionStatus, CreationTaskWorkspace } from "@/lib/types";
 import { errorDetails } from './request-errors';
@@ -59,6 +59,7 @@ export function useCreationExecution({ taskId, confirmedScriptId, sourceMedia = 
     const currentTask = useRef(taskId);
     currentTask.current = taskId;
     const pollExecution = useRef<() => void>(() => undefined);
+    const readExecutionNow = useCallback(() => pollExecution.current(), []);
     const workspaceRead = useRef<(execution: CreationExecutionStatus) => Promise<boolean>>(async () => false);
     const commandRequest = useRef(0);
     useEffect(() => {
@@ -287,5 +288,5 @@ export function useCreationExecution({ taskId, confirmedScriptId, sourceMedia = 
         receipt: storyboardAttempt?.receipt ?? null, error: storyboardError,
         refreshPending: !!storyboardAttempt && storyboardFinished(storyboardAttempt.receipt) && !storyboardAttempt.refreshed,
         canSubmit: !storyboardBusy && (!storyboardAttempt || (storyboardFinished(storyboardAttempt.receipt) && storyboardAttempt.refreshed)) };
-    return { storyboard, regenerateStoryboard, readStoryboard, visualDecision, visualBusy, visualError, visualReadRequired, readVisualDecision, adoptVisualDecision, closeVisualDecision, executionPreview, execution, executionError, acceptExecution, changeExecution, recheckRequirements, pollExecution: () => pollExecution.current() };
+    return { storyboard, regenerateStoryboard, readStoryboard, visualDecision, visualBusy, visualError, visualReadRequired, readVisualDecision, adoptVisualDecision, closeVisualDecision, executionPreview, execution, executionError, acceptExecution, changeExecution, recheckRequirements, pollExecution: readExecutionNow };
 }

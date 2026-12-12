@@ -62,7 +62,7 @@ import { VideoEditingStage, VideoClipInspector, VideoClipQuickEditor, createVide
 import editorUi from "./VideoEditor.module.css";
 import type { BusyAction, PendingLocalEdit } from './creation-task/edit-context';
 import type { OpenAssistantResult } from "@/lib/types/assistant";
-import { assistantSavedEdit, matchesTitlePublication, originalProductionJob, savedAssistantResultLocation, savedTitleEditTarget, timelineEditTarget, timelineEditTargetLabel, titlePublicationCandidate, type TimelineEditTarget, type TitleReplayInput, type TitleReplayIntent, type OriginalProductionJob } from "./creation-task/assistant-result-location";
+import { assistantSavedEdit, assistantTaskJobReadKey, matchesTitlePublication, originalProductionJob, savedAssistantResultLocation, savedTitleEditTarget, timelineEditTarget, timelineEditTargetLabel, titlePublicationCandidate, type TimelineEditTarget, type TitleReplayInput, type TitleReplayIntent, type OriginalProductionJob } from "./creation-task/assistant-result-location";
 import { savedAssistantAudioResult } from "./creation-task/assistant-result-audio";
 import type { WorkspaceView } from './creation-task/stage-navigation';
 import { queuedEditNotice } from './creation-task/edit-context';
@@ -444,13 +444,20 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     workspaceReadRevision: workspaceReceiptRevision.current,
     onWorkspaceRead: acceptWorkspace,
   });
-  const { executionPreview, execution, executionError } = executionController;
+  const { executionPreview, execution, executionError, pollExecution } = executionController;
   const storyboardInput = task.confirmed_script_id && executionPreview?.task_id === task.id && executionPreview.script_id === task.confirmed_script_id
     && task.current_timeline_version_id && task.timeline_sequence >= 1 ? {
       script_id: executionPreview.script_id, input_digest: executionPreview.input_digest,
       expected_timeline_version_id: task.current_timeline_version_id, expected_timeline_sequence: task.timeline_sequence,
     } : null;
   const assistantConversation = useAssistantConversation({ scope_kind: "task", scope_id: task.id });
+  const assistantJobReadKey = workbenchPage?.active === false ? null : assistantTaskJobReadKey(assistantConversation.conversation, task);
+  const lastAssistantJobRead = useRef<string | null>(null);
+  useEffect(() => {
+    if (!assistantJobReadKey || lastAssistantJobRead.current === assistantJobReadKey) return;
+    lastAssistantJobRead.current = assistantJobReadKey;
+    pollExecution();
+  }, [assistantJobReadKey, pollExecution]);
   const visibleOriginalJob = originalJob?.taskId === task.id && originalJob.workspaceId === task.workspace_id
     && originalJob.conversationId === assistantConversation.conversation?.id && workbenchPage?.active !== false
     ? originalJob : null;
@@ -2774,7 +2781,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
             appliedGraphicRefs={(workspace.montage?.graphic_overlays ?? []).flatMap(item => item.kind === "image" ? [item.source_ref] : [])}
             restoreBusy={busy !== null} onRestoreMedia={candidate => void restoreMediaPreview(candidate)} recoveredMedia={recoveredMedia?.taskId === task.id
               && taskMediaJobMatchesContext(recoveredMedia.job, task.current_timeline_version_id, selectedCommandRefs)
-              ? recoveredMedia : null} mediaJob={pendingMediaJob?.taskId === task.id ? pendingMediaJob.value : null} onCancelMedia={() => void cancelMediaPreview()} showLiveStatus={!execution?.job || !["queued", "running"].includes(execution.job.status)} key={task.id} task={task} taskId={task.id} pendingEditJobId={pendingLocalEdit?.taskId === task.id ? pendingLocalEdit.jobId : null} onEditSettled={localEditSettled} refreshToken={`${execution?.job?.id ?? "none"}:${execution?.job?.status ?? "none"}:${execution?.stages.length ?? 0}:${sourceCutJobKey}`} />
+              ? recoveredMedia : null} mediaJob={pendingMediaJob?.taskId === task.id ? pendingMediaJob.value : null} onCancelMedia={() => void cancelMediaPreview()} showLiveStatus={!execution?.job || !["queued", "running"].includes(execution.job.status)} key={task.id} task={task} taskId={task.id} pendingEditJobId={pendingLocalEdit?.taskId === task.id ? pendingLocalEdit.jobId : null} onEditSettled={localEditSettled} refreshToken={`${execution?.job?.id ?? "none"}:${execution?.job?.status ?? "none"}:${execution?.stages.length ?? 0}:${sourceCutJobKey}:${assistantJobReadKey ?? ""}`} />
         </header>
         {!hasReviewOutput && (isEditor || activeView === "review") && duration?.status === "mismatch" ? (
           <p className={styles.durationWarning} role="status"><strong>时长说明：</strong>{durationDetails(null)}</p>

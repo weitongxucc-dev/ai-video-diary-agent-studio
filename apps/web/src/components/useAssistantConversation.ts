@@ -173,6 +173,14 @@ function assistantConversationRefreshTurns(conversation: AssistantConversation |
   return latest && assistantTurnNeedsResultRefresh(latest, taskId) ? [latest] : [];
 }
 
+function hasNewConversationInput(current: AssistantConversation, fresh: AssistantConversation) {
+  const turnIds = new Set(current.turns.map(turn => turn.id));
+  const inputIds = new Set(current.turns.flatMap(turn =>
+    turn.events.flatMap(event => event.type === "assistant_input" ? [event.input_id] : [])));
+  return fresh.turns.some(turn => (turn.user_message.trim() !== "" && !turnIds.has(turn.id))
+    || turn.events.some(event => event.type === "assistant_input" && !inputIds.has(event.input_id)));
+}
+
 function localTurn(message: string): AssistantConversationTurn {
   const now = new Date().toISOString();
   return {
@@ -440,7 +448,7 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
     return result.items;
   }, [scopeKind, scopeId]);
 
-  const refresh = useCallback(async (windowTurnId?: string) => {
+  const refresh = useCallback(async (windowTurnId?: string, onlyNewInput = false) => {
     const current = conversationRef.current;
     if (!current) return null;
     const read = ++readRevision.current;
@@ -454,7 +462,8 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
     reads.count += 1;
     try {
       let fresh = await getAssistantConversation(current.id);
-      if (fresh.id !== current.id) return null;
+      if (fresh.id !== current.id || fresh.workspace_id !== current.workspace_id) return null;
+      if (onlyNewInput && !hasNewConversationInput(current, fresh)) return null;
       const windowTurns = (windowTurnId ? fresh.turns.filter(turn => turn.id === windowTurnId) : assistantConversationRefreshTurns(fresh))
         .filter(turn => assistantTurnScriptWindowRequest(turn, fresh.scope_kind === "task" ? fresh.scope_id : undefined) !== null);
       const windowErrors: Record<string, string | null> = {};
@@ -1013,6 +1022,44 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
     const timer = setInterval(() => { void tick(); }, running ? 1500 : 5000);
     return () => { active = false; clearInterval(timer); };
   }, [conversation?.id, running, pendingKey, hasPendingResults, loading, refresh, scopeKey, businessRefreshWake]);
+
+  useEffect(() => {
+    const readCompanionStatus = window.electronAPI?.companionStatus;
+    const id = conversation?.id;
+    if (!readCompanionStatus || !id || loading || running || (hasPendingResults && !businessRefreshPaused)
+      || (scopeKind !== "home" && scopeKind !== "task")) return;
+    const epoch = loadEpoch.current;
+    let active = true;
+    let reading = false;
+    const canRead = () => active && document.visibilityState === "visible"
+      && activeScopeKey.current === scopeKey && loadEpoch.current === epoch
+      && conversationRef.current?.id === id
+      && !(activeReads.current.epoch === epoch && activeReads.current.count > 0);
+    const readIncomingTurn = async () => {
+      if (reading || !canRead()) return;
+      reading = true;
+      try {
+        const status = await readCompanionStatus();
+        // Once the original lookup pauses, detect new input without waking its old result.
+        if (status.enabled && canRead()) await refresh(undefined, businessRefreshPaused);
+      } catch {
+        // A failed background read leaves the current conversation and draft available.
+        // The next idle check or reconnect can read the same conversation.
+      } finally {
+        reading = false;
+      }
+    };
+    const timer = window.setInterval(() => void readIncomingTurn(), 5000);
+    const wake = () => void readIncomingTurn();
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("online", wake);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("online", wake);
+    };
+  }, [conversation?.id, loading, running, hasPendingResults, businessRefreshPaused, refresh, scopeKey, scopeKind]);
 
   const scopeReady = loadedScope.current === scopeKey && matchesScope(conversation);
   return {
