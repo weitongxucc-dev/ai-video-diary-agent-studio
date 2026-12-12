@@ -56,6 +56,42 @@ export type NarrationPreparationRequest = {
   };
 };
 
+export type ClipPreviewPreparationShape = { task_id: string } & (
+  | { candidate_id: string; version_id: string; sequence: number; clip_id: string }
+  | { base_version_id: string; operation_type: 'AdjustVisualEffects' | 'ChangeCrop' | 'ChangeClipSpeed';
+      clip_ids: string[]; values: Record<string, number | string> }
+);
+
+export type ClipPreviewPreparationRequest = {
+  request_id: string;
+  kind: 'clip_preview';
+  shape: ClipPreviewPreparationShape;
+};
+
+export function isClipPreviewPreparationShape(value: unknown): value is ClipPreviewPreparationShape {
+  if (!value || typeof value !== 'object') return false;
+  const shape = value as Record<string, unknown>;
+  const isId = (id: unknown): id is string => typeof id === 'string' && id.length > 0 && id.length <= 200;
+  if (!isId(shape.task_id)) return false;
+  if ('candidate_id' in shape) {
+    return Object.keys(shape).length === 5 && isId(shape.candidate_id) && isId(shape.version_id) && isId(shape.clip_id)
+      && typeof shape.sequence === 'number' && Number.isInteger(shape.sequence) && shape.sequence > 0;
+  }
+  return Object.keys(shape).length === 5 && isId(shape.base_version_id)
+    && ['AdjustVisualEffects', 'ChangeCrop', 'ChangeClipSpeed'].some(operation => operation === shape.operation_type)
+    && Array.isArray(shape.clip_ids) && shape.clip_ids.length > 0 && shape.clip_ids.length <= 100 && shape.clip_ids.every(isId)
+    && !!shape.values && typeof shape.values === 'object' && !Array.isArray(shape.values)
+    && Object.values(shape.values).every(value => typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value)));
+}
+
+export function parseClipPreviewPreparationDetail(detail: unknown) {
+  if (!detail || typeof detail !== 'object') return null;
+  const value = detail as Record<string, unknown>;
+  if (value.code !== 'clip_preview_preparation_required' || value.kind !== 'clip_preview'
+      || !isClipPreviewPreparationShape(value.shape) || typeof value.message !== 'string') return null;
+  return { shape: value.shape, message: value.message };
+}
+
 export type DevicePreparationReceipt = {
   id: string;
   plan_id: string;
@@ -114,6 +150,10 @@ export async function prepareCpuResources(payload: CpuPreparationRequest, scope:
 
 export async function prepareNarrationResources(payload: NarrationPreparationRequest, scope: string, signal?: AbortSignal): Promise<DevicePreparationReceipt> {
   return receipt(await request(root, { method: 'POST', headers: scopeHeaders(scope), body: JSON.stringify(payload), signal }));
+}
+
+export async function prepareClipPreviewResources(payload: ClipPreviewPreparationRequest, scope: string): Promise<DevicePreparationReceipt> {
+  return receipt(await request(root, { method: 'POST', headers: scopeHeaders(scope), body: JSON.stringify(payload) }));
 }
 
 export async function getDevicePreparation(id: string, scope: string, signal?: AbortSignal): Promise<DevicePreparationReceipt> {

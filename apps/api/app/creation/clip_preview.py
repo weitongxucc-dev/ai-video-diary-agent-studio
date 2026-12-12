@@ -36,6 +36,12 @@ class CandidateClipPreviewCommand(CandidateClipPreviewTarget):
 class ClipPreviewUnavailable(ValueError):
     """A required measured execution profile is absent."""
 
+    def for_preparation(self, shape):
+        self.detail = {"code": "clip_preview_preparation_required", "message": str(self),
+            "submission_effect": "not_submitted", "prepare_endpoint": "/api/device/resource-preparations",
+            "kind": "clip_preview", "shape": shape}
+        return self
+
 
 
 
@@ -121,7 +127,11 @@ class ClipPreviewUseCase:
 
     def seal(self, actor, command):
         facts, resources = self.prepare_edit_pair(actor, command)
-        return self._with_pair_budget(facts, resources)
+        try:
+            return self._with_pair_budget(facts, resources)
+        except ClipPreviewUnavailable as exc:
+            raise exc.for_preparation({"task_id": command.task_id, "base_version_id": command.base_version_id,
+                "operation_type": command.operation_type, "clip_ids": command.clip_ids, "values": command.values})
 
     def prepare_edit_pair(self, actor, command):
         task, version, plan, before, after = self.prepare(actor, command)
@@ -151,7 +161,11 @@ class ClipPreviewUseCase:
     def seal_candidate(self, actor, task_id, command, *, connection=None):
         facts, resources = self._candidate_inputs(actor, task_id, command, connection=connection)
         if resources["kind"] == "task_clip_preview":
-            return self._with_pair_budget(facts, resources)
+            try:
+                return self._with_pair_budget(facts, resources)
+            except ClipPreviewUnavailable as exc:
+                raise exc.for_preparation({"task_id": task_id, "candidate_id": command.candidate_id,
+                    "version_id": command.version_id, "sequence": command.sequence, "clip_id": command.clip_id})
         return facts, resources
 
     def prepare_candidate_pair(self, actor, task_id, command, *, connection=None):

@@ -19,8 +19,15 @@ from test_device_scheduler import Processes, Resources
 from test_task_media_grants import _visual_scope_case
 
 
-@pytest.mark.parametrize("failure", [None, "second_side_sampling", "revoked_before_execution"])
-def test_prepare_silent_candidate_through_original_http_and_permit(tmp_path, monkeypatch, failure):
+@pytest.mark.parametrize(("failure", "operation"), [
+    (None, "candidate"),
+    ("second_side_sampling", "candidate"),
+    ("revoked_before_execution", "candidate"),
+    (None, "AdjustVisualEffects"),
+    (None, "ChangeCrop"),
+    (None, "ChangeClipSpeed"),
+])
+def test_prepare_silent_pair_through_original_http_and_permit(tmp_path, monkeypatch, failure, operation):
     main, repository, actor, _media, original_runtime, client, original_plan, _, _ = _visual_scope_case(
         tmp_path, monkeypatch, short_candidate=True)
     profile_dir = tmp_path / "device"
@@ -67,10 +74,12 @@ def test_prepare_silent_candidate_through_original_http_and_permit(tmp_path, mon
     monkeypatch.setattr(main, "bind_device_runtime", bind)
     monkeypatch.setattr(clip_preview_preparation, "_host_sample", lambda: {"available_memory_bytes": 4_000_000_000})
     measured = []
+    rendered_clips = []
 
     def render(clip, source, output, context, *, aspect_ratio, record_resources):
         context.check()
         measured.append((output.stem, context.grant.request_id, context.grant.generation, context.deadline_monotonic))
+        rendered_clips.append(clip)
         assert source.is_file() and aspect_ratio == "1:1"
         incomplete = failure == "second_side_sampling" and output.stem == "after"
         for _ in range(2):
@@ -94,7 +103,16 @@ def test_prepare_silent_candidate_through_original_http_and_permit(tmp_path, mon
         version = edited.json()["version"]
         request = {"request_id": str(uuid4()), "clip_id": "clip_1",
             "expected_timeline_version_id": version["id"], "expected_timeline_sequence": version["sequence"]}
-        unavailable = client.post(f"{candidate}/previews", json=request)
+        preview_url = f"{candidate}/previews"
+        if operation != "candidate":
+            preview_url = "/api/creation-tasks/task/edits/exact/preview"
+            values = {
+                "AdjustVisualEffects": {"clip_ids": ["clip_1"], "effects": {"exposure": .3}},
+                "ChangeCrop": {"clip_id": "clip_1", "fit_mode": "fill", "crop_x": .2, "crop_y": .5},
+                "ChangeClipSpeed": {"clip_id": "clip_1", "playback_rate": 1.5},
+            }[operation]
+            request = {**base, "request_id": str(uuid4()), "operation_type": operation, **values}
+        unavailable = client.post(preview_url, json=request)
         assert unavailable.status_code == 503, unavailable.text
         detail = unavailable.json()["detail"]
         assert detail["code"] == "clip_preview_preparation_required" and detail["prepare_endpoint"] == endpoint
@@ -142,11 +160,16 @@ def test_prepare_silent_candidate_through_original_http_and_permit(tmp_path, mon
         assert evidence["observations"]["generation"] == measured[0][2]
         assert set(evidence["observations"]["sides"]) == {"before", "after"}
         assert repository.get_creation_task_montage_plan("local", "task") == original_plan
-        # The original preview request can now be sealed with the measured scope.
-        submitted = client.post(f"{candidate}/previews", json=request)
+        if operation != "candidate":
+            # Exact previews keep the original preflight refusal in their
+            # receipt history. An explicit new preview uses the measured scope.
+            assert client.post(preview_url, json=request).json() == unavailable.json()
+            request = {**request, "request_id": str(uuid4())}
+            assert rendered_clips[0] != rendered_clips[1]
+        submitted = client.post(preview_url, json=request)
         assert submitted.status_code == 202, submitted.text
         job_id = submitted.json()["job_id"]
-        assert client.post(f"{candidate}/previews", json=request).json()["job_id"] == job_id
+        assert client.post(preview_url, json=request).json()["job_id"] == job_id
     finally:
         runtime = main.device_runtime
         if runtime is not None and runtime is not original_runtime:

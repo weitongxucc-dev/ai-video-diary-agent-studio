@@ -69,6 +69,7 @@ import { queuedEditNotice } from './creation-task/edit-context';
 import { productStages, stageLabels, defaultWorkspaceView, productStageState } from './creation-task/stage-navigation';
 import { errorDetails } from './creation-task/request-errors';
 import { TaskIssue } from './creation-task/TaskIssue';
+import { ClipPreviewPreparationPanel } from './ClipPreviewPreparationPanel';
 import { Inspector, SubtitleCoverInspector } from './creation-task/TaskInspector';
 import { ConfirmedTopicView } from './creation-task/TopicStage';
 import { ReadonlyScriptsView, ConfirmedScriptView, ScriptGenerationStatus, ScriptLibrarySave, PlanReplyDraftAction, ScriptEditor } from './creation-task/ScriptStage';
@@ -2794,6 +2795,10 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
             {metadataError.status ? <p>原操作结果：HTTP {metadataError.status} · {metadataError.effect === "not_submitted" ? "未提交" : "未应用"}</p> : null}
           </details> : null}
           {error.code === "timeline_version_required" ? <button className={editorUi.button} disabled={!editRequestRecoveryReady || busy !== null || pendingMetadataSave !== null || pendingTimelineRestore !== null} onClick={() => { if (!editRequestRecoveryReady || editRequestOperation.current || pendingMetadataSaveRef.current || pendingTimelineRestoreRef.current) return; void run("clip", async () => { const clips = clipDrafts; const dirty = editorDraft; const saved = await initializeCreationTaskTimeline(task.id); if (currentTaskId.current === task.id && currentWorkspace.current.task.current_timeline_version_id === null) initializedDraft.current = { versionId: saved.version_id, clips, dirty }; }, "已为当前故事板建立初始版本，可继续预览裁剪。"); } } type="button">保留当前故事板并建立版本</button> : null}</TaskIssue> : null}
+        {error?.clipPreviewPreparation && "base_version_id" in error.clipPreviewPreparation
+          && error.clipPreviewPreparation.task_id === task.id
+          && error.clipPreviewPreparation.base_version_id === task.current_timeline_version_id
+          ? <ClipPreviewPreparationPanel key={JSON.stringify(error.clipPreviewPreparation)} shape={error.clipPreviewPreparation} /> : null}
         {executionError ? <TaskIssue stage={task.stage} reason={executionError.code === "device_budget_unavailable" ? "这台设备还没有完成制作资源标定，暂时不能开始制作。" : executionError.message} impact={executionError.impact} repair={executionError.repairAction} code={executionError.code}>{executionError.code === "device_budget_unavailable" ? <><Link href="/health">检查运行情况</Link><details className={styles.traceDetails}><summary>制作资源诊断</summary><p>{executionError.message}</p></details></> : null}{task.confirmed_script_id || workspace.plan.source_media ? <button className={styles.secondaryButton} disabled={busy !== null} onClick={() => void changeExecution(executionController.recheckRequirements)} type="button">{workspace.plan.source_media ? "重新核对原片制作要求" : "重新核对文案和制作要求"}</button> : null}</TaskIssue> : null}
         {topicFailure ? <TaskIssue stage="topic" label="选题失败" reason={topicFailure.message} impact={topicFailure.impact}
           repair={topicFailure.repairAction} code={topicFailure.code} diagnostic={topicReceiptId ? <p>选题运行：{topicReceiptId}</p> : null} showRecovery={activeView === "topic"}>

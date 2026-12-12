@@ -14,7 +14,7 @@ import psutil
 from app.clip_preview_resource_contract import (
     CLIP_PREVIEW_MEASUREMENT, CLIP_PREVIEW_PREPARATION_UNIT, clip_preview_scope_digest,
 )
-from app.creation.clip_preview import CandidateClipPreviewCommand
+from app.creation.clip_preview import CandidateClipPreviewCommand, ClipPreviewCommand
 from app.creation_execution import CreationExecutionActor, CreationStageGrantContext
 from app.device_resource_configuration import backend_identity
 from app.device_resource_preparation import (
@@ -42,6 +42,15 @@ class ClipPreviewPreparationShape:
                 for value in (self.task_id, self.candidate_id, self.version_id, self.clip_id))
                 or type(self.sequence) is not int or self.sequence < 1):
             raise ValueError("短预览准备需要当前候选版本和明确镜头")
+
+
+@dataclass(frozen=True)
+class ExactClipPreviewPreparationShape:
+    task_id: str
+    base_version_id: str
+    operation_type: str
+    clip_ids: list[str]
+    values: dict
 
 
 def _host_sample():
@@ -74,17 +83,21 @@ class ClipPreviewPreparation(DeviceResourcePreparation):
 
     def _pair(self, shape, actor, request_id, *, connection=None):
         task_id = shape["task_id"]
-        command = CandidateClipPreviewCommand(
-            **{key: value for key, value in shape.items() if key != "task_id"}, request_id=request_id)
         repository = self.clip_preview.repository
         with (closing(repository.connection_factory()) if connection is None else nullcontext(connection)) as conn:
             if connection is None:
                 conn.execute("BEGIN")
-            facts, resources = self.clip_preview.prepare_candidate_pair(actor, task_id, command, connection=conn)
-            references = {f'asset:{facts["clip"]["asset_id"]}'}
-            source_ref = facts["clip"]["source_path"]
-            if source_ref.startswith(("workspace://", "artifact://", "artifacts/")):
-                references.add(source_ref)
+            if "operation_type" in shape:
+                command = ClipPreviewCommand(**shape, raw_command="准备镜头预览")
+                facts, resources = self.clip_preview.prepare_edit_pair(actor, command)
+            else:
+                command = CandidateClipPreviewCommand(
+                    **{key: value for key, value in shape.items() if key != "task_id"}, request_id=request_id)
+                facts, resources = self.clip_preview.prepare_candidate_pair(actor, task_id, command, connection=conn)
+            clips = facts["selected_clips"]
+            references = {f'asset:{clip["asset_id"]}' for clip in clips if clip["asset_id"] is not None}
+            references.update(clip["source_path"] for clip in clips
+                if clip["source_path"].startswith(("workspace://", "artifact://", "artifacts/", "person-render://")))
             if self.task_authorizations.verdict(actor, task_id, "task_media", references=references,
                     connection=conn) != "ready":
                 raise PermissionError("当前任务授权不允许准备此原片")

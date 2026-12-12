@@ -882,7 +882,7 @@ class ExactPreviewUseCase:
         except (EditPreviewRejected,AudioEditRejected,PicturePreviewRejected) as exc:
             raise self._failure(task,event_id,exc.status_code,exc.detail) from exc
         except ClipPreviewUnavailable as exc:
-            raise self._failure(task,event_id,503,str(exc)) from exc
+            raise self._failure(task,event_id,503,getattr(exc, "detail", str(exc))) from exc
         except PermissionError as exc:
             raise self._failure(task,event_id,403,str(exc)) from exc
         except (ValueError,KeyError,OSError) as exc:

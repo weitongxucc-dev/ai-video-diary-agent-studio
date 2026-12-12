@@ -2,9 +2,11 @@ import { ensureLocalMemberIdentity, readLocalMemberToken } from "../local-member
 import { isLocalAuthMode } from "../auth/routing";
 import type { AssistantStreamEvent } from '../types/assistant';
 import { API_BASE, authorizedFetch } from './transport';
+import { parseClipPreviewPreparationDetail } from './device-preparation';
 export class CreationPlanApiError extends Error {
     constructor(public readonly status: number, public readonly code: string | null, message: string, public readonly impact: string | null = null, public readonly repairAction: string | null = null, public readonly reason: string | null = null,
-        public readonly submissionEffect: "not_submitted" | "rejected" | "unknown" | null = null) {
+        public readonly submissionEffect: "not_submitted" | "rejected" | "unknown" | null = null,
+        public readonly clipPreviewPreparation: ReturnType<typeof parseClipPreviewPreparationDetail> = null) {
         super(message);
         this.name = "CreationPlanApiError";
     }
@@ -59,8 +61,9 @@ export async function creationPlanRequest<T>(path: string, init?: RequestInit): 
             }).detail
             : payload;
         const details = detail && typeof detail === "object" ? detail as Record<string, unknown> : {};
-        const code = typeof details.error === "string" ? details.error : null;
-        const reason = typeof details.reason === "string" ? details.reason : null;
+        const preparation = response.status === 503 ? parseClipPreviewPreparationDetail(detail) : null;
+        const code = typeof details.error === "string" ? details.error : preparation ? "clip_preview_preparation_required" : null;
+        const reason = typeof details.reason === "string" ? details.reason : preparation?.message ?? null;
         throw new CreationPlanApiError(response.status, code, reason && reason !== code ? reason : (code && creationPlanErrorTitles[code]
             ? creationPlanErrorTitles[code]
             : typeof detail === "string"
@@ -72,7 +75,8 @@ export async function creationPlanRequest<T>(path: string, init?: RequestInit): 
                         : typeof payload === "string"
                             ? payload
                             : `请求失败：${response.status}`), typeof details.impact === "string" ? details.impact : null, typeof details.repair_action === "string" ? details.repair_action : null, reason,
-            details.submission_effect === 'not_submitted' || details.submission_effect === 'rejected' || details.submission_effect === 'unknown' ? details.submission_effect : null);
+            details.submission_effect === 'not_submitted' || details.submission_effect === 'rejected' || details.submission_effect === 'unknown' ? details.submission_effect : null,
+            preparation);
     }
     return payload as T;
 }
