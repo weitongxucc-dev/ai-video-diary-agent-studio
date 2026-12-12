@@ -9,6 +9,7 @@ import { LocalFirstVisit } from '@/app/welcome/LocalFirstVisit';
 import { AssistantConversationProvider } from './AssistantConversationProvider';
 import { Workbench } from './workbench/Workbench';
 import { WorkbenchTargetProvider } from './workbench/WorkbenchTarget';
+import { publishPendingTimelineDrafts } from './creation-task/useManualTimelineDraft';
 import { WorkspaceBootContext } from './WorkspaceBootContext';
 
 function ReadyWorkbench({ children }: { children: ReactNode }) {
@@ -16,6 +17,11 @@ function ReadyWorkbench({ children }: { children: ReactNode }) {
 }
 
 export function WorkspaceSessionBoundary({ children }: { children: ReactNode }) {
+  useEffect(() => {
+    publishPendingTimelineDrafts();
+    window.addEventListener('storage', publishPendingTimelineDrafts);
+    return () => window.removeEventListener('storage', publishPendingTimelineDrafts);
+  }, []);
   const pathname = usePathname() ?? '';
   if (isLocalAuthMode()) {
     if (isPublicAuthPath(pathname) || pathname === '/welcome') return children;

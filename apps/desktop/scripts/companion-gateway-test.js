@@ -10,9 +10,11 @@ const { createCompanionGateway, allowedRequest } = require('../runtime/companion
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'yaohe-companion-'));
   let calls = 0;
   let forwarded;
+  let editorCheck;
   let apiReady = true;
   const api = http.createServer((request, response) => {
     calls++;
+    editorCheck = request.headers['x-yaohe-desktop-editor'];
     forwarded = [request.method, request.url, request.headers['x-workspace-id']];
     assert.equal(request.headers['x-local-member-token'], undefined);
     response.setHeader('Content-Type', 'application/json');
@@ -22,7 +24,7 @@ const { createCompanionGateway, allowedRequest } = require('../runtime/companion
     else { response.statusCode = request.headers.authorization === 'Bearer unit-test-token' ? 200 : 401; response.end(JSON.stringify({ version: 'test-version' })); }
   });
   await new Promise((resolve) => api.listen(0, '127.0.0.1', resolve));
-  const create = () => createCompanionGateway({ userDataPath: root, getDeviceId: () => 'test-device',
+  const create = (developmentGuardPath) => createCompanionGateway({ userDataPath: root, developmentGuardPath, getDeviceId: () => 'test-device',
     getApiEndpoint: () => ({ state: apiReady ? 'ready' : 'stopped', port: api.address().port }),
     getAuthConfig: () => ({ supabase_url: 'https://unit-test.invalid', publishable_key: 'public-test' }), addresses: () => ['127.0.0.1'] });
   let gateway = create();
@@ -70,7 +72,16 @@ const { createCompanionGateway, allowedRequest } = require('../runtime/companion
     ]) {
       assert.equal((await send(state.endpoint + route, ca, auth, method)).status, 200);
       assert.deepEqual(forwarded, [method, route, 'test-space']);
+      assert.equal(editorCheck, method === 'POST' ? 'required' : undefined);
     }
+    const scope = ['test-space', 'test-task', 'test-member'];
+    gateway.setPendingTimelineDrafts([JSON.stringify(scope)]);
+    const guardFile = gateway.editorGuardPath;
+    assert.throws(() => create(guardFile), /editor-UUID/);
+    assert.throws(() => create(path.join(root, path.basename(guardFile))), /editor-UUID/);
+    assert.deepEqual(JSON.parse(await fs.readFile(guardFile, 'utf8')), [scope]);
+    gateway.setPendingTimelineDrafts([]);
+    assert.deepEqual(JSON.parse(await fs.readFile(guardFile, 'utf8')), []);
     const output = await send(`${state.endpoint}/api/creation-tasks/test-task/output?expected_version_id=test-version`, ca, { Authorization: 'Bearer unit-test-token', 'X-Workspace-Id': 'test-space' });
     assert.equal(output.status, 200);
     assert.equal(output.headers['x-timeline-version-id'], 'test-version');
@@ -80,7 +91,12 @@ const { createCompanionGateway, allowedRequest } = require('../runtime/companion
     apiReady = true;
     await assert.rejects(send(`${state.endpoint}/api/creation-tasks`, undefined), /certificate|issuer|verify/i);
     await gateway.stop();
+    await assert.rejects(fs.stat(guardFile), { code: 'ENOENT' });
+    const development = create(guardFile);
+    assert.equal(development.editorGuardPath, guardFile);
+    await development.stop();
     gateway = create();
+    assert.notEqual(gateway.editorGuardPath, guardFile);
     const restored = await gateway.restore();
     assert.equal(restored.endpoint, state.endpoint);
     assert.equal((await send(`${restored.endpoint}/api/creation-tasks`, ca, { Authorization: 'Bearer unit-test-token', 'X-Workspace-Id': 'test-space' })).status, 200);

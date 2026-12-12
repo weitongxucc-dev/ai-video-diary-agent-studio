@@ -1,10 +1,11 @@
 // A narrowly scoped TLS boundary for the phone; application authorization stays in the API.
 const fs = require('node:fs/promises');
+const { existsSync, mkdirSync, writeFileSync, renameSync, rmSync } = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const https = require('node:https');
 const http = require('node:http');
-const { X509Certificate, createPrivateKey } = require('node:crypto');
+const { X509Certificate, createPrivateKey, randomUUID } = require('node:crypto');
 const selfsigned = require('selfsigned');
 const QRCode = require('qrcode');
 
@@ -86,8 +87,29 @@ function apiOrigin(getApiEndpoint) {
   if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.username || url.password) throw new Error('手机网关只连接本机受管理的 API。');
   return url;
 }
-function createCompanionGateway({ userDataPath, getApiEndpoint, getAuthConfig, getDeviceId, addresses = lanAddresses }) {
+function createCompanionGateway({ userDataPath, getApiEndpoint, getAuthConfig, getDeviceId, developmentGuardPath, addresses = lanAddresses }) {
   const directory = path.join(userDataPath, 'companion');
+  // A private, per-launch signal, never a second draft store. The API reads it
+  // inside the same admission transaction as the version checks.
+  const temporary = path.join(userDataPath, 'temporary');
+  const editorGuardPath = developmentGuardPath || path.join(temporary, 'editor-' + randomUUID() + '.json');
+  if (developmentGuardPath && (path.dirname(editorGuardPath) !== temporary ||
+      !/^editor-[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\.json$/i.test(path.basename(editorGuardPath)) ||
+      existsSync(editorGuardPath) || existsSync(editorGuardPath + '.pending'))) {
+    throw new Error('联调桌面和 API 时请使用当前 userData/temporary 下全新的 editor-UUID.json 路径。');
+  }
+  function setPendingTimelineDrafts(keys) {
+    if (shuttingDown) return;
+    try {
+      const scopes = keys && keys.map(key => JSON.parse(key));
+      mkdirSync(path.dirname(editorGuardPath), { recursive: true });
+      writeFileSync(editorGuardPath + '.pending', JSON.stringify(scopes), { mode: 0o600 });
+      renameSync(editorGuardPath + '.pending', editorGuardPath);
+    } catch {
+      rmSync(editorGuardPath, { force: true });
+      console.warn('[companion] 无法核对电脑上的手动编辑草稿，已暂停新的作品指令。');
+    }
+  }
   const configPath = path.join(directory, 'connection.json');
   let server = null, current = null, identity = null, activeChange = null, shuttingDown = false;
   const sockets = new Set();
@@ -126,6 +148,9 @@ function createCompanionGateway({ userDataPath, getApiEndpoint, getAuthConfig, g
       const headers = {};
       for (const key of ['authorization', 'x-workspace-id', 'content-type', 'content-length', 'range', 'if-range', 'accept']) {
         if (request.headers[key] !== undefined) headers[key] = request.headers[key];
+      }
+      if (request.method === 'POST' && ['/api/companion/command-context', '/api/companion/commands'].includes(pathname)) {
+        headers['x-yaohe-desktop-editor'] = 'required';
       }
       const upstream = http.request({ hostname: target.hostname, port: target.port, method: request.method, path: request.url, headers }, (incoming) => {
         if (incoming.statusCode >= 300 && incoming.statusCode < 400) {
@@ -197,8 +222,10 @@ function createCompanionGateway({ userDataPath, getApiEndpoint, getAuthConfig, g
     // Quit must join a configuration already in flight before closing its listener.
     if (activeChange) await activeChange.catch(() => {});
     await stop();
+    await fs.rm(editorGuardPath, { force: true });
+    await fs.rm(editorGuardPath + '.pending', { force: true });
   }
-  return { status, configure: (input) => change(() => configure(input)),
+  return { status, editorGuardPath, setPendingTimelineDrafts, configure: (input) => change(() => configure(input)),
     disable: () => change(disable), restore: () => change(restore), stop: shutdown, invitation };
 }
 module.exports = { createCompanionGateway, tlsIdentity, allowedRequest, lanAddresses };
