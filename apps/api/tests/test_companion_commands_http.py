@@ -338,8 +338,15 @@ def test_phone_history_omits_private_user_and_model_text_and_rechecks_device(com
     ("导出位置:/Volumes/qa-projection-only/clip.mp4", False),
     ("Path:/private/qa-projection-only/clip.mp4", False),
     ("请读取这个路径/home/test/private/source.mp4", False),
+    ("文件在/共享素材/片头.mp4", False),
+    ("文件在/共享 素材/片头 01.mp4", False),
+    ("素材在/项目一/原始视频/镜头.mov", False),
+    ("请核对片头/正片/片尾的衔接", True),
     ("请检查开头/结尾，也核对 before/after 和 12/10", True),
     ("说明在 https://example.org/help/intro", True),
+    ("公开示例 https://example.org/影片/共享素材/片头.mp4", True),
+    ("本机地址 https://localhost:8080/素材/片头.mp4", False),
+    ("参考 https://example.org/help，文件在/共享素材/片头.mp4", False),
 ])
 def test_phone_text_projection_checks_message_and_all_reply_routes(commands, monkeypatch, text, visible):
     monkeypatch.setattr(main, "run_plan_turn", lambda *_args, **_kwargs: (text, None))
