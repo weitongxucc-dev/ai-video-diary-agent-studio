@@ -444,6 +444,8 @@ def test_usage_diagnostics_filters_persisted_reasons_without_counting_them_as_mo
 
 
 def test_usage_route_finds_only_verified_original_production_interruptions(tmp_path):
+    from dataclasses import replace
+
     from fastapi import FastAPI, HTTPException
     from fastapi.testclient import TestClient
 
@@ -475,9 +477,23 @@ def test_usage_route_finds_only_verified_original_production_interruptions(tmp_p
                   'assistant_turn_id': turn_id, 'action': 'start'}
         if case == 'wrong-task':
             source['task_id'] = 'another-task'
-        production.creation_execution_jobs.create_creation_execution_job(job,
-            start_payload={'member_id': member, 'input_digest': job.input_digest},
-            execution_source=None if case == 'no-locator' else source)
+        legacy_cases = {'no-locator', 'legacy-locator', 'reused-queued', 'reused-narration'}
+        start_payload = {'member_id': member, 'input_digest': job.input_digest}
+        production.creation_execution_jobs.create_creation_execution_job(job, start_payload=start_payload,
+            execution_source=None if case in legacy_cases else source)
+        if case == 'reused-narration':
+            production.execution_records.append_task_event(TaskEvent(
+                'earlier-narration-start', workspace, task, job.id, 'creation_narration_unit_started', {}))
+        if case in {'legacy-locator', 'reused-narration'}:
+            production.creation_execution_jobs.bind_creation_execution_source(job, source)
+        if case == 'reused-queued':
+            reused = production.creation_execution_jobs.create_creation_execution_job(
+                replace(job, id='unused-new-job'), start_payload=start_payload, execution_source=source)
+            assert reused.id == job.id
+        if case != 'no-locator':
+            located = production.execution_records.get_task_event(workspace, f'event_assistant_execution_locator_{turn_id}')
+            assert located.payload.get('original_start_event_id') == (
+                None if case in legacy_cases else f'event_{job.id}_start')
         if case == 'new-output':
             production.execution_records.append_task_event(TaskEvent(
                 f'generation-{case}', workspace, task, job.id, 'creation_render_generation', {}))
@@ -490,7 +506,8 @@ def test_usage_route_finds_only_verified_original_production_interruptions(tmp_p
                 {**source, 'assistant_turn_id': 'another-turn', 'action': 'resume'})
 
         request_id = f'permit-{case}'
-        unit_key = 'render:picture-fragment:test'
+        narration = case == 'original-narration'
+        unit_key = 'narration:test' if narration else 'render:picture-fragment:test'
         with repo._connect() as conn:
             conn.execute("""INSERT INTO device_work_requests
                 (id,workspace_id,member_id,owner_type,owner_id,input_digest,unit_key,source_refs_json,
@@ -505,12 +522,14 @@ def test_usage_route_finds_only_verified_original_production_interruptions(tmp_p
                     VALUES (?,1,?,'deferred','worker_interrupted','granted','2026-12-09')""",
                     (request_id, 6 if case == 'different-permit' else 7))
         production.execution_records.append_task_event(TaskEvent(
-            f'unit-{case}', workspace, task, job.id, 'task_execution_unit_started',
+            f'unit-{case}', workspace, task, job.id,
+            'creation_narration_unit_started' if narration else 'task_execution_unit_started',
             {'request_id': request_id, 'permit_generation': 7, 'unit_key': unit_key, 'usage_id': f'{request_id}:7'}))
         if case != 'normal-five-units':
             production.execution_records.append_task_event(TaskEvent(
                 f'stage-{case}', workspace, task, job.id, 'creation_execution_stage',
-                {'stage': 'render', 'status': 'interrupted', 'request_id': request_id, 'permit_generation': 7}))
+                {'stage': 'narration' if narration else 'render', 'status': 'interrupted',
+                 'request_id': request_id, 'permit_generation': 7}))
         if case == 'original-cancelled':
             production.job_records.finish_job_run(workspace, job.id, status='cancelled',
                 failure_reason='user_cancelled', impact='Original output unavailable', repair_action='Read the original job')
@@ -537,8 +556,10 @@ def test_usage_route_finds_only_verified_original_production_interruptions(tmp_p
 
     cancelled = save('original-cancelled')
     recovered = save('original-recovered')
-    for case in ('normal-five-units', 'no-locator', 'added-input', 'different-input', 'new-output',
-                 'legacy-output', 'another-turn', 'wrong-task', 'wrong-member', 'wrong-digest', 'different-permit'):
+    narration = save('original-narration')
+    for case in ('normal-five-units', 'no-locator', 'legacy-locator', 'reused-queued', 'reused-narration',
+                 'added-input', 'different-input', 'new-output', 'legacy-output', 'another-turn',
+                 'wrong-task', 'wrong-member', 'wrong-digest', 'different-permit'):
         save(case)
     save('revoked')
     save('other-owner', member='other')
@@ -562,7 +583,8 @@ def test_usage_route_finds_only_verified_original_production_interruptions(tmp_p
         params={**query, 'group_by': 'task', 'failure_reason': 'production_interrupted'})
     assert response.status_code == 200
     rows = {row['turn_id']: row for row in response.json()['details']}
-    assert set(rows) == {cancelled, recovered}
+    assert set(rows) == {cancelled, recovered, narration}
+    assert rows[narration]['diagnostic_reasons'] == ['production_interrupted']
     assert rows[cancelled]['diagnostic_reasons'] == ['failure_unknown', 'production_interrupted']
     assert rows[recovered]['diagnostic_reasons'] == ['output_not_checked', 'production_interrupted']
     assert rows[recovered]['status'] == 'succeeded'

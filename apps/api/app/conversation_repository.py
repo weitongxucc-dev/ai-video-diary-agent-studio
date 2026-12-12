@@ -261,8 +261,8 @@ class ConversationRepository:
                        json_extract(t.result_json,'$.goal_continuation.production_result.status') production_status,
                        json_extract(t.result_json,'$.goal_continuation.production_result.video_ready') video_ready,
                        json_type(t.result_json,'$.goal_continuation.completed_output_checkpoint') checkpoint_type,
-                       -- Match the original admission, then the same unit and permit in both
-                       -- execution and scheduler receipts. Ledger order fences later output batches.
+                       -- Require the binding written with initial job admission, then match
+                       -- the same unit and permit in both execution and scheduler receipts.
                        (c.scope_kind='task' AND t.user_message<>''
                          AND NOT EXISTS(SELECT 1 FROM json_each(t.events_json) input
                            WHERE json_extract(input.value,'$.type')='assistant_input'
@@ -278,7 +278,8 @@ class ConversationRepository:
                              AND opened.workspace_id=j.workspace_id AND opened.task_id=j.task_id AND opened.job_id=j.id
                              AND opened.event_type='creation_execution_started'
                            JOIN task_events unit ON unit.workspace_id=j.workspace_id AND unit.task_id=j.task_id
-                             AND unit.job_id=j.id AND unit.event_type='task_execution_unit_started'
+                             AND unit.job_id=j.id
+                             AND unit.event_type IN ('task_execution_unit_started','creation_narration_unit_started')
                            JOIN device_work_requests work ON work.id=json_extract(unit.payload_json,'$.request_id')
                              AND work.workspace_id=j.workspace_id AND work.member_id=c.member_id
                              AND work.owner_type='creation_job' AND work.owner_id=j.id AND work.input_digest=j.input_digest
@@ -298,6 +299,7 @@ class ConversationRepository:
                              AND located.workspace_id=j.workspace_id AND located.task_id=j.task_id
                              AND json_extract(located.payload_json,'$.job_id')=j.id
                              AND json_extract(located.payload_json,'$.input_digest')=j.input_digest
+                             AND json_extract(located.payload_json,'$.original_start_event_id')=opened.id
                              AND json_extract(located.payload_json,'$.source.workspace_id')=c.workspace_id
                              AND json_extract(located.payload_json,'$.source.task_id')=j.task_id
                              AND json_extract(located.payload_json,'$.source.member_id')=c.member_id
@@ -312,7 +314,6 @@ class ConversationRepository:
                              AND json_extract(r.request_context_json,'$.source_input_turn_id') IS NULL
                              AND json_extract(opened.payload_json,'$.member_id')=c.member_id
                              AND json_extract(opened.payload_json,'$.input_digest')=j.input_digest
-                             AND opened.rowid<located.rowid AND located.rowid<unit.rowid AND unit.rowid<stage.rowid
                              AND stopped.permit_generation BETWEEN 1 AND work.last_grant_generation
                              AND json_extract(unit.payload_json,'$.usage_id')=work.id||':'||stopped.permit_generation
                              AND NOT EXISTS(
@@ -321,7 +322,6 @@ class ConversationRepository:
                                  AND boundary.job_id=j.id AND boundary.rowid<stage.rowid AND (
                                    boundary.event_type='creation_render_generation'
                                    OR boundary.event_type='assistant_execution_located' AND boundary.id<>located.id
-                                   OR boundary.event_type='task_execution_unit_started' AND boundary.rowid<located.rowid
                                    OR boundary.event_type='creation_execution_stage'
                                      AND json_extract(boundary.payload_json,'$.execution_purpose')='render_current'))
                          )) production_interrupted,

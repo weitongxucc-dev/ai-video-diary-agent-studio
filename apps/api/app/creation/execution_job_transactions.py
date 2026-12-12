@@ -31,8 +31,18 @@ class CreationExecutionJobTransactions:
             conn.execute("BEGIN IMMEDIATE")
             if write_guard is not None:
                 write_guard(conn)
+            # The locator also serves later reads and resumes. Only this
+            # transaction can prove that an assistant input created a new job.
+            first_assistant_start = (
+                event_type == "creation_execution_started" and execution_source is not None
+                and execution_source.get("action") == "start"
+                and execution_source.get("input_id") is None and execution_source.get("input_turn_id") is None
+                and conn.execute("SELECT 1 FROM job_runs WHERE workspace_id=? AND idempotency_key=?",
+                                 (run.workspace_id, run.idempotency_key)).fetchone() is None
+            )
             current=self.job_records.create_job_run(run,connection=conn)
             event_id=f"event_{current.id}_start"
+            original_start_event_id = None
             try:
                 event=self.execution_records.get_task_event(run.workspace_id,event_id,connection=conn)
             except KeyError:
@@ -42,6 +52,8 @@ class CreationExecutionJobTransactions:
                     start_payload = {**start_payload, 'source_binding_event_id': source_id}
                 event=self.execution_records.append_task_event(_TaskEvent(event_id,run.workspace_id,run.task_id,current.id,
                     event_type,start_payload,created_at=current.created_at),connection=conn)
+                if first_assistant_start:
+                    original_start_event_id = event.id
             if {key:value for key,value in event.payload.items() if key != 'source_binding_event_id'} != {
                     key:value for key,value in start_payload.items() if key != 'source_binding_event_id'}:
                 raise PermissionError("已有制作任务的原输入与身份不同")
@@ -52,7 +64,8 @@ class CreationExecutionJobTransactions:
                 self.bind_execution_budget_scope(run.workspace_id, current.id, budget_scope_actor,
                     scope_id=policy['scope_id'], expected_revision=policy['revision'], connection=conn)
             if execution_source is not None:
-                self.bind_creation_execution_source(current,execution_source,connection=conn)
+                self._bind_creation_execution_source(current, execution_source, connection=conn,
+                    original_start_event_id=original_start_event_id)
             if bind_submission is not None:
                 bind_submission(current, conn)
             return current
@@ -64,12 +77,18 @@ class CreationExecutionJobTransactions:
                 return self.bind_creation_execution_source(job,source,connection=conn,write_guard=write_guard)
         if write_guard is not None:
             write_guard(connection)
+        return self._bind_creation_execution_source(job, source, connection=connection)
+
+    def _bind_creation_execution_source(self, job, source, *, connection, original_start_event_id=None):
         event_id=f"event_assistant_execution_locator_{source['assistant_turn_id']}"+(f"_{source['input_id']}" if source.get('input_id') else "")
         try:
             event=self.execution_records.get_task_event(job.workspace_id,event_id,connection=connection)
         except KeyError:
+            payload = {"job_id": job.id, "input_digest": job.input_digest, "source": source}
+            if original_start_event_id is not None:
+                payload["original_start_event_id"] = original_start_event_id
             return self.execution_records.append_task_event(_TaskEvent(event_id,job.workspace_id,job.task_id,job.id,
-                "assistant_execution_located",{"job_id":job.id,"input_digest":job.input_digest,"source":source}),connection=connection)
+                "assistant_execution_located",payload),connection=connection)
         if event.job_id!=job.id or event.payload['source']!=source:
             raise ValueError("原助手输入已绑定不同制作作业")
         return event
