@@ -867,6 +867,47 @@ describe("actual goal progress", () => {
     expect(screen.getByRole("textbox")).toHaveValue("下一条草稿");
   });
 
+  it("summarizes consecutive stage completions within the original job and preserves interruptions and retries", () => {
+    const saved = goalTaskConversation("production_completed");
+    const root = saved.turns[0];
+    const goal = root.result!.goal_continuation as Record<string, unknown>;
+    const job = {id: "original-job", status: "succeeded", failure_reason: "resource_pressure"};
+    goal.production_result = {scope: "production", job_id: job.id, status: job.status, timeline_version_id: "v5", video_ready: true};
+    const stages = [
+      ...Array.from({length: 5}, () => ({stage: "render", status: "completed", reason: null})),
+      {stage: "render", status: "failed", reason: "file_unavailable"},
+      {stage: "render", status: "failed", reason: "file_unavailable"},
+      {stage: "render", status: "interrupted", reason: "resource_pressure"},
+      {stage: "render", status: "pending", reason: "waiting_for_device"},
+      {stage: "render", status: "running", reason: null},
+      {stage: "render", status: "completed", reason: null},
+      {stage: "render", status: "succeeded", reason: null},
+      {stage: "cover", status: "completed", reason: null},
+      {stage: "render", status: "completed", reason: null},
+    ].map((stage, index) => ({...stage, at: new Date(index * 1000).toISOString()}));
+    root.result!.response = {execution_status: {task_id: saved.scope_id, job, stages, video_ready: true}};
+    saved.turns.push({
+      ...root, id: "later-execution-read", sequence: 2, user_message: "", assistant_text: "",
+      events: [{type: "goal_continuation_started", source_kind: "business_event", original_turn_id: root.id,
+        source_turn_id: root.id, event_id: "read-result"}],
+      result: {kind: "task_turn", response: {execution_status: {task_id: saved.scope_id,
+        job: {id: "other-job", status: "succeeded"}, stages: [{stage: "narration", status: "completed"}]}}},
+    });
+    render(<AssistantConversationPanel state={state({conversation: saved})} input="" onInput={vi.fn()}
+      onSend={vi.fn()} busy={false} configured scopeLabel="当前任务"/>);
+
+    fireEvent.click(screen.getByLabelText("本次目标执行状态"));
+    const receipt = within(screen.getByLabelText("实际制作结果"));
+    const stageList = within(receipt.getByRole("list", {name: "实际制作阶段"}));
+    expect(stageList.getAllByRole("listitem").map(row => row.textContent)).toEqual([
+      "生成成片 · 已完成", "生成成片 · 未完成", "生成成片 · 未完成", "生成成片 · 已中断",
+      "生成成片 · 待执行", "生成成片 · 正在运行", "生成成片 · 已完成", "封面 · 已完成", "生成成片 · 已完成",
+    ]);
+    fireEvent.click(receipt.getByText("诊断详情"));
+    expect(receipt.getByText("resource_pressure")).toBeVisible();
+    expect(stages).toHaveLength(14);
+  });
+
   it.each(["waiting_adoption", "waiting_unknown"])("shows the actual %s decision and queries without sending or replacing the next draft", async status => {
     const saved = goalTaskConversation(status);
     const refresh = vi.fn().mockResolvedValue(saved), send = vi.fn(), input = vi.fn();
