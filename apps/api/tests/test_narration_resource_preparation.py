@@ -458,3 +458,32 @@ def test_empty_pronunciation_defaults_preserve_original_preparation_request_bind
     assert service.prepare(replace(shape, pronunciation_references=(), task_id=None),
         actor, request_id='original') == (plan_id, budget)
     assert (service.root / 'plans' / (plan_id + '.json')).read_bytes() == original
+
+
+def test_cancel_during_reference_settling_never_starts_model(tmp_path, monkeypatch):
+    repository, actor, access, service, _ = fixture(tmp_path, monkeypatch)
+    shape = NarrationPreparationShape('voice', 'v1', '一次样本。', 'zh', 2)
+    plan_id, _ = service.prepare(shape, actor, request_id='cancel-during-settle')
+    before = service.profile_path.read_bytes()
+    runtime = build_device_runtime(database_path=repository.database_path, device_lock_path=tmp_path / 'lock',
+        device_access=access, registrations={'device_preparation': service.registration()},
+        resources=Resources(), processes=Processes())
+    scheduler = runtime.scheduler
+    try:
+        request = scheduler.submit(service.intent(plan_id, actor), actor)
+
+        def cancel(_):
+            assert scheduler.cancel(request.id, actor)['state'] == 'yield_requested'
+
+        monkeypatch.setattr('app.narration_resource_preparation.sleep', cancel)
+        monkeypatch.setattr('app.granted_subprocess.run_granted_command', lambda *args, **kwargs:
+            GrantedCommandResult(0, b'', b'', ObservedCommandResources(1024**2, 2, True, True)))
+        monkeypatch.setattr(service.provider, 'generate_granted', lambda **kwargs: pytest.fail('cancelled before model'))
+        assert runtime.run_once()
+        status = service.status(database_path=repository.database_path, request_id=request.id, actor=actor)
+        assert status['state'] == 'cancelled' and status['wait_reason'] == 'user_cancelled'
+        assert scheduler.shutdown_released()
+        assert service.profile_path.read_bytes() == before
+        assert not list((service.root / 'receipts').glob('*.json'))
+    finally:
+        assert runtime.stop(2)

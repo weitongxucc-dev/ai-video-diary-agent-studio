@@ -574,6 +574,11 @@ def test_clip_preparation_samples_short_executable_after_the_grant_check(tmp_pat
     class Scheduler(RecordingScheduler):
         checks_after_registration = 0
 
+        def check_preparation(self, current, *, acknowledge):
+            assert current == grant and self.children
+            assert self.checks_after_registration >= 2
+            acknowledge()
+
         def assert_grant(self, current):
             assert current == grant
             if self.children:
