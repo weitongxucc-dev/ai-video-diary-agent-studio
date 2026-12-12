@@ -1904,3 +1904,63 @@ def test_scheduler_keeps_exact_host_refusal_and_checks_revocation_first(tmp_path
     assert scheduler._get(grant.request_id).state == "failed"
     with sqlite3.connect(scheduler.database_path) as conn:
         assert conn.execute("SELECT state FROM device_permit WHERE id=1").fetchone()[0] == "free"
+
+
+@pytest.mark.parametrize("boundary", ["complete", "failure", "defer", "restart"])
+def test_cancelled_preparation_cannot_publish_fail_or_restart(tmp_path, boundary):
+    scheduler = _scheduler(tmp_path)
+    request = scheduler.submit(_intent("plan", owner_type="device_preparation"), "member-a")
+    grant = scheduler.pick_and_grant()
+    assert scheduler.cancel(request.id, "member-a")["state"] == "yield_requested"
+
+    def unexpected_write(*args):
+        pytest.fail("cancel won before settlement")
+
+    if boundary == "restart":
+        scheduler.close()
+        scheduler = _scheduler(tmp_path)
+        assert scheduler.pick_and_grant() is None
+    elif boundary == "defer":
+        scheduler.defer_unit(grant, reason="input_stale", owner_write=unexpected_write,
+                             owner_database_path=scheduler.database_path)
+    elif boundary == "complete":
+        scheduler.complete_unit(grant, checkpoint_database_path=scheduler.database_path,
+                                checkpoint_write=unexpected_write)
+    else:
+        scheduler.fail_unit(grant, reason="preparation_failed", failure_write=unexpected_write)
+    original = scheduler._get(request.id)
+    assert (original.state, original.wait_reason) == ("cancelled", "user_cancelled")
+    assert scheduler.shutdown_released()
+
+
+@pytest.mark.parametrize("phase", ["before_ack", "running"])
+def test_preparation_cancel_stops_registered_subprocess(tmp_path, monkeypatch, phase):
+    from app.device_scheduler import PreparationCancelled
+    from app.granted_subprocess import run_granted_command
+    from app.host_resource_probes import HostProcessProbe
+
+    scheduler = _scheduler(tmp_path, processes=HostProcessProbe())
+    request = scheduler.submit(_intent("plan", owner_type="device_preparation"), "member-a")
+    grant = scheduler.pick_and_grant()
+    marker = tmp_path / "started"
+    check = scheduler.check_preparation
+
+    def at_ack(current, *, acknowledge=None):
+        if phase == "before_ack" and acknowledge is not None:
+            scheduler.cancel(request.id, "member-a")
+        check(current, acknowledge=acknowledge)
+
+    def at_output(name, chunk):
+        if phase == "running" and name == "stdout":
+            scheduler.cancel(request.id, "member-a")
+
+    monkeypatch.setattr(scheduler, "check_preparation", at_ack)
+    command = [sys.executable, "-c", "import pathlib,sys,time; pathlib.Path(sys.argv[1]).touch(); "
+               "print('ready', flush=True); time.sleep(10)", str(marker)]
+    with pytest.raises(PreparationCancelled):
+        run_granted_command(scheduler, grant, command, timeout_seconds=5, max_stdout_bytes=256,
+                            max_stderr_bytes=2048, on_output=at_output)
+    assert marker.exists() == (phase == "running")
+    scheduler.complete_unit(grant, checkpoint_database_path=scheduler.database_path,
+                            checkpoint_write=lambda *_: None, cancelled=True)
+    assert scheduler.shutdown_released()

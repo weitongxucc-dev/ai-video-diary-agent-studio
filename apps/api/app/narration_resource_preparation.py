@@ -350,6 +350,7 @@ class NarrationResourcePreparation(DeviceResourcePreparation):
                     sleep(1)
                     context.check_execution_limits()
                     _require_normal_memory(reserve_bytes)
+                scheduler.check_preparation(grant)
                 stability_seconds = time.monotonic() - stability_started
                 result = self.provider.generate_granted(text=plan['shape']['text'],
                     reference_audio_path=reference.path, reference_text=plan['inputs']['reference_text'],

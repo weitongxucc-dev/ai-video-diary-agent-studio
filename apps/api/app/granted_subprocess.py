@@ -521,8 +521,8 @@ def run_granted_command(
         timeout_seconds = min(timeout_seconds,pcm[1]['timeout_seconds'])
     # One frozen dependency view per command. The pipe/cancel watchdog checks
     # local versions and task expiry/revocation, never rebuilds the whole film.
-    clip_preparation = (isinstance(grant, Grant) and grant.owner_type == "device_preparation"
-                        and grant.unit_key == CLIP_PREVIEW_PREPARATION_UNIT)
+    preparation = isinstance(grant, Grant) and grant.owner_type == "device_preparation"
+    clip_preparation = preparation and grant.unit_key == CLIP_PREVIEW_PREPARATION_UNIT
     running_check = (scheduler.capture_running_check(grant)
         if isinstance(scheduler, DeviceScheduler) and isinstance(grant, Grant)
         and (grant.owner_type == "creation_job" or clip_preparation)
@@ -606,7 +606,10 @@ def run_granted_command(
             next_permission_sample = time.monotonic() + _PERMISSION_SAMPLE_SECONDS
         if cancel_event is not None and cancel_event.is_set():
             raise GrantedCommandCancelled("Command cancelled before exec ACK")
-        os.write(write_fd, b"G")
+        if preparation:
+            scheduler.check_preparation(grant, acknowledge=lambda: os.write(write_fd, b"G"))
+        else:
+            os.write(write_fd, b"G")
         exec_ack = True
         os.close(write_fd)
         write_fd = -1
@@ -651,9 +654,12 @@ def run_granted_command(
 
         def check_running_unit():
             nonlocal next_permission_sample
-            if (isinstance(grant, Grant) and (grant.owner_type == "creation_job" or model_unit or quality_unit or clip_preparation)
+            if (isinstance(grant, Grant) and (grant.owner_type == "creation_job" or model_unit or quality_unit or preparation)
                     and time.monotonic() >= next_permission_sample):
-                running_check()
+                if preparation and not clip_preparation:
+                    scheduler.check_preparation(grant)
+                else:
+                    running_check()
                 next_permission_sample = time.monotonic() + _PERMISSION_SAMPLE_SECONDS
             if pcm is not None:
                 pcm[0]()
