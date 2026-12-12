@@ -265,8 +265,9 @@ class CommandController extends ChangeNotifier {
       return await store.api.sendCommand(session, request, context);
     } on AppFailure catch (failure) {
       // Only a definite rejection releases the original request for editing.
-      const rejected = {400, 401, 403, 404, 409, 422};
-      if (rejected.contains(failure.statusCode)) {
+      const rejected = {400, 401, 403, 404, 422};
+      if (rejected.contains(failure.statusCode) ||
+          failure.code == AppFailure.commandConflict) {
         await _repository.save(scope, original);
         if (generation == _generation) draft = original;
       }
@@ -319,7 +320,7 @@ class CommandController extends ChangeNotifier {
       if (generation != _generation) return;
       error = switch (failure.statusCode) {
         404 when query => '主机暂未找到原请求，结果仍未确认。',
-        409 when !pending => '电脑上有草稿、引用或版本冲突。请先在电脑处理，再确认发送。',
+        409 when pending => '发送结果未确认，正在按原请求查询。',
         422 when !query => '主机未接受指令，请检查内容和目标后再发送。',
         _ => failure.message,
       };
