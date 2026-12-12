@@ -468,6 +468,21 @@ class MaterialAssetStore:
         connection: sqlite3.Connection | None = None,
     ) -> list[MaterialAsset]:
         """列出素材。与分页同一判据：可信身份下私有素材只对上传者本人可见。"""
+        clauses, parameters = self._visible_asset_filter(workspace_id, include_private=include_private,
+            viewer_user_id=viewer_user_id, local_diagnostic=local_diagnostic)
+        with (self._connect() if connection is None else nullcontext(connection)) as conn:
+            rows = conn.execute(
+                f"""
+                SELECT payload, visibility FROM material_assets
+                WHERE {' AND '.join(clauses)} ORDER BY updated_at DESC
+                """,
+                parameters,
+            ).fetchall()
+        return [self._asset_from_row(row) for row in rows]
+
+    @staticmethod
+    def _visible_asset_filter(workspace_id: str, *, include_private: bool, viewer_user_id: str | None,
+                              local_diagnostic: bool) -> tuple[list[str], list[object]]:
         clauses = ["workspace_id = ?"]
         parameters: list[object] = [workspace_id]
         if not local_diagnostic and not (viewer_user_id is None and include_private):
@@ -479,15 +494,27 @@ class MaterialAssetStore:
             parameters.append(viewer_user_id)
         elif not include_private:
             clauses.append("visibility = 'shared'")
-        with (self._connect() if connection is None else nullcontext(connection)) as conn:
-            rows = conn.execute(
-                f"""
-                SELECT payload, visibility FROM material_assets
-                WHERE {' AND '.join(clauses)} ORDER BY updated_at DESC
-                """,
-                parameters,
-            ).fetchall()
-        return [self._asset_from_row(row) for row in rows]
+        return clauses, parameters
+
+    def analysis_status_summary(self, workspace_id: str, *, viewer_user_id: str | None,
+                                local_diagnostic: bool = False) -> tuple[int, dict[str, int]]:
+        counts = dict.fromkeys(("pending", "ready", "blocked", "failed"), 0)
+        if viewer_user_id is None and not local_diagnostic:
+            return 0, counts
+        clauses, parameters = self._visible_asset_filter(workspace_id, include_private=local_diagnostic,
+            viewer_user_id=viewer_user_id, local_diagnostic=local_diagnostic)
+        with self._connect() as conn:
+            rows = conn.execute(f"""
+                SELECT CASE WHEN json_type(payload, '$.analysis_status') IS NULL THEN 'pending'
+                            ELSE json_extract(payload, '$.analysis_status') END AS status,
+                       COUNT(*) AS total
+                FROM material_assets
+                WHERE {' AND '.join(clauses)}
+                GROUP BY status
+                """, parameters).fetchall()
+        for row in rows:
+            counts[row["status"]] = row["total"]
+        return sum(counts.values()), counts
 
     def list_assets_page(
         self,
@@ -510,19 +537,8 @@ class MaterialAssetStore:
         """
         if not local_diagnostic and viewer_user_id is None and not include_private:
             return [], 0
-        clauses = ["workspace_id = ?"]
-        parameters: list[object] = [workspace_id]
-        owner_scoped = not local_diagnostic and not (viewer_user_id is None and include_private)
-        if owner_scoped:
-            # 私有只有 owner 是本人时才可见；其余（含没有 owner 的私有行）不返回。
-            clauses.append(
-                "(visibility = 'shared' OR (visibility = 'private' "
-                "AND json_extract(payload, '$.owner_user_id') IS NOT NULL "
-                "AND json_extract(payload, '$.owner_user_id') = ?))"
-            )
-            parameters.append(viewer_user_id)
-        elif not include_private:
-            clauses.append("visibility = 'shared'")
+        clauses, parameters = self._visible_asset_filter(workspace_id, include_private=include_private,
+            viewer_user_id=viewer_user_id, local_diagnostic=local_diagnostic)
         if query:
             clauses.append("""(
                 LOWER(json_extract(payload, '$.file_name')) LIKE ?

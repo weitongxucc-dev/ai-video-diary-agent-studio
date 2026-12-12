@@ -46,6 +46,20 @@ class MaterialLibrarySearchPage(MaterialLibraryResponse):
     assets: list[MaterialLibrarySearchAsset]
 
 
+class MaterialAnalysisCounts(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pending: int
+    ready: int
+    blocked: int
+    failed: int
+
+
+class MaterialAnalysisSummary(BaseModel):
+    total_count: int
+    analysis_counts: MaterialAnalysisCounts
+
+
 class MaterialLibraryRecords(Protocol):
     def list_assets_page(self, workspace_id, *, limit, offset, query=None, tag=None,
                          review_status=None, media_type=None, include_private=True,
@@ -101,6 +115,13 @@ class MaterialLibraryHTTPAdapter:
                 source_available=bool(path and path.is_file()) if hits else None,
             ))
         return MaterialLibrarySearchPage(assets=results, total_count=total, limit=limit, offset=offset, has_more=offset + len(assets) < total)
+
+    def get_material_analysis_summary(self, request: Request) -> MaterialAnalysisSummary:
+        workspace_id = self._workspace_for(request)
+        viewer_user_id, local_diagnostic = self._reader_for(request, workspace_id)
+        total, counts = self._records_for().material_assets.analysis_status_summary(
+            workspace_id, viewer_user_id=viewer_user_id, local_diagnostic=local_diagnostic)
+        return MaterialAnalysisSummary(total_count=total, analysis_counts=MaterialAnalysisCounts.model_validate(counts))
 
     def update_material_asset_tags(self, asset_id: str, request: Request, payload: MaterialAssetTagsRequest) -> MaterialAssetResponse:
         workspace_id = self._workspace_for(request)
@@ -387,6 +408,10 @@ def build_material_library_router(adapter_for, route_names: tuple[str, ...] | No
     @router.get('/api/production/materials', response_model=MaterialLibrarySearchPage)
     def list_production_materials(request: Request, limit: int=24, offset: int=0, q: str | None=None, tag: str | None=None, review_status: str | None=None, media_type: str | None=None) -> MaterialLibrarySearchPage:
         return adapter_for().list_production_materials(request, limit, offset, q, tag, review_status, media_type)
+
+    @router.get('/api/production/materials/analysis-summary', response_model=MaterialAnalysisSummary)
+    def get_material_analysis_summary(request: Request) -> MaterialAnalysisSummary:
+        return adapter_for().get_material_analysis_summary(request)
 
     @router.put('/api/production/materials/{asset_id}/tags', response_model=MaterialAssetResponse)
     def update_material_asset_tags(asset_id: str, request: Request, payload: MaterialAssetTagsRequest) -> MaterialAssetResponse:

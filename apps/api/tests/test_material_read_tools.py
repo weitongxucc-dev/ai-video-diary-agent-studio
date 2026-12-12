@@ -17,6 +17,7 @@ from app.assistant.catalogue import ASSISTANT_BUSINESS_TOOLS
 from tool_result_test_fixtures import TOOL_OUTCOME_JS
 
 EXTENSION = Path(__file__).parents[1] / "agent_tools" / "diary_tools.ts"
+SUMMARY_PATH = "/api/production/materials/analysis-summary"
 RUNNER = TOOL_OUTCOME_JS + r"""
 let input=''; for await(const chunk of process.stdin) input+=chunk;
 const data=JSON.parse(input), tools=new Map(), calls=[];
@@ -120,16 +121,16 @@ def test_candidate_bundle_can_request_a_visible_knowledge_version(tmp_path):
     assert len(out["calls"]) == 1
     assert out["calls"][0]["path"] == "/api/production/materials/asset-one/candidate-bundle?knowledge_item_id=knowledge-one"
 
-def test_unselected_library_reads_all_real_pages_but_sends_only_aggregate_counts(tmp_path, asset):
-    assets = [{**asset, "id": f"asset-{index}", "analysis_status": ["pending", "ready", "blocked", "failed"][index % 4]} for index in range(151)]
+def test_unselected_library_uses_one_authorized_aggregate_read(tmp_path, asset):
+    counts = {"pending": 38, "ready": 38, "blocked": 38, "failed": 37}
     out = call(tmp_path, "read_material_library_status", {
-        "/api/production/materials?limit=100&offset=0": page(assets[:100], total=151, more=True),
-        "/api/production/materials?limit=100&offset=100": page(assets[100:], total=151, offset=100),
+        SUMMARY_PATH: {"total_count": 151, "analysis_counts": counts, "assets": [asset]},
     })
     assert out["ok"]
-    assert out["result"]["details"]["analysis_counts"] == {"pending": 38, "ready": 38, "blocked": 38, "failed": 37}
+    assert out["result"]["details"]["analysis_counts"] == counts
     assert out["result"]["details"]["total_count"] == 151
-    assert len(out["calls"]) == 2
+    assert out["result"]["details"]["complete"] is True
+    assert [entry["path"] for entry in out["calls"]] == [SUMMARY_PATH]
     output = json.dumps(out["result"], ensure_ascii=False)
     for private in ("前段声音陈述", "桌面上的电脑", "private-member", "/private", "synthetic-one.mp4"):
         assert private not in output
@@ -137,13 +138,15 @@ def test_unselected_library_reads_all_real_pages_but_sends_only_aggregate_counts
     assert "update_selected_material_tags" in out["names"]
 
 def test_empty_library_is_a_successful_fact_not_a_failure(tmp_path):
-    out = call(tmp_path, "read_material_library_status", {"/api/production/materials?limit=100&offset=0": page([])})
+    out = call(tmp_path, "read_material_library_status", {SUMMARY_PATH: {
+        "total_count": 0, "analysis_counts": {"pending": 0, "ready": 0, "blocked": 0, "failed": 0},
+    }})
     assert out["ok"] and out["result"]["details"]["empty"] is True
     assert out["result"]["details"]["complete"] is True
 
 @pytest.mark.parametrize("status", [403, 404, 500])
 @pytest.mark.parametrize("tool,path,params", [
-    ("read_material_library_status", "/api/production/materials?limit=100&offset=0", {}),
+    ("read_material_library_status", SUMMARY_PATH, {}),
     ("search_material_library", "/api/production/materials?q=%E7%94%B5%E8%84%91&limit=8&offset=0", {"query": "电脑"}),
     ("read_selected_material", "/api/production/materials/asset-one", {}),
 ])
@@ -156,11 +159,13 @@ def test_http_failure_never_becomes_empty_success_or_exposes_a_local_path(tmp_pa
     assert set(out["result"]["details"]) == {"failure", "invocation_input_id"}
     assert json.loads(out["result"]["content"][0]["text"]) == {"failure": out["result"]["details"]["failure"]}
 
-@pytest.mark.parametrize("second", [page([], total=101, offset=100, more=True), page([], total=102, offset=100), page([], total=101, offset=99)])
-def test_incomplete_or_changed_pagination_is_not_reported_as_complete(tmp_path, asset, second):
-    out = call(tmp_path, "read_material_library_status", {
-        "/api/production/materials?limit=100&offset=0": page([asset] * 100, total=101, more=True),
-        "/api/production/materials?limit=100&offset=100": second})
+@pytest.mark.parametrize("counts", [
+    {"pending": 0, "ready": 1, "blocked": 0, "failed": 0},
+    {"ready": 2},
+    {"pending": -1, "ready": 3, "blocked": 0, "failed": 0},
+])
+def test_invalid_aggregate_is_not_reported_as_complete(tmp_path, counts):
+    out = call(tmp_path, "read_material_library_status", {SUMMARY_PATH: {"total_count": 2, "analysis_counts": counts}})
     assert not out["ok"] and "数量尚未确认" in out["error"]
 
 @pytest.mark.parametrize("assets,total,offset", [([], 0, 0), ([], 12, 12)])
@@ -269,16 +274,15 @@ def test_unselected_cannot_guess_identity_or_read_write_an_object(tmp_path, tool
     out = call(tmp_path, tool, {}, params={"assetId": "forged", "path": "/private/forged", "action": "replace", "tags": ["forged"]})
     assert not out["ok"] and "请先选择" in out["error"] and out["calls"] == []
 
-def test_read_uses_trusted_headers_on_every_page_and_ignores_model_identity(tmp_path, asset):
+def test_read_uses_trusted_headers_and_ignores_model_identity(tmp_path):
     out = call(tmp_path, "read_material_library_status", {
-        "/api/production/materials?limit=100&offset=0": page([asset] * 100, total=101, more=True),
-        "/api/production/materials?limit=100&offset=100": page([asset], total=101, offset=100)},
+        SUMMARY_PATH: {"total_count": 101, "analysis_counts": {"pending": 0, "ready": 101, "blocked": 0, "failed": 0}}},
         params={"Authorization": "forged", "member": "forged", "workspace_id": "forged"})
     assert out["ok"]
-    for request in out["calls"]:
-        assert request["method"] == "GET"
-        assert request["headers"] == {"content-type": "application/json", "authorization": "Bearer synthetic-trusted",
-                                      "cookie": "workspace=synthetic-trusted", "x-local-member-token": "synthetic-member"}
+    assert out["calls"] == [{"method": "GET", "path": SUMMARY_PATH, "headers": {
+        "content-type": "application/json", "authorization": "Bearer synthetic-trusted",
+        "cookie": "workspace=synthetic-trusted", "x-local-member-token": "synthetic-member",
+    }}]
     assert "forged" not in json.dumps(out["result"])
 
 def test_unselected_material_turn_binds_browse_session_and_workspace_capabilities(monkeypatch, tmp_path):

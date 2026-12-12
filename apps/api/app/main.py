@@ -4910,7 +4910,7 @@ app.include_router(build_material_insights_router(
 ))
 
 
-app.include_router(build_material_library_router(_material_library_http_adapter, ('list_production_materials',)))
+app.include_router(build_material_library_router(_material_library_http_adapter, ('list_production_materials', 'get_material_analysis_summary')))
 
 
 app.include_router(build_reference_video_router(

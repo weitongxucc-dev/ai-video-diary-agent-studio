@@ -61,6 +61,7 @@ test('reports aligned original observations with identities and an explicitly di
   assert.deepEqual(report.measurement, {
     kind: 'whole_frame_rgb_channel_means', relationship: 'later_version_minus_earlier_version', delta_rgb: [21, -2, 0],
   });
+  assert.match(report.report, /本轮助手只收到文字测量回执，没有收到采样画面。/u);
   assert.deepEqual(report.limits.not_checked, ['ocr', 'visual_semantics', 'speech_and_listening']);
 });
 
