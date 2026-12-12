@@ -595,6 +595,31 @@ def test_clip_preparation_samples_short_executable_after_the_grant_check(tmp_pat
     assert scheduler.processes.children_released(tuple(scheduler.children)) is True
 
 
+def test_preparation_expires_while_waiting_for_exec_ack(tmp_path, grant_entry, monkeypatch):
+    marker = tmp_path / "must-not-exist"
+    grant = Grant("request", "workspace", "device_preparation", "plan", "narration",
+                  "a" * 64, 1, 1, "token", tmp_path / "isolated.sqlite")
+    deadline = time.monotonic() + 10
+
+    class Scheduler(RecordingScheduler):
+        def assert_grant(self, current):
+            assert current == grant
+
+        def check_preparation(self, current, *, acknowledge):
+            assert self.children and current == grant
+            with monkeypatch.context() as clock:
+                clock.setattr("app.granted_subprocess.time", SimpleNamespace(monotonic=lambda: deadline))
+                acknowledge()
+                pytest.fail("expired command was acknowledged")
+
+    scheduler = Scheduler()
+    with pytest.raises(GrantedCommandTimeout):
+        run_granted_command(scheduler, grant, [sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"],
+            timeout_seconds=10, deadline_monotonic=deadline, max_stdout_bytes=128, max_stderr_bytes=128)
+    assert not marker.exists()
+    assert scheduler.children and scheduler.processes.children_released(tuple(scheduler.children)) is True
+
+
 def test_registration_ack_precedes_real_exec(tmp_path, grant_entry):
     marker = tmp_path / "must-not-exist"
     scheduler = RecordingScheduler(reject_registration=True)

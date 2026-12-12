@@ -118,7 +118,6 @@ def test_first_narration_plan_refuses_unready_memory(tmp_path, monkeypatch, pres
 
 @pytest.mark.parametrize('stop', ['warning', 'output_cap', 'timeout'])
 def test_model_preparation_stops_without_publishing(tmp_path, monkeypatch, stop):
-    from app.granted_subprocess import GrantedCommandTimeout
     settling_pressure = 'warning' if stop == 'warning' else 'normal'
     repository, actor, access, service, _ = fixture(tmp_path, monkeypatch)
     shape = NarrationPreparationShape('voice', 'v1', '一次样本。', 'zh', 2)
@@ -143,7 +142,18 @@ def test_model_preparation_stops_without_publishing(tmp_path, monkeypatch, stop)
         def stop_generation(**kwargs):
             invoked.append(kwargs['max_output_seconds'])
             if stop == 'timeout':
-                raise GrantedCommandTimeout('private runtime path')
+                context = kwargs['grant_context']
+                checked = context.scheduler.assert_grant
+
+                def exhaust_time(grant):
+                    checked(grant)
+                    monkeypatch.setattr('app.creation_execution.time', SimpleNamespace(
+                        monotonic=lambda: context.deadline_monotonic))
+
+                monkeypatch.setattr(context.scheduler, 'assert_grant', exhaust_time)
+                monkeypatch.setattr('app.granted_subprocess.run_granted_command',
+                    lambda *args, **kwargs: pytest.fail('expired preparation launched a command'))
+                context.run(['private runtime path'])
             raise VoiceCloneError(MediaRuntimeFailure(NARRATION_OUTPUT_LIMIT, '', '', False))
 
         monkeypatch.setattr(service.provider, 'generate_granted', stop_generation)
