@@ -578,7 +578,7 @@ it.each(["task_turn", "failure"] as const)("reads the original job's mixed media
   ]);
 });
 
-it("limits failed-turn job recovery to diagnostics and to the matching persisted input and job", () => {
+it("opens the interrupted original reply only with its persisted execution proof", () => {
   const saved = conversation("task");
   const turn = saved.turns[0];
   turn.status = "failed";
@@ -586,17 +586,52 @@ it("limits failed-turn job recovery to diagnostics and to the matching persisted
   const execution = { task_id: saved.scope_id, job };
   const proof = { kind: "execution_status", id: job.id };
   turn.result = { kind: "failure", response: { turn_id: turn.id, execution_status: execution }, goal_business_actions: [proof] };
+  const open = vi.fn();
+  const panel = () => <AssistantConversationPanel state={state({ conversation: saved })} input="" onInput={vi.fn()}
+    onSend={vi.fn()} onOpenResultStage={open} busy={false} configured scopeLabel="当前作品"/>;
+  const view = render(panel());
+  const action = screen.getByRole("button", { name: "查看本次作业" });
+  fireEvent.click(action);
+  expect(open).toHaveBeenCalledExactlyOnceWith("original-job", turn, action);
+  const original = () => originalProductionJob(saved, turn.id);
   const diagnose = () => originalProductionJobForDiagnostics(saved, turn.id);
-  expect(diagnose()).toMatchObject({ jobId: job.id, turnId: turn.id, workspaceId: saved.workspace_id, conversationId: saved.id });
-  expect(originalProductionJob(saved, turn.id)).toBeNull();
-  expect(originalProductionJobForDiagnostics(saved, "other-turn")).toBeNull();
-  expect(originalProductionJobForDiagnostics({ ...saved, scope_id: "other-task" }, turn.id)).toBeNull();
-  expect(originalProductionJobForDiagnostics({ ...saved, scope_kind: "home" }, turn.id)).toBeNull();
+  const hidden = () => {
+    view.rerender(panel());
+    expect(screen.queryByRole("button", { name: "查看本次作业" })).not.toBeInTheDocument();
+  };
+  expect(original()).toMatchObject({ jobId: job.id, turnId: turn.id, workspaceId: saved.workspace_id, conversationId: saved.id });
+  expect(originalProductionJob(saved, "other-turn")).toBeNull();
+  expect(originalProductionJob({ ...saved, scope_id: "other-task" }, turn.id)).toBeNull();
+  expect(originalProductionJob({ ...saved, scope_kind: "home" }, turn.id)).toBeNull();
   turn.result.submission_effect = "unknown";
-  expect(diagnose()).toBeNull();
+  hidden();
   delete turn.result.submission_effect;
-  turn.result.goal_business_actions = [{ ...proof, id: "newer-job" }];
-  expect(diagnose()).toBeNull();
+  turn.result.continuation = { status: "unknown" };
+  hidden();
+  delete turn.result.continuation;
+  turn.result.response = { turn_id: "other-turn", execution_status: execution };
+  hidden();
+  turn.result.response = { turn_id: turn.id, execution_status: execution };
+  turn.result.goal_business_actions = [];
+  hidden();
+  turn.result.goal_business_actions = [{ ...proof, input_id: "input-other" }];
+  hidden();
+  turn.result.goal_business_actions = [proof];
+  const goal = { original_turn_id: turn.id, current_turn_id: turn.id, task_id: saved.scope_id,
+    conversation_id: saved.id, workspace_id: saved.workspace_id, status: "waiting_result" };
+  turn.result.goal_continuation = { ...goal, conversation_id: "another-conversation" };
+  hidden();
+  turn.result.goal_continuation = { ...goal, workspace_id: "another-workspace" };
+  hidden();
+  turn.result.goal_continuation = { ...goal, status: "waiting_unknown" };
+  hidden();
+  turn.result.goal_continuation = { ...goal, status: "production_completed", production_result: {
+    scope: "production", job_id: "replacement", status: "succeeded", timeline_version_id: "replacement-version", video_ready: true,
+  } };
+  hidden();
+  turn.result.goal_continuation = goal;
+  view.rerender(panel());
+  expect(screen.getByRole("button", { name: "查看本次作业" })).toBeVisible();
 
   turn.events.push({
     type: "assistant_input", input_id: "input-current", target_turn_id: turn.id,
@@ -605,8 +640,11 @@ it("limits failed-turn job recovery to diagnostics and to the matching persisted
   });
   turn.result.goal_business_actions = [{ ...proof, input_id: "input-old" }];
   expect(diagnose()).toBeNull();
+  turn.result.goal_business_actions = [proof];
+  hidden();
   turn.result.goal_business_actions = [{ ...proof, input_id: "input-current" }];
   expect(diagnose()?.jobId).toBe(job.id);
+  hidden();
 });
 
 function projectedTaskConversation(status: "queued" | "unknown" | "proposed" | "confirmed" | "rejected"): AssistantConversation {

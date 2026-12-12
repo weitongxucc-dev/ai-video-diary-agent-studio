@@ -139,7 +139,7 @@ export type OriginalProductionJob = {
 };
 
 function executionJobForTurn(conversation: AssistantConversation, turn: AssistantConversationTurn,
-  execution: unknown, inputId?: string): OriginalProductionJob | null {
+  execution: unknown, inputId?: string | null): OriginalProductionJob | null {
   if (!execution || typeof execution !== "object" || !("task_id" in execution)
     || execution.task_id !== conversation.scope_id || !("job" in execution)) return null;
   const job = execution.job;
@@ -148,7 +148,7 @@ function executionJobForTurn(conversation: AssistantConversation, turn: Assistan
   // A status read may mention a different job. Only a host proof binds the job to this turn.
   const proofs = turn.result?.goal_business_actions;
   if (!Array.isArray(proofs) || !proofs.some(proof => proof?.kind === "execution_status"
-    && proof.id === job.id && (inputId === undefined || proof.input_id === inputId))) return null;
+    && proof.id === job.id && (inputId === undefined || (proof.input_id ?? null) === inputId))) return null;
   return { conversationId: conversation.id, taskId: conversation.scope_id, workspaceId: conversation.workspace_id,
     turnId: turn.id, jobId: job.id, versionId: null, outputNotChecked: false };
 }
@@ -157,11 +157,18 @@ export function originalProductionJob(conversation: AssistantConversation, turnI
   const { id: conversationId, scope_id: taskId, workspace_id: workspaceId } = conversation;
   const turn = conversation.turns.find(item => item.id === turnId);
   if (conversation.scope_kind !== "task" || !turn || turn.status === "running") return null;
+  const goal = assistantTurnGoalRefreshState(turn);
+  const sameGoal = goal && goal.task_id === taskId && goal.workspace_id === workspaceId && goal.conversation_id === conversationId;
+  if (turn.result?.kind === "failure") {
+    if ((turn.result.goal_continuation != null && !sameGoal) || goal?.status === "waiting_unknown") return null;
+    const original = interruptedProductionJob(conversation, turn, true);
+    // A replacement job in the current goal does not belong to this receipt.
+    return goal?.production_result && goal.production_result.job_id !== original?.jobId ? null : original;
+  }
   const result = assistantTaskTurnResult(turn);
   if (!result || result.reference_edit_outcome === "no_candidate" || assistantTurnHasUnknownRequest(turn, taskId)) return null;
 
-  const goal = assistantTurnGoalRefreshState(turn);
-  if (goal && goal.task_id === taskId && goal.workspace_id === workspaceId && goal.conversation_id === conversationId) {
+  if (sameGoal) {
     const production = goal.production_result;
     if (production) {
       return { conversationId, taskId, workspaceId, turnId: turn.id, jobId: production.job_id,
@@ -185,9 +192,10 @@ export function assistantTaskJobReadKey(conversation: AssistantConversation | nu
     const event = [...turn.events].reverse().find(item => item.type === "business_result" && item.task_id === task.id
       && Boolean(item.job_id) && (item.phase === "execution" || item.phase === "preview"));
     if (event?.type === "business_result") return JSON.stringify([conversation.id, turn.id, event.job_id, event.event_id]);
-    const media = assistantTaskTurnResult(turn)?.response?.media_job;
+    const result = assistantTaskTurnResult(turn);
+    const media = result?.response?.media_job;
     if (media?.job_id) return JSON.stringify([conversation.id, turn.id, media.job_id, media.status]);
-    const job = originalProductionJob(conversation, turn.id);
+    const job = result && originalProductionJob(conversation, turn.id);
     if (job) return JSON.stringify([conversation.id, turn.id, job.jobId]);
   }
   return null;
@@ -197,8 +205,13 @@ export function originalProductionJobForDiagnostics(conversation: AssistantConve
   const original = originalProductionJob(conversation, turnId);
   if (original || conversation.scope_kind !== "task") return original;
   const turn = conversation.turns.find(item => item.id === turnId);
-  const failure = turn?.result;
-  if (turn?.status !== "failed" || failure?.kind !== "failure" || failure.submission_effect === "unknown") return null;
+  return turn ? interruptedProductionJob(conversation, turn, false) : null;
+}
+
+function interruptedProductionJob(conversation: AssistantConversation, turn: AssistantConversationTurn,
+  isOriginalMessage: boolean): OriginalProductionJob | null {
+  const failure = turn.result;
+  if (turn.status !== "failed" || failure?.kind !== "failure" || failure.submission_effect === "unknown") return null;
   const continuation = failure.continuation;
   if (continuation && typeof continuation === "object" && "status" in continuation
     && continuation.status === "unknown") return null;
@@ -208,7 +221,10 @@ export function originalProductionJobForDiagnostics(conversation: AssistantConve
   // Finalization preserves the execution response for the same input even if a later model step fails.
   const input = [...turn.events].reverse().find(event => event.type === "assistant_input"
     && ["consumed", "completed", "interrupted"].includes(event.status));
-  return executionJobForTurn(conversation, turn, response.execution_status, input?.type === "assistant_input" ? input.input_id : undefined);
+  // Once an addition takes over, its receipt no longer belongs to the original message.
+  if (isOriginalMessage && (!turn.user_message.trim() || input)) return null;
+  const inputId = isOriginalMessage ? null : input?.type === "assistant_input" ? input.input_id : undefined;
+  return executionJobForTurn(conversation, turn, response.execution_status, inputId);
 }
 
 export function savedAssistantResultLocation(turn: AssistantConversationTurn, taskId: string): ResultLocation | null {
