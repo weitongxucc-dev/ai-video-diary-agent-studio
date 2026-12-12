@@ -578,7 +578,7 @@ it("shows each adopted clip with its own evidence and original audio setting", a
 
 });
 
-it("opens and renders an original-media task without inventing script, narration or analyzed segment", async () => {
+function originalMediaWorkspace() {
   const task: CreationTask = { ...baseTask, stage: "montage", stage_status: "waiting_for_user", status: "waiting_for_user",
     selected_topic_id: null, confirmed_script_id: null, narration_cache_key: null,
     montage_plan_id: "source-montage", current_timeline_version_id: "source-version", timeline_sequence: 1 };
@@ -599,6 +599,24 @@ it("opens and renders an original-media task without inventing script, narration
   initial.plan.source_media = { asset_id: "source", asset_updated_at: task.updated_at, source_ref: "workspace://source.mp4",
     source_start_seconds: 0, source_end_seconds: 9.25, aspect_ratio: "16:9", preserve_audio: true,
     file_signature: { size_bytes: "100", mtime_ns: "1", ctime_ns: "1", inode: "1" } };
+  return initial;
+}
+
+it("opens the first subtitle editor for a silent source without a narration or audio track", () => {
+  const initial = originalMediaWorkspace();
+  initial.plan.source_media!.preserve_audio = false;
+  initial.montage!.audio_timeline = { format_version: 1, tracks: [] };
+  initial.montage!.clips[0].role = "b_roll";
+  mocks.getWorkspace.mockResolvedValue(initial);
+  renderTaskSubject(<CreationTaskWorkspace initialWorkspace={initial} initialTopics={null} initialTasks={[initial.task]} />);
+  fireEvent.click(getWorkspaceViewControl("字幕与封面：可添加首条字幕"));
+  expect(screen.getByRole("textbox", { name: "字幕文字" })).toBeVisible();
+  expect(mocks.startExecution).not.toHaveBeenCalled();
+});
+
+it("opens and renders an original-media task without inventing script, narration or analyzed segment", async () => {
+  const initial = originalMediaWorkspace();
+  const task = initial.task;
   const preview: CreationExecutionPreview = { ...queuePreview(), script_id: null, script_updated_at: null,
     script_title: "", script_sections_total_count: 0, requirements: { ...queuePreview().requirements,
       selected_voice: null, presenter_share_target: 0, duration_target_seconds: 9.25 } };

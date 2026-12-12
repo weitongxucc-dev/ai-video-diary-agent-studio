@@ -153,9 +153,14 @@ export function productStageState(stageId: typeof productStages[number]["id"], w
     return { state: "upcoming", detail: subtitleCoverComplete ? "未开始" : "待上一步" };
 }
 export function canAddFirstSubtitle({ task, plan, montage, subtitle_tracks }: WorkspaceState): boolean {
-    return Boolean(task.current_timeline_version_id && plan.source_media?.preserve_audio
-        && montage && montage.status !== "rendering" && !montage.cues.length && !subtitle_tracks.length
-        && montage.audio_timeline?.tracks.some(track => track.role === "original" && track.clips.length > 0));
+    if (!task.current_timeline_version_id || !montage || montage.status === "rendering"
+        || montage.cues.length || subtitle_tracks.length)
+        return false;
+    const preserveAudio = plan.source_media?.preserve_audio;
+    if (preserveAudio === false)
+        return true;
+    return preserveAudio === true && Boolean(montage.audio_timeline?.tracks.some(
+        track => track.role === "original" && track.clips.length > 0));
 }
 
 export function canOpenStage(view: WorkspaceView | null, state: WorkspaceState): view is WorkspaceView {
