@@ -103,8 +103,34 @@ function completedGoalOutput(value: NonNullable<ReturnType<typeof assistantConve
     ? value.goal.completed_output_checkpoint : undefined;
 }
 
-function GoalProgress({ value, reading, refreshPaused, onRead, readingResult }: {
-  value: NonNullable<ReturnType<typeof assistantConversationGoal>>; reading: ReadingState;
+function goalOutputSampleTimes(value: NonNullable<ReturnType<typeof assistantConversationGoal>>,
+  checkpoint: NonNullable<ReturnType<typeof completedGoalOutput>>) {
+  if (checkpoint.measurement_scope !== "actual_output_bounded_frames") return [];
+  for (const turn of value.turns) {
+    const job = assistantTaskTurnResult(turn)?.response?.media_job;
+    if (job?.job_id !== checkpoint.observation_job_id || job.status !== "succeeded"
+      || job.operation !== "output_observation" || job.result_kind !== "observation"
+      || job.base_version_id !== checkpoint.timeline_version_id) continue;
+    const result = job.result;
+    if (!result || typeof result !== "object" || !("observation_id" in result)
+      || result.observation_id !== checkpoint.observation_job_id || result.task_id !== value.goal.task_id
+      || result.timeline_version_id !== checkpoint.timeline_version_id || result.target?.kind !== "final"
+      || result.output_role !== "composed_output" || result.measurement_scope !== checkpoint.measurement_scope
+      || result.output?.producer_job_id !== checkpoint.job_id || result.output?.sha256 !== checkpoint.sha256
+      || !Array.isArray(result.samples)) continue;
+    const times = new Set<number>();
+    for (const sample of result.samples) {
+      // The decoded frame can land later than the requested seek position.
+      const time = sample?.frame_timestamp_seconds;
+      if (typeof time === "number" && Number.isFinite(time) && time >= 0) times.add(time);
+    }
+    if (times.size) return [...times].sort((a, b) => a - b);
+  }
+  return [];
+}
+
+function GoalProgress({ value, taskScopeId, reading, refreshPaused, onRead, readingResult }: {
+  value: NonNullable<ReturnType<typeof assistantConversationGoal>>; taskScopeId?: string; reading: ReadingState;
   refreshPaused: boolean; onRead: () => void; readingResult: boolean;
 }) {
   const {root, goal, turns} = value;
@@ -115,6 +141,8 @@ function GoalProgress({ value, reading, refreshPaused, onRead, readingResult }: 
   const media = [...turns].reverse().map(turn => assistantTaskTurnResult(turn)?.response?.media_job).find(Boolean);
   const reason = goal.waiting_reason && goalReasonLabels[goal.waiting_reason];
   const completed = completedGoalOutput(value);
+  const sampleTimes = completed && (taskScopeId === undefined || taskScopeId === goal.task_id)
+    ? goalOutputSampleTimes(value, completed) : [];
   const active = ["running", "waiting_result", "waiting_adoption", "waiting_identity", "waiting_unknown"].includes(goal.status);
   if (goal.status === "no_progress" && goal.waiting_reason === "no_new_business_action" && !completed && !job && !media) return null;
   const currentStep = goal.status === "waiting_result" && job ? `${executionStageLabels[execution?.current_stage ?? ""] ?? "制作作业"}：${executionStatusLabels[job.status] ?? "状态待核实"}`
@@ -128,6 +156,8 @@ function GoalProgress({ value, reading, refreshPaused, onRead, readingResult }: 
         <p>已核对当前成片与同版本、同文件的实际观察结果。</p>
         <p>{completed.measurement_scope === "actual_output_bounded_frames"
           ? "检查范围：实际成片的有限抽帧与媒体参数，未逐帧检查。" : "实际观察已返回；具体检查范围尚不能在这里核实。"}</p>
+        {sampleTimes.length ? <p>实际抽帧时间 {sampleTimes.map(time =>
+          `${time.toLocaleString("zh-CN", { maximumFractionDigits: 3, useGrouping: false })} 秒`).join("、")}</p> : null}
         {completed.unavailable.length ? <ul aria-label="本次未检查的内容">{completed.unavailable.map((item, index) => <li key={`${item.scope}:${index}`}>{item.reason}</li>)}</ul> : null}
         <p>这份技术检查不能替代对全部创作要求的验收。</p>
       </div> : null}
@@ -1096,6 +1126,7 @@ export function AssistantConversationPanel({
         </ReadingDetails>)}
         {turns.map((turn) => <TurnView conversationId={conversationId} latest={turn.id === latestReplyId} key={`${conversation?.id}:${turn.id}`} inputReceipts={[...inputs.values()].filter(({ item, owner }) => owner === turn.id && item.status !== "accepted" && item.status !== "consumed").map(({ item }) => item)} reading={reading} onTransferReply={onTransferReply} onCreatePlanFromReply={onCreatePlanFromReply} onOpenEditProposal={onOpenEditProposal} onOpenCreationRequest={onOpenCreationRequest} onOpenResultStage={onOpenResultStage} transferDraftState={transferDraftState} turn={turn} onContinue={message => { onInput(message); focus?.focus(); }} continueReason={busy || currentRunning ? "本轮运行中。" : input !== "" ? "当前已有草稿，请先处理当前草稿。" : null} onReadResult={readTurnResult} readingResult={readingResultTurn === turn.id} taskScopeId={conversation?.scope_kind === "task" ? conversation.scope_id : undefined} taskConversation={conversation ?? undefined} refreshPaused={state.businessRefreshPaused} windowReadError={conversation ? state.scriptWindowReadErrors?.[assistantScriptWindowReadKey(conversation.id, turn)] : undefined}
           goalReceipt={goalProgress?.root.id === turn.id ? <GoalProgress value={goalProgress} reading={reading} refreshPaused={state.businessRefreshPaused}
+            taskScopeId={conversation?.scope_kind === "task" ? conversation.scope_id : undefined}
             onRead={() => void readTurnResult(goalProgress.root)} readingResult={readingResultTurn === goalProgress.root.id}/> : null}
           productionRecovered={Boolean(goalProgress?.goal.status === "production_completed" && goalProgress.goal.production_result?.status === "succeeded" && goalProgress.goal.production_result.video_ready && goalProgress.turns.some(item => item.id === turn.id))}
           outputRecovered={Boolean(goalProgress && completedGoalOutput(goalProgress) && goalProgress.turns.some(item => item.id === turn.id))}/>)}
