@@ -56,9 +56,10 @@ def first_cue(version_id, sequence=1):
         'text': 'Original audio', 'start_seconds': .25, 'end_seconds': 1.25, 'language': 'en-US'}
 
 
-def test_first_cue_http_concurrent_save_replay_undo_redo_and_add_again(subtitle_http, monkeypatch):
+@pytest.mark.parametrize('preserve_audio', [True, False])
+def test_first_cue_http_concurrent_save_replay_undo_redo_and_add_again(subtitle_http, monkeypatch, preserve_audio):
     case, client, store = subtitle_http
-    created = create_source(case, client)
+    created = create_source(case, client, preserve_audio=preserve_audio)
     task_id, starting_id = created['task_id'], created['timeline_version_id']
     base = f'/api/creation-tasks/{task_id}'
     versions = case.repo.timeline_records
@@ -133,7 +134,7 @@ def test_first_cue_http_concurrent_save_replay_undo_redo_and_add_again(subtitle_
     assert client.post(base + '/edits/exact', json=winning_payload).json() == success.json()
 
 
-def test_first_cue_http_rejects_invalid_range_non_owner_and_source_without_audio(subtitle_http):
+def test_first_cue_http_rejects_invalid_range_and_non_owner(subtitle_http):
     case, client, _store = subtitle_http
     created = create_source(case, client)
     task_id, starting_id = created['task_id'], created['timeline_version_id']
@@ -149,8 +150,8 @@ def test_first_cue_http_rejects_invalid_range_non_owner_and_source_without_audio
     assert rejected.status_code in (403, 404), rejected.text
     muted = create_source(case, client, preserve_audio=False)
     rejected = client.post(f"/api/creation-tasks/{muted['task_id']}/edits/exact",
-        json=first_cue(muted['timeline_version_id']))
-    assert rejected.status_code == 409, rejected.text
+        json=first_cue(muted['timeline_version_id']), headers={'X-Local-Member-Token': token})
+    assert rejected.status_code in (403, 404), rejected.text
     for task in (task_id, muted['task_id']):
         assert len(case.repo.timeline_records.list_timeline_versions('local', task)) == 1
         assert not case.repo.edit_records.list_edit_operations('local', task)

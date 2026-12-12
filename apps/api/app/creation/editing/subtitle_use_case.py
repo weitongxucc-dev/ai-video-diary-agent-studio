@@ -83,9 +83,11 @@ class SubtitleEditUseCase:
             self.repository.get_creation_task_montage_plan(workspace_id, task_id))
         plan = self.repository.plan_records.get_creation_plan(workspace_id, task.plan_id)
         source = plan.source_media
-        if (not source or source.get('preserve_audio') is not True or montage.audio_timeline is None
+        if not source or type(source.get('preserve_audio')) is not bool:
+            raise first_subtitle_rejected(409, '请在已确认原片来源的作品中添加首条字幕')
+        if source['preserve_audio'] and (montage.audio_timeline is None
                 or not any(track.role == 'original' and track.clips for track in montage.audio_timeline.tracks)):
-            raise first_subtitle_rejected(409, '仅保留原声的原片作品可以添加首条字幕')
+            raise first_subtitle_rejected(409, '当前作品选择保留原声，但未找到原声片段，请先核对时间线')
         if montage.status == 'rendering':
             raise first_subtitle_rejected(409, '正在生成成片，完成后再添加字幕')
         if montage.cues or self.montage_edits.current_subtitle_tracks(

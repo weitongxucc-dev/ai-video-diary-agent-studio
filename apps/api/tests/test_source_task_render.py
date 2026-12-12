@@ -35,7 +35,8 @@ from test_host_resource_probes import _render_budget
 
 
 @pytest.mark.parametrize('edit,preserve_audio', [
-    ('', True), ('ripple', True), ('', False), ('replace', True), ('subtitle', True), ('evidence', True), ('published_retry', True),
+    ('', True), ('ripple', True), ('', False), ('replace', True), ('subtitle', True), ('subtitle', False),
+    ('evidence', True), ('published_retry', True),
 ])
 def test_source_video_renders_requested_sound_without_script_or_narration(tmp_path, monkeypatch, edit, preserve_audio):
     if edit == 'subtitle':
