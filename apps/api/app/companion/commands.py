@@ -30,15 +30,14 @@ PRIVATE_TEXT = re.compile(
     r"|\beyJ[\w-]+\.[\w-]+\.[\w-]+\b"
 )
 
-# Exclude web links only from the slash check. Credentials and loopback
-# addresses must still be checked against the entire original text.
-WEB_LINK = re.compile(r"""https?://[^\s<>"'(),;|：，。；！？、“”‘’（）【】]+""", re.I)
+# Keep the query and fragment in the slash check: both can contain local paths.
+# Credentials and loopback addresses are checked against the full original text.
+WEB_LINK_BASE = re.compile(r"""https?://[^\s?#<>"'(),;|：，。；！？、“”‘’（）【】]+""", re.I)
 LOCAL_PATH = re.compile(
     r"(?<![\w/])/(?![/\s])"
-    r"|(?<=[\u3400-\u9fff])/[a-z0-9._-]+/(?=[^/\s])"
-    # A filename distinguishes 文件在/共享素材/片头.mp4 from 片头/正片/片尾.
-    r"|(?<=[\u3400-\u9fff])/(?:[\w.-][\w. -]*/)+[\w-][\w -]*\.\w+",
-    re.I,
+    # A directory needs no extension. Prefer hiding ambiguous 甲/乙/丙 over
+    # exposing a private path. Single separators and spaced lists stay visible.
+    r"|(?<=[\u3400-\u9fff])/[\w.-][\w. -]*/(?=[^/\s])"
 )
 
 
@@ -171,7 +170,7 @@ def build_command_router(
 
     def visible_text(identity, text):
         if (text and "[已隐藏凭据]" not in text and "[本机路径]" not in text
-                and not PRIVATE_TEXT.search(text) and not LOCAL_PATH.search(WEB_LINK.sub(" ", text))
+                and not PRIVATE_TEXT.search(text) and not LOCAL_PATH.search(WEB_LINK_BASE.sub(" ", text))
                 and safe_text(text, identity.workspace_id) == text):
             return text
         return None
