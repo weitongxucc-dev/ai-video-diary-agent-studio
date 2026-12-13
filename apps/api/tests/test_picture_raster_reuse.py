@@ -2,6 +2,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 import os
+import struct
 import sys
 from types import SimpleNamespace
 
@@ -12,13 +13,22 @@ from app import montage
 from app.creation import picture_leaf_reuse as reuse
 
 
+LIBRARIES = ('libfreetype.6.dylib', 'libharfbuzz.0.dylib', 'libjpeg.62.4.0.dylib')
+
+
 @pytest.fixture
 def raster_case(tmp_path, monkeypatch):
     for variable in os.environ:
         if variable.startswith('DYLD_'):
             monkeypatch.delenv(variable)
     executable = tmp_path / 'api-server'
-    executable.write_bytes(b'original frozen package')
+    toc = b''
+    for library in LIBRARIES:
+        name = f'PIL/.dylibs/{library}'.encode()
+        length = (18 + len(name) + 16) // 16 * 16
+        toc += struct.pack('!IIIIBc', length, 0, 0, 0, 0, b'b') + name.ljust(length - 18, b'\0')
+    cookie = struct.pack('!8sIIII64s', b'MEI\014\013\012\013\016', len(toc) + 88, 0, len(toc), 311, b'Python')
+    executable.write_bytes(b'original bootloader' + toc + cookie + b'\0' * 9000)
     font = tmp_path / 'font.ttc'
     font.write_bytes(b'explicit font family')
     tool = tmp_path / 'tool'
@@ -44,7 +54,7 @@ def raster_case(tmp_path, monkeypatch):
             extension = pillow / f'{name}.cpython-311-darwin.so'
             extension.write_bytes(name.encode())
             monkeypatch.setattr(module, '__file__', str(extension))
-        for name in ('libfreetype.6.dylib', 'libharfbuzz.0.dylib'):
+        for name in LIBRARIES:
             library = libs / name
             library.write_bytes(name.encode())
             (root / name).symlink_to(library.relative_to(root))
@@ -62,10 +72,10 @@ def test_same_frozen_raster_reuses_across_extractions(raster_case):
     original = raster_case.basis()
     assert original is not None
     native = original['runtime']['raster'][-1]
-    assert native['kind'] == 'pyinstaller-macos-pillow-v1'
+    assert native['kind'] == 'pyinstaller-macos-pillow-v2'
     assert set(native['contents']) == {
         'PIL/_imaging.cpython-311-darwin.so', 'PIL/_imagingft.cpython-311-darwin.so',
-        'PIL/.dylibs/libfreetype.6.dylib', 'PIL/.dylibs/libharfbuzz.0.dylib',
+        *(f'PIL/.dylibs/{name}' for name in LIBRARIES),
     }
 
     second = raster_case.unpack('_MEIrestart')
@@ -90,7 +100,11 @@ def test_frozen_raster_content_changes_invalidate_basis(raster_case, change):
     target = (second / change) if change != 'api-server' else raster_case.executable
     # Keep the apparent size and mtime while changing the bytes.
     before = target.stat()
-    target.write_bytes(b'x' * before.st_size)
+    if change == 'api-server':
+        with target.open('r+b') as stream:
+            stream.write(b'x')
+    else:
+        target.write_bytes(b'x' * before.st_size)
     os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
     new = raster_case.basis()
     assert new is not None
@@ -134,6 +148,43 @@ def test_unverified_frozen_raster_has_no_reuse_basis(raster_case, tmp_path, monk
         monkeypatch.setenv('DYLD_LIBRARY_PATH', str(tmp_path))
     assert raster_case.basis() is None
     assert raster_case.basis(layers=()) is not None
+
+
+def test_declared_library_missing_from_two_extractions_cannot_be_reused(raster_case, tmp_path):
+    outside = tmp_path / 'libjpeg.62.4.0.dylib'
+    for index in (1, 2):
+        root = raster_case.unpack(f'_MEIincomplete{index}')
+        library = root / 'PIL' / '.dylibs' / outside.name
+        alias = root / outside.name
+        library.unlink()
+        alias.unlink()
+        outside.write_bytes(f'outside library revision {index}'.encode())
+        alias.symlink_to(outside)
+        assert raster_case.basis() is None
+
+
+def test_unknown_package_manifest_cannot_authorize_reuse(raster_case):
+    raster_case.unpack('_MEIoriginal')
+    raster_case.executable.write_bytes(b'missing archive table of contents')
+    assert raster_case.basis() is None
+
+
+@pytest.mark.parametrize('read', [reuse._content_digest, reuse._packaged_pillow_libraries])
+def test_runtime_read_rejects_fifo_replacement_without_waiting(tmp_path, monkeypatch, read):
+    path = tmp_path / 'api-server'
+    path.write_bytes(b'normal file')
+    revision = tuple(reuse.file_identity(path).values())
+    open_file = os.open
+
+    def replace_then_open(path, flags):
+        assert flags & os.O_NONBLOCK
+        path.unlink()
+        os.mkfifo(path)
+        return open_file(path, flags)
+
+    monkeypatch.setattr(os, 'open', replace_then_open)
+    with pytest.raises(ValueError, match='不是普通文件'):
+        read(path, revision)
 
 
 def test_old_path_based_raster_does_not_authorize_leaf_reuse(raster_case, monkeypatch):

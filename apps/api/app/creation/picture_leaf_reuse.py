@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import struct
 import sys
 
 from app.creation.render_generation import adopted_manifest, adopted_render, settled_render_producer
@@ -35,7 +36,7 @@ def _implementation(module):
 
 @lru_cache(maxsize=32)
 def _content_digest(path, revision):
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as stream:
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
         if tuple(_regular_identity(os.fstat(stream.fileno())).values()) != revision:
             raise OSError('运行时文件在打开期间被替换')
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -50,6 +51,52 @@ def _verified_content(path):
     if file_identity(path) != identity:
         raise OSError('运行时文件已变化')
     return {'file_identity': identity, 'sha256': digest}
+
+
+@lru_cache(maxsize=4)
+def _packaged_pillow_libraries(executable, revision):
+    # Read only the PyInstaller 6 CArchive table of contents. The Mach-O code
+    # signature can follow the archive cookie, so search backwards for it.
+    magic = b'MEI\014\013\012\013\016'
+    cookie = struct.Struct('!8sIIII64s')
+    entry = struct.Struct('!IIIIBc')
+    with os.fdopen(os.open(executable, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+        original = _regular_identity(os.fstat(stream.fileno()))
+        if tuple(original.values()) != revision:
+            raise OSError('原包已变化')
+        end = original['size_bytes']
+        while end >= len(magic):
+            start = max(0, end - 8192)
+            stream.seek(start)
+            offset = stream.read(end - start).rfind(magic)
+            if offset >= 0:
+                cookie_at = start + offset
+                break
+            end = start + len(magic) - 1
+        else:
+            raise OSError('缺少原包文件清单')
+        stream.seek(cookie_at)
+        _, archive_size, toc_offset, toc_size, _, _ = cookie.unpack(stream.read(cookie.size))
+        archive_at = cookie_at + cookie.size - archive_size
+        if (archive_at < 0 or not 0 < toc_size <= 16 * 1024**2
+                or archive_at + toc_offset + toc_size != cookie_at):
+            raise OSError('原包文件清单超出归档范围')
+        stream.seek(archive_at + toc_offset)
+        toc = stream.read(toc_size)
+        if len(toc) != toc_size or _regular_identity(os.fstat(stream.fileno())) != original:
+            raise OSError('原包文件清单不完整或已变化')
+
+    libraries = set()
+    cursor = 0
+    while cursor < len(toc):
+        length, _, _, _, _, kind = entry.unpack_from(toc, cursor)
+        if not entry.size < length <= len(toc) - cursor:
+            raise OSError('原包文件清单条目无效')
+        name = toc[cursor + entry.size:cursor + length].split(b'\0', 1)[0]
+        if kind in (b'b', b'x') and re.fullmatch(rb'PIL/\.dylibs/[^/]+\.dylib', name):
+            libraries.add(os.fsdecode(name))
+        cursor += length
+    return frozenset(libraries)
 
 
 def _frozen_pillow_identity(image_core, font_core):
@@ -89,7 +136,10 @@ def _frozen_pillow_identity(image_core, font_core):
     dylibs = root / 'PIL' / '.dylibs'
     if dylibs.resolve(strict=True) != dylibs or not dylibs.is_dir():
         raise OSError('缺少包内 Pillow 依赖')
+    expected = _packaged_pillow_libraries(executable, tuple(package['file_identity'].values()))
     dependencies = sorted(dylibs.glob('*.dylib'))
+    if {library.relative_to(root).as_posix() for library in dependencies} != expected:
+        raise OSError('解包后的 Pillow 动态库与原包文件清单不一致')
     if not all(any(library.name.startswith(stem) for library in dependencies)
             for stem in ('libfreetype.', 'libharfbuzz.')):
         raise OSError('缺少包内 Pillow 动态库')
@@ -105,7 +155,7 @@ def _frozen_pillow_identity(image_core, font_core):
             or file_identity(executable) != package['file_identity']):
         raise OSError('原包或解包目录在核对期间已被替换')
 
-    return {'kind': 'pyinstaller-macos-pillow-v1',
+    return {'kind': 'pyinstaller-macos-pillow-v2',
         'package': {'path': str(executable), **package}, 'contents': contents}
 
 
@@ -145,7 +195,7 @@ def picture_basis(window, layers, recipe, asset, *, threads, backend_identity):
             if getattr(sys, 'frozen', False) and sys.platform == 'darwin':
                 try:
                     raster.append(_frozen_pillow_identity(Image.core, ImageFont.core))
-                except (OSError, ValueError, RuntimeError):
+                except (OSError, ValueError, RuntimeError, struct.error):
                     return None
             else:
                 raster.extend(_implementation(module) for module in (Image.core, ImageFont.core))
