@@ -6,6 +6,7 @@ import stat
 import tempfile
 from uuid import uuid4
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
@@ -120,7 +121,6 @@ class ArtifactStore:
             fd = stream.fileno()
             if not unchanged(os.fstat(fd), before):
                 raise OSError("暂存文件已被替换")
-            os.fchmod(fd, 0o600)
             os.fsync(fd)
             sealed = os.fstat(fd)
             artifact = self._describe_stream(logical_ref, stream, lambda: self._check_publication(check))
@@ -130,18 +130,41 @@ class ArtifactStore:
                     or not unchanged(staging.lstat(), sealed) or not unchanged(os.fstat(fd), sealed)
                     or artifact.size_bytes != sealed.st_size):
                 raise OSError("发布期间文件或目录已变化")
-            # Same no-clobber primitive as publish(). Never replace an existing target.
-            os.link(staging, target, follow_symlinks=False)
-            linked = target.lstat()
-            if (not os.path.samestat(linked, sealed) or not os.path.samestat(staging.lstat(), sealed)
-                    or linked.st_nlink != 2 or linked.st_size != sealed.st_size
-                    or linked.st_mtime_ns != sealed.st_mtime_ns):
-                raise OSError("独占发布文件身份不一致")
-            staging.unlink()
-            final = target.lstat()
-            if not os.path.samestat(final, sealed) or final.st_nlink != 1:
-                raise OSError("独占发布未完成")
+            os.fchmod(fd, 0o600)
+            self._link_staged_file(staging, target, parent, os.fstat(fd))
         return artifact
+
+    @staticmethod
+    def _link_staged_file(staging: Path, target: Path, parent, sealed) -> None:
+        # Bind cleanup to the original directory. A remount or directory
+        # replacement must never redirect unlink to an unrelated file.
+        with ExitStack() as handles:
+            def pin(directory):
+                fd = os.open(directory, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+                handles.callback(os.close, fd)
+                return fd
+
+            src, dst = pin(staging.parent), pin(target.parent)
+
+            def verify(directory, name, links):
+                info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                if (not os.path.samestat(info, sealed) or info.st_nlink != links
+                        or info.st_size != sealed.st_size or info.st_mtime_ns != sealed.st_mtime_ns):
+                    raise OSError("独占发布文件身份不一致")
+
+            if not os.path.samestat(os.fstat(dst), parent):
+                raise OSError("发布目录已被替换")
+            verify(src, staging.name, 1)
+            os.link(staging.name, target.name, src_dir_fd=src, dst_dir_fd=dst, follow_symlinks=False)
+            verify(dst, target.name, 2)
+            if (not os.path.samestat(staging.parent.stat(), os.fstat(src))
+                    or not os.path.samestat(target.parent.stat(), os.fstat(dst))):
+                raise OSError("发布目录已被替换")
+            verify(src, staging.name, 2)
+            os.unlink(staging.name, dir_fd=src)
+            verify(dst, target.name, 1)
+            if not os.path.samestat(target.lstat(), sealed):
+                raise OSError("独占发布未完成")
 
     def publish(
         self,

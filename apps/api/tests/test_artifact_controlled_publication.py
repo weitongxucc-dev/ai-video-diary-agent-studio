@@ -241,3 +241,25 @@ def test_staged_publication_preserves_unowned_files_on_interruption(tmp_path, at
         store.publish_staged_file("output.mp4", staging, check=interrupt)
     assert staging.read_bytes() == (b"unrelated" if attack == "replace" else b"original")
     assert not (store.storage_root / "output.mp4").exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Directory-relative cleanup")
+def test_staged_cleanup_cannot_unlink_another_directorys_file(tmp_path, monkeypatch):
+    store = ArtifactStore(tmp_path / "out")
+    work = tmp_path / "work"
+    work.mkdir()
+    staging = work / "output.mp4"
+    staging.write_bytes(b"original")
+    unlink = os.unlink
+
+    def replace_directory(path, **kwargs):
+        work.rename(tmp_path / "old")
+        work.mkdir()
+        staging.write_bytes(b"independent")
+        return unlink(path, **kwargs)
+
+    with monkeypatch.context() as swap:
+        swap.setattr(os, "unlink", replace_directory)
+        store.publish_staged_file("result.mp4", staging, check=lambda: None)
+    assert staging.read_bytes() == b"independent"
+    assert store.resolve_file("result.mp4").read_bytes() == b"original"

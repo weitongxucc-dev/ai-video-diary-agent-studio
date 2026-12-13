@@ -366,3 +366,29 @@ def test_staged_publication_lost_receipt_keeps_reservation(tmp_path, monkeypatch
     with pytest.raises(KeyError):
         case.repo.execution_records.get_artifact_record('local', plan['units'][0]['artifact_id'])
     case.scheduler.close()
+
+
+def test_prelink_interruption_settles_only_the_original_staging_and_manifest(tmp_path, monkeypatch):
+    from pathlib import Path
+    case, _, _, store, _, original_next = _packet_case(tmp_path, monkeypatch)
+    case.scheduler.submit(original_next(case.repo, case.scheduler, case.job), case.actor)
+    grant = case.scheduler.pick_and_grant()
+    resources = case.scheduler._get(grant.request_id).resources
+    if resources['publication_mode'] != 'atomic_rename':
+        case.scheduler.close()
+        pytest.skip('Same-volume POSIX publication')
+
+    def interrupt(*args):
+        raise OSError('interrupted during SHA before link')
+
+    monkeypatch.setattr(store, '_describe_stream', interrupt)
+    case.executor.execute(grant, case.scheduler)
+    case.scheduler.assert_released(grant)
+    assert case.scheduler._get(grant.request_id).state == 'failed'
+    assert not Path(resources['publication_target']['path']).exists()
+    expected = sum(Path(resources['write_files'][role]).stat().st_size for role in ('manifest', 'staging'))
+    measured = case.repo.execution_records.get_task_event('local', f'event_{grant.request_id}_{grant.generation}_picture_output')
+    assert measured.payload['consumption_known'] and measured.payload['output_bytes'] == expected
+    usage = case.repo.execution_budget_scope_usage('local', 'isolated-local-goal')['usage']
+    assert usage['reserved_bytes'] == 0 and usage['unknown_unit_count'] == 0
+    case.scheduler.close()

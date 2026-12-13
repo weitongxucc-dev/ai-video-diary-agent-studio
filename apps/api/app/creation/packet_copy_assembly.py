@@ -303,7 +303,23 @@ class PacketCopyAssembly:
             return None
         return self.resolve_parent(job, manifest['master_artifact_id'], manifest, connection=connection)[0]
 
-    def measured_bytes(self, resources, *, published_ref=None):
+    def measured_bytes(self, resources, *, published_ref=None, unpublished=None):
+        if unpublished is not None:
+            # We may settle a cancellation before link only when both original
+            # files are intact and no publication name was ever acquired.
+            files = resources['write_files']
+            for path in (files['published'], resources['publication_target']['path']):
+                try:
+                    Path(path).lstat()
+                except FileNotFoundError:
+                    continue
+                return None
+            for role, identity in unpublished.items():
+                current = Path(files[role]).lstat()
+                if current.st_nlink != 1 or _file_identity(current) != identity:
+                    return None
+            return sum(identity['size_bytes'] for identity in unpublished.values())
+
         total = 0
         for role, raw in resources['write_files'].items():
             path = Path(raw)
@@ -362,6 +378,7 @@ class PacketCopyAssembly:
         parents = [self.resolve_parent(job, identity, manifest) for identity in unit['parents']]
         plan = self.repository.get_creation_task_montage_plan(job.workspace_id, job.task_id)
         copy_entered, publication_started, published = False, False, None
+        unpublished = None
         try:
             verified = self._verify_parent_bytes(parents, context)
             with self.repository._connect() as conn:
@@ -379,6 +396,7 @@ class PacketCopyAssembly:
                     raise ValueError('画面父产物在copy期间已变化，未发布归约结果')
             publication_started = True
             if request.resources['publication_mode'] == 'atomic_rename':
+                unpublished = {role: _file_identity(Path(files[role]).lstat()) for role in ('manifest', 'staging')}
                 published = self.store.publish_staged_file(logical, files['staging'], check=context.check)
             else:
                 published = self.store.publish_file(logical, files['staging'], temporary_path=files['published'],
@@ -407,11 +425,16 @@ class PacketCopyAssembly:
                         job.workspace_id, job.task_id, reference, logical, transform.id), connection=conn)
             return record
         finally:
-            known = (not copy_entered or (Path(files['manifest']).is_file()
-                and not (publication_started and published is None and (
-                    request.resources['publication_mode'] == 'atomic_rename' or not Path(files['published']).exists()))))
             try:
-                generated = self.measured_bytes(request.resources, published_ref=logical if published is not None else None) if known else None
+                incomplete = publication_started and published is None
+                if incomplete and unpublished is not None:
+                    generated = self.measured_bytes(request.resources, unpublished=unpublished)
+                elif ((copy_entered and not Path(files['manifest']).is_file())
+                        or (incomplete and not Path(files['published']).exists())):
+                    generated = None
+                else:
+                    generated = self.measured_bytes(request.resources,
+                        published_ref=logical if published is not None else None)
             except (OSError, ValueError):
                 generated = None
             with self.repository._connect() as conn:
