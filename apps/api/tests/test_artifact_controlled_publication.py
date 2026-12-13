@@ -271,14 +271,14 @@ def test_staged_publication_rejects_same_size_write_after_hash(tmp_path, monkeyp
     staging = tmp_path / "staged.mp4"
     staging.write_bytes(b"original")
     before = staging.stat()
-    chmod = os.fchmod
+    link = store._link_staged_file
 
-    def rewrite(fd, mode):
-        chmod(fd, mode)
+    def rewrite(src, dst, parent, sealed):
         staging.write_bytes(b"modified")
-        os.utime(staging, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+        os.utime(staging, ns=(before.st_atime_ns, before.st_mtime_ns))
+        link(src, dst, parent, sealed)
 
-    monkeypatch.setattr(os, "fchmod", rewrite)
+    monkeypatch.setattr(store, "_link_staged_file", rewrite)
     with pytest.raises(OSError, match="文件身份不一致"):
         store.publish_staged_file("result.mp4", staging, check=lambda: None)
     assert staging.read_bytes() == b"modified"

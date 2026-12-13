@@ -397,7 +397,17 @@ class PacketCopyAssembly:
             publication_started = True
             if request.resources['publication_mode'] == 'atomic_rename':
                 unpublished = {role: _file_identity(Path(files[role]).lstat()) for role in ('manifest', 'staging')}
-                published = self.store.publish_staged_file(logical, files['staging'], check=context.check)
+
+                def record_seal(before, sealed):
+                    # Only our permission change may advance the cancellation baseline.
+                    original = unpublished['staging']
+                    if (_file_identity(before) != original or
+                            _file_identity(sealed) != {**original, 'ctime_ns': sealed.st_ctime_ns}):
+                        raise OSError('暂存文件在封存前已变化')
+                    unpublished['staging'] = _file_identity(sealed)
+
+                published = self.store.publish_staged_file(logical, files['staging'], check=context.check,
+                    on_sealed=record_seal)
             else:
                 published = self.store.publish_file(logical, files['staging'], temporary_path=files['published'],
                     check=context.check, retain_failed_temporary=True)

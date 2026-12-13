@@ -94,6 +94,7 @@ class ArtifactStore:
 
     def publish_staged_file(
         self, logical_ref: str, source: str | Path, *, check: Callable[[], None],
+        on_sealed: Callable[[os.stat_result, os.stat_result], None] | None = None,
     ) -> PublishedArtifact:
         """Consume a closed, single-use same-volume output without a second file.
 
@@ -121,8 +122,11 @@ class ArtifactStore:
             fd = stream.fileno()
             if not unchanged(os.fstat(fd), before):
                 raise OSError("暂存文件已被替换")
-            os.fsync(fd)
+            os.fchmod(fd, 0o600)
             sealed = os.fstat(fd)
+            if on_sealed is not None:
+                on_sealed(before, sealed)
+            os.fsync(fd)
             artifact = self._describe_stream(logical_ref, stream, lambda: self._check_publication(check))
             self._check_publication(check)
             self._require_plain_directory(target.parent)
@@ -130,8 +134,6 @@ class ArtifactStore:
                     or not unchanged(staging.lstat(), sealed) or not unchanged(os.fstat(fd), sealed)
                     or artifact.size_bytes != sealed.st_size):
                 raise OSError("发布期间文件或目录已变化")
-            os.fchmod(fd, 0o600)
-            # chmod changes ctime. Keep the hashed size and mtime as the link baseline.
             self._link_staged_file(staging, target, parent, sealed)
         return artifact
 
@@ -147,15 +149,17 @@ class ArtifactStore:
 
             src, dst = pin(staging.parent), pin(target.parent)
 
-            def verify(directory, name, links):
+            def verify(directory, name, links, *, before_link=False):
                 info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                # Linking and unlinking change ctime. Before the first link it must still match.
                 if (not os.path.samestat(info, sealed) or info.st_nlink != links
+                        or (before_link and info.st_ctime_ns != sealed.st_ctime_ns)
                         or info.st_size != sealed.st_size or info.st_mtime_ns != sealed.st_mtime_ns):
                     raise OSError("独占发布文件身份不一致")
 
             if not os.path.samestat(os.fstat(dst), parent):
                 raise OSError("发布目录已被替换")
-            verify(src, staging.name, 1)
+            verify(src, staging.name, 1, before_link=True)
             os.link(staging.name, target.name, src_dir_fd=src, dst_dir_fd=dst, follow_symlinks=False)
             verify(dst, target.name, 2)
             if (not os.path.samestat(staging.parent.stat(), os.fstat(src))
