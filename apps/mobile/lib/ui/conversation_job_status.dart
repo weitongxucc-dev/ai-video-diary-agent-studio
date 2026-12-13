@@ -26,7 +26,8 @@ class ConversationJobStatus extends StatefulWidget {
 class _ConversationJobStatusState extends State<ConversationJobStatus>
     with WidgetsBindingObserver {
   Timer? _timer;
-  bool _reading = false;
+  Object? _reading;
+  late bool _connected;
   TaskExecutionSnapshot? _job;
   String? _error;
   late final String _scope = commandScope(widget.store.session!);
@@ -34,8 +35,25 @@ class _ConversationJobStatusState extends State<ConversationJobStatus>
   @override
   void initState() {
     super.initState();
+    _connected = widget.store.connected;
+    widget.store.addListener(_connectionChanged);
     WidgetsBinding.instance.addObserver(this);
     _watch(WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed);
+  }
+
+  void _connectionChanged() {
+    if (_connected == widget.store.connected) return;
+    setState(() {
+      _connected = widget.store.connected;
+      _reading = null;
+      _job = null;
+      _error = null;
+    });
+    if (_connected) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => unawaited(_refresh()),
+      );
+    }
   }
 
   @override
@@ -61,7 +79,9 @@ class _ConversationJobStatusState extends State<ConversationJobStatus>
   }
 
   Future<void> _refresh() async {
-    if (!_current || _reading || ModalRoute.of(context)?.isCurrent != true) {
+    if (!_current ||
+        _reading != null ||
+        ModalRoute.of(context)?.isCurrent != true) {
       return;
     }
     final box = context.findRenderObject() as RenderBox;
@@ -71,33 +91,36 @@ class _ConversationJobStatusState extends State<ConversationJobStatus>
       box.paintBounds,
     );
     if (!viewport.paintBounds.overlaps(bounds)) return;
-    _reading = true;
+    final read = Object();
+    _reading = read;
+    bool isCurrent() => _current && _reading == read;
     try {
       final value = await widget.store.withSession((session) {
-        if (!_current) throw const AppFailure('当前连接已变化。');
+        if (!isCurrent()) throw const AppFailure('当前连接已变化。');
         return widget.store.api.taskJobProgress(session, widget.taskId);
       });
-      if (_current) {
+      if (isCurrent()) {
         setState(() {
           _error = null;
           _job = value;
         });
       }
     } on Exception {
-      if (_current) {
+      if (isCurrent()) {
         setState(() {
           _job = null;
           _error = '作业进度暂不可用';
         });
       }
     } finally {
-      _reading = false;
+      if (_reading == read) _reading = null;
     }
   }
 
   @override
   void dispose() {
     _timer?.cancel();
+    widget.store.removeListener(_connectionChanged);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }

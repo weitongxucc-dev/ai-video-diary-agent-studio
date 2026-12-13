@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -100,10 +101,11 @@ void main() {
   });
 
   for (final scenario in [
-    (sequence: 2, ready: false, reread: false),
-    (sequence: 2, ready: true, reread: false),
-    (sequence: 1, ready: false, reread: false),
-    (sequence: 2, ready: false, reread: true),
+    (sequence: 2, ready: false, reread: false, reconnect: false),
+    (sequence: 2, ready: true, reread: false, reconnect: false),
+    (sequence: 1, ready: false, reread: false, reconnect: false),
+    (sequence: 2, ready: false, reread: true, reconnect: false),
+    (sequence: 2, ready: false, reread: false, reconnect: true),
   ]) {
     testWidgets(
       'playing V1 survives same version, refresh to $scenario retires it',
@@ -113,30 +115,54 @@ void main() {
         final players = <_Player>[];
         addTearDown(() => support.deleteSync(recursive: true));
 
-        var snapshot = (sequence: 1, ready: true, reread: false);
+        var snapshot = (
+          sequence: 1,
+          ready: true,
+          reread: false,
+          reconnect: false,
+        );
+        final old = Completer<void>(), fresh = Completer<void>();
+        var delayOld = false, online = true, oldStarted = false;
         http.Response json(Object body) =>
             http.Response.bytes(utf8.encode(jsonEncode(body)), 200);
         final api = HostApi(
           client: MockClient((request) async {
-            final version = 'v${snapshot.sequence}';
+            expectSync(request.method, 'GET');
+            if (!online) throw http.ClientException('offline');
+            final observed = snapshot;
+            final version = 'v${observed.sequence}';
+            final task = {
+              'id': 'task-a',
+              'name': '河畔日记',
+              'workspace_id': 'workspace-a',
+              'status': observed.ready ? 'completed' : 'created',
+              'stage': 'review',
+              'current_timeline_version_id': version,
+              'timeline_sequence': observed.sequence,
+              'output_ready': observed.ready,
+            };
             switch (request.url.path) {
               case '/api/companion/session':
                 return json(identityFixture());
-              case '/api/creation-tasks/task-a':
+              case '/api/creation-tasks':
                 return json({
-                  'task': {
-                    'id': 'task-a',
-                    'name': '河畔日记',
-                    'workspace_id': 'workspace-a',
-                    'status': 'completed',
-                    'stage': 'review',
-                    'current_timeline_version_id': version,
-                    'timeline_sequence': snapshot.sequence,
-                    'output_ready': snapshot.ready,
-                  },
+                  'items': [task],
                 });
+              case '/api/creation-tasks/task-a':
+                if (observed.reconnect) {
+                  await fresh.future;
+                } else if (delayOld) {
+                  oldStarted = true;
+                  await old.future;
+                }
+                return json({'task': task});
               case '/api/creation-tasks/task-a/execution':
-                return json({'task_id': 'task-a', 'status': 'completed'});
+                return json({
+                  'task_id': 'task-a',
+                  'job': observed.ready
+                      ? {'id': 'job-a', 'status': 'succeeded'}
+                      : {'id': 'job-b', 'status': 'queued'},
+                });
               case '/api/creation-tasks/task-a/output':
                 if (snapshot.reread) return http.Response('', 409);
                 expect(snapshot.ready, isTrue);
@@ -215,15 +241,42 @@ void main() {
         expect(players.single.value.isPlaying, isTrue);
         expect(find.text('暂停'), findsOneWidget);
 
-        snapshot = scenario;
-        if (snapshot.reread) {
-          await tester.tap(find.text('重新读取成片'));
-          await settleIO();
-          expect(find.textContaining('作品版本已变化'), findsOneWidget);
+        if (scenario.reconnect) {
+          delayOld = true;
+          await tester.tap(find.text('刷新作品状态'));
+          await tester.pump();
+          expect(oldStarted, isTrue);
+          online = false;
+          await store.refresh();
+          await tester.pump();
+          expect(store.connected, isFalse);
           expect(players.single.released, isTrue);
+          snapshot = scenario;
+          online = true;
+          await tester.tap(find.text('重新连接'));
+          await tester.pump();
+          expect(find.textContaining('作品当前第 1 版'), findsNothing);
+          expect(find.textContaining('作业 job-a'), findsNothing);
           expect(find.byType(VideoPlayer), findsNothing);
+          expect(find.text('正在读取作品'), findsOneWidget);
+          fresh.complete();
+          await tester.pumpAndSettle();
+          expect(find.textContaining('作业 job-b'), findsOneWidget);
+          old.complete();
+          await tester.pumpAndSettle();
+          expect(find.text('作品当前第 2 版'), findsOneWidget);
+          expect(find.text('排队中'), findsOneWidget);
+        } else {
+          snapshot = scenario;
+          if (snapshot.reread) {
+            await tester.tap(find.text('重新读取成片'));
+            await settleIO();
+            expect(find.textContaining('作品版本已变化'), findsOneWidget);
+            expect(players.single.released, isTrue);
+            expect(find.byType(VideoPlayer), findsNothing);
+          }
+          await refresh();
         }
-        await refresh();
         expect(players.single.value.isPlaying, isFalse);
         expect(players.single.released, isTrue);
         expect(find.byType(VideoPlayer), findsNothing);

@@ -53,7 +53,8 @@ Map<String, dynamic> turn(
 MobileStore host(
   Future<http.Response> Function(http.Request) command, {
   List<Map<String, dynamic>> Function(String?)? history,
-  Map<String, dynamic>? Function()? currentJob,
+  FutureOr<Map<String, dynamic>?> Function()? currentJob,
+  bool Function()? online,
 }) {
   final api = HostApi(
     client: MockClient((request) async {
@@ -61,6 +62,7 @@ MobileStore host(
       expectSync(request.headers['Authorization'], 'Bearer token');
       expectSync(request.headers['X-Workspace-Id'], 'workspace-a');
       expectSync(request.followRedirects, isFalse);
+      if (online?.call() == false) throw http.ClientException('offline');
       if (request.url.path == '/api/companion/session') {
         return json(identityFixture());
       }
@@ -71,7 +73,7 @@ MobileStore host(
       }
       if (request.url.path == '/api/creation-tasks/task-a/job-runs') {
         expectSync(request.method, 'GET');
-        return json({'task_id': 'task-a', 'current': currentJob?.call()});
+        return json({'task_id': 'task-a', 'current': await currentJob?.call()});
       }
       if (request.url.path == '/api/companion/conversation') {
         expectSync(request.method, 'GET');
@@ -270,6 +272,106 @@ void main() {
       final previous = calls;
       await tester.pump(const Duration(seconds: 5));
       expect(calls, previous);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'reconnect ignores pre-outage job progress and only queries the pending UUID',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      const requestId = '7de99f89-e7ae-42d4-aa5a-caf67c997493';
+      final repository = CommandDraftRepository();
+      final scope = commandScope(sessionFixture());
+      await repository.save(
+        scope,
+        const CommandDraft(
+          taskId: 'task-a',
+          message: '开始剪辑视频',
+          followUp: '保留原声',
+          conversationId: conversation,
+          requestId: requestId,
+        ),
+      );
+      var online = true;
+      final old = Completer<void>(), fresh = Completer<void>();
+      var delayOld = false, reconnected = false;
+      var oldStarted = false;
+      final queries = <String>[];
+      final store = host(
+        (request) async {
+          expectSync(request.method, 'GET');
+          queries.add('${request.method} ${request.url.path}');
+          return json({
+            'task_id': 'task-a',
+            'conversation_id': conversation,
+            'client_request_id': requestId,
+            'turn_id': turnId,
+            'status': 'running',
+            'reply': null,
+          });
+        },
+        online: () => online,
+        currentJob: () async {
+          if (reconnected) {
+            await fresh.future;
+            return {
+              'id': 'job-b',
+              'status': 'queued',
+              'assistant_turn_id': conversation,
+            };
+          }
+          if (delayOld) {
+            oldStarted = true;
+            await old.future;
+          }
+          return {
+            'id': 'job-a',
+            'status': 'succeeded',
+            'assistant_turn_id': turnId,
+          };
+        },
+        history: (_) => [
+          turn('开始剪辑视频', null, taskId: 'task-a', request: requestId),
+        ],
+      );
+      addTearDown(store.dispose);
+      final commands = CommandController(store, repository: repository);
+      addTearDown(commands.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConversationPage(commands: commands, onConnect: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('本轮发起的作业已完成'), findsOneWidget);
+      delayOld = true;
+      await tester.pump(const Duration(seconds: 4));
+      expect(oldStarted, isTrue);
+      final before = queries.length;
+      online = false;
+      await store.refresh();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('已离线 ·'), findsOneWidget);
+      online = reconnected = true;
+      await tester.tap(find.byTooltip('重新连接'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('正在读取作业'), findsOneWidget);
+      old.complete();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('作业已完成'), findsNothing);
+      fresh.complete();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('其他回合发起的作业排队中'), findsOneWidget);
+      expect(queries.length, greaterThan(before));
+      expect(
+        queries,
+        everyElement('GET /api/companion/commands/$conversation/$requestId'),
+      );
+      expect(commands.canSend, isFalse);
+      final saved = await repository.read(scope);
+      expect(saved.requestId, requestId);
+      expect(saved.followUp, '保留原声');
       await tester.pumpWidget(const SizedBox());
     },
   );

@@ -35,30 +35,42 @@ class _TaskResultSheetState extends State<TaskResultSheet>
   String? verifiedJobTurn;
   VideoPlayerController? player;
   String? error;
-  bool loading = false;
+  Object? _operation;
+  bool get loading => _operation != null;
+  late bool _connected;
   int downloaded = 0;
   int? total;
   late final String binding;
   String get _binding =>
       widget.store.session == null ? '' : commandScope(widget.store.session!);
-  bool get _current => mounted && binding == _binding;
+  bool get _current => mounted && binding == _binding && _connected;
   @override
   void initState() {
     super.initState();
     binding = _binding;
+    _connected = widget.store.connected;
     WidgetsBinding.instance.addObserver(this);
     widget.store.addListener(_sessionChanged);
     unawaited(_load());
   }
 
   void _sessionChanged() {
-    if (mounted && binding != _binding) {
-      unawaited(player?.pause());
-      setState(() {
-        verifiedJobTurn = null;
-        error = '连接身份已变化，请返回进度重新打开作品。';
-      });
+    final connected = binding == _binding && widget.store.connected;
+    if (connected == _connected) {
+      if (!connected) setState(() {});
+      return;
     }
+    _connected = connected;
+    if (connected) {
+      unawaited(_load());
+      return;
+    }
+    // A reconnect to the same host cannot validate a previous read or download.
+    _operation = null;
+    downloaded = 0;
+    total = null;
+    error = null;
+    unawaited(_replaceTask(null));
   }
 
   @override
@@ -100,8 +112,7 @@ class _TaskResultSheetState extends State<TaskResultSheet>
     HostSession session,
     TaskExecutionSnapshot receipt,
   ) async {
-    if (!_current ||
-        widget.origin?.taskId != widget.taskId ||
+    if (widget.origin?.taskId != widget.taskId ||
         widget.origin?.turnId == null ||
         receipt.jobId == null) {
       return null;
@@ -125,20 +136,23 @@ class _TaskResultSheetState extends State<TaskResultSheet>
 
   Future<void> _load() async {
     if (loading || !_current) return;
+    final operation = Object();
+    bool isCurrent() => _current && _operation == operation;
     setState(() {
-      loading = true;
+      _operation = operation;
       verifiedJobTurn = null;
       error = null;
     });
     try {
       final loaded = await widget.store.withSession((session) async {
+        if (!isCurrent()) return null;
         final current = await widget.store.api.creationTask(
           session,
           widget.taskId,
         );
-        if (!_current) return null;
+        if (!isCurrent()) return null;
         await _replaceTask(current);
-        if (!_current) return null;
+        if (!isCurrent()) return null;
         TaskExecutionSnapshot runtime;
         String? jobTurn;
         try {
@@ -146,8 +160,10 @@ class _TaskResultSheetState extends State<TaskResultSheet>
             session,
             widget.taskId,
           );
+          if (!isCurrent()) return null;
           jobTurn = await _readJobTurn(session, runtime);
         } on AppFailure catch (failure) {
+          if (!isCurrent()) return null;
           if (failure.code == 'invalid_execution_receipt') {
             runtime = TaskExecutionSnapshot.unknown(
               widget.taskId,
@@ -169,7 +185,7 @@ class _TaskResultSheetState extends State<TaskResultSheet>
             }
           }
         }
-        if (!_current) return null;
+        if (!isCurrent()) return null;
         AgentTraceSnapshot? observedTrace;
         final turnId = runtime.assistantTurnId;
         if (turnId != null) {
@@ -187,7 +203,7 @@ class _TaskResultSheetState extends State<TaskResultSheet>
         }
         return (execution: runtime, trace: observedTrace, jobTurn: jobTurn);
       });
-      if (_current && loaded != null) {
+      if (isCurrent() && loaded != null) {
         setState(() {
           execution = loaded.execution;
           verifiedJobTurn = loaded.jobTurn;
@@ -195,20 +211,22 @@ class _TaskResultSheetState extends State<TaskResultSheet>
         });
       }
     } on AppFailure catch (failure) {
-      if (_current) setState(() => error = failure.message);
+      if (isCurrent()) setState(() => error = failure.message);
     } on AuthenticationFailure catch (failure) {
-      if (_current) setState(() => error = failure.message);
+      if (isCurrent()) setState(() => error = failure.message);
     } on Exception {
-      if (_current) setState(() => error = '无法读取作品，请检查电脑连接后重试。');
+      if (isCurrent()) setState(() => error = '无法读取作品，请检查电脑连接后重试。');
     } finally {
-      if (mounted) setState(() => loading = false);
+      if (isCurrent()) setState(() => _operation = null);
     }
   }
 
   Future<void> _download() async {
     if (loading || !_current) return;
+    final operation = Object();
+    bool isCurrent() => _current && _operation == operation;
     setState(() {
-      loading = true;
+      _operation = operation;
       error = null;
     });
     File? file;
@@ -226,30 +244,31 @@ class _TaskResultSheetState extends State<TaskResultSheet>
           version.isEmpty) {
         throw const AppFailure('当前版本还没有可播放成片，请稍后刷新。');
       }
-      if (!_current) return;
       final directory = await widget.supportDirectory();
+      if (!isCurrent()) return;
       file = File('${directory.path}/result-${newRequestId()}.mp4');
-      await widget.store.withSession(
-        (session) => widget.store.api.downloadOutput(
+      await widget.store.withSession((session) async {
+        if (!isCurrent()) return;
+        await widget.store.api.downloadOutput(
           session,
           widget.taskId,
           file!,
           expectedVersionId: version,
           expectedSequence: sequence,
           onBytes: (received, length) {
-            if (_current) {
+            if (isCurrent()) {
               setState(() {
                 downloaded = received;
                 total = length;
               });
             }
           },
-        ),
-      );
-      if (!_current) return;
+        );
+      });
+      if (!isCurrent()) return;
       candidate = widget.createPlayer(file);
       await candidate.initialize();
-      if (!_current) return;
+      if (!isCurrent()) return;
       final previous = player;
       setState(() {
         player = candidate;
@@ -258,20 +277,20 @@ class _TaskResultSheetState extends State<TaskResultSheet>
       });
       await previous?.dispose();
     } on AppFailure catch (failure) {
-      if (_current && failure.statusCode == 409) await _replaceTask(null);
-      if (_current) setState(() => error = failure.message);
+      if (isCurrent() && failure.statusCode == 409) await _replaceTask(null);
+      if (isCurrent()) setState(() => error = failure.message);
     } on AuthenticationFailure catch (failure) {
-      if (_current) setState(() => error = failure.message);
+      if (isCurrent()) setState(() => error = failure.message);
     } on Exception {
-      if (_current) setState(() => error = '成片尚不能播放，请检查连接后重新下载。');
+      if (isCurrent()) setState(() => error = '成片尚不能播放，请检查连接后重新下载。');
     } finally {
       await candidate?.dispose();
       if (file != null && await file.exists() && !retained) {
         await file.delete();
       }
-      if (mounted) {
+      if (isCurrent()) {
         setState(() {
-          loading = false;
+          _operation = null;
           downloaded = 0;
           total = null;
         });
@@ -371,7 +390,13 @@ class _TaskResultSheetState extends State<TaskResultSheet>
                       child: VideoPlayer(player!),
                     )
                   : Text(
-                      downloaded > 0
+                      binding != _binding
+                          ? '连接身份已变化，请返回进度重新打开作品。'
+                          : !_connected
+                          ? widget.store.loading
+                                ? '正在重新连接电脑'
+                                : '已离线，重新连接后将读取当前版本。'
+                          : downloaded > 0
                           ? '正在接收成片 ${(downloaded / 1048576).toStringAsFixed(1)} MB${total == null ? '' : ' / ${(total! / 1048576).toStringAsFixed(1)} MB'}'
                           : task == null
                           ? (loading ? '正在读取作品' : '请刷新作品状态')
@@ -400,8 +425,15 @@ class _TaskResultSheetState extends State<TaskResultSheet>
             ),
           const SizedBox(height: 10),
           OutlinedButton(
-            onPressed: loading || !_current ? null : _load,
-            child: const Text('刷新作品状态'),
+            onPressed:
+                loading ||
+                    binding != _binding ||
+                    (!_connected && widget.store.loading)
+                ? null
+                : _connected
+                ? _load
+                : widget.store.refresh,
+            child: Text(_connected ? '刷新作品状态' : '重新连接'),
           ),
           FilledButton(
             onPressed: loading || !_current || task?['output_ready'] != true
