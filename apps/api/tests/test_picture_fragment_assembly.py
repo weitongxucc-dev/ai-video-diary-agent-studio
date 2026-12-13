@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,6 +12,7 @@ from app.artifact_store import ArtifactStore
 from app.creation.assembly_manifest import iter_picture_windows
 from app.creation.contracts import TimelineVersion
 from app.creation.editing.metadata_use_case import MetadataEditUseCase
+from app.creation.execution_control import CreationExecutionControl
 from app.creation.packet_copy_assembly import PacketCopyAssembly
 from app.creation.picture_fragment_assembly import PictureFragmentAssembly
 from app.creation_execution import CpuRenderGrantContext, CpuRenderLimits, submit_creation_stage
@@ -88,11 +90,8 @@ def test_real_leaf_consumer_binds_captions_source_permissions_and_publication(tm
     assert len(manifest['units']) == 2
     assert all(unit['layers'] and unit['decode_seconds'] == 1 for unit in manifest['units'])
     case.owner.cpu_render_limits = CpuRenderLimits(budget.max_output_bytes, budget.max_threads, budget.max_timeout_seconds)
-    original_render = case.owner.render_facts
-    def leaf_facts(conn, task, plan, **kwargs):
-        result = service.next_unit(job, actor=case.actor, request=kwargs.get('request'), connection=conn)
-        return result if result is not None else original_render(conn, task, plan, **kwargs)
-    monkeypatch.setattr(case.owner, 'render_facts', leaf_facts)
+    case.owner.picture_fragments = service
+    case.owner.packet_copy_assembly = packet
     for index in range(2):
         pending = service.next_unit(job, actor=case.actor)
         assert pending is not None
@@ -115,9 +114,25 @@ def test_real_leaf_consumer_binds_captions_source_permissions_and_publication(tm
         assert packet._parent(job, record.id, packet.recipe(job))[0] == record
     ids = service.completed_artifact_ids(job, actor=case.actor)
     assert ids == [unit['artifact_id'] for unit in manifest['units']]
-    copy_manifest = packet.prepare(job, ids, actor=case.actor, write_guard=lambda conn: None)
+    assert packet.manifest(job) is None
+    control = CreationExecutionControl(case.repo, case.execution, None,
+        verify_identity=lambda actor: 'ready' if actor == case.actor else 'unauthorized')
+    runtime = SimpleNamespace(scheduler=case.scheduler, wake=lambda: None, registrations={
+        'creation_job': SimpleNamespace(owner=case.owner, executor=case.executor),
+    })
+    control.recover(runtime)
+    copy_manifest = packet.manifest(job)
+    assert copy_manifest is not None
+    assert copy_manifest['leaf_artifact_ids'] == ids
     assert copy_manifest['units'][-1]['packet_count'] == 60
     assert len(ids) == 2
+    requests = case.repo.job_records.list_creation_job_request_states('local', job.id)
+    waiting = [row for row in requests if row['state'] == 'waiting']
+    assert [row['unit_key'] for row in waiting] == [f"render:packet-copy:v1:{copy_manifest['units'][0]['id']}"]
+    assert len([row for row in requests if row['unit_key'].startswith('render:picture-fragment:')]) == 2
+    assert [saved.id for saved in case.execution.jobs('local', job.task_id)] == [job.id]
+    control.recover(runtime)
+    assert case.repo.job_records.list_creation_job_request_states('local', job.id) == requests
     case.scheduler.close()
 
 
