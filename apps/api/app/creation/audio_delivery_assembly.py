@@ -13,7 +13,7 @@ import wave
 from app.audio_delivery_policy import audio_encode_resources, final_mux_resources
 from app.creation.contracts import ArtifactRecord, DependencyEdge, TaskEvent, TransformRun
 from app.models import utc_now
-from app.packet_copy_policy import packet_copy_output_allocation
+from app.packet_copy_policy import packet_copy_output_allocation, packet_publication_mode
 from app.task_audio import media_digest
 from app.creation.render_generation import (adopted_manifest, adopted_render, current_render_generation,
     latest_adopted_render, render_namespace, render_generation_fields, settled_render_producer, stored_render_scope)
@@ -29,7 +29,10 @@ MUX_RECIPE = {'video': 'copy', 'audio': 'copy', 'parameters_digest': media_diges
 
 
 def _identity(path):
-    info = Path(path).lstat()
+    return _stat_identity(Path(path).lstat())
+
+
+def _stat_identity(info):
     if not stat.S_ISREG(info.st_mode):
         raise ValueError('音画交付父文件不是普通文件')
     return {'device': info.st_dev, 'inode': info.st_ino, 'size_bytes': info.st_size,
@@ -347,7 +350,8 @@ class AudioDeliveryAssembly:
             published_target = (self.store._target(logical)
                 if sealed is None or sealed.get('publication_target') is not None else None)
             if sealed is None:
-                limit = packet_copy_output_allocation(write_paths=paths, write_files=files, publication_mode='copy',
+                mode = packet_publication_mode(paths) if phase == 'final_mux' else 'copy'
+                limit = packet_copy_output_allocation(write_paths=paths, write_files=files, publication_mode=mode,
                     manifest_bytes=manifest_bytes, reserve_bytes=self.reserve_bytes, published_target=published_target)
                 from app.creation.execution_budget_scope import ExecutionBudgetScopes
                 scopes = ExecutionBudgetScopes(self.repository)
@@ -361,13 +365,16 @@ class AudioDeliveryAssembly:
                         total = authority['limits']['generated_bytes']
                         if total is not None:
                             usage = scopes.usage(conn, job.workspace_id, binding.payload['scope_id'])
-                            limit = min(limit, (total-usage['generated_bytes']-usage['reserved_bytes']-manifest_bytes)//2)
+                            copies = 1 if mode == 'atomic_rename' else 2
+                            remaining = total - usage['generated_bytes'] - usage['reserved_bytes']
+                            limit = min(limit, (remaining - manifest_bytes) // copies)
             else:
+                mode = sealed['publication_mode'] if phase == 'final_mux' else 'copy'
                 limit = sealed['max_output_bytes']
             common = dict(budget=budget, manifest_digest=manifest['digest'], unit_id=identity,
                 render_scope=stored_render_scope(manifest),
                 write_paths=paths, write_files=files, manifest_bytes=manifest_bytes,
-                output_limit_bytes=limit, publication_mode='copy',
+                output_limit_bytes=limit, publication_mode=mode,
                 published_target=published_target)
             resources = (audio_encode_resources(**common, master=parents[0]['parent'], audio_recipe=AUDIO_RECIPE)
                 if phase == 'audio_encode' else final_mux_resources(**common, picture=parents[0]['parent'],
@@ -384,6 +391,22 @@ class AudioDeliveryAssembly:
     def measured_event_id(grant):
         return f'event_{grant.request_id}_{grant.generation}_delivery_output'
 
+    @staticmethod
+    def _unpublished_bytes(files, target, original):
+        # An interrupted direct publication is measurable only before either
+        # publication name exists and while both original outputs are intact.
+        for path in (files['published'], target):
+            try:
+                Path(path).lstat()
+            except FileNotFoundError:
+                continue
+            return None
+        for role, expected in original.items():
+            info = Path(files[role]).lstat()
+            if info.st_nlink != 1 or _stat_identity(info) != expected:
+                return None
+        return sum(identity['size_bytes'] for identity in original.values())
+
     def execute(self, job, *, actor, context, publication_guard):
         request = context.scheduler._get(context.grant.request_id)
         manifest = self.manifest(job, actor=actor)
@@ -397,6 +420,7 @@ class AudioDeliveryAssembly:
                 raise ValueError('音画原执行留有文件，须按原回执对账，不能覆盖重做')
             Path(raw).parent.mkdir(parents=True, exist_ok=True)
         manifest_written, publication_started, published = False, False, None
+        unpublished = None
         try:
             # Full-byte verification belongs to the active Grant, never admission.
             for parent in parents:
@@ -470,8 +494,21 @@ class AudioDeliveryAssembly:
                 if _identity(parent['path']) != parent['file_identity']:
                     raise ValueError('音画父文件在处理期间已变化，不发布')
             publication_started = True
-            published = self.store.publish_file(logical, output, temporary_path=files['published'],
-                check=context.check, retain_failed_temporary=True)
+            if request.resources['publication_mode'] == 'atomic_rename':
+                unpublished = {role: _identity(files[role]) for role in ('manifest', 'staging')}
+
+                def record_seal(before, sealed):
+                    original = unpublished['staging']
+                    if (_stat_identity(before) != original
+                            or _stat_identity(sealed) != {**original, 'ctime_ns': sealed.st_ctime_ns}):
+                        raise OSError('音画封装暂存文件在封存前已变化')
+                    unpublished['staging'] = _stat_identity(sealed)
+
+                published = self.store.publish_staged_file(logical, output,
+                    check=context.check, on_sealed=record_seal)
+            else:
+                published = self.store.publish_file(logical, output, temporary_path=files['published'],
+                    check=context.check, retain_failed_temporary=True)
             identity = self._unit(manifest, phase)
             record = ArtifactRecord(f'artifact_{phase}_{identity}', job.workspace_id, job.task_id,
                 'rendered_video' if phase == 'final_mux' else phase, logical,
@@ -495,25 +532,31 @@ class AudioDeliveryAssembly:
                         job.task_id, reference, logical, transform.id), connection=conn)
             return record
         finally:
-            known = not (publication_started and published is None and not Path(files['published']).exists())
+            incomplete = publication_started and published is None
             total = 0
             try:
-                for role, raw in files.items():
-                    path = self.store.resolve_file(logical) if role == 'published' and published is not None else Path(raw)
-                    try:
-                        info = _identity(path)
-                    except FileNotFoundError:
-                        if role == 'manifest' and manifest_written:
-                            known = False
-                        continue
-                    total += info['size_bytes']
+                if incomplete and unpublished is not None:
+                    total = self._unpublished_bytes(files, request.resources['publication_target']['path'], unpublished)
+                elif incomplete and not Path(files['published']).exists():
+                    total = None
+                else:
+                    for role, raw in files.items():
+                        path = self.store.resolve_file(logical) if role == 'published' and published is not None else Path(raw)
+                        try:
+                            info = _identity(path)
+                        except FileNotFoundError:
+                            if role == 'manifest' and manifest_written:
+                                total = None
+                                break
+                            continue
+                        total += info['size_bytes']
             except (OSError, ValueError):
-                known = False
+                total = None
             with self.repository._connect() as conn:
                 self.repository.execution_records.append_task_event(TaskEvent(self.measured_event_id(context.grant), job.workspace_id,
                     job.task_id, job.id, 'audio_delivery_output_measured', {'request_id': context.grant.request_id,
-                        'permit_generation': context.grant.generation, 'consumption_known': known,
-                        'output_bytes': total if known else None}), connection=conn)
+                        'permit_generation': context.grant.generation, 'consumption_known': total is not None,
+                        'output_bytes': total}), connection=conn)
 
     def completed(self, job, *, actor, connection=None):
         manifest = self.manifest(job, actor=actor, connection=connection)

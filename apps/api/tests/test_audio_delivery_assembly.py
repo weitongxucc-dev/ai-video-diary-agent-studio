@@ -1,13 +1,16 @@
 from dataclasses import replace
 import hashlib
 import json
+import os
+from pathlib import Path
 
 import pytest
 
 from app.audio_delivery_policy import AudioEncodeBudget, FinalMuxBudget
 from app.creation.audio_delivery_assembly import AudioDeliveryAssembly
 from app.creation_execution import CreationJobOwnerVerifier, CreationJobUnitExecutor
-from app.device_scheduler import DeviceScheduler
+from app.device_scheduler import DeviceScheduler, RecoveryBlocked
+from app.granted_subprocess import GrantedCommandCancelled
 from app.host_resource_probes import HostProcessProbe
 from app.montage import creation_task_montage_plan_from_payload
 from app.production import ProductionRepository
@@ -69,7 +72,11 @@ def _delivery_case(tmp_path, monkeypatch):
     return case, picture, store, audio, delivery, original_next
 
 
-def test_native_durable_aac_then_copy_restarts_and_keeps_priming_and_original_master(tmp_path, monkeypatch):
+@pytest.mark.parametrize('mode', ['atomic_rename', 'copy'])
+def test_native_durable_aac_and_mux_keep_original_clock_and_sealed_publication(tmp_path, monkeypatch, mode):
+    from app.packet_copy_policy import packet_publication_mode
+    if mode == 'atomic_rename' and packet_publication_mode({'staging': tmp_path, 'published': tmp_path}) != mode:
+        pytest.skip('Same-volume POSIX publication')
     case, picture, store, audio, delivery, original_next = _delivery_case(tmp_path, monkeypatch)
     import app.granted_subprocess as commands
     original_run = commands.run_granted_command
@@ -90,8 +97,12 @@ def test_native_durable_aac_then_copy_restarts_and_keeps_priming_and_original_ma
     case.scheduler.submit(intent, case.actor)
     encode = case.scheduler.pick_and_grant()
     assert encode is not None
+    assert case.scheduler._get(encode.request_id).resources['publication_mode'] == 'copy'
     baseline = case.repo.execution_budget_scope_usage('local', 'isolated-local-goal')['usage']['generated_bytes']
-    case.executor.execute(encode, case.scheduler)
+    with monkeypatch.context() as planning:
+        if mode == 'copy':
+            planning.setattr('app.creation.audio_delivery_assembly.packet_publication_mode', lambda _: 'copy')
+        case.executor.execute(encode, case.scheduler)
     assert case.scheduler._get(encode.request_id).state == 'done', case.repo.job_records.get_job_run('local', case.job.id).failure_reason
     manifest = delivery.manifest(original_job, actor=case.actor)
     encoded = delivery._artifact(original_job, manifest, 'audio_encode')
@@ -99,7 +110,6 @@ def test_native_durable_aac_then_copy_restarts_and_keeps_priming_and_original_ma
     assert encoded['parent']['clock']['first_pts'] < 0
     assert encoded['parent']['clock']['initial_skip_samples'] == 1024
     assert encoded['parent']['clock']['trailing_padding_samples'] is None
-    from pathlib import Path
     path = Path(encoded['path'])
     mtime = path.stat().st_mtime_ns
     # Older builds failed the producer when preparing its successor failed,
@@ -121,6 +131,33 @@ def test_native_durable_aac_then_copy_restarts_and_keeps_priming_and_original_ma
         render_is_valid=lambda *_: False, packet_copy_assembly=picture, audio_delivery=delivery)
     mux = scheduler.pick_and_grant()
     assert mux is not None and mux.unit_key.startswith('render:final-mux:v1:')
+    resources = scheduler._get(mux.request_id).resources
+    assert resources['publication_mode'] == mode
+    assert resources['write_allocations']['published'] == (resources['max_output_bytes'] if mode == 'copy' else 0)
+    stage = Path(resources['write_files']['staging'])
+    copying = Path(resources['write_files']['published'])
+    target = Path(resources['publication_target']['path'])
+    manifest_file = Path(resources['write_files']['manifest'])
+    identity = {}
+
+    def capture_staging(publish):
+        def observed(logical_ref, source, **kwargs):
+            assert Path(source) == stage
+            info = stage.stat()
+            identity.update(inode=info.st_ino, device=info.st_dev, sha=hashlib.sha256(stage.read_bytes()).hexdigest())
+            return publish(logical_ref, source, **kwargs)
+        return observed
+
+    def unexpected(*args, **kwargs):
+        pytest.fail('sealed final mux cannot reselect publication or use the other publishing path')
+
+    monkeypatch.setattr('app.creation.audio_delivery_assembly.packet_publication_mode', unexpected)
+    if mode == 'atomic_rename':
+        monkeypatch.setattr(store, 'publish_staged_file', capture_staging(store.publish_staged_file))
+        monkeypatch.setattr(store, 'publish_file', unexpected)
+    else:
+        monkeypatch.setattr(store, 'publish_file', capture_staging(store.publish_file))
+        monkeypatch.setattr(store, 'publish_staged_file', unexpected)
     executor.execute(mux, scheduler)
     assert scheduler._get(mux.request_id).state == 'done', repo.job_records.get_job_run('local', case.job.id).failure_reason
     completed = delivery.completed(repo.job_records.get_job_run('local', case.job.id), actor=case.actor)
@@ -129,6 +166,19 @@ def test_native_durable_aac_then_copy_restarts_and_keeps_priming_and_original_ma
     assert [kind for kind, _ in commands_seen] == ['creation_audio_encode', 'creation_final_mux']
     assert commands_seen[1][1][commands_seen[1][1].index('-c:v')+1] == 'copy'
     assert commands_seen[1][1][commands_seen[1][1].index('-c:a')+1] == 'copy'
+    assert not copying.exists()
+    assert hashlib.sha256(target.read_bytes()).hexdigest() == identity['sha'] == completed['parent']['binding']['sha256']
+    info = target.stat()
+    measured = repo.execution_records.get_task_event('local', delivery.measured_event_id(mux)).payload
+    copies = 1 if mode == 'atomic_rename' else 2
+    assert measured['consumption_known'] and measured['output_bytes'] == manifest_file.stat().st_size + copies * info.st_size
+    assert info.st_nlink == 1
+    if mode == 'atomic_rename':
+        assert (info.st_dev, info.st_ino) == (identity['device'], identity['inode'])
+        assert not stage.exists()
+    else:
+        assert (info.st_dev, info.st_ino) != (identity['device'], identity['inode'])
+        assert stage.read_bytes() == target.read_bytes()
     with repo._connect() as conn:
         receipts = [json.loads(row[0]) for row in conn.execute("SELECT payload_json FROM task_events WHERE job_id=? AND event_type='audio_delivery_output_measured'", (case.job.id,))]
     usage = repo.execution_budget_scope_usage('local', 'isolated-local-goal')['usage']
@@ -137,11 +187,79 @@ def test_native_durable_aac_then_copy_restarts_and_keeps_priming_and_original_ma
     scheduler.close()
 
 
+@pytest.mark.parametrize('problem', ['cancel_before_link', 'target_conflict', 'interrupted_link', 'lost_receipt'])
+def test_final_mux_direct_publication_retains_original_request_and_usage(tmp_path, monkeypatch, problem):
+    from app.packet_copy_policy import packet_publication_mode
+    if packet_publication_mode({'staging': tmp_path, 'published': tmp_path}) != 'atomic_rename':
+        pytest.skip('Same-volume POSIX publication')
+    case, _, store, _, delivery, original_next = _delivery_case(tmp_path, monkeypatch)
+    job = case.repo.job_records.get_job_run('local', case.job.id)
+    case.scheduler.submit(original_next(case.repo, case.scheduler, job), case.actor)
+    encode = case.scheduler.pick_and_grant()
+    assert encode is not None and encode.unit_key.startswith('render:audio-encode:')
+    case.executor.execute(encode, case.scheduler)
+    mux = case.scheduler.pick_and_grant()
+    assert mux is not None and mux.unit_key.startswith('render:final-mux:')
+    resources = case.scheduler._get(mux.request_id).resources
+    assert resources['publication_mode'] == 'atomic_rename'
+    stage = Path(resources['write_files']['staging'])
+    target = Path(resources['publication_target']['path'])
+    copying = Path(resources['write_files']['published'])
+    baseline = case.repo.execution_budget_scope_usage('local', 'isolated-local-goal')['usage']
+    original_publish = store.publish_staged_file
+
+    if problem == 'cancel_before_link':
+        def cancel(*args):
+            raise GrantedCommandCancelled('cancel before link')
+        monkeypatch.setattr(store, '_describe_stream', cancel)
+    elif problem == 'interrupted_link':
+        def interrupt(staging, target, *args):
+            os.link(staging, target)
+            raise OSError('interrupted after link')
+        monkeypatch.setattr(store, '_link_staged_file', interrupt)
+    else:
+        def interrupt(logical_ref, source, **kwargs):
+            if problem == 'target_conflict':
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b'previous unrelated file')
+            original_publish(logical_ref, source, **kwargs)
+            raise OSError('no publication receipt')
+        monkeypatch.setattr(store, 'publish_staged_file', interrupt)
+
+    if problem == 'cancel_before_link':
+        case.executor.execute(mux, case.scheduler)
+        case.scheduler.assert_released(mux)
+        assert case.scheduler._get(mux.request_id).state == 'cancelled'
+        assert not target.exists()
+    else:
+        with pytest.raises(RecoveryBlocked, match='真实新文件字节未知'):
+            case.executor.execute(mux, case.scheduler)
+        if problem == 'target_conflict':
+            assert target.read_bytes() == b'previous unrelated file'
+        elif problem == 'interrupted_link':
+            assert target.samefile(stage) and target.stat().st_nlink == 2
+        else:
+            assert target.stat().st_nlink == 1 and not stage.exists()
+    assert not copying.exists()
+    measured = case.repo.execution_records.get_task_event('local', delivery.measured_event_id(mux)).payload
+    assert measured['request_id'] == mux.request_id and measured['permit_generation'] == mux.generation
+    usage = case.repo.execution_budget_scope_usage('local', 'isolated-local-goal')['usage']
+    if problem == 'cancel_before_link':
+        expected = stage.stat().st_size + Path(resources['write_files']['manifest']).stat().st_size
+        assert measured['consumption_known'] and measured['output_bytes'] == expected
+        assert usage['unknown_unit_count'] == 0 and usage['reserved_bytes'] == 0
+        assert usage['generated_bytes'] - baseline['generated_bytes'] == expected
+    else:
+        assert not measured['consumption_known'] and measured['output_bytes'] is None
+        assert usage['unknown_unit_count'] == 1 and usage['reserved_bytes'] > 0
+    with pytest.raises(KeyError):
+        case.repo.execution_records.get_artifact_record('local', f"artifact_final_mux_{resources['unit_id']}")
+    case.scheduler.close()
+
+
 @pytest.mark.parametrize('problem', ['master_hash', 'quota_shrink', 'publication_unknown'])
 def test_audio_encode_original_parent_quota_and_unknown_boundaries(tmp_path, monkeypatch, problem):
-    from pathlib import Path
     from app.creation.execution_budget_scope import BudgetScopeExhausted
-    from app.device_scheduler import RecoveryBlocked
     case, picture, store, audio, delivery, original_next = _delivery_case(tmp_path, monkeypatch)
     job = case.repo.job_records.get_job_run('local', case.job.id)
     if problem == 'master_hash':
