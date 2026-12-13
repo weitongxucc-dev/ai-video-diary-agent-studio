@@ -52,11 +52,12 @@ Map<String, dynamic> turn(
 
 MobileStore host(
   Future<http.Response> Function(http.Request) command, {
-  List<Map<String, dynamic>> Function(String?)? history,
+  FutureOr<List<Map<String, dynamic>>> Function(String?)? history,
   FutureOr<Map<String, dynamic>?> Function()? currentJob,
   bool Function()? online,
   String Function()? member,
   int Function(String?)? historyStatus,
+  int Function()? sessionStatus,
 }) {
   final api = HostApi(
     client: MockClient((request) async {
@@ -66,6 +67,8 @@ MobileStore host(
       expectSync(request.followRedirects, isFalse);
       if (online?.call() == false) throw http.ClientException('offline');
       if (request.url.path == '/api/companion/session') {
+        final status = sessionStatus?.call() ?? 200;
+        if (status != 200) return http.Response('', status);
         return json(identityFixture(member: member?.call() ?? 'member-a'));
       }
       if (request.url.path == '/api/creation-tasks') {
@@ -85,7 +88,7 @@ MobileStore host(
         return json({
           'conversation_id': conversation,
           'task_id': target,
-          'turns': history?.call(target) ?? [],
+          'turns': await history?.call(target) ?? [],
         });
       }
       return command(request);
@@ -690,6 +693,86 @@ void main() {
       expect(find.text('保留原声'), findsOneWidget);
       expect(commands.canSend, isFalse);
       await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  test(
+    'background denial invalidates late history but keeps pending UUID and draft',
+    () async {
+      const id = '7de99f89-e7ae-42d4-aa5a-caf67c997493';
+      final repository = CommandDraftRepository();
+      final scope = commandScope(sessionFixture());
+      await repository.save(
+        scope,
+        const CommandDraft(
+          taskId: 'task-a',
+          message: '开始剪辑视频',
+          followUp: '保留原声',
+          conversationId: conversation,
+          requestId: id,
+        ),
+      );
+      var sessionStatus = 200;
+      final lateHistory = Completer<void>(), started = Completer<void>();
+      var text = '旧消息';
+      final store = host(
+        (request) async {
+          expectSync(request.method, 'GET');
+          expectSync(
+            request.url.path,
+            '/api/companion/commands/$conversation/$id',
+          );
+          return json({
+            'task_id': 'task-a',
+            'conversation_id': conversation,
+            'client_request_id': id,
+            'turn_id': turnId,
+            'status': 'running',
+            'reply': null,
+          });
+        },
+        sessionStatus: () => sessionStatus,
+        history: (_) async {
+          final message = text;
+          if (message == '迟到消息') {
+            started.complete();
+            await lateHistory.future;
+          }
+          return [turn(message, null, request: id, taskId: 'task-a')];
+        },
+      );
+      addTearDown(store.dispose);
+      await store.refresh();
+      final commands = CommandController(store, repository: repository)
+        ..watch(true);
+      addTearDown(commands.dispose);
+      await pumpEventQueue();
+      expect(commands.turns.single.message, '旧消息');
+      text = '迟到消息';
+      final lateRead = commands.sync();
+      await started.future;
+      sessionStatus = 503;
+      await store.refresh();
+      expect(commands.turns.single.message, '旧消息');
+      expect(store.tasks, isNotEmpty);
+      sessionStatus = 403;
+      await store.refresh();
+      expect(commands.turns, isEmpty);
+      expect(store.tasks, isEmpty);
+      expect(commands.pending, isTrue);
+      expect(commands.draft.followUp, '保留原声');
+      sessionStatus = 200;
+      text = '授权恢复后的消息';
+      await store.refresh();
+      await pumpEventQueue();
+      expect(commands.turns.single.message, text);
+      lateHistory.complete();
+      await lateRead;
+      expect(commands.turns.single.message, text);
+      expect(commands.canSend, isFalse);
+      final saved = await repository.read(scope);
+      expect(saved.requestId, id);
+      expect(saved.followUp, '保留原声');
     },
   );
 

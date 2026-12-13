@@ -27,7 +27,7 @@ class CommandController extends ChangeNotifier {
   final _receipts = <String, ConversationTurn>{};
   String? error, historyError;
   bool ready = false, busy = false, targetChanged = false;
-  bool _posting = false;
+  bool _posting = false, _accessDenied = false;
   int get inputRevision => _generation;
   bool get canEdit => ready && !_posting;
   bool get pending => draft.requestId != null;
@@ -110,12 +110,17 @@ class CommandController extends ChangeNotifier {
     final scope = session == null ? null : commandScope(session);
     final reconnect = !_connected && store.connected;
     _connected = store.connected;
+    final denied = !_accessDenied && store.accessError != null;
+    _accessDenied = store.accessError != null;
     if (scope != _scope) {
       _scope = scope;
       _resetTarget();
       ready = false;
       draft = const CommandDraft();
       if (scope != null) unawaited(restore());
+    } else if (denied && ready) {
+      // Keep the bound draft, but fence off pre-denial history and receipts.
+      _resetTarget();
     } else if (reconnect) {
       unawaited(sync());
     }
@@ -130,7 +135,7 @@ class CommandController extends ChangeNotifier {
       final saved = await _repository.read(_scope!);
       if (generation != _generation) return;
       draft = saved;
-      if (pending) _latest = _outgoing(saved);
+      if (pending && !_accessDenied) _latest = _outgoing(saved);
       ready = true;
       unawaited(sync());
     } on Exception {
@@ -307,8 +312,9 @@ class CommandController extends ChangeNotifier {
     } on AppFailure catch (failure) {
       // Only a definite rejection releases the original request for editing.
       const rejected = {400, 401, 403, 404, 422};
-      if (rejected.contains(failure.statusCode) ||
-          failure.code == AppFailure.commandConflict) {
+      if (generation == _generation &&
+          (rejected.contains(failure.statusCode) ||
+              failure.code == AppFailure.commandConflict)) {
         await _repository.save(scope, original);
         if (generation == _generation) draft = original;
       }
