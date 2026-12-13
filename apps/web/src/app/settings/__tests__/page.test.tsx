@@ -359,6 +359,31 @@ it("places conversation diagnostics behind a closed advanced-settings disclosure
   expect(within(runtime).queryByRole("combobox",{name:"对话范围"})).not.toBeInTheDocument();
 });
 
+it("loads the named work's execution preview only from the runtime settings deep link", async () => {
+  api.getRuntimeSettings.mockResolvedValue(runtimeWithServiceState("available"));
+  const fetchLocal = vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+    const path = String(input);
+    if (path.endsWith("/api/device/resource-preparations")) {
+      return Response.json({platform: "darwin", cpu_preparation_supported: true, preparation_configured: true,
+        actor_scope: "a".repeat(64), profile_status: "available", revision: 1, available_operations: ["cpu_render", "cpu_audio"],
+        media_execution_ready: true, status_endpoint: "/status", prepare_endpoint: "/prepare", message: "已准备", repair_action: null});
+    }
+    if (path.endsWith("/api/creation-tasks/task-original/execution/preview")) {
+      return Response.json({task_id: "task-original",
+        source_audio_input: {status: "verified", source_bytes: 260_204_973, max_input_bytes: 46_913_536}});
+    }
+    return Response.json({}, {status: 404});
+  });
+  try {
+    render(await SettingsPage({searchParams: Promise.resolve({section: "runtime", task_id: "task-original"})}));
+    expect(await screen.findByText(/本作品已核实的原声输入 260,204,973 字节/)).toBeVisible();
+    expect(fetchLocal.mock.calls.filter(([path]) => String(path).endsWith("/execution/preview")))
+      .toHaveLength(1);
+  } finally {
+    fetchLocal.mockRestore();
+  }
+});
+
 
 it("keeps the voice registry usable without a production profile", async () => {
   api.getRuntimeSettings.mockResolvedValue(runtimeWithServiceState(undefined));

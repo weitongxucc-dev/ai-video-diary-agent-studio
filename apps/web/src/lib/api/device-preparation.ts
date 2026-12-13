@@ -30,6 +30,7 @@ export type CpuPreparationShape = {
   audio_input_count: number;
   sample_rate: number;
   channels: number;
+  source_bytes?: number;
   overlay_count?: number;
   template_count?: number;
   native_command?: boolean;
@@ -144,8 +145,8 @@ function receipt(value: DevicePreparationReceipt, expected?: string): DevicePrep
   return value;
 }
 
-export async function prepareCpuResources(payload: CpuPreparationRequest, scope: string): Promise<DevicePreparationReceipt> {
-  return receipt(await request(root, { method: 'POST', headers: scopeHeaders(scope), body: JSON.stringify(payload) }));
+export async function prepareCpuResources(payload: CpuPreparationRequest, scope: string, signal?: AbortSignal): Promise<DevicePreparationReceipt> {
+  return receipt(await request(root, { method: 'POST', headers: scopeHeaders(scope), body: JSON.stringify(payload), signal }));
 }
 
 export async function prepareNarrationResources(payload: NarrationPreparationRequest, scope: string, signal?: AbortSignal): Promise<DevicePreparationReceipt> {

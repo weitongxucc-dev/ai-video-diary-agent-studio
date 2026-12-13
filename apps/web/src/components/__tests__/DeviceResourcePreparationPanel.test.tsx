@@ -1,12 +1,14 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
-const api = vi.hoisted(() => ({ status: vi.fn(), prepare: vi.fn(), read: vi.fn(), finalize: vi.fn() }));
+const api = vi.hoisted(() => ({ status: vi.fn(), prepare: vi.fn(), read: vi.fn(), finalize: vi.fn(), preview: vi.fn() }));
 vi.mock('@/lib/api/device-preparation', () => ({
   getDeviceResourceStatus: api.status, prepareCpuResources: api.prepare,
   getDevicePreparation: api.read, finalizeDevicePreparation: api.finalize,
 }));
+vi.mock('@/lib/api/creation-tasks', () => ({ previewCreationExecution: api.preview }));
 import { DeviceResourcePreparationPanel } from '../DeviceResourcePreparationPanel';
 import { ApiRequestError } from '@/lib/api/transport';
+import { LOCAL_MEMBER_TOKEN_STORAGE_KEY, storeLocalMemberToken } from '@/lib/local-member-auth';
 
 const scope = 'a'.repeat(64), otherScope = 'b'.repeat(64);
 const key = (owner = scope) => `yaohe:cpu-preparation:v1:${owner}`;
@@ -20,6 +22,10 @@ const done = { ...queued, state: 'done' };
 const cutId = 'a4'.repeat(16);
 const cutPayload = { ...payload, shape: { ...payload.shape, measure_mp4_cut: true } };
 const cutQueued = { ...queued, id: cutId, mp4_cut_measurement: 'unknown' };
+const sourceBytes = 260_204_973;
+const verifiedPreview = (taskId: string, bytes = sourceBytes) => ({ task_id: taskId,
+  source_audio_input: { status: 'verified', source_bytes: bytes, max_input_bytes: 46_913_536 } });
+const requestSignal = expect.any(AbortSignal);
 
 beforeEach(() => {
   vi.resetAllMocks(); localStorage.clear();
@@ -69,9 +75,163 @@ it('persists the complete input before POST and retries an unknown result with e
   expect(screen.getByRole('spinbutton', { name: '处理时长（秒）' })).toBeDisabled();
   fireEvent.click(screen.getByRole('button', { name: '继续核对原请求' }));
   await screen.findByText('已排队，等待设备');
-  expect(api.prepare).toHaveBeenNthCalledWith(1, payload, scope);
-  expect(api.prepare).toHaveBeenNthCalledWith(2, payload, scope);
+  expect(api.prepare).toHaveBeenNthCalledWith(1, payload, scope, requestSignal);
+  expect(api.prepare).toHaveBeenNthCalledWith(2, payload, scope, requestSignal);
   expect(crypto.randomUUID).toHaveBeenCalledTimes(1);
+});
+
+it('includes the freshly verified original audio bytes without changing the chosen workload', async () => {
+  api.preview.mockImplementation(async (taskId: string) => verifiedPreview(taskId));
+  render(<DeviceResourcePreparationPanel sourceTaskId="task-a"/>);
+  expect(await screen.findByText(/本作品已核实的原声输入 260,204,973 字节/)).toBeVisible();
+  expect(api.prepare).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByRole('spinbutton', { name: '处理时长（秒）' }), { target: { value: '122' } });
+  fireEvent.change(screen.getByRole('spinbutton', { name: '同时使用的声音' }), { target: { value: '1' } });
+  fireEvent.change(screen.getByRole('spinbutton', { name: '镜头数量' }), { target: { value: '3' } });
+  fireEvent.click(screen.getByRole('button', { name: '开始准备基础媒体' }));
+  await screen.findByText('已排队，等待设备');
+  const expected = { ...payload, shape: { ...payload.shape, duration_seconds: 122,
+    audio_input_count: 1, clip_count: 3, source_bytes: sourceBytes } };
+  expect(api.preview.mock.calls).toEqual([['task-a'], ['task-a']]);
+  expect(api.prepare).toHaveBeenCalledExactlyOnceWith(expected, scope, requestSignal);
+  expect(JSON.parse(localStorage.getItem(key())!).payload).toEqual(expected);
+});
+
+it('ignores a late preview from a previous work and leaves general preparation unbound', async () => {
+  let finishFirst!: (value: ReturnType<typeof verifiedPreview>) => void;
+  api.preview.mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve; }))
+    .mockResolvedValueOnce(verifiedPreview('task-b', 51_000_000));
+  const view = render(<DeviceResourcePreparationPanel sourceTaskId="task-a"/>);
+  await waitFor(() => expect(api.preview).toHaveBeenCalledWith('task-a'));
+  view.rerender(<DeviceResourcePreparationPanel sourceTaskId="task-b"/>);
+  await screen.findByText(/本作品已核实的原声输入 51,000,000 字节/);
+  await act(async () => finishFirst(verifiedPreview('task-a')));
+  expect(screen.queryByText(/260,204,973 字节/)).not.toBeInTheDocument();
+  view.rerender(<DeviceResourcePreparationPanel/>);
+  expect(screen.queryByText(/51,000,000 字节/)).not.toBeInTheDocument();
+  fireEvent.change(screen.getByRole('spinbutton', { name: '处理时长（秒）' }), { target: { value: '17' } });
+  fireEvent.click(screen.getByRole('button', { name: '开始准备基础媒体' }));
+  await screen.findByText('已排队，等待设备');
+  expect(api.preview).toHaveBeenCalledTimes(2);
+  expect(api.prepare).toHaveBeenCalledExactlyOnceWith(payload, scope, requestSignal);
+});
+
+it('clears revoked source facts on submit and asks the user to review the updated preparation', async () => {
+  api.preview.mockResolvedValueOnce(verifiedPreview('task-a'))
+    .mockRejectedValue(new ApiRequestError(403, '作品不可访问'));
+  render(<DeviceResourcePreparationPanel sourceTaskId="task-a"/>);
+  await screen.findByText(/本作品已核实的原声输入 260,204,973 字节/);
+  fireEvent.click(screen.getByRole('button', { name: '开始准备基础媒体' }));
+  await screen.findByRole('alert');
+  expect(screen.getByText(/暂未核实本作品的原声输入大小/)).toBeVisible();
+  expect(screen.queryByText(/260,204,973 字节/)).not.toBeInTheDocument();
+  expect(localStorage.getItem(key())).toBeNull();
+  expect(api.prepare).not.toHaveBeenCalled();
+});
+
+it('does not submit the previous work when navigation overtakes the final preview check', async () => {
+  let finishSubmitCheck!: (value: ReturnType<typeof verifiedPreview>) => void;
+  api.preview.mockResolvedValueOnce(verifiedPreview('task-a'))
+    .mockImplementationOnce(() => new Promise(resolve => { finishSubmitCheck = resolve; }))
+    .mockResolvedValue(verifiedPreview('task-b', 51_000_000));
+  const view = render(<DeviceResourcePreparationPanel sourceTaskId="task-a"/>);
+  await screen.findByText(/本作品已核实的原声输入 260,204,973 字节/);
+  fireEvent.click(screen.getByRole('button', { name: '开始准备基础媒体' }));
+  await waitFor(() => expect(api.preview).toHaveBeenNthCalledWith(2, 'task-a'));
+  view.rerender(<DeviceResourcePreparationPanel sourceTaskId="task-b"/>);
+  await screen.findByText(/本作品已核实的原声输入 51,000,000 字节/);
+  await act(async () => finishSubmitCheck(verifiedPreview('task-a')));
+  expect(await screen.findByRole('alert')).toBeVisible();
+  expect(localStorage.getItem(key())).toBeNull();
+  expect(api.prepare).not.toHaveBeenCalled();
+});
+
+it('hides the old source immediately on a cross-window member change even if the new status is denied', async () => {
+  storeLocalMemberToken('member-a');
+  let finishOldPreview!: (value: ReturnType<typeof verifiedPreview>) => void;
+  api.preview.mockResolvedValueOnce(verifiedPreview('task-a'))
+    .mockImplementationOnce(() => new Promise(resolve => { finishOldPreview = resolve; }));
+  render(<DeviceResourcePreparationPanel sourceTaskId="task-a"/>);
+  await screen.findByText(/本作品已核实的原声输入 260,204,973 字节/);
+  fireEvent.click(screen.getByRole('button', { name: '重新读取状态' }));
+  await waitFor(() => expect(api.preview).toHaveBeenCalledTimes(2));
+
+  let denyStatus!: (reason: Error) => void;
+  api.status.mockImplementationOnce(() => new Promise((_resolve, reject) => { denyStatus = reject; }));
+  act(() => {
+    localStorage.setItem(LOCAL_MEMBER_TOKEN_STORAGE_KEY, 'member-b');
+    window.dispatchEvent(new StorageEvent('storage', { key: LOCAL_MEMBER_TOKEN_STORAGE_KEY }));
+  });
+  expect(screen.queryByText(/原声输入|核实本作品/)).not.toBeInTheDocument();
+  expect(screen.getByText('正在读取资源档')).toBeVisible();
+
+  await act(async () => denyStatus(new ApiRequestError(403, '当前成员不能读取设备状态')));
+  expect(screen.getByRole('alert')).toHaveTextContent('当前成员不能读取设备状态');
+  await act(async () => finishOldPreview(verifiedPreview('task-a')));
+  expect(screen.queryByText(/260,204,973 字节/)).not.toBeInTheDocument();
+});
+
+it('does not create a UUID or send a request when a same-page member change overtakes the final preview', async () => {
+  storeLocalMemberToken('member-a');
+  let finishSubmitCheck!: (value: ReturnType<typeof verifiedPreview>) => void;
+  api.preview.mockResolvedValueOnce(verifiedPreview('task-a'))
+    .mockImplementationOnce(() => new Promise(resolve => { finishSubmitCheck = resolve; }))
+    .mockResolvedValueOnce(verifiedPreview('task-a', 51_000_000));
+  render(<DeviceResourcePreparationPanel sourceTaskId="task-a"/>);
+  await screen.findByText(/本作品已核实的原声输入 260,204,973 字节/);
+  fireEvent.click(screen.getByRole('button', { name: '开始准备基础媒体' }));
+  await waitFor(() => expect(api.preview).toHaveBeenCalledTimes(2));
+
+  api.status.mockResolvedValue({ ...status, actor_scope: otherScope });
+  act(() => storeLocalMemberToken('member-b'));
+  expect(screen.queryByText(/260,204,973 字节/)).not.toBeInTheDocument();
+  await screen.findByText(/51,000,000 字节/);
+  await act(async () => finishSubmitCheck(verifiedPreview('task-a')));
+
+  expect(screen.getByText(/51,000,000 字节/)).toBeVisible();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(crypto.randomUUID).not.toHaveBeenCalled();
+  expect(localStorage.getItem(key())).toBeNull();
+  expect(localStorage.getItem(key(otherScope))).toBeNull();
+  expect(api.prepare).not.toHaveBeenCalled();
+});
+
+it('retries a stored source-bound preparation with its frozen bytes after opening another work', async () => {
+  const frozen = { ...payload, shape: { ...payload.shape, source_bytes: sourceBytes } };
+  localStorage.setItem(key(), JSON.stringify({ scope, payload: frozen }));
+  render(<DeviceResourcePreparationPanel sourceTaskId="task-other"/>);
+  await screen.findByRole('button', { name: '继续核对原请求' });
+  expect(api.prepare).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '继续核对原请求' }));
+  await screen.findByText('已排队，等待设备');
+  expect(api.preview).not.toHaveBeenCalled();
+  expect(api.prepare).toHaveBeenCalledExactlyOnceWith(frozen, scope, requestSignal);
+  expect(crypto.randomUUID).not.toHaveBeenCalled();
+});
+
+it('only shows the saved preparation to its original member and resumes its exact frozen request', async () => {
+  storeLocalMemberToken('member-a');
+  const frozen = { ...payload, shape: { ...payload.shape, source_bytes: sourceBytes } };
+  const saved = JSON.stringify({ scope, payload: frozen });
+  localStorage.setItem(key(), saved);
+  render(<DeviceResourcePreparationPanel/>);
+  await screen.findByRole('button', { name: '继续核对原请求' });
+  fireEvent.click(screen.getByText('本次准备记录'));
+  expect(screen.getByText(/原声输入下限 260,204,973 字节/)).toBeVisible();
+
+  api.status.mockResolvedValue({ ...status, actor_scope: otherScope });
+  act(() => storeLocalMemberToken('member-b'));
+  expect(screen.queryByText(/260,204,973 字节/)).not.toBeInTheDocument();
+  expect(await screen.findByRole('button', { name: '开始准备基础媒体' })).toBeEnabled();
+  expect(localStorage.getItem(key())).toBe(saved);
+
+  api.status.mockResolvedValue(status);
+  act(() => storeLocalMemberToken('member-a'));
+  fireEvent.click(await screen.findByRole('button', { name: '继续核对原请求' }));
+  await screen.findByText('已排队，等待设备');
+  expect(api.prepare).toHaveBeenCalledExactlyOnceWith(frozen, scope, requestSignal);
+  expect(crypto.randomUUID).not.toHaveBeenCalled();
+  expect(api.preview).not.toHaveBeenCalled();
 });
 
 it('starts cutoff measurement only on explicit submit and reopens the same recorded receipt', async () => {
@@ -89,7 +249,7 @@ it('starts cutoff measurement only on explicit submit and reopens the same recor
   fireEvent.change(screen.getByRole('spinbutton', { name: '处理时长（秒）' }), { target: { value: '17' } });
   fireEvent.click(screen.getByRole('button', { name: '开始准备基础媒体' }));
   await screen.findByText('本次包含 MP4 截取测量，等待原准备回执。');
-  expect(api.prepare).toHaveBeenCalledWith(cutPayload, scope);
+  expect(api.prepare).toHaveBeenCalledWith(cutPayload, scope, requestSignal);
   expect(checkbox).toBeChecked();
   expect(checkbox).toBeDisabled();
   expect(screen.queryByRole('button', { name: '复制截取准备回执编号' })).not.toBeInTheDocument();
@@ -102,7 +262,7 @@ it('starts cutoff measurement only on explicit submit and reopens the same recor
   expect(api.read).toHaveBeenCalledWith(cutId, scope);
   fireEvent.click(screen.getByRole('button', { name: '核验并启用' }));
   await screen.findByText(/已取得核验启用回执/);
-  expect(api.finalize).toHaveBeenCalledWith(cutId, scope);
+  expect(api.finalize).toHaveBeenCalledWith(cutId, scope, requestSignal);
   expect(api.prepare).toHaveBeenCalledTimes(1);
   expect(screen.getByRole('checkbox', { name: '同时测量 MP4 截取' })).not.toBeChecked();
   expect(screen.getByRole('button', { name: '复制截取准备回执编号' })).toBeEnabled();
@@ -147,7 +307,7 @@ it('restores unknown submissions after refresh without automatically submitting 
   expect(api.prepare).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: '继续核对原请求' }));
   await screen.findByText('已排队，等待设备');
-  expect(api.prepare).toHaveBeenCalledWith(original, scope);
+  expect(api.prepare).toHaveBeenCalledWith(original, scope, requestSignal);
   expect(crypto.randomUUID).not.toHaveBeenCalled();
 });
 
@@ -164,7 +324,7 @@ it('observes a saved queue identity and enables only after verified finalization
   expect(await screen.findByText('基础媒体准备已记录')).toBeVisible();
   expect(screen.getByText(/已有作品没有自动开始制作/)).toBeVisible();
   expect(api.read).toHaveBeenCalledWith(queued.id, scope);
-  expect(api.finalize).toHaveBeenCalledWith(queued.id, scope);
+  expect(api.finalize).toHaveBeenCalledWith(queued.id, scope, requestSignal);
   expect(api.prepare).not.toHaveBeenCalled();
 });
 
@@ -222,7 +382,7 @@ it('keeps failed preparation bound until it is explicitly finalized without star
   fireEvent.click(screen.getByRole('button', { name: '重新准备基础媒体' }));
   await screen.findByText('已排队，等待设备');
   expect(api.prepare).toHaveBeenCalledWith({ ...payload, request_id: nextId,
-    shape: { ...payload.shape, duration_seconds: 23 } }, scope);
+    shape: { ...payload.shape, duration_seconds: 23 } }, scope, requestSignal);
 });
 
 it('permits explicit input correction only after a known 422 rejection', async () => {

@@ -188,7 +188,7 @@ it.each(sourceInputCases)("shows the original audio input in production details 
   } else {
     expect(dialogue.queryByText(/已核实单文件上限/)).not.toBeInTheDocument();
   }
-  expect(dialogue.getByRole("link", { name: "查看设备准备" })).toHaveAttribute("href", "/settings?section=runtime");
+  expect(dialogue.getByRole("link", { name: "查看设备准备" })).toHaveAttribute("href", "/settings?section=runtime&task_id=source-task");
   expect(dialogue.getByRole("button", { name: "生成当前剪辑成片" })).toBeEnabled();
   expect(onStart).not.toHaveBeenCalled();
 });
