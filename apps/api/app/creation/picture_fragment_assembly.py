@@ -261,6 +261,10 @@ class PictureFragmentAssembly:
             with self.repository.execution_inputs.creation_execution_read() as conn:
                 return self.next_unit(job, actor=actor, request=request, connection=conn)
         manifest = self.manifest(job, actor=actor, connection=connection)
+        return self._next_from_manifest(job, manifest, request=request, connection=connection)
+
+    def _next_from_manifest(self, job, manifest, *, request=None, connection):
+        """Select from the manifest already verified on this connection."""
         if manifest is None:
             return None
         for unit in manifest['units']:
@@ -367,14 +371,16 @@ class PictureFragmentAssembly:
 
     def execute(self, job, *, actor, context, publication_guard, on_write_started=None):
         request = context.scheduler._get(context.grant.request_id)
-        manifest = self.manifest(job, actor=actor)
-        if self.next_unit(job, actor=actor, request=request) != (request.unit_key, request.resources):
-            raise ValueError('画面窗口实际层配方与原许可不一致')
-        unit = next(item for item in manifest['units'] if item['id'] == request.resources['picture_fragment_unit'])
-        window, layers = self._window_and_layers(unit)
-        if unit.get('reuse_basis') is not None and self._basis(job, window, layers, unit['recipe'],
-                source=unit['source'], connection=None) != unit['reuse_basis']:
-            raise ValueError('叶片原执行后端、字体或素材版本已变化')
+        with self.repository.execution_inputs.creation_execution_read() as conn:
+            manifest = self.manifest(job, actor=actor, connection=conn)
+            pending = self._next_from_manifest(job, manifest, request=request, connection=conn)
+            if pending != (request.unit_key, request.resources):
+                raise ValueError('画面窗口实际层配方与原许可不一致')
+            unit = next(item for item in manifest['units'] if item['id'] == request.resources['picture_fragment_unit'])
+            window, layers = self._window_and_layers(unit)
+            if unit.get('reuse_basis') is not None and self._basis(job, window, layers, unit['recipe'],
+                    source=unit['source'], connection=conn) != unit['reuse_basis']:
+                raise ValueError('叶片原执行后端、字体或素材版本已变化')
         logical, directory, publication_file = self._layout(job, unit)
         if directory.exists() or publication_file.exists():
             raise ValueError('原画面窗口留有执行文件，须按原回执恢复，不能覆盖')
@@ -518,11 +524,12 @@ class PictureFragmentAssembly:
         return f'event_{grant.request_id}_{grant.generation}_picture_fragment_output'
 
     def completed_artifact_ids(self, job, *, actor, connection=None):
-        manifest = self.manifest(job, actor=actor, connection=connection)
-        if manifest is None or self.next_unit(job, actor=actor, connection=connection) is not None:
-            return None
-        return [unit['reuse']['artifact_id'] if unit.get('reuse') is not None else unit['artifact_id']
-            for unit in manifest['units']]
+        with self.repository.execution_inputs.creation_execution_read(connection) as conn:
+            manifest = self.manifest(job, actor=actor, connection=conn)
+            if manifest is None or self._next_from_manifest(job, manifest, connection=conn) is not None:
+                return None
+            return [unit['reuse']['artifact_id'] if unit.get('reuse') is not None else unit['artifact_id']
+                for unit in manifest['units']]
 
 
     def subtitle_artifact(self, job, *, actor, connection=None):
