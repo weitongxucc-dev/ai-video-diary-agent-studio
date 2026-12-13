@@ -276,27 +276,27 @@ class DeliveryAdoptionRecovery:
             plan = self.read_plan(job, request.unit_key.removeprefix(PREFIX), conn)
         for facts in [plan['video']] + ([plan['subtitle']] if plan['subtitle'] is not None else []):
             context.check()
-            check_current = context.scheduler.capture_dependency_check(context.grant)
-            expected = facts['file_identity']
-            binding = facts['parent']['binding'] if 'parent' in facts else facts
-            descriptor = os.open(facts['path'], os.O_RDONLY | os.O_NOFOLLOW)
-            with os.fdopen(descriptor, 'rb') as source:
-                before = os.fstat(source.fileno())
-                fd_identity = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
-                if fd_identity != tuple(expected[key] for key in ('device', 'inode', 'size_bytes', 'mtime_ns', 'ctime_ns')):
-                    raise ValueError('原已知成片文件描述符身份变化')
-                digest = hashlib.sha256()
-                while True:
-                    context.check_execution_limits()
-                    check_current()
-                    chunk = source.read(65536)
-                    if not chunk:
-                        break
-                    digest.update(chunk)
-                after = os.fstat(source.fileno())
-                if (fd_identity != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
-                        or _identity(facts['path']) != expected or digest.hexdigest() != binding['sha256']):
-                    raise ValueError('原已知成片完整SHA变化，不登记')
+            with context.scheduler.stream_dependency_check(context.grant) as check_current:
+                expected = facts['file_identity']
+                binding = facts['parent']['binding'] if 'parent' in facts else facts
+                descriptor = os.open(facts['path'], os.O_RDONLY | os.O_NOFOLLOW)
+                with os.fdopen(descriptor, 'rb') as source:
+                    before = os.fstat(source.fileno())
+                    fd_identity = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                    if fd_identity != tuple(expected[key] for key in ('device', 'inode', 'size_bytes', 'mtime_ns', 'ctime_ns')):
+                        raise ValueError('原已知成片文件描述符身份变化')
+                    digest = hashlib.sha256()
+                    while True:
+                        context.check_execution_limits()
+                        check_current()
+                        chunk = source.read(65536)
+                        if not chunk:
+                            break
+                        digest.update(chunk)
+                    after = os.fstat(source.fileno())
+                    if (fd_identity != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
+                            or _identity(facts['path']) != expected or digest.hexdigest() != binding['sha256']):
+                        raise ValueError('原已知成片完整SHA变化，不登记')
         context.check()
         return plan
 

@@ -392,30 +392,30 @@ class PictureFragmentAssembly:
             source_sha256 = None
             context.check()
             if source is not None:
-                check_current = context.scheduler.capture_dependency_check(context.grant)
-                digest = hashlib.sha256()
-                descriptor = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
-                with os.fdopen(descriptor, 'rb') as reader:
-                    before = _identity(source)
-                    opened = os.fstat(reader.fileno())
-                    opened_identity = {'device': opened.st_dev, 'inode': opened.st_ino, 'size_bytes': opened.st_size,
-                        'mtime_ns': opened.st_mtime_ns, 'ctime_ns': opened.st_ctime_ns}
-                    if opened_identity != before:
-                        raise ValueError('原画面来源文件描述符与封存stat不一致')
-                    while True:
-                        # Use the scheduler's live local dependency check while
-                        # streaming, with full input verification at both ends.
-                        context.check_execution_limits()
-                        check_current()
-                        chunk = reader.read(65536)
-                        if not chunk:
-                            break
-                        digest.update(chunk)
-                    after = os.fstat(reader.fileno())
-                    if (before != unit['source']['file_identity'] or _identity(source) != before
-                            or (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns) !=
-                               (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
-                        raise ValueError('原画面来源在完整SHA期间已变化')
+                with context.scheduler.stream_dependency_check(context.grant) as check_current:
+                    digest = hashlib.sha256()
+                    descriptor = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
+                    with os.fdopen(descriptor, 'rb') as reader:
+                        before = _identity(source)
+                        opened = os.fstat(reader.fileno())
+                        opened_identity = {'device': opened.st_dev, 'inode': opened.st_ino, 'size_bytes': opened.st_size,
+                            'mtime_ns': opened.st_mtime_ns, 'ctime_ns': opened.st_ctime_ns}
+                        if opened_identity != before:
+                            raise ValueError('原画面来源文件描述符与封存stat不一致')
+                        while True:
+                            # Use the scheduler's live local dependency check while
+                            # streaming, with full input verification at both ends.
+                            context.check_execution_limits()
+                            check_current()
+                            chunk = reader.read(65536)
+                            if not chunk:
+                                break
+                            digest.update(chunk)
+                        after = os.fstat(reader.fileno())
+                        if (before != unit['source']['file_identity'] or _identity(source) != before
+                                or (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns) !=
+                                   (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+                            raise ValueError('原画面来源在完整SHA期间已变化')
                 if (manual := unit['source'].get('manual_window')) is not None and digest.hexdigest() != manual['sha256']:
                     raise ValueError('原画面来源内容与用户采用摘要不一致')
                 source_sha256 = digest.hexdigest()

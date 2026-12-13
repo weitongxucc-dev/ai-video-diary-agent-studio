@@ -373,29 +373,55 @@ def test_streaming_dependency_check_keeps_live_permissions_without_per_chunk_res
     scheduler.submit(_intent('streaming-source'), 'member-a')
     grant = scheduler.pick_and_grant()
     assert grant is not None
-    check = scheduler.capture_dependency_check(grant)
     monkeypatch.setattr(resources, 'continue_unit', lambda _: pytest.fail('a read chunk must not start a blocking resource sample'))
     try:
-        check()
-        owners.revoked = True
-        with pytest.raises(PermissionError):
+        with scheduler.stream_dependency_check(grant) as check:
             check()
-        owners.revoked = False
-        with sqlite3.connect(scheduler.database_path) as conn:
-            conn.execute('UPDATE owner_inputs SET version=2')
-        with pytest.raises(PermissionError):
+            owners.revoked = True
+            with pytest.raises(PermissionError):
+                check()
+            owners.revoked = False
+            with sqlite3.connect(scheduler.database_path) as conn:
+                conn.execute('UPDATE owner_inputs SET version=2')
+            with pytest.raises(PermissionError):
+                check()
+            with sqlite3.connect(scheduler.database_path) as conn:
+                conn.execute('UPDATE owner_inputs SET version=1')
             check()
-        with sqlite3.connect(scheduler.database_path) as conn:
-            conn.execute('UPDATE owner_inputs SET version=1')
-        check()
-        # Command/resource boundaries keep their resource refusal, independently
-        # of the successful stream dependency reads.
-        monkeypatch.setattr(resources, 'continue_unit', lambda _: False)
-        with pytest.raises(RecoveryBlocked):
-            scheduler.capture_running_check(grant)()
-        _complete(scheduler, grant)
-        with pytest.raises(PermissionError):
+            # Command/resource boundaries keep their resource refusal, independently
+            # of the successful stream dependency reads.
+            monkeypatch.setattr(resources, 'continue_unit', lambda _: False)
+            with pytest.raises(RecoveryBlocked):
+                scheduler.capture_running_check(grant)()
+            _complete(scheduler, grant)
+            with pytest.raises(PermissionError):
+                check()
+    finally:
+        scheduler.close()
+
+
+def test_stream_check_rejects_replaced_database_and_closes_handle(tmp_path):
+    class StreamOwners(Owners):
+        def capture_local(self, request, conn):
+            self.connection = conn
+
+    owners = StreamOwners()
+    scheduler = _scheduler(tmp_path, owners=owners)
+    scheduler.submit(_intent('streaming-source'), 'member-a')
+    grant = scheduler.pick_and_grant()
+    assert grant is not None
+    try:
+        with scheduler.stream_dependency_check(grant) as check:
             check()
+            assert not owners.connection.in_transaction
+            replacement = tmp_path / 'replacement.sqlite'
+            with closing(sqlite3.connect(replacement)) as other:
+                owners.connection.backup(other)
+            os.replace(replacement, scheduler.database_path)
+            with pytest.raises(PermissionError):
+                check()
+        with pytest.raises(sqlite3.ProgrammingError):
+            owners.connection.execute('SELECT 1')
     finally:
         scheduler.close()
 
