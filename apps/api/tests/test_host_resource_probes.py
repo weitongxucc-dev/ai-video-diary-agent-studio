@@ -2062,3 +2062,20 @@ def test_quality_stream_declares_whole_artifact_without_bulk_byte_caps(tmp_path,
             required if role == 'temporary' else probe.budget.min_free_disk_bytes)
     free[str(roles['temporary'])] = required
     assert by_volume._sample(resources).verdict is True
+
+
+@pytest.mark.parametrize("stage_bytes,final_bytes", [(513, 1), (1, 257)])
+def test_render_command_cannot_borrow_the_other_file_allowance(tmp_path, grant_entry, stage_bytes, final_bytes):
+    scheduler = RecordingScheduler()
+    scratch = tmp_path / "mix.wav"
+    output = tmp_path / "preview.mp4"
+    # Both cases fit a combined 768 bytes, but one individual cap is exceeded.
+    code = ("import pathlib, time; "
+            f"pathlib.Path({str(scratch)!r}).write_bytes(b'x'*{stage_bytes}); "
+            f"pathlib.Path({str(output)!r}).write_bytes(b'y'*{final_bytes}); time.sleep(5)")
+    with pytest.raises(GrantedCommandOutputLimit) as stopped:
+        run(scheduler, [sys.executable, "-c", code], output_paths=(scratch,),
+            max_output_file_bytes=512, final_output=(output, 256))
+    sample = stopped.value.file_sample
+    assert (sample['actual_bytes'], sample['maximum_bytes']) == ((513, 512) if stage_bytes > 512 else (257, 256))
+    assert scheduler.processes.children_released(tuple(scheduler.children)) is True
