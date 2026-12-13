@@ -145,8 +145,8 @@ function receipt(value: DevicePreparationReceipt, expected?: string): DevicePrep
   return value;
 }
 
-export async function prepareCpuResources(payload: CpuPreparationRequest, scope: string): Promise<DevicePreparationReceipt> {
-  return receipt(await request(root, { method: 'POST', headers: scopeHeaders(scope), body: JSON.stringify(payload) }));
+export async function prepareCpuResources(payload: CpuPreparationRequest, scope: string, signal?: AbortSignal): Promise<DevicePreparationReceipt> {
+  return receipt(await request(root, { method: 'POST', headers: scopeHeaders(scope), body: JSON.stringify(payload), signal }));
 }
 
 export async function prepareNarrationResources(payload: NarrationPreparationRequest, scope: string, signal?: AbortSignal): Promise<DevicePreparationReceipt> {

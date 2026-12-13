@@ -23,6 +23,20 @@ import { LOCAL_MEMBER_TOKEN_HEADER, localMemberTokenCookieAssignment } from "./n
 export const LOCAL_MEMBER_TOKEN_STORAGE_KEY = "ai-video-diary-local-member-token";
 export { LOCAL_MEMBER_TOKEN_HEADER } from "./native-media-auth";
 
+const localMemberTokenChanged = "ai-video-diary:local-member-token-changed";
+
+export function subscribeLocalMemberTokenChanges(listener: () => void): () => void {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === LOCAL_MEMBER_TOKEN_STORAGE_KEY || event.key === null) listener();
+  };
+  window.addEventListener("storage", onStorage);
+  window.addEventListener(localMemberTokenChanged, listener);
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    window.removeEventListener(localMemberTokenChanged, listener);
+  };
+}
+
 export type LocalMemberRole = "owner" | "member";
 
 export type LocalMemberIdentity = {
@@ -57,6 +71,7 @@ export function readLocalMemberToken(): string | null {
 export function storeLocalMemberToken(token: string): void {
   const cleaned = token.trim();
   if (!cleaned) return;
+  const previous = readLocalMemberToken();
   try {
     const localStorage = storage();
     if (!localStorage) return;
@@ -66,15 +81,18 @@ export function storeLocalMemberToken(token: string): void {
     return;
   }
   syncLocalMemberTokenCookie(cleaned);
+  if (previous !== cleaned) window.dispatchEvent(new Event(localMemberTokenChanged));
 }
 
 export function clearLocalMemberToken(): void {
+  const previous = readLocalMemberToken();
   try {
     storage()?.removeItem(LOCAL_MEMBER_TOKEN_STORAGE_KEY);
   } catch {
     // 即使 localStorage 不可写，也清除原生媒体请求使用的会话副本。
   }
   syncLocalMemberTokenCookie(null);
+  if (previous !== readLocalMemberToken()) window.dispatchEvent(new Event(localMemberTokenChanged));
 }
 
 function syncLocalMemberTokenCookie(token: string | null): void {

@@ -13,6 +13,7 @@ import { IconButton } from './ui/icon-button';
 import { RefreshCw } from 'lucide-react';
 import styles from './DeviceResourcePreparationPanel.module.css';
 import { ApiRequestError } from '@/lib/api/transport';
+import { readLocalMemberToken, subscribeLocalMemberTokenChanges } from '@/lib/local-member-auth';
 
 type Attempt = { scope: string; payload: CpuPreparationRequest; workId?: string; finalized?: boolean; inputRejected?: boolean };
 type SourceContext = { taskId: string; actorScope: string };
@@ -20,6 +21,7 @@ const storageKey = (scope: string) => `yaohe:cpu-preparation:v1:${scope}`;
 const terminal = new Set(['done', 'failed', 'cancelled']);
 const active = new Set(['waiting', 'blocked', 'granted', 'yield_requested']);
 const shapeKeys = ['width_px', 'height_px', 'frame_rate', 'duration_seconds', 'clip_count', 'audio_input_count', 'sample_rate', 'channels'];
+const defaultSpec = { ratio: '9:16', resolution: '1080', fps: '30', duration: '30', clips: '6', audioInputs: '2' };
 
 function isSourceBytes(value: number): boolean {
   return Number.isSafeInteger(value) && value > 0;
@@ -92,12 +94,12 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [storageError, setStorageError] = useState(false);
-  const [ratio, setRatio] = useState('9:16');
-  const [resolution, setResolution] = useState('1080');
-  const [fps, setFps] = useState('30');
-  const [duration, setDuration] = useState('30');
-  const [clips, setClips] = useState('6');
-  const [audioInputs, setAudioInputs] = useState('2');
+  const [ratio, setRatio] = useState(defaultSpec.ratio);
+  const [resolution, setResolution] = useState(defaultSpec.resolution);
+  const [fps, setFps] = useState(defaultSpec.fps);
+  const [duration, setDuration] = useState(defaultSpec.duration);
+  const [clips, setClips] = useState(defaultSpec.clips);
+  const [audioInputs, setAudioInputs] = useState(defaultSpec.audioInputs);
   const [overlays,setOverlays]=useState('0'),[templates,setTemplates]=useState('0');
   const [nativeCommand,setNativeCommand]=useState(false);
   const [measureMp4Cut, setMeasureMp4Cut] = useState(false);
@@ -105,7 +107,8 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
   const [sourcePreview, setSourcePreview] = useState<{ context: SourceContext; bytes: number | null } | null>(null);
   const [sourceRefresh, setSourceRefresh] = useState(0);
   const cutDescriptionId = useId();
-  const busyRef = useRef(false);
+  const activeRun = useRef<AbortController | null>(null);
+  const memberToken = useRef<string | null>(null);
   const mounted = useRef(false);
   const scope = useRef<string | null>(null);
   const attemptRef = useRef<Attempt | null>(null);
@@ -121,21 +124,60 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     activeSourceContext.current = sourceContext;
   }, [sourceContext]);
 
-  useEffect(() => {
-    if (!sourceContext) return;
-    let active = true;
-    void readSourceBytes(sourceContext.taskId).then(bytes => {
-      if (active && activeSourceContext.current === sourceContext && scope.current === sourceContext.actorScope) {
-        setSourcePreview({ context: sourceContext, bytes });
-      }
-    });
-    return () => { active = false; };
-  }, [sourceContext, sourceRefresh]);
-
   const rememberAttempt = useCallback((value: Attempt | null) => {
     attemptRef.current = value;
     setAttempt(value);
   }, []);
+
+  const syncMember = useCallback(() => {
+    const token = readLocalMemberToken();
+    if (token === memberToken.current) return;
+    memberToken.current = token;
+    activeRun.current?.abort();
+    activeRun.current = null;
+    const hadSavedSpecs = Boolean(attemptRef.current);
+    scope.current = null;
+    activeSourceContext.current = null;
+    setStatus(null);
+    setReceipt(null);
+    rememberAttempt(null);
+    setSourcePreview(null);
+    setStorageError(false);
+    setError('');
+    setBusy(false);
+    setMeasureMp4Cut(false);
+    setCopyFeedback(null);
+    if (hadSavedSpecs) {
+      setRatio(defaultSpec.ratio); setResolution(defaultSpec.resolution); setFps(defaultSpec.fps);
+      setDuration(defaultSpec.duration); setClips(defaultSpec.clips); setAudioInputs(defaultSpec.audioInputs);
+      setOverlays('0'); setTemplates('0'); setNativeCommand(false);
+    }
+  }, [rememberAttempt]);
+
+  useEffect(() => {
+    if (!sourceContext) return;
+    syncMember();
+    if (activeSourceContext.current !== sourceContext || scope.current !== sourceContext.actorScope) return;
+    let active = true;
+    void readSourceBytes(sourceContext.taskId).then(bytes => {
+      if (!active) return;
+      syncMember();
+      if (activeSourceContext.current === sourceContext && scope.current === sourceContext.actorScope) {
+        setSourcePreview({ context: sourceContext, bytes });
+      }
+    });
+    return () => { active = false; };
+  }, [sourceContext, sourceRefresh, syncMember]);
+
+  const isCurrentRun = useCallback((signal: AbortSignal) => {
+    if (!mounted.current || signal.aborted) return false;
+    syncMember();
+    return activeRun.current?.signal === signal;
+  }, [syncMember]);
+
+  const assertCurrentRun = useCallback((signal: AbortSignal) => {
+    if (!isCurrentRun(signal)) throw new Error('当前成员或设置页已变化，原请求保留。');
+  }, [isCurrentRun]);
 
   const adoptStatus = useCallback((current: DeviceResourceStatus) => {
     setStatus(current);
@@ -162,46 +204,62 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     }
   }, [rememberAttempt]);
 
-  const run = useCallback(async (action: () => Promise<void>) => {
-    if (busyRef.current) return;
-    busyRef.current = true;
+  const run = useCallback(async (action: (signal: AbortSignal) => Promise<void>) => {
+    syncMember();
+    if (activeRun.current) return;
+    const operation = new AbortController();
+    activeRun.current = operation;
     setBusy(true);
     setError('');
-    try { await action(); }
-    catch (cause) { if (mounted.current) setError(failureDetail(cause)); }
-    finally { busyRef.current = false; if (mounted.current) setBusy(false); }
-  }, []);
+    try { await action(operation.signal); }
+    catch (cause) { if (isCurrentRun(operation.signal)) setError(failureDetail(cause)); }
+    finally {
+      if (activeRun.current === operation) {
+        activeRun.current = null;
+        if (mounted.current) setBusy(false);
+      }
+    }
+  }, [isCurrentRun, syncMember]);
 
-  const currentStatus = useCallback(async (expected?: string) => {
+  const currentStatus = useCallback(async (signal: AbortSignal, expected?: string) => {
+    assertCurrentRun(signal);
     const current = await getDeviceResourceStatus();
-    if (!mounted.current) throw new Error('设置页已关闭，原请求保留。');
+    assertCurrentRun(signal);
     adoptStatus(current);
     if (expected && current.actor_scope !== expected) {
       throw new Error('当前账号、工作区或主机已变化；没有继续另一身份的准备。');
     }
     return current;
-  }, [adoptStatus]);
+  }, [adoptStatus, assertCurrentRun]);
 
-  const refresh = useCallback(() => run(async () => {
-    await currentStatus();
+  const refresh = useCallback(() => run(async signal => {
+    await currentStatus(signal);
+    assertCurrentRun(signal);
     const saved = attemptRef.current;
     if (saved?.workId) {
       const result = await getDevicePreparation(saved.workId, saved.scope);
-      if (scope.current === saved.scope && mounted.current) setReceipt(result);
+      if (isCurrentRun(signal) && scope.current === saved.scope) setReceipt(result);
     }
-  }), [currentStatus, run]);
+  }), [assertCurrentRun, currentStatus, isCurrentRun, run]);
 
   useEffect(() => {
     mounted.current = true;
+    memberToken.current = readLocalMemberToken();
+    const onRefresh = () => { void refresh(); };
+    const unsubscribe = subscribeLocalMemberTokenChanges(onRefresh);
+    const onAttemptStorage = (event: StorageEvent) => {
+      if (scope.current && event.key === storageKey(scope.current)) onRefresh();
+    };
     void refresh();
-    const onFocus = () => { void refresh(); };
-    const onStorage = () => { void refresh(); };
-    window.addEventListener('focus', onFocus);
-    window.addEventListener('storage', onStorage);
+    window.addEventListener('focus', onRefresh);
+    window.addEventListener('storage', onAttemptStorage);
     return () => {
       mounted.current = false;
-      window.removeEventListener('focus', onFocus);
-      window.removeEventListener('storage', onStorage);
+      activeRun.current?.abort();
+      activeRun.current = null;
+      unsubscribe();
+      window.removeEventListener('focus', onRefresh);
+      window.removeEventListener('storage', onAttemptStorage);
     };
   }, [refresh]);
 
@@ -211,13 +269,15 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     return () => window.clearTimeout(timer);
   }, [receipt, busy, error, refresh]);
 
-  const submit = () => run(async () => {
-    const current = await currentStatus(status?.actor_scope);
+  const submit = () => run(async signal => {
+    const current = await currentStatus(signal, status?.actor_scope);
+    assertCurrentRun(signal);
     if (!current.cpu_preparation_supported || !current.preparation_configured || storageError) return;
     let original = attemptRef.current;
     if (!original || original.finalized) {
       const verifyPreparationContext = () => {
-        if (!mounted.current || activeSourceContext.current !== sourceContext || scope.current !== current.actor_scope) {
+        assertCurrentRun(signal);
+        if (activeSourceContext.current !== sourceContext || scope.current !== current.actor_scope) {
           throw new Error('当前作品或成员已变化，请核对后重新准备。');
         }
       };
@@ -250,6 +310,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
         }
         if (bytes !== null) shape.source_bytes = bytes;
       }
+      assertCurrentRun(signal);
       original = { scope: current.actor_scope, payload: { request_id: crypto.randomUUID(), kind: 'cpu', shape } };
       try { saveAttempt(original); }
       catch { throw new Error('无法保存原准备记录，尚未发送请求。请恢复应用存储后重试。'); }
@@ -257,46 +318,53 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
       setMeasureMp4Cut(false);
       setReceipt(null);
     }
+    assertCurrentRun(signal);
     // A known queue identity is always observed, never submitted again.
     if (original.workId) {
       const result = await getDevicePreparation(original.workId, original.scope);
-      if (mounted.current && scope.current === original.scope) setReceipt(result);
+      if (isCurrentRun(signal) && scope.current === original.scope) setReceipt(result);
       return;
     }
     let result: DevicePreparationReceipt;
-    try { result = await prepareCpuResources(original.payload, original.scope); }
+    try { result = await prepareCpuResources(original.payload, original.scope, signal); }
     catch (cause) {
       // This endpoint's 422 rejects the typed request before preparation runs.
       // Other failures can follow submission and must retain the fixed input.
-      if (cause instanceof ApiRequestError && cause.status === 422) {
+      if (isCurrentRun(signal) && cause instanceof ApiRequestError && cause.status === 422) {
         const rejected = { ...original, inputRejected: true };
         saveAttempt(rejected);
-        if (mounted.current && scope.current === original.scope) rememberAttempt(rejected);
+        rememberAttempt(rejected);
       }
       throw cause;
     }
+    assertCurrentRun(signal);
     const saved = { ...original, workId: result.id };
-    if (mounted.current && scope.current === saved.scope) { rememberAttempt(saved); setReceipt(result); }
+    rememberAttempt(saved);
+    setReceipt(result);
     saveAttempt(saved);
   });
 
-  const finalize = () => run(async () => {
+  const finalize = () => run(async signal => {
     if (!attempt?.workId) return;
-    await currentStatus(attempt.scope);
-    const result = await finalizeDevicePreparation(attempt.workId, attempt.scope);
+    await currentStatus(signal, attempt.scope);
+    assertCurrentRun(signal);
+    const result = await finalizeDevicePreparation(attempt.workId, attempt.scope, signal);
+    assertCurrentRun(signal);
     if (result.id !== attempt.workId || result.normal_work_started !== false || !terminal.has(result.state)
         || typeof result.profile_published !== 'boolean' || result.state === 'done' && !result.profile_published) {
       throw new Error('尚未取得有效的核验启用回执，原请求保留。');
     }
     const saved = { ...attempt, finalized: true };
     saveAttempt(saved);
-    if (mounted.current && scope.current === saved.scope) { rememberAttempt(saved); setReceipt(result); }
-    await currentStatus(attempt.scope);
+    rememberAttempt(saved);
+    setReceipt(result);
+    await currentStatus(signal, attempt.scope);
   });
 
-  const correctInput = () => run(async () => {
+  const correctInput = () => run(async signal => {
     if (!attempt?.inputRejected || attempt.workId) return;
-    await currentStatus(attempt.scope);
+    await currentStatus(signal, attempt.scope);
+    assertCurrentRun(signal);
     localStorage.removeItem(storageKey(attempt.scope));
     setMeasureMp4Cut(attempt.payload.shape.measure_mp4_cut === true);
     rememberAttempt(null);
