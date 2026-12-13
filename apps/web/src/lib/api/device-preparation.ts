@@ -30,6 +30,7 @@ export type CpuPreparationShape = {
   audio_input_count: number;
   sample_rate: number;
   channels: number;
+  source_bytes?: number;
   overlay_count?: number;
   template_count?: number;
   native_command?: boolean;
