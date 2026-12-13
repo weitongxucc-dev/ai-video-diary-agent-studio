@@ -1998,6 +1998,34 @@ describe("AssistantConversationPanel", () => {
     } finally { request.mockRestore(); cancel.mockRestore(); sizes.restore(); }
   });
 
+  it("restores native history anchoring when a reopened short transcript never resizes", () => {
+    const saved = conversation();
+    const short = { ...saved.turns[0], user_message: "短要求", assistant_text: "短回复", events: [],
+      result: { kind: "conversation" } };
+    saved.turns = [short, { ...short, id: "another-short-reply", sequence: 2 }];
+    const sizes = observeSizes();
+    const historyScrollPositions = { current: new Map([[saved.id, 120]]) };
+    const historyFollowBottom = { current: new Map([[saved.id, false]]) };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"] });
+    try {
+      render(<AssistantConversationPanel state={state({ conversation: saved, historyScrollPositions, historyFollowBottom })}
+        input="保留原草稿" onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="当前任务" />);
+      const history = screen.getByRole("region", { name: "持久对话记录" });
+      const transcript = within(history).getByRole("log");
+      Object.defineProperties(history, { scrollHeight: { value: 500 }, clientHeight: { value: 200 } });
+      Object.defineProperty(transcript, "scrollHeight", { value: 500 });
+      act(() => vi.advanceTimersToNextFrame());
+      expect(history.scrollTop).toBe(120);
+      expect(history.style.overflowAnchor).toBe("none");
+      expect(screen.queryByRole("button", { name: "展开全文" })).not.toBeInTheDocument();
+      act(() => sizes.resize(transcript));
+      act(() => vi.advanceTimersByTime(200));
+      expect(history.style.overflowAnchor).toBe("");
+      expect(history.scrollTop).toBe(120);
+      expect(screen.getByRole("textbox")).toHaveValue("保留原草稿");
+    } finally { cleanup(); sizes.restore(); vi.useRealTimers(); }
+  });
+
   it("restores two failed-turn reading expansions before restoring scroll after navigation remount", async () => {
     const saved = conversation();
     saved.turns = [1, 2].map(sequence => ({
