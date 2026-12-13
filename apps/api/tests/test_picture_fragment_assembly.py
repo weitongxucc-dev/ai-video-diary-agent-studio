@@ -20,7 +20,7 @@ from app.device_scheduler import SubmissionIntent, SchedulePolicy
 from app.host_resource_probes import CpuRenderBudget
 from app.media.picture_preview import PicturePreviewRenderer
 from app.montage import CreationTaskMontagePlan, MontageClip, MontageRenderer, NarrationCue, creation_task_montage_plan_to_payload
-from app.packet_copy_policy import PacketCopyBudget
+from app.packet_copy_policy import PacketCopyBudget, packet_publication_mode
 from app.production import MaterialAsset, MaterialSegment
 from app.task_audio import TaskAudio
 from test_creation_execution import _narration_units_case
@@ -82,7 +82,12 @@ def _leaf_case(tmp_path, monkeypatch):
     return case, service, packet, store, metadata, renderer, budget, montage
 
 
-def test_real_leaf_consumer_binds_captions_source_permissions_and_publication(tmp_path, monkeypatch):
+@pytest.mark.parametrize('mode', ['copy', 'atomic_rename'])
+def test_real_leaf_consumer_binds_captions_source_permissions_and_publication(tmp_path, monkeypatch, mode):
+    if mode == 'atomic_rename' and packet_publication_mode({'staging': tmp_path, 'published': tmp_path}) != mode:
+        pytest.skip('Same-volume POSIX publication')
+    if mode == 'copy':
+        monkeypatch.setattr('app.creation.picture_fragment_assembly.packet_publication_mode', lambda _: 'copy')
     case, service, packet, store, metadata, renderer, budget, montage = _leaf_case(tmp_path, monkeypatch)
     source = Path(case.repo.get_asset('local', 'source').path)
     job = case.repo.job_records.get_job_run('local', case.job.id)
@@ -107,6 +112,13 @@ def test_real_leaf_consumer_binds_captions_source_permissions_and_publication(tm
         def guard(conn):
             assert case.owner.check_current(case.scheduler._get(grant.request_id), conn) == 'ready'
         record = service.execute(job, actor=case.actor, context=context, publication_guard=guard)
+        logical, directory, _ = service._layout(job, manifest['units'][index])
+        assert (directory / 'picture.mp4').exists() == (mode == 'copy')
+        measured = case.repo.execution_records.get_task_event('local', service.measured_event_id(grant))
+        assert measured.payload['consumption_known']
+        expected = sum(p.stat().st_size for p in directory.rglob('*') if p.is_file())
+        expected += store.resolve_file(logical).stat().st_size + manifest['units'][index].get('subtitle_bytes', 0)
+        assert measured.payload['output_bytes'] == expected
         case.scheduler.complete_unit(grant, checkpoint_database_path=case.repo.database_path,
             checkpoint_write=lambda conn, current: record.logical_ref)
         transform = case.repo.lineage_records.get_transform_run('local', f'transform_{record.id}')
@@ -162,7 +174,9 @@ def test_leaf_refuses_to_register_an_old_timeline_version(tmp_path, monkeypatch,
     if advance_before_worker:
         advance_head()
     else:
-        original_publish = store.publish_file
+        direct = packet_publication_mode({'staging': directory, 'published': _publication.parent}) == 'atomic_rename'
+        publish_method = 'publish_staged_file' if direct else 'publish_file'
+        original_publish = getattr(store, publish_method)
 
         def advance_after_publication(logical_ref, source, **kwargs):
             receipt = original_publish(logical_ref, source, **kwargs)
@@ -170,7 +184,7 @@ def test_leaf_refuses_to_register_an_old_timeline_version(tmp_path, monkeypatch,
             advance_head()
             return receipt
 
-        monkeypatch.setattr(store, 'publish_file', advance_after_publication)
+        monkeypatch.setattr(store, publish_method, advance_after_publication)
 
     try:
         # The assembly's own transaction must check the version even if the outer guard passes.
@@ -179,7 +193,8 @@ def test_leaf_refuses_to_register_an_old_timeline_version(tmp_path, monkeypatch,
         if advance_before_worker:
             assert not directory.exists()
         else:
-            assert (directory / 'picture.mp4').is_file()
+            assert store.resolve_file(logical).is_file()
+            assert (directory / 'picture.mp4').is_file() == (not direct)
         assert case.repo.task_records.get_creation_task('local', job.task_id).current_timeline_version_id == 'new-picture-head'
         with pytest.raises(KeyError):
             case.repo.execution_records.get_artifact_record('local', unit['artifact_id'])
@@ -318,5 +333,56 @@ def test_optional_font_proof_does_not_change_original_render_font_rules(tmp_path
         assert all(unit['reuse_basis'] is None and 'reuse' not in unit for unit in manifest['units'])
         key, resources = service.next_unit(job, actor=case.actor)
         assert key.startswith('render:picture-fragment:v1:') and resources['picture_fragment_recipe']['layers']
+    finally:
+        case.scheduler.close()
+
+
+@pytest.mark.parametrize('failure', ['before_link', 'lost_receipt', 'new_staging'])
+def test_staged_fragment_measures_only_proven_output(tmp_path, monkeypatch, failure):
+    if packet_publication_mode({'staging': tmp_path, 'published': tmp_path}) != 'atomic_rename':
+        pytest.skip('Same-volume POSIX publication')
+    case, service, packet, store, _, _, budget, _ = _leaf_case(tmp_path, monkeypatch)
+    job = case.repo.job_records.get_job_run('local', case.job.id)
+    unit = service.prepare(job, actor=case.actor, write_guard=lambda conn: None)['units'][0]
+    case.owner.cpu_render_limits = CpuRenderLimits(budget.max_output_bytes, budget.max_threads, budget.max_timeout_seconds)
+    case.owner.picture_fragments = service
+    case.owner.packet_copy_assembly = packet
+    key, _ = service.next_unit(job, actor=case.actor)
+    case.scheduler.submit(SubmissionIntent('local', 'creation_job', job.id, job.input_digest, key, SchedulePolicy()), case.actor)
+    grant = case.scheduler.pick_and_grant()
+    assert grant is not None
+    context = CpuRenderGrantContext(case.scheduler, grant, time.monotonic()+30, budget.max_output_bytes, 1)
+    logical, directory, _ = service._layout(job, unit)
+    original = store.publish_staged_file
+
+    def interrupt(logical_ref, source, **kwargs):
+        if failure == 'before_link':
+            raise OSError('interrupted before publication')
+        receipt = original(logical_ref, source, **kwargs)
+        if failure == 'lost_receipt':
+            raise OSError('interrupted after publication')
+        return receipt
+
+    def guard(conn):
+        if failure == 'new_staging':
+            with (directory / 'picture.mp4').open('xb') as independent:
+                independent.write(b'unrelated')
+
+    monkeypatch.setattr(store, 'publish_staged_file', interrupt)
+    try:
+        with pytest.raises(OSError, match='interrupted|无法核实画面分段'):
+            service.execute(job, actor=case.actor, context=context, publication_guard=guard)
+        measured = case.repo.execution_records.get_task_event('local', service.measured_event_id(grant))
+        if failure == 'before_link':
+            assert measured.payload['consumption_known']
+            assert measured.payload['output_bytes'] == sum(f.stat().st_size for f in directory.rglob('*') if f.is_file())
+            assert not store._target(logical).exists()
+        else:
+            assert measured.payload['consumption_known'] is False and measured.payload['output_bytes'] is None
+            assert store.resolve_file(logical).stat().st_size > 0
+            if failure == 'new_staging':
+                assert (directory / 'picture.mp4').read_bytes() == b'unrelated'
+        with pytest.raises(KeyError):
+            case.repo.execution_records.get_artifact_record('local', unit['artifact_id'])
     finally:
         case.scheduler.close()

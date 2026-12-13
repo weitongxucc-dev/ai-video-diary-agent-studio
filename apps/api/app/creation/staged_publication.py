@@ -1,4 +1,4 @@
-"""Account for one manifest and one same-volume output across publication."""
+"""Account for a same-volume output and its file manifest, when present."""
 import os
 from pathlib import Path
 import stat
@@ -14,12 +14,12 @@ def _same_file(info: os.stat_result, original: os.stat_result, *, changed_links_
 
 
 class StagedPublication:
-    def __init__(self, files, target):
-        self.manifest = Path(files['manifest'])
+    def __init__(self, files, target, *, with_manifest=True):
+        self.manifest = Path(files['manifest']) if with_manifest else None
         self.staging = Path(files['staging'])
         self.copying = Path(files['published'])
         self.target = Path(target)
-        self._manifest = self.manifest.lstat()
+        self._manifest = self.manifest.lstat() if self.manifest is not None else None
         self._output = self.staging.lstat()
         self._published: os.stat_result | None = None
 
@@ -43,7 +43,7 @@ class StagedPublication:
             except FileNotFoundError:
                 continue
             return None
-        if not _same_file(self.manifest.lstat(), self._manifest):
+        if self.manifest is not None and not _same_file(self.manifest.lstat(), self._manifest):
             return None
         if published is None:
             if self._published is not None or not _same_file(self.staging.lstat(), self._output):
@@ -51,4 +51,4 @@ class StagedPublication:
         elif (self._published is None or published.size_bytes != self._output.st_size
               or not _same_file(self.target.lstat(), self._published)):
             return None
-        return self._manifest.st_size + self._output.st_size
+        return self._output.st_size + (self._manifest.st_size if self._manifest is not None else 0)
