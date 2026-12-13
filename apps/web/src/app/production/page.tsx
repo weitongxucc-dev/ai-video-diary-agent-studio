@@ -1,6 +1,5 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { randomUUID } from "node:crypto";
 import {
   AlertCircle,
   ArrowRight,
@@ -20,7 +19,7 @@ import { findCreationStarter } from "@/components/workbench/creation-starters";
 import { WorkspaceRoute } from "@/components/workbench/WorkspaceRoute";
 import { MemberTemplateDraft } from "@/components/MemberTemplates";
 import { isLocalAuthMode } from "@/lib/auth/routing";
-import { NEW_VIDEO_HREF } from "@/lib/preflight-draft-url";
+import { initialVideoDraftHref, NEW_VIDEO_HREF } from "@/lib/preflight-draft-url";
 import { ScheduledTasksWorkspace } from "@/components/ScheduledTasksWorkspace";
 import { getProductionFoundation, listCreationTasks, listVideoTemplates } from "@/lib/api.server";
 import { creationTaskShortStatus, creationTaskStatusPresentation } from "@/lib/creation-task-status";
@@ -86,19 +85,9 @@ export default async function ProductionPage({
   searchParams?: Promise<{ new?: string; goal?: string; starter?: string; view?: string; mode?: string; template_id?: string; template_version?: string; draft_id?: string; draft_start?: string; request_id?: string; knowledge_item_id?: string; knowledge_version?: string; reply_conversation_id?: string; reply_turn_id?: string; reply_request_id?: string }>;
 }) {
   const params = searchParams ? await searchParams : {};
+  const draftStartHref = initialVideoDraftHref(params);
+  if (draftStartHref) redirect(draftStartHref);
   const starter = findCreationStarter(params.starter);
-  if (params.new === "1" && params.view !== "automations" && !params.draft_id && params.request_id === undefined) {
-    const draftParams = new URLSearchParams();
-    for (const key of ["goal", "template_id", "template_version", "knowledge_item_id", "knowledge_version", "reply_conversation_id", "reply_turn_id", "reply_request_id"] as const) {
-      const value = params[key];
-      if (typeof value === "string") draftParams.set(key, value);
-    }
-    draftParams.set("draft_id", randomUUID());
-    draftParams.set("draft_start", "1");
-    if (params.mode === "manual") draftParams.set("mode", "manual");
-    else if (starter) draftParams.set("starter", starter.id);
-    redirect(`${NEW_VIDEO_HREF}&${draftParams}`);
-  }
   const [foundation, persistedTasks] = await Promise.all([
     loadFoundation(),
     loadCreationTasks(),
