@@ -480,8 +480,6 @@ class AudioDeliveryAssembly:
                 staged = StagedPublication(files, request.resources['publication_target']['path'])
                 published = self.store.publish_staged_file(logical, output,
                     check=context.check, on_sealed=staged.record_seal, on_published=staged.record_published)
-                if staged.measured_bytes(published) is None:
-                    raise OSError('无法核实音画封装发布文件与原暂存身份')
             else:
                 published = self.store.publish_file(logical, output, temporary_path=files['published'],
                     check=context.check, retain_failed_temporary=True)
@@ -501,6 +499,8 @@ class AudioDeliveryAssembly:
                 conn.execute('BEGIN IMMEDIATE')
                 publication_guard(conn)
                 self.manifest(job, actor=actor, connection=conn)
+                if staged is not None and staged.measured_bytes(published) is None:
+                    raise OSError('无法核实音画封装发布文件与原暂存身份')
                 self.repository.execution_records.create_artifact_record(record, connection=conn)
                 self.repository.lineage_records.create_transform_run(transform, connection=conn)
                 for index, reference in enumerate(record.input_refs):

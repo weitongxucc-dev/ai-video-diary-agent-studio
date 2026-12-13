@@ -188,7 +188,7 @@ def test_native_durable_aac_and_mux_keep_original_clock_and_sealed_publication(t
 
 
 @pytest.mark.parametrize('problem', ['cancel_before_link', 'target_conflict', 'interrupted_link', 'lost_receipt',
-    'staging_reoccupied', 'manifest_replaced', 'target_replaced'])
+    'staging_reoccupied', 'manifest_replaced', 'target_replaced', 'during_guard'])
 def test_final_mux_direct_publication_retains_original_request_and_usage(tmp_path, monkeypatch, problem):
     from app.packet_copy_policy import packet_publication_mode
     if packet_publication_mode({'staging': tmp_path, 'published': tmp_path}) != 'atomic_rename':
@@ -215,6 +215,17 @@ def test_final_mux_direct_publication_retains_original_request_and_usage(tmp_pat
         def cancel(*args):
             raise GrantedCommandCancelled('cancel before link')
         monkeypatch.setattr(store, '_describe_stream', cancel)
+    elif problem == 'during_guard':
+        execute = delivery.execute
+
+        def execute_interleaved(job, *, publication_guard, **kwargs):
+            def guard(conn):
+                publication_guard(conn)
+                with stage.open('xb') as output:
+                    output.write(foreign)
+            return execute(job, publication_guard=guard, **kwargs)
+
+        monkeypatch.setattr(delivery, 'execute', execute_interleaved)
     elif problem == 'interrupted_link':
         def interrupt(staging, target, *args):
             os.link(staging, target)
@@ -252,7 +263,7 @@ def test_final_mux_direct_publication_retains_original_request_and_usage(tmp_pat
             assert target.read_bytes() == b'previous unrelated file'
         elif problem == 'interrupted_link':
             assert target.samefile(stage) and target.stat().st_nlink == 2
-        elif problem == 'staging_reoccupied':
+        elif problem in {'staging_reoccupied', 'during_guard'}:
             assert stage.read_bytes() == foreign and not target.samefile(stage)
         elif problem in {'manifest_replaced', 'target_replaced'}:
             replaced = manifest_file if problem == 'manifest_replaced' else target

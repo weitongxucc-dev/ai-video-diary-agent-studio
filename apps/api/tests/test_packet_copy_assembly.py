@@ -394,13 +394,13 @@ def test_prelink_interruption_settles_only_the_original_staging_and_manifest(tmp
     case.scheduler.close()
 
 
-@pytest.mark.parametrize('change', ['new_staging', 'rewritten_target'])
+@pytest.mark.parametrize('change', ['new_staging', 'rewritten_target', 'during_guard'])
 def test_published_packet_requires_original_files_before_registration(tmp_path, monkeypatch, change):
     import os
     import time
     from pathlib import Path
     from app.device_scheduler import RecoveryBlocked
-    case, _, _, store, plan, original_next = _packet_case(tmp_path, monkeypatch)
+    case, service, _, store, plan, original_next = _packet_case(tmp_path, monkeypatch)
     case.scheduler.submit(original_next(case.repo, case.scheduler, case.job), case.actor)
     grant = case.scheduler.pick_and_grant()
     resources = case.scheduler._get(grant.request_id).resources
@@ -426,12 +426,24 @@ def test_published_packet_requires_original_files_before_registration(tmp_path, 
             assert target.stat().st_ctime_ns != before.st_ctime_ns
         return receipt
 
-    monkeypatch.setattr(store, 'publish_staged_file', change_after_publication)
+    if change == 'during_guard':
+        execute = service.execute
+
+        def execute_interleaved(job, *, publication_guard, **kwargs):
+            def guard(conn):
+                publication_guard(conn)
+                with staging.open('xb') as independent:
+                    independent.write(b'unrelated')
+            return execute(job, publication_guard=guard, **kwargs)
+
+        monkeypatch.setattr(service, 'execute', execute_interleaved)
+    else:
+        monkeypatch.setattr(store, 'publish_staged_file', change_after_publication)
     with pytest.raises(RecoveryBlocked, match='真实新文件字节未知'):
         case.executor.execute(grant, case.scheduler)
     measured = case.repo.execution_records.get_task_event('local', f'event_{grant.request_id}_{grant.generation}_picture_output')
     assert measured.payload['consumption_known'] is False and measured.payload['output_bytes'] is None
-    if change == 'new_staging':
+    if change in {'new_staging', 'during_guard'}:
         assert staging.read_bytes() == b'unrelated'
     assert target.stat().st_size > 0
     with pytest.raises(KeyError):
