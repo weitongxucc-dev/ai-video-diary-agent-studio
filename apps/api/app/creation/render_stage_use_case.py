@@ -1,13 +1,16 @@
 """Creation render publication, recovery and current/historical output validity."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import asdict, replace
 import hashlib
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from app.artifact_store import PublishedArtifact
 from app.creation.duration_requirement import DurationRequirement, DurationConflict
 from app.creation.picture_fragment_layers import PICTURE_LAYER_CONTRACT
 from app.canvas import canvas_size
@@ -20,6 +23,7 @@ from app.creation.contracts import (
     TransformRun,
 )
 from app.creation.editing.metadata_use_case import InvalidMontage
+from app.creation.staged_publication import StagedPublication
 from app.creation.transactions import clone_subtitle_track as _clone_subtitle_track, clone_cover_asset as _clone_cover_asset
 from app.creation_execution import CpuRenderGrantContext, CreationExecutionActor
 from app.creation.source_task_use_case import MANUAL_SCENE_PROOF, resolve_adopted_manual_source
@@ -111,6 +115,24 @@ def render_input_for_version(plan, version, tracks, *, bind_timeline_version, po
     )
 
 
+@contextmanager
+def _check_render_artifact_io(context: CpuRenderGrantContext):
+    context.check()
+    with context.scheduler.stream_dependency_check(context.grant) as verify_dependencies:
+        def check():
+            context.check_execution_limits()
+            verify_dependencies()
+            context.check_execution_limits()
+
+        yield check
+    context.check()
+    context.check_execution_limits()
+
+
+def _file_revision(info: os.stat_result) -> tuple[int, int, int, int, int]:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 class RenderStageUseCase:
     def __init__(self, repository, metadata, person_preview, video_job_runner, settings):
         self.repository = repository
@@ -118,6 +140,61 @@ class RenderStageUseCase:
         self.person_preview = person_preview
         self.video_job_runner = video_job_runner
         self.settings = settings
+
+    def _describe_render_artifact(
+        self, logical_ref: str, context: CpuRenderGrantContext | None,
+    ) -> PublishedArtifact:
+        store = self.metadata.artifact_store
+        if context is None:
+            return store.describe(logical_ref)
+        context.check_execution_limits()
+        path = store.resolve_file(logical_ref)
+        with _check_render_artifact_io(context) as check:
+            check()
+            try:
+                before = path.lstat()
+                revision = _file_revision(before)
+                with path.open("rb") as stream:
+                    if _file_revision(os.fstat(stream.fileno())) != revision:
+                        raise OSError("成片产物在回读前已变化")
+                    digest = hashlib.sha256()
+                    size = 0
+                    while True:
+                        check()
+                        block = stream.read(1024 * 1024)
+                        if not block:
+                            break
+                        digest.update(block)
+                        size += len(block)
+                    check()
+                    if (size != before.st_size or _file_revision(os.fstat(stream.fileno())) != revision
+                            or _file_revision(store.resolve_file(logical_ref).lstat()) != revision):
+                        raise OSError("成片产物在回读期间已变化")
+            except FileNotFoundError as exc:
+                raise OSError("成片产物在回读期间已移除") from exc
+        return PublishedArtifact(logical_ref, digest.hexdigest(), size)
+
+    def _publish_render_artifact(
+        self, logical_ref: str, staged_path: Path, context: CpuRenderGrantContext | None,
+    ) -> PublishedArtifact:
+        try:
+            return self._describe_render_artifact(logical_ref, context)
+        except FileNotFoundError:
+            pass
+        store = self.metadata.artifact_store
+        if context is None:
+            return store.publish_file(logical_ref, staged_path)
+        # Rendering and publication share the output root. Consuming the
+        # staged file on that volume leaves no second file to charge as scratch.
+        staged = StagedPublication(
+            {"staging": staged_path, "published": staged_path.with_suffix(".copying")},
+            store.storage_root / logical_ref,
+            with_manifest=False,
+        )
+        published = staged.publish(store, logical_ref, context)
+        if staged.measured_bytes(published) != published.size_bytes:
+            raise OSError("成片文件在登记前已变化")
+        return published
 
     def _manual_source_for_render(self, task, creation_plan, context):
         if MANUAL_SCENE_PROOF not in (creation_plan.source_media or {}):
@@ -232,9 +309,8 @@ class RenderStageUseCase:
                     or plan.status != "rendered" or not all(isinstance(ref, str) and ref for ref in output_refs)
                     or snapshot.get("output_refs") != output_refs):
                 raise ValueError("成片恢复输入或已发布产物不匹配")
-            render_context.scheduler.assert_grant(render_context.grant)
             subtitle_record = self.repository.execution_records.get_artifact_record(workspace_id, f"artifact_{inner_id}_subtitles")
-            published_subtitle = self.metadata.artifact_store.describe(plan.subtitle_path)
+            published_subtitle = self._describe_render_artifact(plan.subtitle_path, render_context)
             if (subtitle_record.producer_job_id != inner_id or subtitle_record.logical_ref != plan.subtitle_path
                     or subtitle_record.sha256 != published_subtitle.sha256
                     or subtitle_record.size_bytes != published_subtitle.size_bytes):
@@ -383,8 +459,8 @@ class RenderStageUseCase:
                 video_ref = f"artifacts/{task.id}/{context.job_id}/preview.mp4"
                 subtitle_ref = f"artifacts/{task.id}/{context.job_id}/subtitles.srt"
                 try:
-                    published_video = self.metadata.artifact_store.describe(video_ref)
-                    published_subtitles = self.metadata.artifact_store.describe(subtitle_ref)
+                    published_video = self._describe_render_artifact(video_ref, render_context)
+                    published_subtitles = self._describe_render_artifact(subtitle_ref, render_context)
                     rendered = plan
                     rendered.status = "rendered"
                 except FileNotFoundError:
@@ -402,6 +478,7 @@ class RenderStageUseCase:
                     staging_root = Path(self.settings.video_output_path).expanduser() / ".job-staging"
                     staging_root.mkdir(parents=True, exist_ok=True)
                     with TemporaryDirectory(prefix=f"{context.job_id}-", dir=staging_root) as staging:
+                        staging_path = Path(staging).resolve()
                         rendering_plan = creation_task_montage_plan_from_payload(
                             creation_task_montage_plan_to_payload(plan)
                         )
@@ -409,27 +486,18 @@ class RenderStageUseCase:
                             workspace_id,
                             rendering_plan,
                             narration_path,
-                            job_staging_path=Path(staging),
+                            job_staging_path=staging_path,
                             subtitle_tracks=active_subtitle_tracks if active_subtitle_tracks or explicit_subtitles else None,
                             **({"render_context": render_context} if render_context is not None else {}),
                             **adopted,
                         )
                         rendered = plan
                         rendered.status = rendered_variant.status
-                        staged_video = Path(staging) / "preview.mp4"
-                        staged_subtitles = Path(staging) / "subtitles.srt"
-
-                        def publish_or_reuse(logical_ref: str, staged_path: Path):
-                            if render_context is not None:
-                                render_context.check()
-                            try:
-                                return self.metadata.artifact_store.describe(logical_ref)
-                            except FileNotFoundError:
-                                return self.metadata.artifact_store.publish_file(logical_ref, staged_path)
-
-                        published_video = publish_or_reuse(video_ref, staged_video)
-                        published_subtitles = publish_or_reuse(
-                            subtitle_ref, staged_subtitles
+                        published_video = self._publish_render_artifact(
+                            video_ref, staging_path / "preview.mp4", render_context
+                        )
+                        published_subtitles = self._publish_render_artifact(
+                            subtitle_ref, staging_path / "subtitles.srt", render_context
                         )
 
                 for artifact_id, kind, published in (
@@ -509,8 +577,6 @@ class RenderStageUseCase:
                 rendered.subtitle_path = subtitle_ref
                 rendered.message = "带字幕的成片已生成，等待检查。"
                 rendered_payload = creation_task_montage_plan_to_payload(rendered)
-                if render_context is not None:
-                    render_context.check()
                 version_id = f"timeline_{context.job_id}"
                 try:
                     version = self.repository.timeline_records.get_timeline_version(
@@ -548,6 +614,9 @@ class RenderStageUseCase:
                         },
                         created_by_operation_id=None,
                     )
+                if render_context is not None:
+                    render_context.check()
+                    render_context.check_execution_limits()
                 self.repository.montage_plan_adoption.publish_creation_task_render(
                     workspace_id, task.id, rendered.id, rendered_payload, version,
                     **({"expected_current_version_id": plan_input["timeline_version_id"]}
@@ -802,9 +871,7 @@ class RenderStageUseCase:
             creation_plan = self.repository.plan_records.get_creation_plan(workspace_id, task.plan_id)
             adopted = self._manual_source_for_render(task, creation_plan, render_context)
             self.metadata.picture_renderer.validate_material_use(workspace_id, input_plan, **adopted)
-            if render_context is not None:
-                render_context.scheduler.assert_grant(render_context.grant)
-            published = self.metadata.artifact_store.describe(ref)
+            published = self._describe_render_artifact(ref, render_context)
             if published.sha256 != registered.sha256 or published.size_bytes != registered.size_bytes:
                 return False
             if not verify_media:
