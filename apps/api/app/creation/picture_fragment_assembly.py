@@ -13,6 +13,8 @@ from app.creation.contracts import ArtifactRecord, DependencyEdge, TaskEvent, Tr
 from app.creation.picture_fragment_layers import PictureFrameLayer, picture_fragment_recipe, picture_window_layers
 from app.creation.picture_leaf_reuse import file_identity as _identity, picture_basis, picture_history, read_leaf
 from app.creation.source_task_use_case import resolve_adopted_manual_source
+from app.creation.staged_publication import StagedPublication
+from app.packet_copy_policy import packet_publication_mode
 from app.graphic_overlays import validate_overlays
 from app.graphic_sources import graphic_source_facts
 from app.models import utc_now
@@ -390,6 +392,7 @@ class PictureFragmentAssembly:
         publication_file.parent.mkdir(parents=True, exist_ok=True)
         output = directory/'picture.mp4'
         started, published, published_subtitles = False, None, None
+        staged = None
         subtitle_publication_started = False
         subtitle_logical = logical.removesuffix('.mp4')+'.srt'
         subtitle_temporary = self.store._target(subtitle_logical).with_name(Path(subtitle_logical).name+'.copying')
@@ -447,9 +450,20 @@ class PictureFragmentAssembly:
             context.check()
             if source is not None and _identity(source) != unit['source']['file_identity']:
                 raise ValueError('画面来源在编码期间已变化')
+            # The grant still covers both copies. Only the video is consumed here.
+            # The leaf manifest is in SQLite and subtitle files settle separately.
+            mode = packet_publication_mode({'staging': directory, 'published': publication_file.parent})
             started = True
-            published = self.store.publish_file(logical, output, temporary_path=publication_file,
-                check=context.check, retain_failed_temporary=True)
+            if mode == 'atomic_rename':
+                staged = StagedPublication({'staging': output, 'published': publication_file},
+                    self.store._target(logical), with_manifest=False)
+                published = self.store.publish_staged_file(logical, output, check=context.check,
+                    on_sealed=staged.record_seal, on_published=staged.record_published)
+                if staged.measured_bytes(published) is None:
+                    raise OSError('无法核实画面分段发布文件与原暂存身份')
+            else:
+                published = self.store.publish_file(logical, output, temporary_path=publication_file,
+                    check=context.check, retain_failed_temporary=True)
             record = ArtifactRecord(unit['artifact_id'], job.workspace_id, job.task_id, 'picture_fragment', logical,
                 published.sha256, published.size_bytes, job.id, ([window.clip.source_path] if window.clip is not None else []) + list(manifest['images']))
             facts = {**request.resources['picture_fragment'], 'recipe_digest': manifest['picture_recipe'],
@@ -492,7 +506,7 @@ class PictureFragmentAssembly:
                         job.task_id, reference, logical, transform.id), connection=conn)
             return record
         finally:
-            total, known = 0, (not (started and published is None and not publication_file.exists())
+            total, known = 0, (not (staged is None and started and published is None and not publication_file.exists())
                 and not (subtitle_publication_started and published_subtitles is None and not subtitle_temporary.exists()))
             try:
                 def unreadable(error):
@@ -502,8 +516,16 @@ class PictureFragmentAssembly:
                         if not stat.S_ISDIR((Path(root)/name).lstat().st_mode):
                             raise ValueError('画面临时文件目录身份不可核实')
                     for name in names:
-                        total += _identity(Path(root)/name)['size_bytes']
-                if published is not None:
+                        path = Path(root)/name
+                        if staged is None or path != output:
+                            total += _identity(path)['size_bytes']
+                if staged is not None:
+                    video_bytes = staged.measured_bytes(published)
+                    if video_bytes is None:
+                        known = False
+                    else:
+                        total += video_bytes
+                elif published is not None:
                     total += published.size_bytes
                 elif publication_file.exists():
                     total += _identity(publication_file)['size_bytes']
