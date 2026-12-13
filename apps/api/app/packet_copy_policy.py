@@ -6,6 +6,7 @@ only the declared resource shape. It neither grants work nor certifies throughpu
 from dataclasses import asdict, dataclass
 import hashlib
 import json
+import os
 import math
 from pathlib import Path
 import re
@@ -119,6 +120,19 @@ def publication_target_fields(paths, files, volumes, published_target):
     return {'publication_target': facts, 'publication_target_digest': _digest(facts)}
 
 
+def packet_publication_mode(paths):
+    # The same-volume path requires POSIX descriptor permissions and no-follow opens.
+    if (os.name == 'posix'
+            and existing_volume(paths['staging'])[0] == existing_volume(paths['published'])[0]):
+        return 'atomic_rename'
+    return 'copy'
+
+
+def packet_manifest_fits(budget, manifest_bytes, parents):
+    return (manifest_bytes <= budget.max_manifest_bytes
+            and len(json.dumps(parents, ensure_ascii=False).encode()) <= budget.max_manifest_bytes)
+
+
 def packet_copy_output_allocation(*, write_paths, write_files, publication_mode,
                                   manifest_bytes, reserve_bytes, published_target=None):
     """Finite available storage candidate, never an encoded-output prediction.
@@ -180,8 +194,7 @@ def packet_copy_resources(*, budget, manifest_digest, unit_id, parents, expected
     if (not _positive(expected_total_packets)
             or sum(parent['packet_count'] for parent in parent_facts) != expected_total_packets
             or not _positive(output_limit_bytes) or not _positive(manifest_bytes)
-            or manifest_bytes > budget.max_manifest_bytes
-            or len(json.dumps(parent_facts, ensure_ascii=False).encode()) > budget.max_manifest_bytes):
+            or not packet_manifest_fits(budget, manifest_bytes, parent_facts)):
         raise ValueError('Packet-copy packet clock or bounded manifest declaration is invalid')
     paths, files, volumes = _locations(write_paths, write_files, publication_mode)
     allocations = {'manifest': manifest_bytes, 'staging': output_limit_bytes,
@@ -250,6 +263,9 @@ def packet_copy_remaining_allocations(resources, *, running):
             used[role] = 0
             continue
         observed[role] = info
+    if target is not None and resources['publication_mode'] == 'atomic_rename':
+        if 'published' in observed or (target_info is not None and 'staging' in observed):
+            raise ValueError('Atomic publication has unexpected concurrent output names')
     if target_info is not None:
         copying = observed.get('published')
         if copying is not None and (copying.st_dev, copying.st_ino, copying.st_size) != (

@@ -8,7 +8,9 @@ import stat
 
 from app.creation.contracts import ArtifactRecord, DependencyEdge, TaskEvent, TransformRun
 from app.models import utc_now
-from app.packet_copy_policy import packet_copy_output_allocation, packet_copy_resources
+from app.packet_copy_policy import (
+    packet_copy_output_allocation, packet_copy_resources, packet_manifest_fits, packet_publication_mode,
+)
 from app.creation.render_generation import current_render_generation, render_namespace, render_generation_fields, stored_render_scope
 from app.creation.picture_leaf_reuse import read_leaf
 
@@ -22,6 +24,15 @@ def _file_identity(info):
         raise ValueError('画面产物不是普通文件')
     return {'device': info.st_dev, 'inode': info.st_ino, 'size_bytes': info.st_size,
         'mtime_ns': info.st_mtime_ns, 'ctime_ns': info.st_ctime_ns}
+
+
+def _packet_inputs(parents):
+    from app.montage import packet_concat_manifest
+    manifest = packet_concat_manifest(path for _, path, _ in parents)
+    bindings = [{'artifact_id': record.id, 'sha256': record.sha256, 'size_bytes': record.size_bytes,
+                 'packet_count': info['packet_count'], 'producer_request_id': info['producer_request_id'],
+                 'producer_generation': info['producer_generation']} for record, _, info in parents]
+    return len(manifest), bindings
 
 
 class PacketCopyAssembly:
@@ -46,7 +57,7 @@ class PacketCopyAssembly:
         return render_namespace(f'event_{job.id}_picture_packet_manifest',
             current_render_generation(self.repository, job, connection=connection))
 
-    def _parent(self, job, artifact_id, recipe, *, connection=None):
+    def _parent(self, job, artifact_id, recipe, *, connection=None, expected_manifest=None):
         record = self.repository.execution_records.get_artifact_record(job.workspace_id, artifact_id, connection=connection)
         if (record.task_id != job.task_id or record.producer_job_id != job.id
                 or record.kind not in {'picture_fragment', 'picture_packet_copy'}):
@@ -61,9 +72,11 @@ class PacketCopyAssembly:
         with self.repository._connect() if connection is None else nullcontext(connection) as conn:
             row = conn.execute('SELECT * FROM device_work_requests WHERE workspace_id=? AND id=?',
                 (job.workspace_id, facts.get('producer_request_id'))).fetchone()
-            settled = conn.execute("SELECT 1 FROM task_events WHERE workspace_id=? AND job_id=? "
-                "AND event_type='task_execution_unit_settled' AND json_extract(payload_json,'$.usage_id')=?",
-                (job.workspace_id, job.id, f"{facts.get('producer_request_id')}:{facts.get('producer_generation')}")).fetchone()
+            settled = None
+            if row is not None and row['state'] in {'granted', 'failed'}:
+                settled = conn.execute("SELECT 1 FROM task_events WHERE workspace_id=? AND job_id=? "
+                    "AND event_type='task_execution_unit_settled' AND json_extract(payload_json,'$.usage_id')=?",
+                    (job.workspace_id, job.id, f"{facts.get('producer_request_id')}:{facts.get('producer_generation')}")).fetchone()
         if (row is None or row['owner_type'] != 'creation_job' or row['owner_id'] != job.id
                 or row['input_digest'] != job.input_digest
                 or not (row['state'] == 'done' or row['state'] in {'granted', 'failed'} and settled is not None)
@@ -85,6 +98,8 @@ class PacketCopyAssembly:
                 or resources.get('unit_id') != transform.input_digest
                 or resources.get('manifest_digest') != transform.parameters.get('packet_copy_manifest_digest')):
             raise ValueError('画面归约产物与原许可unit不一致')
+        if expected_manifest is not None and transform.parameters.get('packet_copy_manifest_digest') != expected_manifest:
+            raise ValueError('画面归约检查点不属于原manifest')
         path = self.store.resolve_file(record.logical_ref)
         identity = _file_identity(path.stat())
         if identity['size_bytes'] != record.size_bytes:
@@ -156,11 +171,15 @@ class PacketCopyAssembly:
             'leaf_file_identities': {record.id: _file_identity(path.stat()) for record, path, _facts in parents}}
         if bindings:
             instance['reused_leaves'] = bindings
+        # Freeze the topology once. Previously sealed trees are read verbatim.
+        width = 2
+        if len(level) > 2 and self.budget and packet_manifest_fits(self.budget, *_packet_inputs(parents)):
+            width = len(level)
         units = []
         while len(level) > 1:
             following = []
-            for offset in range(0, len(level), 2):
-                group = level[offset:offset + 2]
+            for offset in range(0, len(level), width):
+                group = level[offset:offset + width]
                 if len(group) == 1:
                     following.extend(group)
                     continue
@@ -203,12 +222,10 @@ class PacketCopyAssembly:
 
     def _completed(self, job, unit, manifest, *, connection=None):
         try:
-            record, _path, _facts = self._parent(job, unit['artifact_id'], manifest['recipe_digest'], connection=connection)
+            record, _path, _facts = self._parent(job, unit['artifact_id'], manifest['recipe_digest'],
+                connection=connection, expected_manifest=manifest['manifest_digest'])
         except KeyError:
             return None
-        transform = self.repository.lineage_records.get_transform_run(job.workspace_id, f'transform_{record.id}', connection=connection)
-        if transform.parameters.get('packet_copy_manifest_digest') != manifest['manifest_digest']:
-            raise ValueError('画面归约检查点不属于原manifest')
         return record
 
     def _layout(self, job, unit):
@@ -231,13 +248,7 @@ class PacketCopyAssembly:
                 raise ValueError('本机尚无匹配的packet-copy过程预算')
             parents = [self.resolve_parent(job, identity, manifest, connection=connection) for identity in unit['parents']]
             logical, files = self._layout(job, unit)
-            lines = ['ffconcat version 1.0']
-            for _record, path, _facts in parents:
-                if '\n' in str(path) or '\r' in str(path):
-                    raise ValueError('画面父产物路径不能含ffconcat行分隔符')
-                escaped = str(path).replace("'", "'\\''")
-                lines.append(f"file '{escaped}'")
-            manifest_bytes = len(('\n'.join(lines) + '\n').encode())
+            manifest_bytes, parent_facts = _packet_inputs(parents)
             paths = {role: str(Path(path).parent) for role, path in files.items()}
             resource_id = f'event_{job.id}_picture_packet_resources_{unit["id"]}'
             try:
@@ -247,12 +258,14 @@ class PacketCopyAssembly:
             published_target = (self.store._target(logical)
                 if sealed is None or sealed.get('publication_target') is not None else None)
             if sealed is not None:
+                mode = sealed['publication_mode']
                 limit = sealed['max_output_bytes']
             elif not prepare:
                 raise ValueError('原Job画面归约尚未封存本单元实际卷分配')
             else:
+                mode = packet_publication_mode(paths)
                 limit = packet_copy_output_allocation(write_paths=paths, write_files=files,
-                    manifest_bytes=manifest_bytes, publication_mode='copy', reserve_bytes=self.reserve_bytes,
+                    manifest_bytes=manifest_bytes, publication_mode=mode, reserve_bytes=self.reserve_bytes,
                     published_target=published_target)
                 from app.creation.execution_budget_scope import ExecutionBudgetScopes
                 scopes = ExecutionBudgetScopes(self.repository)
@@ -267,13 +280,12 @@ class PacketCopyAssembly:
                         if total is not None:
                             usage = scopes.usage(conn, job.workspace_id, binding.payload['scope_id'])
                             remaining = max(0, total - usage['generated_bytes'] - usage['reserved_bytes'])
-                            limit = min(limit, (remaining - manifest_bytes) // 2)
+                            copies = 1 if mode == 'atomic_rename' else 2
+                            limit = min(limit, (remaining - manifest_bytes) // copies)
             facts = packet_copy_resources(budget=self.budget, manifest_digest=manifest['manifest_digest'], unit_id=unit['id'],
-                parents=[{'artifact_id': record.id, 'sha256': record.sha256, 'size_bytes': record.size_bytes,
-                    'packet_count': info['packet_count'], 'producer_request_id': info['producer_request_id'],
-                    'producer_generation': info['producer_generation']} for record, _path, info in parents],
+                parents=parent_facts,
                 expected_total_packets=unit['packet_count'], write_paths=paths, write_files=files,
-                output_limit_bytes=limit, manifest_bytes=manifest_bytes, publication_mode='copy',
+                output_limit_bytes=limit, manifest_bytes=manifest_bytes, publication_mode=mode,
                 published_target=published_target, render_scope=stored_render_scope(manifest))
             if sealed is not None and sealed != facts:
                 raise ValueError('原归约单元封存预算、父事实或目录已变化，不能重写原许可')
@@ -366,8 +378,11 @@ class PacketCopyAssembly:
                 if _file_identity(path.stat()) != verified[record.id]:
                     raise ValueError('画面父产物在copy期间已变化，未发布归约结果')
             publication_started = True
-            published = self.store.publish_file(logical, files['staging'], temporary_path=files['published'],
-                check=context.check, retain_failed_temporary=True)
+            if request.resources['publication_mode'] == 'atomic_rename':
+                published = self.store.publish_staged_file(logical, files['staging'], check=context.check)
+            else:
+                published = self.store.publish_file(logical, files['staging'], temporary_path=files['published'],
+                    check=context.check, retain_failed_temporary=True)
             fragment = {'recipe_digest': manifest['recipe_digest'], 'contract': 'h264-crf20-b0-fmp4/v1',
                 'first_frame': unit['first_frame'], 'packet_count': unit['packet_count'],
                 'producer_request_id': context.grant.request_id, 'producer_generation': context.grant.generation,
@@ -393,7 +408,8 @@ class PacketCopyAssembly:
             return record
         finally:
             known = (not copy_entered or (Path(files['manifest']).is_file()
-                and not (publication_started and published is None and not Path(files['published']).exists())))
+                and not (publication_started and published is None and (
+                    request.resources['publication_mode'] == 'atomic_rename' or not Path(files['published']).exists()))))
             try:
                 generated = self.measured_bytes(request.resources, published_ref=logical if published is not None else None) if known else None
             except (OSError, ValueError):

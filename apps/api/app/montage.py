@@ -2268,6 +2268,17 @@ def probe_granted_picture_fragment(path: Path, context, *, expected_size, expect
     return streams[0]
 
 
+def packet_concat_manifest(paths):
+    lines = ['ffconcat version 1.0']
+    for path in paths:
+        path = str(Path(path).resolve())
+        if '\n' in path or '\r' in path:
+            raise ValueError('画面父产物路径不能含ffconcat行分隔符')
+        escaped = path.replace("'", "'\\''")
+        lines.append(f"file '{escaped}'")
+    return ('\n'.join(lines) + '\n').encode('utf-8')
+
+
 def concatenate_granted_picture_fragments(inputs, output: Path, context, *, expected_size):
     """Use FFmpeg packet copy; every actual parent remains a declared input."""
     context.check()
@@ -2275,17 +2286,17 @@ def concatenate_granted_picture_fragments(inputs, output: Path, context, *, expe
     if not inputs or len(inputs) != request.resources.get('input_count'):
         raise ValueError('画面归约必须声明全部真实父片段，不能用manifest冒充一个媒体输入')
     frames = 0
-    lines = ['ffconcat version 1.0']
+    manifest_bytes = packet_concat_manifest(path for path, _ in inputs)
+    if request.resources.get('kind') == 'creation_packet_copy' and len(manifest_bytes) != request.resources['manifest_bytes']:
+        raise ValueError('画面归约清单字节与原许可不一致')
     for path, count in inputs:
-        path = Path(path).resolve()
-        if type(count) is not int or count <= 0 or '\n' in str(path) or '\r' in str(path):
-            raise ValueError('画面父片段路径或完整帧计数无效')
-        probe_granted_picture_fragment(path, context, expected_size=expected_size, expected_frames=count)
-        escaped = str(path).replace("'", "'\\''")
-        lines.append(f"file '{escaped}'")
+        if type(count) is not int or count <= 0:
+            raise ValueError('画面父片段完整帧计数无效')
+        probe_granted_picture_fragment(Path(path).resolve(), context, expected_size=expected_size, expected_frames=count)
         frames += count
     manifest = output.with_suffix('.ffconcat')
-    manifest.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    with manifest.open('xb') as stream:
+        stream.write(manifest_bytes)
     command = ['ffmpeg', '-v', 'error', '-y', '-protocol_whitelist', 'file,pipe', '-f', 'concat',
         '-safe', '0', '-i', str(manifest), '-map', '0:v:0', '-map_metadata', '-1', '-an', '-c:v', 'copy',
         '-video_track_timescale', '90000', '-movflags', _PICTURE_FRAGMENT_FLAGS,

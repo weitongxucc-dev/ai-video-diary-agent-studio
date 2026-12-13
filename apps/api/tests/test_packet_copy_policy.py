@@ -282,3 +282,16 @@ def test_new_publication_target_must_be_its_own_declared_directory_slot(tmp_path
         packet_copy_resources(budget=budget, manifest_digest='c'*64, unit_id='d'*64,
             parents=resources['parents'], expected_total_packets=18000, write_paths=paths, write_files=files,
             output_limit_bytes=1000, manifest_bytes=512, publication_mode='copy', published_target=target)
+
+
+def test_atomic_final_does_not_hide_a_second_live_file(tmp_path, monkeypatch):
+    target = tmp_path/'published'/'final.mp4'
+    _, resources, _, _, files = fixture(tmp_path, monkeypatch, mode='atomic_rename',
+        output=1000, published_target=target)
+    target.write_bytes(b'final')
+    for role in ('staging', 'published'):
+        files[role].write_bytes(b'extra')
+        with pytest.raises(ValueError):
+            packet_copy_remaining_allocations(resources, running=True)
+        files[role].unlink()
+    assert packet_copy_remaining_allocations(resources, running=True)['staging'] == 0

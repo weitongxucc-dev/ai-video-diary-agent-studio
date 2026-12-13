@@ -91,6 +91,58 @@ class ArtifactStore:
         return self.publish(logical_ref, copy, temporary_path=temporary_path, check=check,
                             retain_failed_temporary=retain_failed_temporary)
 
+    def publish_staged_file(
+        self, logical_ref: str, source: str | Path, *, check: Callable[[], None],
+    ) -> PublishedArtifact:
+        """Consume a closed, single-use same-volume output without a second file.
+
+        The final name is exclusive. If interrupted after link, leave both
+        names for reconciliation; never guess ownership from a path alone.
+        """
+        staging = Path(source)
+        target = self._target(logical_ref)
+        if not staging.is_absolute() or staging.resolve() != staging or staging == target:
+            raise ValueError("发布源必须为独立的真实暂存文件")
+        self._require_plain_directory(target.parent, create=True)
+        parent = target.parent.stat()
+        before = staging.lstat()
+        if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size <= 0
+                or before.st_dev != parent.st_dev):
+            raise ValueError("暂存文件必须是同卷唯一普通文件")
+
+        def unchanged(info, expected):
+            return (os.path.samestat(info, expected) and info.st_nlink == 1
+                    and info.st_size == expected.st_size and info.st_mtime_ns == expected.st_mtime_ns
+                    and info.st_ctime_ns == expected.st_ctime_ns)
+
+        self._check_publication(check)
+        with os.fdopen(os.open(staging, os.O_RDWR | os.O_NOFOLLOW), 'r+b') as stream:
+            fd = stream.fileno()
+            if not unchanged(os.fstat(fd), before):
+                raise OSError("暂存文件已被替换")
+            os.fchmod(fd, 0o600)
+            os.fsync(fd)
+            sealed = os.fstat(fd)
+            artifact = self._describe_stream(logical_ref, stream, lambda: self._check_publication(check))
+            self._check_publication(check)
+            self._require_plain_directory(target.parent)
+            if (not os.path.samestat(parent, target.parent.stat()) or staging.resolve() != staging
+                    or not unchanged(staging.lstat(), sealed) or not unchanged(os.fstat(fd), sealed)
+                    or artifact.size_bytes != sealed.st_size):
+                raise OSError("发布期间文件或目录已变化")
+            # Same no-clobber primitive as publish(). Never replace an existing target.
+            os.link(staging, target, follow_symlinks=False)
+            linked = target.lstat()
+            if (not os.path.samestat(linked, sealed) or not os.path.samestat(staging.lstat(), sealed)
+                    or linked.st_nlink != 2 or linked.st_size != sealed.st_size
+                    or linked.st_mtime_ns != sealed.st_mtime_ns):
+                raise OSError("独占发布文件身份不一致")
+            staging.unlink()
+            final = target.lstat()
+            if not os.path.samestat(final, sealed) or final.st_nlink != 1:
+                raise OSError("独占发布未完成")
+        return artifact
+
     def publish(
         self,
         logical_ref: str,

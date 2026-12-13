@@ -124,12 +124,15 @@ def test_twenty_two_short_cuts_finish_original_job_and_reach_download_and_qc(tmp
         request = case.scheduler._get(grant.request_id)
         assert request.owner_type == 'creation_job'
         family = request.unit_key.split(':')[1]
+        if family == 'packet-copy':
+            assert request.resources['input_count'] == len(request.resources['parents']) == 22
+            assert request.resources['expected_total_packets'] == 60
         counts[family] = counts.get(family, 0)+1
         case.executor.execute(grant, case.scheduler)
         assert case.scheduler._get(grant.request_id).state == 'done', case.repo.job_records.get_job_run('local', job.id).failure_reason
         if case.repo.job_records.get_job_run('local', job.id).status == 'succeeded':
             break
-    assert counts == {'picture-fragment': 22, 'subtitle-sidecar': 1, 'packet-copy': 21,
+    assert counts == {'picture-fragment': 22, 'subtitle-sidecar': 1, 'packet-copy': 1,
         'audio-assembly': 2, 'audio-encode': 1, 'final-mux': 1}
     assert len(callback_receipts) == 1
     assert case.generated == original_tts
@@ -141,9 +144,9 @@ def test_twenty_two_short_cuts_finish_original_job_and_reach_download_and_qc(tmp
     with case.repo._connect() as reader:
         receipts = [json.loads(row[0]) for row in reader.execute("SELECT payload_json FROM task_events WHERE job_id=? AND event_type='task_execution_unit_settled'", (job.id,))]
         leaf_count = reader.execute("SELECT count(*) FROM artifact_records WHERE producer_job_id=? AND kind='picture_fragment'", (job.id,)).fetchone()[0]
-    assert leaf_count == 22 and len(receipts) == 48
+    assert leaf_count == 22 and len(receipts) == 28
     assert usage['generated_bytes']-baseline['generated_bytes'] == sum(row['output_bytes'] for row in receipts)
-    assert usage['unit_count']-baseline['unit_count'] == 48
+    assert usage['unit_count']-baseline['unit_count'] == 28
     assert usage['reserved_bytes'] == 0 and usage['unknown_unit_count'] == 0
     # The original QC request is accepted; this representative deliberately does
     # not run the independent QC worker or claim a native quality conclusion.
