@@ -403,7 +403,7 @@ class PictureFragmentAssembly:
             if source is not None:
                 with context.scheduler.stream_dependency_check(context.grant) as check_current:
                     digest = hashlib.sha256()
-                    descriptor = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
+                    descriptor = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                     with os.fdopen(descriptor, 'rb') as reader:
                         before = _identity(source)
                         opened = os.fstat(reader.fileno())

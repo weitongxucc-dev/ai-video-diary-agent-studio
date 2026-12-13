@@ -339,7 +339,7 @@ class PacketCopyAssembly:
         for record, path, _facts in parents:
             with context.scheduler.stream_dependency_check(context.grant) as check_current:
                 before = _file_identity(path.stat())
-                descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+                descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                 with os.fdopen(descriptor, 'rb') as source:
                     if _file_identity(os.fstat(source.fileno())) != before:
                         raise ValueError('画面父产物在完整字节核验前已替换')

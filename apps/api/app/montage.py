@@ -5,6 +5,7 @@ import math
 import os
 import re
 import sqlite3
+import stat
 import subprocess
 import threading
 import time
@@ -2244,8 +2245,10 @@ def render_granted_picture_fragment(window, source: Path | None, output: Path, c
         output_paths=(output,), max_output_file_bytes=context.max_output_bytes)
     # Bind the probe to the open file, even if a parent directory changes
     # and changes back while ffprobe is starting.
-    with os.fdopen(os.open(output, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as reader:
+    with os.fdopen(os.open(output, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as reader:
         probed = os.fstat(reader.fileno())
+        if not stat.S_ISREG(probed.st_mode):
+            raise ValueError('待探测画面片段不是普通文件')
         stream = probe_granted_picture_fragment(output, context, expected_size=size,
             expected_frames=window.frame_count, max_bytes=context.max_output_bytes, probe_input_fd=reader.fileno())
     context.check()
