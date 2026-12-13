@@ -384,6 +384,8 @@ class PacketCopyAssembly:
                 staged = StagedPublication(files, request.resources['publication_target']['path'])
                 published = self.store.publish_staged_file(logical, files['staging'], check=context.check,
                     on_sealed=staged.record_seal)
+                if staged.measured_bytes(published) is None:
+                    raise OSError('无法核实画面拼接发布文件与原暂存身份')
             else:
                 published = self.store.publish_file(logical, files['staging'], temporary_path=files['published'],
                     check=context.check, retain_failed_temporary=True)

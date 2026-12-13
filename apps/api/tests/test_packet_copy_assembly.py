@@ -397,7 +397,7 @@ def test_prelink_interruption_settles_only_the_original_staging_and_manifest(tmp
 def test_published_packet_does_not_charge_a_new_occupant_of_staging(tmp_path, monkeypatch):
     from pathlib import Path
     from app.device_scheduler import RecoveryBlocked
-    case, _, _, store, _, original_next = _packet_case(tmp_path, monkeypatch)
+    case, _, _, store, plan, original_next = _packet_case(tmp_path, monkeypatch)
     case.scheduler.submit(original_next(case.repo, case.scheduler, case.job), case.actor)
     grant = case.scheduler.pick_and_grant()
     resources = case.scheduler._get(grant.request_id).resources
@@ -420,4 +420,6 @@ def test_published_packet_does_not_charge_a_new_occupant_of_staging(tmp_path, mo
     assert measured.payload['consumption_known'] is False and measured.payload['output_bytes'] is None
     assert staging.read_bytes() == b'unrelated'
     assert Path(resources['publication_target']['path']).stat().st_size > 0
+    with pytest.raises(KeyError):
+        case.repo.execution_records.get_artifact_record('local', plan['units'][0]['artifact_id'])
     case.scheduler.close()
