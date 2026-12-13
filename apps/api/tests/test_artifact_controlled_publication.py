@@ -263,3 +263,23 @@ def test_staged_cleanup_cannot_unlink_another_directorys_file(tmp_path, monkeypa
         store.publish_staged_file("result.mp4", staging, check=lambda: None)
     assert staging.read_bytes() == b"independent"
     assert store.resolve_file("result.mp4").read_bytes() == b"original"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Same-volume POSIX publication")
+def test_staged_publication_rejects_same_size_write_after_hash(tmp_path, monkeypatch):
+    store = ArtifactStore(tmp_path / "out")
+    staging = tmp_path / "staged.mp4"
+    staging.write_bytes(b"original")
+    before = staging.stat()
+    chmod = os.fchmod
+
+    def rewrite(fd, mode):
+        chmod(fd, mode)
+        staging.write_bytes(b"modified")
+        os.utime(staging, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+
+    monkeypatch.setattr(os, "fchmod", rewrite)
+    with pytest.raises(OSError, match="文件身份不一致"):
+        store.publish_staged_file("result.mp4", staging, check=lambda: None)
+    assert staging.read_bytes() == b"modified"
+    assert not (store.storage_root / "result.mp4").exists()

@@ -131,7 +131,8 @@ class ArtifactStore:
                     or artifact.size_bytes != sealed.st_size):
                 raise OSError("发布期间文件或目录已变化")
             os.fchmod(fd, 0o600)
-            self._link_staged_file(staging, target, parent, os.fstat(fd))
+            # chmod changes ctime. Keep the hashed size and mtime as the link baseline.
+            self._link_staged_file(staging, target, parent, sealed)
         return artifact
 
     @staticmethod
