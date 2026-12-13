@@ -1,11 +1,12 @@
 "use client";
+import { useAssistantSendAccess, type AssistantSendOutcome } from "@/hooks/useAssistantSendAccess";
 import type { OpenAssistantResult } from "@/lib/types/assistant";
 
 import { AlertCircle, LoaderCircle, RotateCcw, Undo2 } from "lucide-react";
 import { Button } from "./ui/button";
 import Image from "next/image";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { apiUrl, confirmCreationPlan, confirmCreationTaskEdit, getRuntimeSettings, previewCreationPlan, sendCreationTaskAssistantTurn, sendMaterialAssistantTurn, sendWorkspaceAssistantPlanTurn, undoCreationTaskTimeline, updateAssistantPlanPreview } from "@/lib/api";
+import { apiUrl, confirmCreationPlan, confirmCreationTaskEdit, previewCreationPlan, sendCreationTaskAssistantTurn, sendMaterialAssistantTurn, sendWorkspaceAssistantPlanTurn, undoCreationTaskTimeline, updateAssistantPlanPreview } from "@/lib/api";
 import { CreationPlanApiError } from "@/lib/api/creation-transport";
 import { readCreationTaskTimelineRestore } from '@/lib/api';
 import type { AssistantConversation, AssistantConversationTurn, CreationPlanPreview, CreationTask, CreationTaskEditConfirmResponse, CreationTaskEditPreviewResponse, MaterialAssistantResult, MaterialAssistantSelection, WorkspaceAssistantPlanTurnResponse } from "@/lib/types";
@@ -29,6 +30,7 @@ export type HomeCommandComposerProps = {
   task?: CreationTask | null;
   onTaskUpdated?: () => void | Promise<void>;
   legacyHistory?: ReactNode;
+  sendAccess?: ReturnType<typeof useAssistantSendAccess>;
   pageContext?: { pathname: string };
   taskContext?: {
     stage: string;
@@ -107,7 +109,7 @@ function appliedTaskReceiptKeys(conversation: AssistantConversation, taskId: str
   });
 }
 
-export function HomeCommandComposer({ assignLocation = assignDocumentLocation, autoFocus = false, task = null, onTaskUpdated, materialContext, pageContext, taskContext, legacyHistory }: HomeCommandComposerProps) {
+export function HomeCommandComposer({ assignLocation = assignDocumentLocation, autoFocus = false, task = null, onTaskUpdated, materialContext, pageContext, taskContext, legacyHistory, sendAccess }: HomeCommandComposerProps) {
   const selectionState = useAssistantSelection();
   const selectionSnapshot = JSON.stringify([selectionState?.version, selectionState?.items]);
   const latestSelectionSnapshot = useRef(selectionSnapshot);
@@ -162,7 +164,8 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
   const [restoreRequests,setRestoreRequests]=useState<Record<string,string>>({});
   const restoreRequest=task?restoreRequests[task.id]:undefined;
   const undoAvailable = task?.can_undo === true && !awaitingTaskRead && !restoreRequest;
-  const [modelConfigured, setModelConfigured] = useState(false);
+  const ownSendAccess = useAssistantSendAccess(sendAccess ? null : task?.workspace_id ?? persistedConversation?.workspace_id ?? null);
+  const modelAccess = sendAccess ?? ownSendAccess;
   const [pending, setPending] = useState<"chat" | "confirm" | "undo" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [taskActionStatus, setTaskActionStatus] = useState<string | null>(null);
@@ -218,17 +221,13 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
     setShareValue(restored?.presenter_share_target ?? 20);
     setQualityValue(restored?.lipsync_quality ?? "high");
   }, [assistant.conversation, scopeId, scopeKind, pageContext?.pathname]);
-  useEffect(() => {
-    void getRuntimeSettings().then((runtime) => {
-      if (runtime.status.llm.configured) {
-        setModelConfigured(true);
-      }
-    }).catch(() => undefined);
-  }, []);
-
   async function sendToAssistant(rawMessage: string) {
     const command = rawMessage.trim();
     if (!command || pending || awaitingVersionRead) return;
+    const replayIntent = task ? titleReplayIntent(command) : undefined;
+    const localReplay = localReplayDraft && replayIntent === "last-title-edit";
+    const attempt = localReplay ? null : modelAccess.reserve();
+    if (!localReplay && !attempt) return;
     const referenceSnapshot = latestSelectionSnapshot.current;
     const timelineReferences = selectionState?.items.filter(item => "task_id" in item) ?? [];
     const pinned = timelineReferences.length === 1 ? timelineReferences[0] : null;
@@ -239,7 +238,6 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
       : null;
     const revision = scopeRevision.current;
     const requestRevision = ++sendRevision.current;
-    const replayIntent = task ? titleReplayIntent(command) : undefined;
     const completeReplay = replayIntent && taskContext?.prepareTitleReplay?.(replayIntent);
     setPending("chat");
     setError(null);
@@ -252,6 +250,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
     setTaskPreviewOpen(false);
     let requestConversationId: string | null = null;
     let requestLocalTurnId: string | null = null;
+    let sendOutcome: AssistantSendOutcome = "not-dispatched";
     try {
       if (!assistant.conversation) await assistant.createNew();
       const turn = assistant.beginTurn(command);
@@ -259,13 +258,14 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
       requestLocalTurnId = turn.localTurnId;
       const onStreamEvent = assistant.bindTurnEvents(turn.conversationId, turn.localTurnId);
       const expectedDraftVersion = await turn.draftCheckpoint;
-      if (!assistant.isCurrentConversation(turn.conversationId) || referenceSnapshot !== latestSelectionSnapshot.current) {
+      if (attempt?.isCurrent() === false || !assistant.isCurrentConversation(turn.conversationId) || referenceSnapshot !== latestSelectionSnapshot.current) {
         const message = "会话或引用已切换；本轮没有发送，原要求已保留为草稿。";
         await assistant.failUnpersistedTurn(turn.conversationId, turn.localTurnId,
           message);
         if (assistant.isCurrentConversation(turn.conversationId)) setError(message);
         return;
       }
+      sendOutcome = "dispatched";
       if (task) {
         const result = await sendCreationTaskAssistantTurn(task.id, {
           conversation_id: turn.conversationId,
@@ -329,12 +329,15 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
       }
       if (assistant.isCurrentConversation(turn.conversationId)) await assistant.refresh();
     } catch (cause) {
+      const versionConflict = task && cause instanceof CreationPlanApiError
+        && cause.status === 409 && cause.code === "creation_task_timeline_version_conflict";
+      if (versionConflict && sendOutcome === "dispatched") sendOutcome = "rejected-before-credential";
       if (requestConversationId && requestLocalTurnId) {
         await assistant.failUnpersistedTurn(requestConversationId, requestLocalTurnId,
           cause instanceof Error ? cause.message : "本轮没有建立持久轮次，请检查后可重试。");
       }
       if (revision === scopeRevision.current && (!requestConversationId || assistant.isCurrentConversation(requestConversationId))) {
-        if (task && cause instanceof CreationPlanApiError && cause.status === 409 && cause.code === "creation_task_timeline_version_conflict") {
+        if (versionConflict) {
           setTaskVersionConflict(latestTaskFacts.current);
           setError(null);
           onTaskUpdated?.();
@@ -343,6 +346,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
         }
       }
     } finally {
+      attempt?.finish(sendOutcome);
       if (!requestConversationId || assistant.isCurrentConversation(requestConversationId)) setPending(null);
     }
   }
@@ -548,7 +552,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
         legacyHistory={legacyHistory}
         materialUsage={taskContext?.materialUsage}
         busy={pending !== null || awaitingVersionRead}
-        configured={modelConfigured || localReplayDraft}
+        configured={modelAccess.configured || localReplayDraft}
         composerActions={<>
           {taskContext?.onPreviewPinnedEdit ? <Button variant="ghost" type="button"
             disabled={pending !== null || awaitingVersionRead || !assistant.draftText.trim()}

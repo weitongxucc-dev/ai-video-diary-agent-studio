@@ -3364,6 +3364,7 @@ describe("conversation panel width changes", () => {
 
   it("only offers message expansion after actual overflow and preserves the full message", () => {
     const sizes = observeSizes();
+    vi.useFakeTimers({toFake: ["requestAnimationFrame", "cancelAnimationFrame"]});
     try {
       const onOpenChange = vi.fn();
       const text = "完整要求：保留原声，加入两个素材，最后核对所有镜头。";
@@ -3371,10 +3372,14 @@ describe("conversation panel width changes", () => {
       const content = container.querySelector<HTMLElement>(".assistant-message-content")!;
       let height = 42;
       Object.defineProperty(content, "scrollHeight", {configurable: true, get: () => height});
-      act(() => sizes.resize(content));
+      const resize = () => act(() => {
+        sizes.resize(content);
+        vi.advanceTimersToNextFrame();
+      });
+      resize();
       expect(screen.queryByRole("button", {name: "展开全文"})).not.toBeInTheDocument();
       height = 105;
-      act(() => sizes.resize(content));
+      resize();
       fireEvent.click(screen.getByRole("button", {name: "展开全文"}));
       expect(content).toHaveAttribute("data-expanded");
       expect(content).toHaveTextContent(text);
@@ -3384,9 +3389,43 @@ describe("conversation panel width changes", () => {
       expect(content).toHaveTextContent(text);
       expect(onOpenChange).toHaveBeenLastCalledWith(false);
       height = 42;
-      act(() => sizes.resize(content));
+      resize();
       expect(screen.queryByRole("button", {name: "展开全文"})).not.toBeInTheDocument();
-    } finally { cleanup(); sizes.restore(); }
+    } finally { cleanup(); sizes.restore(); vi.useRealTimers(); }
+  });
+
+  it("measures streamed message updates and resizes together after the render settles", () => {
+    const sizes = observeSizes();
+    vi.useFakeTimers({toFake: ["requestAnimationFrame", "cancelAnimationFrame"]});
+    try {
+      const {container, rerender, unmount} = render(<ConversationMessage className="assistant-markdown">
+        <p>正在处理字幕</p>
+      </ConversationMessage>);
+      const content = container.querySelector<HTMLElement>(".assistant-message-content")!;
+      const measure = vi.fn(() => content.textContent?.includes("已保存") ? 147 : 21);
+      Object.defineProperty(content, "scrollHeight", {configurable: true, get: measure});
+      act(() => vi.advanceTimersToNextFrame());
+      expect(screen.queryByRole("button", {name: "展开全文"})).not.toBeInTheDocument();
+      measure.mockClear();
+
+      rerender(<ConversationMessage className="assistant-markdown"><p>字幕已修改</p></ConversationMessage>);
+      rerender(<ConversationMessage className="assistant-markdown"><p>字幕已修改并已保存</p></ConversationMessage>);
+      act(() => { sizes.resize(content); sizes.resize(content); });
+      expect(measure).not.toHaveBeenCalled();
+      act(() => vi.advanceTimersToNextFrame());
+      expect(measure).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole("button", {name: "展开全文"}));
+      rerender(<ConversationMessage className="assistant-markdown"><p>字幕已修改并已保存，可以撤销。</p></ConversationMessage>);
+      act(() => vi.advanceTimersToNextFrame());
+      expect(content).toHaveTextContent("字幕已修改并已保存，可以撤销。");
+      expect(screen.getByRole("button", {name: "收起"})).toBeInTheDocument();
+
+      act(() => sizes.resize(content));
+      measure.mockClear();
+      unmount();
+      act(() => vi.advanceTimersToNextFrame());
+      expect(measure).not.toHaveBeenCalled();
+    } finally { cleanup(); sizes.restore(); vi.useRealTimers(); }
   });
 });
 

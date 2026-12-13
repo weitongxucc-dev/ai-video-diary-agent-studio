@@ -5,7 +5,7 @@ import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@te
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { CreationTaskWorkspace as ActualCreationTaskWorkspace, FinalVideoQualityCheck, PreviewVideo } from "../CreationTaskWorkspace";
 import type { CreationExecutionPreview, CreationExecutionStatus, CreationTask, CreationTaskTopicsResponse, CreationTaskWorkspace as WorkspaceState } from "@/lib/types";
-import { CreationPlanApiError, getCreationTaskScriptGenerationRequest, stopAssistantConversationTurn, confirmCreationTaskTopic, generateCreationTaskTopics, generateCreationTaskScript, setCreationTaskVisibility, getCreationTaskGraphicSources, getAssistantConversation } from "@/lib/api";
+import { CreationPlanApiError, sendCreationTaskAssistantTurn, getCreationTaskScriptGenerationRequest, stopAssistantConversationTurn, confirmCreationTaskTopic, generateCreationTaskTopics, generateCreationTaskScript, setCreationTaskVisibility, getCreationTaskGraphicSources, getAssistantConversation } from "@/lib/api";
 import { ApiRequestError } from "@/lib/api/transport";
 import { AssistantConversationProvider } from "../AssistantConversationProvider";
 import { referenceAssistantMaterial } from "@/lib/assistant-reference";
@@ -1062,6 +1062,48 @@ describe("CreationTaskWorkspace", () => {
       expect.objectContaining({ context_stage: "topic" }), expect.any(Function)));
     expect(await screen.findByText("从三个场景讲清一个误区")).toBeInTheDocument();
     expect(mocks.getTopics).toHaveBeenCalledWith(topicTask.id);
+  });
+
+  it.each([
+    [409, "creation_task_timeline_version_conflict", "credential_unknown", true],
+    [409, "creation_task_timeline_version_conflict", "credential_unavailable", false],
+    [0, null, "credential_unknown", false],
+  ] as const)("refreshes task dialogue access after %s / %s with %s", async (status, code, credential, canRetry) => {
+    const task = { ...baseTask, stage: "script" as const, confirmed_script_id: null };
+    const initial = workspace(task);
+    const runtime = (cause: string) => ({
+      status: { llm: { configured: false, provider: "local-extractive", model: "source-grounded-v1" } },
+      settings: [
+        { name: "LLM_SERVICE_CAUSE", value: cause, configured: true },
+        { name: "LLM_PROVIDER", value: "deepseek", configured: true },
+        { name: "LLM_BASE_URL", value: "https://api.deepseek.com", configured: true },
+        { name: "LLM_MODEL", value: "deepseek-flash", configured: true },
+      ],
+    });
+    mocks.getRuntimeSettings.mockResolvedValueOnce(runtime("credential_unknown")).mockResolvedValue(runtime(credential));
+    mocks.getWorkspace.mockResolvedValue(initial);
+    const sendTurn = vi.mocked(sendCreationTaskAssistantTurn);
+    sendTurn.mockRejectedValueOnce(new CreationPlanApiError(status, code, "本轮未取得对话结果"));
+    renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+    const input = await readyInput("文案要求");
+    fireEvent.change(input, { target: { value: "写一个简短开头" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(mocks.getRuntimeSettings).toHaveBeenCalledTimes(2));
+    const send = await screen.findByRole("button", { name: "发送" });
+    expect(sendTurn).toHaveBeenCalledOnce();
+    if (canRetry) {
+      expect(input).toHaveValue("写一个简短开头");
+      await waitFor(() => expect(send).toBeEnabled());
+      sendTurn.mockRejectedValueOnce(new CreationPlanApiError(0, null, "对话连接中断"));
+      fireEvent.click(send);
+      await waitFor(() => expect(sendTurn).toHaveBeenCalledTimes(2));
+      expect(sendTurn.mock.calls[1][1].client_request_id).not.toEqual(sendTurn.mock.calls[0][1].client_request_id);
+    }
+    expect(await screen.findByRole("link", { name: "连接文字模型" })).toBeInTheDocument();
+    fireEvent.change(await readyInput("文案要求"), { target: { value: "写下一段" } });
+    expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+    expect(sendTurn).toHaveBeenCalledTimes(canRetry ? 2 : 1);
   });
 
   it("shows task script dialogue and refreshes the saved draft after the assistant reply", async () => {
