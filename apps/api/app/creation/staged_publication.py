@@ -16,13 +16,13 @@ def _same_file(info: os.stat_result, original: os.stat_result, *, changed_links_
 
 
 class StagedPublication:
-    def __init__(self, files, target, *, with_manifest=True):
+    def __init__(self, files, target, *, with_manifest=True, probed: os.stat_result | None = None):
         self.manifest = Path(files['manifest']) if with_manifest else None
         self.staging = Path(files['staging'])
         self.copying = Path(files['published'])
         self.target = Path(target)
         self._manifest = self.manifest.lstat() if self.manifest is not None else None
-        self._output = self.staging.lstat()
+        self._output = probed if probed is not None else self.staging.lstat()
         self._published: os.stat_result | None = None
 
     def publish(self, store: ArtifactStore, logical: str, context) -> PublishedArtifact:

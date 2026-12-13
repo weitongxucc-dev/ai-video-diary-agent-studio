@@ -2241,10 +2241,13 @@ def render_granted_picture_fragment(window, source: Path | None, output: Path, c
     _run_granted_media_command(context.scheduler, context.grant, command, timeout_seconds=None,
         cancel_event=context.cancel_event, deadline_monotonic=context.deadline_monotonic,
         output_paths=(output,), max_output_file_bytes=context.max_output_bytes)
-    probe_granted_picture_fragment(output, context, expected_size=size, expected_frames=window.frame_count,
+    probed = output.lstat()
+    stream = probe_granted_picture_fragment(output, context, expected_size=size, expected_frames=window.frame_count,
         max_bytes=context.max_output_bytes)
     context.check()
-    return output
+    # The same-volume consumer checks this pre-probe identity against the
+    # original open output before sealing its SHA and saving the receipt.
+    return probed, stream
 
 
 def probe_granted_picture_fragment(path: Path, context, *, expected_size, expected_frames, max_bytes=None):
@@ -2255,6 +2258,13 @@ def probe_granted_picture_fragment(path: Path, context, *, expected_size, expect
     completed = _run_granted_media_command(context.scheduler, context.grant, command, timeout_seconds=None,
         cancel_event=context.cancel_event, deadline_monotonic=context.deadline_monotonic)
     streams = json.loads(completed.stdout).get('streams', [])
+    _check_picture_streams(streams, expected_size, expected_frames)
+    if not path.is_file() or path.stat().st_size <= 0 or max_bytes is not None and path.stat().st_size > max_bytes:
+        raise ValueError('画面片段文件不存在、为空或超出本单元实际许可输出上限')
+    return streams[0]
+
+
+def _check_picture_streams(streams, expected_size, expected_frames):
     if (len(streams) != 1 or streams[0].get('codec_type') != 'video'
             or streams[0].get('codec_name') != 'h264' or streams[0].get('pix_fmt') != 'yuv420p'
             or (streams[0].get('width'), streams[0].get('height')) != expected_size
@@ -2263,9 +2273,6 @@ def probe_granted_picture_fragment(path: Path, context, *, expected_size, expect
             or streams[0].get('duration_ts') != expected_frames * 3000
             or streams[0].get('nb_read_packets') != str(expected_frames)):
         raise ValueError(f'画面片段的编码、静音范围、画幅或完整30fps包时钟不符合请求（期望{expected_frames}帧）：{streams}')
-    if not path.is_file() or path.stat().st_size <= 0 or max_bytes is not None and path.stat().st_size > max_bytes:
-        raise ValueError('画面片段文件不存在、为空或超出本单元实际许可输出上限')
-    return streams[0]
 
 
 def packet_concat_manifest(paths):
@@ -2279,7 +2286,7 @@ def packet_concat_manifest(paths):
     return ('\n'.join(lines) + '\n').encode('utf-8')
 
 
-def concatenate_granted_picture_fragments(inputs, output: Path, context, *, expected_size):
+def concatenate_granted_picture_fragments(inputs, output: Path, context, *, expected_size, verified_streams=None):
     """Use FFmpeg packet copy; every actual parent remains a declared input."""
     context.check()
     request = context.scheduler._get(context.grant.request_id)
@@ -2292,7 +2299,11 @@ def concatenate_granted_picture_fragments(inputs, output: Path, context, *, expe
     for path, count in inputs:
         if type(count) is not int or count <= 0:
             raise ValueError('画面父片段完整帧计数无效')
-        probe_granted_picture_fragment(Path(path).resolve(), context, expected_size=expected_size, expected_frames=count)
+        stream = verified_streams.get(path) if verified_streams is not None else None
+        if stream is None:
+            probe_granted_picture_fragment(Path(path).resolve(), context, expected_size=expected_size, expected_frames=count)
+        else:
+            _check_picture_streams([stream], expected_size, count)
         frames += count
     manifest = output.with_suffix('.ffconcat')
     with manifest.open('xb') as stream:
