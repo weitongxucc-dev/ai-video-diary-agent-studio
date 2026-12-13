@@ -3,6 +3,8 @@ from dataclasses import replace
 from datetime import datetime, timezone
 import subprocess
 import sys
+import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,6 +12,7 @@ from app.artifact_store import ArtifactStore
 from app.creation.assembly_manifest import iter_picture_windows
 from app.creation.contracts import TimelineVersion
 from app.creation.editing.metadata_use_case import MetadataEditUseCase
+from app.creation.execution_control import CreationExecutionControl
 from app.creation.packet_copy_assembly import PacketCopyAssembly
 from app.creation.picture_fragment_assembly import PictureFragmentAssembly
 from app.creation_execution import CpuRenderGrantContext, CpuRenderLimits, submit_creation_stage
@@ -87,12 +90,8 @@ def test_real_leaf_consumer_binds_captions_source_permissions_and_publication(tm
     assert len(manifest['units']) == 2
     assert all(unit['layers'] and unit['decode_seconds'] == 1 for unit in manifest['units'])
     case.owner.cpu_render_limits = CpuRenderLimits(budget.max_output_bytes, budget.max_threads, budget.max_timeout_seconds)
-    original_render = case.owner.render_facts
-    def leaf_facts(conn, task, plan, **kwargs):
-        result = service.next_unit(job, actor=case.actor, request=kwargs.get('request'), connection=conn)
-        return result if result is not None else original_render(conn, task, plan, **kwargs)
-    monkeypatch.setattr(case.owner, 'render_facts', leaf_facts)
-    import time
+    case.owner.picture_fragments = service
+    case.owner.packet_copy_assembly = packet
     for index in range(2):
         pending = service.next_unit(job, actor=case.actor)
         assert pending is not None
@@ -115,10 +114,77 @@ def test_real_leaf_consumer_binds_captions_source_permissions_and_publication(tm
         assert packet._parent(job, record.id, packet.recipe(job))[0] == record
     ids = service.completed_artifact_ids(job, actor=case.actor)
     assert ids == [unit['artifact_id'] for unit in manifest['units']]
-    copy_manifest = packet.prepare(job, ids, actor=case.actor, write_guard=lambda conn: None)
+    assert packet.manifest(job) is None
+    control = CreationExecutionControl(case.repo, case.execution, None,
+        verify_identity=lambda actor: 'ready' if actor == case.actor else 'unauthorized')
+    runtime = SimpleNamespace(scheduler=case.scheduler, wake=lambda: None, registrations={
+        'creation_job': SimpleNamespace(owner=case.owner, executor=case.executor),
+    })
+    control.recover(runtime)
+    copy_manifest = packet.manifest(job)
+    assert copy_manifest is not None
+    assert copy_manifest['leaf_artifact_ids'] == ids
     assert copy_manifest['units'][-1]['packet_count'] == 60
     assert len(ids) == 2
+    requests = case.repo.job_records.list_creation_job_request_states('local', job.id)
+    waiting = [row for row in requests if row['state'] == 'waiting']
+    assert [row['unit_key'] for row in waiting] == [f"render:packet-copy:v1:{copy_manifest['units'][0]['id']}"]
+    assert len([row for row in requests if row['unit_key'].startswith('render:picture-fragment:')]) == 2
+    assert [saved.id for saved in case.execution.jobs('local', job.task_id)] == [job.id]
+    control.recover(runtime)
+    assert case.repo.job_records.list_creation_job_request_states('local', job.id) == requests
     case.scheduler.close()
+
+
+@pytest.mark.parametrize('advance_before_worker', [True, False], ids=['before-render', 'after-encode'])
+def test_leaf_refuses_to_register_an_old_timeline_version(tmp_path, monkeypatch, advance_before_worker):
+    case, service, _packet, store, _metadata, _renderer, budget, _montage = _leaf_case(tmp_path, monkeypatch)
+    job = case.repo.job_records.get_job_run('local', case.job.id)
+    manifest = service.prepare(job, actor=case.actor, write_guard=lambda conn: None)
+    case.owner.cpu_render_limits = CpuRenderLimits(budget.max_output_bytes, budget.max_threads, budget.max_timeout_seconds)
+    monkeypatch.setattr(case.owner, 'render_facts', lambda conn, _task, _plan, **kwargs:
+        service.next_unit(job, actor=case.actor, request=kwargs.get('request'), connection=conn))
+    key, _resources = service.next_unit(job, actor=case.actor)
+    case.scheduler.submit(SubmissionIntent('local', 'creation_job', job.id, job.input_digest, key, SchedulePolicy()), case.actor)
+    grant = case.scheduler.pick_and_grant()
+    assert grant is not None
+    context = CpuRenderGrantContext(case.scheduler, grant, time.monotonic() + 30, budget.max_output_bytes, 1)
+    unit = manifest['units'][0]
+    logical, directory, _publication = service._layout(job, unit)
+    old_version = case.repo.timeline_records.get_timeline_version('local', manifest['head'])
+
+    def advance_head():
+        case.repo.timeline_records.create_timeline_version(
+            replace(old_version, id='new-picture-head', parent_version_id=old_version.id, sequence=old_version.sequence + 1),
+            expected_current_version_id=old_version.id,
+        )
+
+    if advance_before_worker:
+        advance_head()
+    else:
+        original_publish = store.publish_file
+
+        def advance_after_publication(logical_ref, source, **kwargs):
+            receipt = original_publish(logical_ref, source, **kwargs)
+            assert logical_ref == logical
+            advance_head()
+            return receipt
+
+        monkeypatch.setattr(store, 'publish_file', advance_after_publication)
+
+    try:
+        # The assembly's own transaction must check the version even if the outer guard passes.
+        with pytest.raises(ValueError, match='原画面窗口身份、授权来源或实际字幕已变化'):
+            service.execute(job, actor=case.actor, context=context, publication_guard=lambda conn: None)
+        if advance_before_worker:
+            assert not directory.exists()
+        else:
+            assert (directory / 'picture.mp4').is_file()
+        assert case.repo.task_records.get_creation_task('local', job.task_id).current_timeline_version_id == 'new-picture-head'
+        with pytest.raises(KeyError):
+            case.repo.execution_records.get_artifact_record('local', unit['artifact_id'])
+    finally:
+        case.scheduler.close()
 
 
 @pytest.mark.parametrize('after_write_started', [False, True])

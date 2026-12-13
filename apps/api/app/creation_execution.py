@@ -2542,6 +2542,8 @@ def next_creation_intent(repository, scheduler: DeviceScheduler, job: JobRun, *,
         event = repository.execution_records.get_task_event(job.workspace_id, f"event_{job.id}_start", connection=connection)
         actor = CreationExecutionActor.from_event(job.workspace_id, event.payload) if event.payload.get("member_id") else None
         with nullcontext(connection) if connection is not None else repository._connect() as conn:
+            if connection is None:
+                conn.execute("BEGIN IMMEDIATE")  # Validate existing fragments and seal their successor together.
             stage, _resources = owner.render_facts(conn, task, plan, actor=actor, job=job, prepare_assembly=True)
     elif stage == 'narration':
         if connection is None and pcm_preparation is None:
