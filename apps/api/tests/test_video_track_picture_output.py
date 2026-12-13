@@ -1,5 +1,4 @@
 from dataclasses import replace
-from types import SimpleNamespace
 
 import pytest
 
@@ -55,8 +54,7 @@ def test_visibility_creates_black_windows_with_no_media_source_or_audio_change(t
     assert [(w.clip and w.clip.id, w.timeline_start_frame, w.timeline_end_frame) for w in windows] == [
         (None, 0, 30), ('short', 30, 90), (None, 90, 120)]
     window = windows[0]
-    context = SimpleNamespace(threads=1, check=lambda: None)
-    command, size, filters = _picture_window_input(window, None, context)
+    command, size, filters = _picture_window_input(window, None, threads=1)
     assert command[-4:] == ['-f', 'lavfi', '-i', 'color=c=black:s=1080x1920:r=30']
     assert filters == 'null,trim=start_frame=0:end_frame=30,setpts=PTS-STARTPTS'
     plan.video_tracks[1] = replace(plan.video_tracks[1], visible=False)
@@ -66,7 +64,7 @@ def test_visibility_creates_black_windows_with_no_media_source_or_audio_change(t
     assert command[command.index('-af')-1] == '1:a:0'
     assert command[-4:-2] == ['4.0000000000', '-movflags']
     with pytest.raises(ValueError, match='不接受媒体来源'):
-        _picture_window_input(window, tmp_path/'short.mp4', context)
+        _picture_window_input(window, tmp_path/'short.mp4', threads=1)
 
 
 def test_unrelated_upper_clip_preserves_visible_dissolve_and_rejects_occlusion(tmp_path, granted_montage_renderer, monkeypatch):
