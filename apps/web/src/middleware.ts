@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
+import { needsInitialVideoDraft } from "@/lib/preflight-draft-url";
 import {
   isLocalAuthMode,
   isOnboardingSupportPath,
@@ -85,6 +86,19 @@ async function proxyApiRequest(
   }
 }
 
+function rewriteNewDraftDocument(request: NextRequest, sessionResponse?: NextResponse) {
+  if (request.method !== "GET" || request.nextUrl.pathname !== "/production"
+    || request.headers.get("sec-fetch-dest") !== "document" || request.headers.has("rsc")
+    || !needsInitialVideoDraft(request.nextUrl.searchParams)) {
+    return null;
+  }
+  // A Route Handler can send a relative redirect before the React shell streams.
+  const target = request.nextUrl.clone();
+  target.pathname = "/production/draft-start";
+  const response = NextResponse.rewrite(target);
+  return sessionResponse ? copyRefreshedSession(response, sessionResponse) : response;
+}
+
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
@@ -97,7 +111,7 @@ export async function middleware(request: NextRequest) {
       return NextResponse.redirect(new URL("/", request.nextUrl));
     }
 
-    return NextResponse.next();
+    return rewriteNewDraftDocument(request) ?? NextResponse.next();
   }
 
   if (pathname.startsWith("/api/")) {
@@ -153,7 +167,7 @@ export async function middleware(request: NextRequest) {
     );
   }
 
-  return session.response;
+  return rewriteNewDraftDocument(request, session.response) ?? session.response;
 }
 
 export const config = {
