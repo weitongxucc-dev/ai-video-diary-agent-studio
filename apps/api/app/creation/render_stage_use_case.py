@@ -1,16 +1,17 @@
 """Creation render publication, recovery and current/historical output validity."""
 from __future__ import annotations
 
-from dataclasses import asdict, replace
+from contextlib import closing, contextmanager, ExitStack
+from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
 import os
 from pathlib import Path
 import stat
-from tempfile import TemporaryDirectory
+from tempfile import mkdtemp, TemporaryDirectory
 from uuid import uuid4
 
-from app.artifact_store import PublishedArtifact
+from app.artifact_store import ArtifactStore, PublishedArtifact
 from app.creation.duration_requirement import DurationRequirement, DurationConflict
 from app.creation.picture_fragment_layers import PICTURE_LAYER_CONTRACT
 from app.canvas import canvas_size
@@ -119,6 +120,56 @@ def _file_revision(info: os.stat_result) -> tuple[int, int, int, int, int]:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
+@dataclass(frozen=True)
+class _RenderArtifact:
+    published: PublishedArtifact
+    revision: tuple[int, int, int, int, int] | None = None
+    staged: StagedPublication | None = None
+
+    def require_current(self, store: ArtifactStore) -> None:
+        if self.revision is None and self.staged is None:
+            return
+        try:
+            target = store.resolve_file(self.published.logical_ref)
+            if self.staged is not None:
+                current = (target == self.staged.target
+                           and self.staged.measured_bytes(self.published) == self.published.size_bytes)
+            else:
+                current = _file_revision(target.lstat()) == self.revision
+        except FileNotFoundError as exc:
+            raise OSError("成片文件在登记前已移除") from exc
+        if not current:
+            raise OSError("成片或原暂存文件在登记前已变化")
+
+
+@contextmanager
+def _render_staging_directory(root: Path, prefix: str):
+    path = Path(mkdtemp(prefix=prefix, dir=root.resolve()))
+    directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    owned: dict[str, tuple[int, int, int, int, int]] = {}
+    try:
+        yield path, owned
+    finally:
+        try:
+            if os.path.samestat(path.lstat(), os.fstat(directory)):
+                for name, revision in owned.items():
+                    try:
+                        current = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                        if (stat.S_ISREG(current.st_mode) and current.st_nlink == 1
+                                and _file_revision(current) == revision):
+                            os.unlink(name, dir_fd=directory)
+                    except FileNotFoundError:
+                        continue
+                # Never traverse an occupied directory after publication.
+                if os.path.samestat(path.lstat(), os.fstat(directory)):
+                    path.rmdir()
+        except OSError:
+            # Reoccupied, moved and unreadable staging must stay for reconciliation.
+            pass
+        finally:
+            os.close(directory)
+
+
 class RenderStageUseCase:
     def __init__(self, repository, metadata, person_preview, video_job_runner, settings):
         self.repository = repository
@@ -129,10 +180,10 @@ class RenderStageUseCase:
 
     def _describe_render_artifact(
         self, logical_ref: str, context: CpuRenderGrantContext | None,
-    ) -> PublishedArtifact:
+    ) -> _RenderArtifact:
         store = self.metadata.artifact_store
         if context is None:
-            return store.describe(logical_ref)
+            return _RenderArtifact(store.describe(logical_ref))
         context.check_execution_limits()
         path = store.resolve_file(logical_ref)
         with context.scheduler.stream_dependency_check(context.grant) as verify_dependencies:
@@ -169,18 +220,18 @@ class RenderStageUseCase:
                         raise OSError("成片产物在回读期间已变化")
             except FileNotFoundError as exc:
                 raise OSError("成片产物在回读期间已移除") from exc
-        return PublishedArtifact(logical_ref, digest.hexdigest(), size)
+        return _RenderArtifact(PublishedArtifact(logical_ref, digest.hexdigest(), size), revision=revision)
 
     def _publish_render_artifact(
         self, logical_ref: str, staged_path: Path, context: CpuRenderGrantContext | None,
-    ) -> PublishedArtifact:
+    ) -> _RenderArtifact:
         try:
             return self._describe_render_artifact(logical_ref, context)
         except FileNotFoundError:
             pass
         store = self.metadata.artifact_store
         if context is None:
-            return store.publish_file(logical_ref, staged_path)
+            return _RenderArtifact(store.publish_file(logical_ref, staged_path))
         # Rendering and publication share the output root. Consuming the
         # staged file on that volume leaves no second file to charge as scratch.
         staged = StagedPublication(
@@ -188,10 +239,9 @@ class RenderStageUseCase:
             store.storage_root / logical_ref,
             with_manifest=False,
         )
-        published = staged.publish(store, logical_ref, context)
-        if staged.measured_bytes(published) != published.size_bytes:
-            raise OSError("成片文件在登记前已变化")
-        return published
+        artifact = _RenderArtifact(staged.publish(store, logical_ref, context), staged=staged)
+        artifact.require_current(store)
+        return artifact
 
     def _manual_source_for_render(self, task, creation_plan, context):
         if MANUAL_SCENE_PROOF not in (creation_plan.source_media or {}):
@@ -307,7 +357,7 @@ class RenderStageUseCase:
                     or snapshot.get("output_refs") != output_refs):
                 raise ValueError("成片恢复输入或已发布产物不匹配")
             subtitle_record = self.repository.execution_records.get_artifact_record(workspace_id, f"artifact_{inner_id}_subtitles")
-            published_subtitle = self._describe_render_artifact(plan.subtitle_path, render_context)
+            published_subtitle = self._describe_render_artifact(plan.subtitle_path, render_context).published
             if (subtitle_record.producer_job_id != inner_id or subtitle_record.logical_ref != plan.subtitle_path
                     or subtitle_record.sha256 != published_subtitle.sha256
                     or subtitle_record.size_bytes != published_subtitle.size_bytes):
@@ -449,6 +499,7 @@ class RenderStageUseCase:
         )
 
         def render_job(context) -> JobResult:
+            staging_cleanup = ExitStack()
             running_job = self.repository.job_records.get_job_run(
                 context.workspace_id, context.job_id
             )
@@ -474,53 +525,93 @@ class RenderStageUseCase:
                     plan.status = "ready"
                     staging_root = Path(self.settings.video_output_path).expanduser() / ".job-staging"
                     staging_root.mkdir(parents=True, exist_ok=True)
-                    with TemporaryDirectory(prefix=f"{context.job_id}-", dir=staging_root) as staging:
-                        staging_path = Path(staging).resolve()
-                        rendering_plan = creation_task_montage_plan_from_payload(
-                            creation_task_montage_plan_to_payload(plan)
+                    if render_context is None:
+                        staging = staging_cleanup.enter_context(
+                            TemporaryDirectory(prefix=f"{context.job_id}-", dir=staging_root)
                         )
-                        rendered_variant = self.render_montage(
-                            workspace_id,
-                            rendering_plan,
-                            narration_path,
-                            job_staging_path=staging_path,
-                            subtitle_tracks=active_subtitle_tracks if active_subtitle_tracks or explicit_subtitles else None,
-                            **({"render_context": render_context} if render_context is not None else {}),
-                            **adopted,
+                        staging_path, owned = Path(staging).resolve(), None
+                    else:
+                        staging_path, owned = staging_cleanup.enter_context(
+                            _render_staging_directory(staging_root, f"{context.job_id}-")
                         )
-                        rendered = plan
-                        rendered.status = rendered_variant.status
-                        published_video = self._publish_render_artifact(
-                            video_ref, staging_path / "preview.mp4", render_context
-                        )
-                        published_subtitles = self._publish_render_artifact(
-                            subtitle_ref, staging_path / "subtitles.srt", render_context
-                        )
+                    rendering_plan = creation_task_montage_plan_from_payload(
+                        creation_task_montage_plan_to_payload(plan)
+                    )
+                    rendered_variant = self.render_montage(
+                        workspace_id,
+                        rendering_plan,
+                        narration_path,
+                        job_staging_path=staging_path,
+                        subtitle_tracks=active_subtitle_tracks if active_subtitle_tracks or explicit_subtitles else None,
+                        **({"render_context": render_context} if render_context is not None else {}),
+                        **adopted,
+                    )
+                    rendered = plan
+                    rendered.status = rendered_variant.status
+                    if owned is not None:
+                        # A failed renderer has not handed over any file identities.
+                        names = ["preview.mp4", "subtitles.srt"]
+                        if rendering_plan.audio_timeline is not None:
+                            names.append("timeline-mix.wav")
+                        for name in names:
+                            try:
+                                file_stat = (staging_path / name).lstat()
+                            except FileNotFoundError:
+                                continue
+                            if stat.S_ISREG(file_stat.st_mode) and file_stat.st_nlink == 1:
+                                owned[name] = _file_revision(file_stat)
+                    published_video = self._publish_render_artifact(
+                        video_ref, staging_path / "preview.mp4", render_context
+                    )
+                    if owned is not None and published_video.staged is not None:
+                        owned.pop("preview.mp4", None)
+                    published_subtitles = self._publish_render_artifact(
+                        subtitle_ref, staging_path / "subtitles.srt", render_context
+                    )
+                    if owned is not None and published_subtitles.staged is not None:
+                        owned.pop("subtitles.srt", None)
 
-                for artifact_id, kind, published in (
-                    (f"artifact_{context.job_id}_video", "rendered_video", published_video),
-                    (
-                        f"artifact_{context.job_id}_subtitles",
-                        "subtitle_track",
-                        published_subtitles,
-                    ),
-                ):
-                    try:
-                        self.repository.execution_records.get_artifact_record(workspace_id, artifact_id)
-                    except KeyError:
-                        self.repository.execution_records.create_artifact_record(
-                            ArtifactRecord(
-                                id=artifact_id,
-                                workspace_id=workspace_id,
-                                task_id=task.id,
-                                kind=kind,
-                                logical_ref=published.logical_ref,
-                                sha256=published.sha256,
-                                size_bytes=published.size_bytes,
-                                producer_job_id=context.job_id,
-                                input_refs=input_refs,
+                store = self.metadata.artifact_store
+                if render_context is not None:
+                    render_context.check()
+                    render_context.check_execution_limits()
+                with closing(self.repository.connection_factory()) as conn, conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    published_video.require_current(store)
+                    published_subtitles.require_current(store)
+                    for artifact_id, kind, output in (
+                        (f"artifact_{context.job_id}_video", "rendered_video", published_video),
+                        (f"artifact_{context.job_id}_subtitles", "subtitle_track", published_subtitles),
+                    ):
+                        published = output.published
+                        try:
+                            previous = self.repository.execution_records.get_artifact_record(
+                                workspace_id, artifact_id, connection=conn
                             )
-                        )
+                        except KeyError:
+                            self.repository.execution_records.create_artifact_record(
+                                ArtifactRecord(
+                                    id=artifact_id,
+                                    workspace_id=workspace_id,
+                                    task_id=task.id,
+                                    kind=kind,
+                                    logical_ref=published.logical_ref,
+                                    sha256=published.sha256,
+                                    size_bytes=published.size_bytes,
+                                    producer_job_id=context.job_id,
+                                    input_refs=input_refs,
+                                ),
+                                connection=conn,
+                            )
+                        else:
+                            if render_context is not None and (
+                                previous.logical_ref != published.logical_ref
+                                or previous.sha256 != published.sha256
+                                or previous.size_bytes != published.size_bytes
+                            ):
+                                raise OSError("成片回读与原登记摘要或大小不一致")
+                    published_video.require_current(store)
+                    published_subtitles.require_current(store)
 
                 output_refs = [video_ref, subtitle_ref]
                 active_transform_id = f"transform_{context.job_id}"
@@ -614,6 +705,8 @@ class RenderStageUseCase:
                 if render_context is not None:
                     render_context.check()
                     render_context.check_execution_limits()
+                    published_video.require_current(store)
+                    published_subtitles.require_current(store)
                 self.repository.montage_plan_adoption.publish_creation_task_render(
                     workspace_id, task.id, rendered.id, rendered_payload, version,
                     **({"expected_current_version_id": plan_input["timeline_version_id"]}
@@ -688,6 +781,8 @@ class RenderStageUseCase:
                     "当前任务仍没有可播放的可信成片。",
                     "检查素材、旁白和 FFmpeg 后重新渲染。",
                 ) from exc
+            finally:
+                staging_cleanup.close()
 
         result = self.video_job_runner.run(job, render_job)
         if result.status != "succeeded":
@@ -868,7 +963,7 @@ class RenderStageUseCase:
             creation_plan = self.repository.plan_records.get_creation_plan(workspace_id, task.plan_id)
             adopted = self._manual_source_for_render(task, creation_plan, render_context)
             self.metadata.picture_renderer.validate_material_use(workspace_id, input_plan, **adopted)
-            published = self._describe_render_artifact(ref, render_context)
+            published = self._describe_render_artifact(ref, render_context).published
             if published.sha256 != registered.sha256 or published.size_bytes != registered.size_bytes:
                 return False
             if not verify_media:

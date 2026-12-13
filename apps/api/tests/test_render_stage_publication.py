@@ -1,16 +1,20 @@
 """Single-grant artifact publication with synthetic files and a controlled clock."""
 from contextlib import contextmanager
+from dataclasses import replace
 import os
 from threading import Event
 from types import SimpleNamespace
 
 import pytest
 
-from app import creation_execution
+from app import creation_execution, main
 from app.artifact_store import ArtifactStore
 from app.creation.render_stage_use_case import RenderStageUseCase
-from app.creation_execution import CpuRenderGrantContext
+from app.creation_execution import CpuRenderGrantContext, CreationJobUnitExecutor, submit_creation_stage
 from app.granted_subprocess import GrantedCommandCancelled, GrantedCommandTimeout
+from app.host_resource_probes import HostCapacity
+from app.video_jobs import VideoJobRunner
+from test_creation_execution import _render_version_fixture
 
 
 LOGICAL_REF = "artifacts/task/job/preview.mp4"
@@ -60,7 +64,7 @@ def test_same_volume_publication_consumes_staged_file_without_creating_a_copy(pu
     assert not p.source.exists()
     assert p.store.resolve_file(LOGICAL_REF).stat().st_ino == source_stat.st_ino
     assert p.store.resolve_file(LOGICAL_REF).read_bytes() == TEST_BYTES
-    assert actual == p.store.describe(LOGICAL_REF)
+    assert actual.published == p.store.describe(LOGICAL_REF)
     assert p.checks.dependencies > p.checks.resource_samples
     assert p.checks.resource_samples == 2
 
@@ -203,3 +207,95 @@ def test_readback_rejects_pipe_substituted_at_open(publication, monkeypatch):
 
     with pytest.raises(OSError, match="在回读前已变化"):
         p.stage._describe_render_artifact(LOGICAL_REF, p.context)
+
+
+@pytest.mark.parametrize("interleaving", ["replace_video", "reoccupy_staging", "replace_during_registration"])
+def test_render_refuses_to_register_changed_pair_and_preserves_files(tmp_path, monkeypatch, interleaving):
+    repo, task_id, script_id, digest, actor, execution, _, scheduler, base, _ = _render_version_fixture(tmp_path)
+    store = ArtifactStore(tmp_path / "output")
+    monkeypatch.setattr(main, "artifact_store", store)
+    monkeypatch.setattr(main, "video_job_runner", VideoJobRunner(repo.job_records))
+    monkeypatch.setattr(main, "settings", SimpleNamespace(
+        video_output_path=str(store.storage_root), video_inbox_path=str(tmp_path / "library"),
+        effective_temporary_root_path=tmp_path / "temp", native_portrait_worker_path=None,
+    ))
+    monkeypatch.setattr(creation_execution, "sample_host_capacity", lambda: HostCapacity(
+        cpu_count=8, cpu_threads_ceiling=7, available_memory_bytes=8 * 1024**3, load_avg_1m=0.5,
+    ))
+    stage = main._render_stage_use_case(repo)
+    renders, targets = [], []
+    video_bytes = b"owned-preview"
+    replacement_bytes = b"other-preview"
+    subtitle_bytes = b"owned subtitles"
+    assert len(video_bytes) == len(replacement_bytes)
+
+    def synthetic_render(_workspace, plan, _audio, *, job_staging_path, render_context, subtitle_tracks):
+        renders.append(job_staging_path)
+        (job_staging_path / "preview.mp4").write_bytes(video_bytes)
+        (job_staging_path / "subtitles.srt").write_bytes(subtitle_bytes)
+        return replace(plan, status="rendered")
+
+    def replace_video(target):
+        replacement = tmp_path / "outside-staging.mp4"
+        replacement.write_bytes(replacement_bytes)
+        replacement.replace(target)
+
+    initial_publish = store.publish_staged_file
+
+    def publish_and_change(logical_ref, source, **kwargs):
+        receipt = initial_publish(logical_ref, source, **kwargs)
+        target = store.resolve_file(logical_ref)
+        targets.append(target)
+        if target.name == "subtitles.srt":
+            if interleaving == "replace_video":
+                replace_video(target.with_name("preview.mp4"))
+            elif interleaving == "reoccupy_staging":
+                (source.parent / "preview.mp4").write_bytes(replacement_bytes)
+        return receipt
+
+    initial_register = repo.execution_records.create_artifact_record
+
+    def register_and_replace(artifact, **kwargs):
+        result = initial_register(artifact, **kwargs)
+        if interleaving == "replace_during_registration" and artifact.kind == "rendered_video":
+            replace_video(store.resolve_file(artifact.logical_ref))
+        return result
+
+    def unexpected_media_validation(*args):
+        pytest.fail("a conflicted pair cannot reach final media validation")
+
+    monkeypatch.setattr(stage, "render_montage", synthetic_render)
+    monkeypatch.setattr(store, "publish_staged_file", publish_and_change)
+    monkeypatch.setattr(repo.execution_records, "create_artifact_record", register_and_replace)
+    try:
+        job = execution.start("local", task_id, script_id, digest, actor=actor)
+        request_id = submit_creation_stage(execution, scheduler, job, actor)
+        grant = scheduler.pick_and_grant()
+        assert grant is not None and grant.request_id == request_id
+        executor = CreationJobUnitExecutor(
+            repo,
+            render_action=lambda w, t, context: stage.render(w, t, render_context=context),
+            render_is_valid=unexpected_media_validation,
+        )
+        executor.execute(grant, scheduler)
+        scheduler.assert_released(grant)
+
+        failed = repo.job_records.get_job_run("local", job.id)
+        assert failed.status == "failed"
+        assert "原暂存文件在登记前已变化" in failed.failure_reason
+        assert repo.task_records.get_creation_task("local", task_id).current_timeline_version_id == base.id
+        assert not [
+            artifact for artifact in repo.execution_records.list_artifact_records("local", task_id)
+            if artifact.kind in {"rendered_video", "subtitle_track"}
+        ]
+        staged_path, = renders
+        video, subtitles = targets
+        assert subtitles.read_bytes() == subtitle_bytes
+        if interleaving == "reoccupy_staging":
+            assert video.read_bytes() == video_bytes
+            assert (staged_path / "preview.mp4").read_bytes() == replacement_bytes
+        else:
+            assert video.read_bytes() == replacement_bytes
+            assert not staged_path.exists()
+    finally:
+        scheduler.close()
