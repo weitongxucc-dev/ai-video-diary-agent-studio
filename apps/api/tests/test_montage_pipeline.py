@@ -2517,10 +2517,14 @@ def test_creation_task_render_route_persists_job_lineage_and_logical_outputs(
     class SimulatedProcessExit(BaseException):
         pass
 
+    def interrupt_registration(_artifact, *, connection):
+        assert connection.in_transaction
+        raise SimulatedProcessExit()
+
     monkeypatch.setattr(
         production.execution_records,
         "create_artifact_record",
-        lambda _artifact: (_ for _ in ()).throw(SimulatedProcessExit()),
+        interrupt_registration,
     )
     with pytest.raises(SimulatedProcessExit):
         main_module._render_creation_task_montage_for_workspace(workspace_id, task.id)
