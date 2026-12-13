@@ -157,6 +157,7 @@ def test_real_leaf_consumer_binds_captions_source_permissions_and_publication(tm
         return original_probe(path, *args, **kwargs)
 
     monkeypatch.setattr(media, 'probe_granted_picture_fragment', observe)
+    case.executor.packet_copy_assembly = packet
     packet_grant = case.scheduler.pick_and_grant()
     assert packet_grant.request_id == waiting[0]['id']
     case.executor.execute(packet_grant, case.scheduler)
@@ -403,3 +404,25 @@ def test_staged_fragment_measures_only_proven_output(tmp_path, monkeypatch, fail
             case.repo.execution_records.get_artifact_record('local', unit['artifact_id'])
     finally:
         case.scheduler.close()
+
+
+def test_probe_cannot_certify_replaced_output_or_different_digest(tmp_path):
+    from app.creation.packet_copy_assembly import _verified_streams
+    from app.creation.picture_leaf_reuse import file_identity
+    from app.creation.staged_publication import StagedPublication
+
+    path = tmp_path / 'fragment.mp4'
+    path.write_bytes(b'probed')
+    probed = path.lstat()
+    replacement = tmp_path / 'replacement'
+    replacement.write_bytes(b'forged')
+    replacement.replace(path)
+    staged = StagedPublication({'staging': path, 'published': tmp_path / 'copying'},
+                               tmp_path / 'output', with_manifest=False, probed=probed)
+    with pytest.raises(OSError, match='封存前'):
+        staged.record_seal(path.lstat(), path.lstat())
+
+    record = SimpleNamespace(id='leaf', kind='picture_fragment', sha256='a' * 64)
+    identity = file_identity(path)
+    facts = {'file_identity': identity, 'packet_probe_v1': {'sha256': 'b' * 64, 'stream': {}}}
+    assert _verified_streams([(record, path, facts)], {record.id: identity}) == {}

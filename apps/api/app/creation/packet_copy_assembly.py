@@ -334,8 +334,9 @@ class PacketCopyAssembly:
 
     def _verify_parent_bytes(self, parents, context):
         verified = {}
+        # The complete check after each digest also gates the next parent.
+        context.check()
         for record, path, _facts in parents:
-            context.check()
             with context.scheduler.stream_dependency_check(context.grant) as check_current:
                 before = _file_identity(path.stat())
                 descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
