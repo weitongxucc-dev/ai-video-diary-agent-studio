@@ -56,6 +56,7 @@ MobileStore host(
   FutureOr<Map<String, dynamic>?> Function()? currentJob,
   bool Function()? online,
   String Function()? member,
+  int Function(String?)? historyStatus,
 }) {
   final api = HostApi(
     client: MockClient((request) async {
@@ -79,6 +80,8 @@ MobileStore host(
       if (request.url.path == '/api/companion/conversation') {
         expectSync(request.method, 'GET');
         final target = request.url.queryParameters['task_id'];
+        final status = historyStatus?.call(target) ?? 200;
+        if (status != 200) return http.Response('', status);
         return json({
           'conversation_id': conversation,
           'task_id': target,
@@ -297,7 +300,7 @@ void main() {
       var online = true;
       final old = Completer<void>(), fresh = Completer<void>();
       var delayOld = false, reconnected = false;
-      var lookupStatus = 200;
+      var lookupStatus = 200, historyStatus = 200;
       var oldStarted = false;
       final queries = <String>[];
       final store = host(
@@ -315,6 +318,10 @@ void main() {
           });
         },
         online: () => online,
+        historyStatus: (target) {
+          expectSync(target, 'task-a');
+          return historyStatus;
+        },
         currentJob: () async {
           if (reconnected) {
             await fresh.future;
@@ -371,6 +378,18 @@ void main() {
       await commands.sync();
       await tester.pumpAndSettle();
       expect(find.textContaining('查看进度和结果'), findsOneWidget);
+      historyStatus = 404;
+      await commands.sync();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('查看进度和结果'), findsNothing);
+      expect(find.textContaining('不可访问'), findsOneWidget);
+      expect(commands.turns, isEmpty);
+      expect(commands.pending, isTrue);
+      historyStatus = 200;
+      await commands.sync();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('查看进度和结果'), findsOneWidget);
+      expect(commands.canSend, isFalse);
       lookupStatus = 403;
       await commands.sync();
       await tester.pumpAndSettle();
@@ -575,6 +594,7 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       final resumed = await open();
       expect(queries, 1);
+      expect(find.text('剪一段雨景'), findsOneWidget);
       await tester.enterText(find.byType(TextField), '保留原声');
       await tester.pumpAndSettle();
       for (var i = 0; i < 3; i++) {

@@ -107,15 +107,21 @@ extension HostCommandApi on HostApi {
     return CommandReceipt.parse(result, draft);
   }
 
-  Future<CommandReceipt> readCommand(
+  Future<CommandReceipt?> readCommand(
     HostSession session,
     CommandDraft draft,
   ) async {
-    final result = await _json(
-      session,
-      '/api/companion/commands/${draft.conversationId}/${draft.requestId}',
-    );
-    return CommandReceipt.parse(result, draft);
+    try {
+      final result = await _json(
+        session,
+        '/api/companion/commands/${draft.conversationId}/${draft.requestId}',
+      );
+      return CommandReceipt.parse(result, draft);
+    } on AppFailure catch (failure) {
+      // Only a receipt lookup can be ambiguous. Session failures still fail.
+      if (failure.statusCode == 404) return null;
+      rethrow;
+    }
   }
 }
 
