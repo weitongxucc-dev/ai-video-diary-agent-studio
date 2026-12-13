@@ -1044,8 +1044,9 @@ describe("actual goal progress", () => {
       continuation("newer-preview", 4, {...job, result: {...stray, target: {kind: "preview"}}}),
       continuation("other-observation", 5, {...job, job_id: "other-job", result: stray}),
     );
-    const panel = () => <AssistantConversationPanel state={state({conversation: saved})} input="" onInput={vi.fn()}
-      onSend={vi.fn()} busy={false} configured scopeLabel="当前任务"/>;
+    const refresh = vi.fn(), send = vi.fn();
+    const panel = () => <AssistantConversationPanel state={state({conversation: saved, refresh})} input="" onInput={vi.fn()}
+      onSend={send} busy={false} configured scopeLabel="当前任务"/>;
     const view = render(panel());
     fireEvent.click(screen.getByLabelText("本次目标执行状态"));
     const details = within(screen.getByLabelText("实际输出检查范围"));
@@ -1078,6 +1079,63 @@ describe("actual goal progress", () => {
     expect(details.getByText("实际抽帧时间 1.5 秒")).toBeVisible();
     expect(details.getByText(/未逐帧检查/)).toBeVisible();
     expect(details.getByText("未提取文字。")).toBeVisible();
+
+    const question: AssistantConversationTurn = {...conversation().turns[0], id: "version-question", sequence: 6,
+      user_message: "现在是哪一版？", assistant_text: "当前是 V10。", events: [],
+      result: {kind: "task_turn", response: {media_job: {...job, result: stray}}}};
+    saved.turns.push(question);
+    view.rerender(panel());
+    expect(screen.getByText("当前是 V10。")).toBeVisible();
+    expect(screen.queryByLabelText("本次目标执行状态")).not.toBeInTheDocument();
+    const history = screen.getByText("历史交付技术检查");
+    expect(history.closest("article")).toHaveAttribute("data-turn-id", root.id);
+    fireEvent.click(history);
+    const historical = within(history.closest("details")!);
+    expect(historical.getByText("这份检查记录对应本轮交付时的成片。")).toBeVisible();
+    expect(historical.getByText("实际抽帧时间 1.5 秒")).toBeVisible();
+    expect(historical.getByText("未提取文字。")).toBeVisible();
+    expect(historical.queryByRole("button")).not.toBeInTheDocument();
+    expect(historical.queryByRole("link")).not.toBeInTheDocument();
+    expect(refresh).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+
+    // The host saves the check before starting its report. A new human turn
+    // can interrupt that report while leaving the completed checkpoint intact.
+    goal.status = "invalidated";
+    goal.waiting_reason = "new_user_instruction";
+    view.rerender(panel());
+    expect(screen.queryByLabelText("本次目标执行状态")).not.toBeInTheDocument();
+    expect(historical.getByText("实际抽帧时间 1.5 秒")).toBeVisible();
+    expect(historical.getByText("未提取文字。")).toBeVisible();
+    for (const reason of ["current_task_or_member_not_authorized", "original_media_job_no_longer_authorized",
+      "unrelated_timeline_change", "new_user_turn", undefined]) {
+      goal.waiting_reason = reason;
+      view.rerender(panel());
+      expect(screen.queryByText("历史交付技术检查")).not.toBeInTheDocument();
+    }
+    goal.waiting_reason = "new_user_instruction";
+    view.rerender(panel());
+
+    valid.result = null;
+    view.rerender(panel());
+    const restoredHistory = screen.getByText("历史交付技术检查").closest("details")!;
+    expect(within(restoredHistory).queryByText(/实际抽帧时间/)).not.toBeInTheDocument();
+    for (const key of ["task_id", "conversation_id", "workspace_id", "original_turn_id", "completed_output_checkpoint"]) {
+      const original = goal[key];
+      goal[key] = "mismatched";
+      view.rerender(panel());
+      expect(screen.queryByText("历史交付技术检查")).not.toBeInTheDocument();
+      goal[key] = original;
+    }
+
+    const next = goalTaskConversation("waiting_adoption").turns[0];
+    const nextGoal = next.result!.goal_continuation as Record<string, unknown>;
+    saved.turns.push({...next, id: "new-production", sequence: 7,
+      result: {...next.result, goal_continuation: {...nextGoal,
+        original_turn_id: "new-production", current_turn_id: "new-production"}}});
+    view.rerender(panel());
+    expect(screen.getByLabelText("本次目标执行状态")).toHaveTextContent("等待查看并采用修改");
+    expect(screen.getByText("历史交付技术检查").closest("article")).toHaveAttribute("data-turn-id", root.id);
   });
 
   it("retains the expanded goal and middle reading while a bound continuation appends real steps", async () => {
