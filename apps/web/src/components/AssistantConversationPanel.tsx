@@ -24,7 +24,7 @@ import remarkGfm from "remark-gfm";
 import Link from "next/link";
 import { getAssistantCapabilities, taskMediaJobLabel, taskMediaResourceCheckLabel } from "@/lib/api";
 import type { AssistantConversation, AssistantConversationTurn, AssistantScriptToolReceipt, ResourceAdmissionReceipt } from "@/lib/types";
-import type { AssistantInputReceipt, AssistantStoryboardRegeneration, AssistantScriptWindowRequest, AssistantResultStage, OpenAssistantResult } from "@/lib/types/assistant";
+import type { AssistantGoalContinuation, AssistantInputReceipt, AssistantStoryboardRegeneration, AssistantScriptWindowRequest, AssistantResultStage, OpenAssistantResult } from "@/lib/types/assistant";
 import { originalProductionJob, savedAssistantResultLocation, timelineEditTargetLabel } from "./creation-task/assistant-result-location";
 import { completedAudioReplyMatchesReceipt } from "./creation-task/assistant-result-audio";
 import type { useAssistantConversation } from "@/components/useAssistantConversation";
@@ -99,22 +99,22 @@ const executionStatusLabels: Record<string, string> = {
 };
 const completedExecutionStageStatuses = new Set(["completed", "succeeded"]);
 
-function completedGoalOutput(value: NonNullable<ReturnType<typeof assistantConversationGoal>>) {
-  return value.goal.status === "output_checked" || value.goal.status === "no_progress" && value.goal.waiting_reason === "bounded_output_checkpoint_completed"
-    ? value.goal.completed_output_checkpoint : undefined;
+function completedGoalOutput(goal: AssistantGoalContinuation) {
+  return goal.status === "output_checked" || goal.status === "no_progress" && goal.waiting_reason === "bounded_output_checkpoint_completed"
+    ? goal.completed_output_checkpoint : undefined;
 }
 
-function goalOutputSampleTimes(value: NonNullable<ReturnType<typeof assistantConversationGoal>>,
+function goalOutputSampleTimes(turns: AssistantConversationTurn[], taskId: string,
   checkpoint: NonNullable<ReturnType<typeof completedGoalOutput>>) {
   if (checkpoint.measurement_scope !== "actual_output_bounded_frames") return [];
-  for (const turn of value.turns) {
+  for (const turn of turns) {
     const job = assistantTaskTurnResult(turn)?.response?.media_job;
     if (job?.job_id !== checkpoint.observation_job_id || job.status !== "succeeded"
       || job.operation !== "output_observation" || job.result_kind !== "observation"
       || job.base_version_id !== checkpoint.timeline_version_id) continue;
     const result = job.result;
     if (!result || typeof result !== "object" || !("observation_id" in result)
-      || result.observation_id !== checkpoint.observation_job_id || result.task_id !== value.goal.task_id
+      || result.observation_id !== checkpoint.observation_job_id || result.task_id !== taskId
       || result.timeline_version_id !== checkpoint.timeline_version_id || result.target?.kind !== "final"
       || result.output_role !== "composed_output" || result.measurement_scope !== checkpoint.measurement_scope
       || result.output?.producer_job_id !== checkpoint.job_id || result.output?.sha256 !== checkpoint.sha256
@@ -128,6 +128,38 @@ function goalOutputSampleTimes(value: NonNullable<ReturnType<typeof assistantCon
     if (times.size) return [...times].sort((a, b) => a - b);
   }
   return [];
+}
+
+function GoalOutputInspection({ checkpoint, sampleTimes, historical = false }: {
+  checkpoint: NonNullable<ReturnType<typeof completedGoalOutput>>; sampleTimes: number[]; historical?: boolean;
+}) {
+  return <div className="assistant-goal-receipt" aria-label="实际输出检查范围">
+    <p>{historical ? "这份检查记录对应本轮交付时的成片。" : "已核对当前成片与同版本、同文件的实际观察结果。"}</p>
+    <p>{checkpoint.measurement_scope === "actual_output_bounded_frames"
+      ? "检查范围：实际成片的有限抽帧与媒体参数，未逐帧检查。" : "实际观察已返回；具体检查范围尚不能在这里核实。"}</p>
+    {sampleTimes.length ? <p>实际抽帧时间 {sampleTimes.map(time =>
+      `${time.toLocaleString("zh-CN", { maximumFractionDigits: 3, useGrouping: false })} 秒`).join("、")}</p> : null}
+    {checkpoint.unavailable.length ? <ul aria-label="本次未检查的内容">{checkpoint.unavailable.map((item, index) => <li key={`${item.scope}:${index}`}>{item.reason}</li>)}</ul> : null}
+    <p>这份技术检查不能替代对全部创作要求的验收。</p>
+  </div>;
+}
+
+function HistoricalGoalOutput({ conversation, root, reading }: {
+  conversation: AssistantConversation; root: AssistantConversationTurn; reading: ReadingState;
+}) {
+  const goal = assistantTurnGoalRefreshState(root);
+  if (!goal || goal.task_id !== conversation.scope_id || goal.conversation_id !== conversation.id
+    || goal.workspace_id !== conversation.workspace_id) return null;
+  const checkpoint = completedGoalOutput(goal);
+  if (!checkpoint) return null;
+  const turns = conversation.turns.filter(turn => turn.id === root.id || (!turn.user_message.trim() && turn.events.some(event =>
+    event.type === "goal_continuation_started" && event.original_turn_id === root.id)));
+  return <ReadingDetails reading={reading} readingKey={`goal:${root.id}`} className="assistant-goal-progress">
+    <summary>历史交付技术检查</summary>
+    <div className="assistant-goal-body">
+      <GoalOutputInspection checkpoint={checkpoint} sampleTimes={goalOutputSampleTimes(turns, goal.task_id, checkpoint)} historical/>
+    </div>
+  </ReadingDetails>;
 }
 
 function GoalProgress({ value, taskScopeId, reading, refreshPaused, onRead, readingResult }: {
@@ -148,9 +180,9 @@ function GoalProgress({ value, taskScopeId, reading, refreshPaused, onRead, read
   const videoReady = goal.status !== "invalidated" && (goal.production_result?.video_ready === true || execution?.video_ready === true);
   const media = [...turns].reverse().map(turn => assistantTaskTurnResult(turn)?.response?.media_job).find(Boolean);
   const reason = goal.waiting_reason && goalReasonLabels[goal.waiting_reason];
-  const completed = completedGoalOutput(value);
+  const completed = completedGoalOutput(goal);
   const sampleTimes = completed && (taskScopeId === undefined || taskScopeId === goal.task_id)
-    ? goalOutputSampleTimes(value, completed) : [];
+    ? goalOutputSampleTimes(turns, goal.task_id, completed) : [];
   const active = ["running", "waiting_result", "waiting_adoption", "waiting_identity", "waiting_unknown"].includes(goal.status);
   if (goal.status === "no_progress" && goal.waiting_reason === "no_new_business_action" && !completed && !job && !media) return null;
   const currentStep = goal.status === "waiting_result" && job ? `${executionStageLabels[execution?.current_stage ?? ""] ?? "制作作业"}：${executionStatusLabels[job.status] ?? "状态待核实"}`
@@ -160,15 +192,7 @@ function GoalProgress({ value, taskScopeId, reading, refreshPaused, onRead, read
     <summary aria-label="本次目标执行状态"><span>{completed ? "制作与技术检查已完成" : goalStateLabels[goal.status] ?? "状态待核实"}</span>
       {active && currentStep && currentStep !== reason ? <small>{currentStep}</small> : null}</summary>
     <div className="assistant-goal-body">
-      {completed ? <div className="assistant-goal-receipt" aria-label="实际输出检查范围">
-        <p>已核对当前成片与同版本、同文件的实际观察结果。</p>
-        <p>{completed.measurement_scope === "actual_output_bounded_frames"
-          ? "检查范围：实际成片的有限抽帧与媒体参数，未逐帧检查。" : "实际观察已返回；具体检查范围尚不能在这里核实。"}</p>
-        {sampleTimes.length ? <p>实际抽帧时间 {sampleTimes.map(time =>
-          `${time.toLocaleString("zh-CN", { maximumFractionDigits: 3, useGrouping: false })} 秒`).join("、")}</p> : null}
-        {completed.unavailable.length ? <ul aria-label="本次未检查的内容">{completed.unavailable.map((item, index) => <li key={`${item.scope}:${index}`}>{item.reason}</li>)}</ul> : null}
-        <p>这份技术检查不能替代对全部创作要求的验收。</p>
-      </div> : null}
+      {completed ? <GoalOutputInspection checkpoint={completed} sampleTimes={sampleTimes}/> : null}
       {reason ? <p>{reason}</p> : null}
       {goal.status === "production_completed" && !completed ? <p>当前成片已生成，尚未完成输出检查；不能据此判断画面和声音质量。</p> : null}
       {goal.production_result && !execution ? <div className="assistant-goal-receipt" aria-label="实际制作结果"><p>{goal.production_result.status === "succeeded" && goal.production_result.video_ready ? "成片已生成，当前输出有效。" : "制作未完成，请查看原任务的实际原因。"}</p></div> : null}
@@ -1135,9 +1159,11 @@ export function AssistantConversationPanel({
         {turns.map((turn) => <TurnView conversationId={conversationId} latest={turn.id === latestReplyId} key={`${conversation?.id}:${turn.id}`} inputReceipts={[...inputs.values()].filter(({ item, owner }) => owner === turn.id && item.status !== "accepted" && item.status !== "consumed").map(({ item }) => item)} reading={reading} onTransferReply={onTransferReply} onCreatePlanFromReply={onCreatePlanFromReply} onOpenEditProposal={onOpenEditProposal} onOpenCreationRequest={onOpenCreationRequest} onOpenResultStage={onOpenResultStage} transferDraftState={transferDraftState} turn={turn} onContinue={message => { onInput(message); focus?.focus(); }} continueReason={busy || currentRunning ? "本轮运行中。" : input !== "" ? "当前已有草稿，请先处理当前草稿。" : null} onReadResult={readTurnResult} readingResult={readingResultTurn === turn.id} taskScopeId={conversation?.scope_kind === "task" ? conversation.scope_id : undefined} taskConversation={conversation ?? undefined} refreshPaused={state.businessRefreshPaused} windowReadError={conversation ? state.scriptWindowReadErrors?.[assistantScriptWindowReadKey(conversation.id, turn)] : undefined}
           goalReceipt={goalProgress?.root.id === turn.id ? <GoalProgress value={goalProgress} reading={reading} refreshPaused={state.businessRefreshPaused}
             taskScopeId={conversation?.scope_kind === "task" ? conversation.scope_id : undefined}
-            onRead={() => void readTurnResult(goalProgress.root)} readingResult={readingResultTurn === goalProgress.root.id}/> : null}
+            onRead={() => void readTurnResult(goalProgress.root)} readingResult={readingResultTurn === goalProgress.root.id}/>
+            : conversation?.scope_kind === "task" && turn.user_message.trim()
+              ? <HistoricalGoalOutput conversation={conversation} root={turn} reading={reading}/> : null}
           productionRecovered={Boolean(goalProgress?.goal.status === "production_completed" && goalProgress.goal.production_result?.status === "succeeded" && goalProgress.goal.production_result.video_ready && goalProgress.turns.some(item => item.id === turn.id))}
-          outputRecovered={Boolean(goalProgress && completedGoalOutput(goalProgress) && goalProgress.turns.some(item => item.id === turn.id))}/>)}
+          outputRecovered={Boolean(goalProgress && completedGoalOutput(goalProgress.goal) && goalProgress.turns.some(item => item.id === turn.id))}/>)}
         {!turns.length ? <div className="assistant-empty" aria-label="空对话"><div className="assistant-empty-body"><strong className="assistant-empty-title">你想做什么？</strong><p title={scopeLabel}>输入制作目标或编辑要求。</p></div></div> : null}
       </div> : <div className="assistant-empty" aria-label="空对话"><div className="assistant-empty-body"><strong className="assistant-empty-title">你想做什么？</strong>
         {emptySuggestion ? <Button variant="outline" type="button" title="填入草稿" onClick={() => {
