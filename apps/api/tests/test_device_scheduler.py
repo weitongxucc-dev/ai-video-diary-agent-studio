@@ -400,7 +400,9 @@ def test_streaming_dependency_check_keeps_live_permissions_without_per_chunk_res
         scheduler.close()
 
 
-def test_stream_check_rejects_replaced_database_and_closes_handle(tmp_path):
+@pytest.mark.skipif(os.name == "nt", reason="Windows locks open SQLite files against replacement")
+@pytest.mark.parametrize("at_eof", [False, True])
+def test_stream_check_rejects_replaced_database_and_closes_handle(tmp_path, at_eof):
     class StreamOwners(Owners):
         def capture_local(self, request, conn):
             self.connection = conn
@@ -411,15 +413,17 @@ def test_stream_check_rejects_replaced_database_and_closes_handle(tmp_path):
     grant = scheduler.pick_and_grant()
     assert grant is not None
     try:
-        with scheduler.stream_dependency_check(grant) as check:
-            check()
-            assert not owners.connection.in_transaction
-            replacement = tmp_path / 'replacement.sqlite'
-            with closing(sqlite3.connect(replacement)) as other:
-                owners.connection.backup(other)
-            os.replace(replacement, scheduler.database_path)
-            with pytest.raises(PermissionError):
+        with pytest.raises(PermissionError, match="业务库已被替换"):
+            with scheduler.stream_dependency_check(grant) as check:
                 check()
+                assert not owners.connection.in_transaction
+                replacement = tmp_path / 'replacement.sqlite'
+                with closing(sqlite3.connect(replacement)) as other:
+                    owners.connection.backup(other)
+                os.replace(replacement, scheduler.database_path)
+                if not at_eof:
+                    check()
+                    pytest.fail('the next block must reject before reading')
         with pytest.raises(sqlite3.ProgrammingError):
             owners.connection.execute('SELECT 1')
     finally:

@@ -1565,6 +1565,8 @@ class DeviceScheduler(DeviceRequestReadAccess):
                 check_identity()
 
             yield check
+            # A file read can release the GIL, including the last read at EOF.
+            check_identity()
 
     def capture_running_check(self, grant: Grant):
         """Check command dependencies and observe its current resource conditions."""
