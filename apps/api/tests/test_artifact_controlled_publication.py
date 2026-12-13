@@ -283,3 +283,93 @@ def test_staged_publication_rejects_same_size_write_after_hash(tmp_path, monkeyp
         store.publish_staged_file("result.mp4", staging, check=lambda: None)
     assert staging.read_bytes() == b"modified"
     assert not (store.storage_root / "result.mp4").exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Same-volume POSIX publication")
+@pytest.mark.parametrize("failure", ["revoked", "cancelled", "pressure", "before_link", None])
+def test_staged_digest_keeps_live_checks_and_final_gate(tmp_path, monkeypatch, failure):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from app.creation import staged_publication
+
+    store = ArtifactStore(tmp_path / "artifacts")
+    source = tmp_path / "stage.mp4"
+    data = b"a" * (2 * 1024 * 1024 + 7)
+    source.write_bytes(data)
+    target = store.storage_root / "out.mp4"
+    staged = staged_publication.StagedPublication(
+        {"staging": source, "published": tmp_path / "copying"}, target, with_manifest=False)
+    blocks = []
+    boundaries = []
+    closed = False
+    monkeypatch.setattr(staged_publication, "time", SimpleNamespace(
+        monotonic=lambda: 1.0 if failure == "pressure" and blocks else 0.0))
+
+    @contextmanager
+    def monitor(grant):
+        nonlocal closed
+        assert grant == "original"
+
+        def live():
+            blocks.append(True)
+            if failure == "revoked" and len(blocks) == 2:
+                raise PermissionError("revoked")
+
+        yield live
+        closed = True
+
+    def limits():
+        if failure == "cancelled" and blocks:
+            raise Cancelled()
+
+    def boundary():
+        boundaries.append(closed)
+        if (failure == "pressure" and blocks and not closed) or (failure == "before_link" and closed):
+            raise PermissionError(failure)
+
+    context = SimpleNamespace(grant="original", scheduler=SimpleNamespace(stream_dependency_check=monitor),
+                              check=boundary, check_execution_limits=limits)
+    if failure:
+        with pytest.raises(Cancelled if failure == "cancelled" else PermissionError):
+            staged.publish(store, "out.mp4", context)
+        assert not target.exists() and source.read_bytes() == data
+    else:
+        receipt = staged.publish(store, "out.mp4", context)
+        assert boundaries == [False, True] and len(blocks) >= 3
+        assert receipt.sha256 == hashlib.sha256(data).hexdigest() and target.read_bytes() == data
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Same-volume POSIX publication")
+def test_staged_digest_rejects_new_timeline_during_sync_before_first_read(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from app.creation.staged_publication import StagedPublication
+
+    store = ArtifactStore(tmp_path / "artifacts")
+    source = tmp_path / "stage.mp4"
+    source.write_bytes(b"old timeline")
+    target = store.storage_root / "out.mp4"
+    files = {"staging": source, "published": tmp_path / "copying"}
+    stage = StagedPublication(files, target, with_manifest=False)
+    version = [1]
+    monkeypatch.setattr(os, "fsync", lambda fd: version.append(2))
+    monkeypatch.setattr(hashlib, "sha256", lambda: SimpleNamespace(
+        update=lambda data: pytest.fail("read obsolete bytes")))
+
+    @contextmanager
+    def monitor(grant):
+        baseline = version[-1]
+
+        def check():
+            if version[-1] != baseline:
+                raise PermissionError("timeline changed")
+
+        yield check
+
+    context = SimpleNamespace(grant="original", scheduler=SimpleNamespace(stream_dependency_check=monitor),
+                              check=lambda: None, check_execution_limits=lambda: None)
+    with pytest.raises(PermissionError, match="timeline changed"):
+        stage.publish(store, "out.mp4", context)
+    assert not target.exists()

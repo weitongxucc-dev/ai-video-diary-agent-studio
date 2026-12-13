@@ -403,7 +403,7 @@ class PictureFragmentAssembly:
             if source is not None:
                 with context.scheduler.stream_dependency_check(context.grant) as check_current:
                     digest = hashlib.sha256()
-                    descriptor = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
+                    descriptor = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                     with os.fdopen(descriptor, 'rb') as reader:
                         before = _identity(source)
                         opened = os.fstat(reader.fileno())
@@ -438,7 +438,7 @@ class PictureFragmentAssembly:
                 montage = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(job.workspace_id, job.task_id))
                 self.renderer.graphic_source_paths(job.workspace_id, job.task_id, montage.graphic_overlays, context)
             video_context = replace(context, max_output_bytes=request.resources.get('picture_video_output_bytes', context.max_output_bytes))
-            render_granted_picture_fragment(window, source, output, video_context, frame_layers=layers)
+            probed, stream = render_granted_picture_fragment(window, source, output, video_context, frame_layers=layers)
             if unit.get('subtitle_bytes', 0) > 0:
                 subtitle_path = directory/'subtitles.srt'
                 text = manifest['subtitle_text'].encode('utf-8')
@@ -461,9 +461,8 @@ class PictureFragmentAssembly:
             started = True
             if mode == 'atomic_rename':
                 staged = StagedPublication({'staging': output, 'published': publication_file},
-                    self.store._target(logical), with_manifest=False)
-                published = self.store.publish_staged_file(logical, output, check=context.check,
-                    on_sealed=staged.record_seal, on_published=staged.record_published)
+                    self.store._target(logical), with_manifest=False, probed=probed)
+                published = staged.publish(self.store, logical, context)
             else:
                 published = self.store.publish_file(logical, output, temporary_path=publication_file,
                     check=context.check, retain_failed_temporary=True)
@@ -472,6 +471,12 @@ class PictureFragmentAssembly:
             facts = {**request.resources['picture_fragment'], 'recipe_digest': manifest['picture_recipe'],
                 'producer_request_id': context.grant.request_id, 'producer_generation': context.grant.generation,
                 'file_identity': _identity(self.store.resolve_file(logical)), 'source_sha256': source_sha256}
+            if staged is not None:
+                # Only an uninterrupted probe -> seal -> hash of the same inode
+                # can certify the stream for another grant. Do not persist tags.
+                facts['packet_probe_v1'] = {'sha256': published.sha256, 'stream': {
+                    key: stream[key] for key in ('codec_type', 'codec_name', 'width', 'height', 'pix_fmt',
+                        'avg_frame_rate', 'time_base', 'start_pts', 'has_b_frames', 'duration_ts', 'nb_read_packets')}}
             transform = TransformRun(id=f'transform_{record.id}', workspace_id=job.workspace_id, task_id=job.task_id,
                 job_id=job.id, transform_type='picture_fragment', input_digest=unit['id'], input_refs=record.input_refs,
                 output_refs=[logical], engine='h264-crf20-b0-fmp4/v1', parameters={'picture_fragment': facts,

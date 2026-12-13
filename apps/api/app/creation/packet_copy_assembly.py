@@ -27,6 +27,19 @@ def _file_identity(info):
         'mtime_ns': info.st_mtime_ns, 'ctime_ns': info.st_ctime_ns}
 
 
+def _verified_streams(parents, verified):
+    streams = {}
+    for record, path, facts in parents:
+        probe = facts.get('packet_probe_v1')
+        if (record.kind == 'picture_fragment' and isinstance(probe, dict)
+                and probe.get('sha256') == record.sha256 and isinstance(probe.get('stream'), dict)
+                and verified[record.id] == facts.get('file_identity')):
+            if _file_identity(path.lstat()) != verified[record.id]:
+                raise ValueError('原片段在完整校验后已变化')
+            streams[path] = probe['stream']
+    return streams
+
+
 def _packet_inputs(parents):
     from app.montage import packet_concat_manifest
     manifest = packet_concat_manifest(path for _, path, _ in parents)
@@ -321,11 +334,12 @@ class PacketCopyAssembly:
 
     def _verify_parent_bytes(self, parents, context):
         verified = {}
+        # The complete check after each digest also gates the next parent.
+        context.check()
         for record, path, _facts in parents:
-            context.check()
             with context.scheduler.stream_dependency_check(context.grant) as check_current:
                 before = _file_identity(path.stat())
-                descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+                descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                 with os.fdopen(descriptor, 'rb') as source:
                     if _file_identity(os.fstat(source.fileno())) != before:
                         raise ValueError('画面父产物在完整字节核验前已替换')
@@ -374,7 +388,8 @@ class PacketCopyAssembly:
                          'file_identity': verified[record.id]} for record, _path, _facts in parents]}), connection=conn)
             copy_entered = True
             concatenate_granted_picture_fragments([(path, info['packet_count']) for _record, path, info in parents],
-                Path(files['staging']), context, expected_size=canvas_size(plan['aspect_ratio']))
+                Path(files['staging']), context, expected_size=canvas_size(plan['aspect_ratio']),
+                verified_streams=_verified_streams(parents, verified))
             context.check()
             for record, path, _facts in parents:
                 if _file_identity(path.stat()) != verified[record.id]:
@@ -382,8 +397,7 @@ class PacketCopyAssembly:
             publication_started = True
             if request.resources['publication_mode'] == 'atomic_rename':
                 staged = StagedPublication(files, request.resources['publication_target']['path'])
-                published = self.store.publish_staged_file(logical, files['staging'], check=context.check,
-                    on_sealed=staged.record_seal, on_published=staged.record_published)
+                published = staged.publish(self.store, logical, context)
             else:
                 published = self.store.publish_file(logical, files['staging'], temporary_path=files['published'],
                     check=context.check, retain_failed_temporary=True)

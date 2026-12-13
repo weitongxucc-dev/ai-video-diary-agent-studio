@@ -6,7 +6,7 @@ import stat
 import tempfile
 from uuid import uuid4
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import AbstractContextManager, ExitStack, nullcontext
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
@@ -94,6 +94,7 @@ class ArtifactStore:
 
     def publish_staged_file(
         self, logical_ref: str, source: str | Path, *, check: Callable[[], None],
+        digest_checks: Callable[[], AbstractContextManager[Callable[[], None]]] | None = None,
         on_sealed: Callable[[os.stat_result, os.stat_result], None] | None = None,
         on_published: Callable[[os.stat_result], None] | None = None,
     ) -> PublishedArtifact:
@@ -118,17 +119,21 @@ class ArtifactStore:
                     and info.st_size == expected.st_size and info.st_mtime_ns == expected.st_mtime_ns
                     and info.st_ctime_ns == expected.st_ctime_ns)
 
-        self._check_publication(check)
-        with os.fdopen(os.open(staging, os.O_RDWR | os.O_NOFOLLOW), 'r+b') as stream:
-            fd = stream.fileno()
-            if not unchanged(os.fstat(fd), before):
-                raise OSError("暂存文件已被替换")
-            os.fchmod(fd, 0o600)
-            sealed = os.fstat(fd)
-            if on_sealed is not None:
-                on_sealed(before, sealed)
-            os.fsync(fd)
-            artifact = self._describe_stream(logical_ref, stream, lambda: self._check_publication(check))
+        with ExitStack() as handles:
+            # Capture live dependencies before the full gate. A timeline change
+            # during fsync must invalidate the first read, not become its baseline.
+            with (digest_checks() if digest_checks is not None else nullcontext(check)) as check_block:
+                self._check_publication(check)
+                stream = handles.enter_context(os.fdopen(os.open(staging, os.O_RDWR | os.O_NOFOLLOW), 'r+b'))
+                fd = stream.fileno()
+                if not unchanged(os.fstat(fd), before):
+                    raise OSError("暂存文件已被替换")
+                os.fchmod(fd, 0o600)
+                sealed = os.fstat(fd)
+                if on_sealed is not None:
+                    on_sealed(before, sealed)
+                os.fsync(fd)
+                artifact = self._describe_stream(logical_ref, stream, lambda: self._check_publication(check_block))
             self._check_publication(check)
             self._require_plain_directory(target.parent)
             if (not os.path.samestat(parent, target.parent.stat()) or staging.resolve() != staging
