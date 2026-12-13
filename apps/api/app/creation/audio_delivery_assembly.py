@@ -479,7 +479,7 @@ class AudioDeliveryAssembly:
             if request.resources['publication_mode'] == 'atomic_rename':
                 staged = StagedPublication(files, request.resources['publication_target']['path'])
                 published = self.store.publish_staged_file(logical, output,
-                    check=context.check, on_sealed=staged.record_seal)
+                    check=context.check, on_sealed=staged.record_seal, on_published=staged.record_published)
                 if staged.measured_bytes(published) is None:
                     raise OSError('无法核实音画封装发布文件与原暂存身份')
             else:
