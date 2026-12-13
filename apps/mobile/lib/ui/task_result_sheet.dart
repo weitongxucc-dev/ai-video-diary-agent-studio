@@ -293,8 +293,8 @@ class _TaskResultSheetState extends State<TaskResultSheet>
         ? '作品当前第 $sequence 版'
         : '作品当前版本';
     if (widget.origin == null || task?['output_ready'] != true) return version;
-    // Execution association identifies a job, not the producer of the file.
-    return '$version · 无法确认成片来自本轮对话';
+    // A later desktop edit can render a new version under the same job.
+    return '$version · 无法确认这版成片是否来自本轮对话';
   }
 
   @override
@@ -426,8 +426,8 @@ class _ExecutionStatusView extends StatelessWidget {
 
   String get _jobOwner {
     if (origin == null) return '';
-    if (verifiedJobTurn == null) return '作业归属未确认 · ';
-    return verifiedJobTurn == origin!.turnId ? '本轮作业 · ' : '其他回合作业 · ';
+    if (verifiedJobTurn == null) return '作业发起回合未确认 · ';
+    return verifiedJobTurn == origin!.turnId ? '本轮发起的作业 · ' : '其他回合发起的作业 · ';
   }
 
   final TaskExecutionSnapshot? execution;

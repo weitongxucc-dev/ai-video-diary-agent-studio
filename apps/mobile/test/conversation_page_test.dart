@@ -251,7 +251,7 @@ void main() {
       };
       await tester.pump(const Duration(seconds: 4));
       await tester.pumpAndSettle();
-      expect(find.textContaining('本轮作业执行中 31%'), findsOneWidget);
+      expect(find.textContaining('本轮发起的作业执行中 31%'), findsOneWidget);
       expect(calls, 2);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       await tester.pump(const Duration(seconds: 5));
@@ -263,8 +263,8 @@ void main() {
       };
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
-      expect(find.textContaining('其他回合作业已完成'), findsOneWidget);
-      expect(find.textContaining('本轮作业已完成'), findsNothing);
+      expect(find.textContaining('其他回合发起的作业已完成'), findsOneWidget);
+      expect(find.textContaining('本轮发起的作业已完成'), findsNothing);
       await tester.tap(find.text('新创作'));
       await tester.pumpAndSettle();
       final previous = calls;
@@ -277,6 +277,7 @@ void main() {
   testWidgets(
     'result sheet keeps the opening turn distinct from current jobs and output',
     (tester) async {
+      var version = 2;
       var executionJob = 'job-a';
       var progressJob = executionJob;
       String? owner = turnId;
@@ -289,21 +290,36 @@ void main() {
                 'task': {
                   ...task,
                   'output_ready': true,
-                  'current_timeline_version_id': 'v2',
-                  'timeline_sequence': 2,
+                  'current_timeline_version_id': 'v$version',
+                  'timeline_sequence': version,
                 },
               });
             case '/api/creation-tasks/task-a/execution':
+              final remade = version == 4 && executionJob == 'job-a';
               return json({
                 'task_id': 'task-a',
                 'current_stage': 'render',
+                if (remade) ...{
+                  'video_ready': true,
+                  'output_version': {
+                    'job_id': executionJob,
+                    'base_version': {
+                      'timeline_version_id': 'v3',
+                      'timeline_sequence': 3,
+                    },
+                    'result_version': {
+                      'timeline_version_id': 'v4',
+                      'timeline_sequence': 4,
+                    },
+                  },
+                },
                 'status_updated_at': '2026-12-12T11:05:00+08:00',
                 'job': {
                   'id': executionJob,
                   'workspace_id': 'workspace-a',
                   'task_id': 'task-a',
-                  'status': 'running',
-                  'progress': 42,
+                  'status': remade ? 'succeeded' : 'running',
+                  'progress': remade ? 100 : 42,
                   'attempt': 1,
                 },
               });
@@ -340,7 +356,7 @@ void main() {
         expect(find.textContaining('作业 $executionJob'), findsOneWidget);
         expect(find.text('进度：42%'), findsOneWidget);
         expect(find.text('阶段：render'), findsOneWidget);
-        expect(find.textContaining('无法确认成片来自本轮对话'), findsOneWidget);
+        expect(find.textContaining('无法确认这版成片是否来自本轮对话'), findsOneWidget);
       }
 
       Future<void> refresh() async {
@@ -348,26 +364,33 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      checkExecution('本轮作业');
+      checkExecution('本轮发起的作业');
       expect(find.textContaining('第 2 版'), findsOneWidget);
 
-      progressJob = 'job-b';
+      // A desktop edit (v3) was rendered as v4 using the original job.
+      version = 4;
+      await refresh();
+      expect(find.textContaining('本轮发起的作业 · 执行已完成'), findsOneWidget);
+      expect(find.textContaining('作业 job-a'), findsOneWidget);
+      expect(find.text('作品当前第 4 版 · 无法确认这版成片是否来自本轮对话'), findsOneWidget);
+
+      executionJob = 'job-b';
+      await refresh();
+      checkExecution('作业发起回合未确认');
+      expect(find.textContaining('回合 $turnId'), findsNothing);
+
+      progressJob = executionJob;
       owner = conversation;
       await refresh();
-      checkExecution('作业归属未确认');
-      expect(find.textContaining('回合 $conversation'), findsNothing);
-
-      executionJob = progressJob;
-      await refresh();
-      checkExecution('其他回合作业');
+      checkExecution('其他回合发起的作业');
 
       owner = null;
       await refresh();
-      checkExecution('作业归属未确认');
+      checkExecution('作业发起回合未确认');
 
       unavailable = true;
       await refresh();
-      checkExecution('作业归属未确认');
+      checkExecution('作业发起回合未确认');
       await tester.pumpWidget(const SizedBox());
     },
   );
