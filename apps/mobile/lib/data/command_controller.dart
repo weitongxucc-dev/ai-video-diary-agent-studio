@@ -95,10 +95,14 @@ class CommandController extends ChangeNotifier {
   void _resetTarget() {
     _generation++;
     targetChanged = _reading = busy = _posting = false;
+    _clearTurns();
+    historyError = error = null;
+  }
+
+  void _clearTurns() {
     _latest = null;
     _receipts.clear();
     _history = null;
-    historyError = error = null;
   }
 
   void _syncBinding() {
@@ -229,15 +233,10 @@ class CommandController extends ChangeNotifier {
     } on AppFailure catch (failure) {
       if (generation != _generation) return;
       historyError = failure.message;
-      if (const {401, 403, 404}.contains(failure.statusCode)) {
-        _history = null;
-        _latest = null;
-        _receipts.clear();
-      }
+      if (failure.accessUnavailable) _clearTurns();
     } on AuthenticationFailure catch (failure) {
       if (generation == _generation) {
-        _history = null;
-        _receipts.clear();
+        _clearTurns();
         historyError = failure.message;
       }
     } on Exception {
@@ -361,6 +360,9 @@ class CommandController extends ChangeNotifier {
       }
     } on AppFailure catch (failure) {
       if (generation != _generation) return;
+      // A missing command receipt does not revoke access to the conversation.
+      final missingReceipt = query && failure.statusCode == 404;
+      if (failure.accessUnavailable && !missingReceipt) _clearTurns();
       error = switch (failure.statusCode) {
         404 when query => '主机暂未找到原请求，结果仍未确认。',
         409 when pending => '发送结果未确认，正在按原请求查询。',
@@ -368,7 +370,10 @@ class CommandController extends ChangeNotifier {
         _ => failure.message,
       };
     } on AuthenticationFailure catch (failure) {
-      if (generation == _generation) error = failure.message;
+      if (generation == _generation) {
+        if (!failure.retryable) _clearTurns();
+        error = failure.message;
+      }
     } on Exception {
       if (generation == _generation) error = '无法保存指令状态，请检查手机存储。';
     } finally {

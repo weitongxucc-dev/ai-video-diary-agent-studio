@@ -228,9 +228,10 @@ extension HostMediaApi on HostApi {
       if (response.statusCode != 200) {
         await response.stream.drain<void>();
         throw AppFailure(
-          response.statusCode == 409
-              ? '作品版本已变化，请刷新任务后读取新成片。'
-              : '尚未取得当前成片，请刷新任务后重试。',
+          AppFailure._accessErrors[response.statusCode] ??
+              (response.statusCode == 409
+                  ? '作品版本已变化，请刷新任务后读取新成片。'
+                  : '尚未取得当前成片，请刷新任务后重试。'),
           statusCode: response.statusCode,
         );
       }

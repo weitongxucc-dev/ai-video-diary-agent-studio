@@ -55,6 +55,7 @@ MobileStore host(
   List<Map<String, dynamic>> Function(String?)? history,
   FutureOr<Map<String, dynamic>?> Function()? currentJob,
   bool Function()? online,
+  String Function()? member,
 }) {
   final api = HostApi(
     client: MockClient((request) async {
@@ -64,7 +65,7 @@ MobileStore host(
       expectSync(request.followRedirects, isFalse);
       if (online?.call() == false) throw http.ClientException('offline');
       if (request.url.path == '/api/companion/session') {
-        return json(identityFixture());
+        return json(identityFixture(member: member?.call() ?? 'member-a'));
       }
       if (request.url.path == '/api/creation-tasks') {
         return json({
@@ -296,12 +297,14 @@ void main() {
       var online = true;
       final old = Completer<void>(), fresh = Completer<void>();
       var delayOld = false, reconnected = false;
+      var lookupStatus = 200;
       var oldStarted = false;
       final queries = <String>[];
       final store = host(
         (request) async {
           expectSync(request.method, 'GET');
           queries.add('${request.method} ${request.url.path}');
+          if (lookupStatus != 200) return http.Response('', lookupStatus);
           return json({
             'task_id': 'task-a',
             'conversation_id': conversation,
@@ -364,6 +367,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('其他回合发起的作业排队中'), findsOneWidget);
       expect(queries.length, greaterThan(before));
+      lookupStatus = 404;
+      await commands.sync();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('查看进度和结果'), findsOneWidget);
+      lookupStatus = 403;
+      await commands.sync();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('查看进度和结果'), findsNothing);
       expect(
         queries,
         everyElement('GET /api/companion/commands/$conversation/$requestId'),
@@ -659,6 +670,34 @@ void main() {
       expect(find.text('保留原声'), findsOneWidget);
       expect(commands.canSend, isFalse);
       await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  test(
+    'identity change hides old replies without discarding the draft',
+    () async {
+      var member = 'member-a';
+      final store = host(
+        (_) async => fail('read-only'),
+        member: () => member,
+        history: (_) => [turn('开始剪辑视频', '已生成第一版。')],
+      );
+      addTearDown(store.dispose);
+      final commands = CommandController(store)..watch(true);
+      addTearDown(commands.dispose);
+      await pumpEventQueue();
+      commands.edit('保留原声');
+      expect(commands.turns.single.reply, '已生成第一版。');
+      expect(commands.canSend, isTrue);
+      member = 'member-b';
+      await commands.sync();
+      expect(commands.turns, isEmpty);
+      expect(commands.canSend, isFalse);
+      expect(commands.draft.message, '保留原声');
+      member = 'member-a';
+      await commands.sync();
+      expect(commands.turns.single.reply, '已生成第一版。');
+      expect(commands.canSend, isTrue);
     },
   );
 
