@@ -459,8 +459,6 @@ class PictureFragmentAssembly:
                     self.store._target(logical), with_manifest=False)
                 published = self.store.publish_staged_file(logical, output, check=context.check,
                     on_sealed=staged.record_seal, on_published=staged.record_published)
-                if staged.measured_bytes(published) is None:
-                    raise OSError('无法核实画面分段发布文件与原暂存身份')
             else:
                 published = self.store.publish_file(logical, output, temporary_path=publication_file,
                     check=context.check, retain_failed_temporary=True)
@@ -482,6 +480,8 @@ class PictureFragmentAssembly:
                 if unit.get('reuse_basis') is not None and self._basis(job, window, layers,
                         unit['recipe'], source=unit['source'], connection=conn) != unit['reuse_basis']:
                     raise ValueError('叶片生产期间原后端、字体或素材版本已变化')
+                if staged is not None and staged.measured_bytes(published) is None:
+                    raise OSError('无法核实画面分段发布文件与原暂存身份')
                 self.repository.execution_records.create_artifact_record(record, connection=conn)
                 self.repository.lineage_records.create_transform_run(transform, connection=conn)
                 if published_subtitles is not None:

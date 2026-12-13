@@ -361,14 +361,17 @@ def test_staged_fragment_measures_only_proven_output(tmp_path, monkeypatch, fail
         receipt = original(logical_ref, source, **kwargs)
         if failure == 'lost_receipt':
             raise OSError('interrupted after publication')
-        with source.open('xb') as independent:
-            independent.write(b'unrelated')
         return receipt
+
+    def guard(conn):
+        if failure == 'new_staging':
+            with (directory / 'picture.mp4').open('xb') as independent:
+                independent.write(b'unrelated')
 
     monkeypatch.setattr(store, 'publish_staged_file', interrupt)
     try:
         with pytest.raises(OSError, match='interrupted|无法核实画面分段'):
-            service.execute(job, actor=case.actor, context=context, publication_guard=lambda conn: None)
+            service.execute(job, actor=case.actor, context=context, publication_guard=guard)
         measured = case.repo.execution_records.get_task_event('local', service.measured_event_id(grant))
         if failure == 'before_link':
             assert measured.payload['consumption_known']
