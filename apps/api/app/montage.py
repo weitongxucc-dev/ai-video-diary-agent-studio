@@ -2178,13 +2178,12 @@ def _plan_from_payload(data: dict[str, object]) -> MontagePlan:
     )
 
 
-def _picture_window_input(window, source: Path | None, context):
+def _picture_window_input(window, source: Path | None, *, threads: int):
     window.validate()
-    context.check()
     clip = window.clip
     width, height = canvas_size(window.aspect_ratio)
     command = ['ffmpeg', '-v', 'error', '-y', '-protocol_whitelist', 'file,pipe',
-               '-filter_threads', str(context.threads), '-filter_complex_threads', str(context.threads)]
+               '-filter_threads', str(threads), '-filter_complex_threads', str(threads)]
     if clip is None:
         inputs = black_picture_input((width, height))
         if source is not None or window.filter_recipe != 'null' or json.loads(window.source_identity_json) != {'generated_input': inputs}:
@@ -2198,7 +2197,7 @@ def _picture_window_input(window, source: Path | None, context):
             raise ValueError('画面窗口来源不存在或格式不支持')
         # Start at the original cut to preserve the fps and fade clocks across occlusion.
         command.extend(['-ss', f'{clip.source_start_seconds:.10f}', '-t', f'{clip.source_end_seconds-clip.source_start_seconds:.10f}',
-                        '-threads', str(context.threads), '-i', str(source)])
+                        '-threads', str(threads), '-i', str(source)])
     filters = trim_picture_frames(window.filter_recipe, window.first_frame_in_clip, window.last_frame_in_clip)
     return command, (width, height), filters
 
@@ -2207,7 +2206,8 @@ def _picture_window_input(window, source: Path | None, context):
 
 def render_granted_picture_window(window, source: Path, output: Path, context, *, frame_layers=()):
     """Select a lossless diagnostic window on the original clip's filter clock."""
-    command, (width, height), filters = _picture_window_input(window, source, context)
+    context.check()
+    command, (width, height), filters = _picture_window_input(window, source, threads=context.threads)
     command += picture_window_layer_arguments(window, output, context, frame_layers, filters, (width, height))
     command += ['-an', '-c:v', 'ffv1', '-level', '3', '-coder', '0', '-context', '0', '-g', '1',
         '-slices', '4', '-slicecrc', '1', '-pix_fmt', 'yuv420p', '-frames:v', str(window.frame_count),
@@ -2226,13 +2226,13 @@ _PICTURE_FRAGMENT_FLAGS = '+empty_moov+frag_keyframe+default_base_moof+negative_
 
 def render_granted_picture_fragment(window, source: Path | None, output: Path, context, *, frame_layers=()):
     """Encode each selected frame once; fragments use a fixed 90 kHz packet clock."""
+    context.check()
     if frame_layers:
         from app.creation.picture_fragment_layers import picture_fragment_recipe
-        context.check()
         request = context.scheduler._get(context.grant.request_id)
         if request.resources.get('picture_fragment_recipe') != picture_fragment_recipe(window, frame_layers):
             raise PermissionError('烧录窗口的实际图层内容或栅格合同不属于原许可配方')
-    command, size, filters = _picture_window_input(window, source, context)
+    command, size, filters = _picture_window_input(window, source, threads=context.threads)
     command += picture_window_layer_arguments(window, output, context, frame_layers, filters, size)
     command += ['-an', '-map_metadata', '-1', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20',
         '-bf', '0', '-pix_fmt', 'yuv420p', '-frames:v', str(window.frame_count),
