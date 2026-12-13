@@ -1,4 +1,6 @@
 """Validate an adopted hard-cut leaf as a read-only, generation-bound input."""
+from functools import lru_cache
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -11,7 +13,10 @@ from app.montage import PICTURE_FRAGMENT_CONTRACT
 
 
 def file_identity(path):
-    info = Path(path).lstat()
+    return _regular_identity(Path(path).lstat())
+
+
+def _regular_identity(info):
     if not stat.S_ISREG(info.st_mode):
         raise ValueError('画面输入或产物不是普通文件')
     return {'device': info.st_dev, 'inode': info.st_ino, 'size_bytes': info.st_size,
@@ -26,6 +31,82 @@ def _installed(path):
 def _implementation(module):
     return _installed(sys.executable if getattr(sys, 'frozen', False) and not Path(module.__file__).is_file()
         else module.__file__)
+
+
+@lru_cache(maxsize=32)
+def _content_digest(path, revision):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as stream:
+        if tuple(_regular_identity(os.fstat(stream.fileno())).values()) != revision:
+            raise OSError('运行时文件在打开期间被替换')
+        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if tuple(_regular_identity(os.fstat(stream.fileno())).values()) != revision:
+            raise OSError('运行时文件在核对摘要期间变化')
+    return digest
+
+
+def _verified_content(path):
+    identity = file_identity(path)
+    digest = _content_digest(path, tuple(identity.values()))
+    if file_identity(path) != identity:
+        raise OSError('运行时文件已变化')
+    return {'file_identity': identity, 'sha256': digest}
+
+
+def _frozen_pillow_identity(image_core, font_core):
+    """Identify the current macOS one-file bundle, including its Pillow dylib aliases."""
+    extraction = getattr(sys, '_MEIPASS', None)
+    if not isinstance(extraction, str) or not Path(extraction).is_absolute():
+        raise OSError('缺少受信解包目录')
+    extraction = Path(extraction)
+    root = extraction.resolve(strict=True)
+    original = root.stat()
+    if extraction.is_symlink() or not root.name.startswith('_MEI') or not stat.S_ISDIR(original.st_mode):
+        raise OSError('无法核对单文件包解包边界')
+    if any(value and name.startswith('DYLD_') for name, value in os.environ.items()):
+        raise OSError('无法核对被覆盖的原生库加载路径')
+    executable = Path(sys.executable).resolve(strict=True)
+    package = _verified_content(executable)
+
+    def bundled(path):
+        if path.resolve(strict=True) != path or not path.is_relative_to(root):
+            raise OSError('解包文件超出原包范围')
+        return _verified_content(path)['sha256']
+
+    contents = {}
+    for module, name in ((image_core, '_imaging'), (font_core, '_imagingft')):
+        origin = getattr(module, '__file__', None)
+        if not isinstance(origin, str):
+            raise OSError('Pillow 原生扩展来源不可核对')
+        path = Path(origin)
+        if path.is_relative_to(extraction):
+            relative = path.relative_to(extraction)
+        else:
+            relative = path.relative_to(root)
+        if relative.parent != Path('PIL') or not re.fullmatch(rf'{name}\.[^/]+\.so', relative.name):
+            raise OSError('Pillow 原生扩展不属于已知包布局')
+        contents[relative.as_posix()] = bundled(root / relative)
+
+    dylibs = root / 'PIL' / '.dylibs'
+    if dylibs.resolve(strict=True) != dylibs or not dylibs.is_dir():
+        raise OSError('缺少包内 Pillow 依赖')
+    dependencies = sorted(dylibs.glob('*.dylib'))
+    if not all(any(library.name.startswith(stem) for library in dependencies)
+            for stem in ('libfreetype.', 'libharfbuzz.')):
+        raise OSError('缺少包内 Pillow 动态库')
+    for library in dependencies:
+        # Mach-O rpaths point to the extraction root. Only the aliases created
+        # by this archive may redirect into the packaged Pillow dependencies.
+        alias = root / library.name
+        if alias.readlink() != library.relative_to(root) or alias.resolve(strict=True) != library:
+            raise OSError('Pillow 动态库别名已变化')
+        contents[library.relative_to(root).as_posix()] = bundled(library)
+    if (not os.path.samestat(original, extraction.stat())
+            or Path(sys.executable).resolve(strict=True) != executable
+            or file_identity(executable) != package['file_identity']):
+        raise OSError('原包或解包目录在核对期间已被替换')
+
+    return {'kind': 'pyinstaller-macos-pillow-v1',
+        'package': {'path': str(executable), **package}, 'contents': contents}
 
 
 def picture_basis(window, layers, recipe, asset, *, threads, backend_identity):
@@ -59,11 +140,19 @@ def picture_basis(window, layers, recipe, asset, *, threads, backend_identity):
         for family in sorted(families):
             path, face = montage._resolve_subtitle_font(family)
             fonts[family] = {'file': _installed(path), 'face': face}
+        raster = [_implementation(module) for module in (Image, ImageDraw, ImageFont)] if fonts else []
+        if fonts:
+            if getattr(sys, 'frozen', False) and sys.platform == 'darwin':
+                try:
+                    raster.append(_frozen_pillow_identity(Image.core, ImageFont.core))
+                except (OSError, ValueError, RuntimeError):
+                    return None
+            else:
+                raster.extend(_implementation(module) for module in (Image.core, ImageFont.core))
         runtime = {'ffmpeg': _installed(ffmpeg), 'ffprobe': _installed(ffprobe),
             'renderer': _implementation(montage),
             'os': list(os.uname()) if hasattr(os, 'uname') else None,
-            'raster': [_implementation(module) for module in
-                (Image, ImageDraw, ImageFont, Image.core, ImageFont.core)] if fonts else [],
+            'raster': raster,
             'freetype': features.version_module('freetype2') if fonts else None,
             'raqm': features.version_feature('raqm') if fonts else None,
             'fonts': fonts}
