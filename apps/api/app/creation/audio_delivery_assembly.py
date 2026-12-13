@@ -401,30 +401,30 @@ class AudioDeliveryAssembly:
             # Full-byte verification belongs to the active Grant, never admission.
             for parent in parents:
                 context.check()
-                check_current = context.scheduler.capture_dependency_check(context.grant)
-                path = Path(parent['path'])
-                descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-                with os.fdopen(descriptor, 'rb') as source:
-                    if _identity(path) != parent['file_identity']:
-                        raise ValueError('音画父文件在完整SHA前已变化')
-                    before = os.fstat(source.fileno())
-                    expected = parent['file_identity']
-                    if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != tuple(
-                            expected[key] for key in ('device', 'inode', 'size_bytes', 'mtime_ns', 'ctime_ns')):
-                        raise ValueError('音画父文件描述符与原stat不一致')
-                    digest = hashlib.sha256()
-                    while True:
-                        context.check_execution_limits()
-                        check_current()
-                        data = source.read(65536)
-                        if not data:
-                            break
-                        digest.update(data)
-                    after = os.fstat(source.fileno())
-                    before_identity = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
-                    after_identity = (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
-                    if before_identity != after_identity or _identity(path) != parent['file_identity'] or digest.hexdigest() != parent['parent']['binding']['sha256']:
-                        raise ValueError('音画父文件完整SHA或原stat已变化')
+                with context.scheduler.stream_dependency_check(context.grant) as check_current:
+                    path = Path(parent['path'])
+                    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+                    with os.fdopen(descriptor, 'rb') as source:
+                        if _identity(path) != parent['file_identity']:
+                            raise ValueError('音画父文件在完整SHA前已变化')
+                        before = os.fstat(source.fileno())
+                        expected = parent['file_identity']
+                        if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != tuple(
+                                expected[key] for key in ('device', 'inode', 'size_bytes', 'mtime_ns', 'ctime_ns')):
+                            raise ValueError('音画父文件描述符与原stat不一致')
+                        digest = hashlib.sha256()
+                        while True:
+                            context.check_execution_limits()
+                            check_current()
+                            data = source.read(65536)
+                            if not data:
+                                break
+                            digest.update(data)
+                        after = os.fstat(source.fileno())
+                        before_identity = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                        after_identity = (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
+                        if before_identity != after_identity or _identity(path) != parent['file_identity'] or digest.hexdigest() != parent['parent']['binding']['sha256']:
+                            raise ValueError('音画父文件完整SHA或原stat已变化')
                 context.check()
             inputs = {'manifest_digest': manifest['digest'], 'unit_id': request.resources['unit_id'], 'phase': phase,
                 'parents': parents, 'recipe': manifest['audio_recipe' if phase == 'audio_encode' else 'mux_recipe']}

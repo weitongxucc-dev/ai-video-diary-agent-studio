@@ -1521,18 +1521,52 @@ class DeviceScheduler(DeviceRequestReadAccess):
             if self.resources.continue_unit(grant) is not True:
                 raise RecoveryBlocked("运行中资源未知或不足，须在安全边界让出")
 
+    def _capture_dependencies(self, conn: sqlite3.Connection, grant: Grant):
+        self._assert_grant(conn, grant, executing=True)
+        row = conn.execute("SELECT * FROM device_work_requests WHERE id=?", (grant.request_id,)).fetchone()
+        request = self._request(row)
+        local = self.owners.capture_local(request, conn)
+
+        def verify(current: sqlite3.Connection):
+            self._assert_grant(current, grant, executing=True)
+            self._require_current(self.owners.check_local(request, current, local), grant)
+
+        return verify
+
     def capture_dependency_check(self, grant: Grant):
         """Check a held grant and live local dependencies without sampling resources."""
-        with self._connect() as conn:
-            self._assert_grant(conn, grant, executing=True)
-            row = conn.execute("SELECT * FROM device_work_requests WHERE id=?", (grant.request_id,)).fetchone()
-            request = self._request(row)
-            local = self.owners.capture_local(request, conn)
+        with closing(self._connect()) as conn:
+            verify = self._capture_dependencies(conn, grant)
+
         def check():
-            with self._connect() as conn:
-                self._assert_grant(conn, grant, executing=True)
-                self._require_current(self.owners.check_local(request, conn, local), grant)
+            with closing(self._connect()) as current:
+                verify(current)
+
         return check
+
+    @contextmanager
+    def stream_dependency_check(self, grant: Grant):
+        """Reuse only the read handle, never a permission verdict or a read transaction."""
+        identity = self.database_path.stat()
+
+        def check_identity():
+            if not os.path.samestat(identity, self.database_path.stat()):
+                raise PermissionError("流式校验期间业务库已被替换")
+
+        # The read access connection is mode=ro and autocommit. Finish every
+        # statement before reading bytes so the next block sees external commits.
+        with closing(super()._connect()) as conn:
+            check_identity()
+            verify = self._capture_dependencies(conn, grant)
+
+            def check():
+                check_identity()
+                verify(conn)
+                check_identity()
+
+            yield check
+            # A file read can release the GIL, including the last read at EOF.
+            check_identity()
 
     def capture_running_check(self, grant: Grant):
         """Check command dependencies and observe its current resource conditions."""
