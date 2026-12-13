@@ -411,15 +411,20 @@ class PictureFragmentAssembly:
                             'mtime_ns': opened.st_mtime_ns, 'ctime_ns': opened.st_ctime_ns}
                         if opened_identity != before:
                             raise ValueError('原画面来源文件描述符与封存stat不一致')
+                        # Bound the reusable input buffer by the original CPU memory
+                        # allowance. Do not retain source bytes across commands.
+                        block_size = min(1024 * 1024, max(65536, self.budget.additional_memory_bytes // 16))
+                        block = memoryview(bytearray(min(block_size, opened.st_size)))
                         while True:
                             # Use the scheduler's live local dependency check while
                             # streaming, with full input verification at both ends.
                             context.check_execution_limits()
                             check_current()
-                            chunk = reader.read(65536)
-                            if not chunk:
+                            count = reader.readinto(block)
+                            if not count:
                                 break
-                            digest.update(chunk)
+                            digest.update(block[:count])
+                        del block
                         after = os.fstat(reader.fileno())
                         if (before != unit['source']['file_identity'] or _identity(source) != before
                                 or (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns) !=
