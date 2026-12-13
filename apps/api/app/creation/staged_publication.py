@@ -21,12 +21,18 @@ class StagedPublication:
         self.target = Path(target)
         self._manifest = self.manifest.lstat()
         self._output = self.staging.lstat()
+        self._published: os.stat_result | None = None
 
     def record_seal(self, before: os.stat_result, sealed: os.stat_result) -> None:
         # chmod can advance ctime. It cannot replace the original output.
         if not _same_file(before, self._output) or not _same_file(sealed, before, changed_links_or_mode=True):
             raise OSError('暂存文件在封存前已变化')
         self._output = sealed
+
+    def record_published(self, info: os.stat_result) -> None:
+        if not _same_file(info, self._output, changed_links_or_mode=True):
+            raise OSError('发布后的文件与暂存文件不一致')
+        self._published = info
 
     def measured_bytes(self, published: PublishedArtifact | None) -> int | None:
         # A lost receipt, conflicting name or changed file requires reconciliation.
@@ -40,9 +46,9 @@ class StagedPublication:
         if not _same_file(self.manifest.lstat(), self._manifest):
             return None
         if published is None:
-            if not _same_file(self.staging.lstat(), self._output):
+            if self._published is not None or not _same_file(self.staging.lstat(), self._output):
                 return None
-        elif (published.size_bytes != self._output.st_size
-              or not _same_file(self.target.lstat(), self._output, changed_links_or_mode=True)):
+        elif (self._published is None or published.size_bytes != self._output.st_size
+              or not _same_file(self.target.lstat(), self._published)):
             return None
         return self._manifest.st_size + self._output.st_size

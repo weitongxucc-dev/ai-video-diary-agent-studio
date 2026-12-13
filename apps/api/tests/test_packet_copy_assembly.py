@@ -394,7 +394,10 @@ def test_prelink_interruption_settles_only_the_original_staging_and_manifest(tmp
     case.scheduler.close()
 
 
-def test_published_packet_does_not_charge_a_new_occupant_of_staging(tmp_path, monkeypatch):
+@pytest.mark.parametrize('change', ['new_staging', 'rewritten_target'])
+def test_published_packet_requires_original_files_before_registration(tmp_path, monkeypatch, change):
+    import os
+    import time
     from pathlib import Path
     from app.device_scheduler import RecoveryBlocked
     case, _, _, store, plan, original_next = _packet_case(tmp_path, monkeypatch)
@@ -407,19 +410,30 @@ def test_published_packet_does_not_charge_a_new_occupant_of_staging(tmp_path, mo
     staging = Path(resources['write_files']['staging'])
     original = store.publish_staged_file
 
-    def replace_staging(*args, **kwargs):
+    target = Path(resources['publication_target']['path'])
+
+    def change_after_publication(*args, **kwargs):
         receipt = original(*args, **kwargs)
-        with staging.open('xb') as independent:
-            independent.write(b'unrelated')
+        if change == 'new_staging':
+            with staging.open('xb') as independent:
+                independent.write(b'unrelated')
+        else:
+            before = target.stat()
+            time.sleep(0.02)  # Cross the filesystem timestamp tick before the independent write.
+            with target.open('r+b') as output:
+                output.write(b'changed')
+            os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
+            assert target.stat().st_ctime_ns != before.st_ctime_ns
         return receipt
 
-    monkeypatch.setattr(store, 'publish_staged_file', replace_staging)
+    monkeypatch.setattr(store, 'publish_staged_file', change_after_publication)
     with pytest.raises(RecoveryBlocked, match='真实新文件字节未知'):
         case.executor.execute(grant, case.scheduler)
     measured = case.repo.execution_records.get_task_event('local', f'event_{grant.request_id}_{grant.generation}_picture_output')
     assert measured.payload['consumption_known'] is False and measured.payload['output_bytes'] is None
-    assert staging.read_bytes() == b'unrelated'
-    assert Path(resources['publication_target']['path']).stat().st_size > 0
+    if change == 'new_staging':
+        assert staging.read_bytes() == b'unrelated'
+    assert target.stat().st_size > 0
     with pytest.raises(KeyError):
         case.repo.execution_records.get_artifact_record('local', plan['units'][0]['artifact_id'])
     case.scheduler.close()
