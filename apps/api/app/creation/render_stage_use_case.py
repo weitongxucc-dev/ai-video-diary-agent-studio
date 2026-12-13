@@ -142,6 +142,27 @@ class _RenderArtifact:
             raise OSError("成片或原暂存文件在登记前已变化")
 
 
+def _retire_staged_file(directory: int, name: str, revision: tuple[int, int, int, int, int]) -> None:
+    # A renderer may reuse its public scratch name after the first stat. Move
+    # that entry into a fresh private directory before deciding what to unlink.
+    current = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    if not stat.S_ISREG(current.st_mode) or current.st_nlink != 1 or _file_revision(current) != revision:
+        return
+    retired = f".retired-{uuid4().hex}"
+    os.mkdir(retired, 0o700, dir_fd=directory)
+    private = os.open(retired, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+    try:
+        os.rename(name, "payload", src_dir_fd=directory, dst_dir_fd=private)
+        moved = os.stat("payload", dir_fd=private, follow_symlinks=False)
+        # Rename may change ctime. A replacement must survive for reconciliation.
+        if (stat.S_ISREG(moved.st_mode) and moved.st_nlink == 1
+                and _file_revision(moved)[:4] == revision[:4]):
+            os.unlink("payload", dir_fd=private)
+    finally:
+        os.close(private)
+    os.rmdir(retired, dir_fd=directory)
+
+
 @contextmanager
 def _render_staging_directory(root: Path, prefix: str):
     path = Path(mkdtemp(prefix=prefix, dir=root.resolve()))
@@ -154,10 +175,7 @@ def _render_staging_directory(root: Path, prefix: str):
             if os.path.samestat(path.lstat(), os.fstat(directory)):
                 for name, revision in owned.items():
                     try:
-                        current = os.stat(name, dir_fd=directory, follow_symlinks=False)
-                        if (stat.S_ISREG(current.st_mode) and current.st_nlink == 1
-                                and _file_revision(current) == revision):
-                            os.unlink(name, dir_fd=directory)
+                        _retire_staged_file(directory, name, revision)
                     except FileNotFoundError:
                         continue
                 # Never traverse an occupied directory after publication.

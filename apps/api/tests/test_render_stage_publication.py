@@ -299,3 +299,34 @@ def test_render_refuses_to_register_changed_pair_and_preserves_files(tmp_path, m
             assert not staged_path.exists()
     finally:
         scheduler.close()
+
+
+@pytest.mark.parametrize("race", ["before_move", "before_unlink", "none"])
+def test_render_cleanup_never_unlinks_a_reoccupied_mix_name(tmp_path, monkeypatch, race):
+    import os
+    from app.creation.render_stage_use_case import _file_revision, _render_staging_directory
+
+    rename, unlink = os.rename, os.unlink
+    with _render_staging_directory(tmp_path, 'job-') as (path, owned):
+        mix = path / 'timeline-mix.wav'
+        mix.write_bytes(b'owned')
+        owned[mix.name] = _file_revision(mix.lstat())
+        other = tmp_path / 'other.wav'
+        other.write_bytes(b'other')
+
+        def move(src, dst, **kwargs):
+            if race == 'before_move':
+                other.replace(mix)
+            return rename(src, dst, **kwargs)
+
+        def remove(name, **kwargs):
+            if race == 'before_unlink':
+                other.replace(mix)
+            return unlink(name, **kwargs)
+
+        monkeypatch.setattr(os, 'rename', move)
+        monkeypatch.setattr(os, 'unlink', remove)
+    if race == 'none':
+        assert not path.exists()
+    else:
+        assert [p.read_bytes() for p in path.rglob('*') if p.is_file()] == [b'other']
