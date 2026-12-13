@@ -95,6 +95,7 @@ class ArtifactStore:
     def publish_staged_file(
         self, logical_ref: str, source: str | Path, *, check: Callable[[], None],
         on_sealed: Callable[[os.stat_result, os.stat_result], None] | None = None,
+        on_published: Callable[[os.stat_result], None] | None = None,
     ) -> PublishedArtifact:
         """Consume a closed, single-use same-volume output without a second file.
 
@@ -135,6 +136,9 @@ class ArtifactStore:
                     or artifact.size_bytes != sealed.st_size):
                 raise OSError("发布期间文件或目录已变化")
             self._link_staged_file(staging, target, parent, sealed)
+            if on_published is not None:
+                # Link/unlink change ctime. Capture the new baseline from the original open file.
+                on_published(os.fstat(fd))
         return artifact
 
     @staticmethod
