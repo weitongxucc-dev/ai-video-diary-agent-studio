@@ -1,0 +1,48 @@
+"""Account for one manifest and one same-volume output across publication."""
+import os
+from pathlib import Path
+import stat
+
+from app.artifact_store import PublishedArtifact
+
+
+def _same_file(info: os.stat_result, original: os.stat_result, *, changed_links_or_mode=False) -> bool:
+    return (stat.S_ISREG(info.st_mode) and info.st_nlink == original.st_nlink == 1
+            and os.path.samestat(info, original) and info.st_size == original.st_size
+            and info.st_mtime_ns == original.st_mtime_ns
+            and (changed_links_or_mode or info.st_ctime_ns == original.st_ctime_ns))
+
+
+class StagedPublication:
+    def __init__(self, files, target):
+        self.manifest = Path(files['manifest'])
+        self.staging = Path(files['staging'])
+        self.copying = Path(files['published'])
+        self.target = Path(target)
+        self._manifest = self.manifest.lstat()
+        self._output = self.staging.lstat()
+
+    def record_seal(self, before: os.stat_result, sealed: os.stat_result) -> None:
+        # chmod can advance ctime. It cannot replace the original output.
+        if not _same_file(before, self._output) or not _same_file(sealed, before, changed_links_or_mode=True):
+            raise OSError('暂存文件在封存前已变化')
+        self._output = sealed
+
+    def measured_bytes(self, published: PublishedArtifact | None) -> int | None:
+        # A lost receipt, conflicting name or changed file requires reconciliation.
+        # Never charge a different file that now occupies the old staging name.
+        for unexpected in (self.copying, self.target if published is None else self.staging):
+            try:
+                unexpected.lstat()
+            except FileNotFoundError:
+                continue
+            return None
+        if not _same_file(self.manifest.lstat(), self._manifest):
+            return None
+        if published is None:
+            if not _same_file(self.staging.lstat(), self._output):
+                return None
+        elif (published.size_bytes != self._output.st_size
+              or not _same_file(self.target.lstat(), self._output, changed_links_or_mode=True)):
+            return None
+        return self._manifest.st_size + self._output.st_size

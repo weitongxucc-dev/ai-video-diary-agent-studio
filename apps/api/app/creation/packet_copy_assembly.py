@@ -13,6 +13,7 @@ from app.packet_copy_policy import (
 )
 from app.creation.render_generation import current_render_generation, render_namespace, render_generation_fields, stored_render_scope
 from app.creation.picture_leaf_reuse import read_leaf
+from app.creation.staged_publication import StagedPublication
 
 
 def _digest(value):
@@ -303,23 +304,7 @@ class PacketCopyAssembly:
             return None
         return self.resolve_parent(job, manifest['master_artifact_id'], manifest, connection=connection)[0]
 
-    def measured_bytes(self, resources, *, published_ref=None, unpublished=None):
-        if unpublished is not None:
-            # We may settle a cancellation before link only when both original
-            # files are intact and no publication name was ever acquired.
-            files = resources['write_files']
-            for path in (files['published'], resources['publication_target']['path']):
-                try:
-                    Path(path).lstat()
-                except FileNotFoundError:
-                    continue
-                return None
-            for role, identity in unpublished.items():
-                current = Path(files[role]).lstat()
-                if current.st_nlink != 1 or _file_identity(current) != identity:
-                    return None
-            return sum(identity['size_bytes'] for identity in unpublished.values())
-
+    def measured_bytes(self, resources, *, published_ref=None):
         total = 0
         for role, raw in resources['write_files'].items():
             path = Path(raw)
@@ -378,7 +363,7 @@ class PacketCopyAssembly:
         parents = [self.resolve_parent(job, identity, manifest) for identity in unit['parents']]
         plan = self.repository.get_creation_task_montage_plan(job.workspace_id, job.task_id)
         copy_entered, publication_started, published = False, False, None
-        unpublished = None
+        staged = None
         try:
             verified = self._verify_parent_bytes(parents, context)
             with self.repository._connect() as conn:
@@ -396,18 +381,9 @@ class PacketCopyAssembly:
                     raise ValueError('画面父产物在copy期间已变化，未发布归约结果')
             publication_started = True
             if request.resources['publication_mode'] == 'atomic_rename':
-                unpublished = {role: _file_identity(Path(files[role]).lstat()) for role in ('manifest', 'staging')}
-
-                def record_seal(before, sealed):
-                    # Only our permission change may advance the cancellation baseline.
-                    original = unpublished['staging']
-                    if (_file_identity(before) != original or
-                            _file_identity(sealed) != {**original, 'ctime_ns': sealed.st_ctime_ns}):
-                        raise OSError('暂存文件在封存前已变化')
-                    unpublished['staging'] = _file_identity(sealed)
-
+                staged = StagedPublication(files, request.resources['publication_target']['path'])
                 published = self.store.publish_staged_file(logical, files['staging'], check=context.check,
-                    on_sealed=record_seal)
+                    on_sealed=staged.record_seal)
             else:
                 published = self.store.publish_file(logical, files['staging'], temporary_path=files['published'],
                     check=context.check, retain_failed_temporary=True)
@@ -437,8 +413,8 @@ class PacketCopyAssembly:
         finally:
             try:
                 incomplete = publication_started and published is None
-                if incomplete and unpublished is not None:
-                    generated = self.measured_bytes(request.resources, unpublished=unpublished)
+                if staged is not None:
+                    generated = staged.measured_bytes(published)
                 elif ((copy_entered and not Path(files['manifest']).is_file())
                         or (incomplete and not Path(files['published']).exists())):
                     generated = None

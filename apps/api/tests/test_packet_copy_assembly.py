@@ -392,3 +392,32 @@ def test_prelink_interruption_settles_only_the_original_staging_and_manifest(tmp
     usage = case.repo.execution_budget_scope_usage('local', 'isolated-local-goal')['usage']
     assert usage['reserved_bytes'] == 0 and usage['unknown_unit_count'] == 0
     case.scheduler.close()
+
+
+def test_published_packet_does_not_charge_a_new_occupant_of_staging(tmp_path, monkeypatch):
+    from pathlib import Path
+    from app.device_scheduler import RecoveryBlocked
+    case, _, _, store, _, original_next = _packet_case(tmp_path, monkeypatch)
+    case.scheduler.submit(original_next(case.repo, case.scheduler, case.job), case.actor)
+    grant = case.scheduler.pick_and_grant()
+    resources = case.scheduler._get(grant.request_id).resources
+    if resources['publication_mode'] != 'atomic_rename':
+        case.scheduler.close()
+        pytest.skip('Same-volume POSIX publication')
+    staging = Path(resources['write_files']['staging'])
+    original = store.publish_staged_file
+
+    def replace_staging(*args, **kwargs):
+        receipt = original(*args, **kwargs)
+        with staging.open('xb') as independent:
+            independent.write(b'unrelated')
+        return receipt
+
+    monkeypatch.setattr(store, 'publish_staged_file', replace_staging)
+    with pytest.raises(RecoveryBlocked, match='真实新文件字节未知'):
+        case.executor.execute(grant, case.scheduler)
+    measured = case.repo.execution_records.get_task_event('local', f'event_{grant.request_id}_{grant.generation}_picture_output')
+    assert measured.payload['consumption_known'] is False and measured.payload['output_bytes'] is None
+    assert staging.read_bytes() == b'unrelated'
+    assert Path(resources['publication_target']['path']).stat().st_size > 0
+    case.scheduler.close()
