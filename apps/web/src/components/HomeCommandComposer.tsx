@@ -1,4 +1,5 @@
 "use client";
+import { canAttemptAssistantTurn } from "@/lib/llm-providers";
 import type { OpenAssistantResult } from "@/lib/types/assistant";
 
 import { AlertCircle, LoaderCircle, RotateCcw, Undo2 } from "lucide-react";
@@ -220,7 +221,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
   }, [assistant.conversation, scopeId, scopeKind, pageContext?.pathname]);
   useEffect(() => {
     void getRuntimeSettings().then((runtime) => {
-      if (runtime.status.llm.configured) {
+      if (canAttemptAssistantTurn(runtime)) {
         setModelConfigured(true);
       }
     }).catch(() => undefined);

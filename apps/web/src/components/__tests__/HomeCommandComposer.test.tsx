@@ -657,6 +657,28 @@ describe("HomeCommandComposer", () => {
     expect(mocks.confirm).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["credential_unknown", true, true],
+    ["credential_unavailable", true, false],
+    ["credential_unknown", false, false],
+  ] as const)("handles %s with explicit provider %s on cold start", async (cause, explicit, allowSend) => {
+    mocks.settings.mockResolvedValue({
+      status: { llm: { configured: false, provider: "local-extractive", model: "source-grounded-v1" } },
+      settings: [
+        { name: "LLM_SERVICE_CAUSE", value: cause, configured: true },
+        { name: "LLM_PROVIDER", value: explicit ? "deepseek" : null, configured: explicit },
+        { name: "LLM_BASE_URL", value: "https://api.deepseek.com", configured: true },
+        { name: "LLM_MODEL", value: "deepseek-flash", configured: true },
+      ],
+    });
+    render(<HomeCommandComposer />);
+    fireEvent.change(await readyInput("制作要求"), { target: { value: "制作演示" } });
+    const send = screen.getByRole("button", { name: "发送" });
+    if (allowSend) await waitFor(() => expect(send).toBeEnabled());
+    else expect(send).toBeDisabled();
+    expect(mocks.ask).not.toHaveBeenCalled();
+  });
+
   it("shows setup instead of an active assistant when no text model is connected", async () => {
     mocks.settings.mockResolvedValue({ status: { llm: { configured: false, provider: "minimax", model: "MiniMax-M3" } } });
     render(<HomeCommandComposer />);

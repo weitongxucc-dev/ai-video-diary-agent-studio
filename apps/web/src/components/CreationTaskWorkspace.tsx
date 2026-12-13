@@ -1,4 +1,5 @@
 "use client";
+import { canAttemptAssistantTurn } from "@/lib/llm-providers";
 import { WorkspacePanelContext, useWorkspacePage, useWorkspaceViewState } from "./workbench/context";
 
 import { ASSISTANT_LOCATE_REFERENCE_EVENT, readAssistantLocateReference, referenceAssistantSelection, type SelectedAssistantReference } from "@/lib/assistant-reference";
@@ -402,7 +403,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   const [assistantConfigured, setAssistantConfigured] = useState(false);
   useEffect(() => {
     void getRuntimeSettings().then((runtime) => {
-      if (runtime.status.llm.configured) {
+      if (canAttemptAssistantTurn(runtime)) {
         setAssistantConfigured(true);
       }
     }).catch(() => undefined);
