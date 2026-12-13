@@ -150,7 +150,8 @@ function HistoricalGoalOutput({ conversation, root, reading }: {
   const goal = assistantTurnGoalRefreshState(root);
   if (!goal || goal.task_id !== conversation.scope_id || goal.conversation_id !== conversation.id
     || goal.workspace_id !== conversation.workspace_id) return null;
-  const checkpoint = completedGoalOutput(goal);
+  const reportSuperseded = goal.status === "invalidated" && goal.waiting_reason === "new_user_instruction";
+  const checkpoint = reportSuperseded ? goal.completed_output_checkpoint : completedGoalOutput(goal);
   if (!checkpoint) return null;
   const turns = conversation.turns.filter(turn => turn.id === root.id || (!turn.user_message.trim() && turn.events.some(event =>
     event.type === "goal_continuation_started" && event.original_turn_id === root.id)));

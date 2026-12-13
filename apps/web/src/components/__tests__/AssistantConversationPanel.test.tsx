@@ -1099,9 +1099,27 @@ describe("actual goal progress", () => {
     expect(refresh).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
 
+    // The host saves the check before starting its report. A new human turn
+    // can interrupt that report while leaving the completed checkpoint intact.
+    goal.status = "invalidated";
+    goal.waiting_reason = "new_user_instruction";
+    view.rerender(panel());
+    expect(screen.queryByLabelText("本次目标执行状态")).not.toBeInTheDocument();
+    expect(historical.getByText("实际抽帧时间 1.5 秒")).toBeVisible();
+    expect(historical.getByText("未提取文字。")).toBeVisible();
+    for (const reason of ["current_task_or_member_not_authorized", "original_media_job_no_longer_authorized",
+      "unrelated_timeline_change", "new_user_turn", undefined]) {
+      goal.waiting_reason = reason;
+      view.rerender(panel());
+      expect(screen.queryByText("历史交付技术检查")).not.toBeInTheDocument();
+    }
+    goal.waiting_reason = "new_user_instruction";
+    view.rerender(panel());
+
     valid.result = null;
     view.rerender(panel());
-    expect(historical.queryByText(/实际抽帧时间/)).not.toBeInTheDocument();
+    const restoredHistory = screen.getByText("历史交付技术检查").closest("details")!;
+    expect(within(restoredHistory).queryByText(/实际抽帧时间/)).not.toBeInTheDocument();
     for (const key of ["task_id", "conversation_id", "workspace_id", "original_turn_id", "completed_output_checkpoint"]) {
       const original = goal[key];
       goal[key] = "mismatched";
