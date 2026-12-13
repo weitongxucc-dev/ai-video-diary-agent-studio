@@ -52,6 +52,38 @@ class CommandController extends ChangeNotifier {
     return [...previous, local];
   }
 
+  // Receipt and history reads can finish on different sides of a disconnect.
+  // Keep a verified terminal result until history catches up for this turn.
+  void _reconcileLatest() {
+    final history = _history;
+    final latest = _latest;
+    if (history == null || latest == null) return;
+    final index = history.turns.indexWhere(latest.matches);
+    if (index < 0) return;
+    final row = history.turns[index];
+    if (row.status != CommandStatus.running ||
+        latest.status == null ||
+        latest.status == CommandStatus.running ||
+        latest.turnId == null ||
+        latest.turnId != row.turnId ||
+        latest.requestId == null ||
+        latest.requestId != row.requestId) {
+      _latest = null;
+      return;
+    }
+    final updated = List.of(history.turns);
+    updated[index] = ConversationTurn(
+      turnId: row.turnId,
+      requestId: row.requestId,
+      message: row.message,
+      createdAt: row.createdAt,
+      taskId: row.taskId,
+      status: latest.status,
+      reply: latest.reply,
+    );
+    _history = ConversationHistory(history.id, updated);
+  }
+
   void watch(bool active) {
     _watching = active;
     _timer?.cancel();
@@ -187,8 +219,7 @@ class CommandController extends ChangeNotifier {
       }
       _history = history;
       historyError = null;
-      final latest = _latest;
-      if (latest != null && history.turns.any(latest.matches)) _latest = null;
+      _reconcileLatest();
     } on AppFailure catch (failure) {
       if (generation != _generation) return;
       historyError = failure.message;
@@ -294,6 +325,7 @@ class CommandController extends ChangeNotifier {
       });
       if (generation != _generation) return;
       _latest = _outgoing(draft, result);
+      _reconcileLatest();
       if (result.status != CommandStatus.running) {
         // A follow-up may be typed while an earlier receipt is being read.
         // Keep the original ID until the latest draft is safely persisted.
