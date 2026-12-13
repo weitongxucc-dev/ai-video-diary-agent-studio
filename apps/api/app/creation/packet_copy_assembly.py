@@ -382,8 +382,7 @@ class PacketCopyAssembly:
             publication_started = True
             if request.resources['publication_mode'] == 'atomic_rename':
                 staged = StagedPublication(files, request.resources['publication_target']['path'])
-                published = self.store.publish_staged_file(logical, files['staging'], check=context.check,
-                    on_sealed=staged.record_seal, on_published=staged.record_published)
+                published = staged.publish(self.store, logical, context)
             else:
                 published = self.store.publish_file(logical, files['staging'], temporary_path=files['published'],
                     check=context.check, retain_failed_temporary=True)

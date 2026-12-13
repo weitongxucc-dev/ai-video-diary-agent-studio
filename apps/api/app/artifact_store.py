@@ -6,7 +6,7 @@ import stat
 import tempfile
 from uuid import uuid4
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import AbstractContextManager, ExitStack, nullcontext
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
@@ -94,6 +94,7 @@ class ArtifactStore:
 
     def publish_staged_file(
         self, logical_ref: str, source: str | Path, *, check: Callable[[], None],
+        digest_checks: Callable[[], AbstractContextManager[Callable[[], None]]] | None = None,
         on_sealed: Callable[[os.stat_result, os.stat_result], None] | None = None,
         on_published: Callable[[os.stat_result], None] | None = None,
     ) -> PublishedArtifact:
@@ -128,7 +129,10 @@ class ArtifactStore:
             if on_sealed is not None:
                 on_sealed(before, sealed)
             os.fsync(fd)
-            artifact = self._describe_stream(logical_ref, stream, lambda: self._check_publication(check))
+            # Stream checks may share a read handle only until EOF. Close it and
+            # revalidate publication independently before creating the final name.
+            with (digest_checks() if digest_checks is not None else nullcontext(check)) as check_block:
+                artifact = self._describe_stream(logical_ref, stream, lambda: self._check_publication(check_block))
             self._check_publication(check)
             self._require_plain_directory(target.parent)
             if (not os.path.samestat(parent, target.parent.stat()) or staging.resolve() != staging

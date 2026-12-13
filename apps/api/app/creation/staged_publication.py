@@ -1,9 +1,11 @@
 """Account for a same-volume output and its file manifest, when present."""
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import stat
+import time
 
-from app.artifact_store import PublishedArtifact
+from app.artifact_store import ArtifactStore, PublishedArtifact
 
 
 def _same_file(info: os.stat_result, original: os.stat_result, *, changed_links_or_mode=False) -> bool:
@@ -22,6 +24,30 @@ class StagedPublication:
         self._manifest = self.manifest.lstat() if self.manifest is not None else None
         self._output = self.staging.lstat()
         self._published: os.stat_result | None = None
+
+    def publish(self, store: ArtifactStore, logical: str, context) -> PublishedArtifact:
+        # Only the closed-file hash is read-only. Sample host pressure by time
+        # during long reads, without sleeping for a CPU sample on every MiB.
+        def check_boundary():
+            nonlocal sampled_at
+            context.check()
+            context.check_execution_limits()
+            sampled_at = time.monotonic()
+
+        @contextmanager
+        def digest_checks():
+            with context.scheduler.stream_dependency_check(context.grant) as check_current:
+                def check_block():
+                    context.check_execution_limits()
+                    check_current()
+                    if time.monotonic() - sampled_at >= 0.1:
+                        check_boundary()
+
+                yield check_block
+
+        sampled_at = time.monotonic()
+        return store.publish_staged_file(logical, self.staging, check=check_boundary,
+            digest_checks=digest_checks, on_sealed=self.record_seal, on_published=self.record_published)
 
     def record_seal(self, before: os.stat_result, sealed: os.stat_result) -> None:
         # chmod can advance ctime. It cannot replace the original output.
