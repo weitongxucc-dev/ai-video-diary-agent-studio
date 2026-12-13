@@ -200,3 +200,86 @@ def test_identity_read_failure_closes_created_descriptor_without_unproven_cleanu
     assert temporary.read_bytes() == b"someone else's file"
     assert (root / "original.tmp").read_bytes() == b""
     assert not (root / "result").exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Same-volume POSIX publication")
+def test_staged_publication_consumes_only_the_verified_inode(tmp_path):
+    store = ArtifactStore(tmp_path / "out")
+    staging = tmp_path / "staged.mp4"
+    payload = b"verified picture data"
+    staging.write_bytes(payload)
+    original = staging.stat()
+    published = store.publish_staged_file("job/out.mp4", staging, check=lambda: None)
+    target = store.resolve_file(published.logical_ref)
+    assert os.path.samestat(original, target.stat()) and not staging.exists()
+    assert target.stat().st_nlink == 1 and target.stat().st_mode & 0o777 == 0o600
+    assert published.sha256 == hashlib.sha256(payload).hexdigest()
+    staging.write_bytes(b"new output")
+    with pytest.raises(FileExistsError):
+        store.publish_staged_file("job/out.mp4", staging, check=lambda: None)
+    assert staging.read_bytes() == b"new output" and target.read_bytes() == payload
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Same-volume POSIX publication")
+@pytest.mark.parametrize("attack", ["replace", "alias", "cancel"])
+def test_staged_publication_preserves_unowned_files_on_interruption(tmp_path, attack):
+    store = ArtifactStore(tmp_path / "out")
+    staging = tmp_path / "staged.mp4"
+    staging.write_bytes(b"original")
+    other = tmp_path / "other.mp4"
+    other.write_bytes(b"unrelated")
+
+    def interrupt():
+        if attack == "cancel":
+            raise Cancelled()
+        if attack == "alias":
+            os.link(staging, tmp_path / "alias")
+        else:
+            os.replace(other, staging)
+
+    with pytest.raises(Cancelled if attack == "cancel" else OSError):
+        store.publish_staged_file("output.mp4", staging, check=interrupt)
+    assert staging.read_bytes() == (b"unrelated" if attack == "replace" else b"original")
+    assert not (store.storage_root / "output.mp4").exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Directory-relative cleanup")
+def test_staged_cleanup_cannot_unlink_another_directorys_file(tmp_path, monkeypatch):
+    store = ArtifactStore(tmp_path / "out")
+    work = tmp_path / "work"
+    work.mkdir()
+    staging = work / "output.mp4"
+    staging.write_bytes(b"original")
+    unlink = os.unlink
+
+    def replace_directory(path, **kwargs):
+        work.rename(tmp_path / "old")
+        work.mkdir()
+        staging.write_bytes(b"independent")
+        return unlink(path, **kwargs)
+
+    with monkeypatch.context() as swap:
+        swap.setattr(os, "unlink", replace_directory)
+        store.publish_staged_file("result.mp4", staging, check=lambda: None)
+    assert staging.read_bytes() == b"independent"
+    assert store.resolve_file("result.mp4").read_bytes() == b"original"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Same-volume POSIX publication")
+def test_staged_publication_rejects_same_size_write_after_hash(tmp_path, monkeypatch):
+    store = ArtifactStore(tmp_path / "out")
+    staging = tmp_path / "staged.mp4"
+    staging.write_bytes(b"original")
+    before = staging.stat()
+    link = store._link_staged_file
+
+    def rewrite(src, dst, parent, sealed):
+        staging.write_bytes(b"modified")
+        os.utime(staging, ns=(before.st_atime_ns, before.st_mtime_ns))
+        link(src, dst, parent, sealed)
+
+    monkeypatch.setattr(store, "_link_staged_file", rewrite)
+    with pytest.raises(OSError, match="文件身份不一致"):
+        store.publish_staged_file("result.mp4", staging, check=lambda: None)
+    assert staging.read_bytes() == b"modified"
+    assert not (store.storage_root / "result.mp4").exists()

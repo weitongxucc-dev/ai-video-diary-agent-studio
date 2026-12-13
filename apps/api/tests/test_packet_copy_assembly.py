@@ -99,7 +99,11 @@ def _packet_case(tmp_path, monkeypatch, *, before_prepare=None, montage_adjust=N
     monkeypatch.setattr(case.owner, 'render_facts', original_render_facts)
     if before_prepare is not None:
         before_prepare(case, service, store, identities)
-    plan = service.prepare(case.job, identities, actor=case.actor, write_guard=lambda conn: None)
+    # Exercise the persisted multi-level path even when this small fixture
+    # would fit a single manifest. The 22-cut delivery covers the single pass.
+    with monkeypatch.context() as planning:
+        planning.setattr('app.creation.packet_copy_assembly.packet_manifest_fits', lambda *_: False)
+        plan = service.prepare(case.job, identities, actor=case.actor, write_guard=lambda conn: None)
     case.owner.packet_copy_assembly = case.executor.packet_copy_assembly = service
     return case, service, budget, store, plan, original_next
 
@@ -189,6 +193,7 @@ def test_packet_copy_before_start_rechecks_original_parent_and_quota(tmp_path, m
 def test_packet_publication_unknown_keeps_original_reservation_and_receipt(tmp_path, monkeypatch, partial_copy):
     from app.device_scheduler import RecoveryBlocked
     case, service, budget, store, plan, original_next = _packet_case(tmp_path, monkeypatch)
+    monkeypatch.setattr('app.creation.packet_copy_assembly.packet_publication_mode', lambda paths: 'copy')
     intent = original_next(case.repo, case.scheduler, case.job)
     case.scheduler.submit(intent, case.actor)
     grant = case.scheduler.pick_and_grant()
@@ -333,4 +338,57 @@ def test_packet_parent_admission_reads_only_stats_and_sha_runs_in_original_grant
         checkpoint = case.repo.execution_records.get_task_event('local', f'event_{grant.request_id}_{grant.generation}_picture_parents_verified')
         assert len(checkpoint.payload['parents']) == 2
         assert service.master(case.repo.job_records.get_job_run('local', case.job.id)) is None
+    case.scheduler.close()
+
+
+def test_staged_publication_lost_receipt_keeps_reservation(tmp_path, monkeypatch):
+    from app.device_scheduler import RecoveryBlocked
+    from app.packet_copy_policy import packet_publication_mode
+    case, service, _budget, store, plan, original_next = _packet_case(tmp_path, monkeypatch)
+    if packet_publication_mode({'staging': tmp_path, 'published': store.storage_root}) != 'atomic_rename':
+        case.scheduler.close()
+        pytest.skip('Same-volume POSIX publication')
+    case.scheduler.submit(original_next(case.repo, case.scheduler, case.job), case.actor)
+    grant = case.scheduler.pick_and_grant()
+    original = store.publish_staged_file
+
+    def interrupt(*args, **kwargs):
+        original(*args, **kwargs)
+        raise OSError('no publication receipt')
+
+    monkeypatch.setattr(store, 'publish_staged_file', interrupt)
+    with pytest.raises(RecoveryBlocked, match='真实新文件字节未知'):
+        case.executor.execute(grant, case.scheduler)
+    usage = case.repo.execution_budget_scope_usage('local', 'isolated-local-goal')['usage']
+    assert usage['reserved_bytes'] > 0 and usage['unknown_unit_count'] == 1
+    event = case.repo.execution_records.get_task_event('local', f'event_{grant.request_id}_{grant.generation}_picture_output')
+    assert event.payload['consumption_known'] is False and event.payload['output_bytes'] is None
+    with pytest.raises(KeyError):
+        case.repo.execution_records.get_artifact_record('local', plan['units'][0]['artifact_id'])
+    case.scheduler.close()
+
+
+def test_prelink_interruption_settles_only_the_original_staging_and_manifest(tmp_path, monkeypatch):
+    from pathlib import Path
+    case, _, _, store, _, original_next = _packet_case(tmp_path, monkeypatch)
+    case.scheduler.submit(original_next(case.repo, case.scheduler, case.job), case.actor)
+    grant = case.scheduler.pick_and_grant()
+    resources = case.scheduler._get(grant.request_id).resources
+    if resources['publication_mode'] != 'atomic_rename':
+        case.scheduler.close()
+        pytest.skip('Same-volume POSIX publication')
+
+    def interrupt(*args):
+        raise OSError('interrupted during SHA before link')
+
+    monkeypatch.setattr(store, '_describe_stream', interrupt)
+    case.executor.execute(grant, case.scheduler)
+    case.scheduler.assert_released(grant)
+    assert case.scheduler._get(grant.request_id).state == 'failed'
+    assert not Path(resources['publication_target']['path']).exists()
+    expected = sum(Path(resources['write_files'][role]).stat().st_size for role in ('manifest', 'staging'))
+    measured = case.repo.execution_records.get_task_event('local', f'event_{grant.request_id}_{grant.generation}_picture_output')
+    assert measured.payload['consumption_known'] and measured.payload['output_bytes'] == expected
+    usage = case.repo.execution_budget_scope_usage('local', 'isolated-local-goal')['usage']
+    assert usage['reserved_bytes'] == 0 and usage['unknown_unit_count'] == 0
     case.scheduler.close()
