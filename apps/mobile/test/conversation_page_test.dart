@@ -560,6 +560,70 @@ void main() {
     },
   );
 
+  test(
+    'confirmed reply survives a failed follow-up before history catches up',
+    () async {
+      const id = '7de99f89-e7ae-42d4-aa5a-caf67c997493';
+      final scope = commandScope(sessionFixture());
+      final repository = CommandDraftRepository();
+      await repository.save(
+        scope,
+        const CommandDraft(
+          message: '开始剪辑视频',
+          followUp: '保留原声',
+          conversationId: conversation,
+          requestId: id,
+        ),
+      );
+      var reads = 0, contextAttempts = 0;
+      var historyOnline = false;
+      final store = host(
+        (request) async {
+          if (request.url.path.endsWith('/command-context')) {
+            contextAttempts++;
+            throw http.ClientException('lost connection before submit');
+          }
+          expectSync(request.method, 'GET');
+          expectSync(
+            request.url.path,
+            '/api/companion/commands/$conversation/$id',
+          );
+          reads++;
+          return json({
+            'task_id': null,
+            'conversation_id': conversation,
+            'client_request_id': id,
+            'turn_id': turnId,
+            'status': reads == 1 ? 'running' : 'completed',
+            'reply': reads == 1 ? null : '原轮已经完成',
+          });
+        },
+        history: (_) {
+          if (historyOnline) return [turn('开始剪辑视频', '电脑回读结果', request: id)];
+          if (reads > 1) throw http.ClientException('lost history connection');
+          return [];
+        },
+      );
+      addTearDown(store.dispose);
+      final commands = CommandController(store, repository: repository)
+        ..watch(true);
+      addTearDown(commands.dispose);
+      await pumpEventQueue();
+      expect(commands.turns.single.status, CommandStatus.running);
+      await commands.sync();
+      expect(commands.historyError, isNotNull);
+      expect(commands.canSend, isTrue);
+      await commands.send();
+      expect(contextAttempts, 1);
+      expect((await repository.read(scope)).message, '保留原声');
+      expect(commands.turns.single.reply, '原轮已经完成');
+      historyOnline = true;
+      await commands.sync();
+      expect(commands.turns.single.reply, '电脑回读结果');
+      expect(reads, 2);
+    },
+  );
+
   for (final differentRequest in [true, false]) {
     test(
       'receipt cannot replace running history with a different ${differentRequest ? "request" : "turn"}',

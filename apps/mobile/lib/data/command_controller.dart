@@ -22,6 +22,9 @@ class CommandController extends ChangeNotifier {
   CommandDraft draft = const CommandDraft();
   ConversationHistory? _history;
   ConversationTurn? _latest;
+  // A new send replaces the outgoing bubble, never a confirmed reply that
+  // conversation history has not caught up with yet.
+  final _receipts = <String, ConversationTurn>{};
   String? error, historyError;
   bool ready = false, busy = false, targetChanged = false;
   bool _posting = false;
@@ -38,7 +41,7 @@ class CommandController extends ChangeNotifier {
       store.connected &&
       available &&
       draft.valid &&
-      !_history!.turns.any((t) => t.status == CommandStatus.running);
+      !turns.any((t) => t.status == CommandStatus.running);
   Map<String, String> get tasks => {
     for (final task in store.tasks)
       if (task['workspace_id'] == store.session?.workspaceId)
@@ -48,40 +51,33 @@ class CommandController extends ChangeNotifier {
   List<ConversationTurn> get turns {
     final previous = _history?.turns ?? const <ConversationTurn>[];
     final local = _latest;
-    if (local == null || previous.any(local.matches)) return previous;
-    return [...previous, local];
-  }
-
-  // Receipt and history reads can finish on different sides of a disconnect.
-  // Keep a verified terminal result until history catches up for this turn.
-  void _reconcileLatest() {
-    final history = _history;
-    final latest = _latest;
-    if (history == null || latest == null) return;
-    final index = history.turns.indexWhere(latest.matches);
-    if (index < 0) return;
-    final row = history.turns[index];
-    if (row.status != CommandStatus.running ||
-        latest.status == null ||
-        latest.status == CommandStatus.running ||
-        latest.turnId == null ||
-        latest.turnId != row.turnId ||
-        latest.requestId == null ||
-        latest.requestId != row.requestId) {
-      _latest = null;
-      return;
+    if (_receipts.isEmpty && local == null) return previous;
+    final merged = List.of(previous);
+    for (final receipt in _receipts.values) {
+      final index = previous.indexWhere(receipt.matches);
+      if (index < 0) {
+        merged.add(receipt);
+        continue;
+      }
+      final row = previous[index];
+      if (row.status != CommandStatus.running ||
+          receipt.turnId == null ||
+          receipt.turnId != row.turnId ||
+          receipt.requestId != row.requestId) {
+        continue;
+      }
+      merged[index] = ConversationTurn(
+        turnId: row.turnId,
+        requestId: row.requestId,
+        message: row.message,
+        createdAt: row.createdAt,
+        taskId: row.taskId,
+        status: receipt.status,
+        reply: receipt.reply,
+      );
     }
-    final updated = List.of(history.turns);
-    updated[index] = ConversationTurn(
-      turnId: row.turnId,
-      requestId: row.requestId,
-      message: row.message,
-      createdAt: row.createdAt,
-      taskId: row.taskId,
-      status: latest.status,
-      reply: latest.reply,
-    );
-    _history = ConversationHistory(history.id, updated);
+    if (local != null && !merged.any(local.matches)) merged.add(local);
+    return merged;
   }
 
   void watch(bool active) {
@@ -100,6 +96,7 @@ class CommandController extends ChangeNotifier {
     _generation++;
     targetChanged = _reading = busy = _posting = false;
     _latest = null;
+    _receipts.clear();
     _history = null;
     historyError = error = null;
   }
@@ -219,17 +216,28 @@ class CommandController extends ChangeNotifier {
       }
       _history = history;
       historyError = null;
-      _reconcileLatest();
+      for (final row in history.turns) {
+        final receipt = _receipts[row.requestId];
+        if (receipt != null &&
+            row.status != CommandStatus.running &&
+            (receipt.turnId == null || receipt.turnId == row.turnId)) {
+          _receipts.remove(row.requestId);
+        }
+      }
+      final latest = _latest;
+      if (latest != null && history.turns.any(latest.matches)) _latest = null;
     } on AppFailure catch (failure) {
       if (generation != _generation) return;
       historyError = failure.message;
       if (const {401, 403, 404}.contains(failure.statusCode)) {
         _history = null;
         _latest = null;
+        _receipts.clear();
       }
     } on AuthenticationFailure catch (failure) {
       if (generation == _generation) {
         _history = null;
+        _receipts.clear();
         historyError = failure.message;
       }
     } on Exception {
@@ -324,9 +332,12 @@ class CommandController extends ChangeNotifier {
         return _submit(session, original, generation, scope);
       });
       if (generation != _generation) return;
-      _latest = _outgoing(draft, result);
-      _reconcileLatest();
-      if (result.status != CommandStatus.running) {
+      final receipt = _outgoing(draft, result);
+      if (result.status == CommandStatus.running) {
+        _latest = receipt;
+      } else {
+        _latest = null;
+        _receipts[receipt.requestId!] = receipt;
         // A follow-up may be typed while an earlier receipt is being read.
         // Keep the original ID until the latest draft is safely persisted.
         while (generation == _generation) {
