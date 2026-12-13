@@ -27,7 +27,7 @@ class CommandController extends ChangeNotifier {
   final _receipts = <String, ConversationTurn>{};
   String? error, historyError;
   bool ready = false, busy = false, targetChanged = false;
-  bool _posting = false;
+  bool _posting = false, _accessDenied = false;
   int get inputRevision => _generation;
   bool get canEdit => ready && !_posting;
   bool get pending => draft.requestId != null;
@@ -95,10 +95,14 @@ class CommandController extends ChangeNotifier {
   void _resetTarget() {
     _generation++;
     targetChanged = _reading = busy = _posting = false;
+    _clearTurns();
+    historyError = error = null;
+  }
+
+  void _clearTurns() {
     _latest = null;
     _receipts.clear();
     _history = null;
-    historyError = error = null;
   }
 
   void _syncBinding() {
@@ -106,12 +110,17 @@ class CommandController extends ChangeNotifier {
     final scope = session == null ? null : commandScope(session);
     final reconnect = !_connected && store.connected;
     _connected = store.connected;
+    final denied = !_accessDenied && store.accessError != null;
+    _accessDenied = store.accessError != null;
     if (scope != _scope) {
       _scope = scope;
       _resetTarget();
       ready = false;
       draft = const CommandDraft();
       if (scope != null) unawaited(restore());
+    } else if (denied && ready) {
+      // Keep the bound draft, but fence off pre-denial history and receipts.
+      _resetTarget();
     } else if (reconnect) {
       unawaited(sync());
     }
@@ -126,7 +135,7 @@ class CommandController extends ChangeNotifier {
       final saved = await _repository.read(_scope!);
       if (generation != _generation) return;
       draft = saved;
-      if (pending) _latest = _outgoing(saved);
+      if (pending && !_accessDenied) _latest = _outgoing(saved);
       ready = true;
       unawaited(sync());
     } on Exception {
@@ -199,8 +208,9 @@ class CommandController extends ChangeNotifier {
     final target = draft.taskId;
     _reading = true;
     try {
+      var missingReceipt = false;
       if (pending) {
-        await _run(query: true);
+        missingReceipt = await _run(query: true) == null;
         if (generation != _generation || !_watching || busy || error != null) {
           return;
         }
@@ -212,10 +222,12 @@ class CommandController extends ChangeNotifier {
       final expected = draft.conversationId ?? _history?.id;
       if (expected != null && history.id != expected) {
         if (!pending) targetChanged = true;
+        if (missingReceipt) historyError = '无法核对原对话，指令结果仍未确认。';
         return;
       }
       _history = history;
-      historyError = null;
+      if (missingReceipt) _latest = _outgoing(draft);
+      historyError = missingReceipt ? '主机暂未找到原请求，结果仍未确认。' : null;
       for (final row in history.turns) {
         final receipt = _receipts[row.requestId];
         if (receipt != null &&
@@ -229,15 +241,10 @@ class CommandController extends ChangeNotifier {
     } on AppFailure catch (failure) {
       if (generation != _generation) return;
       historyError = failure.message;
-      if (const {401, 403, 404}.contains(failure.statusCode)) {
-        _history = null;
-        _latest = null;
-        _receipts.clear();
-      }
+      if (failure.accessUnavailable) _clearTurns();
     } on AuthenticationFailure catch (failure) {
       if (generation == _generation) {
-        _history = null;
-        _receipts.clear();
+        _clearTurns();
         historyError = failure.message;
       }
     } on Exception {
@@ -305,8 +312,9 @@ class CommandController extends ChangeNotifier {
     } on AppFailure catch (failure) {
       // Only a definite rejection releases the original request for editing.
       const rejected = {400, 401, 403, 404, 422};
-      if (rejected.contains(failure.statusCode) ||
-          failure.code == AppFailure.commandConflict) {
+      if (generation == _generation &&
+          (rejected.contains(failure.statusCode) ||
+              failure.code == AppFailure.commandConflict)) {
         await _repository.save(scope, original);
         if (generation == _generation) draft = original;
       }
@@ -314,7 +322,7 @@ class CommandController extends ChangeNotifier {
     }
   }
 
-  Future<void> _run({required bool query}) async {
+  Future<CommandReceipt?> _run({required bool query}) async {
     final generation = _generation;
     final scope = _scope!;
     final original = draft;
@@ -331,7 +339,13 @@ class CommandController extends ChangeNotifier {
         if (query) return store.api.readCommand(session, original);
         return _submit(session, original, generation, scope);
       });
-      if (generation != _generation) return;
+      if (generation != _generation) return null;
+      if (result == null) {
+        // The host also returns 404 for a revoked work. Hide stale turns until
+        // sync verifies access to the same conversation, keeping the pending ID.
+        _clearTurns();
+        return null;
+      }
       final receipt = _outgoing(draft, result);
       if (result.status == CommandStatus.running) {
         _latest = receipt;
@@ -352,23 +366,27 @@ class CommandController extends ChangeNotifier {
                 : previous.message,
           );
           await _repository.save(scope, next);
-          if (generation != _generation) return;
+          if (generation != _generation) return null;
           if (draft != previous) continue;
           draft = next;
           break;
         }
         unawaited(store.refresh());
       }
+      return result;
     } on AppFailure catch (failure) {
-      if (generation != _generation) return;
+      if (generation != _generation) return null;
+      if (failure.accessUnavailable) _clearTurns();
       error = switch (failure.statusCode) {
-        404 when query => '主机暂未找到原请求，结果仍未确认。',
         409 when pending => '发送结果未确认，正在按原请求查询。',
         422 when !query => '主机未接受指令，请检查内容和目标后再发送。',
         _ => failure.message,
       };
     } on AuthenticationFailure catch (failure) {
-      if (generation == _generation) error = failure.message;
+      if (generation == _generation) {
+        if (!failure.retryable) _clearTurns();
+        error = failure.message;
+      }
     } on Exception {
       if (generation == _generation) error = '无法保存指令状态，请检查手机存储。';
     } finally {
@@ -378,6 +396,7 @@ class CommandController extends ChangeNotifier {
         notifyListeners();
       }
     }
+    return null;
   }
 
   @override

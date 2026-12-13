@@ -20,6 +20,12 @@ part 'host_command_api.dart';
 
 class AppFailure implements Exception {
   static const commandConflict = 'companion_command_conflict';
+  static const _identityMismatch = 'host_identity_mismatch';
+  static const _accessErrors = {
+    401: '登录已失效，请重新登录后连接。',
+    403: '当前账号、设备或工作区未获授权，请在电脑检查邀请与成员权限。',
+    404: '该对象不可访问或主机未提供这个入口。',
+  };
 
   const AppFailure(
     this.message, {
@@ -31,6 +37,9 @@ class AppFailure implements Exception {
   final bool retryable;
   final int? statusCode;
   final String? code;
+  bool get accessUnavailable =>
+      code == _identityMismatch || _accessErrors.containsKey(statusCode);
+
   @override
   String toString() => message;
 }
@@ -114,15 +123,13 @@ class HostApi {
         }
       }
       throw AppFailure(
-        switch (response.statusCode) {
-          401 => '登录已失效，请重新登录后连接。',
-          403 => '当前账号、设备或工作区未获授权，请在电脑检查邀请与成员权限。',
-          404 => '该对象不可访问或主机未提供这个入口。',
-          409 => '原请求或当前版本存在冲突，请重新读取原结果。',
-          422 => '提交内容与主机要求不一致，请重新读取采样任务或邀请。',
-          >= 300 && < 400 => '主机地址发生跳转，请重新扫描电脑邀请核验，凭证没有跟随跳转。',
-          _ => '主机尚未完成请求，请查询原结果后重试。',
-        },
+        AppFailure._accessErrors[response.statusCode] ??
+            switch (response.statusCode) {
+              409 => '原请求或当前版本存在冲突，请重新读取原结果。',
+              422 => '提交内容与主机要求不一致，请重新读取采样任务或邀请。',
+              >= 300 && < 400 => '主机地址发生跳转，请重新扫描电脑邀请核验，凭证没有跟随跳转。',
+              _ => '主机尚未完成请求，请查询原结果后重试。',
+            },
         retryable: response.statusCode >= 500,
         statusCode: response.statusCode,
       );
@@ -239,7 +246,10 @@ class HostApi {
     if (identity['device_id'] != session.deviceId ||
         identity['workspace_id'] != session.workspaceId ||
         identity['member_id'] != session.memberId) {
-      throw const AppFailure('主机、成员或工作区发生变化，请重新扫描电脑邀请。');
+      throw const AppFailure(
+        '主机、成员或工作区发生变化，请重新扫描电脑邀请。',
+        code: AppFailure._identityMismatch,
+      );
     }
   }
 

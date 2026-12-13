@@ -128,7 +128,8 @@ class _TaskResultSheetState extends State<TaskResultSheet>
         return null;
       }
       return job.assistantTurnId;
-    } on AppFailure {
+    } on AppFailure catch (failure) {
+      if (failure.accessUnavailable) rethrow;
       // The execution remains readable even when ownership is unconfirmed.
       return null;
     }
@@ -164,6 +165,7 @@ class _TaskResultSheetState extends State<TaskResultSheet>
           jobTurn = await _readJobTurn(session, runtime);
         } on AppFailure catch (failure) {
           if (!isCurrent()) return null;
+          if (failure.accessUnavailable) rethrow;
           if (failure.code == 'invalid_execution_receipt') {
             runtime = TaskExecutionSnapshot.unknown(
               widget.taskId,
@@ -176,7 +178,8 @@ class _TaskResultSheetState extends State<TaskResultSheet>
                 session,
                 widget.taskId,
               );
-            } on AppFailure {
+            } on AppFailure catch (progressFailure) {
+              if (progressFailure.accessUnavailable) rethrow;
               runtime = TaskExecutionSnapshot.unknown(
                 widget.taskId,
                 workspaceId: session.workspaceId,
@@ -211,8 +214,10 @@ class _TaskResultSheetState extends State<TaskResultSheet>
         });
       }
     } on AppFailure catch (failure) {
+      if (isCurrent() && failure.accessUnavailable) await _replaceTask(null);
       if (isCurrent()) setState(() => error = failure.message);
     } on AuthenticationFailure catch (failure) {
+      if (isCurrent() && !failure.retryable) await _replaceTask(null);
       if (isCurrent()) setState(() => error = failure.message);
     } on Exception {
       if (isCurrent()) setState(() => error = '无法读取作品，请检查电脑连接后重试。');
@@ -277,9 +282,13 @@ class _TaskResultSheetState extends State<TaskResultSheet>
       });
       await previous?.dispose();
     } on AppFailure catch (failure) {
-      if (isCurrent() && failure.statusCode == 409) await _replaceTask(null);
+      if (isCurrent() &&
+          (failure.accessUnavailable || failure.statusCode == 409)) {
+        await _replaceTask(null);
+      }
       if (isCurrent()) setState(() => error = failure.message);
     } on AuthenticationFailure catch (failure) {
+      if (isCurrent() && !failure.retryable) await _replaceTask(null);
       if (isCurrent()) setState(() => error = failure.message);
     } on Exception {
       if (isCurrent()) setState(() => error = '成片尚不能播放，请检查连接后重新下载。');

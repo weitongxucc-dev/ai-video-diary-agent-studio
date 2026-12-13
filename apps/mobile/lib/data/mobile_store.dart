@@ -25,6 +25,8 @@ class MobileStore extends ChangeNotifier {
   DateTime? lastUpdated;
   bool connected = false, loading = false, ready = false;
   String? error;
+  String? _accessError;
+  String? get accessError => _accessError;
   bool _foreground = false, _retryable = true, _disposed = false;
   int _connectionEpoch = 0, _refreshEpoch = -1;
   Timer? _connectionTimer;
@@ -126,6 +128,7 @@ class MobileStore extends ChangeNotifier {
       });
       if (!_connectionIsCurrent(epoch)) return;
       session = bound;
+      _accessError = null;
       tasks = [];
       lastUpdated = null;
       _retryable = true;
@@ -194,6 +197,23 @@ class MobileStore extends ChangeNotifier {
     return action(current);
   }
 
+  Future<void> _denyAccess(int epoch, String message) async {
+    _accessError = message;
+    tasks = [];
+    lastUpdated = null;
+    final key = _cacheKey(session!);
+    // Invalidate pending reads before waiting on storage. The binding and
+    // pending command are still needed for a verified reconnect.
+    notifyListeners();
+    try {
+      await _persistConnectionChange(() => _storage.delete(key: key));
+    } on Exception {
+      if (_connectionIsCurrent(epoch)) {
+        error = '$message 无法清除本机进度缓存，请检查手机存储。';
+      }
+    }
+  }
+
   Future<void> refresh() async {
     if (_disposed || session == null || loading) return;
     final epoch = _connectionEpoch;
@@ -223,18 +243,23 @@ class MobileStore extends ChangeNotifier {
       tasks = values;
       lastUpdated = observed;
       connected = true;
+      _accessError = null;
       _retryable = true;
     } on AppFailure catch (failure) {
       if (_connectionIsCurrent(epoch)) {
         connected = false;
         _retryable = failure.retryable;
         error = failure.message;
+        if (failure.accessUnavailable) {
+          await _denyAccess(epoch, failure.message);
+        }
       }
     } on AuthenticationFailure catch (failure) {
       if (_connectionIsCurrent(epoch)) {
         connected = false;
         _retryable = failure.retryable;
         error = failure.message;
+        if (!failure.retryable) await _denyAccess(epoch, failure.message);
       }
     } on Exception {
       if (_connectionIsCurrent(epoch)) {
@@ -255,6 +280,7 @@ class MobileStore extends ChangeNotifier {
     ++_connectionEpoch;
     _connectionTimer?.cancel();
     session = null;
+    _accessError = null;
     tasks = [];
     lastUpdated = null;
     connected = false;

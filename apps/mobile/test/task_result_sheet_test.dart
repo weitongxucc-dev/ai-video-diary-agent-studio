@@ -100,27 +100,39 @@ void main() {
     expect(find.text('执行状态未知'), findsOneWidget);
   });
 
-  for (final scenario in [
+  const v1 = (sequence: 1, ready: true, reread: false, reconnect: false);
+  const changes = [
     (sequence: 2, ready: false, reread: false, reconnect: false),
     (sequence: 2, ready: true, reread: false, reconnect: false),
     (sequence: 1, ready: false, reread: false, reconnect: false),
     (sequence: 2, ready: false, reread: true, reconnect: false),
     (sequence: 2, ready: false, reread: false, reconnect: true),
+  ];
+  const denials = [
+    ('/api/companion/session', 401),
+    ('/api/companion/session', 200), // Different member.
+    ('/api/creation-tasks/task-a', 404),
+    ('/api/creation-tasks/task-a/execution', 403),
+    ('/api/creation-tasks/task-a/job-runs', 403),
+    ('/api/creation-tasks/task-a/output', 403),
+  ];
+  for (final (scenario, denial) in [
+    for (final change in changes) (change, null),
+    for (final denied in denials) (v1, denied),
   ]) {
     testWidgets(
-      'playing V1 survives same version, refresh to $scenario retires it',
+      denial == null
+          ? 'playing V1 survives same version, refresh to $scenario retires it'
+          : 'access denied at $denial stops V1 and removes playback',
       (tester) async {
         FlutterSecureStorage.setMockInitialValues({});
         final support = Directory.systemTemp.createTempSync('result-test-');
         final players = <_Player>[];
         addTearDown(() => support.deleteSync(recursive: true));
 
-        var snapshot = (
-          sequence: 1,
-          ready: true,
-          reread: false,
-          reconnect: false,
-        );
+        var snapshot = v1;
+        var deny = false;
+        final deniedReads = <String>[];
         final old = Completer<void>(), fresh = Completer<void>();
         var delayOld = false, online = true, oldStarted = false;
         http.Response json(Object body) =>
@@ -129,6 +141,18 @@ void main() {
           client: MockClient((request) async {
             expectSync(request.method, 'GET');
             if (!online) throw http.ClientException('offline');
+            if (deny && denial != null) {
+              deniedReads.add(request.url.path);
+              if (denial.$1.endsWith('/job-runs') &&
+                  request.url.path.endsWith('/execution')) {
+                return http.Response('', 503);
+              }
+              if (request.url.path == denial.$1) {
+                return denial.$2 == 200
+                    ? json(identityFixture(member: 'member-b'))
+                    : http.Response('', denial.$2);
+              }
+            }
             final observed = snapshot;
             final version = 'v${observed.sequence}';
             final task = {
@@ -241,7 +265,22 @@ void main() {
         expect(players.single.value.isPlaying, isTrue);
         expect(find.text('暂停'), findsOneWidget);
 
-        if (scenario.reconnect) {
+        if (denial != null) {
+          deny = true;
+          if (denial.$1.endsWith('/output')) {
+            await tester.tap(find.text('重新读取成片'));
+            await settleIO();
+          } else {
+            await refresh();
+          }
+          expect(deniedReads.last, denial.$1);
+          expect(players.single.value.isPlaying, isFalse);
+          if (denial.$2 == 403) {
+            expect(find.textContaining('未获授权'), findsOneWidget);
+          }
+          expect(find.textContaining('作品当前第 1 版'), findsNothing);
+          expect(find.textContaining('作业 job-a'), findsNothing);
+        } else if (scenario.reconnect) {
           delayOld = true;
           await tester.tap(find.text('刷新作品状态'));
           await tester.pump();
@@ -283,11 +322,13 @@ void main() {
         expect(find.text('播放本次下载的成片'), findsNothing);
         expect(find.text('暂停'), findsNothing);
         expect(find.textContaining('正在接收成片'), findsNothing);
-        if (snapshot.ready) {
+        if (snapshot.ready && denial == null) {
           expect(find.text('当前作品有可播放成片'), findsOneWidget);
           await downloadAndPlay();
         } else {
-          expect(find.text('当前版本尚无可播放成片'), findsOneWidget);
+          if (denial == null) {
+            expect(find.text('当前版本尚无可播放成片'), findsOneWidget);
+          }
           expect(
             tester
                 .widget<FilledButton>(

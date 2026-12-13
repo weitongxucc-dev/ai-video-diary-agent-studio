@@ -52,9 +52,12 @@ Map<String, dynamic> turn(
 
 MobileStore host(
   Future<http.Response> Function(http.Request) command, {
-  List<Map<String, dynamic>> Function(String?)? history,
+  FutureOr<List<Map<String, dynamic>>> Function(String?)? history,
   FutureOr<Map<String, dynamic>?> Function()? currentJob,
   bool Function()? online,
+  String Function()? member,
+  int Function(String?)? historyStatus,
+  int Function()? sessionStatus,
 }) {
   final api = HostApi(
     client: MockClient((request) async {
@@ -64,7 +67,9 @@ MobileStore host(
       expectSync(request.followRedirects, isFalse);
       if (online?.call() == false) throw http.ClientException('offline');
       if (request.url.path == '/api/companion/session') {
-        return json(identityFixture());
+        final status = sessionStatus?.call() ?? 200;
+        if (status != 200) return http.Response('', status);
+        return json(identityFixture(member: member?.call() ?? 'member-a'));
       }
       if (request.url.path == '/api/creation-tasks') {
         return json({
@@ -78,10 +83,12 @@ MobileStore host(
       if (request.url.path == '/api/companion/conversation') {
         expectSync(request.method, 'GET');
         final target = request.url.queryParameters['task_id'];
+        final status = historyStatus?.call(target) ?? 200;
+        if (status != 200) return http.Response('', status);
         return json({
           'conversation_id': conversation,
           'task_id': target,
-          'turns': history?.call(target) ?? [],
+          'turns': await history?.call(target) ?? [],
         });
       }
       return command(request);
@@ -296,12 +303,14 @@ void main() {
       var online = true;
       final old = Completer<void>(), fresh = Completer<void>();
       var delayOld = false, reconnected = false;
+      var lookupStatus = 200, historyStatus = 200;
       var oldStarted = false;
       final queries = <String>[];
       final store = host(
         (request) async {
           expectSync(request.method, 'GET');
           queries.add('${request.method} ${request.url.path}');
+          if (lookupStatus != 200) return http.Response('', lookupStatus);
           return json({
             'task_id': 'task-a',
             'conversation_id': conversation,
@@ -312,6 +321,10 @@ void main() {
           });
         },
         online: () => online,
+        historyStatus: (target) {
+          expectSync(target, 'task-a');
+          return historyStatus;
+        },
         currentJob: () async {
           if (reconnected) {
             await fresh.future;
@@ -364,6 +377,26 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('其他回合发起的作业排队中'), findsOneWidget);
       expect(queries.length, greaterThan(before));
+      lookupStatus = 404;
+      await commands.sync();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('查看进度和结果'), findsOneWidget);
+      historyStatus = 404;
+      await commands.sync();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('查看进度和结果'), findsNothing);
+      expect(find.textContaining('不可访问'), findsOneWidget);
+      expect(commands.turns, isEmpty);
+      expect(commands.pending, isTrue);
+      historyStatus = 200;
+      await commands.sync();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('查看进度和结果'), findsOneWidget);
+      expect(commands.canSend, isFalse);
+      lookupStatus = 403;
+      await commands.sync();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('查看进度和结果'), findsNothing);
       expect(
         queries,
         everyElement('GET /api/companion/commands/$conversation/$requestId'),
@@ -564,6 +597,7 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       final resumed = await open();
       expect(queries, 1);
+      expect(find.text('剪一段雨景'), findsOneWidget);
       await tester.enterText(find.byType(TextField), '保留原声');
       await tester.pumpAndSettle();
       for (var i = 0; i < 3; i++) {
@@ -659,6 +693,114 @@ void main() {
       expect(find.text('保留原声'), findsOneWidget);
       expect(commands.canSend, isFalse);
       await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  test(
+    'background denial invalidates late history but keeps pending UUID and draft',
+    () async {
+      const id = '7de99f89-e7ae-42d4-aa5a-caf67c997493';
+      final repository = CommandDraftRepository();
+      final scope = commandScope(sessionFixture());
+      await repository.save(
+        scope,
+        const CommandDraft(
+          taskId: 'task-a',
+          message: '开始剪辑视频',
+          followUp: '保留原声',
+          conversationId: conversation,
+          requestId: id,
+        ),
+      );
+      var sessionStatus = 200;
+      final lateHistory = Completer<void>(), started = Completer<void>();
+      var text = '旧消息';
+      final store = host(
+        (request) async {
+          expectSync(request.method, 'GET');
+          expectSync(
+            request.url.path,
+            '/api/companion/commands/$conversation/$id',
+          );
+          return json({
+            'task_id': 'task-a',
+            'conversation_id': conversation,
+            'client_request_id': id,
+            'turn_id': turnId,
+            'status': 'running',
+            'reply': null,
+          });
+        },
+        sessionStatus: () => sessionStatus,
+        history: (_) async {
+          final message = text;
+          if (message == '迟到消息') {
+            started.complete();
+            await lateHistory.future;
+          }
+          return [turn(message, null, request: id, taskId: 'task-a')];
+        },
+      );
+      addTearDown(store.dispose);
+      await store.refresh();
+      final commands = CommandController(store, repository: repository)
+        ..watch(true);
+      addTearDown(commands.dispose);
+      await pumpEventQueue();
+      expect(commands.turns.single.message, '旧消息');
+      text = '迟到消息';
+      final lateRead = commands.sync();
+      await started.future;
+      sessionStatus = 503;
+      await store.refresh();
+      expect(commands.turns.single.message, '旧消息');
+      expect(store.tasks, isNotEmpty);
+      sessionStatus = 403;
+      await store.refresh();
+      expect(commands.turns, isEmpty);
+      expect(store.tasks, isEmpty);
+      expect(commands.pending, isTrue);
+      expect(commands.draft.followUp, '保留原声');
+      sessionStatus = 200;
+      text = '授权恢复后的消息';
+      await store.refresh();
+      await pumpEventQueue();
+      expect(commands.turns.single.message, text);
+      lateHistory.complete();
+      await lateRead;
+      expect(commands.turns.single.message, text);
+      expect(commands.canSend, isFalse);
+      final saved = await repository.read(scope);
+      expect(saved.requestId, id);
+      expect(saved.followUp, '保留原声');
+    },
+  );
+
+  test(
+    'identity change hides old replies without discarding the draft',
+    () async {
+      var member = 'member-a';
+      final store = host(
+        (_) async => fail('read-only'),
+        member: () => member,
+        history: (_) => [turn('开始剪辑视频', '已生成第一版。')],
+      );
+      addTearDown(store.dispose);
+      final commands = CommandController(store)..watch(true);
+      addTearDown(commands.dispose);
+      await pumpEventQueue();
+      commands.edit('保留原声');
+      expect(commands.turns.single.reply, '已生成第一版。');
+      expect(commands.canSend, isTrue);
+      member = 'member-b';
+      await commands.sync();
+      expect(commands.turns, isEmpty);
+      expect(commands.canSend, isFalse);
+      expect(commands.draft.message, '保留原声');
+      member = 'member-a';
+      await commands.sync();
+      expect(commands.turns.single.reply, '已生成第一版。');
+      expect(commands.canSend, isTrue);
     },
   );
 

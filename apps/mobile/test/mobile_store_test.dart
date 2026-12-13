@@ -291,9 +291,18 @@ void main() {
   testWidgets('invalid authorization is not retried automatically', (
     tester,
   ) async {
-    FlutterSecureStorage.setMockInitialValues(savedValues());
+    final storage = GatedStorage({
+      ...savedValues(),
+      testCacheKey: jsonEncode({
+        'tasks': [
+          {'id': 'previous'},
+        ],
+        'updated_at': '2026-10-10T10:00:00.000Z',
+      }),
+    });
     var calls = 0;
     final store = MobileStore(
+      storage: storage,
       auth: authFixture(),
       api: HostApi(
         client: MockClient((request) async {
@@ -307,6 +316,9 @@ void main() {
     await tester.pump(const Duration(seconds: 90));
     expect(calls, 1);
     expect(store.connected, false);
+    expect(store.tasks, isEmpty);
+    expect(store.lastUpdated, isNull);
+    expect(storage.values, savedValues());
     store.dispose();
   });
 
