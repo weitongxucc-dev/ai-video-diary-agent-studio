@@ -1906,6 +1906,7 @@ describe("AssistantConversationPanel", () => {
   it("follows streamed text and tools near the bottom, preserves middle reading across navigation, and resumes only after scrolling down", async () => {
     api.getCurrentAssistantConversation.mockResolvedValue(conversation());
     api.listAssistantConversations.mockResolvedValue({ items: [conversation()] });
+    const sizes = observeSizes();
     const frames = new Map<number, FrameRequestCallback>();
     let frameId = 0;
     const request = vi.spyOn(window, "requestAnimationFrame").mockImplementation(callback => {
@@ -1954,8 +1955,23 @@ describe("AssistantConversationPanel", () => {
       expect(history.scrollTop).toBe(120);
       view.rerender(<Harness page="素材库" />);
       history = measure();
+      const remountedReply = history.querySelector(".assistant-message:not(.assistant-user-message) .assistant-message-content")!;
+      Object.defineProperty(remountedReply, "scrollHeight", { configurable: true, value: 250 });
+      const transcript = within(history).getByRole("log");
+      let transcriptHeight = 1400;
+      Object.defineProperty(transcript, "scrollHeight", { configurable: true, get: () => transcriptHeight });
+      act(paint);
+      expect(screen.getAllByRole("button", { name: "展开全文" })).not.toHaveLength(0);
+      expect(history.scrollTop).toBe(120);
+      expect(history.style.overflowAnchor).toBe("none");
+      act(() => sizes.resize(transcript));
+      act(paint);
+      expect(history.style.overflowAnchor).toBe("none");
+      transcriptHeight += 25;
+      act(() => sizes.resize(transcript));
       act(paint);
       expect(history.scrollTop).toBe(120);
+      expect(history.style.overflowAnchor).toBe("");
       act(() => stream({ type: "text_delta", delta: "跨导航后仍在运行。" }));
       height = 1600;
       act(paint);
@@ -1979,7 +1995,35 @@ describe("AssistantConversationPanel", () => {
       act(paint);
       expect(history.scrollTop).toBe(100);
       view.unmount();
-    } finally { request.mockRestore(); cancel.mockRestore(); }
+    } finally { request.mockRestore(); cancel.mockRestore(); sizes.restore(); }
+  });
+
+  it("restores native history anchoring when a reopened short transcript never resizes", () => {
+    const saved = conversation();
+    const short = { ...saved.turns[0], user_message: "短要求", assistant_text: "短回复", events: [],
+      result: { kind: "conversation" } };
+    saved.turns = [short, { ...short, id: "another-short-reply", sequence: 2 }];
+    const sizes = observeSizes();
+    const historyScrollPositions = { current: new Map([[saved.id, 120]]) };
+    const historyFollowBottom = { current: new Map([[saved.id, false]]) };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"] });
+    try {
+      render(<AssistantConversationPanel state={state({ conversation: saved, historyScrollPositions, historyFollowBottom })}
+        input="保留原草稿" onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="当前任务" />);
+      const history = screen.getByRole("region", { name: "持久对话记录" });
+      const transcript = within(history).getByRole("log");
+      Object.defineProperties(history, { scrollHeight: { value: 500 }, clientHeight: { value: 200 } });
+      Object.defineProperty(transcript, "scrollHeight", { value: 500 });
+      act(() => vi.advanceTimersToNextFrame());
+      expect(history.scrollTop).toBe(120);
+      expect(history.style.overflowAnchor).toBe("none");
+      expect(screen.queryByRole("button", { name: "展开全文" })).not.toBeInTheDocument();
+      act(() => sizes.resize(transcript));
+      act(() => vi.advanceTimersByTime(200));
+      expect(history.style.overflowAnchor).toBe("");
+      expect(history.scrollTop).toBe(120);
+      expect(screen.getByRole("textbox")).toHaveValue("保留原草稿");
+    } finally { cleanup(); sizes.restore(); vi.useRealTimers(); }
   });
 
   it("restores two failed-turn reading expansions before restoring scroll after navigation remount", async () => {
@@ -3380,20 +3424,20 @@ it('does not bind an origin-less historical window receipt to a known current in
 });
 
 
-describe("conversation panel width changes", () => {
-  function observeSizes() {
-    const callbacks = new Map<Element, {callback: ResizeObserverCallback; observer: ResizeObserver}>();
-    const original = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver")!;
-    class Observer implements ResizeObserver {
-      constructor(private callback: ResizeObserverCallback) {}
-      observe(target: Element) { callbacks.set(target, {callback: this.callback, observer: this}); }
-      unobserve(target: Element) { callbacks.delete(target); }
-      disconnect() { for (const [target, entry] of callbacks) if (entry.observer === this) callbacks.delete(target); }
-    }
-    Object.defineProperty(globalThis, "ResizeObserver", {configurable: true, value: Observer});
-    return { resize: (target: Element) => { const entry = callbacks.get(target); entry?.callback([], entry.observer); }, restore: () => { Object.defineProperty(globalThis, "ResizeObserver", original); } };
+function observeSizes() {
+  const callbacks = new Map<Element, {callback: ResizeObserverCallback; observer: ResizeObserver}>();
+  const original = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver")!;
+  class Observer implements ResizeObserver {
+    constructor(private callback: ResizeObserverCallback) {}
+    observe(target: Element) { callbacks.set(target, {callback: this.callback, observer: this}); }
+    unobserve(target: Element) { callbacks.delete(target); }
+    disconnect() { for (const [target, entry] of callbacks) if (entry.observer === this) callbacks.delete(target); }
   }
+  Object.defineProperty(globalThis, "ResizeObserver", {configurable: true, value: Observer});
+  return { resize: (target: Element) => { const entry = callbacks.get(target); entry?.callback([], entry.observer); }, restore: () => { Object.defineProperty(globalThis, "ResizeObserver", original); } };
+}
 
+describe("conversation panel width changes", () => {
   it("remeasures the existing draft on width changes without resetting its content", () => {
     const sizes = observeSizes();
     try {

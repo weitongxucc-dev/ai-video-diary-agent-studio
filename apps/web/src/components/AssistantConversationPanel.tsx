@@ -39,6 +39,7 @@ const commandDescriptions: Record<string, { title: string; description: string; 
 
 type Conversation = ReturnType<typeof useAssistantConversation>;
 type ReadingState = TurnReadingState;
+const historyAnchoringRestoreLimitMs = 120;
 const isNearBottom = (node: HTMLDivElement) => node.scrollHeight - node.clientHeight - node.scrollTop <= 48;
 
 function ReadingDetails({ reading, readingKey, defaultOpen = false, className, children }: {
@@ -944,8 +945,38 @@ export function AssistantConversationPanel({
     restoredHistoryId.current = null;
     const position = state.historyScrollPositions?.current.get(id);
     const contentAtEntry = latestHistoryContent.current;
+    const previousAnchor = node.style.overflowAnchor;
+    const readingGestures = ["wheel", "pointerdown", "keydown"] as const;
+    let anchorFrame: number | undefined;
+    let anchorTimeout: number | undefined;
+    let anchoringObserver: ResizeObserver | undefined;
     let restored = false;
+    const restoreBrowserAnchoring = () => {
+      if (!anchoringObserver) return;
+      anchoringObserver.disconnect();
+      anchoringObserver = undefined;
+      if (anchorFrame !== undefined) window.cancelAnimationFrame(anchorFrame);
+      if (anchorTimeout !== undefined) window.clearTimeout(anchorTimeout);
+      readingGestures.forEach(event => node.removeEventListener(event, restoreBrowserAnchoring));
+      node.style.overflowAnchor = previousAnchor;
+    };
     const frame = window.requestAnimationFrame(() => {
+      const transcript = node.querySelector<HTMLElement>(".assistant-transcript");
+      if (transcript && position !== undefined && state.historyFollowBottom?.current.get(id) !== true) {
+        // The saved offset already includes fold controls that can reappear
+        // above the reader after the message layout has been measured.
+        const originalHeight = transcript.scrollHeight;
+        node.style.overflowAnchor = "none";
+        anchoringObserver = new ResizeObserver(() => {
+          if (transcript.scrollHeight === originalHeight) return;
+          if (anchorFrame !== undefined) window.cancelAnimationFrame(anchorFrame);
+          anchorFrame = window.requestAnimationFrame(restoreBrowserAnchoring);
+        });
+        anchoringObserver.observe(transcript);
+        // Short messages may never change the measured height.
+        anchorTimeout = window.setTimeout(restoreBrowserAnchoring, historyAnchoringRestoreLimitMs);
+        readingGestures.forEach(event => node.addEventListener(event, restoreBrowserAnchoring));
+      }
       node.scrollTop = position ?? Math.max(0, node.scrollHeight - node.clientHeight);
       followBottom.current = state.historyFollowBottom?.current.get(id) ?? isNearBottom(node);
       setShowJumpToLatest(!isNearBottom(node));
@@ -957,6 +988,7 @@ export function AssistantConversationPanel({
     });
     return () => {
       window.cancelAnimationFrame(frame);
+      restoreBrowserAnchoring();
       if (node.dataset.conversationId !== id) return;
       if (restored) {
         state.historyScrollPositions?.current.set(id, node.scrollTop);
