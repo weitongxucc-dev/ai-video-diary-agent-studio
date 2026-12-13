@@ -187,7 +187,8 @@ def test_native_durable_aac_and_mux_keep_original_clock_and_sealed_publication(t
     scheduler.close()
 
 
-@pytest.mark.parametrize('problem', ['cancel_before_link', 'target_conflict', 'interrupted_link', 'lost_receipt'])
+@pytest.mark.parametrize('problem', ['cancel_before_link', 'target_conflict', 'interrupted_link', 'lost_receipt',
+    'staging_reoccupied', 'manifest_replaced', 'target_replaced'])
 def test_final_mux_direct_publication_retains_original_request_and_usage(tmp_path, monkeypatch, problem):
     from app.packet_copy_policy import packet_publication_mode
     if packet_publication_mode({'staging': tmp_path, 'published': tmp_path}) != 'atomic_rename':
@@ -203,10 +204,12 @@ def test_final_mux_direct_publication_retains_original_request_and_usage(tmp_pat
     resources = case.scheduler._get(mux.request_id).resources
     assert resources['publication_mode'] == 'atomic_rename'
     stage = Path(resources['write_files']['staging'])
+    manifest_file = Path(resources['write_files']['manifest'])
     target = Path(resources['publication_target']['path'])
     copying = Path(resources['write_files']['published'])
     baseline = case.repo.execution_budget_scope_usage('local', 'isolated-local-goal')['usage']
     original_publish = store.publish_staged_file
+    foreign = b'independent file'
 
     if problem == 'cancel_before_link':
         def cancel(*args):
@@ -222,8 +225,19 @@ def test_final_mux_direct_publication_retains_original_request_and_usage(tmp_pat
             if problem == 'target_conflict':
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(b'previous unrelated file')
-            original_publish(logical_ref, source, **kwargs)
-            raise OSError('no publication receipt')
+            published = original_publish(logical_ref, source, **kwargs)
+            if problem == 'lost_receipt':
+                raise OSError('no publication receipt')
+            if problem == 'staging_reoccupied':
+                with stage.open('xb') as output:
+                    output.write(foreign)
+            if problem in {'manifest_replaced', 'target_replaced'}:
+                replaced = manifest_file if problem == 'manifest_replaced' else target
+                # Keep size equal so only identity distinguishes the foreign file.
+                replacement = replaced.with_suffix('.foreign')
+                replacement.write_bytes(b'x' * replaced.stat().st_size)
+                replacement.replace(replaced)
+            return published
         monkeypatch.setattr(store, 'publish_staged_file', interrupt)
 
     if problem == 'cancel_before_link':
@@ -238,6 +252,11 @@ def test_final_mux_direct_publication_retains_original_request_and_usage(tmp_pat
             assert target.read_bytes() == b'previous unrelated file'
         elif problem == 'interrupted_link':
             assert target.samefile(stage) and target.stat().st_nlink == 2
+        elif problem == 'staging_reoccupied':
+            assert stage.read_bytes() == foreign and not target.samefile(stage)
+        elif problem in {'manifest_replaced', 'target_replaced'}:
+            replaced = manifest_file if problem == 'manifest_replaced' else target
+            assert replaced.read_bytes() == b'x' * replaced.stat().st_size
         else:
             assert target.stat().st_nlink == 1 and not stage.exists()
     assert not copying.exists()
@@ -245,7 +264,7 @@ def test_final_mux_direct_publication_retains_original_request_and_usage(tmp_pat
     assert measured['request_id'] == mux.request_id and measured['permit_generation'] == mux.generation
     usage = case.repo.execution_budget_scope_usage('local', 'isolated-local-goal')['usage']
     if problem == 'cancel_before_link':
-        expected = stage.stat().st_size + Path(resources['write_files']['manifest']).stat().st_size
+        expected = stage.stat().st_size + manifest_file.stat().st_size
         assert measured['consumption_known'] and measured['output_bytes'] == expected
         assert usage['unknown_unit_count'] == 0 and usage['reserved_bytes'] == 0
         assert usage['generated_bytes'] - baseline['generated_bytes'] == expected

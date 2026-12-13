@@ -12,6 +12,7 @@ import wave
 
 from app.audio_delivery_policy import audio_encode_resources, final_mux_resources
 from app.creation.contracts import ArtifactRecord, DependencyEdge, TaskEvent, TransformRun
+from app.creation.staged_publication import StagedPublication
 from app.models import utc_now
 from app.packet_copy_policy import packet_copy_output_allocation, packet_publication_mode
 from app.task_audio import media_digest
@@ -29,10 +30,7 @@ MUX_RECIPE = {'video': 'copy', 'audio': 'copy', 'parameters_digest': media_diges
 
 
 def _identity(path):
-    return _stat_identity(Path(path).lstat())
-
-
-def _stat_identity(info):
+    info = Path(path).lstat()
     if not stat.S_ISREG(info.st_mode):
         raise ValueError('音画交付父文件不是普通文件')
     return {'device': info.st_dev, 'inode': info.st_ino, 'size_bytes': info.st_size,
@@ -391,22 +389,6 @@ class AudioDeliveryAssembly:
     def measured_event_id(grant):
         return f'event_{grant.request_id}_{grant.generation}_delivery_output'
 
-    @staticmethod
-    def _unpublished_bytes(files, target, original):
-        # An interrupted direct publication is measurable only before either
-        # publication name exists and while both original outputs are intact.
-        for path in (files['published'], target):
-            try:
-                Path(path).lstat()
-            except FileNotFoundError:
-                continue
-            return None
-        for role, expected in original.items():
-            info = Path(files[role]).lstat()
-            if info.st_nlink != 1 or _stat_identity(info) != expected:
-                return None
-        return sum(identity['size_bytes'] for identity in original.values())
-
     def execute(self, job, *, actor, context, publication_guard):
         request = context.scheduler._get(context.grant.request_id)
         manifest = self.manifest(job, actor=actor)
@@ -420,7 +402,7 @@ class AudioDeliveryAssembly:
                 raise ValueError('音画原执行留有文件，须按原回执对账，不能覆盖重做')
             Path(raw).parent.mkdir(parents=True, exist_ok=True)
         manifest_written, publication_started, published = False, False, None
-        unpublished = None
+        staged = None
         try:
             # Full-byte verification belongs to the active Grant, never admission.
             for parent in parents:
@@ -495,17 +477,11 @@ class AudioDeliveryAssembly:
                     raise ValueError('音画父文件在处理期间已变化，不发布')
             publication_started = True
             if request.resources['publication_mode'] == 'atomic_rename':
-                unpublished = {role: _identity(files[role]) for role in ('manifest', 'staging')}
-
-                def record_seal(before, sealed):
-                    original = unpublished['staging']
-                    if (_stat_identity(before) != original
-                            or _stat_identity(sealed) != {**original, 'ctime_ns': sealed.st_ctime_ns}):
-                        raise OSError('音画封装暂存文件在封存前已变化')
-                    unpublished['staging'] = _stat_identity(sealed)
-
+                staged = StagedPublication(files, request.resources['publication_target']['path'])
                 published = self.store.publish_staged_file(logical, output,
-                    check=context.check, on_sealed=record_seal)
+                    check=context.check, on_sealed=staged.record_seal)
+                if staged.measured_bytes(published) is None:
+                    raise OSError('无法核实音画封装发布文件与原暂存身份')
             else:
                 published = self.store.publish_file(logical, output, temporary_path=files['published'],
                     check=context.check, retain_failed_temporary=True)
@@ -535,8 +511,8 @@ class AudioDeliveryAssembly:
             incomplete = publication_started and published is None
             total = 0
             try:
-                if incomplete and unpublished is not None:
-                    total = self._unpublished_bytes(files, request.resources['publication_target']['path'], unpublished)
+                if staged is not None:
+                    total = staged.measured_bytes(published)
                 elif incomplete and not Path(files['published']).exists():
                     total = None
                 else:
