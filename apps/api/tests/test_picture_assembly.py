@@ -64,7 +64,7 @@ def test_native_windows_match_whole_cut_frames_across_fps_conversion_and_fades(t
     assert hashlib.sha256(source.read_bytes()).hexdigest() == before
 
 
-def test_native_fmp4_tree_preserves_every_encoded_frame_and_exact_packet_clock(tmp_path, granted_media):
+def test_native_fmp4_tree_preserves_every_encoded_frame_and_exact_packet_clock(tmp_path, granted_media, monkeypatch):
     import json
     import subprocess
     from app.canvas import canvas_size
@@ -83,11 +83,36 @@ def test_native_fmp4_tree_preserves_every_encoded_frame_and_exact_packet_clock(t
         assert result.returncode == 0
         return [line.rsplit(',', 1)[1].strip() for line in result.stdout.decode('ascii').splitlines()
             if line and not line.startswith('#')]
+    import app.montage as media
+    render_dir = tmp_path / 'render'
+    render_dir.mkdir()
+    alternate = tmp_path / 'alternate'
+    alternate.mkdir()
+    pinned = tmp_path / 'pinned'
+    original = media._run_granted_media_command
+
+    def swap_during_probe(scheduler, grant, command, **kwargs):
+        if command[0] != 'ffprobe':
+            return original(scheduler, grant, command, **kwargs)
+        # A pathname-only probe would read the invalid replacement. Restore
+        # the original directory before any subsequent identity checks.
+        (alternate / path.name).write_bytes(b'unrelated')
+        render_dir.rename(pinned)
+        alternate.rename(render_dir)
+        try:
+            return original(scheduler, grant, command, **kwargs)
+        finally:
+            render_dir.rename(alternate)
+            pinned.rename(render_dir)
+
     level, expected = [], []
     for window in windows:
-        path = tmp_path / f'{window.id}.mp4'
+        path = render_dir / f'{window.id}.mp4'
         with granted_media([source], kind='creation_render') as context:
-            render_granted_picture_fragment(window, source, path, context)
+            with monkeypatch.context() as patch:
+                if not level:
+                    patch.setattr(media, '_run_granted_media_command', swap_during_probe)
+                render_granted_picture_fragment(window, source, path, context)
             expected.extend(frame_hashes(path, context))
         level.append((path, window.frame_count))
     generation = 0

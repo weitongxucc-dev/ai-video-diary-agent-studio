@@ -493,6 +493,7 @@ def run_granted_command(
     resource_purpose: str | None = None,
     cwd: str | Path | None = None,
     on_output=None,
+    probe_input_fd: int | None = None,
     max_output_files: int | None = None,
 ) -> GrantedCommandResult:
     """Run one command with group cleanup; nonzero exit is returned to caller.
@@ -507,6 +508,9 @@ def run_granted_command(
             or timeout_seconds <= 0 or max_stdout_bytes < 0 or max_stderr_bytes < 0
             or (max_output_file_bytes is not None and max_output_file_bytes < 0)):
         raise ValueError("Invalid bounded subprocess command or limits")
+    if probe_input_fd is not None and (argv[0] != "ffprobe" or argv[-1] != "/dev/fd/0"
+            or not stat.S_ISREG(os.fstat(probe_input_fd).st_mode)):
+        raise ValueError("Only an open regular file may be passed to the picture probe")
     probe = scheduler.processes
     if not isinstance(probe, HostProcessProbe):
         raise RuntimeError("Grant-gated subprocess requires HostProcessProbe")
@@ -589,7 +593,8 @@ def run_granted_command(
     try:
         process = subprocess.Popen(
             [*entrypoint, *child_entry, str(read_fd), *argv],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL if probe_input_fd is None else probe_input_fd,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             start_new_session=True, pass_fds=(read_fd,),
             env=worker_env,
             cwd=cwd,

@@ -1997,7 +1997,7 @@ def serial_picture_command(clip, source: Path | None, target: Path, *, size, fra
 def _run_granted_media_command(scheduler: DeviceScheduler, grant: Grant, command: list[str], *,
                                timeout_seconds: float | None, cancel_event: threading.Event | None,
                                deadline_monotonic: float | None,
-                               output_paths=(), max_output_file_bytes: int | None = None):
+                               output_paths=(), max_output_file_bytes: int | None = None, probe_input_fd=None):
     from app.granted_subprocess import GrantedCommandTimeout, run_granted_command
 
     if deadline_monotonic is None:
@@ -2015,7 +2015,8 @@ def _run_granted_media_command(scheduler: DeviceScheduler, grant: Grant, command
     result = run_granted_command(scheduler, grant, command, timeout_seconds=timeout_seconds,
                                  max_stdout_bytes=stdout_bytes, max_stderr_bytes=stderr_bytes,
                                  cancel_event=cancel_event, output_paths=output_paths,
-                                 max_output_file_bytes=max_output_file_bytes)
+                                 max_output_file_bytes=max_output_file_bytes,
+                                 **({'probe_input_fd': probe_input_fd} if probe_input_fd is not None else {}))
     if result.returncode:
         raise MontageRenderError(tool=Path(command[0]).name, exit_code=result.returncode,
                                  stderr=result.stderr.decode("utf-8", errors="replace"))
@@ -2241,22 +2242,25 @@ def render_granted_picture_fragment(window, source: Path | None, output: Path, c
     _run_granted_media_command(context.scheduler, context.grant, command, timeout_seconds=None,
         cancel_event=context.cancel_event, deadline_monotonic=context.deadline_monotonic,
         output_paths=(output,), max_output_file_bytes=context.max_output_bytes)
-    probed = output.lstat()
-    stream = probe_granted_picture_fragment(output, context, expected_size=size, expected_frames=window.frame_count,
-        max_bytes=context.max_output_bytes)
+    # Bind the probe to the open file, even if a parent directory changes
+    # and changes back while ffprobe is starting.
+    with os.fdopen(os.open(output, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as reader:
+        probed = os.fstat(reader.fileno())
+        stream = probe_granted_picture_fragment(output, context, expected_size=size,
+            expected_frames=window.frame_count, max_bytes=context.max_output_bytes, probe_input_fd=reader.fileno())
     context.check()
     # The same-volume consumer checks this pre-probe identity against the
     # original open output before sealing its SHA and saving the receipt.
     return probed, stream
 
 
-def probe_granted_picture_fragment(path: Path, context, *, expected_size, expected_frames, max_bytes=None):
+def probe_granted_picture_fragment(path: Path, context, *, expected_size, expected_frames, max_bytes=None, probe_input_fd=None):
     context.check()
     command = ['ffprobe', '-v', 'error', '-count_packets', '-show_entries',
         'stream=codec_type,codec_name,width,height,pix_fmt,avg_frame_rate,time_base,start_pts,duration_ts,nb_read_packets,has_b_frames',
-        '-of', 'json', str(path)]
+        '-of', 'json', '/dev/fd/0' if probe_input_fd is not None else str(path)]
     completed = _run_granted_media_command(context.scheduler, context.grant, command, timeout_seconds=None,
-        cancel_event=context.cancel_event, deadline_monotonic=context.deadline_monotonic)
+        cancel_event=context.cancel_event, deadline_monotonic=context.deadline_monotonic, probe_input_fd=probe_input_fd)
     streams = json.loads(completed.stdout).get('streams', [])
     _check_picture_streams(streams, expected_size, expected_frames)
     if not path.is_file() or path.stat().st_size <= 0 or max_bytes is not None and path.stat().st_size > max_bytes:
