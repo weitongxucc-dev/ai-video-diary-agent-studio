@@ -37,6 +37,68 @@ class _Player extends VideoPlayerController {
 }
 
 void main() {
+  testWidgets('refresh distinguishes queued, running and unknown at 0%', (
+    tester,
+  ) async {
+    String? status = 'queued';
+    http.Response json(Object body) =>
+        http.Response.bytes(utf8.encode(jsonEncode(body)), 200);
+    final api = HostApi(
+      client: MockClient((request) async {
+        expectSync(request.method, 'GET');
+        switch (request.url.path) {
+          case '/api/companion/session':
+            return json(identityFixture());
+          case '/api/creation-tasks/task-a':
+            return json({
+              'task': {
+                'id': 'task-a',
+                'name': '河畔日记',
+                'workspace_id': 'workspace-a',
+                'status': 'created',
+                'stage': 'topic',
+                'timeline_sequence': 0,
+                'output_ready': false,
+              },
+            });
+          case '/api/creation-tasks/task-a/execution':
+            return json({
+              'task_id': 'task-a',
+              'job': {'id': 'job-a', 'status': status, 'progress': 0},
+            });
+          default:
+            fail('unexpected route ${request.url.path}');
+        }
+      }),
+    );
+    final store = MobileStore(api: api)
+      ..session = sessionFixture()
+      ..ready = true
+      ..connected = true;
+    addTearDown(store.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: TaskResultSheet(store: store, taskId: 'task-a'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('排队中'), findsOneWidget);
+    expect(find.text('进度：0%'), findsOneWidget);
+
+    status = 'running';
+    await tester.tap(find.text('刷新作品状态'));
+    await tester.pumpAndSettle();
+    expect(find.text('执行中'), findsOneWidget);
+    expect(find.text('进度：0%'), findsOneWidget);
+
+    status = null;
+    await tester.tap(find.text('刷新作品状态'));
+    await tester.pumpAndSettle();
+    expect(find.text('执行状态未知'), findsOneWidget);
+  });
+
   for (final scenario in [
     (sequence: 2, ready: false, reread: false),
     (sequence: 2, ready: true, reread: false),

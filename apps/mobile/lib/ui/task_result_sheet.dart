@@ -437,6 +437,7 @@ class _ExecutionStatusView extends StatelessWidget {
     final current = execution;
     final status = current?.status ?? TaskRuntimeStatus.unknown;
     final label = switch (status) {
+      TaskRuntimeStatus.running when current?.rawStatus == 'queued' => '排队中',
       TaskRuntimeStatus.running => '执行中',
       TaskRuntimeStatus.completed => '执行已完成',
       TaskRuntimeStatus.failed => '执行失败',
