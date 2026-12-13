@@ -113,8 +113,8 @@ class _ConversationJobStatusState extends State<ConversationJobStatus>
     final owner = job.assistantTurnId == null
         ? '作品当前作业'
         : job.assistantTurnId == widget.turnId
-        ? '本轮作业'
-        : '其他回合作业';
+        ? '本轮发起的作业'
+        : '其他回合发起的作业';
     final progress = job.progress;
     final status = switch (job.rawStatus) {
       'queued' => '排队中',
