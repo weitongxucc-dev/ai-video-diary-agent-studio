@@ -1,5 +1,6 @@
 """Single-grant artifact publication with synthetic files and a controlled clock."""
 from contextlib import contextmanager
+import os
 from threading import Event
 from types import SimpleNamespace
 
@@ -131,4 +132,74 @@ def test_readback_rechecks_deadline_after_final_resource_sample(publication, mon
     monkeypatch.setattr(p.context.scheduler, "assert_grant", slow_final_sample)
 
     with pytest.raises(GrantedCommandTimeout):
+        p.stage._describe_render_artifact(LOGICAL_REF, p.context)
+
+
+def test_readback_keeps_dependency_captured_before_first_resource_sample(publication, monkeypatch):
+    p = publication
+    p.store.publish_bytes(LOGICAL_REF, TEST_BYTES)
+    version = "original"
+    assert_grant = p.context.scheduler.assert_grant
+
+    @contextmanager
+    def capture_version(_grant):
+        captured = version
+
+        def verify():
+            if version != captured:
+                raise PermissionError("原时间线版本已变化")
+
+        yield verify
+
+    def change_version_during_first_sample(grant):
+        nonlocal version
+        assert_grant(grant)
+        if p.checks.resource_samples == 1:
+            version = "new"
+
+    monkeypatch.setattr(p.context.scheduler, "stream_dependency_check", capture_version)
+    monkeypatch.setattr(p.context.scheduler, "assert_grant", change_version_during_first_sample)
+
+    with pytest.raises(PermissionError, match="原时间线版本已变化"):
+        p.stage._describe_render_artifact(LOGICAL_REF, p.context)
+
+
+def test_readback_rejects_same_size_replacement_during_final_resource_sample(publication, monkeypatch):
+    p = publication
+    p.store.publish_bytes(LOGICAL_REF, TEST_BYTES)
+    target = p.store.resolve_file(LOGICAL_REF)
+    replacement = p.source.with_name("replacement.mp4")
+    replacement.write_bytes(b"b" * len(TEST_BYTES))
+    assert_grant = p.context.scheduler.assert_grant
+
+    def replace_during_final_sample(grant):
+        assert_grant(grant)
+        if p.checks.resource_samples == 2:
+            replacement.replace(target)
+
+    monkeypatch.setattr(p.context.scheduler, "assert_grant", replace_during_final_sample)
+
+    with pytest.raises(OSError, match="在回读期间已变化"):
+        p.stage._describe_render_artifact(LOGICAL_REF, p.context)
+
+    assert target.read_bytes() == b"b" * len(TEST_BYTES)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX pipe substitution")
+def test_readback_rejects_pipe_substituted_at_open(publication, monkeypatch):
+    p = publication
+    p.store.publish_bytes(LOGICAL_REF, TEST_BYTES)
+    target = p.store.resolve_file(LOGICAL_REF)
+    original_open = os.open
+
+    def replace_at_open(path, flags, *args, **kwargs):
+        if path == target:
+            target.unlink()
+            os.mkfifo(target)
+            assert flags & os.O_NONBLOCK
+        return original_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", replace_at_open)
+
+    with pytest.raises(OSError, match="在回读前已变化"):
         p.stage._describe_render_artifact(LOGICAL_REF, p.context)

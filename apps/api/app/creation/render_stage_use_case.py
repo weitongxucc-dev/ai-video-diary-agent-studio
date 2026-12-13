@@ -1,12 +1,12 @@
 """Creation render publication, recovery and current/historical output validity."""
 from __future__ import annotations
 
-from contextlib import contextmanager
 from dataclasses import asdict, replace
 import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
@@ -115,20 +115,6 @@ def render_input_for_version(plan, version, tracks, *, bind_timeline_version, po
     )
 
 
-@contextmanager
-def _check_render_artifact_io(context: CpuRenderGrantContext):
-    context.check()
-    with context.scheduler.stream_dependency_check(context.grant) as verify_dependencies:
-        def check():
-            context.check_execution_limits()
-            verify_dependencies()
-            context.check_execution_limits()
-
-        yield check
-    context.check()
-    context.check_execution_limits()
-
-
 def _file_revision(info: os.stat_result) -> tuple[int, int, int, int, int]:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
@@ -149,13 +135,23 @@ class RenderStageUseCase:
             return store.describe(logical_ref)
         context.check_execution_limits()
         path = store.resolve_file(logical_ref)
-        with _check_render_artifact_io(context) as check:
+        with context.scheduler.stream_dependency_check(context.grant) as verify_dependencies:
+            # Capture the dependency before the full resource sample can block.
+            context.check()
+
+            def check():
+                context.check_execution_limits()
+                verify_dependencies()
+                context.check_execution_limits()
+
             check()
             try:
                 before = path.lstat()
                 revision = _file_revision(before)
-                with path.open("rb") as stream:
-                    if _file_revision(os.fstat(stream.fileno())) != revision:
+                descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(descriptor, "rb") as stream:
+                    opened = os.fstat(stream.fileno())
+                    if not stat.S_ISREG(opened.st_mode) or _file_revision(opened) != revision:
                         raise OSError("成片产物在回读前已变化")
                     digest = hashlib.sha256()
                     size = 0
@@ -166,6 +162,7 @@ class RenderStageUseCase:
                             break
                         digest.update(block)
                         size += len(block)
+                    context.check()
                     check()
                     if (size != before.st_size or _file_revision(os.fstat(stream.fileno())) != revision
                             or _file_revision(store.resolve_file(logical_ref).lstat()) != revision):
