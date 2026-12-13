@@ -494,6 +494,7 @@ def run_granted_command(
     cwd: str | Path | None = None,
     on_output=None,
     probe_input_fd: int | None = None,
+    final_output: tuple[Path, int] | None = None,
     max_output_files: int | None = None,
 ) -> GrantedCommandResult:
     """Run one command with group cleanup; nonzero exit is returned to caller.
@@ -508,6 +509,8 @@ def run_granted_command(
             or timeout_seconds <= 0 or max_stdout_bytes < 0 or max_stderr_bytes < 0
             or (max_output_file_bytes is not None and max_output_file_bytes < 0)):
         raise ValueError("Invalid bounded subprocess command or limits")
+    if final_output is not None and (final_output[1] <= 0 or max_output_file_bytes is None):
+        raise ValueError("Separate delivery and temporary file limits must both be declared")
     if probe_input_fd is not None and (argv[0] != "ffprobe" or argv[-1] != "/dev/fd/0"
             or not stat.S_ISREG(os.fstat(probe_input_fd).st_mode)):
         raise ValueError("Only an open regular file may be passed to the picture probe")
@@ -710,6 +713,19 @@ def run_granted_command(
                     raise GrantedCommandOutputLimit("Generated files exceeded the stage output budget",
                         file_sample={"actual_bytes": output_size, "maximum_bytes": max_output_file_bytes,
                                      "output_count": output_count})
+
+                # A small temporary footprint cannot increase the approved
+                # delivery size, or vice versa. Both belong to this grant.
+                if final_output is not None:
+                    delivery, limit = final_output
+                    try:
+                        actual = delivery.stat().st_size
+                    except FileNotFoundError:
+                        return  # Encoder has not created its output yet.
+                    if actual > limit:
+                        raise GrantedCommandOutputLimit("Rendered file exceeded its delivery budget",
+                            file_sample={"budget_kind": "delivery_bytes", "actual_bytes": actual,
+                                         "maximum_bytes": limit, "output_count": 1})
 
         # Watch the permit holder immediately, and sample the short preview
         # executable at a tighter cadence once the launcher has exec'd it.

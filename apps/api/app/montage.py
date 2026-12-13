@@ -1013,8 +1013,9 @@ class MontageRenderer:
                         if temporary_disk_bytes is not None else ())
                     _run_granted_media_command(scheduler, grant, command, timeout_seconds=None,
                         cancel_event=cancel_event, deadline_monotonic=deadline_monotonic,
-                        output_paths=(*temporary_paths, output_path),
-                        max_output_file_bytes=temporary_disk_bytes + max_output_bytes if temporary_disk_bytes is not None else max_output_bytes)
+                        output_paths=temporary_paths if temporary_disk_bytes is not None else (output_path,),
+                        max_output_file_bytes=temporary_disk_bytes if temporary_disk_bytes is not None else max_output_bytes,
+                        final_output=(output_path, max_output_bytes) if temporary_disk_bytes is not None else None)
                     if temporary_disk_bytes is not None:
                         self._temporary_render_paths(output_path, temporary_disk_bytes)
             if max_output_bytes is not None and output_path.stat().st_size > max_output_bytes:
@@ -1998,7 +1999,8 @@ def serial_picture_command(clip, source: Path | None, target: Path, *, size, fra
 def _run_granted_media_command(scheduler: DeviceScheduler, grant: Grant, command: list[str], *,
                                timeout_seconds: float | None, cancel_event: threading.Event | None,
                                deadline_monotonic: float | None,
-                               output_paths=(), max_output_file_bytes: int | None = None, probe_input_fd=None):
+                               output_paths=(), max_output_file_bytes: int | None = None, probe_input_fd=None,
+                               final_output: tuple[Path, int] | None = None):
     from app.granted_subprocess import GrantedCommandTimeout, run_granted_command
 
     if deadline_monotonic is None:
@@ -2017,7 +2019,8 @@ def _run_granted_media_command(scheduler: DeviceScheduler, grant: Grant, command
                                  max_stdout_bytes=stdout_bytes, max_stderr_bytes=stderr_bytes,
                                  cancel_event=cancel_event, output_paths=output_paths,
                                  max_output_file_bytes=max_output_file_bytes,
-                                 **({'probe_input_fd': probe_input_fd} if probe_input_fd is not None else {}))
+                                 deadline_monotonic=deadline_monotonic,
+                                 probe_input_fd=probe_input_fd, final_output=final_output)
     if result.returncode:
         raise MontageRenderError(tool=Path(command[0]).name, exit_code=result.returncode,
                                  stderr=result.stderr.decode("utf-8", errors="replace"))
