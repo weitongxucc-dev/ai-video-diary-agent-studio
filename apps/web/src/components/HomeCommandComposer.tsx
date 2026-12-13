@@ -1,5 +1,5 @@
 "use client";
-import { useAssistantSendAccess } from "@/hooks/useAssistantSendAccess";
+import { useAssistantSendAccess, type AssistantSendOutcome } from "@/hooks/useAssistantSendAccess";
 import type { OpenAssistantResult } from "@/lib/types/assistant";
 
 import { AlertCircle, LoaderCircle, RotateCcw, Undo2 } from "lucide-react";
@@ -250,7 +250,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
     setTaskPreviewOpen(false);
     let requestConversationId: string | null = null;
     let requestLocalTurnId: string | null = null;
-    let dispatched = false;
+    let sendOutcome: AssistantSendOutcome = "not-dispatched";
     try {
       if (!assistant.conversation) await assistant.createNew();
       const turn = assistant.beginTurn(command);
@@ -265,7 +265,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
         if (assistant.isCurrentConversation(turn.conversationId)) setError(message);
         return;
       }
-      dispatched = true;
+      sendOutcome = "dispatched";
       if (task) {
         const result = await sendCreationTaskAssistantTurn(task.id, {
           conversation_id: turn.conversationId,
@@ -329,12 +329,15 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
       }
       if (assistant.isCurrentConversation(turn.conversationId)) await assistant.refresh();
     } catch (cause) {
+      const versionConflict = task && cause instanceof CreationPlanApiError
+        && cause.status === 409 && cause.code === "creation_task_timeline_version_conflict";
+      if (versionConflict && sendOutcome === "dispatched") sendOutcome = "rejected-before-credential";
       if (requestConversationId && requestLocalTurnId) {
         await assistant.failUnpersistedTurn(requestConversationId, requestLocalTurnId,
           cause instanceof Error ? cause.message : "本轮没有建立持久轮次，请检查后可重试。");
       }
       if (revision === scopeRevision.current && (!requestConversationId || assistant.isCurrentConversation(requestConversationId))) {
-        if (task && cause instanceof CreationPlanApiError && cause.status === 409 && cause.code === "creation_task_timeline_version_conflict") {
+        if (versionConflict) {
           setTaskVersionConflict(latestTaskFacts.current);
           setError(null);
           onTaskUpdated?.();
@@ -343,7 +346,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
         }
       }
     } finally {
-      attempt?.finish(dispatched);
+      attempt?.finish(sendOutcome);
       if (!requestConversationId || assistant.isCurrentConversation(requestConversationId)) setPending(null);
     }
   }

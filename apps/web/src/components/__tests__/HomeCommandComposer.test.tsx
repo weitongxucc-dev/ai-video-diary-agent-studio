@@ -913,8 +913,11 @@ describe("HomeCommandComposer", () => {
     expect(mocks.editAsk).toHaveBeenCalledOnce();
   });
 
-  it("reads current task facts after a typed version conflict, preserving the unsent draft and fixed references", async () => {
-    configuredModel();
+  it.each(["configured", "credential_unknown", "credential_unavailable"])(
+    "reads current task facts after a typed version conflict, preserving the draft and references (%s)", async credential => {
+    if (credential === "configured") configuredModel();
+    else mocks.settings.mockResolvedValueOnce(observedCredential("credential_unknown"))
+      .mockResolvedValue(observedCredential(credential));
     const task = {id: "task-1", stage: "montage", name: "当前作品",
       current_timeline_version_id: "v1", timeline_sequence: 1} as CreationTask;
     mocks.selection = {version: 7, items: [{kind: "shot", task_id: task.id, object_id: "clip-1", version: "v1", label: "镜头 1"}],
@@ -940,10 +943,16 @@ describe("HomeCommandComposer", () => {
     view.rerender(<HomeCommandComposer task={{...task, current_timeline_version_id: "v2", timeline_sequence: 2}} onTaskUpdated={onTaskUpdated}/>);
     expect(screen.getByText("当前作品已重新读取，请核对内容与引用后再发送；原要求已保留。")).toBeVisible();
     expect(input).toHaveValue("核对并补齐片尾图层");
-    await waitFor(() => expect(screen.getByRole("button", {name: "发送"})).toBeEnabled());
+    if (credential === "credential_unavailable") {
+      expect(await screen.findByRole("link", { name: "连接文字模型" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+    } else {
+      await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeEnabled());
+    }
     expect(mocks.selection.items).toEqual(fixedReferences);
     expect(mocks.sendTaskTurn).toHaveBeenCalledOnce();
     expect(onTaskUpdated).toHaveBeenCalledOnce();
+    expect(mocks.settings).toHaveBeenCalledTimes(credential === "configured" ? 1 : 2);
     expect(mocks.saved.get(originalConversationId)?.turns).toHaveLength(0);
   });
 

@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { getRuntimeSettings } from "@/lib/api";
 import { assistantSendAccess, type AssistantSendAccess } from "@/lib/llm-providers";
 
+export type AssistantSendOutcome = "not-dispatched" | "dispatched" | "rejected-before-credential";
+
 type Snapshot = { workspace: string; access: AssistantSendAccess };
 
 export function useAssistantSendAccess(workspace: string | null) {
@@ -44,13 +46,13 @@ export function useAssistantSendAccess(workspace: string | null) {
     const isCurrent = () => current.current === scope;
     return {
       isCurrent,
-      finish(dispatched: boolean) {
+      finish(outcome: AssistantSendOutcome) {
         if (!provisional || !isCurrent()) return;
         scope.reserved = false;
-        if (!dispatched) return;
+        if (outcome === "not-dispatched") return;
         scope.access = "blocked";
         setSnapshot({ workspace: scope.workspace, access: "blocked" });
-        scope.read(false);
+        scope.read(outcome === "rejected-before-credential");
       },
     };
   }

@@ -1,5 +1,5 @@
 "use client";
-import { useAssistantSendAccess } from "@/hooks/useAssistantSendAccess";
+import { useAssistantSendAccess, type AssistantSendOutcome } from "@/hooks/useAssistantSendAccess";
 import { WorkspacePanelContext, useWorkspacePage, useWorkspaceViewState } from "./workbench/context";
 
 import { ASSISTANT_LOCATE_REFERENCE_EVENT, readAssistantLocateReference, referenceAssistantSelection, type SelectedAssistantReference } from "@/lib/assistant-reference";
@@ -1340,7 +1340,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     };
     let requestConversationId: string | null = null;
     let requestLocalTurnId: string | null = null;
-    let dispatched = false;
+    let sendOutcome: AssistantSendOutcome = "not-dispatched";
     setBusy("assistant");
     setError(null);
     try {
@@ -1382,7 +1382,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         releaseBusy();
         return;
       }
-      dispatched = true;
+      sendOutcome = "dispatched";
       if (materialSnapshot) {
         await sendMaterialAssistantTurn(message, turn.conversationId, materialSnapshot, turn.clientRequestId, expectedDraftVersion, onConversationEvent, selectionState?.version);
         if (assistantConversation.isCurrentConversation(turn.conversationId)) await assistantConversation.refresh();
@@ -1446,6 +1446,10 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         if (preview) setAssistantPreview(true);
       }
     } catch (cause) {
+      if (sendOutcome === "dispatched" && !materialSnapshot && cause instanceof CreationPlanApiError
+        && cause.status === 409 && cause.code === "creation_task_timeline_version_conflict") {
+        sendOutcome = "rejected-before-credential";
+      }
       if (requestConversationId && requestLocalTurnId && !(cause instanceof DOMException && cause.name === "AbortError") && !(cause instanceof TaskMediaJobError && ["cancelled", "stale"].includes(cause.job.status))) {
         const failure = errorDetails(cause);
         await assistantConversation.failUnpersistedTurn(requestConversationId, requestLocalTurnId,
@@ -1458,7 +1462,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         }
       }
     } finally {
-      attempt.finish(dispatched);
+      attempt.finish(sendOutcome);
       releaseBusy();
     }
   }
