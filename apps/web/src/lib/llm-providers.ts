@@ -1,13 +1,17 @@
 import type { RuntimeSettings } from "./types/runtime";
 
-// A cold settings read deliberately avoids Keychain access. Only an explicit
-// send resolves the workspace credential. This is not a health indicator.
-export function canAttemptAssistantTurn(runtime: RuntimeSettings): boolean {
-  if (runtime.status.llm.configured) return true;
+export type AssistantSendAccess = "configured" | "first-send" | "blocked";
+
+// A cold settings read projects prior credential observations without resolving a key.
+export function assistantSendAccess(runtime: RuntimeSettings): AssistantSendAccess {
   const fields = runtime.settings;
-  return fields?.some(row => row.name === "LLM_SERVICE_CAUSE" && row.value === "credential_unknown")
-    && ["LLM_PROVIDER", "LLM_BASE_URL", "LLM_MODEL"].every(name =>
-      fields.some(row => row.name === name && row.configured && row.value?.trim()));
+  const cause = fields?.find(row => row.name === "LLM_SERVICE_CAUSE")?.value;
+  if (cause === "credential_unavailable") return "blocked";
+  if (runtime.status.llm.configured) return "configured";
+  if (cause === "credential_unknown" && ["LLM_PROVIDER", "LLM_BASE_URL", "LLM_MODEL"].every(name =>
+    fields?.some(row => row.name === name && row.configured && row.value?.trim())
+  )) return "first-send";
+  return "blocked";
 }
 
 export type LlmProviderPreset = {

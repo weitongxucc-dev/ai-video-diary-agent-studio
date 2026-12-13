@@ -1064,6 +1064,35 @@ describe("CreationTaskWorkspace", () => {
     expect(mocks.getTopics).toHaveBeenCalledWith(topicTask.id);
   });
 
+  it("refreshes model access after a failed first send from the task dialogue", async () => {
+    const task = { ...baseTask, stage: "script" as const, confirmed_script_id: null };
+    const initial = workspace(task);
+    const llm = { configured: false, provider: "local-extractive", model: "source-grounded-v1" };
+    mocks.getRuntimeSettings.mockResolvedValueOnce({
+      status: { llm },
+      settings: [
+        { name: "LLM_SERVICE_CAUSE", value: "credential_unknown", configured: true },
+        { name: "LLM_PROVIDER", value: "deepseek", configured: true },
+        { name: "LLM_BASE_URL", value: "https://api.deepseek.com", configured: true },
+        { name: "LLM_MODEL", value: "deepseek-flash", configured: true },
+      ],
+    }).mockResolvedValue({ status: { llm }, settings: [
+      { name: "LLM_SERVICE_CAUSE", value: "credential_unavailable", configured: true },
+    ] });
+    mocks.getWorkspace.mockResolvedValue(initial);
+    mocks.askAssistant.mockRejectedValueOnce(new Error("工作区凭据暂不可读取"));
+    renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+    const input = await readyInput("文案要求");
+    fireEvent.change(input, { target: { value: "写一个简短开头" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(mocks.getRuntimeSettings).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole("link", { name: "连接文字模型" })).toBeInTheDocument();
+    fireEvent.change(input, { target: { value: "写下一段" } });
+    expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+    expect(mocks.askAssistant).toHaveBeenCalledOnce();
+  });
+
   it("shows task script dialogue and refreshes the saved draft after the assistant reply", async () => {
     const task = { ...baseTask, stage: "script" as const, stage_status: "not_started" as const,
       status: "running" as const, confirmed_script_id: null };

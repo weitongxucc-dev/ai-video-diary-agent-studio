@@ -1,5 +1,5 @@
 "use client";
-import { canAttemptAssistantTurn } from "@/lib/llm-providers";
+import { useAssistantSendAccess } from "@/hooks/useAssistantSendAccess";
 import { WorkspacePanelContext, useWorkspacePage, useWorkspaceViewState } from "./workbench/context";
 
 import { ASSISTANT_LOCATE_REFERENCE_EVENT, readAssistantLocateReference, referenceAssistantSelection, type SelectedAssistantReference } from "@/lib/assistant-reference";
@@ -51,7 +51,7 @@ import { useAssistantSelection, useAssistantReferenceStatus, useAssistantKnowled
 import { useAssistantConversation } from "@/components/useAssistantConversation";
 import { AppShell } from "@/components/AppShell";
 import { HomeCommandComposer, type HomeCommandComposerProps } from "@/components/HomeCommandComposer";
-import { getCreationTaskMediaJob, taskMediaJobMatchesContext, getCreationTaskGraphicSources, cancelCreationTaskMediaJob, resolveCreationTaskMediaResponse, TaskMediaJobError, confirmCreationTaskEdit, confirmCreationTaskScript, transferAssistantReplyToScript, confirmCreationTaskTopic, generateCreationTaskPersonRender, generateCreationTaskTopics, getCreationTaskMontageClipCandidates, getCreationTaskTopics, getCreationPlan, getCreationTaskWorkspace, getCreationTaskTimelineVersion, getCreationTaskScriptSections, getCreationTaskEditPreview, setCreationPlanVisibility, setCreationTaskVisibility, initializeCreationTaskTimeline, startCreationExecution, resumeCreationExecution, cancelCreationExecution, getRuntimeSettings, previewCreationTaskEdit, sendCreationTaskAssistantTurn, sendMaterialAssistantTurn, previewCompoundSelection, previewCreationTaskExactEdit, applyCreationTaskExactEdit, getCreationTaskEditRequest, selectCreationTaskNarrationVoice, listCreationTaskRecordings, adoptCreationTaskRecording, undoCreationTaskTimeline, redoCreationTaskTimeline } from "@/lib/api";
+import { getCreationTaskMediaJob, taskMediaJobMatchesContext, getCreationTaskGraphicSources, cancelCreationTaskMediaJob, resolveCreationTaskMediaResponse, TaskMediaJobError, confirmCreationTaskEdit, confirmCreationTaskScript, transferAssistantReplyToScript, confirmCreationTaskTopic, generateCreationTaskPersonRender, generateCreationTaskTopics, getCreationTaskMontageClipCandidates, getCreationTaskTopics, getCreationPlan, getCreationTaskWorkspace, getCreationTaskTimelineVersion, getCreationTaskScriptSections, getCreationTaskEditPreview, setCreationPlanVisibility, setCreationTaskVisibility, initializeCreationTaskTimeline, startCreationExecution, resumeCreationExecution, cancelCreationExecution, previewCreationTaskEdit, sendCreationTaskAssistantTurn, sendMaterialAssistantTurn, previewCompoundSelection, previewCreationTaskExactEdit, applyCreationTaskExactEdit, getCreationTaskEditRequest, selectCreationTaskNarrationVoice, listCreationTaskRecordings, adoptCreationTaskRecording, undoCreationTaskTimeline, redoCreationTaskTimeline } from "@/lib/api";
 import type { CreationTask, AssistantConversationTurn, CreationTaskQualityCheck, CreationTaskExactEditInput, CreationTaskClipMetadataInput, CreationTaskMetadataSaveInput, CreationTaskEditConfirmResponse, CreationTaskEditPreviewResponse, CreationTaskAssistantTurnResponse, CreationTaskRecording, CreationTaskTopicsResponse, CreationTaskWorkspace as WorkspaceState, CreationExecutionStatus, MontageClipCandidate } from "@/lib/types";
 import styles from "./CreationTaskWorkspace.module.css";
 import { AudioTimelineTracks, AudioTimelineInspector } from "./AudioTimelineEditor";
@@ -400,14 +400,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   const [candidateComparison, setCandidateComparison] = useState<CandidateComparisonTarget | null>(null);
   const [sourceCutTarget, setSourceCutTarget] = useState<SourceClipCutTarget | null>(null);
   const [sourceCutJobKey, setSourceCutJobKey] = useState("");
-  const [assistantConfigured, setAssistantConfigured] = useState(false);
-  useEffect(() => {
-    void getRuntimeSettings().then((runtime) => {
-      if (canAttemptAssistantTurn(runtime)) {
-        setAssistantConfigured(true);
-      }
-    }).catch(() => undefined);
-  }, []);
+  const modelAccess = useAssistantSendAccess(workspace.task.workspace_id);
   useEffect(() => {
     let active = true;
     if (!workspace.task.confirmed_script_id && workspace.task.scenario !== "source_video_edit") {
@@ -1325,6 +1318,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   async function askAssistant() {
     const message = editCommand.trim();
     if (!message) return;
+    const attempt = modelAccess.reserve();
+    if (!attempt) return;
     const base = currentWorkspace.current;
     const referenceSnapshot = latestSelectionSnapshot.current;
     const taskReferences = selectionState?.items.filter(item => "task_id" in item) ?? [];
@@ -1345,6 +1340,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     };
     let requestConversationId: string | null = null;
     let requestLocalTurnId: string | null = null;
+    let dispatched = false;
     setBusy("assistant");
     setError(null);
     try {
@@ -1380,12 +1376,13 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       const expectedDraftVersion = await turn.draftCheckpoint;
       // The reference CAS and original workspace version own this request even
       // when browsing has moved the selection or playhead.
-      if (!ownsRequest() || referenceSnapshot !== latestSelectionSnapshot.current || !assistantConversation.isCurrentConversation(turn.conversationId)) {
+      if (!attempt.isCurrent() || !ownsRequest() || referenceSnapshot !== latestSelectionSnapshot.current || !assistantConversation.isCurrentConversation(turn.conversationId)) {
         await assistantConversation.failUnpersistedTurn(turn.conversationId, turn.localTurnId,
           "编辑范围已切换；本轮没有发送，原要求已保留为草稿。");
         releaseBusy();
         return;
       }
+      dispatched = true;
       if (materialSnapshot) {
         await sendMaterialAssistantTurn(message, turn.conversationId, materialSnapshot, turn.clientRequestId, expectedDraftVersion, onConversationEvent, selectionState?.version);
         if (assistantConversation.isCurrentConversation(turn.conversationId)) await assistantConversation.refresh();
@@ -1461,6 +1458,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         }
       }
     } finally {
+      attempt.finish(dispatched);
       releaseBusy();
     }
   }
@@ -2283,7 +2281,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   const materialUsage = workspace.montage && task.current_timeline_version_id
     ? { taskId: task.id, taskName: task.name, versionId: task.current_timeline_version_id, clips: workspace.montage.clips, selectedClipId }
     : undefined;
-  const taskAssistantProps: HomeCommandComposerProps = { task, legacyHistory, onTaskUpdated: () => refresh(true), taskContext: {
+  const taskAssistantProps: HomeCommandComposerProps = { task, legacyHistory, sendAccess: modelAccess, onTaskUpdated: () => refresh(true), taskContext: {
       timelinePresent: hasTimeline,
       editConfirmationBlocked: manualDraftEditBlock,
       materialUsage,
@@ -2320,7 +2318,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         if (!assistantPreview && (editPreview?.proposal.operation.operation_type !== "EditCompoundTimeline"
           || !editPreview.proposal.operation.payload.selection_enabled)) invalidateEditPreview();
       }}
-      assistantState={assistantConversation} assistantConfigured={assistantConfigured} legacyHistory={legacyHistory}
+      assistantState={assistantConversation} assistantConfigured={modelAccess.configured} legacyHistory={legacyHistory}
       onAssistantSend={askAssistant} onOpenEditProposal={turn => void openSavedEditProposal(turn)} onOpenResultStage={openAssistantResult}
       onTransferReply={activeView === "script" ? transferReplyToDraft : undefined}
       transferDraftState={latestScript?.selection_status === "confirmed" ? "confirmed" : latestScript?.selection_status === "draft" ? "draft" : "none"}

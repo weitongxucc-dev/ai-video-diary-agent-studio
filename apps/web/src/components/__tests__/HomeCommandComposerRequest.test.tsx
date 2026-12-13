@@ -14,7 +14,7 @@ vi.mock("@/components/useAssistantConversation", () => ({ useAssistantConversati
 vi.mock("@/components/AssistantConversationProvider", () => ({ useAssistantSelection: () => null, useAssistantMaterialReference: () => null, useAssistantKnowledgeReference: () => null, useAssistantProfileReference: () => null }));
 vi.mock("@/components/HomeCardDialog", () => ({ HomeCardDialog: ({ children, title, onClose }: { children: ReactNode; title: string; onClose: () => void }) => <div role="dialog" aria-label={title}><button onClick={onClose}>关闭目标</button>{children}</div> }));
 vi.mock("@/components/AssistantConversationPanel", () => ({
-  AssistantConversationPanel: ({ onSend, state, onOpenCreationRequest }: { onSend: (message: string) => void; state: { conversation: AssistantConversation | null }; onOpenCreationRequest: (turn: AssistantConversationTurn) => void }) => <><button onClick={() => onSend("制作一万条视频")}>发送</button>{state.conversation?.turns.filter(turn => turn.result?.kind === "creation_request").map(turn => <button key={turn.id} onClick={() => onOpenCreationRequest(turn)}>查看这次创作目标</button>)}</>,
+  AssistantConversationPanel: ({ configured, onSend, state, onOpenCreationRequest }: { configured: boolean; onSend: (message: string) => void; state: { conversation: AssistantConversation | null }; onOpenCreationRequest: (turn: AssistantConversationTurn) => void }) => <><button disabled={!configured} onClick={() => onSend("制作一万条视频")}>发送</button>{state.conversation?.turns.filter(turn => turn.result?.kind === "creation_request").map(turn => <button key={turn.id} onClick={() => onOpenCreationRequest(turn)}>查看这次创作目标</button>)}</>,
   AssistantFailureMessage: ({ message }: { message: string }) => <>{message}</>,
 }));
 vi.mock("@/lib/api", () => ({ apiUrl: (url: string) => url, getRuntimeSettings: async () => ({ status: { llm: { configured: true } } }), sendWorkspaceAssistantPlanTurn: mocks.send,
@@ -54,7 +54,9 @@ it("prioritizes a new request over a simultaneous legacy plan preview", async ()
   mocks.conversation = { ...conversation(), turns: [] };
   mocks.send.mockResolvedValue({ reply: "已保存", creation_request: request(0), plan_preview: { name: "不能当单片方案" } });
   render(<HomeCommandComposer />);
-  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  const send = screen.getByRole("button", { name: "发送" });
+  await waitFor(() => expect(send).toBeEnabled());
+  fireEvent.click(send);
   expect(await screen.findByRole("dialog", { name: "创作目标" })).toBeInTheDocument();
   expect(await screen.findByText("当前持久目标")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "查看方案" })).not.toBeInTheDocument();
@@ -67,7 +69,9 @@ it("does not open a late request response on a different page or conversation", 
   let resolve!: (value: unknown) => void;
   mocks.send.mockReturnValue(new Promise(done => { resolve = done; }));
   const view = render(<HomeCommandComposer pageContext={{ pathname: "/" }} />);
-  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  const send = screen.getByRole("button", { name: "发送" });
+  await waitFor(() => expect(send).toBeEnabled());
+  fireEvent.click(send);
   await waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(1));
   mocks.conversation = { ...conversation(), id: "conversation-b", turns: [] };
   view.rerender(<HomeCommandComposer pageContext={{ pathname: "/profile" }} />);
@@ -82,7 +86,9 @@ it("keeps creation confirmation available with a material capsule", async () => 
   mocks.conversation = { ...conversation(), turns: [] };
   mocks.send.mockResolvedValue({ reply: "已保存", creation_request: request(0), plan_preview: null });
   render(<HomeCommandComposer materialContext={{ selection: {scope: "asset", asset_id: "material-a"}, label: "当前素材", onResult: vi.fn() }} />);
-  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  const send = screen.getByRole("button", { name: "发送" });
+  await waitFor(() => expect(send).toBeEnabled());
+  fireEvent.click(send);
   expect(await screen.findByRole("dialog", { name: "创作目标" })).toBeInTheDocument();
   expect(await screen.findByText("当前持久目标")).toBeInTheDocument();
 });

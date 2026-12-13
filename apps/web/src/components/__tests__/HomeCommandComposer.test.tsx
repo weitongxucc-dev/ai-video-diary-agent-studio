@@ -657,26 +657,77 @@ describe("HomeCommandComposer", () => {
     expect(mocks.confirm).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["credential_unknown", true, true],
-    ["credential_unavailable", true, false],
-    ["credential_unknown", false, false],
-  ] as const)("handles %s with explicit provider %s on cold start", async (cause, explicit, allowSend) => {
-    mocks.settings.mockResolvedValue({
-      status: { llm: { configured: false, provider: "local-extractive", model: "source-grounded-v1" } },
+  function observedCredential(cause: string, explicit = true, configured = false) {
+    return {
+      status: { llm: { configured, provider: "local-extractive", model: "source-grounded-v1" } },
       settings: [
         { name: "LLM_SERVICE_CAUSE", value: cause, configured: true },
         { name: "LLM_PROVIDER", value: explicit ? "deepseek" : null, configured: explicit },
         { name: "LLM_BASE_URL", value: "https://api.deepseek.com", configured: true },
         { name: "LLM_MODEL", value: "deepseek-flash", configured: true },
       ],
-    });
+    };
+  }
+
+  it.each([
+    ["credential_unknown", true, true],
+    ["credential_unavailable", true, false],
+    ["credential_unknown", false, false],
+  ] as const)("handles %s with explicit provider %s on cold start", async (cause, explicit, allowSend) => {
+    mocks.settings.mockResolvedValue(observedCredential(cause, explicit));
     render(<HomeCommandComposer />);
     fireEvent.change(await readyInput("制作要求"), { target: { value: "制作演示" } });
     const send = screen.getByRole("button", { name: "发送" });
     if (allowSend) await waitFor(() => expect(send).toBeEnabled());
     else expect(send).toBeDisabled();
     expect(mocks.ask).not.toHaveBeenCalled();
+  });
+
+  it.each(["credential_unavailable", "credential_unknown", "read_failed", "verified"])(
+    "rechecks model access after an explicit first send and handles %s",
+    async outcome => {
+      let completeObservation!: (runtime: ReturnType<typeof observedCredential>) => void;
+      let failObservation!: (cause: Error) => void;
+      const observation = new Promise<ReturnType<typeof observedCredential>>((resolve, reject) => {
+        completeObservation = resolve;
+        failObservation = reject;
+      });
+      mocks.settings.mockResolvedValueOnce(observedCredential("credential_unknown")).mockReturnValueOnce(observation);
+      mocks.ask.mockResolvedValueOnce({ reply: "本轮已结束。", plan_preview: null });
+      render(<HomeCommandComposer />);
+      const input = await readyInput("制作要求");
+      fireEvent.change(input, { target: { value: "制作演示" } });
+      await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeEnabled());
+      expect(mocks.ask).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "发送" }));
+      await waitFor(() => expect(mocks.settings).toHaveBeenCalledTimes(2));
+      fireEvent.change(input, { target: { value: "写下一段" } });
+      expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+      await act(async () => {
+        if (outcome === "read_failed") failObservation(new Error("状态读回失败"));
+        else completeObservation(observedCredential(outcome, true, outcome === "verified"));
+      });
+      const send = screen.getByRole("button", { name: "发送" });
+      if (outcome === "verified") expect(send).toBeEnabled();
+      else expect(send).toBeDisabled();
+      expect(mocks.ask).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("ignores an old workspace status read after switching the work target", async () => {
+    let finishOldRead!: (runtime: ReturnType<typeof observedCredential>) => void;
+    mocks.settings.mockReturnValueOnce(new Promise(resolve => { finishOldRead = resolve; }))
+      .mockResolvedValueOnce(observedCredential("credential_unavailable"));
+    const task = { id: "task-a", workspace_id: "workspace-a", stage: "montage", name: "原作品" } as CreationTask;
+    const view = render(<HomeCommandComposer task={task} />);
+    await waitFor(() => expect(mocks.settings).toHaveBeenCalledOnce());
+    view.rerender(<HomeCommandComposer task={{ ...task, id: "task-b", workspace_id: "workspace-b" }} />);
+    await waitFor(() => expect(mocks.settings).toHaveBeenCalledTimes(2));
+    const input = await readyInput("任务对话要求");
+    fireEvent.change(input, { target: { value: "制作演示" } });
+    await act(async () => finishOldRead(observedCredential("credential_unknown")));
+    expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+    expect(mocks.editAsk).not.toHaveBeenCalled();
   });
 
   it("shows setup instead of an active assistant when no text model is connected", async () => {
