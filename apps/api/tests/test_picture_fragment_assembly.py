@@ -314,6 +314,82 @@ def test_picture_fragment_failure_uses_this_grants_write_boundary(tmp_path, monk
         case.scheduler.close()
 
 
+
+@pytest.mark.parametrize('conflict', [None, 'different_size', 'publication'])
+def test_picture_fragment_resume_keeps_settled_quit_attempt(tmp_path, monkeypatch, conflict):
+    from datetime import timedelta
+    from app.creation import picture_fragment_assembly
+
+    case, service, packet, store, _, _, budget, _ = _leaf_case(tmp_path, monkeypatch)
+    job = case.repo.job_records.get_job_run('local', case.job.id)
+    unit = service.prepare(job, actor=case.actor, write_guard=lambda conn: None)['units'][0]
+    case.owner.cpu_render_limits = CpuRenderLimits(budget.max_output_bytes, budget.max_threads, budget.max_timeout_seconds)
+    case.owner.picture_fragments = case.executor.picture_fragments = service
+    case.owner.packet_copy_assembly = case.executor.packet_copy_assembly = packet
+    monkeypatch.setattr(case.owner, 'render_facts', lambda _conn, _task, _plan, **options:
+        service.next_unit(job, actor=case.actor, request=options.get('request'), connection=_conn))
+    key, _ = service.next_unit(job, actor=case.actor)
+    original = case.scheduler.submit(
+        SubmissionIntent('local', 'creation_job', job.id, job.input_digest, key, SchedulePolicy()), case.actor)
+    logical, directory, _ = service._layout(job, unit)
+    partial = directory / 'picture.mp4'
+    final = store._target(logical)
+    first_bytes = b'original partially rendered frame bytes'
+
+    def quit_during_render(_window, _source, output, _context, **_options):
+        output.write_bytes(first_bytes)
+        case.executor.request_stop()
+        raise RuntimeError('renderer stopped while the application quit')
+
+    try:
+        first = case.scheduler.pick_and_grant()
+        assert first.request_id == original.id
+        with monkeypatch.context() as first_render:
+            first_render.setattr(picture_fragment_assembly, 'render_granted_picture_fragment', quit_during_render)
+            case.executor.execute(first, case.scheduler)
+        case.scheduler.assert_released(first)
+        interrupted = case.repo.job_records.get_job_run('local', job.id)
+        assert (interrupted.status, interrupted.failure_reason) == ('interrupted', 'application_quit')
+        settled_id = f'event_{job.id}_picture_fragment_usage_{first.generation}'
+        settled = case.repo.execution_records.get_task_event('local', settled_id)
+        assert settled.payload['output_bytes'] == len(first_bytes)
+        assert partial.read_bytes() == first_bytes
+        assert not final.exists()
+        if conflict == 'different_size':
+            partial.write_bytes(b'unknown bytes')
+        elif conflict == 'publication':
+            final.write_bytes(b'other publication')
+        kept = (partial.stat().st_ino, partial.read_bytes())
+        case.executor._application_quit.clear()  # A reopened runtime has a fresh stop signal.
+        monkeypatch.setattr(case.scheduler, 'clock', lambda: datetime.now(timezone.utc) + timedelta(seconds=2))
+        resume = case.scheduler.pick_and_grant()
+        assert resume.request_id == original.id and resume.generation > first.generation
+        case.executor.execute(resume, case.scheduler)
+        case.scheduler.assert_released(resume)
+        assert (partial.stat().st_ino, partial.read_bytes()) == kept
+        assert case.repo.execution_records.get_task_event('local', settled_id) == settled
+        usage = case.repo.execution_records.get_task_event(
+            'local', f'event_{job.id}_picture_fragment_usage_{resume.generation}')
+        if conflict:
+            assert usage.payload['output_bytes'] == 0
+            assert not service._attempt_directory(directory, resume.generation).exists()
+            with pytest.raises(KeyError):
+                case.repo.execution_records.get_artifact_record('local', unit['artifact_id'])
+            if conflict == 'publication':
+                assert final.read_bytes() == b'other publication'
+        else:
+            record = case.repo.execution_records.get_artifact_record('local', unit['artifact_id'])
+            assert record.producer_job_id == job.id
+            assert (record.logical_ref, final.stat().st_size) == (logical, record.size_bytes)
+            assert usage.payload['usage_source'] == 'picture_fragment_worker_output_measurement'
+            attempt = service._attempt_directory(directory, resume.generation)
+            assert attempt.is_dir() and record.size_bytes > 0
+            measured_files = [final, final.with_suffix('.srt'), *attempt.rglob('*')]
+            assert usage.payload['output_bytes'] == sum(path.stat().st_size for path in measured_files if path.is_file())
+    finally:
+        case.scheduler.close()
+
+
 def test_optional_reuse_proof_does_not_treat_presenter_or_unproven_sources_as_material(tmp_path, monkeypatch):
     case, service, _packet, _store, _metadata, _renderer, _budget, montage = _leaf_case(tmp_path, monkeypatch)
     job = case.repo.job_records.get_job_run('local', case.job.id)

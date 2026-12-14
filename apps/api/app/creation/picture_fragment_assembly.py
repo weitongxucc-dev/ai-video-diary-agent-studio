@@ -356,6 +356,67 @@ class PictureFragmentAssembly:
         logical = f'workspaces/{job.workspace_id}/tasks/{job.task_id}/picture-fragments/{job.id}/{unit["id"]}.mp4'
         return logical, directory, self.store._target(logical).with_suffix('.copying')
 
+    @staticmethod
+    def _attempt_directory(directory, generation):
+        return directory.with_name(f'{directory.name}.grant-{generation}')
+
+    def _quit_retry_directory(self, conn, job, grant, directory, publication_paths):
+        # Only a settled attempt from this request can leave files behind for a retry.
+        previous = conn.execute(
+            "SELECT json_extract(payload_json, '$.permit_generation') AS generation FROM task_events "
+            "WHERE workspace_id=? AND task_id=? AND job_id=? AND event_type='task_execution_unit_started' "
+            "AND json_extract(payload_json, '$.request_id')=? AND json_extract(payload_json, '$.unit_key')=? "
+            "AND json_type(payload_json, '$.permit_generation')='integer' AND generation<? "
+            "ORDER BY generation DESC LIMIT 1",
+            (job.workspace_id, job.task_id, job.id, grant.request_id, grant.unit_key, grant.generation),
+        ).fetchone()
+        if previous is None or any(os.path.lexists(path) for path in publication_paths):
+            return None
+        generation = previous['generation']
+        lookup = self.repository.execution_records.get_task_event
+        try:
+            interrupted, measured, settled = (
+                lookup(job.workspace_id, event_id, connection=conn) for event_id in (
+                    f'event_{job.id}_permission_{generation}',
+                    f'event_{grant.request_id}_{generation}_picture_fragment_output',
+                    f'event_{job.id}_picture_fragment_usage_{generation}',
+                )
+            )
+        except KeyError:
+            return None
+        identity = (grant.request_id, generation)
+        if (any((event.task_id, event.job_id) != (job.task_id, job.id)
+                or (event.payload.get('request_id'), event.payload.get('permit_generation')) != identity
+                for event in (interrupted, measured, settled))
+                or interrupted.event_type != 'creation_execution_stage'
+                or (interrupted.payload.get('stage'), interrupted.payload.get('status'),
+                    interrupted.payload.get('reason')) != ('render', 'interrupted', 'application_quit')
+                or interrupted.payload.get('permit_retained') is not False
+                or measured.event_type != 'picture_fragment_output_measured'
+                or measured.payload.get('consumption_known') is not True
+                or settled.event_type != 'task_execution_unit_settled'
+                or settled.payload.get('unit_key') != grant.unit_key
+                or settled.payload.get('usage_source') != 'picture_fragment_worker_output_measurement'):
+            return None
+        expected = measured.payload.get('output_bytes')
+        if type(expected) is not int or expected < 0 or settled.payload.get('output_bytes') != expected:
+            return None
+        previous_directory = self._attempt_directory(directory, generation)
+        if not os.path.lexists(previous_directory):
+            previous_directory = directory
+        try:
+            if not stat.S_ISDIR(previous_directory.lstat().st_mode):
+                return None
+            files = list(previous_directory.iterdir())
+            if not files and expected == 0:
+                return self._attempt_directory(directory, grant.generation)
+            if (len(files) == 1 and files[0].name == 'picture.mp4'
+                    and _identity(files[0])['size_bytes'] == expected):
+                return self._attempt_directory(directory, grant.generation)
+        except (OSError, ValueError):
+            return None
+        return None
+
     def has_no_interrupted_output(self, job, actor, started_event, *, connection=None):
         """Check the full publication footprint without recording a settlement."""
         payload = started_event.payload
@@ -373,7 +434,8 @@ class PictureFragmentAssembly:
         if unit is None:
             return False
         logical, directory, publication_file = self._layout(job, unit)
-        paths = [directory, publication_file, self.store._target(logical)]
+        paths = [directory, self._attempt_directory(directory, generation),
+                 publication_file, self.store._target(logical)]
         if unit.get('subtitle_bytes', 0) > 0:
             subtitle = self.store._target(logical.removesuffix('.mp4') + '.srt')
             paths.extend((subtitle, subtitle.with_name(subtitle.name + '.copying')))
@@ -418,9 +480,18 @@ class PictureFragmentAssembly:
             if unit.get('reuse_basis') is not None and self._basis(job, window, layers, unit['recipe'],
                     source=unit['source'], connection=conn) != unit['reuse_basis']:
                 raise ValueError('叶片原执行后端、字体或素材版本已变化')
-        logical, directory, publication_file = self._layout(job, unit)
-        if directory.exists() or publication_file.exists():
-            raise ValueError('原画面窗口留有执行文件，须按原回执恢复，不能覆盖')
+            logical, directory, publication_file = self._layout(job, unit)
+            subtitle_logical = logical.removesuffix('.mp4') + '.srt'
+            subtitle_file = self.store._target(subtitle_logical)
+            subtitle_temporary = subtitle_file.with_name(subtitle_file.name + '.copying')
+            if os.path.lexists(directory):
+                retry_directory = self._quit_retry_directory(conn, job, context.grant, directory,
+                    (self.store._target(logical), publication_file, subtitle_file, subtitle_temporary))
+                if retry_directory is None or os.path.lexists(retry_directory):
+                    raise ValueError('原画面窗口留有执行文件，须按原回执恢复，不能覆盖')
+                directory = retry_directory
+            elif os.path.lexists(publication_file):
+                raise ValueError('原画面窗口留有执行文件，须按原回执恢复，不能覆盖')
         if on_write_started is not None:
             on_write_started()
         directory.mkdir(parents=True)
@@ -429,8 +500,6 @@ class PictureFragmentAssembly:
         started, published, published_subtitles = False, None, None
         staged = None
         subtitle_publication_started = False
-        subtitle_logical = logical.removesuffix('.mp4')+'.srt'
-        subtitle_temporary = self.store._target(subtitle_logical).with_name(Path(subtitle_logical).name+'.copying')
         try:
             source = Path(unit['source']['path']) if unit['source'] is not None else None
             source_sha256 = None
