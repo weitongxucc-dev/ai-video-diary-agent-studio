@@ -361,61 +361,80 @@ class PictureFragmentAssembly:
         return directory.with_name(f'{directory.name}.grant-{generation}')
 
     def _quit_retry_directory(self, conn, job, grant, directory, publication_paths):
-        # Only a settled attempt from this request can leave files behind for a retry.
+        if any(os.path.lexists(path) for path in publication_paths):
+            return None
+        # Only the first attempt that entered the writer owns the unqualified path.
+        # Never infer ownership from the existence or length of another generation's file.
         previous = conn.execute(
             "SELECT json_extract(payload_json, '$.permit_generation') AS generation FROM task_events "
             "WHERE workspace_id=? AND task_id=? AND job_id=? AND event_type='task_execution_unit_started' "
             "AND json_extract(payload_json, '$.request_id')=? AND json_extract(payload_json, '$.unit_key')=? "
             "AND json_type(payload_json, '$.permit_generation')='integer' AND generation<? "
-            "ORDER BY generation DESC LIMIT 1",
+            "ORDER BY generation",
             (job.workspace_id, job.task_id, job.id, grant.request_id, grant.unit_key, grant.generation),
-        ).fetchone()
-        if previous is None or any(os.path.lexists(path) for path in publication_paths):
-            return None
-        generation = previous['generation']
+        )
+        has_base = False
+        for row in previous:
+            generation = row['generation']
+            settled = self._quit_settlement(conn, job, grant, generation)
+            if settled is None:
+                return None
+            attempt = self._attempt_directory(directory, generation)
+            try:
+                measured = self.repository.execution_records.get_task_event(job.workspace_id,
+                    f'event_{grant.request_id}_{generation}_picture_fragment_output', connection=conn)
+            except KeyError:
+                if (settled['usage_source'] != 'picture_fragment_preflight_no_output'
+                        or settled['output_bytes'] != 0 or os.path.lexists(attempt)):
+                    return None
+                continue
+            if (settled['usage_source'] != 'picture_fragment_worker_output_measurement'
+                    or measured.event_type != 'picture_fragment_output_measured'
+                    or (measured.task_id, measured.job_id) != (job.task_id, job.id)
+                    or measured.payload.get('request_id') != grant.request_id
+                    or measured.payload.get('permit_generation') != generation
+                    or measured.payload.get('consumption_known') is not True
+                    or type(measured.payload.get('output_bytes')) is not int
+                    or measured.payload['output_bytes'] != settled['output_bytes']
+                    or not self._matches_partial(attempt if has_base else directory, settled['output_bytes'])):
+                return None
+            has_base = True
+        return self._attempt_directory(directory, grant.generation) if has_base else None
+
+    def _quit_settlement(self, conn, job, grant, generation):
         lookup = self.repository.execution_records.get_task_event
         try:
-            interrupted, measured, settled = (
-                lookup(job.workspace_id, event_id, connection=conn) for event_id in (
-                    f'event_{job.id}_permission_{generation}',
-                    f'event_{grant.request_id}_{generation}_picture_fragment_output',
-                    f'event_{job.id}_picture_fragment_usage_{generation}',
-                )
-            )
+            interrupted = lookup(job.workspace_id, f'event_{job.id}_permission_{generation}', connection=conn)
+            settled = lookup(job.workspace_id, f'event_{job.id}_picture_fragment_usage_{generation}', connection=conn)
         except KeyError:
             return None
-        identity = (grant.request_id, generation)
         if (any((event.task_id, event.job_id) != (job.task_id, job.id)
-                or (event.payload.get('request_id'), event.payload.get('permit_generation')) != identity
-                for event in (interrupted, measured, settled))
+                or event.payload.get('request_id') != grant.request_id
+                or event.payload.get('permit_generation') != generation for event in (interrupted, settled))
                 or interrupted.event_type != 'creation_execution_stage'
                 or (interrupted.payload.get('stage'), interrupted.payload.get('status'),
                     interrupted.payload.get('reason')) != ('render', 'interrupted', 'application_quit')
                 or interrupted.payload.get('permit_retained') is not False
-                or measured.event_type != 'picture_fragment_output_measured'
-                or measured.payload.get('consumption_known') is not True
                 or settled.event_type != 'task_execution_unit_settled'
+                or settled.payload.get('usage_id') != f'{grant.request_id}:{generation}'
                 or settled.payload.get('unit_key') != grant.unit_key
-                or settled.payload.get('usage_source') != 'picture_fragment_worker_output_measurement'):
+                or type(settled.payload.get('output_bytes')) is not int
+                or not settled.payload.get('usage_source')):
             return None
-        expected = measured.payload.get('output_bytes')
-        if type(expected) is not int or expected < 0 or settled.payload.get('output_bytes') != expected:
-            return None
-        previous_directory = self._attempt_directory(directory, generation)
-        if not os.path.lexists(previous_directory):
-            previous_directory = directory
+        return settled.payload
+
+    @staticmethod
+    def _matches_partial(directory, expected):
         try:
-            if not stat.S_ISDIR(previous_directory.lstat().st_mode):
-                return None
-            files = list(previous_directory.iterdir())
-            if not files and expected == 0:
-                return self._attempt_directory(directory, grant.generation)
-            if (len(files) == 1 and files[0].name == 'picture.mp4'
-                    and _identity(files[0])['size_bytes'] == expected):
-                return self._attempt_directory(directory, grant.generation)
+            if not stat.S_ISDIR(directory.lstat().st_mode):
+                return False
+            files = list(directory.iterdir())
+            if not files:
+                return expected == 0
+            return (len(files) == 1 and files[0].name == 'picture.mp4'
+                    and _identity(files[0])['size_bytes'] == expected)
         except (OSError, ValueError):
-            return None
-        return None
+            return False
 
     def has_no_interrupted_output(self, job, actor, started_event, *, connection=None):
         """Check the full publication footprint without recording a settlement."""

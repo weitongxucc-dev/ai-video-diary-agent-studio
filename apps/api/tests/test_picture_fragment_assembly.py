@@ -315,7 +315,7 @@ def test_picture_fragment_failure_uses_this_grants_write_boundary(tmp_path, monk
 
 
 
-@pytest.mark.parametrize('conflict', [None, 'different_size', 'publication'])
+@pytest.mark.parametrize('conflict', [None, 'different_size', 'publication', 'preflight_quit', 'missing_retry', 'second_partial'])
 def test_picture_fragment_resume_keeps_settled_quit_attempt(tmp_path, monkeypatch, conflict):
     from datetime import timedelta
     from app.creation import picture_fragment_assembly
@@ -361,16 +361,45 @@ def test_picture_fragment_resume_keeps_settled_quit_attempt(tmp_path, monkeypatc
             final.write_bytes(b'other publication')
         kept = (partial.stat().st_ino, partial.read_bytes())
         case.executor._application_quit.clear()  # A reopened runtime has a fresh stop signal.
-        monkeypatch.setattr(case.scheduler, 'clock', lambda: datetime.now(timezone.utc) + timedelta(seconds=2))
-        resume = case.scheduler.pick_and_grant()
+        def next_grant():
+            with monkeypatch.context() as elapsed:
+                elapsed.setattr(case.scheduler, 'clock', lambda: datetime.now(timezone.utc) + timedelta(seconds=2))
+                return case.scheduler.pick_and_grant()
+
+        resume = next_grant()
         assert resume.request_id == original.id and resume.generation > first.generation
+        if conflict in ('preflight_quit', 'missing_retry', 'second_partial'):
+            def quit_before_write(*args, **kwargs):
+                case.executor.request_stop()
+                raise RuntimeError('quit before first write')
+
+            with monkeypatch.context() as again:
+                if conflict == 'preflight_quit':
+                    again.setattr(service, 'execute', quit_before_write)
+                else:
+                    again.setattr(picture_fragment_assembly, 'render_granted_picture_fragment', quit_during_render)
+                case.executor.execute(resume, case.scheduler)
+            case.scheduler.assert_released(resume)
+            second = service._attempt_directory(directory, resume.generation)
+            receipt = case.repo.execution_records.get_task_event(
+                'local', f'event_{job.id}_picture_fragment_usage_{resume.generation}')
+            if conflict == 'preflight_quit':
+                assert receipt.payload['usage_source'] == 'picture_fragment_preflight_no_output'
+                assert not second.exists()
+            else:
+                assert (second / 'picture.mp4').read_bytes() == first_bytes
+                if conflict == 'missing_retry':
+                    second.rename(tmp_path / 'missing-retry')
+            case.executor._application_quit.clear()
+            resume = next_grant()
+            assert resume.request_id == original.id and resume.generation > receipt.payload['permit_generation']
         case.executor.execute(resume, case.scheduler)
         case.scheduler.assert_released(resume)
         assert (partial.stat().st_ino, partial.read_bytes()) == kept
         assert case.repo.execution_records.get_task_event('local', settled_id) == settled
         usage = case.repo.execution_records.get_task_event(
             'local', f'event_{job.id}_picture_fragment_usage_{resume.generation}')
-        if conflict:
+        if conflict in ('different_size', 'publication', 'missing_retry'):
             assert usage.payload['output_bytes'] == 0
             assert not service._attempt_directory(directory, resume.generation).exists()
             with pytest.raises(KeyError):
