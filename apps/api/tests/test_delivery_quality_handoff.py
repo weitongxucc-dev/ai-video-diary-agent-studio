@@ -30,6 +30,7 @@ from app.quality_inspection import QualityCheckRepository
 from app.quality_worker import worker_identity
 from app.quality_worker_runtime import QUALITY_PHASES, source_receipt
 from app.task_audio import TaskAudio
+from test_final_delivery_adoption import _sidecar_process_limits
 from test_picture_fragment_assembly import _leaf_case
 from test_quality_resource_owner import MetadataAccess, fixture_budget
 
@@ -59,6 +60,7 @@ def test_original_delivery_runs_complete_quality_worker(tmp_path, monkeypatch):
     delivery = AudioDeliveryAssembly(case.repo, store, tmp_path/'work', audio=audio, packet_copy_assembly=packet,
         audio_budget=AudioEncodeBudget('b'*64, 1024**3, 1024**3, 32, 1, .1, 24576, 49152, 65536, 30),
         mux_budget=FinalMuxBudget('c'*64, 1024**3, 1024**3, 32, 1, .1, 24576, 49152, 65536, 30), reserve_bytes=1024)
+    _sidecar_process_limits(case, delivery, render_budget, tmp_path)
     for name, port in [('picture_fragments', leaf), ('packet_copy_assembly', packet),
                        ('audio_assembly', audio), ('audio_delivery', delivery)]:
         setattr(case.owner, name, port)
@@ -94,12 +96,14 @@ def test_original_delivery_runs_complete_quality_worker(tmp_path, monkeypatch):
     case.scheduler.submit(next_creation_intent(case.repo, case.scheduler, job), case.actor)
     qc_probe = None
     try:
-        for _ in range(7):
+        for stage in ('picture-fragment', 'picture-fragment', 'subtitle-sidecar', 'packet-copy',
+                      'audio-assembly', 'audio-assembly', 'audio-encode', 'final-mux'):
             grant = case.scheduler.pick_and_grant()
             assert grant is not None
             assert grant.owner_id == job.id and grant.owner_type == 'creation_job'
+            assert grant.unit_key.startswith(f'render:{stage}:')
             case.executor.execute(grant, case.scheduler)
-            assert case.scheduler._get(grant.request_id).state == 'done', case.repo.job_records.get_job_run('local', job.id)
+            assert case.scheduler._get(grant.request_id).state == 'done', case.repo.job_records.get_job_run('local', job.id).failure_reason
             if case.repo.job_records.get_job_run('local', job.id).status == 'succeeded':
                 break
         assert len(handoff) == 1

@@ -22,6 +22,7 @@ from __future__ import annotations
 from app.creation.duration_requirement import stream_duration_seconds as _stream_duration_seconds
 
 import array
+from collections import Counter
 import json
 import math
 import re
@@ -323,6 +324,7 @@ def detect_clipping(
     path: str | Path,
     *,
     sample_rate: int | None = None,
+    payload: dict | None = None,
     audio_start_seconds: float = 0.0,
     min_plateau_samples: int = DEFAULT_CLIP_MIN_PLATEAU_SAMPLES,
     full_scale_duty_threshold: float = DEFAULT_CLIP_FULL_SCALE_DUTY,
@@ -339,21 +341,29 @@ def detect_clipping(
     `unavailable`，绝不返回空列表冒充"没问题"。
     """
     if sample_rate is None:
-        sample_rate = _probe_sample_rate(path, context=context)
+        sample_rate = _probe_sample_rate(path, payload=payload, context=context)
     if not sample_rate:
         return ClippingInspection([], [QualityUnavailable(
             QUALITY_KIND_CLIPPING, "音频流没有采样率，无法按样本判断削平"
         )])
     peak, sample_count = 0, 0
+    near_peak: Counter[int] = Counter()
 
     def levels(samples):
-        nonlocal peak, sample_count
+        nonlocal peak, sample_count, near_peak
+        if not samples:
+            return
         sample_count += len(samples)
-        peak = max(peak, max((abs(value) for value in samples), default=0))
+        block_peak = max(max(samples), -min(samples))
+        lower = math.ceil(max(peak, block_peak) * CLIP_FULL_SCALE_TOLERANCE)
+        if block_peak > peak:
+            peak = block_peak
+            # The threshold can only rise. With s16 and 0.999 tolerance at
+            # most 33 magnitudes can still contribute to the final duty.
+            near_peak = Counter({k: n for k, n in near_peak.items() if k >= lower})
+        if peak and block_peak >= lower:
+            near_peak.update(level for value in samples if (level := abs(value)) >= lower)
 
-    # The existing threshold is relative to the peak of the complete stream.
-    # Two bounded passes preserve that meaning without keeping all PCM in RAM.
-    # Both passes consume the same worker deadline and retain per-command quotas.
     if not _decode_pcm(path, sample_rate, levels, context=context):
         return ClippingInspection([], [QualityUnavailable(
             QUALITY_KIND_CLIPPING, "音频解码不出采样，削平未知"
@@ -366,6 +376,11 @@ def detect_clipping(
         return ClippingInspection([], [QualityUnavailable(
             QUALITY_KIND_CLIPPING, "音频全为静音，没有可判断的波形"
         )])
+
+    # Only a complete first pass can rule out clipping. Use a second full
+    # decode to locate continuous plateaus when the duty warrants it.
+    if near_peak.total() / sample_count < full_scale_duty_threshold:
+        return ClippingInspection([], [])
 
     ceiling = peak * CLIP_FULL_SCALE_TOLERANCE
     events = _IntervalEvents()
@@ -519,7 +534,8 @@ def _decoded_stream_end_seconds(path: str | Path, kind: str, *, context: Quality
     return _decoded_stream_facts(path, kind, context=context)["end_seconds"]
 
 
-def _decoded_stream_facts(path: str | Path, kind: str, *, context: QualityWorkerContext | None = None) -> dict:
+def _decoded_stream_facts(path: str | Path, kind: str, *, payload: dict | None = None,
+        context: QualityWorkerContext | None = None) -> dict:
     """该流真正解到的末端：解码帧的时间加这一帧自己的长度，取所有帧的最大值。
 
     - 视频：每个解码帧的 `pts_time` + 该帧 `duration_time`。
@@ -541,7 +557,7 @@ def _decoded_stream_facts(path: str | Path, kind: str, *, context: QualityWorker
         entries = "frame=pts_time,nb_samples:frame_side_data="
     if context is None:
         raise QualityCheckError("质检命令缺少受许可的 worker 上下文")
-    sample_rate = _probe_sample_rate(path, context=context) if kind == "audio" else None
+    sample_rate = _probe_sample_rate(path, payload=payload, context=context) if kind == "audio" else None
     if kind == "audio" and not sample_rate:
         return {"end_seconds": None, "frame_count": 0, "sample_count": None, "sample_rate": None, "complete": False}
     end: float | None = None
@@ -622,8 +638,10 @@ def _frame_length_seconds(frame: dict, kind: str, sample_rate: int | None) -> fl
     return samples / sample_rate
 
 
-def _probe_sample_rate(path: str | Path, *, context: QualityWorkerContext | None = None) -> int | None:
-    payload = _probe(path, context=context)
+def _probe_sample_rate(path: str | Path, *, payload: dict | None = None,
+        context: QualityWorkerContext | None = None) -> int | None:
+    if payload is None:
+        payload = _probe(path, context=context)
     audio = _stream_of(payload, "audio")
     rate = _finite((audio or {}).get("sample_rate"))
     return int(rate) if rate and rate > 0 else None
@@ -683,7 +701,8 @@ def _inspect_truncation(path, *, payload=None, origin=None,
     if unavailable:
         return [], unavailable, streams
 
-    streams = {kind: _decoded_stream_facts(path, kind, context=context) for kind in ("video", "audio")}
+    streams = {kind: _decoded_stream_facts(path, kind, payload=payload, context=context)
+               for kind in ("video", "audio")}
     video_end, audio_end = streams["video"]["end_seconds"], streams["audio"]["end_seconds"]
     if video_end is None:
         unavailable.append(QualityUnavailable(
@@ -797,8 +816,8 @@ def inspect_quality_phase(path, phase, checkpoints, *, context=None,
         start_offset_tolerance_seconds=DEFAULT_START_OFFSET_TOLERANCE_SECONDS):
     """One complete inspection phase; never labels a partial decode as coverage.
 
-    PCM keeps both passes in this phase: its relative peak and continuous runs
-    still refer to the complete stream. Per-command cumulative caps remain in
+    PCM duty and any required plateau scan run in this phase, each over
+    the complete stream. Per-command cumulative caps remain in
     force; this checkpoint protocol alone does not make those scans resumable.
     """
     if phase == "metadata":
@@ -820,7 +839,7 @@ def inspect_quality_phase(path, phase, checkpoints, *, context=None,
         if audio is None:
             unavailable = [QualityUnavailable(QUALITY_KIND_CLIPPING, "成片没有音频流，无法按样本判断削平")]
         else:
-            clipping = detect_clipping(path, sample_rate=_probe_sample_rate(path, context=context),
+            clipping = detect_clipping(path, payload=payload,
                 audio_start_seconds=_stream_start_seconds(audio) if _stream_start_known(audio) else 0.0,
                 timeline_origin_seconds=origin, full_scale_duty_threshold=clip_full_scale_duty_threshold,
                 context=context)
