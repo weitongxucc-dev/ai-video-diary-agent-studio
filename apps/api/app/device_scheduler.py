@@ -1273,6 +1273,53 @@ class DeviceScheduler(DeviceRequestReadAccess):
             logger.debug("Device request %s awaits an available SQLite read", request.id)
             return None
 
+    def _select_candidate(self, candidates: list[WorkRequest], permit: sqlite3.Row) -> WorkRequest | None:
+        # Only competing requests need preliminary eligibility observations for
+        # ranking. The winner always goes through live admission before grant.
+        if len(candidates) == 1:
+            return candidates[0]
+        observations = []
+        for request in candidates:
+            observation = self._observe_candidate(request)
+            if observation is None:
+                continue
+            owner_state, local_check = observation
+            decision = self.resources.admit(request) if owner_state == "ready" else None
+            observations.append((request, owner_state, decision, self._now(), local_check))
+        if not observations:
+            return None
+        now = self._now()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            current_permit = conn.execute("SELECT * FROM device_permit WHERE id=1").fetchone()
+            if current_permit is None or current_permit["state"] != "free" or current_permit["generation"] != permit["generation"] or current_permit["lock_key"] != permit["lock_key"]:
+                raise RecoveryBlocked("设备许可在候选核验后已变化")
+            permit = current_permit
+            ready_ids = []
+            for request, owner_state, decision, observed_at, local_check in observations:
+                row = conn.execute("SELECT * FROM device_work_requests WHERE id=?", (request.id,)).fetchone()
+                if row is None or self._request(row) != request or request_held_for_restore(conn, request.id):
+                    continue
+                if self._eligible(conn, row, now, owner_state, decision, observed_at, local_check):
+                    ready_ids.append(request.id)
+            if not ready_ids:
+                conn.commit()
+                return None
+            ready = conn.execute(
+                f"SELECT * FROM device_work_requests WHERE id IN ({','.join('?' for _ in ready_ids)})",
+                ready_ids,
+            ).fetchall()
+            # Idle work yields whenever a foreground heavy unit is ready.
+            if any(r["work_class"] != "background" and r["policy"] != "idle" for r in ready):
+                ready = [r for r in ready if r["policy"] != "idle"]
+            if not ready:
+                conn.commit()
+                return None
+            chosen = self._choose(ready, permit, now)
+            selected = self._request(chosen)
+            conn.commit()
+        return selected
+
     def pick_and_grant(self) -> Grant | None:
         if self._held_fd is not None:
             return None
@@ -1320,46 +1367,9 @@ class DeviceScheduler(DeviceRequestReadAccess):
                         raise
                     logger.debug("Device queue scan commit deferred after SQLite rollback")
                     return None
-            observations = []
-            for request in candidates:
-                observation = self._observe_candidate(request)
-                if observation is None:
-                    continue
-                owner_state, local_check = observation
-                decision = self.resources.admit(request) if owner_state == "ready" else None
-                observations.append((request, owner_state, decision, self._now(), local_check))
-            if not observations:
+            selected = self._select_candidate(candidates, permit)
+            if selected is None:
                 return None
-            now = self._now()
-            with self._connect() as conn:
-                conn.execute("BEGIN IMMEDIATE")
-                current_permit = conn.execute("SELECT * FROM device_permit WHERE id=1").fetchone()
-                if current_permit is None or current_permit["state"] != "free" or current_permit["generation"] != permit["generation"] or current_permit["lock_key"] != permit["lock_key"]:
-                    raise RecoveryBlocked("设备许可在候选核验后已变化")
-                permit = current_permit
-                ready_ids = []
-                for request, owner_state, decision, observed_at, local_check in observations:
-                    row = conn.execute("SELECT * FROM device_work_requests WHERE id=?", (request.id,)).fetchone()
-                    if row is None or self._request(row) != request or request_held_for_restore(conn, request.id):
-                        continue
-                    if self._eligible(conn, row, now, owner_state, decision, observed_at, local_check):
-                        ready_ids.append(request.id)
-                if not ready_ids:
-                    conn.commit()
-                    return None
-                ready = conn.execute(
-                    f"SELECT * FROM device_work_requests WHERE id IN ({','.join('?' for _ in ready_ids)})",
-                    ready_ids,
-                ).fetchall()
-                # Idle work yields whenever a foreground heavy unit is ready.
-                if any(r["work_class"] != "background" and r["policy"] != "idle" for r in ready):
-                    ready = [r for r in ready if r["policy"] != "idle"]
-                if not ready:
-                    conn.commit()
-                    return None
-                chosen = self._choose(ready, permit, now)
-                selected = self._request(chosen)
-                conn.commit()
             # Earlier candidates may have waited behind slow owner checks. The
             # selected unit gets its own current decision, outside the write lock.
             observation = self._observe_candidate(selected)
