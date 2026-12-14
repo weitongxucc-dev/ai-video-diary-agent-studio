@@ -219,6 +219,31 @@ def execution_turn(conversations, member_id, task_id, *, workspace_id=WORKSPACE,
             "conversation_id": chat["id"], "assistant_turn_id": turn["id"], "action": action}
 
 
+@pytest.mark.parametrize("mismatch", [None, "other_device", "other_account", "missing_actor", "malformed"])
+def test_signed_job_origin_requires_the_same_execution_actor_and_conversation_user(tmp_path, mismatch):
+    from app.creation_execution import CreationExecutionActor
+
+    repo = make_repo(tmp_path)
+    workspace, user, device = (str(uuid4()) for _ in range(3))
+    task_id = "phone-command"
+    seed_task(repo, workspace, task_id, owner_user_id=user)
+    source = execution_turn(ConversationRepository(repo.database_path), user, task_id, workspace_id=workspace)
+    actor = CreationExecutionActor.account(workspace, device, str(uuid4()) if mismatch == "other_account" else user)
+    start = actor.identity_payload()
+    if mismatch == "malformed":
+        start["device_id"] = str(uuid4())
+    if mismatch != "missing_actor":
+        source["actor_identity"] = (CreationExecutionActor.account(workspace, str(uuid4()), user).identity_payload()
+                                    if mismatch == "other_device" else start)
+    job = repo.creation_execution_jobs.create_creation_execution_job(JobRun(
+        id="phone-job", workspace_id=workspace, task_id=task_id,
+        kind="creation_task_execution", idempotency_key="phone-job", input_digest="input",
+    ), start_payload={**start, "input_digest": "input"}, execution_source=source)
+    read_origin = repo.execution_records.read_job_progress_assistant_turn
+    assert read_origin(job, user) == (None if mismatch else source["assistant_turn_id"])
+    assert read_origin(job, str(uuid4())) is None
+
+
 def test_current_job_progress_exposes_only_the_members_original_execution_turn(client):
     repo = client.repo
     task_id = "shared-progress"

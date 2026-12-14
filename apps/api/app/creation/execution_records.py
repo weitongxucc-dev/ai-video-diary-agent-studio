@@ -352,7 +352,8 @@ class ExecutionRecordStore:
             return None
         with self._connect() as conn:
             turns = conn.execute(
-                """SELECT DISTINCT t.id, c.member_id,
+                """SELECT DISTINCT t.id, c.member_id, opened.payload_json AS start_payload,
+                       e.payload_json AS locator_payload,
                        CASE WHEN json_extract(r.request_context_json,'$.source_kind')='business_event'
                             THEN original.turn_id
                             WHEN t.user_message<>'' THEN t.id END AS command_turn_id
@@ -386,16 +387,30 @@ class ExecutionRecordStore:
                   AND json_extract(e.payload_json,'$.source.conversation_id')=c.id
                   AND json_extract(e.payload_json,'$.source.member_id')=c.member_id
                   AND e.id='event_assistant_execution_locator_'||t.id
-                  AND json_extract(opened.payload_json,'$.member_id')=c.member_id
                   AND json_extract(e.payload_json,'$.source.action')='start'
                   AND json_extract(e.payload_json,'$.source.input_id') IS NULL
                   AND json_extract(e.payload_json,'$.source.input_turn_id') IS NULL
                 LIMIT 2""",
                 (job.workspace_id, job.task_id, job.id, job.input_digest),
             ).fetchall()
-        if len(turns) == 1 and turns[0]["member_id"] == member_id:
-            return turns[0]["command_turn_id"]
-        return None
+        if len(turns) != 1 or turns[0]["member_id"] != member_id:
+            return None
+
+        # Signed execution is device-bound, while the conversation belongs to the user.
+        from app.creation_execution import CreationExecutionActor
+
+        row = turns[0]
+        try:
+            actor = CreationExecutionActor.from_event(job.workspace_id, json.loads(row["start_payload"]))
+        except (KeyError, ValueError, TypeError, AttributeError):
+            return None
+        if (actor.user_id or actor.member_id) != member_id:
+            return None
+        source = json.loads(row["locator_payload"])["source"]
+        if actor.user_id is not None or "actor_identity" in source:
+            if source.get("actor_identity") != actor.identity_payload():
+                return None
+        return row["command_turn_id"]
 
     def read_job_timing_facts(self, workspace_id: str, task_id: str, job_id: str, member_id: str
                               ) -> tuple[list[_TaskEvent], list[DeviceQueueWindow]]:
