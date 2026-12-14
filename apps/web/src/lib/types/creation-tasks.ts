@@ -650,7 +650,10 @@ export type JobProgress = {
     started_at: string | null;
     finished_at: string | null;
     updated_at: string;
+    /** 从最近一次启动起算的经过时间。 */
     elapsed_seconds: number | null;
+    /** 同一作业自创建起的经过时间，包含排队和中断。 */
+    since_created_seconds?: number | null;
     failure_reason: string | null;
     impact: string | null;
     repair_action: string | null;

@@ -6239,12 +6239,12 @@ describe("作业进度读数", () => {
       task_id: "task-1", total_count: 2,
       current: { id: "job-1", kind: "creation_task_montage_render", status: "running", progress: 40, attempt: 1,
         started_at: "2026-10-04T08:00:00Z", finished_at: null, updated_at: "2026-10-04T08:05:00Z",
-        elapsed_seconds: 300, failure_reason: null, impact: null, repair_action: null,
+        elapsed_seconds: 300, since_created_seconds: 360, failure_reason: null, impact: null, repair_action: null,
         wait_estimate_seconds: 120, processing_estimate_seconds: 540, estimate_basis: "最近同类作业记录" },
       items: [
         { id: "job-1", kind: "creation_task_montage_render", status: "running", progress: 40, attempt: 1,
           started_at: "2026-10-04T08:00:00Z", finished_at: null, updated_at: "2026-10-04T08:05:00Z",
-          elapsed_seconds: 300, failure_reason: null, impact: null, repair_action: null,
+          elapsed_seconds: 300, since_created_seconds: 360, failure_reason: null, impact: null, repair_action: null,
           wait_estimate_seconds: null, processing_estimate_seconds: null, estimate_basis: null },
         { id: "job-0", kind: "creation_task_montage_render", status: "failed", progress: 10, attempt: 1,
           started_at: "2026-10-04T07:00:00Z", finished_at: "2026-10-04T07:01:00Z", updated_at: "2026-10-04T07:01:00Z",
@@ -6256,14 +6256,17 @@ describe("作业进度读数", () => {
     const progress = await screen.findByRole("region", { name: "作业进度" });
     fireEvent.click(within(progress).getByRole("button", { name: "运行详情" }));
     const panel = await screen.findByRole("dialog", { name: "运行详情" });
-    // 进度是作业自己写下的 40%，不是阶段序号；已耗时与更新时间来自记录。
-    expect(within(panel).getAllByText(/成片输出 · 正在处理 · 进度 40% · 已耗时 5 分/).length).toBeGreaterThan(0);
+    const current = within(panel).getByRole("region", { name: "当前后台状态" });
+    expect(within(current).getByText(/成片输出 · 正在处理 · 进度 40%/)).toBeVisible();
+    expect(within(current).getByText(/自创建经过 6 分 · 最近一次启动后 5 分/)).toBeVisible();
     expect(within(panel).getByText(/预计等待：2 分 · 预计处理：9 分（依据：最近同类作业记录）/)).toBeInTheDocument();
     expect(within(panel).queryByRole("alert")).not.toBeInTheDocument();
     // 历史失败仍能按需查看，但不占任务首屏，也不把整块进度涂成告警。
     const history = within(panel).getByText("查看历史作业（2 条）");
     expect(history.closest("details")).not.toHaveAttribute("open");
     fireEvent.click(history);
+    expect(within(history.closest("details")!).getByText(/自创建经过 6 分 · 最近一次启动后 5 分/)).toBeVisible();
+    expect(within(history.closest("details")!).getByText(/自创建经过 未知 · 最近一次启动后 1 分/)).toBeVisible();
     expect(within(panel).getAllByText(/失败原因：输出磁盘写入失败/).length).toBeGreaterThan(0);
   });
 
@@ -6847,12 +6850,13 @@ it.each(["task_turn", "failure", "api_restarted", "api_shutdown"] as const)(
   const originalVersionId = `timeline_delivery_${originalJobId}`;
   const original = {
     id: originalJobId, kind: "creation_task_execution", status: "succeeded", progress: 100, attempt: 5,
-    started_at: task.created_at, finished_at: task.updated_at, updated_at: task.updated_at, elapsed_seconds: 10,
+    started_at: task.created_at, finished_at: task.updated_at, updated_at: task.updated_at,
+    elapsed_seconds: 2.641905, since_created_seconds: 59.923073,
     failure_reason: null, impact: null, repair_action: null, wait_estimate_seconds: null,
     processing_estimate_seconds: null, estimate_basis: null,
   };
   const latest = { ...original, id: "replacement-production-job", status: "failed", progress: 27,
-    failure_reason: "更新的制作失败" };
+    elapsed_seconds: 19, since_created_seconds: 124, failure_reason: "更新的制作失败" };
   const latestOnly = { task_id: task.id, current: latest, items: [latest], total_count: 1 };
   const progress = { ...latestOnly, items: [latest, original], total_count: 2 };
   const conversation = {
@@ -6888,6 +6892,7 @@ it.each(["task_turn", "failure", "api_restarted", "api_shutdown"] as const)(
   await user.click(action);
   const dialog = within(await screen.findByRole("dialog", { name: "运行详情" }));
   expect(await dialog.findByText(/整条制作 · 已完成 · 进度 100%/)).toBeVisible();
+  expect(dialog.getByText(/自创建经过 60 秒 · 最近一次启动后 3 秒/)).toBeVisible();
   expect(dialog.getByText("本次已登记成片，尚未完成输出检查。")).toBeVisible();
   expect(dialog.queryByText(/更新的制作失败|当前状态|恢复媒体预览/)).not.toBeInTheDocument();
   await user.click(dialog.getByText("作业与版本标识"));
@@ -6903,6 +6908,7 @@ it.each(["task_turn", "failure", "api_restarted", "api_shutdown"] as const)(
   await user.click(await screen.findByRole("button", { name: "查看本次作业" }));
   const reopened = within(await screen.findByRole("dialog", { name: "运行详情" }));
   expect(await reopened.findByText(/整条制作 · 已完成 · 进度 100%/)).toBeVisible();
+  expect(reopened.getByText(/自创建经过 60 秒 · 最近一次启动后 3 秒/)).toBeVisible();
   expect(reopened.getByText("本次已登记成片，尚未完成输出检查。")).toBeVisible();
   if (receiptType === "failure") {
     const replaced = { ...conversation, turns: [{ ...conversation.turns[0], result: {
