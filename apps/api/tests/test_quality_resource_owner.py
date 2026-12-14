@@ -378,11 +378,27 @@ def test_streaming_clipping_uses_global_peak_and_rejects_partial_sample():
     import struct
     from app.quality_checks import detect_clipping, QualityCheckError
     samples = [100] * 50 + [0] * 50 + [1000] * 8
-    result = detect_clipping('declared.wav', sample_rate=1000,
-        context=StreamingQualityFixture(struct.pack('<' + 'h' * len(samples), *samples)))
+    context = StreamingQualityFixture(struct.pack('<' + 'h' * len(samples), *samples))
+    result = detect_clipping('declared.wav', sample_rate=1000, context=context)
     assert result.findings == [] and result.unavailable == []  # 8/108 < 10%
+    assert context.calls == 1
     with pytest.raises(QualityCheckError, match='不完整采样'):
         detect_clipping('declared.wav', sample_rate=1000, context=StreamingQualityFixture(b'\x00'))
+
+
+@pytest.mark.parametrize("chunk_size", [1, 13, 256])
+def test_clipping_keeps_earlier_samples_on_the_final_peak_boundary(chunk_size):
+    import struct
+    from app.quality_checks import detect_clipping
+    # The final peak raises the ceiling to 999. Earlier ±999 still count,
+    # ±998 do not. Exactly 10% must trigger the full plateau scan.
+    samples = [998, -998] * 45 + [-999, 999] * 4 + [-1000, 999]
+    context = StreamingQualityFixture(struct.pack('<100h', *samples), chunk_size)
+    result = detect_clipping('declared.wav', sample_rate=1000, context=context)
+    assert context.calls == 2
+    assert result.summary['full_scale_duty'] == .1
+    assert result.summary['first_start_seconds'] == .09
+    assert result.summary['last_end_seconds'] == .1
 
 
 def test_streaming_frames_use_max_decoded_end_and_reject_malformed_records():
@@ -521,6 +537,9 @@ for name, amplitude in [('normal', .5), ('clipped', 3), ('black', .5)]:
         '-c:v','ffv1','-threads:v','1','-pix_fmt','yuv420p','-c:a','pcm_s16le',str(target)],3)
     if result.returncode: raise RuntimeError(result.stderr.decode())
     report=quality_report_evidence(inspect_media_quality(target,context=context))
+    # Only a high full-scale duty warrants locating runs on a second pass.
+    pcm=[step for step in context.processing if step['pcm_s16le_mono']]
+    assert [step['stdout_bytes'] for step in pcm]==([28800,28800] if name=='clipped' else [28800])
     if name in {'normal', 'black'}:
         with target.open('rb') as source_file:
             sha = hashlib.file_digest(source_file, 'sha256').hexdigest()
@@ -543,7 +562,7 @@ for name, amplitude in [('normal', .5), ('clipped', 3), ('black', .5)]:
                     assert response['data']['decoded_streams']['video']['frame_count']==3
                 if phase=='clipping':
                     assert response['data']['decoded_pcm']['frame_sample_mapping_matches'] is True
-                    assert [p['sample_count'] for p in response['data']['decoded_pcm']['passes']]==[14400,14400]
+                    assert [p['sample_count'] for p in response['data']['decoded_pcm']['passes']]==[14400]
     reports.append({key:report[key] for key in ('status','unavailable','clipping_summary','black_frame_summary')})
 print(json.dumps(reports))
 '''
