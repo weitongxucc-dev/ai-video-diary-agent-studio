@@ -1,3 +1,44 @@
+.panel {
+  flex: 0 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  max-block-size: min(30%, 184px);
+  overflow: hidden;
+  background: var(--surface-1);
+  border-block-start: 1px solid var(--border-1);
+}
+
+@media (max-height: 740px) {
+  .panel { max-block-size: min(26%, 160px); }
+}
+
+.panel[hidden] { display: none; }
+
+.panelHeader {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 8px 0 16px;
+  border-block-end: 1px solid var(--rule);
+}
+
+.panelHeader h3 {
+  margin: 0;
+  font-size: var(--font-size-meta);
+  font-weight: 600;
+}
+
+.panelBody {
+  min-height: 0;
+  padding: 8px 16px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
 .history {
   display: grid;
   min-width: 0;
@@ -24,12 +65,17 @@
 }
 
 .list {
-  display: grid;
+  display: flex;
   gap: 4px;
+  min-width: 0;
   margin: 0;
-  padding: 0;
+  padding: 2px;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
   list-style: none;
 }
+
+.list > li { flex: none; }
 
 .item,
 .itemActive {
@@ -37,8 +83,8 @@
   gap: 2px;
   width: 100%;
   min-width: 0;
-  min-height: 56px;
-  padding: 8px;
+  min-height: 44px;
+  padding: 4px 8px;
   border: 1px solid transparent;
   border-radius: 8px;
   background: none;
@@ -50,6 +96,11 @@
 
 .item:hover {
   background: var(--surface-2);
+}
+
+.item:focus-visible, .itemActive:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 
 .itemActive {

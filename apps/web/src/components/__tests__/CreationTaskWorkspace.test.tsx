@@ -6258,7 +6258,7 @@ describe("CreationTaskWorkspace", () => {
 
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
 
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "历史时间线版本" })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("region", { name: "历史时间线版本" })).not.toBeInTheDocument());
     expect(mocks.listTimelineVersions).not.toHaveBeenCalled();
     fireEvent.click(openStoryboardClip(1));
     const player = screen.getByLabelText("剪辑成片预览") as HTMLVideoElement;
@@ -6266,11 +6266,14 @@ describe("CreationTaskWorkspace", () => {
     player.currentTime = 1.25;
     fireEvent.seeked(player);
     fireEvent.change(await readyInput("局部修改要求"), { target: { value: "保留这份未应用草稿" } });
-    fireEvent.click(screen.getByRole("button", { name: "历史时间线版本" }));
-    const panel = await screen.findByRole("dialog", { name: "历史时间线版本" });
-    expect(panel).toHaveAttribute("data-overlay-id");
-    expect(screen.getByRole("main")).not.toContainElement(panel);
-    expect(within(panel).getByRole("heading", { name: "历史时间线版本" })).toBeInTheDocument();
+    const historyButton = screen.getByRole("button", { name: "历史时间线版本" });
+    fireEvent.click(historyButton);
+    const panel = await screen.findByRole("region", { name: "历史时间线版本" });
+    expect(screen.getByRole("main")).toContainElement(panel);
+    expect(panel).not.toHaveAttribute("data-overlay-id");
+    expect(historyButton).toHaveAttribute("aria-controls", panel.id);
+    expect(historyButton).toHaveAttribute("aria-expanded", "true");
+    expect(within(panel).getByRole("heading", { name: "历史时间线版本" })).toHaveFocus();
 
     // 版本序号、时间与「当前版本」标识都来自接口当前返回的版本列表
     expect(mocks.listTimelineVersions).toHaveBeenCalledWith("task-1");
@@ -6290,11 +6293,12 @@ describe("CreationTaskWorkspace", () => {
     expect(within(panel).getByText("该版本没有生成封面。")).toBeInTheDocument();
     expect(within(panel).queryByRole("button", { name: /回滚|恢复|应用/ })).not.toBeInTheDocument();
 
-    // 收起/恢复只隐藏同一浮卡，保留历史选择和滚动，也不重建当前播放器、选择或草稿。
-    const body = within(panel).getByRole("region", { name: "历史时间线版本" }).parentElement!;
+    // 收起/恢复只隐藏同一区域，保留历史选择和滚动，也不重建当前播放器、选择或草稿。
+    const body = within(panel).getByRole("region", { name: "版本列表与详情" }).parentElement!;
     body.scrollTop = 120;
+    fireEvent.scroll(body);
     fireEvent.click(within(panel).getByRole("button", { name: "收起历史版本" }));
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "历史时间线版本" })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("region", { name: "历史时间线版本" })).not.toBeInTheDocument());
     expect(screen.getByLabelText("剪辑成片预览")).toBe(player);
     expect(player.currentTime).toBe(1.25);
     expect(player).toHaveAttribute("src", playerSource);
@@ -6307,7 +6311,7 @@ describe("CreationTaskWorkspace", () => {
         { ...versions.items[1], id: "tv-3", sequence: 3, parent_version_id: "tv-2", is_current: true }],
     });
     fireEvent.click(screen.getByRole("button", { name: "历史时间线版本" }));
-    expect(screen.getByRole("dialog", { name: "历史时间线版本" })).toBe(panel);
+    expect(screen.getByRole("region", { name: "历史时间线版本" })).toBe(panel);
     expect(body.scrollTop).toBe(120);
     expect(within(panel).getByRole("button", { name: /^第 1 版/ })).toHaveAttribute("aria-current", "true");
     expect(within(panel).getByText("旧版本第一句")).toBeInTheDocument();
@@ -6316,8 +6320,12 @@ describe("CreationTaskWorkspace", () => {
     expect(within(panel).getByRole("button", { name: /^第 1 版/ })).toHaveAttribute("aria-current", "true");
     expect(mocks.listTimelineVersions).toHaveBeenCalledTimes(2);
     expect(mocks.getTimelineVersion).toHaveBeenCalledTimes(1);
-    fireEvent.keyDown(document, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "历史时间线版本" })).not.toBeInTheDocument());
+    const firstVersion = within(panel).getByRole("button", { name: /^第 1 版/ });
+    firstVersion.focus();
+    fireEvent.keyDown(firstVersion, { key: "Escape" });
+    expect(screen.queryByRole("region", { name: "历史时间线版本" })).not.toBeInTheDocument();
+    expect(historyButton).toHaveFocus();
+    expect(historyButton).toHaveAttribute("aria-expanded", "false");
 
     // 查看、收起与重开都不触发写时间线或替换当前工作区。
     expect(mocks.confirmEdit).not.toHaveBeenCalled();
@@ -6368,7 +6376,7 @@ describe("CreationTaskWorkspace", () => {
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
 
     fireEvent.click(screen.getByRole("button", { name: "历史时间线版本" }));
-    const panel = await screen.findByRole("dialog", { name: "历史时间线版本" });
+    const panel = await screen.findByRole("region", { name: "历史时间线版本" });
     await waitFor(() => expect(within(panel).getByRole("button", { name: /^第 2 版/ })).toBeInTheDocument());
 
     const firstButton = within(panel).getByRole("button", { name: /^第 1 版/ });
@@ -6702,11 +6710,11 @@ it("opens existing history from production preparation when the current version 
   const history = within(prepare).getByRole("button", { name: "查看历史版本" });
   history.focus();
   fireEvent.click(history);
-  const dialog = await screen.findByRole("dialog", { name: "历史时间线版本" });
-  expect(await within(dialog).findByText("当前版本")).toBeVisible();
+  const pane = await screen.findByRole("region", { name: "历史时间线版本" });
+  expect(await within(pane).findByText("当前版本")).toBeVisible();
   expect(mocks.listTimelineVersions).toHaveBeenCalledWith(initial.task.id);
   expect(mocks.getTimelineVersion).not.toHaveBeenCalled();
-  fireEvent.click(within(dialog).getByRole("button", { name: "收起历史版本" }));
+  fireEvent.click(within(pane).getByRole("button", { name: "收起历史版本" }));
   await waitFor(() => expect(history).toHaveFocus());
 
   expect(screen.queryByRole("button", { name: "保存到本地" })).not.toBeInTheDocument();
@@ -6743,8 +6751,8 @@ it("previews only the selected historical output on demand and clears it on swit
   const trigger = within(screen.getByRole("group", { name: "时间线编辑工具" })).getByRole("button", { name: "历史时间线版本" });
   trigger.focus();
   fireEvent.click(trigger);
-  const dialog = await screen.findByRole("dialog", { name: "历史时间线版本" });
-  const panel = within(dialog);
+  const pane = await screen.findByRole("region", { name: "历史时间线版本" });
+  const panel = within(pane);
   const first = await panel.findByRole("button", { name: /^第 1 版/ });
   fireEvent.click(first);
   const preview = await panel.findByRole("button", { name: "预览第 1 版" });
@@ -6774,6 +6782,12 @@ it("previews only the selected historical output on demand and clears it on swit
   await waitFor(() => expect(trigger).toHaveFocus());
   expect(tray).toHaveAttribute("aria-expanded", "false");
   fireEvent.click(trigger);
+  expect(await panel.findByRole("button", { name: "预览第 1 版" })).toBeVisible();
+  fireEvent.click(tray);
+  expect(screen.queryByRole("region", { name: "历史时间线版本" })).not.toBeInTheDocument();
+  expect(tray).toHaveAttribute("aria-expanded", "true");
+  fireEvent.click(trigger);
+  expect(tray).toHaveAttribute("aria-expanded", "false");
   expect(await panel.findByRole("button", { name: "预览第 1 版" })).toBeVisible();
   expect(panel.queryByLabelText("第 1 版历史成片")).not.toBeInTheDocument();
   expect(screen.queryByLabelText("剪辑成片预览")).not.toBeInTheDocument();
