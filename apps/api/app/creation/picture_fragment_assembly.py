@@ -585,6 +585,9 @@ class PictureFragmentAssembly:
             # The grant still covers both copies. Only the video is consumed here.
             # The leaf manifest is in SQLite and subtitle files settle separately.
             mode = packet_publication_mode({'staging': directory, 'published': publication_file.parent})
+            if mode == 'copy':
+                # Keep the encoded staging measurable if copy admission fails before it can write.
+                context.check()
             started = True
             if mode == 'atomic_rename':
                 staged = StagedPublication({'staging': output, 'published': publication_file},

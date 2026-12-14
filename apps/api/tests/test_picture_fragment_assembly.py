@@ -1,8 +1,11 @@
 from pathlib import Path
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import datetime, timezone
+import hashlib
 import subprocess
 import sys
+from threading import Event
 import time
 from types import SimpleNamespace
 
@@ -514,6 +517,70 @@ def test_optional_font_proof_does_not_change_original_render_font_rules(tmp_path
         assert key.startswith('render:picture-fragment:v1:') and resources['picture_fragment_recipe']['layers']
     finally:
         case.scheduler.close()
+
+
+@pytest.mark.parametrize('mode', ['copy', 'atomic_rename'])
+@pytest.mark.parametrize('legacy_subtitle', [False, True], ids=['picture-only', 'legacy-subtitle'])
+def test_fragment_cancellation_before_publication_measures_encoded_staging(tmp_path, monkeypatch, mode, legacy_subtitle):
+    from app import granted_subprocess
+    from app.creation import picture_fragment_assembly
+
+    events = []
+    repository = SimpleNamespace(_connect=nullcontext,
+        execution_inputs=SimpleNamespace(creation_execution_read=nullcontext),
+        execution_records=SimpleNamespace(append_task_event=lambda event, **_: events.append(event)))
+    store = ArtifactStore(tmp_path/'artifacts')
+    service = PictureFragmentAssembly(repository, store, tmp_path/'work', metadata=None,
+        picture_renderer=None, render_budget=None, packet_copy_assembly=None)
+    unit = {'id': 'unit', 'source': None}
+    request = SimpleNamespace(unit_key='window', resources={'picture_fragment_unit': unit['id']})
+    manifest = {'units': [unit], 'images': {}}
+    subtitle = b'1\n00:00:00,000 --> 00:00:01,000\nCaption\n'
+    if legacy_subtitle:
+        manifest['subtitle_text'] = subtitle.decode()
+        unit.update(subtitle_bytes=len(subtitle), subtitle_sha256=hashlib.sha256(subtitle).hexdigest())
+    monkeypatch.setattr(service, 'manifest', lambda *args, **kwargs: manifest)
+    monkeypatch.setattr(service, '_next_from_manifest', lambda *args, **kwargs: (request.unit_key, request.resources))
+    monkeypatch.setattr(service, '_window_and_layers', lambda _: (None, []))
+    monkeypatch.setattr(picture_fragment_assembly, 'packet_publication_mode', lambda _: mode)
+    job = SimpleNamespace(workspace_id='local', task_id='task', id='job')
+    grant = SimpleNamespace(request_id='request', generation=1)
+    cancelled = Event()
+    scheduler = SimpleNamespace(_get=lambda _: request, assert_grant=lambda _: None,
+        stream_dependency_check=lambda _: nullcontext())
+    context = CpuRenderGrantContext(scheduler, grant, time.monotonic()+30, 4096, 1, cancelled)
+    encoded = b'completed encode'
+
+    def render(_window, _source, output, context, **_kwargs):
+        output.write_bytes(encoded)
+        context.check()
+        if not legacy_subtitle:
+            cancelled.set()
+        return output.stat(), {}
+
+    publish_file = store.publish_file
+
+    def publish_subtitle(logical, source, **options):
+        assert logical.endswith('.srt')
+        published = publish_file(logical, source, **options)
+        cancelled.set()
+        return published
+
+    if legacy_subtitle:
+        monkeypatch.setattr(store, 'publish_file', publish_subtitle)
+    monkeypatch.setattr(picture_fragment_assembly, 'render_granted_picture_fragment', render)
+    with pytest.raises(granted_subprocess.GrantedCommandCancelled):
+        service.execute(job, actor=None, context=context, publication_guard=lambda _: pytest.fail('fragment published'))
+    logical, directory, copying = service._layout(job, unit)
+    assert (directory/'picture.mp4').read_bytes() == encoded
+    assert not copying.exists() and not store._target(logical).exists()
+    if legacy_subtitle:
+        assert (directory/'subtitles.srt').read_bytes() == subtitle
+        assert store.resolve_file(logical.removesuffix('.mp4')+'.srt').read_bytes() == subtitle
+    event, = events
+    assert event.id == service.measured_event_id(grant)
+    assert event.payload['consumption_known'] is True
+    assert event.payload['output_bytes'] == len(encoded) + (2 * len(subtitle) if legacy_subtitle else 0)
 
 
 @pytest.mark.parametrize('failure', ['before_link', 'lost_receipt', 'new_staging'])
