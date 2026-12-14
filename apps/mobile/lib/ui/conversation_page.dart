@@ -297,6 +297,8 @@ class _TurnView extends StatelessWidget {
     final status = switch (turn.status) {
       null => commands.pending ? '等待确认，正在核对原请求' : '正在发送…',
       CommandStatus.running => '曜核正在处理…',
+      CommandStatus.completed when turn.replyOnly && turn.reply != null =>
+        '本轮仅回复文字',
       CommandStatus.completed =>
         turn.reply == null ? '本轮对话已结束，请在电脑查看详情。' : null,
       CommandStatus.failed => '本轮对话失败，请在电脑查看原因。',
