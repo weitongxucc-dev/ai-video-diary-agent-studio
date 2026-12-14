@@ -391,12 +391,15 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     setSelectedNarrationSegmentId(saved.narrationId ?? null);
     setSelectedCover(saved.coverSelected ?? false);
   });
-  const [editPreview, setEditPreviewState] = useState<CreationTaskEditPreviewResponse | null>(null);
+  const [{ preview: editPreview, inRunDetails }, setEditPreviewState] = useState<{
+    preview: CreationTaskEditPreviewResponse | null;
+    inRunDetails: boolean;
+  }>({ preview: null, inRunDetails: false });
   type DraftInput = { taskId: string; conversationId: string | undefined; text: string };
   const previewInputOwner = useRef<{ proposalId: string; input: DraftInput } | null>(null);
-  function setEditPreview(preview: CreationTaskEditPreviewResponse | null, input: DraftInput | null = null) {
+  function setEditPreview(preview: CreationTaskEditPreviewResponse | null, input: DraftInput | null = null, inRunDetails = false) {
     previewInputOwner.current = preview && input ? { proposalId: preview.proposal.id, input } : null;
-    setEditPreviewState(preview);
+    setEditPreviewState({ preview, inRunDetails });
   }
   const currentEditPreview = useRef(editPreview);
   currentEditPreview.current = editPreview;
@@ -805,23 +808,26 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     } catch (cause) { if (currentTaskId.current === pending.taskId) setError(errorDetails(cause)); }
   }
 
-  async function restoreMediaPreview(candidate: TaskMediaJob) {
+  async function restoreMediaPreview(candidate: TaskMediaJob, detailsSignal?: AbortSignal) {
     if (busy !== null || !taskMediaJobMatchesContext(candidate, task.current_timeline_version_id, selectedCommandRefs)) return;
     const revision = ++editContextRevision.current;
     const sequence = ++previewRequestSequence.current;
     const controller = new AbortController();
     mediaController.current?.abort(); mediaController.current = controller;
+    const signal = detailsSignal ? AbortSignal.any([controller.signal, detailsSignal]) : controller.signal;
     const baseVersionId = task.current_timeline_version_id;
     const conversationId = assistantConversation.conversation?.id;
-    const stillCurrent = () => !controller.signal.aborted && currentTaskId.current === task.id
+    const stillCurrent = () => !signal.aborted && currentTaskId.current === task.id
       && currentWorkspace.current.task.current_timeline_version_id === baseVersionId
       && editContextRevision.current === revision
       && (!conversationId || assistantConversation.isCurrentConversation(conversationId));
+    let publishedProgress: TaskMediaJob | undefined;
     setBusy("edit-preview"); setError(null); setNotice(null);
     try {
-      const response = await getCreationTaskMediaJob(task.id, candidate.job_id, controller.signal);
+      const response = await getCreationTaskMediaJob(task.id, candidate.job_id, signal);
       if (!stillCurrent()) return;
-      if (!taskMediaJobMatchesContext(response, baseVersionId, selectedCommandRefs)) {
+      if (response.job_id !== candidate.job_id || response.result_kind !== candidate.result_kind
+        || !taskMediaJobMatchesContext(response, baseVersionId, selectedCommandRefs)) {
         setNotice("这次预览已不符合当前输入与选择，未恢复；请重新预览。");
         return;
       }
@@ -829,17 +835,23 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       const usesRecordedVersion = response.result_kind === "media_output"
         || response.result_kind === "graphic_source" && response.status === "succeeded";
       const result = await resolveCreationTaskMediaResponse(task.id, response, response.result_kind, {
-        signal: controller.signal, baseVersionId: usesRecordedVersion ? response.base_version_id : baseVersionId,
-        onUpdate: value => { settledJob = value; if (stillCurrent()) setPendingMediaJob({ taskId: task.id, value }); },
+        signal, baseVersionId: usesRecordedVersion ? response.base_version_id : baseVersionId,
+        onUpdate: value => {
+          settledJob = value;
+          if (stillCurrent()) {
+            publishedProgress = value;
+            setPendingMediaJob({ taskId: task.id, value });
+          }
+        },
       });
       if (!stillCurrent()) return;
       if (response.result_kind === "edit_preview") {
-        setEditPreview(result as CreationTaskEditPreviewResponse);
+        setEditPreview(result as CreationTaskEditPreviewResponse, null, true);
         setAssistantPreview(true);
       } else {
         if (response.result_kind === "graphic_source") {
           const source = result as TaskMediaResultMap["graphic_source"];
-          const registered = (await getCreationTaskGraphicSources(task.id, controller.signal)).find(item =>
+          const registered = (await getCreationTaskGraphicSources(task.id, signal)).find(item =>
             item.source_ref === source.source_ref && item.artifact_id === source.artifact_id
             && item.sha256 === source.sha256 && item.size_bytes === source.size_bytes);
           if (!stillCurrent()) return;
@@ -856,7 +868,12 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     } catch (cause) {
       if (stillCurrent() && !(cause instanceof TaskMediaJobError && ["cancelled", "stale"].includes(cause.job.status))) setError(errorDetails(cause));
     } finally {
-      if (currentTaskId.current === task.id && sequence === previewRequestSequence.current) setBusy(null);
+      if (currentTaskId.current === task.id && sequence === previewRequestSequence.current) {
+        if (detailsSignal?.aborted && publishedProgress) {
+          setPendingMediaJob(current => current?.taskId === task.id && current.value === publishedProgress ? null : current);
+        }
+        setBusy(null);
+      }
     }
   }
 
@@ -1789,9 +1806,9 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       if (ownsRequest() && editContextRevision.current === revision) {
         if (input && ownsDraftInput(input)) {
           setEditCommand(next.intent.raw_command);
-          setEditPreview(next, draftInput.current);
+          setEditPreview(next, draftInput.current, inRunDetails);
         } else {
-          setEditPreview(next, input);
+          setEditPreview(next, input, inRunDetails);
         }
       }
     } catch (cause) { if (ownsRequest() && editContextRevision.current === revision && !mediaController.current?.signal.aborted) setError(errorDetails(cause)); }
@@ -2316,7 +2333,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   const previewCommand = editPreview && !previewInputOwner.current ? editPreview.intent.raw_command : editCommand;
   const ordinaryObjectEdit = operation && (["ReplaceClip", "ChangeCrop", "TrimClip", "ChangeClipSpeed", "SetClipLock", "ConfirmClip", "SetClipTransition", "AdjustVisualEffects", "UpdateSubtitleCue"].includes(operation.operation_type)
     || (operation.operation_type === "EditGraphicOverlay" && operation.payload.overlay_action === "update"));
-  const localConfirmation = Boolean((inspector || quickInspector) && ordinaryObjectEdit && selectedEditContext && editPreview
+  const localConfirmation = Boolean(!inRunDetails && (inspector || quickInspector) && ordinaryObjectEdit && selectedEditContext && editPreview
     && editPreview.proposal.task_id === task.id && editPreview.proposal.workspace_id === task.workspace_id
     && editPreview.proposal.target_refs.length > 0
     && editPreview.proposal.target_refs.every(ref => ref === selectedEditContext.ref));
@@ -2394,7 +2411,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   const canPreviewCommand = hasFixedTimelineReference ? Boolean(pinnedCommandTarget) : Boolean(selectedContextLabel);
   const conversation = hasContextConversation
     ? <ContextCommandBar key={task.id} compact localConfirmation={localConfirmation} scriptMode={activeView === "script"}
-      busy={busy} command={editCommand} previewCommand={previewCommand} preview={editPreview}
+      busy={busy} command={editCommand} previewCommand={previewCommand} preview={inRunDetails ? null : editPreview}
       onCancel={invalidateEditPreview} onConfirm={() => void confirmEdit()} onExactPreview={canPreviewCommand ? () => void previewEdit() : undefined}
       onSelectionPreview={indices => void reviseCompoundSelection(indices)}
       onCommandChange={value => {
@@ -2783,6 +2800,12 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         durationDetail={durationDetails(videoSeconds)} reviewChecks={reviewChecks}
         busy={busy} onEditMontage={editShotAtPlayhead} onRecord={() => setRecordingOpen(true)} onEditSubtitles={() => openView("subtitle_cover")} onSave={() => void saveVideo()} />;
     } : undefined} />;
+  const editConfirmationCard = editPreview ? <EditPreviewCard key={inRunDetails ? "run-details" : editPreview.proposal.id}
+    preview={editPreview} busy={busy} compact command={previewCommand} kind={inRunDetails ? "inline" : "modal"} onCancel={invalidateEditPreview}
+    onConfirm={() => void confirmEdit()}
+    chosen={previewSteps?.proposalId === editPreview.proposal.id ? previewSteps.chosen : null}
+    onChosen={chosen => setPreviewSteps({ proposalId: editPreview.proposal.id, chosen })}
+    onSelectionPreview={indices => void reviseCompoundSelection(indices)} /> : null;
   return (
     <AppShell editingPane={hasTimeline && !isEditor ? activeView : undefined} closeBlockedReason={recordingOpen ? "录音窗口仍打开，请先保存或结束录音，再关闭作品页签。" : undefined} assistantContext={taskAssistantProps} inspectorOpenKey={resultInspectorRequest ? `edit-result:${resultInspectorRequest}` : undefined} inspectorConfirmation={inspectorConfirmation} inspectorConfirmationKey={localConfirmation ? editPreview?.proposal.id : undefined} conversation={conversation} creationTasks={shellTasks} inspector={inspector} quickInspector={quickInspector} quickInspectorKey={quickInspector ? clipDraftKey : undefined} quickInspectorLabel={quickInspector ? `镜头 ${String(selectedClipIndex + 1).padStart(2, "0")} 快速编辑` : undefined} editorLayout={hasTimeline} toolbar={<div className={editorUi.toolbarTitle}><h1>{task.name}</h1><span aria-label="当前作品版本">{task.current_timeline_version_id ? `作品版本 #${task.timeline_sequence}` : "作品版本尚未建立"}</span></div>}
       toolbarActions={<><TaskSaveState busy={busy !== null} pending={Boolean(editPreview)} dirty={Boolean(editorDraft || splitDraftPending || quickInspector && clipDraftChanged)} saved={isEditor} /><TaskOutputActions shareOpen={sharingOpen} onShare={() => setSharingOpen(true)} onSave={isEditor ? () => { void saveVideoFromEditor(); } : undefined} busy={busy !== null} canSave={Boolean(task.output_ready && workspace.montage?.output_url)} /></>} inspectorTitle={isEditor ? selectedSubtitleCue ? "字幕详情" : selectedOverlay ? selectedEditContext?.label : selectedAudioTrack ? selectedAudioClip?.name ?? selectedAudioTrack.name : `镜头 ${String(selectedClipIndex + 1).padStart(2, "0")}` : activeView === "subtitle_cover" ? "当前选择" : "任务详情"} workspaceStatus={workspaceStatus}>
@@ -2827,12 +2850,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         const view = value as WorkspaceView;
         if (details.reason === "none" && canOpenStage(view, workspace)) openEditingView(view);
       }} onChangeCapture={() => { navigationReadRevision.current += 1; }} data-editor-workspace="" data-active-view={activeView} className={[hasTimeline ? `${editorUi.workspace} ${styles.timelineWorkspace}` : styles.workspace, activeView === "subtitle_cover" ? styles.subtitleWorkspace : ""].filter(Boolean).join(" ")}>
-        {workbenchPage?.active && editPreview && !localConfirmation ? <EditPreviewCard key={editPreview.proposal.id}
-          preview={editPreview} busy={busy} compact command={previewCommand} kind="modal" onCancel={invalidateEditPreview}
-          onConfirm={() => void confirmEdit()}
-          chosen={previewSteps?.proposalId === editPreview.proposal.id ? previewSteps.chosen : null}
-          onChosen={chosen => setPreviewSteps({ proposalId: editPreview.proposal.id, chosen })}
-          onSelectionPreview={indices => void reviseCompoundSelection(indices)} /> : null}
+        {workbenchPage?.active && !localConfirmation && !inRunDetails ? editConfirmationCard : null}
         <TaskViewNavigation editingActions={<>{isEditor ? (!hasTimeline ? timelineActions : undefined) : selectedReferenceAction}{localEditResultAction}</>}
           workspace={workspace} execution={execution} activeView={activeView} onOpen={openEditingView} onLocateStage={openCurrentStage} />
         <div role="status" className={visibleEditorSaveNotice ? editorUi.feedback : undefined}>{visibleEditorSaveNotice}</div>
@@ -2891,7 +2909,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
             selectedRefs={selectedCommandRefs} originalJob={visibleOriginalJob} detailsAnchor={jobDetailsAnchor}
             onCloseOriginalJob={() => setOriginalJob(null)}
             appliedGraphicRefs={(workspace.montage?.graphic_overlays ?? []).flatMap(item => item.kind === "image" ? [item.source_ref] : [])}
-            restoreBusy={busy !== null} onRestoreMedia={candidate => void restoreMediaPreview(candidate)} recoveredMedia={recoveredMedia?.taskId === task.id
+            restoreBusy={busy !== null} onRestoreMedia={(candidate, signal) => void restoreMediaPreview(candidate, signal)}
+            restoredProposal={inRunDetails ? editConfirmationCard : null} onCloseRestoredProposal={invalidateEditPreview} recoveredMedia={recoveredMedia?.taskId === task.id
               && taskMediaJobMatchesContext(recoveredMedia.job, task.current_timeline_version_id, selectedCommandRefs)
               ? recoveredMedia : null} mediaJob={pendingMediaJob?.taskId === task.id ? pendingMediaJob.value : null} onCancelMedia={() => void cancelMediaPreview()} showLiveStatus={!execution?.job || !["queued", "running"].includes(execution.job.status)} key={task.id} task={task} taskId={task.id} pendingEditJobId={pendingLocalEdit?.taskId === task.id ? pendingLocalEdit.jobId : null} onEditSettled={localEditSettled} refreshToken={`${execution?.job?.id ?? "none"}:${execution?.job?.status ?? "none"}:${execution?.stages.length ?? 0}:${sourceCutJobKey}:${assistantJobReadKey ?? ""}`} />
         </header>
