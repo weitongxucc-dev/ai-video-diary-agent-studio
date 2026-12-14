@@ -600,7 +600,10 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
     : result?.kind === "material_result"
       ? `${result.scope === "segment" ? "当前片段" : "整条素材"}标签已回读${result.changed === true ? "，内容有变化。" : result.changed === false ? "，内容没有变化。" : "。"}`
       : result?.kind === "task_turn"
-        ? [result.topic_candidates === true ? "已生成选题候选" : null,
+        ? [turn.status === "completed" && taskResult?.reply_only && !unknownRequest && !waitingForOriginal
+            && !continuation && !job && !taskResult.response?.execution_action
+            ? "本轮仅回复文字，未启动制作。" : null,
+          result.topic_candidates === true ? "已生成选题候选" : null,
           result.timeline_action === "apply" ? "修改已保存，可撤销；成片尚未重新生成" : result.timeline_action === "undo" ? "已整体撤销上一步编辑" : result.timeline_action === "redo" ? "已重做上一步编辑" : result.timeline_action === "reject" ? "已取消待确认修改" : null,
           typeof result.script_draft === "string" ? "文案草稿已保存" : null,
           typeof result.execution_action === "string" ? `已提交${result.execution_action === "start" ? "开始制作" : result.execution_action === "resume" ? "继续制作" : "取消制作"}${typeof result.execution_status === "string" ? `（作业${executionStatusLabels[result.execution_status] ?? result.execution_status}）` : ""}` : null,

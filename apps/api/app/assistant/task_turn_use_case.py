@@ -35,6 +35,18 @@ _TOOLS_WITHOUT_EDIT_PROPOSALS = {
 }
 
 
+def settled_without_tools(trace):
+    """Positive evidence of a completed Pi exchange, independent of the assistant's prose."""
+    if not trace or not all(isinstance(event, dict) and event.get('step') == step
+                            for step, event in enumerate(trace, 1)):
+        return False
+    kinds = [event.get('type') for event in trace]
+    return (kinds[:2] == ['agent_start', 'turn_start']
+            and kinds[2:-3] in ([], ['model_start', 'model_end'])
+            and kinds[-3:] == ['turn_end', 'agent_end', 'agent_settled']
+            and all(event.get('status') in {None, 'running', 'completed'} for event in trace))
+
+
 def reference_input_kind(events):
     return next((event.get('kind') for event in events if event.get('type') == 'assistant_input_understanding'), None)
 
@@ -629,6 +641,7 @@ class TaskAssistantTurnUseCase:
         # fails the final ownership check. Mixed business/runtime receipts carry
         # the same evidence as runtime-only replies.
         runtime = {**runtime_receipt_fields(preview), **runtime_receipt_fields(runtime_receipt)}
+        reply_only = False
         if preview is None and runtime:
             # A steering input can become active after the model was started.
             # A reply without a business receipt cannot report an unsupported save.
@@ -636,9 +649,18 @@ class TaskAssistantTurnUseCase:
             current = latest_consumed_input((turn or {}).get('events', []))
             if current and (blocker := clip_tail_blocker(current['message'])):
                 reply = blocker
+            if (turn and turn.get('user_message') and not current and not referenced_shot
+                    and settled_without_tools(runtime.get('trace_events'))):
+                # Pre-send task reads in the public stream are not Pi tool calls.
+                # An existing production locator always takes precedence.
+                ws = (yield ReadWorkspace())
+                member = (yield ReadMember(ws))
+                reply_only = not self.has_accepted_execution(
+                    ws, task_id, member, str(payload.conversation_id), turn_id, None)
         try:
             return (yield from self._finish(task_id, payload, turn_id, reply, preview,
-                                           trusted_stage, runtime_receipt=runtime, referenced_shot=referenced_shot))
+                                           trusted_stage, runtime_receipt=runtime, referenced_shot=referenced_shot,
+                                           reply_only=reply_only))
         except (TurnRejected, MediaResultRejected, ValidationError) as exc:
             workspace_id = (yield ReadWorkspace())
             message = (yield SafeText(str(getattr(exc, 'detail', exc)), workspace_id))
@@ -650,7 +672,8 @@ class TaskAssistantTurnUseCase:
                 raise
             raise TurnRejected(getattr(exc, 'status_code', 502), message) from exc
 
-    def _finish(self, task_id, payload, turn_id, reply, preview, trusted_stage, *, runtime_receipt=None, referenced_shot=False):
+    def _finish(self, task_id, payload, turn_id, reply, preview, trusted_stage, *, runtime_receipt=None,
+                referenced_shot=False, reply_only=False):
         workspace_id = (yield ReadWorkspace())
         reply = (yield CleanText(reply, workspace_id))
         script_draft = None
@@ -860,6 +883,8 @@ class TaskAssistantTurnUseCase:
             result['completed_local_edit'] = completed_local_edit
         if reference_outcome is not None:
             result['reference_edit_outcome'] = reference_outcome
+        if reply_only and reply.strip() and not result['goal_business_actions']:
+            result['reply_only'] = True
         result.update(runtime_receipt_fields(runtime_receipt))
         self._conversations_for().finish_turn(turn_id, 'completed', reply, result)
         if media_authorization_refused:

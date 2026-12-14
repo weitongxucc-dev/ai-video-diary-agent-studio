@@ -69,6 +69,41 @@ def register_task(state, owner=USER, *, task_id="task"):
     return task
 
 
+@pytest.mark.parametrize("events, marked", [
+    (["agent_start", "turn_start", "turn_end", "agent_end", "agent_settled"], True),
+    (["agent_start", "turn_start", "tool_start", "turn_end", "agent_end", "agent_settled"], False),
+    (["agent_start", "turn_start", "turn_end", "agent_end"], False),
+    (["agent_start", "turn_end", "agent_settled"], False),
+])
+def test_task_reply_only_requires_complete_runtime_and_survives_readback(commands, monkeypatch, events, marked):
+    task = register_task(commands)
+    payload = submission(context(commands, task.id), "开始剪辑视频")
+    answer = "正在为您导出当前时间线成片。"
+
+    def model(_settings, **arguments):
+        commands.model_calls.append(arguments)
+        trace = [{"step": i, "type": kind} for i, kind in enumerate(events, 1)]
+        return answer, {"kind": "runtime_receipt", "trace_events": trace}
+
+    monkeypatch.setattr(main, "run_task_turn", model)
+    response = commands.client.post(COMMANDS, json=payload)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    saved = commands.conversations.get_turn(result["turn_id"])
+    history = commands.client.get(HISTORY, params={"task_id": task.id}).json()["turns"]
+    assert commands.client.get(read_url(payload)).json() == result
+    assert len(history) == 1 and history[0]["turn_id"] == result["turn_id"]
+    assert result["reply"] == history[0]["reply"] == answer
+    desktop = commands.client.get(f"/api/assistant/conversations/{payload['conversation_id']}").json()
+    assert desktop["turns"][0]["id"] == result["turn_id"]
+    for record in (saved["result"], result, history[0], desktop["turns"][0]["result"]):
+        if marked:
+            assert record["reply_only"] is True
+        else:
+            assert "reply_only" not in record
+    assert len(commands.model_calls) == 1
+
+
 def test_home_command_consumes_empty_draft_once_and_recovers_after_reopen(commands, monkeypatch):
     home = context(commands)
     assert home == {
@@ -423,7 +458,10 @@ def test_home_history_projects_only_currently_visible_adopted_task(commands):
     assert len(commands.model_calls) == 1
 
 
-def test_phone_instruction_uses_the_existing_host_job_admission_and_desktop_readback(commands, monkeypatch, tmp_path):
+@pytest.mark.parametrize("lost_receipt", [False, True])
+def test_phone_instruction_uses_the_existing_host_job_admission_and_desktop_readback(
+    commands, monkeypatch, tmp_path, lost_receipt,
+):
     root = tmp_path / "execution"
     root.mkdir()
     production, task_id, script_id, _ = _seed(root, workspace_id=WORKSPACE)
@@ -467,6 +505,12 @@ def test_phone_instruction_uses_the_existing_host_job_admission_and_desktop_read
         assert result.status_code == 202, result.text
         assert result.json()["job"]["status"] == "queued"
         accepted.append(result.json())
+        if lost_receipt:
+            # The domain accepted work even if Pi only returned text and a partial business record.
+            kinds = ["agent_start", "turn_start", "turn_end", "agent_end", "agent_settled"]
+            return "正在制作。", {"kind": "runtime_receipt", "trace_events": [
+                {"step": i, "type": kind} for i, kind in enumerate(kinds, 1)
+            ]}
         return "已提交原作业。", {"kind": "execution_action", "action": "start", "status": result.json()}
 
     monkeypatch.setattr(main, "run_task_turn", controlled_pi)
@@ -483,7 +527,9 @@ def test_phone_instruction_uses_the_existing_host_job_admission_and_desktop_read
     desktop = commands.client.get(f"/api/assistant/conversations/{payload['conversation_id']}").json()
     own_turn, = desktop["turns"]
     assert own_turn["id"] == result["turn_id"] and own_turn["user_message"] == "开始剪辑视频"
-    assert own_turn["result"]["response"]["execution_status"]["job"]["id"] == job_id
+    assert "reply_only" not in own_turn["result"] and "reply_only" not in result
+    if not lost_receipt:
+        assert own_turn["result"]["response"]["execution_status"]["job"]["id"] == job_id
     phone = commands.client.get(HISTORY, params={"task_id": task_id}).json()
     assert phone["conversation_id"] == desktop["id"] and phone["turns"][0]["task_id"] == task_id
     progress = commands.client.get(base + "/job-runs")
