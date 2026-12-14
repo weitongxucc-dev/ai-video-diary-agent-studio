@@ -24,6 +24,16 @@ from app.task_audio import media_digest
 from app.creation.render_generation import current_render_generation, latest_adopted_render, render_namespace, render_generation_fields, stored_render_scope
 
 
+def _require_current_files(manifest):
+    # A SQLite transaction cannot freeze files while completed fragments are read.
+    for source in manifest['sources'].values():
+        if _identity(source['path']) != source['file_identity']:
+            raise ValueError('画面来源在封存期间已变化')
+    for image in manifest['images'].values():
+        if any(image[key] != value for key, value in _identity(image['path']).items()):
+            raise ValueError('画面图片在封存期间已变化')
+
+
 class PictureFragmentAssembly:
     def __init__(self, repository, artifact_store, temporary_root, *, metadata, picture_renderer,
                  render_budget, packet_copy_assembly):
@@ -182,9 +192,7 @@ class PictureFragmentAssembly:
         event = self.repository.execution_records.get_task_event(job.workspace_id, f'event_{job.id}_start', connection=connection)
         if actor != CreationExecutionActor.from_event(job.workspace_id, event.payload):
             raise PermissionError('画面窗口原Job身份不匹配')
-        for source in sources.values():
-            if _identity(source['path']) != source['file_identity']:
-                raise ValueError('画面来源在封存期间已变化')
+        _require_current_files(payload)
         current = self.repository.task_records.get_creation_task(job.workspace_id, job.task_id, connection=connection)
         if (current.current_timeline_version_id != payload['head']
                 or self.packet.recipe(job, connection=connection) != payload['picture_recipe']):
@@ -279,9 +287,11 @@ class PictureFragmentAssembly:
             pending = sidecars.next_unit(job, manifest, request=request, connection=connection,
                 render_output_limit=self.budget.max_output_bytes)
         if pending is None and write_guard is not None and self.packet.manifest(job, connection=connection) is None:
-            # Packet preparation validates live files and producer receipts again
-            # before sealing the ordered parents, including reused fragments.
-            self.packet.prepare(job, self._artifact_ids(manifest), actor=actor, write_guard=write_guard,
+            def packet_guard(conn):
+                write_guard(conn)
+                _require_current_files(manifest)
+
+            self.packet.prepare(job, self._artifact_ids(manifest), actor=actor, write_guard=packet_guard,
                 connection=connection, reused_leaves=self._packet_bindings(manifest))
         return pending
 
