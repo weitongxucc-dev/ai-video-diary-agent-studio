@@ -518,7 +518,7 @@ def _profile() -> ProductionProfile:
 
 
 def _person_render_edit_state(tmp_path, monkeypatch, workspace_id, *, duration_mode='exact', duration_range_seconds=None,
-                              ready_person_reference=False):
+                              ready_person_reference=False, initialize_timeline=True):
     from app.local_members import LocalMemberService
 
     output_root = tmp_path / "output"
@@ -865,9 +865,10 @@ def _person_render_edit_state(tmp_path, monkeypatch, workspace_id, *, duration_m
     monkeypatch.setattr(
         main_module, "current_workspace_id", lambda _request: workspace_id
     )
-    narration_snapshot = main_module._metadata_edit_use_case().current_narration_snapshot(workspace_id, task)
-    production.timeline_records.create_timeline_version(TimelineVersion('person-edit-base', workspace_id,
-        task.id, None, 1, {'montage': creation_task_montage_plan_to_payload(montage), **narration_snapshot}, None))
+    if initialize_timeline:
+        narration_snapshot = main_module._metadata_edit_use_case().current_narration_snapshot(workspace_id, task)
+        production.timeline_records.create_timeline_version(TimelineVersion('person-edit-base', workspace_id,
+            task.id, None, 1, {'montage': creation_task_montage_plan_to_payload(montage), **narration_snapshot}, None))
     task = production.task_records.get_creation_task(workspace_id, task.id)
     return SimpleNamespace(
         workspace_id=workspace_id,
@@ -4234,6 +4235,28 @@ def test_linked_delete_removes_last_caption_without_reviving_projection(person_r
     assert state.client.get(base).json()["subtitle_tracks"] == []
     assert state.client.post(base + "/timeline/undo", json={'request_id': 'test_linked_delete_removes_last_caption_without_reviving_projection:26'}).status_code == 200
     assert state.client.get(base).json()["subtitle_tracks"][0]["cues"][0]["text"] == "被删除的字幕"
+
+
+@pytest.mark.parametrize("person_render_edit_state", [{"initialize_timeline": False}], indirect=True)
+def test_late_initialization_preserves_the_newer_timeline_head(person_render_edit_state, monkeypatch):
+    state = person_render_edit_state
+    base = f"/api/creation-tasks/{state.task.id}"
+    ensure = main_module._ensure_montage_base_version
+
+    def initialize_then_edit(workspace_id, task, plan):
+        assert task.current_timeline_version_id is None
+        version = ensure(workspace_id, task, plan)
+        edited = state.client.post(base + "/edits/exact", json={
+            "operation_type": "SetClipLock", "clip_id": state.montage.clips[1].id, "locked": True})
+        assert edited.status_code == 200, edited.text
+        return version
+
+    monkeypatch.setattr(main_module, "_ensure_montage_base_version", initialize_then_edit)
+    response = state.client.post(base + "/timeline/initialize")
+    assert response.status_code == 200, response.text
+    current = state.client.get(base).json()["task"]
+    assert current["timeline_sequence"] == 2
+    assert current["current_timeline_version_id"] != response.json()["version_id"]
 
 
 def test_linked_delete_rejects_shifting_locked_later_shot(person_render_edit_state):

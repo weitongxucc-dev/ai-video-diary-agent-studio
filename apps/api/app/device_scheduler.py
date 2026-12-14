@@ -52,7 +52,7 @@ class PriorDeviceWorkPending(RecoveryBlocked):
         super().__init__("前一业务库仍有未处理设备请求，不能切换协调者")
 
 
-def _check_database_switch(database_path: Path, data: dict[str, object]) -> None:
+def _check_database_switch(database_path: Path, data: dict[str, object], lock_key: str) -> None:
     old = data.get("database_path")
     if not old or Path(str(old)) == database_path:
         return
@@ -63,7 +63,8 @@ def _check_database_switch(database_path: Path, data: dict[str, object]) -> None
         with sqlite3.connect(f"file:{quote(str(old_path))}?mode=ro", uri=True) as old_conn:
             old_conn.execute("BEGIN")  # All prior-dataset facts share one read snapshot.
             old_permit = old_conn.execute("SELECT state FROM device_permit WHERE id=1").fetchone()
-            pending = _prior_database_has_work(old_conn)
+            released_generation = _released_handoff_generation(old_conn, data, lock_key)
+            pending = _prior_database_has_work(old_conn, released_generation=released_generation)
     except sqlite3.Error as exc:
         raise RecoveryBlocked("前一业务库的待办无法核查") from exc
     if pending:
@@ -72,7 +73,46 @@ def _check_database_switch(database_path: Path, data: dict[str, object]) -> None
         raise RecoveryBlocked("前一业务库仍有未处理设备请求，不能切换协调者")
 
 
-def _prior_database_has_work(conn: sqlite3.Connection) -> bool:
+def _released_handoff_generation(conn: sqlite3.Connection, data: dict[str, object], lock_key: str) -> int | None:
+    generation = data.get("generation")
+    if (type(generation) is not int or generation <= 0 or data.get("state") != "free"
+            or data.get("children") not in (None, [])
+            or any(data.get(key) is not None for key in ("holder", "request_id", "token_hash"))):
+        return None
+    free = conn.execute("""
+        SELECT 1 FROM device_permit WHERE id=1 AND state='free' AND generation=? AND lock_key=?
+        AND request_id IS NULL AND token_hash IS NULL AND holder_json IS NULL AND children_json='[]'
+    """, (generation, lock_key)).fetchone()
+    return generation if free else None
+
+
+def _released_obsolete_waveform(conn: sqlite3.Connection, request_id: str, released_generation: int) -> bool:
+    released = conn.execute("""
+        SELECT 1 FROM device_work_requests r
+        WHERE r.id=? AND r.state='blocked' AND r.wait_reason='input_stale'
+        AND r.owner_type='creation_job' AND r.work_class='preview_dependency'
+        AND r.last_grant_generation BETWEEN 1 AND ? AND r.checkpoint_ref IS NULL
+        AND EXISTS (
+            SELECT 1 FROM device_request_queue_windows granted
+            WHERE granted.request_id=r.id AND granted.attempt_number=r.attempt_number
+            AND granted.permit_generation=r.last_grant_generation AND granted.granted_at_utc IS NOT NULL
+        )
+        AND EXISTS (
+            SELECT 1 FROM device_request_events released
+            WHERE released.request_id=r.id AND released.attempt_number=r.attempt_number
+            AND released.permit_generation=r.last_grant_generation AND released.event_type='deferred'
+            AND released.reason='worker_interrupted' AND released.prior_state='granted'
+            AND released.prior_checkpoint_ref IS NULL
+        )
+    """, (request_id, released_generation)).fetchone()
+    if released is None:
+        return False
+    from app.creation.waveform_handoff import is_obsolete_waveform_request
+
+    return is_obsolete_waveform_request(conn, request_id)
+
+
+def _prior_database_has_work(conn: sqlite3.Connection, *, released_generation: int | None = None) -> bool:
     """Inspect the previous owner's snapshot without cancelling recoverable work."""
     pending_states = "state IN ('waiting', 'blocked', 'granted', 'yield_requested')"
     if not conn.execute(f"SELECT 1 FROM device_work_requests WHERE {pending_states} LIMIT 1").fetchone():
@@ -103,12 +143,19 @@ def _prior_database_has_work(conn: sqlite3.Connection) -> bool:
         return True
     # Only the originating workspace can revalidate inputs when it next opens.
     # A recorded stale verdict can yield the device, never authorize execution.
-    return conn.execute(f"""
-        SELECT 1 FROM device_work_requests r WHERE {pending_states}
+    remaining = conn.execute(f"""
+        SELECT r.id FROM device_work_requests r WHERE {pending_states}
         AND NOT (r.state IS 'blocked' AND r.wait_reason IS 'input_stale'
                  AND r.last_grant_generation IS NULL AND ({" OR ".join(dormant)}))
-        LIMIT 1
-    """).fetchone() is not None
+    """)
+    if released_generation is None:
+        return remaining.fetchone() is not None
+    tables = {name for name, in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if not {"creation_tasks", "timeline_versions", "task_authorizations", "task_events", "artifact_records",
+            "device_request_events", "device_request_queue_windows", "job_runs"} <= tables:
+        return remaining.fetchone() is not None
+    return any(not _released_obsolete_waveform(conn, request_id, released_generation)
+               for request_id, in remaining)
 
 
 def _load_device_ledger(ledger_path: Path) -> dict[str, object]:
@@ -129,7 +176,8 @@ def production_device_blocker(database_path: Path, lock_path: Path, runtime_erro
     ledger_path = lock_path.with_name(lock_path.name + ".state")
     try:
         if ledger_path.is_file():
-            _check_database_switch(database_path.resolve(), _load_device_ledger(ledger_path))
+            _check_database_switch(database_path.resolve(), _load_device_ledger(ledger_path),
+                                   hashlib.sha256(str(lock_path.resolve()).encode()).hexdigest())
         elif lock_path.exists():
             raise RecoveryBlocked("全机许可记录缺失")
     except PriorDeviceWorkPending as exc:
@@ -1190,7 +1238,7 @@ class DeviceScheduler(DeviceRequestReadAccess):
             raise RecoveryBlocked("设备锁仍被占用，旧执行单元尚不能恢复")
         try:
             data = self._recover_ledger(self._read_ledger(existed))
-            _check_database_switch(self.database_path, data)
+            _check_database_switch(self.database_path, data, self.lock_key)
             now = self._now()
             with self._connect() as conn:
                 conn.execute("BEGIN IMMEDIATE")
@@ -1330,7 +1378,7 @@ class DeviceScheduler(DeviceRequestReadAccess):
         prepared_token_hash: str | None = None
         try:
             data = self._recover_ledger(self._read_ledger(existed))
-            _check_database_switch(self.database_path, data)
+            _check_database_switch(self.database_path, data, self.lock_key)
             now = self._now()
             with closing(self._connect()) as conn, conn:
                 conn.execute("BEGIN IMMEDIATE")
@@ -1913,7 +1961,7 @@ class DeviceScheduler(DeviceRequestReadAccess):
             raise RecoveryBlocked("设备仍被占用或释放状态未知")
         try:
             data = self._recover_ledger(self._read_ledger(existed))
-            _check_database_switch(self.database_path, data)
+            _check_database_switch(self.database_path, data, self.lock_key)
             now = _stamp(self._now())
             new_id = uuid.uuid4().hex
             with self._connect() as conn:
