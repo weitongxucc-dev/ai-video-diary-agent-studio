@@ -1408,6 +1408,8 @@ class ConversationRepository:
             if proof not in actions:
                 actions = [*actions, proof]
             result["goal_business_actions"] = actions
+            # A verified acceptance can arrive after the text reply was committed.
+            result.pop("reply_only", None)
             active = latest_consumed_input(json.loads(row["events_json"]))
             current_input_id = active["input_id"] if active else json.loads(row["request_context_json"]).get("source_input_id")
             if input_id == current_input_id:
@@ -2395,6 +2397,9 @@ class ConversationRepository:
                 and item.get("input_id") == input_id for item in proofs)
             if current_execution and not response.get("execution_status"):
                 result["response"] = {**response, "execution_status": execution}
+        # Reconcile against the latest receipts inside the turn's write transaction.
+        if input_id is not None or result.get("goal_business_actions") or window or previous.get("goal_continuation"):
+            result.pop("reply_only", None)
         return result
 
     def _adopted_goal_input_id(self, conn, turn_id, events):

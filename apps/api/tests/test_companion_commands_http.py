@@ -69,8 +69,17 @@ def register_task(state, owner=USER, *, task_id="task"):
     return task
 
 
+SETTLED_TEXT = ["agent_start", "turn_start", "turn_end", "agent_end", "agent_settled"]
+
+
+def runtime_receipt(events=SETTLED_TEXT):
+    return {"kind": "runtime_receipt", "trace_events": [
+        {"step": i, "type": kind} for i, kind in enumerate(events, 1)
+    ]}
+
+
 @pytest.mark.parametrize("events, marked", [
-    (["agent_start", "turn_start", "turn_end", "agent_end", "agent_settled"], True),
+    (SETTLED_TEXT, True),
     (["agent_start", "turn_start", "tool_start", "turn_end", "agent_end", "agent_settled"], False),
     (["agent_start", "turn_start", "turn_end", "agent_end"], False),
     (["agent_start", "turn_end", "agent_settled"], False),
@@ -82,8 +91,7 @@ def test_task_reply_only_requires_complete_runtime_and_survives_readback(command
 
     def model(_settings, **arguments):
         commands.model_calls.append(arguments)
-        trace = [{"step": i, "type": kind} for i, kind in enumerate(events, 1)]
-        return answer, {"kind": "runtime_receipt", "trace_events": trace}
+        return answer, runtime_receipt(events)
 
     monkeypatch.setattr(main, "run_task_turn", model)
     response = commands.client.post(COMMANDS, json=payload)
@@ -102,6 +110,41 @@ def test_task_reply_only_requires_complete_runtime_and_survives_readback(command
         else:
             assert "reply_only" not in record
     assert len(commands.model_calls) == 1
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_execution_recorded_around_completion_supersedes_text_only(commands, monkeypatch, late):
+    task = register_task(commands)
+    payload = submission(context(commands, task.id), "开始剪辑视频")
+    receipt = {"task_id": task.id, "job": {"id": "execution:race", "task_id": task.id, "status": "queued"}}
+    repo = commands.conversations
+    finish = repo.finish_turn
+
+    def confirmed(turn_id):
+        assert repo.record_task_execution(turn_id, WORKSPACE, USER, task.id, receipt)
+
+    def finish_after_check(turn_id, status, assistant_text=None, result=None, **kw):
+        assert result.get("reply_only") is True
+        if not late:
+            confirmed(turn_id)
+        return finish(turn_id, status, assistant_text, result, **kw)
+
+    def model(_settings, **arguments):
+        return REPLY, runtime_receipt()
+
+    monkeypatch.setattr(main, "run_task_turn", model)
+    monkeypatch.setattr(repo, "finish_turn", finish_after_check)
+    sent = commands.client.post(COMMANDS, json=payload).json()
+    if late:
+        assert sent["reply_only"] is True
+        confirmed(sent["turn_id"])
+    else:
+        assert "reply_only" not in sent
+    saved = ConversationRepository(repo.database_path).get_turn(sent["turn_id"])["result"]
+    assert saved["response"]["execution_status"] == receipt
+    assert "reply_only" not in saved
+    assert "reply_only" not in commands.client.get(read_url(payload)).json()
+    assert "reply_only" not in commands.client.get(HISTORY, params={"task_id": task.id}).json()["turns"][0]
 
 
 def test_home_command_consumes_empty_draft_once_and_recovers_after_reopen(commands, monkeypatch):
@@ -507,10 +550,7 @@ def test_phone_instruction_uses_the_existing_host_job_admission_and_desktop_read
         accepted.append(result.json())
         if lost_receipt:
             # The domain accepted work even if Pi only returned text and a partial business record.
-            kinds = ["agent_start", "turn_start", "turn_end", "agent_end", "agent_settled"]
-            return "正在制作。", {"kind": "runtime_receipt", "trace_events": [
-                {"step": i, "type": kind} for i, kind in enumerate(kinds, 1)
-            ]}
+            return "正在制作。", runtime_receipt()
         return "已提交原作业。", {"kind": "execution_action", "action": "start", "status": result.json()}
 
     monkeypatch.setattr(main, "run_task_turn", controlled_pi)
