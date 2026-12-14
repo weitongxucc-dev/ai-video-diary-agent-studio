@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run complete platform suites, isolating the measured heavy portable files."""
+"""Run complete platform suites in deterministic, balanced shards."""
 
 import argparse
 import fnmatch
@@ -34,6 +34,32 @@ PORTABLE_HEAVY_SHARDS = (
     ("tests/test_creation_execution.py",),
     ("tests/test_montage_pipeline.py", "tests/test_twenty_two_cut_delivery.py"),
 )
+# JUnit reports from CI runs 49237752273, 49238155774 and 49242066625
+# put the longest portable shard at 13.8–18.2 minutes. Run these measured
+# files after the established heavy suites, leaving other files in their
+# existing round-robin positions and preserving their relative order.
+PORTABLE_REDISTRIBUTED_FILES = (
+    (
+        "tests/test_audio_edit_application.py",
+        "tests/test_final_delivery_adoption.py",
+        "tests/test_media_script_api.py",
+        "tests/test_media_script_tool_api.py",
+        "tests/test_packet_copy_assembly.py",
+        "tests/test_picture_fragment_assembly.py",
+        "tests/test_storyboard_regeneration.py",
+        "tests/test_task_clip_preview.py",
+        "tests/test_task_media_cut_application.py",
+    ),
+    (
+        "tests/test_assembly_manifest.py",
+        "tests/test_assistant_edit_chain.py",
+        "tests/test_assistant_goal_api.py",
+        "tests/test_audio_delivery_assembly.py",
+        "tests/test_creation_task_script_grounding.py",
+        "tests/test_task_recording.py",
+        "tests/test_typed_assistant_edits_api.py",
+    ),
+)
 IGNORED_DIRECTORIES = ("*.egg", ".*", "_darcs", "build", "CVS", "dist", "node_modules", "venv", "{arch}", "__pycache__")
 
 
@@ -56,7 +82,11 @@ def partition_files(files, *, suite, total):
     if missing:
         raise ValueError(f"Heavy portable suite files not found: {sorted(missing)}")
     remaining = sorted(path for path in files if path not in heavy)
-    return [list(shard) for shard in PORTABLE_HEAVY_SHARDS] + [remaining[index::2] for index in range(2)]
+    shards = [list(shard) for shard in PORTABLE_HEAVY_SHARDS] + [[], []]
+    destinations = {path: index for index, group in enumerate(PORTABLE_REDISTRIBUTED_FILES) for path in group}
+    for index, path in enumerate(remaining):
+        shards[destinations.get(path, 2 + index % 2)].append(path)
+    return shards
 
 
 def main():

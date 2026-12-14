@@ -21,15 +21,21 @@ def test_current_portable_and_native_files_are_complete_disjoint_partitions(runn
     native = [path for path in discovered if path in runner.DARWIN_FILES]
     portable = [path for path in discovered if path not in runner.DARWIN_FILES]
     shards = runner.partition_files(portable, suite='portable', total=4)
-    assert shards[0] == ['tests/test_creation_execution.py']
-    assert shards[1] == ['tests/test_montage_pipeline.py', 'tests/test_twenty_two_cut_delivery.py']
+    assert shards[0][0] == 'tests/test_creation_execution.py'
+    assert shards[1][:2] == ['tests/test_montage_pipeline.py', 'tests/test_twenty_two_cut_delivery.py']
+    for assigned, heavy, redistributed in zip(shards, runner.PORTABLE_HEAVY_SHARDS, runner.PORTABLE_REDISTRIBUTED_FILES):
+        assert assigned == [*heavy, *sorted(set(redistributed).intersection(portable))]
     all_shards = shards + runner.partition_files(native, suite='darwin', total=1)
     flattened = [path for shard in all_shards for path in shard]
     assert len(flattened) == len(set(flattened))
     assert set(flattened) == set(discovered)
     assert set(native) == runner.DARWIN_FILES
     assert all(all_shards)
-    assert abs(len(shards[2]) - len(shards[3])) <= 1
+    heavy = {path for group in runner.PORTABLE_HEAVY_SHARDS for path in group}
+    redistributed = {path for group in runner.PORTABLE_REDISTRIBUTED_FILES for path in group}
+    remaining = [path for path in portable if path not in heavy]
+    assert shards[2:] == [[path for path in remaining[index::2] if path not in redistributed]
+                         for index in range(2)]
     assert 'tests/test_backend_test_sharding.py' in shards[2] + shards[3]
     assert not set(native).intersection(shards[0] + shards[1] + shards[2] + shards[3])
 
@@ -56,12 +62,13 @@ def test_runner_preserves_pytest_progress_junit_and_exit_status(runner, monkeypa
     monkeypatch.setattr(runner, 'subprocess', SimpleNamespace(run=run))
     assert runner.main() == expected
     payload = json.loads(capsys.readouterr().out)
-    assert payload['files'] == ['tests/test_creation_execution.py']
+    assert payload['files'][0] == 'tests/test_creation_execution.py'
     argv, cwd = calls.pop()
     assert not calls and cwd == runner.API
     assert argv[:4] == [runner.sys.executable, '-m', 'pytest', '-v']
     assert f'--junitxml={report}' in argv and '--tb=short' in argv and '--durations=20' in argv
-    assert argv[-1] == 'tests/test_creation_execution.py' and report.parent.is_dir()
+    assert argv[argv.index(f'--junitxml={report}')+1:] == payload['files']
+    assert report.parent.is_dir()
 
 
 @pytest.mark.parametrize('missing', ['native', 'heavy'])
