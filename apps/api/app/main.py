@@ -101,7 +101,7 @@ from app.companion.identity import CompanionIdentity, require_account_principal,
 from app.companion.routes import build_companion_router, companion_http_error
 from app.companion.pairing import CompanionPairingService
 from app.mobile_transfer_routes import build_mobile_transfer_router
-from app.mobile_transfers import MobileTransferActor
+from app.mobile_transfers import DESKTOP_INTAKE_RESERVE_BYTES, MobileTransferActor
 from app.artifact_store import ArtifactStore as ArtifactStore
 from app.bootstrap import DatabaseOwners, RuntimeDependencies, prepare_runtime_dependencies, bind_device_runtime
 from app.workspace_backup_routes import build_workspace_backup_router
@@ -941,7 +941,11 @@ def _prepare_runtime_routes(database: DatabaseOwners, auth: SupabaseAuthContext)
     @cache
     def transfers_for():
         try:
-            minimum = int(os.environ.get("DEVICE_HOST_MIN_FREE_DISK_BYTES", ""))
+            configured = os.environ.get("DEVICE_HOST_MIN_FREE_DISK_BYTES")
+            if configured is None and app.state.desktop_control_token and settings.device_resource_mode == "normal":
+                minimum = DESKTOP_INTAKE_RESERVE_BYTES
+            else:
+                minimum = int(configured or "")
             if minimum <= 0:
                 raise ValueError("positive disk reserve required")
         except ValueError as exc:
