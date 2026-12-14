@@ -41,7 +41,8 @@ class CompanionProgressPage extends StatefulWidget {
 }
 
 class _CompanionProgressPageState extends State<CompanionProgressPage> {
-  int progressTab = 0;
+  int? selectedTab;
+  int get progressTab => selectedTab ?? (widget.hasConnection ? 1 : 0);
   @override
   Widget build(BuildContext context) => RefreshIndicator(
     onRefresh: widget.onRefresh,
@@ -68,7 +69,7 @@ class _CompanionProgressPageState extends State<CompanionProgressPage> {
             ),
           ),
           onSelectionChanged: (selected) =>
-              setState(() => progressTab = selected.single),
+              setState(() => selectedTab = selected.single),
         ),
         const SizedBox(height: 26),
         if (progressTab == 0) ...[
@@ -91,7 +92,7 @@ class _CompanionProgressPageState extends State<CompanionProgressPage> {
           const SizedBox(height: 16),
           Text(
             widget.transfers?.drafts.isNotEmpty == true
-                ? '下面显示电脑最近确认的接收记录。重连后可查询原请求。'
+                ? '重连后可以查看电脑上次收到的素材。'
                 : '确认素材与说明后，点击发送给电脑。',
             style: TextStyle(
               fontSize: 13,
@@ -111,7 +112,7 @@ class _CompanionProgressPageState extends State<CompanionProgressPage> {
             children: [
               const Expanded(
                 child: Text(
-                  '可查看的制作进度',
+                  '我的作品',
                   style: TextStyle(fontSize: 17, fontWeight: FontWeight.w500),
                 ),
               ),
@@ -152,7 +153,9 @@ class _CompanionProgressPageState extends State<CompanionProgressPage> {
                 padding: const EdgeInsets.only(bottom: 16),
                 child: companionPanel([
                   Text(
-                    widget.error!,
+                    widget.store?.accessError != null
+                        ? '当前连接无法查看作品，请重新连接电脑并核对账号。'
+                        : '同步失败，请检查电脑是否在线。',
                     style: const TextStyle(
                       fontSize: 13,
                       color: Color(0xffa33a3a),
@@ -176,12 +179,15 @@ class _CompanionProgressPageState extends State<CompanionProgressPage> {
                   ),
                 ),
               ),
-            if (widget.tasks.isEmpty && widget.connected)
+            if (widget.tasks.isEmpty &&
+                widget.connected &&
+                !widget.loading &&
+                widget.error == null)
               companionPanel([
                 const Text('还没有可查看的制作任务'),
                 const SizedBox(height: 8),
                 const Text(
-                  '在电脑端开始创作后，这里会显示主机返回的进度。',
+                  '在首页告诉曜核你想怎么剪，作品会显示在这里。',
                   style: TextStyle(
                     fontSize: 13,
                     color: Color(0xff697183),
@@ -237,14 +243,23 @@ class _CompanionProgressPageState extends State<CompanionProgressPage> {
                             ),
                           ),
                           const SizedBox(height: 16),
-                          const Row(
+                          Row(
                             mainAxisAlignment: MainAxisAlignment.end,
                             children: [
                               Text(
-                                '查看进度',
-                                style: TextStyle(fontSize: 12, color: blue),
+                                widget.connected && task['output_ready'] == true
+                                    ? '查看成片'
+                                    : '查看进度',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: blue,
+                                ),
                               ),
-                              Icon(Icons.chevron_right, size: 17, color: blue),
+                              const Icon(
+                                Icons.chevron_right,
+                                size: 17,
+                                color: blue,
+                              ),
                             ],
                           ),
                         ],

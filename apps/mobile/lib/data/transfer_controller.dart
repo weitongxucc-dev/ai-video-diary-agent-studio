@@ -19,6 +19,17 @@ class TransferController extends ChangeNotifier {
   final MobileStore store;
   final TransferDraftRepository repository;
   List<TransferDraft> drafts = [];
+  // Only the declaration pass can associate the current selection with requests.
+  // Never recover this transient grouping from names, paths or upload order.
+  List<DraftVideo> _selection = const [];
+  String _description = '';
+  Set<String> _batch = const {};
+
+  List<TransferDraft> batchFor(List<DraftVideo> files, String notes) =>
+      listEquals(files, _selection) && notes.trim() == _description
+      ? drafts.where((item) => _batch.contains(item.requestId)).toList()
+      : const [];
+
   bool busy = false, restoring = false;
   String? error, activeId;
   int sentBytes = 0;
@@ -42,6 +53,8 @@ class TransferController extends ChangeNotifier {
     _cancelAfterStop = null;
     _stopRequested = false;
     drafts = [];
+    _selection = const [];
+    _batch = const {};
     busy = false;
     error = null;
     activeId = null;
@@ -80,6 +93,9 @@ class TransferController extends ChangeNotifier {
     String description,
   ) async {
     if (busy || restoring || files.isEmpty) return;
+    _batch = const {};
+    _selection = List.unmodifiable(files);
+    _description = description.trim();
     final session = store.session;
     if (session == null) {
       error = '请先连接自己的电脑。';
@@ -91,7 +107,8 @@ class TransferController extends ChangeNotifier {
     error = null;
     notifyListeners();
     try {
-      var next = [...drafts];
+      final next = [...drafts];
+      final batch = <String>{};
       for (final video in files) {
         if (video.path == null) throw const AppFailure('素材没有可读取的本地文件，请重新选择。');
         final file = File(video.path!);
@@ -99,13 +116,16 @@ class TransferController extends ChangeNotifier {
         final digest = (await sha256.bind(file.openRead()).first).toString();
         if (!_current(generation)) return;
         // A repeated tap resumes the same immutable declaration.
-        if (!next.any(
-          (draft) =>
-              draft.path == video.path &&
-              draft.sha256 == digest &&
-              draft.description == description.trim() &&
-              draft.receipt?.state != 'cancelled',
-        )) {
+        final existing = next
+            .where(
+              (draft) =>
+                  draft.path == video.path &&
+                  draft.sha256 == digest &&
+                  draft.description == description.trim() &&
+                  draft.receipt?.state != 'cancelled',
+            )
+            .firstOrNull;
+        if (existing == null) {
           next.add(
             TransferDraft(
               binding: session.samplingBinding,
@@ -119,10 +139,12 @@ class TransferController extends ChangeNotifier {
             ),
           );
         }
+        batch.add((existing ?? next.last).requestId);
       }
       await repository.save(session.samplingBinding, next);
       if (!_current(generation)) return;
       drafts = next;
+      _batch = Set.unmodifiable(batch);
     } on AppFailure catch (failure) {
       if (_current(generation)) error = failure.message;
     } on Exception {
@@ -133,7 +155,7 @@ class TransferController extends ChangeNotifier {
         notifyListeners();
       }
     }
-    if (_current(generation) && error == null) await resumeAll();
+    if (_current(generation) && error == null) await resumeBatch();
   }
 
   Future<void> _remember(
@@ -175,7 +197,10 @@ class TransferController extends ChangeNotifier {
     }
   }
 
-  Future<void> resumeAll() async {
+  Future<void> resumeBatch() => _resume(_batch);
+  Future<void> resumeAll() => _resume(null);
+
+  Future<void> _resume(Set<String>? requestIds) async {
     if (busy || restoring) return;
     final generation = _generation;
     _stopRequested = false;
@@ -184,6 +209,9 @@ class TransferController extends ChangeNotifier {
     notifyListeners();
     try {
       for (final draft in [...drafts]) {
+        if (requestIds != null && !requestIds.contains(draft.requestId)) {
+          continue;
+        }
         if (!_current(generation)) return;
         activeId = draft.requestId;
         sentBytes = 0;

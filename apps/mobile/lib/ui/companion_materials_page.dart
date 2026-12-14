@@ -51,7 +51,7 @@ class CompanionMaterialsPage extends StatelessWidget {
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           const Text(
-            '待发送素材',
+            '已选素材',
             style: TextStyle(fontSize: 17, fontWeight: FontWeight.w500),
           ),
           Text(

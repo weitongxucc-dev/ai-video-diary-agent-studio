@@ -1,9 +1,53 @@
+import 'package:flutter/material.dart';
+import 'package:yaohe_mobile/ui/companion_progress_page.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:yaohe_mobile/data/mobile_store.dart';
 import 'package:yaohe_mobile/ui/companion_app.dart';
 
 void main() {
+  testWidgets(
+    'connected progress opens on works and respects a manual transfer tab',
+    (tester) async {
+      Future<void> build(bool ready) => tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CompanionProgressPage(
+              files: const [],
+              hasConnection: true,
+              connected: true,
+              loading: false,
+              error: null,
+              lastUpdated: null,
+              tasks: [
+                {
+                  'name': '河畔日记',
+                  'status': 'created',
+                  'stage': 'review',
+                  'output_ready': ready,
+                },
+              ],
+              onRefresh: () async {},
+              onConnect: () {},
+              onPrepare: () {},
+              onReview: () {},
+            ),
+          ),
+        ),
+      );
+      await build(false);
+      expect(find.text('河畔日记'), findsOneWidget);
+      expect(find.text('查看成片'), findsNothing);
+      await build(true);
+      expect(find.text('查看成片'), findsOneWidget);
+      await tester.tap(find.text('素材传输'));
+      await tester.pumpAndSettle();
+      await build(false);
+      expect(find.text('手机里的素材'), findsOneWidget);
+      expect(find.text('河畔日记'), findsNothing);
+    },
+  );
+
   testWidgets(
     'unpaired user can navigate, gets no invented tasks or successful uploads',
     (tester) async {

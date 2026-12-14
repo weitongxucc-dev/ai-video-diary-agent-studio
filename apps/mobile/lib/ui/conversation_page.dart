@@ -294,17 +294,27 @@ class _TurnView extends StatelessWidget {
                     item['workspace_id'] == commands.store.session?.workspaceId,
               )
               .firstOrNull;
-    final status = switch (turn.status) {
-      null => commands.pending ? '等待确认，正在核对原请求' : '正在发送…',
-      CommandStatus.running => '曜核正在处理…',
-      CommandStatus.completed when turn.replyOnly && turn.reply != null =>
-        '本轮仅回复文字',
-      CommandStatus.completed =>
-        turn.reply == null ? '本轮对话已结束，请在电脑查看详情。' : null,
-      CommandStatus.failed => '本轮对话失败，请在电脑查看原因。',
-      CommandStatus.stopped => '本轮对话已停止。',
-      CommandStatus.recovered => '主机已恢复本轮对话，请在电脑核对结果。',
-    };
+    final needsDevice =
+        turn.awaitingRenderDevice &&
+        turn.status == CommandStatus.completed &&
+        commands.store.connected &&
+        turn.hasUserInput &&
+        commands.draft.taskId == null &&
+        task != null &&
+        task['output_ready'] != true;
+    final status = needsDevice
+        ? '剪辑已保存。请在电脑完成设备准备，完成后将继续制作。'
+        : switch (turn.status) {
+            null => commands.pending ? '正在确认电脑是否收到' : '正在发送…',
+            CommandStatus.running => '曜核正在处理…',
+            CommandStatus.completed when turn.replyOnly && turn.reply != null =>
+              '本轮仅回复文字',
+            CommandStatus.completed =>
+              turn.reply == null ? '本轮对话已结束，请在电脑查看详情。' : null,
+            CommandStatus.failed => '本轮对话失败，请在电脑查看原因。',
+            CommandStatus.stopped => '本轮对话已停止。',
+            CommandStatus.recovered => '主机已恢复本轮对话，请在电脑核对结果。',
+          };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -338,13 +348,20 @@ class _TurnView extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
-                subtitle: ConversationJobStatus(
-                  key: ValueKey(taskId),
-                  store: commands.store,
-                  taskId: taskId,
-                  turnId: turn.turnId,
-                  taskStatus: task['status'] as String?,
-                ),
+                subtitle:
+                    commands.store.connected && task['output_ready'] == true
+                    ? Text(switch (task['timeline_sequence']) {
+                        final int sequence when sequence > 0 =>
+                          '作品已更新 · 第 $sequence 版可播放',
+                        _ => '作品已有成片 · 查看成片',
+                      }, style: const TextStyle(color: blue))
+                    : ConversationJobStatus(
+                        key: ValueKey(taskId),
+                        store: commands.store,
+                        taskId: taskId,
+                        turnId: turn.turnId,
+                        taskStatus: task['status'] as String?,
+                      ),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => showModalBottomSheet<void>(
                   context: context,

@@ -227,10 +227,10 @@ class _TaskResultSheetState extends State<TaskResultSheet>
       }
     } on AppFailure catch (failure) {
       if (isCurrent() && failure.accessUnavailable) await _replaceTask(null);
-      if (isCurrent()) setState(() => error = failure.message);
+      if (isCurrent()) setState(() => error = _failureHint(failure));
     } on AuthenticationFailure catch (failure) {
       if (isCurrent() && !failure.retryable) await _replaceTask(null);
-      if (isCurrent()) setState(() => error = failure.message);
+      if (isCurrent()) setState(() => error = _failureHint(failure));
     } on Exception {
       if (isCurrent()) setState(() => error = '无法读取作品，请检查电脑连接后重试。');
     } finally {
@@ -293,15 +293,22 @@ class _TaskResultSheetState extends State<TaskResultSheet>
         candidate = null;
       });
       await previous?.dispose();
+      // Only the explicit download-and-play action starts playback.
+      if (mounted &&
+          isCurrent() &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        await player!.play();
+      }
     } on AppFailure catch (failure) {
       if (isCurrent() &&
           (failure.accessUnavailable || failure.statusCode == 409)) {
         await _replaceTask(null);
       }
-      if (isCurrent()) setState(() => error = failure.message);
+      if (isCurrent()) setState(() => error = _failureHint(failure));
     } on AuthenticationFailure catch (failure) {
       if (isCurrent() && !failure.retryable) await _replaceTask(null);
-      if (isCurrent()) setState(() => error = failure.message);
+      if (isCurrent()) setState(() => error = _failureHint(failure));
     } on Exception {
       if (isCurrent()) setState(() => error = '成片尚不能播放，请检查连接后重新下载。');
     } finally {
@@ -337,135 +344,167 @@ class _TaskResultSheetState extends State<TaskResultSheet>
     return '$version · 无法确认这版成片是否来自本轮对话';
   }
 
-  @override
-  Widget build(BuildContext context) => SizedBox(
-    height: MediaQuery.sizeOf(context).height * .84,
-    child: Padding(
-      padding: EdgeInsets.fromLTRB(
-        22,
-        14,
-        22,
-        22 + MediaQuery.paddingOf(context).bottom,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+  String _failureHint(Object failure) => switch (failure) {
+    AppFailure(statusCode: 403) => '当前账号未获授权，请在电脑检查成员权限。',
+    AppFailure(statusCode: 409) => '作品版本已变化，请刷新后再下载。',
+    AppFailure(accessUnavailable: true) ||
+    AuthenticationFailure(retryable: false) => '无法访问这部作品，请检查电脑连接和当前账号。',
+    _ => '暂时无法读取作品，请检查连接后重试。',
+  };
+
+  Widget _preview() {
+    final video = player;
+    if (video != null && video.value.isInitialized) {
+      final duration = video.value.duration;
+      return Column(
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  task?['name'] as String? ?? '作品进度与成片',
-                  style: const TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w500,
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * .43,
+            ),
+            child: AspectRatio(
+              aspectRatio: video.value.aspectRatio,
+              child: VideoPlayer(video),
+            ),
+          ),
+          if (duration > Duration.zero)
+            Text(
+              '${duration.inMinutes}:${(duration.inSeconds % 60).toString().padLeft(2, '0')}',
+            ),
+        ],
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 20),
+      child: Text(
+        binding != _binding
+            ? '连接身份已变化，请返回进度重新打开作品。'
+            : !_connected
+            ? widget.store.loading
+                  ? '正在重新连接电脑'
+                  : '已离线，重新连接后将读取当前版本。'
+            : task == null
+            ? (loading ? '正在读取作品' : '请刷新作品状态')
+            : task?['output_ready'] == true
+            ? '当前作品有可播放成片'
+            : '当前版本尚无可播放成片',
+        textAlign: TextAlign.center,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final video = player;
+    final ready = task?['output_ready'] == true;
+    final refresh =
+        loading || binding != _binding || (!_connected && widget.store.loading)
+        ? null
+        : _connected
+        ? _load
+        : widget.store.refresh;
+    return SizedBox(
+      height: MediaQuery.sizeOf(context).height * .84,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          12,
+          20,
+          12 + MediaQuery.paddingOf(context).bottom,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    task?['name'] as String? ?? '作品进度与成片',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
                 ),
+                IconButton(
+                  tooltip: '关闭作品',
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.close),
+                ),
+              ],
+            ),
+            if (loading) const LinearProgressIndicator(),
+            Expanded(
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (task != null) Text(_versionLabel),
+                    _preview(),
+                    if (downloaded > 0)
+                      Text(
+                        '正在接收成片 ${(downloaded / 1048576).toStringAsFixed(1)} MB${total == null ? '' : ' / ${(total! / 1048576).toStringAsFixed(1)} MB'}',
+                      ),
+                    if (error != null)
+                      Text(
+                        error!,
+                        style: const TextStyle(color: Color(0xffa33a3a)),
+                      ),
+                    if (execution != null)
+                      _ExecutionStatusView(
+                        execution: execution!,
+                        origin: widget.origin,
+                        verifiedJobTurn: verifiedJobTurn,
+                        trace: trace,
+                        ready: ready,
+                      ),
+                  ],
+                ),
               ),
-              IconButton(
-                tooltip: '关闭作品',
-                onPressed: () => Navigator.pop(context),
-                icon: const Icon(Icons.close),
-              ),
-            ],
-          ),
-          if (loading) const LinearProgressIndicator(),
-          const SizedBox(height: 12),
-          if (task != null) Text(_versionLabel),
-          Flexible(
-            child: SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+            ),
+            if (ready)
+              Wrap(
+                alignment: WrapAlignment.center,
                 children: [
-                  if (task?['stage_reason'] is String)
-                    Text(
-                      task!['stage_reason'] as String,
-                      style: const TextStyle(height: 1.6),
+                  TextButton(onPressed: refresh, child: const Text('刷新作品状态')),
+                  if (video != null)
+                    TextButton(
+                      onPressed: loading || !_current ? null : _download,
+                      child: const Text('重新读取成片'),
                     ),
-                  _ExecutionStatusView(
-                    execution: execution,
-                    origin: widget.origin,
-                    verifiedJobTurn: verifiedJobTurn,
-                  ),
-                  _TraceStatusView(
-                    trace: trace,
-                    assistantTurnId:
-                        execution?.snapshot.assistantTurnId ?? verifiedJobTurn,
-                  ),
                 ],
               ),
-            ),
-          ),
-          if (error != null)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Text(
-                error!,
-                style: const TextStyle(color: Color(0xffa33a3a)),
+            if (video != null)
+              ValueListenableBuilder<VideoPlayerValue>(
+                valueListenable: video,
+                builder: (context, value, _) => FilledButton.icon(
+                  onPressed: !_current || loading
+                      ? null
+                      : value.isPlaying
+                      ? video.pause
+                      : video.play,
+                  icon: Icon(value.isPlaying ? Icons.pause : Icons.play_arrow),
+                  label: Text(value.isPlaying ? '暂停' : '播放'),
+                ),
+              )
+            else if (ready)
+              FilledButton.icon(
+                onPressed: loading || !_current ? null : _download,
+                icon: const Icon(Icons.play_arrow),
+                label: const Text('下载并播放'),
+              )
+            else
+              FilledButton(
+                onPressed: refresh,
+                child: Text(_connected ? '刷新作品状态' : '重新连接'),
               ),
-            ),
-          Expanded(
-            child: Center(
-              child: player?.value.isInitialized == true
-                  ? AspectRatio(
-                      aspectRatio: player!.value.aspectRatio,
-                      child: VideoPlayer(player!),
-                    )
-                  : Text(
-                      binding != _binding
-                          ? '连接身份已变化，请返回进度重新打开作品。'
-                          : !_connected
-                          ? widget.store.loading
-                                ? '正在重新连接电脑'
-                                : '已离线，重新连接后将读取当前版本。'
-                          : downloaded > 0
-                          ? '正在接收成片 ${(downloaded / 1048576).toStringAsFixed(1)} MB${total == null ? '' : ' / ${(total! / 1048576).toStringAsFixed(1)} MB'}'
-                          : task == null
-                          ? (loading ? '正在读取作品' : '请刷新作品状态')
-                          : task?['output_ready'] == true
-                          ? '当前作品有可播放成片'
-                          : '当前版本尚无可播放成片',
-                    ),
-            ),
-          ),
-          if (player != null)
-            ValueListenableBuilder<VideoPlayerValue>(
-              valueListenable: player!,
-              builder: (context, value, _) => FilledButton.icon(
-                onPressed: !_current
-                    ? null
-                    : () async {
-                        if (value.isPlaying) {
-                          await player!.pause();
-                        } else {
-                          await player!.play();
-                        }
-                      },
-                icon: Icon(value.isPlaying ? Icons.pause : Icons.play_arrow),
-                label: Text(value.isPlaying ? '暂停' : '播放本次下载的成片'),
-              ),
-            ),
-          const SizedBox(height: 10),
-          OutlinedButton(
-            onPressed:
-                loading ||
-                    binding != _binding ||
-                    (!_connected && widget.store.loading)
-                ? null
-                : _connected
-                ? _load
-                : widget.store.refresh,
-            child: Text(_connected ? '刷新作品状态' : '重新连接'),
-          ),
-          FilledButton(
-            onPressed: loading || !_current || task?['output_ready'] != true
-                ? null
-                : _download,
-            child: Text(player == null ? '下载并查看成片' : '重新读取成片'),
-          ),
-        ],
+          ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _ExecutionStatusView extends StatelessWidget {
@@ -473,8 +512,12 @@ class _ExecutionStatusView extends StatelessWidget {
     required this.execution,
     required this.origin,
     required this.verifiedJobTurn,
+    required this.trace,
+    required this.ready,
   });
   final String? verifiedJobTurn;
+  final AgentTraceSnapshot? trace;
+  final bool ready;
   final ConversationTurn? origin;
 
   String get _jobOwner {
@@ -483,15 +526,15 @@ class _ExecutionStatusView extends StatelessWidget {
     return verifiedJobTurn == origin!.turnId ? '本轮发起的作业 · ' : '其他回合发起的作业 · ';
   }
 
-  final ({TaskExecutionSnapshot snapshot, String? activity})? execution;
+  final ({TaskExecutionSnapshot snapshot, String? activity}) execution;
 
   @override
   Widget build(BuildContext context) {
-    final current = execution?.snapshot;
-    final activity = execution?.activity;
-    final status = current?.status ?? TaskRuntimeStatus.unknown;
+    final current = execution.snapshot;
+    final activity = execution.activity;
+    final status = current.status;
     final label = switch (status) {
-      TaskRuntimeStatus.running when current?.rawStatus == 'queued' => '排队中',
+      TaskRuntimeStatus.running when current.rawStatus == 'queued' => '排队中',
       TaskRuntimeStatus.running => '执行中',
       TaskRuntimeStatus.completed => activity == null ? '执行已完成' : '已完成',
       TaskRuntimeStatus.failed => '执行失败',
@@ -503,52 +546,69 @@ class _ExecutionStatusView extends StatelessWidget {
       TaskRuntimeStatus.failed => const Color(0xffa33a3a),
       TaskRuntimeStatus.unknown => const Color(0xff6d6672),
     };
-    final turnId = current?.assistantTurnId ?? verifiedJobTurn;
+
+    final turnId = current.assistantTurnId ?? verifiedJobTurn;
     final associations = <String>[
-      if (current != null) '任务 ${current.taskId}',
-      if (current?.jobId != null) '作业 ${current!.jobId}',
-      if (current?.requestId != null) '请求 ${current!.requestId}',
-      if (turnId != null) '回合 $turnId',
+      '任务 ${_identifier(current.taskId)}',
+      if (current.jobId != null) '作业 ${_identifier(current.jobId!)}',
+      if (current.requestId != null) '请求 ${_identifier(current.requestId!)}',
+      if (turnId != null) '回合 ${_identifier(turnId)}',
     ];
-    return Card(
-      margin: const EdgeInsets.only(bottom: 8),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (!ready) ...[
+          Text(
+            '${activity ?? ''}$label',
+            style: TextStyle(color: color, fontWeight: FontWeight.w600),
+          ),
+          if (current.progress != null) Text('进度：${current.progress}%'),
+          if (activity != null) const Text('制作状态未确认'),
+          if (status == TaskRuntimeStatus.failed)
+            const Text('请在电脑打开作品，检查制作失败的原因后继续。')
+          else if (status == TaskRuntimeStatus.unknown || activity != null)
+            const Text('请刷新查看最新制作状态。'),
+        ],
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          expandedAlignment: Alignment.centerLeft,
+          expandedCrossAxisAlignment: CrossAxisAlignment.start,
+          title: const Text('问题详情', style: TextStyle(fontSize: 14)),
           children: [
+            if (ready || origin != null)
+              Text(
+                '$_jobOwner${activity ?? ''}$label',
+                style: TextStyle(color: color),
+              ),
+            if (ready && current.progress != null)
+              Text('进度：${current.progress}%'),
+            if (ready && activity != null) const Text('制作状态未确认'),
+            if (activity == null &&
+                const {
+                  'render',
+                  'topic',
+                  'montage',
+                  'review',
+                  'script',
+                  'subtitle',
+                  'narration',
+                  'publish',
+                }.contains(current.stage))
+              Text('阶段：${current.stage}'),
             Text(
-              '$_jobOwner${activity ?? ''}$label',
-              style: TextStyle(color: color, fontWeight: FontWeight.w600),
+              associations.join(' · '),
+              style: const TextStyle(fontSize: 12),
             ),
-            if (activity == null && current?.stage != null)
-              Text('阶段：${current!.stage}'),
-            if (current?.progress != null) Text('进度：${current!.progress}%'),
-            if (activity != null) const Text('制作状态未确认'),
-            if (associations.isNotEmpty)
-              Text(
-                associations.join(' · '),
-                style: const TextStyle(fontSize: 12),
-              ),
-            if (current != null && current.requestId == null && turnId == null)
-              const Text(
-                '本次主机回执未返回原请求或助手回合关联。',
-                style: TextStyle(fontSize: 12),
-              ),
-            if (current?.reason != null)
-              Text(
-                current!.reason!,
-                style: TextStyle(color: color, height: 1.4),
-              ),
-            if (current?.impact != null) Text('影响：${current!.impact}'),
-            if (current?.repairAction != null)
-              Text('处理：${current!.repairAction}'),
-            if (status == TaskRuntimeStatus.unknown && current?.reason == null)
-              const Text('主机没有返回可核验的执行状态，请刷新或查询原请求。'),
+            _TraceStatusView(trace: trace, assistantTurnId: turnId),
           ],
         ),
-      ),
+      ],
     );
+  }
+
+  String _identifier(String id) {
+    if (!RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(id)) return '已隐藏';
+    return id.length > 8 ? '…${id.substring(id.length - 8)}' : id;
   }
 }
 
@@ -567,14 +627,20 @@ class _TraceStatusView extends StatelessWidget {
     final summary = <String>[
       if (current.eventCount != null) '事件 ${current.eventCount}',
       if (current.durationMs != null) '耗时 ${current.durationMs}ms',
-      if (current.usageStatus != null) '用量 ${current.usageStatus}',
+      if (const {
+        'known',
+        'unknown',
+        'reported',
+        'estimated',
+      }.contains(current.usageStatus))
+        '用量 ${current.usageStatus}',
     ];
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Text(
         current.reason == null
-            ? 'Trace：${current.status ?? '未知'}${summary.isEmpty ? '' : ' · ${summary.join(' · ')}'}'
-            : 'Trace：未知（${current.reason}）',
+            ? 'Trace：${const {'running', 'completed', 'failed', 'stopped'}.contains(current.status) ? current.status : '未知'}${summary.isEmpty ? '' : ' · ${summary.join(' · ')}'}'
+            : 'Trace：暂不可用',
         style: const TextStyle(fontSize: 12),
       ),
     );

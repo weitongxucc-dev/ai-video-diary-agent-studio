@@ -156,8 +156,9 @@ class ConversationTurn {
     this.createdAt,
     this.turnId,
     this.replyOnly = false,
+    this.awaitingRenderDevice = false,
   });
-  final bool replyOnly;
+  final bool replyOnly, awaitingRenderDevice;
   final String? turnId, requestId, message, reply, taskId;
   final CommandStatus? status;
   final DateTime? createdAt;
@@ -192,6 +193,8 @@ class ConversationTurn {
           message: message,
           reply: reply,
           replyOnly: data['reply_only'] == true,
+          awaitingRenderDevice:
+              data['waiting_reason'] == 'await_render_device_preparation',
           status: state,
           createdAt: time,
           taskId: taskId,

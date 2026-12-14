@@ -103,6 +103,12 @@ void main() {
   testWidgets(
     'fallback preview and quality progress stay separate from production and output',
     (tester) async {
+      tester.view.physicalSize = const Size(320, 568);
+      tester.view.devicePixelRatio = 1;
+      tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       var kind = 'creation_task_media';
       var recovered = false;
       var ready = false;
@@ -123,7 +129,7 @@ void main() {
               return json({
                 'task': {
                   'id': 'task-a',
-                  'name': '河畔日记',
+                  'name': '河畔日记 · 很长很长的名称 · 城市风光慢镜头延时摄影作品最终版',
                   'workspace_id': 'workspace-a',
                   'status': ready ? 'completed' : 'created',
                   'stage': 'review',
@@ -187,11 +193,19 @@ void main() {
       ready = true;
       kind = 'quality_check';
       await refresh();
-      checkActivity('质检');
       expect(find.text('当前作品有可播放成片'), findsOneWidget);
+      expect(find.textContaining('Trace'), findsNothing);
+      expect(find.textContaining('作业 '), findsNothing);
+      expect(find.textContaining('进度：100%'), findsNothing);
+      expect(find.text('下载并播放').hitTestable(), findsOneWidget);
+      await tester.ensureVisible(find.text('问题详情'));
+      await tester.tap(find.text('问题详情'));
+      await tester.pumpAndSettle();
+      checkActivity('质检');
+      expect(find.textContaining('Trace'), findsOneWidget);
       expect(
         tester
-            .widget<FilledButton>(find.widgetWithText(FilledButton, '下载并查看成片'))
+            .widget<FilledButton>(find.widgetWithText(FilledButton, '下载并播放'))
             .onPressed,
         isNotNull,
       );
@@ -199,10 +213,7 @@ void main() {
       kind = 'creation_task_execution';
       await refresh();
       expect(find.text('执行已完成'), findsOneWidget);
-      expect(
-        find.textContaining('作业 work-creation_task_execution'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('作业 …xecution'), findsOneWidget);
       expect(find.text('制作状态未确认'), findsNothing);
 
       recovered = true;
@@ -240,6 +251,9 @@ void main() {
           ? 'playing V1 survives same version, refresh to $scenario retires it'
           : 'access denied at $denial stops V1 and removes playback',
       (tester) async {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
         FlutterSecureStorage.setMockInitialValues({});
         final support = Directory.systemTemp.createTempSync('result-test-');
         final players = <_Player>[];
@@ -361,10 +375,14 @@ void main() {
         }
 
         Future<void> downloadAndPlay() async {
-          await tester.tap(find.text('下载并查看成片'));
+          await tester.tap(find.text('下载并播放'));
           await settleIO();
           expect(players.last.file.readAsStringSync(), 'v${snapshot.sequence}');
-          await tester.tap(find.text('播放本次下载的成片'));
+          expect(players.last.value.isPlaying, isTrue);
+          await tester.tap(find.text('暂停'));
+          await tester.pump();
+          expect(players.last.value.isPlaying, isFalse);
+          await tester.tap(find.text('播放'));
           await tester.pump();
           expect(players.last.value.isPlaying, isTrue);
         }
@@ -415,6 +433,9 @@ void main() {
           expect(find.text('正在读取作品'), findsOneWidget);
           fresh.complete();
           await tester.pumpAndSettle();
+          expect(find.textContaining('作业 job-b'), findsNothing);
+          await tester.tap(find.text('问题详情'));
+          await tester.pumpAndSettle();
           expect(find.textContaining('作业 job-b'), findsOneWidget);
           old.complete();
           await tester.pumpAndSettle();
@@ -434,7 +455,7 @@ void main() {
         expect(players.single.value.isPlaying, isFalse);
         expect(players.single.released, isTrue);
         expect(find.byType(VideoPlayer), findsNothing);
-        expect(find.text('播放本次下载的成片'), findsNothing);
+        expect(find.text('播放'), findsNothing);
         expect(find.text('暂停'), findsNothing);
         expect(find.textContaining('正在接收成片'), findsNothing);
         if (snapshot.ready && denial == null) {
@@ -444,14 +465,7 @@ void main() {
           if (denial == null) {
             expect(find.text('当前版本尚无可播放成片'), findsOneWidget);
           }
-          expect(
-            tester
-                .widget<FilledButton>(
-                  find.widgetWithText(FilledButton, '下载并查看成片'),
-                )
-                .onPressed,
-            isNull,
-          );
+          expect(find.text('下载并播放'), findsNothing);
         }
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pumpAndSettle();
