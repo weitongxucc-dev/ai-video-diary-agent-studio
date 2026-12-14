@@ -127,11 +127,12 @@ class _ConnectionSheetState extends State<ConnectionSheet>
                 ),
               ],
             ),
-            const Text('请扫描自己电脑上生成的手机邀请。设备发现仅提供候选，扫描后仍需账号登录与主机核验。'),
+            const Text('请扫描自己电脑上的曜核邀请二维码，再用与电脑相同的账号登录。'),
             const SizedBox(height: 18),
             if (widget.store.session != null) ...[
-              Text('已保存绑定：${widget.store.session!.name}'),
-              Text(widget.store.connected ? '成员、设备与工作区已核验' : '尚未重新取得主机回执'),
+              if (widget.store.session?.name?.trim().isNotEmpty == true)
+                Text('已保存账号：${widget.store.session!.name}'),
+              Text(widget.store.connected ? '电脑已连接' : '连接已保存，请重新连接电脑。'),
               TextButton(
                 onPressed: widget.store.loading ? null : widget.store.refresh,
                 child: const Text('重新连接'),
@@ -173,8 +174,13 @@ class _ConnectionSheetState extends State<ConnectionSheet>
             ] else ...[
               const SizedBox(height: 12),
               Text('电脑地址：${invitation!.endpoint}'),
-              Text('设备：${invitation!.deviceId}'),
-              Text('工作区：${invitation!.workspaceId}'),
+              ExpansionTile(
+                title: const Text('查看邀请详情'),
+                children: [
+                  Text('设备：${invitation!.deviceId}'),
+                  Text('工作区：${invitation!.workspaceId}'),
+                ],
+              ),
               Text('账号登录到：${invitation!.auth.url.host}'),
               const SizedBox(height: 16),
               TextField(

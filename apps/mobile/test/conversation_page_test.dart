@@ -109,6 +109,53 @@ MobileStore host(
 void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
   testWidgets(
+    'failed follow-up keeps one playable work card without exposing connection IDs or borrowing another task',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      String? failedTask = 'task-a';
+      final store = host(
+        (request) => fail('unexpected request ${request.url.path}'),
+        history: (_) => [
+          turn('剪这两段视频', '剪辑已保存', taskId: 'task-a'),
+          {
+            ...turn('', null, taskId: failedTask, id: conversation),
+            'message': null,
+            'status': 'failed',
+          },
+        ],
+      );
+      store.tasks = [
+        {
+          ...task,
+          'timeline_sequence': 2,
+          'current_timeline_version_id': 'v2',
+          'output_ready': true,
+        },
+      ];
+      addTearDown(store.dispose);
+      final commands = CommandController(store);
+      addTearDown(commands.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConversationPage(commands: commands, onConnect: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('workspace-a'), findsNothing);
+      expect(find.textContaining('电脑已连接'), findsOneWidget);
+      expect(find.text('作品已更新 · 第 2 版可播放'), findsOneWidget);
+      expect(find.textContaining('第 2 版仍可播放'), findsOneWidget);
+      failedTask = null;
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('第 2 版仍可播放'), findsNothing);
+      expect(find.textContaining('这一步未完成'), findsOneWidget);
+      expect(find.text('作品已更新 · 第 2 版可播放'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
     'device preparation is only shown on an authorized completed home turn and clears after the host resumes',
     (tester) async {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);

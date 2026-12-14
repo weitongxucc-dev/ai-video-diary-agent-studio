@@ -15,9 +15,6 @@ class ConversationTarget extends StatelessWidget {
   Widget build(BuildContext context) {
     final session = commands.store.session!;
     final workspace = session.workspaceId;
-    final shortName = workspace.length > 16
-        ? '${workspace.substring(0, 8)}…${workspace.substring(workspace.length - 4)}'
-        : workspace;
     final member = session.name?.trim();
     final address = Uri.parse(session.address).authority;
     final taskId = commands.draft.taskId;
@@ -64,8 +61,8 @@ class ConversationTarget extends StatelessWidget {
                   children: [
                     ExpansionTile(
                       leading: const Icon(Icons.computer_rounded, color: blue),
-                      title: Text(address),
-                      subtitle: Text('工作区  $shortName'),
+                      title: const Text('连接详情'),
+                      subtitle: Text(address),
                       children: [
                         ListTile(
                           title: SelectableText(
@@ -131,8 +128,7 @@ class ConversationTarget extends StatelessWidget {
           Text(
             [
               if (member != null && member.isNotEmpty) member,
-              address,
-              '工作区 $shortName',
+              commands.store.connected ? '电脑已连接' : '电脑未连接',
             ].join(' · '),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,

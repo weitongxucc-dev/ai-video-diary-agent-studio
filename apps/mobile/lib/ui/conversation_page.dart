@@ -285,7 +285,8 @@ class _TurnView extends StatelessWidget {
   Widget build(BuildContext context) {
     final time = turn.createdAt?.toLocal();
     final taskId = turn.taskId;
-    final task = !showTask
+    final task =
+        taskId == null || (!showTask && turn.status != CommandStatus.failed)
         ? null
         : commands.store.tasks
               .where(
@@ -312,7 +313,11 @@ class _TurnView extends StatelessWidget {
               '本轮仅回复文字',
             CommandStatus.completed =>
               turn.reply == null ? '本轮对话已结束，请在电脑查看详情。' : null,
-            CommandStatus.failed => '本轮对话失败，请在电脑查看原因。',
+            CommandStatus.failed when playable != null =>
+              '这一步未完成。当前作品的第 $playable 版仍可播放。',
+            CommandStatus.failed when !turn.hasUserInput =>
+              '这一步未完成，可在电脑查看当时的原因。',
+            CommandStatus.failed => '这条请求未完成，可在电脑查看原因。',
             CommandStatus.stopped => '本轮对话已停止。',
             CommandStatus.recovered => '主机已恢复本轮对话，请在电脑核对结果。',
           };
@@ -336,7 +341,7 @@ class _TurnView extends StatelessWidget {
               style: const TextStyle(color: Color(0xff5e687c), fontSize: 13),
             ),
           ),
-        if (task != null && taskId != null)
+        if (showTask && task != null && taskId != null)
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Material(
