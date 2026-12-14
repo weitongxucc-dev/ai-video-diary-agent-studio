@@ -7255,6 +7255,85 @@ it("returns from the original recovered proposal to the same run details and res
   expect(mocks.startExecution).not.toHaveBeenCalled();
 });
 
+it("keeps keyboard focus in run details when re-previewing a recovered compound proposal", async () => {
+  const initial = recoveryWorkspace();
+  const base = exactPreview(initial.task, "EditCompoundTimeline");
+  const steps = [
+    { index: 0, command: "调亮画面", enabled: true },
+    { index: 1, command: "调整音量", enabled: true },
+  ];
+  const preview = { ...base, proposal: { ...base.proposal,
+    operation: { operation_type: "EditCompoundTimeline", payload: { selection_enabled: true, steps } } } };
+  const replacement = { ...preview, proposal: { ...preview.proposal, id: "updated-proposal",
+    summary: "只调整画面", operation: { ...preview.proposal.operation,
+      payload: { selection_enabled: true, steps: [steps[0], { ...steps[1], enabled: false }] } } } };
+  const job = { ...savedMediaJob(initial, "edit-job"), operation: "command_edit_preview",
+    result_kind: "edit_preview", result: preview };
+  const listUrl = `/api/creation-tasks/${initial.task.id}/media-jobs?limit=20`;
+  const fetch = vi.fn((url: string) => {
+    if (url === listUrl) return Promise.resolve(new Response(JSON.stringify({ items: [job], next_cursor: null })));
+    if (url === job.result_url) return Promise.resolve(new Response(JSON.stringify(job)));
+    throw new Error(`Unexpected media read: ${url}`);
+  });
+  mocks.getWorkspace.mockResolvedValue(initial);
+  mocks.realMediaJobReads = true;
+  mocks.previewSelection.mockResolvedValue(replacement);
+  vi.stubGlobal("fetch", fetch);
+  renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+
+  const details = await openMediaRecoveryDetails();
+  await clickAndSettle(await details.findByRole("button", { name: "恢复这次预览" }));
+  const sheet = screen.getByRole("dialog", { name: "修改提案" });
+  fireEvent.click(within(sheet).getByRole("checkbox", { name: "保留修改2：调整音量" }));
+  const rePreview = within(sheet).getByRole("button", { name: "重看所选" });
+  rePreview.focus();
+  await clickAndSettle(rePreview);
+
+  expect(mocks.previewSelection).toHaveBeenCalledExactlyOnceWith(initial.task.id, preview.proposal.id, [0]);
+  expect(screen.getByRole("dialog", { name: "修改提案" })).toBe(sheet);
+  expect(within(sheet).getByText("只调整画面")).toBeVisible();
+  expect(rePreview).not.toBeInTheDocument();
+  expect(within(sheet).getByLabelText("变更预览")).toHaveFocus();
+  expect(within(sheet).getByRole("button", { name: "应用到草稿" })).toBeEnabled();
+  expect(mocks.confirmEdit).not.toHaveBeenCalled();
+});
+
+it("shows the completed original preview when reopening details after stopping its running read", async () => {
+  const initial = recoveryWorkspace();
+  const preview = exactPreview(initial.task, "EditCompoundTimeline");
+  const completed = { ...savedMediaJob(initial, "edit-job"), operation: "command_edit_preview",
+    result_kind: "edit_preview", result: preview };
+  const running = { ...completed, status: "running", result: null };
+  const listUrl = `/api/creation-tasks/${initial.task.id}/media-jobs?limit=20`;
+  let current: typeof running | typeof completed = running;
+  const fetch = vi.fn((url: string) => {
+    if (url === listUrl) return Promise.resolve(new Response(JSON.stringify({ items: [current], next_cursor: null })));
+    if (url === completed.result_url) return Promise.resolve(new Response(JSON.stringify(current)));
+    throw new Error(`Unexpected media read: ${url}`);
+  });
+  mocks.getWorkspace.mockResolvedValue(initial);
+  mocks.realMediaJobReads = true;
+  vi.stubGlobal("fetch", fetch);
+  renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+
+  const first = await openMediaRecoveryDetails();
+  await clickAndSettle(await first.findByRole("button", { name: "恢复这次预览" }));
+  expect(await screen.findByRole("button", { name: "取消预览" })).toBeVisible();
+  await clickAndSettle(first.getByRole("button", { name: "关闭卡片" }));
+  current = completed;
+
+  const reopened = await openMediaRecoveryDetails();
+  expect(await reopened.findByText("修改预览 · 预览已生成")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "取消预览" })).not.toBeInTheDocument();
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([listUrl, completed.result_url, listUrl]);
+  expect(screen.queryByRole("dialog", { name: "修改提案" })).not.toBeInTheDocument();
+
+  await clickAndSettle(reopened.getByRole("button", { name: "恢复这次预览" }));
+  expect(within(screen.getByRole("dialog", { name: "修改提案" })).getByLabelText("变更预览")).toBeVisible();
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([listUrl, completed.result_url, listUrl, completed.result_url]);
+  expect(mocks.confirmEdit).not.toHaveBeenCalled();
+});
+
 it.each(["closing details", "changing the selection"])("discards a recovering edit result after %s", async exit => {
   const initial = recoveryWorkspace();
   mocks.getWorkspace.mockResolvedValue(initial);

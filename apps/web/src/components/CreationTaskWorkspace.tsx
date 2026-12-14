@@ -821,6 +821,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       && currentWorkspace.current.task.current_timeline_version_id === baseVersionId
       && editContextRevision.current === revision
       && (!conversationId || assistantConversation.isCurrentConversation(conversationId));
+    let publishedProgress: TaskMediaJob | undefined;
     setBusy("edit-preview"); setError(null); setNotice(null);
     try {
       const response = await getCreationTaskMediaJob(task.id, candidate.job_id, signal);
@@ -835,7 +836,13 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         || response.result_kind === "graphic_source" && response.status === "succeeded";
       const result = await resolveCreationTaskMediaResponse(task.id, response, response.result_kind, {
         signal, baseVersionId: usesRecordedVersion ? response.base_version_id : baseVersionId,
-        onUpdate: value => { settledJob = value; if (stillCurrent()) setPendingMediaJob({ taskId: task.id, value }); },
+        onUpdate: value => {
+          settledJob = value;
+          if (stillCurrent()) {
+            publishedProgress = value;
+            setPendingMediaJob({ taskId: task.id, value });
+          }
+        },
       });
       if (!stillCurrent()) return;
       if (response.result_kind === "edit_preview") {
@@ -861,7 +868,12 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     } catch (cause) {
       if (stillCurrent() && !(cause instanceof TaskMediaJobError && ["cancelled", "stale"].includes(cause.job.status))) setError(errorDetails(cause));
     } finally {
-      if (currentTaskId.current === task.id && sequence === previewRequestSequence.current) setBusy(null);
+      if (currentTaskId.current === task.id && sequence === previewRequestSequence.current) {
+        if (detailsSignal?.aborted && publishedProgress) {
+          setPendingMediaJob(current => current?.taskId === task.id && current.value === publishedProgress ? null : current);
+        }
+        setBusy(null);
+      }
     }
   }
 
@@ -2788,7 +2800,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         durationDetail={durationDetails(videoSeconds)} reviewChecks={reviewChecks}
         busy={busy} onEditMontage={editShotAtPlayhead} onRecord={() => setRecordingOpen(true)} onEditSubtitles={() => openView("subtitle_cover")} onSave={() => void saveVideo()} />;
     } : undefined} />;
-  const editConfirmationCard = editPreview ? <EditPreviewCard key={editPreview.proposal.id}
+  const editConfirmationCard = editPreview ? <EditPreviewCard key={inRunDetails ? "run-details" : editPreview.proposal.id}
     preview={editPreview} busy={busy} compact command={previewCommand} kind={inRunDetails ? "inline" : "modal"} onCancel={invalidateEditPreview}
     onConfirm={() => void confirmEdit()}
     chosen={previewSteps?.proposalId === editPreview.proposal.id ? previewSteps.chosen : null}
