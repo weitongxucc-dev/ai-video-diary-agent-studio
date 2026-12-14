@@ -68,6 +68,15 @@ class EditPreviewRejected(Exception):
         self.status_code, self.detail = status_code, detail
 
 
+def canvas_version_changed() -> EditPreviewRejected:
+    return EditPreviewRejected(409, {
+        'error': 'canvas_version_changed',
+        'reason': '时间线已变化，画幅修改未应用。',
+        'repair_action': '取消原试调，再按当前版本调整画幅。',
+        'submission_effect': 'not_submitted',
+    })
+
+
 def edit_preview_failure(*, status_code, error, reason, impact, repair_action, retryable):
     return EditPreviewRejected(status_code=status_code, detail={
         'error': error, 'reason': reason, 'impact': impact,
@@ -311,7 +320,7 @@ class MetadataEditUseCase:
             return self._persist_confirmed_montage(task=task, proposal=proposal, base_version=base, updated_plan=changed, operation_type=operation_type, operation_payload=operation_payload, proposal_source_command=command, proposal_source_verifier=verifier)
         if operation_type == 'ChangeCanvas' and isinstance(operation_payload, dict):
             if task.current_timeline_version_id != operation_payload.get('base_version_id'):
-                raise EditPreviewRejected(status_code=409, detail='版本已变化，请重新预览画幅')
+                raise canvas_version_changed()
             base = self.repository.timeline_records.get_timeline_version(workspace_id, task.current_timeline_version_id)
             montage = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(workspace_id, task.id))
             montage.aspect_ratio = operation_payload['aspect_ratio']
@@ -683,6 +692,8 @@ class MetadataEditUseCase:
         try:
             _proposal, persisted_operation, _version, current_task = commit_change_set(self.repository, change,verify_sources=verify_commit)
         except ValueError as exc:
+            if operation_type == 'ChangeCanvas' and isinstance(exc, TimelineVersionConflict):
+                raise canvas_version_changed() from exc
             raise EditConflict(str(exc)) from exc
         persisted_plan = creation_task_montage_plan_from_payload(
             self.repository.get_creation_task_montage_plan(workspace_id, task.id)
@@ -864,6 +875,8 @@ class MetadataEditUseCase:
         if payload.aspect_ratio is None or payload.model_fields_set - {'operation_type', 'aspect_ratio', 'fit_mode'}:
             raise EditPreviewRejected(status_code=422, detail='画幅修改需要9:16、16:9或1:1，可同时指定填充或适应')
         task = self.task_or_missing(workspace_id, task_id)
+        if source is not None and task.current_timeline_version_id != source['expected_timeline_version_id']:
+            raise canvas_version_changed()
         montage = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(workspace_id, task_id))
         base = self.ensure_montage_base(workspace_id, task, montage, source=source)
         if any((clip.locked for clip in montage.clips)):
@@ -891,7 +904,7 @@ class MetadataEditUseCase:
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             raise EditPreviewRejected(status_code=422, detail=str(exc) if isinstance(exc, ValueError) else '画幅预览失败，请检查素材与本机FFmpeg') from exc
         if self.repository.task_records.get_creation_task(workspace_id, task_id).current_timeline_version_id != base.id:
-            raise EditPreviewRejected(status_code=409, detail='预览期间版本变化，请重新预览')
+            raise canvas_version_changed()
         now = utc_now()
         intent = self.repository.edit_records.create_edit_intent(EditIntent(id=f'intent_{uuid4().hex}', workspace_id=workspace_id, task_id=task_id, raw_command=f'画幅改为{payload.aspect_ratio}', context_stage='montage', selected_object_refs=[], playhead_ms=None, intent_type='canvas', scope={'kind': 'timeline'}, constraints={'preserve_narration': True}, confidence=1, status='interpreted', created_at=now), source=source)
         cover = self.cover_asset_for_version(workspace_id, task_id, base)

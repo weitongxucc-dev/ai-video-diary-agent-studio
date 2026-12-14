@@ -31,6 +31,7 @@ def edit_result_native_guards(request, monkeypatch):
     # Apply to this slice's original metadata representatives before their
     # metadata_http_state dependency is resolved; SDK/media nodes are not run.
     selected = {'test_rejected_direct_request_replays_original_error_without_business_writes',
+                'test_stale_canvas_save_records_definitive_refusal_for_original_request',
                 'test_http_exact_journal_source_is_readable_from_business_after_head_advances'}
     if request.node.originalname not in selected:
         return
@@ -406,6 +407,66 @@ def test_rejected_direct_request_replays_original_error_without_business_writes(
         assert receipt.json()["submitted_input"]["cue_id"] == payload["cue_id"]
     assert state.repo.task_records.get_creation_task("ws",state.task.id).current_timeline_version_id == state.base.id
     assert state.repo.edit_records.list_edit_operations("ws",state.task.id) == []
+
+
+@pytest.mark.parametrize('timing', ['before_entry', 'before_commit'])
+def test_stale_canvas_save_records_definitive_refusal_for_original_request(metadata_http_state, monkeypatch, timing):
+    from app.creation_execution import CreationExecutionActor
+    from app.schemas import CreationTaskExactEditRequest
+
+    state = metadata_http_state
+    base = {
+        'expected_timeline_version_id': state.base.id,
+        'expected_timeline_sequence': state.base.sequence,
+    }
+    competitor = CreationTaskExactEditRequest(
+        **base, request_id=uuid4(), operation_type='ChangeCrop',
+        clip_id='clip', fit_mode='fit', crop_x=.3, crop_y=.7,
+    )
+    winner_versions = []
+
+    def save_competing_edit():
+        actor = CreationExecutionActor('ws', state.member.member_id)
+        result = main._exact_preview_use_case().apply(state.task, actor, competitor, identity=state.identity)
+        assert result.status_code == 200, result.value
+        winner_versions.append(result.value['operation']['result_version_id'])
+
+    if timing == 'before_entry':
+        save_competing_edit()
+    else:
+        confirm = state.repo.edit_adoption.confirm
+
+        def confirm_after_competing_edit(*args, **kwargs):
+            if kwargs['operation'].operation_type == 'ChangeCanvas':
+                # The old request already has a prepared change. Let a separate write
+                # commit before the canvas transaction takes its SQLite write lock.
+                assert kwargs['operation'].base_version_id == state.base.id
+                assert kwargs['connection'] is None
+                assert not winner_versions
+                save_competing_edit()
+            return confirm(*args, **kwargs)
+
+        monkeypatch.setattr(state.repo.edit_adoption, 'confirm', confirm_after_competing_edit)
+
+    draft = {**base, 'request_id': str(uuid4()), 'operation_type': 'ChangeCanvas', 'aspect_ratio': '1:1'}
+    rejected = state.client.post(state.url + '/edits/exact', json=draft)
+    assert rejected.status_code == 409, rejected.text
+    detail = rejected.json()['detail']
+    assert isinstance(detail, dict), detail
+    assert detail['error'] == 'canvas_version_changed'
+    assert detail['submission_effect'] == 'not_submitted'
+
+    original = state.client.get(state.url + f"/assistant/edit-requests/{draft['request_id']}?phase=apply")
+    assert original.status_code == 200, original.text
+    receipt = original.json()
+    assert (receipt['status'], receipt['result_status_code']) == ('recorded', 409)
+    assert receipt['request_id'] == draft['request_id']
+    assert receipt['submitted_input'] == draft
+    assert receipt['result'] == {'detail': detail}
+    assert len(winner_versions) == 1 and winner_versions[0] != state.base.id
+    assert state.repo.task_records.get_creation_task('ws', state.task.id).current_timeline_version_id == winner_versions[0]
+    assert len(state.repo.timeline_records.list_timeline_versions('ws', state.task.id)) == 2
+    assert len(state.repo.edit_records.list_edit_operations('ws', state.task.id)) == 1
 
 
 def test_common_business_exact_apply_preview_and_linked_subtitle(metadata_http_state,monkeypatch):

@@ -41,16 +41,16 @@ export function InlineEditingDetails({ title, actionLabel, closeLabel, open, onO
 }
 
 /** Keep operation state mounted while giving the preview its height back. */
-export function EditingStatusTray({ compact, status, attention, revealReason, children, actionLabel = "制作与检查" }: {
-  compact: boolean; status: string; attention: boolean; revealReason?: object | null; children: ReactNode; actionLabel?: string;
+export function EditingStatusTray({ compact, status, attention, revealReason, children, paused = false, onActivate, actionLabel = "制作与检查" }: {
+  compact: boolean; status: string; attention: boolean; revealReason?: object | null; paused?: boolean; onActivate?: () => void; children: ReactNode; actionLabel?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [dismissedReason, setDismissedReason] = useState<object | null>(null);
-  const expanded = open || Boolean(revealReason && revealReason !== dismissedReason);
+  const expanded = !paused && (open || Boolean(revealReason && revealReason !== dismissedReason));
   const trigger = useRef<HTMLButtonElement>(null);
   const close = () => { setOpen(false); setDismissedReason(revealReason ?? null); trigger.current?.focus({ preventScroll: true }); };
   return <section className={compact ? styles.statusTray : styles.statusFlow} aria-label={compact ? "制作与检查" : undefined}>
-    <Button ref={trigger} hidden={!compact} variant="ghost" className={styles.statusSummary} aria-expanded={expanded} onClick={() => expanded ? close() : setOpen(true)}>
+    <Button ref={trigger} hidden={!compact} variant="ghost" className={styles.statusSummary} aria-expanded={expanded} onClick={() => { if (expanded) close(); else { onActivate?.(); setOpen(true); } }}>
       <span className={styles.statusDot} data-attention={attention || undefined} aria-hidden />
       <span>{status}</span><span className={styles.statusAction}>{actionLabel}<ChevronUp size={14}/></span>
     </Button>

@@ -328,7 +328,10 @@ class EditAdoptionTransaction:
             if base_row is None:
                 raise ValueError("编辑操作基础版本不属于当前工作区与任务")
             if task.current_timeline_version_id != operation.base_version_id:
-                raise ValueError("编辑操作基础版本已不是当前任务版本")
+                message = "编辑操作基础版本已不是当前任务版本"
+                if operation.operation_type == "ChangeCanvas":
+                    raise self.version_conflict(message)
+                raise ValueError(message)
             if verify_sources is not None:
                 verify_sources(conn)
             if result_version.sequence != int(base_row["sequence"]) + 1:

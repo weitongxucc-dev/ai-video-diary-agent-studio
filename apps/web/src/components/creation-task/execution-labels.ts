@@ -33,6 +33,8 @@ export function jobStatusLabel(status: string): string {
 export function jobKindLabel(kind: string): string {
     if (kind === "creation_task_montage_render")
         return "成片输出";
+    if (kind === "quality_check")
+        return "成片质量检查";
     if (kind === "creation_task_media")
         return "媒体预览与处理";
     if (kind === "creation_task_execution")

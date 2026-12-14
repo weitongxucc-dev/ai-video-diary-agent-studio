@@ -273,6 +273,7 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
     const recoveredInList = !mediaLoading && !mediaReadError && recoveredMedia?.job.result_kind === "graphic_source"
       && recoveryCandidates.some(item => item.job_id === recoveredMedia.job.job_id && item.status === "succeeded" && item.result);
     const current = progress?.current ?? null;
+    const history = progress?.items.filter(item => item.id !== current?.id) ?? [];
     const live = current?.status === "running" || current?.status === "queued";
     return <section aria-label="作业进度" className={styles.jobProgress}>
     {mediaJob && mediaJob.status !== "succeeded" ? <span role="status">{taskMediaJobLabel(mediaJob)}{["queued", "running", "interrupted"].includes(mediaJob.status) ? <button type="button" onClick={onCancelMedia}>取消预览</button> : null}</span> : null}
@@ -326,7 +327,7 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
         {live && current.kind === "creation_task_media" && current.id !== mediaJob?.job_id ? <div className={styles.runActions}><button type="button" onClick={() => void cancelCurrentMedia()}>取消媒体处理</button></div> : null}
         {current && (current.status === "failed" || current.status === "interrupted" || current.status === "cancelled" && Boolean(current.failure_reason || current.repair_action)) ? <div role="alert" className={styles.jobFailure} aria-label="当前作业失败信息"><strong>{current.status === "failed" ? "当前作业失败" : current.status === "interrupted" ? "当前作业已中断" : "当前作业未完成"}</strong>{current.failure_reason ? <p>失败原因：{creationTaskFailureReason(current.failure_reason, current.kind)}{current.impact ? ` · ${current.impact}` : ""}</p> : null}{current.repair_action ? <p>下一步：{creationTaskRepairAction(current.repair_action)}</p> : null}{current.failure_reason ? <details><summary>后台原始记录</summary><p>{current.failure_reason}</p></details> : null}</div> : null}
       </section>
-      {progress && progress.items.length > (current ? 1 : 0) ? <details><summary>查看历史作业（{progress.items.length} 条）</summary><ol>{progress.items.map(item => <li key={item.id}>{jobKindLabel(item.kind)} · {item.missing_device_request ? "未找到设备请求" : jobStatusLabel(item.status)} · 进度 {item.progress}% · {formatJobTimes(item)} · 更新于 {new Date(item.updated_at).toLocaleString("zh-CN")}{item.failure_reason ? ` · 失败原因：${item.failure_reason}${item.repair_action ? ` · 下一步：${item.repair_action}` : ""}` : ""}</li>)}</ol></details> : null}
+      {history.length > 0 ? <details><summary>查看历史作业（{history.length} 条）</summary><ol>{history.map(item => <li key={item.id}>{jobKindLabel(item.kind)} · {item.missing_device_request ? "未找到设备请求" : jobStatusLabel(item.status)} · 进度 {item.progress}% · {formatJobTimes(item)} · 更新于 {new Date(item.updated_at).toLocaleString("zh-CN")}{item.failure_reason ? ` · 失败原因：${item.failure_reason}${item.repair_action ? ` · 下一步：${item.repair_action}` : ""}` : ""}</li>)}</ol></details> : null}
       <details className={styles.traceDetails}><summary>任务版本与时间</summary><p>版本 {task.timeline_sequence}</p><p>最近更新：<time dateTime={task.updated_at}>{new Date(task.updated_at).toLocaleString("zh-CN")}</time></p><p>恢复记录：{task.recovery_point}</p></details>
       </>}
     </HomeCardDialog>
