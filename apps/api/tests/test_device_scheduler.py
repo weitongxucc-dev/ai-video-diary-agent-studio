@@ -1207,6 +1207,153 @@ def test_eligible_history_does_not_hide_another_pending_request_or_nonfree_permi
     assert _snapshot_old_rows(first) == before
 
 
+
+def _interrupted_waveform_history(tmp_path, *, operation="audio_waveform"):
+    from app.task_audio import media_digest
+
+    clock = Clock(datetime(2026, 12, 14, tzinfo=timezone.utc))
+    workspace, task_id, job_id = "private-a", "waveform-task", "waveform-job"
+    resources = {"kind": "task_audio", "execution_mode": "cpu_ffmpeg"}
+    payload = {"member_id": "member-a", "operation": operation, "result_kind": "waveform",
+               "arguments": {"clip_id": "clip-1"}, "resources": resources,
+               "input_facts": {"base_version_id": "old"}}
+    digest = media_digest(payload)
+    payload["input_digest"] = digest
+
+    class WaveformOwner(Owners):
+        stale = False
+
+        def verify_submission(self, intent, actor):
+            return replace(super().verify_submission(intent, actor),
+                           work_class="preview_dependency", resources=resources)
+
+        def check_current(self, request, conn):
+            return "stale" if self.stale else "ready"
+
+    owner = WaveformOwner()
+    first = _scheduler(tmp_path, owners=owner, clock=clock)
+    request = first.submit(SubmissionIntent(
+        workspace, "creation_job", job_id, digest, f"task_media:{digest}", SchedulePolicy()
+    ), "member-a")
+    grant = first.pick_and_grant()
+    assert grant is not None
+    now = clock().isoformat()
+    with sqlite3.connect(first.database_path) as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS creation_tasks (
+            id TEXT PRIMARY KEY, workspace_id TEXT, plan_id TEXT, payload TEXT, updated_at TEXT)""")
+        conn.execute("""INSERT INTO creation_tasks (id,workspace_id,plan_id,payload,updated_at)
+            VALUES (?,?,?,?,?)""", (task_id, workspace, "plan", json.dumps({
+                "id": task_id, "workspace_id": workspace, "owner_user_id": "member-a",
+                "current_timeline_version_id": "head",
+            }), now))
+        conn.executemany("""INSERT INTO timeline_versions
+            (id,workspace_id,task_id,parent_version_id,sequence,snapshot_json,created_at)
+            VALUES (?, ?, ?, ?, ?, '{}', ?)""", (
+                ("old", workspace, task_id, None, 1, now),
+                ("head", workspace, task_id, "old", 2, now),
+                ("other-lineage", workspace, task_id, None, 3, now),
+            ))
+        conn.execute("""INSERT INTO task_authorizations
+            (workspace_id,task_id,id,revision,identity_json,goal_revision,allowed_operations_json,
+             resource_scope_json,issued_at,verified_at,expires_at,last_verdict)
+            VALUES (?,?,?,1,?,'goal','["task_media"]','{}',?,?,?,'ready')""", (
+                workspace, task_id, "auth", json.dumps({"workspace_id": workspace, "member_id": "member-a"}),
+                now, now, (clock() + timedelta(hours=1)).isoformat(),
+            ))
+        conn.execute("""INSERT INTO job_runs
+            (id,workspace_id,task_id,kind,idempotency_key,input_digest,status,progress,attempt,
+             output_refs_json,created_at,updated_at)
+            VALUES (?,?,?,'creation_task_media','waveform',?,'running',0,1,'[]',?,?)""",
+            (job_id, workspace, task_id, digest, now, now))
+        conn.execute("""INSERT INTO task_events
+            (id,workspace_id,task_id,job_id,event_type,payload_json,created_at)
+            VALUES (?,?,?,?,'task_media_submitted',?,?)""",
+            (f"event_{job_id}_start", workspace, task_id, job_id, json.dumps(payload), now))
+
+    def interrupt(conn, current):
+        conn.execute("UPDATE job_runs SET status='interrupted' WHERE id=?", (job_id,))
+        receipt = {"stage": "task_media", "status": "interrupted", "reason": "task_authorization_unavailable",
+                   "request_id": current.request_id, "permit_generation": current.generation,
+                   "permit_retained": False}
+        conn.execute("""INSERT INTO task_events
+            (id,workspace_id,task_id,job_id,event_type,payload_json,created_at)
+            VALUES ('interrupt',?,?,?,'creation_execution_stage',?,?)""",
+            (workspace, task_id, job_id, json.dumps(receipt), now))
+
+    first.defer_unit(grant, reason="worker_interrupted", retry_not_before_utc=clock() + timedelta(seconds=1),
+                     owner_database_path=first.database_path, owner_write=interrupt)
+    first.assert_released(grant)
+    owner.stale = True
+    clock.advance(seconds=2)
+    assert first.pick_and_grant() is None
+    return first, request.id
+
+
+def test_released_obsolete_waveform_allows_handoff_without_changing_original_records(tmp_path):
+    first, request_id = _interrupted_waveform_history(tmp_path)
+    second = _scheduler(tmp_path, db_name="next.sqlite")
+    with sqlite3.connect(first.database_path) as conn:
+        before = list(conn.iterdump())
+    ledger = first.ledger_path.read_bytes()
+    assert production_device_blocker(second.database_path, first.lock_path, None) is None
+    assert first.ledger_path.read_bytes() == ledger
+    next_request = second.submit(_intent("next-work"), "member-a")
+    granted = second.pick_and_grant()
+    assert granted is not None and granted.request_id == next_request.id
+    _complete(second, granted)
+    with sqlite3.connect(first.database_path) as conn:
+        assert list(conn.iterdump()) == before
+        assert conn.execute("SELECT state,wait_reason FROM device_work_requests WHERE id=?",
+                            (request_id,)).fetchone() == ("blocked", "input_stale")
+
+
+@pytest.mark.parametrize("change", [
+    "different_operation", "current_version", "unrelated_formal_version", "no_release", "wrong_release_attempt",
+    "wrong_release_generation", "no_grant_window", "no_interruption", "permit_retained", "unknown_authorization",
+    "different_member", "changed_inputs", "checkpoint", "outputs", "output_artifact", "unreleased_db",
+    "db_generation_mismatch", "db_lock_mismatch", "nonempty_host_children", "host_holder",
+])
+def test_obsolete_waveform_handoff_requires_the_complete_proof(tmp_path, change):
+    first, _ = _interrupted_waveform_history(
+        tmp_path, operation="audio_listen" if change == "different_operation" else "audio_waveform"
+    )
+    next_db = tmp_path / "next.sqlite"
+    sql = {
+        "current_version": """UPDATE creation_tasks SET payload=json_set(payload,'$.current_timeline_version_id','old')""",
+        "unrelated_formal_version": """UPDATE creation_tasks SET payload=json_set(payload,'$.current_timeline_version_id','other-lineage')""",
+        "no_release": "DELETE FROM device_request_events WHERE event_type='deferred'",
+        "wrong_release_attempt": "UPDATE device_request_events SET attempt_number=2 WHERE event_type='deferred'",
+        "wrong_release_generation": "UPDATE device_request_events SET permit_generation=900 WHERE event_type='deferred'",
+        "no_grant_window": "DELETE FROM device_request_queue_windows",
+        "no_interruption": "DELETE FROM task_events WHERE id='interrupt'",
+        "permit_retained": """UPDATE task_events SET payload_json=json_set(payload_json,'$.permit_retained',json('true')) WHERE id='interrupt'""",
+        "unknown_authorization": "UPDATE task_authorizations SET last_verdict='unknown'",
+        "different_member": """UPDATE task_authorizations SET identity_json=json_set(identity_json,'$.member_id','member-b')""",
+        "changed_inputs": """UPDATE task_events SET payload_json=json_set(payload_json,'$.arguments.clip_id','other') WHERE event_type='task_media_submitted'""",
+        "checkpoint": "UPDATE device_work_requests SET checkpoint_ref='saved'",
+        "outputs": """UPDATE job_runs SET output_refs_json='["output"]'""",
+        "output_artifact": """INSERT INTO artifact_records
+            (id,workspace_id,task_id,kind,logical_ref,sha256,size_bytes,producer_job_id,input_refs_json,created_at)
+            VALUES ('existing','private-a','waveform-task','waveform','artifacts/existing','digest',1,'waveform-job','[]','2026-12-14')""",
+        "unreleased_db": """UPDATE device_permit SET children_json='[{}]'""",
+        "db_generation_mismatch": "UPDATE device_permit SET generation=generation+1",
+        "db_lock_mismatch": "UPDATE device_permit SET lock_key='different-lock'",
+    }.get(change)
+    if sql:
+        with sqlite3.connect(first.database_path) as conn:
+            conn.execute(sql)
+    if change in {"nonempty_host_children", "host_holder"}:
+        ledger = json.loads(first.ledger_path.read_bytes())
+        if change == "host_holder":
+            ledger["holder"] = {}
+        else:
+            ledger["children"] = [{}]
+        first.ledger_path.write_text(json.dumps(ledger))
+    before = first.ledger_path.read_bytes()
+    assert production_device_blocker(next_db, first.lock_path, None) == PriorDeviceWorkPending.user_message
+    assert first.ledger_path.read_bytes() == before
+    assert not next_db.exists()
+
 def test_empty_pending_queue_keeps_handoff_even_without_job_table(tmp_path):
     first = _scheduler(tmp_path)
     first.submit(_intent("prior-unit"), "member-a")

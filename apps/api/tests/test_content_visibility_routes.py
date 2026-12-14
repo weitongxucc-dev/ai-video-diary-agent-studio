@@ -125,6 +125,29 @@ def test_material_visibility_round_trips_through_the_route(tmp_path, monkeypatch
     assert client.get("/api/production/materials/asset-vis", headers=_headers(other_token)).status_code == 404
 
 
+def test_sharing_does_not_restore_an_earlier_timeline(tmp_path, monkeypatch):
+    from app.creation import task_records
+    from app.creation.contracts import TimelineVersion
+
+    production, _, token, member = _setup(tmp_path, monkeypatch)
+    _, task = _confirm_task(production, "ws", member)
+    save = production.timeline_records.create_timeline_version
+    save(TimelineVersion("v1", "ws", task.id, None, 1, {}, None))
+    clock = task_records.utc_now
+
+    def edit_before_visibility_write():
+        save(TimelineVersion("v2", "ws", task.id, "v1", 2, {}, None))
+        return clock()
+
+    monkeypatch.setattr(task_records, "utc_now", edit_before_visibility_write)
+    response = client.put(f"/api/creation-tasks/{task.id}/visibility",
+                          json={"visibility": "shared"}, headers=_headers(token))
+    assert response.status_code == 200, response.text
+    current = production.task_records.get_creation_task("ws", task.id)
+    assert current.visibility == "shared"
+    assert current.current_timeline_version_id == "v2"
+
+
 def test_task_and_plan_visibility_round_trip(tmp_path, monkeypatch):
     production, _service, owner_token, owner_member_id = _setup(tmp_path, monkeypatch)
     plan, task = _confirm_task(production, "ws", owner_member_id)

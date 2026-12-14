@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import replace
 import json
 import sqlite3
 from typing import Literal
@@ -89,14 +88,19 @@ class TaskRecordStore:
         """明确共享或收回一条创作任务的可见性。"""
         if visibility not in ("private", "shared"):
             raise ValueError("可见性只能是 private 或 shared。")
-        task = self.get_creation_task(workspace_id, task_id)
-        task = replace(task, visibility=visibility, updated_at=utc_now())
+        now = utc_now().isoformat()
         with self._connect() as conn:
-            conn.execute(
-                "UPDATE creation_tasks SET payload=?, visibility=?, updated_at=? WHERE workspace_id=? AND id=?",
-                (_json_payload(task), visibility, task.updated_at.isoformat(), workspace_id, task_id),
+            # Sharing must not republish an older timeline or overwrite concurrent edits.
+            saved = conn.execute(
+                """UPDATE creation_tasks
+                   SET payload=json_set(payload, '$.visibility', ?, '$.updated_at', ?),
+                       visibility=?, updated_at=?
+                   WHERE workspace_id=? AND id=?""",
+                (visibility, now, visibility, now, workspace_id, task_id),
             )
-        return task
+            if saved.rowcount != 1:
+                raise KeyError(task_id)
+            return self.get_creation_task(workspace_id, task_id, connection=conn)
 
     def write_adopted_task(self, connection, task):
         if not connection.in_transaction:
@@ -169,6 +173,7 @@ class TaskRecordStore:
             raise ValueError("阶段失败必须包含原因、影响和修复动作")
         if connection is None:
             with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
                 self.fail_creation_task_stage(
                     workspace_id, task_id, stage=stage, reason=reason, impact=impact,
                     repair_action=repair_action, retryable=retryable, connection=conn,
@@ -204,6 +209,7 @@ class TaskRecordStore:
         stage: Literal["narration", "montage"],
     ) -> CreationTask:
         with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT payload FROM creation_tasks WHERE workspace_id = ? AND id = ?",
                 (workspace_id, task_id),
