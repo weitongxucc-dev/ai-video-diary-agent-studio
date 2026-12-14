@@ -338,17 +338,19 @@ def test_job_progress_keeps_each_persisted_jobs_creation_and_latest_start_separa
     assert client.get(route).json() == payload
 
 
-@pytest.mark.parametrize("status, started, recent_seconds", [
-    ("queued", False, None),
-    ("running", True, 8),
+@pytest.mark.parametrize("status, started, old_finish, recent_seconds", [
+    ("queued", False, False, None),
+    pytest.param("queued", True, True, 8, id="resumed-queue-with-old-finish"),
+    ("running", True, False, 8),
 ])
-def test_open_jobs_use_server_time_for_their_own_age(status, started, recent_seconds):
+def test_open_jobs_use_server_time_for_their_own_age(status, started, old_finish, recent_seconds):
     created = datetime(2026, 12, 14, 2, 28, tzinfo=UTC)
     run = JobRun(
         id="open", workspace_id=WORKSPACE, task_id="task", kind="creation_task_execution",
         idempotency_key="open", input_digest="input", status=status,
         created_at=created, started_at=created + timedelta(seconds=12) if started else None,
-        updated_at=created + timedelta(seconds=13),
+        finished_at=created + timedelta(seconds=14) if old_finish else None,
+        updated_at=created + timedelta(seconds=15),
     )
 
     progress = job_progress_view(run, now=created + timedelta(seconds=20))

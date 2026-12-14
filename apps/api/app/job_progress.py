@@ -55,7 +55,7 @@ def job_progress_view(run: JobRun, *, now: datetime, missing_device_request: boo
     """把一条 JobRun 投影成任务页读数，并显式说明哪些估时未知。"""
     active = run.status in _ACTIVE_STATUSES
     job_end = now if active else run.finished_at
-    elapsed = _seconds_between(run.started_at, run.finished_at or job_end)
+    elapsed = _seconds_between(run.started_at, job_end)
     if not active and run.started_at is not None and elapsed is None:
         job_end = None  # The terminal endpoint must also follow the last recorded start.
     return JobProgressView(
