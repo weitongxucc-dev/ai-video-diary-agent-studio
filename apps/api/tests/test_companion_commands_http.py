@@ -78,6 +78,15 @@ def runtime_receipt(events=SETTLED_TEXT):
     ]}
 
 
+def text_only_turns(commands, turn_id):
+    day = commands.conversations.get_turn(turn_id)["created_at"][:10]
+    response = commands.client.get("/api/assistant/usage", params={
+        "start": day, "end": day, "group_by": "task", "failure_reason": "reply_only",
+    })
+    assert response.status_code == 200, response.text
+    return response.json()["details"]
+
+
 @pytest.mark.parametrize("events, marked", [
     (SETTLED_TEXT, True),
     (["agent_start", "turn_start", "tool_start", "turn_end", "agent_end", "agent_settled"], False),
@@ -104,6 +113,17 @@ def test_task_reply_only_requires_complete_runtime_and_survives_readback(command
     assert result["reply"] == history[0]["reply"] == answer
     desktop = commands.client.get(f"/api/assistant/conversations/{payload['conversation_id']}").json()
     assert desktop["turns"][0]["id"] == result["turn_id"]
+    commands.conversations.record_model_attempt(WORKSPACE, USER, payload["conversation_id"], result["turn_id"], {
+        "id": f'{result["turn_id"]}:1', "status": "succeeded", "model": "example-model",
+        "provider_usage": {"totalTokens": 97},
+    })
+    details = text_only_turns(commands, result["turn_id"])
+    assert [row["turn_id"] for row in details] == ([result["turn_id"]] if marked else [])
+    if marked:
+        assert details[0]["diagnostic_reasons"] == ["reply_only"]
+        assert details[0]["task"] == task.id and details[0]["turn_status"] == "completed"
+        assert details[0]["status"] == "succeeded" and details[0]["provider_usage"] == {"totalTokens": 97}
+        assert answer not in str(details)
     for record in (saved["result"], result, history[0], desktop["turns"][0]["result"]):
         if marked:
             assert record["reply_only"] is True
@@ -158,6 +178,7 @@ def test_execution_recorded_around_completion_supersedes_text_only(commands, mon
     if not locator_only:
         assert saved["response"]["execution_status"] == receipt
     assert "reply_only" not in saved
+    assert text_only_turns(commands, sent["turn_id"]) == []
     assert "reply_only" not in commands.client.get(read_url(payload)).json()
     assert "reply_only" not in commands.client.get(HISTORY, params={"task_id": task.id}).json()["turns"][0]
 

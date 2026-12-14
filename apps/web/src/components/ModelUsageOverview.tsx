@@ -14,6 +14,7 @@ type Attempt = {id: string | null; sequence: number; turn_id: string; day: strin
 type Report = {groups: Group[]; details: Attempt[]; count: number};
 const axes = {day:"日期",model:"模型",provider:"服务商",connection:"连接",conversation:"对话",task:"作品"};
 const diagnosticReasons = {
+  reply_only: "仅回复文字，未启动制作",
   tool_rejected: "工具拒绝",
   tool_failed: "工具调用失败",
   provider_error: "模型服务失败",
@@ -64,6 +65,7 @@ export function ModelUsageOverview() {
       <option value="">全部记录</option>
       {Object.entries(diagnosticReasons).map(([key,label])=><option key={key} value={key}>{label}</option>)}
     </select>
+    {reason === "reply_only" && <p>包含普通问答。模型回复成功不代表已启动制作。</p>}
     {error ? <p role="alert">{error} <button onClick={()=>setRetry(v=>v+1)}>重新读取</button></p>
       : !report ? <p role="status">{start && end ? "正在读取用量…" : "请选择起止日期。"}</p>
       : !report.groups.length ? <p>{reason ? "没有符合条件的轮次。" : "这个日期范围没有用量记录。"}</p> : <>

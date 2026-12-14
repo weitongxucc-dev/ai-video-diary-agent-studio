@@ -245,6 +245,8 @@ class ConversationRepository:
     def usage_turns(self, workspace_id, member_id, start, end, include_without_usage=False):
         """Select accounting fields and structured diagnostic markers, without message bodies."""
         with self._connect() as conn:
+            # Read the turn and any independently committed job locator in one snapshot.
+            conn.execute("BEGIN")
             rows = conn.execute("""
                 SELECT c.id conversation_id, c.scope_kind, c.scope_id, t.id turn_id,
                        t.sequence, t.created_at, json_extract(t.result_json,'$.provider') provider,
@@ -252,6 +254,9 @@ class ConversationRepository:
                        json_extract(t.result_json,'$.provider_usage') provider_usage,
                        json_extract(t.result_json,'$.model_attempts') attempts,
                        t.status turn_status,
+                       (c.scope_kind='task' AND t.status='completed'
+                         AND json_extract(t.result_json,'$.kind')='task_turn'
+                         AND json_type(t.result_json,'$.reply_only')='true') reply_only,
                        (c.scope_kind='task'
                          AND json_extract(t.result_json,'$.goal_continuation.workspace_id')=c.workspace_id
                          AND json_extract(t.result_json,'$.goal_continuation.task_id')=c.scope_id
@@ -348,8 +353,10 @@ class ConversationRepository:
                   AND (json_type(t.result_json,'$.model_attempts')='array'
                        OR json_type(t.result_json,'$.usage_status')='text' OR ?)
                   AND t.created_at>=? AND t.created_at<? ORDER BY t.created_at DESC, t.id
-            """, (workspace_id, member_id, include_without_usage, start, end)).fetchall()
-        return [dict(row) for row in rows]
+            """, (workspace_id, member_id, include_without_usage, start, end))
+            turns = [dict(row) for row in rows]
+            self._prefer_execution_locators(conn, {row["turn_id"]: row for row in turns if row["reply_only"]})
+            return turns
 
     def list_for_scope(self, workspace_id: str, member_id: str, scope_kind: str, scope_id: str) -> list[dict]:
         with self._connect() as conn:

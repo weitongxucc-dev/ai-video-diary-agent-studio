@@ -7,7 +7,8 @@ from typing import Literal
 TOKEN_FIELDS = ('input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens')
 STATUSES = ('succeeded', 'failed', 'interrupted', 'unknown')
 DiagnosticReason = Literal['tool_rejected', 'tool_failed', 'provider_error', 'timeout',
-                           'production_failed', 'failure_unknown', 'output_not_checked', 'production_interrupted']
+                           'production_failed', 'failure_unknown', 'output_not_checked', 'production_interrupted',
+                           'reply_only']
 
 
 def diagnostic_reasons(turn, attempts):
@@ -34,6 +35,8 @@ def diagnostic_reasons(turn, attempts):
         reasons.append('output_not_checked')
     if turn.get('production_interrupted'):
         reasons.append('production_interrupted')
+    if turn.get('reply_only'):
+        reasons.append('reply_only')
     return reasons
 
 
