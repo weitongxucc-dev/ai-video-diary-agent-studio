@@ -830,6 +830,64 @@ void main() {
     },
   );
 
+  testWidgets(
+    'an interrupted history read keeps the focused composer and IME composition',
+    (tester) async {
+      final delayed = Completer<void>();
+      var online = true, waitForHistory = false;
+      final store = host(
+        (_) async => fail('draft must not be submitted'),
+        online: () => online,
+        history: (_) async {
+          if (waitForHistory) await delayed.future;
+          return [];
+        },
+      );
+      addTearDown(store.dispose);
+      final commands = CommandController(store);
+      addTearDown(commands.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConversationPage(commands: commands, onConnect: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.showKeyboard(find.byType(TextField));
+      const composing = TextEditingValue(
+        text: '保留yuan',
+        selection: TextSelection.collapsed(offset: 6),
+        composing: TextRange(start: 2, end: 6),
+      );
+      tester.testTextInput.updateEditingValue(composing);
+      await tester.pump();
+
+      void checkComposition() {
+        final field = tester.widget<EditableText>(find.byType(EditableText));
+        expect(field.focusNode.hasFocus, isTrue);
+        expect(field.controller.value, composing);
+      }
+
+      checkComposition();
+      waitForHistory = true;
+      final read = commands.sync();
+      await tester.pump();
+      online = false;
+      await store.refresh();
+      await tester.pump();
+      checkComposition();
+
+      waitForHistory = false;
+      online = true;
+      await store.refresh();
+      await tester.pump();
+      delayed.complete();
+      await read;
+      await tester.pump();
+      checkComposition();
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   for (final delayed in ['receipt', 'history']) {
     test(
       'reconnect reconciles the pending UUID before late $delayed returns',
