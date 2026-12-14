@@ -1180,21 +1180,11 @@ class CreationJobOwnerVerifier:
                     if (self._check_facts(latest, target, event, script, current_plan, 'render', actor.member_id) != 'ready'
                             or self.authorization_verdict(target, actor, 'render', connection=current) != 'ready'):
                         raise PermissionError('画面窗口原输入或授权已变化')
-                self.picture_fragments.prepare(job, actor=actor, write_guard=guard, connection=conn,
-                    independent_sidecar=self.audio_delivery is not None)
-            pending = self.picture_fragments.next_unit(job, actor=actor, request=request, connection=conn)
+            pending = self.picture_fragments.next_unit(job, actor=actor, request=request, connection=conn,
+                write_guard=guard if prepare_assembly else None,
+                sidecars=self.audio_delivery.sidecars if self.audio_delivery is not None else None)
             if pending is not None:
                 return pending
-            if self.audio_delivery is not None:
-                pending = self.audio_delivery.next_sidecar(job, self.picture_fragments, actor=actor,
-                    request=request, connection=conn)
-                if pending is not None:
-                    return pending
-            if prepare_assembly and self.packet_copy_assembly.manifest(job, connection=conn) is None:
-                identities = self.picture_fragments.completed_artifact_ids(job, actor=actor, connection=conn)
-                bindings = self.picture_fragments.packet_bindings(job, actor=actor, connection=conn)
-                self.packet_copy_assembly.prepare(job, identities, actor=actor, write_guard=guard,
-                    connection=conn, reused_leaves=bindings)
         if self.packet_copy_assembly is not None and job is not None:
             pending = self.packet_copy_assembly.next_unit(job, request=request, connection=conn, prepare=prepare_assembly)
             if pending is not None:

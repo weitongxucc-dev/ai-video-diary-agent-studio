@@ -127,6 +127,28 @@ def test_real_leaf_consumer_binds_captions_source_permissions_and_publication(tm
     ids = service.completed_artifact_ids(job, actor=case.actor)
     assert ids == [unit['artifact_id'] for unit in manifest['units']]
     assert packet.manifest(job) is None
+    # Simulate a source replacement after reading the first completed fragment.
+    from app.creation import picture_fragment_assembly
+    original_identity = picture_fragment_assembly._identity
+    original_parent = packet._parent
+    with monkeypatch.context() as race:
+        def swapped_identity(path):
+            identity = original_identity(path)
+            if Path(path) == source:
+                identity['inode'] += 1
+            return identity
+
+        def read_parent(*args, **kwargs):
+            parent = original_parent(*args, **kwargs)
+            race.setattr(picture_fragment_assembly, '_identity', swapped_identity)
+            return parent
+
+        race.setattr(packet, '_parent', read_parent)
+        with pytest.raises(ValueError, match='画面来源'):
+            with case.repo._connect() as conn:
+                conn.execute('BEGIN IMMEDIATE')
+                service.next_unit(job, actor=case.actor, connection=conn, write_guard=lambda _: None)
+    assert packet.manifest(job) is None
     control = CreationExecutionControl(case.repo, case.execution, None,
         verify_identity=lambda actor: 'ready' if actor == case.actor else 'unauthorized')
     runtime = SimpleNamespace(scheduler=case.scheduler, wake=lambda: None, registrations={

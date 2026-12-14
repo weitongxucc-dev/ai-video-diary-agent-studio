@@ -24,6 +24,16 @@ from app.task_audio import media_digest
 from app.creation.render_generation import current_render_generation, latest_adopted_render, render_namespace, render_generation_fields, stored_render_scope
 
 
+def _require_current_files(manifest):
+    # A SQLite transaction cannot freeze files while completed fragments are read.
+    for source in manifest['sources'].values():
+        if _identity(source['path']) != source['file_identity']:
+            raise ValueError('画面来源在封存期间已变化')
+    for image in manifest['images'].values():
+        if any(image[key] != value for key, value in _identity(image['path']).items()):
+            raise ValueError('画面图片在封存期间已变化')
+
+
 class PictureFragmentAssembly:
     def __init__(self, repository, artifact_store, temporary_root, *, metadata, picture_renderer,
                  render_budget, packet_copy_assembly):
@@ -182,16 +192,18 @@ class PictureFragmentAssembly:
         event = self.repository.execution_records.get_task_event(job.workspace_id, f'event_{job.id}_start', connection=connection)
         if actor != CreationExecutionActor.from_event(job.workspace_id, event.payload):
             raise PermissionError('画面窗口原Job身份不匹配')
-        for source in sources.values():
-            if _identity(source['path']) != source['file_identity']:
-                raise ValueError('画面来源在封存期间已变化')
+        _require_current_files(payload)
         current = self.repository.task_records.get_creation_task(job.workspace_id, job.task_id, connection=connection)
         if (current.current_timeline_version_id != payload['head']
                 or self.packet.recipe(job, connection=connection) != payload['picture_recipe']):
             raise ValueError('原任务画面配方在manifest封存期间已变化')
         self.repository.execution_records.append_task_event(TaskEvent(self.manifest_id(job, connection=connection),
             job.workspace_id, job.task_id, job.id, 'picture_fragment_manifest', payload), connection=connection)
-        return payload
+        # Select only from the persisted evidence, including on first creation.
+        sealed = self.manifest(job, actor=actor, connection=connection)
+        if sealed is None:
+            raise ValueError('画面窗口清单写入后无法回读')
+        return sealed
 
     def _previous(self, job, *, connection):
         try:
@@ -258,12 +270,30 @@ class PictureFragmentAssembly:
                 self._reused(job, unit, connection=connection)
         return payload
 
-    def next_unit(self, job, *, actor, request=None, connection=None):
-        if connection is None:
+    def next_unit(self, job, *, actor, request=None, connection=None, write_guard=None, sidecars=None):
+        """Qualify one picture snapshot per decision, never across submissions or grants."""
+        if write_guard is not None:
+            if connection is None or not connection.in_transaction:
+                raise ValueError('准备画面与拼接必须复用当前写事务')
+            manifest = self.prepare(job, actor=actor, write_guard=write_guard, connection=connection,
+                independent_sidecar=sidecars is not None)
+        elif connection is None:
             with self.repository.execution_inputs.creation_execution_read() as conn:
-                return self.next_unit(job, actor=actor, request=request, connection=conn)
-        manifest = self.manifest(job, actor=actor, connection=connection)
-        return self._next_from_manifest(job, manifest, request=request, connection=connection)
+                return self.next_unit(job, actor=actor, request=request, connection=conn, sidecars=sidecars)
+        else:
+            manifest = self.manifest(job, actor=actor, connection=connection)
+        pending = self._next_from_manifest(job, manifest, request=request, connection=connection)
+        if pending is None and sidecars is not None:
+            pending = sidecars.next_unit(job, manifest, request=request, connection=connection,
+                render_output_limit=self.budget.max_output_bytes)
+        if pending is None and write_guard is not None and self.packet.manifest(job, connection=connection) is None:
+            def packet_guard(conn):
+                write_guard(conn)
+                _require_current_files(manifest)
+
+            self.packet.prepare(job, self._artifact_ids(manifest), actor=actor, write_guard=packet_guard,
+                connection=connection, reused_leaves=self._packet_bindings(manifest))
+        return pending
 
     def _next_from_manifest(self, job, manifest, *, request=None, connection):
         """Select from the manifest already verified on this connection."""
@@ -311,8 +341,13 @@ class PictureFragmentAssembly:
             raise ValueError('已封存复用叶片的当前源版本或渲染条件已变化')
         read_leaf(self.repository, self.store, job, unit['reuse'], basis, source, connection=connection)
 
-    def packet_bindings(self, job, *, actor, connection):
-        manifest = self.manifest(job, actor=actor, connection=connection)
+    @staticmethod
+    def _artifact_ids(manifest):
+        return [unit['reuse']['artifact_id'] if unit.get('reuse') is not None else unit['artifact_id']
+            for unit in manifest['units']]
+
+    @staticmethod
+    def _packet_bindings(manifest):
         return {unit['reuse']['artifact_id']: {'reference': unit['reuse'], 'basis': unit['reuse_basis'],
             'source': unit['source']} for unit in manifest['units'] if unit.get('reuse') is not None}
 
@@ -560,8 +595,7 @@ class PictureFragmentAssembly:
             manifest = self.manifest(job, actor=actor, connection=conn)
             if manifest is None or self._next_from_manifest(job, manifest, connection=conn) is not None:
                 return None
-            return [unit['reuse']['artifact_id'] if unit.get('reuse') is not None else unit['artifact_id']
-                for unit in manifest['units']]
+            return self._artifact_ids(manifest)
 
 
     def subtitle_artifact(self, job, *, actor, connection=None):
