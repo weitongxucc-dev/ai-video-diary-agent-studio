@@ -272,6 +272,41 @@ def test_current_job_progress_exposes_only_the_members_original_execution_turn(c
     assert absent["current"] is None and absent["items"] == []
 
 
+@pytest.mark.parametrize("other_chat", [False, True])
+def test_first_start_by_continuation_identifies_only_its_own_user_command(client, other_chat):
+    repo = client.repo
+    task_id = "continued-job"
+    seed_task(repo, WORKSPACE, task_id, owner_user_id=client.member_id)
+    conversations = ConversationRepository(repo.database_path)
+    command = execution_turn(conversations, client.member_id, task_id)
+    root = command["assistant_turn_id"]
+    conversations.finish_turn(root, "completed")
+    if other_chat:
+        chat_id = conversations.create(WORKSPACE, client.member_id, "task", task_id)["id"]
+    else:
+        chat_id = command["conversation_id"]
+    child = str(uuid4())
+    # Replay the persisted shape of an autonomous follow-up, without a new user message.
+    with repo._connect() as conn:
+        timestamp = datetime.now(UTC).isoformat()
+        conn.execute("""INSERT INTO assistant_conversation_turns
+            (id,conversation_id,sequence,user_message,assistant_text,status,events_json,created_at,updated_at)
+            VALUES(?,?,2,'','','running','[]',?,?)""", (child, chat_id, timestamp, timestamp))
+        conn.execute("""INSERT INTO assistant_conversation_request_receipts
+            (client_request_id,conversation_id,workspace_id,member_id,scope_kind,scope_id,user_message,
+             expected_draft_version,request_context_json,outcome,turn_id,created_at)
+            VALUES(?,?,?,?,'task',?,'',0,json_object('kind','task','task_id',?,
+                'source_kind','business_event','original_turn_id',?),'consumed',?,?)""",
+            (child, chat_id, WORKSPACE, client.member_id, task_id, task_id, root, child, timestamp))
+    job = repo.creation_execution_jobs.create_creation_execution_job(JobRun(
+        id="continuation-job", workspace_id=WORKSPACE, task_id=task_id,
+        kind="creation_task_execution", idempotency_key="continued", input_digest="original-input",
+    ), start_payload={"member_id": client.member_id, "input_digest": "original-input"},
+        execution_source={**command, "assistant_turn_id": child, "conversation_id": chat_id})
+    progress = client.get(f"/api/creation-tasks/{task_id}/job-runs", params={"job_id": job.id})
+    assert progress.json()["current"]["assistant_turn_id"] == (None if other_chat else root)
+
+
 @pytest.mark.parametrize("mismatch", [
     "old_record", "digest", "different_job", "other_task", "other_workspace", "ambiguous", "later_start", "resume",
 ])

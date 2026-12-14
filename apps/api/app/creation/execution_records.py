@@ -352,7 +352,11 @@ class ExecutionRecordStore:
             return None
         with self._connect() as conn:
             turns = conn.execute(
-                """SELECT DISTINCT t.id, c.member_id FROM task_events e
+                """SELECT DISTINCT t.id, c.member_id,
+                       CASE WHEN json_extract(r.request_context_json,'$.source_kind')='business_event'
+                            THEN original.turn_id
+                            WHEN t.user_message<>'' THEN t.id END AS command_turn_id
+                FROM task_events e
                 JOIN job_runs j ON j.id=e.job_id AND j.workspace_id=e.workspace_id AND j.task_id=e.task_id
                 JOIN task_events opened ON opened.id='event_'||j.id||'_start'
                     AND opened.workspace_id=j.workspace_id AND opened.task_id=j.task_id AND opened.job_id=j.id
@@ -364,7 +368,16 @@ class ExecutionRecordStore:
                 JOIN assistant_conversation_request_receipts r ON r.turn_id=t.id AND r.conversation_id=c.id
                     AND r.workspace_id=c.workspace_id AND r.member_id=c.member_id AND r.outcome='consumed'
                     AND r.scope_kind='task' AND r.scope_id=j.task_id
+                LEFT JOIN assistant_conversation_request_receipts original
+                    ON original.turn_id=json_extract(r.request_context_json,'$.original_turn_id')
+                    AND original.workspace_id=r.workspace_id AND original.member_id=r.member_id
+                    AND original.conversation_id=r.conversation_id AND original.scope_kind=r.scope_kind
+                    AND original.scope_id=r.scope_id AND original.outcome='consumed'
+                    AND original.user_message<>'' AND original.turn_id<>t.id
+                    AND json_extract(original.request_context_json,'$.source_kind') IS NOT 'business_event'
                 WHERE e.workspace_id=? AND e.task_id=? AND e.job_id=? AND j.input_digest=?
+                  AND json_extract(r.request_context_json,'$.source_input_id') IS NULL
+                  AND json_extract(r.request_context_json,'$.source_input_turn_id') IS NULL
                   AND e.event_type='assistant_execution_located'
                   AND json_extract(e.payload_json,'$.job_id')=j.id
                   AND json_extract(e.payload_json,'$.input_digest')=j.input_digest
@@ -381,7 +394,7 @@ class ExecutionRecordStore:
                 (job.workspace_id, job.task_id, job.id, job.input_digest),
             ).fetchall()
         if len(turns) == 1 and turns[0]["member_id"] == member_id:
-            return turns[0]["id"]
+            return turns[0]["command_turn_id"]
         return None
 
     def read_job_timing_facts(self, workspace_id: str, task_id: str, job_id: str, member_id: str
