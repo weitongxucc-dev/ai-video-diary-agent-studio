@@ -4,7 +4,7 @@ import { useWorkspacePage } from "../workbench/context";
 import type { TaskMediaJob, TaskMediaJobPage, TaskMediaResultMap } from "@/lib/types";
 import NextImage from "next/image";
 import { creationTaskFailureReason, creationTaskRepairAction } from "@/lib/creation-task-status";
-import { useEffect, useRef, useState, type ReactNode, type MouseEvent, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type MouseEvent, type RefObject } from "react";
 import { HomeCardDialog } from "@/components/HomeCardDialog";
 import { apiUrl, ApiRequestError, CreationPlanApiError, getAssistantConversation, listCreationTaskMediaJobs, taskMediaJobMatchesContext, cancelCreationTaskMediaJob, taskMediaJobLabel, getTaskJobProgress } from "@/lib/api";
 import type { CreationTask, JobProgress, TaskJobProgress } from "@/lib/types";
@@ -155,14 +155,16 @@ export function OriginalJobDetails({ target, diagnostics = false }: { target: Or
  * 作业还在排队或执行时按固定间隔重新读取，结束后停止；切换任务时丢弃旧结果。
  * 读不到就明说并给出重试，不静默当成没有作业。
  */
-export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pendingEditJobId, onEditSettled, showLiveStatus, mediaJob, onCancelMedia, selectedRefs, appliedGraphicRefs = [], restoreBusy, onRestoreMedia, recoveredMedia, originalJob, onCloseOriginalJob, detailsAnchor }: {
+export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pendingEditJobId, onEditSettled, showLiveStatus, mediaJob, onCancelMedia, selectedRefs, appliedGraphicRefs = [], restoreBusy, onRestoreMedia, restoredProposal, onCloseRestoredProposal, recoveredMedia, originalJob, onCloseOriginalJob, detailsAnchor }: {
     selectedRefs: string[];
     originalJob?: OriginalProductionJob | null;
     onCloseOriginalJob?: () => void;
     detailsAnchor?: RefObject<HTMLButtonElement | null>;
     appliedGraphicRefs?: string[];
     restoreBusy: boolean;
-    onRestoreMedia: (job: TaskMediaJob) => void;
+    onRestoreMedia: (job: TaskMediaJob, signal?: AbortSignal) => void;
+    restoredProposal?: ReactNode;
+    onCloseRestoredProposal?: () => void;
     recoveredMedia: {
         job: TaskMediaJob;
         result: TaskMediaResultMap[keyof TaskMediaResultMap];
@@ -185,6 +187,13 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
     const [readError, setReadError] = useState<string | null>(null);
     const [retryTick, setRetryTick] = useState(0);
     const [detailsOpen, setDetailsOpen] = useState(false);
+    const showsProposal = detailsOpen && !originalJob && Boolean(restoredProposal);
+    const recoveryRead = useRef<AbortController | null>(null);
+    const recoveryPosition = useRef<{ button: HTMLButtonElement; scrollTop: number } | null>(null);
+    const detailsContent = useRef<HTMLDivElement>(null);
+    const recoveryHeading = useRef<HTMLHeadingElement>(null);
+    const proposalContent = useRef<HTMLDivElement>(null);
+    const proposalWasVisible = useRef(false);
     const localAnchor = useRef<HTMLButtonElement | null>(null);
     const anchor = detailsAnchor ?? localAnchor;
     const openDetails = (event: MouseEvent<HTMLButtonElement>) => {
@@ -193,6 +202,11 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
         setDetailsOpen(true);
     };
     const closeDetails = () => {
+        if (showsProposal) {
+            if (!restoreBusy) onCloseRestoredProposal?.();
+            return;
+        }
+        recoveryRead.current?.abort();
         setDetailsOpen(false);
         onCloseOriginalJob?.();
     };
@@ -201,9 +215,46 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
     const [mediaCursor, setMediaCursor] = useState<string | null>(null);
     const [mediaRetry, setMediaRetry] = useState(0);
     const [mediaLoading, setMediaLoading] = useState(false);
+    function restore(item: TaskMediaJob, event: MouseEvent<HTMLButtonElement>) {
+        if (item.result_kind !== "edit_preview") {
+            onRestoreMedia(item);
+            return;
+        }
+        recoveryRead.current?.abort();
+        const controller = new AbortController();
+        recoveryRead.current = controller;
+        recoveryPosition.current = { button: event.currentTarget, scrollTop: detailsContent.current?.parentElement?.scrollTop ?? 0 };
+        onRestoreMedia(item, controller.signal);
+    }
+    useLayoutEffect(() => {
+        if (!viewActive || !detailsOpen || originalJob) return;
+        return () => recoveryRead.current?.abort();
+    }, [viewActive, detailsOpen, originalJob]);
+    useLayoutEffect(() => {
+        if (!viewActive || !detailsOpen || originalJob) return;
+        const scrollBody = detailsContent.current?.parentElement;
+        if (showsProposal && !proposalWasVisible.current) {
+            if (scrollBody) scrollBody.scrollTop = 0;
+            proposalContent.current?.focus({ preventScroll: true });
+        } else if (!showsProposal && proposalWasVisible.current && !restoreBusy) {
+            const position = recoveryPosition.current;
+            const button = position?.button;
+            if (scrollBody && position) scrollBody.scrollTop = position.scrollTop;
+            (button?.isConnected && !button.disabled ? button : recoveryHeading.current)?.focus({ preventScroll: true });
+            recoveryPosition.current = null;
+        } else {
+            return;
+        }
+        proposalWasVisible.current = showsProposal;
+    }, [viewActive, detailsOpen, originalJob, showsProposal, restoreBusy]);
     useEffect(() => {
-        if (originalJob) setDetailsOpen(false);
+        if (!originalJob) return;
+        setDetailsOpen(false);
+        proposalWasVisible.current = false;
     }, [originalJob]);
+    useEffect(() => {
+        if (originalJob && restoredProposal) onCloseRestoredProposal?.();
+    }, [originalJob, restoredProposal, onCloseRestoredProposal]);
     useEffect(() => {
         if (!viewActive || !detailsOpen || originalJob)
             return;
@@ -280,16 +331,18 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
     {showLiveStatus && live ? <span>{jobKindLabel(current.kind)} · {jobStatusLabel(current.status)} · 进度 {current.progress}%</span> : showLiveStatus && (current?.status === "failed" || current?.status === "interrupted") ? <span>后台有步骤需要处理</span> : null}
     {readError ? <span role="status">后台记录更新未完成</span> : null}
     {toolsHost && viewActive ? createPortal(<Button variant="ghost" aria-label="运行详情" title="查看后台作业、预览与原请求" aria-haspopup="dialog" aria-expanded={detailsOpen && !originalJob} onClick={openDetails}><Activity size={14} aria-hidden /><span>运行详情</span></Button>, toolsHost) : <button type="button" aria-haspopup="dialog" aria-expanded={detailsOpen && !originalJob} onClick={openDetails}>运行详情</button>}
-    <HomeCardDialog kind="detail" title="运行详情" anchor={anchor} open={detailsOpen || Boolean(originalJob)} onClose={closeDetails}>
+    <HomeCardDialog kind="detail" title={showsProposal ? "修改提案" : "运行详情"} anchor={anchor} open={detailsOpen || Boolean(originalJob)} onClose={closeDetails}>
       {originalJob ? <OriginalJobDetails target={originalJob}/> : <>
+      <div ref={detailsContent} hidden={showsProposal}>
+      <MediaVisibilityContext.Provider value={viewActive && detailsOpen && !showsProposal}>
       {readError ? <p role="alert" className={styles.jobRefreshError}>最新一次刷新失败：{readError} <button onClick={() => setRetryTick(value => value + 1)} type="button">重试</button></p> : null}
       <section aria-label="可恢复的媒体预览">
-        <h3>恢复媒体预览</h3>
+        <h3 ref={recoveryHeading} tabIndex={-1}>恢复媒体预览</h3>
         {mediaLoading ? <p role="status">正在读取预览记录…</p> : null}
         {mediaReadError ? <div role="alert"><span>预览记录未读取：{mediaReadError}</span><button type="button" onClick={() => setMediaRetry(value => value + 1)}>重读预览记录</button></div> : null}
         {!mediaLoading && !mediaReadError && mediaPage ? <>
           {recoveryCandidates.length ? <ol className={styles.mediaRecoveryList}>{recoveryCandidates.map(item => {
-            const restore = <Button variant="outline" type="button" disabled={restoreBusy} onClick={() => onRestoreMedia(item)}>
+            const restoreButton = <Button variant="outline" type="button" disabled={restoreBusy} onClick={event => restore(item, event)}>
               {item.result_kind === "media_output" ? "读取这次输出" : "恢复这次预览"}
             </Button>;
             if (item.result_kind === "graphic_source" && item.status === "succeeded" && item.result) {
@@ -297,11 +350,11 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
               const source = (restored ? recoveredMedia.result : item.result) as TaskMediaResultMap["graphic_source"];
               return <li key={item.job_id}><RecoveredGraphicSource key={source.artifact_id} taskId={taskId} source={source}
                 graphicEditor={restored && recoveredMedia.job.base_version_id === task.current_timeline_version_id ? graphicEditor : null}
-                restored={restored} applied={appliedGraphicRefs.includes(source.source_ref)} restore={restore} createdAt={item.created_at}/></li>;
+                restored={restored} applied={appliedGraphicRefs.includes(source.source_ref)} restore={restoreButton} createdAt={item.created_at}/></li>;
             }
             return <li key={item.job_id}>
               <span>{({ edit_preview: "修改预览", audio_listen: "音频试听", waveform: "音频波形", recording: "本机录音", audio_source: "导入音频", graphic_source: "图片来源", observation: "输出检查", media_output: "媒体输出" })[item.result_kind]} · {taskMediaJobLabel(mediaJob?.job_id === item.job_id ? mediaJob : item)}</span>
-              {restore}
+              {restoreButton}
               <time className={styles.runEstimate} dateTime={item.created_at}>{new Date(item.created_at).toLocaleString("zh-CN")}</time>
             </li>;
           })}</ol> : <p>这一页没有符合当前版本与选择的预览记录。</p>}
@@ -311,10 +364,8 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
           </div> : null}
         </> : null}
         {recoveredMedia && !recoveredInList ? (
-          <MediaVisibilityContext.Provider value={viewActive && detailsOpen}>
-            <RecoveredMediaResult taskId={taskId} job={recoveredMedia.job} result={recoveredMedia.result} appliedGraphicRefs={appliedGraphicRefs}
-              graphicEditor={recoveredMedia.job.base_version_id === task.current_timeline_version_id ? graphicEditor : null} />
-          </MediaVisibilityContext.Provider>
+          <RecoveredMediaResult taskId={taskId} job={recoveredMedia.job} result={recoveredMedia.result} appliedGraphicRefs={appliedGraphicRefs}
+            graphicEditor={recoveredMedia.job.base_version_id === task.current_timeline_version_id ? graphicEditor : null} />
         ) : null}
       </section>
       <section className={styles.runStatusCard} aria-label="当前后台状态">
@@ -329,6 +380,9 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
       </section>
       {history.length > 0 ? <details><summary>查看历史作业（{history.length} 条）</summary><ol>{history.map(item => <li key={item.id}>{jobKindLabel(item.kind)} · {item.missing_device_request ? "未找到设备请求" : jobStatusLabel(item.status)} · 进度 {item.progress}% · {formatJobTimes(item)} · 更新于 {new Date(item.updated_at).toLocaleString("zh-CN")}{item.failure_reason ? ` · 失败原因：${item.failure_reason}${item.repair_action ? ` · 下一步：${item.repair_action}` : ""}` : ""}</li>)}</ol></details> : null}
       <details className={styles.traceDetails}><summary>任务版本与时间</summary><p>版本 {task.timeline_sequence}</p><p>最近更新：<time dateTime={task.updated_at}>{new Date(task.updated_at).toLocaleString("zh-CN")}</time></p><p>恢复记录：{task.recovery_point}</p></details>
+      </MediaVisibilityContext.Provider>
+      </div>
+      {showsProposal ? <div ref={proposalContent} tabIndex={-1} aria-label="修改提案">{restoredProposal}</div> : null}
       </>}
     </HomeCardDialog>
   </section>;
