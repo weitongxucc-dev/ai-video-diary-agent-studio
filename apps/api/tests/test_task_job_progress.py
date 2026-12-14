@@ -225,13 +225,13 @@ def test_current_job_progress_exposes_only_the_members_original_execution_turn(c
     seed_task(repo, WORKSPACE, task_id, owner_user_id=client.member_id)
     repo.task_records.set_creation_task_visibility(WORKSPACE, task_id, "shared")
     conversations = ConversationRepository(repo.database_path)
-    job = repo.job_records.create_job_run(JobRun(
+    original = execution_turn(conversations, client.member_id, task_id)
+    job = repo.creation_execution_jobs.create_creation_execution_job(JobRun(
         id="bound-job", workspace_id=WORKSPACE, task_id=task_id,
         kind="creation_task_execution", idempotency_key="bound-job", input_digest="frozen-input",
-    ))
-    original = execution_turn(conversations, client.member_id, task_id)
-    observation = execution_turn(conversations, client.member_id, task_id, action="observe")
-    for source in (original, observation):
+    ), start_payload={"member_id": client.member_id, "input_digest": "frozen-input"}, execution_source=original)
+    for action in ("observe", "resume", "start"):
+        source = execution_turn(conversations, client.member_id, task_id, action=action)
         repo.creation_execution_jobs.bind_creation_execution_source(job, source)
     before = repo.execution_records.list_task_events(WORKSPACE, task_id)
 
@@ -272,33 +272,44 @@ def test_current_job_progress_exposes_only_the_members_original_execution_turn(c
     assert absent["current"] is None and absent["items"] == []
 
 
-@pytest.mark.parametrize("mismatch", ["old_record", "digest", "different_job", "other_task", "other_workspace", "ambiguous"])
+@pytest.mark.parametrize("mismatch", [
+    "old_record", "digest", "different_job", "other_task", "other_workspace", "ambiguous", "later_start", "resume",
+])
 def test_current_job_progress_leaves_unverified_turns_unknown(client, mismatch):
     repo = client.repo
     task_id = "job-origin"
     seed_task(repo, WORKSPACE, task_id, owner_user_id=client.member_id)
     conversations = ConversationRepository(repo.database_path)
-    job = repo.job_records.create_job_run(JobRun(
+    job = repo.creation_execution_jobs.create_creation_execution_job(JobRun(
         id="current-job", workspace_id=WORKSPACE, task_id=task_id,
         kind="creation_task_execution", idempotency_key="current-job", input_digest="current-input",
-    ))
+    ), start_payload={"member_id": client.member_id, "input_digest": "current-input"})
     source = execution_turn(
         conversations, client.member_id, "other-task" if mismatch == "other_task" else task_id,
         workspace_id="other-workspace" if mismatch == "other_workspace" else WORKSPACE,
     )
     payload = {"job_id": job.id, "input_digest": job.input_digest,
+               "original_start_event_id": f"event_{job.id}_start",
                "source": {**source, "workspace_id": WORKSPACE, "task_id": task_id}}
-    if mismatch == "old_record":
+    if mismatch in ("later_start", "resume"):
+        del payload["original_start_event_id"]
+        payload["source"]["action"] = "resume" if mismatch == "resume" else "start"
+    elif mismatch == "old_record":
         del payload["source"]["action"]
     elif mismatch == "digest":
         payload["input_digest"] = "older-input"
     elif mismatch == "different_job":
         payload["job_id"] = "other-job"
     elif mismatch == "ambiguous":
-        second_turn = execution_turn(conversations, client.member_id, task_id, action="resume")
-        repo.creation_execution_jobs.bind_creation_execution_source(job, second_turn)
+        second_turn = execution_turn(conversations, client.member_id, task_id)
+        repo.execution_records.append_task_event(TaskEvent(
+            id=f"event_assistant_execution_locator_{second_turn['assistant_turn_id']}",
+            workspace_id=WORKSPACE, task_id=task_id, job_id=job.id,
+            event_type="assistant_execution_located", payload={**payload, "source": second_turn},
+        ))
     repo.execution_records.append_task_event(TaskEvent(
-        id="existing-locator", workspace_id=WORKSPACE, task_id=task_id, job_id=job.id,
+        id=f"event_assistant_execution_locator_{source['assistant_turn_id']}",
+        workspace_id=WORKSPACE, task_id=task_id, job_id=job.id,
         event_type="assistant_execution_located", payload=payload,
     ))
 

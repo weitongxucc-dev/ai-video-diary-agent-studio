@@ -354,6 +354,11 @@ class ExecutionRecordStore:
             turns = conn.execute(
                 """SELECT DISTINCT t.id, c.member_id FROM task_events e
                 JOIN job_runs j ON j.id=e.job_id AND j.workspace_id=e.workspace_id AND j.task_id=e.task_id
+                JOIN task_events opened ON opened.id='event_'||j.id||'_start'
+                    AND opened.workspace_id=j.workspace_id AND opened.task_id=j.task_id AND opened.job_id=j.id
+                    AND opened.event_type='creation_execution_started'
+                    AND json_extract(e.payload_json,'$.original_start_event_id')=opened.id
+                    AND json_extract(opened.payload_json,'$.input_digest')=j.input_digest
                 JOIN assistant_conversation_turns t ON t.id=json_extract(e.payload_json,'$.source.assistant_turn_id')
                 JOIN assistant_conversations c ON c.id=t.conversation_id AND c.workspace_id=j.workspace_id
                 JOIN assistant_conversation_request_receipts r ON r.turn_id=t.id AND r.conversation_id=c.id
@@ -367,7 +372,11 @@ class ExecutionRecordStore:
                   AND json_extract(e.payload_json,'$.source.task_id')=j.task_id
                   AND json_extract(e.payload_json,'$.source.conversation_id')=c.id
                   AND json_extract(e.payload_json,'$.source.member_id')=c.member_id
-                  AND json_extract(e.payload_json,'$.source.action') IN ('start','resume')
+                  AND e.id='event_assistant_execution_locator_'||t.id
+                  AND json_extract(opened.payload_json,'$.member_id')=c.member_id
+                  AND json_extract(e.payload_json,'$.source.action')='start'
+                  AND json_extract(e.payload_json,'$.source.input_id') IS NULL
+                  AND json_extract(e.payload_json,'$.source.input_turn_id') IS NULL
                 LIMIT 2""",
                 (job.workspace_id, job.task_id, job.id, job.input_digest),
             ).fetchall()

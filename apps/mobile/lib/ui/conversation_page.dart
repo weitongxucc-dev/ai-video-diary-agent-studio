@@ -50,10 +50,17 @@ class _ConversationPageState extends State<ConversationPage>
       final store = commands.store;
       final session = store.session;
       final turns = commands.turns;
-      final taskCards = <String, ConversationTurn>{
-        for (final turn in turns)
-          if (turn.taskId != null) turn.taskId!: turn,
-      };
+      // Keep one card per work. An assistant-only continuation must not
+      // displace the latest user command or become the origin of its job.
+      final taskCards = <String, ConversationTurn>{};
+      for (final turn in turns.reversed) {
+        final taskId = turn.taskId;
+        if (taskId == null) continue;
+        final selected = taskCards[taskId];
+        if (selected == null || (!selected.hasUserInput && turn.hasUserInput)) {
+          taskCards[taskId] = turn;
+        }
+      }
       final error = commands.targetChanged
           ? '电脑对话已切换。请点顶部重新选择目标，原文已保留。'
           : commands.error ?? commands.historyError;

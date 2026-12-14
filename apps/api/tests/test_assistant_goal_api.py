@@ -687,6 +687,9 @@ def test_actual_start_is_persisted_before_model_failure_then_original_job_contin
         # The real route already owns the locator/proof while this model is still running.
         located = state.production.execution_records.get_task_event(state.workspace_id, "event_assistant_execution_locator_" + turn_id)
         assert located.job_id == job_id and located.payload["input_digest"] == preview["input_digest"]
+        assert located.payload["original_start_event_id"] == f"event_{job_id}_start"
+        progress = state.client.get(state.base_url + "/job-runs", params={"job_id": job_id})
+        assert progress.json()["current"]["assistant_turn_id"] == turn_id
         assert state.conversations.get_task_goal(turn_id)["status"] == "waiting_result"
         assert state.conversations.get_turn(turn_id)["result"]["goal_business_actions"] == [{"kind":"execution_status", "id":job_id}]
         replayed = state.raw_post(state.base_url + "/execution/start?assistant_turn_id=" + turn_id, json={

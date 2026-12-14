@@ -467,7 +467,18 @@ void main() {
               fail('unexpected route ${request.url.path}');
           }
         },
-        history: (_) => [turn('开始剪辑视频', '已提交作业。', taskId: 'task-a')],
+        history: (_) => [
+          turn(
+            '开始剪辑视频',
+            '已提交作业。',
+            taskId: 'task-a',
+            request: '7de99f89-e7ae-42d4-aa5a-caf67c997493',
+          ),
+          {
+            ...turn('', '已自动检查成片。', taskId: 'task-a', id: conversation),
+            'message': null,
+          },
+        ],
         currentJob: (jobId) {
           if (jobId == null) {
             return {
@@ -499,6 +510,8 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      expect(find.text('已自动检查成片。'), findsOneWidget);
+      expect(find.textContaining('查看进度和结果'), findsOneWidget);
       await tester.tap(find.textContaining('查看进度和结果'));
       await tester.pumpAndSettle();
       void checkExecution(String label) {

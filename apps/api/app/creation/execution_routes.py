@@ -245,7 +245,10 @@ def build_creation_execution_router(
         runtime = runtime_for_execution()
         actor = require_actor(request, workspace_id)
         try:
-            result = control_for().start(workspace_id, task_id, payload.script_id, payload.input_digest, actor, runtime, verify_media=current_runtime() is None)
+            # Only the creation transaction can distinguish a first start from
+            # a later start that reuses an existing execution.
+            result = control_for().start(workspace_id, task_id, payload.script_id, payload.input_digest,
+                actor, runtime, verify_media=current_runtime() is None, execution_source=source)
         except ExecutionControlRejected as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
         return bind_assistant_result(task_id, request, str(assistant_turn_id), result, source=source) if source else result
