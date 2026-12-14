@@ -28,7 +28,9 @@ class CommandController extends ChangeNotifier {
   String? error, historyError;
   bool ready = false, busy = false, targetChanged = false;
   bool _posting = false, _accessDenied = false;
-  int get inputRevision => _generation;
+  // Cancelling a read must not replace a focused field or its IME composition.
+  int _inputRevision = 0;
+  int get inputRevision => _inputRevision;
   bool get canEdit => ready && !_posting;
   bool get pending => draft.requestId != null;
   bool get locked => !ready || busy || pending;
@@ -95,6 +97,7 @@ class CommandController extends ChangeNotifier {
 
   void _resetTarget() {
     _generation++;
+    _inputRevision++;
     targetChanged = _reading = busy = _posting = false;
     _clearTurns();
     historyError = error = null;
@@ -122,6 +125,11 @@ class CommandController extends ChangeNotifier {
     } else if (denied && ready) {
       // Keep the bound draft, but fence off pre-denial history and receipts.
       _resetTarget();
+    } else if (!store.connected && _reading) {
+      // A pre-outage receipt or history read must not block the reconnect
+      // query. Keep the pending UUID, follow-up and confirmed turns intact.
+      _generation++;
+      _reading = busy = false;
     } else if (reconnect) {
       unawaited(sync());
     }
@@ -275,6 +283,7 @@ class CommandController extends ChangeNotifier {
     if (!canSend) return;
     // Ignore any history fetch that started before this explicit send.
     _generation++;
+    _inputRevision++;
     _reading = false;
     await _run(query: false);
     if (!pending && !targetChanged && error == null) unawaited(sync());
