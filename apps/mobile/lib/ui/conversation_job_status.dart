@@ -156,6 +156,10 @@ class _ConversationJobStatusState extends State<ConversationJobStatus>
       'interrupted' => '已中断',
       _ => '状态未知',
     };
+    // The current preview or quality check can predate this conversation turn.
+    if (kind != null && job.assistantTurnId == null && widget.turnId != null) {
+      return '$subject$status（未确认与本轮有关）';
+    }
     return '$subject$status';
   }
 

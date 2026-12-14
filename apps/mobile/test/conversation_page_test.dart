@@ -290,6 +290,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('媒体预览与处理已完成'), findsOneWidget);
       expect(find.textContaining('作品当前作业已完成'), findsNothing);
+      expect(find.textContaining('未确认与本轮有关'), findsOneWidget);
+      job = {...job, 'assistant_turn_id': turnId};
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('本轮发起的媒体预览与处理已完成'), findsOneWidget);
+      expect(find.textContaining('未确认与本轮有关'), findsNothing);
       // The latest post-delivery check has no initiating conversation turn.
       job = {
         'id': 'job-quality',
@@ -301,6 +307,7 @@ void main() {
       await tester.pump(const Duration(seconds: 4));
       await tester.pumpAndSettle();
       expect(find.textContaining('质检已完成'), findsOneWidget);
+      expect(find.textContaining('未确认与本轮有关'), findsOneWidget);
       expect(find.textContaining('回合发起的质检'), findsNothing);
       expect(find.textContaining('本轮发起的质检'), findsNothing);
       await tester.tap(find.text('新创作'));
