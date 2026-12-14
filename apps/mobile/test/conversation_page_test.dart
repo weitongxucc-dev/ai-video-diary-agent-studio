@@ -279,6 +279,30 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('其他回合发起的作业已完成'), findsOneWidget);
       expect(find.textContaining('本轮发起的作业已完成'), findsNothing);
+      // Opening the desktop can finish thumbnail work without starting a cut.
+      job = {
+        'id': 'job-media',
+        'kind': 'creation_task_media',
+        'status': 'succeeded',
+        'assistant_turn_id': null,
+      };
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('媒体预览与处理已完成'), findsOneWidget);
+      expect(find.textContaining('作品当前作业已完成'), findsNothing);
+      // The latest post-delivery check has no initiating conversation turn.
+      job = {
+        'id': 'job-quality',
+        'kind': 'quality_check',
+        'status': 'succeeded',
+        'progress': 100,
+        'assistant_turn_id': null,
+      };
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('质检已完成'), findsOneWidget);
+      expect(find.textContaining('回合发起的质检'), findsNothing);
+      expect(find.textContaining('本轮发起的质检'), findsNothing);
       await tester.tap(find.text('新创作'));
       await tester.pumpAndSettle();
       final previous = calls;

@@ -133,11 +133,16 @@ class _ConversationJobStatusState extends State<ConversationJobStatus>
     if (job.jobId == null) {
       return '作品${taskStatusLabel(widget.taskStatus)}，暂无当前作业';
     }
-    final owner = job.assistantTurnId == null
-        ? '作品当前作业'
-        : job.assistantTurnId == widget.turnId
-        ? '本轮发起的作业'
-        : '其他回合发起的作业';
+    final kind = switch (job.stage) {
+      'creation_task_media' => '媒体预览与处理',
+      'quality_check' => '质检',
+      _ => null,
+    };
+    final subject = switch (job.assistantTurnId) {
+      null => kind ?? '作品当前作业',
+      final id when id == widget.turnId => '本轮发起的${kind ?? '作业'}',
+      _ => '其他回合发起的${kind ?? '作业'}',
+    };
     final progress = job.progress;
     final status = switch (job.rawStatus) {
       'queued' => '排队中',
@@ -151,7 +156,7 @@ class _ConversationJobStatusState extends State<ConversationJobStatus>
       'interrupted' => '已中断',
       _ => '状态未知',
     };
-    return '$owner$status';
+    return '$subject$status';
   }
 
   @override
