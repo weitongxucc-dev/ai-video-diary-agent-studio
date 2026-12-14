@@ -21,12 +21,13 @@ const continuationReasons: Record<NonNullable<Continuation["reason_code"]>, stri
     policy_unavailable: "原资源策略不可用", algorithm_changed: "检查算法已变化，不能沿原阶段续检",
     request_in_flight: "原阶段仍在排队或执行", failed_request_unavailable: "原失败执行请求不可用，当前不能续检",
 };
-export function FinalVideoQualityCheck({ taskId, versionId, outputUrl, onLocate, compact = false, renderReview }: {
+export function FinalVideoQualityCheck({ taskId, versionId, outputUrl, onLocate, compact = false, renderReview, renderInlineDetails }: {
     compact?: boolean;
     taskId: string;
     versionId: string | null;
     outputUrl: string | null;
     onLocate: (finding: CreationTaskQualityCheck["findings"][number]) => void;
+    renderInlineDetails?: (renderContent: (close?: () => void) => ReactNode, summary: ReactNode) => ReactNode;
     renderReview?: (duration: VerifiedVideoDuration | null) => ReactNode;
 }) {
     const [detailsOpen, setDetailsOpen] = useState(false);
@@ -153,7 +154,7 @@ export function FinalVideoQualityCheck({ taskId, versionId, outputUrl, onLocate,
                 : current.result_status === "issues_found" ? "成片发现问题"
                     : current.result_status === "unavailable" ? "部分检测不可用"
                         : current.result_status === "clean" ? "未发现确定性媒体问题" : "当前成片尚未检查";
-    const content = <section className={styles.qualityCheck} aria-label="成片质量检查">
+    const renderContent = (close?: () => void) => <section className={styles.qualityCheck} aria-label="成片质量检查">
     <div className={styles.qualityHeading}><strong role="status" aria-label="成片质量检查状态">{label}</strong>
       <button className={styles.secondaryButton} type="button" disabled={!outputUrl || submitting || continuing || pendingContinuation !== null || current?.check_state === "checking"} onClick={() => void check()}>重新检查成片</button></div>
     <p>检查黑帧、尾部截断、音频削波、起点时间戳错位和交付时长偏差；内容质量仍需人工确认。</p>
@@ -190,16 +191,19 @@ export function FinalVideoQualityCheck({ taskId, versionId, outputUrl, onLocate,
       </p> : null}
     </div> : null}
     {current?.findings.map((finding, index) => <article key={`${finding.kind}:${index}`}>
-      <button type="button" onClick={() => { setDetailsOpen(false); onLocate(finding); }}>
+      <button type="button" onClick={() => { setDetailsOpen(false); onLocate(finding); close?.(); }}>
         定位 {finding.start_seconds.toFixed(2)}–{finding.end_seconds.toFixed(2)} 秒
       </button><strong>{findingLabels[finding.kind]}</strong><span>{finding.detail}</span>
     </article>)}
     {current?.unavailable.map((item, index) => <p key={`${item.kind}:${index}`}>
       检测不可用：{item.reason}</p>)}
   </section>;
-  return <>{renderReview?.(verifiedDuration)}{compact ? <section className={styles.compactQuality} aria-label="成片检查摘要">
+  const review = renderReview?.(verifiedDuration);
+  const summary = <span role={error || current?.check_state === "failed" ? "alert" : "status"} className={styles.qualitySummary}>{label}</span>;
+  if (renderInlineDetails) return <>{review}{renderInlineDetails(renderContent, summary)}</>;
+  return <>{review}{compact ? <section className={styles.compactQuality} aria-label="成片检查摘要">
     <Button variant="ghost" aria-haspopup="dialog" aria-expanded={detailsOpen} onClick={()=>setDetailsOpen(true)}>成片检查</Button>
-    <span role={error || current?.check_state === "failed" ? "alert" : "status"}>{label}</span>
-    <HomeCardDialog kind="detail" title="成片质量检查" open={detailsOpen} onClose={()=>setDetailsOpen(false)}>{content}</HomeCardDialog>
-  </section> : content}</>;
+    {summary}
+    <HomeCardDialog kind="detail" title="成片质量检查" open={detailsOpen} onClose={()=>setDetailsOpen(false)}>{renderContent()}</HomeCardDialog>
+  </section> : renderContent()}</>;
 }

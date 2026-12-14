@@ -425,12 +425,13 @@ describe("persisted final video quality checks", () => {
     const reads = mocks.getQualityCheck.mock.calls.length;
     openEditingStatusTray();
     fireEvent.click(screen.getByRole("button", { name:"成片检查" }));
-    const details = await screen.findByRole("dialog", { name:"成片质量检查" });
+    const details = within(screen.getByRole("region", { name: "制作与检查" })).getByRole("region", { name: "成片检查" });
     expect(within(details).getByText("真实黑场")).toBeVisible();
     expect(screen.getByLabelText("剪辑成片预览")).toBe(player);
     expect(mocks.getQualityCheck).toHaveBeenCalledTimes(reads);
     fireEvent.click(within(details).getByRole("button", { name:"定位 3.25–4.10 秒" }));
-    await waitFor(()=>expect(screen.queryByRole("dialog",{name:"成片质量检查"})).not.toBeInTheDocument());
+    expect(details).not.toBeVisible();
+    expect(screen.getByRole("button", { name: "成片检查" })).toHaveFocus();
     expect(screen.getByLabelText("剪辑成片预览")).toBe(player);
     expect(player.currentTime).toBe(3.25);
     pause.mockRestore();
@@ -627,7 +628,7 @@ it("opens and renders an original-media task without inventing script, narration
   renderTaskSubject(<CreationTaskWorkspace initialWorkspace={initial} initialTopics={null} initialTasks={[task]} />);
   openEditingStatusTray();
   fireEvent.click(await screen.findByRole("button", { name: "核对制作要求" }));
-  const details = await screen.findByRole("dialog", { name: "原片制作要求" });
+  const details = within(screen.getByRole("region", { name: "制作与检查" })).getByRole("region", { name: "原片制作要求" });
   expect(within(details).getByText("保留原声")).toBeVisible();
   expect(within(details).queryByText(/这次使用的文案|声音：尚未选择/)).not.toBeInTheDocument();
   fireEvent.click(within(details).getByRole("button", { name: "生成当前剪辑成片" }));
@@ -1682,12 +1683,22 @@ describe("CreationTaskWorkspace", () => {
     player.currentTime = 1.25;
     fireEvent.change(await readyInput("局部修改要求"), { target: { value: "未发送的剪辑草稿" } });
     fireEvent.click(entry);
+    const tray = screen.getByRole("region", { name: "制作与检查" });
+    const details = within(tray).getByRole("region", { name: "制作文案与要求" });
+    expect(player.compareDocumentPosition(tray) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(entry).toHaveAttribute("aria-controls", details.id);
+    expect(screen.queryByRole("dialog", { name: "制作文案与要求" })).not.toBeInTheDocument();
     const panel = await productionPanel();
     await openProductionScript(panel);
     expect(panel).toHaveTextContent("这段就是实际要读的内容");
     expect(panel).toHaveTextContent("画幅 9:16 · 目标时长 30 秒 · 露脸目标 20%");
     expect(within(panel).getByRole("button", { name: "确认以上文案和要求，开始制作" })).toBeEnabled();
-    fireEvent.click(screen.getByRole("button", { name: "收起制作详情" }));
+    const close = within(details).getByRole("button", { name: "收起制作详情" });
+    close.focus();
+    await userEvent.keyboard("{Escape}");
+    expect(entry).toHaveFocus();
+    expect(tray).toBeVisible();
+    expect(details).not.toBeVisible();
     expect(screen.getByLabelText("剪辑成片预览")).toBe(player);
     expect(player.currentTime).toBe(1.25);
     expect(openStoryboardClip(1)).toHaveAttribute("aria-pressed", "true");
@@ -1695,6 +1706,12 @@ describe("CreationTaskWorkspace", () => {
     await expectTaskVersion(/版本 6/);
     fireEvent.click(entry);
     expect(screen.getByRole("region", { name: "连续制作" })).toBe(panel);
+    const qualityEntry = within(tray).getByRole("button", { name: "成片检查" });
+    expect(qualityEntry.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(qualityEntry);
+    expect(details).not.toBeVisible();
+    expect(within(tray).getByRole("region", { name: "成片检查" })).toBeVisible();
+    expect(mocks.checkQuality).not.toHaveBeenCalled();
     expect(mocks.startExecution).not.toHaveBeenCalled();
     expect(mocks.resumeExecution).not.toHaveBeenCalled();
     expect(mocks.renderMontage).not.toHaveBeenCalled();
@@ -1785,7 +1802,7 @@ describe("CreationTaskWorkspace", () => {
     expect(panel).toHaveTextContent("人物口型：已完成");
     expect(panel).not.toHaveTextContent("person_render");
     expect(mocks.resumeExecution).not.toHaveBeenCalled();
-    const details = screen.getByRole("dialog", { name: "制作文案与要求" });
+    const details = screen.getByRole("region", { name: "制作文案与要求" });
     fireEvent.click(within(details).getByRole("button", { name: "确认以上文案和要求，继续制作" }));
     await waitFor(() => expect(mocks.resumeExecution).toHaveBeenCalledWith("task-1"));
     expect(mocks.startExecution).not.toHaveBeenCalled();
@@ -2382,8 +2399,8 @@ describe("CreationTaskWorkspace", () => {
         if (manualProduction) {
           fireEvent.click(screen.getByRole("button", { name: "查看制作与检查" }));
           fireEvent.click(await screen.findByRole("button", { name: "查看制作详情" }));
-          const dialog = await screen.findByRole("dialog", { name: "制作文案与要求" });
-          const resume = within(dialog).getByRole("button", { name: /仅重新输出当前剪辑/ });
+          const details = await screen.findByRole("region", { name: "制作文案与要求" });
+          const resume = within(details).getByRole("button", { name: /仅重新输出当前剪辑/ });
           expect(resume).toBeEnabled();
           expect(mocks.resumeExecution).not.toHaveBeenCalled();
           mocks.resumeExecution.mockImplementationOnce(async () => {
@@ -2426,8 +2443,8 @@ describe("CreationTaskWorkspace", () => {
           expect(await screen.findByText("本次合成未完成。可在制作与检查中核对，成片就绪后手动回放。", {}, { timeout: 4500 })).toBeVisible();
           openEditingStatusTray();
           fireEvent.click(await screen.findByRole("button", { name: "查看制作详情" }));
-          const dialog = await screen.findByRole("dialog", { name: "制作文案与要求" });
-          const resume = within(dialog).getByRole("button", { name: /继续制作/ });
+          const details = await screen.findByRole("region", { name: "制作文案与要求" });
+          const resume = within(details).getByRole("button", { name: /继续制作/ });
           expect(resume).toBeEnabled();
           mocks.resumeExecution.mockImplementationOnce(async () => {
             mocks.getWorkspace.mockResolvedValue(published);
@@ -5977,7 +5994,7 @@ describe("CreationTaskWorkspace", () => {
     expect(screen.getByRole("region", { name: "连续制作" })).toHaveTextContent("成片产物需要检查");
     expect(screen.queryByRole("button", { name: "生成成片" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "确认以上文案和要求，开始制作" })).not.toBeInTheDocument();
-    const details = screen.getByRole("dialog", { name: "制作文案与要求" });
+    const details = screen.getByRole("region", { name: "制作文案与要求" });
     fireEvent.click(within(details).getByRole("button", { name: "确认以上文案和要求，仅重新输出当前剪辑" }));
     await waitFor(() => expect(mocks.resumeExecution).toHaveBeenCalledExactlyOnceWith("task-1"));
     if (outcome === "queued") {

@@ -17,6 +17,7 @@ import { getCreationTaskScriptSections } from "@/lib/api/creation-tasks";
 import type { CreationTaskScriptSectionWindow } from "@/lib/types/creation-tasks";
 import type { SourceMedia } from "@/lib/types/creation-plans";
 import { formatSourceMediaRanges } from "./source-media-ranges";
+import { InlineEditingDetails } from "./EditingStatusTray";
 
 function SourceAudioInput({ input }: {
     input: NonNullable<CreationExecutionPreview["source_audio_input"]>;
@@ -99,7 +100,7 @@ function ExecutionScriptWindow({ preview, onStale }: {
     </details>;
 }
 
-export function CreationExecutionPanel({ taskStage, taskReason, sourceMedia, voice, availableVoices, template, compositionDurationSeconds, preview, execution, busy, visualDecision, visualBusy = false, visualError, visualReadRequired = false, onReadVisualDecision, onAdoptVisualDecision, onCloseVisualDecision, storyboard, onRegenerateStoryboard, onReadStoryboard, compact = false, onStart, onResume, onCancel, onOpenMontage, onRefreshPreview }: {
+export function CreationExecutionPanel({ taskStage, taskReason, sourceMedia, voice, availableVoices, template, compositionDurationSeconds, preview, execution, busy, visualDecision, visualBusy = false, visualError, visualReadRequired = false, onReadVisualDecision, onAdoptVisualDecision, onCloseVisualDecision, storyboard, onRegenerateStoryboard, onReadStoryboard, compact = false, inlineDetails, onStart, onResume, onCancel, onOpenMontage, onRefreshPreview }: {
     sourceMedia?: SourceMedia | null;
     taskReason: string | null;
     taskStage: WorkspaceState["task"]["stage"];
@@ -118,6 +119,7 @@ export function CreationExecutionPanel({ taskStage, taskReason, sourceMedia, voi
     onRegenerateStoryboard?: () => void;
     onReadStoryboard?: () => void;
     compact?: boolean;
+    inlineDetails?: { open: boolean; onOpenChange: (open: boolean) => void; detailsContainer?: HTMLElement | null };
     onStart: () => void;
     onResume: () => void;
     onCancel: () => void;
@@ -144,7 +146,9 @@ export function CreationExecutionPanel({ taskStage, taskReason, sourceMedia, voi
       {storyboard.refreshPending ? <p role="status">上次操作结果已取得，但当前任务尚未刷新；请先检查上次操作结果。</p> : null}
       {storyboard.error ? <p role="alert">{storyboard.error}</p> : null}
     </section> : null;
-    const [detailsOpen, setDetailsOpen] = useState(false);
+    const [dialogOpen, setDialogOpen] = useState(false);
+    const detailsOpen = inlineDetails?.open ?? dialogOpen;
+    const detailsTitle = sourceMedia ? "原片制作要求" : "制作文案与要求";
     const visualMedia = useRef<HTMLDivElement>(null);
     const [selected, setSelected] = useState<string[]>([]);
     useEffect(() => setSelected([]), [visualDecision?.job_id, visualDecision?.section_id, visualDecision?.decision_digest]);
@@ -253,6 +257,8 @@ export function CreationExecutionPanel({ taskStage, taskReason, sourceMedia, voi
   </section>;
     if (!compact)
         return <>{content}{storyboardControls}{visualControls}</>;
+    const detailsBody = <div className={styles.productionDetails}>{content}{storyboardControls}</div>;
+    const detailsAction = job ? "查看制作详情" : "核对制作要求";
     return <>
     <section data-production-summary aria-label="制作状态" className={editorUi.productionSummary}>
       <div>{job && job.status !== "succeeded" ? <strong>连续制作 · {statusText}{execution?.current_stage ? ` · ${stageLabels[execution.current_stage]}` : ""}</strong> : !job ? <strong>制作要求</strong> : null}
@@ -260,7 +266,10 @@ export function CreationExecutionPanel({ taskStage, taskReason, sourceMedia, voi
         {failureReason ? <p>{creationTaskFailureReason(failureReason, taskStage)}</p> : null}
         {needsOutput ? <p>原成片不再对应当前时间线，请核对文案和要求后重新输出。</p> : null}
       </div>
-      <button className={editorUi.button} type="button" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(true)}>{job ? "查看制作详情" : "核对制作要求"}</button>
+      {inlineDetails ? <InlineEditingDetails title={detailsTitle} actionLabel={detailsAction} closeLabel="收起制作详情" {...inlineDetails}>
+        {() => <>{detailsBody}{resumeAction}</>}
+      </InlineEditingDetails> : <button className={editorUi.button} type="button" aria-expanded={detailsOpen} aria-haspopup="dialog"
+        onClick={() => setDialogOpen(true)}>{detailsAction}</button>}
       {awaitingMontageConfirmation && !detailsOpen ? <Button variant="outline" className={editorUi.button} disabled={busy || visualBusy} onClick={onOpenMontage} type="button">审核镜头</Button> : null}
       {resumeWaiting && !detailsOpen ? <Button className={editorUi.button} disabled={busy || visualBusy || previewStale} onClick={onResume} type="button">继续制作</Button> : null}
       {hasInitialExecutionControls && active && job?.status !== "interrupted" && !detailsOpen ? <button className={editorUi.button} type="button" disabled={busy || visualBusy} onClick={onCancel}>停止制作</button> : null}
@@ -268,11 +277,11 @@ export function CreationExecutionPanel({ taskStage, taskReason, sourceMedia, voi
     {storyboard?.requestId && !storyboard.receipt ? <span role="status">原画面安排结果待核对</span> : null}
     {storyboard?.error ? <p role="alert">{storyboard.error}</p> : null}
     {visualControls}
-    <HomeCardDialog kind="detail" title={sourceMedia ? "原片制作要求" : "制作文案与要求"} open={detailsOpen} onClose={() => setDetailsOpen(false)} footer={<>
-      <button type="button" onClick={() => setDetailsOpen(false)}>收起制作详情</button>
+    {!inlineDetails && <HomeCardDialog kind="detail" title={detailsTitle} open={dialogOpen} onClose={() => setDialogOpen(false)} footer={<>
+      <button type="button" onClick={() => setDialogOpen(false)}>收起制作详情</button>
       {resumeAction}
     </>}>
-      <div className={styles.productionDetails}>{content}{storyboardControls}</div>
-    </HomeCardDialog>
+      {detailsBody}
+    </HomeCardDialog>}
   </>;
 }
