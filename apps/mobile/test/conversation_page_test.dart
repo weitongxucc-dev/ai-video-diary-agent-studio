@@ -830,6 +830,84 @@ void main() {
     },
   );
 
+  for (final delayed in ['receipt', 'history']) {
+    test(
+      'reconnect reconciles the pending UUID before late $delayed returns',
+      () async {
+        const id = '7de99f89-e7ae-42d4-aa5a-caf67c997493';
+        final repository = CommandDraftRepository();
+        final scope = commandScope(sessionFixture());
+        await repository.save(
+          scope,
+          const CommandDraft(
+            taskId: 'task-a',
+            message: '开始剪辑视频',
+            followUp: '保留原声',
+            conversationId: conversation,
+            requestId: id,
+          ),
+        );
+        final started = Completer<void>(), release = Completer<void>();
+        var online = true, completed = false;
+        Future<void> delayOldRead(String path) async {
+          if (path == delayed && !completed) {
+            started.complete();
+            await release.future;
+          }
+        }
+
+        final store = host(
+          (request) async {
+            expectSync(request.method, 'GET');
+            expectSync(
+              request.url.path,
+              '/api/companion/commands/$conversation/$id',
+            );
+            final done = completed;
+            await delayOldRead('receipt');
+            return json({
+              'task_id': 'task-a',
+              'conversation_id': conversation,
+              'client_request_id': id,
+              'turn_id': turnId,
+              'status': done ? 'completed' : 'running',
+              'reply': done ? '请确认要保留的片段。' : null,
+              'reply_only': done,
+            });
+          },
+          online: () => online,
+          history: (_) async {
+            await delayOldRead('history');
+            // Even the new history can still lag behind the original receipt.
+            return [turn('开始剪辑视频', null, request: id, taskId: 'task-a')];
+          },
+        );
+        addTearDown(store.dispose);
+        final commands = CommandController(store, repository: repository)
+          ..watch(true);
+        addTearDown(commands.dispose);
+        await started.future;
+        online = false;
+        await store.refresh();
+        expect(commands.pending, isTrue);
+        expect((await repository.read(scope)).requestId, id);
+        expect(commands.canSend, isFalse);
+        online = completed = true;
+        await store.refresh();
+        await pumpEventQueue();
+        expect(commands.pending, isFalse);
+        expect(commands.turns.single.replyOnly, isTrue);
+        release.complete();
+        await pumpEventQueue();
+        expect(commands.turns.single.reply, '请确认要保留的片段。');
+        expect(commands.canSend, isTrue);
+        final saved = await repository.read(scope);
+        expect(saved.requestId, isNull);
+        expect(saved.message, '保留原声');
+      },
+    );
+  }
+
   test(
     'background denial invalidates late history but keeps pending UUID and draft',
     () async {
