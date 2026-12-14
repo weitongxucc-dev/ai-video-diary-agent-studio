@@ -3973,14 +3973,20 @@ describe("CreationTaskWorkspace", () => {
     selectCanvasOption("成片画幅", "1:1 方形");
     expect(player.parentElement).toHaveAttribute("data-editor-aspect-ratio", "1:1");
     expect(player.parentElement).toHaveAttribute("data-canvas-preview-fit", "fill");
+    expect(screen.getByRole("button", { name: "画幅设置 · 草稿" })).toHaveTextContent("试调 1:1");
     const close = screen.getByRole("button", { name: "取消试调" });
     close.focus();
     await userEvent.keyboard("{Escape}");
     const entry = screen.getByRole("button", { name: "画幅设置 · 草稿" });
     expect(entry).toHaveFocus();
+    expect(entry).toHaveTextContent("16:9");
+    expect(entry).not.toHaveTextContent("试调");
     expect(screen.queryByRole("region", { name: "画幅试调" })).not.toBeInTheDocument();
     expect(player.parentElement).toHaveAttribute("data-editor-aspect-ratio", "16:9");
-    fireEvent.click(entry);
+    fireEvent.click(getWorkspaceViewControl(/^字幕与封面：/));
+    expect(screen.queryByRole("button", { name: /^画幅设置/ })).not.toBeInTheDocument();
+    fireEvent.click(getWorkspaceViewControl(/^视频剪辑：/));
+    fireEvent.click(screen.getByRole("button", { name: "画幅设置 · 草稿" }));
     expect(screen.getByRole("button", { name: "成片画幅" })).toHaveTextContent("1:1 方形");
     expect(screen.getByRole("button", { name: "整片画面适配" })).toHaveTextContent("填满画面");
     fireEvent.click(screen.getByRole("button", { name: "取消试调" }));
@@ -4054,6 +4060,46 @@ describe("CreationTaskWorkspace", () => {
     expect(within(panel).getByRole("alert")).toHaveTextContent(detail);
     expect(within(panel).getByRole("button", { name: "成片画幅" })).toHaveTextContent("1:1 方形");
     expect(apply).toBeEnabled();
+    expect(mocks.exactEdit).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])("releases a stale canvas save only when the old receipt proves refusal (structured=%s)", async structured => {
+    const initial = canvasWorkspace();
+    await openCanvasDraft(initial);
+    selectCanvasOption("成片画幅", "1:1 方形");
+    const updated = canvasWorkspace();
+    updated.task = { ...updated.task, current_timeline_version_id: "timeline-version-7", timeline_sequence: 7 };
+    updated.montage!.aspect_ratio = "9:16";
+    const reason = "时间线已变化，画幅修改未应用。";
+    const detail = structured ? { error: "canvas_version_changed", reason, submission_effect: "not_submitted" } : reason;
+    mocks.exactEdit.mockRejectedValueOnce(new CreationPlanApiError(409, null, reason));
+    mocks.readEditRequest.mockImplementationOnce(async (taskId: string, requestId: string) => ({
+      task_id: taskId, request_id: requestId, phase: "apply", input_digest: "fixture", status: "recorded",
+      submitted_input: mocks.exactEdit.mock.calls[0][1], result_status_code: 409, result: { detail },
+    }));
+    mocks.getWorkspace.mockResolvedValue(updated);
+    const apply = screen.getByRole("button", { name: "应用画幅" });
+    await waitFor(() => expect(apply).toBeEnabled());
+    await clickAndSettle(apply);
+
+    const original = mocks.exactEdit.mock.calls[0][1];
+    const cancel = screen.getByRole("button", { name: "取消试调" });
+    const storageKey = `subtitle-save:${initial.task.workspace_id}:task-1:member-1`;
+    expect(mocks.readEditRequest).toHaveBeenCalledExactlyOnceWith("task-1", original.request_id);
+    if (structured) {
+      expect(cancel).toBeEnabled();
+      expect(screen.getByRole("button", { name: "应用画幅" })).toBeDisabled();
+      expect(sessionStorage.getItem(storageKey)).toBeNull();
+      fireEvent.click(cancel);
+      fireEvent.click(screen.getByRole("button", { name: "画幅设置" }));
+      expect(screen.getByRole("button", { name: "成片画幅" })).toHaveTextContent("9:16 竖屏");
+      selectCanvasOption("成片画幅", "1:1 方形");
+      expect(screen.getByRole("button", { name: "应用画幅" })).toBeEnabled();
+    } else {
+      expect(cancel).toBeDisabled();
+      expect(screen.getByRole("button", { name: "查询原画幅保存" })).toBeEnabled();
+      expect(JSON.parse(sessionStorage.getItem(storageKey)!).input.request_id).toBe(original.request_id);
+    }
     expect(mocks.exactEdit).toHaveBeenCalledOnce();
   });
 

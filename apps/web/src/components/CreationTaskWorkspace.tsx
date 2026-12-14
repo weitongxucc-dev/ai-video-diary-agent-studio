@@ -1838,27 +1838,42 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       && (typeof detail === "string" || detail !== null && typeof detail === "object"
         && "submission_effect" in detail && detail.submission_effect === "not_submitted");
     if (canvasRefused) {
-      let baseStillCurrent = false;
-      await refresh(true, next => {
-        const current = owns();
-        baseStillCurrent = current && next.task.current_timeline_version_id === pending.input.expected_timeline_version_id
-          && next.task.timeline_sequence === pending.input.expected_timeline_sequence;
-        return current;
-      });
-      if (!owns()) return false;
-      if (typeof detail === "string" && !baseStillCurrent) {
-        setNotice("画幅保存未能确认，当前版本已变化。请核对原请求和版本记录。");
-        return false;
+      if (typeof detail === "string") {
+        let baseStillCurrent = false;
+        await refresh(true, next => {
+          const current = owns();
+          baseStillCurrent = current && next.task.current_timeline_version_id === pending.input.expected_timeline_version_id
+            && next.task.timeline_sequence === pending.input.expected_timeline_sequence;
+          return current;
+        });
+        if (!owns()) return false;
+        if (!baseStillCurrent) {
+          setNotice("画幅保存未能确认，当前版本已变化。请核对原请求和版本记录。");
+          return false;
+        }
       }
       sessionStorage.removeItem(`subtitle-save:${pending.workspaceId}:${pending.taskId}:${pending.memberId}`);
       pendingMetadataSaveRef.current = null;
       setPendingMetadataSave(null);
       setNotice(null);
-      setError({
-        message: typeof detail === "string" ? detail : pending.submissionError?.message ?? "应用画幅被拒绝。",
-        code: null, impact: "画幅草稿已保留。", repairAction: null,
-        metadataSave: { input: pending.input, status: receipt.result_status_code, effect: "not_applied" },
-      });
+      const failure: WorkspaceIssue = {
+        message: typeof detail === "string" ? detail : "reason" in detail && typeof detail.reason === "string"
+          ? detail.reason : pending.submissionError?.message ?? "应用画幅被拒绝。",
+        code: typeof detail === "object" && "error" in detail && typeof detail.error === "string" ? detail.error : null,
+        impact: "画幅草稿已保留。",
+        repairAction: typeof detail === "object" && "repair_action" in detail && typeof detail.repair_action === "string"
+          ? detail.repair_action : null,
+        metadataSave: { input: pending.input, status: receipt.result_status_code,
+          effect: typeof detail === "string" ? "not_applied" : "not_submitted" },
+      };
+      setError(failure);
+      if (typeof detail !== "string") {
+        try {
+          await refresh(true, () => owns());
+        } catch {
+          if (owns()) setError({ ...failure, message: failure.message + " 当前版本暂未刷新，请重新打开作品。" });
+        }
+      }
       return false;
     }
     const firstSubtitleRejected = pending.input.operation_type === "AddFirstSubtitleCue"
@@ -2822,11 +2837,12 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
           workspace={workspace} execution={execution} activeView={activeView} onOpen={openEditingView} onLocateStage={openCurrentStage} />
         <div role="status" className={visibleEditorSaveNotice ? editorUi.feedback : undefined}>{visibleEditorSaveNotice}</div>
         {workspace.montage ? <div className={styles.persistentStage}><VideoEditingStage replayStatus={replayStatus} onReplayInterruption={handlePlaybackInteraction} replayRequest={titleReplayRequest} replayPermissionRef={replayPermissionRef} titleReplay={visibleLocalEdit?.kind === "title" ? { ...visibleLocalEdit.replay, mediaReady: titlePublicationReady } : undefined} seekRequest={timelineFocus?.versionId === task.current_timeline_version_id ? timelineFocus : undefined} audioSelection={selectedAudioTrack ? { id: selectedAudioId!, seconds: selectedAudioClip ? selectedAudioClip.timeline_start_ms / 1000 : undefined } : undefined} selectedSubtitle={selectedEditContext?.kind === "cue" && activeSubtitleTrack ? { cueId: selectedEditContext.id, trackId: activeSubtitleTrack.id } : undefined} onSelectSubtitle={selectTimelineCue} onEditSubtitle={(id, trackId) => { const message = locateSavedEdit(workspace, { kind: "subtitle", id, trackId }); if (message) setNotice(message); }} timelineActions={timelineActions} canvasOpen={isEditor && canvasOpenTask === task.id} onCanvasOpenChange={open => setCanvasOpenTask(open ? task.id : null)}
-          canvasMemberScope={editorMemberTaskScope} canvasSaveBlocked={!editRequestRecoveryReady || !editorMemberTaskScope || Boolean(pendingMetadataSave || pendingTimelineRestore)}
+          canvasMemberScope={editorMemberTaskScope} canvasSaveBlocked={!editRequestRecoveryReady || !editorMemberTaskScope || Boolean(pendingMetadataSave || pendingTimelineRestore)
+            || (error?.code === "canvas_version_changed" && metadataError?.input.expected_timeline_version_id === task.current_timeline_version_id)}
           canvasSaveError={metadataError?.input.operation_type === "ChangeCanvas" ? error?.message : undefined}
           canvasPending={pendingMetadataSave?.input.operation_type === "ChangeCanvas"} onReadCanvas={() => void queryMetadataSave()}
           appliedCanvas={verifiedCanvas?.taskId === task.id ? verifiedCanvas : null}
-          onApplyCanvas={saveMetadataEdit} selectedOverlayId={selectedOverlayId} onSelectOverlay={selectOverlay} onDraftChange={() => markReplayEditorInteraction()} busy={busy !== null} onPreview={input=>previewExactEdit(input)} audioTracks={workspace.montage.audio_timeline ? subtitleTrack => <AudioTimelineTracks sharedTimeScale subtitleTrack={subtitleTrack} onListenPosition={positionAudioListen} key={`${task.id}:${task.current_timeline_version_id}`} taskId={task.id} versionId={task.current_timeline_version_id} audioTimeline={workspace.montage!.audio_timeline!} durationSeconds={workspace.montage!.duration_seconds} selectedId={selectedAudioId} playhead={audioPlayhead} onSelect={selectAudio} onPreview={input=>void previewAudio(input)} busy={busy !== null} /> : undefined} taskId={task.id} versionId={task.current_timeline_version_id} narrationCacheKey={task.narration_cache_key} montage={workspace.montage} planAspectRatio={workspace.plan.aspect_ratio} subtitleTracks={workspace.subtitle_tracks} selectedId={selectedClipId} onSelect={selectClip} onPosition={updatePlayhead} videoRef={montageVideoRef} initialTime={playheadRef.current ?? 0} renderAction={replayProductionAction} /></div> : null}
+          onApplyCanvas={isEditor ? saveMetadataEdit : undefined} selectedOverlayId={selectedOverlayId} onSelectOverlay={selectOverlay} onDraftChange={() => markReplayEditorInteraction()} busy={busy !== null} onPreview={input=>previewExactEdit(input)} audioTracks={workspace.montage.audio_timeline ? subtitleTrack => <AudioTimelineTracks sharedTimeScale subtitleTrack={subtitleTrack} onListenPosition={positionAudioListen} key={`${task.id}:${task.current_timeline_version_id}`} taskId={task.id} versionId={task.current_timeline_version_id} audioTimeline={workspace.montage!.audio_timeline!} durationSeconds={workspace.montage!.duration_seconds} selectedId={selectedAudioId} playhead={audioPlayhead} onSelect={selectAudio} onPreview={input=>void previewAudio(input)} busy={busy !== null} /> : undefined} taskId={task.id} versionId={task.current_timeline_version_id} narrationCacheKey={task.narration_cache_key} montage={workspace.montage} planAspectRatio={workspace.plan.aspect_ratio} subtitleTracks={workspace.subtitle_tracks} selectedId={selectedClipId} onSelect={selectClip} onPosition={updatePlayhead} videoRef={montageVideoRef} initialTime={playheadRef.current ?? 0} renderAction={replayProductionAction} /></div> : null}
         {sourceRangeDraft && <section aria-label="手动源区间草稿">
           <strong>{sourceRangeDraft.input.target.operation === "insert" ? "插入" : "覆盖"}草稿 · {sourceRangeDraft.candidateName}</strong>
           <p>源入点 {sourceRangeDraft.input.range.start || "待填写"} 秒 · 源出点 {sourceRangeDraft.input.range.end || "待填写"} 秒 · 播放头 {sourceRangeDraft.input.target.seconds} 秒

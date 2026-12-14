@@ -31,6 +31,7 @@ def edit_result_native_guards(request, monkeypatch):
     # Apply to this slice's original metadata representatives before their
     # metadata_http_state dependency is resolved; SDK/media nodes are not run.
     selected = {'test_rejected_direct_request_replays_original_error_without_business_writes',
+                'test_stale_canvas_save_records_definitive_refusal_for_original_request',
                 'test_http_exact_journal_source_is_readable_from_business_after_head_advances'}
     if request.node.originalname not in selected:
         return
@@ -406,6 +407,39 @@ def test_rejected_direct_request_replays_original_error_without_business_writes(
         assert receipt.json()["submitted_input"]["cue_id"] == payload["cue_id"]
     assert state.repo.task_records.get_creation_task("ws",state.task.id).current_timeline_version_id == state.base.id
     assert state.repo.edit_records.list_edit_operations("ws",state.task.id) == []
+
+
+def test_stale_canvas_save_records_definitive_refusal_for_original_request(metadata_http_state):
+    state = metadata_http_state
+    base = {
+        'expected_timeline_version_id': state.base.id,
+        'expected_timeline_sequence': state.base.sequence,
+    }
+    saved = state.client.post(state.url + '/edits/exact', json={
+        **base, 'request_id': str(uuid4()), 'operation_type': 'ChangeCrop',
+        'clip_id': 'clip', 'fit_mode': 'fit', 'crop_x': .3, 'crop_y': .7,
+    })
+    assert saved.status_code == 200, saved.text
+    result_version = saved.json()['operation']['result_version_id']
+    assert result_version != state.base.id
+
+    draft = {**base, 'request_id': str(uuid4()), 'operation_type': 'ChangeCanvas', 'aspect_ratio': '1:1'}
+    rejected = state.client.post(state.url + '/edits/exact', json=draft)
+    assert rejected.status_code == 409, rejected.text
+    detail = rejected.json()['detail']
+    assert detail['error'] == 'canvas_version_changed'
+    assert detail['submission_effect'] == 'not_submitted'
+
+    original = state.client.get(state.url + f"/assistant/edit-requests/{draft['request_id']}?phase=apply")
+    assert original.status_code == 200, original.text
+    receipt = original.json()
+    assert (receipt['status'], receipt['result_status_code']) == ('recorded', 409)
+    assert receipt['request_id'] == draft['request_id']
+    assert receipt['submitted_input'] == draft
+    assert receipt['result'] == {'detail': detail}
+    assert state.repo.task_records.get_creation_task('ws', state.task.id).current_timeline_version_id == result_version
+    assert len(state.repo.timeline_records.list_timeline_versions('ws', state.task.id)) == 2
+    assert len(state.repo.edit_records.list_edit_operations('ws', state.task.id)) == 1
 
 
 def test_common_business_exact_apply_preview_and_linked_subtitle(metadata_http_state,monkeypatch):

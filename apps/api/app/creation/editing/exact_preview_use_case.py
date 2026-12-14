@@ -292,6 +292,13 @@ class ExactPreviewUseCase:
                 raise subtitle_translation_rejected(409, error='subtitle_version_changed',
                     reason='字幕版本已变化。', impact='本次没有开始翻译。',
                     repair_action='查看当前字幕后重新生成。', retryable=True)
+            if payload.operation_type == 'ChangeCanvas':
+                raise EditPreviewRejected(409, {
+                    'error': 'canvas_version_changed',
+                    'reason': '时间线已变化，画幅修改未应用。',
+                    'repair_action': '取消原试调，再按当前版本调整画幅。',
+                    'submission_effect': 'not_submitted',
+                })
             if payload.operation_type == 'EditVideoTrack':
                 raise EditPreviewRejected(409, {'error': 'video_track_edit_rejected', 'reason': '时间线版本已变化，请重新读取轨道。', 'submission_effect': 'not_applied'})
             if payload.operation_type in PLAYHEAD_OPERATIONS:

@@ -461,7 +461,7 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
       aria-label={canvasDraft && (canvasChanged || !canvasCurrent) ? "画幅设置 · 草稿" : "画幅设置"}
       aria-expanded={canvasIsOpen} aria-controls={canvasControlsId} onKeyDown={canvasIsOpen ? canvasEscape : undefined}
       onClick={() => canvasIsOpen ? closeCanvas() : onCanvasOpenChange?.(true)}>
-      <span>{aspectRatio}</span><ChevronDown size={13}/>
+      <span>{renderCanvasTrial ? `试调 ${previewAspect}` : aspectRatio}</span><ChevronDown size={13}/>
     </Button></Tooltip> : null}
     {montage.output_url ? <IconButton ref={fullscreenButton} className={ui.iconButton} label={isFullscreen ? "退出全屏预览" : "全屏预览"} aria-pressed={isFullscreen}
       onClick={() => { if (isFullscreen) void document.exitFullscreen?.(); else void videoRef.current?.requestFullscreen?.(); }} type="button"><Maximize size={16} /></IconButton> : null}
