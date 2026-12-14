@@ -165,8 +165,9 @@ class JobRunRecordStore:
             ).fetchall()
         return [self.job_run_from_row(row) for row in rows]
 
-    def list_task_job_progress_runs(self, workspace_id: str, task_id: str, media_kind: str):
+    def list_task_job_progress_runs(self, workspace_id: str, task_id: str, media_kind: str, *, job_id: str | None = None):
         """Read job history and its device request bindings from a single snapshot."""
+        job_filter = "" if job_id is None else " AND j.id = ?"
         with self._connect() as conn:
             self._require_creation_task(conn, workspace_id, task_id)
             rows = conn.execute(
@@ -175,10 +176,10 @@ class JobRunRecordStore:
                                  THEN NOT {_ACTIVE_TASK_MEDIA_REQUEST}
                                  ELSE 0 END AS missing_device_request
                 FROM job_runs j
-                WHERE j.workspace_id = ? AND j.task_id = ?
+                WHERE j.workspace_id = ? AND j.task_id = ?{job_filter}
                 ORDER BY j.created_at ASC, j.id ASC
                 """,
-                (media_kind, workspace_id, task_id),
+                (media_kind, workspace_id, task_id) if job_id is None else (media_kind, workspace_id, task_id, job_id),
             ).fetchall()
         return ([self.job_run_from_row(row) for row in rows],
                 {row["id"] for row in rows if row["missing_device_request"]})

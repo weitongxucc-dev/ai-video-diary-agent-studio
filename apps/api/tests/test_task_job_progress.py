@@ -253,6 +253,24 @@ def test_current_job_progress_exposes_only_the_members_original_execution_turn(c
     assert repo.execution_records.list_task_events(WORKSPACE, task_id) == before
     assert repo.job_records.get_job_run(WORKSPACE, job.id) == job
 
+    # A newer quality check must not hide the original execution's owner.
+    repo.job_records.claim_job_run(WORKSPACE, job.id)
+    repo.job_records.finish_job_run(WORKSPACE, job.id, status="succeeded")
+    quality = repo.job_records.create_job_run(JobRun(
+        id="quality-job", workspace_id=WORKSPACE, task_id=task_id,
+        kind="quality_check", idempotency_key="quality-job", input_digest="quality-input",
+    ))
+    assert client.get(url).json()["current"]["id"] == quality.id
+    scoped = client.get(url, params={"job_id": job.id}).json()
+    assert scoped["current"]["assistant_turn_id"] == original["assistant_turn_id"]
+    assert [item["id"] for item in scoped["items"]] == [job.id]
+    assert scoped["total_count"] == 1
+    other = client.get(url, params={"job_id": job.id}, headers={"X-Local-Member-Token": other_token})
+    assert other.json()["current"]["assistant_turn_id"] is None
+    seed_task(repo, WORKSPACE, "other-task", owner_user_id=client.member_id)
+    absent = client.get("/api/creation-tasks/other-task/job-runs", params={"job_id": job.id}).json()
+    assert absent["current"] is None and absent["items"] == []
+
 
 @pytest.mark.parametrize("mismatch", ["old_record", "digest", "different_job", "other_task", "other_workspace", "ambiguous"])
 def test_current_job_progress_leaves_unverified_turns_unknown(client, mismatch):

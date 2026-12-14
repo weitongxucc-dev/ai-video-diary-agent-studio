@@ -164,11 +164,15 @@ extension HostMediaApi on HostApi {
 
   Future<TaskExecutionSnapshot> taskJobProgress(
     HostSession session,
-    String taskId,
-  ) async {
+    String taskId, {
+    String? jobId,
+  }) async {
+    final suffix = jobId == null
+        ? ''
+        : '?job_id=${Uri.encodeQueryComponent(jobId)}';
     final data = await _json(
       session,
-      '/api/creation-tasks/${Uri.encodeComponent(taskId)}/job-runs',
+      '/api/creation-tasks/${Uri.encodeComponent(taskId)}/job-runs$suffix',
     );
     try {
       return TaskExecutionSnapshot.fromJobProgress(

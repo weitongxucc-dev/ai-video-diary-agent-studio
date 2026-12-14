@@ -5979,8 +5979,8 @@ app.include_router(build_creation_execution_router(
     require_task_open=lambda request, workspace_id, task_id: _require_automation_task_open(request, workspace_id, task_id),
     runtime_for_execution=lambda: _creation_runtime(),
     current_runtime=lambda: device_runtime,
-    list_job_progress_runs=lambda workspace_id, task_id: production_repo.job_records.list_task_job_progress_runs(
-        workspace_id, task_id, TASK_MEDIA_KIND),
+    list_job_progress_runs=lambda workspace_id, task_id, job_id: production_repo.job_records.list_task_job_progress_runs(
+        workspace_id, task_id, TASK_MEDIA_KIND, job_id=job_id),
     read_job_progress_turn=lambda request, job: production_repo.execution_records.read_job_progress_assistant_turn(
         job, _content_identity_http_adapter().reader(request, job.workspace_id)[0]),
     read_job_timing_facts=lambda workspace_id, task_id, job_id, member_id:

@@ -53,7 +53,7 @@ Map<String, dynamic> turn(
 MobileStore host(
   Future<http.Response> Function(http.Request) command, {
   FutureOr<List<Map<String, dynamic>>> Function(String?)? history,
-  FutureOr<Map<String, dynamic>?> Function()? currentJob,
+  FutureOr<Map<String, dynamic>?> Function(String?)? currentJob,
   bool Function()? online,
   String Function()? member,
   int Function(String?)? historyStatus,
@@ -78,7 +78,12 @@ MobileStore host(
       }
       if (request.url.path == '/api/creation-tasks/task-a/job-runs') {
         expectSync(request.method, 'GET');
-        return json({'task_id': 'task-a', 'current': await currentJob?.call()});
+        return json({
+          'task_id': 'task-a',
+          'current': await currentJob?.call(
+            request.url.queryParameters['job_id'],
+          ),
+        });
       }
       if (request.url.path == '/api/companion/conversation') {
         expectSync(request.method, 'GET');
@@ -236,7 +241,7 @@ void main() {
           turn('准备第一版', '还需要素材吗？', id: conversation, taskId: 'task-a'),
           turn('开始剪辑视频', '已提交作业。', taskId: 'task-a'),
         ],
-        currentJob: () {
+        currentJob: (_) {
           calls++;
           return job;
         },
@@ -325,7 +330,7 @@ void main() {
           expectSync(target, 'task-a');
           return historyStatus;
         },
-        currentJob: () async {
+        currentJob: (_) async {
           if (reconnected) {
             await fresh.future;
             return {
@@ -463,7 +468,17 @@ void main() {
           }
         },
         history: (_) => [turn('开始剪辑视频', '已提交作业。', taskId: 'task-a')],
-        currentJob: () {
+        currentJob: (jobId) {
+          if (jobId == null) {
+            return {
+              'id': 'qc',
+              'kind': 'quality_check',
+              'status': 'succeeded',
+              'progress': 100,
+              'attempt': 1,
+            };
+          }
+          expectSync(jobId, executionJob);
           if (unavailable) throw http.ClientException('offline');
           return {
             'id': progressJob,
