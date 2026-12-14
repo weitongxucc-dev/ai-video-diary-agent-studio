@@ -682,6 +682,9 @@
 .editingAuxiliary :global([data-production-summary] > div:empty) { display:none; }
 
 .statusTray { display:flex; flex:0 0 auto; flex-direction:column; min-width:0; max-block-size:36%; border-top:1px solid var(--border-1); background:var(--surface-2); }
+@media (max-height: 740px) {
+  .statusTray { max-block-size:30%; }
+}
 .statusSummary { display:flex; flex:none; width:100%; min-height:30px; padding:2px 16px; gap:8px; border-radius:0; font-size:var(--font-size-meta); font-weight:400; color:var(--text-3); }
 .statusSummary:hover { color:var(--text-2); }
 .statusSummary > span:nth-child(2) { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
