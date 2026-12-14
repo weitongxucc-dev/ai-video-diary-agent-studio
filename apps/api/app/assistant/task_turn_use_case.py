@@ -649,14 +649,10 @@ class TaskAssistantTurnUseCase:
             current = latest_consumed_input((turn or {}).get('events', []))
             if current and (blocker := clip_tail_blocker(current['message'])):
                 reply = blocker
-            if (turn and turn.get('user_message') and not current and not referenced_shot
-                    and settled_without_tools(runtime.get('trace_events'))):
-                # Pre-send task reads in the public stream are not Pi tool calls.
-                # An existing production locator always takes precedence.
-                ws = (yield ReadWorkspace())
-                member = (yield ReadMember(ws))
-                reply_only = not self.has_accepted_execution(
-                    ws, task_id, member, str(payload.conversation_id), turn_id, None)
+            # Public pre-send reads are not Pi tool calls. The write transaction
+            # checks this candidate against admitted work for the original input.
+            reply_only = bool(turn and turn.get('user_message') and not current and not referenced_shot
+                              and settled_without_tools(runtime.get('trace_events')))
         try:
             return (yield from self._finish(task_id, payload, turn_id, reply, preview,
                                            trusted_stage, runtime_receipt=runtime, referenced_shot=referenced_shot,

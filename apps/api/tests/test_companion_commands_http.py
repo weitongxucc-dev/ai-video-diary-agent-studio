@@ -12,7 +12,7 @@ import app.main as main
 from app.assistant.failures import AssistantUnavailable
 from app.conversation_repository import ConversationRepository
 from app.creation import execution_control
-from app.creation.contracts import CreationTask, TimelineVersion
+from app.creation.contracts import CreationTask, JobRun, TimelineVersion
 from app.creation.task_authorization import TaskAuthorizationUseCase
 from app.creation_execution import CreationExecution, CreationExecutionActor
 from app.production import ProductionRepository
@@ -113,15 +113,29 @@ def test_task_reply_only_requires_complete_runtime_and_survives_readback(command
 
 
 @pytest.mark.parametrize("late", [False, True])
-def test_execution_recorded_around_completion_supersedes_text_only(commands, monkeypatch, late):
+@pytest.mark.parametrize("locator_only", [False, True])
+def test_execution_recorded_around_completion_supersedes_text_only(commands, monkeypatch, late, locator_only):
     task = register_task(commands)
+    # This race ends at the saved receipt. Never start background goal work for the test job.
+    monkeypatch.setattr(main, "_goal_continuation_service", None)
+    monkeypatch.setattr(main, "_wake_assistant_continuations", lambda: None)
+    monkeypatch.setattr(main, "_bind_goal_business_scope", lambda request, goal: None)
     payload = submission(context(commands, task.id), "开始剪辑视频")
     receipt = {"task_id": task.id, "job": {"id": "execution:race", "task_id": task.id, "status": "queued"}}
     repo = commands.conversations
     finish = repo.finish_turn
 
     def confirmed(turn_id):
-        assert repo.record_task_execution(turn_id, WORKSPACE, USER, task.id, receipt)
+        if locator_only:
+            job = commands.production.job_records.create_job_run(
+                JobRun("execution:race", WORKSPACE, task.id, "creation_task_execution", "race", "input")
+            )
+            commands.production.creation_execution_jobs.bind_creation_execution_source(job, {
+                "action": "start", "workspace_id": WORKSPACE, "member_id": USER, "task_id": task.id,
+                "conversation_id": payload["conversation_id"], "assistant_turn_id": turn_id,
+            })
+        else:
+            assert repo.record_task_execution(turn_id, WORKSPACE, USER, task.id, receipt)
 
     def finish_after_check(turn_id, status, assistant_text=None, result=None, **kw):
         assert result.get("reply_only") is True
@@ -141,7 +155,8 @@ def test_execution_recorded_around_completion_supersedes_text_only(commands, mon
     else:
         assert "reply_only" not in sent
     saved = ConversationRepository(repo.database_path).get_turn(sent["turn_id"])["result"]
-    assert saved["response"]["execution_status"] == receipt
+    if not locator_only:
+        assert saved["response"]["execution_status"] == receipt
     assert "reply_only" not in saved
     assert "reply_only" not in commands.client.get(read_url(payload)).json()
     assert "reply_only" not in commands.client.get(HISTORY, params={"task_id": task.id}).json()["turns"][0]
@@ -553,6 +568,9 @@ def test_phone_instruction_uses_the_existing_host_job_admission_and_desktop_read
             return "正在制作。", runtime_receipt()
         return "已提交原作业。", {"kind": "execution_action", "action": "start", "status": result.json()}
 
+    if lost_receipt:
+        # Only the Job and its locator survive if dispatch never reports back to the conversation.
+        monkeypatch.setattr(conversations, "record_task_execution", lambda *_a, **_k: False)
     monkeypatch.setattr(main, "run_task_turn", controlled_pi)
     payload = submission(context(commands, task_id), "开始剪辑视频")
     sent = commands.client.post(COMMANDS, json=payload)
@@ -568,7 +586,9 @@ def test_phone_instruction_uses_the_existing_host_job_admission_and_desktop_read
     own_turn, = desktop["turns"]
     assert own_turn["id"] == result["turn_id"] and own_turn["user_message"] == "开始剪辑视频"
     assert "reply_only" not in own_turn["result"] and "reply_only" not in result
-    if not lost_receipt:
+    if lost_receipt:
+        assert not own_turn["result"]["goal_business_actions"]
+    else:
         assert own_turn["result"]["response"]["execution_status"]["job"]["id"] == job_id
     phone = commands.client.get(HISTORY, params={"task_id": task_id}).json()
     assert phone["conversation_id"] == desktop["id"] and phone["turns"][0]["task_id"] == task_id

@@ -2228,13 +2228,34 @@ class ConversationRepository:
             return None
         return {"status": row["status"], "conversation_id": row["conversation_id"], "context": context}
 
+    @staticmethod
+    def _prefer_execution_locators(conn: sqlite3.Connection, results: dict[str, dict]) -> None:
+        """Job admission and its locator can commit without the conversation receipt.
+
+        Only original inputs can be marked. Check all marked turns in one indexed
+        lookup, both at completion and when reading after a late admission.
+        """
+        from app.assistant.execution_binding import execution_locator_id
+        marked = {execution_locator_id(turn_id): result for turn_id, result in results.items()
+                  if result and result.get("reply_only")}
+        if not marked:
+            return
+        for row in conn.execute("SELECT id FROM task_events WHERE id IN (SELECT value FROM json_each(?)) "
+                                "AND event_type='assistant_execution_located'", (json.dumps(list(marked)),)):
+            marked[row["id"]].pop("reply_only", None)
+
+    @classmethod
+    def _read_turns(cls, conn, rows):
+        turns = [{**dict(row), "events": json.loads(row["events_json"]),
+                  "result": json.loads(row["result_json"]) if row["result_json"] else None}
+                 for row in rows]
+        cls._prefer_execution_locators(conn, {turn["id"]: turn["result"] for turn in turns})
+        return turns
+
     def get_turn(self, turn_id: str) -> dict | None:
         with self._connect() as conn:
-            row = conn.execute("SELECT * FROM assistant_conversation_turns WHERE id=?", (turn_id,)).fetchone()
-        if row is None:
-            return None
-        return {**dict(row), "events": json.loads(row["events_json"]),
-                "result": json.loads(row["result_json"]) if row["result_json"] else None}
+            rows = conn.execute("SELECT * FROM assistant_conversation_turns WHERE id=?", (turn_id,))
+            return next(iter(self._read_turns(conn, rows)), None)
 
     def update_completed_plan_preview(self, turn_id: str, plan_preview: dict) -> bool:
         with self._connect() as conn:
@@ -2545,6 +2566,7 @@ class ConversationRepository:
                 latest = latest_consumed_input(json.loads(previous_events["events_json"])) if previous_events else None
                 source_input = latest["input_id"] if latest else json.loads((previous_events["request_context_json"] if previous_events else None) or "{}").get("source_input_id")
                 merged = self._preserve_execution_result(json.loads(previous["result_json"] or "{}") if previous else {}, result, input_id=source_input)
+                self._prefer_execution_locators(conn, {turn_id: merged})
                 values.append(json.dumps(merged, ensure_ascii=False))
             values.append(turn_id)
             conn.execute(
@@ -2600,10 +2622,7 @@ class ConversationRepository:
                 "AND r.outcome='consumed' WHERE t.conversation_id=? ORDER BY t.sequence ASC"
             )
         with self._connect() as conn:
-            rows = conn.execute(query, (conversation_id,)).fetchall()
-        return [{**dict(row), "events": json.loads(row["events_json"]),
-                 "result": json.loads(row["result_json"]) if row["result_json"] else None}
-                for row in rows]
+            return self._read_turns(conn, conn.execute(query, (conversation_id,)))
 
     def has_turns(self, conversation_id: str) -> bool:
         with self._connect() as conn:
