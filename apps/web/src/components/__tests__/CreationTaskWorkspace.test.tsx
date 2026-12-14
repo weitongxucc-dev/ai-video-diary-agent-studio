@@ -3950,48 +3950,59 @@ describe("CreationTaskWorkspace", () => {
     return initial;
   }
 
+  function canvasControls(container: HTMLElement) {
+    const workspace = within(container);
+    const preview = within(workspace.getByRole("region", { name: "视频预览" }));
+    const tools = within(preview.getByRole("group", { name: "预览工具" }));
+    const views = within(workspace.getByRole("tablist", { name: "作品视图" }));
+    return { preview, tools, views };
+  }
+
   async function openCanvasDraft(initial: WorkspaceState) {
     mocks.getWorkspace.mockResolvedValue(initial);
     const view = renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
-    fireEvent.click(getWorkspaceViewControl(/^视频剪辑：/));
-    await clickAndSettle(screen.getByRole("button", { name: "画幅设置" }));
-    return view;
+    const controls = canvasControls(view.container);
+    fireEvent.click(controls.views.getByRole("tab", { name: /^视频剪辑：/ }));
+    await clickAndSettle(controls.tools.getByRole("button", { name: "画幅设置" }));
+    return { ...view, ...controls, panel: within(controls.preview.getByRole("region", { name: "画幅试调" })) };
   }
 
-  function selectCanvasOption(select: string, option: string) {
-    fireEvent.click(screen.getByRole("button", { name: select }));
-    fireEvent.click(screen.getByRole("option", { name: option }));
+  function selectCanvasOption(panel: ReturnType<typeof within>, select: string, option: string) {
+    fireEvent.click(panel.getByRole("button", { name: select }));
+    const choices = within(screen.getByRole("listbox", { name: select }));
+    fireEvent.click(choices.getByRole("option", { name: option }));
   }
 
   it("tries the canvas at the current playhead and restores the same draft after Escape without saving", async () => {
-    await openCanvasDraft(canvasWorkspace());
-    const player = screen.getByLabelText("剪辑成片预览") as HTMLVideoElement;
+    const { preview, tools, views, panel } = await openCanvasDraft(canvasWorkspace());
+    const player = preview.getByLabelText("剪辑成片预览") as HTMLVideoElement;
     player.currentTime = 4.5;
-    expect(screen.getByRole("button", { name: "应用画幅" })).toBeDisabled();
-    selectCanvasOption("成片画幅", "9:16 竖屏");
-    selectCanvasOption("整片画面适配", "填满画面");
-    selectCanvasOption("成片画幅", "1:1 方形");
+    expect(panel.getByRole("button", { name: "应用画幅" })).toBeDisabled();
+    selectCanvasOption(panel, "成片画幅", "9:16 竖屏");
+    selectCanvasOption(panel, "整片画面适配", "填满画面");
+    selectCanvasOption(panel, "成片画幅", "1:1 方形");
     expect(player.parentElement).toHaveAttribute("data-editor-aspect-ratio", "1:1");
     expect(player.parentElement).toHaveAttribute("data-canvas-preview-fit", "fill");
-    expect(screen.getByRole("button", { name: "画幅设置 · 草稿" })).toHaveTextContent("试调 1:1");
-    const close = screen.getByRole("button", { name: "取消试调" });
+    expect(tools.getByRole("button", { name: "画幅设置 · 草稿" })).toHaveTextContent("试调 1:1");
+    const close = panel.getByRole("button", { name: "取消试调" });
     close.focus();
     await userEvent.keyboard("{Escape}");
-    const entry = screen.getByRole("button", { name: "画幅设置 · 草稿" });
+    const entry = tools.getByRole("button", { name: "画幅设置 · 草稿" });
     expect(entry).toHaveFocus();
     expect(entry).toHaveTextContent("16:9");
     expect(entry).not.toHaveTextContent("试调");
-    expect(screen.queryByRole("region", { name: "画幅试调" })).not.toBeInTheDocument();
+    expect(preview.queryByRole("region", { name: "画幅试调" })).not.toBeInTheDocument();
     expect(player.parentElement).toHaveAttribute("data-editor-aspect-ratio", "16:9");
-    fireEvent.click(getWorkspaceViewControl(/^字幕与封面：/));
-    expect(screen.queryByRole("button", { name: /^画幅设置/ })).not.toBeInTheDocument();
-    fireEvent.click(getWorkspaceViewControl(/^视频剪辑：/));
-    fireEvent.click(screen.getByRole("button", { name: "画幅设置 · 草稿" }));
-    expect(screen.getByRole("button", { name: "成片画幅" })).toHaveTextContent("1:1 方形");
-    expect(screen.getByRole("button", { name: "整片画面适配" })).toHaveTextContent("填满画面");
-    fireEvent.click(screen.getByRole("button", { name: "取消试调" }));
-    expect(screen.getByRole("button", { name: "画幅设置" })).toHaveFocus();
-    expect(screen.getByLabelText("剪辑成片预览")).toBe(player);
+    fireEvent.click(views.getByRole("tab", { name: /^字幕与封面：/ }));
+    expect(tools.queryByRole("button", { name: /^画幅设置/ })).not.toBeInTheDocument();
+    fireEvent.click(views.getByRole("tab", { name: /^视频剪辑：/ }));
+    fireEvent.click(tools.getByRole("button", { name: "画幅设置 · 草稿" }));
+    const reopened = within(preview.getByRole("region", { name: "画幅试调" }));
+    expect(reopened.getByRole("button", { name: "成片画幅" })).toHaveTextContent("1:1 方形");
+    expect(reopened.getByRole("button", { name: "整片画面适配" })).toHaveTextContent("填满画面");
+    fireEvent.click(reopened.getByRole("button", { name: "取消试调" }));
+    expect(tools.getByRole("button", { name: "画幅设置" })).toHaveFocus();
+    expect(preview.getByLabelText("剪辑成片预览")).toBe(player);
     expect(player.currentTime).toBe(4.5);
     expect(mocks.exactEdit).not.toHaveBeenCalled();
     expect(mocks.exactPreview).not.toHaveBeenCalled();
@@ -3999,24 +4010,24 @@ describe("CreationTaskWorkspace", () => {
 
   it("applies one canvas change and recovers a lost reply from its original request and version", async () => {
     const initial = canvasWorkspace();
-    await openCanvasDraft(initial);
-    selectCanvasOption("成片画幅", "1:1 方形");
-    selectCanvasOption("整片画面适配", "完整画面");
+    const { preview, tools, panel } = await openCanvasDraft(initial);
+    selectCanvasOption(panel, "成片画幅", "1:1 方形");
+    selectCanvasOption(panel, "整片画面适配", "完整画面");
     mocks.exactEdit.mockRejectedValueOnce(new Error("原画幅回包中断"));
     mocks.readEditRequest.mockImplementationOnce(async (taskId: string, requestId: string) => ({
       task_id: taskId, request_id: requestId, phase: "apply", status: "unknown", input_digest: "fixture",
       submitted_input: mocks.exactEdit.mock.calls[0][1], result_status_code: null, result: null,
     }));
-    const apply = screen.getByRole("button", { name: "应用画幅" });
+    const apply = panel.getByRole("button", { name: "应用画幅" });
     await waitFor(() => expect(apply).toBeEnabled());
     await act(async () => { fireEvent.click(apply); fireEvent.click(apply); });
     expect(mocks.exactEdit).toHaveBeenCalledOnce();
     const original = mocks.exactEdit.mock.calls[0][1];
     expect(original).toMatchObject({ operation_type: "ChangeCanvas", aspect_ratio: "1:1", fit_mode: "fit",
       request_id: expect.any(String), expected_timeline_version_id: "timeline-version-6", expected_timeline_sequence: 6 });
-    const read = await screen.findByRole("button", { name: "查询原画幅保存" });
-    expect(screen.queryByRole("button", { name: "应用画幅" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "取消试调" })).toBeDisabled();
+    const read = await panel.findByRole("button", { name: "查询原画幅保存" });
+    expect(panel.queryByRole("button", { name: "应用画幅" })).not.toBeInTheDocument();
+    expect(panel.getByRole("button", { name: "取消试调" })).toBeDisabled();
     const saved = canvasWorkspace();
     saved.task = { ...saved.task, current_timeline_version_id: "timeline-version-7", timeline_sequence: 7 };
     saved.montage!.aspect_ratio = "1:1";
@@ -4032,41 +4043,40 @@ describe("CreationTaskWorkspace", () => {
     expect(mocks.readEditRequest).toHaveBeenLastCalledWith(initial.task.id, original.request_id);
     expect(mocks.exactEdit).toHaveBeenCalledOnce();
     expect(mocks.exactPreview).not.toHaveBeenCalled();
-    expect(screen.queryByRole("region", { name: "画幅试调" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "画幅设置" })).toHaveFocus();
+    expect(preview.queryByRole("region", { name: "画幅试调" })).not.toBeInTheDocument();
+    expect(tools.getByRole("button", { name: "画幅设置" })).toHaveFocus();
     expect(sessionStorage.getItem(`subtitle-save:${initial.task.workspace_id}:task-1:member-1`)).toBeNull();
   });
 
   it("allows a canvas trial with locked shots and keeps a recorded rejection editable", async () => {
     const locked = await openCanvasDraft(canvasWorkspace(true));
-    selectCanvasOption("成片画幅", "1:1 方形");
-    expect(screen.getByText("先解锁镜头 1，再应用画幅。")).toBeVisible();
-    expect(screen.getByRole("button", { name: "应用画幅" })).toBeDisabled();
+    selectCanvasOption(locked.panel, "成片画幅", "1:1 方形");
+    expect(locked.panel.getByText("先解锁镜头 1，再应用画幅。")).toBeVisible();
+    expect(locked.panel.getByRole("button", { name: "应用画幅" })).toBeDisabled();
     expect(mocks.exactEdit).not.toHaveBeenCalled();
     locked.unmount();
 
-    await openCanvasDraft(canvasWorkspace());
-    selectCanvasOption("成片画幅", "1:1 方形");
+    const { panel } = await openCanvasDraft(canvasWorkspace());
+    selectCanvasOption(panel, "成片画幅", "1:1 方形");
     const detail = "当前原片不可读";
     mocks.exactEdit.mockRejectedValueOnce(new CreationPlanApiError(422, null, detail));
     mocks.readEditRequest.mockImplementationOnce(async (taskId: string, requestId: string) => ({
       task_id: taskId, request_id: requestId, phase: "apply", input_digest: "fixture", status: "recorded",
       submitted_input: mocks.exactEdit.mock.calls[0][1], result_status_code: 422, result: { detail },
     }));
-    const apply = screen.getByRole("button", { name: "应用画幅" });
+    const apply = panel.getByRole("button", { name: "应用画幅" });
     await waitFor(() => expect(apply).toBeEnabled());
     await clickAndSettle(apply);
-    const panel = screen.getByRole("region", { name: "画幅试调" });
-    expect(within(panel).getByRole("alert")).toHaveTextContent(detail);
-    expect(within(panel).getByRole("button", { name: "成片画幅" })).toHaveTextContent("1:1 方形");
+    expect(panel.getByRole("alert")).toHaveTextContent(detail);
+    expect(panel.getByRole("button", { name: "成片画幅" })).toHaveTextContent("1:1 方形");
     expect(apply).toBeEnabled();
     expect(mocks.exactEdit).toHaveBeenCalledOnce();
   });
 
   it.each([true, false])("releases a stale canvas save only when the old receipt proves refusal (structured=%s)", async structured => {
     const initial = canvasWorkspace();
-    await openCanvasDraft(initial);
-    selectCanvasOption("成片画幅", "1:1 方形");
+    const { tools, panel } = await openCanvasDraft(initial);
+    selectCanvasOption(panel, "成片画幅", "1:1 方形");
     const updated = canvasWorkspace();
     updated.task = { ...updated.task, current_timeline_version_id: "timeline-version-7", timeline_sequence: 7 };
     updated.montage!.aspect_ratio = "9:16";
@@ -4078,26 +4088,26 @@ describe("CreationTaskWorkspace", () => {
       submitted_input: mocks.exactEdit.mock.calls[0][1], result_status_code: 409, result: { detail },
     }));
     mocks.getWorkspace.mockResolvedValue(updated);
-    const apply = screen.getByRole("button", { name: "应用画幅" });
+    const apply = panel.getByRole("button", { name: "应用画幅" });
     await waitFor(() => expect(apply).toBeEnabled());
     await clickAndSettle(apply);
 
     const original = mocks.exactEdit.mock.calls[0][1];
-    const cancel = screen.getByRole("button", { name: "取消试调" });
+    const cancel = panel.getByRole("button", { name: "取消试调" });
     const storageKey = `subtitle-save:${initial.task.workspace_id}:task-1:member-1`;
     expect(mocks.readEditRequest).toHaveBeenCalledExactlyOnceWith("task-1", original.request_id);
     if (structured) {
       expect(cancel).toBeEnabled();
-      expect(screen.getByRole("button", { name: "应用画幅" })).toBeDisabled();
+      expect(panel.getByRole("button", { name: "应用画幅" })).toBeDisabled();
       expect(sessionStorage.getItem(storageKey)).toBeNull();
       fireEvent.click(cancel);
-      fireEvent.click(screen.getByRole("button", { name: "画幅设置" }));
-      expect(screen.getByRole("button", { name: "成片画幅" })).toHaveTextContent("9:16 竖屏");
-      selectCanvasOption("成片画幅", "1:1 方形");
-      expect(screen.getByRole("button", { name: "应用画幅" })).toBeEnabled();
+      fireEvent.click(tools.getByRole("button", { name: "画幅设置" }));
+      expect(panel.getByRole("button", { name: "成片画幅" })).toHaveTextContent("9:16 竖屏");
+      selectCanvasOption(panel, "成片画幅", "1:1 方形");
+      expect(panel.getByRole("button", { name: "应用画幅" })).toBeEnabled();
     } else {
       expect(cancel).toBeDisabled();
-      expect(screen.getByRole("button", { name: "查询原画幅保存" })).toBeEnabled();
+      expect(panel.getByRole("button", { name: "查询原画幅保存" })).toBeEnabled();
       expect(JSON.parse(sessionStorage.getItem(storageKey)!).input.request_id).toBe(original.request_id);
     }
     expect(mocks.exactEdit).toHaveBeenCalledOnce();
@@ -4114,25 +4124,26 @@ describe("CreationTaskWorkspace", () => {
       const view = render(<WorkspacePageContext.Provider value={slot}>
         <CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={work} />
       </WorkspacePageContext.Provider>);
-      fireEvent.click(getWorkspaceViewControl(/^视频剪辑：/));
-      await clickAndSettle(screen.getByRole("button", { name: /^画幅设置/ }));
-      return view;
+      const { preview, tools, views } = canvasControls(view.container);
+      fireEvent.click(views.getByRole("tab", { name: /^视频剪辑：/ }));
+      await clickAndSettle(tools.getByRole("button", { name: /^画幅设置/ }));
+      return { ...view, preview, panel: within(preview.getByRole("region", { name: "画幅试调" })) };
     }
     const original = await enter(first);
-    selectCanvasOption("成片画幅", "1:1 方形");
+    selectCanvasOption(original.panel, "成片画幅", "1:1 方形");
     original.unmount();
 
     const other = await enter(second);
-    expect(screen.getByRole("button", { name: "成片画幅" })).toHaveTextContent("16:9 横屏");
+    expect(other.panel.getByRole("button", { name: "成片画幅" })).toHaveTextContent("16:9 横屏");
     other.unmount();
 
     const advanced = canvasWorkspace();
     advanced.task = { ...advanced.task, current_timeline_version_id: "timeline-version-7", timeline_sequence: 7 };
-    await enter(advanced);
-    expect(screen.getByRole("button", { name: "成片画幅" })).toHaveTextContent("1:1 方形");
-    expect(screen.getByText("版本已变化。取消旧试调后可按当前版本重新调整。")).toBeVisible();
-    expect(screen.getByRole("button", { name: "应用画幅" })).toBeDisabled();
-    expect(screen.getByLabelText("剪辑成片预览").parentElement).toHaveAttribute("data-editor-aspect-ratio", "16:9");
+    const { preview, panel } = await enter(advanced);
+    expect(panel.getByRole("button", { name: "成片画幅" })).toHaveTextContent("1:1 方形");
+    expect(panel.getByText("版本已变化。取消旧试调后可按当前版本重新调整。")).toBeVisible();
+    expect(panel.getByRole("button", { name: "应用画幅" })).toBeDisabled();
+    expect(preview.getByLabelText("剪辑成片预览").parentElement).toHaveAttribute("data-editor-aspect-ratio", "16:9");
     expect(mocks.exactEdit).not.toHaveBeenCalled();
   });
 
