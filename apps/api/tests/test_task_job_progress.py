@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 import app.main as main_module
 from app.conversation_repository import ConversationRepository
 from app.production import ProductionRepository
+from app.job_progress import job_progress_view
 from app.creation.plan_contracts import CreationPlan
 from app.creation.contracts import CreationPlanVoiceReference, CreationTask, JobRun, TaskEvent
 
@@ -287,6 +288,75 @@ def test_current_job_progress_leaves_unverified_turns_unknown(client, mismatch):
     assert response.status_code == 200, response.text
     assert response.json()["current"]["id"] == job.id
     assert response.json()["current"]["assistant_turn_id"] is None
+
+
+def test_job_progress_keeps_each_persisted_jobs_creation_and_latest_start_separate(client):
+    task_id = "elapsed-job-task"
+    repo = client.repo
+    seed_task(repo, WORKSPACE, task_id, owner_user_id=client.member_id)
+    ConversationRepository(repo.database_path)
+    created = datetime.fromisoformat("2026-12-14T02:28:23.719538+00:00")
+    latest_start = datetime.fromisoformat("2026-12-14T02:29:21.000706+00:00")
+    finished = datetime.fromisoformat("2026-12-14T02:29:23.642611+00:00")
+
+    for label, created_at, started_at, finished_at, status in (
+        ("completed", created, latest_start, finished, "succeeded"),
+        ("interrupted-no-end", created - timedelta(seconds=40), latest_start, None, "interrupted"),
+        ("failed-inverted-end", created - timedelta(seconds=30), latest_start, created, "failed"),
+        ("cancelled-before-start", created - timedelta(seconds=20), None, created, "cancelled"),
+    ):
+        repo.job_records.create_job_run(JobRun(
+            id=label, workspace_id=WORKSPACE, task_id=task_id,
+            kind="creation_task_execution", idempotency_key=label, input_digest=label,
+            created_at=created_at,
+        ))
+        # Seed the persisted historical timestamps, including legacy incomplete receipts.
+        with repo._connect() as conn:
+            conn.execute(
+                "UPDATE job_runs SET status=?, attempt=?, started_at=?, finished_at=?, updated_at=? "
+                "WHERE workspace_id=? AND id=?",
+                (status, 6 if started_at else 0, started_at.isoformat() if started_at else None,
+                 finished_at.isoformat() if finished_at else None, (finished + timedelta(seconds=25)).isoformat(),
+                 WORKSPACE, label),
+            )
+
+    route = f"/api/creation-tasks/{task_id}/job-runs"
+    response = client.get(route)
+    assert response.status_code == 200
+    payload = response.json()
+    history = {item["id"]: item for item in payload["items"]}
+    assert payload["current"]["id"] == "completed"
+    assert payload["current"]["since_created_seconds"] == pytest.approx(59.923073)
+    assert payload["current"]["elapsed_seconds"] == pytest.approx(2.641905)
+    assert history["completed"]["since_created_seconds"] == payload["current"]["since_created_seconds"]
+    assert history["completed"]["elapsed_seconds"] == payload["current"]["elapsed_seconds"]
+    for label in ("interrupted-no-end", "failed-inverted-end"):
+        assert history[label]["since_created_seconds"] is None
+        assert history[label]["elapsed_seconds"] is None
+    assert history["cancelled-before-start"]["since_created_seconds"] == 20
+    assert history["cancelled-before-start"]["elapsed_seconds"] is None
+    assert client.get(route).json() == payload
+
+
+@pytest.mark.parametrize("status, started, old_finish, recent_seconds", [
+    ("queued", False, False, None),
+    pytest.param("queued", True, True, 8, id="resumed-queue-with-old-finish"),
+    ("running", True, False, 8),
+])
+def test_open_jobs_use_server_time_for_their_own_age(status, started, old_finish, recent_seconds):
+    created = datetime(2026, 12, 14, 2, 28, tzinfo=UTC)
+    run = JobRun(
+        id="open", workspace_id=WORKSPACE, task_id="task", kind="creation_task_execution",
+        idempotency_key="open", input_digest="input", status=status,
+        created_at=created, started_at=created + timedelta(seconds=12) if started else None,
+        finished_at=created + timedelta(seconds=14) if old_finish else None,
+        updated_at=created + timedelta(seconds=15),
+    )
+
+    progress = job_progress_view(run, now=created + timedelta(seconds=20))
+
+    assert progress.since_created_seconds == 20
+    assert progress.elapsed_seconds == recent_seconds
 
 
 def test_a_finished_failed_job_keeps_its_failure_reason_across_reopen(client):

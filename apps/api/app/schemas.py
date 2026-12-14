@@ -4554,7 +4554,12 @@ class JobProgressResponse(BaseModel):
     started_at: datetime | None
     finished_at: datetime | None
     updated_at: datetime
+    # 从 JobRun 最近一次 started_at 起算，终态使用可信 finished_at。
     elapsed_seconds: float | None
+    since_created_seconds: float | None = Field(
+        default=None,
+        description="同一 JobRun 自创建后经过的秒数，包含排队和中断。终态缺少可信结束时间时为 null。",
+    )
     failure_reason: str | None
     impact: str | None
     repair_action: str | None
