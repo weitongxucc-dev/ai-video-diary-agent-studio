@@ -171,20 +171,34 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
                 pytest.fail('已完成内容决策的原片委托无需再次调用模型')
             monkeypatch.setattr(main, 'run_task_turn', forbidden_model)
             projection = GoalResultProjection(repo, conversations)
-            service = GoalContinuationService(conversations, verify_current_goal=main._goal_readiness_use_case().verify,
+            readiness = main._goal_readiness_use_case()
+            readiness.render_preparation_required = lambda: True
+            service = GoalContinuationService(conversations, verify_current_goal=readiness.verify,
                 run_goal_turn=main._task_turn_http_adapter().run_goal)
             source_event, = [event for event in repo.execution_records.list_task_events('local', task_id)
                              if event.event_type == 'source_task_created']
             goal_id, = service.register_source_task(home_turn['id'], 'local', actor.member_id,
                 source_event, task, snapshot.plan)
             auth.bind_business_context(task, actor, conversations.get_task_goal(goal_id), memory={})
+            assert service.reconcile() == 0
+            reopened = ConversationRepository(repo.database_path, task_goal_input_authorized=auth.adopted_goal_input_valid)
+            waiting = reopened.get_task_goal(goal_id)
+            assert waiting['status'] == 'waiting_result'
+            assert waiting['waiting_reason'] == 'await_render_device_preparation'
+            assert waiting['handled_event_ids'] == [] and waiting['round_count'] == 0
+            assert execution.latest('local', task_id) is None
+            # A new worker consumes the original event only once after device setup.
+            service = GoalContinuationService(reopened, verify_current_goal=readiness.verify,
+                run_goal_turn=main._task_turn_http_adapter().run_goal)
+            assert service.reconcile() == 0
+            readiness.render_preparation_required = lambda: False
             assert service.reconcile() == 1
             assert service.reconcile() == 0
             saved_goal = conversations.get_task_goal(goal_id)
             assert saved_goal['status'] == 'waiting_result'
             pending_turn = conversations.get_turn(saved_goal['current_turn_id'])
             assert '成片已生成' not in pending_turn['assistant_text']
-            job = execution.latest('local', task_id)
+            job, = execution.jobs('local', task_id)
             assert pending_turn['result']['response']['execution_status']['job']['id'] == job.id
             assert not pending_turn['result']['response']['execution_status']['video_ready']
             request, = repo.job_records.active_creation_request_ids('local', job.id)

@@ -447,8 +447,12 @@ class GoalContinuationService:
                 self.repo.record_goal_output_checkpoint(root["id"], fresh.get("completed_output_checkpoint"),
                     production_result=fresh.get("production_result"), expected_goal=goal)
             if readiness in {"waiting_identity", "waiting_result", "waiting_unknown"}:
+                reason = fresh.get("reason", readiness)
+                if (readiness == "waiting_result" and reason == "await_render_device_preparation"
+                        and (goal["status"], goal.get("waiting_reason")) == (readiness, reason)):
+                    continue  # Rechecking a missing device profile must not rewrite the turn every second.
                 self.repo.update_goal_checkpoint(root["id"], status=readiness,
-                    waiting_reason=fresh.get("reason", readiness), event_id=event["event_id"] if fresh.get("consume_event") else None, expected_goal=goal,
+                    waiting_reason=reason, event_id=event["event_id"] if fresh.get("consume_event") else None, expected_goal=goal,
                     task_version=fresh.get("task_version"))
                 continue
             if readiness != "ready" or not isinstance(fresh.get("task_version"), dict):
