@@ -7,7 +7,8 @@ from typing import Literal
 TOKEN_FIELDS = ('input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens')
 STATUSES = ('succeeded', 'failed', 'interrupted', 'unknown')
 DiagnosticReason = Literal['tool_rejected', 'tool_failed', 'provider_error', 'timeout',
-                           'production_failed', 'failure_unknown', 'output_not_checked', 'production_interrupted']
+                           'production_failed', 'failure_unknown', 'output_not_checked', 'production_interrupted',
+                           'reply_only']
 
 
 def diagnostic_reasons(turn, attempts):
@@ -34,6 +35,8 @@ def diagnostic_reasons(turn, attempts):
         reasons.append('output_not_checked')
     if turn.get('production_interrupted'):
         reasons.append('production_interrupted')
+    if turn.get('reply_only'):
+        reasons.append('reply_only')
     return reasons
 
 
@@ -100,7 +103,7 @@ def report_usage(turns, scope_visible, group_by, selected, offset, limit, failur
         if not rows and (turn['attempts'] is None or failure_reason):
             historical = measured_tokens(json.loads(turn['provider_usage'] or 'null')) if turn['usage_status'] == 'known' else None
             rows = [{'id': None, 'provider': _model(turn['provider']), 'model': _model(turn['model']),
-                     'provider_usage': historical, 'diagnostic_only': turn.get('usage_status') is None}]
+                     'provider_usage': historical, 'diagnostic_only': historical is None}]
         for row in reversed(rows):
             identity = row['id']
             if identity:

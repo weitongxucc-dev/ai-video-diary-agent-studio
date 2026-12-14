@@ -416,8 +416,18 @@ def test_usage_diagnostics_filters_persisted_reasons_without_counting_them_as_mo
         'production_result': {'job_id': 'job-failed-original', 'status': 'failed'}}})
     save('revoked', 'failed', {}, member='other')
     save('hidden', 'failed', {})
+    text_only = {'kind': 'task_turn', 'reply_only': True, 'model_attempts': [], 'usage_status': 'unknown'}
+    no_measurement = save('reply', 'completed', text_only)
+    save('reply', 'completed', text_only, member='other')
+    save('measured', 'completed', {**text_only, 'usage_status': 'known', 'provider_usage': {'totalTokens': 11}})
     rows = repo.usage_turns('w', 'owner', '2000', '2100', include_without_usage=True)
     visible = lambda _, task: task != 'hidden'  # noqa: E731
+
+    report = report_usage(rows, visible, 'model', None, 0, 25, 'reply_only')
+    assert report['count'] == 2
+    assert [row['turn_id'] for row in report['details'] if row['diagnostic_only']] == [no_measurement]
+    group, = report['groups']
+    assert (group['attempts'], group['historical_turns'], group['historical_tokens']) == (0, 1, {'totalTokens': 11})
 
     report = report_usage(rows, visible, 'model', 'test-model', 0, 25, 'output_not_checked')
     row, = report['details']
