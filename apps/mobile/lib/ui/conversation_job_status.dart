@@ -134,7 +134,7 @@ class _ConversationJobStatusState extends State<ConversationJobStatus>
       return '作品${taskStatusLabel(widget.taskStatus)}，暂无当前作业';
     }
     final kind = switch (job.stage) {
-      'creation_task_media' => '素材处理',
+      'creation_task_media' => '媒体预览与处理',
       'quality_check' => '质检',
       _ => null,
     };
