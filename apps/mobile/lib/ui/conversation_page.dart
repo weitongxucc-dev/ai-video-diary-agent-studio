@@ -294,6 +294,7 @@ class _TurnView extends StatelessWidget {
                     item['workspace_id'] == commands.store.session?.workspaceId,
               )
               .firstOrNull;
+    final playable = commands.store.connected ? playableSequence(task) : null;
     final needsDevice =
         turn.awaitingRenderDevice &&
         turn.status == CommandStatus.completed &&
@@ -348,13 +349,11 @@ class _TurnView extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
-                subtitle:
-                    commands.store.connected && task['output_ready'] == true
-                    ? Text(switch (task['timeline_sequence']) {
-                        final int sequence when sequence > 0 =>
-                          '作品已更新 · 第 $sequence 版可播放',
-                        _ => '作品已有成片 · 查看成片',
-                      }, style: const TextStyle(color: blue))
+                subtitle: playable != null
+                    ? Text(
+                        '作品已更新 · 第 $playable 版可播放',
+                        style: const TextStyle(color: blue),
+                      )
                     : ConversationJobStatus(
                         key: ValueKey(taskId),
                         store: commands.store,

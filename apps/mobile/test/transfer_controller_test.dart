@@ -245,6 +245,30 @@ void main() {
         expect(seenIds.toSet(), {requestId});
         expect(await file.exists(), true);
         reopened.dispose();
+        final cold = TransferController(nextStore);
+        await Future<void>.delayed(Duration.zero);
+        final calls = seenIds.length;
+        final files = [
+          DraftVideo(name: 'sample.mp4', size: 1024, path: file.path),
+        ];
+        expect(cold.batchFor(files, '真实说明'), isEmpty);
+        await cold.verifyCompletedSelection(files, '真实说明');
+        expect(cold.batchFor(files, '真实说明'), isEmpty, reason: 'offline');
+        nextStore.connected = true;
+        await cold.verifyCompletedSelection(files, '修改说明');
+        expect(cold.batchFor(files, '修改说明'), isEmpty);
+        await cold.verifyCompletedSelection(files, '真实说明');
+        expect(cold.batchFor(files, '真实说明').single.requestId, requestId);
+        await file.writeAsBytes(List.filled(1024, 42));
+        await cold.verifyCompletedSelection(files, '真实说明');
+        expect(
+          cold.batchFor(files, '真实说明'),
+          isEmpty,
+          reason: 'same size but different contents',
+        );
+        expect(cold.drafts.single.receipt!.state, 'completed');
+        expect(seenIds, hasLength(calls));
+        cold.dispose();
         nextStore.dispose();
       },
     );

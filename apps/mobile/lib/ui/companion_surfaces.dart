@@ -141,7 +141,7 @@ class LocalVideoList extends StatelessWidget {
             subtitle: Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Text(
-                '${formatMediaSize(files[index].size)} · 待发送',
+                '${formatMediaSize(files[index].size)} · 已选',
                 style: const TextStyle(fontSize: 12, color: Color(0xff697183)),
               ),
             ),
@@ -163,10 +163,23 @@ class LocalVideoList extends StatelessWidget {
   );
 }
 
+// Use the same three fields as the version-bound output download.
+int? playableSequence(Map<String, dynamic>? task) {
+  final sequence = task?['timeline_sequence'];
+  final version = task?['current_timeline_version_id'];
+  return task?['output_ready'] == true &&
+          sequence is int &&
+          sequence > 0 &&
+          version is String &&
+          version.trim().isNotEmpty
+      ? sequence
+      : null;
+}
+
 String taskStatusLabel(String? status) => switch (status) {
   'created' => '已创建',
   'running' => '制作中',
-  'waiting_for_user' => '待你处理',
+  'waiting_for_user' => '需要在电脑确认',
   'completed' => '已完成',
   'failed' => '制作遇到问题',
   _ => '状态尚未确认',

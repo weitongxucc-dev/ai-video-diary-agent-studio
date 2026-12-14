@@ -422,6 +422,12 @@ void main() {
           await store.refresh();
           await tester.pump();
           expect(store.connected, isFalse);
+          expect(
+            tester.getSize(find.byType(TaskResultSheet)).height,
+            lessThan(300),
+          );
+          expect(find.text('重新连接'), findsOneWidget);
+          expect(find.text('下载并播放'), findsNothing);
           expect(players.single.released, isTrue);
           snapshot = scenario;
           online = true;

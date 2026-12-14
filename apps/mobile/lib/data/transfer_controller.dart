@@ -26,7 +26,9 @@ class TransferController extends ChangeNotifier {
   Set<String> _batch = const {};
 
   List<TransferDraft> batchFor(List<DraftVideo> files, String notes) =>
-      listEquals(files, _selection) && notes.trim() == _description
+      store.accessError == null &&
+          listEquals(files, _selection) &&
+          notes.trim() == _description
       ? drafts.where((item) => _batch.contains(item.requestId)).toList()
       : const [];
 
@@ -53,6 +55,7 @@ class TransferController extends ChangeNotifier {
     _cancelAfterStop = null;
     _stopRequested = false;
     drafts = [];
+    restoring = false;
     _selection = const [];
     _batch = const {};
     busy = false;
@@ -88,6 +91,77 @@ class TransferController extends ChangeNotifier {
         'webm' => 'video/webm',
         _ => 'application/octet-stream',
       };
+  // Verify historical declarations only when the user opens the selection.
+  // No startup hashing, host query, new request or implicit upload.
+  Future<void> verifyCompletedSelection(
+    List<DraftVideo> files,
+    String notes,
+  ) async {
+    if (busy || restoring || files.isEmpty) return;
+    final session = store.session;
+    if (session == null || !store.connected || store.accessError != null) {
+      return;
+    }
+    final current = batchFor(files, notes);
+    if (current.any((draft) => draft.receipt?.state != 'completed')) return;
+    final generation = _generation;
+    final description = notes.trim();
+    final binding = session.samplingBinding;
+    _batch = const {};
+    _selection = const [];
+    restoring = true;
+    notifyListeners();
+    try {
+      final batch = <String>{};
+      for (final video in files) {
+        final path = video.path;
+        if (path == null) return;
+        final candidates = drafts.where(
+          (draft) =>
+              draft.belongsTo(binding) &&
+              draft.path == path &&
+              draft.filename == video.name &&
+              draft.description == description &&
+              draft.receipt?.state == 'completed',
+        );
+        if (candidates.isEmpty) return;
+        final file = File(path);
+        final length = await file.length();
+        final digest = (await sha256.bind(file.openRead()).first).toString();
+        if (!_current(generation) ||
+            !store.connected ||
+            store.accessError != null) {
+          return;
+        }
+        final matches = candidates.where(
+          (item) => item.byteLength == length && item.sha256 == digest,
+        );
+        if (matches.length != 1) return;
+        final draft = matches.single;
+        final receipt = draft.receipt!;
+        draft.verify(receipt);
+        if (receipt.receivedBytes != length ||
+            receipt.assetId!.isEmpty ||
+            !batch.add(draft.requestId)) {
+          return;
+        }
+      }
+      _batch = Set.unmodifiable(batch);
+      _selection = List.unmodifiable(files);
+      _description = description;
+    } on FileSystemException {
+      // A deleted or inaccessible local copy cannot establish a match.
+      if (_current(generation)) error = '无法读取手机里的视频，请重新选择。';
+    } on FormatException {
+      if (_current(generation)) error = '无法核对上次的发送记录，请在进度页查询。';
+    } finally {
+      if (_current(generation)) {
+        restoring = false;
+        notifyListeners();
+      }
+    }
+  }
+
   Future<void> prepareAndSend(
     List<DraftVideo> files,
     String description,

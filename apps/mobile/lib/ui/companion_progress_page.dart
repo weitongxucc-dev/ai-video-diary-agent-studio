@@ -116,13 +116,14 @@ class _CompanionProgressPageState extends State<CompanionProgressPage> {
                   style: TextStyle(fontSize: 17, fontWeight: FontWeight.w500),
                 ),
               ),
-              IconButton(
-                onPressed: !widget.hasConnection || widget.loading
-                    ? null
-                    : widget.onRefresh,
-                tooltip: '刷新进度',
-                icon: const Icon(Icons.refresh, size: 21),
-              ),
+              if (widget.connected)
+                IconButton(
+                  onPressed: !widget.hasConnection || widget.loading
+                      ? null
+                      : widget.onRefresh,
+                  tooltip: '刷新进度',
+                  icon: const Icon(Icons.refresh, size: 21),
+                ),
             ],
           ),
           const SizedBox(height: 12),
@@ -148,14 +149,16 @@ class _CompanionProgressPageState extends State<CompanionProgressPage> {
             ])
           else ...[
             if (widget.loading) const LinearProgressIndicator(),
-            if (widget.error != null)
+            if (!widget.connected || widget.error != null)
               Padding(
                 padding: const EdgeInsets.only(bottom: 16),
                 child: companionPanel([
                   Text(
                     widget.store?.accessError != null
                         ? '当前连接无法查看作品，请重新连接电脑并核对账号。'
-                        : '同步失败，请检查电脑是否在线。',
+                        : widget.loading
+                        ? '正在连接电脑…'
+                        : '电脑已离线，重新连接后可查看最新作品。',
                     style: const TextStyle(
                       fontSize: 13,
                       color: Color(0xffa33a3a),
@@ -164,7 +167,7 @@ class _CompanionProgressPageState extends State<CompanionProgressPage> {
                   ),
                   TextButton(
                     onPressed: widget.loading ? null : widget.onRefresh,
-                    child: const Text('重新读取'),
+                    child: const Text('重新连接'),
                   ),
                 ]),
               ),
@@ -195,80 +198,106 @@ class _CompanionProgressPageState extends State<CompanionProgressPage> {
                   ),
                 ),
               ]),
-            ...widget.tasks.map(
-              (task) => Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: Material(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(24),
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    onTap: () => _taskDetails(task),
-                    child: Padding(
-                      padding: const EdgeInsets.all(20),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              const Icon(
-                                Icons.movie_outlined,
-                                size: 22,
-                                color: blue,
-                              ),
-                              const Spacer(),
-                              Text(
-                                taskStatusLabel(task['status'] as String?),
-                                style: const TextStyle(
-                                  fontSize: 12,
+            if (widget.store?.accessError == null)
+              ...widget.tasks.map((task) {
+                if (!widget.connected) {
+                  return ListTile(
+                    leading: const Icon(Icons.movie_outlined),
+                    title: Text(
+                      task['name'] as String,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: const Text('上次同步的作品'),
+                  );
+                }
+                final sequence = playableSequence(task);
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Material(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(24),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: () => _taskDetails(task),
+                      child: Padding(
+                        padding: const EdgeInsets.all(20),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                const Icon(
+                                  Icons.movie_outlined,
+                                  size: 22,
                                   color: blue,
                                 ),
+                                const Spacer(),
+                                Flexible(
+                                  child: Text(
+                                    sequence != null
+                                        ? '第 $sequence 版可播放'
+                                        : task['output_ready'] == true ||
+                                              task['status'] == 'completed'
+                                        ? '需核对版本'
+                                        : taskStatusLabel(
+                                            task['status'] as String?,
+                                          ),
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: blue,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 20),
+                            Text(
+                              task['name'] as String,
+                              style: const TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w500,
                               ),
-                            ],
-                          ),
-                          const SizedBox(height: 20),
-                          Text(
-                            task['name'] as String,
-                            style: const TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w500,
                             ),
-                          ),
-                          const SizedBox(height: 10),
-                          Text(
-                            _stage(task['stage'] as String?),
-                            style: const TextStyle(
-                              fontSize: 13,
-                              color: Color(0xff697183),
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.end,
-                            children: [
+                            const SizedBox(height: 10),
+                            if (sequence == null)
                               Text(
-                                widget.connected && task['output_ready'] == true
-                                    ? '查看成片'
-                                    : '查看进度',
+                                task['output_ready'] == true ||
+                                        task['status'] == 'completed'
+                                    ? '打开作品，刷新查看当前版本。'
+                                    : task['status'] == 'waiting_for_user'
+                                    ? '请在电脑打开作品，查看下一步。'
+                                    : _stage(task['stage'] as String?),
                                 style: const TextStyle(
-                                  fontSize: 12,
-                                  color: blue,
+                                  fontSize: 13,
+                                  color: Color(0xff697183),
                                 ),
                               ),
-                              const Icon(
-                                Icons.chevron_right,
-                                size: 17,
-                                color: blue,
-                              ),
-                            ],
-                          ),
-                        ],
+                            const SizedBox(height: 16),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.end,
+                              children: [
+                                Text(
+                                  sequence != null ? '查看成片' : '查看进度',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: blue,
+                                  ),
+                                ),
+                                const Icon(
+                                  Icons.chevron_right,
+                                  size: 17,
+                                  color: blue,
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ),
-            ),
+                );
+              }),
           ],
         ],
       ],
@@ -344,7 +373,7 @@ class _CompanionProgressPageState extends State<CompanionProgressPage> {
     'person' => '人物口型',
     'montage' => '剪辑',
     'subtitle' => '字幕与封面',
-    'review' => '输出',
+    'review' => '成片检查',
     'publish' => '发布',
     _ => '阶段尚未确认',
   };

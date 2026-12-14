@@ -141,6 +141,7 @@ class _CompanionHomeState extends State<CompanionHome>
   }
 
   Future<void> _review() async {
+    unawaited(transfers.verifyCompletedSelection(files, notes.text));
     final openChat = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
@@ -149,12 +150,12 @@ class _CompanionHomeState extends State<CompanionHome>
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
       builder: (context) => ListenableBuilder(
-        listenable: transfers,
+        listenable: Listenable.merge([store, transfers]),
         builder: (context, _) => MaterialReviewSheet(
           transfers: transfers,
           files: files,
           notes: notes,
-          hasConnection: store.session != null,
+          hasConnection: store.connected && store.accessError == null,
           onNotesChanged: draft.updateNotes,
           onCommand: () => Navigator.pop(context, true),
         ),

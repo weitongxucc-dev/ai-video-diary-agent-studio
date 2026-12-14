@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'companion_surfaces.dart';
 
 class CompanionNavigationBar extends StatelessWidget {
   const CompanionNavigationBar({
@@ -16,9 +17,6 @@ class CompanionNavigationBar extends StatelessWidget {
   ];
   @override
   Widget build(BuildContext context) {
-    final reduced =
-        MediaQuery.disableAnimationsOf(context) ||
-        MediaQuery.accessibleNavigationOf(context);
     return SafeArea(
       top: false,
       child: Padding(
@@ -42,93 +40,60 @@ class CompanionNavigationBar extends StatelessWidget {
                   ),
                 ],
               ),
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final activeWidth = constraints.maxWidth * .43;
-                  final restWidth =
-                      (constraints.maxWidth - activeWidth - 8) / 2;
-                  return Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: List.generate(3, (item) {
-                      final selected = item == index;
-                      return Semantics(
-                        container: true,
-                        button: true,
-                        selected: selected,
-                        label: labels[item],
-                        onTap: () => onSelected(item),
-                        child: Tooltip(
-                          message: labels[item],
-                          excludeFromSemantics: true,
-                          child: AnimatedContainer(
-                            duration: reduced
-                                ? Duration.zero
-                                : const Duration(milliseconds: 260),
-                            curve: Curves.easeOutCubic,
-                            width: selected ? activeWidth : restWidth,
-                            height: constraints.maxHeight,
-
-                            child: Material(
-                              color: selected
-                                  ? const Color(0xff3864f6)
-                                  : Colors.transparent,
-                              animationDuration: Duration.zero,
-                              shape: const StadiumBorder(),
-                              clipBehavior: Clip.antiAlias,
-                              child: InkWell(
-                                onTap: () => onSelected(item),
-                                customBorder: const StadiumBorder(),
-                                excludeFromSemantics: true,
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                  ),
-                                  child: Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      ExcludeSemantics(
-                                        child: Icon(
-                                          selected && item == 0
-                                              ? Icons.home_rounded
-                                              : icons[item],
-                                          size: 24,
-                                          color: selected
-                                              ? Colors.white
-                                              : const Color(0xff5c616c),
-                                        ),
+              child: Row(
+                children: List.generate(labels.length, (item) {
+                  final selected = item == index;
+                  final foreground = selected
+                      ? Colors.white
+                      : const Color(0xff5c616c);
+                  return Expanded(
+                    child: Semantics(
+                      container: true,
+                      button: true,
+                      selected: selected,
+                      label: labels[item],
+                      onTap: () => onSelected(item),
+                      child: ExcludeSemantics(
+                        child: Material(
+                          color: selected ? blue : Colors.transparent,
+                          animationDuration: Duration.zero,
+                          shape: const StadiumBorder(),
+                          clipBehavior: Clip.antiAlias,
+                          child: InkWell(
+                            onTap: () => onSelected(item),
+                            customBorder: const StadiumBorder(),
+                            child: Center(
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      selected && item == 0
+                                          ? Icons.home_rounded
+                                          : icons[item],
+                                      size: 20,
+                                      color: foreground,
+                                    ),
+                                    const SizedBox(width: 5),
+                                    Text(
+                                      labels[item],
+                                      maxLines: 1,
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        color: foreground,
                                       ),
-                                      if (selected)
-                                        Flexible(
-                                          child: Padding(
-                                            padding: const EdgeInsets.only(
-                                              left: 8,
-                                            ),
-                                            child: ExcludeSemantics(
-                                              child: Text(
-                                                labels[item],
-                                                maxLines: 1,
-                                                softWrap: false,
-                                                overflow: TextOverflow.clip,
-                                                style: const TextStyle(
-                                                  fontSize: 16,
-                                                  color: Colors.white,
-                                                  fontWeight: FontWeight.w400,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                    ],
-                                  ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      );
-                    }),
+                      ),
+                    ),
                   );
-                },
+                }),
               ),
             ),
           ),

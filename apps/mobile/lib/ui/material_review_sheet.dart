@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../data/local_media_draft.dart';
+import '../data/mobile_transfer.dart';
 import '../data/transfer_controller.dart';
 import 'transfer_status_list.dart';
 import 'companion_surfaces.dart';
@@ -22,7 +23,9 @@ class MaterialReviewSheet extends StatelessWidget {
   final ValueChanged<String> onNotesChanged;
   @override
   Widget build(BuildContext context) {
-    final batch = transfers?.batchFor(files, notes.text) ?? const [];
+    final List<TransferDraft> batch = hasConnection
+        ? transfers?.batchFor(files, notes.text) ?? const []
+        : const [];
     final sent = batch
         .where((draft) => draft.receipt?.state == 'completed')
         .length;
@@ -138,7 +141,9 @@ class MaterialReviewSheet extends StatelessWidget {
               const SizedBox(height: 10),
               TextField(
                 controller: notes,
-                enabled: !(transfers?.busy ?? false),
+                enabled:
+                    !(transfers?.busy ?? false) &&
+                    !(transfers?.restoring ?? false),
                 onChanged: onNotesChanged,
                 maxLines: 3,
                 decoration: const InputDecoration(hintText: '选填，仅随素材保存，不会开始剪辑'),

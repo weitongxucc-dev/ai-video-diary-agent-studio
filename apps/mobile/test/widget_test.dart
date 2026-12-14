@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:yaohe_mobile/ui/companion_navigation_bar.dart';
+import 'package:yaohe_mobile/ui/companion_surfaces.dart';
+import 'package:yaohe_mobile/data/local_media_draft.dart';
 import 'package:yaohe_mobile/ui/companion_progress_page.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -7,24 +10,63 @@ import 'package:yaohe_mobile/ui/companion_app.dart';
 
 void main() {
   testWidgets(
+    'small screen labels stay visible and selected files make no transfer claim',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 568);
+      tester.view.devicePixelRatio = 1;
+      tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      var selected = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: LocalVideoList(
+              files: const [DraftVideo(name: 'sample.mp4', size: 1024)],
+              onReview: () {},
+            ),
+            bottomNavigationBar: CompanionNavigationBar(
+              index: 0,
+              onSelected: (value) => selected = value,
+            ),
+          ),
+        ),
+      );
+      expect(find.textContaining('待发送'), findsNothing);
+      expect(find.textContaining('已选'), findsOneWidget);
+      for (final label in ['首页', '进度', '我的']) {
+        expect(find.text(label).hitTestable(), findsOneWidget);
+      }
+      await tester.tap(find.text('进度'));
+      expect(selected, 1);
+    },
+  );
+  testWidgets(
     'connected progress opens on works and respects a manual transfer tab',
     (tester) async {
-      Future<void> build(bool ready) => tester.pumpWidget(
+      Future<void> build(
+        bool ready, {
+        bool connected = true,
+        bool versioned = true,
+      }) => tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
             body: CompanionProgressPage(
               files: const [],
               hasConnection: true,
-              connected: true,
+              connected: connected,
               loading: false,
               error: null,
               lastUpdated: null,
               tasks: [
                 {
                   'name': '河畔日记',
-                  'status': 'created',
+                  'status': 'waiting_for_user',
                   'stage': 'review',
                   'output_ready': ready,
+                  'timeline_sequence': 2,
+                  if (versioned) 'current_timeline_version_id': 'v2',
                 },
               ],
               onRefresh: () async {},
@@ -38,6 +80,15 @@ void main() {
       await build(false);
       expect(find.text('河畔日记'), findsOneWidget);
       expect(find.text('查看成片'), findsNothing);
+      await build(true, versioned: false);
+      expect(find.text('需核对版本'), findsOneWidget);
+      expect(find.text('查看成片'), findsNothing);
+      await build(true, connected: false);
+      expect(find.text('上次同步的作品'), findsOneWidget);
+      expect(find.text('重新连接'), findsOneWidget);
+      expect(find.text('查看成片'), findsNothing);
+      expect(find.text('查看进度'), findsNothing);
+      expect(find.text('需要在电脑确认'), findsNothing);
       await build(true);
       expect(find.text('查看成片'), findsOneWidget);
       await tester.tap(find.text('素材传输'));

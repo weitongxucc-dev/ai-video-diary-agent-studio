@@ -8,6 +8,7 @@ import '../data/command_draft.dart';
 import '../data/host_api.dart';
 import '../data/mobile_store.dart';
 import '../data/request_id.dart';
+import 'companion_surfaces.dart';
 
 class TaskResultSheet extends StatefulWidget {
   const TaskResultSheet({
@@ -83,7 +84,7 @@ class _TaskResultSheetState extends State<TaskResultSheet>
   Future<void> _replaceTask(Map<String, dynamic>? next) async {
     final keep =
         next != null &&
-        next['output_ready'] == true &&
+        playableSequence(next) != null &&
         next['current_timeline_version_id'] ==
             task?['current_timeline_version_id'] &&
         next['timeline_sequence'] == task?['timeline_sequence'];
@@ -339,7 +340,7 @@ class _TaskResultSheetState extends State<TaskResultSheet>
     final version = sequence is int && sequence > 0
         ? '作品当前第 $sequence 版'
         : '作品当前版本';
-    if (widget.origin == null || task?['output_ready'] != true) return version;
+    if (widget.origin == null || playableSequence(task) == null) return version;
     // A later desktop edit can render a new version under the same job.
     return '$version · 无法确认这版成片是否来自本轮对话';
   }
@@ -385,8 +386,10 @@ class _TaskResultSheetState extends State<TaskResultSheet>
                   : '已离线，重新连接后将读取当前版本。'
             : task == null
             ? (loading ? '正在读取作品' : '请刷新作品状态')
-            : task?['output_ready'] == true
+            : playableSequence(task) != null
             ? '当前作品有可播放成片'
+            : task?['output_ready'] == true
+            ? '还不能确认成片版本，请刷新作品状态。'
             : '当前版本尚无可播放成片',
         textAlign: TextAlign.center,
       ),
@@ -396,13 +399,57 @@ class _TaskResultSheetState extends State<TaskResultSheet>
   @override
   Widget build(BuildContext context) {
     final video = player;
-    final ready = task?['output_ready'] == true;
+    final ready = _connected && playableSequence(task) != null;
     final refresh =
         loading || binding != _binding || (!_connected && widget.store.loading)
         ? null
         : _connected
         ? _load
         : widget.store.refresh;
+    if (!_connected) {
+      final cachedName = binding != _binding || widget.store.accessError != null
+          ? null
+          : widget.store.tasks
+                    .where(
+                      (item) =>
+                          item['id'] == widget.taskId &&
+                          item['workspace_id'] ==
+                              widget.store.session?.workspaceId,
+                    )
+                    .firstOrNull?['name']
+                as String?;
+      return SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      cachedName ?? '作品进度与成片',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '关闭作品',
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+              _preview(),
+              if (binding == _binding)
+                FilledButton(onPressed: refresh, child: const Text('重新连接')),
+            ],
+          ),
+        ),
+      );
+    }
     return SizedBox(
       height: MediaQuery.sizeOf(context).height * .84,
       child: Padding(

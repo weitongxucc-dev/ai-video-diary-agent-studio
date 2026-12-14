@@ -150,6 +150,10 @@ void main() {
       ];
       await tester.pump(const Duration(seconds: 4));
       await tester.pumpAndSettle();
+      expect(find.text('作品已更新 · 第 2 版可播放'), findsNothing);
+      store.tasks.single['current_timeline_version_id'] = 'v2';
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
       expect(find.text('作品已更新 · 第 2 版可播放'), findsOneWidget);
       expect(find.textContaining('本轮已完成'), findsNothing);
       await tester.pumpWidget(const SizedBox());

@@ -8,6 +8,9 @@ class TransferStatusList extends StatelessWidget {
   final TransferController controller;
   @override
   Widget build(BuildContext context) {
+    if (controller.store.accessError != null) {
+      return const Text('请重新连接电脑并核对账号，再查看传输记录。');
+    }
     final entries = batch ?? controller.drafts;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -112,6 +115,8 @@ class TransferStatusList extends StatelessWidget {
     '素材没有可读取的本地文件，请重新选择。' ||
     '无法读取发送记录，原素材仍保留在手机。' ||
     '素材读取或发送记录保存失败，尚未开始发送。' ||
+    '无法读取手机里的视频，请重新选择。' ||
+    '无法核对上次的发送记录，请在进度页查询。' ||
     '请先连接自己的电脑。' => message,
     _ => '请检查电脑连接和接收设置，再查询传输结果。',
   };
