@@ -559,11 +559,12 @@ class PictureFragmentAssembly:
                 if (manual := unit['source'].get('manual_window')) is not None and digest.hexdigest() != manual['sha256']:
                     raise ValueError('原画面来源内容与用户采用摘要不一致')
                 source_sha256 = digest.hexdigest()
-            context.check()
             if manifest['images']:
+                context.check()
                 montage = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(job.workspace_id, job.task_id))
                 self.renderer.graphic_source_paths(job.workspace_id, job.task_id, montage.graphic_overlays, context)
             video_context = replace(context, max_output_bytes=request.resources.get('picture_video_output_bytes', context.max_output_bytes))
+            # The renderer checks the grant before preparing input and after probing the output.
             probed, stream = render_granted_picture_fragment(window, source, output, video_context, frame_layers=layers)
             if unit.get('subtitle_bytes', 0) > 0:
                 subtitle_path = directory/'subtitles.srt'
@@ -578,7 +579,7 @@ class PictureFragmentAssembly:
                 subtitle_publication_started = True
                 published_subtitles = self.store.publish_file(subtitle_logical, subtitle_path,
                     temporary_path=subtitle_temporary, check=context.check, retain_failed_temporary=True)
-            context.check()
+                context.check()
             if source is not None and _identity(source) != unit['source']['file_identity']:
                 raise ValueError('画面来源在编码期间已变化')
             # The grant still covers both copies. Only the video is consumed here.
