@@ -4177,7 +4177,9 @@ describe("CreationTaskWorkspace", () => {
         { id: "clip-1", fit_mode: "fill", crop_x: index ? .8 : .35, crop_y: .5 },
       ] },
     }));
-    const list = vi.spyOn(candidateApi, "listTimelineCandidates").mockResolvedValue(details);
+    let finishList!: (value: typeof details) => void;
+    const pendingList = new Promise<typeof details>(resolve => { finishList = resolve; });
+    const list = vi.spyOn(candidateApi, "listTimelineCandidates").mockReturnValue(pendingList);
     const read = vi.spyOn(candidateApi, "readTimelineCandidate").mockImplementation(async ({ candidateId }) =>
       details.find((item) => item.id === candidateId)!);
     const latest = vi.spyOn(candidateApi, "readLatestTimelineCandidatePreview").mockImplementation(async (target, version, clipId) => {
@@ -4201,8 +4203,10 @@ describe("CreationTaskWorkspace", () => {
       fireEvent.click(screen.getByRole("button", { name: "比较候选" }));
       const dialog = await screen.findByRole("dialog", { name: "比较候选" });
       expect(within(dialog).getByText(/镜头 1 · 最多预览 5 秒/)).toBeInTheDocument();
-      const sideA = within(dialog).getByRole("region", { name: "候选 A" });
-      const sideB = within(dialog).getByRole("region", { name: "候选 B" });
+      expect(within(dialog).getByText("正在读取作品候选…")).toBeVisible();
+      finishList(details);
+      const sideA = await within(dialog).findByRole("region", { name: "候选 A" });
+      const sideB = await within(dialog).findByRole("region", { name: "候选 B" });
       expect(await within(sideA).findByLabelText("水平位置（%）")).toHaveValue(35);
       expect(await within(sideB).findByLabelText("水平位置（%）")).toHaveValue(80);
       expect(video).not.toHaveBeenCalled();
