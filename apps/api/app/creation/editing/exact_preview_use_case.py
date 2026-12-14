@@ -17,7 +17,7 @@ from app.creation.editing.clips import CLIP_METADATA_OPERATIONS, CLIP_SETTING_OP
 from app.creation.editing.edit_scope import MANUAL_TIMELINE_DRAFT_PENDING_REASON, edit_scope_blocker
 from app.creation.editing.metadata_use_case import (
     EditPreviewRejected, MetadataEditReplay, PICTURE_METADATA_OPERATIONS,
-    effective_audio_timeline, logical_montage_output_refs, metadata_edit_command,
+    canvas_version_changed, effective_audio_timeline, logical_montage_output_refs, metadata_edit_command,
 )
 from app.creation.editing.sources import SourceRevisionRecoveryRequired
 from app.creation.editing.subtitle_use_case import first_subtitle_rejected, subtitle_translation_rejected, subtitle_values
@@ -293,12 +293,7 @@ class ExactPreviewUseCase:
                     reason='字幕版本已变化。', impact='本次没有开始翻译。',
                     repair_action='查看当前字幕后重新生成。', retryable=True)
             if payload.operation_type == 'ChangeCanvas':
-                raise EditPreviewRejected(409, {
-                    'error': 'canvas_version_changed',
-                    'reason': '时间线已变化，画幅修改未应用。',
-                    'repair_action': '取消原试调，再按当前版本调整画幅。',
-                    'submission_effect': 'not_submitted',
-                })
+                raise canvas_version_changed()
             if payload.operation_type == 'EditVideoTrack':
                 raise EditPreviewRejected(409, {'error': 'video_track_edit_rejected', 'reason': '时间线版本已变化，请重新读取轨道。', 'submission_effect': 'not_applied'})
             if payload.operation_type in PLAYHEAD_OPERATIONS:
