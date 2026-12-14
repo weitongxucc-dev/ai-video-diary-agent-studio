@@ -103,7 +103,7 @@ def report_usage(turns, scope_visible, group_by, selected, offset, limit, failur
         if not rows and (turn['attempts'] is None or failure_reason):
             historical = measured_tokens(json.loads(turn['provider_usage'] or 'null')) if turn['usage_status'] == 'known' else None
             rows = [{'id': None, 'provider': _model(turn['provider']), 'model': _model(turn['model']),
-                     'provider_usage': historical, 'diagnostic_only': turn.get('usage_status') is None}]
+                     'provider_usage': historical, 'diagnostic_only': historical is None}]
         for row in reversed(rows):
             identity = row['id']
             if identity:
