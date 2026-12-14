@@ -25,7 +25,7 @@ async function runHost({message, initialCreate = false, referenceIntent = null, 
   const sdkRoot = join(root, "sdk");
   const dist = join(sdkRoot, "dist");
   await mkdir(dist, {recursive: true});
-  await writeFile(join(sdkRoot, "package.json"), JSON.stringify({type: "module", version: "1.9.1"}));
+  await writeFile(join(sdkRoot, "package.json"), JSON.stringify({type: "module", version: "1.10.0"}));
   await writeFile(join(root, "models.json"), JSON.stringify({
     providers: {"ai-video-diary": {
       baseUrl: "http://127.0.0.1:9", api: "openai-completions", apiKey: "synthetic",
