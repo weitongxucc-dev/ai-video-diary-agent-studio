@@ -201,4 +201,4 @@ def test_old_path_based_raster_does_not_authorize_leaf_reuse(raster_case, monkey
     job = SimpleNamespace()
     reference = {'origin_version_id': 'old-version', 'unit_id': 'unit', 'artifact_id': 'artifact'}
     with pytest.raises(ValueError, match='历史叶片没有相同配方'):
-        reuse.read_leaf(None, None, job, reference, current, source, connection=None)
+        reuse.picture_leaf_reader(None, None, job, connection=None)(reference, current, source)
