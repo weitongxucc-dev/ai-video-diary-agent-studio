@@ -1832,9 +1832,10 @@ class DeviceScheduler(DeviceRequestReadAccess):
     def defer_unit(self, grant: Grant, *, reason: DeferReason,
                    retry_not_before_utc: datetime | None = None,
                    owner_write: FailureWrite | None = None,
+                   cancel_checkpoint: Callable[[sqlite3.Connection, Grant, WorkRequest], str | None] | None = None,
                    owner_database_path: str | Path | None = None) -> None:
         """Return a released unit to the queue without claiming work completed."""
-        if owner_write is not None:
+        if owner_write is not None or cancel_checkpoint is not None:
             if owner_database_path is None or Path(owner_database_path).expanduser().resolve() != self.database_path:
                 raise ValueError("业务等待回写与设备许可必须在同一 Production SQLite 库")
         elif owner_database_path is not None:
@@ -1854,6 +1855,14 @@ class DeviceScheduler(DeviceRequestReadAccess):
             if row is None:
                 return
             request = self._request(row)
+            # A cancellation committed while the worker stopped supersedes its pause.
+            if cancel_checkpoint is not None:
+                checkpoint = cancel_checkpoint(conn, grant, request)
+                if checkpoint is not None:
+                    conn.execute("""UPDATE device_work_requests SET state='cancelled', checkpoint_ref=?,
+                                    wait_reason=NULL, updated_at=? WHERE id=?""",
+                                 (checkpoint, _stamp(now), grant.request_id))
+                    return
             verdict = self._observed_current(conn, observation)
             if ((reason == "authorization_lost" and verdict != "unauthorized")
                     or (reason == "input_stale" and verdict != "stale")
