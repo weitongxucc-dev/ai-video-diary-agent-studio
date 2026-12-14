@@ -5010,13 +5010,9 @@ def test_task_record_stage_writes_keep_caller_clock_payload_and_transaction_boun
                 return super().__exit__(*args)
             finally:
                 active.remove(self)
-        def execute(self, sql, parameters=()):
-            self.statements.append(sql)
-            return super().execute(sql, parameters)
     def connect():
         conn = sqlite3.connect(repo.database_path, factory=ObservedConnection)
         conn.row_factory = sqlite3.Row
-        conn.statements = []
         connections.append(conn)
         return conn
     monkeypatch.setattr(repo, '_connect', connect)
@@ -5041,19 +5037,30 @@ def test_task_record_stage_writes_keep_caller_clock_payload_and_transaction_boun
         assert original_get(task.workspace_id, task.id).confirmed_script_id is None
         conn.rollback()
     assert original_get(task.workspace_id, task.id).progress == 8
+    # Another editor must not be able to publish a new timeline between
+    # the stage snapshot read and the write of that task payload.
+    protected_writes = []
+    def stage_time():
+        editor = sqlite3.connect(repo.database_path, timeout=0)
+        try:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                editor.execute("BEGIN IMMEDIATE")
+            protected_writes.append(True)
+        finally:
+            editor.close()
+        return stamp
     rereads = []
     def get_after_writer(*args, **kwargs):
         if kwargs.get('connection') is None:
             assert active == []
             rereads.append(args)
         return original_get(*args, **kwargs)
-    before = len(connections)
     with monkeypatch.context() as patch:
         patch.setattr(records, 'get_creation_task', get_after_writer)
+        patch.setattr('app.creation.task_records.utc_now', stage_time)
         started = repo.start_creation_task_narration(task.workspace_id, task.id)
-    owned = connections[before:]
     assert len(rereads) == 1 and started.stage_status == 'running' and started.visibility == 'shared'
-    assert not any(sql.strip().upper().startswith('BEGIN') for conn in owned for sql in conn.statements)
+    assert len(protected_writes) == 1
     with repo._connect() as conn:
         stored = json.loads(conn.execute('SELECT payload FROM creation_tasks WHERE id=?', (task.id,)).fetchone()[0])
         assert stored['visibility'] == 'private' and stored['stage_status'] == 'running'
@@ -5076,14 +5083,14 @@ def test_task_record_stage_writes_keep_caller_clock_payload_and_transaction_boun
         assert original_get(task.workspace_id, task.id).stage_status == 'running'
         conn.rollback()
     assert original_get(task.workspace_id, task.id).stage_status == 'running'
-    before = len(connections)
     with monkeypatch.context() as patch:
         patch.setattr(records, 'get_creation_task', get_after_writer)
+        patch.setattr('app.creation.task_records.utc_now', stage_time)
         persisted = records.fail_creation_task_stage(task.workspace_id, task.id, stage='narration',
             reason='final reason', impact='retained', repair_action='review', retryable=True)
     assert persisted.stage_status == 'failed' and persisted.stage_retryable and persisted.visibility == 'shared'
     assert len(rereads) == 2
-    assert not any(sql.strip().upper().startswith('BEGIN') for conn in connections[before:] for sql in conn.statements)
+    assert len(protected_writes) == 2
 
 
 def test_task_media_transactions_keep_proposal_and_submission_atomicity(tmp_path, monkeypatch, lineage_no_execution):

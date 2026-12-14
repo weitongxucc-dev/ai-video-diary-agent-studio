@@ -173,6 +173,7 @@ class TaskRecordStore:
             raise ValueError("阶段失败必须包含原因、影响和修复动作")
         if connection is None:
             with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
                 self.fail_creation_task_stage(
                     workspace_id, task_id, stage=stage, reason=reason, impact=impact,
                     repair_action=repair_action, retryable=retryable, connection=conn,
@@ -208,6 +209,7 @@ class TaskRecordStore:
         stage: Literal["narration", "montage"],
     ) -> CreationTask:
         with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT payload FROM creation_tasks WHERE workspace_id = ? AND id = ?",
                 (workspace_id, task_id),
