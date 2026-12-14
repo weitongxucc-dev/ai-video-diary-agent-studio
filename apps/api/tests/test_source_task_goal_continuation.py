@@ -664,7 +664,10 @@ def test_device_preparation_does_not_revive_superseded_source_goals(goal_case, c
 
 
 @pytest.mark.parametrize('goal_case', [('先用原声，再直接制作成片。', 'render_adopted')], indirect=True)
-def test_wait_for_preparation_does_not_claim_a_job_from_another_entry(goal_case, monkeypatch):
+def test_wait_for_preparation_does_not_claim_a_job_from_another_entry(goal_case, monkeypatch, request):
+    from assistant_turn_control_fixtures import isolate_assistant_turn_control
+
+    isolate_assistant_turn_control(monkeypatch, request)
     case = goal_case
     complete(case)
     root, = register(case)
