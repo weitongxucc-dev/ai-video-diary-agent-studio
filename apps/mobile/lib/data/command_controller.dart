@@ -74,6 +74,7 @@ class CommandController extends ChangeNotifier {
         taskId: row.taskId,
         status: receipt.status,
         reply: receipt.reply,
+        replyOnly: receipt.replyOnly,
       );
     }
     if (local != null && !merged.any(local.matches)) merged.add(local);
@@ -263,6 +264,7 @@ class CommandController extends ChangeNotifier {
   ]) => ConversationTurn(
     message: original.message.trim(),
     reply: receipt?.reply,
+    replyOnly: receipt?.replyOnly ?? false,
     requestId: original.requestId,
     status: receipt?.status,
     taskId: receipt?.taskId,

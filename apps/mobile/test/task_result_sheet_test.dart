@@ -100,6 +100,121 @@ void main() {
     expect(find.text('执行状态未知'), findsOneWidget);
   });
 
+  testWidgets(
+    'fallback preview and quality progress stay separate from production and output',
+    (tester) async {
+      var kind = 'creation_task_media';
+      var recovered = false;
+      var ready = false;
+      Future<void> refresh() async {
+        await tester.tap(find.text('刷新作品状态'));
+        await tester.pumpAndSettle();
+      }
+
+      http.Response json(Object value) =>
+          http.Response.bytes(utf8.encode(jsonEncode(value)), 200);
+      final api = HostApi(
+        client: MockClient((request) async {
+          expectSync(request.method, 'GET');
+          switch (request.url.path) {
+            case '/api/companion/session':
+              return json(identityFixture());
+            case '/api/creation-tasks/task-a':
+              return json({
+                'task': {
+                  'id': 'task-a',
+                  'name': '河畔日记',
+                  'workspace_id': 'workspace-a',
+                  'status': ready ? 'completed' : 'created',
+                  'stage': 'review',
+                  'current_timeline_version_id': ready ? 'v2' : 'v1',
+                  'timeline_sequence': ready ? 2 : 1,
+                  'output_ready': ready,
+                },
+              });
+            case '/api/creation-tasks/task-a/execution':
+              if (!recovered) return http.Response('', 503);
+              return json({
+                'task_id': 'task-a',
+                'current_stage': 'render',
+                'job': {
+                  'id': 'delivery',
+                  'status': 'succeeded',
+                  'progress': 100,
+                },
+              });
+            case '/api/creation-tasks/task-a/job-runs':
+              expectSync(recovered, isFalse);
+              return json({
+                'task_id': 'task-a',
+                'current': {
+                  'id': 'work-$kind',
+                  'kind': kind,
+                  'status': 'succeeded',
+                  'progress': 100,
+                  'assistant_turn_id': null,
+                },
+              });
+            default:
+              fail('unexpected route ${request.url.path}');
+          }
+        }),
+      );
+      final store = MobileStore(api: api)
+        ..session = sessionFixture()
+        ..ready = true
+        ..connected = true;
+      addTearDown(store.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: TaskResultSheet(store: store, taskId: 'task-a'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      void checkActivity(String name) {
+        expect(find.text('$name已完成'), findsOneWidget);
+        expect(find.text('进度：100%'), findsOneWidget);
+        expect(find.text('制作状态未确认'), findsOneWidget);
+        expect(find.textContaining('执行已完成'), findsNothing);
+        expect(find.textContaining('阶段：$kind'), findsNothing);
+      }
+
+      checkActivity('媒体预览与处理');
+      expect(find.text('当前版本尚无可播放成片'), findsOneWidget);
+
+      ready = true;
+      kind = 'quality_check';
+      await refresh();
+      checkActivity('质检');
+      expect(find.text('当前作品有可播放成片'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, '下载并查看成片'))
+            .onPressed,
+        isNotNull,
+      );
+
+      kind = 'creation_task_execution';
+      await refresh();
+      expect(find.text('执行已完成'), findsOneWidget);
+      expect(
+        find.textContaining('作业 work-creation_task_execution'),
+        findsOneWidget,
+      );
+      expect(find.text('制作状态未确认'), findsNothing);
+
+      recovered = true;
+      await refresh();
+      expect(find.text('执行已完成'), findsOneWidget);
+      expect(find.text('阶段：render'), findsOneWidget);
+      expect(find.textContaining('作业 delivery'), findsOneWidget);
+      expect(find.text('制作状态未确认'), findsNothing);
+      expect(find.textContaining('质检'), findsNothing);
+    },
+  );
+
   const v1 = (sequence: 1, ready: true, reread: false, reconnect: false);
   const changes = [
     (sequence: 2, ready: false, reread: false, reconnect: false),

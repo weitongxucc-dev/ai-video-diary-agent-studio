@@ -3,7 +3,14 @@ part of 'host_api.dart';
 enum CommandStatus { running, completed, failed, stopped, recovered }
 
 class CommandReceipt {
-  const CommandReceipt(this.status, this.reply, this.taskId, this.turnId);
+  const CommandReceipt(
+    this.status,
+    this.reply,
+    this.taskId,
+    this.turnId, {
+    this.replyOnly = false,
+  });
+  final bool replyOnly;
   final CommandStatus status;
   final String? reply, taskId, turnId;
 
@@ -23,7 +30,15 @@ class CommandReceipt {
             (taskId == null || taskId.isNotEmpty) &&
             (turn == null || isCommandUuid(turn))) {
       final state = CommandStatus.values.asNameMap()[status];
-      if (state != null) return CommandReceipt(state, reply, taskId, turn);
+      if (state != null) {
+        return CommandReceipt(
+          state,
+          reply,
+          taskId,
+          turn,
+          replyOnly: data['reply_only'] == true,
+        );
+      }
     }
     throw const AppFailure('主机回执与原指令不匹配，请查询原请求。');
   }
@@ -140,7 +155,9 @@ class ConversationTurn {
     this.requestId,
     this.createdAt,
     this.turnId,
+    this.replyOnly = false,
   });
+  final bool replyOnly;
   final String? turnId, requestId, message, reply, taskId;
   final CommandStatus? status;
   final DateTime? createdAt;
@@ -174,6 +191,7 @@ class ConversationTurn {
           requestId: request,
           message: message,
           reply: reply,
+          replyOnly: data['reply_only'] == true,
           status: state,
           createdAt: time,
           taskId: taskId,

@@ -123,6 +123,23 @@ function state(overrides: Record<string, unknown> = {}) {
   } as never;
 }
 
+it("distinguishes a settled text reply from production without guessing from old messages", () => {
+  const saved = conversation("task");
+  const answer = "正在为您导出当前时间线成片。";
+  const turn = { ...saved.turns[0], assistant_text: answer, events: [{ type: "text_delta" as const, delta: answer }] };
+  const panel = (marked: boolean) => (
+    <AssistantConversationPanel state={state({ conversation: { ...saved, turns: [{ ...turn,
+      result: { kind: "task_turn", ...(marked ? { reply_only: true } : {}) },
+    }] } })} input="" onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="当前任务" />
+  );
+  const view = render(panel(true));
+  expect(screen.getByText(answer)).toBeVisible();
+  expect(screen.getByText("本轮仅回复文字，未启动制作。")).toBeVisible();
+  view.rerender(panel(false));
+  expect(screen.getByText(answer)).toBeVisible();
+  expect(screen.queryByText("本轮仅回复文字，未启动制作。")).not.toBeInTheDocument();
+});
+
 it("shows a completed referenced turn without claiming the promised candidate exists", () => {
   const saved = conversation("task");
   saved.turns = [{ ...saved.turns[0], assistant_text: "候选已生成。",

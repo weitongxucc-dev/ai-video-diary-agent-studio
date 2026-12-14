@@ -30,7 +30,7 @@ class TaskResultSheet extends StatefulWidget {
 class _TaskResultSheetState extends State<TaskResultSheet>
     with WidgetsBindingObserver {
   Map<String, dynamic>? task;
-  TaskExecutionSnapshot? execution;
+  ({TaskExecutionSnapshot snapshot, String? activity})? execution;
   AgentTraceSnapshot? trace;
   String? verifiedJobTurn;
   VideoPlayerController? player;
@@ -156,7 +156,7 @@ class _TaskResultSheetState extends State<TaskResultSheet>
         await _replaceTask(current);
         if (!isCurrent()) return null;
         TaskExecutionSnapshot runtime;
-        String? jobTurn;
+        String? jobTurn, activity;
         try {
           runtime = await widget.store.api.creationExecution(
             session,
@@ -179,6 +179,13 @@ class _TaskResultSheetState extends State<TaskResultSheet>
                 session,
                 widget.taskId,
               );
+              // Only /job-runs maps the job kind into stage. The current
+              // activity can be unrelated to the unavailable execution.
+              activity = switch (runtime.stage) {
+                'creation_task_media' => '媒体预览与处理',
+                'quality_check' => '质检',
+                _ => null,
+              };
             } on AppFailure catch (progressFailure) {
               if (progressFailure.accessUnavailable) rethrow;
               runtime = TaskExecutionSnapshot.unknown(
@@ -205,7 +212,11 @@ class _TaskResultSheetState extends State<TaskResultSheet>
             );
           }
         }
-        return (execution: runtime, trace: observedTrace, jobTurn: jobTurn);
+        return (
+          execution: (snapshot: runtime, activity: activity),
+          trace: observedTrace,
+          jobTurn: jobTurn,
+        );
       });
       if (isCurrent() && loaded != null) {
         setState(() {
@@ -378,7 +389,7 @@ class _TaskResultSheetState extends State<TaskResultSheet>
                   _TraceStatusView(
                     trace: trace,
                     assistantTurnId:
-                        execution?.assistantTurnId ?? verifiedJobTurn,
+                        execution?.snapshot.assistantTurnId ?? verifiedJobTurn,
                   ),
                 ],
               ),
@@ -472,16 +483,17 @@ class _ExecutionStatusView extends StatelessWidget {
     return verifiedJobTurn == origin!.turnId ? '本轮发起的作业 · ' : '其他回合发起的作业 · ';
   }
 
-  final TaskExecutionSnapshot? execution;
+  final ({TaskExecutionSnapshot snapshot, String? activity})? execution;
 
   @override
   Widget build(BuildContext context) {
-    final current = execution;
+    final current = execution?.snapshot;
+    final activity = execution?.activity;
     final status = current?.status ?? TaskRuntimeStatus.unknown;
     final label = switch (status) {
       TaskRuntimeStatus.running when current?.rawStatus == 'queued' => '排队中',
       TaskRuntimeStatus.running => '执行中',
-      TaskRuntimeStatus.completed => '执行已完成',
+      TaskRuntimeStatus.completed => activity == null ? '执行已完成' : '已完成',
       TaskRuntimeStatus.failed => '执行失败',
       TaskRuntimeStatus.unknown => '执行状态未知',
     };
@@ -506,11 +518,13 @@ class _ExecutionStatusView extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '$_jobOwner$label',
+              '$_jobOwner${activity ?? ''}$label',
               style: TextStyle(color: color, fontWeight: FontWeight.w600),
             ),
-            if (current?.stage != null) Text('阶段：${current!.stage}'),
+            if (activity == null && current?.stage != null)
+              Text('阶段：${current!.stage}'),
             if (current?.progress != null) Text('进度：${current!.progress}%'),
+            if (activity != null) const Text('制作状态未确认'),
             if (associations.isNotEmpty)
               Text(
                 associations.join(' · '),

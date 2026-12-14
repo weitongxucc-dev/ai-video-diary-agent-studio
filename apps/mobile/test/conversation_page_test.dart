@@ -230,6 +230,78 @@ void main() {
   );
 
   testWidgets(
+    'reply-only belongs to the confirmed turn, independent of the current job',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      const message = '开始剪辑视频';
+      const reply = '正在为您进行视频剪辑。';
+      final history = <Map<String, dynamic>>[];
+      late String requestId;
+      final store = host(
+        (request) async {
+          if (request.url.path.endsWith('/command-context')) {
+            return json({...contextData, 'task_id': 'task-a'});
+          }
+          expectSync(request.method, 'POST');
+          requestId = body(request)['client_request_id'] as String;
+          return json({
+            'conversation_id': conversation,
+            'client_request_id': requestId,
+            'turn_id': turnId,
+            'task_id': 'task-a',
+            'status': 'completed',
+            'reply': reply,
+            'reply_only': true,
+          });
+        },
+        history: (_) => history,
+        currentJob: (_) => {
+          'id': 'job-media',
+          'kind': 'creation_task_media',
+          'status': 'succeeded',
+          'assistant_turn_id': null,
+        },
+      );
+      addTearDown(store.dispose);
+      final commands = CommandController(store);
+      addTearDown(commands.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConversationPage(commands: commands, onConnect: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      commands.select('task-a');
+      await tester.pumpAndSettle();
+      commands.edit(message);
+      await commands.send();
+      await tester.pumpAndSettle();
+      expect(find.text(reply), findsOneWidget);
+      expect(find.text('本轮仅回复文字'), findsOneWidget);
+      expect(find.textContaining('媒体预览与处理已完成'), findsOneWidget);
+
+      final row = turn(message, reply, request: requestId, taskId: 'task-a');
+      for (final (fields, expected) in [
+        (<String, dynamic>{}, findsNothing),
+        ({'reply_only': false}, findsNothing),
+        ({'reply_only': 'true'}, findsNothing),
+        ({'reply_only': true, 'status': 'failed'}, findsNothing),
+        ({'reply_only': true, 'status': 'recovered'}, findsNothing),
+        ({'reply_only': true}, findsOneWidget),
+      ]) {
+        history
+          ..clear()
+          ..add({...row, ...fields});
+        await commands.sync();
+        await tester.pumpAndSettle();
+        expect(find.text(reply), findsOneWidget);
+        expect(find.text('本轮仅回复文字'), expected);
+      }
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
     'only visible associated work polls one job and distinguishes queued, unlinked and older runs',
     (tester) async {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
@@ -290,6 +362,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('媒体预览与处理已完成'), findsOneWidget);
       expect(find.textContaining('作品当前作业已完成'), findsNothing);
+      expect(find.textContaining('未确认与本轮有关'), findsOneWidget);
+      job = {...job, 'assistant_turn_id': turnId};
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('本轮发起的媒体预览与处理已完成'), findsOneWidget);
+      expect(find.textContaining('未确认与本轮有关'), findsNothing);
       // The latest post-delivery check has no initiating conversation turn.
       job = {
         'id': 'job-quality',
@@ -301,6 +379,7 @@ void main() {
       await tester.pump(const Duration(seconds: 4));
       await tester.pumpAndSettle();
       expect(find.textContaining('质检已完成'), findsOneWidget);
+      expect(find.textContaining('未确认与本轮有关'), findsOneWidget);
       expect(find.textContaining('回合发起的质检'), findsNothing);
       expect(find.textContaining('本轮发起的质检'), findsNothing);
       await tester.tap(find.text('新创作'));
@@ -699,6 +778,7 @@ void main() {
             'turn_id': turnId,
             'status': completed ? 'completed' : 'running',
             'reply': completed ? reply : null,
+            'reply_only': completed,
           });
         },
         history: (_) {
@@ -726,6 +806,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(commands.historyError, isNotNull);
       expect(find.text(reply), findsOneWidget);
+      expect(find.text('本轮仅回复文字'), findsOneWidget);
       expect(find.text('曜核正在处理…'), findsNothing);
       expect(commands.turns.single.createdAt, created);
       expect(commands.canSend, isTrue);
@@ -742,6 +823,7 @@ void main() {
         CommandStatus.running,
       ]);
       expect(find.text(reply), findsOneWidget);
+      expect(find.text('本轮仅回复文字'), findsOneWidget);
       expect(find.text('保留原声'), findsOneWidget);
       expect(commands.canSend, isFalse);
       await tester.pumpWidget(const SizedBox());

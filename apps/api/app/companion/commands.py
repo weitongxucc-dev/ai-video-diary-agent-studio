@@ -62,19 +62,22 @@ class CommandSubmission(CommandContext):
     message: Instruction
 
 
-class CommandResult(CommandTarget):
+class CommandReply(CommandTarget):
+    reply: str | None
+    reply_only: Literal[True] | None = None
+
+
+class CommandResult(CommandReply):
     conversation_id: UUID
     client_request_id: UUID
     turn_id: UUID | None
     status: CommandStatus
-    reply: str | None
 
 
-class CommandHistoryTurn(CommandTarget):
+class CommandHistoryTurn(CommandReply):
     turn_id: UUID
     client_request_id: UUID | None
     message: str | None
-    reply: str | None
     status: CommandStatus
     created_at: datetime
 
@@ -197,11 +200,15 @@ def build_command_router(
 
     def turn_reply(identity, turn):
         if turn["status"] == "completed" and latest_consumed_input(turn["events"]) is None:
-            return visible_text(identity, public_assistant_text(turn["assistant_text"]))
-        return None
+            reply = visible_text(identity, public_assistant_text(turn["assistant_text"]))
+            result = turn.get("result") or {}
+            if reply and result.get("kind") == "task_turn" and result.get("reply_only") is True:
+                return {"reply": reply, "reply_only": True}
+            return {"reply": reply}
+        return {"reply": None}
 
     def project(identity, task_id, receipt):
-        turn_id, reply = receipt["turn_id"], None
+        turn_id, reply = receipt["turn_id"], {"reply": None}
         if receipt["outcome"] == "recovered":
             status = "recovered"
         else:
@@ -212,7 +219,7 @@ def build_command_router(
             reply = turn_reply(identity, turn)
         return CommandResult(
             task_id=task_id, conversation_id=receipt["conversation_id"], client_request_id=receipt["client_request_id"],
-            turn_id=turn_id, status=status, reply=reply,
+            turn_id=turn_id, status=status, **reply,
         )
 
     def replay(identity, payload, receipt):
@@ -255,7 +262,7 @@ def build_command_router(
                 adopted_by_turn[turn["id"]].add(task_id)
         return {turn_id: next(iter(task_ids)) for turn_id, task_ids in adopted_by_turn.items() if len(task_ids) == 1}
 
-    @router.get("/conversation", response_model=CommandHistory)
+    @router.get("/conversation", response_model=CommandHistory, response_model_exclude_unset=True)
     def command_conversation(request: Request, task_id: TaskID | None = None):
         identity = identity_for(request)
         kind, scope_id = scope(task_id)
@@ -270,7 +277,7 @@ def build_command_router(
             conversation_id=row["id"], task_id=task_id, turns=[
                 CommandHistoryTurn(
                     turn_id=turn["id"], client_request_id=turn["client_request_id"] if turn["user_message"] else None,
-                    message=visible_text(identity, turn["user_message"]), reply=turn_reply(identity, turn),
+                    message=visible_text(identity, turn["user_message"]), **turn_reply(identity, turn),
                     status=turn["status"], created_at=turn["created_at"],
                     task_id=task_id if task_id is not None else adopted.get(turn["id"]),
                 ) for turn in turns
@@ -281,7 +288,7 @@ def build_command_router(
     def command_context(request: Request, payload: CommandTarget):
         return context_for(request, identity_for(request), payload.task_id)[1]
 
-    @router.post("/commands", response_model=CommandResult)
+    @router.post("/commands", response_model=CommandResult, response_model_exclude_unset=True)
     def command(request: Request, payload: CommandSubmission):
         identity = identity_for(request)
         task_id = conversation_task(request, identity, payload.conversation_id)
@@ -331,7 +338,7 @@ def build_command_router(
                 return replay(identity, payload, receipt)
         raise HTTPException(503, detail="暂未取得正式回执，请按原请求编号查询。")
 
-    @router.get("/commands/{conversation_id}/{client_request_id}", response_model=CommandResult)
+    @router.get("/commands/{conversation_id}/{client_request_id}", response_model=CommandResult, response_model_exclude_unset=True)
     def read_command(request: Request, conversation_id: UUID, client_request_id: UUID):
         identity = identity_for(request)
         task_id = conversation_task(request, identity, conversation_id)
