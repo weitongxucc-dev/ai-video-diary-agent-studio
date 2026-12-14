@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEventHandler } from "react";
 import { AlertCircle, LoaderCircle } from "lucide-react";
 
 import styles from "./TimelineVersionHistory.module.css";
 import editorUi from "./VideoEditor.module.css";
 import { Button } from './ui/button';
 import { WorkspaceVideo } from "./workbench/WorkspaceMedia";
+import { MediaVisibility } from "./ui/media-visibility";
 import {
   CreationPlanApiError,
   getCreationTaskTimelineVersion,
@@ -23,6 +24,37 @@ export type TimelineVersionHistoryProps = {
   restoreBusy?: boolean;
   onRestore?: (operationId: string, redo: boolean) => void;
 };
+
+export function TimelineHistoryPanel({ id, active, onClose, onKeyDown, ...history }: TimelineVersionHistoryProps & {
+  id: string;
+  active: boolean;
+  onClose: () => void;
+  onKeyDown: KeyboardEventHandler<HTMLElement>;
+}) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const scrollTop = useRef(0);
+  const visible = history.open && active;
+  useLayoutEffect(() => {
+    if (visible && body.current) body.current.scrollTop = scrollTop.current;
+  }, [visible]);
+  useLayoutEffect(() => {
+    if (history.open) heading.current?.focus({ preventScroll: true });
+  }, [history.open]);
+
+  return <section id={id} data-timeline-history-panel="" className={styles.panel} hidden={!visible}
+    aria-labelledby={`${id}-heading`} onKeyDown={onKeyDown}>
+    <header className={styles.panelHeader}>
+      <h3 id={`${id}-heading`} tabIndex={-1} ref={heading}>历史时间线版本</h3>
+      <Button variant="ghost" type="button" onClick={onClose}>收起历史版本</Button>
+    </header>
+    <div className={styles.panelBody} ref={body} onScroll={event => {
+      if (visible) scrollTop.current = event.currentTarget.scrollTop;
+    }}>
+      <MediaVisibility visible={visible}><TimelineVersionHistory {...history} open={visible} /></MediaVisibility>
+    </div>
+  </section>;
+}
 
 const artifactLabels: Record<CreationTaskTimelineVersionArtifactKind, string> = {
   video: "成片",
@@ -132,7 +164,7 @@ export function TimelineVersionHistory({ taskId, open, currentVersionId, restore
     : null;
   const isHistorical = detail && !detail.version.is_current && detail.version.id !== currentVersionId;
 
-  return <section className={styles.history} aria-label="历史时间线版本">
+  return <section className={styles.history} aria-label="版本列表与详情">
     <p className={styles.note}>查看历史不会改变当前作品。指定撤销或重做作用于原修改，是否可执行由实际依赖判断。</p>
 
     {loadingList ? <p className={styles.note}><LoaderCircle size={14} aria-hidden /> 正在读取版本…</p> : null}
@@ -143,7 +175,7 @@ export function TimelineVersionHistory({ taskId, open, currentVersionId, restore
       : null}
 
     {versions && versions.items.length > 0 ? <ol className={styles.list}>
-      {versions.items.slice().reverse().map((version) => (
+      {versions.items.map((version) => (
         <li key={version.id}>
           <button
             type="button"
