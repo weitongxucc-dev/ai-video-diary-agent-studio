@@ -191,7 +191,11 @@ class PictureFragmentAssembly:
             raise ValueError('原任务画面配方在manifest封存期间已变化')
         self.repository.execution_records.append_task_event(TaskEvent(self.manifest_id(job, connection=connection),
             job.workspace_id, job.task_id, job.id, 'picture_fragment_manifest', payload), connection=connection)
-        return payload
+        # Select only from the persisted evidence, including on first creation.
+        sealed = self.manifest(job, actor=actor, connection=connection)
+        if sealed is None:
+            raise ValueError('画面窗口清单写入后无法回读')
+        return sealed
 
     def _previous(self, job, *, connection):
         try:
@@ -258,12 +262,28 @@ class PictureFragmentAssembly:
                 self._reused(job, unit, connection=connection)
         return payload
 
-    def next_unit(self, job, *, actor, request=None, connection=None):
-        if connection is None:
+    def next_unit(self, job, *, actor, request=None, connection=None, write_guard=None, sidecars=None):
+        """Qualify one picture snapshot per decision, never across submissions or grants."""
+        if write_guard is not None:
+            if connection is None or not connection.in_transaction:
+                raise ValueError('准备画面与拼接必须复用当前写事务')
+            manifest = self.prepare(job, actor=actor, write_guard=write_guard, connection=connection,
+                independent_sidecar=sidecars is not None)
+        elif connection is None:
             with self.repository.execution_inputs.creation_execution_read() as conn:
-                return self.next_unit(job, actor=actor, request=request, connection=conn)
-        manifest = self.manifest(job, actor=actor, connection=connection)
-        return self._next_from_manifest(job, manifest, request=request, connection=connection)
+                return self.next_unit(job, actor=actor, request=request, connection=conn, sidecars=sidecars)
+        else:
+            manifest = self.manifest(job, actor=actor, connection=connection)
+        pending = self._next_from_manifest(job, manifest, request=request, connection=connection)
+        if pending is None and sidecars is not None:
+            pending = sidecars.next_unit(job, manifest, request=request, connection=connection,
+                render_output_limit=self.budget.max_output_bytes)
+        if pending is None and write_guard is not None and self.packet.manifest(job, connection=connection) is None:
+            # Packet preparation validates live files and producer receipts again
+            # before sealing the ordered parents, including reused fragments.
+            self.packet.prepare(job, self._artifact_ids(manifest), actor=actor, write_guard=write_guard,
+                connection=connection, reused_leaves=self._packet_bindings(manifest))
+        return pending
 
     def _next_from_manifest(self, job, manifest, *, request=None, connection):
         """Select from the manifest already verified on this connection."""
@@ -311,8 +331,13 @@ class PictureFragmentAssembly:
             raise ValueError('已封存复用叶片的当前源版本或渲染条件已变化')
         read_leaf(self.repository, self.store, job, unit['reuse'], basis, source, connection=connection)
 
-    def packet_bindings(self, job, *, actor, connection):
-        manifest = self.manifest(job, actor=actor, connection=connection)
+    @staticmethod
+    def _artifact_ids(manifest):
+        return [unit['reuse']['artifact_id'] if unit.get('reuse') is not None else unit['artifact_id']
+            for unit in manifest['units']]
+
+    @staticmethod
+    def _packet_bindings(manifest):
         return {unit['reuse']['artifact_id']: {'reference': unit['reuse'], 'basis': unit['reuse_basis'],
             'source': unit['source']} for unit in manifest['units'] if unit.get('reuse') is not None}
 
@@ -560,8 +585,7 @@ class PictureFragmentAssembly:
             manifest = self.manifest(job, actor=actor, connection=conn)
             if manifest is None or self._next_from_manifest(job, manifest, connection=conn) is not None:
                 return None
-            return [unit['reuse']['artifact_id'] if unit.get('reuse') is not None else unit['artifact_id']
-                for unit in manifest['units']]
+            return self._artifact_ids(manifest)
 
 
     def subtitle_artifact(self, job, *, actor, connection=None):

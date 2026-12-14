@@ -96,9 +96,22 @@ def test_progressive_reopen_commits_scope_and_real_first_unit_atomically(reopene
     assert manifest['digest'] != case.original_manifest['digest']
     preserved = case.repo.execution_records.get_task_event('local', f'event_{case.job.id}_picture_fragment_manifest')
     assert preserved.payload == case.original_manifest
-    intent = next_creation_intent(case.repo, case.scheduler, queued)
-    assert intent.unit_key.startswith('render:picture-fragment:v1:')
-    verified = case.owner.verify_submission(intent, case.actor)
+    # Choosing from an already sealed picture must not qualify the whole timeline
+    # twice. Submission is a separate decision and must still re-read its inputs.
+    qualified = []
+    read_inputs = case.leaf._inputs
+    def observe_inputs(job, actor, *, connection):
+        assert connection.in_transaction
+        qualified.append(job.id)
+        return read_inputs(job, actor, connection=connection)
+    with monkeypatch.context() as observations:
+        observations.setattr(case.leaf, '_inputs', observe_inputs)
+        intent = next_creation_intent(case.repo, case.scheduler, queued)
+        assert intent.unit_key.startswith('render:picture-fragment:v1:')
+        assert qualified == [queued.id]
+        qualified.clear()
+        verified = case.owner.verify_submission(intent, case.actor)
+        assert qualified == [queued.id]
     assert verified.resources['render_generation_id'] == generation['render_generation_id']
     request = SimpleNamespace(**{**verified.__dict__, 'state':'waiting'})
     with case.repo.execution_inputs.creation_execution_read() as conn:

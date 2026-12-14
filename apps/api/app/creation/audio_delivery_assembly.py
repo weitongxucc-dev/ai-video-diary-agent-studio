@@ -107,11 +107,6 @@ class AudioDeliveryAssembly:
         from app.creation.delivery_adoption_recovery import DeliveryAdoptionRecovery
         self.adoption_recovery = DeliveryAdoptionRecovery(self)
 
-    def next_sidecar(self, job, picture_fragments, *, actor, request, connection):
-        manifest = picture_fragments.manifest(job, actor=actor, connection=connection)
-        return self.sidecars.next_unit(job, manifest, request=request, connection=connection,
-            render_output_limit=picture_fragments.budget.max_output_bytes)
-
     def manifest_id(self, job, *, connection=None):
         return render_namespace(f'event_{job.id}_audio_delivery_manifest',
             current_render_generation(self.repository, job, connection=connection))
