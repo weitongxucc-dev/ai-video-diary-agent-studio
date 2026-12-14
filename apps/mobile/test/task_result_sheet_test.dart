@@ -256,6 +256,8 @@ void main() {
         );
         FlutterSecureStorage.setMockInitialValues({});
         final support = Directory.systemTemp.createTempSync('result-test-');
+        final unrelated = File('${support.path}/result-other.mp4')
+          ..writeAsStringSync('unrelated');
         final players = <_Player>[];
         addTearDown(() => support.deleteSync(recursive: true));
 
@@ -348,7 +350,7 @@ void main() {
               body: TaskResultSheet(
                 store: store,
                 taskId: 'task-a',
-                supportDirectory: () async => support,
+                playbackDirectory: () async => support,
                 createPlayer: (file) {
                   final player = _Player(file);
                   players.add(player);
@@ -476,6 +478,19 @@ void main() {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pumpAndSettle();
         expect(players.last.released, isTrue);
+        // Advance widget futures between the real file operations.
+        for (
+          var i = 0;
+          i < 100 && players.any((p) => p.file.existsSync());
+          i++
+        ) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 5)),
+          );
+          await tester.pump();
+        }
+        expect(players.where((p) => p.file.existsSync()), isEmpty);
+        expect(unrelated.readAsStringSync(), 'unrelated');
       },
     );
   }

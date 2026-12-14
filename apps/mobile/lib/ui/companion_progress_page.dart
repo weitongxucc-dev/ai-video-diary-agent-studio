@@ -92,7 +92,9 @@ class _CompanionProgressPageState extends State<CompanionProgressPage> {
           const SizedBox(height: 16),
           Text(
             widget.transfers?.drafts.isNotEmpty == true
-                ? '重连后可以查看电脑上次收到的素材。'
+                ? widget.connected
+                      ? '传输记录'
+                      : '上次的传输记录，重新连接后可核对进度。'
                 : '确认素材与说明后，点击发送给电脑。',
             style: TextStyle(
               fontSize: 13,

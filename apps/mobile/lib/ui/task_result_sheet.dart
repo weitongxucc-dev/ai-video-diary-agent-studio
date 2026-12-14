@@ -17,13 +17,13 @@ class TaskResultSheet extends StatefulWidget {
     required this.taskId,
     this.origin,
     this.createPlayer = VideoPlayerController.file,
-    this.supportDirectory = getApplicationSupportDirectory,
+    this.playbackDirectory = getTemporaryDirectory,
   });
   final MobileStore store;
   final String taskId;
   final ConversationTurn? origin;
   final VideoPlayerController Function(File) createPlayer;
-  final Future<Directory> Function() supportDirectory;
+  final Future<Directory> Function() playbackDirectory;
   @override
   State<TaskResultSheet> createState() => _TaskResultSheetState();
 }
@@ -34,7 +34,19 @@ class _TaskResultSheetState extends State<TaskResultSheet>
   ({TaskExecutionSnapshot snapshot, String? activity})? execution;
   AgentTraceSnapshot? trace;
   String? verifiedJobTurn;
-  VideoPlayerController? player;
+  ({VideoPlayerController controller, File file})? playback;
+  VideoPlayerController? get player => playback?.controller;
+
+  // Only retire the private preview created for this controller. A late
+  // release must not touch another download, a user export or a source file.
+  Future<void> _release(VideoPlayerController? controller, File? file) async {
+    try {
+      await controller?.dispose();
+    } finally {
+      if (file != null && await file.exists()) await file.delete();
+    }
+  }
+
   String? error;
   Object? _operation;
   bool get loading => _operation != null;
@@ -88,11 +100,11 @@ class _TaskResultSheetState extends State<TaskResultSheet>
         next['current_timeline_version_id'] ==
             task?['current_timeline_version_id'] &&
         next['timeline_sequence'] == task?['timeline_sequence'];
-    final stale = keep ? null : player;
+    final stale = keep ? null : playback;
     setState(() {
       task = next;
       if (!keep) {
-        player = null;
+        playback = null;
         execution = null;
         verifiedJobTurn = null;
         trace = null;
@@ -100,9 +112,9 @@ class _TaskResultSheetState extends State<TaskResultSheet>
     });
     if (stale != null) {
       try {
-        await stale.pause();
+        await stale.controller.pause();
       } finally {
-        await stale.dispose();
+        await _release(stale.controller, stale.file);
       }
     }
   }
@@ -248,7 +260,6 @@ class _TaskResultSheetState extends State<TaskResultSheet>
       error = null;
     });
     File? file;
-    var retained = false;
     VideoPlayerController? candidate;
     try {
       final current = task;
@@ -262,15 +273,16 @@ class _TaskResultSheetState extends State<TaskResultSheet>
           version.isEmpty) {
         throw const AppFailure('当前版本还没有可播放成片，请稍后刷新。');
       }
-      final directory = await widget.supportDirectory();
+      final directory = await widget.playbackDirectory();
       if (!isCurrent()) return;
-      file = File('${directory.path}/result-${newRequestId()}.mp4');
+      final preview = File('${directory.path}/result-${newRequestId()}.mp4');
+      file = preview;
       await widget.store.withSession((session) async {
         if (!isCurrent()) return;
         await widget.store.api.downloadOutput(
           session,
           widget.taskId,
-          file!,
+          preview,
           expectedVersionId: version,
           expectedSequence: sequence,
           onBytes: (received, length) {
@@ -284,16 +296,15 @@ class _TaskResultSheetState extends State<TaskResultSheet>
         );
       });
       if (!isCurrent()) return;
-      candidate = widget.createPlayer(file);
+      candidate = widget.createPlayer(preview);
       await candidate.initialize();
       if (!isCurrent()) return;
-      final previous = player;
-      setState(() {
-        player = candidate;
-        retained = true;
-        candidate = null;
-      });
-      await previous?.dispose();
+      final previous = playback;
+      final next = (controller: candidate, file: preview);
+      setState(() => playback = next);
+      candidate = null;
+      file = null;
+      if (previous != null) await _release(previous.controller, previous.file);
       // Only the explicit download-and-play action starts playback.
       if (mounted &&
           isCurrent() &&
@@ -313,10 +324,7 @@ class _TaskResultSheetState extends State<TaskResultSheet>
     } on Exception {
       if (isCurrent()) setState(() => error = '成片尚不能播放，请检查连接后重新下载。');
     } finally {
-      await candidate?.dispose();
-      if (file != null && await file.exists() && !retained) {
-        await file.delete();
-      }
+      await _release(candidate, file);
       if (isCurrent()) {
         setState(() {
           _operation = null;
@@ -331,7 +339,8 @@ class _TaskResultSheetState extends State<TaskResultSheet>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     widget.store.removeListener(_sessionChanged);
-    unawaited(player?.dispose());
+    final active = playback;
+    if (active != null) unawaited(_release(active.controller, active.file));
     super.dispose();
   }
 
