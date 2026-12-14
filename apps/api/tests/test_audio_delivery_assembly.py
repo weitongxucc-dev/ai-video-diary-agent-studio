@@ -187,7 +187,7 @@ def test_native_durable_aac_and_mux_keep_original_clock_and_sealed_publication(t
     scheduler.close()
 
 
-@pytest.mark.parametrize('problem', ['cancel_before_link', 'target_conflict', 'interrupted_link', 'lost_receipt',
+@pytest.mark.parametrize('problem', ['cancel_before_link', 'quit_before_link', 'cancel_and_quit_before_link', 'target_conflict', 'interrupted_link', 'lost_receipt',
     'staging_reoccupied', 'manifest_replaced', 'target_replaced', 'during_guard'])
 def test_final_mux_direct_publication_retains_original_request_and_usage(tmp_path, monkeypatch, problem):
     from app.packet_copy_policy import packet_publication_mode
@@ -211,8 +211,12 @@ def test_final_mux_direct_publication_retains_original_request_and_usage(tmp_pat
     original_publish = store.publish_staged_file
     foreign = b'independent file'
 
-    if problem == 'cancel_before_link':
+    if problem in {'cancel_before_link', 'quit_before_link', 'cancel_and_quit_before_link'}:
         def cancel(*args):
+            if problem == 'cancel_and_quit_before_link':
+                case.scheduler.cancel(mux.request_id, case.actor)
+            if problem != 'cancel_before_link':
+                case.executor.request_stop()
             raise GrantedCommandCancelled('cancel before link')
         monkeypatch.setattr(store, '_describe_stream', cancel)
     elif problem == 'during_guard':
@@ -251,10 +255,16 @@ def test_final_mux_direct_publication_retains_original_request_and_usage(tmp_pat
             return published
         monkeypatch.setattr(store, 'publish_staged_file', interrupt)
 
-    if problem == 'cancel_before_link':
+    if problem in {'cancel_before_link', 'quit_before_link', 'cancel_and_quit_before_link'}:
         case.executor.execute(mux, case.scheduler)
         case.scheduler.assert_released(mux)
-        assert case.scheduler._get(mux.request_id).state == 'cancelled'
+        request = case.scheduler._get(mux.request_id)
+        original = case.repo.job_records.get_job_run('local', job.id)
+        if problem == 'quit_before_link':
+            assert request.state == 'blocked' and request.wait_reason == 'worker_interrupted'
+            assert original.status == 'interrupted' and original.failure_reason == 'application_quit'
+        else:
+            assert request.state == 'cancelled' and original.status == 'cancelled'
         assert not target.exists()
     else:
         with pytest.raises(RecoveryBlocked, match='真实新文件字节未知'):
@@ -274,7 +284,7 @@ def test_final_mux_direct_publication_retains_original_request_and_usage(tmp_pat
     measured = case.repo.execution_records.get_task_event('local', delivery.measured_event_id(mux)).payload
     assert measured['request_id'] == mux.request_id and measured['permit_generation'] == mux.generation
     usage = case.repo.execution_budget_scope_usage('local', 'isolated-local-goal')['usage']
-    if problem == 'cancel_before_link':
+    if problem in {'cancel_before_link', 'quit_before_link', 'cancel_and_quit_before_link'}:
         expected = stage.stat().st_size + manifest_file.stat().st_size
         assert measured['consumption_known'] and measured['output_bytes'] == expected
         assert usage['unknown_unit_count'] == 0 and usage['reserved_bytes'] == 0

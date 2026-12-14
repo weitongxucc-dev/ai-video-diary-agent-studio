@@ -3812,15 +3812,19 @@ class CreationJobUnitExecutor:
             if (adoption or delivery and resources['kind'] == 'creation_final_mux') and self.picture_fragments is not None:
                 self._notify_render_completed(job)
         except Exception as exc:
-            cancelled = isinstance(exc, GrantedCommandCancelled) or self.repository.job_records.get_job_run(job.workspace_id, job.id).status == 'cancelled'
-            if self._application_quit.is_set() and not cancelled or isinstance(exc, HostResourceRefusal) and exc.recoverable_pressure:
+            # Desktop shutdown signals the same subprocess stop event as a user cancellation.
+            quitting = self._application_quit.is_set()
+            cancelled = self.repository.job_records.get_job_run(job.workspace_id, job.id).status == 'cancelled'
+            if quitting and scheduler._get(grant.request_id).wait_reason == 'user_cancelled':
+                cancelled = True
+            if not cancelled and (quitting or isinstance(exc, HostResourceRefusal) and exc.recoverable_pressure):
                 def pause(conn, current):
                     settle(conn, current)
                     return self._write_interrupted(conn, current, scheduler=scheduler, stage='render',
-                        reason='application_quit' if self._application_quit.is_set() else 'resource_pressure')
+                        reason='application_quit' if quitting else 'resource_pressure')
                 scheduler.defer_unit(grant, reason='worker_interrupted', owner_database_path=self.repository.database_path,
                     owner_write=pause, retry_not_before_utc=datetime.now(timezone.utc) + timedelta(seconds=1))
-            elif cancelled:
+            elif cancelled or isinstance(exc, GrantedCommandCancelled):
                 def stopped(conn, current):
                     settle(conn, current)
                     return self._checkpoint(conn, current, status='cancelled', reason='user_cancelled')
