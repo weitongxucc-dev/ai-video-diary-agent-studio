@@ -1707,6 +1707,7 @@ describe("CreationTaskWorkspace", () => {
     fireEvent.click(entry);
     expect(screen.getByRole("region", { name: "连续制作" })).toBe(panel);
     const qualityEntry = within(tray).getByRole("button", { name: "成片检查" });
+    expect(qualityEntry.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.click(qualityEntry);
     expect(details).not.toBeVisible();
     expect(within(tray).getByRole("region", { name: "成片检查" })).toBeVisible();

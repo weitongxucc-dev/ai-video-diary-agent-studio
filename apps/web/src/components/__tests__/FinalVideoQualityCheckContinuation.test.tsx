@@ -1,8 +1,10 @@
+import { useState } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { CreationTaskQualityCheck } from "@/lib/types";
 import { CreationPlanApiError } from "@/lib/api";
 import { FinalVideoQualityCheck } from "../creation-task/FinalVideoQualityCheck";
+import { InlineEditingDetails } from "../creation-task/EditingStatusTray";
 
 const api = vi.hoisted(() => ({ read: vi.fn(), fresh: vi.fn(), resume: vi.fn() }));
 vi.mock("@/lib/api", async original => ({ ...await original<typeof import("@/lib/api")>(), getCreationTaskQualityCheck: api.read, checkCreationTaskQuality: api.fresh }));
@@ -97,4 +99,29 @@ it('shows the backend failed_request_unavailable reason instead of a blank conti
     expect(screen.getByRole('button',{name:'续检原失败阶段'})).toBeDisabled();
     expect(api.resume).not.toHaveBeenCalled();
     expect(api.fresh).not.toHaveBeenCalled();
+});
+
+it("keeps the current quality status at the inline entry when the check finishes after closing", async () => {
+    const checking = { ...failed(), check_state: "checking", continuation: null } as const;
+    const findings = { ...checking, check_state: "done", result_status: "issues_found" } as const;
+    api.read.mockResolvedValueOnce(checking).mockResolvedValue(findings);
+    function InlineCheck() {
+        const [open, setOpen] = useState(false);
+        return <FinalVideoQualityCheck {...props} renderInlineDetails={(renderContent, summary) =>
+            <InlineEditingDetails open={open} onOpenChange={setOpen} title="成片检查" actionLabel="成片检查"
+                closeLabel="收起成片检查" summary={summary}>{renderContent}</InlineEditingDetails>
+        } />;
+    }
+    render(<InlineCheck />);
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("成片检查中"));
+    const entry = screen.getByRole("button", { name: "成片检查" });
+    fireEvent.click(entry);
+    fireEvent.click(screen.getByRole("button", { name: "收起成片检查" }));
+    expect(entry).toHaveFocus();
+    expect(entry).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("status")).toHaveTextContent("成片检查中");
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("成片发现问题"), { timeout: 2000 });
+    expect(screen.queryByRole("region", { name: "成片质量检查" })).not.toBeInTheDocument();
+    expect(api.fresh).not.toHaveBeenCalled();
+    expect(api.resume).not.toHaveBeenCalled();
 });

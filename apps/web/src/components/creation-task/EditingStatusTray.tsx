@@ -1,13 +1,15 @@
 "use client";
 
 import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { ChevronUp, X } from "lucide-react";
 import { Button } from "../ui/button";
 import { MediaVisibility } from "../ui/media-visibility";
 import styles from "../CreationTaskWorkspace.module.css";
 
-export function InlineEditingDetails({ title, actionLabel, closeLabel, open, onOpenChange, children, inline = true }: {
-  title: string; actionLabel: string; closeLabel: string; open: boolean; inline?: boolean;
+export function InlineEditingDetails({ title, actionLabel, closeLabel, open, onOpenChange, children, summary, detailsContainer }: {
+  summary?: ReactNode; detailsContainer?: HTMLElement | null;
+  title: string; actionLabel: string; closeLabel: string; open: boolean;
   onOpenChange: (open: boolean) => void; children: (close: () => void) => ReactNode;
 }) {
   const id = useId();
@@ -22,17 +24,19 @@ export function InlineEditingDetails({ title, actionLabel, closeLabel, open, onO
     event.stopPropagation();
     close();
   };
+  const details = <section id={id} aria-labelledby={`${id}-title`} hidden={!open}
+    className={styles.inlineEditingDetails} onKeyDown={escape}>
+    <header className={styles.inlineEditingDetailsHeader}>
+      <h3 id={`${id}-title`}>{title}</h3>
+      <Button variant="ghost" type="button" onClick={close}>{closeLabel}</Button>
+    </header>
+    <MediaVisibility visible={open}>{children(close)}</MediaVisibility>
+  </section>;
   return <>
-    {inline && <Button ref={trigger} variant="outline" type="button" aria-expanded={open} aria-controls={id}
-      onClick={() => open ? close() : onOpenChange(true)} onKeyDown={open ? escape : undefined}>{actionLabel}</Button>}
-    <section id={id} aria-labelledby={inline ? `${id}-title` : undefined} hidden={inline && !open}
-      className={inline ? styles.inlineEditingDetails : styles.flowContents} onKeyDown={inline ? escape : undefined}>
-      {inline && <header className={styles.inlineEditingDetailsHeader}>
-        <h3 id={`${id}-title`}>{title}</h3>
-        <Button variant="ghost" type="button" onClick={close}>{closeLabel}</Button>
-      </header>}
-      <MediaVisibility visible={!inline || open}>{children(close)}</MediaVisibility>
-    </section>
+    <Button ref={trigger} variant="outline" type="button" aria-expanded={open} aria-controls={id}
+      onClick={() => open ? close() : onOpenChange(true)} onKeyDown={open ? escape : undefined}>{actionLabel}</Button>
+    {!open && summary}
+    {detailsContainer === undefined ? details : detailsContainer ? createPortal(details, detailsContainer) : null}
   </>;
 }
 
@@ -50,9 +54,11 @@ export function EditingStatusTray({ compact, status, attention, revealReason, ch
       <span className={styles.statusDot} data-attention={attention || undefined} aria-hidden />
       <span>{status}</span><span className={styles.statusAction}>{actionLabel}<ChevronUp size={14}/></span>
     </Button>
-    <div className={compact ? styles.statusContents : styles.statusFlow} hidden={compact && !expanded} onKeyDown={event => {
-      if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) { event.stopPropagation(); close(); }
-    }}>
+    <div className={compact ? styles.statusContents : styles.statusFlow} hidden={compact && !expanded}
+      onClickCapture={compact && expanded && !open ? () => setOpen(true) : undefined}
+      onKeyDown={event => {
+        if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) { event.stopPropagation(); close(); }
+      }}>
       <header hidden={!compact}><span>制作与检查</span><Button variant="ghost" size="icon" title="收起制作与检查" aria-label="收起制作与检查" onClick={close}><X size={16}/></Button></header>
       <MediaVisibility visible={!compact || expanded}>{children}</MediaVisibility>
     </div>

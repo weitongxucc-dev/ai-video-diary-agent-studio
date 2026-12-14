@@ -2687,8 +2687,16 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     open: activeEditingDetails === pane,
     onOpenChange: (open: boolean) => setEditingDetails(open ? { taskId: task.id, pane } : null),
   });
-  const renderQualityCheck = (onLocate: typeof locateQualityFinding) => <FinalVideoQualityCheck
-    taskId={task.id} versionId={task.current_timeline_version_id} outputUrl={workspace.montage?.output_url ?? null} onLocate={onLocate}
+  const [requirementsDetailsContainer, setRequirementsDetailsContainer] = useState<HTMLDivElement | null>(null);
+  const renderQualityCheck = () => <FinalVideoQualityCheck
+    taskId={task.id} versionId={task.current_timeline_version_id} outputUrl={workspace.montage?.output_url ?? null}
+    onLocate={locateQualityFinding}
+    renderInlineDetails={inlineTray ? (renderContent, summary) => (
+      <InlineEditingDetails title="成片检查" actionLabel="成片检查" closeLabel="收起成片检查"
+        summary={summary} {...editingDisclosure("quality")}>
+        {renderContent}
+      </InlineEditingDetails>
+    ) : undefined}
     renderReview={activeView === "review" && task.stage === "review" && workspace.montage?.output_url ? measurement => {
       const videoSeconds = measurement?.taskId === task.id && measurement.versionId === task.current_timeline_version_id
         && measurement.outputUrl === workspace.montage?.output_url ? measurement.seconds : null;
@@ -2859,7 +2867,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
           template={workspace.plan} compositionDurationSeconds={workspace.montage?.duration_seconds}
           onRegenerateStoryboard={() => void changeStoryboard()} onReadStoryboard={() => void changeStoryboard(true)} visualDecision={executionController.visualDecision} visualBusy={executionController.visualBusy}
           visualError={executionController.visualError} visualReadRequired={executionController.visualReadRequired} onReadVisualDecision={executionController.readVisualDecision}
-          onAdoptVisualDecision={executionController.adoptVisualDecision} onCloseVisualDecision={executionController.closeVisualDecision} taskStage={task.stage} taskReason={task.stage_reason} sourceMedia={workspace.plan.source_media} voice={workspace.plan.selected_voice} availableVoices={workspace.available_voices} compact inlineDetails={inlineTray ? editingDisclosure("requirements") : undefined} preview={executionPreview} execution={execution} busy={busy !== null} onRefreshPreview={() => void changeExecution(executionController.recheckRequirements)} onStart={() => executionPreview && void changeExecution(() => startCreationExecution(task.id, executionPreview), true)} onResume={() => void changeExecution(() => resumeCreationExecution(task.id), true)} onCancel={() => { interruptTitleReplay("制作已请求停止，成片就绪后可手动回放。"); void changeExecution(() => cancelCreationExecution(task.id)); }} onOpenMontage={() => openView("montage")} /> : null}
+          onAdoptVisualDecision={executionController.adoptVisualDecision} onCloseVisualDecision={executionController.closeVisualDecision} taskStage={task.stage} taskReason={task.stage_reason} sourceMedia={workspace.plan.source_media} voice={workspace.plan.selected_voice} availableVoices={workspace.available_voices} compact inlineDetails={inlineTray ? { ...editingDisclosure("requirements"), detailsContainer: requirementsDetailsContainer } : undefined} preview={executionPreview} execution={execution} busy={busy !== null} onRefreshPreview={() => void changeExecution(executionController.recheckRequirements)} onStart={() => executionPreview && void changeExecution(() => startCreationExecution(task.id, executionPreview), true)} onResume={() => void changeExecution(() => resumeCreationExecution(task.id), true)} onCancel={() => { interruptTitleReplay("制作已请求停止，成片就绪后可手动回放。"); void changeExecution(() => cancelCreationExecution(task.id)); }} onOpenMontage={() => openView("montage")} /> : null}
         <NativeOperationsPanel key={`native-${task.id}`} taskId={task.id}
           adoptedRefs={(workspace.montage?.graphic_overlays ?? []).flatMap(overlay=>overlay.kind==='image'?[overlay.source_ref]:[])}
           canPrepare={busy===null && Boolean(task.current_timeline_version_id && workspace.montage && workspace.montage.duration_seconds>0)}
@@ -2957,11 +2965,11 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
 
         <div className={activeView === "review" ? styles.reviewPane : styles.flowContents} role={activeView === "review" ? "tabpanel" : undefined} id={`review-panel-result-${task.id}`} aria-labelledby={activeView === "review" ? `review-result-${task.id}` : undefined} hidden={activeView === "review" && reviewPane !== "result"}>
         {(activeView === "review" || activeView === "montage") && workspace.montage
-          ? <InlineEditingDetails inline={inlineTray} title="成片检查" actionLabel="成片检查" closeLabel="收起成片检查" {...editingDisclosure("quality")}>
-            {close => renderQualityCheck(finding => { locateQualityFinding(finding); if (inlineTray) close(); })}
-          </InlineEditingDetails> : null}
+          ? renderQualityCheck() : null}
         {(activeView === "review" || activeView === "montage") && workspace.montage?.status === "rendered" && task.current_timeline_version_id ? <SaveVideoTemplateForm key={task.current_timeline_version_id} taskId={task.id} onEditingChange={setSavingTemplate} /> : null}
         </div>
+        {/* Long requirements follow the check entry in both reading and keyboard order. */}
+        {inlineTray && <div className={styles.flowContents} ref={setRequirementsDetailsContainer} />}
         {activeView === "prepare" ? <PrepareMaterialsView matches={workspace.plan.material_matches}
           approvedAssetCount={workspace.plan.approved_asset_count} approvedClipCount={workspace.plan.approved_clip_count}
           selectedAssetIds={workspace.plan.selected_material_asset_ids}>

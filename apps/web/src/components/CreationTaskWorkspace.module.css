@@ -189,6 +189,7 @@
 .productionDetails > .workSection { padding: 0; border: 0; background: transparent; }
 .productionDetails .scriptSections { margin-bottom: 12px; }
 .productionDetails .primaryAction { margin-top: 12px; }
+.qualitySummary { color: var(--text-2); font-size: var(--font-size-meta); }
 .inlineEditingDetails {
   flex: 0 0 100%;
   min-inline-size: 0;

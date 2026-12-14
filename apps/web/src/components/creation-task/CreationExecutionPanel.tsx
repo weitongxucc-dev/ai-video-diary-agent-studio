@@ -119,7 +119,7 @@ export function CreationExecutionPanel({ taskStage, taskReason, sourceMedia, voi
     onRegenerateStoryboard?: () => void;
     onReadStoryboard?: () => void;
     compact?: boolean;
-    inlineDetails?: { open: boolean; onOpenChange: (open: boolean) => void };
+    inlineDetails?: { open: boolean; onOpenChange: (open: boolean) => void; detailsContainer?: HTMLElement | null };
     onStart: () => void;
     onResume: () => void;
     onCancel: () => void;
