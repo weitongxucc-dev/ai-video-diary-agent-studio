@@ -3814,20 +3814,27 @@ class CreationJobUnitExecutor:
         except Exception as exc:
             # Desktop shutdown signals the same subprocess stop event as a user cancellation.
             quitting = self._application_quit.is_set()
-            cancelled = self.repository.job_records.get_job_run(job.workspace_id, job.id).status == 'cancelled'
-            if quitting and scheduler._get(grant.request_id).wait_reason == 'user_cancelled':
-                cancelled = True
-            if not cancelled and (quitting or isinstance(exc, HostResourceRefusal) and exc.recoverable_pressure):
+
+            def stopped(conn, current):
+                settle(conn, current)
+                return self._checkpoint(conn, current, status='cancelled', reason='user_cancelled')
+
+            if quitting or isinstance(exc, HostResourceRefusal) and exc.recoverable_pressure:
+                def cancel_if_requested(conn, current, request):
+                    if (request.wait_reason == 'user_cancelled' or
+                            self.repository.job_records.get_job_run(job.workspace_id, job.id, connection=conn).status == 'cancelled'):
+                        return stopped(conn, current)
+                    return None
+
                 def pause(conn, current):
                     settle(conn, current)
                     return self._write_interrupted(conn, current, scheduler=scheduler, stage='render',
                         reason='application_quit' if quitting else 'resource_pressure')
                 scheduler.defer_unit(grant, reason='worker_interrupted', owner_database_path=self.repository.database_path,
-                    owner_write=pause, retry_not_before_utc=datetime.now(timezone.utc) + timedelta(seconds=1))
-            elif cancelled or isinstance(exc, GrantedCommandCancelled):
-                def stopped(conn, current):
-                    settle(conn, current)
-                    return self._checkpoint(conn, current, status='cancelled', reason='user_cancelled')
+                    owner_write=pause, cancel_checkpoint=cancel_if_requested,
+                    retry_not_before_utc=datetime.now(timezone.utc) + timedelta(seconds=1))
+            elif (isinstance(exc, GrantedCommandCancelled)
+                    or self.repository.job_records.get_job_run(job.workspace_id, job.id).status == 'cancelled'):
                 scheduler.complete_unit(grant, checkpoint_database_path=self.repository.database_path,
                     checkpoint_write=stopped, cancelled=True)
             else:
