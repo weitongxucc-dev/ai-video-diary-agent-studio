@@ -106,8 +106,8 @@ class _TaskResultSheetState extends State<TaskResultSheet>
     }
   }
 
-  // Only /job-runs.current identifies the originating turn. The current job
-  // can change between the two reads, so never replace the execution receipt.
+  // Quality checks can become current after delivery. Ask about the execution
+  // itself and still check the returned ID in case an older host ignores it.
   Future<String?> _readJobTurn(
     HostSession session,
     TaskExecutionSnapshot receipt,
@@ -121,6 +121,7 @@ class _TaskResultSheetState extends State<TaskResultSheet>
       final job = await widget.store.api.taskJobProgress(
         session,
         widget.taskId,
+        jobId: receipt.jobId,
       );
       if (job.jobId != receipt.jobId ||
           (receipt.assistantTurnId != null &&

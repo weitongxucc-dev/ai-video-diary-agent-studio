@@ -37,7 +37,7 @@ def build_creation_execution_router(
     require_task_open: Callable[[Request, str, str], None],
     runtime_for_execution: Callable[[], object],
     current_runtime: Callable[[], object | None],
-    list_job_progress_runs: Callable[[str, str], tuple[list[JobRun], set[str]]],
+    list_job_progress_runs: Callable[[str, str, str | None], tuple[list[JobRun], set[str]]],
     read_job_progress_turn: Callable[[Request, JobRun], str | None],
     read_job_timing_facts: Callable[[str, str, str, str], tuple[list[TaskEvent], list[DeviceQueueWindow]]],
     assistant_source: Callable[
@@ -136,8 +136,8 @@ def build_creation_execution_router(
         "/api/creation-tasks/{task_id}/job-runs",
         response_model=TaskJobProgressResponse,
     )
-    def get_task_job_progress(task_id: str, request: Request) -> TaskJobProgressResponse:
-        """任务作业进度：只读后台已经落库的作业行。
+    def get_task_job_progress(task_id: str, request: Request, job_id: str | None = None) -> TaskJobProgressResponse:
+        """只读已登记的作业。指定 job_id 时只返回该作品的匹配作业，未命中时不回退到最新作业。
 
         进度、已耗时、更新时间和失败原因都来自这些记录；重开应用读到的是同一批
         作业，页面关闭不改变它们。等待与处理估时分开，没有可信样本就是未知。
@@ -145,7 +145,7 @@ def build_creation_execution_router(
         workspace_id = workspace_for(request)
         readable_task(request, task_id)
         try:
-            runs, missing_request_job_ids = list_job_progress_runs(workspace_id, task_id)
+            runs, missing_request_job_ids = list_job_progress_runs(workspace_id, task_id, job_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="creation task not found") from exc
         items, current = summarize_job_progress(runs, now=datetime.now(UTC),
@@ -245,7 +245,10 @@ def build_creation_execution_router(
         runtime = runtime_for_execution()
         actor = require_actor(request, workspace_id)
         try:
-            result = control_for().start(workspace_id, task_id, payload.script_id, payload.input_digest, actor, runtime, verify_media=current_runtime() is None)
+            # Only the creation transaction can distinguish a first start from
+            # a later start that reuses an existing execution.
+            result = control_for().start(workspace_id, task_id, payload.script_id, payload.input_digest,
+                actor, runtime, verify_media=current_runtime() is None, execution_source=source)
         except ExecutionControlRejected as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
         return bind_assistant_result(task_id, request, str(assistant_turn_id), result, source=source) if source else result

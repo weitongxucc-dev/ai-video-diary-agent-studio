@@ -145,6 +145,9 @@ class ConversationTurn {
   final CommandStatus? status;
   final DateTime? createdAt;
 
+  bool get hasUserInput =>
+      requestId != null || message?.trim().isNotEmpty == true;
+
   bool matches(ConversationTurn other) =>
       (turnId != null && turnId == other.turnId) ||
       (requestId != null && requestId == other.requestId);
