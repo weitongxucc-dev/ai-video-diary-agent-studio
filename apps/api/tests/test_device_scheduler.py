@@ -332,12 +332,35 @@ def test_queue_window_migration_does_not_invent_an_old_enqueue(tmp_path, monkeyp
     _complete(scheduler, new_grant)
 
 
+def test_only_due_request_uses_one_live_resource_sample_per_dispatch(tmp_path):
+    class CountingResources(Resources):
+        samples = 0
+
+        def admit(self, request):
+            self.samples += 1
+            return super().admit(request)
+
+    resources = CountingResources()
+    scheduler = _scheduler(tmp_path, resources=resources)
+    request = scheduler.submit(_intent("only-render"), "member-a")
+    resources.admit_value = False
+    assert scheduler.pick_and_grant() is None
+    assert scheduler._get(request.id).wait_reason == "resource_busy"
+    resources.admit_value = True
+    grant = scheduler.pick_and_grant()
+    assert grant and grant.request_id == request.id
+    assert resources.samples == 2
+    _complete(scheduler, grant)
+
+
 @pytest.mark.parametrize("busy_at", [1, 2])
 def test_busy_candidate_read_defers_same_request_without_taking_permit(tmp_path, busy_at):
     class ContendedOwner(Owners):
         reads = 0
 
         def check_current(self, request, conn):
+            if request.owner_id == "competitor":
+                return "dependency"
             if not conn.in_transaction:
                 self.reads += 1
                 if self.reads == busy_at:
@@ -349,6 +372,9 @@ def test_busy_candidate_read_defers_same_request_without_taking_permit(tmp_path,
 
     scheduler = _scheduler(tmp_path, owners=ContendedOwner())
     request = scheduler.submit(_intent("local-render"), "member-a")
+    if busy_at == 2:
+        # Exercise the selected request's fresh read after a competitive scan.
+        scheduler.submit(_intent("competitor"), "member-b")
     assert scheduler.pick_and_grant() is None
     assert scheduler._get(request.id).state == "waiting"
     grant = scheduler.pick_and_grant()
@@ -813,6 +839,8 @@ def test_slow_admission_observations_leave_sqlite_available_for_ordinary_writes(
 
         def check_current(self, request, conn):
             assert not conn.in_transaction
+            if request.owner_id == "competitor":
+                return "dependency"
             self.calls += 1
             if phase == "owner" and self.calls == observation:
                 entered.set()
@@ -835,6 +863,8 @@ def test_slow_admission_observations_leave_sqlite_available_for_ordinary_writes(
 
     scheduler = _scheduler(tmp_path, owners=SlowOwners(), resources=SlowResources())
     scheduler.submit(_intent("ordinary-edit-during-observation"), "member-a")
+    if observation == 2:
+        scheduler.submit(_intent("competitor"), "member-b")
     with sqlite3.connect(scheduler.database_path) as conn:
         conn.execute("CREATE TABLE ordinary_edits (value TEXT)")
 
@@ -1918,16 +1948,17 @@ def test_scheduler_keeps_exact_host_refusal_and_checks_revocation_first(tmp_path
     scheduler.submit(_intent("bounded"), "member-a")
     grant = scheduler.pick_and_grant()
     assert grant is not None
+    assert calls == ["cpu"]  # Sole candidate has one fresh admission.
     available[0] = 99
     with pytest.raises(HostResourceRefusal) as stopped:
         scheduler.assert_grant(grant)
     assert stopped.value.decision.verdict is False
     assert stopped.value.decision.checks["available_memory_bytes"] == {"actual": 99, "minimum": 100, "passed": False}
-    assert len(calls) == 3  # Candidate, fresh final admission, then the precise refusing call.
+    assert calls == ["cpu", "cpu"]  # Execution sampled again and refused.
     owners.revoked = True
     with pytest.raises(PermissionError):
         scheduler.assert_grant(grant)
-    assert len(calls) == 3  # Resource diagnosis cannot bypass earlier continuous authorization.
+    assert calls == ["cpu", "cpu"]  # Authorization still precedes resource checks.
     owners.revoked = False
     scheduler.fail_unit(grant, reason="fixture_host_refusal", failure_write=lambda conn, current: None)
     scheduler.assert_released(grant)
