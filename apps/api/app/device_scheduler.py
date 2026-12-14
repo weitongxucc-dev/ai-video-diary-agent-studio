@@ -1223,7 +1223,14 @@ class DeviceScheduler(DeviceRequestReadAccess):
         keys = sorted(by_group)
         last = last_groups.get(kind)
         selected_key = next((key for key in keys if last is None or key > last), keys[0])
-        return min(by_group[selected_key], key=lambda r: (r["first_ready_at_utc"], r["id"]))
+
+        def queue_order(row: sqlite3.Row) -> tuple[str, str]:
+            # Quality steps inherit the inspection's original ready time for history.
+            # Rank each step from its own creation so it cannot jump a waiting render.
+            quality_step = kind == "normal_make" and row["owner_type"] == "quality_check"
+            return (row["created_at"] if quality_step else row["first_ready_at_utc"], row["id"])
+
+        return min(by_group[selected_key], key=queue_order)
 
     def reconcile_released(self) -> int:
         """Prove old groups released without selecting or admitting new work.
