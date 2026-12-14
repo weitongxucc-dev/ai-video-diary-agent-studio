@@ -1489,6 +1489,37 @@ def test_live_or_unknown_child_blocks_recovery(tmp_path):
             child.wait(timeout=5)
 
 
+def test_quality_successor_yields_to_waiting_render_but_precedes_new_work_after_restart(tmp_path):
+    clock = Clock(datetime(2026, 9, 27, 12, tzinfo=timezone.utc))
+    scheduler = _scheduler(tmp_path, clock=clock)
+    quality = _intent("inspection", owner_type="quality_check", unit="black_frames")
+    first = scheduler.submit(quality, "member-a")
+    grant = scheduler.pick_and_grant()
+    assert grant.request_id == first.id
+
+    clock.advance(seconds=2)
+    render = scheduler.submit(_intent("recut", owner_type="creation_job"), "member-a")
+    assert scheduler.pick_and_grant() is None
+    clock.advance(seconds=1)
+    successor = replace(quality, unit_key="truncation")
+    scheduler.complete_unit(grant, checkpoint_database_path=scheduler.database_path,
+                            checkpoint_write=lambda *_: "black-frames-done", next_intent=successor, actor="member-a")
+    next_step = scheduler.submit(successor, "member-a")
+    assert next_step.first_ready_at_utc == first.first_ready_at_utc
+    scheduler.close()
+
+    clock.advance(seconds=1)
+    scheduler = _scheduler(tmp_path, clock=clock)
+    later = scheduler.submit(_intent("later", owner_type="creation_job"), "member-a")
+    assert scheduler.submit(successor, "member-a").id == next_step.id
+    for expected in (render, next_step, later):
+        grant = scheduler.pick_and_grant()
+        assert grant.request_id == expected.id
+        _complete(scheduler, grant)
+    assert scheduler.pick_and_grant() is None
+    scheduler.close()
+
+
 def test_member_rotation_bursts_and_aged_material(tmp_path):
     clock = Clock(datetime(2026, 9, 27, 12, tzinfo=timezone.utc))
     scheduler = _scheduler(tmp_path, clock=clock)
