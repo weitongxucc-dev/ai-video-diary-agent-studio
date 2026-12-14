@@ -189,6 +189,22 @@
 .productionDetails > .workSection { padding: 0; border: 0; background: transparent; }
 .productionDetails .scriptSections { margin-bottom: 12px; }
 .productionDetails .primaryAction { margin-top: 12px; }
+.inlineEditingDetails {
+  flex: 0 0 100%;
+  min-inline-size: 0;
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--rule);
+  overflow-wrap: anywhere;
+}
+.inlineEditingDetailsHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-block-end: 8px;
+}
+.inlineEditingDetailsHeader h3 { margin: 0; font-size: var(--font-size-meta); }
 .sectionHeading > button { min-width: max-content; }
 .reviewActions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; }
 .secondaryButton { min-height:32px;border: 1px solid var(--border-2); border-radius: 8px; background: var(--surface-1); color: var(--text-1); padding:0 10px; cursor: pointer; }
