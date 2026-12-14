@@ -16,7 +16,7 @@ import { AppSelect, AppSelectOption } from "@/components/AppSelect";
 import { GraphicOverlayEditor } from "./GraphicOverlayEditor";
 import { VisualEffectsInspector } from "./VisualEffectsInspector";
 
-import { useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type RefObject, type ReactNode } from "react";
+import { useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type RefObject, type ReactNode, type KeyboardEvent } from "react";
 import { ArrowLeft, ArrowRight, Check, Lock, Unlock, Maximize, Pause, Play, Plus, Replace, Volume2, VolumeX, ListVideo, SlidersHorizontal, ChevronDown, SkipBack, SkipForward } from "lucide-react";
 import { apiUrl, listenCreationTaskAudio, resolveCreationTaskMediaResponse, cancelCreationTaskMediaJob, taskMediaJobLabel, TaskMediaJobError } from "@/lib/api";
 import { authorizedFetch } from "@/lib/api/transport";
@@ -24,7 +24,7 @@ import type { CreationTaskMontageClip, CreationTaskExactEditInput, CreationTaskM
 import ui from "./VideoEditor.module.css";
 import quickUi from "./VideoClipQuickEditor.module.css";
 import mediaUi from "./VideoEditorMedia.module.css";
-import { CardSelect, HomeCardDialog } from "./HomeCardDialog";
+import { CardSelect } from "./HomeCardDialog";
 import { NarrationWaveformTrack } from "./NarrationWaveformTrack";
 
 export function editorTime(seconds: number) {
@@ -197,33 +197,23 @@ function ClipMedia({ clip, taskId, className, statusId, preview = false, bounded
   </span>;
 }
 
-function CanvasControls({ ratio, fitMode, versionId, editError, busy, onPreview, onDraftChange }: {ratio:"9:16"|"16:9"|"1:1";fitMode:""|"fill"|"fit";versionId:string|null;editError?:string;busy:boolean;onPreview:(input:CreationTaskExactEditInput)=>Promise<boolean>;onDraftChange:()=>void}) {
-  const [draft,setDraft]=useWorkspaceViewState(`canvas:${versionId}:${ratio}:${fitMode}.ratio`, ratio);
-  const [fit,setFit]=useWorkspaceViewState<""|"fill"|"fit">(`canvas:${versionId}:${ratio}:${fitMode}.fit`, fitMode);
-  const [open,setOpen]=useState(false);
-  const ratioMeta = draft === "16:9" ? "1920 × 1080 · 横屏" : draft === "1:1" ? "1080 × 1080 · 方形" : "1080 × 1920 · 竖屏";
-  return <><Tooltip label="画幅设置"><Button variant="ghost" aria-label="画幅设置" onClick={()=>setOpen(true)}><span>{ratio}</span><ChevronDown size={13}/></Button></Tooltip>{open ? <HomeCardDialog kind="config" title="成片画幅" onClose={()=>setOpen(false)}><div className={ui.canvasFields}>
-    <div className={ui.canvasStage} aria-hidden="true">
-      <div className={ui.canvasFrame} data-ratio={draft} data-fit={fit || "default"}>
-        <span>{draft}</span>
-      </div>
-      <small>{ratioMeta}</small>
-    </div>
-    <div className={ui.canvasGrid}>
-      <label className={ui.field}>画幅<CardSelect label="成片画幅" disabled={busy} value={draft} onChange={value=>{const next=value as typeof draft;onDraftChange();setDraft(next);void onPreview({operation_type:"ChangeCanvas",aspect_ratio:next,...(fit?{fit_mode:fit}:{})}).then(saved=>{if(!saved){setDraft(ratio);setFit(fitMode);}});}} options={[{value:"9:16",label:"9:16 竖屏"},{value:"16:9",label:"16:9 横屏"},{value:"1:1",label:"1:1 方形"}]} /></label>
-      <label className={ui.field}>画面<CardSelect label="整片画面适配" disabled={busy} value={fit} onChange={value=>{const next=value as typeof fit;onDraftChange();setFit(next);void onPreview({operation_type:"ChangeCanvas",aspect_ratio:draft,...(next?{fit_mode:next}:{})}).then(saved=>{if(!saved){setDraft(ratio);setFit(fitMode);}});}} options={[{value:"",label:"各镜头原样"},{value:"fit",label:"完整画面"},{value:"fill",label:"填满画面"}]} /></label>
-    </div>
-    {editError ? <p role="alert">{editError}</p> : null}
-    </div>
-  </HomeCardDialog> : null}</>;
-}
+type CanvasRatio = NonNullable<CreationTaskMontage["aspect_ratio"]>;
+type CanvasFit = "" | "fill" | "fit";
+type CanvasEdit = Extract<CreationTaskExactEditInput, { operation_type: "ChangeCanvas" }>;
+type CanvasDraft = { baseVersionId: string | null; ratio: CanvasRatio; fit: CanvasFit };
 
 type VideoStageMontage = Pick<CreationTaskMontage, "clips" | "cues" | "duration_seconds" | "output_url" | "low_confidence_clip_count" | "aspect_ratio" | "graphic_overlays" | "video_tracks" | "audio_timeline">;
 export type TitleReplayRequest = { turnId: string; versionId: string; isCurrent: () => boolean };
 export type CaptureReplayPermission = () => (() => boolean) | undefined;
 
-export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montage, planAspectRatio, subtitleTracks, selectedId, onSelect, onPosition, videoRef, initialTime, renderAction, timelineActions, audioTracks, busy = false, onPreview, onDraftChange = () => {}, selectedOverlayId, onSelectOverlay, editError, selectedSubtitle, onSelectSubtitle, onEditSubtitle, seekRequest, audioSelection, titleReplay, replayRequest, replayPermissionRef, replayStatus, onReplayInterruption }:  {
-  editError?: string; onEditSubtitle?: (cueId: string, trackId: string) => void;
+export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montage, planAspectRatio, subtitleTracks, selectedId, onSelect, onPosition, videoRef, initialTime, renderAction, timelineActions, audioTracks, busy = false, onPreview, onDraftChange = () => {}, selectedOverlayId, onSelectOverlay,
+  canvasOpen = false, onCanvasOpenChange, canvasMemberScope, canvasSaveBlocked, canvasSaveError,
+  canvasPending, appliedCanvas, onApplyCanvas, onReadCanvas, selectedSubtitle, onSelectSubtitle, onEditSubtitle, seekRequest, audioSelection, titleReplay, replayRequest, replayPermissionRef, replayStatus, onReplayInterruption }:  {
+  canvasOpen?: boolean; onCanvasOpenChange?: (open: boolean) => void;
+  canvasMemberScope?: string | null; canvasSaveBlocked?: boolean; canvasSaveError?: string; canvasPending?: boolean;
+  appliedCanvas?: { baseVersionId: string; resultVersionId: string } | null; onReadCanvas?: () => void;
+  onApplyCanvas?: (input: CanvasEdit, baseVersionId: string) => Promise<boolean>;
+  onEditSubtitle?: (cueId: string, trackId: string) => void;
   selectedSubtitle?: { cueId: string; trackId: string };
   onSelectSubtitle: (cueId: string, trackId: string) => void;
   seekRequest?: { seconds: number };
@@ -314,12 +304,53 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
       && !continuePlayback.current && videoRef.current?.paused !== false;
   }, [viewActive, videoRef]);
   const aspectRatio = montage.aspect_ratio ?? planAspectRatio;
-  const previewRatio = aspectRatio === "16:9" ? 16 / 9 : aspectRatio === "1:1" ? 1 : 9 / 16;
-  const canvasFitMode = montage.clips.length > 0 && montage.clips.every(clip => clip.fit_mode === "fit")
-    ? "fit"
-    : montage.clips.length > 0 && montage.clips.every(clip => clip.fit_mode === "fill")
-      ? "fill"
-      : "";
+  const currentCanvasFit = montage.clips.length > 0 && montage.clips.every(clip => clip.fit_mode === "fit")
+    ? "fit" : montage.clips.length > 0 && montage.clips.every(clip => clip.fit_mode === "fill") ? "fill" : "";
+  const [canvasDraft, setCanvasDraft] = useWorkspaceViewState<CanvasDraft | null>(
+    `canvas:${taskId}:${canvasMemberScope ?? ""}`, null);
+  const canvasTrigger = useRef<HTMLButtonElement>(null);
+  const canvasControlsId = useId();
+  const handledCanvasResult = useRef<string | null>(null);
+  const canvasIsOpen = canvasOpen && viewActive;
+  const canvasCurrent = !canvasDraft || canvasDraft.baseVersionId === versionId;
+  const canvasRatio = canvasDraft?.ratio ?? aspectRatio;
+  const canvasFit = canvasDraft?.fit ?? currentCanvasFit;
+  const canvasChanged = canvasRatio !== aspectRatio || Boolean(canvasFit && canvasFit !== currentCanvasFit);
+  const lockedShots = montage.clips.flatMap((clip, index) => clip.locked ? [index + 1] : []);
+  const renderCanvasTrial = canvasIsOpen && canvasCurrent && canvasChanged;
+  const previewAspect = renderCanvasTrial ? canvasRatio : aspectRatio;
+  const previewRatio = previewAspect === "16:9" ? 16 / 9 : previewAspect === "1:1" ? 1 : 9 / 16;
+
+  useEffect(() => {
+    if (!appliedCanvas || handledCanvasResult.current === appliedCanvas.resultVersionId) return;
+    handledCanvasResult.current = appliedCanvas.resultVersionId;
+    if (canvasDraft?.baseVersionId === appliedCanvas.baseVersionId) {
+      setCanvasDraft(null);
+      if (canvasIsOpen) {
+        onCanvasOpenChange?.(false);
+        canvasTrigger.current?.focus({ preventScroll: true });
+      }
+    }
+  }, [appliedCanvas, canvasDraft, canvasIsOpen, onCanvasOpenChange, setCanvasDraft]);
+
+  const closeCanvas = () => {
+    onCanvasOpenChange?.(false);
+    canvasTrigger.current?.focus({ preventScroll: true });
+  };
+  const canvasEscape = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeCanvas();
+  };
+  const updateCanvas = (ratio: CanvasRatio, fit: CanvasFit) => {
+    onDraftChange();
+    setCanvasDraft({ baseVersionId: versionId, ratio, fit });
+  };
+  const applyCanvas = () => {
+    if (busy || canvasSaveBlocked || !canvasChanged || !canvasCurrent || !versionId || !montage.clips.length || lockedShots.length) return;
+    void onApplyCanvas?.({ operation_type: "ChangeCanvas", aspect_ratio: canvasRatio, ...(canvasFit ? { fit_mode: canvasFit } : {}) }, versionId);
+  };
   const playerViewport = useRef<HTMLDivElement>(null);
   const [playerSize, setPlayerSize] = useState<{ width: number; height: number } | null>(null);
   const selected = montage.clips.find(clip => clip.id === selectedId);
@@ -426,7 +457,12 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
   const previewTools = <div className={ui.monitorTools} role="group" aria-label="预览工具">
     <IconButton label={storyboardOpen ? "收起镜头列表" : "展开镜头列表"} aria-expanded={storyboardOpen} onClick={() => setStoryboardOpen(open => !open)}><ListVideo /></IconButton>
     {panel.openQuickInspector ? <IconButton label="编辑镜头参数" onClick={event => panel.openQuickInspector?.(event.currentTarget)}><SlidersHorizontal /></IconButton> : null}
-    {onPreview ? <CanvasControls ratio={aspectRatio} fitMode={canvasFitMode} versionId={versionId} editError={editError} busy={busy} onPreview={onPreview} onDraftChange={onDraftChange} /> : null}
+    {onApplyCanvas ? <Tooltip label="画幅设置"><Button ref={canvasTrigger} variant="ghost" type="button"
+      aria-label={canvasDraft && (canvasChanged || !canvasCurrent) ? "画幅设置 · 草稿" : "画幅设置"}
+      aria-expanded={canvasIsOpen} aria-controls={canvasControlsId} onKeyDown={canvasIsOpen ? canvasEscape : undefined}
+      onClick={() => canvasIsOpen ? closeCanvas() : onCanvasOpenChange?.(true)}>
+      <span>{aspectRatio}</span><ChevronDown size={13}/>
+    </Button></Tooltip> : null}
     {montage.output_url ? <IconButton ref={fullscreenButton} className={ui.iconButton} label={isFullscreen ? "退出全屏预览" : "全屏预览"} aria-pressed={isFullscreen}
       onClick={() => { if (isFullscreen) void document.exitFullscreen?.(); else void videoRef.current?.requestFullscreen?.(); }} type="button"><Maximize size={16} /></IconButton> : null}
     {!toolbarHost ? renderAction : null}
@@ -437,7 +473,7 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
     <div className={ui.editorAuxiliary} ref={auxiliaryRef} data-editor-auxiliary />
     <section className={ui.monitor} aria-label="视频预览">
     <div className={ui.playerViewport} ref={playerViewport}>
-    <div className={ui.player} data-editor-player data-editor-aspect-ratio={aspectRatio} style={{ aspectRatio: previewRatio, ...(playerSize ?? {}) }}>
+    <div className={ui.player} data-editor-player data-editor-aspect-ratio={previewAspect} data-canvas-preview-fit={renderCanvasTrial && canvasFit ? canvasFit : undefined} style={{ aspectRatio: previewRatio, ...(playerSize ?? {}) }}>
       {outputUrl ? <WorkspaceVideo key={`${outputIdentity}:${outputRetry}`} aria-label="剪辑成片预览" positionKey="" ref={videoRef} playsInline preload="metadata" src={apiUrl(outputUrl)} muted={muted}
         onLoadedMetadata={event => {
           const video = event.currentTarget;
@@ -518,6 +554,30 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
       {montage.low_confidence_clip_count > 0 ? <span className={ui.monitorWarning}>{montage.low_confidence_clip_count} 个镜头待查看</span> : null}
       {previewTools}
     </div>
+    {onApplyCanvas ? <section id={canvasControlsId} className={ui.canvasFields} hidden={!canvasIsOpen}
+      aria-label="画幅试调" onKeyDown={canvasEscape}>
+      <div className={ui.canvasGrid}>
+        <label className={ui.field}>画幅<CardSelect label="成片画幅" disabled={busy || canvasPending || !canvasCurrent}
+          value={canvasRatio} onChange={value => updateCanvas(value as CanvasRatio, canvasFit)}
+          options={[{ value: "9:16", label: "9:16 竖屏" }, { value: "16:9", label: "16:9 横屏" }, { value: "1:1", label: "1:1 方形" }]} /></label>
+        <label className={ui.field}>画面<CardSelect label="整片画面适配" disabled={busy || canvasPending || !canvasCurrent}
+          value={canvasFit} onChange={value => updateCanvas(canvasRatio, value as CanvasFit)}
+          options={[{ value: "", label: "各镜头原样" }, { value: "fit", label: "完整画面" }, { value: "fill", label: "填满画面" }]} /></label>
+      </div>
+      <div className={ui.canvasActions}>
+        <Button variant="ghost" type="button" disabled={busy || canvasPending}
+          onClick={() => { setCanvasDraft(null); closeCanvas(); }}>取消试调</Button>
+        {canvasPending ? <Button variant="outline" type="button" disabled={busy}
+          onClick={onReadCanvas}>查询原画幅保存</Button> :
+          <Button type="button" disabled={busy || canvasSaveBlocked || !canvasChanged || !canvasCurrent || !versionId || !montage.clips.length || lockedShots.length > 0}
+            onClick={applyCanvas}>应用画幅</Button>}
+      </div>
+      <p>{renderCanvasTrial ? "构图示意。字幕以新成片为准。" : "调整画幅或画面适配后可试看构图。"}
+        {" "}应用将生成新版本，成片和封面需要重新制作。</p>
+      {!!lockedShots.length && <p role="status">先解锁镜头 {lockedShots.join("、")}，再应用画幅。</p>}
+      {!canvasCurrent && <p role="status">版本已变化。取消旧试调后可按当前版本重新调整。</p>}
+      {canvasSaveError && <p role="alert">{canvasSaveError}</p>}
+    </section> : null}
     </section>
     </div>
     {storyboardOpen ? <div className={ui.storyboard} data-workspace-scroll="storyboard" aria-label="镜头故事板">{montage.clips.map((clip, index) => <button key={clip.id} type="button" aria-label={`选择镜头 ${index + 1}`} aria-describedby={`${storyboardId}-thumbnail-${index}`} aria-pressed={selectedId === clip.id} className={ui.shot} onClick={() => onSelect(clip.id)}>
