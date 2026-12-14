@@ -60,7 +60,7 @@ globalThis.fetch=async(url,init)=>{
 };
 process.env.AI_VIDEO_DIARY_AGENT_SCRIPT_TOOL_CAPABILITIES=JSON.stringify(input.caps);
 const {default:register}=await import(process.argv[2]);await register({on:()=>{},registerTool:tool=>tools.set(tool.name,tool),
- getAllTools:()=>[...tools.values()],getSettings:()=>({}),appendEntry:()=>{}});
+ getAllTools:()=>[...tools.values()],getSettings:()=>({}),getPendingNamespaces:()=>[],appendEntry:()=>{}});
 for(const step of input.steps){
  try{results.push(toolOutcome(await tools.get(step.name).execute(step.call||'call-'+results.length,step.args||{})));}
  catch(error){results.push({ok:false,error:error.message});}

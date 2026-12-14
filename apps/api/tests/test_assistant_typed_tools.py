@@ -149,7 +149,7 @@ globalThis.fetch=async(url,init)=>{
 process.env.AI_VIDEO_DIARY_AGENT_EDIT_CAPABILITIES=JSON.stringify(input.capabilities);
 const {createDiaryExtension,typedRequestId}=await import(process.argv[2]);
 const api={on:()=>{},registerTool:tool=>tools.set(tool.name,tool), getAllTools:()=>[...tools.values()],
- getSettings:()=>({}),appendEntry:()=>{}};
+ getSettings:()=>({}),getPendingNamespaces:()=>[],appendEntry:()=>{}};
 const binding=createDiaryExtension(process.env);await binding.extension(api);
 for (const step of input.steps||[]) {
  if(step.rebind){await binding.rebind({...process.env,AI_VIDEO_DIARY_AGENT_SELECTED_REFERENCES:JSON.stringify(step.rebind)});continue;}
