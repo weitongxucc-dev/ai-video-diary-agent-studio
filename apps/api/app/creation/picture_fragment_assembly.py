@@ -11,7 +11,7 @@ from app.canvas import canvas_size
 from app.creation.assembly_manifest import PictureAssemblyWindow, iter_picture_windows
 from app.creation.contracts import ArtifactRecord, DependencyEdge, TaskEvent, TransformRun
 from app.creation.picture_fragment_layers import PictureFrameLayer, picture_fragment_recipe, picture_window_layers
-from app.creation.picture_leaf_reuse import file_identity as _identity, picture_basis, picture_history, read_leaf
+from app.creation.picture_leaf_reuse import file_identity as _identity, picture_basis, picture_history, picture_leaf_reader
 from app.creation.source_task_use_case import resolve_adopted_manual_source
 from app.creation.staged_publication import StagedPublication
 from app.packet_copy_policy import packet_publication_mode
@@ -112,6 +112,7 @@ class PictureFragmentAssembly:
             raise ValueError('当前CPU编码档不能容纳一帧目标画幅')
         units = []
         previous = self._previous(job, connection=connection) if independent_sidecar and scope else None
+        read_leaf = picture_leaf_reader(self.repository, self.store, job, connection=connection)
         previous_units = {unit['recipe']['digest']: unit for unit in previous[1]['units']} if previous else {}
         for window in iter_picture_windows(montage, source_identities=sources, max_frames_per_unit=max_frames):
             layers = picture_window_layers(window, captions=captions, graphic_overlays=graphics)
@@ -155,8 +156,8 @@ class PictureFragmentAssembly:
                 candidate = old.get('reuse') or {'origin_version_id': previous[0], 'unit_id': old['id'],
                     'artifact_id': old['artifact_id']}
                 try:
-                    reference, _ = read_leaf(self.repository, self.store, job, candidate, unit['reuse_basis'],
-                        source, connection=connection, selecting=old.get('reuse') is None)
+                    reference, _ = read_leaf(candidate, unit['reuse_basis'], source,
+                        selecting=old.get('reuse') is None)
                     if 'manual_window' in source and reference['source_sha256'] != source['manual_window']['sha256']:
                         raise ValueError('历史叶片未使用本次采用的原片内容')
                 except (KeyError, ValueError, FileNotFoundError):
@@ -258,6 +259,7 @@ class PictureFragmentAssembly:
                 or payload['picture_recipe'] != self.packet.recipe(job, connection=connection)):
             raise ValueError('原画面窗口身份、授权来源或实际字幕已变化')
         manual = any('manual_window' in source for source in sources.values())
+        read_leaf = picture_leaf_reader(self.repository, self.store, job, connection=connection)
         for unit in payload['units']:
             if manual:
                 clip = PictureAssemblyWindow(**unit['window']).clip
@@ -267,7 +269,7 @@ class PictureFragmentAssembly:
                 elif clip not in montage.clips or unit['source'] != sources[clip.source_path]:
                     raise ValueError('画面窗口超出原采用范围或来源已变化')
             if unit.get('reuse') is not None:
-                self._reused(job, unit, connection=connection)
+                self._reused(job, unit, read_leaf, connection=connection)
         return payload
 
     def next_unit(self, job, *, actor, request=None, connection=None, write_guard=None, sidecars=None):
@@ -332,14 +334,14 @@ class PictureFragmentAssembly:
             return f'render:picture-fragment:v1:{unit["id"]}', resources
         return None
 
-    def _reused(self, job, unit, *, connection):
+    def _reused(self, job, unit, read_leaf, *, connection):
         window, layers = self._window_and_layers(unit)
         source = unit['source']
         basis = self._basis(job, window, layers, unit['recipe'], source=source, connection=connection)
         if (basis != unit['reuse_basis'] or ('manual_window' in source
                 and unit['reuse']['source_sha256'] != source['manual_window']['sha256'])):
             raise ValueError('已封存复用叶片的当前源版本或渲染条件已变化')
-        read_leaf(self.repository, self.store, job, unit['reuse'], basis, source, connection=connection)
+        read_leaf(unit['reuse'], basis, source)
 
     @staticmethod
     def _artifact_ids(manifest):

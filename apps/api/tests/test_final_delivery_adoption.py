@@ -376,19 +376,22 @@ def test_progressive_output_reuses_only_proven_inputs(tmp_path, monkeypatch, sin
     assert requests() == pending
     if not single:
         from app.device_scheduler import DeviceScheduler
-        from app.creation.picture_leaf_reuse import read_leaf
+        from app.creation.picture_leaf_reuse import picture_leaf_reader
 
         job = case.repo.job_records.get_job_run('local', job.id)
         frozen = leaf.manifest(job, actor=case.actor)
         reused = frozen['units'][-1]
         binding = reused['reuse']
         with case.repo.execution_inputs.creation_execution_read() as conn:
+            foreign = picture_leaf_reader(case.repo, store, replace(job, workspace_id='foreign'), connection=conn)
             with pytest.raises((KeyError, ValueError)):
-                read_leaf(case.repo, store, replace(job, workspace_id='foreign'), binding, reused['reuse_basis'],
-                    reused['source'], connection=conn)
+                foreign(binding, reused['reuse_basis'], reused['source'])
+            read_leaf = picture_leaf_reader(case.repo, store, job, connection=conn)
+            assert read_leaf(binding, reused['reuse_basis'], reused['source'])[0] == binding
+            with pytest.raises(ValueError, match='历史叶片引用'):
+                read_leaf({**binding, 'sha256': '0' * 64}, reused['reuse_basis'], reused['source'])
             with pytest.raises((KeyError, ValueError)):
-                read_leaf(case.repo, store, job, {**binding, 'origin_version_id':head.id}, reused['reuse_basis'],
-                    reused['source'], connection=conn)
+                read_leaf({**binding, 'origin_version_id':head.id}, reused['reuse_basis'], reused['source'])
         producer_id = binding['producer_request_id']
         with case.repo._connect() as conn:
             conn.execute("UPDATE device_work_requests SET state='failed' WHERE id=?", (producer_id,))

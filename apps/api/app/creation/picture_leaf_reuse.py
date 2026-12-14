@@ -239,9 +239,22 @@ def leaf_reference(origin_version, unit, record, transform, manifest):
         'source_sha256': facts['source_sha256']}
 
 
-def read_leaf(repo, store, job, ref, basis, current_source, *, connection, selecting=False):
-    adoption = adopted_render(repo, job, ref['origin_version_id'], connection=connection)
-    old = picture_history(repo, job, adoption, connection=connection)
+def picture_leaf_reader(repo, store, job, *, connection):
+    """Use only within one batch in the caller's transaction. Never retain a leaf verdict."""
+    @lru_cache(maxsize=1 if connection is not None and connection.in_transaction else 0)
+    def history(version_id):
+        adoption = adopted_render(repo, job, version_id, connection=connection)
+        return adoption, picture_history(repo, job, adoption, connection=connection)
+
+    def read_leaf(ref, basis, current_source, *, selecting=False):
+        adoption, old = history(ref['origin_version_id'])
+        return _verify_leaf(repo, store, job, ref, basis, current_source, adoption, old,
+            connection=connection, selecting=selecting)
+
+    return read_leaf
+
+
+def _verify_leaf(repo, store, job, ref, basis, current_source, adoption, old, *, connection, selecting):
     unit = next((u for u in old['units'] if u['id'] == ref['unit_id']), None) if old is not None else None
     if (unit is None or unit.get('reuse') is not None or unit['reuse_basis'] != basis
             or unit['source'] != current_source or unit['artifact_id'] != ref['artifact_id']):

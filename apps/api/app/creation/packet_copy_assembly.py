@@ -12,7 +12,7 @@ from app.packet_copy_policy import (
     packet_copy_output_allocation, packet_copy_resources, packet_manifest_fits, packet_publication_mode,
 )
 from app.creation.render_generation import current_render_generation, render_namespace, render_generation_fields, stored_render_scope
-from app.creation.picture_leaf_reuse import read_leaf
+from app.creation.picture_leaf_reuse import picture_leaf_reader
 from app.creation.staged_publication import StagedPublication
 
 
@@ -135,16 +135,26 @@ class PacketCopyAssembly:
         return record, path, facts
 
     def resolve_parent(self, job, artifact_id, manifest, *, connection=None):
+        if connection is None and artifact_id in manifest.get('reused_leaves', {}):
+            with self.repository.execution_inputs.creation_execution_read() as conn:
+                return self.resolve_parent(job, artifact_id, manifest, connection=conn)
+        read_leaf = picture_leaf_reader(self.repository, self.store, job, connection=connection)
+        return self._resolve_parent(job, artifact_id, manifest, read_leaf, connection=connection)
+
+    def _parents(self, job, unit, manifest, *, connection):
+        if connection is None:
+            return [self.resolve_parent(job, identity, manifest) for identity in unit['parents']]
+        read_leaf = picture_leaf_reader(self.repository, self.store, job, connection=connection)
+        return [self._resolve_parent(job, identity, manifest, read_leaf, connection=connection)
+            for identity in unit['parents']]
+
+    def _resolve_parent(self, job, artifact_id, manifest, read_leaf, *, connection):
         binding = manifest.get('reused_leaves', {}).get(artifact_id)
         if binding is None:
             return self._parent(job, artifact_id, manifest['recipe_digest'], connection=connection)
         if artifact_id not in manifest['leaf_artifact_ids'] or stored_render_scope(manifest) is None:
             raise ValueError('仅本代封存的真实叶片可跨代作为画面输入')
-        if connection is None:
-            with self.repository.execution_inputs.creation_execution_read() as conn:
-                return self.resolve_parent(job, artifact_id, manifest, connection=conn)
-        _, parent = read_leaf(self.repository, self.store, job, binding['reference'], binding['basis'],
-            binding['source'], connection=connection)
+        _, parent = read_leaf(binding['reference'], binding['basis'], binding['source'])
         if parent[0].id != artifact_id or _file_identity(parent[1].stat()) != manifest['leaf_file_identities'][artifact_id]:
             raise ValueError('本代归约固定的旧叶片已变化')
         return parent
@@ -160,8 +170,8 @@ class PacketCopyAssembly:
         bindings = reused_leaves or {}
         if bindings and (not scope or set(bindings) - set(artifact_ids)):
             raise ValueError('画面读取未绑定本代真实叶片列表')
-        parents = [read_leaf(self.repository, self.store, job, bindings[identity]['reference'],
-            bindings[identity]['basis'], bindings[identity]['source'], connection=connection)[1]
+        read_leaf = picture_leaf_reader(self.repository, self.store, job, connection=connection)
+        parents = [read_leaf(bindings[identity]['reference'], bindings[identity]['basis'], bindings[identity]['source'])[1]
             if identity in bindings else self._parent(job, identity, recipe, connection=connection)
             for identity in artifact_ids]
         if [record.id for record, _, _ in parents] != list(artifact_ids):
@@ -260,7 +270,7 @@ class PacketCopyAssembly:
                 continue
             if self.budget is None:
                 raise ValueError('本机尚无匹配的packet-copy过程预算')
-            parents = [self.resolve_parent(job, identity, manifest, connection=connection) for identity in unit['parents']]
+            parents = self._parents(job, unit, manifest, connection=connection)
             logical, files = self._layout(job, unit)
             manifest_bytes, parent_facts = _packet_inputs(parents)
             paths = {role: str(Path(path).parent) for role, path in files.items()}
@@ -416,8 +426,7 @@ class PacketCopyAssembly:
             with self.repository._connect() as conn:
                 conn.execute('BEGIN IMMEDIATE')
                 publication_guard(conn)
-                for identity in unit['parents']:
-                    self.resolve_parent(job, identity, manifest, connection=conn)
+                self._parents(job, unit, manifest, connection=conn)
                 if staged is not None and staged.measured_bytes(published) is None:
                     raise OSError('无法核实画面拼接发布文件与原暂存身份')
                 self.repository.execution_records.create_artifact_record(record, connection=conn)
