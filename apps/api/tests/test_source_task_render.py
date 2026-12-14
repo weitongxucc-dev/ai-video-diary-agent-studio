@@ -156,7 +156,8 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
             task = snapshot.task
             auth.ensure(task, actor, interactive=True)
             owner.task_authorizations = auth
-            runtime = SimpleNamespace(scheduler=scheduler, registrations={'creation_job': SimpleNamespace(owner=owner)},
+            runtime = SimpleNamespace(scheduler=scheduler, task_authorizations=auth,
+                                      registrations={'creation_job': SimpleNamespace(owner=owner)},
                                       wake=lambda: None)
             control = CreationExecutionControl(repo, execution, main._render_stage_use_case(), owner.verify_identity)
             business = TaskBusiness(repo, conversations, auth, runtime=lambda: runtime, execution=control,
@@ -172,7 +173,9 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
             monkeypatch.setattr(main, 'run_task_turn', forbidden_model)
             projection = GoalResultProjection(repo, conversations)
             readiness = main._goal_readiness_use_case()
-            readiness.render_preparation_required = lambda: True
+            monkeypatch.setattr(main, 'settings', replace(settings, device_resource_mode='normal',
+                device_resource_profile_path=str(tmp_path / 'not-prepared.json')))
+            monkeypatch.setattr(main, 'device_runtime', None)
             service = GoalContinuationService(conversations, verify_current_goal=readiness.verify,
                 run_goal_turn=main._task_turn_http_adapter().run_goal)
             source_event, = [event for event in repo.execution_records.list_task_events('local', task_id)
@@ -191,7 +194,10 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
             service = GoalContinuationService(reopened, verify_current_goal=readiness.verify,
                 run_goal_turn=main._task_turn_http_adapter().run_goal)
             assert service.reconcile() == 0
-            readiness.render_preparation_required = lambda: False
+            monkeypatch.setattr(main, 'device_runtime', SimpleNamespace(
+                registrations={'device_preparation': object()}, last_error=None))
+            assert service.reconcile() == 0
+            monkeypatch.setattr(main, 'device_runtime', runtime)
             assert service.reconcile() == 1
             assert service.reconcile() == 0
             saved_goal = conversations.get_task_goal(goal_id)

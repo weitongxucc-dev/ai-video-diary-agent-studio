@@ -6654,9 +6654,22 @@ def _goal_readiness_resume(goal, task, actor, business, owner, *, read_request, 
         read_request=read_request, read_media=read_media)
 
 
+def _render_preparation_required() -> bool:
+    from app.creation.render_specification import saved_render_capacity
+
+    if settings.device_resource_mode != "normal" or not settings.device_resource_profile_path:
+        return False
+    runtime = device_runtime
+    if runtime is not None:
+        # The preparation driver owns the device until finalize hands it back.
+        return "device_preparation" in runtime.registrations and runtime.last_error is None
+    return saved_render_capacity(settings, os.environ, "cpu_render")["status"] == "missing"
+
+
 def _goal_readiness_use_case():
     # Keep each reader lazy: bootstrap/reload must never retain an old repository or transport.
     return GoalReadinessUseCase(projection_for=_goal_projection, business_for=_task_business,
+        render_preparation_required=_render_preparation_required,
         read_timeline=_goal_readiness_timeline, read_script=_goal_readiness_script,
         completed_sources=_goal_readiness_completed_sources, read_request=_goal_request_metadata,
         read_media=_goal_readiness_media, read_execution=_goal_readiness_execution,

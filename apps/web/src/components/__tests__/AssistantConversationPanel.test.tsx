@@ -790,6 +790,21 @@ it("keeps a definite preview refusal and the candidate notice visible while the 
 });
 
 describe("actual goal progress", () => {
+  it("offers device preparation for the adopted task only while its original goal is waiting", () => {
+    const saved = goalTaskConversation();
+    const turn = saved.turns[0];
+    turn.result!.kind = "creation_task_adopted";
+    const goal = turn.result!.goal_continuation as Record<string, unknown>;
+    goal.waiting_reason = "await_render_device_preparation";
+    const panel = () => <AssistantConversationPanel state={state({conversation: saved})} input="" onInput={vi.fn()}
+      onSend={vi.fn()} busy={false} configured scopeLabel="当前任务"/>;
+    const view = render(panel());
+    expect(screen.getByRole("link", {name: "查看设备准备"})).toHaveAttribute("href", "/settings?section=runtime");
+    expect(screen.getByText(/作品已保存，等待设备准备/)).toBeVisible();
+    goal.status = "invalidated";
+    view.rerender(panel());
+    expect(screen.queryByRole("link", {name: "查看设备准备"})).not.toBeInTheDocument();
+  });
   it("shows the current adopted-task checkpoint instead of stale waiting prose", () => {
     const saved = goalTaskConversation("invalidated");
     const turn = saved.turns[0];

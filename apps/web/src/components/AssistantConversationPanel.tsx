@@ -273,6 +273,7 @@ function TurnContent({ turn, blocks = turnBlocks(turn), reading, latest, continu
   continuation?: boolean; visibleResultNotes?: string; recoveryToolId?: number; recovery?: ReactNode; receipt?: ReactNode;
 }) {
   const goal = turn.result?.kind === "creation_task_adopted" ? assistantTurnGoalRefreshState(turn) : null;
+  const needsPreparation = goal?.status === "waiting_result" && goal.waiting_reason === "await_render_device_preparation";
   const turnTools = blocks.flatMap(block => block.kind === "tools" ? block.tools : []);
   const hasRunningTool = turnTools.some(tool => tool.state === "running");
   const surfacedElsewhere = [goal ? null : turn.assistant_text, visibleResultNotes].filter(Boolean).join("\n");
@@ -314,7 +315,9 @@ function TurnContent({ turn, blocks = turnBlocks(turn), reading, latest, continu
     {receiptIndex < 0 && (!useBeforeAnswer || goal) ? receipt : null}
     {!hasRunningTool ? <TurnActivity turn={turn} continuation={continuation}/> : null}
     {goal ? <div className="assistant-markdown-wrap">
-      <p>{goalStateLabels[goal.status] ?? "任务状态待核实"}。</p>
+      {needsPreparation ? <p>作品已保存，等待设备准备。<Link className="assistant-text-action"
+        href="/settings?section=runtime">查看设备准备</Link>，完成后将继续制作。</p>
+        : <p>{goalStateLabels[goal.status] ?? "任务状态待核实"}。</p>}
       {goal.waiting_reason && goalReasonLabels[goal.waiting_reason] ? <p>{goalReasonLabels[goal.waiting_reason]}</p> : null}
       <Link className="assistant-text-action" href={`/tasks/${encodeURIComponent(goal.task_id)}`}>打开这个视频任务</Link>
     </div> : null}

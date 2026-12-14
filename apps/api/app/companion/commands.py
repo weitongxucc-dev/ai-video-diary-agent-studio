@@ -75,6 +75,7 @@ class CommandResult(CommandReply):
 
 
 class CommandHistoryTurn(CommandReply):
+    waiting_reason: Literal["await_render_device_preparation"] | None = None
     turn_id: UUID
     client_request_id: UUID | None
     message: str | None
@@ -234,6 +235,7 @@ def build_command_router(
 
     def authorized_adoptions(request, identity, conversation_id, turns):
         adopted_by_turn = defaultdict(set)
+        waiting = set()
         authorized = {}
         for turn in turns:
             result = turn["result"] or {}
@@ -260,7 +262,11 @@ def build_command_router(
             if authorized[task_id]:
                 adopted_by_turn[source_turn].add(task_id)
                 adopted_by_turn[turn["id"]].add(task_id)
-        return {turn_id: next(iter(task_ids)) for turn_id, task_ids in adopted_by_turn.items() if len(task_ids) == 1}
+                if (goal.get("status") == "waiting_result"
+                        and goal.get("waiting_reason") == "await_render_device_preparation"):
+                    waiting.add(source_turn)
+        unique = {turn_id: next(iter(ids)) for turn_id, ids in adopted_by_turn.items() if len(ids) == 1}
+        return unique, waiting.intersection(unique)
 
     @router.get("/conversation", response_model=CommandHistory, response_model_exclude_unset=True)
     def command_conversation(request: Request, task_id: TaskID | None = None):
@@ -272,7 +278,7 @@ def build_command_router(
         if row is None:
             return CommandHistory(conversation_id=None, task_id=task_id, turns=[])
         turns = conversations.list_turns(row["id"], include_request_ids=True)
-        adopted = authorized_adoptions(request, identity, row["id"], turns) if task_id is None else {}
+        adopted, waiting = authorized_adoptions(request, identity, row["id"], turns) if task_id is None else ({}, set())
         return CommandHistory(
             conversation_id=row["id"], task_id=task_id, turns=[
                 CommandHistoryTurn(
@@ -280,6 +286,10 @@ def build_command_router(
                     message=visible_text(identity, turn["user_message"]), **turn_reply(identity, turn),
                     status=turn["status"], created_at=turn["created_at"],
                     task_id=task_id if task_id is not None else adopted.get(turn["id"]),
+                    **({"waiting_reason": "await_render_device_preparation"} if (
+                        turn["id"] in waiting and turn["user_message"] and turn["status"] == "completed"
+                        and latest_consumed_input(turn["events"]) is None
+                    ) else {}),
                 ) for turn in turns
             ],
         )
