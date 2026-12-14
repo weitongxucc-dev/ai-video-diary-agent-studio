@@ -114,11 +114,12 @@ class PictureFragmentAssembly:
         previous = self._previous(job, connection=connection) if independent_sidecar and scope else None
         read_leaf = picture_leaf_reader(self.repository, self.store, job, connection=connection)
         previous_units = {unit['recipe']['digest']: unit for unit in previous[1]['units']} if previous else {}
+        picture_recipe = self.packet.recipe(job, connection=connection)
         for window in iter_picture_windows(montage, source_identities=sources, max_frames_per_unit=max_frames):
             layers = picture_window_layers(window, captions=captions, graphic_overlays=graphics)
             recipe = picture_fragment_recipe(window, layers)
             identity = media_digest({'workspace_id': job.workspace_id, 'task_id': job.task_id,
-                'job_id': job.id, 'recipe': recipe, 'picture_recipe': self.packet.recipe(job, connection=connection)})
+                'job_id': job.id, 'recipe': recipe, 'picture_recipe': picture_recipe})
             clip = window.clip
             source = sources[clip.source_path] if clip is not None else None
             graphics_count = sum(layer.kind == 'graphic' for layer in layers)
@@ -182,7 +183,7 @@ class PictureFragmentAssembly:
         payload = {'version': 'picture-fragment-assembly/v3' if independent_sidecar else 'picture-fragment-assembly/v2',
             **scope, 'subtitle_text': subtitle_text, 'job_id': job.id, 'input_digest': job.input_digest,
             'task_id': task.id, 'head': task.current_timeline_version_id, 'subtitles': [asdict(cue) for cue in captions],
-            'picture_recipe': self.packet.recipe(job, connection=connection), 'sources': sources, 'images': images,
+            'picture_recipe': picture_recipe, 'sources': sources, 'images': images,
             'qualified_files': files, 'units': units}
         if independent_sidecar:
             payload['sidecar'] = sidecar

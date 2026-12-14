@@ -82,6 +82,40 @@ def _leaf_case(tmp_path, monkeypatch):
     return case, service, packet, store, metadata, renderer, budget, montage
 
 
+def test_picture_preparation_reads_shared_recipe_once_and_rechecks_after_guard(tmp_path, monkeypatch):
+    case, service, packet, _store, _metadata, _renderer, budget, montage = _leaf_case(tmp_path, monkeypatch)
+    job = case.repo.job_records.get_job_run('local', case.job.id)
+    source = montage.clips[0].source_path
+    windows = list(iter_picture_windows(montage, source_identities={source: {}},
+        max_frames_per_unit=int(budget.max_duration_seconds * 30)))
+    assert len(windows) > 1
+    original_plan = case.repo.get_creation_task_montage_plan(job.workspace_id, job.task_id)
+
+    reads = 0
+    original_recipe = packet.recipe
+
+    def count_recipe(job, *, connection):
+        nonlocal reads
+        reads += 1
+        return original_recipe(job, connection=connection)
+
+    def change_recipe(connection):
+        assert reads == 1
+        plan = case.repo.get_creation_task_montage_plan(job.workspace_id, job.task_id, connection=connection)
+        plan['clips'][0]['visual_effects']['contrast'] = 1.05
+        case.repo.montage_plan_adoption.save_creation_task_montage_plan(
+            job.workspace_id, job.task_id, plan['id'], plan, connection=connection)
+
+    monkeypatch.setattr(packet, 'recipe', count_recipe)
+    try:
+        with pytest.raises(ValueError, match='原任务画面配方在manifest封存期间已变化'):
+            service.prepare(job, actor=case.actor, write_guard=change_recipe, independent_sidecar=True)
+        assert service.manifest(job, actor=case.actor) is None
+        assert case.repo.get_creation_task_montage_plan(job.workspace_id, job.task_id) == original_plan
+    finally:
+        case.scheduler.close()
+
+
 @pytest.mark.parametrize('mode', ['copy', 'atomic_rename'])
 def test_real_leaf_consumer_binds_captions_source_permissions_and_publication(tmp_path, monkeypatch, mode):
     if mode == 'atomic_rename' and packet_publication_mode({'staging': tmp_path, 'published': tmp_path}) != mode:
