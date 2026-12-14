@@ -260,6 +260,10 @@ class PacketCopyAssembly:
             'published': str(target.with_suffix('.copying'))}
 
     def next_unit(self, job, *, request=None, connection=None, prepare=False):
+        selection = self._select_inputs(job, request=request, connection=connection, prepare=prepare)
+        return selection[0] if selection is not None else None
+
+    def _select_inputs(self, job, *, request, connection, prepare):
         manifest = self.manifest(job, connection=connection)
         if manifest is None:
             return None
@@ -316,7 +320,7 @@ class PacketCopyAssembly:
             if sealed is None:
                 self.repository.execution_records.append_task_event(TaskEvent(resource_id, job.workspace_id, job.task_id,
                     job.id, 'picture_packet_resources', facts), connection=connection)
-            return f'render:packet-copy:v1:{unit["id"]}', facts
+            return (f'render:packet-copy:v1:{unit["id"]}', facts), manifest, unit, parents
         return None
 
     def master(self, job, *, connection=None):
@@ -374,18 +378,19 @@ class PacketCopyAssembly:
         from app.canvas import canvas_size
         from app.montage import concatenate_granted_picture_fragments
         request = context.scheduler._get(context.grant.request_id)
-        manifest = self.manifest(job)
-        unit = next(item for item in manifest['units'] if item['id'] == request.resources['unit_id'])
-        expected = self.next_unit(job, request=request)
-        if expected != (request.unit_key, request.resources):
-            raise ValueError('原Job画面归约实际父节点或声明已变化')
+        # Resolve exactly the parents used for the grant comparison. Release the snapshot
+        # before media I/O. Publication checks the parents again in its write transaction.
+        with self.repository.execution_inputs.creation_execution_read() as conn:
+            selection = self._select_inputs(job, request=request, connection=conn, prepare=False)
+            if selection is None or selection[0] != (request.unit_key, request.resources):
+                raise ValueError('原Job画面归约实际父节点或声明已变化')
+            _, manifest, unit, parents = selection
+            plan = self.repository.get_creation_task_montage_plan(job.workspace_id, job.task_id, connection=conn)
         logical, files = self._layout(job, unit)
         for raw in files.values():
             if Path(raw).exists():
                 raise ValueError('原归约单元留有文件；不能覆盖，须先核实原消耗与回执')
             Path(raw).parent.mkdir(parents=True, exist_ok=True)
-        parents = [self.resolve_parent(job, identity, manifest) for identity in unit['parents']]
-        plan = self.repository.get_creation_task_montage_plan(job.workspace_id, job.task_id)
         copy_entered, publication_started, published = False, False, None
         staged = None
         try:
