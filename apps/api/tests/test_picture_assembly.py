@@ -70,6 +70,105 @@ def test_fast_cut_keeps_sealed_scale_first_windows_and_exact_output(tmp_path, gr
     assert outputs[0] == outputs[1]
 
 
+def test_normal_speed_picture_probe_keeps_output_and_samples_once_before_registering(tmp_path, granted_media, monkeypatch):
+    import json
+    import subprocess
+    import app.montage as media
+
+    source = tmp_path / 'normal.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=64x36:rate=30:duration=0.2',
+        '-an', '-c:v', 'libx264', '-threads:v', '1', '-pix_fmt', 'yuv420p', str(source)], check=True)
+    cut = clip('normal', 0, .2)
+    plan = SimpleNamespace(clips=[cut], duration_seconds=.2, aspect_ratio='16:9')
+    window, = iter_picture_windows(plan, source_identities={cut.source_path: {
+        'sha256': hashlib.sha256(source.read_bytes()).hexdigest()}}, max_frames_per_unit=6)
+    assert window.filter_recipe.startswith('scale=')
+    real_probe = media.probe_granted_picture_fragment
+    results = []
+    sample_counts = []
+
+    for previous_check in (True, False):
+        output = tmp_path / f'leaf-{previous_check}.mp4'
+        with granted_media([source], kind='creation_render') as context:
+            scheduler = context.scheduler
+            sample, register = scheduler.resources.continue_unit, scheduler.register_child
+
+            def count_probe(path, probe_context, **kwargs):
+                samples_before_child = 0
+                registered = False
+
+                def count_sample(grant):
+                    nonlocal samples_before_child
+                    if not registered:
+                        samples_before_child += 1
+                    return sample(grant)
+
+                def note_child(grant, child):
+                    nonlocal registered
+                    registered = True
+                    return register(grant, child)
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(scheduler.resources, 'continue_unit', count_sample)
+                    patch.setattr(scheduler, 'register_child', note_child)
+                    if previous_check:
+                        probe_context.check()  # Restore the previous wrapper's full check for the comparison.
+                    stream = real_probe(path, probe_context, **kwargs)
+                assert registered
+                sample_counts.append(samples_before_child)
+                return stream
+
+            with monkeypatch.context() as patch:
+                patch.setattr(media, 'probe_granted_picture_fragment', count_probe)
+                _, stream = media.render_granted_picture_fragment(window, source, output, context)
+        results.append((stream, hashlib.sha256(output.read_bytes()).hexdigest()))
+
+    assert sample_counts == [2, 1]
+    assert results[0] == results[1]
+    stream = results[1][0]
+    assert (stream['time_base'], stream['start_pts'], stream['duration_ts'], stream['nb_read_packets']) == (
+        '1/90000', 0, 18_000, '6')
+
+    wrong_count = {**stream, 'nb_read_packets': '5'}
+    monkeypatch.setattr(media, '_run_granted_media_command', lambda *_args, **_kwargs:
+        SimpleNamespace(stdout=json.dumps({'streams': [wrong_count]}).encode()))
+    with granted_media([output], kind='creation_render') as context:
+        with pytest.raises(ValueError, match='完整30fps包时钟'):
+            real_probe(output, context, expected_size=(stream['width'], stream['height']), expected_frames=6)
+
+
+def test_picture_probe_rechecks_authorization_and_honors_earlier_deadline_without_launch(tmp_path, granted_media, monkeypatch):
+    import subprocess
+    import threading
+    import time
+    import app.montage as media
+    from app.granted_subprocess import GrantedCommandCancelled, GrantedCommandTimeout
+
+    def unexpected_launch(*_args, **_kwargs):
+        pytest.fail('a denied probe must not start a child')
+
+    with granted_media(kind='creation_render') as context:
+        output = tmp_path / 'never-opened.mp4'
+        monkeypatch.setattr(subprocess, 'Popen', unexpected_launch)
+        with monkeypatch.context() as patch:
+            patch.setattr(context.scheduler.owners, 'check_current', lambda *_: 'unauthorized')
+            with pytest.raises(PermissionError, match='共享授权已失效'):
+                media.probe_granted_picture_fragment(output, context, expected_size=(1920, 1080), expected_frames=6)
+
+        cancelled = threading.Event()
+        cancelled.set()
+        with pytest.raises(GrantedCommandCancelled):
+            media.probe_granted_picture_fragment(output, replace(context, cancel_event=cancelled),
+                expected_size=(1920, 1080), expected_frames=6)
+
+        bounded = replace(context, started_monotonic=time.monotonic(), picture_timeout_seconds=5)
+        assert bounded.command_deadline_monotonic < bounded.deadline_monotonic
+        # Advance only the command adapter clock to the picture deadline after the wrapper precheck.
+        monkeypatch.setattr(media, 'time', SimpleNamespace(monotonic=lambda: bounded.command_deadline_monotonic))
+        with pytest.raises(GrantedCommandTimeout, match='渲染阶段已超出总时限'):
+            media.probe_granted_picture_fragment(output, bounded, expected_size=(1920, 1080), expected_frames=6)
+
+
 def test_native_windows_match_whole_cut_frames_across_fps_conversion_and_fades(tmp_path, granted_media):
     import subprocess
     source = tmp_path / '24fps.mp4'

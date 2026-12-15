@@ -2264,12 +2264,13 @@ def render_granted_picture_fragment(window, source: Path | None, output: Path, c
 
 
 def probe_granted_picture_fragment(path: Path, context, *, expected_size, expected_frames, max_bytes=None, probe_input_fd=None):
-    context.check()
+    # The subprocess runner checks the full grant before launch and before exec.
+    context.check_execution_limits()
     command = ['ffprobe', '-v', 'error', '-count_packets', '-show_entries',
         'stream=codec_type,codec_name,width,height,pix_fmt,avg_frame_rate,time_base,start_pts,duration_ts,nb_read_packets,has_b_frames',
         '-of', 'json', '/dev/fd/0' if probe_input_fd is not None else str(path)]
     completed = _run_granted_media_command(context.scheduler, context.grant, command, timeout_seconds=None,
-        cancel_event=context.cancel_event, deadline_monotonic=context.deadline_monotonic, probe_input_fd=probe_input_fd)
+        cancel_event=context.cancel_event, deadline_monotonic=context.command_deadline_monotonic, probe_input_fd=probe_input_fd)
     streams = json.loads(completed.stdout).get('streams', [])
     _check_picture_streams(streams, expected_size, expected_frames)
     if not path.is_file() or path.stat().st_size <= 0 or max_bytes is not None and path.stat().st_size > max_bytes:
