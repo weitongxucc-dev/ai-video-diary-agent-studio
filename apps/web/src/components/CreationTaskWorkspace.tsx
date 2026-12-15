@@ -61,7 +61,7 @@ import { previewCreationTaskAudio, previewCreationTaskVisual, saveCreationTaskRe
 import type { AudioEditInput, VisualEditInput } from "@/lib/types";
 import { SaveVideoTemplateForm } from "./SaveVideoTemplateForm";
 import { useClipSplitDraft, useSourceRangeDraft } from "./creation-task/useManualTimelineDraft";
-import { VideoEditingStage, VideoClipInspector, VideoClipQuickEditor, createVideoClipDraft, editorTime, type CaptureReplayPermission, type TitleReplayRequest, type VideoClipDraft } from "./VideoEditor";
+import { VideoEditingStage, VideoClipInspector, VideoClipQuickEditor, createVideoClipDraft, hasPendingClipTrim, editorTime, type CaptureReplayPermission, type TitleReplayRequest, type VideoClipDraft } from "./VideoEditor";
 import editorUi from "./VideoEditor.module.css";
 import type { BusyAction, PendingLocalEdit } from './creation-task/edit-context';
 import type { OpenAssistantResult } from "@/lib/types/assistant";
@@ -2911,7 +2911,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         busy={busy} onEditMontage={editShotAtPlayhead} onRecord={() => setRecordingOpen(true)} onEditSubtitles={() => openView("subtitle_cover")} onSave={() => void saveVideo()} />;
     } : undefined} />;
   const visualAdoptionResolving = !editRequestRecoveryReady || !editorMemberTaskScope;
-  const visualAdoptionBlocked = Boolean(manualDraftEditBlock || editorDraft || clipDraftChanged || editPreview || pendingMetadataSave
+  const visualAdoptionBlocked = Boolean(manualDraftEditBlock || editorDraft || clipDraftChanged
+    || hasPendingClipTrim(task.id, workspace.montage?.clips ?? [], clipDrafts) || editPreview || pendingMetadataSave
     || pendingTimelineRestore || busy !== null || recordingOpen || sharingOpen || segmentsOpen || comparing);
   const fixedAnimationPanel = showVisualTemplateLink ? (
     !visualTemplatePin || !hasSavedTimeline(workspace) || visualAdoptionResolving || visualAdoptionBlocked

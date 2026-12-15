@@ -33,6 +33,7 @@ export function LlmProviderFields({
   const [baseUrl, setBaseUrl] = useState(initialBaseUrl);
   const [model, setModel] = useState(initialModel);
   const [customModel, setCustomModel] = useState(false);
+  const [hasKeyDraft, setHasKeyDraft] = useState(false);
   const [keyDeleteArmed, setKeyDeleteArmed] = useState(false);
   const keyInputId = useId();
   const keyDeleteTrigger = useRef<HTMLButtonElement>(null);
@@ -43,6 +44,7 @@ export function LlmProviderFields({
 
   function selectProvider(nextProvider: string) {
     if (nextProvider === provider) return;
+    setHasKeyDraft(false);
     setCustomModel(false);
     if (nextProvider === "") {
       setProvider("");
@@ -105,6 +107,7 @@ export function LlmProviderFields({
             key={provider}
             maxLength={512}
             name="llm_api_key"
+            onChange={event => setHasKeyDraft(event.currentTarget.value.length > 0)}
             placeholder={keyConfigured || keyStatusPending ? "留空保留当前密钥" : "粘贴服务商提供的密钥"}
             type="password"
           />
@@ -124,7 +127,7 @@ export function LlmProviderFields({
             </span>
           ) : null}
         </div>
-        <small className="settings-field-helper">仅保存在这台电脑，不会显示完整内容。</small>
+        <small role="status" className="settings-field-helper">{hasKeyDraft ? "切换服务商会清空尚未保存的密钥。" : "密钥仅保存在这台电脑。"}</small>
       </div>
 
       <div className="settings-field wide">

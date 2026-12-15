@@ -38,7 +38,7 @@ async function completeWorkspace() {
 }
 
 function failure(cause: unknown) {
-  return cause instanceof SetupError ? cause.message : "暂时无法确认工作区状态，请检查原存储位置并重新打开曜核。";
+  return cause instanceof SetupError ? cause.message : "暂时无法确认工作区状态，请稍后重试。";
 }
 
 export function useWelcomeSetup() {

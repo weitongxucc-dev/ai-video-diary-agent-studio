@@ -19,12 +19,13 @@ it.each([false, true])("all-skip initializes the trusted workspace before naviga
   await waitFor(() => expect(mock.replace).toHaveBeenCalledWith("/"));
   expect(mock.complete).toHaveBeenCalledOnce();
 });
-it("a missing data disk cannot be bypassed by skipping optional setup", async () => {
+it("a failed initialization cannot be skipped or attributed to a missing disk", async () => {
   mock.complete.mockRejectedValue(new Error("HTTP 503 /private/drive"));
   render(<WelcomePage />);
   fireEvent.click(screen.getByRole("checkbox"));
   fireEvent.click(screen.getByRole("button",{name:"全部跳过，开始使用"}));
-  expect(await screen.findByRole("alert")).toHaveTextContent("检查原存储位置");
+  expect(await screen.findByRole("alert")).toHaveTextContent("请稍后重试");
+  expect(screen.getByRole("alert")).not.toHaveTextContent(/存储位置|磁盘/);
   expect(screen.queryByText(/HTTP|private/)).toBeNull();
   expect(mock.replace).not.toHaveBeenCalled();
 });
@@ -50,7 +51,8 @@ it("resumes this member's step, preserves it after a failed finish, and clears o
   expect(mock.complete).not.toHaveBeenCalled();
   const skip = screen.getByRole("button", {name: "跳过剩余设置，开始使用"});
   fireEvent.click(skip);
-  expect(await screen.findByRole("alert")).toHaveTextContent("检查原存储位置");
+  expect(await screen.findByRole("alert")).toHaveTextContent("请稍后重试");
+  expect(screen.getByRole("alert")).not.toHaveTextContent(/存储位置|磁盘/);
   expect(screen.queryByText(/HTTP|private/)).toBeNull();
   expect(localStorage.getItem(key)).toBe("voice");
   expect(mock.replace).not.toHaveBeenCalled();

@@ -993,6 +993,26 @@ describe("fixed animation handoff to a work", () => {
     expect(viewState.get("task:timeline-version-6.editorDraft")).toBe(true);
   });
 
+  it("keeps an unapplied trim on the other clip when returning to add an animation", async () => {
+    const initial = subtitleCoverWorkspace();
+    const clip = { id:"clip-1", cue_id:"cue-1", asset_id:"asset-1", segment_id:"segment-1", source_reference:"workspace://clip.mp4", source_start_seconds:0, source_end_seconds:2, timeline_start_seconds:2, timeline_end_seconds:4, match_score:.9, match_reasons:[], needs_confirmation:false, role:"b_roll" as const, locked:false, manually_selected:false };
+    initial.montage!.clips = [clip, { ...clip, id: "clip-2", timeline_start_seconds: 5, timeline_end_seconds: 7 }];
+    navigationSearch.value = "visual_template_id=same-name-animation&visual_template_version=1";
+    const drafts = { "task-1:clip-1": { start: 1, mode: "fill", x: .5, y: .5 } };
+    const viewState = new Map<string, unknown>([
+      ["task:timeline-version-6.clipDrafts", drafts], ["task.selectedClipId", "clip-2"],
+    ]);
+    const read = vi.spyOn(animationTemplateApi, "readVideoTemplateVersion");
+    onTestFinished(() => { read.mockRestore(); });
+    render(<WorkspacePageContext.Provider value={{
+      id: "/tasks/task-1", href: "/tasks/task-1", active: true, updateShell: vi.fn(), viewState,
+    }}><CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} /></WorkspacePageContext.Provider>);
+    expect(await screen.findByText("请先保存或结束当前编辑，再准备所选动画。")).toBeVisible();
+    expect(read).not.toHaveBeenCalled();
+    expect(mocks.exactEdit).not.toHaveBeenCalled();
+    expect(viewState.get("task:timeline-version-6.clipDrafts")).toEqual(drafts);
+  });
+
   it("does not open the animation from the active address in a different retained work", () => {
     const initial = subtitleCoverWorkspace();
     initial.task = { ...initial.task, id: "task-2" };

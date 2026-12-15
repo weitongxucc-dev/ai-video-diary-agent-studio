@@ -30,10 +30,12 @@ describe("LlmProviderFields 删除密钥", () => {
     fireEvent.change(address, { target: { value: "https://example.com/custom/v1" } });
     expect(address).toHaveValue("https://example.com/custom/v1");
     fireEvent.change(screen.getByLabelText("连接密钥"), { target: { value: "synthetic-draft-key" } });
+    expect(screen.getByText(/切换服务商会清空/)).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "模型服务" }));
     fireEvent.click(screen.getByRole("option", { name: "DeepSeek" }));
     expect(address).toHaveValue("https://api.deepseek.com");
     expect(screen.getByLabelText("连接密钥")).toHaveValue("");
+    expect(screen.queryByText(/切换服务商会清空/)).toBeNull();
     expect(screen.getByRole("button", { name: "选择模型" })).toHaveTextContent("deepseek-flash");
     fireEvent.click(screen.getByRole("button", { name: "模型服务" }));
     fireEvent.click(screen.getByRole("option", { name: "MiniMax" }));
