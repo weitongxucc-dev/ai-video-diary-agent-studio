@@ -426,7 +426,9 @@ class _TurnView extends StatelessWidget {
     final onlyText =
         turn.status == CommandStatus.completed &&
         turn.replyOnly &&
-        reply != null;
+        !turn.awaitingRenderDevice &&
+        reply != null &&
+        reply.trim().isNotEmpty;
     final needsDevice =
         turn.awaitingRenderDevice &&
         turn.status == CommandStatus.completed &&
@@ -473,7 +475,29 @@ class _TurnView extends StatelessWidget {
               style: const TextStyle(color: Color(0xff5e687c), fontSize: 13),
             ),
           ),
-        if (onlyText) _Bubble(text: reply, mine: false),
+        if (onlyText)
+          ExpansionTile(
+            key: PageStorageKey(('text-reply', turn.turnId ?? turn.requestId)),
+            tilePadding: const EdgeInsets.symmetric(horizontal: 6),
+            childrenPadding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
+            expandedAlignment: Alignment.centerLeft,
+            expandedCrossAxisAlignment: CrossAxisAlignment.start,
+            title: const Text('查看文字回复', style: TextStyle(fontSize: 14)),
+            children: [
+              const Text(
+                '曜核原回复',
+                style: TextStyle(color: Color(0xff5e687c), fontSize: 13),
+              ),
+              SelectableText(
+                reply,
+                key: PageStorageKey((
+                  'text-reply-body',
+                  turn.turnId ?? turn.requestId,
+                )),
+                style: const TextStyle(fontSize: 16, height: 1.5, color: ink),
+              ),
+            ],
+          ),
         if (lastReply != null) _Bubble(text: lastReply.reply!, mine: false),
         if (showTask && task != null && taskId != null)
           Padding(

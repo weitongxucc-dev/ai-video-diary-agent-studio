@@ -178,7 +178,14 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('六秒。'), findsOneWidget);
+    final answer = find.text('六秒。');
+    final disclosure = find.text('查看文字回复');
+    expect(answer, findsNothing);
+    await tester.tap(disclosure);
+    await tester.pumpAndSettle();
+    expect(answer, findsOneWidget);
+    await tester.tap(disclosure);
+    await tester.pumpAndSettle();
     expect(find.text('作品当前第 1 版可播放'), findsOneWidget);
     expect(find.textContaining('作品已更新'), findsNothing);
 
@@ -794,33 +801,57 @@ void main() {
       commands.edit(message);
       await commands.send();
       await tester.pumpAndSettle();
-      expect(find.text(reply), findsOneWidget);
+      final original = find.text(reply);
       final notStarted = find.text('本轮仅回复文字，未启动制作。');
+      final disclosure = find.text('查看文字回复');
       expect(notStarted, findsOneWidget);
+      expect(disclosure, findsOneWidget);
+      expect(original, findsNothing);
       expect(
         tester.getTopLeft(notStarted).dy,
-        lessThan(tester.getTopLeft(find.text(reply)).dy),
+        lessThan(tester.getTopLeft(disclosure).dy),
       );
+      await tester.tap(disclosure);
+      await tester.pumpAndSettle();
+      expect(find.text('曜核原回复'), findsOneWidget);
+      expect(original, findsOneWidget);
+      expect(notStarted, findsOneWidget);
+      await tester.tap(disclosure);
+      await tester.pumpAndSettle();
+      expect(original, findsNothing);
       expect(find.textContaining('媒体预览与处理已完成'), findsOneWidget);
 
       final row = turn(message, reply, request: requestId, taskId: 'task-a');
-      for (final (fields, expected) in [
-        (<String, dynamic>{}, findsNothing),
-        ({'reply_only': false}, findsNothing),
-        ({'reply_only': 'true'}, findsNothing),
-        ({'reply_only': true, 'status': 'failed'}, findsNothing),
-        ({'reply_only': true, 'status': 'recovered'}, findsNothing),
-        ({'reply_only': true, 'status': 'running'}, findsNothing),
-        ({'reply_only': true}, findsOneWidget),
+      for (final fields in <Map<String, Object?>>[
+        {},
+        {'reply_only': false},
+        {'reply_only': 'true'},
+        {'reply_only': true, 'status': 'failed'},
+        {'reply_only': true, 'status': 'recovered'},
+        {'reply_only': true, 'status': 'running'},
+        {
+          'reply_only': true,
+          'waiting_reason': 'await_render_device_preparation',
+        },
       ]) {
         history
           ..clear()
           ..add({...row, ...fields});
         await commands.sync();
         await tester.pumpAndSettle();
-        expect(find.text(reply), findsOneWidget);
-        expect(find.text('本轮仅回复文字，未启动制作。'), expected);
+        expect(original, findsOneWidget);
+        expect(notStarted, findsNothing);
+        expect(disclosure, findsNothing);
       }
+
+      history
+        ..clear()
+        ..add({...row, 'reply_only': true});
+      await commands.sync();
+      await tester.pumpAndSettle();
+      expect(original, findsNothing);
+      expect(notStarted, findsOneWidget);
+      expect(disclosure, findsOneWidget);
 
       history
         ..clear()
@@ -835,6 +866,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('这条请求 · 排队中'), findsOneWidget);
       expect(notStarted, findsNothing);
+      expect(disclosure, findsNothing);
       await tester.pumpWidget(const SizedBox());
     },
   );
@@ -1607,13 +1639,18 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(commands.pending, isTrue);
+      final disclosure = find.text('查看文字回复');
+      expect(disclosure, findsNothing);
       final created = commands.turns.single.createdAt;
       completed = offline = true;
       await tester.pump(const Duration(seconds: 4));
       await tester.pumpAndSettle();
       expect(commands.historyError, isNotNull);
-      expect(find.text(reply), findsOneWidget);
+      expect(find.text(reply), findsNothing);
       expect(find.text('本轮仅回复文字，未启动制作。'), findsOneWidget);
+      await tester.tap(disclosure);
+      await tester.pumpAndSettle();
+      expect(find.text(reply), findsOneWidget);
       expect(find.text('曜核正在处理…'), findsNothing);
       expect(commands.turns.single.createdAt, created);
       expect(commands.canSend, isTrue);
