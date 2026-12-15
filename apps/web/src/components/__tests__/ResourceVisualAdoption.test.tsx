@@ -104,9 +104,10 @@ it.each(["9:16", "16:9"])("saves the visible name card bindings and fixed source
 });
 
 it("reports a missing fixed version in the catalog preview", async () => {
-  api.template.mockRejectedValue(new Error("模板版本不存在"));
+  api.template.mockRejectedValue(new VideoTemplateRequestError(404, "private_animation_template_body"));
   render(<ResourceVisualPreview resource={nameCard} />);
-  expect(await screen.findByRole("alert")).toHaveTextContent("模板版本不存在");
+  expect(await screen.findByRole("alert")).toHaveTextContent("固定模板版本已不可用");
+  expect(screen.queryByText("private_animation_template_body")).not.toBeInTheDocument();
   expect(api.read).not.toHaveBeenCalled();
 });
 

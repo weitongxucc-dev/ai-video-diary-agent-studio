@@ -10,12 +10,15 @@ import type { CatalogResource } from "../EditorResourceLibraryPanel";
 import { VisualTemplatePreview } from "../VisualTemplatePreview";
 import styles from "../EditorResourceLibraryPanel.module.css";
 
-async function readResourceTemplate(resource: CatalogResource) {
-  const { template_id, template_version } = resource.runtime_requirements ?? {};
-  if (typeof template_id !== "string" || typeof template_version !== "number") throw new Error("资源缺少固定模板版本");
-  const template = await readVideoTemplateVersion(template_id, template_version);
-  if (template.id !== template_id || template.version !== template_version || !template.settings?.visual) {
-    throw new Error("无法读取此资源的固定动画版本，请重新打开资源目录。");
+class FixedTemplateMismatch extends Error {}
+
+async function readFixedTemplate(id: unknown, version: unknown) {
+  if (typeof id !== "string" || !id || typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) {
+    throw new VideoTemplateRequestError(404, "无法识别所选动画版本。");
+  }
+  const template = await readVideoTemplateVersion(id, version);
+  if (template.id !== id || template.version !== version || !template.settings?.visual) {
+    throw new FixedTemplateMismatch();
   }
   return template;
 }
@@ -25,8 +28,10 @@ export function ResourceVisualPreview({ resource }: { resource: CatalogResource 
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
-    void readResourceTemplate(resource).then(value => { if (active) setTemplate(value); })
-      .catch(cause => { if (active) setError(cause.message); });
+    setTemplate(null);
+    setError(null);
+    void readFixedTemplate(resource.runtime_requirements?.template_id, resource.runtime_requirements?.template_version).then(value => { if (active) setTemplate(value); })
+      .catch(cause => { if (active) setError(adoptionReadIssue(cause).message); });
     return () => { active = false; };
   }, [resource]);
   return template?.settings.visual ? <VisualTemplatePreview definition={template.settings.visual} />
@@ -34,6 +39,7 @@ export function ResourceVisualPreview({ resource }: { resource: CatalogResource 
 }
 
 function adoptionReadIssue(cause: unknown) {
+  if (cause instanceof FixedTemplateMismatch) return { message: "无法读取此资源的固定动画版本，请重新选择。", retry: false };
   if (cause instanceof TypeError || (cause instanceof CreationPlanApiError && cause.status === 0)) {
     return {
       message: navigator.onLine === false
@@ -48,20 +54,22 @@ function adoptionReadIssue(cause: unknown) {
       return { message: "此资源的固定模板版本已不可用。请重新打开资源目录核对版本。", retry: false };
     }
   }
-  return { message: cause instanceof Error ? cause.message : "暂时无法读取作品或固定资源版本。", retry: false };
+  return { message: "暂时无法读取作品或所选动画版本，请重新读取。", retry: true };
 }
 
 /** Packaged visual resources use ordinary versioned template layers and edits. */
-export function ResourceVisualAdoption({ taskId, resource, playheadMs, onTaskUpdated }: {
-  taskId: string; resource: CatalogResource; playheadMs: number; onTaskUpdated?: () => void;
-}) {
-  const isSticker = resource.resource_type === "svg_sticker";
-  const defaults = resource.runtime_requirements ?? {};
+export function ResourceVisualAdoption({ taskId, resource, templatePin, playheadMs, onTaskUpdated, onBusyChange }: {
+  taskId: string; playheadMs: number; onTaskUpdated?: () => void; onBusyChange?: (busy: boolean) => void;
+} & ({resource: CatalogResource; templatePin?: never} | {resource?: never; templatePin: {id: string; version: number}})) {
+  const isSticker = resource?.resource_type === "svg_sticker";
+  const defaults = resource?.runtime_requirements ?? {};
+  const templateId = templatePin?.id ?? defaults.template_id;
+  const templateVersion = templatePin?.version ?? defaults.template_version;
   const isFullFrameTransition = defaults.adapter === "original-css-overlay";
   const [workspace, setWorkspace] = useState<CreationTaskWorkspace | null>(null);
   const [template, setTemplate] = useState<VideoTemplate | null>(null);
   const [start, setStart] = useState(Math.max(0, playheadMs / 1000));
-  const [stickerDuration, setStickerDuration] = useState(resource.preview.duration_seconds ?? 3);
+  const [stickerDuration, setStickerDuration] = useState(resource?.preview.duration_seconds ?? 3);
   const [width, setWidth] = useState(typeof defaults.width === "number" ? defaults.width : isFullFrameTransition ? 1 : .8);
   const [x, setX] = useState(typeof defaults.x === "number" ? defaults.x : .5);
   const [y, setY] = useState(typeof defaults.y === "number" ? defaults.y : .5);
@@ -74,15 +82,20 @@ export function ResourceVisualAdoption({ taskId, resource, playheadMs, onTaskUpd
   const [readIssue, setReadIssue] = useState<ReturnType<typeof adoptionReadIssue> | null>(null);
   const lifetime = useRef<AbortController | null>(null);
   useEffect(() => {
+    onBusyChange?.(busy);
+    return () => onBusyChange?.(false);
+  }, [busy, onBusyChange]);
+  useEffect(() => {
     const controller = new AbortController(); lifetime.current = controller;
     setWorkspace(null);
     setTemplate(null);
     setReadIssue(null);
-    void Promise.all([getCreationTaskWorkspace(taskId), readResourceTemplate(resource)])
+    void Promise.all([getCreationTaskWorkspace(taskId), readFixedTemplate(templateId, templateVersion)])
       .then(([work, value]) => { if (!controller.signal.aborted) { setWorkspace(work); setTemplate(value); } })
       .catch(cause => { if (!controller.signal.aborted) setReadIssue(adoptionReadIssue(cause)); });
     return () => controller.abort();
-  }, [taskId, resource, readAttempt]);
+  }, [taskId, templateId, templateVersion, readAttempt]);
+  const name = resource?.name ?? template?.name;
   const definition = template?.settings.visual;
   const duration = workspace?.montage?.duration_seconds ?? 0;
   const span = isSticker ? stickerDuration : definition?.duration_seconds ?? 0;
@@ -98,7 +111,8 @@ export function ResourceVisualAdoption({ taskId, resource, playheadMs, onTaskUpd
       if (signal.aborted) return;
       if (latest.task.current_timeline_version_id !== workspace.task.current_timeline_version_id) {
         setWorkspace(latest);
-        throw new Error("作品已更新，请核对位置后重新准备。");
+        setError("作品已更新，请核对位置后重新准备。");
+        return;
       }
       let overlayDefinition = {
         ...definition,
@@ -113,7 +127,7 @@ export function ResourceVisualAdoption({ taskId, resource, playheadMs, onTaskUpd
       }
       const response = await previewCreationTaskExactEdit(taskId, {
         operation_type: "EditGraphicOverlay", overlay_action: "add", graphic_overlay: {
-          kind: "template", id: crypto.randomUUID(), name: `${resource.name} · v${resource.version}`,
+          kind: "template", id: crypto.randomUUID(), name: templatePin ? template.name : `${name} · v${resource?.version}`,
           template_id: template.id, template_version: template.version,
           definition: overlayDefinition,
           start_seconds: start, end_seconds: start + span, x, y, width,
@@ -122,10 +136,10 @@ export function ResourceVisualAdoption({ taskId, resource, playheadMs, onTaskUpd
       }, { draftOnly: true });
       const result = await resolveCreationTaskMediaResponse(taskId, response, "edit_preview", {
         baseVersionId: workspace.task.current_timeline_version_id,
-        signal, onUpdate: job => { if (!signal.aborted) setNotice(`编辑准备：${job.status}`); },
+        signal, onUpdate: job => { if (!signal.aborted) setNotice(job.status === "running" ? "正在准备动画…" : "正在核对动画准备结果…"); },
       });
       if (!signal.aborted) setPreview(result);
-    } catch (cause) { if (!signal.aborted) setError(cause instanceof Error ? cause.message : "动画采用尚未准备好"); }
+    } catch { if (!signal.aborted) setError("暂时无法准备动画，请核对作品和开始位置后再试。"); }
     finally { if (!signal.aborted) setBusy(false); }
   }
   async function confirm() {
@@ -144,7 +158,7 @@ export function ResourceVisualAdoption({ taskId, resource, playheadMs, onTaskUpd
         setApplied(result.operation); setNotice(`已加入${isSticker ? "贴纸" : "动画"}图层。重新渲染后会进入成片，可从图文与动画中调整或撤销。`);
       } else setNotice("采用请求已提交，请在作品运行记录中回查实际结果。");
       onTaskUpdated?.();
-    } catch (cause) { if (!signal.aborted) setError(cause instanceof Error ? cause.message : "采用结果未知，请回查原记录"); }
+    } catch { if (!signal.aborted) setError("暂时无法确认动画是否已加入。请先在作品中查看图文与动画。"); }
     finally { if (!signal.aborted) setBusy(false); }
   }
   async function undo() {
@@ -162,10 +176,11 @@ export function ResourceVisualAdoption({ taskId, resource, playheadMs, onTaskUpd
       if (signal.aborted) return;
       setApplied(null); setWorkspace(restored);
       setNotice(`已撤销本次${isSticker ? "贴纸" : "动画"}采用，历史版本仍保留。`); onTaskUpdated?.();
-    } catch (cause) { if (!signal.aborted) setError(cause instanceof Error ? cause.message : "撤销未完成"); }
+    } catch { if (!signal.aborted) setError("暂时无法确认撤销结果。请先查看作品的当前版本。"); }
     finally { if (!signal.aborted) setBusy(false); }
   }
-  return <section className={styles.catalogPreview} aria-label={`采用${resource.name}`}>
+  return <section className={styles.catalogPreview} aria-label={name ? `采用${name}` : "采用动画"}>
+    {templatePin && name ? <h3>{name} · 第{templatePin.version}版</h3> : null}
     {readIssue ? <div>
       <p role="alert">{readIssue.message}</p>
       {readIssue.retry ? <button type="button" onClick={() => setReadAttempt(value => value + 1)}>重读资源与作品</button> : null}

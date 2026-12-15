@@ -2,7 +2,7 @@ import { Children, isValidElement, useState, type ReactElement } from "react";
 import userEvent from "@testing-library/user-event";
 import { chooseSelectValue, inspectSelectOptions } from "./select-interaction";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { CreationTaskWorkspace as ActualCreationTaskWorkspace, FinalVideoQualityCheck, PreviewVideo } from "../CreationTaskWorkspace";
 import type { CreationExecutionPreview, CreationExecutionStatus, CreationTask, CreationTaskTopicsResponse, CreationTaskWorkspace as WorkspaceState } from "@/lib/types";
 import { CreationPlanApiError, sendCreationTaskAssistantTurn, getCreationTaskScriptGenerationRequest, stopAssistantConversationTurn, confirmCreationTaskTopic, generateCreationTaskTopics, generateCreationTaskScript, setCreationTaskVisibility, getCreationTaskGraphicSources, getAssistantConversation } from "@/lib/api";
@@ -18,6 +18,7 @@ import { TaskViewNavigation } from "../creation-task/TaskViewNavigation";
 import { Tabs } from "../ui/tabs";
 import { ScriptEditor, ConfirmedScriptView } from "../creation-task/ScriptStage";
 import * as creationTaskApi from "@/lib/api/creation-tasks";
+import * as animationTemplateApi from "@/lib/video-template-api";
 import * as candidateApi from "@/lib/api/timeline-candidates";
 const previewReadRestores: (() => void)[] = [];
 vi.mock("@/lib/api/creation-tasks", async importOriginal => ({
@@ -136,9 +137,9 @@ vi.mock("@/components/AppShell", async (importOriginal) => {
     return <><header>{toolbar}{toolbarActions}</header><section>{conversation}</section><main>{children}</main>{mocks.showQuickInspector && quickInspector ? <section aria-label={quickInspectorLabel}>{quickInspector(mocks.openQuickDetails)}</section> : null}{inspector ? <aside aria-label={inspectorTitle}>{inspector}</aside> : null}{inspectorConfirmation}</>;
   } };
 });
-const navigationSearch = vi.hoisted(() => ({ value: "" }));
+const navigationSearch = vi.hoisted(() => ({ value: "", replace: vi.fn() }));
 vi.mock("next/navigation", () => {
-  const router = { push: vi.fn(), back: vi.fn() };
+  const router = { push: vi.fn(), back: vi.fn(), replace: navigationSearch.replace };
   return { usePathname: () => "/tasks/task-1", useRouter: () => router, useSearchParams: () => new URLSearchParams(navigationSearch.value) };
 });
 vi.mock("@/lib/supabase/client", () => ({ createClient: () => ({ auth: { getUser: async () => ({ data: { user: { id: mocks.memberId } }, error: null }), getSession: async () => ({ data: { session: { user: { id: mocks.memberId } } }, error: null }), onAuthStateChange: (callback: typeof mocks.authChange) => { mocks.authChange = callback; return {data:{subscription:{unsubscribe:vi.fn()}}}; } } }) }));
@@ -908,6 +909,102 @@ function exactPreview(task: CreationTask, operationType: "AdjustVisualEffects" |
     },
   };
 }
+
+describe("fixed animation handoff to a work", () => {
+  it("prepares and explicitly adopts the old version in the intended work, then restores the same work", async () => {
+    const initial = subtitleCoverWorkspace();
+    let current = initial;
+    mocks.getWorkspace.mockImplementation(async () => current);
+    const readWork = vi.spyOn(creationTaskApi, "getCreationTaskWorkspace").mockImplementation(async () => current);
+    navigationSearch.value = "visual_template_id=same-name-animation&visual_template_version=1&view=review";
+    const visual: import("@/lib/types").VisualTemplate = {
+      engine: "openfilm-html-v1", category: "title", source: "older-animation", width: 320, height: 180,
+      duration_seconds: 2, bindings: [], values: {}, provenance: [], dependencies: [],
+    };
+    const read = vi.spyOn(animationTemplateApi, "readVideoTemplateVersion").mockResolvedValue({
+      id: "same-name-animation", version: 1, name: "同名动画", origin: "user", visibility: "private",
+      source_task_id: null, source_timeline_version_id: null, created_at: initial.task.created_at,
+      settings: { kind: "visual_component", visual, language: "zh-CN", aspect_ratio: "9:16",
+        duration_target_seconds: 2, voice: null, style_instruction: "", fit_mode: "fit", subtitle_style: {} },
+    });
+    const preview = vi.spyOn(creationTaskApi, "previewCreationTaskExactEdit").mockResolvedValue({
+      proposal: { id: "animation-proposal", summary: "加入动画" },
+    } as Awaited<ReturnType<typeof creationTaskApi.previewCreationTaskExactEdit>>);
+    let finishConfirmation!: () => void;
+    const pendingConfirmation = new Promise<void>(resolve => { finishConfirmation = resolve; });
+    const confirm = vi.spyOn(creationTaskApi, "confirmCreationTaskEdit").mockImplementation(async () => {
+      await pendingConfirmation;
+      current = { ...initial, task: { ...initial.task, current_timeline_version_id: "timeline-version-7", timeline_sequence: 7 } };
+      return { operation: { id: "animation-operation", status: "applied" } } as Awaited<ReturnType<typeof creationTaskApi.confirmCreationTaskEdit>>;
+    });
+    const undo = vi.spyOn(creationTaskApi, "undoCreationTaskTimeline").mockImplementation(async () => {
+      current = { ...initial, task: { ...initial.task, current_timeline_version_id: "timeline-version-8", timeline_sequence: 8 } };
+      return {} as Awaited<ReturnType<typeof creationTaskApi.undoCreationTaskTimeline>>;
+    });
+
+    onTestFinished(() => [read, readWork, preview, confirm, undo].forEach(mock => mock.mockRestore()));
+    render(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+    const panel = await screen.findByRole("dialog", { name: "在此作品中添加动画" });
+    expect(within(panel).getByText("当前作品：本地真成片")).toBeVisible();
+    expect(await within(panel).findByRole("heading", { name: "同名动画 · 第1版" })).toBeVisible();
+    expect(read).toHaveBeenCalledExactlyOnceWith("same-name-animation", 1);
+    expect(preview).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+
+    fireEvent.click(within(panel).getByRole("button", { name: "准备采用" }));
+    const adopt = await within(panel).findByRole("button", { name: "确认加入动画" });
+    expect(preview).toHaveBeenCalledWith("task-1", expect.objectContaining({
+      graphic_overlay: expect.objectContaining({ template_id: "same-name-animation", template_version: 1, definition: visual }),
+    }), { draftOnly: true });
+    expect(confirm).not.toHaveBeenCalled();
+    fireEvent.click(adopt);
+    expect(confirm).toHaveBeenCalledExactlyOnceWith("task-1", "animation-proposal");
+    expect(adopt).toBeDisabled();
+    expect(within(panel).getByText("正在处理本次修改，完成后可以关闭。")).toBeVisible();
+    fireEvent.click(within(panel).getByRole("button", { name: "关闭卡片" }));
+    expect(panel).toBeVisible();
+    expect(navigationSearch.replace).not.toHaveBeenCalled();
+    await act(async () => { finishConfirmation(); });
+
+    fireEvent.click(await within(panel).findByRole("button", { name: "撤销本次采用" }));
+    await waitFor(() => expect(undo).toHaveBeenCalledWith("task-1", expect.objectContaining({
+      target_operation_id: "animation-operation", expected_timeline_version_id: "timeline-version-7",
+    })));
+    expect(await within(panel).findByText(/已撤销本次动画采用/)).toBeVisible();
+    fireEvent.click(within(panel).getByRole("button", { name: "关闭卡片" }));
+    expect(navigationSearch.replace).toHaveBeenLastCalledWith("/tasks/task-1?view=review", {scroll: false});
+    expect(screen.queryByRole("dialog", { name: "在此作品中添加动画" })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByLabelText("当前作品版本")).toHaveTextContent("作品版本 #8"));
+  });
+
+  it("leaves the existing edit draft in place before opening animation adoption", async () => {
+    const initial = subtitleCoverWorkspace();
+    navigationSearch.value = "visual_template_id=same-name-animation&visual_template_version=1";
+    const viewState = new Map<string, unknown>([["task:timeline-version-6.editorDraft", true]]);
+    const read = vi.spyOn(animationTemplateApi, "readVideoTemplateVersion");
+    onTestFinished(() => { read.mockRestore(); });
+
+    render(<WorkspacePageContext.Provider value={{
+      id: "/tasks/task-1", href: "/tasks/task-1", active: true, updateShell: vi.fn(), viewState,
+    }}><CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} /></WorkspacePageContext.Provider>);
+    expect(await screen.findByText("请先保存或结束当前编辑，再准备所选动画。")).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: "在此作品中添加动画" })).not.toBeInTheDocument();
+    expect(read).not.toHaveBeenCalled();
+    expect(viewState.get("task:timeline-version-6.editorDraft")).toBe(true);
+  });
+
+  it("does not open the animation from the active address in a different retained work", () => {
+    const initial = subtitleCoverWorkspace();
+    initial.task = { ...initial.task, id: "task-2" };
+    navigationSearch.value = "visual_template_id=same-name-animation&visual_template_version=1";
+    const read = vi.spyOn(animationTemplateApi, "readVideoTemplateVersion");
+    onTestFinished(() => { read.mockRestore(); });
+
+    render(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+    expect(screen.queryByRole("dialog", { name: "在此作品中添加动画" })).not.toBeInTheDocument();
+    expect(read).not.toHaveBeenCalled();
+  });
+});
 
 function workspaceWithCover() {
   const initial = subtitleCoverWorkspace();

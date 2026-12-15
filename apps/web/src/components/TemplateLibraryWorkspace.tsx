@@ -162,8 +162,11 @@ export function TemplateLibraryWorkspace({ offline, templates, catalog = [] }: {
   }
   const creationHref = selected ? `/production?new=1&template_id=${encodeURIComponent(selected.id)}&template_version=${selected.version}` : "";
   const useLabel = selected?.origin === "built_in" ? "使用此制作结构" : "使用此模板";
+  const animationWorkHref = selected ? `/production?${new URLSearchParams({
+    view: "choose-animation-work", visual_template_id: selected.id, visual_template_version: String(selected.version),
+  })}` : "";
   const useAction = selected?.settings.kind === 'visual_component'
-    ? <Link className={styles.primaryButton} href="/production">到作品中使用 <ArrowRight size={15}/></Link>
+    ? <Link className={styles.primaryButton} href={animationWorkHref}>到作品中使用 <ArrowRight size={15}/></Link>
     : selected ? !repairReady
     ? <button className={styles.primaryButton} type="button" disabled>用这个做 <ArrowRight size={15} /></button>
     : repairContext
