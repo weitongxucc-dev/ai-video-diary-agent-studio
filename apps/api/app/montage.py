@@ -2195,7 +2195,10 @@ def _picture_window_input(window, source: Path | None, *, threads: int):
             raise ValueError('黑底画面窗口不接受媒体来源或其他生成配方')
         command.extend(inputs)
     else:
-        if clip_video_filters(clip, width=width, height=height) != window.filter_recipe:
+        # Persisted windows must run the exact recipe sealed into their ID, including
+        # older fast cuts which scaled before frame selection.
+        if (clip_video_filters(clip, width=width, height=height, select_before_framing=True) != window.filter_recipe
+                and clip_video_filters(clip, width=width, height=height) != window.filter_recipe):
             raise ValueError('画面窗口滤镜契约已变化，不能复用旧片段')
         source = source.expanduser().resolve()
         if not source.is_file() or source.suffix.lower() not in SUPPORTED_VIDEO_EXTENSIONS:

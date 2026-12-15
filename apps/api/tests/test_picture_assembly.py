@@ -35,6 +35,41 @@ def test_windows_cover_absolute_frames_without_resetting_original_fade_recipe():
         list(iter_picture_windows(plan, source_identities={'workspace://source': {}}, max_frames_per_unit=7))
 
 
+def test_fast_cut_keeps_sealed_scale_first_windows_and_exact_output(tmp_path, granted_media):
+    import subprocess
+    from dataclasses import asdict
+    from app.creation.assembly_manifest import PICTURE_ASSEMBLY_VERSION, _digest
+    from app.montage import _picture_window_input, render_granted_picture_fragment
+    from app.visual_effects import clip_video_filters
+
+    source = tmp_path / 'fast.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=30:duration=1',
+        '-an', '-c:v', 'libx264', '-threads:v', '1', '-pix_fmt', 'yuv420p', str(source)], check=True)
+    cut = replace(clip('fast', 0, .5), source_end_seconds=1)
+    plan = SimpleNamespace(clips=[cut], duration_seconds=.5, aspect_ratio='9:16')
+    inputs = {cut.source_path: {'sha256': hashlib.sha256(source.read_bytes()).hexdigest()}}
+    _, window = iter_picture_windows(plan, source_identities=inputs, max_frames_per_unit=8)
+    assert window.first_frame_in_clip == 8 and window.filter_recipe.startswith('setpts=')
+
+    def seal(recipe):
+        data = asdict(window)
+        del data['id']
+        data['filter_recipe'] = recipe
+        return replace(window, id=_digest({'version': PICTURE_ASSEMBLY_VERSION, **data}), filter_recipe=recipe)
+
+    prior = seal(clip_video_filters(cut))
+    assert prior.id != window.id and prior.filter_recipe.startswith('scale=')
+    with pytest.raises(ValueError, match='滤镜契约'):
+        _picture_window_input(seal(prior.filter_recipe + ',hflip'), source, threads=1)
+    outputs = []
+    for item in (prior, window):
+        path = tmp_path / f'{item.id}.mp4'
+        with granted_media([source], kind='creation_render') as context:
+            _, stream = render_granted_picture_fragment(item, source, path, context)
+        outputs.append((stream, hashlib.sha256(path.read_bytes()).hexdigest()))
+    assert outputs[0] == outputs[1]
+
+
 def test_native_windows_match_whole_cut_frames_across_fps_conversion_and_fades(tmp_path, granted_media):
     import subprocess
     source = tmp_path / '24fps.mp4'
