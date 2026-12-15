@@ -63,7 +63,8 @@ function MemberConversation({ children }: { children: ReactNode }) {
   const scope: AssistantConversationScope = targetId
     ? { scope_kind: "task", scope_id: targetId.slice("/tasks/".length) }
     : { scope_kind: "home", scope_id: draftId ? `${draftScopePrefix}${draftId}` : "home" };
-  const state = useScopedAssistantConversation(scope);
+  const referenceBusy = useRef(true);
+  const state = useScopedAssistantConversation(scope, referenceBusy);
   const scopeKey = `${scope.scope_kind}:${scope.scope_id}`;
   const { resume: resumeInScope, isCurrentConversation } = state;
   const resume = useCallback(async (id: string) => {
@@ -83,6 +84,7 @@ function MemberConversation({ children }: { children: ReactNode }) {
   const reference = selection.conversationId === conversationId && selection.scopeKey === scopeKey
     ? selection
     : {value: state.conversation?.selected_reference ?? null, pending: true, reason: null};
+  referenceBusy.current = reference.pending || !!reference.value || !!reference.reason;
   const items = assistantReferenceItems(reference.value);
   const itemsRef = useRef(items);
   itemsRef.current = items;
@@ -101,6 +103,7 @@ function MemberConversation({ children }: { children: ReactNode }) {
   const pendingBeforeLoad = useRef<{scopeKey:string;value:AssistantSavedReference|null}|null>(null);
   const showReference = useCallback((conversationId: string | null, value: AssistantSavedReference | null,
     pending: boolean, reason: string | null = null) => {
+    referenceBusy.current = pending || !!value || !!reason;
     setSelection({conversationId, scopeKey, value, pending, reason});
   }, [scopeKey]);
   const selectReference = useCallback((value:AssistantSavedReference|null) => {

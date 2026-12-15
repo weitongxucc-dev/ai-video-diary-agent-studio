@@ -51,6 +51,17 @@ class CommandTarget(BaseModel):
     task_id: TaskID | None
 
 
+class NewHomeFrom(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    conversation_id: UUID
+    last_turn_id: UUID
+
+
+class ContextRequest(CommandTarget):
+    new_home_from: NewHomeFrom | None = None
+
+
 class CommandContext(CommandTarget):
     conversation_id: UUID
     expected_draft_version: int = Field(strict=True, ge=0)
@@ -162,13 +173,23 @@ def build_command_router(
         if not isinstance(pending, list) or [identity.workspace_id, task_id, identity.member_id] in pending:
             raise desktop_conflict()
 
-    def context_for(request, identity, task_id):
+    def context_for(request, identity, task_id, new_home_from: NewHomeFrom | None = None):
         kind, scope_id = scope(task_id)
         validate_scope(request, kind, scope_id)
         task, (version_id, sequence) = read_target(identity, task_id)
         check_editor(request, identity, task_id)
         conversations = conversations_for()
-        row = conversations.current_or_create(identity.workspace_id, identity.member_id, kind, scope_id)
+        if new_home_from is not None:
+            if task_id is not None:
+                raise desktop_conflict()
+            row = conversations.create_home_from(
+                identity.workspace_id, identity.member_id, str(new_home_from.conversation_id),
+                str(new_home_from.last_turn_id),
+            )
+            if row is None:
+                raise desktop_conflict()
+        else:
+            row = conversations.current_or_create(identity.workspace_id, identity.member_id, kind, scope_id)
         if row["draft_text"] or row["selected_reference"] is not None or conversations.has_running_turn(row["id"]):
             raise desktop_conflict()
         return task, CommandContext(
@@ -331,8 +352,8 @@ def build_command_router(
         )
 
     @router.post("/command-context", response_model=CommandContext)
-    def command_context(request: Request, payload: CommandTarget):
-        return context_for(request, identity_for(request), payload.task_id)[1]
+    def command_context(request: Request, payload: ContextRequest):
+        return context_for(request, identity_for(request), payload.task_id, payload.new_home_from)[1]
 
     @router.post("/commands", response_model=CommandResult, response_model_exclude_unset=True)
     def command(request: Request, payload: CommandSubmission):

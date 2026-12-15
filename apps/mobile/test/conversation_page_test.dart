@@ -54,6 +54,7 @@ Map<String, dynamic> turn(
 MobileStore host(
   Future<http.Response> Function(http.Request) command, {
   FutureOr<List<Map<String, dynamic>>> Function(String?)? history,
+  String Function()? currentConversation,
   FutureOr<Map<String, dynamic>?> Function(String?)? currentJob,
   bool Function()? online,
   String Function()? member,
@@ -92,7 +93,7 @@ MobileStore host(
         final status = historyStatus?.call(target) ?? 200;
         if (status != 200) return http.Response('', status);
         return json({
-          'conversation_id': conversation,
+          'conversation_id': currentConversation?.call() ?? conversation,
           'task_id': target,
           'turns': await history?.call(target) ?? [],
         });
@@ -822,7 +823,7 @@ void main() {
       expect(find.textContaining('未确认与本轮有关'), findsOneWidget);
       expect(find.textContaining('回合发起的质检'), findsNothing);
       expect(find.textContaining('本轮发起的质检'), findsNothing);
-      await tester.tap(find.text('新创作'));
+      await tester.tap(find.text('创作对话'));
       await tester.pumpAndSettle();
       final previous = calls;
       await tester.pump(const Duration(seconds: 5));
@@ -1726,6 +1727,278 @@ void main() {
       },
     );
   }
+
+  const emptyHome = {
+    'task_id': null,
+    'conversation_id': '9d807285-1480-441c-904a-fadaded6bb78',
+    'expected_draft_version': 0,
+    'expected_reference_version': 0,
+    'expected_timeline_version_id': null,
+    'expected_timeline_sequence': null,
+  };
+  const latestTurn = '494fe7c6-f237-4546-ab2c-0b77a2e26ccb';
+  final newId = emptyHome['conversation_id'] as String;
+  testWidgets(
+    'fresh home keeps selections, ignores late history and waits for explicit send',
+    (tester) async {
+      var active = conversation;
+      final old = [turn('之前的要求', '原回复'), turn('', '作品已就绪', id: latestTurn)];
+      final delayed = Completer<List<Map<String, dynamic>>>();
+      var hold = false;
+      final posts = <Map<String, dynamic>>[];
+      final store = host(
+        (request) async {
+          expectSync(request.method, 'POST');
+          final payload = body(request);
+          posts.add(payload);
+          if (request.url.path.endsWith('/command-context')) {
+            if (payload.containsKey('new_home_from')) active = newId;
+            return json(emptyHome);
+          }
+          expectSync(request.url.path, '/api/companion/commands');
+          return json({
+            'task_id': null,
+            'conversation_id': active,
+            'turn_id': latestTurn,
+            'client_request_id': payload['client_request_id'],
+            'status': 'completed',
+            'reply': '新作品已开始',
+          });
+        },
+        currentConversation: () => active,
+        history: (_) {
+          if (active == newId) return [];
+          return hold ? delayed.future : old;
+        },
+      );
+      addTearDown(store.dispose);
+      final commands = CommandController(store);
+      addTearDown(commands.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConversationPage(commands: commands, onConnect: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      const words = '  按上传顺序拼接  ';
+      await tester.enterText(find.byType(TextField), words);
+      expect(commands.attachVideos([video(1), video(2)]), isTrue);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('创作对话'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('继续当前对话'));
+      await tester.pumpAndSettle();
+      expect(posts, isEmpty);
+      expect(find.text('原回复'), findsOneWidget);
+      hold = true;
+      final late = commands.sync();
+      await tester.pump();
+      await tester.tap(find.text('创作对话'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('另开新创作'));
+      await tester.pumpAndSettle();
+      delayed.complete(old);
+      await late;
+      await tester.pumpAndSettle();
+      expect(posts, [
+        {
+          'task_id': null,
+          'new_home_from': {
+            'conversation_id': conversation,
+            'last_turn_id': latestTurn,
+          },
+        },
+      ]);
+      expect(find.text('原回复'), findsNothing);
+      expect(find.text('之前的要求'), findsNothing);
+      expect(commands.turns, isEmpty);
+      expect(commands.homeOrigin, isNull);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        words,
+      );
+      final saved = await CommandDraftRepository().read(
+        commandScope(sessionFixture()),
+      );
+      expect(saved.conversationId, newId);
+      expect(saved.message, words);
+      expect(saved.videos.map((v) => v.requestId), [
+        video(1).requestId,
+        video(2).requestId,
+      ]);
+      await tester.tap(find.byTooltip('发送'));
+      await tester.pumpAndSettle();
+      expect(posts, hasLength(3));
+      expect(posts[1], {'task_id': null});
+      expect(posts.last['conversation_id'], newId);
+      expect(posts.last['message'], words.trim());
+      expect(posts.last['transfer_request_ids'], [
+        video(1).requestId,
+        video(2).requestId,
+      ]);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  for (final reason in [
+    'conflict',
+    'lost',
+    'old',
+    'nonempty',
+    'version',
+    'readback',
+    'denied',
+    'revoked',
+    'disconnect',
+  ]) {
+    test(
+      'fresh home stays unconfirmed after $reason and never sends or retries',
+      () async {
+        var active = conversation;
+        var online = true;
+        var attempts = 0;
+        var authorized = true;
+        final held = Completer<void>();
+        final store = host(
+          (request) async {
+            expectSync(request.url.path, '/api/companion/command-context');
+            expectSync(body(request)['new_home_from'], isNotNull);
+            attempts++;
+            await held.future;
+            if (reason == 'conflict') {
+              return http.Response(
+                jsonEncode({
+                  'detail': {'error': AppFailure.commandConflict},
+                }),
+                409,
+              );
+            }
+            if (reason == 'denied') return http.Response('', 403);
+            if (reason == 'old') {
+              return json({...emptyHome, 'conversation_id': conversation});
+            }
+            if (reason != 'readback') active = newId;
+            if (reason == 'lost') throw http.ClientException('lost');
+            if (reason == 'version') {
+              return json({...emptyHome, 'expected_reference_version': 1});
+            }
+            return json(emptyHome);
+          },
+          currentConversation: () => active,
+          online: () => online,
+          sessionStatus: () => authorized ? 200 : 403,
+          history: (_) => active == conversation || reason == 'nonempty'
+              ? [turn('原要求', '原回复')]
+              : [],
+        );
+        addTearDown(store.dispose);
+        final commands = CommandController(store)..watch(true);
+        addTearDown(commands.dispose);
+        await pumpEventQueue();
+        commands.edit('继续剪辑');
+        expect(commands.attachVideos([video(1)]), isTrue);
+        final origin = commands.homeOrigin!;
+        final pending = commands.openHome(origin);
+        await pumpEventQueue();
+        expect(commands.canOpenHome(origin), isFalse);
+        await commands.openHome(origin);
+        await commands.send();
+        if (reason == 'disconnect' || reason == 'revoked') {
+          online = reason != 'disconnect';
+          authorized = reason != 'revoked';
+          await store.refresh();
+          online = authorized = true;
+          await store.refresh();
+        }
+        held.complete();
+        await pending;
+        expect(commands.targetChanged, isTrue);
+        expect(commands.canOpenHome(origin), isFalse);
+        expect(commands.canSend, isFalse);
+        expect(commands.draft.message, '继续剪辑');
+        expect(commands.draft.videos.single.requestId, video(1).requestId);
+        expect(commands.draft.conversationId, conversation);
+        if (reason == 'denied' || reason == 'revoked') {
+          expect(commands.turns, isEmpty);
+        }
+        if (reason == 'conflict') {
+          expect(commands.targetNotice, contains('先在电脑处理'));
+        }
+        await commands.sync();
+        await commands.send();
+        await commands.openHome(origin);
+        expect(attempts, 1);
+        commands.select(null);
+        await pumpEventQueue();
+        expect(commands.targetChanged, isFalse);
+        expect(commands.canSend, isTrue);
+        expect(commands.draft.message, '继续剪辑');
+        expect(attempts, 1);
+      },
+    );
+  }
+
+  test(
+    'fresh home refuses running or advanced histories and work targets',
+    () async {
+      final history = [turn('剪辑原片', '已收到')];
+      final store = host(
+        (_) => fail('read only'),
+        history: (id) => id == null ? history : [],
+      );
+      addTearDown(store.dispose);
+      final commands = CommandController(store)..watch(true);
+      addTearDown(commands.dispose);
+      await pumpEventQueue();
+      final origin = commands.homeOrigin!;
+      history.add(turn('追加', null, id: latestTurn));
+      await commands.sync();
+      expect(commands.canOpenHome(commands.homeOrigin!), isFalse);
+      history.last = turn('追加', '收到', id: latestTurn);
+      await commands.sync();
+      expect(commands.canOpenHome(origin), isFalse);
+      expect(commands.canOpenHome(commands.homeOrigin!), isTrue);
+      await commands.openHome(origin);
+      commands.select('task-a');
+      await pumpEventQueue();
+      expect(commands.canOpenHome(origin), isFalse);
+      expect(commands.homeOrigin, isNull);
+    },
+  );
+
+  test(
+    'explicit send after a fresh home cannot fall back to the old conversation',
+    () async {
+      var active = conversation;
+      final posts = <String>[];
+      final store = host(
+        (request) async {
+          posts.add(request.url.path);
+          if (body(request).containsKey('new_home_from')) {
+            active = newId;
+            return json(emptyHome);
+          }
+          return json(contextData);
+        },
+        currentConversation: () => active,
+        history: (_) => active == conversation ? [turn('旧指令', '旧回复')] : [],
+      );
+      addTearDown(store.dispose);
+      final commands = CommandController(store)..watch(true);
+      addTearDown(commands.dispose);
+      await pumpEventQueue();
+      commands.edit('剪个新片');
+      await commands.openHome(commands.homeOrigin!);
+      expect(commands.canSend, isTrue);
+      active = conversation;
+      await commands.send();
+      expect(posts, List.filled(2, '/api/companion/command-context'));
+      expect(commands.targetChanged, isTrue);
+      expect(commands.draft.conversationId, newId);
+      expect(commands.draft.message, '剪个新片');
+      expect(commands.turns, isEmpty);
+    },
+  );
 
   test('desktop changed conversation between history and submission', () async {
     final store = host((request) async {

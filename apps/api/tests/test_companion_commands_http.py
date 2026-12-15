@@ -218,6 +218,66 @@ def test_home_command_consumes_empty_draft_once_and_recovers_after_reopen(comman
     assert len(commands.model_calls) == 1
 
 
+def new_home_request(result):
+    return {"task_id": None, "new_home_from": {
+        "conversation_id": result["conversation_id"], "last_turn_id": result["turn_id"],
+    }}
+
+
+def test_explicit_fresh_home_switches_once_without_sending_or_losing_old_receipts(commands):
+    original = submission(context(commands))
+    receipt = commands.client.post(COMMANDS, json=original).json()
+    request = new_home_request(receipt)
+    old = context(commands)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        responses = list(workers.map(lambda _: commands.client.post(CONTEXT, json=request), range(2)))
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    fresh = next(response.json() for response in responses if response.status_code == 200)
+    assert fresh == context(commands)
+    assert fresh["conversation_id"] != old["conversation_id"]
+    assert fresh["expected_draft_version"] == fresh["expected_reference_version"] == 0
+    assert commands.client.get(HISTORY).json() == {
+        "conversation_id": fresh["conversation_id"], "task_id": None, "turns": [],
+    }
+    repo = ConversationRepository(commands.conversations.database_path)
+    assert len(repo.list_for_scope(WORKSPACE, USER, "home", "home")) == 2
+    assert repo.get_current(WORKSPACE, USER, "home", "home")["id"] == fresh["conversation_id"]
+    assert commands.client.post(COMMANDS, json=submission(old)).status_code == 409
+    assert commands.client.get(read_url(original)).json() == receipt
+    assert len(commands.model_calls) == 1
+    assert commands.client.post(COMMANDS, json=submission(fresh)).status_code == 200
+    assert len(commands.model_calls) == 2
+    assert len(repo.list_turns(old["conversation_id"])) == len(repo.list_turns(fresh["conversation_id"])) == 1
+
+
+def test_fresh_home_requires_the_same_idle_history_and_member(commands):
+    repo = commands.conversations
+    first = commands.client.post(COMMANDS, json=submission(context(commands))).json()
+    latest = commands.client.post(COMMANDS, json=submission(context(commands))).json()
+    home = latest["conversation_id"]
+    request = new_home_request(latest)
+    other = repo.create(WORKSPACE, OTHER, "home", "home")
+    assert commands.client.post(CONTEXT, json=new_home_request(first)).status_code == 409
+    assert commands.client.post(CONTEXT, json=new_home_request({**latest, "conversation_id": other["id"]})).status_code == 409
+    assert commands.client.post(CONTEXT, json={**request, "task_id": register_task(commands).id}).status_code == 409
+    repo.save_reference(home, WORKSPACE, USER, {"kind": "person", "profile_id": "profile",
+                                               "version": "1", "label": "电脑固定引用"}, 0)
+    assert commands.client.post(CONTEXT, json=request).status_code == 409
+    repo.save_reference(home, WORKSPACE, USER, None, 1)
+    repo.save_draft(home, WORKSPACE, USER, "保留这句", 2)
+    assert commands.client.post(CONTEXT, json=request).status_code == 409
+    assert repo.get_current(WORKSPACE, USER, "home", "home")["draft_text"] == "保留这句"
+    repo.enqueue_input(home, WORKSPACE, USER, target_turn_id=latest["turn_id"], client_request_id=str(uuid4()),
+                       message="保留这句", mode="follow_up", expected_draft_version=3,
+                       expected_reference_version=2, request_context={})
+    assert repo.get_current(WORKSPACE, USER, "home", "home")["draft_text"] == ""
+    assert commands.client.post(CONTEXT, json=request).status_code == 409
+    assert repo.list_inputs(home, WORKSPACE, USER)[0]["status"] == "accepted"
+    assert repo.get_current(WORKSPACE, OTHER, "home", "home") == other
+    assert len(repo.list_for_scope(WORKSPACE, USER, "home", "home")) == 1
+    assert len(commands.model_calls) == 2
+
+
 def context_is_blocked(state, task_id):
     rejected = state.client.post(CONTEXT, json={"task_id": task_id})
     return rejected.status_code == 409 and "先在电脑处理" in rejected.json()["detail"]["message"]
@@ -381,6 +441,7 @@ def test_parallel_send_and_same_uuid_reads_during_original_turn(commands, monkey
             assert commands.client.post(COMMANDS, json=payload).json() == current
             assert commands.client.post(COMMANDS, json=submission(payload)).status_code == 409
             assert context_is_blocked(commands, None)
+            assert commands.client.post(CONTEXT, json=new_home_request(current)).status_code == 409
         finally:
             model_release.set()
         result = first.result(timeout=5).json()

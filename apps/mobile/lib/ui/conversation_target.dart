@@ -18,7 +18,10 @@ class ConversationTarget extends StatelessWidget {
     final member = session.name?.trim();
     final address = Uri.parse(session.address).authority;
     final taskId = commands.draft.taskId;
-    final title = taskId == null ? '新创作' : commands.tasks[taskId] ?? '原作品不可用';
+    final from = commands.homeOrigin;
+    final title = taskId == null
+        ? (from == null ? '新创作' : '创作对话')
+        : commands.tasks[taskId] ?? '原作品不可用';
     return InkWell(
       onTap: () => showModalBottomSheet<void>(
         context: context,
@@ -29,7 +32,8 @@ class ConversationTarget extends StatelessWidget {
         builder: (context) => ListenableBuilder(
           listenable: commands,
           builder: (context, _) {
-            if (session.deviceId != commands.store.session?.deviceId ||
+            if (session.address != commands.store.session?.address ||
+                session.deviceId != commands.store.session?.deviceId ||
                 session.workspaceId != commands.store.session?.workspaceId ||
                 session.memberId != commands.store.session?.memberId) {
               return const Padding(
@@ -46,7 +50,12 @@ class ConversationTarget extends StatelessWidget {
               trailing: id == taskId ? const Icon(Icons.check_rounded) : null,
               enabled: commands.canSelect(id),
               onTap: () {
-                commands.select(id);
+                if (id != taskId ||
+                    commands.targetChanged ||
+                    !commands.loaded ||
+                    commands.historyError != null) {
+                  commands.select(id);
+                }
                 Navigator.pop(context);
               },
             );
@@ -90,7 +99,27 @@ class ConversationTarget extends StatelessWidget {
                         padding: EdgeInsets.all(12),
                         child: Text('已选视频用于新创作。切换作品前，请先移除输入框里的视频。'),
                       ),
-                    option(null, '新创作'),
+                    option(
+                      null,
+                      commands.targetChanged
+                          ? '重新选择首页对话'
+                          : from != null
+                          ? '继续当前对话'
+                          : taskId != null
+                          ? '回到首页对话'
+                          : '新创作',
+                    ),
+                    if (from != null && !commands.targetChanged)
+                      ListTile(
+                        leading: const Icon(Icons.add_comment_outlined),
+                        title: const Text('另开新创作'),
+                        subtitle: const Text('保留草稿和已选视频，不带入之前的对话。'),
+                        enabled: commands.canOpenHome(from),
+                        onTap: () {
+                          Navigator.pop(context);
+                          commands.openHome(from);
+                        },
+                      ),
                     const Padding(
                       padding: EdgeInsets.fromLTRB(16, 16, 16, 6),
                       child: Text(

@@ -125,9 +125,8 @@ class _ConversationPageState extends State<ConversationPage>
                 playableSequence(task) != null)
               task['id'] as String: task,
       });
-      final error = commands.targetChanged
-          ? '电脑对话已切换。请点顶部重新选择目标，原文已保留。'
-          : commands.error ?? commands.historyError;
+      final error =
+          commands.targetNotice ?? commands.error ?? commands.historyError;
       return Scaffold(
         appBar: AppBar(
           titleSpacing: 0,
