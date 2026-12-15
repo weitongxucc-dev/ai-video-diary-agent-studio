@@ -156,7 +156,7 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
             task = snapshot.task
             auth.ensure(task, actor, interactive=True)
             owner.task_authorizations = auth
-            runtime = SimpleNamespace(scheduler=scheduler, task_authorizations=auth,
+            runtime = SimpleNamespace(scheduler=scheduler, task_authorizations=auth, last_error=None,
                                       registrations={'creation_job': SimpleNamespace(owner=owner)},
                                       wake=lambda: None)
             control = CreationExecutionControl(repo, execution, main._render_stage_use_case(), owner.verify_identity)
@@ -197,7 +197,14 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
             monkeypatch.setattr(main, 'device_runtime', SimpleNamespace(
                 registrations={'device_preparation': object()}, last_error=None))
             assert service.reconcile() == 0
+            # A normal driver can be running with only non-render operations
+            # after the packaged media backend changes.
             monkeypatch.setattr(main, 'device_runtime', runtime)
+            with monkeypatch.context() as partial:
+                partial.setattr(owner, 'cpu_render_limits', None)
+                assert service.reconcile() == 0
+                assert execution.latest('local', task_id) is None
+                assert reopened.get_task_goal(goal_id)['handled_event_ids'] == []
             assert service.reconcile() == 1
             assert service.reconcile() == 0
             saved_goal = conversations.get_task_goal(goal_id)

@@ -799,7 +799,7 @@ describe("actual goal progress", () => {
     const panel = () => <AssistantConversationPanel state={state({conversation: saved})} input="" onInput={vi.fn()}
       onSend={vi.fn()} busy={false} configured scopeLabel="当前任务"/>;
     const view = render(panel());
-    expect(screen.getByRole("link", {name: "查看设备准备"})).toHaveAttribute("href", "/settings?section=runtime");
+    expect(screen.getByRole("link", {name: "查看设备准备"})).toHaveAttribute("href", "/settings?section=runtime&task_id=task-one");
     expect(screen.getByText(/作品已保存，等待设备准备/)).toBeVisible();
     goal.status = "invalidated";
     view.rerender(panel());

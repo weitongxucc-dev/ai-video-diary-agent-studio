@@ -99,6 +99,8 @@ def test_execution_preview_reads_only_bound_saved_canvas_profile(
     monkeypatch.setattr(main, "_device_operation_budget", forbidden)
     monkeypatch.setattr(ModelCatalog, "status", forbidden)
     before = database_snapshot(case.repo)
+    monkeypatch.setattr(main, "device_runtime", None)
+    assert main._render_preparation_required() is (expected in {"missing", "stale"})
     archives_before = {file.relative_to(tmp_path): file.read_bytes() for file in tmp_path.rglob("*.json")}
 
     result = TestClient(main.app).get(f"/api/creation-tasks/{task.id}/execution/preview")
