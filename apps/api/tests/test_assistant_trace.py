@@ -516,7 +516,8 @@ def test_usage_route_finds_only_verified_original_production_interruptions(tmp_p
                 {**source, 'assistant_turn_id': 'another-turn', 'action': 'resume'})
 
         request_id = f'permit-{case}'
-        narration = case == 'original-narration'
+        retry = case in {'presenter-retry', 'wrong-retry'}
+        narration = case == 'original-narration' or retry
         unit_key = 'narration:test' if narration else 'render:picture-fragment:test'
         with repo._connect() as conn:
             conn.execute("""INSERT INTO device_work_requests
@@ -540,11 +541,31 @@ def test_usage_route_finds_only_verified_original_production_interruptions(tmp_p
                 f'stage-{case}', workspace, task, job.id, 'creation_execution_stage',
                 {'stage': 'narration' if narration else 'render', 'status': 'interrupted',
                  'request_id': request_id, 'permit_generation': 7}))
-        if case in {'original-recovered', 'new-generation', 'wrong-output', 'revoked', 'cpu', 'wrong-cpu'}:
-            single = case in {'cpu', 'wrong-cpu'}
+        if retry or case in {'original-recovered', 'new-generation', 'wrong-output', 'revoked', 'cpu', 'wrong-cpu'}:
+            single = retry or case in {'cpu', 'wrong-cpu'}
             version_id = f'timeline_inner_{case}' if single else f'timeline_delivery_{job.id}'
             final_id, final_key = f'final-{case}', 'render:cpu' if single else 'render:final-mux:v1:test'
+            parent = f'input-{case}' if retry else None
+            if retry:
+                production.timeline_records.create_timeline_version(TimelineVersion(
+                    parent, workspace, task, None, 1, {}, None))
+                prior = f'prior-{case}'
+                final_key = f'render:cpu:retry:{prior}'
+                production.execution_records.append_task_event(TaskEvent(
+                    f'resume-{case}', workspace, task, job.id, 'creation_execution_stage',
+                    {'stage': 'render', 'status': 'pending', 'execution_purpose': 'render_current',
+                     'input_timeline_version_id': parent, 'unit_key': final_key, 'input_digest': job.input_digest,
+                     'previous_request_id': prior, 'new_request_id': 'other' if case == 'wrong-retry' else final_id}))
             with repo._connect() as conn:
+                if retry:
+                    conn.execute("""INSERT INTO device_work_requests
+                        (id,workspace_id,member_id,owner_type,owner_id,input_digest,unit_key,source_refs_json,
+                         work_class,policy,first_ready_at_utc,state,resources_json,created_at,updated_at,
+                         last_grant_generation,last_failure_reason)
+                        SELECT ?,workspace_id,member_id,owner_type,owner_id,input_digest,'render:cpu',source_refs_json,
+                            work_class,policy,first_ready_at_utc,'failed','{"kind":"creation_presenter_render"}',
+                            created_at,updated_at,8,'creation_render_failed' FROM device_work_requests WHERE id=?""",
+                        (prior, request_id))
                 conn.execute("""INSERT INTO device_work_requests
                     (id,workspace_id,member_id,owner_type,owner_id,input_digest,unit_key,source_refs_json,
                      work_class,policy,first_ready_at_utc,state,resources_json,created_at,updated_at,last_grant_generation)
@@ -556,20 +577,20 @@ def test_usage_route_finds_only_verified_original_production_interruptions(tmp_p
                     'later-generation', workspace, task, job.id, 'creation_render_generation', {}))
             if single:
                 snapshot = {'creation_render_request_id': 'other' if case == 'wrong-cpu' else final_id,
-                            'render_input_timeline_version_id': None}
+                            'render_input_timeline_version_id': parent}
             else:
                 snapshot = {'audio_delivery': {'job_id': job.id if case != 'wrong-output' else 'other-job',
                              'origin_timeline_version_id': version_id, 'request_id': final_id}}
             snapshot['output_refs'] = ['private-path']
             production.timeline_records.create_timeline_version(TimelineVersion(
-                version_id, workspace, task, None, 1, snapshot, None))
+                version_id, workspace, task, parent, 2 if retry else 1, snapshot, None))
             production.execution_records.append_task_event(TaskEvent(
                 f'event_{job.id}_render_succeeded', workspace, task, job.id, 'creation_execution_stage',
                 {'stage': 'render', 'status': 'completed', 'output': f'{version_id}:private-path',
                  'request_id': final_id, 'unit_key': final_key}))
             # A subsequent edit must not change the delivery shown for the original request.
             production.timeline_records.create_timeline_version(TimelineVersion(
-                f'newer-{case}', workspace, task, version_id, 2, {}, None))
+                f'newer-{case}', workspace, task, version_id, 3 if retry else 2, {}, None))
         if case == 'original-cancelled':
             production.job_records.finish_job_run(workspace, job.id, status='cancelled',
                 failure_reason='user_cancelled', impact='Original output unavailable', repair_action='Read the original job')
@@ -597,6 +618,8 @@ def test_usage_route_finds_only_verified_original_production_interruptions(tmp_p
     cancelled = save('original-cancelled')
     recovered = save('original-recovered')
     narration = save('original-narration')
+    presenter = save('presenter-retry')
+    wrong_retry = save('wrong-retry')
     cpu = save('cpu')
     wrong_cpu = save('wrong-cpu')
     later = save('new-generation')
@@ -627,17 +650,18 @@ def test_usage_route_finds_only_verified_original_production_interruptions(tmp_p
         params={**query, 'group_by': 'task', 'failure_reason': 'production_interrupted'})
     assert response.status_code == 200
     rows = {row['turn_id']: row for row in response.json()['details']}
-    assert set(rows) == {cancelled, recovered, narration, later, unrelated, cpu, wrong_cpu}
+    assert set(rows) == {cancelled, recovered, narration, later, unrelated, cpu, wrong_cpu, presenter, wrong_retry}
     assert rows[narration]['diagnostic_reasons'] == ['production_interrupted']
     assert rows[cancelled]['diagnostic_reasons'] == ['failure_unknown', 'production_interrupted']
     assert rows[recovered]['diagnostic_reasons'] == [
         'output_not_checked', 'production_interrupted', 'production_recovered']
     assert rows[recovered]['production_interruption'] == {'job_id': 'job-original-recovered', 'version': 1}
-    for other in (cancelled, narration, later, unrelated, wrong_cpu):
+    for other in (cancelled, narration, later, unrelated, wrong_cpu, wrong_retry):
         assert rows[other]['production_interruption']['version'] is None
     recovered_only = client.get('/api/assistant/usage', params={**query, 'failure_reason': 'production_recovered'})
     assert recovered_only.status_code == 200
-    assert {row['turn_id'] for row in recovered_only.json()['details']} == {recovered, cpu}
+    assert {row['turn_id'] for row in recovered_only.json()['details']} == {recovered, cpu, presenter}
+    assert rows[presenter]['production_interruption'] == {'job_id': 'job-presenter-retry', 'version': 2}
     assert rows[cpu]['production_interruption'] == {'job_id': 'job-cpu', 'version': 1}
     assert 'private-path' not in response.text
     assert rows[recovered]['status'] == 'succeeded'

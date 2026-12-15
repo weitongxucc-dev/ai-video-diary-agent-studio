@@ -315,7 +315,34 @@ class ConversationRepository:
                                    AND rerender.job_id=j.id AND rerender.rowid<delivered.rowid
                                    AND (rerender.event_type='creation_render_generation'
                                      OR rerender.event_type='creation_execution_stage'
-                                       AND json_extract(rerender.payload_json,'$.execution_purpose')='render_current'))
+                                       AND json_extract(rerender.payload_json,'$.execution_purpose')='render_current'
+                                       -- A failed presenter can be resumed before its first output.
+                                       -- Only this write binds both the failed and replacement requests.
+                                       AND NOT EXISTS(
+                                         SELECT 1 FROM device_work_requests prior
+                                         JOIN device_work_requests retry
+                                           ON retry.id=json_extract(rerender.payload_json,'$.new_request_id')
+                                           AND retry.workspace_id=prior.workspace_id AND retry.member_id=prior.member_id
+                                           AND retry.owner_type=prior.owner_type AND retry.owner_id=prior.owner_id
+                                           AND retry.input_digest=prior.input_digest
+                                           AND retry.unit_key=json_extract(rerender.payload_json,'$.unit_key')
+                                           AND substr(retry.unit_key,-length(':retry:'||prior.id))=':retry:'||prior.id
+                                           AND (retry.id=final.id OR (retry.state='failed' AND EXISTS(
+                                             SELECT 1 FROM task_events successor
+                                             WHERE successor.job_id=j.id AND successor.workspace_id=j.workspace_id
+                                               AND successor.task_id=j.task_id AND successor.event_type='creation_execution_stage'
+                                               AND successor.rowid BETWEEN rerender.rowid+1 AND delivered.rowid-1
+                                               AND json_extract(successor.payload_json,'$.execution_purpose')='render_current'
+                                               AND json_extract(successor.payload_json,'$.previous_request_id')=retry.id)))
+                                         WHERE prior.id=json_extract(rerender.payload_json,'$.previous_request_id')
+                                           AND prior.workspace_id=j.workspace_id AND prior.member_id=c.member_id
+                                           AND prior.owner_type='creation_job' AND prior.owner_id=j.id
+                                           AND prior.input_digest=j.input_digest AND prior.state='failed'
+                                           AND prior.last_failure_reason='creation_render_failed' AND prior.checkpoint_ref IS NULL
+                                           AND json_extract(prior.resources_json,'$.kind')='creation_presenter_render'
+                                           AND json_extract(rerender.payload_json,'$.input_digest')=j.input_digest
+                                           AND json_extract(rerender.payload_json,'$.input_timeline_version_id')=v.parent_version_id
+                                           AND json_extract(v.snapshot_json,'$.creation_render_request_id')=final.id)))
                            )) FROM task_events located
                            JOIN job_runs j ON j.id=located.job_id AND j.workspace_id=c.workspace_id
                              AND j.task_id=c.scope_id AND j.kind='creation_task_execution'
