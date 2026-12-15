@@ -4163,7 +4163,7 @@ describe("CreationTaskWorkspace", () => {
     expect(clips[1]).toHaveStyle({ left:"50%", width:"50%" });
   });
 
-  it("compares the fixed timeline clip through the toolbar and returns to the same formal position", async () => {
+  it.each([true, false])("compares the fixed timeline clip through the toolbar and returns to the same formal position (matching range %s)", async (matchingRange) => {
     const initial = subtitleCoverWorkspace();
     initial.montage!.clips = [{
       id: "clip-1", cue_id: "cue-1", asset_id: "asset-1", segment_id: "segment-1", source_reference: "workspace://clip.mp4",
@@ -4187,7 +4187,8 @@ describe("CreationTaskWorkspace", () => {
       return { task_id: target.taskId, candidate_id: target.candidateId, version_id: version.id, clip_id: clipId,
         job_id: `job-${target.candidateId}`, status: "succeeded", silent: target.candidateId === "a", width_px: 360, height_px: 640,
         result_url: path, video_url: `${path}/video`, timeline_start_seconds: 2, timeline_end_seconds: 5,
-        source_start_seconds: 0, source_end_seconds: 3, waiting_reason: null, failure_reason: null };
+        source_start_seconds: target.candidateId === "b" && !matchingRange ? 1 : 0,
+        source_end_seconds: target.candidateId === "b" && !matchingRange ? 4 : 3, waiting_reason: null, failure_reason: null };
     });
     const video = vi.spyOn(candidateApi, "readTimelineCandidatePreviewVideo").mockResolvedValue(new Blob(["preview"]));
     const objectUrl = vi.fn().mockReturnValueOnce("blob:clip-a").mockReturnValueOnce("blob:clip-b");
@@ -4200,13 +4201,18 @@ describe("CreationTaskWorkspace", () => {
       const formal = screen.getByLabelText("剪辑成片预览") as HTMLVideoElement;
       formal.currentTime = 3.25;
       fireEvent.timeUpdate(formal);
-      fireEvent.click(screen.getByRole("button", { name: "比较候选" }));
-      const dialog = await screen.findByRole("dialog", { name: "比较候选" });
-      expect(within(dialog).getByText(/镜头 1 · 最多预览 5 秒/)).toBeInTheDocument();
-      expect(within(dialog).getByText("正在读取作品候选…")).toBeVisible();
+      const trigger = screen.getByRole("button", { name: "比较候选" });
+      expect(trigger).not.toHaveAttribute("aria-haspopup");
+      fireEvent.click(trigger);
+      const comparison = await screen.findByRole("region", { name: "比较候选" });
+      expect(screen.queryByRole("dialog", { name: "比较候选" })).toBeNull();
+      expect(within(comparison).getByRole("heading", { name: "比较候选" })).toHaveFocus();
+      expect(formal).not.toBeVisible();
+      expect(within(comparison).getByText(/镜头 1 · 最多预览 5 秒/)).toBeInTheDocument();
+      expect(within(comparison).getByText("正在读取作品候选…")).toBeVisible();
       finishList(details);
-      const sideA = await within(dialog).findByRole("region", { name: "候选 A" });
-      const sideB = await within(dialog).findByRole("region", { name: "候选 B" });
+      const sideA = await within(comparison).findByRole("region", { name: "候选 A" });
+      const sideB = await within(comparison).findByRole("region", { name: "候选 B" });
       expect(await within(sideA).findByLabelText("水平位置（%）")).toHaveValue(35);
       expect(await within(sideB).findByLabelText("水平位置（%）")).toHaveValue(80);
       expect(video).not.toHaveBeenCalled();
@@ -4215,20 +4221,36 @@ describe("CreationTaskWorkspace", () => {
       expect(playerA).toHaveAttribute("src", "blob:clip-a");
       expect(playerA.muted).toBe(true);
       expect(playerA).not.toHaveAttribute("autoplay");
+      playerA.currentTime = 1.25;
+      fireEvent.timeUpdate(playerA);
       fireEvent.click(await within(sideB).findByRole("button", { name: "打开预览画面" }));
       const playerB = await within(sideB).findByLabelText<HTMLVideoElement>("候选 B 的镜头有声预览");
       expect(playerB).toHaveAttribute("src", "blob:clip-b");
+      Object.defineProperty(playerB, "duration", { value: 3 });
+      fireEvent.loadedMetadata(playerB);
+      expect(playerB.currentTime).toBe(matchingRange ? 1.25 : 0);
       expect(playerB.muted).toBe(false);
       expect(playerB).not.toHaveAttribute("autoplay");
       expect(playerA).not.toBeInTheDocument();
       expect(revoke).toHaveBeenCalledWith("blob:clip-a");
       expect(latest).toHaveBeenCalledWith({ taskId: "task-1", candidateId: "b" }, details[1].version, "clip-1", expect.any(AbortSignal));
-      fireEvent.click(within(dialog).getByRole("button", { name: "关闭卡片" }));
-      await waitFor(() => expect(screen.queryByRole("dialog", { name: "比较候选" })).not.toBeInTheDocument());
+      fireEvent.keyDown(playerB, { key: "Escape", isComposing: true });
+      expect(comparison).toBeVisible();
+      fireEvent.keyDown(playerB, { key: "Escape" });
+      expect(comparison).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+      expect(formal).toBeVisible();
       expect(revoke).toHaveBeenCalledWith("blob:clip-b");
       expect(screen.getByLabelText("剪辑成片预览")).toBe(formal);
       expect(formal.currentTime).toBe(3.25);
       expect(screen.getByLabelText("当前作品版本")).toHaveTextContent("作品版本 #6");
+      fireEvent.click(trigger);
+      const reopened = await screen.findByRole("region", { name: "比较候选" });
+      expect(await within(reopened).findByRole("region", { name: "候选 A" })).toBeVisible();
+      expect(within(reopened).queryByLabelText(/候选 . 的镜头/)).toBeNull();
+      fireEvent.click(within(reopened).getByRole("button", { name: "返回剪辑" }));
+      expect(trigger).toHaveFocus();
+      expect(formal.currentTime).toBe(3.25);
     } finally {
       for (const mock of [list, read, latest, video]) mock.mockRestore();
     }
