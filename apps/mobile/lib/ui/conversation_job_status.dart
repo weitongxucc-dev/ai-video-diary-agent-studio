@@ -109,7 +109,7 @@ class _ConversationJobStatusState extends State<ConversationJobStatus>
       if (isCurrent()) {
         setState(() {
           _job = null;
-          _error = '作业进度暂不可用';
+          _error = '进度暂时无法读取，请刷新';
         });
       }
     } finally {
@@ -129,40 +129,79 @@ class _ConversationJobStatusState extends State<ConversationJobStatus>
     if (!widget.store.connected) return '已离线';
     if (_error != null) return _error!;
     final job = _job;
-    if (job == null) return '正在读取作业';
+    if (job == null) return '正在查看进度';
+    if (needsDesktopConfirmation(widget.taskStatus, job.status)) {
+      return '请在电脑打开作品，确认下一步';
+    }
     if (job.jobId == null) {
-      return '作品${taskStatusLabel(widget.taskStatus)}，暂无当前作业';
+      return widget.taskStatus == 'completed'
+          ? '请刷新查看当前版本'
+          : '作品${taskStatusLabel(widget.taskStatus)}';
     }
-    final kind = switch (job.stage) {
-      'creation_task_media' => '媒体预览与处理',
-      'quality_check' => '质检',
-      _ => null,
-    };
-    final subject = switch (job.assistantTurnId) {
-      null => kind ?? '作品当前作业',
-      final id when id == widget.turnId => '本轮发起的${kind ?? '作业'}',
-      _ => '其他回合发起的${kind ?? '作业'}',
-    };
+    final label = workProgressText(
+      job,
+      activity: workActivityName(job.stage),
+      requestTurn: widget.turnId,
+      owner: job.assistantTurnId,
+    );
     final progress = job.progress;
-    final status = switch (job.rawStatus) {
-      'queued' => '排队中',
-      'running' =>
-        progress != null && progress >= 0 && progress <= 100
-            ? '执行中 $progress%'
-            : '执行中',
-      'succeeded' || 'completed' => '已完成',
-      'failed' => '失败',
-      'cancelled' => '已取消',
-      'interrupted' => '已中断',
-      _ => '状态未知',
-    };
-    // The current preview or quality check can predate this conversation turn.
-    if (kind != null && job.assistantTurnId == null && widget.turnId != null) {
-      return '$subject$status（未确认与本轮有关）';
+    if (job.rawStatus == 'running' &&
+        progress != null &&
+        progress >= 0 &&
+        progress <= 100) {
+      return '$label $progress%';
     }
-    return '$subject$status';
+    return label;
   }
 
   @override
-  Widget build(BuildContext context) => Text('$_label · 查看进度和结果');
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Text(_label),
+      Text(
+        widget.store.connected ? '查看进度和结果' : '查看连接状态',
+        style: const TextStyle(color: blue, fontSize: 13),
+      ),
+    ],
+  );
+}
+
+bool needsDesktopConfirmation(String? taskStatus, TaskRuntimeStatus status) =>
+    taskStatus == 'waiting_for_user' &&
+    status != TaskRuntimeStatus.running &&
+    status != TaskRuntimeStatus.failed;
+
+// Only /job-runs supplies a kind. /execution uses stage for a production step.
+String? workActivityName(String? kind) => switch (kind) {
+  'creation_task_media' => '媒体预览与处理',
+  'quality_check' => '质检',
+  _ => null,
+};
+
+String workProgressText(
+  TaskExecutionSnapshot current, {
+  required String? activity,
+  required String? requestTurn,
+  required String? owner,
+}) {
+  // Even a matching request identifies a step, never a playable version.
+  final scope = requestTurn == null
+      ? ''
+      : owner == null
+      ? '作品进度 · '
+      : owner == requestTurn
+      ? '这条请求 · '
+      : '另一条请求 · ';
+  final status = switch (current.rawStatus) {
+    'queued' => '${activity ?? ''}排队中',
+    'running' => activity == null ? '正在处理' : '$activity进行中',
+    'succeeded' || 'completed' => activity == null ? '这一步已完成' : '$activity已完成',
+    'failed' => '${activity ?? '处理'}失败',
+    'cancelled' => '${activity ?? '处理'}已取消',
+    'interrupted' => '${activity ?? '处理'}已中断',
+    _ => '${activity ?? '进度'}暂时无法确认',
+  };
+  return '$scope$status';
 }

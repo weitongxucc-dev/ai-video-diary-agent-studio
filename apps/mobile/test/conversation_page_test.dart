@@ -12,6 +12,7 @@ import 'package:yaohe_mobile/data/mobile_store.dart';
 import 'package:yaohe_mobile/data/mobile_transfer.dart';
 import 'package:yaohe_mobile/ui/conversation_page.dart';
 import 'package:yaohe_mobile/ui/companion_app.dart';
+import 'package:yaohe_mobile/ui/task_result_sheet.dart';
 import 'fixtures.dart';
 
 const conversation = '77e144fc-37da-4983-8bed-4fac2328bf1a';
@@ -331,7 +332,7 @@ void main() {
       await tester.tap(card);
       await tester.pumpAndSettle();
       expect(find.text('下载并播放'), findsOneWidget);
-      expect(find.textContaining('无法确认这版成片是否来自本轮对话'), findsOneWidget);
+      expect(find.textContaining('这版成片不一定对应这条请求'), findsOneWidget);
       await tester.tap(find.byTooltip('关闭作品'));
       await tester.pumpAndSettle();
       await tester.tap(details);
@@ -768,7 +769,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.textContaining('作品当前作业排队中'), findsOneWidget);
+      expect(find.textContaining('作品进度 · 排队中'), findsOneWidget);
       expect(calls, 1);
       job = {
         'id': 'job-a',
@@ -778,7 +779,7 @@ void main() {
       };
       await tester.pump(const Duration(seconds: 4));
       await tester.pumpAndSettle();
-      expect(find.textContaining('本轮发起的作业执行中 31%'), findsOneWidget);
+      expect(find.textContaining('这条请求 · 正在处理 31%'), findsOneWidget);
       expect(calls, 2);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       await tester.pump(const Duration(seconds: 5));
@@ -790,8 +791,8 @@ void main() {
       };
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
-      expect(find.textContaining('其他回合发起的作业已完成'), findsOneWidget);
-      expect(find.textContaining('本轮发起的作业已完成'), findsNothing);
+      expect(find.textContaining('另一条请求 · 这一步已完成'), findsOneWidget);
+      expect(find.textContaining('这条请求 · 这一步已完成'), findsNothing);
       // Opening the desktop can finish thumbnail work without starting a cut.
       job = {
         'id': 'job-media',
@@ -802,12 +803,12 @@ void main() {
       await tester.pump(const Duration(seconds: 4));
       await tester.pumpAndSettle();
       expect(find.textContaining('媒体预览与处理已完成'), findsOneWidget);
-      expect(find.textContaining('作品当前作业已完成'), findsNothing);
-      expect(find.textContaining('未确认与本轮有关'), findsOneWidget);
+      expect(find.textContaining('这条请求 · 这一步已完成'), findsNothing);
+      expect(find.textContaining('作品进度 · '), findsOneWidget);
       job = {...job, 'assistant_turn_id': turnId};
       await tester.pump(const Duration(seconds: 4));
       await tester.pumpAndSettle();
-      expect(find.textContaining('本轮发起的媒体预览与处理已完成'), findsOneWidget);
+      expect(find.textContaining('这条请求 · 媒体预览与处理已完成'), findsOneWidget);
       expect(find.textContaining('未确认与本轮有关'), findsNothing);
       // The latest post-delivery check has no initiating conversation turn.
       job = {
@@ -820,9 +821,16 @@ void main() {
       await tester.pump(const Duration(seconds: 4));
       await tester.pumpAndSettle();
       expect(find.textContaining('质检已完成'), findsOneWidget);
-      expect(find.textContaining('未确认与本轮有关'), findsOneWidget);
-      expect(find.textContaining('回合发起的质检'), findsNothing);
-      expect(find.textContaining('本轮发起的质检'), findsNothing);
+      expect(find.textContaining('作品进度 · '), findsOneWidget);
+      expect(find.textContaining('另一条请求 · 质检'), findsNothing);
+      expect(find.textContaining('这条请求 · 质检'), findsNothing);
+      expect(find.textContaining('未确认与本轮有关'), findsNothing);
+      expect(find.textContaining('job-quality'), findsNothing);
+      job = {'id': 'job-c', 'status': 'failed', 'assistant_turn_id': turnId};
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('这条请求 · 处理失败'), findsOneWidget);
+      expect(find.textContaining('job-c'), findsNothing);
       await tester.tap(find.text('创作对话'));
       await tester.pumpAndSettle();
       final previous = calls;
@@ -906,7 +914,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.textContaining('本轮发起的作业已完成'), findsOneWidget);
+      expect(find.textContaining('这条请求 · 这一步已完成'), findsOneWidget);
       delayOld = true;
       await tester.pump(const Duration(seconds: 4));
       expect(oldStarted, isTrue);
@@ -914,17 +922,18 @@ void main() {
       online = false;
       await store.refresh();
       await tester.pumpAndSettle();
-      expect(find.textContaining('已离线 ·'), findsOneWidget);
+      expect(find.text('已离线'), findsOneWidget);
+      expect(find.text('查看连接状态'), findsOneWidget);
       online = reconnected = true;
       await tester.tap(find.byTooltip('重新连接'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('正在读取作业'), findsOneWidget);
+      expect(find.textContaining('正在查看进度'), findsOneWidget);
       old.complete();
       await tester.pumpAndSettle();
-      expect(find.textContaining('作业已完成'), findsNothing);
+      expect(find.textContaining('这一步已完成'), findsNothing);
       fresh.complete();
       await tester.pumpAndSettle();
-      expect(find.textContaining('其他回合发起的作业排队中'), findsOneWidget);
+      expect(find.textContaining('另一条请求 · 排队中'), findsOneWidget);
       expect(queries.length, greaterThan(before));
       lookupStatus = 404;
       await commands.sync();
@@ -966,6 +975,7 @@ void main() {
       var progressJob = executionJob;
       String? owner = turnId;
       var unavailable = false;
+      var fallback = false, wrongJobScope = false;
       final store = host(
         (request) async {
           switch (request.url.path) {
@@ -973,12 +983,13 @@ void main() {
               return json({
                 'task': {
                   ...task,
-                  'output_ready': true,
+                  'output_ready': version != 5,
                   'current_timeline_version_id': 'v$version',
                   'timeline_sequence': version,
                 },
               });
             case '/api/creation-tasks/task-a/execution':
+              if (fallback) return http.Response('', 503);
               final remade = version == 4 && executionJob == 'job-a';
               return json({
                 'task_id': 'task-a',
@@ -1007,6 +1018,9 @@ void main() {
                   'attempt': 1,
                 },
               });
+            case '/api/assistant/turns/$turnId/trace':
+            case '/api/assistant/turns/$conversation/trace':
+              return http.Response('', 404);
             default:
               fail('unexpected route ${request.url.path}');
           }
@@ -1024,6 +1038,18 @@ void main() {
           },
         ],
         currentJob: (jobId) {
+          if (fallback) {
+            expectSync(jobId, isNull);
+            if (unavailable) throw http.ClientException('offline');
+            return {
+              'id': progressJob,
+              'task_id': wrongJobScope ? 'task-b' : 'task-a',
+              'kind': 'creation_task_execution',
+              'status': 'running',
+              'progress': 42,
+              'assistant_turn_id': owner,
+            };
+          }
           if (jobId == null) {
             return {
               'id': 'qc',
@@ -1063,7 +1089,7 @@ void main() {
         expect(find.textContaining('作业 $executionJob'), findsOneWidget);
         expect(find.text('进度：42%'), findsOneWidget);
         expect(find.text('阶段：render'), findsOneWidget);
-        expect(find.textContaining('无法确认这版成片是否来自本轮对话'), findsOneWidget);
+        expect(find.textContaining('这版成片不一定对应这条请求'), findsOneWidget);
       }
 
       Future<void> refresh() async {
@@ -1071,8 +1097,15 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      expect(find.textContaining('作业 job-a'), findsNothing);
-      expect(find.textContaining('Trace'), findsNothing);
+      for (final detail in ['作业', '回合', 'job-a', turnId, 'Trace']) {
+        expect(
+          find.descendant(
+            of: find.byType(TaskResultSheet),
+            matching: find.textContaining(detail),
+          ),
+          findsNothing,
+        );
+      }
       await tester.tap(find.text('问题详情'));
       await tester.pumpAndSettle();
       checkExecution('本轮发起的作业');
@@ -1083,7 +1116,8 @@ void main() {
       await refresh();
       expect(find.textContaining('本轮发起的作业 · 执行已完成'), findsOneWidget);
       expect(find.textContaining('作业 job-a'), findsOneWidget);
-      expect(find.text('作品当前第 4 版 · 无法确认这版成片是否来自本轮对话'), findsOneWidget);
+      expect(find.textContaining('作品当前第 4 版'), findsOneWidget);
+      expect(find.textContaining('这版成片不一定对应这条请求'), findsOneWidget);
 
       executionJob = 'job-b';
       await refresh();
@@ -1102,6 +1136,55 @@ void main() {
       unavailable = true;
       await refresh();
       checkExecution('作业发起回合未确认');
+
+      // The next edit has no output. Keep request ownership visible without
+      // exposing the identifiers or offering playback of the previous cut.
+      await tester.tap(find.text('问题详情'));
+      await tester.pumpAndSettle();
+      version = 5;
+      await refresh();
+      expect(find.text('作品进度 · 正在处理'), findsOneWidget);
+      expect(find.text('下载并播放'), findsNothing);
+      expect(find.textContaining('job-b'), findsNothing);
+      unavailable = false;
+      owner = conversation;
+      await refresh();
+      expect(find.text('另一条请求 · 正在处理'), findsOneWidget);
+      owner = turnId;
+      await refresh();
+      expect(find.text('这条请求 · 正在处理'), findsOneWidget);
+      expect(find.textContaining(turnId), findsNothing);
+
+      fallback = true;
+      await refresh();
+      expect(find.text('这条请求 · 正在处理'), findsOneWidget);
+      owner = conversation;
+      await refresh();
+      expect(find.text('另一条请求 · 正在处理'), findsOneWidget);
+      owner = null;
+      await refresh();
+      expect(find.text('作品进度 · 正在处理'), findsOneWidget);
+
+      owner = turnId;
+      wrongJobScope = true;
+      await refresh();
+      expect(find.text('作品进度 · 进度暂时无法确认'), findsOneWidget);
+      expect(find.text('这条请求 · 正在处理'), findsNothing);
+
+      wrongJobScope = false;
+      version = 6;
+      await refresh();
+      expect(find.text('下载并播放'), findsOneWidget);
+      expect(find.textContaining('作品当前第 6 版'), findsOneWidget);
+      expect(find.textContaining('这版成片不一定对应这条请求'), findsOneWidget);
+      await tester.tap(find.text('问题详情'));
+      await tester.pumpAndSettle();
+      expect(find.text('本轮发起的作业 · 执行中'), findsOneWidget);
+
+      unavailable = true;
+      await refresh();
+      expect(find.text('作业发起回合未确认 · 执行状态未知'), findsOneWidget);
+      expect(find.textContaining('本轮发起的作业'), findsNothing);
       await tester.pumpWidget(const SizedBox());
     },
   );

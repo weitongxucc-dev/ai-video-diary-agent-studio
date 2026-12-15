@@ -42,6 +42,7 @@ void main() {
     tester,
   ) async {
     String? status = 'queued';
+    var waiting = false;
     http.Response json(Object body) =>
         http.Response.bytes(utf8.encode(jsonEncode(body)), 200);
     final api = HostApi(
@@ -56,7 +57,7 @@ void main() {
                 'id': 'task-a',
                 'name': '河畔日记',
                 'workspace_id': 'workspace-a',
-                'status': 'created',
+                'status': waiting ? 'waiting_for_user' : 'created',
                 'stage': 'topic',
                 'timeline_sequence': 0,
                 'output_ready': false,
@@ -65,7 +66,14 @@ void main() {
           case '/api/creation-tasks/task-a/execution':
             return json({
               'task_id': 'task-a',
-              'job': {'id': 'job-a', 'status': status, 'progress': 0},
+              'job': waiting
+                  ? null
+                  : {
+                      'id': 'job-a',
+                      'status': status,
+                      'progress': 0,
+                      'failure_reason': 'internal_job_detail',
+                    },
             });
           default:
             fail('unexpected route ${request.url.path}');
@@ -91,13 +99,31 @@ void main() {
     status = 'running';
     await tester.tap(find.text('刷新作品状态'));
     await tester.pumpAndSettle();
-    expect(find.text('执行中'), findsOneWidget);
+    expect(find.text('正在处理'), findsOneWidget);
     expect(find.text('进度：0%'), findsOneWidget);
 
     status = null;
     await tester.tap(find.text('刷新作品状态'));
     await tester.pumpAndSettle();
-    expect(find.text('执行状态未知'), findsOneWidget);
+    expect(find.text('进度暂时无法确认'), findsOneWidget);
+    expect(find.text('请刷新查看最新制作状态。'), findsOneWidget);
+
+    status = 'failed';
+    await tester.tap(find.text('刷新作品状态'));
+    await tester.pumpAndSettle();
+    expect(find.text('处理失败'), findsOneWidget);
+    expect(find.textContaining('请在电脑打开作品'), findsOneWidget);
+    expect(find.textContaining('job-a'), findsNothing);
+    expect(find.textContaining('internal_job_detail'), findsNothing);
+    expect(find.textContaining('任务 task-a'), findsNothing);
+    expect(find.textContaining('Trace'), findsNothing);
+
+    waiting = true;
+    await tester.tap(find.text('刷新作品状态'));
+    await tester.pumpAndSettle();
+    expect(find.text('请在电脑打开作品，确认下一步。'), findsOneWidget);
+    expect(find.text('进度暂时无法确认'), findsNothing);
+    expect(find.text('下载并播放'), findsNothing);
   });
 
   testWidgets(
