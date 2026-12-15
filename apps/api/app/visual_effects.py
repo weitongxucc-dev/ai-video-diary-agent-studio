@@ -94,7 +94,7 @@ def clip_playback_rate(clip) -> float:
     return source_duration / timeline_duration
 
 
-def clip_video_filters(clip, *, width=1080, height=1920, max_seconds=None) -> str:
+def clip_video_filters(clip, *, width=1080, height=1920, max_seconds=None, select_before_framing=False) -> str:
     end_seconds = clip.timeline_end_seconds
     if max_seconds is not None:
         end_seconds = min(end_seconds, clip.timeline_start_seconds + max_seconds)
@@ -106,9 +106,14 @@ def clip_video_filters(clip, *, width=1080, height=1920, max_seconds=None) -> st
     if frame_count < 1:
         raise ValueError("镜头区间不足一个输出帧，请延长镜头")
     # Color before framing keeps letterbox black and avoids tinting padding.
-    return ",".join([*color_filters(clip.visual_effects),framing_filter(clip.fit_mode,clip.crop_x,clip.crop_y,width,height),
-                     *geometry_filters(clip.visual_effects,width,height),
-                     "setsar=1",f"setpts=(PTS-STARTPTS)/{clip_playback_rate(clip):.9f}","fps=30",
+    spatial = [*color_filters(clip.visual_effects), framing_filter(clip.fit_mode, clip.crop_x, clip.crop_y, width, height),
+               *geometry_filters(clip.visual_effects, width, height), "setsar=1"]
+    rate = clip_playback_rate(clip)
+    clock = [f"setpts=(PTS-STARTPTS)/{rate:.9f}", "fps=30"]
+    # For fast cuts, select frames on the original clock before scaling the survivors.
+    # Keep effects, fades and all other consumers on their existing filter order.
+    early = select_before_framing and rate >= 2 and not clip.visual_effects
+    return ",".join([*(clock + spatial if early else spatial + clock),
                      "tpad=stop_mode=clone:stop_duration=0.1",f"trim=end_frame={frame_count}",
                      *fade_filters(clip)])
 

@@ -263,7 +263,7 @@ def iter_picture_windows(plan, *, source_identities: dict[str, object], max_fram
                 raise ValueError('画面窗口缺少原来源身份事实')
             if not 0 <= clip.source_start_seconds < clip.source_end_seconds:
                 raise ValueError('画面窗口原来源区间无效')
-            recipe = clip_video_filters(clip, width=width, height=height)
+            recipe = clip_video_filters(clip, width=width, height=height, select_before_framing=True)
             identity = source_identities[clip.source_path]
         for first in range(span.start, span.end, max_frames_per_unit):
             last = min(span.end, first + max_frames_per_unit)
