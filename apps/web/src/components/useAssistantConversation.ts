@@ -216,7 +216,7 @@ function advanceDraftRevision(revisions: Map<string, number>, conversationId: st
 
 type PendingDraft = { conversation: AssistantConversation; version: number; text: string };
 
-export function useScopedAssistantConversation(scope: AssistantConversationScope) {
+export function useScopedAssistantConversation(scope: AssistantConversationScope, referenceBusy?: { readonly current: boolean }) {
   const { scope_kind: scopeKind, scope_id: scopeId } = scope;
   const scopeKey = `${scopeKind}:${scopeId}`;
   const activeScopeKey = useRef<string | null>(scopeKey);
@@ -493,7 +493,7 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
     return result.items;
   }, [scopeKind, scopeId]);
 
-  const refresh = useCallback(async (windowTurnId?: string, onlyNewInput = false) => {
+  const refresh = useCallback(async (windowTurnId?: string, onlyNewInput = false, companion = false) => {
     const current = conversationRef.current;
     if (!current) return null;
     const read = ++readRevision.current;
@@ -506,7 +506,35 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
     const reads = activeReads.current;
     reads.count += 1;
     try {
-      let fresh = await getAssistantConversation(current.id);
+      // A paired phone can explicitly start a fresh home. Poll the current
+      // home instead of polling both histories, and never leave a local edit.
+      const canFollowHome = () => companion && scopeKey === "home:home"
+        && current.scope_kind === "home" && current.scope_id === "home"
+        && !current.selected_reference && !referenceBusy?.current
+        && !draftValue.current && !current.draft_text && !pendingDrafts.current.has(current.id)
+        && !draftWrites.current.has(current.id) && !pendingInputs.current.has(current.id)
+        && !current.turns.some(turn => turn.status === "running");
+      const followHome = canFollowHome();
+      let fresh = followHome
+        ? await getCurrentAssistantConversation({ scope_kind: "home", scope_id: "home" })
+        : await getAssistantConversation(current.id);
+      if (followHome && fresh.id !== current.id) {
+        if (fresh.workspace_id !== current.workspace_id || fresh.scope_kind !== "home" || fresh.scope_id !== "home"
+          || activeScopeKey.current !== scopeKey || loadEpoch.current !== epoch || readRevision.current !== read
+          || conversationRef.current !== current || streamRevision.current !== observedStreamRevision
+          || revision.current !== observedRevision || document.visibilityState !== "visible" || !canFollowHome()) return null;
+        ++navigationRevision.current;
+        ++loadEpoch.current;
+        advanceDraftRevision(draftRevisionByConversation.current, fresh.id);
+        draftVersionByConversation.current.set(fresh.id, fresh.draft_version);
+        draftValue.current = fresh.draft_text;
+        setDraftTextState(fresh.draft_text);
+        setError(null);
+        setDraftError(null);
+        replace(fresh);
+        setConversations(items => [fresh, ...items.filter(item => item.id !== fresh.id)]);
+        return fresh;
+      }
       if (fresh.id !== current.id || fresh.workspace_id !== current.workspace_id) return null;
       if (onlyNewInput && !hasNewConversationInput(current, fresh)) return null;
       const windowTurns = (windowTurnId ? fresh.turns.filter(turn => turn.id === windowTurnId) : assistantConversationRefreshTurns(fresh))
@@ -592,7 +620,7 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
       }
       return null;
     } finally { reads.count -= 1; }
-  }, [replace, matchesScope, restoreSubmittedDraft, scopeKey]);
+  }, [replace, matchesScope, restoreSubmittedDraft, scopeKey, referenceBusy]);
 
   const refreshAfterTaskAdoption = useCallback(async (adoption: {
     conversation_id: string; original_turn_id: string; task_id: string; proposal_id: string;
@@ -862,7 +890,7 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
       }
       return false;
     }
-  }, [replace, matchesScope, restoreSubmittedDraft, scopeKey]);
+  }, [replace, matchesScope, restoreSubmittedDraft, scopeKey, referenceBusy]);
 
   const bindTurnEvents = useCallback((conversationId: string, localTurnId: string) => {
     let persistedTurnId = localTurnId;
@@ -1055,8 +1083,16 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
       }
       reading = true;
       attempts += 1;
-      try { await refresh(); }
-      catch (cause) {
+      try {
+        // Reuse the pending-result tick too. A finished turn can leave a job
+        // pending long after the paired user starts a different creation.
+        const readStatus = window.electronAPI?.companionStatus;
+        const followHome = !running && scopeKey === "home:home" && document.visibilityState === "visible"
+          && !!readStatus && await readStatus().then(status => status.enabled, () => false);
+        if (active && conversationRef.current?.id === id && activeScopeKey.current === scopeKey) {
+          await refresh(undefined, false, followHome);
+        }
+      } catch (cause) {
         if (active && conversationRef.current?.id === id && activeScopeKey.current === scopeKey) {
           setError(cause instanceof Error ? cause.message : "暂时无法查询本轮结果。");
           setBusinessRefreshPaused(true);
@@ -1086,7 +1122,7 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
       try {
         const status = await readCompanionStatus();
         // Once the original lookup pauses, detect new input without waking its old result.
-        if (status.enabled && canRead()) await refresh(undefined, businessRefreshPaused);
+        if (status.enabled && canRead()) await refresh(undefined, businessRefreshPaused, true);
       } catch {
         // A failed background read leaves the current conversation and draft available.
         // The next idle check or reconnect can read the same conversation.

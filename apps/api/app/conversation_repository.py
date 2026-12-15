@@ -152,23 +152,51 @@ class ConversationRepository:
 
     def create(self, workspace_id: str, member_id: str, scope_kind: str, scope_id: str,
                title: str = "新对话") -> dict:
+        with self._connect() as conn:
+            return self._insert_current(conn, workspace_id, member_id, scope_kind, scope_id, title)
+
+    def create_home_from(self, workspace_id: str, member_id: str, conversation_id: str,
+                         last_turn_id: str) -> dict | None:
+        """Switch only the exact idle home history seen by the paired member."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            current = self.get_current(workspace_id, member_id, "home", "home", connection=conn)
+            if (not current or current["id"] != conversation_id or current["draft_text"]
+                    or current["selected_reference"] is not None):
+                return None
+            last = conn.execute(
+                "SELECT id FROM assistant_conversation_turns WHERE conversation_id=? ORDER BY sequence DESC LIMIT 1",
+                (conversation_id,),
+            ).fetchone()
+            if not last or last["id"] != last_turn_id:
+                return None
+            # An accepted follow-up can still be pending after the model turn ends.
+            if conn.execute(
+                "SELECT 1 FROM assistant_conversation_turns t WHERE t.conversation_id=? AND "
+                "(t.status='running' OR EXISTS (SELECT 1 FROM json_each(t.events_json) e "
+                "WHERE json_extract(e.value,'$.type')='assistant_input' "
+                "AND json_extract(e.value,'$.status')='accepted')) LIMIT 1", (conversation_id,),
+            ).fetchone():
+                return None
+            return self._insert_current(conn, workspace_id, member_id, "home", "home")
+
+    def _insert_current(self, conn, workspace_id, member_id, scope_kind, scope_id, title="新对话"):
         conversation_id = str(uuid4())
         now = _now()
-        with self._connect() as conn:
-            conn.execute(
-                "INSERT INTO assistant_conversations "
-                "(id,workspace_id,member_id,scope_kind,scope_id,title,draft_text,created_at,updated_at) "
-                "VALUES(?,?,?,?,?,?, '',?,?)",
-                (conversation_id, workspace_id, member_id, scope_kind, scope_id, title, now, now),
-            )
-            row = conn.execute("SELECT * FROM assistant_conversations WHERE id=?", (conversation_id,)).fetchone()
-            conn.execute(
-                "INSERT INTO assistant_conversation_current "
-                "(workspace_id,member_id,scope_kind,scope_id,conversation_id,selected_at) VALUES(?,?,?,?,?,?) "
-                "ON CONFLICT(workspace_id,member_id,scope_kind,scope_id) DO UPDATE SET "
-                "conversation_id=excluded.conversation_id,selected_at=excluded.selected_at",
-                (workspace_id, member_id, scope_kind, scope_id, conversation_id, now),
-            )
+        conn.execute(
+            "INSERT INTO assistant_conversations "
+            "(id,workspace_id,member_id,scope_kind,scope_id,title,draft_text,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?, '',?,?)",
+            (conversation_id, workspace_id, member_id, scope_kind, scope_id, title, now, now),
+        )
+        row = conn.execute("SELECT * FROM assistant_conversations WHERE id=?", (conversation_id,)).fetchone()
+        conn.execute(
+            "INSERT INTO assistant_conversation_current "
+            "(workspace_id,member_id,scope_kind,scope_id,conversation_id,selected_at) VALUES(?,?,?,?,?,?) "
+            "ON CONFLICT(workspace_id,member_id,scope_kind,scope_id) DO UPDATE SET "
+            "conversation_id=excluded.conversation_id,selected_at=excluded.selected_at",
+            (workspace_id, member_id, scope_kind, scope_id, conversation_id, now),
+        )
         assert row is not None
         return self._conversation(row)
 
@@ -205,24 +233,7 @@ class ConversationRepository:
                     (workspace_id, member_id, scope_kind, scope_id, row["id"], now),
                 )
                 return self._conversation(row)
-            conversation_id = str(uuid4())
-            now = _now()
-            conn.execute(
-                "INSERT INTO assistant_conversations "
-                "(id,workspace_id,member_id,scope_kind,scope_id,title,draft_text,created_at,updated_at) "
-                "VALUES(?,?,?,?,?,'新对话','',?,?)",
-                (conversation_id, workspace_id, member_id, scope_kind, scope_id, now, now),
-            )
-            conn.execute(
-                "INSERT INTO assistant_conversation_current "
-                "(workspace_id,member_id,scope_kind,scope_id,conversation_id,selected_at) VALUES(?,?,?,?,?,?) "
-                "ON CONFLICT(workspace_id,member_id,scope_kind,scope_id) DO UPDATE SET "
-                "conversation_id=excluded.conversation_id,selected_at=excluded.selected_at",
-                (workspace_id, member_id, scope_kind, scope_id, conversation_id, now),
-            )
-            created = conn.execute("SELECT * FROM assistant_conversations WHERE id=?", (conversation_id,)).fetchone()
-        assert created is not None
-        return self._conversation(created)
+            return self._insert_current(conn, workspace_id, member_id, scope_kind, scope_id)
 
     def record_model_attempt(self, workspace_id, member_id, conversation_id, turn_id, receipt):
         from app.assistant.model_usage import public_attempts

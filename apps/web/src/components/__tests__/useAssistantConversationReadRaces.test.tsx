@@ -114,18 +114,54 @@ describe("incoming companion turns", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(125000); });
     expect(result.current.businessRefreshPaused).toBe(true);
 
-    api.getAssistantConversation.mockResolvedValue(businessConversation("running"));
+    api.getCurrentAssistantConversation.mockResolvedValue(businessConversation("running"));
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(result.current.businessRefreshPaused).toBe(true);
     expect(result.current.conversation?.turns).toEqual(initial.turns);
 
     const next = { ...initial.turns[0], id: "new-companion-input", sequence: 2, user_message: "继续剪辑",
       status: "running" as const, events: [], assistant_text: "", result: null };
-    api.getAssistantConversation.mockResolvedValue({ ...initial, turns: [...initial.turns, next] });
+    api.getCurrentAssistantConversation.mockResolvedValue({ ...initial, turns: [...initial.turns, next] });
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(result.current.businessRefreshPaused).toBe(false);
     expect(result.current.conversation?.turns.at(-1)).toEqual(next);
     expect(api.updateAssistantConversation).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it.each(["idle", "waiting"])("follows a fresh home from an %s conversation without creating a turn", async state => {
+    vi.stubGlobal("electronAPI", { companionStatus: vi.fn(async () => ({ enabled: true })) });
+    const initial = state === "waiting" ? businessConversation() : conversation();
+    const fresh = conversation({ id: "new-home", draft_version: 0 });
+    const turn = { ...businessConversation().turns[0], id: "new-command", user_message: "剪刚传的视频", result: null };
+    api.getCurrentAssistantConversation.mockResolvedValueOnce(initial).mockResolvedValueOnce(fresh)
+      .mockResolvedValue({ ...fresh, draft_version: 1, turns: [turn] });
+    vi.useFakeTimers();
+    const { result, unmount } = renderHook(() => useAssistantConversation({ scope_kind: "home", scope_id: "home" }));
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(result.current.conversation).toEqual(fresh);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(result.current.conversation?.turns).toEqual([turn]);
+    expect(api.getAssistantConversation).not.toHaveBeenCalled();
+    expect(api.createAssistantConversation).not.toHaveBeenCalled();
+    expect(api.updateAssistantConversation).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it("keeps a desktop draft typed while the alternate home read is outstanding", async () => {
+    vi.stubGlobal("electronAPI", { companionStatus: vi.fn(async () => ({ enabled: true })) });
+    const initial = conversation();
+    const incoming = deferred<AssistantConversation>();
+    api.getCurrentAssistantConversation.mockResolvedValueOnce(initial).mockReturnValueOnce(incoming.promise);
+    const { result, unmount } = renderHook(() => useAssistantConversation({ scope_kind: "home", scope_id: "home" }));
+    await waitFor(() => expect(result.current.conversation?.id).toBe(initial.id));
+    await act(async () => window.dispatchEvent(new Event("online")));
+    expect(api.getCurrentAssistantConversation).toHaveBeenCalledTimes(2);
+    act(() => result.current.setDraftText("留在这段对话"));
+    await act(async () => incoming.resolve(conversation({ id: "new-home", draft_version: 0 })));
+    expect(result.current.conversation?.id).toBe(initial.id);
+    expect(result.current.draftText).toBe("留在这段对话");
     unmount();
   });
 
