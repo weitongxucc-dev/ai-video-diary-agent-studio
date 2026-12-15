@@ -1683,6 +1683,87 @@ void main() {
   }
 
   testWidgets(
+    'an unsaved follow-up stays visible while the original request is still running',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      const requestId = '7de99f89-e7ae-42d4-aa5a-caf67c997493';
+      const lookup = 'GET /api/companion/commands/$conversation/$requestId';
+      final scope = commandScope(sessionFixture());
+      final repository = _DelayedEditSave();
+      await repository.save(
+        scope,
+        const CommandDraft(
+          message: '开始剪辑视频',
+          taskId: 'task-a',
+          conversationId: conversation,
+          requestId: requestId,
+        ),
+      );
+      final requests = <String>[];
+      var completed = false, desktopReplied = false;
+      final store = host(
+        (request) async {
+          final route = '${request.method} ${request.url.path}';
+          expectSync(route, lookup);
+          requests.add(route);
+          return json({
+            'task_id': 'task-a',
+            'conversation_id': conversation,
+            'client_request_id': requestId,
+            'turn_id': turnId,
+            'status': completed ? 'completed' : 'running',
+            'reply': completed ? '电脑已经完成处理。' : null,
+          });
+        },
+        history: (_) => [
+          turn('开始剪辑视频', null, request: requestId, taskId: 'task-a'),
+          if (desktopReplied)
+            turn('电脑上的补充', '已保留环境声。', id: conversation, taskId: 'task-a'),
+        ],
+      );
+      addTearDown(store.dispose);
+      final commands = CommandController(store, repository: repository);
+      addTearDown(commands.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConversationPage(commands: commands, onConnect: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), _DelayedEditSave.message);
+      await repository.started.future;
+      repository.result.completeError(Exception('storage unavailable'));
+      await tester.pumpAndSettle();
+      final warning = find.text('草稿尚未保存，请检查手机存储。');
+      expect(warning, findsOneWidget);
+      expect((await repository.read(scope)).followUp, isEmpty);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      desktopReplied = true;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(warning, findsOneWidget);
+      expect(find.text('已保留环境声。'), findsOneWidget);
+      expect(find.text(_DelayedEditSave.message), findsOneWidget);
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(requests, [lookup, lookup, lookup]);
+      expect(warning, findsOneWidget);
+      expect((await repository.read(scope)).followUp, isEmpty);
+
+      completed = true;
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(requests, [lookup, lookup, lookup, lookup]);
+      expect(warning, findsNothing);
+      expect((await repository.read(scope)).message, _DelayedEditSave.message);
+      expect(find.text(_DelayedEditSave.message), findsOneWidget);
+      expect(find.text('电脑已经完成处理。'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
     'a completed receipt save failure remains visible across backgrounding',
     (tester) async {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
@@ -2504,7 +2585,9 @@ class _DelayedEditSave extends CommandDraftRepository {
 
   @override
   Future<void> save(String scope, CommandDraft draft) {
-    if (draft.taskId == 'task-a' && draft.message == message) {
+    if (draft.taskId == 'task-a' &&
+        !started.isCompleted &&
+        (draft.message == message || draft.followUp == message)) {
       started.complete();
       return result.future;
     }

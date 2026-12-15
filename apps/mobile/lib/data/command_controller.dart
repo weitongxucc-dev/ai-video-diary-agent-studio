@@ -27,6 +27,9 @@ class CommandController extends ChangeNotifier {
   // conversation history has not caught up with yet.
   final _receipts = <String, ConversationTurn>{};
   String? error, historyError;
+  CommandDraft? _failedDraftSave;
+  String? get draftSaveError =>
+      identical(_failedDraftSave, draft) ? '草稿尚未保存，请检查手机存储。' : null;
   bool ready = false, busy = false;
   static const _changed = '电脑对话已切换。请点顶部重新选择目标，原文已保留。';
   static const _unconfirmed = '新对话尚未确认，请点顶部重新选择。草稿已保留。';
@@ -119,6 +122,7 @@ class CommandController extends ChangeNotifier {
     _reading = busy = _posting = _openingHome = _savingReceipt = false;
     _clearTurns();
     historyError = error = null;
+    _failedDraftSave = null;
   }
 
   void _clearTurns() {
@@ -363,6 +367,7 @@ class CommandController extends ChangeNotifier {
 
   void _change(CommandDraft next) {
     draft = next;
+    _failedDraftSave = null;
     if (!pending) error = null;
     unawaited(_saveEdit(_scope!, next, _inputRevision));
     notifyListeners();
@@ -379,7 +384,7 @@ class CommandController extends ChangeNotifier {
       if (scope == _scope &&
           inputRevision == _inputRevision &&
           identical(draft, next)) {
-        error = '草稿尚未保存，请检查手机存储。';
+        _failedDraftSave = next;
         notifyListeners();
       }
     }
@@ -504,6 +509,7 @@ class CommandController extends ChangeNotifier {
       throw const AppFailure('连接或目标作品已变化，指令未发送。');
     }
     draft = request;
+    _failedDraftSave = null;
     _latest = _outgoing(request);
     try {
       return await store.api.sendCommand(session, request, context);
@@ -568,6 +574,7 @@ class CommandController extends ChangeNotifier {
           if (generation != _generation) return null;
           if (draft != previous) continue;
           draft = next;
+          _failedDraftSave = null;
           break;
         }
         unawaited(store.refresh());

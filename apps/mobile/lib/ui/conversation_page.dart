@@ -127,6 +127,7 @@ class _ConversationPageState extends State<ConversationPage>
       });
       final error =
           commands.targetNotice ?? commands.error ?? commands.historyError;
+      final draftSaveError = commands.draftSaveError;
       return Scaffold(
         appBar: AppBar(
           titleSpacing: 0,
@@ -236,6 +237,7 @@ class _ConversationPageState extends State<ConversationPage>
                     if (!store.connected)
                       _Notice('${store.reconnectHint} 草稿不会自动发送。'),
                     if (error != null) _Notice(error),
+                    if (draftSaveError != null) _Notice(draftSaveError),
                     if (!commands.ready && commands.error != null)
                       TextButton(
                         onPressed: commands.restore,
