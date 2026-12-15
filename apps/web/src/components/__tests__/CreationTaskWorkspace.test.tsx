@@ -3045,7 +3045,7 @@ describe("CreationTaskWorkspace", () => {
     const saveCoverImage = vi.fn()
       .mockResolvedValueOnce({ saved: true, fileName: "封面.png" })
       .mockResolvedValueOnce({ saved: false, canceled: true })
-      .mockResolvedValueOnce({ saved: false, error: "目标目录不可写" });
+      .mockResolvedValueOnce({ saved: false, error: "目标目录不可写 /private/unsafe" });
     Object.defineProperty(window, "electronAPI", { configurable: true, value: { saveCoverImage } });
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
     fireEvent.click(getWorkspaceViewControl("字幕与封面：已完成"));
@@ -3058,7 +3058,10 @@ describe("CreationTaskWorkspace", () => {
     expect(await screen.findByText("已取消保存封面。")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab",{name:"封面"}));
     fireEvent.click(screen.getByRole("button", { name: "保存封面" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("目标目录不可写");
+    const warning = await screen.findByRole("alert");
+    expect(warning).toHaveTextContent("封面没有保存到本地");
+    expect(warning).toHaveTextContent("选择保存位置重试");
+    expect(warning).not.toHaveTextContent(/目标目录不可写|private/);
   });
 
   it("explains the desktop requirement when cover saving is unavailable", async () => {
@@ -3066,7 +3069,7 @@ describe("CreationTaskWorkspace", () => {
     fireEvent.click(getWorkspaceViewControl("字幕与封面：已完成"));
     fireEvent.click(screen.getByRole("tab",{name:"封面"}));
     fireEvent.click(screen.getByRole("button", { name: "保存封面" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("请在桌面客户端中保存封面");
+    expect(await screen.findByRole("alert")).toHaveTextContent("请在桌面应用中保存封面");
     expect(screen.queryByText(/封面已保存/)).not.toBeInTheDocument();
   });
 
@@ -3078,11 +3081,11 @@ describe("CreationTaskWorkspace", () => {
       fireEvent.click(getWorkspaceViewControl("字幕与封面：已完成"));
       fireEvent.click(screen.getByRole("tab", { name: "封面" }));
       fireEvent.click(screen.getByRole("button", { name: "保存封面" }));
-      expect(await screen.findByRole("alert")).toHaveTextContent("请在桌面客户端中保存封面");
+      expect(await screen.findByRole("alert")).toHaveTextContent("请在桌面应用中保存封面");
     };
     await showFeedback();
     await act(async () => { mocks.authChange!("TOKEN_REFRESHED", { user: { id: "member-1" } }); });
-    expect(screen.getByRole("alert")).toHaveTextContent("请在桌面客户端中保存封面");
+    expect(screen.getByRole("alert")).toHaveTextContent("请在桌面应用中保存封面");
     await act(async () => { mocks.authChange!("SIGNED_OUT", null); });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     await showFeedback();
@@ -5127,6 +5130,9 @@ describe("CreationTaskWorkspace", () => {
       const draft = screen.getByLabelText("镜头 1 快速裁剪起点");
       fireEvent.change(draft, { target: { value: "1.5" } });
       fireEvent.blur(draft);
+      expect(mocks.exactEdit).not.toHaveBeenCalled();
+      expect(mocks.readEditRequest).not.toHaveBeenCalled();
+      fireEvent.keyDown(draft, { key: "Enter" });
       await waitFor(() => expect(mocks.readEditRequest).toHaveBeenCalledOnce());
       openEditingStatusTray();
       const storageKey = `subtitle-save:${task.workspace_id}:${task.id}:member-1`;

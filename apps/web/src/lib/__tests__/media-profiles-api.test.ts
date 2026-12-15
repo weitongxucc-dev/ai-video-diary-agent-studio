@@ -34,10 +34,10 @@ describe("media profiles API client", () => {
   });
 
   it("turns an unavailable provider into an explicit product state", async () => {
-    expect(mediaProfilesErrorMessage(new MediaProfilesApiError(501, "人物口型能力尚未配置。", "capability_unavailable"))).toBe("人物口型能力尚未配置。");
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: { error: "capability_unavailable", detail: "声音复制运行环境未配置。" } }), { status: 501 }));
+    expect(mediaProfilesErrorMessage(new MediaProfilesApiError(501, "HTTP 501 /private/unsafe", "capability_unavailable"))).toBe("此功能暂不可用，请查看运行条件。");
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: { error: "capability_unavailable", detail: "HTTP 501 /private/unsafe", impact: "private_impact", repair_action: "internal_action" } }), { status: 501 }));
     vi.stubGlobal("fetch", fetchMock);
-    await expect(getMediaCapability("voice-clone")).resolves.toMatchObject({available:false,model_id:null,message:"声音复制运行环境未配置。"});
+    await expect(getMediaCapability("voice-clone")).resolves.toMatchObject({capability_id:"voice_clone",available:false,model_id:null,message:"此功能暂不可用，请查看运行条件。",impact:null,repair_action:null});
   });
 
   it("sends the VoicePreviewRequest body exactly", async () => {

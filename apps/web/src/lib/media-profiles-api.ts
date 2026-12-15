@@ -124,7 +124,7 @@ export const getMediaCapability = async (name: "voice-clone" | "avatar-lipsync")
   try { return await request<MediaCapability>(`/api/media/capabilities/${name}`); }
   catch (error) {
     if (!(error instanceof MediaProfilesApiError) || error.status !== 501 || error.code !== "capability_unavailable") throw error;
-    return { capability_id: name === "voice-clone" ? "voice_clone" : "avatar_lipsync", available: false, model_id: null, message: error.message, impact: error.impact, repair_action: error.repairAction };
+    return { capability_id: name === "voice-clone" ? "voice_clone" : "avatar_lipsync", available: false, model_id: null, message: mediaProfilesErrorMessage(error), impact: null, repair_action: null };
   }
 };
 export type ReferenceMaterial = { path?: string; id: string; file_name: string; media_type: "video" | "audio" | "image"; duration_seconds: number | null; workspace_reference: string | null; use_state: string; segments: Array<{ id: string; start_seconds: number; end_seconds: number }> };

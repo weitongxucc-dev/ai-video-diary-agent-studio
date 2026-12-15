@@ -127,7 +127,7 @@ export function LlmProviderFields({
             </span>
           ) : null}
         </div>
-        <small role="status" className="settings-field-helper">{hasKeyDraft ? "切换服务商会清空尚未保存的密钥。" : "密钥仅保存在这台电脑。"}</small>
+        <small role="status" className="settings-field-helper">{hasKeyDraft ? "切换服务商会清空尚未保存的密钥。" : "仅保存在这台电脑，不会显示完整内容。"}</small>
       </div>
 
       <div className="settings-field wide">
