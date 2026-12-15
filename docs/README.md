@@ -1,6 +1,6 @@
 # 文档权威与路由
 
-本目录只保留长期有效的权威文档。Agent 和开发者必须按任务逐步加载，不默认读取整个 `docs/`、README、CHANGELOG 或 Git 历史。
+本目录按下表区分现行规范、任务样例和参考资料。Agent 和开发者必须按任务逐步加载，不默认读取整个 `docs/`、README、CHANGELOG 或 Git 历史。
 
 ## 权威地图
 
@@ -11,7 +11,7 @@
 | 业务名词、对象关系、状态机和转换语义 | [`domain-model.md`](domain-model.md) | 数据结构、API 契约或工作流状态发生变化 |
 | 数据分层、字段分类、证据、质量、索引和生命周期 | [`data-governance.md`](data-governance.md) | 数据字典、素材理解、知识治理、检索或长期维护规则发生变化 |
 | 模块责任、跨进程数据流、模型与平台适配 | [`system-architecture.md`](system-architecture.md) | 变更跨越两个以上运行模块或外部服务 |
-| UI 视觉与交互原则、作品优先及公共组件 | [`../DESIGN.md`](../DESIGN.md) | UI、产品文案、组件或截图验收 |
+| 跨端体验、用户文案、视觉与交互、设计退回条件 | [设计规范](../DESIGN.md) | 用户可见内容及行为，含服务错误、助手、读屏和系统通知 |
 | 任务拆分、并行代理、审核、验证和文档治理 | [`development-workflow.md`](development-workflow.md) | 复杂、高风险或跨模块任务 |
 | 账号、首启和 workspace 安全不变量 | [`auth-workspace-boundary.md`](auth-workspace-boundary.md) | 认证、授权或数据隔离变更 |
 | Electron 开发与运行结构 | [`../apps/desktop/README.md`](../apps/desktop/README.md) | 桌面调试、进程或打包实现 |
@@ -23,7 +23,7 @@
 
 `work/`、`output/`、设计原型、旧交接和未跟踪记录均不是默认启动输入。仅按当前任务给出的精确路径读取；不得把其中的历史基线、临时HOLD或旧授权重新激活。
 
-- 上表及其直接链接的长期项目文档构成当前有效权威；`.project-control/`下合同和开发计划仅是短期执行材料，不是产品、领域或架构的第二份权威。`docs/design/` 只保存由 `DESIGN.md` 解释的视觉参考资产，不独立定义产品规则。
+- 上表按职责指定当前权威，引用资料不因被链接自动升级为规范；`.project-control/`下合同和开发计划仅是短期执行材料，不是产品、领域或架构的第二份权威。[桌面参考](design/desktop-reference/README.md)提供来源与复验示例，[助手范围样例](design/assistant-composer-scope.md)解释任务场景。原型、录屏、回放样本及旧执行板不独立定义生产文案、业务规则或完成状态。
 - `docs/archive/` 是非当前资料的隔离区，不属于渐进加载路径。除非任务明确要求历史追溯，Agent 搜索、读取和 Authority Snapshot 都必须排除该目录。
 - 普通旧版本默认从活动目录删除，由 Git 历史追溯。只有外部签收、法律合规、重要迁移或无法从 Git 重建的证据可以进入隔离区，具体规则见 [`archive/README.md`](archive/README.md)。
 
@@ -36,7 +36,8 @@
 - 首次使用、声音采样及素材发现：产品第4.1、7节；身份/文件权限补读认证第3、6节，UI补读DESIGN第5.6节。
 - Agent、提示词、原子能力、Skill与Pi升级：[架构第3.15节](system-architecture.md#315-pi-复用与视频创作-agent)；对话行为见产品第4.2节，引用对象见领域第7.5节，引用见DESIGN第4.5节。
 - 下一阶段规划：长期优先级读 [`product-requirements.md`](product-requirements.md#151-制作质量修改效率与复用的优先级)；本轮工作包和剩余项读 [`../.project-control/active-contract.md`](../.project-control/active-contract.md)。后者是短期执行入口，不是第二份产品权威；合同结束删除时同步移除此链接。
-- UI 页面：先定位 `DESIGN.md` 的目标页面与受影响规则，并按需查看[候选边界](../DESIGN.md#63-交付边界)；原型只供构图与交互对照。应用 design-md Skill 时按其要求补读，同一任务不重复读取未变内容。只有范围不明确时才读产品需求。
+- 所有用户可见变更先按[任务与结构](../DESIGN.md#11-主动设计与举一反三)、[动作与状态](../DESIGN.md#43-动作与状态表达)、目标场景及[验收与候选边界](../DESIGN.md#6-验收与候选边界)定位。结构改版核对[旧入口承接表](design/desktop-reference/README.md#旧入口承接表)。应用 design-md Skill 时按其要求补读，未变内容不重复读取。
+- 服务报错、助手文字、历史重开或跨端通知可能改变用户判断时，同样走上述路径。先核对产品任务、领域事实和身份边界，再核对[文案与恢复示例](design/desktop-reference/README.md#从事实选择文案与动作)。聊天改动先读[对话专项](../DESIGN.md#44-对话与执行反馈)指定的四项材料。手机还要核对[双端协作](../DESIGN.md#57-手机与电脑协作)。
 - 跨 Web/API/Worker：`system-architecture.md` 的目标边界和直接相关代码，不读全部产品文档。
 - 外部Agent/CLI/MCP/飞书钉钉调用：当前真实命令读 [`cli.md`](cli.md)，交付目标读产品第12.3节，适配归属读架构第3.16节，身份/原生工具边界读认证第10节；CLI说明不虚构待实现命令。
 - 三种创作场景、粗剪与多轮精修：产品第4节与第9.3–9.4节；文案采用/变体见领域第5节；导航、作品与公共组件原则见DESIGN第2、4、5节。
