@@ -611,9 +611,16 @@ it("opens source cutting below the existing timeline without a modal or a write"
     source_start_seconds: 10, source_end_seconds: 12, timeline_start_seconds: 9.25, timeline_end_seconds: 11.25 });
   initial.montage!.duration_seconds = 11.25;
   mocks.getWorkspace.mockResolvedValue(initial);
+  const receiptA = "a".repeat(32);
+  const receiptB = "c".repeat(32);
+  const preparationPath = "/api/device/resource-preparations";
   const fetch = vi.fn(async (url: string, options?: RequestInit) => {
-    if (!["/api/device/resource-preparations", "/api/creation-tasks/task-1/timeline/versions"].includes(url)
-        || (options?.method ?? "GET") !== "GET") throw new Error(`Unexpected request: ${url}`);
+    if ((options?.method ?? "GET") !== "GET") throw new Error(`Unexpected write: ${url}`);
+    if (url === `${preparationPath}/${receiptA}`) return new Response(JSON.stringify({
+      id: receiptA, plan_id: "qa", state: "done", mp4_cut_measurement: "recorded",
+    }));
+    if (url.startsWith("/api/creation-tasks/task-1/media-cut-source?")) return new Response(JSON.stringify({ ready: true }));
+    if (![preparationPath, "/api/creation-tasks/task-1/timeline/versions"].includes(url)) throw new Error(`Unexpected request: ${url}`);
     return new Response(JSON.stringify(url.endsWith("/timeline/versions")
       ? { task_id: "task-1", items: [], total_count: 0 }
       : { actor_scope: "b".repeat(64), cpu_preparation_supported: true, preparation_configured: true,
@@ -644,6 +651,9 @@ it("opens source cutting below the existing timeline without a modal or a write"
 
   fireEvent.change(start, { target: { value: "1.25" } });
   expect(within(pane).getByText("截取时长 8 秒")).toBeVisible();
+  fireEvent.change(within(pane).getByRole("textbox", { name: "截取准备回执编号" }), { target: { value: receiptA } });
+  await clickAndSettle(within(pane).getByRole("button", { name: "核对回执" }));
+  expect(within(pane).getByRole("button", { name: "截取并保存" })).toBeEnabled();
   fireEvent.keyDown(start, { key: "Escape", isComposing: true });
   expect(pane).toBeVisible();
   fireEvent.keyDown(start, { key: "Escape" });
@@ -657,9 +667,8 @@ it("opens source cutting below the existing timeline without a modal or a write"
   const reopened = within(screen.getByRole("region", { name: "截取并保存" }));
   expect(reopened.getByRole("spinbutton", { name: "原片起点（秒）" })).toHaveValue(1.25);
   expect(reopened.getByRole("button", { name: "截取并保存" })).toBeDisabled();
-  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
-    "/api/device/resource-preparations", "/api/device/resource-preparations",
-  ]);
+  expect(reopened.getByRole("textbox", { name: "截取准备回执编号" })).toHaveValue(receiptA);
+  expect(fetch.mock.calls.filter(([url]) => url === `${preparationPath}/${receiptA}`)).toHaveLength(1);
   const history = screen.getByRole("button", { name: "历史时间线版本" });
   await clickAndSettle(history);
   expect(pane).not.toBeVisible();
@@ -676,6 +685,34 @@ it("opens source cutting below the existing timeline without a modal or a write"
   expect(secondPane.getByText(/镜头 2 · source.mp4/)).toBeVisible();
   expect(secondPane.getByRole("spinbutton", { name: "原片起点（秒）" })).toHaveValue(10);
   expect(secondPane.getByRole("spinbutton", { name: "原片终点（秒）" })).toHaveValue(12);
+  expect(secondPane.getByRole("textbox", { name: "截取准备回执编号" })).toHaveValue("");
+  fireEvent.change(secondPane.getByRole("spinbutton", { name: "原片终点（秒）" }), { target: { value: "11.5" } });
+  fireEvent.change(secondPane.getByRole("textbox", { name: "截取准备回执编号" }), { target: { value: receiptB } });
+  await clickAndSettle(openStoryboardClip(1));
+  await clickAndSettle(within(screen.getByLabelText("镜头 01 快速编辑")).getByRole("button", { name: "截取并保存" }));
+  const firstAgain = within(screen.getByRole("region", { name: "截取并保存" }));
+  expect(firstAgain.getByRole("spinbutton", { name: "原片起点（秒）" })).toHaveValue(1.25);
+  expect(firstAgain.getByRole("textbox", { name: "截取准备回执编号" })).toHaveValue(receiptA);
+  expect(firstAgain.getByRole("button", { name: "截取并保存" })).toBeDisabled();
+  await clickAndSettle(firstAgain.getByRole("button", { name: "核对回执" }));
+  expect(firstAgain.getByRole("button", { name: "截取并保存" })).toBeEnabled();
+  await clickAndSettle(openStoryboardClip(2));
+  await clickAndSettle(within(screen.getByLabelText("镜头 02 快速编辑")).getByRole("button", { name: "截取并保存" }));
+  const secondAgain = within(screen.getByRole("region", { name: "截取并保存" }));
+  expect(secondAgain.getByRole("spinbutton", { name: "原片终点（秒）" })).toHaveValue(11.5);
+  expect(secondAgain.getByRole("textbox", { name: "截取准备回执编号" })).toHaveValue(receiptB);
+  expect(secondAgain.getByRole("button", { name: "截取并保存" })).toBeDisabled();
+  expect(mocks.authChange).not.toBeNull();
+  mocks.memberId = "another-member";
+  await act(async () => { mocks.authChange!("SIGNED_IN", { user: { id: "another-member" } }); });
+  expect(screen.queryByRole("region", { name: "截取并保存" })).not.toBeInTheDocument();
+  await clickAndSettle(within(screen.getByLabelText("镜头 02 快速编辑")).getByRole("button", { name: "截取并保存" }));
+  const anotherMember = within(screen.getByRole("region", { name: "截取并保存" }));
+  expect(anotherMember.getByRole("spinbutton", { name: "原片终点（秒）" })).toHaveValue(12);
+  expect(anotherMember.getByRole("textbox", { name: "截取准备回执编号" })).toHaveValue("");
+  expect(anotherMember.getByRole("button", { name: "截取并保存" })).toBeDisabled();
+  expect(fetch.mock.calls.filter(([url]) => url === `${preparationPath}/${receiptA}`)).toHaveLength(2);
+  expect(fetch.mock.calls.every(([, options]) => (options?.method ?? "GET") === "GET")).toBe(true);
   expect(mocks.startExecution).not.toHaveBeenCalled();
 });
 

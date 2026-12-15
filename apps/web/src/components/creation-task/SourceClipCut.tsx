@@ -29,28 +29,33 @@ export type SourceClipCutTarget = {
   end: number;
 };
 
-type CutRange = { start: string; end: string };
+type CutDraft = { start: string; end: string; receipt: string };
+const emptyDraft = (target: SourceClipCutTarget): CutDraft => ({
+  start: String(target.start), end: String(target.end), receipt: "",
+});
 type SourceClipCutProps = {
   target: SourceClipCutTarget;
   currentVersionId: string | null;
   onJob: (job: TaskMediaJob) => void;
   onPublished: (versionId: string, signal: AbortSignal) => Promise<number | null>;
-  rangeDraft?: { value: CutRange; onChange: (range: CutRange) => void };
+  draft?: { value: CutDraft | undefined; onChange: (value: CutDraft | null) => void };
 };
 
-export function SourceClipCutPanel({ id, open, active, onClose, onKeyDown, ...cut }: Omit<SourceClipCutProps, "rangeDraft"> & {
+export function SourceClipCutPanel({ id, draftKey, open, active, onClose, onKeyDown, ...cut }: Omit<SourceClipCutProps, "draft"> & {
   id: string;
+  draftKey: string;
   open: boolean;
   active: boolean;
   onClose: () => void;
   onKeyDown: KeyboardEventHandler<HTMLElement>;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
-  const [range, setRange] = useState(() => ({ start: String(cut.target.start), end: String(cut.target.end) }));
+  const [drafts, setDrafts] = useState(() => new Map<string, CutDraft>());
+  useEffect(() => setDrafts(new Map()), [cut.currentVersionId]);
   const visible = open && active;
   useLayoutEffect(() => {
     if (open) heading.current?.focus({ preventScroll: true });
-  }, [open]);
+  }, [open, draftKey]);
 
   return <section id={id} data-source-cut-panel="" className={styles.panel} hidden={!visible}
     aria-labelledby={`${id}-heading`} onKeyDown={onKeyDown}>
@@ -59,7 +64,15 @@ export function SourceClipCutPanel({ id, open, active, onClose, onKeyDown, ...cu
       <Button type="button" variant="ghost" onClick={onClose}>收起截取</Button>
     </header>
     <div className={styles.panelBody}>
-      {visible ? <SourceClipCut {...cut} rangeDraft={{ value: range, onChange: setRange }} /> : null}
+      {visible ? <SourceClipCut key={draftKey} {...cut} draft={{ value: drafts.get(draftKey), onChange: value => {
+        setDrafts(saved => {
+          if (value === null && !saved.has(draftKey)) return saved;
+          const next = new Map(saved);
+          if (value === null) next.delete(draftKey);
+          else next.set(draftKey, value);
+          return next;
+        });
+      } }} /> : null}
     </div>
   </section>;
 }
@@ -161,7 +174,7 @@ export function CutOutput({ taskId, jobId, clipNumber }: { taskId: string; jobId
   </div>;
 }
 
-export function SourceClipCut({ target, currentVersionId, onJob, onPublished, rangeDraft }: SourceClipCutProps) {
+export function SourceClipCut({ target, currentVersionId, onJob, onPublished, draft }: SourceClipCutProps) {
   const { taskId, baseVersionId } = target;
   const [scope, setScope] = useState<string | null>(null);
   const [attempt, setAttempt] = useState<Attempt | null>(null);
@@ -173,10 +186,9 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, ra
   const [recovering, setRecovering] = useState(false);
   const [missingRequestId, setMissingRequestId] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
-  const [defaultRange, setDefaultRange] = useState(() => ({ start: String(target.start), end: String(target.end) }));
-  const { start, end } = rangeDraft?.value ?? defaultRange;
-  const setRange = rangeDraft?.onChange ?? setDefaultRange;
-  const [receiptInput, setReceiptInput] = useState("");
+  const [localDraft, setLocalDraft] = useState<CutDraft | null>(null);
+  const { start, end, receipt: receiptInput } = (draft ? draft.value : localDraft) ?? emptyDraft(target);
+  const setDraft = draft?.onChange ?? setLocalDraft;
   const [verifiedId, setVerifiedId] = useState<string | null>(null);
   const warningId = useId();
   const interaction = useRef(false);
@@ -184,8 +196,16 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, ra
   const latestVersionId = useRef(currentVersionId);
   latestVersionId.current = currentVersionId;
   const [sourceProbeRequested, setSourceProbeRequested] = useState(false);
-  const callbacks = useRef({ onJob, onPublished });
-  callbacks.current = { onJob, onPublished };
+  const callbacks = useRef({ onJob, onPublished, restoreAttempt });
+  callbacks.current = { onJob, onPublished, restoreAttempt };
+
+  function restoreAttempt(saved: Attempt | null) {
+    setAttempt(saved);
+    if (saved?.input.base_version_id === baseVersionId && saved.baseSequence === target.baseSequence
+        && saved.input.asset_id === target.assetId && saved.clipNumber === target.clipNumber && saved.sourceName === target.sourceName) {
+      setDraft(null);
+    }
+  }
 
   const lookupOriginal = useCallback(async (original: Attempt, actorScope: string, signal: AbortSignal) => {
     const key = storageKey(actorScope, taskId);
@@ -209,7 +229,7 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, ra
       if (signal.aborted) return;
       const key = storageKey(current.actor_scope, taskId);
       const saved = readAttempt(key);
-      setAttempt(saved);
+      callbacks.current.restoreAttempt(saved);
       setScope(current.actor_scope);
       if (!saved || saved.jobId) return;
       setRecovering(true);
@@ -331,7 +351,7 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, ra
       throw new Error("本机保存的原截取请求已变化，请关闭后重新打开。");
     }
     if (existing?.jobId || existing && !sameCutInput(existing.input, original.input)) {
-      setAttempt(existing);
+      restoreAttempt(existing);
       return;
     }
     if (latestVersionId.current !== original.input.base_version_id) throw new Error("作品版本已变化，无法重新提交原截取。");
@@ -342,6 +362,7 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, ra
       const value = await submitSourceClipCut(taskId, original.input);
       // The request can finish after the editor has closed.
       const received = rememberCutJob(key, original, value.job_id);
+      if (!existing) setDraft(null);
       if (received && !signal.aborted) {
         setJob(value);
         setAttempt(received);
@@ -357,6 +378,8 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, ra
           localStorage.removeItem(key);
           if (!signal.aborted) setAttempt(null);
         }
+      } else if (!existing) {
+        setDraft(null);
       }
       throw cause;
     }
@@ -458,23 +481,22 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, ra
           setAttempt(null); setJob(null); setSavedVersion(null); setVerifiedId(null);
         })}>截取另一段</Button> : null}
       </div>
-    </> : <form className={styles.form} onSubmit={startCut} onKeyDown={event => {
+    </> : !current ? <p role="status">作品版本已变化，请关闭后重新选择镜头。</p> : scope ? <form className={styles.form} onSubmit={startCut} onKeyDown={event => {
       if (event.key === "Enter" && !event.nativeEvent.isComposing && event.target instanceof HTMLInputElement) event.preventDefault();
     }}>
       <p>从镜头绑定的原素材截出一段有声 MP4，保存到当前作品。</p>
       <div className={styles.fields}>
         <label>原片起点（秒）<input type="number" required min={target.start} max={target.end} step="any" value={start}
-          disabled={busy} onChange={event => setRange({ start: event.target.value, end })} /></label>
+          disabled={busy} onChange={event => setDraft({ start: event.target.value, end, receipt: receiptInput })} /></label>
         <label>原片终点（秒）<input type="number" required min={target.start} max={target.end} step="any" value={end}
-          disabled={busy} onChange={event => setRange({ start, end: event.target.value })} /></label>
+          disabled={busy} onChange={event => setDraft({ start, end: event.target.value, receipt: receiptInput })} /></label>
       </div>
       {inRange ? <p>截取时长 {Number((endValue - startValue).toFixed(3))} 秒</p> : null}
       <label>截取准备回执编号<input value={receiptInput} required autoComplete="off" spellCheck={false} disabled={busy}
-        aria-describedby={warningId} onChange={event => { setReceiptInput(event.target.value); setVerifiedId(null); }} /></label>
+        aria-describedby={warningId} onChange={event => { setDraft({ start, end, receipt: event.target.value }); setVerifiedId(null); }} /></label>
       <p id={warningId}>从<Link href="/settings?section=runtime">设置 → 高级诊断 → 基础媒体准备</Link>复制编号。</p>
       {sourceProbeRequested ? <p role="status">已请求原片检测。等待设备完成后，请重新核对回执。</p> : null}
       {boundReceipt ? <p role="status">已核对这份准备回执。提交时会复查素材、工具和额度。</p> : null}
-      {!current ? <p role="status">作品版本已变化，请关闭后重新选择镜头。</p> : null}
       <div className={styles.actions}>
         <Button type="button" variant="outline" disabled={busy || !scope || !current} onClick={() => {
           void run(async (_, signal) => {
@@ -487,7 +509,7 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, ra
         <Button type="button" variant="outline" disabled={busy || !scope || !current} onClick={checkPreparation}>核对回执</Button>
         <Button type="submit" disabled={!scope || busy || !current || !boundReceipt || !inRange}>{busy && boundReceipt ? "正在提交…" : "截取并保存"}</Button>
       </div>
-    </form>}
+    </form> : null}
     {failure ? <p role="alert" className={styles.error}>{failure}</p> : null}
   </div>;
 }
