@@ -79,6 +79,7 @@ class CommandResult(CommandReply):
 
 
 class CommandHistoryTurn(CommandReply):
+    source_turn_id: UUID | None = None
     waiting_reason: Literal["await_render_device_preparation"] | None = None
     turn_id: UUID
     client_request_id: UUID | None
@@ -244,6 +245,7 @@ def build_command_router(
 
     def authorized_adoptions(request, identity, conversation_id, turns):
         adopted_by_turn = defaultdict(set)
+        roots = {}
         waiting = set()
         authorized = {}
         for turn in turns:
@@ -269,13 +271,36 @@ def build_command_router(
                 else:
                     authorized[task_id] = True
             if authorized[task_id]:
+                if not goal.get("source_input_id") and not goal["creation_adoption"].get("input_id"):
+                    roots[turn["id"]] = (source_turn, set(goal.get("handled_event_ids", [])))
                 adopted_by_turn[source_turn].add(task_id)
                 adopted_by_turn[turn["id"]].add(task_id)
                 if (goal.get("status") == "waiting_result"
                         and goal.get("waiting_reason") == "await_render_device_preparation"):
                     waiting.add(source_turn)
         unique = {turn_id: next(iter(ids)) for turn_id, ids in adopted_by_turn.items() if len(ids) == 1}
-        return unique, waiting.intersection(unique)
+        # Only the host's original adoption and its claimed business events
+        # can link an automatic step back to a visible human instruction.
+        sources = {}
+        human = {turn["id"] for turn in turns if turn["user_message"] and latest_consumed_input(turn["events"]) is None}
+        for turn in turns:
+            if turn["user_message"] or latest_consumed_input(turn["events"]) is not None:
+                continue
+            key = turn["id"]
+            root = key
+            if key not in roots:
+                start = next(iter(turn["events"]), {})
+                if (start.get("type") != "goal_continuation_started" or start.get("source_kind") != "business_event"
+                        or turn["client_request_id"] != key):
+                    continue
+                root = start.get("original_turn_id")
+                if root not in roots or start.get("event_id") not in roots[root][1]:
+                    continue
+            source = roots[root][0]
+            if source in human and source in unique and unique[source] == unique.get(root):
+                sources[key] = source
+                unique[key] = unique[source]
+        return unique, waiting.intersection(unique), sources
 
     @router.get("/conversation", response_model=CommandHistory, response_model_exclude_unset=True)
     def command_conversation(request: Request, task_id: TaskID | None = None):
@@ -287,7 +312,8 @@ def build_command_router(
         if row is None:
             return CommandHistory(conversation_id=None, task_id=task_id, turns=[])
         turns = conversations.list_turns(row["id"], include_request_ids=True)
-        adopted, waiting = authorized_adoptions(request, identity, row["id"], turns) if task_id is None else ({}, set())
+        adopted, waiting, sources = (authorized_adoptions(request, identity, row["id"], turns)
+                                     if task_id is None else ({}, set(), {}))
         return CommandHistory(
             conversation_id=row["id"], task_id=task_id, turns=[
                 CommandHistoryTurn(
@@ -295,6 +321,7 @@ def build_command_router(
                     message=visible_text(identity, turn["user_message"]), **turn_reply(identity, turn),
                     status=turn["status"], created_at=turn["created_at"],
                     task_id=task_id if task_id is not None else adopted.get(turn["id"]),
+                    **({"source_turn_id": sources[turn["id"]]} if turn["id"] in sources else {}),
                     **({"waiting_reason": "await_render_device_preparation"} if (
                         turn["id"] in waiting and turn["user_message"] and turn["status"] == "completed"
                         and latest_consumed_input(turn["events"]) is None

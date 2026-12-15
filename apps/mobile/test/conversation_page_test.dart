@@ -188,6 +188,85 @@ void main() {
     },
   );
 
+  testWidgets(
+    'playable work keeps its original command and folds only verified historical production steps',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      const adopted = 'aa2495fa-c914-5d6f-9fc3-c9871d63fcd5';
+      const refused = 'b7c2b8e6-7708-4115-9de3-e85ffdd68019';
+      const followUp = '76de0482-688c-4dff-9765-6084adbfa8ea';
+      Map<String, dynamic> automatic(String id, String? reply) => {
+        ...turn('', reply, taskId: 'task-a', id: id),
+        'message': null,
+        'source_turn_id': turnId,
+        'status': reply == null ? 'failed' : 'completed',
+      };
+      final rows = [
+        turn('拼接两段原片', '剪辑已保存', taskId: 'task-a'),
+        automatic(adopted, '任务已采用，等待接续制作。'),
+        automatic(refused, null),
+        automatic(followUp, '原制作作业未完成。CPU 成片资源预算尚未配置'),
+      ];
+      final store = host(
+        (request) => fail('unexpected request ${request.url.path}'),
+        history: (_) => rows,
+      );
+      addTearDown(store.dispose);
+      final commands = CommandController(store);
+      addTearDown(commands.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConversationPage(commands: commands, onConnect: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final details = find.text('此前有制作步骤未完成');
+      final lastReply = find.textContaining('CPU 成片资源预算');
+      expect(details, findsNothing);
+      expect(lastReply, findsOneWidget);
+      store.tasks = [
+        {
+          ...task,
+          'timeline_sequence': 2,
+          'current_timeline_version_id': 'v2',
+          'output_ready': true,
+        },
+      ];
+      Future<void> refresh() async {
+        await tester.pump(const Duration(seconds: 4));
+        await tester.pumpAndSettle();
+      }
+
+      await refresh();
+      expect(find.text('剪辑已保存'), findsOneWidget);
+      expect(find.text('作品已更新 · 第 2 版可播放'), findsOneWidget);
+      expect(find.textContaining('等待接续制作'), findsNothing);
+      expect(lastReply, findsNothing);
+      await tester.tap(details);
+      await tester.pumpAndSettle();
+      await refresh();
+      expect(find.textContaining('等待接续制作'), findsOneWidget);
+      expect(lastReply, findsOneWidget);
+      expect(find.text('这一步未完成。'), findsOneWidget);
+      await tester.tap(details);
+      await tester.pumpAndSettle();
+      expect(lastReply, findsNothing);
+      // No text, time or ordering heuristic can stand in for the host binding.
+      for (final mismatch in [
+        {'source_turn_id': conversation},
+        {'task_id': 'another-work'},
+        {'status': 'running'},
+        {'message': '再改一次'},
+      ]) {
+        rows[2] = {...automatic(refused, null), ...mismatch};
+        await refresh();
+        expect(details, findsNothing);
+        expect(lastReply, findsOneWidget);
+      }
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   for (final pending in [false, true]) {
     testWidgets(
       'billing failure from ${pending ? 'original request lookup' : 'send'} survives stale history and reopening',

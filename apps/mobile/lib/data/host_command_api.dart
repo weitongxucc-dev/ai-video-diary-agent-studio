@@ -177,9 +177,10 @@ class ConversationTurn {
     this.replyOnly = false,
     this.modelBillingRequired = false,
     this.awaitingRenderDevice = false,
+    this.sourceTurnId,
   });
   final bool replyOnly, modelBillingRequired, awaitingRenderDevice;
-  final String? turnId, requestId, message, reply, taskId;
+  final String? turnId, requestId, message, reply, taskId, sourceTurnId;
   final CommandStatus? status;
   final DateTime? createdAt;
 
@@ -208,8 +209,12 @@ class ConversationTurn {
       final time = DateTime.tryParse(created);
       if (time != null && state != null) {
         final result = _projectReply(state, reply, data['failure_reason']);
+        final source = data['source_turn_id'];
         return ConversationTurn(
           turnId: id,
+          sourceTurnId: source is String && isCommandUuid(source)
+              ? source
+              : null,
           requestId: request,
           message: message,
           reply: result.reply,
