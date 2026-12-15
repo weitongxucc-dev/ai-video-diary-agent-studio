@@ -50,13 +50,22 @@ export function useMediaLinkImport(onImported: () => Promise<void>) {
         try {
             const result = await importMediaLink(input);
             setLinkImport(result);
-            await onImported();
+            setLinkCheck(null);
+            checkedInput.current = null;
         }
         catch (cause) {
             setLinkImport(null);
-            setLinkError(mediaLinkErrorMessage(cause));
+            setLinkCheck(null);
+            checkedInput.current = null;
+            setLinkBusy(null);
+            setLinkError(mediaLinkErrorMessage(cause, "import"));
+            return;
         }
-        finally {
+        try {
+            await onImported();
+        } catch {
+            setLinkError("已导入，暂时无法刷新素材列表，请稍后刷新查看。");
+        } finally {
             setLinkBusy(null);
         }
     }

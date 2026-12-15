@@ -113,7 +113,7 @@ const CODE_MESSAGES: Record<MediaLinkErrorCode, string> = {
   credentials_required: "该来源需要登录或凭据，暂不支持。",
   web_page_not_media: "这是网页地址，不是媒体文件直链。",
   unsupported_media_type: "只支持视频、音频和图片文件直链。",
-  too_large: "文件超过首批范围允许的大小。",
+  too_large: "文件太大，请选择较小的文件。",
   empty_file: "下载到的文件为空，未登记。",
   incomplete_download: "下载不完整，未登记。",
   too_many_redirects: "跳转次数过多，未继续访问该来源。",
@@ -121,9 +121,10 @@ const CODE_MESSAGES: Record<MediaLinkErrorCode, string> = {
   provenance_unavailable: "出处尚未登记，本次导入未完成。",
 };
 
-export function mediaLinkErrorMessage(error: unknown): string {
-  if (error instanceof MediaLinkApiError) {
-    return (error.code && CODE_MESSAGES[error.code]) || error.message;
+export function mediaLinkErrorMessage(error: unknown, action: "check" | "import" = "check"): string {
+  if (error instanceof MediaLinkApiError && error.code && Object.hasOwn(CODE_MESSAGES, error.code)) {
+    return CODE_MESSAGES[error.code];
   }
-  return "链接导入失败，请重试。";
+  return action === "check" ? "暂时无法检查链接，请核对网址和网络后重试。"
+    : "暂时无法确认是否已导入，请先在素材库核对文件。";
 }

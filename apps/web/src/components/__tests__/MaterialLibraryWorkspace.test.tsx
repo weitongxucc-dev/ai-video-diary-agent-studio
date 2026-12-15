@@ -68,14 +68,14 @@ vi.mock("@/lib/api", () => ({
   getAssistantCapabilities: vi.fn().mockResolvedValue({ application_commands: ["/new", "/name <名称>", "/resume <会话ID>", "/help"], pi_tui_commands: { available: false, inventory_source: "静态命令清单", inventory_version: "1.1.0", runtime_version: null, runtime_status: "missing", runtime_reason: "未确认", runtime_check: "隔离检查", product_mode: "headless", reason: "未接通", commands: [] }, extension_commands: { available: false, reason: "未接通" }, skills: { available: false, reason: "未接通" }, prompt_templates: { available: false, reason: "未接通" }, business_tools: {} }),
 }));
 vi.mock("@/lib/directoryPicker", () => ({ importLocalMaterials: vi.fn(), hasMaterialImporter: vi.fn(() => true) }));
-vi.mock("@/lib/media-link-api", () => ({
+vi.mock("@/lib/media-link-api", async importOriginal => ({
+  ...await importOriginal<typeof import("@/lib/media-link-api")>(),
   checkMediaLink: vi.fn(),
   importMediaLink: vi.fn(),
-  mediaLinkErrorMessage: (cause: unknown) => (cause instanceof Error ? cause.message : "链接导入失败，请重试。"),
 }));
 import { getProductionMaterials, getMaterialLibraryInsights, getMaterialIntakeStatus, getRuntimeSettings, sendMaterialAssistantTurn, bindMaterialIntake, confirmMaterialCopyComplete, scanMaterialIntake, retryMaterialIntake, updateMaterialUseState, updateMaterialAssetTags, updateProductionMaterialSegment, updateMaterialNotes, transcribeMaterialVoiceNote, getMaterialBusinessObjects, createMaterialBusinessObject, getAssetBusinessObjects, saveAssetBusinessObjects, getAssetSegmentUsageRecords, getCurrentAssistantConversation, listAssistantConversations, getAssistantCapabilities } from "@/lib/api";
 import { hasMaterialImporter, importLocalMaterials } from "@/lib/directoryPicker";
-import { checkMediaLink, importMediaLink } from "@/lib/media-link-api";
+import { checkMediaLink, importMediaLink, MediaLinkApiError } from "@/lib/media-link-api";
 import { MaterialLibraryWorkspace } from "@/components/MaterialLibraryWorkspace";
 import { WorkbenchAssistantTargetContext, WorkspacePageContext } from "@/components/workbench/context";
 import { AssistantConversationProvider, useAssistantMaterialReference, useAssistantSelection } from "@/components/AssistantConversationProvider";
@@ -802,7 +802,7 @@ it("keeps a loaded second page, selected asset and draft during background refre
   try {
     const firstPage = { ...library, assets:[taggedAsset], total_count:2, limit:1, has_more:true };
     const secondPage = { ...firstPage, assets:[{ ...otherAsset, review_status:"raw" as const, analysis_status:"pending" as const }], offset:1, has_more:false };
-    const updatedSecond = { ...secondPage.assets[0], analysis_status:"failed" as const, analysis_message:"分析服务暂不可用" };
+    const updatedSecond = { ...secondPage.assets[0], analysis_status:"failed" as const, analysis_message:"QA_INTERNAL_ANALYSIS_503", source_available:true };
     vi.mocked(getProductionMaterials).mockImplementation(async (input) => {
       if (input?.offset === 1) return secondPage;
       return { ...firstPage, assets:input?.limit === 2 ? [taggedAsset, updatedSecond] : [taggedAsset], has_more:input?.limit !== 2 };
@@ -817,7 +817,11 @@ it("keeps a loaded second page, selected asset and draft during background refre
     expect(getProductionMaterials).toHaveBeenCalledWith(expect.objectContaining({ limit:2, offset:0 }));
     expect(screen.getByRole("button", { name:/自造素材B\.mp4/ })).toHaveClass("is-selected");
     expect(screen.getByLabelText("添加标签")).toHaveValue("尚未保存的草稿");
-    expect(screen.getAllByText("分析服务暂不可用")).toHaveLength(1);
+    expect(screen.queryByText(/QA_INTERNAL_ANALYSIS/)).not.toBeInTheDocument();
+    expect(screen.getByText(/分析未完成。请先核对原文件/)).toBeVisible();
+    fireEvent.canPlay(screen.getByLabelText("原素材预览"));
+    expect(screen.getByText(/仅原片可用。当前分析结果可能不完整/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "重试分析" })).toBeEnabled();
     expect(screen.getByText(/已载入 2 \/ 2/)).toBeInTheDocument();
   } finally {
     vi.useRealTimers();
@@ -1360,6 +1364,23 @@ it("shows the media type before importing and keeps the source visible after a c
   expect(screen.getByText(/来源：https:\/\/media\.example\.com\/clip\.mp4/)).toBeInTheDocument();
 });
 
+it("requires checking the library after an uncertain link import and hides the raw failure", async () => {
+  vi.mocked(getMaterialIntakeStatus).mockResolvedValue(boundReadyIntake());
+  vi.mocked(checkMediaLink).mockResolvedValueOnce({ url: linkUrl, supported: true, media_type: "video", file_name: "clip.mp4", size_bytes: 4096, message: "已通过检查" });
+  vi.mocked(importMediaLink).mockRejectedValueOnce(new MediaLinkApiError("QA_PRIVATE_503", 503));
+  renderBound();
+  fireEvent.click(screen.getByRole("tab", { name: "媒体直链" }));
+  fireEvent.change(await screen.findByLabelText("媒体文件直链"), { target: { value: linkUrl } });
+  fireEvent.click(screen.getByRole("button", { name: "检查直链" }));
+  await screen.findByText("已通过检查");
+  const submit = screen.getByRole("button", { name: "导入这条链接" });
+  fireEvent.click(submit);
+  await screen.findByText(/先在素材库核对/);
+  expect(submit).toBeDisabled();
+  expect(screen.queryByText(/QA_PRIVATE/)).not.toBeInTheDocument();
+  expect(importMediaLink).toHaveBeenCalledTimes(1);
+});
+
 it("previews an imported image with its own element and shows the recorded source", async () => {
   const stillLibrary = {
     ...library,
@@ -1389,7 +1410,7 @@ it("previews an imported image with its own element and shows the recorded sourc
 
 it("does not report an import when the source is refused before submission", async () => {
   vi.mocked(getMaterialIntakeStatus).mockResolvedValue(boundReadyIntake());
-  vi.mocked(checkMediaLink).mockRejectedValue(new Error("这是社交平台页面，不是媒体文件直链，暂不支持。"));
+  vi.mocked(checkMediaLink).mockRejectedValue(new MediaLinkApiError("QA_RAW", 422, "social_page"));
   renderBound();
   fireEvent.click(screen.getByRole("tab", { name: "媒体直链" }));
   await waitFor(() => expect(screen.getByLabelText("媒体文件直链")).toBeInTheDocument());
