@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Literal
 from uuid import UUID
+from app.assistant.failures import FAILURE_BILLING_REQUIRED, _fail, turn_billing_failure
 from app.assistant.model_usage import DiagnosticReason, report_usage
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
@@ -84,6 +85,9 @@ class ConversationHTTPAdapter:
         turns = self._conversations_for().list_turns(row['id'])
         for index, turn in enumerate(turns):
             result = turn.get('result')
+            if turn_billing_failure(turn):
+                result = {**result, 'message': str(_fail(FAILURE_BILLING_REQUIRED))}
+                turn = turns[index] = {**turn, 'result': result}
             if isinstance(result, dict) and 'trace_events' in result:
                 turn = {**turn, 'result': {**result, 'trace_events': safe_runtime_trace_events(result['trace_events'])}}
                 turns[index] = turn

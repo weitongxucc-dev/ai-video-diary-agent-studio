@@ -13,6 +13,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from app.assistant.failures import FAILURE_BILLING_REQUIRED, turn_billing_failure
 from app.assistant.inputs import latest_consumed_input
 from app.assistant.projection import public_assistant_text
 from app.assistant.turn_admission_use_case import DirectTurnAdmission, TransferredVideo
@@ -67,6 +68,7 @@ class CommandSubmission(CommandContext):
 class CommandReply(CommandTarget):
     reply: str | None
     reply_only: Literal[True] | None = None
+    failure_reason: Literal["model_billing_required"] | None = None
 
 
 class CommandResult(CommandReply):
@@ -203,6 +205,9 @@ def build_command_router(
         return None
 
     def turn_reply(identity, turn):
+        if (turn_billing_failure(turn) and turn["user_message"]
+                and latest_consumed_input(turn["events"]) is None):
+            return {"reply": None, "failure_reason": FAILURE_BILLING_REQUIRED}
         if turn["status"] == "completed" and latest_consumed_input(turn["events"]) is None:
             reply = visible_text(identity, public_assistant_text(turn["assistant_text"]))
             result = turn.get("result") or {}

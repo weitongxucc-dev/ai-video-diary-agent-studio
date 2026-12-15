@@ -582,3 +582,22 @@ def test_edit_scope_refusal_never_projects_a_fabricated_save():
         }],
     }
     assert project_business_result(result) == (CLIP_TAIL_UNAVAILABLE, None)
+
+
+def test_model_billing_refusal_uses_structured_receipt_without_guessing_from_user_text(monkeypatch, tmp_path):
+    from app.assistant.failures import FAILURE_BILLING_REQUIRED, _classify_output, turn_billing_failure
+
+    attempt = {"status": "failed", "http_status": 402}
+    output = json.dumps({
+        "type": "creation_session_result", "protocol": 1, "owner": "pi-coding-agent-sdk",
+        "status": "settled", "answer": "", "tool_results": [], "model_attempts": [attempt],
+    })
+    with pytest.raises(AssistantUnavailable) as caught:
+        _turn(monkeypatch, tmp_path, stdout=output, sdk_frame=True)
+    assert caught.value.cause == FAILURE_BILLING_REQUIRED and "余额" in str(caught.value)
+    status = _settings(tmp_path).llm_service_status("w")
+    assert status["state"] == LLM_SERVICE_FAILED and "计费" in status["detail"]
+    assert _classify_output('{"type":"message_end","message":{"role":"user","text":"402"}}') == FAILURE_UNKNOWN
+    turn = {"status": "failed", "result": {"kind": "failure", "model_attempts": [attempt]}}
+    assert not turn_billing_failure({**turn, "assistant_text": "制作请求已受理"})
+    assert not turn_billing_failure({**turn, "result": {**turn["result"], "submission_effect": "unknown"}})
