@@ -13,7 +13,8 @@ from app.runtime_settings import (
 )
 from app.config import StorageConfigurationError
 from app.workspace_settings import (
-    WorkspaceSecretStoreError, workspace_connection_lock, workspace_connection_revision,
+    WorkspaceCredentialRecoveryRequired, WorkspaceSecretStoreError, pending_workspace_credential_recovery,
+    workspace_connection_lock, workspace_connection_revision,
 )
 from app.workspace_restore_state import WorkspaceRestoreActivationRequired
 from app.schemas import OnboardingCompletionResponse, RuntimeHealthResponse, RuntimeSettingsResponse, RuntimeSettingsUpdateRequest, SetupPreflightResponse
@@ -72,8 +73,14 @@ def build_runtime_settings_router(*, workspace_for, settings_for, auth_for, comp
         else:
             # Keep GET responsive even when a credential prompt or save is in flight.
             observed = workspace_settings_for()(workspace_id)
+        recovery_required = None if revision is None else (
+            observed.llm_service_status(workspace_id)["cause"] == WorkspaceCredentialRecoveryRequired.code
+        )
+        view = observed.safe_runtime_settings(workspace_id)
+        if recovery_required:
+            view["status"]["llm"]["configured"] = False
         return RuntimeSettingsResponse.model_validate({
-            **observed.safe_runtime_settings(workspace_id), "connection_revision": revision,
+            **view, "connection_revision": revision, "connection_recovery_required": recovery_required,
         })
 
     @router.get('/api/settings/runtime', response_model=RuntimeSettingsResponse)
@@ -111,7 +118,12 @@ def build_runtime_settings_router(*, workspace_for, settings_for, auth_for, comp
             raise HTTPException(status_code=409, detail={"error": "llm_connection_changed", "message": str(exc)}) from exc
         except LlmConnectionKeyRequired as exc:
             raise HTTPException(status_code=409, detail={"error": "llm_connection_key_required", "message": str(exc)}) from exc
+        except WorkspaceCredentialRecoveryRequired as exc:
+            raise HTTPException(status_code=409, detail={"error": exc.code, "message": str(exc)}) from exc
         except RuntimeSettingsSaveError as exc:
+            if pending_workspace_credential_recovery(workspace_id):
+                recovery = WorkspaceCredentialRecoveryRequired()
+                raise HTTPException(status_code=503, detail={"error": recovery.code, "message": str(recovery)}) from exc
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except WorkspaceSecretStoreError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc

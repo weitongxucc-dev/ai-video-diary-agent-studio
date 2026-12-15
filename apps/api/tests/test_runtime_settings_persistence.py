@@ -156,6 +156,7 @@ def test_second_secret_save_failure_restores_first_new_key(tmp_path, monkeypatch
             'deepseek_api_key': 'synthetic-new-two', 'llm_provider': 'deepseek', 'video_output_path': str(tmp_path / 'output')})
     assert secret_state(workspace_secrets_tool_double) == before
     assert not env_path.exists() and not workspace.workspace_config_path(WS).exists()
+    assert not workspace.pending_workspace_credential_recovery(WS)
 
 
 def test_provider_delete_later_refusal_restores_prior_key_and_success_preserves_other_workspace(
@@ -238,12 +239,14 @@ def test_inferred_provider_stays_pinned_until_deleted_secret_is_restored(
             "llm_key_action": "delete", "draft_background_music_path": "/tmp/fixture-bgm.wav",
         })
     if secret_restore_fails:
-        current = workspace.workspace_settings(WS, Settings()).settings
+        current = workspace.observed_workspace_settings(WS, Settings())
         assert (current.effective_llm_provider, current.effective_llm_base_url) == ("deepseek", address)
-        assert current.effective_llm_api_key is None
+        with pytest.raises(workspace.WorkspaceCredentialRecoveryRequired):
+            workspace.workspace_settings(WS, Settings())
         assert workspace.read_workspace_secret_fresh(WS, "llm_api_key") == "synthetic-minimax"
     else:
         assert (file_state(config_path), workspace_secrets_tool_double.items) == before
+        assert not workspace.pending_workspace_credential_recovery(WS)
 
 
 def test_usable_connection_read_serializes_with_deletion_without_blocking_observation(
@@ -297,6 +300,43 @@ def test_usable_connection_read_serializes_with_deletion_without_blocking_observ
     assert (current.effective_llm_provider, current.effective_llm_base_url) == ("deepseek", original_url)
     assert current.effective_llm_api_key is None
     assert workspace.read_workspace_secret_fresh(WS, "llm_api_key") == "synthetic-minimax"
+
+
+def test_interrupted_credential_write_requires_explicit_rebinding_for_an_unowned_key(
+        tmp_path, monkeypatch, workspace_secrets_tool_double):
+    class Interrupted(BaseException):
+        pass
+
+    base = Settings()
+    url = "https://saved.invalid/v1"
+    env_path = tmp_path / "device.env"
+    workspace.save_workspace_config(WS, {"llm_provider": "minimax", "llm_base_url": url})
+    workspace.save_workspace_secret(WS, "llm_api_key", "synthetic-unowned")
+    original_revision = workspace.workspace_connection_revision(WS)
+
+    def interrupt_after_secret_write(_):
+        assert workspace.pending_workspace_credential_recovery(WS) == {"llm_api_key"}
+        raise Interrupted
+
+    with monkeypatch.context() as interruption:
+        interruption.setattr(runtime, "commit_prepared_workspace_config", interrupt_after_secret_write)
+        with pytest.raises(Interrupted):
+            runtime.apply_runtime_settings_save(WS, env_path, {
+                "llm_provider": "minimax", "llm_base_url": "https://unverified.invalid/v1",
+                "llm_api_key": "synthetic-after-interruption",
+            })
+
+    assert workspace.workspace_connection_revision(WS) != original_revision
+    with pytest.raises(workspace.WorkspaceCredentialRecoveryRequired):
+        workspace.workspace_settings(WS, base)
+    with pytest.raises(workspace.WorkspaceCredentialRecoveryRequired):
+        runtime.apply_runtime_settings_save(WS, env_path, {"llm_key_action": "delete"})
+    assert workspace.read_workspace_secret_fresh(WS, "llm_api_key") == "synthetic-after-interruption"
+    assert runtime.apply_runtime_settings_save(WS, env_path, {
+        "llm_provider": "minimax", "llm_base_url": url, "llm_api_key": "synthetic-rebound",
+    })
+    assert not workspace.pending_workspace_credential_recovery(WS)
+    assert workspace.workspace_settings(WS, base).settings.effective_llm_api_key == "synthetic-rebound"
 
 
 def test_restore_refusal_retains_original_failure_recovers_other_owner_and_invalidates_only_affected_cache(

@@ -15,9 +15,12 @@ from app.env_files import (
 )
 from app.workspace_settings import (
     WORKSPACE_SECRET_FIELDS,
+    WorkspaceCredentialRecoveryRequired,
     delete_workspace_secret,
     load_workspace_config,
     observed_workspace_settings,
+    pending_workspace_credential_recovery,
+    record_workspace_credential_recovery,
     read_workspace_secret_fresh,
     prepare_workspace_config,
     commit_prepared_workspace_config,
@@ -180,6 +183,15 @@ def _llm_connection(settings: Settings) -> tuple[str, str]:
     return settings.effective_llm_provider, settings.effective_llm_base_url
 
 
+def _recovery_key_fields(config: Mapping[str, str], secrets: Mapping[str, object]) -> set[str]:
+    provider = config.get("llm_provider", "").lower()
+    if not provider or not config.get("llm_base_url") or "llm_api_key" not in secrets:
+        # An existing generic key could outrank a newly entered legacy key.
+        return set()
+    fields = {"llm_api_key", "deepseek_api_key"} if provider == "deepseek" else {"llm_api_key"}
+    return set(secrets) if fields.issuperset(secrets) else set()
+
+
 def checked_runtime_settings_payload(
     workspace_id: str, base: Settings, payload: Mapping[str, object],
 ) -> Mapping[str, object]:
@@ -188,6 +200,19 @@ def checked_runtime_settings_payload(
     deleting = payload.get("llm_key_action") == LLM_KEY_DELETE_ACTION
     edits_connection = {"llm_provider", "llm_base_url"}.intersection(config)
     may_change_inferred_provider = not deleting and "deepseek_api_key" in secrets
+    pending = pending_workspace_credential_recovery(workspace_id) if (config or secrets or deleting) else frozenset()
+    if pending:
+        if deleting:
+            saved = observed_workspace_settings(workspace_id, base)
+            if (("llm_provider" in config and config["llm_provider"].lower() != saved.llm_provider)
+                    or ("llm_base_url" in config and config["llm_base_url"].rstrip("/") != (
+                        saved.llm_base_url or (saved.effective_llm_base_url if saved.llm_provider else None)
+                    ))):
+                raise LlmConnectionKeyRequired("请单独移除原连接的密钥，然后再修改连接。")
+            return payload
+        if pending.intersection(_recovery_key_fields(config, secrets)):
+            return payload
+        raise WorkspaceCredentialRecoveryRequired()
     if not edits_connection and not may_change_inferred_provider:
         return payload
     if not deleting and "llm_provider" in config and "llm_api_key" in secrets:
@@ -283,6 +308,9 @@ def apply_runtime_settings_save(workspace_id: str, env_path: str | Path, payload
 def _save_runtime_settings(workspace_id: str | None, env_path: Path | None, payload: Mapping[str, object]) -> bool:
     secret_plan = workspace_plan = device_plan = None
     pin_provider_before_deletion = False
+    recovery_started = False
+    prior_recovery: frozenset[str] = frozenset()
+    resolved_recovery: frozenset[str] = frozenset()
     device_cleanup_attempted = workspace_cleanup_attempted = False
     device_cleanup_complete = workspace_cleanup_complete = False
     try:
@@ -290,11 +318,26 @@ def _save_runtime_settings(workspace_id: str | None, env_path: Path | None, payl
             require_connection_revision(workspace_id, payload.get("expected_connection_revision"))
         deleting = workspace_id is not None and str(payload.get("llm_key_action", "")) == LLM_KEY_DELETE_ACTION
         config_updates, secret_updates = split_runtime_settings_updates(payload) if workspace_id is not None else ({}, {})
+        if workspace_id is not None and (config_updates or secret_updates or deleting):
+            prior_recovery = pending_workspace_credential_recovery(workspace_id)
         inferred_provider = None
         if deleting:
+            if prior_recovery:
+                saved = load_workspace_config(workspace_id)
+                if "deepseek_api_key" in prior_recovery and not saved.get("llm_provider"):
+                    raise WorkspaceCredentialRecoveryRequired()
             fields, inferred_provider = _llm_secret_deletion(workspace_id)
+            if (prior_recovery and "llm_api_key" in fields and not saved.get("llm_api_key_provider")
+                    and read_workspace_secret_fresh(workspace_id, "llm_api_key")):
+                raise WorkspaceCredentialRecoveryRequired()
             secret_updates = dict.fromkeys(fields)
             config_updates.pop("llm_api_key_provider", None)
+        if prior_recovery and (config_updates or secret_updates or deleting):
+            covered = set(secret_updates) if deleting else _recovery_key_fields(config_updates, secret_updates)
+            resolved_recovery = prior_recovery.intersection(covered)
+            if not resolved_recovery:
+                raise WorkspaceCredentialRecoveryRequired()
+
         if secret_updates:
             secret_plan = prepare_workspace_secret_changes(workspace_id, secret_updates)
             if deleting:
@@ -311,6 +354,12 @@ def _save_runtime_settings(workspace_id: str | None, env_path: Path | None, payl
         env_updates = runtime_settings_updates(device_values) if env_path is not None else {}
         if env_updates:
             device_plan = prepare_dotenv_values(env_path, env_updates)
+        if secret_plan is not None:
+            affected = frozenset(field for field, value in secret_plan.updates.items()
+                                 if value is not None or secret_plan.originals[field] is not None)
+            if affected or resolved_recovery:
+                recovery_started = True
+                record_workspace_credential_recovery(workspace_id, prior_recovery | affected)
         if workspace_plan is not None and pin_provider_before_deletion:
             # Keep the effective provider fixed before removing the key that
             # previously selected it. Surviving credentials keep their owner.
@@ -344,11 +393,15 @@ def _save_runtime_settings(workspace_id: str | None, env_path: Path | None, payl
                 restore_prepared_dotenv_values(device_plan)
             except Exception as exc:
                 failures.append(("设备配置", exc))
+        connection_restored = True
+
         def restore_workspace_config() -> None:
+            nonlocal connection_restored
             if workspace_plan is not None:
                 try:
                     restore_prepared_workspace_config(workspace_plan)
                 except Exception as exc:
+                    connection_restored = False
                     failures.append(("工作区配置", exc))
 
         if not pin_provider_before_deletion:
@@ -357,6 +410,7 @@ def _save_runtime_settings(workspace_id: str | None, env_path: Path | None, payl
             try:
                 restore_prepared_workspace_secrets(secret_plan)
             except Exception as exc:
+                connection_restored = False
                 failures.append(("工作区密钥", exc))
                 if pin_provider_before_deletion:
                     # Restoring implicit selection without its dedicated key
@@ -375,10 +429,20 @@ def _save_runtime_settings(workspace_id: str | None, env_path: Path | None, payl
                 discard_prepared_workspace_config(workspace_plan)
             except Exception as exc:
                 failures.append(("工作区临时文件", exc))
+        if recovery_started and connection_restored:
+            try:
+                record_workspace_credential_recovery(workspace_id, prior_recovery, verified=True)
+            except Exception as exc:
+                failures.append(("连接恢复记录", exc))
         if failures:
             raise RuntimeSettingsSaveError(first_error, failures) from ExceptionGroup(
                 "settings persistence and recovery failed", [original, *(exc for _, exc in failures)])
         raise
+    if recovery_started:
+        try:
+            record_workspace_credential_recovery(workspace_id, prior_recovery - resolved_recovery, verified=True)
+        except Exception as exc:
+            raise RuntimeSettingsSaveError(exc, [("连接恢复记录", exc)]) from exc
     return bool(deleting or secret_plan is not None or workspace_plan is not None or device_plan is not None)
 
 
