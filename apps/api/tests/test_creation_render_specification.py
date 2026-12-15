@@ -99,6 +99,8 @@ def test_execution_preview_reads_only_bound_saved_canvas_profile(
     monkeypatch.setattr(main, "_device_operation_budget", forbidden)
     monkeypatch.setattr(ModelCatalog, "status", forbidden)
     before = database_snapshot(case.repo)
+    monkeypatch.setattr(main, "device_runtime", None)
+    assert main._render_preparation_required() is (expected in {"missing", "stale"})
     archives_before = {file.relative_to(tmp_path): file.read_bytes() for file in tmp_path.rglob("*.json")}
 
     result = TestClient(main.app).get(f"/api/creation-tasks/{task.id}/execution/preview")
@@ -188,7 +190,7 @@ def test_preview_releases_its_snapshot_without_waiting_on_a_draft_commit(source_
             pending_observed.set()
         response, saved = preview.result(timeout=10), draft.result(timeout=10)
     assert response.status_code == 200, response.text
-    assert response.json()["source_audio_input"] == {"status": "unknown"}
+    assert response.json()["source_audio_input"] == {"status": "unknown", "source_bytes": case.path.stat().st_size}
     assert saved.status_code == 200, saved.text
     resumed = client.post("/api/assistant/conversations/current", json=scope).json()
     assert resumed["id"] == current_response.json()["id"]
@@ -294,6 +296,8 @@ def test_execution_preview_compares_the_complete_authorized_original_audio_sourc
     assert data["render_specification"]["profile"]["status"] == "verified"
     if verified:
         assert data["source_audio_input"] == {"status": "verified", "source_bytes": source_bytes, "max_input_bytes": cap}
+    elif condition in {"stale_audio_profile", "unrecorded_audio_profile"}:
+        assert data["source_audio_input"] == {"status": "unknown", "source_bytes": source_bytes}
     elif condition == "no_original_audio":
         assert "source_audio_input" not in data
     else:

@@ -80,8 +80,9 @@ it('persists the complete input before POST and retries an unknown result with e
   expect(crypto.randomUUID).toHaveBeenCalledTimes(1);
 });
 
-it('includes the freshly verified original audio bytes without changing the chosen workload', async () => {
-  api.preview.mockImplementation(async (taskId: string) => verifiedPreview(taskId));
+it.each(['verified', 'unknown'])('uses verified input bytes when the audio limit is %s', async limit => {
+  api.preview.mockImplementation(async (taskId: string) => limit === 'verified' ? verifiedPreview(taskId)
+    : { task_id: taskId, source_audio_input: { status: 'unknown', source_bytes: sourceBytes } });
   render(<DeviceResourcePreparationPanel sourceTaskId="task-a"/>);
   expect(await screen.findByText(/本作品已核实的原声输入 260,204,973 字节/)).toBeVisible();
   expect(api.prepare).not.toHaveBeenCalled();

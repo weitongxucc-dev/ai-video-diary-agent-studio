@@ -158,6 +158,7 @@ type SourceAudioInput = NonNullable<CreationExecutionPreview["source_audio_input
 const sourceInputCases: Array<[SourceAudioInput, string]> = [
   [{ status: "verified", source_bytes: 25_290_553, max_input_bytes: 23_171_072 }, "缩短所选区间仍按整文件计量"],
   [{ status: "verified", source_bytes: 1_162_731, max_input_bytes: 23_171_072 }, "原声源文件大小在已核实的单文件上限内"],
+  [{ status: "unknown", source_bytes: 26_907_181 }, "已核实原声输入 26,907,181 字节"],
   [{ status: "unknown" }, "暂不能核实原声完整源文件的大小或当前音频输入上限"],
 ];
 

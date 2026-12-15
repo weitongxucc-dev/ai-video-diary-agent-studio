@@ -316,7 +316,7 @@ function TurnContent({ turn, blocks = turnBlocks(turn), reading, latest, continu
     {!hasRunningTool ? <TurnActivity turn={turn} continuation={continuation}/> : null}
     {goal ? <div className="assistant-markdown-wrap">
       {needsPreparation ? <p>作品已保存，等待设备准备。<Link className="assistant-text-action"
-        href="/settings?section=runtime">查看设备准备</Link>，完成后将继续制作。</p>
+        href={`/settings?section=runtime&task_id=${encodeURIComponent(goal.task_id)}`}>查看设备准备</Link>，完成后将继续制作。</p>
         : <p>{goalStateLabels[goal.status] ?? "任务状态待核实"}。</p>}
       {goal.waiting_reason && goalReasonLabels[goal.waiting_reason] ? <p>{goalReasonLabels[goal.waiting_reason]}</p> : null}
       <Link className="assistant-text-action" href={`/tasks/${encodeURIComponent(goal.task_id)}`}>打开这个视频任务</Link>

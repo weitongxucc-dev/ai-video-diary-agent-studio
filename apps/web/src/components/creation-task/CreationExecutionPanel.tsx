@@ -23,6 +23,9 @@ function SourceAudioInput({ input }: {
     input: NonNullable<CreationExecutionPreview["source_audio_input"]>;
 }) {
     if (input.status === "unknown") {
+        if (input.source_bytes != null) {
+            return <p>已核实原声输入 {input.source_bytes.toLocaleString("zh-CN")} 字节，需完成设备准备才能核对上限。</p>;
+        }
         return <p>暂不能核实原声完整源文件的大小或当前音频输入上限。</p>;
     }
     const { source_bytes: bytes, max_input_bytes: limit } = input;

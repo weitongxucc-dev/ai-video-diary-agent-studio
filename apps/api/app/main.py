@@ -6663,8 +6663,15 @@ def _render_preparation_required() -> bool:
     runtime = device_runtime
     if runtime is not None:
         # The preparation driver owns the device until finalize hands it back.
-        return "device_preparation" in runtime.registrations and runtime.last_error is None
-    return saved_render_capacity(settings, os.environ, "cpu_render")["status"] == "missing"
+        if runtime.last_error is not None:
+            return False
+        if "device_preparation" in runtime.registrations:
+            return True
+        # Other operations can still be registered after a backend update
+        # invalidates only the CPU render budget. Check the actual render owner.
+        creation = runtime.registrations.get("creation_job")
+        return creation is not None and creation.owner.cpu_render_limits is None
+    return saved_render_capacity(settings, os.environ, "cpu_render")["status"] in {"missing", "stale"}
 
 
 def _goal_readiness_use_case():
