@@ -1,3 +1,44 @@
+.panel {
+  flex: 0 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  max-block-size: min(32%, 224px);
+  overflow: hidden;
+  border-block-start: 1px solid var(--border-1);
+  background: var(--surface-1);
+}
+
+@media (max-height: 740px) {
+  .panel { max-block-size: min(28%, 180px); }
+}
+
+.panel[hidden] { display: none; }
+
+.panelHeader {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs);
+  padding: 0 var(--space-sm) 0 16px;
+  border-block-end: 1px solid var(--rule);
+}
+
+.panelHeader h3 {
+  margin: 0;
+  font-size: var(--font-size-meta);
+  font-weight: 600;
+}
+
+.panelBody {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 8px 16px;
+}
+
 .form,
 .form label,
 .fields {

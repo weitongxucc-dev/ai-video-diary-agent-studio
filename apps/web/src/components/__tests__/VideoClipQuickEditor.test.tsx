@@ -18,7 +18,7 @@ it("keeps a clip draft across categories and applies valid changes on completion
   const onDraftChange = vi.fn();
   function Harness() {
     const [draft, setDraft] = useState(createVideoClipDraft(clip));
-    return <VideoClipQuickEditor clip={clip} index={0} busy={false} draft={draft} onDraftStateChange={setDraft} onDraftChange={onDraftChange} onPreview={onPreview} onOpenDetails={onOpenDetails} onCutSource={onCutSource} />;
+    return <VideoClipQuickEditor clip={clip} index={0} busy={false} draft={draft} onDraftStateChange={setDraft} onDraftChange={onDraftChange} onPreview={onPreview} onOpenDetails={onOpenDetails} sourceCutControl={{ onClick: onCutSource }} />;
   }
   render(<Harness />);
   fireEvent.click(screen.getByRole("button", { name: "截取并保存" }));

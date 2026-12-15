@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEventHandler } from "react";
 
 import { getCreationTaskTimelineVersion } from "@/lib/api/creation-tasks";
 import { CreationPlanApiError } from "@/lib/api/creation-transport";
@@ -28,6 +28,41 @@ export type SourceClipCutTarget = {
   start: number;
   end: number;
 };
+
+type CutRange = { start: string; end: string };
+type SourceClipCutProps = {
+  target: SourceClipCutTarget;
+  currentVersionId: string | null;
+  onJob: (job: TaskMediaJob) => void;
+  onPublished: (versionId: string, signal: AbortSignal) => Promise<number | null>;
+  rangeDraft?: { value: CutRange; onChange: (range: CutRange) => void };
+};
+
+export function SourceClipCutPanel({ id, open, active, onClose, onKeyDown, ...cut }: Omit<SourceClipCutProps, "rangeDraft"> & {
+  id: string;
+  open: boolean;
+  active: boolean;
+  onClose: () => void;
+  onKeyDown: KeyboardEventHandler<HTMLElement>;
+}) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [range, setRange] = useState(() => ({ start: String(cut.target.start), end: String(cut.target.end) }));
+  const visible = open && active;
+  useLayoutEffect(() => {
+    if (open) heading.current?.focus({ preventScroll: true });
+  }, [open]);
+
+  return <section id={id} data-source-cut-panel="" className={styles.panel} hidden={!visible}
+    aria-labelledby={`${id}-heading`} onKeyDown={onKeyDown}>
+    <header className={styles.panelHeader}>
+      <h3 id={`${id}-heading`} ref={heading} tabIndex={-1}>截取并保存</h3>
+      <Button type="button" variant="ghost" onClick={onClose}>收起截取</Button>
+    </header>
+    <div className={styles.panelBody}>
+      {visible ? <SourceClipCut {...cut} rangeDraft={{ value: range, onChange: setRange }} /> : null}
+    </div>
+  </section>;
+}
 
 type PublishedCut = { id: string; sequence: number };
 type Attempt = {
@@ -126,12 +161,7 @@ export function CutOutput({ taskId, jobId, clipNumber }: { taskId: string; jobId
   </div>;
 }
 
-export function SourceClipCut({ target, currentVersionId, onJob, onPublished }: {
-  target: SourceClipCutTarget;
-  currentVersionId: string | null;
-  onJob: (job: TaskMediaJob) => void;
-  onPublished: (versionId: string, signal: AbortSignal) => Promise<number | null>;
-}) {
+export function SourceClipCut({ target, currentVersionId, onJob, onPublished, rangeDraft }: SourceClipCutProps) {
   const { taskId, baseVersionId } = target;
   const [scope, setScope] = useState<string | null>(null);
   const [attempt, setAttempt] = useState<Attempt | null>(null);
@@ -143,8 +173,9 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished }: 
   const [recovering, setRecovering] = useState(false);
   const [missingRequestId, setMissingRequestId] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
-  const [start, setStart] = useState(String(target.start));
-  const [end, setEnd] = useState(String(target.end));
+  const [defaultRange, setDefaultRange] = useState(() => ({ start: String(target.start), end: String(target.end) }));
+  const { start, end } = rangeDraft?.value ?? defaultRange;
+  const setRange = rangeDraft?.onChange ?? setDefaultRange;
   const [receiptInput, setReceiptInput] = useState("");
   const [verifiedId, setVerifiedId] = useState<string | null>(null);
   const warningId = useId();
@@ -309,7 +340,7 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished }: 
     setAttempt(existing ?? original);
     try {
       const value = await submitSourceClipCut(taskId, original.input);
-      // The request can finish after this dialog has closed.
+      // The request can finish after the editor has closed.
       const received = rememberCutJob(key, original, value.job_id);
       if (received && !signal.aborted) {
         setJob(value);
@@ -427,14 +458,17 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished }: 
           setAttempt(null); setJob(null); setSavedVersion(null); setVerifiedId(null);
         })}>截取另一段</Button> : null}
       </div>
-    </> : <form className={styles.form} onSubmit={startCut}>
+    </> : <form className={styles.form} onSubmit={startCut} onKeyDown={event => {
+      if (event.key === "Enter" && !event.nativeEvent.isComposing && event.target instanceof HTMLInputElement) event.preventDefault();
+    }}>
       <p>从镜头绑定的原素材截出一段有声 MP4，保存到当前作品。</p>
       <div className={styles.fields}>
         <label>原片起点（秒）<input type="number" required min={target.start} max={target.end} step="any" value={start}
-          disabled={busy} onChange={event => setStart(event.target.value)} /></label>
+          disabled={busy} onChange={event => setRange({ start: event.target.value, end })} /></label>
         <label>原片终点（秒）<input type="number" required min={target.start} max={target.end} step="any" value={end}
-          disabled={busy} onChange={event => setEnd(event.target.value)} /></label>
+          disabled={busy} onChange={event => setRange({ start, end: event.target.value })} /></label>
       </div>
+      {inRange ? <p>截取时长 {Number((endValue - startValue).toFixed(3))} 秒</p> : null}
       <label>截取准备回执编号<input value={receiptInput} required autoComplete="off" spellCheck={false} disabled={busy}
         aria-describedby={warningId} onChange={event => { setReceiptInput(event.target.value); setVerifiedId(null); }} /></label>
       <p id={warningId}>从<Link href="/settings?section=runtime">设置 → 高级诊断 → 基础媒体准备</Link>复制编号。</p>

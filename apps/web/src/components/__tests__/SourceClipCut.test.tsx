@@ -55,6 +55,16 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("keeps Enter in a range field from implicitly submitting a verified cut", async () => {
+  const requests = mockRequests(() => json({ detail: "unexpected request" }, 500));
+  renderCut();
+  await verifyPreparation();
+  const save = await screen.findByRole("button", { name: "截取并保存" });
+  await waitFor(() => expect(save).toBeEnabled());
+  expect(fireEvent.keyDown(screen.getByRole("spinbutton", { name: "原片起点（秒）" }), { key: "Enter" })).toBe(false);
+  expect(requests.mock.calls.some(([url]) => url.startsWith(mediaPath))).toBe(false);
+});
+
 it.each([
   ["older receipts", { ...recorded, mp4_cut_measurement: undefined }, 200, "截取测量状态未知"],
   ["unselected measurements", { ...recorded, mp4_cut_measurement: "not_requested" }, 200, "未选择 MP4 截取测量"],
