@@ -8,13 +8,21 @@ import { VoiceSamplingSetup } from "@/components/voice-sampling";
 import styles from "./welcome.module.css";
 
 export default function WelcomePage() {
-  const { step, restoring, busy, error, progressKey, consent, setConsent, start, go, finish } = useWelcomeSetup();
+  const { step, restoring, retryRestore, restoreError, busy, error, progressKey, consent, setConsent, start, go, finish } = useWelcomeSetup();
 
   if (restoring) return <main className={styles.page}><p role="status">正在读取首次设置进度…</p></main>;
+  if (restoreError) return <main className={styles.page}>
+    <h1>暂时无法打开工作区</h1>
+    <div role="alert" className={styles.error}>
+      <p>{restoreError.storage ? restoreError.message : "还没能确认你的设置进度，请重新检查。"}</p>
+      <button type="button" className={buttonClassName({ variant: "default" })} onClick={retryRestore}>重新检查</button>
+      {restoreError.storage && <Link href="/onboarding">检查工作区存储</Link>}
+    </div>
+  </main>;
   return <main className={styles.page}>
     <header><span className="section-kicker">曜核</span><h1>{step === "welcome" ? "从你的第一条视频开始" : "按你的需要设置"}</h1><p>素材、声音、人物和偏好都可以稍后补齐。已保存的内容会保留。</p></header>
     <nav aria-label="首次设置步骤" className={styles.steps}>{steps.map(item => <button key={item.id} type="button" aria-current={step === item.id ? "step" : undefined} disabled={!progressKey || busy} onClick={() => go(item.id)}>{item.title}</button>)}</nav>
-    {error ? <div role="alert" className={styles.error}><p>{error}</p><Link href="/onboarding">检查工作区存储</Link></div> : null}
+    {error ? <div role="alert" className={styles.error}><p>{error.message}</p>{error.storage && <Link href="/onboarding">检查工作区存储</Link>}</div> : null}
     <section className={styles.stage}>
       {step === "welcome" ? <>
         <h2>先进入工作区，再逐项设置</h2><p>可以浏览、导入和剪辑已有素材。需要对话模型、自己的声音或人物形象时，再连接对应能力。</p>

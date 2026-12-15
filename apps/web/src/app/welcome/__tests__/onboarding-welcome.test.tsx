@@ -84,3 +84,27 @@ it("initializes the formal workspace before entering its optional setup", async 
   expect(mock.complete).toHaveBeenCalledOnce();
   expect(mock.preflight).not.toHaveBeenCalled();
 });
+
+it("身份核对中断时仅重读原进度，不把读取失败当成新成员或磁盘问题", async () => {
+  mock.local = true;
+  mock.identity.mockRejectedValueOnce(new Error("HTTP 503 /private/drive"))
+    .mockResolvedValueOnce({member_id: "member-b", onboarding_complete: false});
+  render(<WelcomePage />);
+  expect(await screen.findByRole("alert")).not.toHaveTextContent(/磁盘|存储|HTTP|private/);
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "重新检查" }));
+  expect(await screen.findByRole("checkbox")).not.toBeChecked();
+  expect(mock.complete).not.toHaveBeenCalled();
+  expect(mock.preflight).not.toHaveBeenCalled();
+});
+
+it("重新核对发现已完成设置时直接返回工作区，不再次要求同意", async () => {
+  mock.local = true;
+  mock.identity.mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce({member_id: "member-b", onboarding_complete: true});
+  render(<WelcomePage />);
+  fireEvent.click(await screen.findByRole("button", { name: "重新检查" }));
+  await waitFor(() => expect(mock.replace).toHaveBeenCalledWith("/"));
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(mock.complete).not.toHaveBeenCalled();
+});
