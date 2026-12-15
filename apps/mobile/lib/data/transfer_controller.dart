@@ -25,12 +25,22 @@ class TransferController extends ChangeNotifier {
   String _description = '';
   Set<String> _batch = const {};
 
-  List<TransferDraft> batchFor(List<DraftVideo> files, String notes) =>
-      store.accessError == null &&
-          listEquals(files, _selection) &&
-          notes.trim() == _description
-      ? drafts.where((item) => _batch.contains(item.requestId)).toList()
-      : const [];
+  List<TransferDraft> batchFor(List<DraftVideo> files, String notes) {
+    if (store.accessError != null ||
+        !listEquals(files, _selection) ||
+        notes.trim() != _description) {
+      return const [];
+    }
+    // Reused declarations may be in a different order in the transfer log.
+    final selected = {
+      for (final draft in drafts)
+        if (_batch.contains(draft.requestId)) draft.requestId: draft,
+    };
+    return [
+      for (final id in _batch)
+        if (selected.containsKey(id)) selected[id]!,
+    ];
+  }
 
   bool busy = false, restoring = false;
   String? error, activeId;

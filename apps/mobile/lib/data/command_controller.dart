@@ -4,6 +4,7 @@ import 'auth_session.dart';
 import 'command_draft.dart';
 import 'host_api.dart';
 import 'mobile_store.dart';
+import 'mobile_transfer.dart';
 import 'request_id.dart';
 
 class CommandController extends ChangeNotifier {
@@ -164,6 +165,7 @@ class CommandController extends ChangeNotifier {
           taskId: draft.taskId,
           conversationId: draft.conversationId,
           requestId: draft.requestId,
+          videos: draft.videos,
         ),
       );
       return;
@@ -172,17 +174,91 @@ class CommandController extends ChangeNotifier {
       CommandDraft(
         message: message,
         taskId: draft.taskId,
-        conversationId: message.trim().isEmpty
+        videos: draft.videos,
+        conversationId: message.trim().isEmpty && draft.videos.isEmpty
             ? null
             : draft.conversationId ?? _history?.id,
       ),
     );
   }
 
+  String? get videoBlockReason {
+    if (!ready) return '请先在对话里确认原草稿。';
+    if (busy || pending) return '上一条指令还在确认，请先查看原对话。';
+    if (targetChanged) return '电脑对话已切换，请先在对话里确认目标。';
+    if (draft.taskId != null) return '当前对话指定了作品，请先切换到「新创作」。';
+    if (draft.videos.isNotEmpty) return '草稿里已有视频，请先查看或移除后再添加。';
+    return null;
+  }
+
+  bool attachVideos(List<TransferDraft> batch) {
+    final session = store.session;
+    if (session == null ||
+        !store.connected ||
+        store.accessError != null ||
+        videoBlockReason != null ||
+        batch.isEmpty ||
+        batch.length > CommandDraft.maxVideos) {
+      return false;
+    }
+    final ids = <String>{};
+    final videos = <CommandVideo>[];
+    for (final row in batch) {
+      final receipt = row.receipt;
+      if (!row.belongsTo(session.samplingBinding) ||
+          !isCommandUuid(row.requestId) ||
+          !ids.add(row.requestId.toLowerCase()) ||
+          row.filename.isEmpty ||
+          receipt == null ||
+          receipt.state != 'completed' ||
+          receipt.receivedBytes != row.byteLength ||
+          (receipt.assetId?.isEmpty ?? true)) {
+        return false;
+      }
+      try {
+        row.verify(receipt);
+      } on FormatException {
+        return false;
+      }
+      videos.add((requestId: row.requestId, filename: row.filename));
+    }
+    _change(
+      CommandDraft(
+        message: draft.message,
+        conversationId: draft.conversationId ?? _history?.id,
+        videos: List.unmodifiable(videos),
+      ),
+    );
+    return true;
+  }
+
+  void removeVideo(CommandVideo video) {
+    if (locked || !draft.videos.contains(video)) return;
+    final remaining = [...draft.videos]..remove(video);
+    _change(
+      CommandDraft(
+        message: draft.message,
+        conversationId: remaining.isEmpty && draft.message.trim().isEmpty
+            ? null
+            : draft.conversationId,
+        videos: List.unmodifiable(remaining),
+      ),
+    );
+  }
+
+  bool canSelect(String? taskId) =>
+      !locked && (taskId == null || draft.videos.isEmpty);
+
   void select(String? taskId) {
-    if (locked) return;
+    if (!canSelect(taskId)) return;
     _resetTarget();
-    _change(CommandDraft(message: draft.message, taskId: taskId));
+    _change(
+      CommandDraft(
+        message: draft.message,
+        taskId: taskId,
+        videos: draft.videos,
+      ),
+    );
     unawaited(sync());
   }
 
@@ -310,6 +386,7 @@ class CommandController extends ChangeNotifier {
       taskId: original.taskId,
       conversationId: conversation,
       requestId: newRequestId(),
+      videos: original.videos,
     );
     await _repository.save(scope, request);
     if (generation != _generation || !store.connected || !available) {
@@ -367,14 +444,14 @@ class CommandController extends ChangeNotifier {
         // Keep the original ID until the latest draft is safely persisted.
         while (generation == _generation) {
           final previous = draft;
+          final useFollowUp =
+              result.status == CommandStatus.completed ||
+              previous.followUp.isNotEmpty;
           final next = CommandDraft(
             taskId: previous.taskId,
             conversationId: previous.conversationId,
-            message:
-                result.status == CommandStatus.completed ||
-                    previous.followUp.isNotEmpty
-                ? previous.followUp
-                : previous.message,
+            message: useFollowUp ? previous.followUp : previous.message,
+            videos: useFollowUp ? const [] : previous.videos,
           );
           await _repository.save(scope, next);
           if (generation != _generation) return null;

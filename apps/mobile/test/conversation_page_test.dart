@@ -9,6 +9,7 @@ import 'package:yaohe_mobile/data/command_controller.dart';
 import 'package:yaohe_mobile/data/command_draft.dart';
 import 'package:yaohe_mobile/data/host_api.dart';
 import 'package:yaohe_mobile/data/mobile_store.dart';
+import 'package:yaohe_mobile/data/mobile_transfer.dart';
 import 'package:yaohe_mobile/ui/conversation_page.dart';
 import 'package:yaohe_mobile/ui/companion_app.dart';
 import 'fixtures.dart';
@@ -104,6 +105,36 @@ MobileStore host(
     ..ready = true
     ..tasks = [task]
     ..connected = true;
+}
+
+TransferDraft video(int n, {String state = 'completed', String? member}) {
+  final id = '12345678-1234-4321-a123-${n.toString().padLeft(12, '0')}';
+  final draft = TransferDraft(
+    binding: sessionFixture().samplingBinding,
+    requestId: id,
+    path: '/private/videos/$n.mp4',
+    filename: '片段$n.mp4',
+    mimeType: 'video/mp4',
+    byteLength: 4,
+    sha256: '0' * 64,
+    description: '',
+  );
+  return draft.withReceipt(
+    TransferReceipt.fromJson({
+      'request_id': id,
+      'workspace_id': 'workspace-a',
+      'member_id': member ?? 'member-a',
+      'state': state,
+      'received_bytes': 4,
+      'byte_length': 4,
+      'sha256': draft.sha256,
+      'filename': draft.filename,
+      'mime_type': draft.mimeType,
+      'description': '',
+      'restart_from_zero': false,
+      'asset_id': 'asset-$n',
+    }),
+  );
 }
 
 void main() {
@@ -765,6 +796,99 @@ void main() {
   );
 
   testWidgets(
+    'new creation keeps ordered videos through edits, restart and refusal, and sends only the checked IDs',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 568);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final sent = <Map<String, dynamic>>[];
+      final store = host((request) async {
+        if (request.url.path.endsWith('/command-context')) {
+          return json(contextData);
+        }
+        expect(request.method, 'POST');
+        expect(request.url.path, '/api/companion/commands');
+        final input = body(request);
+        sent.add(input);
+        if (sent.length == 1) {
+          return http.Response(
+            jsonEncode({
+              'detail': {'error': AppFailure.commandConflict},
+            }),
+            409,
+          );
+        }
+        return json({
+          'conversation_id': conversation,
+          'client_request_id': input['client_request_id'],
+          'task_id': null,
+          'turn_id': turnId,
+          'status': 'completed',
+          'reply': '收到',
+        });
+      });
+      addTearDown(store.dispose);
+      final initial = CommandController(store);
+      await tester.pump();
+      initial.select('task-a');
+      initial.edit('保留原声');
+      expect(initial.attachVideos([video(1)]), isFalse);
+      expect(initial.draft.taskId, 'task-a');
+      initial.select(null);
+      expect(
+        initial.attachVideos([video(1), video(2, state: 'received')]),
+        isFalse,
+      );
+      expect(initial.attachVideos([video(1, member: 'other')]), isFalse);
+      expect(initial.attachVideos([video(1), video(1)]), isFalse);
+      expect(initial.attachVideos(List.generate(13, video)), isFalse);
+      expect(initial.attachVideos([video(3), video(1), video(2)]), isTrue);
+      expect(initial.attachVideos([video(4)]), isFalse);
+      expect(initial.draft.message, '保留原声');
+      initial.select('task-a');
+      expect(initial.draft.taskId, isNull);
+      initial.edit('按顺序拼接，保留原声');
+      await tester.pumpAndSettle();
+      initial.dispose();
+
+      final commands = CommandController(store);
+      addTearDown(commands.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConversationPage(commands: commands, onConnect: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('1 · 片段3.mp4'), findsOneWidget);
+      expect(find.text('按顺序拼接，保留原声'), findsOneWidget);
+      expect(sent, isEmpty);
+      await tester.tap(find.byTooltip('移除第 1 段视频'));
+      await tester.pumpAndSettle();
+      expect(find.text('1 · 片段1.mp4'), findsOneWidget);
+      await tester.tap(find.byTooltip('发送'));
+      await tester.pumpAndSettle();
+      expect(commands.pending, isFalse);
+      expect(sent, hasLength(1));
+      expect(sent.single, {
+        ...contextData,
+        'client_request_id': isA<String>(),
+        'message': '按顺序拼接，保留原声',
+        'transfer_request_ids': [video(1).requestId, video(2).requestId],
+      });
+      expect(find.text('1 · 片段1.mp4'), findsOneWidget);
+      for (var i = 0; i < 2; i++) {
+        await tester.tap(find.byTooltip('移除第 1 段视频'));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.byTooltip('发送'));
+      await tester.pumpAndSettle();
+      expect(sent, hasLength(2));
+      expect(sent.last.containsKey('transfer_request_ids'), isFalse);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
     'offline draft survives reopening, lost response is query-only through restart, 404 and mismatched receipt',
     (tester) async {
       final sent = <String>[];
@@ -781,6 +905,8 @@ void main() {
             commandScope(sessionFixture()),
           );
           expect(saved.message, '剪一段雨景');
+          expect(saved.videos.single.requestId, video(1).requestId);
+          expect(body(request)['transfer_request_ids'], [video(1).requestId]);
           expect(saved.conversationId, conversation);
           expect(saved.requestId, id);
           throw http.ClientException('offline');
@@ -824,12 +950,16 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       await store.refresh();
       expect(first.draft.message, '剪一段雨景');
-      await open();
+      final online = await open();
+      expect(online.attachVideos([video(1)]), isTrue);
+      await tester.pumpAndSettle();
       expect(find.text('剪一段雨景'), findsOneWidget);
       await tester.tap(find.byTooltip('发送'));
       await tester.pumpAndSettle();
       await tester.pumpWidget(const SizedBox());
       final resumed = await open();
+      expect(resumed.attachVideos([video(2)]), isFalse);
+      expect(resumed.draft.videos.single.requestId, video(1).requestId);
       expect(queries, 1);
       expect(find.text('剪一段雨景'), findsOneWidget);
       await tester.enterText(find.byType(TextField), '保留原声');
@@ -844,6 +974,7 @@ void main() {
       expect(find.text('请选择素材。'), findsOneWidget);
       expect(find.text('保留原声'), findsOneWidget);
       expect(resumed.canSend, isTrue);
+      expect(resumed.draft.videos, isEmpty);
       expect(find.byTooltip('发送'), findsOneWidget);
     },
   );

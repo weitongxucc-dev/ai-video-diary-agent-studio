@@ -44,7 +44,7 @@ class ConversationTarget extends StatelessWidget {
               title: Text(name),
               selected: id == taskId,
               trailing: id == taskId ? const Icon(Icons.check_rounded) : null,
-              enabled: !commands.locked,
+              enabled: commands.canSelect(id),
               onTap: () {
                 commands.select(id);
                 Navigator.pop(context);
@@ -84,6 +84,11 @@ class ConversationTarget extends StatelessWidget {
                       const Padding(
                         padding: EdgeInsets.all(12),
                         child: Text('等原请求确认后再切换目标。'),
+                      ),
+                    if (!commands.locked && commands.draft.videos.isNotEmpty)
+                      const Padding(
+                        padding: EdgeInsets.all(12),
+                        child: Text('已选视频用于新创作。切换作品前，请先移除输入框里的视频。'),
                       ),
                     option(null, '新创作'),
                     const Padding(

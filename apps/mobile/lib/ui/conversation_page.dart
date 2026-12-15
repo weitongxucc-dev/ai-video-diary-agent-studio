@@ -226,45 +226,97 @@ class _Composer extends StatelessWidget {
         borderRadius: BorderRadius.circular(26),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 6, 6, 6),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Expanded(
-                child: TextFormField(
-                  key: ValueKey((commands.inputRevision, locked)),
-                  initialValue: text,
-                  readOnly: !commands.canEdit,
-                  textInputAction: TextInputAction.newline,
-                  minLines: 1,
-                  maxLines: 4,
-                  decoration: InputDecoration(
-                    filled: false,
-                    border: InputBorder.none,
-                    contentPadding: const EdgeInsets.symmetric(vertical: 12),
-                    hintText: !commands.canEdit
-                        ? '等待电脑确认…'
-                        : commands.pending
-                        ? '可先写下追问，确认后发送'
-                        : commands.turns.isEmpty
-                        ? '例如，开始剪辑视频'
-                        : '继续说说你的想法…',
-                    errorText: length > 1000
-                        ? '请缩短到 1000 字以内'
-                        : length == 1
-                        ? '请至少输入 2 个字'
-                        : null,
+              if (!locked &&
+                  draft.videos.isNotEmpty &&
+                  commands.store.accessError == null)
+                _SelectedVideos(commands: commands),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Expanded(
+                    child: TextFormField(
+                      key: ValueKey((commands.inputRevision, locked)),
+                      initialValue: text,
+                      readOnly: !commands.canEdit,
+                      textInputAction: TextInputAction.newline,
+                      minLines: 1,
+                      maxLines: 4,
+                      decoration: InputDecoration(
+                        filled: false,
+                        border: InputBorder.none,
+                        contentPadding: const EdgeInsets.symmetric(
+                          vertical: 12,
+                        ),
+                        hintText: !commands.canEdit
+                            ? '等待电脑确认…'
+                            : commands.pending
+                            ? '可先写下追问，确认后发送'
+                            : draft.videos.isNotEmpty
+                            ? '想怎么剪这 ${draft.videos.length} 段视频？'
+                            : commands.turns.isEmpty
+                            ? '例如，开始剪辑视频'
+                            : '继续说说你的想法…',
+                        errorText: length > 1000
+                            ? '请缩短到 1000 字以内'
+                            : length == 1
+                            ? '请至少输入 2 个字'
+                            : null,
+                      ),
+                      onChanged: commands.edit,
+                    ),
                   ),
-                  onChanged: commands.edit,
-                ),
-              ),
-              IconButton.filled(
-                tooltip: '发送',
-                onPressed: commands.canSend ? commands.send : null,
-                icon: const Icon(Icons.arrow_upward_rounded),
+                  IconButton.filled(
+                    tooltip: '发送',
+                    onPressed: commands.canSend ? commands.send : null,
+                    icon: const Icon(Icons.arrow_upward_rounded),
+                  ),
+                ],
               ),
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _SelectedVideos extends StatelessWidget {
+  const _SelectedVideos({required this.commands});
+  final CommandController commands;
+
+  @override
+  Widget build(BuildContext context) {
+    final videos = commands.draft.videos;
+    return SizedBox(
+      height: 48,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: videos.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 6),
+        itemBuilder: (context, index) {
+          final video = videos[index];
+          return InputChip(
+            key: ValueKey(video.requestId),
+            label: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: MediaQuery.sizeOf(context).width * .4,
+              ),
+              child: Tooltip(
+                message: video.filename,
+                child: Text(
+                  '${index + 1} · ${video.filename}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+            deleteButtonTooltipMessage: '移除第 ${index + 1} 段视频',
+            onDeleted: () => commands.removeVideo(video),
+          );
+        },
       ),
     );
   }
