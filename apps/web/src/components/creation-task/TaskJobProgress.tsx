@@ -3,13 +3,11 @@ import { WorkspaceAudio, WorkspaceVideo } from "../workbench/WorkspaceMedia";
 import { useWorkspacePage } from "../workbench/context";
 import type { TaskMediaJob, TaskMediaJobPage, TaskMediaResultMap } from "@/lib/types";
 import NextImage from "next/image";
-import { creationTaskFailureReason, creationTaskRepairAction } from "@/lib/creation-task-status";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type MouseEvent, type RefObject } from "react";
 import { HomeCardDialog } from "@/components/HomeCardDialog";
 import { apiUrl, ApiRequestError, CreationPlanApiError, getAssistantConversation, listCreationTaskMediaJobs, taskMediaJobMatchesContext, cancelCreationTaskMediaJob, taskMediaJobLabel, getTaskJobProgress } from "@/lib/api";
 import type { CreationTask, JobProgress, TaskJobProgress } from "@/lib/types";
 import styles from "../CreationTaskWorkspace.module.css";
-import { errorDetails } from './request-errors';
 import { formatDuration, jobStatusLabel, jobKindLabel } from './execution-labels';
 import { originalProductionJob, originalProductionJobForDiagnostics, type OriginalProductionJob } from './assistant-result-location';
 import { Button } from '../ui/button';
@@ -38,10 +36,10 @@ export function NativeOperationsPanel({taskId,adoptedRefs,onPreviewImage,canPrep
             try {
                 const value=await readCreationTaskNativeOperations(taskId,offset,controller.signal);
                 if (!controller.signal.aborted) {
-                    if (value.task_id!==taskId) throw new Error('工作产物回执不属于当前作品');
+                    if (value.task_id!==taskId) throw new Error('Unexpected work products');
                     setPage(value);setError(null);
                 }
-            } catch(cause) {if (!controller.signal.aborted) setError(cause instanceof Error?cause.message:'工作产物状态读取失败');}
+            } catch {if (!controller.signal.aborted) setError('暂时无法读取工作产物。');}
             finally {reading=false;}
         }
         void read();const timer=setInterval(()=>void read(),5000);
@@ -54,14 +52,12 @@ export function NativeOperationsPanel({taskId,adoptedRefs,onPreviewImage,canPrep
         void readCreationTaskNativeArtifact(taskId,selected.artifact_id,controller.signal).then(blob=>{
             if (controller.signal.aborted) return;
             objectUrl=URL.createObjectURL(blob);setUrl(objectUrl);
-        }).catch(cause=>{if (!controller.signal.aborted) setPreviewError(cause instanceof Error?cause.message:'预览读取失败');});
+        }).catch(()=>{if (!controller.signal.aborted) setPreviewError('暂时无法打开此产物，可重新选择预览。');});
         return ()=>{controller.abort();if (objectUrl) URL.revokeObjectURL(objectUrl);};
     },[taskId,selected,viewActive]);
     const current=page?.task_id===taskId?page:null;
     if (!error && (!current || current.total_count===0)) return null;
     const statuses:Record<string,string>={queued:'等待执行',waiting:'等待资源',running:'正在执行',succeeded:'执行成功',failed:'执行失败',cancel_requested:'正在停止',cancelled:'已取消',interrupted:'已中断'};
-    const processStates:Record<string,string>={not_started:'未启动',running:'运行中',exited:'已退出',unknown:'待核对'};
-    const releaseStates:Record<string,string>={not_acquired:'未占用',released:'已释放',unknown:'待核对'};
     return <section aria-label="任务执行与工作产物">
         {error?<p role="alert">{error}<Button variant="outline" onClick={()=>setRetry(value=>value+1)}>重新读取产物</Button></p>:null}
         <Button variant="ghost" aria-haspopup="dialog" aria-expanded={historyOpen} onClick={()=>setHistoryOpen(true)}>工作产物与执行记录{current ? ` · ${current.total_count} 条` : ""}{current?.items.some(item=>['failed','interrupted'].includes(item.status)) ? " · 记录含失败或中断" : ""}</Button>
@@ -75,13 +71,9 @@ export function NativeOperationsPanel({taskId,adoptedRefs,onPreviewImage,canPrep
             <p>{adoptedRefs.includes(selected.source_ref)?'已在当前时间线使用；最终合成状态另行核对':'当前是登记候选，尚未采用'}</p>
         </div>:null}
         <div className={styles.segmentProductionList}>{current?.items.map(item=><article key={item.job_id}>
-            <strong>{item.operation==='register_task_artifacts'?'产物登记':item.operation==='native_task_file'?'工作文件':'程序执行'} · {statuses[item.status]??item.status}</strong>
-            <p>进程：{processStates[item.process_state]??item.process_state} · 资源：{releaseStates[item.release_state]??item.release_state}</p>
-            {item.failure_reason?<p>失败原因：{item.failure_reason}</p>:null}
-            {item.waiting_reason?<p>等待原因：{item.waiting_reason}</p>:null}
-            {item.repair_action?<p>恢复方式：{item.repair_action}</p>:null}
+            <strong>{item.operation==='register_task_artifacts'?'产物登记':item.operation==='native_task_file'?'工作文件':'工作产物'} · {Object.hasOwn(statuses,item.status)?statuses[item.status]:'状态待确认'}</strong>
             {item.artifacts.map(artifact=><div key={artifact.artifact_id}>
-                <p>{artifact.role} · {artifact.media_type} · {(artifact.size_bytes/1024).toFixed(1)} KB</p>
+                <p>{artifact.media_type.startsWith('image/')?'图片':artifact.media_type.startsWith('video/')?'视频':artifact.media_type.startsWith('audio/')?'音频':'文件'} · {(artifact.size_bytes/1024).toFixed(1)} KB</p>
                 {/^(image|video|audio)\//.test(artifact.media_type)?<Button variant="outline" onClick={()=>setSelected(artifact)}>预览候选</Button>:null}
                 {artifact.media_type.startsWith('image/')?<Button variant="outline" disabled={!canPrepare} title={canPrepare?'准备原作品中的图片图层':'当前作品时间线尚未准备完成'} onClick={()=>onPreviewImage(artifact)}>准备图片图层</Button>:null}
                 {adoptedRefs.includes(artifact.source_ref)?<span>已在当前时间线使用</span>:<span>登记候选</span>}
@@ -93,6 +85,12 @@ export function NativeOperationsPanel({taskId,adoptedRefs,onPreviewImage,canPrep
 }
 function formatJobTimes(job: JobProgress) {
     return `自创建经过 ${formatDuration(job.since_created_seconds ?? null)} · 最近一次启动后 ${formatDuration(job.elapsed_seconds)}`;
+}
+
+function jobStatus(job: JobProgress) {
+    if (job.missing_device_request) return "暂时无法确认处理状态";
+    const label = jobStatusLabel(job.status);
+    return label === job.status ? "状态待确认" : label;
 }
 
 export function OriginalJobDetails({ target, diagnostics = false }: { target: OriginalProductionJob; diagnostics?: boolean }) {
@@ -137,14 +135,12 @@ export function OriginalJobDetails({ target, diagnostics = false }: { target: Or
       <h3>本次作业</h3>
       {!result ? <p role="status">正在读取这次的原作业…</p> : "message" in result
         ? <p role="alert">{result.message}</p> : <>
-          <p>{jobKindLabel(result.job.kind)} · {jobStatusLabel(result.job.status)} · 进度 {result.job.progress}%</p>
+          <p>{jobKindLabel(result.job.kind)} · {jobStatus(result.job)}{!result.job.missing_device_request ? ` · 进度 ${result.job.progress}%` : ""}</p>
           <p className={styles.runEstimate}>{formatJobTimes(result.job)} · 更新于 <time dateTime={result.job.updated_at}>{new Date(result.job.updated_at).toLocaleString("zh-CN")}</time></p>
-          {result.job.failure_reason ? <p>失败原因：{creationTaskFailureReason(result.job.failure_reason, result.job.kind)}</p> : null}
-          {result.job.repair_action ? <p>下一步：{creationTaskRepairAction(result.job.repair_action)}</p> : null}
           {result.job.status === "succeeded" && result.proof.outputNotChecked ? <p>本次成片已生成，原对话尚无完整的助手抽查结论。</p> : null}
-          <details><summary>作业与版本标识</summary><p style={{overflowWrap:"anywhere"}}>原作业：{result.job.id}</p>
+          {diagnostics ? <details><summary>作业与版本标识</summary><p style={{overflowWrap:"anywhere"}}>原作业：{result.job.id}</p>
             {result.proof.versionId ? <p style={{overflowWrap:"anywhere"}}>原交付版本：{result.proof.versionId}</p> : null}
-          </details>
+          </details> : null}
         </>}
       <Button variant="ghost" type="button" disabled={!result} onClick={() => setRetry(value => value + 1)}>重读作业记录</Button>
     </section>;
@@ -266,9 +262,9 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
                 setMediaPage(page);
                 setMediaLoading(false);
             }
-        }).catch(cause => {
+        }).catch(() => {
             if (!controller.signal.aborted) {
-                setMediaReadError(errorDetails(cause).message);
+                setMediaReadError("暂时无法读取预览记录。");
                 setMediaLoading(false);
             }
         });
@@ -299,10 +295,10 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
                     timer = window.setTimeout(() => void read(), 2500);
                 }
             }
-            catch (cause) {
+            catch {
                 if (!active)
                     return;
-                setReadError(errorDetails(cause).message);
+                setReadError("暂时无法更新作业状态。");
             }
         }
         void read();
@@ -316,8 +312,8 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
             await cancelCreationTaskMediaJob(taskId, progress.current.id);
             setRetryTick(value => value + 1);
         }
-        catch (cause) {
-            setReadError(errorDetails(cause).message);
+        catch {
+            setReadError("暂时无法确认媒体处理是否已取消。");
         }
     }
     const recoveryCandidates = mediaPage?.items.filter(item => taskMediaJobMatchesContext(item, task.current_timeline_version_id, selectedRefs)) ?? [];
@@ -325,21 +321,21 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
       && recoveryCandidates.some(item => item.job_id === recoveredMedia.job.job_id && item.status === "succeeded" && item.result);
     const current = progress?.current ?? null;
     const history = progress?.items.filter(item => item.id !== current?.id) ?? [];
-    const live = current?.status === "running" || current?.status === "queued";
+    const live = !current?.missing_device_request && (current?.status === "running" || current?.status === "queued");
     return <section aria-label="作业进度" className={styles.jobProgress}>
     {mediaJob && mediaJob.status !== "succeeded" ? <span role="status">{taskMediaJobLabel(mediaJob)}{["queued", "running", "interrupted"].includes(mediaJob.status) ? <button type="button" onClick={onCancelMedia}>取消预览</button> : null}</span> : null}
-    {showLiveStatus && live ? <span>{jobKindLabel(current.kind)} · {jobStatusLabel(current.status)} · 进度 {current.progress}%</span> : showLiveStatus && (current?.status === "failed" || current?.status === "interrupted") ? <span>后台有步骤需要处理</span> : null}
-    {readError ? <span role="status">后台记录更新未完成</span> : null}
-    {toolsHost && viewActive ? createPortal(<Button variant="ghost" aria-label="运行详情" title="查看后台作业、预览与原请求" aria-haspopup="dialog" aria-expanded={detailsOpen && !originalJob} onClick={openDetails}><Activity size={14} aria-hidden /><span>运行详情</span></Button>, toolsHost) : <button type="button" aria-haspopup="dialog" aria-expanded={detailsOpen && !originalJob} onClick={openDetails}>运行详情</button>}
+    {showLiveStatus && live ? <span>{jobKindLabel(current.kind)} · {jobStatus(current)} · 进度 {current.progress}%</span> : showLiveStatus && (current?.status === "failed" || current?.status === "interrupted") ? <span>后台有步骤需要处理</span> : null}
+    {readError && !detailsOpen ? <span role="status">{readError}</span> : null}
+    {toolsHost && viewActive ? createPortal(<Button variant="ghost" aria-label="运行详情" aria-haspopup="dialog" aria-expanded={detailsOpen && !originalJob} onClick={openDetails}><Activity size={14} aria-hidden /><span>运行详情</span></Button>, toolsHost) : <button type="button" aria-haspopup="dialog" aria-expanded={detailsOpen && !originalJob} onClick={openDetails}>运行详情</button>}
     <HomeCardDialog kind="detail" title={showsProposal ? "修改提案" : "运行详情"} anchor={anchor} open={detailsOpen || Boolean(originalJob)} onClose={closeDetails}>
       {originalJob ? <OriginalJobDetails target={originalJob}/> : <>
       <div ref={detailsContent} hidden={showsProposal}>
       <MediaVisibilityContext.Provider value={viewActive && detailsOpen && !showsProposal}>
-      {readError ? <p role="alert" className={styles.jobRefreshError}>最新一次刷新失败：{readError} <button onClick={() => setRetryTick(value => value + 1)} type="button">重试</button></p> : null}
+      {readError ? <p role="alert" className={styles.jobRefreshError}>{readError} <button onClick={() => setRetryTick(value => value + 1)} type="button">重读作业状态</button></p> : null}
       <section aria-label="可恢复的媒体预览">
         <h3 ref={recoveryHeading} tabIndex={-1}>恢复媒体预览</h3>
         {mediaLoading ? <p role="status">正在读取预览记录…</p> : null}
-        {mediaReadError ? <div role="alert"><span>预览记录未读取：{mediaReadError}</span><button type="button" onClick={() => setMediaRetry(value => value + 1)}>重读预览记录</button></div> : null}
+        {mediaReadError ? <div role="alert"><span>{mediaReadError}</span><button type="button" onClick={() => setMediaRetry(value => value + 1)}>重读预览记录</button></div> : null}
         {!mediaLoading && !mediaReadError && mediaPage ? <>
           {recoveryCandidates.length ? <ol className={styles.mediaRecoveryList}>{recoveryCandidates.map(item => {
             const restoreButton = <Button variant="outline" type="button" disabled={restoreBusy} onClick={event => restore(item, event)}>
@@ -370,16 +366,16 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
       </section>
       <section className={styles.runStatusCard} aria-label="当前后台状态">
         <h3>当前状态</h3>
-        {mediaJob ? <p>{taskMediaJobLabel(mediaJob)}{mediaJob.repair_action ? ` · ${mediaJob.repair_action}` : ""}</p> : null}
-        {current ? <p>{jobKindLabel(current.kind)} · {jobStatusLabel(current.status)} · 进度 {current.progress}%</p> :
-          <p>{!progress ? "正在读取后台记录…" : progress.items.length ? "当前没有可追踪的后台作业。" : "这个任务还没有后台作业记录。"}</p>}
+        {mediaJob ? <p>{taskMediaJobLabel(mediaJob)}</p> : null}
+        {current ? <p>{jobKindLabel(current.kind)} · {jobStatus(current)}{!current.missing_device_request ? ` · 进度 ${current.progress}%` : ""}</p> :
+          !readError ? <p>{!progress ? "正在读取后台记录…" : progress.items.length ? "当前没有可追踪的后台作业。" : "这个任务还没有后台作业记录。"}</p> : null}
         {current ? <p className={styles.runEstimate}>{formatJobTimes(current)} · 更新于 <time dateTime={current.updated_at}>{new Date(current.updated_at).toLocaleString("zh-CN")}</time></p> : null}
-        {live ? <p className={styles.runEstimate}>预计等待：{formatDuration(current.wait_estimate_seconds)} · 预计处理：{formatDuration(current.processing_estimate_seconds)}{current.estimate_basis ? `（依据：${current.estimate_basis}）` : current.wait_estimate_seconds === null && current.processing_estimate_seconds === null ? "（尚无可信样本，无法预计）" : ""}</p> : null}
+        {live ? <p className={styles.runEstimate}>预计等待：{formatDuration(current.wait_estimate_seconds)} · 预计处理：{formatDuration(current.processing_estimate_seconds)}{current.wait_estimate_seconds === null && current.processing_estimate_seconds === null ? "（暂时无法预计）" : ""}</p> : null}
         {live && current.kind === "creation_task_media" && current.id !== mediaJob?.job_id ? <div className={styles.runActions}><button type="button" onClick={() => void cancelCurrentMedia()}>取消媒体处理</button></div> : null}
-        {current && (current.status === "failed" || current.status === "interrupted" || current.status === "cancelled" && Boolean(current.failure_reason || current.repair_action)) ? <div role="alert" className={styles.jobFailure} aria-label="当前作业失败信息"><strong>{current.status === "failed" ? "当前作业失败" : current.status === "interrupted" ? "当前作业已中断" : "当前作业未完成"}</strong>{current.failure_reason ? <p>失败原因：{creationTaskFailureReason(current.failure_reason, current.kind)}{current.impact ? ` · ${current.impact}` : ""}</p> : null}{current.repair_action ? <p>下一步：{creationTaskRepairAction(current.repair_action)}</p> : null}{current.failure_reason ? <details><summary>后台原始记录</summary><p>{current.failure_reason}</p></details> : null}</div> : null}
+        {current && (current.status === "failed" || current.status === "interrupted") ? <div role="alert" className={styles.jobFailure} aria-label="当前作业失败信息"><strong>{current.status === "failed" ? "当前作业失败" : "当前作业已中断"}</strong><p>请回到作品查看可用的处理操作。</p></div> : null}
       </section>
-      {history.length > 0 ? <details><summary>查看历史作业（{history.length} 条）</summary><ol>{history.map(item => <li key={item.id}>{jobKindLabel(item.kind)} · {item.missing_device_request ? "未找到设备请求" : jobStatusLabel(item.status)} · 进度 {item.progress}% · {formatJobTimes(item)} · 更新于 {new Date(item.updated_at).toLocaleString("zh-CN")}{item.failure_reason ? ` · 失败原因：${item.failure_reason}${item.repair_action ? ` · 下一步：${item.repair_action}` : ""}` : ""}</li>)}</ol></details> : null}
-      <details className={styles.traceDetails}><summary>任务版本与时间</summary><p>版本 {task.timeline_sequence}</p><p>最近更新：<time dateTime={task.updated_at}>{new Date(task.updated_at).toLocaleString("zh-CN")}</time></p><p>恢复记录：{task.recovery_point}</p></details>
+      {history.length > 0 ? <details><summary>查看历史作业（{history.length} 条）</summary><ol>{history.map(item => <li key={item.id}>{jobKindLabel(item.kind)} · {jobStatus(item)}{!item.missing_device_request ? ` · 进度 ${item.progress}%` : ""} · {formatJobTimes(item)} · 更新于 <time dateTime={item.updated_at}>{new Date(item.updated_at).toLocaleString("zh-CN")}</time></li>)}</ol></details> : null}
+      <details className={styles.traceDetails}><summary>任务版本与时间</summary><p>版本 {task.timeline_sequence}</p><p>最近更新：<time dateTime={task.updated_at}>{new Date(task.updated_at).toLocaleString("zh-CN")}</time></p></details>
       </MediaVisibilityContext.Provider>
       </div>
       {showsProposal ? <div ref={proposalContent} tabIndex={-1} aria-label="修改提案">{restoredProposal}</div> : null}
@@ -426,7 +422,7 @@ export function RecoveredMediaResult({ taskId, graphicEditor, job, result, appli
             && output.output_refs.length === 1 && output.output_urls?.length === 1
             && output.output_urls[0] === `${cutUrl}/outputs/1`;
         return <>
-          <p role="status">媒体输出已登记：{output.output_refs.length} 个产物；时间线版本 {output.timeline_version_id}。</p>
+          <p role="status">已读取 {output.output_refs.length} 个媒体产物。</p>
           {cutOutput ? <CutOutput key={job.job_id} taskId={taskId} jobId={job.job_id} /> : null}
         </>;
     }
