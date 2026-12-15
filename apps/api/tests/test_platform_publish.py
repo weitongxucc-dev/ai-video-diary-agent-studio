@@ -200,6 +200,7 @@ def test_original_publish_request_read_is_member_scoped_and_does_not_submit(tmp_
     assert client.get(path.replace("request-0001", "request-9999")).status_code == 404
     other, _, other_runtime = _client(tmp_path, user_id="other-member", repository=repository)
     assert other.get(path).status_code == 404
+    assert other.post("/api/publishing/tasks/task-1/publish", json=_payload()).status_code == 409
     other_workspace, _, _ = _client(tmp_path, workspace="other-workspace", repository=repository)
     assert other_workspace.get(path).status_code == 404
     job = repository.jobs[result.json()["id"]]
@@ -402,6 +403,7 @@ def test_close_only_an_unaccepted_publish_cannot_cancel_or_duplicate_a_job(tmp_p
     assert sum(e.event_type == "platform_publish_closed_before_acceptance" for e in events) == 1
     # A late delivery cannot become a job after the user explicitly stopped it.
     assert client.post(base, json=_payload()).status_code == 409
+    assert not driver.calls
     assert not reopened.job_records.list_job_runs("local", "task-1")
     assert not runtime.run_once()
     # An independent, explicitly confirmed request wins the opposite race.
