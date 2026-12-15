@@ -975,6 +975,7 @@ void main() {
       var progressJob = executionJob;
       String? owner = turnId;
       var unavailable = false;
+      var fallback = false, wrongJobScope = false;
       final store = host(
         (request) async {
           switch (request.url.path) {
@@ -982,12 +983,13 @@ void main() {
               return json({
                 'task': {
                   ...task,
-                  'output_ready': version < 5,
+                  'output_ready': version != 5,
                   'current_timeline_version_id': 'v$version',
                   'timeline_sequence': version,
                 },
               });
             case '/api/creation-tasks/task-a/execution':
+              if (fallback) return http.Response('', 503);
               final remade = version == 4 && executionJob == 'job-a';
               return json({
                 'task_id': 'task-a',
@@ -1016,6 +1018,9 @@ void main() {
                   'attempt': 1,
                 },
               });
+            case '/api/assistant/turns/$turnId/trace':
+            case '/api/assistant/turns/$conversation/trace':
+              return http.Response('', 404);
             default:
               fail('unexpected route ${request.url.path}');
           }
@@ -1033,6 +1038,18 @@ void main() {
           },
         ],
         currentJob: (jobId) {
+          if (fallback) {
+            expectSync(jobId, isNull);
+            if (unavailable) throw http.ClientException('offline');
+            return {
+              'id': progressJob,
+              'task_id': wrongJobScope ? 'task-b' : 'task-a',
+              'kind': 'creation_task_execution',
+              'status': 'running',
+              'progress': 42,
+              'assistant_turn_id': owner,
+            };
+          }
           if (jobId == null) {
             return {
               'id': 'qc',
@@ -1137,6 +1154,37 @@ void main() {
       await refresh();
       expect(find.text('这条请求 · 正在处理'), findsOneWidget);
       expect(find.textContaining(turnId), findsNothing);
+
+      fallback = true;
+      await refresh();
+      expect(find.text('这条请求 · 正在处理'), findsOneWidget);
+      owner = conversation;
+      await refresh();
+      expect(find.text('另一条请求 · 正在处理'), findsOneWidget);
+      owner = null;
+      await refresh();
+      expect(find.text('作品进度 · 正在处理'), findsOneWidget);
+
+      owner = turnId;
+      wrongJobScope = true;
+      await refresh();
+      expect(find.text('作品进度 · 进度暂时无法确认'), findsOneWidget);
+      expect(find.text('这条请求 · 正在处理'), findsNothing);
+
+      wrongJobScope = false;
+      version = 6;
+      await refresh();
+      expect(find.text('下载并播放'), findsOneWidget);
+      expect(find.textContaining('作品当前第 6 版'), findsOneWidget);
+      expect(find.textContaining('这版成片不一定对应这条请求'), findsOneWidget);
+      await tester.tap(find.text('问题详情'));
+      await tester.pumpAndSettle();
+      expect(find.text('本轮发起的作业 · 执行中'), findsOneWidget);
+
+      unavailable = true;
+      await refresh();
+      expect(find.text('作业发起回合未确认 · 执行状态未知'), findsOneWidget);
+      expect(find.textContaining('本轮发起的作业'), findsNothing);
       await tester.pumpWidget(const SizedBox());
     },
   );

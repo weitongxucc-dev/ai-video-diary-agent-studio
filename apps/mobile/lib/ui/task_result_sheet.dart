@@ -223,6 +223,12 @@ class _TaskResultSheetState extends State<TaskResultSheet>
                 widget.taskId,
               );
               activity = workActivityName(runtime.stage);
+              // The fallback already supplied this job's scoped progress.
+              if (widget.origin?.taskId == widget.taskId &&
+                  widget.origin?.turnId != null &&
+                  runtime.jobId != null) {
+                jobTurn = runtime.assistantTurnId;
+              }
             } on AppFailure catch (progressFailure) {
               if (progressFailure.accessUnavailable) rethrow;
               runtime = TaskExecutionSnapshot.unknown(
