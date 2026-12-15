@@ -59,6 +59,8 @@ class CommandReceipt {
   }
 }
 
+typedef HomeOrigin = ({String conversationId, String lastTurnId});
+
 extension HostCommandApi on HostApi {
   Future<ConversationHistory> conversation(
     HostSession session,
@@ -87,12 +89,23 @@ extension HostCommandApi on HostApi {
 
   Future<Map<String, dynamic>> commandContext(
     HostSession session,
-    String? taskId,
-  ) async {
+    String? taskId, {
+    HomeOrigin? newHomeFrom,
+  }) async {
+    if (newHomeFrom != null && taskId != null) {
+      throw const AppFailure('请先回到首页对话。');
+    }
     final data = await _json(
       session,
       '/api/companion/command-context',
-      body: {'task_id': taskId},
+      body: {
+        'task_id': taskId,
+        if (newHomeFrom != null)
+          'new_home_from': {
+            'conversation_id': newHomeFrom.conversationId,
+            'last_turn_id': newHomeFrom.lastTurnId,
+          },
+      },
     );
     if (data
         case {
@@ -107,7 +120,14 @@ extension HostCommandApi on HostApi {
             isCommandUuid(conversation) &&
             draft >= 0 &&
             references >= 0 &&
-            (sequence == null || sequence >= 0)) {
+            (sequence == null || sequence >= 0) &&
+            (newHomeFrom == null ||
+                (conversation.toLowerCase() !=
+                        newHomeFrom.conversationId.toLowerCase() &&
+                    draft == 0 &&
+                    references == 0 &&
+                    timeline == null &&
+                    sequence == null))) {
       return {
         'task_id': target,
         'conversation_id': conversation,

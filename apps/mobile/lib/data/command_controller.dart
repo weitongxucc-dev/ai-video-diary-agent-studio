@@ -27,8 +27,12 @@ class CommandController extends ChangeNotifier {
   // conversation history has not caught up with yet.
   final _receipts = <String, ConversationTurn>{};
   String? error, historyError;
-  bool ready = false, busy = false, targetChanged = false;
-  bool _posting = false, _accessDenied = false;
+  bool ready = false, busy = false;
+  static const _changed = '电脑对话已切换。请点顶部重新选择目标，原文已保留。';
+  static const _unconfirmed = '新对话尚未确认，请点顶部重新选择。草稿已保留。';
+  String? targetNotice;
+  bool get targetChanged => targetNotice != null;
+  bool _posting = false, _accessDenied = false, _openingHome = false;
   // Cancelling a read must not replace a focused field or its IME composition.
   int _inputRevision = 0;
   int get inputRevision => _inputRevision;
@@ -100,7 +104,8 @@ class CommandController extends ChangeNotifier {
   void _resetTarget() {
     _generation++;
     _inputRevision++;
-    targetChanged = _reading = busy = _posting = false;
+    targetNotice = null;
+    _reading = busy = _posting = _openingHome = false;
     _clearTurns();
     historyError = error = null;
   }
@@ -126,7 +131,14 @@ class CommandController extends ChangeNotifier {
       if (scope != null) unawaited(restore());
     } else if (denied && ready) {
       // Keep the bound draft, but fence off pre-denial history and receipts.
+      final notice = _openingHome ? _unconfirmed : targetNotice;
       _resetTarget();
+      targetNotice = notice;
+    } else if (!store.connected && _openingHome) {
+      // A reconnect cannot determine whether the computer created a new home.
+      _generation++;
+      _openingHome = busy = _posting = false;
+      targetNotice = _unconfirmed;
     } else if (!store.connected && _reading) {
       // A pre-outage receipt or history read must not block the reconnect
       // query. Keep the pending UUID, follow-up and confirmed turns intact.
@@ -186,8 +198,8 @@ class CommandController extends ChangeNotifier {
   String? get videoBlockReason {
     if (!ready) return '请先在对话里确认原草稿。';
     if (busy || pending) return '上一条指令还在确认，请先查看原对话。';
-    if (targetChanged) return '电脑对话已切换，请先在对话里确认目标。';
-    if (draft.taskId != null) return '当前对话指定了作品，请先切换到「新创作」。';
+    if (targetChanged) return targetNotice;
+    if (draft.taskId != null) return '当前对话指定了作品，请先回到首页对话。';
     if (draft.videos.isNotEmpty) return '草稿里已有视频，请先查看或移除后再添加。';
     return null;
   }
@@ -245,6 +257,84 @@ class CommandController extends ChangeNotifier {
         videos: List.unmodifiable(remaining),
       ),
     );
+  }
+
+  // Capture what the user saw before opening the destination picker. A later
+  // background sync must not silently advance the comparison point.
+  HomeOrigin? get homeOrigin {
+    final history = _history;
+    final id = history?.id;
+    final last = history?.turns.lastOrNull?.turnId;
+    if (draft.taskId != null || id == null || last == null) return null;
+    return (conversationId: id, lastTurnId: last);
+  }
+
+  bool canOpenHome(HomeOrigin from) =>
+      !locked &&
+      !targetChanged &&
+      store.connected &&
+      !store.loading &&
+      !_accessDenied &&
+      store.session != null &&
+      commandScope(store.session!) == _scope &&
+      historyError == null &&
+      _latest == null &&
+      _receipts.isEmpty &&
+      homeOrigin == from &&
+      (draft.conversationId == null ||
+          draft.conversationId == from.conversationId) &&
+      !_history!.turns.any((turn) => turn.status == CommandStatus.running);
+
+  Future<void> openHome(HomeOrigin from) async {
+    if (!canOpenHome(from)) return;
+    final generation = ++_generation;
+    _reading = false;
+    _openingHome = busy = _posting = true;
+    error = null;
+    notifyListeners();
+    try {
+      final fresh = await store.withSession((session) async {
+        if (generation != _generation) return null;
+        final context = await store.api.commandContext(
+          session,
+          null,
+          newHomeFrom: from,
+        );
+        if (generation != _generation) return null;
+        final home = await store.api.conversation(session, null);
+        if (home.id != context['conversation_id'] || home.turns.isNotEmpty) {
+          throw const AppFailure(_unconfirmed);
+        }
+        return home;
+      });
+      if (generation != _generation || fresh == null) return;
+      _resetTarget();
+      _history = fresh;
+      _change(
+        CommandDraft(
+          conversationId: fresh.id,
+          message: draft.message,
+          videos: draft.videos,
+        ),
+      );
+    } on AppFailure catch (failure) {
+      if (generation != _generation) return;
+      if (failure.accessUnavailable) _clearTurns();
+      targetNotice =
+          failure.accessUnavailable ||
+              failure.code == AppFailure.commandConflict
+          ? '${failure.message} 请点顶部重新选择。'
+          : _unconfirmed;
+    } on AuthenticationFailure catch (failure) {
+      if (generation != _generation) return;
+      if (!failure.retryable) _clearTurns();
+      targetNotice = '${failure.message} 请点顶部重新选择。';
+    } finally {
+      if (generation == _generation) {
+        _openingHome = busy = _posting = false;
+        notifyListeners();
+      }
+    }
   }
 
   bool canSelect(String? taskId) =>
@@ -307,7 +397,7 @@ class CommandController extends ChangeNotifier {
       if (generation != _generation || busy) return;
       final expected = draft.conversationId ?? _history?.id;
       if (expected != null && history.id != expected) {
-        if (!pending) targetChanged = true;
+        if (!pending) targetNotice = _changed;
         if (missingReceipt) historyError = '无法核对原对话，指令结果仍未确认。';
         return;
       }
@@ -380,7 +470,7 @@ class CommandController extends ChangeNotifier {
     }
     final expected = original.conversationId ?? _history?.id;
     if (expected != null && expected != conversation) {
-      targetChanged = true;
+      targetNotice = _changed;
       throw const AppFailure('电脑对话已切换，指令未发送。');
     }
     final request = CommandDraft(
