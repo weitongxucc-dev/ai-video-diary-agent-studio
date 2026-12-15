@@ -157,7 +157,7 @@ export default function SourcesPage() {
       setConnectors((current) => [connector, ...current.filter((item) => item.id !== connector.id)]);
       selectConnector(connector.id); setNotice("信息源已保存，可执行同步。");
       formElement.reset();
-    } catch (cause) { setError(sourceErrorMessage(cause)); }
+    } catch (cause) { setError(sourceErrorMessage(cause, "暂未确认信息源是否已保存，请先刷新列表。")); }
     finally { setBusy(null); }
   }
 
@@ -173,7 +173,7 @@ export default function SourcesPage() {
       showAddedItem(item);
       setNotice("网页正文已存为快照，可查看正文并保存到知识库。");
       formElement.reset();
-    } catch (cause) { setError(sourceErrorMessage(cause)); }
+    } catch (cause) { setError(sourceErrorMessage(cause, "暂未确认网页是否已保存，请先刷新来源列表。")); }
     finally { setBusy(null); }
   }
 
@@ -202,7 +202,7 @@ export default function SourcesPage() {
       formElement.reset(); setFileName(null);
     } catch (cause) {
       setFileIssue(cause instanceof SourceApiError
-        ? { message: sourceErrorMessage(cause), invalid: cause.status === 422 }
+        ? { message: sourceErrorMessage(cause, cause.status === 422 ? "未能解析这份文件。请确认文件能打开并包含正文，或换一份文件。" : "暂未确认文件是否已导入。请先刷新来源列表。"), invalid: cause.status === 422 }
         : { message: "无法读取所选文件，请重新选择后再试。", invalid: true });
     }
     finally { setBusy(null); }
@@ -218,7 +218,7 @@ export default function SourcesPage() {
     } catch (cause) {
       const run = cause instanceof SourceApiError ? cause.run : null;
       if (run) setLastRuns((current) => ({ ...current, [connector.id]: run }));
-      setError(sourceErrorMessage(cause)); void refresh();
+      setError(sourceErrorMessage(cause, "暂未确认同步结果，请先查看当前来源。")); void refresh();
     } finally { setBusy(null); }
   }
 
@@ -233,14 +233,14 @@ export default function SourcesPage() {
         ? `已登记“${source.title}”并回读确认；当前标记为不使用，因此不会进入知识检索。`
         : `已回读确认“${source.title}”保存到知识库，使用范围：${contentUseStateLabel(saved.use_state)}。`);
     }
-    catch (cause) { setError(cause instanceof Error ? cause.message : sourceErrorMessage(cause)); }
+    catch (cause) { setError(sourceErrorMessage(cause, "暂未确认这条内容是否已保存。请先到知识库查看。")); }
     finally { setBusy(null); }
   }
 
   return (
     <AppShell inspector={selectedItem ? <SourceItemInspector item={selectedItem} busy={busy} onSave={saveToKnowledge} /> : selectedConnector ? <SourceInspector connector={selectedConnector} lastRun={lastRuns[selectedConnector.id] ?? null} /> : undefined} inspectorTitle={selectedItem ? "信息条目详情" : "信息源详情"}>
       <div className="source-workspace">
-        {error ? <section className="source-error" role="alert"><AlertCircle size={17} /><div><strong>{error}</strong><p>已有信息不会被改写；修复连接、登录或权限后再重试。</p></div></section> : null}
+        {error ? <section className="source-error" role="alert"><AlertCircle size={17} /><div><strong>{error}</strong></div></section> : null}
         {notice ? <p className="source-notice" role="status">{notice} {savedReceipt?.sourceItemId === selectedItemId && savedReceipt.useState !== "excluded" ? <Link href="/knowledge?mode=manage">查看我的资料</Link> : null}</p> : null}
         <div className="source-content-bar"><nav className="source-content-tabs" aria-label="内容资料视图"><Link href="/knowledge?mode=manage">我的资料</Link><span aria-current="page">资料来源</span></nav><button className="modern-primary-button" disabled={loading} onClick={() => void refresh()} type="button"><RefreshCw className={loading ? "is-spinning" : ""} size={16} />刷新</button></div>
         <section className={styles.entry} aria-label="添加内容">
@@ -251,7 +251,7 @@ export default function SourcesPage() {
             <header><div><h2>粘贴文字</h2><p>保存已有笔记或产品资料，核对后加入知识库。</p></div></header>
             <ManualSourceForm busy={busy !== null} onStart={() => { setBusy("manual-item"); setError(null); setNotice(null); setSavedReceipt(null); }}
               onCreated={item => { showAddedItem(item); setNotice("信息条目已添加，可查看正文并保存到知识库。"); }}
-              onError={cause => setError(sourceErrorMessage(cause))} onEnd={() => setBusy(null)} />
+              onError={cause => setError(sourceErrorMessage(cause, "暂未确认这条内容是否已添加。输入已保留，请先刷新来源列表。"))} onEnd={() => setBusy(null)} />
           </section>
           <section hidden={entryMode !== "file"} className="source-manual-entry">
             <header><div><h2>上传知识文件</h2><p>支持 Markdown、纯文本、带文本层的 PDF、Word 和 Excel。</p></div></header>

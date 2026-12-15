@@ -52,12 +52,24 @@ describe("discovery user boundaries", () => {
     expect(screen.getByText(/已检查 99 项/)).toBeInTheDocument();
   });
   it("shows a failed copy without claiming that an asset was received", async () => {
-    api.receiveDiscoveryCandidates.mockResolvedValue({...stored,candidates:[{...stored.candidates[0],state:"failed",error:"磁盘断开"}]});
+    api.receiveDiscoveryCandidates.mockResolvedValue({...stored,candidates:[{...stored.candidates[0],state:"failed",error:"UNKNOWN_COPY_CODE {synthetic_payload}"}]});
     render(<MaterialDiscoveryPanel />);
     await screen.findByText("继续本次扫描");
     fireEvent.click(screen.getByRole("checkbox",{name:"选择 片段.mp4"}));
     fireEvent.click(screen.getByRole("button",{name:"加入素材库（1）"}));
-    await waitFor(() => expect(screen.getByText("磁盘断开")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("这份文件未完成接收，请核对原文件和接收位置。")).toBeInTheDocument());
     expect(screen.queryByText("已接收")).not.toBeInTheDocument();
+    expect(screen.queryByText(/synthetic_payload/)).not.toBeInTheDocument();
+  });
+
+  it("rechecks the interrupted scan without exposing the exception or starting a new scan", async () => {
+    api.getDiscoveryRoots.mockRejectedValueOnce(new Error("UNKNOWN_SCAN_CODE {synthetic_payload}"));
+    render(<MaterialDiscoveryPanel />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法读取扫描位置和上次进度");
+    expect(screen.queryByText(/synthetic_payload/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重新读取扫描状态" }));
+    await screen.findByText("继续本次扫描");
+    expect(api.startMaterialDiscovery).not.toHaveBeenCalled();
+    expect(api.advanceMaterialDiscovery).not.toHaveBeenCalled();
   });
 });

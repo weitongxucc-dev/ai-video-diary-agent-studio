@@ -26,4 +26,9 @@ describe("source API client", () => {
   ])("maps %s to a visible repair state", (status, code, expected) => {
     expect(sourceErrorMessage(new SourceApiError("backend detail", status, { code }))).toBe(expected);
   });
+
+  it("uses the operation recovery message for unknown service failures", () => {
+    const failure = new SourceApiError("UNKNOWN_CODE {synthetic_payload}", 503);
+    expect(sourceErrorMessage(failure, "暂时无法读取这份资料。")).toBe("暂时无法读取这份资料。");
+  });
 });
