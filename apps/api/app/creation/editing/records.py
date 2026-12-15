@@ -276,19 +276,28 @@ class EditRecordStore:
     def list_edit_proposals(
         self, workspace_id: str, task_id: str, *,
         base_version_id: str | None | Literal[False] = False, limit: int | None = None,
+        member_id: str | None = None, connection: sqlite3.Connection | None = None,
     ) -> list[EditProposal]:
         if limit is not None and not 1 <= limit <= 100:
             raise ValueError("编辑提案读取数量需为1至100")
-        with self._connect() as conn:
+        with (self._connect() if connection is None else nullcontext(connection)) as conn:
             require_creation_task(conn, workspace_id, task_id)
             current_clause = " AND status='proposed' AND json_extract(operation_json,'$.payload.base_version_id') IS ?" if base_version_id is not False else ""
+            # Source-less workbench drafts are already addressable by the task owner.
+            member_clause = """ AND NOT EXISTS (
+                SELECT 1 FROM edit_intents i
+                WHERE i.workspace_id = edit_proposals.workspace_id AND i.id = edit_proposals.intent_id
+                AND json_extract(i.constraints_json,'$.request_source.member_id') <> ?
+            )""" if member_id is not None else ""
             order = "DESC" if limit is not None else "ASC"
             rows = conn.execute(
                 f"""
                 SELECT * FROM edit_proposals
-                WHERE workspace_id = ? AND task_id = ?{current_clause} ORDER BY created_at {order}, id {order}{' LIMIT ?' if limit is not None else ''}
+                WHERE workspace_id = ? AND task_id = ?{current_clause}{member_clause}
+                ORDER BY created_at {order}, id {order}{' LIMIT ?' if limit is not None else ''}
                 """,
-                (workspace_id, task_id, *([base_version_id] if base_version_id is not False else []), *([limit] if limit is not None else [])),
+                (workspace_id, task_id, *([base_version_id] if base_version_id is not False else []),
+                 *([member_id] if member_id is not None else []), *([limit] if limit is not None else [])),
             ).fetchall()
         return [self.edit_proposal_from_row(row) for row in rows]
 

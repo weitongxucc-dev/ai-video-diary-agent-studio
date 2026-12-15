@@ -6,6 +6,7 @@ import re
 from app.creation.editing.compound_use_case import CompoundSelectionCommand
 from app.creation.editing.metadata_use_case import EditPreviewRejected
 from app.creation.editing.sources import EditSourceVerifier
+from app.creation.editing.subtitle_use_case import is_subtitle_edit
 from app.creation.contracts import EditCommand
 from app.creation.intent_use_case import CreationIntentUseCase
 from app.creation.projection import project_task_summary
@@ -77,26 +78,39 @@ class EditControlUseCase:
         return proposal
 
     @staticmethod
-    def require_discard_instruction(command):
+    def require_discard_instruction(command) -> bool:
+        """Validate the whole instruction and report an explicit subtitle scope."""
         prefix = r'(?:请|麻烦|现在|先|帮我|请帮我|可以帮我|能不能帮我)?'
-        scope = r'(?:这(?:个|份|次)|当前|刚才的)?(?:待确认的?)?(?:修改)?(?:提案|方案|修改(?:建议)?)'
-        discard = prefix + fr'只?(?:取消|放弃|丢弃)(?:一下)?{scope}(?:一下|吧|吗|好吗)?'
+        reference = r'(?:这(?:个|份|次)|当前|刚才的)?(?:待确认的?)?'
+        proposal = r'(?:修改)?(?:提案|方案|修改(?:建议)?)'
+        discard = prefix + fr'只?(?:取消|放弃|丢弃)(?:一下)?{reference}{proposal}'
+        simple = discard + r'(?:一下|吧|吗|好吗)?'
         no_undo = r'(?:不要|不用|别|不)撤销(?:已(?:经)?采用的?修改)?'
         comma = r'\s*[,，]\s*'
-        instruction = fr'(?:{discard}|{no_undo}{comma}{discard}|{discard}{comma}{no_undo})[。！!？?]?'
-        if not re.fullmatch(instruction, command.strip()):
-            raise EditPreviewRejected(409, '请明确要求取消待确认的修改方案，任务保持不变。')
+        instruction = fr'(?:{simple}|{no_undo}{comma}{simple}|{simple}{comma}{no_undo})[。！!？?]?'
+        command = command.strip()
+        if re.fullmatch(instruction, command):
+            return False
+
+        # The middle clause must still explicitly discard a whole proposal.
+        no_adoption = fr'(?:不要|不用|别)采用(?:{reference}(?P<subtitle>字幕)?{proposal})?'
+        compound = re.fullmatch(fr'{no_adoption}{comma}{discard}{comma}保留当前作品[。！!]?', command)
+        if compound:
+            return compound['subtitle'] is not None
+        raise EditPreviewRejected(409, '请明确要求取消待确认的修改方案，任务保持不变。')
 
     def discard(self, task, proposal_id, payload, *, actor, origin=None, write_guard=None):
         self.require_writer(task, actor)
         current = self.current_origin(task, actor, payload.assistant_turn_id, origin=origin)
-        self.require_discard_instruction(current['raw_command'])
+        subtitle_only = self.require_discard_instruction(current['raw_command'])
         self.require_head(task, payload.expected_timeline_version_id, payload.expected_timeline_sequence)
         snapshot = current['context'].get('target_snapshot', {})
         if (payload.expected_timeline_version_id, payload.expected_timeline_sequence) != (
                 snapshot.get('timeline_version_id'), snapshot.get('timeline_sequence')):
             raise EditPreviewRejected(409, '修改所依据的任务版本已变化，未改变任务。')
         proposed = self.proposal(task, proposal_id, actor)
+        if subtitle_only and not is_subtitle_edit(proposed.operation['operation_type'], proposed.operation['payload']):
+            raise EditPreviewRejected(409, '当前提案与要求取消的字幕修改不一致，任务保持不变。')
 
         def guarded(conn):
             if write_guard is not None:
@@ -109,6 +123,15 @@ class EditControlUseCase:
             actual = self.proposal(latest, proposal_id, actor, connection=conn)
             if actual != proposed:
                 raise EditPreviewRejected(409, '原提案在提交前已变化')
+            # An already rejected proposal is a readback, even if a new draft now exists.
+            if actual.status == 'proposed':
+                candidates = self.repository.edit_records.list_edit_proposals(task.workspace_id, task.id,
+                    base_version_id=latest.current_timeline_version_id, member_id=actor.user_id or actor.member_id,
+                    connection=conn)
+                matching_ids = [item.id for item in candidates if not subtitle_only
+                    or is_subtitle_edit(item.operation['operation_type'], item.operation['payload'])]
+                if matching_ids != [proposal_id]:
+                    raise EditPreviewRejected(409, '无法唯一确定要取消的提案，请明确选择哪一份。作品未改变。')
 
         with self.repository._connect() as conn:
             conn.execute('BEGIN IMMEDIATE')

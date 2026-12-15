@@ -1,5 +1,6 @@
 """Shared proposal controls on isolated SQL and metadata-only compound drafts."""
 from dataclasses import asdict, replace
+from datetime import timedelta
 import json
 import subprocess
 from threading import Event
@@ -90,13 +91,56 @@ def test_discard_is_source_bound_idempotent_and_never_changes_timeline(state):
     result = state.controls.discard(task, state.proposal.id, payload, actor=state.actor, origin=origin, write_guard=guard)
     assert result == {'task_id': task.id, 'proposal_id': state.proposal.id, 'status': 'rejected',
         'timeline_version_id': state.base.id}
+    newer = state.repo.edit_records.create_edit_proposal(replace(state.proposal, id='new-pending'))
     before = facts(state)
     assert state.controls.discard(task, state.proposal.id, payload,
         actor=state.actor, origin=origin, write_guard=guard) == result
     assert calls == [True, True] and facts(state) == before
+    assert state.repo.edit_records.get_edit_proposal('local', newer.id).status == 'proposed'
     assert state.repo.task_records.get_creation_task('local', task.id).current_timeline_version_id == state.base.id
     assert not state.repo.edit_records.list_edit_operations('local', task.id)
     assert state.wakes == ['discard', 'discard']
+
+
+@pytest.mark.parametrize('competing_scope', ['matching', 'different-member', 'different-version'])
+def test_discard_rechecks_all_matching_proposals_after_another_connection_writes(state, monkeypatch, competing_scope):
+    task, origin, payload = source(state, '不要采用刚才的字幕修改方案，请取消这份待确认的修改，保留当前作品。')
+    older = state.proposal.created_at - timedelta(seconds=5)
+    selected = state.repo.edit_records.create_edit_proposal(replace(state.proposal, id='selected-subtitle',
+        created_at=older, operation={'operation_type': 'UpdateSubtitleCue', 'payload': {
+            'base_version_id': state.base.id, 'track_id': state.zh.id, 'cue_id': state.zh.cues[0].id, 'text': '改稿'}}))
+    for index in range(8):
+        state.repo.edit_records.create_edit_proposal(replace(state.proposal, id=f'unrelated-{index}'))
+    competing = replace(selected, id='competing-subtitle', created_at=older - timedelta(seconds=1))
+    if competing_scope == 'different-version':
+        competing = replace(competing, operation={**competing.operation, 'payload': {
+            **competing.operation['payload'], 'base_version_id': state.base.parent_version_id}})
+    if competing_scope == 'different-member':
+        original_intent = state.repo.edit_records.get_edit_intent('local', competing.intent_id)
+        foreign = replace(original_intent, id='foreign-intent', constraints={**original_intent.constraints,
+            'request_source': {'member_id': 'another-member'}})
+        state.repo.edit_records.create_edit_intent(foreign, source=None)
+        competing = replace(competing, intent_id=foreign.id)
+
+    checked = state.controls.proposal
+    def proposal_with_interleave(*args, connection=None):
+        result = checked(*args, connection=connection)
+        if connection is None:
+            state.repo.edit_records.create_edit_proposal(competing)
+        return result
+    monkeypatch.setattr(state.controls, 'proposal', proposal_with_interleave)
+
+    if competing_scope == 'matching':
+        with pytest.raises(EditPreviewRejected, match='无法唯一确定'):
+            state.controls.discard(task, selected.id, payload, actor=state.actor, origin=origin)
+        assert not state.wakes
+    else:
+        assert state.controls.discard(task, selected.id, payload, actor=state.actor, origin=origin)['status'] == 'rejected'
+    assert state.repo.edit_records.get_edit_proposal('local', competing.id).status == 'proposed'
+    assert state.repo.edit_records.get_edit_proposal('local', selected.id).status == (
+        'proposed' if competing_scope == 'matching' else 'rejected')
+    assert state.repo.task_records.get_creation_task('local', task.id).current_timeline_version_id == state.base.id
+    assert not state.repo.edit_records.list_edit_operations('local', task.id)
 
 
 def test_control_read_bounds_current_proposals_without_writing(state):
@@ -138,6 +182,15 @@ def test_selection_rechecks_actual_audio_source_in_saving_transaction(state):
     '只取消调色',
     '取消已采用的修改方案，不撤销已采用修改',
     '取消待确认方案，并撤销已采用修改',
+    '不要采用这份修改方案，保留当前作品',
+    '不要采用这份修改方案，也不要取消待确认方案，保留当前作品',
+    '不要采用这份修改方案，请取消其中的字幕修改，保留当前作品',
+    '不要采用这份修改方案，请取消待确认方案，并撤销已采用修改',
+    '讨论一下“不要采用这份修改方案，请取消待确认方案，保留当前作品”',
+    '如果不合适，不要采用这份修改方案，请取消待确认方案，保留当前作品',
+    '不要采用这份修改方案，请取消待确认方案，保留当前作品？',
+    '不要采用刚才的字幕修改方案，请取消这份调色方案，保留当前作品',
+    '不要采用刚才的字幕修改方案，请取消这份待确认的修改，保留当前作品',
 ])
 def test_discard_rejects_non_authorizing_or_partial_source_before_writing(state, message):
     task, origin, payload = source(state, message)
@@ -245,6 +298,10 @@ def test_task_business_dispatches_actual_owner_and_preserves_actor_origin_and_co
     assert foreign['failure']['status_code'] == 403
     task, origin, payload = source(state, '取消这份修改方案')
     options['source_binding'] = {'turn_id': origin['assistant_turn_id']}
+    rejected = host('discard_edit_proposal', {'task_id': task.id, 'proposal_id': state.proposal.id,
+        'payload': payload.model_dump(mode='json')}, **options)
+    assert rejected['failure']['status_code'] == 409
+    state.repo.edit_records.transition_edit_proposal('local', task.id, result['value']['proposal']['id'], status='expired')
     assert host('discard_edit_proposal', {'task_id': task.id, 'proposal_id': state.proposal.id,
         'payload': payload.model_dump(mode='json')}, **options)['value']['status'] == 'rejected'
 
@@ -252,6 +309,7 @@ def test_task_business_dispatches_actual_owner_and_preserves_actor_origin_and_co
 @pytest.mark.parametrize('message', [
     '不要撤销，只取消待确认方案',
     '取消待确认方案，不撤销已采用修改',
+    '不要采用这份修改方案，请取消这份待确认的修改，保留当前作品。',
 ])
 def test_http_and_host_share_control_owner_and_keep_shared_read_and_write_access(state, monkeypatch, message):
     from app import main
@@ -269,12 +327,17 @@ def test_http_and_host_share_control_owner_and_keep_shared_read_and_write_access
     task, _origin, payload = source(state, message)
     path = root + f'/edits/{state.proposal.id}/reject'
     request = payload.model_dump(mode='json')
+    sibling_id = selected.json()['proposal']['id']
+    before = facts(state)
+    assert client.post(path, json=request).status_code == 409
+    assert facts(state) == before
+    state.repo.edit_records.transition_edit_proposal('local', task.id, sibling_id, status='expired')
     result = client.post(path, json=request)
     assert result.status_code == 200, result.text
     assert result.json() == {'task_id': task.id, 'proposal_id': state.proposal.id, 'status': 'rejected',
         'timeline_version_id': state.base.id}
     assert state.repo.edit_records.get_edit_proposal('local', state.proposal.id).status == 'rejected'
-    assert state.repo.edit_records.get_edit_proposal('local', selected.json()['proposal']['id']).status == 'proposed'
+    assert state.repo.edit_records.get_edit_proposal('local', sibling_id).status == 'expired'
     assert state.repo.task_records.get_creation_task('local', task.id).current_timeline_version_id == state.base.id
     assert not state.repo.edit_records.list_edit_operations('local', task.id)
     after = facts(state)
