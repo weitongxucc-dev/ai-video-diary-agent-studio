@@ -242,13 +242,15 @@ void main() {
     ('/api/creation-tasks/task-a/job-runs', 403),
     ('/api/creation-tasks/task-a/output', 403),
   ];
-  for (final (scenario, denial) in [
-    for (final change in changes) (change, null),
-    for (final denied in denials) (v1, denied),
+  for (final (scenario, denial, synced) in [
+    for (final change in changes) (change, null, false),
+    for (final change in changes)
+      if (!change.reread && !change.reconnect) (change, null, true),
+    for (final denied in denials) (v1, denied, false),
   ]) {
     testWidgets(
       denial == null
-          ? 'playing V1 survives same version, refresh to $scenario retires it'
+          ? 'playing V1 survives same version, ${synced ? 'sync' : 'refresh'} to $scenario retires it'
           : 'access denied at $denial stops V1 and removes playback',
       (tester) async {
         tester.binding.handleAppLifecycleStateChanged(
@@ -266,6 +268,7 @@ void main() {
         final deniedReads = <String>[];
         final old = Completer<void>(), fresh = Completer<void>();
         var delayOld = false, online = true, oldStarted = false;
+        Completer<void>? delayedList;
         http.Response json(Object body) =>
             http.Response.bytes(utf8.encode(jsonEncode(body)), 200);
         final api = HostApi(
@@ -300,6 +303,7 @@ void main() {
               case '/api/companion/session':
                 return json(identityFixture());
               case '/api/creation-tasks':
+                if (delayedList != null) await delayedList.future;
                 return json({
                   'items': [task],
                 });
@@ -395,7 +399,12 @@ void main() {
         }
 
         await downloadAndPlay();
-        await refresh();
+        if (synced) {
+          await store.refresh();
+          await tester.pumpAndSettle();
+        } else {
+          await refresh();
+        }
         expect(players.single.released, isFalse);
         expect(players.single.value.isPlaying, isTrue);
         expect(find.text('暂停'), findsOneWidget);
@@ -449,6 +458,39 @@ void main() {
           await tester.pumpAndSettle();
           expect(find.text('作品当前第 2 版'), findsOneWidget);
           expect(find.text('排队中'), findsOneWidget);
+        } else if (synced) {
+          if (scenario.ready) {
+            // An earlier list snapshot must not retire a newer detail read.
+            snapshot = scenario;
+            delayedList = Completer<void>();
+            final pending = store.refresh();
+            await tester.pump();
+            snapshot = v1;
+            await refresh();
+            delayedList.complete();
+            delayedList = null;
+            await pending;
+            await tester.pump();
+            expect(store.tasks.single['current_timeline_version_id'], 'v2');
+            expect(players.single.value.isPlaying, isTrue);
+            expect(find.text('暂停'), findsOneWidget);
+          }
+          // A detail read for V1 can finish after the next 30s list sync.
+          delayOld = true;
+          await tester.tap(find.text('刷新作品状态'));
+          await tester.pump();
+          expect(oldStarted, isTrue);
+          snapshot = scenario;
+          await store.refresh();
+          await tester.pump();
+          expect(players.single.released, isTrue);
+          expect(find.byType(VideoPlayer), findsNothing);
+          old.complete();
+          await tester.pumpAndSettle();
+          expect(find.textContaining('作品当前第 1 版'), findsNothing);
+          expect(find.text('下载并播放'), findsNothing);
+          expect(find.text('电脑上的成片状态已变化。'), findsOneWidget);
+          await refresh();
         } else {
           snapshot = scenario;
           if (snapshot.reread) {

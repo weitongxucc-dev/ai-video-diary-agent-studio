@@ -30,7 +30,7 @@ class TaskResultSheet extends StatefulWidget {
 
 class _TaskResultSheetState extends State<TaskResultSheet>
     with WidgetsBindingObserver {
-  Map<String, dynamic>? task;
+  Map<String, dynamic>? task, _taskAtSyncStart;
   ({TaskExecutionSnapshot snapshot, String? activity})? execution;
   AgentTraceSnapshot? trace;
   String? verifiedJobTurn;
@@ -68,9 +68,32 @@ class _TaskResultSheetState extends State<TaskResultSheet>
   }
 
   void _sessionChanged() {
-    final connected = binding == _binding && widget.store.connected;
+    final store = widget.store;
+    final connected = binding == _binding && store.connected;
+    final previous = _taskAtSyncStart;
+    _taskAtSyncStart = connected && store.loading ? task : null;
     if (connected == _connected) {
-      if (!connected) setState(() {});
+      if (!connected) {
+        setState(() {});
+      } else if (!store.loading &&
+          previous != null &&
+          identical(task, previous) &&
+          playableSequence(previous) != null) {
+        // A list read started before this detail was opened or replaced
+        // cannot invalidate it. A missing row is not proof of a new version.
+        final latest = store.tasks
+            .where(
+              (item) =>
+                  item['id'] == widget.taskId &&
+                  item['workspace_id'] == previous['workspace_id'],
+            )
+            .firstOrNull;
+        if (latest != null &&
+            (latest['output_ready'] == false ||
+                (playableSequence(latest) != null && !_sameVersion(latest)))) {
+          _dropResult('电脑上的成片状态已变化。');
+        }
+      }
       return;
     }
     _connected = connected;
@@ -78,11 +101,15 @@ class _TaskResultSheetState extends State<TaskResultSheet>
       unawaited(_load());
       return;
     }
-    // A reconnect to the same host cannot validate a previous read or download.
+    _dropResult(null);
+  }
+
+  // Invalidate any pending read or download before releasing its old player.
+  void _dropResult(String? message) {
     _operation = null;
     downloaded = 0;
     total = null;
-    error = null;
+    error = message;
     unawaited(_replaceTask(null));
   }
 
@@ -91,15 +118,16 @@ class _TaskResultSheetState extends State<TaskResultSheet>
     if (state != AppLifecycleState.resumed) unawaited(player?.pause());
   }
 
+  bool _sameVersion(Map<String, dynamic> next) =>
+      next['current_timeline_version_id'] ==
+          task?['current_timeline_version_id'] &&
+      next['timeline_sequence'] == task?['timeline_sequence'];
+
   // A player holds the file accepted for this task snapshot. Drop it before
   // waiting on any slower execution or trace reads for a different version.
   Future<void> _replaceTask(Map<String, dynamic>? next) async {
     final keep =
-        next != null &&
-        playableSequence(next) != null &&
-        next['current_timeline_version_id'] ==
-            task?['current_timeline_version_id'] &&
-        next['timeline_sequence'] == task?['timeline_sequence'];
+        next != null && playableSequence(next) != null && _sameVersion(next);
     final stale = keep ? null : playback;
     setState(() {
       task = next;
