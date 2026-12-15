@@ -237,7 +237,7 @@ it.each(["rejected", "accepted", "unknown", "timed out"] as const)(
 
     if (outcome === "rejected") {
       resolveSubmission(await json({ detail: "准备回执已失效" }, 409));
-      expect(await screen.findByRole("alert")).toHaveTextContent("准备回执已失效");
+      expect(await screen.findByRole("alert")).toHaveTextContent("这次截取没有开始");
       expect(screen.getByRole("spinbutton", { name: "原片起点（秒）" })).toHaveValue(1.5);
       expect(screen.getByRole("spinbutton", { name: "原片终点（秒）" })).toHaveValue(2.75);
       expect(screen.getByRole("textbox", { name: "截取准备回执编号" })).toHaveValue(preparationId);
@@ -253,7 +253,7 @@ it.each(["rejected", "accepted", "unknown", "timed out"] as const)(
     } else {
       if (outcome === "timed out") deadline.abort(new DOMException("Request timed out", "TimeoutError"));
       else rejectSubmission(new Error("lost response"));
-      expect(await screen.findByText("暂未读到原截取回执。")).toBeVisible();
+      expect(await screen.findByText("暂未查到这次截取，请稍后再核对。")).toBeVisible();
       expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
       expect(JSON.parse(localStorage.getItem(storageKey)!)).toMatchObject({ input: original });
       expect(media.mock.calls.filter(([path]) => path === `${mediaPath}?request_id=${original?.request_id}`)).toHaveLength(1);
@@ -456,11 +456,14 @@ it("reconciles a lost cut receipt with the same request, then reopens the publis
   expect(screen.getByRole("button", { name: "截取并保存" })).toBeDisabled();
   fireEvent.change(screen.getByRole("spinbutton", { name: "原片终点（秒）" }), { target: { value: "2.25" } });
   fireEvent.click(screen.getByRole("button", { name: "截取并保存" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("本地服务未接通");
+  expect(await screen.findByText("还不能确认这次截取是否已经开始。")).toBeVisible();
   expect(original).toEqual({ request_id: expect.any(String), base_version_id: "base", asset_id: "source-asset",
     start_seconds: 1.25, end_seconds: 2.25, preparation_request_id: preparationId });
-  fireEvent.click(screen.getByRole("button", { name: "核对原提交" }));
-  await screen.findByText("暂未读到原截取回执。");
+  const lookup = screen.getByRole("button", { name: "核对原提交" });
+  await waitFor(() => expect(lookup).toBeEnabled());
+  fireEvent.click(lookup);
+  await screen.findByText("暂未查到这次截取，请稍后再核对。");
+  expect(screen.queryByRole("button", { name: "按原请求重新提交" })).not.toBeInTheDocument();
   expect(lookups).toBe(1);
   expect(submissions).toBe(1);
   first.unmount();
@@ -520,56 +523,8 @@ it("reconciles a lost cut receipt with the same request, then reopens the publis
   expect(nextInput.request_id).not.toBe(original?.request_id);
 });
 
-const originalVersionPath = "/api/creation-tasks/work/timeline/versions/base";
-
-it("explicitly resubmits an undelivered cut with the same UUID and every original field", async () => {
-  let original: SourceClipCutInput | undefined;
-  const accepted: SourceClipCutInput[] = [];
-  const traffic: string[] = [];
-  const media = vi.fn((path: string, init?: RequestInit) => {
-    if (path === mediaPath && init?.method === "POST") {
-      const input = JSON.parse(init.body as string) as SourceClipCutInput;
-      traffic.push("POST");
-      if (!original) {
-        original = input;
-        return Promise.reject(new Error("connection lost before API received the request"));
-      }
-      expect(input).toEqual(original);
-      accepted.push(input);
-      return json(audioCutJob, 202);
-    }
-    if (path === `${mediaPath}?request_id=${original?.request_id}`) {
-      traffic.push(init?.method ?? "GET");
-      expect(accepted).toHaveLength(0);
-      return json({ detail: "任务媒体作业不存在" }, 404);
-    }
-    if (path === originalVersionPath) return json({ task_id: "work", version: { id: "base", sequence: 12, is_current: true } });
-    if (path === jobPath) return json({ ...audioCutJob, status: "succeeded", result: {
-      request_id: original?.request_id, base_version_id: "base", timeline_version_id: version.id,
-      output_refs: ["artifact:mp4"], output_urls: [`${jobPath}/outputs/1`],
-    } });
-    throw new Error(`Unexpected request ${path}`);
-  });
-  mockRequests(media);
-  renderCut();
-  await verifyPreparation();
-  await screen.findByText(/已核对这份准备回执/);
-  fireEvent.click(screen.getByRole("button", { name: "截取并保存" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("本地服务未接通");
-  expect(screen.queryByRole("button", { name: "按原请求重新提交" })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "核对原提交" }));
-  const resubmit = await screen.findByRole("button", { name: "按原请求重新提交" });
-  await waitFor(() => expect(resubmit).toBeEnabled());
-  expect(traffic).toEqual(["POST", "GET"]);
-  expect(accepted).toHaveLength(0);
-  fireEvent.click(resubmit);
-  await screen.findByText(/MP4 已保存.*第 13 版/);
-  expect(traffic).toEqual(["POST", "GET", "GET", "POST"]);
-  expect(accepted).toEqual([original]);
-});
-
 it.each(["existing job", "failed read", "different input", "different version", "different member"])(
-  "does not resubmit when the last lookup finds %s", async scenario => {
+  "reads the original cut without resubmitting when the context has %s", async scenario => {
     const request = "12345678-1234-4234-8234-123456789abc";
     const input: SourceClipCutInput = { request_id: request, base_version_id: "base", asset_id: target.assetId,
       start_seconds: 1.25, end_seconds: 2.25, preparation_request_id: preparationId };
@@ -588,23 +543,26 @@ it.each(["existing job", "failed read", "different input", "different version", 
         } });
       }
       if (path === jobPath) return json({ ...audioCutJob, status: "cancelled" });
-      if (path === originalVersionPath) return json({ task_id: "work", version: {
-        id: "base", sequence: 12, is_current: scenario !== "different version",
-      } });
       throw new Error(`Unexpected request ${path}`);
     });
     const originalFetch = mockRequests(media);
+    const view = renderCut();
+    await screen.findByText("暂未查到这次截取，请稍后再核对。");
     if (scenario === "different member") {
-      vi.stubGlobal("fetch", (path: string, init?: RequestInit) => path === preparationPath && lookups === 2
-        ? json({ actor_scope: "other-member" }) : originalFetch(path, init));
+      vi.stubGlobal("fetch", (path: string, init?: RequestInit) => path === preparationPath
+        ? originalFetch(path, init).then(async response => json({ ...await response.json(), actor_scope: "d".repeat(64) }))
+        : originalFetch(path, init));
     }
-    renderCut();
-    const resubmit = await screen.findByRole("button", { name: "按原请求重新提交" });
-    await waitFor(() => expect(resubmit).toBeEnabled());
-    fireEvent.click(resubmit);
+    if (scenario === "different version") {
+      view.rerender(<SourceClipCut target={{ ...target, baseVersionId: "advanced", baseSequence: 13 }} currentVersionId="advanced" onJob={vi.fn()} onPublished={vi.fn()} />);
+    }
+    const lookup = screen.getByRole("button", { name: "核对原提交" });
+    await waitFor(() => expect(lookup).toBeEnabled());
+    fireEvent.click(lookup);
     if (scenario === "existing job") await screen.findByText("原截取作业已取消。");
+    else if (scenario === "different version") await screen.findByText("暂未查到这次截取，请稍后再核对。");
     else await screen.findByRole("alert");
-    expect(lookups).toBe(2);
+    expect(lookups).toBe(scenario === "different member" ? 1 : 2);
     expect(media.mock.calls.some(([path]) => path === mediaPath)).toBe(false);
     expect(screen.queryByRole("button", { name: "按原请求重新提交" })).not.toBeInTheDocument();
   },

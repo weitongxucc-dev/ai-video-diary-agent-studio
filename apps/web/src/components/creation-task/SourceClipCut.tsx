@@ -217,7 +217,9 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
 
   const lookupOriginal = useCallback(async (original: Attempt, actorScope: string, signal: AbortSignal) => {
     const key = storageKey(actorScope, taskId);
-    const job = await readSourceClipCutRequest(taskId, original.input, signal);
+    const job = await readSourceClipCutRequest(taskId, original.input, signal).catch(() => {
+      throw new Error("暂时无法核对这次截取，请稍后再核对。");
+    });
     signal.throwIfAborted();
     const saved = job ? rememberCutJob(key, original, job.job_id) : readAttempt(key);
     if (!saved || !sameCutInput(saved.input, original.input) || saved.baseSequence !== original.baseSequence) {
@@ -377,21 +379,17 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
     });
   }
 
-  async function submit(original: Attempt, actorScope: string, signal: AbortSignal, resubmit = false) {
+  async function submit(original: Attempt, actorScope: string, signal: AbortSignal) {
     const key = storageKey(actorScope, taskId);
     const existing = readAttempt(key);
-    if (resubmit && (!existing || !sameCutInput(existing.input, original.input)
-        || existing.baseSequence !== original.baseSequence)) {
-      throw new Error("本机保存的原截取请求已变化，请关闭后重新打开。");
-    }
-    if (existing?.jobId || existing && !sameCutInput(existing.input, original.input)) {
+    if (existing) {
       restoreAttempt(existing);
       return;
     }
-    if (latestVersionId.current !== original.input.base_version_id) throw new Error("作品版本已变化，无法重新提交原截取。");
-    // Save before any write so a lost response or a reopened workbench can use the exact same input.
-    if (!existing) localStorage.setItem(key, JSON.stringify(original));
-    setAttempt(existing ?? original);
+    if (latestVersionId.current !== original.input.base_version_id) throw new Error("作品已有新版本，请重新选择镜头，再确定截取范围。");
+    // Save before sending so an unknown response remains bound to the original input.
+    localStorage.setItem(key, JSON.stringify(original));
+    setAttempt(original);
     const settled = submitSourceClipCut(taskId, original.input).then(value => {
       // The request can finish after the editor has closed.
       const received = rememberCutJob(key, original, value.job_id);
@@ -403,10 +401,8 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
         callbacks.current.onJob(value);
       }
     }, cause => {
-      // First-send admission rejections precede submission. An earlier unobserved
-      // response may already have committed, so keep its original request.
-      if (!existing && cause instanceof CreationPlanApiError
-          && ([403, 409, 422].includes(cause.status) || cause.submissionEffect === "not_submitted")) {
+      if (cause instanceof CreationPlanApiError && (cause.submissionEffect === "not_submitted"
+          || cause.submissionEffect === null && [403, 409, 422].includes(cause.status))) {
         const pending = readAttempt(key);
         if (pending?.input.request_id === original.input.request_id && !pending.jobId) {
           localStorage.removeItem(key);
@@ -414,9 +410,9 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
             setAttempt(null);
             setVerifiedId(null);
           }
+          throw new Error("这次截取没有开始，所选范围已保留。请重新核对素材和截取准备。");
         }
       }
-      throw cause;
     });
     const pending = { requestId: original.input.request_id, settled };
     pendingSubmissions.set(key, pending);
@@ -442,31 +438,9 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
   }
 
   const originalMissing = attempt !== null && !attempt.jobId && missingRequestId === attempt.input.request_id;
-  const canResubmit = originalMissing && current && baseVersionId === attempt.input.base_version_id
-    && target.baseSequence === attempt.baseSequence && target.assetId === attempt.input.asset_id
-    && target.clipNumber === attempt.clipNumber && attempt.input.start_seconds >= target.start
-    && attempt.input.end_seconds <= target.end;
-
-  function checkOriginal(original: Attempt, resubmit: boolean) {
+  function checkOriginal(original: Attempt) {
     setMissingRequestId(null);
-    void run(async (actorScope, signal) => {
-      const saved = await lookupOriginal(original, actorScope, signal);
-      if (!resubmit || saved.jobId) return;
-      // A missing receipt can race a committed submission, so retain the original UUID and exact input.
-      setMissingRequestId(null);
-      const detail = await getCreationTaskTimelineVersion(taskId, original.input.base_version_id);
-      if (detail.task_id !== taskId || detail.version.id !== original.input.base_version_id
-          || detail.version.sequence !== original.baseSequence || detail.version.is_current !== true) {
-        throw new Error("作品版本已变化，无法重新提交原截取。");
-      }
-      signal.throwIfAborted();
-      const device = await getDeviceResourceStatus(signal);
-      signal.throwIfAborted();
-      if (device.actor_scope !== actorScope) throw new Error("当前设备或成员已变化，请关闭后重新打开截取。");
-      await checkSourceClipCutSource(taskId, original.input.base_version_id, original.input.asset_id, signal);
-      signal.throwIfAborted();
-      await submit(original, actorScope, signal, true);
-    });
+    void run(async (actorScope, signal) => { await lookupOriginal(original, actorScope, signal); });
   }
 
   const taskBusy = job && ["queued", "running", "interrupted"].includes(job.status);
@@ -490,7 +464,7 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
       <p role="status">{savedVersion ? `MP4 已保存到作品，登记于第 ${savedVersion.sequence} 版。`
         : previousPublication ? `原截取已登记于第 ${previousPublication.sequence} 版，当前作品版本已变化。`
         : job ? cutStatus(job) : attempt.jobId ? "正在读取原截取作业…" : recovering ? "正在核对原截取提交…"
-        : originalMissing ? "暂未读到原截取回执。" : "原请求尚未取得队列回执。"}</p>
+        : originalMissing ? "暂未查到这次截取，请稍后再核对。" : "还不能确认这次截取是否已经开始。"}</p>
       {job?.status === "failed" && job.failure_reason && job.failure_reason !== "result_invalid" ? <p>原因：{job.failure_reason}</p> : null}
       {job?.repair_action ? <p>{job.repair_action}</p> : null}
       {job?.resource_wait ? <details><summary>设备等待条件</summary><p>{job.resource_wait.summary}</p>
@@ -500,9 +474,7 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
       {savedCurrent && attempt.jobId ? <CutOutput taskId={taskId} jobId={attempt.jobId} clipNumber={attempt.clipNumber} /> : null}
       <div className={styles.actions}>
         {!attempt.jobId ? <Button type="button" variant="outline" disabled={busy || recovering}
-          onClick={() => checkOriginal(attempt, false)}>核对原提交</Button> : null}
-        {canResubmit ? <Button type="button" disabled={busy || recovering}
-          onClick={() => checkOriginal(attempt, true)}>按原请求重新提交</Button> : null}
+          onClick={() => checkOriginal(attempt)}>核对原提交</Button> : null}
         {attempt.jobId && failure ? <Button variant="outline" disabled={busy} onClick={() => {
           setFailure(null); setReadRevision(value => value + 1);
         }}>重读原作业</Button> : null}
