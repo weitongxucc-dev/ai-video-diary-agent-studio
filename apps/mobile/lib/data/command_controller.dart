@@ -27,12 +27,16 @@ class CommandController extends ChangeNotifier {
   // conversation history has not caught up with yet.
   final _receipts = <String, ConversationTurn>{};
   String? error, historyError;
+  CommandDraft? _failedDraftSave;
+  String? get draftSaveError =>
+      identical(_failedDraftSave, draft) ? '草稿尚未保存，请检查手机存储。' : null;
   bool ready = false, busy = false;
   static const _changed = '电脑对话已切换。请点顶部重新选择目标，原文已保留。';
   static const _unconfirmed = '新对话尚未确认，请点顶部重新选择。草稿已保留。';
   String? targetNotice;
   bool get targetChanged => targetNotice != null;
   bool _posting = false, _accessDenied = false, _openingHome = false;
+  bool _savingReceipt = false;
   // Cancelling a read must not replace a focused field or its IME composition.
   int _inputRevision = 0;
   int get inputRevision => _inputRevision;
@@ -98,16 +102,27 @@ class CommandController extends ChangeNotifier {
         (_) => unawaited(sync()),
       );
       unawaited(sync());
+    } else {
+      _invalidateRead();
     }
+  }
+
+  void _invalidateRead() {
+    // A received result must finish saving or report the storage failure.
+    if (!_reading || _savingReceipt) return;
+    // The next sync can query again without replacing the focused draft.
+    _generation++;
+    _reading = busy = false;
   }
 
   void _resetTarget() {
     _generation++;
     _inputRevision++;
     targetNotice = null;
-    _reading = busy = _posting = _openingHome = false;
+    _reading = busy = _posting = _openingHome = _savingReceipt = false;
     _clearTurns();
     historyError = error = null;
+    _failedDraftSave = null;
   }
 
   void _clearTurns() {
@@ -140,10 +155,7 @@ class CommandController extends ChangeNotifier {
       _openingHome = busy = _posting = false;
       targetNotice = _unconfirmed;
     } else if (!store.connected && _reading) {
-      // A pre-outage receipt or history read must not block the reconnect
-      // query. Keep the pending UUID, follow-up and confirmed turns intact.
-      _generation++;
-      _reading = busy = false;
+      _invalidateRead();
     } else if (reconnect) {
       unawaited(sync());
     }
@@ -355,17 +367,24 @@ class CommandController extends ChangeNotifier {
 
   void _change(CommandDraft next) {
     draft = next;
+    _failedDraftSave = null;
     if (!pending) error = null;
+    unawaited(_saveEdit(_scope!, next, _inputRevision));
     notifyListeners();
-    unawaited(_saveEdit(next, _generation));
   }
 
-  Future<void> _saveEdit(CommandDraft next, int generation) async {
+  Future<void> _saveEdit(
+    String scope,
+    CommandDraft next,
+    int inputRevision,
+  ) async {
     try {
-      await _repository.save(_scope!, next);
+      await _repository.save(scope, next);
     } on Exception {
-      if (generation == _generation && draft == next) {
-        error = '草稿尚未保存，请检查手机存储。';
+      if (scope == _scope &&
+          inputRevision == _inputRevision &&
+          identical(draft, next)) {
+        _failedDraftSave = next;
         notifyListeners();
       }
     }
@@ -387,7 +406,11 @@ class CommandController extends ChangeNotifier {
       var missingReceipt = false;
       if (pending) {
         missingReceipt = await _run(query: true) == null;
-        if (generation != _generation || !_watching || busy || error != null) {
+        if (generation != _generation ||
+            !_watching ||
+            !store.connected ||
+            busy ||
+            error != null) {
           return;
         }
       }
@@ -486,6 +509,7 @@ class CommandController extends ChangeNotifier {
       throw const AppFailure('连接或目标作品已变化，指令未发送。');
     }
     draft = request;
+    _failedDraftSave = null;
     _latest = _outgoing(request);
     try {
       return await store.api.sendCommand(session, request, context);
@@ -534,6 +558,7 @@ class CommandController extends ChangeNotifier {
         _receipts[receipt.requestId!] = receipt;
         // A follow-up may be typed while an earlier receipt is being read.
         // Keep the original ID until the latest draft is safely persisted.
+        _savingReceipt = true;
         while (generation == _generation) {
           final previous = draft;
           final useFollowUp =
@@ -549,6 +574,7 @@ class CommandController extends ChangeNotifier {
           if (generation != _generation) return null;
           if (draft != previous) continue;
           draft = next;
+          _failedDraftSave = null;
           break;
         }
         unawaited(store.refresh());
@@ -572,7 +598,7 @@ class CommandController extends ChangeNotifier {
     } finally {
       if (generation == _generation) {
         if (!pending && error != null) _latest = null;
-        _posting = busy = false;
+        _posting = busy = _savingReceipt = false;
         notifyListeners();
       }
     }
@@ -584,6 +610,7 @@ class CommandController extends ChangeNotifier {
     store.removeListener(_syncBinding);
     _timer?.cancel();
     _generation++;
+    _inputRevision++;
     super.dispose();
   }
 }

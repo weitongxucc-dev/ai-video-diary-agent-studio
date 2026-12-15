@@ -1196,6 +1196,7 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       final sent = <Map<String, dynamic>>[];
+      var connected = true;
       final store = host((request) async {
         if (request.url.path.endsWith('/command-context')) {
           return json(contextData);
@@ -1220,7 +1221,7 @@ void main() {
           'status': 'completed',
           'reply': '收到',
         });
-      });
+      }, online: () => connected);
       addTearDown(store.dispose);
       final initial = CommandController(store);
       await tester.pump();
@@ -1255,6 +1256,20 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('1 · 片段3.mp4'), findsOneWidget);
       expect(find.text('按顺序拼接，保留原声'), findsOneWidget);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      connected = false;
+      await store.refresh();
+      await tester.pumpAndSettle();
+      connected = true;
+      await store.refresh();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('按顺序拼接，保留原声'), findsOneWidget);
+      expect(commands.draft.videos.map((item) => item.requestId), [
+        video(3).requestId,
+        video(1).requestId,
+        video(2).requestId,
+      ]);
       expect(sent, isEmpty);
       await tester.tap(find.byTooltip('移除第 1 段视频'));
       await tester.pumpAndSettle();
@@ -1512,6 +1527,300 @@ void main() {
       await read;
       await tester.pump();
       checkComposition();
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'resuming an existing work reads new replies before the old GET returns',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final oldRead = Completer<void>(), oldStarted = Completer<void>();
+      final nextWork = {...task, 'id': 'task-b', 'name': '雨后小城'};
+      var holdOld = false, newReply = false;
+      var workReads = 0;
+      final store = host(
+        (_) async => fail('foreground recovery must not submit'),
+        history: (target) async {
+          if (target == null) return [];
+          if (target == 'task-b') {
+            return [turn('第二部作品', '第二部作品的回复', taskId: target)];
+          }
+          workReads++;
+          final reply = newReply ? '电脑新增的回复' : '电脑旧回复';
+          if (holdOld) {
+            oldStarted.complete();
+            await oldRead.future;
+          }
+          return [turn('核对作品', reply, taskId: target)];
+        },
+      )..tasks = [task, nextWork];
+      addTearDown(store.dispose);
+      final commands = CommandController(store);
+      addTearDown(commands.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConversationPage(commands: commands, onConnect: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('新创作'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('河畔日记'));
+      await tester.pumpAndSettle();
+      expect(find.text('电脑旧回复'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '尚未发出的追问');
+      await tester.pump();
+
+      holdOld = true;
+      final read = commands.sync();
+      await oldStarted.future;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      final beforeResume = workReads;
+      newReply = true;
+      holdOld = false;
+      await tester.pump(const Duration(seconds: 5));
+      expect(workReads, beforeResume);
+      expect(find.text('电脑新增的回复'), findsNothing);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('电脑新增的回复'), findsOneWidget);
+      expect(find.text('尚未发出的追问'), findsOneWidget);
+
+      await tester.tap(
+        find.descendant(of: find.byType(AppBar), matching: find.text('河畔日记')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('雨后小城'));
+      await tester.pumpAndSettle();
+      oldRead.complete();
+      await read;
+      await tester.pumpAndSettle();
+      expect(find.text('第二部作品的回复'), findsOneWidget);
+      expect(find.text('电脑旧回复'), findsNothing);
+      expect(find.text('电脑新增的回复'), findsNothing);
+      expect(find.text('尚未发出的追问'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  for (final change in ['none', 'new draft', 'other work', 'disconnected']) {
+    testWidgets(
+      'late draft save failure respects its target after backgrounding ($change)',
+      (tester) async {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        final historyStarted = Completer<void>(),
+            historyReturns = Completer<void>();
+        var holdHistory = false;
+        final store =
+            host(
+                (_) async => fail('saving a draft must not submit'),
+                history: (_) async {
+                  if (holdHistory) {
+                    historyStarted.complete();
+                    await historyReturns.future;
+                  }
+                  return [];
+                },
+              )
+              ..tasks = [
+                task,
+                {...task, 'id': 'task-b', 'name': '雨后小城'},
+              ];
+        addTearDown(store.dispose);
+        final repository = _DelayedEditSave();
+        final commands = CommandController(store, repository: repository);
+        addTearDown(commands.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ConversationPage(commands: commands, onConnect: () {}),
+          ),
+        );
+        await tester.pumpAndSettle();
+        commands.select('task-a');
+        await tester.pumpAndSettle();
+        holdHistory = true;
+        final read = commands.sync();
+        await historyStarted.future;
+        await tester.enterText(
+          find.byType(TextField),
+          _DelayedEditSave.message,
+        );
+        await repository.started.future;
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        holdHistory = false;
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        if (change == 'new draft') {
+          await tester.enterText(find.byType(TextField), '这是后来输入的新草稿');
+        } else if (change == 'other work') {
+          commands.select('task-b');
+        } else if (change == 'disconnected') {
+          await store.disconnect();
+        }
+        repository.result.completeError(Exception('storage unavailable'));
+        historyReturns.complete();
+        await read;
+        await tester.pumpAndSettle();
+        final warning = find.text('草稿尚未保存，请检查手机存储。');
+        expect(warning, change == 'none' ? findsOneWidget : findsNothing);
+        if (change == 'none' || change == 'other work') {
+          expect(find.text(_DelayedEditSave.message), findsOneWidget);
+        }
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+  }
+
+  testWidgets(
+    'an unsaved follow-up stays visible while the original request is still running',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      const requestId = '7de99f89-e7ae-42d4-aa5a-caf67c997493';
+      const lookup = 'GET /api/companion/commands/$conversation/$requestId';
+      final scope = commandScope(sessionFixture());
+      final repository = _DelayedEditSave();
+      await repository.save(
+        scope,
+        const CommandDraft(
+          message: '开始剪辑视频',
+          taskId: 'task-a',
+          conversationId: conversation,
+          requestId: requestId,
+        ),
+      );
+      final requests = <String>[];
+      var completed = false, desktopReplied = false;
+      final store = host(
+        (request) async {
+          final route = '${request.method} ${request.url.path}';
+          expectSync(route, lookup);
+          requests.add(route);
+          return json({
+            'task_id': 'task-a',
+            'conversation_id': conversation,
+            'client_request_id': requestId,
+            'turn_id': turnId,
+            'status': completed ? 'completed' : 'running',
+            'reply': completed ? '电脑已经完成处理。' : null,
+          });
+        },
+        history: (_) => [
+          turn('开始剪辑视频', null, request: requestId, taskId: 'task-a'),
+          if (desktopReplied)
+            turn('电脑上的补充', '已保留环境声。', id: conversation, taskId: 'task-a'),
+        ],
+      );
+      addTearDown(store.dispose);
+      final commands = CommandController(store, repository: repository);
+      addTearDown(commands.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConversationPage(commands: commands, onConnect: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), _DelayedEditSave.message);
+      await repository.started.future;
+      repository.result.completeError(Exception('storage unavailable'));
+      await tester.pumpAndSettle();
+      final warning = find.text('草稿尚未保存，请检查手机存储。');
+      expect(warning, findsOneWidget);
+      expect((await repository.read(scope)).followUp, isEmpty);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      desktopReplied = true;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(warning, findsOneWidget);
+      expect(find.text('已保留环境声。'), findsOneWidget);
+      expect(find.text(_DelayedEditSave.message), findsOneWidget);
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(requests, [lookup, lookup, lookup]);
+      expect(warning, findsOneWidget);
+      expect((await repository.read(scope)).followUp, isEmpty);
+
+      completed = true;
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(requests, [lookup, lookup, lookup, lookup]);
+      expect(warning, findsNothing);
+      expect((await repository.read(scope)).message, _DelayedEditSave.message);
+      expect(find.text(_DelayedEditSave.message), findsOneWidget);
+      expect(find.text('电脑已经完成处理。'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'a completed receipt save failure remains visible across backgrounding',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      const requestId = '7de99f89-e7ae-42d4-aa5a-caf67c997493';
+      final repository = _DelayedReceiptSave();
+      final scope = commandScope(sessionFixture());
+      await repository.save(
+        scope,
+        const CommandDraft(
+          message: '开始剪辑视频',
+          followUp: '保留原声',
+          taskId: 'task-a',
+          conversationId: conversation,
+          requestId: requestId,
+        ),
+      );
+      final requests = <String>[];
+      final store = host((request) async {
+        requests.add('${request.method} ${request.url.path}');
+        return json({
+          'task_id': 'task-a',
+          'conversation_id': conversation,
+          'client_request_id': requestId,
+          'turn_id': turnId,
+          'status': 'completed',
+          'reply': '电脑已经收到。',
+        });
+      });
+      addTearDown(store.dispose);
+      final commands = CommandController(store, repository: repository);
+      addTearDown(commands.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConversationPage(commands: commands, onConnect: () {}),
+        ),
+      );
+      await repository.started.future;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      const lookup = 'GET /api/companion/commands/$conversation/$requestId';
+      repository.result.completeError(Exception('storage unavailable'));
+      await tester.pumpAndSettle();
+      expect(find.text('无法保存指令状态，请检查手机存储。'), findsOneWidget);
+      expect(requests, [lookup]);
+      expect(commands.pending, isTrue);
+      expect((await repository.read(scope)).requestId, requestId);
+      expect(find.text('电脑已经收到。'), findsOneWidget);
+      expect(find.text('保留原声'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(commands.pending, isFalse);
+      expect((await repository.read(scope)).requestId, isNull);
+      expect((await repository.read(scope)).message, '保留原声');
+      expect(requests, [lookup, lookup]);
+      expect(find.text('无法保存指令状态，请检查手机存储。'), findsNothing);
       await tester.pumpWidget(const SizedBox());
     },
   );
@@ -2266,6 +2575,35 @@ class _FailPendingSave extends CommandDraftRepository {
   @override
   Future<void> save(String scope, CommandDraft draft) async {
     if (draft.requestId != null) throw Exception('storage unavailable');
+    return super.save(scope, draft);
+  }
+}
+
+class _DelayedEditSave extends CommandDraftRepository {
+  static const message = '保留这条未发送的草稿';
+  final started = Completer<void>(), result = Completer<void>();
+
+  @override
+  Future<void> save(String scope, CommandDraft draft) {
+    if (draft.taskId == 'task-a' &&
+        !started.isCompleted &&
+        (draft.message == message || draft.followUp == message)) {
+      started.complete();
+      return result.future;
+    }
+    return super.save(scope, draft);
+  }
+}
+
+class _DelayedReceiptSave extends CommandDraftRepository {
+  final started = Completer<void>(), result = Completer<void>();
+
+  @override
+  Future<void> save(String scope, CommandDraft draft) {
+    if (!started.isCompleted && draft.requestId == null) {
+      started.complete();
+      return result.future;
+    }
     return super.save(scope, draft);
   }
 }
