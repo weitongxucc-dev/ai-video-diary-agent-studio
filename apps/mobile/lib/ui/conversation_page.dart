@@ -404,6 +404,11 @@ class _TurnView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final time = turn.createdAt?.toLocal();
+    // A completed step can still report a missed duration or unchecked audio.
+    // Without a typed outcome, keep its last public reply beside the work.
+    final lastReply = steps
+        .where((step) => step.reply?.trim().isNotEmpty == true)
+        .lastOrNull;
     final taskId = turn.taskId;
     final task =
         taskId == null || (!showTask && turn.status != CommandStatus.failed)
@@ -463,6 +468,7 @@ class _TurnView extends StatelessWidget {
               style: const TextStyle(color: Color(0xff5e687c), fontSize: 13),
             ),
           ),
+        if (lastReply != null) _Bubble(text: lastReply.reply!, mine: false),
         if (showTask && task != null && taskId != null)
           Padding(
             padding: const EdgeInsets.only(top: 8),
@@ -517,20 +523,21 @@ class _TurnView extends StatelessWidget {
             ),
             children: [
               for (final step in steps)
-                Padding(
-                  key: PageStorageKey(step.turnId),
-                  padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
-                  child: SelectableText(
-                    step.reply ??
-                        (step.status == CommandStatus.failed
-                            ? '这一步未完成。'
-                            : '这一步已结束。'),
-                    style: const TextStyle(
-                      fontSize: 14,
-                      color: Color(0xff5e687c),
+                if (step != lastReply)
+                  Padding(
+                    key: PageStorageKey(step.turnId),
+                    padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
+                    child: SelectableText(
+                      step.reply ??
+                          (step.status == CommandStatus.failed
+                              ? '这一步未完成。'
+                              : '这一步已结束。'),
+                      style: const TextStyle(
+                        fontSize: 14,
+                        color: Color(0xff5e687c),
+                      ),
                     ),
                   ),
-                ),
             ],
           ),
         const SizedBox(height: 18),
