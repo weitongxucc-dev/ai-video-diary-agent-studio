@@ -25,7 +25,7 @@ function isOriginalInput(value: unknown, assetId: string): value is SourceTaskCr
     && ["9:16", "16:9", "1:1"].includes(String(input.aspect_ratio)) && typeof input.preserve_audio === "boolean";
 }
 
-export function SourceTaskForm({ asset, onCreated }: { asset: MaterialAsset; onCreated: (receipt: SourceTaskReceipt) => void }) {
+export function SourceTaskForm({ asset, onCreated, sourceUnavailable = false }: { asset: MaterialAsset; sourceUnavailable?: boolean; onCreated: (receipt: SourceTaskReceipt) => void }) {
   const identity = useLocalMemberIdentity();
   const [open, setOpen] = useState(false);
   const [name, setName] = useState(asset.file_name);
@@ -106,7 +106,7 @@ export function SourceTaskForm({ asset, onCreated }: { asset: MaterialAsset; onC
 
   function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (!storageKey || pending || operation.current) return;
+    if (!storageKey || pending || operation.current || sourceUnavailable) return;
     const from = Number(start), to = Number(end);
     if (!name.trim() || !Number.isFinite(from) || !Number.isFinite(to) || from < 0 || to <= from
       || asset.duration_seconds === null || to > asset.duration_seconds) {
@@ -137,13 +137,14 @@ export function SourceTaskForm({ asset, onCreated }: { asset: MaterialAsset; onC
         <AppSelectOption value="16:9">横屏 16:9</AppSelectOption><AppSelectOption value="9:16">竖屏 9:16</AppSelectOption><AppSelectOption value="1:1">方形 1:1</AppSelectOption>
       </AppSelect></label>
       <label><input type="checkbox" checked={pending?.preserve_audio ?? preserveAudio} disabled={Boolean(pending) || busy} onChange={event => setPreserveAudio(event.target.checked)} />保留原声</label>
+      {!pending && sourceUnavailable ? <p role="status">暂时不能用这份原片创建作品。请先重新读取预览。</p> : null}
       {asset.duration_seconds === null ? <p role="status">原视频时长尚未就绪，请先检查素材状态。</p> : null}
       {error ? <p role="alert">{error}</p> : null}
       {pending ? <>
         <p role="status">上次创建结果等待核对，已保留原片范围和要求。</p>
         <Button variant="outline" disabled={busy || !storageKey} onClick={() => void run(pending, true)}>查询原创建结果</Button>
         {notFound ? <Button disabled={busy} onClick={() => void run(pending, false)}>继续原片创作请求</Button> : null}
-      </> : <Button type="submit" disabled={busy || !storageKey || asset.duration_seconds === null}>创建剪辑任务</Button>}
+      </> : <Button type="submit" disabled={busy || !storageKey || asset.duration_seconds === null || sourceUnavailable}>创建剪辑任务</Button>}
       {busy ? <p role="status">正在核对原片创作结果…</p> : null}
     </form> : null}
   </section>;

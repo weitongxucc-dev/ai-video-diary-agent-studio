@@ -15,7 +15,7 @@ import { SourceTaskForm } from "./material-library/SourceTaskForm";
 import { MaterialCollectionPicker } from "./material-library/MaterialCollectionPicker";
 import { MaterialResults } from "./material-library/MaterialResults";
 import { MaterialDiscoveryPanel } from "./material-library/MaterialDiscoveryPanel";
-import { MaterialIntakePanel } from "./material-library/MaterialIntakePanel";
+import { MaterialImportFeedback, MaterialIntakePanel } from "./material-library/MaterialIntakePanel";
 import { MediaLinkImportPanel } from "./material-library/MediaLinkImportPanel";
 import { useMediaLinkImport } from "./material-library/useMediaLinkImport";
 import { useLocalMaterialImport } from "./material-library/useLocalMaterialImport";
@@ -32,6 +32,7 @@ import { useAssistantMaterialReference, useAssistantSelection } from "./Assistan
 import { HomeCommandComposer } from "@/components/HomeCommandComposer";
 import { HomeCardDialog } from "@/components/HomeCardDialog";
 import styles from "./MaterialLibraryControls.module.css";
+import { hasMaterialImporter } from "@/lib/directoryPicker";
 import { getProductionMaterial } from "@/lib/api/materials";
 import { ASSISTANT_LOCATE_REFERENCE_EVENT, readAssistantLocateReference, referenceAssistantSelection } from "@/lib/assistant-reference";
 import { useWorkspaceSearchParams as useSearchParams } from "./workbench/context";
@@ -42,7 +43,7 @@ import { analyzeProductionMaterial, createMaterialCollection, getMaterialLibrary
 import type { MaterialAsset, MaterialCollections, MaterialLibrary, MaterialLibraryInsights, MaterialSegment, MaterialAssistantResult, MaterialAssistantSelection } from "@/lib/types";
 import type { Filter, MediaTypeFilter, SegmentEditAnchor, Busy } from './material-library/material-state';
 import { useStateOptions, EMPTY_OBJECT_IDS } from './material-library/material-state';
-import { duration, roleLabel, analysisMessage, tagLabel, fileLabel } from './material-library/material-labels';
+import { duration, roleLabel, tagLabel, fileLabel } from './material-library/material-labels';
 import { mediaTypeOptions, mediaTypeLabels, readMediaTypeFromUrl } from './material-library/material-filters';
 import { visibleError } from './material-library/material-errors';
 import { ResourceAudioAdoption } from "./resource-library/ResourceAudioAdoption";
@@ -94,8 +95,10 @@ export function MaterialLibraryWorkspace({
   );
   const [query, setQuery] = useWorkspaceViewState("library.query", "");
   const [importOpen, setImportOpen] = useState(false);
+  const [intakeExpanded, setIntakeExpanded] = useState(false);
   const [statisticsOpen, setStatisticsOpen] = useState(false);
   const [previewErrorId, setPreviewErrorId] = useState<string | null>(null);
+  const [readablePreview, setReadablePreview] = useState<MaterialAsset | null>(null);
   const [previewReadTick, setPreviewReadTick] = useState(0);
   const [failedThumbnails, setFailedThumbnails] = useState<Record<string, boolean>>({});
   const searchInput = useRef<HTMLInputElement>(null);
@@ -108,7 +111,39 @@ export function MaterialLibraryWorkspace({
   const [scanReadRevision, setScanReadRevision] = useState(0);
   const [error, setError] = useState("");
   const { intake, intakeError, intakeBusy, refreshIntakeStatus, bindIntake, confirmCopy, readIntakeAfterScan } = useMaterialIntake();
-  const { importBusy, importResult, runImport } = useLocalMaterialImport(Boolean(intake?.bound_to_current_workspace && intake.directory_state === "ready"));
+  const canImportLocally = !intakeError && Boolean(intake?.bound_to_current_workspace
+    && intake.directory_state === "ready" && hasMaterialImporter());
+  const { importBusy, importResult, runImport } = useLocalMaterialImport(canImportLocally);
+
+  const cancelledImportTrigger = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const trigger = cancelledImportTrigger.current;
+    if (importBusy || !trigger) return;
+    cancelledImportTrigger.current = null;
+    if (trigger.isConnected) trigger.focus({ preventScroll: true });
+  }, [importBusy, importResult]);
+
+  function openReception() {
+    setIntakeExpanded(true);
+    setImportOpen(true);
+    void refreshIntakeStatus();
+  }
+
+  async function openImport(trigger?: HTMLElement) {
+    if (!canImportLocally) {
+      setImportOpen(true);
+      return;
+    }
+    const outcome = await runImport();
+    if (outcome?.canceled) {
+      cancelledImportTrigger.current = trigger ?? null;
+      return;
+    }
+    if (outcome) {
+      await refreshIntakeStatus();
+      if (outcome.copied.length) void refreshLibrary();
+    }
+  }
   const { linkUrl, changeLinkUrl, linkBusy, linkCheck, linkImport, linkError, runLinkCheck, runLinkImport } = useMediaLinkImport(scan);
   const [detailError, setDetailError] = useState("");
   const persistentReference = useAssistantMaterialReference();
@@ -825,11 +860,17 @@ export function MaterialLibraryWorkspace({
 
   const inspector = selected ? (
     <div className={`library-inspector ${styles.inspector}`}>
-      <MaterialAssetPreview asset={selected} fixedSourceRange={fixedSourceRange} segment={selectedSegment} segmentScope={assistantSelection?.scope === "segment"} selectedSegmentId={assistantSelection?.scope === "segment" ? assistantSelection.segment_id : null} disabled={busy !== null || selectionBlocked} previewFailed={previewErrorId === selected.id} previewReadTick={previewReadTick} sourceAudio={sourceAudio} sourceVideo={sourceVideo} onPreviewError={() => setPreviewErrorId(selected.id)} onRetryPreview={() => { setPreviewErrorId(null); setPreviewReadTick(value => value + 1); }} seekSelectedSegment={seekSelectedSegment} constrainSegmentPlayback={constrainSegmentPlayback} startSegmentPlayback={startSegmentPlayback} onSelectAsset={() => selectAsset(selected)} onSelectSegment={selectSegment} onReferenceSegment={referenceSelection ? segment => appendMaterialReference(selected, segment) : undefined} />
-      {selected.media_type === "video" ? <SourceTaskForm key={`${selected.workspace_id}:${selected.id}`} asset={selected} onCreated={receipt => router.push(`/tasks/${encodeURIComponent(receipt.task_id)}`)} /> : null}
+      <MaterialAssetPreview asset={selected} fixedSourceRange={fixedSourceRange} segment={selectedSegment} segmentScope={assistantSelection?.scope === "segment"} selectedSegmentId={assistantSelection?.scope === "segment" ? assistantSelection.segment_id : null} disabled={busy !== null || selectionBlocked} previewFailed={previewErrorId === selected.id} previewReadTick={previewReadTick} sourceAudio={sourceAudio} sourceVideo={sourceVideo} onPreviewError={() => { setPreviewErrorId(selected.id); setReadablePreview(null); }}
+        onPreviewReady={() => { setPreviewErrorId(null); setReadablePreview(selected); }}
+        onRetryPreview={() => { setPreviewErrorId(null); setReadablePreview(null); setPreviewReadTick(value => value + 1); if (selected.source_available === false) void refreshLibrary(); }} seekSelectedSegment={seekSelectedSegment} constrainSegmentPlayback={constrainSegmentPlayback} startSegmentPlayback={startSegmentPlayback} onSelectAsset={() => selectAsset(selected)} onSelectSegment={selectSegment} onReferenceSegment={referenceSelection ? segment => appendMaterialReference(selected, segment) : undefined} />
+      {selected.media_type === "video" ? <SourceTaskForm key={`${selected.workspace_id}:${selected.id}`} asset={selected} sourceUnavailable={selected.source_available === false || previewErrorId === selected.id} onCreated={receipt => router.push(`/tasks/${encodeURIComponent(receipt.task_id)}`)} /> : null}
       <details className={styles.detailSection}><summary>原文件与来源</summary><p>文件名：{selected.file_name}</p><p>原文件：{selected.path}</p>{selected.source_url ? <p>来源：<a href={selected.source_url} rel="noreferrer noopener" target="_blank">{selected.source_url}</a></p> : null}</details>
       {(selected.analysis_status === "blocked" || selected.analysis_status === "failed") ? (
-        <p className={styles.analysisMessage} role="status">{analysisMessage(selected)}</p>
+        <p className={styles.analysisMessage} role="status">
+          {readablePreview === selected && selected.source_available !== false
+            ? "仅原片可用。当前分析结果可能不完整，检索片段或自动选材可能受限。"
+            : "分析未完成。请先核对原文件，再查看哪些内容需要重新分析。"}
+        </p>
       ) : null}
       {detailError ? <div className="library-error" role="alert"><AlertCircle size={15} />{detailError}</div> : null}
       <details className={styles.detailSection}><summary>标签、说明与分类</summary>
@@ -953,8 +994,14 @@ export function MaterialLibraryWorkspace({
           <Button variant="ghost" aria-label="对象列表" aria-pressed={viewMode === "list"} title="对象列表" onClick={() => setViewMode("list")} type="button"><List size={16} /></Button>
         </div>
         <Button variant="ghost" className={styles.iconButton} aria-label="刷新素材列表" title="刷新素材列表" disabled={busy !== null} onClick={() => void refreshLibrary()} type="button"><RefreshCw size={16} /></Button><IconButton label="查看素材统计" onClick={() => setStatisticsOpen(true)}><Info/></IconButton></>}
-        actions={page?.auxiliary ? <IconButton label="导入素材" onClick={() => setImportOpen(true)}><Plus/></IconButton> : <Button variant="outline" className={styles.importButton} onClick={() => setImportOpen(true)} type="button"><Plus size={16}/>导入素材</Button>} />
-      {intakeError || intake?.pending_files.length || (intake && intake.bound_to_current_workspace && intake.directory_state !== "ready") ? <div className={styles.intakeNotice} role={intakeError ? "alert" : "status"}><span>{intakeError ? "素材接入暂不可用" : intake?.pending_files.length ? `${intake.pending_files.length} 个外部文件等待确认复制完成` : "素材目录需要检查"}</span><Button variant="ghost" onClick={() => setImportOpen(true)} type="button">查看接入</Button></div> : null}
+        actions={<>
+          {page?.auxiliary ? <IconButton label={canImportLocally ? "选择本地文件" : "导入素材"} disabled={importBusy} onClick={event => void openImport(event.currentTarget)}><Plus/></IconButton>
+            : <Button variant="outline" className={styles.importButton} disabled={importBusy}
+                onClick={event => void openImport(event.currentTarget)} type="button"><Plus size={16}/>{canImportLocally ? "选择本地文件" : "导入素材"}</Button>}
+          {canImportLocally ? <Button variant="ghost" type="button" onClick={() => setImportOpen(true)}>其他导入方式</Button> : null}
+        </>} />
+      {!importOpen ? <MaterialImportFeedback importResult={importResult} onCheckReception={openReception} /> : null}
+      {intakeError || intake?.pending_files.length || (intake && intake.bound_to_current_workspace && intake.directory_state !== "ready") ? <div className={styles.intakeNotice} role={intakeError ? "alert" : "status"}><span>{intakeError ? "素材接入暂不可用" : intake?.pending_files.length ? `${intake.pending_files.length} 个外部文件等待确认复制完成` : "素材目录需要检查"}</span>{!importResult?.failures.length || importOpen ? <Button variant="ghost" onClick={openReception} type="button">查看接入</Button> : null}</div> : null}
 
       {error ? (
         <div className="library-error" role="alert">
@@ -977,7 +1024,7 @@ export function MaterialLibraryWorkspace({
         </div>
       ) : null}
 
-      <MaterialResults assets={visible} selectedId={selected?.id ?? null} selectionDisabled={selectionBlocked || acceptedSearch !== searchScope} viewMode={viewMode} hasFilters={Boolean(query || filter !== "all" || mediaType !== "all" || initialTag)} hasTagFilter={Boolean(initialTag)} intakeBound={Boolean(intake?.bound_to_current_workspace)} failedThumbnails={failedThumbnails} onThumbnailFailure={id => setFailedThumbnails(current => ({ ...current, [id]: true }))} onSelect={(asset, segment) => selectAsset(asset, true, segment)} onReference={referenceSelection ? appendMaterialReference : undefined} onReplace={materialUsage?.versionId && selectedClip && !selectedClip.locked && replaceClipFromMaterial ? replaceCurrentClip : undefined} onResetFilters={resetAllFilters} onImport={() => setImportOpen(true)} />
+      <MaterialResults assets={visible} selectedId={selected?.id ?? null} selectionDisabled={selectionBlocked || acceptedSearch !== searchScope} viewMode={viewMode} hasFilters={Boolean(query || filter !== "all" || mediaType !== "all" || initialTag)} hasTagFilter={Boolean(initialTag)} intakeBound={Boolean(intake?.bound_to_current_workspace)} failedThumbnails={failedThumbnails} onThumbnailFailure={id => setFailedThumbnails(current => ({ ...current, [id]: true }))} onSelect={(asset, segment) => selectAsset(asset, true, segment)} onReference={referenceSelection ? appendMaterialReference : undefined} onReplace={materialUsage?.versionId && selectedClip && !selectedClip.locked && replaceClipFromMaterial ? replaceCurrentClip : undefined} onResetFilters={resetAllFilters} onImport={event => void openImport(event.currentTarget)} />
       {hasMore ? (
         <div className="library-load-more">
           <Button variant="ghost"
@@ -1031,7 +1078,7 @@ export function MaterialLibraryWorkspace({
       </div>}
       {importOpen ? <HomeCardDialog kind="config" title="导入素材" onClose={() => setImportOpen(false)}>
         <MaterialDiscoveryPanel onReceived={() => { void refreshLibrary(); void refreshInsights(); }} />
-        <details><summary>从接收目录或链接导入</summary>
+        <details open={intakeExpanded} onToggle={event => setIntakeExpanded(event.currentTarget.open)}><summary>从接收目录或链接导入</summary>
         <MaterialIntakePanel intake={intake} intakeError={intakeError} intakeBusy={intakeBusy} busy={busy} importBusy={importBusy} importResult={importResult} onRefresh={() => void refreshIntakeStatus()} onBind={() => void bindIntake()} onLocalImport={() => void runImport()} onScan={() => void scan()} onConfirmCopy={file => void confirmCopy(file)} mediaLinkImport={<MediaLinkImportPanel linkUrl={linkUrl} linkBusy={linkBusy} linkCheck={linkCheck} linkImport={linkImport} linkError={linkError} disabled={busy !== null} onUrlChange={changeLinkUrl} onCheck={() => void runLinkCheck()} onImport={() => void runLinkImport()} />} />
         </details>
         </HomeCardDialog> : null}

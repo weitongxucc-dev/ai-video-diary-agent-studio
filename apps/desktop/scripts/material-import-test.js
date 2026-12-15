@@ -408,8 +408,8 @@ async function main() {
           (error) => {
             // EPERM is equally consistent with a permission problem, so the
             // message offers both and asserts neither as the cause.
-            assert.match(error.message, /EPERM/);
-            assert.match(error.message, /权限或文件系统限制/);
+            assert.doesNotMatch(error.message, /EPERM/);
+            assert.match(error.message, /检查写入权限或选择另一个接收位置/);
             assert.doesNotMatch(
               error.message,
               /不支持本导入入口所需的原子提交方式/,
@@ -489,8 +489,8 @@ async function main() {
 
     await check('rejects a directory state that is not ready', () => {
       assert.throws(
-        () => resolveTrusted({ ...binding, directory_state: 'missing', directory_message: '素材盘未连接。' }),
-        /素材盘未连接/,
+        () => resolveTrusted({ ...binding, directory_state: 'missing', directory_message: 'synthetic_directory_diagnostic' }),
+        /找不到素材接收位置/,
       );
     });
 
@@ -588,7 +588,7 @@ async function main() {
       try {
         await assert.rejects(
           importMaterials({ port, pickSources: async () => [] }),
-          /HTTP 503/,
+          /暂时无法确认素材接收目录.*没有复制文件/,
         );
       } finally {
         bindingStatus = 200;

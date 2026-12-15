@@ -74,7 +74,7 @@ function createMaterialImporter({ recordLifecycle, fileSystem = defaultFileSyste
       throw materialImportError('本地服务要求登录，桌面端当前没有可用凭据，无法确认素材接入目录。本次未导入，源文件保持不变。');
     }
     if (response.status !== 200) {
-      throw materialImportError(`无法确认素材接入目录（HTTP ${response.status}），已取消本次导入。`);
+      throw materialImportError('暂时无法确认素材接收目录。本次没有复制文件，请在素材库重新检查接收位置。');
     }
     let binding;
     try {
@@ -99,7 +99,7 @@ function createMaterialImporter({ recordLifecycle, fileSystem = defaultFileSyste
       port, '/api/production/materials/intake/copy-complete', timeoutMs, payload, identity,
     );
     if (response.status !== 200) {
-      throw materialImportError(`接收确认失败（HTTP ${response.status}）。请在素材页确认接收。`);
+      throw materialImportError("暂未取得接收确认。");
     }
     let result;
     try {
@@ -121,7 +121,13 @@ function createMaterialImporter({ recordLifecycle, fileSystem = defaultFileSyste
       throw materialImportError('当前工作区还没有接入素材目录，请先接入后再导入。');
     }
     if (binding.directory_state !== 'ready') {
-      throw materialImportError(binding.directory_message || '素材目录当前不可用，已取消本次导入。');
+      const reason = {
+        unmounted: '素材盘未连接。',
+        read_only: '素材接收位置不可写。',
+        missing: '找不到素材接收位置。',
+        changed: '素材接收位置已变化。',
+      }[binding.directory_state] ?? '当前素材接收位置不可用。';
+      throw materialImportError(`${reason}本次没有复制文件，请在素材库重新检查接收位置。`);
     }
     const bound = typeof binding.bound_directory === 'string' ? binding.bound_directory : '';
     const configured = typeof binding.configured_directory === 'string' ? binding.configured_directory : '';
@@ -226,7 +232,7 @@ function createMaterialImporter({ recordLifecycle, fileSystem = defaultFileSyste
           // problem looks like just as often as what a link-hostile volume looks
           // like, and the two need different fixes. The message states what was
           // observed and what it might mean, and stops there.
-          throw materialImportError('当前目录无法创建硬链接（EPERM，可能是权限或文件系统限制），本次未导入，源文件保持不变。');
+          throw materialImportError('当前目录未能接收文件。请检查写入权限或选择另一个接收位置，源文件保持不变。');
         }
         if (error.code === 'ENOENT') {
           throw materialImportError('已接入的素材目录在导入过程中消失，本次未导入，源文件保持不变。');
@@ -261,8 +267,7 @@ function createMaterialImporter({ recordLifecycle, fileSystem = defaultFileSyste
     if (code === 'EIO') return '磁盘读写出错';
     if (code === 'EBUSY') return '磁盘正忙';
     if (code === 'ENAMETOOLONG') return '文件名过长';
-    if (code) return `${code}`;
-    return error.message || '未知错误';
+    return '未能完成文件操作';
   }
 
   // Reading EOF only means the copy reached the source's current end. It says
@@ -489,8 +494,8 @@ function createMaterialImporter({ recordLifecycle, fileSystem = defaultFileSyste
           copied.push({ sourceName: fileName, fileName: path.basename(committed) });
         } catch (error) {
           failures.push({ sourceName: fileName, error: committed
-            ? `文件已复制为“${path.basename(committed)}”，但接收确认未保存：${error.message}`
-            : error.message || '导入失败。' });
+            ? `已复制为“${path.basename(committed)}”，接收情况尚未核实。请先在素材库查看这份文件。`
+            : error instanceof MaterialImportError ? error.message : '未能复制该文件，源文件保持不变。请检查文件和接收位置。' });
         }
       }
     } finally {

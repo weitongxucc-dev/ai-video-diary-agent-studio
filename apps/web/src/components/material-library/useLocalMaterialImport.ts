@@ -31,14 +31,16 @@ export function useLocalMaterialImport(canImport: boolean) {
                 });
                 return;
             }
-            setImportResult({
+            const outcome = {
                 copied: result.copied ?? [],
                 skipped: result.skipped ?? [],
                 failures: result.failures ?? [],
                 canceled: result.canceled === true,
                 error: result.error,
                 warning: result.warning,
-            });
+            };
+            setImportResult(outcome);
+            return outcome;
         }
         finally {
             setImportBusy(false);
