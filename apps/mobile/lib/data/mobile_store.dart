@@ -143,7 +143,16 @@ class MobileStore extends ChangeNotifier {
       lastUpdated = null;
       _retryable = true;
     } on AppFailure catch (failure) {
-      if (_connectionIsCurrent(epoch)) error = failure.message;
+      if (_connectionIsCurrent(epoch)) {
+        error = switch (failure) {
+          AppFailure(code: AppFailure.hostUnreachable) => networkHint,
+          AppFailure(code: AppFailure.invitationExpired) =>
+            '曜核邀请已过期。请在电脑生成新邀请后再扫描。',
+          AppFailure(statusCode: 401) => '登录已失效，请重新登录后连接。',
+          AppFailure(statusCode: 403) => '当前账号无法连接此电脑。请在电脑检查邀请和成员权限。',
+          _ => '暂时无法确认与这台电脑的连接。请在电脑生成新邀请后再扫描。',
+        };
+      }
     } on AuthenticationFailure catch (failure) {
       if (_connectionIsCurrent(epoch)) error = failure.message;
     } on Exception {
@@ -261,11 +270,13 @@ class MobileStore extends ChangeNotifier {
         _retryable = failure.retryable;
         error = switch (failure) {
           AppFailure(code: AppFailure.hostUnreachable) => networkHint,
-          AppFailure(statusCode: int status) when status >= 500 => syncHint,
-          _ => failure.message,
+          AppFailure(statusCode: 401) => '登录已失效，请重新登录后连接。',
+          AppFailure(statusCode: 403) => '当前账号无法查看这些作品。请在电脑检查成员权限。',
+          AppFailure(accessUnavailable: true) => '无法核对当前连接。请重新扫描电脑上的邀请。',
+          _ => syncHint,
         };
         if (failure.accessUnavailable) {
-          await _denyAccess(epoch, failure.message);
+          await _denyAccess(epoch, error!);
         }
       }
     } on AuthenticationFailure catch (failure) {

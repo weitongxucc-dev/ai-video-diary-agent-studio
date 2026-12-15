@@ -483,18 +483,14 @@ class _TurnView extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
-                subtitle: playable != null
-                    ? Text(
-                        '作品已更新 · 第 $playable 版可播放',
-                        style: const TextStyle(color: blue),
-                      )
-                    : ConversationJobStatus(
-                        key: ValueKey(taskId),
-                        store: commands.store,
-                        taskId: taskId,
-                        turnId: turn.turnId,
-                        taskStatus: task['status'] as String?,
-                      ),
+                subtitle: ConversationJobStatus(
+                  key: ValueKey(taskId),
+                  store: commands.store,
+                  taskId: taskId,
+                  turnId: turn.turnId,
+                  taskStatus: task['status'] as String?,
+                  playableVersion: playable,
+                ),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => showModalBottomSheet<void>(
                   context: context,

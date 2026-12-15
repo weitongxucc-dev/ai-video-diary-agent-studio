@@ -49,13 +49,14 @@ class TransferStatusList extends StatelessWidget {
                 ),
                 const SizedBox(height: 5),
                 Text(
-                  label,
+                  draft.cancellationPending ? '取消结果待确认' : label,
                   style: const TextStyle(
                     fontSize: 12,
                     color: Color(0xff697183),
                   ),
                 ),
-                if (receipt?.error?['message'] is String)
+                if (!draft.cancellationPending &&
+                    receipt?.error?['message'] is String)
                   Text(
                     _transferHint(receipt!.error!['message'] as String),
                     style: const TextStyle(
@@ -63,7 +64,9 @@ class TransferStatusList extends StatelessWidget {
                       color: Color(0xffa33a3a),
                     ),
                   ),
-                if (active && controller.sentBytes > 0)
+                if (!draft.cancellationPending &&
+                    active &&
+                    controller.sentBytes > 0)
                   Text(
                     '已发送 ${(100 * controller.sentBytes / draft.byteLength).floor()}%，等待电脑核验',
                     style: const TextStyle(fontSize: 12),
@@ -76,7 +79,24 @@ class TransferStatusList extends StatelessWidget {
                       color: Color(0xff697183),
                     ),
                   ),
-                if (!['completed', 'cancelled'].contains(receipt?.state))
+                if (draft.cancellationPending)
+                  Wrap(
+                    children: [
+                      OutlinedButton(
+                        onPressed: controller.busy || controller.restoring
+                            ? null
+                            : () => controller.checkCancellation(draft),
+                        child: const Text('查询取消结果'),
+                      ),
+                      TextButton(
+                        onPressed: controller.busy || controller.restoring
+                            ? null
+                            : () => controller.cancel(draft),
+                        child: const Text('再次取消发送'),
+                      ),
+                    ],
+                  )
+                else if (!['completed', 'cancelled'].contains(receipt?.state))
                   Align(
                     alignment: Alignment.centerRight,
                     child: TextButton(
@@ -92,6 +112,7 @@ class TransferStatusList extends StatelessWidget {
         }),
         if (entries.any(
           (draft) =>
+              !draft.cancellationPending &&
               !const {'completed', 'cancelled'}.contains(draft.receipt?.state),
         ))
           OutlinedButton(
@@ -117,7 +138,9 @@ class TransferStatusList extends StatelessWidget {
     '素材读取或发送记录保存失败，尚未开始发送。' ||
     '无法读取手机里的视频，请重新选择。' ||
     '无法核对上次的发送记录，请在进度页查询。' ||
-    '请先连接自己的电脑。' => message,
+    '请先连接自己的电脑。' ||
+    '无法保存取消记录，请再次取消发送。' ||
+    '暂时无法核对取消结果，请稍后再查询。' => message,
     _ => '请检查电脑连接和接收设置，再查询传输结果。',
   };
 }

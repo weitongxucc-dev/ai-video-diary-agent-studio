@@ -57,10 +57,15 @@ class _ConnectionSheetState extends State<ConnectionSheet>
     if (content != null) {
       try {
         next = ConnectionInvitation.parse(content);
-      } on FormatException catch (failure) {
-        message = failure.message;
+      } on InvitationFormatException catch (failure) {
+        message = switch (failure.issue) {
+          InvitationIssue.unsupported => '这不是可用的曜核邀请。请扫描电脑上的曜核邀请二维码。',
+          InvitationIssue.expired => '曜核邀请已过期。请在电脑生成新邀请后再扫描。',
+        };
+      } on FormatException {
+        message = '无法读懂这张邀请。请在电脑生成新邀请后再扫描。';
       } on TypeError {
-        message = '邀请格式不完整，请在电脑重新生成手机邀请。';
+        message = '无法读懂这张邀请。请在电脑生成新邀请后再扫描。';
       }
     }
     setState(() {
@@ -173,14 +178,7 @@ class _ConnectionSheetState extends State<ConnectionSheet>
               ),
             ] else ...[
               const SizedBox(height: 12),
-              Text('电脑地址：${invitation!.endpoint}'),
-              ExpansionTile(
-                title: const Text('查看邀请详情'),
-                children: [
-                  Text('设备：${invitation!.deviceId}'),
-                  Text('工作区：${invitation!.workspaceId}'),
-                ],
-              ),
+              Text('电脑地址：${invitation!.endpoint.authority}'),
               Text('账号登录到：${invitation!.auth.url.host}'),
               const SizedBox(height: 16),
               TextField(
@@ -214,9 +212,12 @@ class _ConnectionSheetState extends State<ConnectionSheet>
             if (scanMessage != null)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 12),
-                child: Text(
-                  scanMessage!,
-                  style: const TextStyle(color: Colors.red),
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    scanMessage!,
+                    style: const TextStyle(color: Colors.red),
+                  ),
                 ),
               ),
             if (widget.store.error != null)

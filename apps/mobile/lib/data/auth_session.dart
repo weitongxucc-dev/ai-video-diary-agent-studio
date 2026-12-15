@@ -103,9 +103,11 @@ class CloudAuthApi {
       throw AuthenticationFailure(
         response.statusCode == 429
             ? '登录请求过于频繁，请稍后重试。'
-            : grant == 'refresh_token'
-            ? '登录已失效，请重新登录。'
-            : '登录未成功，请检查账号和密码。',
+            : response.statusCode == 400 || response.statusCode == 401
+            ? grant == 'refresh_token'
+                  ? '登录已失效，请重新登录。'
+                  : '登录未成功，请检查账号和密码。'
+            : '暂时无法完成登录，请稍后重试。',
         retryable: response.statusCode == 429 || response.statusCode >= 500,
       );
     }

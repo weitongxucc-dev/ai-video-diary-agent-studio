@@ -14,7 +14,6 @@ class ConversationTarget extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final session = commands.store.session!;
-    final workspace = session.workspaceId;
     final member = session.name?.trim();
     final address = Uri.parse(session.address).authority;
     final taskId = commands.draft.taskId;
@@ -73,11 +72,8 @@ class ConversationTarget extends StatelessWidget {
                       title: const Text('连接详情'),
                       subtitle: Text(address),
                       children: [
-                        ListTile(
-                          title: SelectableText(
-                            '设备标识  ${session.deviceId}\n工作区标识  $workspace',
-                          ),
-                        ),
+                        if (member != null && member.isNotEmpty)
+                          ListTile(title: Text('账号：$member')),
                         TextButton(
                           onPressed: commands.locked
                               ? null

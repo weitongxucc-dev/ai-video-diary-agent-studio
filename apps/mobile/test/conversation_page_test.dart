@@ -141,6 +141,79 @@ TransferDraft video(int n, {String state = 'completed', String? member}) {
 
 void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+  testWidgets('a playable version never hides progress for the new request', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    const questionId = '035556c1-f0f4-4e33-a054-e35b63760608';
+    final question = {
+      ...turn('这个作品多长？', '六秒。', id: questionId, taskId: 'task-a'),
+      'reply_only': true,
+    };
+    var rows = [question];
+    Map<String, dynamic>? job;
+    final store = host(
+      (request) => fail('unexpected write or read ${request.url.path}'),
+      history: (_) => rows,
+      currentJob: (_) => job,
+    );
+    addTearDown(store.dispose);
+    void showVersion(int sequence) {
+      store.tasks = [
+        {
+          ...task,
+          'current_timeline_version_id': 'v$sequence',
+          'timeline_sequence': sequence,
+          'output_ready': true,
+        },
+      ];
+    }
+
+    showVersion(1);
+    final commands = CommandController(store);
+    addTearDown(commands.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ConversationPage(commands: commands, onConnect: () {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('六秒。'), findsOneWidget);
+    expect(find.text('作品当前第 1 版可播放'), findsOneWidget);
+    expect(find.textContaining('作品已更新'), findsNothing);
+
+    for (final (state, label) in [
+      ('queued', '这条请求 · 排队中'),
+      ('running', '这条请求 · 正在处理 34%'),
+      ('failed', '这条请求 · 处理失败'),
+      ('succeeded', '这条请求 · 这一步已完成'),
+    ]) {
+      job = {
+        'id': 'job-new',
+        'kind': 'creation_task_run',
+        'assistant_turn_id': turnId,
+        'status': state,
+        'progress': 34,
+      };
+      rows = [
+        question,
+        {
+          ...turn('请调整片头', null, taskId: 'task-a'),
+          if (state == 'failed') 'status': 'failed',
+          if (state == 'succeeded') 'status': 'completed',
+        },
+      ];
+      if (state == 'succeeded') showVersion(2);
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(find.text(label), findsOneWidget);
+      expect(
+        find.text('作品当前第 ${state == "succeeded" ? 2 : 1} 版可播放'),
+        findsOneWidget,
+      );
+    }
+  });
+
   testWidgets(
     'failed follow-up keeps one playable work card without exposing connection IDs or borrowing another task',
     (tester) async {
@@ -177,7 +250,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('workspace-a'), findsNothing);
       expect(find.textContaining('电脑已连接'), findsOneWidget);
-      expect(find.text('作品已更新 · 第 2 版可播放'), findsOneWidget);
+      expect(find.text('作品当前第 2 版可播放'), findsOneWidget);
       expect(find.textContaining('第 2 版仍可播放'), findsOneWidget);
       failedTask = null;
       await tester.pump(const Duration(seconds: 4));
@@ -185,7 +258,7 @@ void main() {
       expect(find.textContaining('第 2 版仍可播放'), findsNothing);
       expect(find.textContaining('这一步未完成'), findsOneWidget);
       expect(find.textContaining('核对余额'), findsNothing);
-      expect(find.text('作品已更新 · 第 2 版可播放'), findsOneWidget);
+      expect(find.text('作品当前第 2 版可播放'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     },
   );
@@ -241,7 +314,7 @@ void main() {
 
       await refresh();
       expect(find.text('剪辑已保存'), findsOneWidget);
-      expect(find.text('作品已更新 · 第 2 版可播放'), findsOneWidget);
+      expect(find.text('作品当前第 2 版可播放'), findsOneWidget);
       expect(find.textContaining('等待接续制作'), findsNothing);
       expect(lastReply, findsOneWidget);
       await tester.tap(details);
@@ -320,7 +393,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final card = find.text('作品已更新 · 第 2 版可播放');
+      final card = find.text('作品当前第 2 版可播放');
       final details = find.text('制作过程');
       expect(find.text('按顺序剪成八秒'), findsOneWidget);
       expect(find.text('剪辑已保存'), findsOneWidget);
@@ -540,11 +613,11 @@ void main() {
       ];
       await tester.pump(const Duration(seconds: 4));
       await tester.pumpAndSettle();
-      expect(find.text('作品已更新 · 第 2 版可播放'), findsNothing);
+      expect(find.text('作品当前第 2 版可播放'), findsNothing);
       store.tasks.single['current_timeline_version_id'] = 'v2';
       await tester.pump(const Duration(seconds: 4));
       await tester.pumpAndSettle();
-      expect(find.text('作品已更新 · 第 2 版可播放'), findsOneWidget);
+      expect(find.text('作品当前第 2 版可播放'), findsOneWidget);
       expect(find.textContaining('本轮已完成'), findsNothing);
       await tester.pumpWidget(const SizedBox());
     },

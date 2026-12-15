@@ -60,13 +60,30 @@ class TransferDraft {
     required this.description,
     this.receipt,
     this.observedAt,
+    this.cancellationPending = false,
   });
   final SamplingBinding binding;
   final String requestId, path, filename, mimeType, sha256, description;
   final int byteLength;
   final TransferReceipt? receipt;
   final DateTime? observedAt;
-  TransferDraft withReceipt(TransferReceipt receipt) => TransferDraft(
+  final bool cancellationPending;
+  TransferDraft withCancellationPending() => _copy(cancellationPending: true);
+
+  TransferDraft withReceipt(TransferReceipt receipt) => _copy(
+    receipt: receipt,
+    observedAt: DateTime.now().toUtc(),
+    cancellationPending:
+        cancellationPending &&
+        receipt.state != 'cancelled' &&
+        receipt.state != 'completed',
+  );
+
+  TransferDraft _copy({
+    TransferReceipt? receipt,
+    DateTime? observedAt,
+    required bool cancellationPending,
+  }) => TransferDraft(
     binding: binding,
     requestId: requestId,
     path: path,
@@ -75,8 +92,9 @@ class TransferDraft {
     byteLength: byteLength,
     sha256: sha256,
     description: description,
-    receipt: receipt,
-    observedAt: DateTime.now().toUtc(),
+    receipt: receipt ?? this.receipt,
+    observedAt: observedAt ?? this.observedAt,
+    cancellationPending: cancellationPending,
   );
   Map<String, dynamic> get declaration => {
     'filename': filename,
@@ -92,6 +110,7 @@ class TransferDraft {
     ...declaration,
     'receipt': receipt?.toJson(),
     'observed_at': observedAt?.toIso8601String(),
+    if (cancellationPending) 'cancellation_pending': true,
   };
   factory TransferDraft.fromJson(Map<String, dynamic> value) => TransferDraft(
     binding: SamplingBinding.fromJson(value['binding'] as Map<String, dynamic>),
@@ -105,6 +124,7 @@ class TransferDraft {
     receipt: value['receipt'] == null
         ? null
         : TransferReceipt.fromJson(value['receipt'] as Map<String, dynamic>),
+    cancellationPending: value['cancellation_pending'] == true,
     observedAt: value['observed_at'] == null
         ? null
         : DateTime.parse(value['observed_at'] as String),

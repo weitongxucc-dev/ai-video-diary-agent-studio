@@ -4,6 +4,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:yaohe_mobile/ui/material_review_sheet.dart';
+import 'package:yaohe_mobile/ui/transfer_status_list.dart';
 import 'package:yaohe_mobile/ui/companion_app.dart';
 import 'package:yaohe_mobile/data/command_draft.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -14,11 +15,111 @@ import 'package:yaohe_mobile/data/command_controller.dart';
 import 'package:yaohe_mobile/data/host_api.dart';
 import 'package:yaohe_mobile/data/local_media_draft.dart';
 import 'package:yaohe_mobile/data/mobile_store.dart';
+import 'package:yaohe_mobile/data/mobile_transfer.dart';
 import 'package:yaohe_mobile/data/transfer_controller.dart';
 import 'fixtures.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  for (final hostState in ['cancelled', 'declared', 'received']) {
+    testWidgets(
+      'a cold-open check never sends after cancellation with $hostState on the computer',
+      (tester) async {
+        FlutterSecureStorage.setMockInitialValues({});
+        final session = sessionFixture();
+        final draft = TransferDraft(
+          binding: session.samplingBinding,
+          requestId: '9f7bad7c-2800-4c66-8362-729dbfa0afa1',
+          path: '/unused-test-video.mp4',
+          filename: '测试视频.mp4',
+          mimeType: 'video/mp4',
+          byteLength: 1,
+          sha256: sha256.convert([1]).toString(),
+          description: '',
+        );
+        await TransferDraftRepository().save(draft.binding, [draft]);
+        var state = hostState == 'cancelled' ? 'declared' : hostState;
+        final requests = <(String, String)>[];
+        final api = HostApi(
+          client: MockClient((request) async {
+            final path = request.url.path;
+            if (path == '/api/companion/session') {
+              return http.Response(jsonEncode(identityFixture()), 200);
+            }
+            expect(
+              path,
+              startsWith('/api/mobile-transfers/${draft.requestId}'),
+            );
+            requests.add((request.method, path.split('/').last));
+            if (request.method == 'POST' && path.endsWith('/cancel')) {
+              state = hostState;
+              throw http.ClientException(
+                'synthetic cancellation response lost',
+              );
+            }
+            return http.Response(
+              jsonEncode({
+                ...draft.declaration,
+                'request_id': draft.requestId,
+                'member_id': draft.binding.memberId,
+                'workspace_id': draft.binding.workspaceId,
+                'state': state,
+                'received_bytes': state == 'received' ? 1 : 0,
+                'restart_from_zero': state == 'declared',
+              }),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }),
+        );
+        final store = MobileStore(api: api)
+          ..session = session
+          ..connected = true;
+        addTearDown(store.dispose);
+        Future<void> show(TransferController controller) async {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: ListenableBuilder(
+                  listenable: controller,
+                  builder: (_, _) => TransferStatusList(controller: controller),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        final first = TransferController(store);
+        await show(first);
+        await tester.tap(find.text('取消发送'));
+        await tester.pumpAndSettle();
+        expect(requests, [('GET', draft.requestId), ('POST', 'cancel')]);
+        expect(find.text('取消结果待确认'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+        first.dispose();
+
+        final reopened = TransferController(store);
+        addTearDown(reopened.dispose);
+        requests.clear();
+        await show(reopened);
+        expect(find.text('取消结果待确认'), findsOneWidget);
+        expect(find.text('查询结果并继续发送'), findsNothing);
+        expect(requests, isEmpty);
+        await tester.tap(find.text('查询取消结果'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text(hostState == 'cancelled' ? '已取消接收' : '取消结果待确认'),
+          findsOneWidget,
+        );
+        expect(find.text('查询结果并继续发送'), findsNothing);
+        await reopened.resumeAll();
+        expect(requests, [('GET', draft.requestId)]);
+      },
+    );
+  }
+
   testWidgets(
     'new batch skips interrupted history; chat opens only after both files are confirmed',
     (tester) async {
