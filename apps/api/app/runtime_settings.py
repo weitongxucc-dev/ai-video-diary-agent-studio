@@ -27,6 +27,7 @@ from app.workspace_settings import (
     commit_prepared_workspace_secrets,
     restore_prepared_workspace_secrets,
     workspace_connection_lock,
+    workspace_connection_revision,
     workspace_settings,
 )
 
@@ -166,6 +167,15 @@ class LlmConnectionKeyRequired(ValueError):
     """A changed connection would reuse a credential without explicit authorization."""
 
 
+class LlmConnectionChanged(ValueError):
+    """The form no longer describes the workspace's saved connection."""
+
+
+def require_connection_revision(workspace_id: str, expected: object) -> None:
+    if expected is not None and expected != workspace_connection_revision(workspace_id):
+        raise LlmConnectionChanged("连接已变化，请重新读取并核对后再继续。")
+
+
 def _llm_connection(settings: Settings) -> tuple[str, str]:
     return settings.effective_llm_provider, settings.effective_llm_base_url
 
@@ -257,7 +267,8 @@ class RuntimeSettingsSaveError(RuntimeError):
 
 def device_runtime_settings_values(payload: Mapping[str, object]) -> dict[str, object]:
     return {name: value for name, value in payload.items()
-        if name not in WORKSPACE_TEXT_FIELDS and name not in WORKSPACE_SECRET_FIELDS and name != "llm_key_action"}
+        if name not in WORKSPACE_TEXT_FIELDS and name not in WORKSPACE_SECRET_FIELDS
+        and name not in {"llm_key_action", "expected_connection_revision"}}
 
 
 def apply_runtime_settings_save(workspace_id: str, env_path: str | Path, payload: Mapping[str, object]) -> bool:
@@ -275,6 +286,8 @@ def _save_runtime_settings(workspace_id: str | None, env_path: Path | None, payl
     device_cleanup_attempted = workspace_cleanup_attempted = False
     device_cleanup_complete = workspace_cleanup_complete = False
     try:
+        if workspace_id is not None:
+            require_connection_revision(workspace_id, payload.get("expected_connection_revision"))
         deleting = workspace_id is not None and str(payload.get("llm_key_action", "")) == LLM_KEY_DELETE_ACTION
         config_updates, secret_updates = split_runtime_settings_updates(payload) if workspace_id is not None else ({}, {})
         inferred_provider = None
@@ -290,7 +303,9 @@ def _save_runtime_settings(workspace_id: str | None, env_path: Path | None, payl
                 if inferred_provider and secret_plan.originals.get("deepseek_api_key"):
                     config_updates["llm_provider"] = inferred_provider
                     pin_provider_before_deletion = True
-        if config_updates:
+        # Reuse the same config file generation for a credential-only mutation;
+        # the file captures no credential data.
+        if config_updates or (secret_plan is not None and secret_plan.updates != secret_plan.originals):
             workspace_plan = prepare_workspace_config(workspace_id, config_updates)
         device_values = device_runtime_settings_values(payload) if workspace_id is not None else payload
         env_updates = runtime_settings_updates(device_values) if env_path is not None else {}

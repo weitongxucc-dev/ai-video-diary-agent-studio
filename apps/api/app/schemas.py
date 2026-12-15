@@ -4540,6 +4540,7 @@ class RuntimeSettingItemResponse(BaseModel):
 class RuntimeSettingsResponse(BaseModel):
     settings: list[RuntimeSettingItemResponse]
     status: SystemStatusResponse
+    connection_revision: str | None = None
 
 
 class JobProgressResponse(BaseModel):
@@ -4586,6 +4587,7 @@ class RuntimeSettingsUpdateRequest(BaseModel):
     llm_provider: str | None = None
     llm_api_key: str | None = None
     llm_key_action: Literal["delete"] | None = None
+    expected_connection_revision: str | None = Field(default=None, max_length=128)
     llm_base_url: str | None = None
     llm_model: str | None = None
     deepseek_api_key: str | None = None
