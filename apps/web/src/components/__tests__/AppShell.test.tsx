@@ -49,6 +49,9 @@ vi.mock("@/lib/api", () => ({
 import { WorkbenchAssistantTargetContext, WorkspacePageContext, WorkspacePanelContext } from "../workbench/context";
 import { EditorDockProvider, useEditorDockHost } from "../workbench/EditorDock";
 import { getCurrentAssistantConversation } from "@/lib/api";
+import { listCreationTasks } from "@/lib/api/creation-tasks";
+import * as taskTransport from "@/lib/api/creation-transport";
+import * as localMember from "@/lib/local-member-auth";
 import { CREATION_TASKS_CHANGED_EVENT } from "../creation-task/task-list-facts";
 function QuickInspectorLauncher() { const panel = useContext(WorkspacePanelContext); return <button onClick={event => panel.openQuickInspector?.(event.currentTarget)}>编辑镜头参数</button>; }
 
@@ -464,6 +467,86 @@ describe("AppShell", () => {
 
     expect(await screen.findByRole("link", { name: /当前详情任务.*已完成/ })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /当前详情任务.*选题待开始/ })).not.toBeInTheDocument();
+  });
+
+  it("uses the dashboard list read when a mobile edit reaches review between polls, ignoring an older response", async () => {
+    const editing = creationTask({ stage: "montage", status: "waiting_for_user", stage_status: "waiting_for_user" });
+    const review = creationTask({ ...editing, stage: "review", timeline_sequence: 2, output_ready: true,
+      current_timeline_version_id: "v2", updated_at: "2026-08-29T00:04:00Z" });
+    apiMocks.listCreationTasks.mockResolvedValue({ items: [editing], total_count: 1 });
+    render(<AppShell conversation={<p>对话</p>}><p>首页</p></AppShell>);
+    await screen.findByRole("link", { name: /已保存创作任务.*剪辑待确认/ });
+
+    let finish!: (value: { items: CreationTask[]; total_count: number }) => void;
+    const transport = vi.spyOn(taskTransport, "creationPlanRequest")
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce({ items: [review], total_count: 1 });
+    try {
+      const previous = listCreationTasks();
+      await act(async () => { await listCreationTasks(); });
+      expect(screen.getByRole("link", { name: /已保存创作任务.*成片待检查/ })).toBeVisible();
+      await act(async () => {
+        finish({ items: [], total_count: 0 });
+        await previous;
+      });
+      expect(screen.getByRole("link", { name: /已保存创作任务.*成片待检查/ })).toBeVisible();
+      expect(screen.queryByText(/剪辑待确认|成片检查已完成/)).toBeNull();
+      expect(apiMocks.listCreationTasks).toHaveBeenCalledTimes(1);
+    } finally {
+      transport.mockRestore();
+    }
+  });
+
+  it("never delivers a previous workspace's pending list to the new navigation", async () => {
+    const { rerender } = render(<AppShell key="old" conversation={<p>对话</p>}><p>首页</p></AppShell>);
+    await screen.findByText("还没有创作任务");
+    let finish!: (value: { items: CreationTask[]; total_count: number }) => void;
+    const transport = vi.spyOn(taskTransport, "creationPlanRequest")
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    try {
+      const previous = listCreationTasks();
+      rerender(<AppShell key="new" conversation={<p>对话</p>}><p>首页</p></AppShell>);
+      await screen.findByText("还没有创作任务");
+      await act(async () => {
+        finish({ items: [creationTask({ name: "旧成员的私有作品" })], total_count: 1 });
+        await previous;
+      });
+      expect(screen.getByText("还没有创作任务")).toBeVisible();
+      expect(screen.queryByRole("link", { name: /旧成员的私有作品/ })).toBeNull();
+    } finally {
+      transport.mockRestore();
+    }
+  });
+
+  it("does not import a list started by a different local member during a session switch", async () => {
+    vi.stubEnv("NEXT_PUBLIC_AUTH_MODE", "local");
+    const identity = vi.spyOn(localMember, "ensureLocalMemberIdentity").mockResolvedValue({
+      member_token: "a", member_id: "a", name: "甲", role: "member", onboarding_complete: true, created_at: "",
+    });
+    const token = vi.spyOn(localMember, "readLocalMemberToken").mockReturnValue("a");
+    let finish!: (value: { items: CreationTask[]; total_count: number }) => void;
+    const transport = vi.spyOn(taskTransport, "creationPlanRequest")
+      .mockResolvedValueOnce({ items: [], total_count: 0 })
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    apiMocks.listCreationTasks.mockImplementation(listCreationTasks);
+    try {
+      render(<AppShell conversation={<p>对话</p>}><p>首页</p></AppShell>);
+      await screen.findByText("还没有创作任务");
+      token.mockReturnValue("b");
+      const other = listCreationTasks();
+      token.mockReturnValue("a");
+      await act(async () => {
+        finish({ items: [creationTask({ name: "乙的私有作品" })], total_count: 1 });
+        await other;
+      });
+      expect(screen.queryByRole("link", { name: /乙的私有作品/ })).toBeNull();
+      expect(screen.getByText("还没有创作任务")).toBeVisible();
+    } finally {
+      transport.mockRestore();
+      identity.mockRestore();
+      token.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("refreshes a background running task across navigation and stops after its persisted failure", async () => {

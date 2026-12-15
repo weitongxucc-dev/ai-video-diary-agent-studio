@@ -25,8 +25,22 @@ export function setCreationTaskVisibility(taskId: string, visibility: ContentVis
 export function getCreationTaskEditPreview(taskId: string, proposalId: string): Promise<CreationTaskEditPreviewResponse> {
     return creationPlanRequest<CreationTaskEditPreviewResponse>(`/api/creation-tasks/${encodeURIComponent(taskId)}/edits/${encodeURIComponent(proposalId)}`);
 }
-export function listCreationTasks(): Promise<CreationTasksResponse> {
-    return creationPlanRequest<CreationTasksResponse>("/api/creation-tasks");
+type TaskListReader = (read: Promise<CreationTasksResponse>) => void;
+const taskListReaders = new Set<TaskListReader>();
+
+// Observe at request start. A different member's shell mounted before the
+// response arrives must never receive a previous workspace's pending list.
+export function observeCreationTaskListReads(reader: TaskListReader) {
+    taskListReaders.add(reader);
+    return () => { taskListReaders.delete(reader); };
+}
+
+export function listCreationTasks(initiator?: TaskListReader): Promise<CreationTasksResponse> {
+    const read = creationPlanRequest<CreationTasksResponse>("/api/creation-tasks");
+    for (const reader of taskListReaders) {
+        if (reader !== initiator) reader(read);
+    }
+    return read;
 }
 export function getCreationTaskScriptEditSources(taskId: string, scriptId: string): Promise<{
     task_id: string; script_id: string; sources: { reference_id: string; title: string }[];

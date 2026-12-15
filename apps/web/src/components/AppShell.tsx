@@ -60,7 +60,9 @@ import { CommandPalette, type CommandPaletteItem } from "@/components/CommandPal
 import { listCreationTasks, listLocalMembers, type LocalMember } from "@/lib/api";
 import { initialTaskListFacts, applyTaskFactUpdates, applyTaskListSnapshot, CREATION_TASKS_CHANGED_EVENT } from "./creation-task/task-list-facts";
 import { creationTaskShortStatus } from "@/lib/creation-task-status";
-import type { CreationTask } from "@/lib/types";
+import type { CreationTask, CreationTasksResponse } from "@/lib/types";
+import { observeCreationTaskListReads } from "@/lib/api/creation-tasks";
+import { readLocalMemberToken } from "@/lib/local-member-auth";
 
 import { useEditorPanels } from "./useEditorPanels";
 import editorShell from "./EditorShell.module.css";
@@ -404,23 +406,43 @@ export function AppShellFrame({
     return () => query.removeEventListener("change", sync);
   }, []);
 
-  const refreshRecentTasks = useCallback(async (background = false) => {
-    if (!workspaceReady) return;
-    const request = ++taskReadSequence.current;
+  // The dashboard already reads the same full list periodically. A mobile
+  // production can reach review without this shell ever observing "running".
+  const taskListReady = workspaceReady && (!localAuthMode || (identityReady && !!identityToken && !identityError));
+  const receiveTaskList = useCallback(async (read: Promise<CreationTasksResponse>) => {
+    // A token can switch before the workbench remounts. Bind both ends of
+    // the read, even if the original member is active again on completion.
+    const sameMember = () => !localAuthMode || identityToken === readLocalMemberToken();
+    const request = sameMember() ? ++taskReadSequence.current : null;
     const factsRevision = taskFactsRevision.current;
-    if (!background) { setTaskReadState("loading"); setTaskReadError(null); }
+    const currentRead = () => request === taskReadSequence.current && sameMember();
     try {
-      const payload = await listCreationTasks();
-      if (request !== taskReadSequence.current) return;
+      const payload = await read;
+      if (!currentRead()) return;
       setTaskListFacts(current => applyTaskListSnapshot(current, payload.items, factsRevision !== taskFactsRevision.current));
       setTaskReadState("ready");
       setTaskReadError(null);
     } catch (cause) {
-      if (request !== taskReadSequence.current) return;
+      if (!currentRead()) return;
       setTaskReadError(cause instanceof Error ? cause.message : "任务列表读取失败");
       setTaskReadState("error");
     }
-  }, [workspaceReady]);
+  }, [identityToken, localAuthMode]);
+
+  useLayoutEffect(() => {
+    if (!taskListReady) return;
+    const unsubscribe = observeCreationTaskListReads(receiveTaskList);
+    return () => {
+      ++taskReadSequence.current;
+      unsubscribe();
+    };
+  }, [taskListReady, receiveTaskList]);
+
+  const refreshRecentTasks = useCallback(async (background = false) => {
+    if (!taskListReady) return;
+    if (!background) { setTaskReadState("loading"); setTaskReadError(null); }
+    await receiveTaskList(listCreationTasks(receiveTaskList));
+  }, [taskListReady, receiveTaskList]);
 
   useEffect(() => {
     void refreshRecentTasks();
@@ -435,7 +457,7 @@ export function AppShellFrame({
 
   const hasRunningTask = recentTasks.some(task => task.status === "running" || task.stage_status === "running");
   useEffect(() => {
-    if (!workspaceReady || !hasRunningTask) return;
+    if (!taskListReady || !hasRunningTask) return;
     let active = true;
     let reading = false;
     let timer: number | undefined;
