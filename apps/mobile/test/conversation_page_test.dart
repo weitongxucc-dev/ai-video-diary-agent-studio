@@ -241,7 +241,7 @@ void main() {
       expect(find.text('剪辑已保存'), findsOneWidget);
       expect(find.text('作品已更新 · 第 2 版可播放'), findsOneWidget);
       expect(find.textContaining('等待接续制作'), findsNothing);
-      expect(lastReply, findsNothing);
+      expect(lastReply, findsOneWidget);
       await tester.tap(details);
       await tester.pumpAndSettle();
       await refresh();
@@ -250,7 +250,7 @@ void main() {
       expect(find.text('这一步未完成。'), findsOneWidget);
       await tester.tap(details);
       await tester.pumpAndSettle();
-      expect(lastReply, findsNothing);
+      expect(lastReply, findsOneWidget);
       // No text, time or ordering heuristic can stand in for the host binding.
       for (final mismatch in [
         {'source_turn_id': conversation},
@@ -262,6 +262,123 @@ void main() {
         await refresh();
         expect(details, findsNothing);
         expect(lastReply, findsOneWidget);
+      }
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'one playable work opens from the command and its linked delivery steps stay expandable',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final delivered = {
+        ...task,
+        'stage': 'review',
+        'status': 'waiting_for_user',
+        'timeline_sequence': 2,
+        'current_timeline_version_id': 'v2',
+        'output_ready': true,
+      };
+      final replies = ['任务已采用，等待接续制作。', '成片已生成，可以查看或保存。', '成片已生成，可以在作品中播放和导出。'];
+      var middle = <String, dynamic>{};
+      final store = host(
+        (request) async {
+          expectSync(request.method, 'GET');
+          switch (request.url.path) {
+            case '/api/creation-tasks/task-a':
+              return json({'task': delivered});
+            case '/api/creation-tasks/task-a/execution':
+              return json({'task_id': 'task-a', 'job': null});
+            default:
+              fail('unexpected request ${request.url.path}');
+          }
+        },
+        history: (_) => [
+          turn('按顺序剪成八秒', '剪辑已保存', taskId: 'task-a'),
+          for (final (i, reply) in replies.indexed)
+            {
+              ...turn(
+                '',
+                reply,
+                taskId: 'task-a',
+                id: '12345678-1234-4321-a123-12345678901$i',
+              ),
+              'source_turn_id': turnId,
+              'message': null,
+              if (i == 1) ...middle,
+            },
+        ],
+      )..tasks = [delivered];
+      addTearDown(store.dispose);
+      final commands = CommandController(store);
+      addTearDown(commands.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConversationPage(commands: commands, onConnect: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final card = find.text('作品已更新 · 第 2 版可播放');
+      final details = find.text('制作过程');
+      expect(find.text('按顺序剪成八秒'), findsOneWidget);
+      expect(find.text('剪辑已保存'), findsOneWidget);
+      expect(card, findsOneWidget);
+      for (final reply in replies.take(2)) {
+        expect(find.text(reply), findsNothing);
+      }
+      expect(find.text(replies.last), findsOneWidget);
+      await tester.tap(card);
+      await tester.pumpAndSettle();
+      expect(find.text('下载并播放'), findsOneWidget);
+      expect(find.textContaining('无法确认这版成片是否来自本轮对话'), findsOneWidget);
+      await tester.tap(find.byTooltip('关闭作品'));
+      await tester.pumpAndSettle();
+      await tester.tap(details);
+      await tester.pumpAndSettle();
+      for (final reply in replies) {
+        expect(find.text(reply), findsOneWidget);
+      }
+      expect(card, findsOneWidget);
+      await tester.tap(details);
+      await tester.pumpAndSettle();
+
+      // A completed continuation can report an incomplete review.
+      replies.last =
+          '已抽查当前成片的实际画面。实测 15.633 秒，比16 秒的目标时长短 0.367 秒。本次尚未核验画面语义、语音与听感。';
+      await commands.sync();
+      await tester.pumpAndSettle();
+      expect(find.text(replies.last), findsOneWidget);
+      expect(find.text(replies.first), findsNothing);
+      expect(card, findsOneWidget);
+      await tester.tap(details);
+      await tester.pumpAndSettle();
+      expect(find.text(replies.last), findsOneWidget);
+      expect(find.text(replies.first), findsOneWidget);
+      await tester.tap(details);
+      await tester.pumpAndSettle();
+
+      // The work still has an older playable version while a new decision is pending.
+      store.tasks = [
+        {...delivered, 'stage': 'montage'},
+      ];
+      await commands.sync();
+      await tester.pumpAndSettle();
+      expect(details, findsNothing);
+      expect(find.text(replies.last), findsOneWidget);
+      store.tasks = [delivered];
+      for (final boundary in <Map<String, dynamic>>[
+        {'source_turn_id': null},
+        {'waiting_reason': 'await_render_device_preparation'},
+        {'reply': null},
+        {'reply_only': true},
+        {'status': 'recovered'},
+        {'message': '再短一点'},
+      ]) {
+        middle = boundary;
+        await commands.sync();
+        await tester.pumpAndSettle();
+        expect(details, findsNothing);
+        expect(find.text(replies.last), findsOneWidget);
       }
       await tester.pumpWidget(const SizedBox());
     },
