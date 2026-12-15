@@ -8,6 +8,7 @@ import { HomeCardDialog } from "@/components/HomeCardDialog";
 import { apiUrl, ApiRequestError, CreationPlanApiError, getAssistantConversation, listCreationTaskMediaJobs, taskMediaJobMatchesContext, cancelCreationTaskMediaJob, taskMediaJobLabel, getTaskJobProgress } from "@/lib/api";
 import type { CreationTask, JobProgress, TaskJobProgress } from "@/lib/types";
 import styles from "../CreationTaskWorkspace.module.css";
+import { creationTaskRepairAction } from "@/lib/creation-task-status";
 import { formatDuration, jobStatusLabel, jobKindLabel } from './execution-labels';
 import { originalProductionJob, originalProductionJobForDiagnostics, type OriginalProductionJob } from './assistant-result-location';
 import { Button } from '../ui/button';
@@ -72,6 +73,10 @@ export function NativeOperationsPanel({taskId,adoptedRefs,onPreviewImage,canPrep
         </div>:null}
         <div className={styles.segmentProductionList}>{current?.items.map(item=><article key={item.job_id}>
             <strong>{item.operation==='register_task_artifacts'?'产物登记':item.operation==='native_task_file'?'工作文件':'工作产物'} · {Object.hasOwn(statuses,item.status)?statuses[item.status]:'状态待确认'}</strong>
+            {item.status === "queued" && item.waiting_reason === "当前设备正在完成其他制作任务"
+              ? <p>电脑正忙，完成当前制作后将继续。</p> : null}
+            {item.status === "failed" && item.failure_reason === "输出文件内容与登记摘要不一致"
+              ? <p>文件内容已变化，请先核对原文件。</p> : null}
             {item.artifacts.map(artifact=><div key={artifact.artifact_id}>
                 <p>{artifact.media_type.startsWith('image/')?'图片':artifact.media_type.startsWith('video/')?'视频':artifact.media_type.startsWith('audio/')?'音频':'文件'} · {(artifact.size_bytes/1024).toFixed(1)} KB</p>
                 {/^(image|video|audio)\//.test(artifact.media_type)?<Button variant="outline" onClick={()=>setSelected(artifact)}>预览候选</Button>:null}
@@ -331,7 +336,7 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
       {originalJob ? <OriginalJobDetails target={originalJob}/> : <>
       <div ref={detailsContent} hidden={showsProposal}>
       <MediaVisibilityContext.Provider value={viewActive && detailsOpen && !showsProposal}>
-      {readError ? <p role="alert" className={styles.jobRefreshError}>{readError} <button onClick={() => setRetryTick(value => value + 1)} type="button">重读作业状态</button></p> : null}
+      {readError && detailsOpen ? <p role="alert" className={styles.jobRefreshError}>{readError} <button onClick={() => setRetryTick(value => value + 1)} type="button">重读作业状态</button></p> : null}
       <section aria-label="可恢复的媒体预览">
         <h3 ref={recoveryHeading} tabIndex={-1}>恢复媒体预览</h3>
         {mediaLoading ? <p role="status">正在读取预览记录…</p> : null}
@@ -370,11 +375,13 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
         {current ? <p>{jobKindLabel(current.kind)} · {jobStatus(current)}{!current.missing_device_request ? ` · 进度 ${current.progress}%` : ""}</p> :
           !readError ? <p>{!progress ? "正在读取后台记录…" : progress.items.length ? "当前没有可追踪的后台作业。" : "这个任务还没有后台作业记录。"}</p> : null}
         {current ? <p className={styles.runEstimate}>{formatJobTimes(current)} · 更新于 <time dateTime={current.updated_at}>{new Date(current.updated_at).toLocaleString("zh-CN")}</time></p> : null}
-        {live ? <p className={styles.runEstimate}>预计等待：{formatDuration(current.wait_estimate_seconds)} · 预计处理：{formatDuration(current.processing_estimate_seconds)}{current.wait_estimate_seconds === null && current.processing_estimate_seconds === null ? "（暂时无法预计）" : ""}</p> : null}
+        {live ? <p className={styles.runEstimate}>预计等待：{formatDuration(current.wait_estimate_seconds)} · 预计处理：{formatDuration(current.processing_estimate_seconds)}{current.wait_estimate_seconds === null && current.processing_estimate_seconds === null ? "（暂时无法预计）" : current.estimate_basis === "最近同类作业记录" ? "（依据：最近同类作业记录）" : ""}</p> : null}
         {live && current.kind === "creation_task_media" && current.id !== mediaJob?.job_id ? <div className={styles.runActions}><button type="button" onClick={() => void cancelCurrentMedia()}>取消媒体处理</button></div> : null}
-        {current && (current.status === "failed" || current.status === "interrupted") ? <div role="alert" className={styles.jobFailure} aria-label="当前作业失败信息"><strong>{current.status === "failed" ? "当前作业失败" : "当前作业已中断"}</strong><p>请回到作品查看可用的处理操作。</p></div> : null}
+        {current && (current.status === "failed" || current.status === "interrupted") ? <div role="alert" className={styles.jobFailure} aria-label="当前作业失败信息"><strong>{current.status === "failed" ? "当前作业失败" : "当前作业已中断"}</strong>{current.impact === "当前版本未更新" ? <p>当前版本未更新。</p> : null}
+          <p>{current.status === "failed" && current.repair_action
+              ? creationTaskRepairAction(current.repair_action) : "请回到作品查看可用的处理操作。"}</p></div> : null}
       </section>
-      {history.length > 0 ? <details><summary>查看历史作业（{history.length} 条）</summary><ol>{history.map(item => <li key={item.id}>{jobKindLabel(item.kind)} · {jobStatus(item)}{!item.missing_device_request ? ` · 进度 ${item.progress}%` : ""} · {formatJobTimes(item)} · 更新于 <time dateTime={item.updated_at}>{new Date(item.updated_at).toLocaleString("zh-CN")}</time></li>)}</ol></details> : null}
+      {history.length > 0 ? <details><summary>查看历史作业（{history.length} 条）</summary><ol>{history.map(item => <li key={item.id}>{jobKindLabel(item.kind)} · {jobStatus(item)}{item.status === "failed" && item.failure_reason === "输出磁盘写入失败" ? " · 未能写入输出磁盘" : ""}{!item.missing_device_request ? ` · 进度 ${item.progress}%` : ""} · {formatJobTimes(item)} · 更新于 <time dateTime={item.updated_at}>{new Date(item.updated_at).toLocaleString("zh-CN")}</time></li>)}</ol></details> : null}
       <details className={styles.traceDetails}><summary>任务版本与时间</summary><p>版本 {task.timeline_sequence}</p><p>最近更新：<time dateTime={task.updated_at}>{new Date(task.updated_at).toLocaleString("zh-CN")}</time></p></details>
       </MediaVisibilityContext.Provider>
       </div>

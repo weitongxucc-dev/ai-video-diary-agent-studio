@@ -6714,7 +6714,7 @@ describe("作业进度读数", () => {
     const panel = await screen.findByRole("dialog", { name: "运行详情" });
     expect(within(panel).getByText("当前没有可追踪的后台作业。")).toBeVisible();
     fireEvent.click(within(panel).getByText("查看历史作业（1 条）"));
-    expect(within(panel).getByText(/媒体预览与处理 · 未找到设备请求/)).toBeVisible();
+    expect(within(panel).getByText(/媒体预览与处理 · 暂时无法确认处理状态/)).toBeVisible();
     expect(within(panel).queryByText(/已安排，等待设备/)).not.toBeInTheDocument();
   });
 
@@ -6751,7 +6751,7 @@ describe("作业进度读数", () => {
     fireEvent.click(history);
     expect(within(history.closest("details")!).queryByText(/自创建经过 6 分 · 最近一次启动后 5 分/)).not.toBeInTheDocument();
     expect(within(history.closest("details")!).getByText(/自创建经过 未知 · 最近一次启动后 1 分/)).toBeVisible();
-    expect(within(panel).getAllByText(/失败原因：输出磁盘写入失败/).length).toBeGreaterThan(0);
+    expect(within(history.closest("details")!).getByText(/成片输出 · 失败 · 未能写入输出磁盘/)).toBeVisible();
   });
 
   it("marks only the current failed job as a warning", async () => {
@@ -6765,7 +6765,8 @@ describe("作业进度读数", () => {
     const panel = await screen.findByRole("region", { name: "作业进度" });
     fireEvent.click(within(panel).getByText("运行详情"));
     const failure = within(await screen.findByRole("dialog", {name:"运行详情"})).getByRole("alert", { name: "当前作业失败信息" });
-    expect(failure).toHaveTextContent("编码器退出");
+    expect(failure).toHaveTextContent("当前作业失败");
+    expect(failure).not.toHaveTextContent("编码器退出");
     expect(failure).toHaveTextContent("当前版本未更新");
     expect(failure).toHaveTextContent("查看设备状态后重试");
   });
@@ -6781,7 +6782,7 @@ describe("作业进度读数", () => {
     const progress = await screen.findByRole("region", { name: "作业进度" });
     fireEvent.click(within(progress).getByRole("button", { name: "运行详情" }));
     const panel = await screen.findByRole("dialog", { name: "运行详情" });
-    expect(within(panel).getByText(/预计等待：未知 · 预计处理：未知（尚无可信样本，无法预计）/)).toBeInTheDocument();
+    expect(within(panel).getByText(/预计等待：未知 · 预计处理：未知（暂时无法预计）/)).toBeInTheDocument();
   });
 
   it("keeps completed jobs factual and folds long job history out of the primary view", async () => {
@@ -6810,9 +6811,9 @@ describe("作业进度读数", () => {
   it("shows a concrete read failure and retries instead of silently showing nothing", async () => {
     mocks.getJobProgress.mockRejectedValue(new Error("本地服务未接通"));
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={subtitleCoverWorkspace()} />);
-    await screen.findByText("后台记录更新未完成");openEditingStatusTray();fireEvent.click(screen.getByRole("button",{name:"运行详情"}));
+    await screen.findByText("暂时无法更新作业状态。");openEditingStatusTray();fireEvent.click(screen.getByRole("button",{name:"运行详情"}));
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("最新一次刷新失败：本地服务未接通");
+    expect(alert).toHaveTextContent("暂时无法更新作业状态。");
     // 重试会真的再读一次。
     mocks.getJobProgress.mockResolvedValue({
       task_id: "task-1", total_count: 1,
@@ -6822,7 +6823,7 @@ describe("作业进度读数", () => {
         wait_estimate_seconds: null, processing_estimate_seconds: null, estimate_basis: null },
       items: [],
     });
-    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    fireEvent.click(screen.getByRole("button", { name: "重读作业状态" }));
     await waitFor(()=>expect(screen.getByRole("region", { name: "作业进度" })).toHaveTextContent("整条制作 · 已安排，等待设备"));
   });
 
@@ -6880,10 +6881,10 @@ describe("作业进度读数", () => {
       // 作业仍在执行，这次面板的重新读取失败：保留上次读数并给出同一个重试动作。
       mocks.getJobProgress.mockRejectedValueOnce(new Error("本地服务未接通"));
       await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
-      await screen.findByText("后台记录更新未完成");openEditingStatusTray();fireEvent.click(screen.getByRole("button",{name:"运行详情"}));
+      await screen.findByText("暂时无法更新作业状态。");openEditingStatusTray();fireEvent.click(screen.getByRole("button",{name:"运行详情"}));
       const alert = await screen.findByRole("alert");
-      expect(alert).toHaveTextContent("最新一次刷新失败：本地服务未接通");
-      expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
+      expect(alert).toHaveTextContent("暂时无法更新作业状态。");
+      expect(screen.getByRole("button", { name: "重读作业状态" })).toBeInTheDocument();
 
       mocks.getJobProgress.mockResolvedValue({
         task_id: "task-1", total_count: 1,
@@ -6893,7 +6894,7 @@ describe("作业进度读数", () => {
           wait_estimate_seconds: null, processing_estimate_seconds: null, estimate_basis: null },
         items: [],
       });
-      fireEvent.click(screen.getByRole("button", { name: "重试" }));
+      fireEvent.click(screen.getByRole("button", { name: "重读作业状态" }));
       await within(panel).findByText(/成片输出 · 正在处理 · 进度 20%/);
     } finally { vi.useRealTimers(); }
   });
@@ -7083,7 +7084,7 @@ it("previews only the selected historical output on demand and clears it on swit
   expect(mocks.renderMontage).not.toHaveBeenCalled();
 });
 
-  it("keeps raw technical failures in runtime details and offers ordinary language on the task", async () => {
+  it("keeps raw technical failures out of runtime details and offers ordinary language on the task", async () => {
     const current = { id: "job-current", kind: "creation_task_execution" as const, status: "failed" as const,
       progress: 0, attempt: 1, started_at: null, finished_at: null, updated_at: baseTask.updated_at,
       elapsed_seconds: null, failure_reason: "model_invalid_JSON", impact: "当前没有新成片",
@@ -7094,7 +7095,9 @@ it("previews only the selected historical output on demand and clears it on swit
     await within(progress).findByText("后台有步骤需要处理");
     expect(progress).not.toHaveTextContent("JSON");
     fireEvent.click(within(progress).getByRole("button", { name: "运行详情" }));
-    expect(await screen.findByRole("dialog", { name: "运行详情" })).toHaveTextContent("model_invalid_JSON");
+    const details = await screen.findByRole("dialog", { name: "运行详情" });
+    expect(details).not.toHaveTextContent(/model_invalid_JSON|JSON/);
+    expect(details).toHaveTextContent("请到设置检查对话服务");
   });
 
 });
@@ -7387,9 +7390,10 @@ it.each(["task_turn", "failure", "api_restarted", "api_shutdown"] as const)(
   expect(dialog.getByText(/自创建经过 60 秒 · 最近一次启动后 3 秒/)).toBeVisible();
   expect(dialog.getByText("本次成片已生成，原对话尚无完整的助手抽查结论。")).toBeVisible();
   expect(dialog.queryByText(/更新的制作失败|当前状态|恢复媒体预览/)).not.toBeInTheDocument();
-  await user.click(dialog.getByText("作业与版本标识"));
-  expect(dialog.getByText(`原作业：${originalJobId}`)).toBeVisible();
-  expect(dialog.getByText(`原交付版本：${originalVersionId}`)).toBeVisible();
+  const originalDetails = dialog.getByRole("region", {name: "本次作业"});
+  expect(originalDetails).not.toHaveTextContent(originalJobId);
+  expect(originalDetails).not.toHaveTextContent(originalVersionId);
+  expect(dialog.queryByText("作业与版本标识")).not.toBeInTheDocument();
   expect(getAssistantConversation).toHaveBeenCalledExactlyOnceWith(id, expect.any(AbortSignal));
   await user.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "运行详情" })).not.toBeInTheDocument());
@@ -7825,14 +7829,13 @@ it('native registration waits for real artifacts and previews candidates before 
   expect(screen.getByRole("button",{name:/^工作产物与执行记录/})).toHaveAttribute("aria-expanded","false");
   fireEvent.click(screen.getByRole("button",{name:/^工作产物与执行记录/}));
   await screen.findByText('产物登记 · 等待执行');
-  expect(screen.getByText('等待原因：当前设备正在完成其他制作任务')).toBeTruthy();
-  expect(screen.getByText('恢复方式：等待当前执行释放资源后继续')).toBeTruthy();
+  expect(screen.getByText('电脑正忙，完成当前制作后将继续。')).toBeVisible();
   expect(screen.queryByRole('button',{name:'预览候选'})).toBeNull();
   segmentApi.native.mockResolvedValue({...page,items:[{...job,status:'failed',waiting_reason:null,
     failure_reason:'输出文件内容与登记摘要不一致',repair_action:'核对原输出文件后重新提交登记'}]} as never);
   fireEvent.click(screen.getByRole('button',{name:'刷新产物'}));
-  await screen.findByText('失败原因：输出文件内容与登记摘要不一致');
-  expect(screen.getByText('恢复方式：核对原输出文件后重新提交登记')).toBeTruthy();
+  await screen.findByText('产物登记 · 执行失败');
+  expect(screen.getByText('文件内容已变化，请先核对原文件。')).toBeVisible();
   segmentApi.native.mockResolvedValue({...page,items:[{...job,status:'succeeded',waiting_reason:null,repair_action:null,
     process_state:'exited',release_state:'released',artifacts:[artifact]}]} as never);
   fireEvent.click(screen.getByRole('button',{name:'刷新产物'}));
@@ -7843,7 +7846,7 @@ it('native registration waits for real artifacts and previews candidates before 
   expect(segmentApi.content).toHaveBeenCalledWith('task','image-id',expect.any(AbortSignal));
   fireEvent.click(screen.getByRole('button',{name:'准备图片图层'}));expect(preview).toHaveBeenCalledWith(artifact);
   view.rerender(<NativeOperationsPanel taskId="task" adoptedRefs={[artifact.source_ref]} onPreviewImage={preview} canPrepare/>);
-  expect(screen.getByText('已在当前时间线使用；最终合成状态另行核对')).toBeTruthy();
+  expect(screen.getByText('已在当前时间线使用')).toBeTruthy();
   for (const [type,label] of [['video/mp4','实际登记的视频候选'],['audio/wav','实际登记的音频候选']]) {
     segmentApi.native.mockResolvedValue({...page,items:[{...job,status:'succeeded',artifacts:[{...artifact,artifact_id:type,media_type:type}]}]} as never);
     fireEvent.click(screen.getByRole('button',{name:'刷新产物'}));
