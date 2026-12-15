@@ -23,6 +23,13 @@ const audioCutJob: TaskMediaJob = {
 const version = { id: "published", sequence: 13 };
 const recorded = { id: preparationId, plan_id: "old-plan", state: "done", wait_reason: null, mp4_cut_measurement: "recorded" };
 const json = (value: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(value), { status }));
+const savedPreparationKey = `yaohe:cpu-preparation:v1:${actorScope}`;
+const savedPreparation = { scope: actorScope, workId: preparationId, payload: {
+  request_id: "23a3fb3d-8ca3-462e-973b-e92bd4de99b1", kind: "cpu", shape: {
+    width_px: 1920, height_px: 1080, frame_rate: 30, duration_seconds: 4, clip_count: 1,
+    audio_input_count: 1, sample_rate: 48000, channels: 2, measure_mp4_cut: true,
+  },
+} };
 
 function mockRequests(media: (path: string, init?: RequestInit) => Promise<Response>, receipt = () => json(recorded), source: (init?: RequestInit) => Promise<Response> = () => json({ ready: true })) {
   const fetchMock = vi.fn((path: string, init?: RequestInit) => {
@@ -63,6 +70,115 @@ it("keeps Enter in a range field from implicitly submitting a verified cut", asy
   await waitFor(() => expect(save).toBeEnabled());
   expect(fireEvent.keyDown(screen.getByRole("spinbutton", { name: "原片起点（秒）" }), { key: "Enter" })).toBe(false);
   expect(requests.mock.calls.some(([url]) => url.startsWith(mediaPath))).toBe(false);
+});
+
+it("checks the latest cut preparation on demand before allowing an explicit save", async () => {
+  const saved = JSON.stringify(savedPreparation);
+  localStorage.setItem(savedPreparationKey, saved);
+  const requests = mockRequests((path, init) => {
+    if (path === mediaPath && init?.method === "POST") return json(audioCutJob, 202);
+    if (path === jobPath) return json({ ...audioCutJob, status: "cancelled" });
+    throw new Error(`Unexpected request ${path}`);
+  });
+  renderCut();
+  const recent = await screen.findByRole("button", { name: "核对最近一次截取准备" });
+  const input = screen.getByRole("textbox", { name: "截取准备回执编号" });
+  const save = screen.getByRole("button", { name: "截取并保存" });
+  expect(input).toHaveValue("");
+  expect(save).toBeDisabled();
+  expect(requests.mock.calls.some(([path]) => path === `${preparationPath}/${preparationId}`)).toBe(false);
+  fireEvent.change(input, { target: { value: "c".repeat(32) } });
+  expect(recent).toBeDisabled();
+  expect(input).toHaveValue("c".repeat(32));
+  fireEvent.change(input, { target: { value: "" } });
+  fireEvent.click(recent);
+  expect(await screen.findByText(/已核对这份准备回执/)).toBeVisible();
+  expect(input).toHaveValue(preparationId);
+  expect(requests).toHaveBeenCalledWith(`${preparationPath}/${preparationId}`, expect.objectContaining({
+    headers: expect.objectContaining({ "X-Device-Preparation-Scope": actorScope }),
+  }));
+  expect(requests.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+  expect(localStorage.getItem(savedPreparationKey)).toBe(saved);
+  fireEvent.click(save);
+  expect(await screen.findByText("原截取作业已取消。")).toBeVisible();
+  const posts = requests.mock.calls.filter(([, init]) => init?.method === "POST");
+  expect(posts).toHaveLength(1);
+  expect(posts[0][0]).toBe(mediaPath);
+  expect(JSON.parse(posts[0][1]!.body as string)).toMatchObject({ preparation_request_id: preparationId });
+});
+
+it.each([
+  ["no saved request", null, "没有可核对的最近截取准备"],
+  ["a mismatched scope", { ...savedPreparation, scope: "c".repeat(64) }, "本机保存的原准备记录无法核对"],
+  ["an ordinary CPU preparation", { ...savedPreparation, payload: {
+    ...savedPreparation.payload, shape: { ...savedPreparation.payload.shape, measure_mp4_cut: false },
+  } }, "没有可核对的最近截取准备"],
+  ["no acknowledged preparation ID", { ...savedPreparation, workId: undefined }, "没有可核对的最近截取准备"],
+] as const)("leaves the manual fields available when the recent record has %s", async (_, saved, message) => {
+  if (saved) localStorage.setItem(savedPreparationKey, JSON.stringify(saved));
+  localStorage.setItem(`yaohe:cpu-preparation:v1:${"c".repeat(64)}`, JSON.stringify({ ...savedPreparation, scope: "c".repeat(64) }));
+  const readReceipt = vi.fn(() => json(recorded));
+  const media = vi.fn();
+  const requests = mockRequests(media, readReceipt);
+  renderCut();
+  fireEvent.click(await screen.findByRole("button", { name: "核对最近一次截取准备" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(message);
+  expect(screen.getByRole("textbox", { name: "截取准备回执编号" })).toHaveValue("");
+  expect(screen.getByRole("button", { name: "核对回执" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "截取并保存" })).toBeDisabled();
+  expect(readReceipt).not.toHaveBeenCalled();
+  expect(media).not.toHaveBeenCalled();
+  expect(requests.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+});
+
+it.each([
+  ["in progress", { ...recorded, state: "waiting" }, 200, "这次准备尚未完成"],
+  ["missing", { detail: "设备准备请求不存在" }, 404, "设备准备请求不存在"],
+  ["a different request", { ...recorded, id: "c".repeat(32) }, 200, "原设备准备回执身份无法核对"],
+  ["without a recorded cut measurement", { ...recorded, mp4_cut_measurement: "unknown" }, 200, "截取测量状态未知"],
+] as const)("does not fill the cut receipt when the server reports %s", async (_, body, status, message) => {
+  localStorage.setItem(savedPreparationKey, JSON.stringify(savedPreparation));
+  const source = vi.fn(() => json({ ready: true }));
+  const media = vi.fn();
+  mockRequests(media, () => json(body, status), source);
+  renderCut();
+  fireEvent.click(await screen.findByRole("button", { name: "核对最近一次截取准备" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(message);
+  expect(screen.getByRole("textbox", { name: "截取准备回执编号" })).toHaveValue("");
+  expect(screen.getByRole("button", { name: "截取并保存" })).toBeDisabled();
+  expect(source).not.toHaveBeenCalled();
+  expect(media).not.toHaveBeenCalled();
+});
+
+it.each(["scope", "version", "preparation"] as const)("ignores a late cut preparation after the %s changes", async change => {
+  localStorage.setItem(savedPreparationKey, JSON.stringify(savedPreparation));
+  let finishSource!: (response: Response) => void;
+  const source = vi.fn(() => new Promise<Response>(resolve => { finishSource = resolve; }));
+  const media = vi.fn();
+  const requests = mockRequests(media, undefined, source);
+  const view = renderCut();
+  fireEvent.click(await screen.findByRole("button", { name: "核对最近一次截取准备" }));
+  await waitFor(() => expect(source).toHaveBeenCalled());
+  if (change === "scope") {
+    vi.stubGlobal("fetch", (path: string, init?: RequestInit) => path === preparationPath
+      ? json({ actor_scope: "c".repeat(64), cpu_preparation_supported: true, preparation_configured: true,
+          profile_status: "available", available_operations: [], media_execution_ready: true,
+          status_endpoint: preparationPath, prepare_endpoint: preparationPath, message: "已存档" })
+      : requests(path, init));
+  } else if (change === "version") {
+    view.rerender(<SourceClipCut target={target} currentVersionId="advanced" onJob={vi.fn()} onPublished={vi.fn()} />);
+  } else {
+    localStorage.setItem(savedPreparationKey, JSON.stringify({ ...savedPreparation, workId: "c".repeat(32) }));
+  }
+  finishSource(await json({ ready: true }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(change === "preparation"
+    ? "最近一次截取准备已变化" : "当前成员、设备或作品版本已变化");
+  expect(screen.queryByText(/已核对这份准备回执/)).not.toBeInTheDocument();
+  if (change !== "version") {
+    expect(screen.getByRole("textbox", { name: "截取准备回执编号" })).toHaveValue("");
+    expect(screen.getByRole("button", { name: "截取并保存" })).toBeDisabled();
+  }
+  expect(media).not.toHaveBeenCalled();
 });
 
 it.each(["rejected", "accepted", "unknown", "timed out"] as const)(
