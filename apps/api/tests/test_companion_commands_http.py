@@ -536,9 +536,18 @@ def test_home_history_projects_only_currently_visible_adopted_task(commands):
     assert [row.get("waiting_reason") for row in before] == [reason, None, None]
     assert [row["task_id"] for row in before] == [own.id, own.id, None]
     assert all(row["client_request_id"] is None for row in before[1:])
+    assert [row.get("source_turn_id") for row in before] == [None, original_turn, None]
+    candidate = next(item for item in repo.goal_event_candidates() if item["root"]["id"] == children[0])
+    claim = repo.claim_goal_event(candidate, {"timeline_version_id": None, "timeline_sequence": 0}, max_rounds=6)
+    repo.finish_turn(claim["turn_id"], "failed", result={"kind": "failure", "message": "未进入制作"})
+    linked = commands.client.get(HISTORY).json()["turns"][-1]
+    assert linked["turn_id"] == claim["turn_id"]
+    assert linked["task_id"] == own.id and linked["source_turn_id"] == original_turn
+    assert linked["client_request_id"] is None and linked["message"] is None
     commands.production.task_records.set_creation_task_visibility(WORKSPACE, external.id, "shared")
     after = commands.client.get(HISTORY).json()["turns"]
-    assert [row["task_id"] for row in after] == [None, own.id, external.id]
+    assert [row["task_id"] for row in after] == [None, own.id, external.id, None]
+    assert all("source_turn_id" not in row for row in after)
     assert all("waiting_reason" not in row for row in after)
     assert len(commands.model_calls) == 1
 
