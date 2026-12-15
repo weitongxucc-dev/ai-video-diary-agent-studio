@@ -1864,7 +1864,7 @@ describe("CreationTaskWorkspace", () => {
     expect(mocks.startExecution).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "确认以上文案和要求，开始制作" }));
     await waitFor(() => expect(mocks.startExecution).toHaveBeenCalledWith("task-1", preview));
-    expect(await screen.findByLabelText("制作安排状态")).toHaveTextContent("设备资源正在处理其他工作。");
+    expect(await screen.findByLabelText("制作安排状态")).toHaveTextContent("电脑正忙，正在等待制作。");
     expect(mocks.generateNarration).not.toHaveBeenCalled();
   });
 
@@ -1980,7 +1980,7 @@ describe("CreationTaskWorkspace", () => {
     fireEvent.click(within(panel).getByRole("button", { name: "确认以上文案和要求，开始制作" }));
     await waitFor(() => expect(mocks.startExecution).toHaveBeenCalledWith("task-1", preview));
     expect(await within(panel).findByText(status === "queued" ? "已排队" : "后台制作中")).toBeInTheDocument();
-    expect(screen.getByLabelText("制作安排状态")).toHaveTextContent(status === "queued" ? "设备资源正在处理其他工作。" : "安排镜头与人物口型");
+    expect(screen.getByLabelText("制作安排状态")).toHaveTextContent(status === "queued" ? "电脑正忙，正在等待制作。" : "安排镜头与人物口型");
     expect(panel).not.toHaveTextContent("成片已生成");
     expect(panel).not.toHaveTextContent("真实配音已生成");
     if (phase === "video") {
@@ -2020,7 +2020,7 @@ describe("CreationTaskWorkspace", () => {
     failure.focus();
     await userEvent.keyboard("{Enter}");
     expect(failure).toHaveFocus();
-    expect(await screen.findByRole("region", { name: "制作状态" })).toHaveTextContent("输出磁盘写入失败");
+    expect(await screen.findByRole("region", { name: "制作状态" })).toHaveTextContent("成片未能写入磁盘，请检查保存位置的可用空间。");
     expect(screen.getByRole("region", { name: "制作状态" })).toHaveTextContent("人物口型");
     const close = screen.getByRole("button", { name: "收起制作与检查" });
     close.focus();
@@ -2032,8 +2032,8 @@ describe("CreationTaskWorkspace", () => {
     const panel = await productionPanel();
     await openProductionScript(panel);
     expect(panel).toHaveTextContent("这段就是实际要读的内容");
-    expect(panel).toHaveTextContent("输出磁盘写入失败");
-    expect(panel).toHaveTextContent("检查输出目录的可用空间后继续制作。");
+    expect(panel).toHaveTextContent("成片未能写入磁盘，请检查保存位置的可用空间。");
+    expect(panel).not.toHaveTextContent(/输出磁盘写入失败|检查输出目录的可用空间后继续制作/);
     expect(panel).toHaveTextContent("沿用有效结果");
     expect(panel).toHaveTextContent("人物口型：已完成");
     expect(panel).not.toHaveTextContent("person_render");
@@ -2074,7 +2074,7 @@ describe("CreationTaskWorkspace", () => {
     expect(mocks.resumeExecution).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])("shows an exact voice version name only when available (match=%s), with raw identity in diagnostics", async matches => {
+  it.each([true, false])("shows an exact voice version name only when available (match=%s), without exposing the technical identity", async matches => {
     const initial = workspace(baseTask);
     const reference = { profile_id: "voice-raw-uuid", version: "version-raw-uuid",
       person_profile_id: "person", person_version: "v1", person_authorization_id: "auth", person_authorization_version: "v1",
@@ -2090,10 +2090,9 @@ describe("CreationTaskWorkspace", () => {
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
     const panel = await productionPanel();
     expect(within(panel).getByText(`声音：${matches ? "准确声音名" : "已选择声音参考"}`, { exact: false })).toBeInTheDocument();
-    const diagnostic = within(panel).getByText("声音引用诊断").closest("details")!;
-    expect(diagnostic).not.toHaveAttribute("open");
-    expect(diagnostic).toHaveTextContent(reference.profile_id);
-    expect(diagnostic).toHaveTextContent(reference.version);
+    expect(panel).not.toHaveTextContent(reference.profile_id);
+    expect(panel).not.toHaveTextContent(reference.version);
+    expect(panel).not.toHaveTextContent("声音引用诊断");
   });
 
   it("shows the real uncalibrated CPU budget failure as a short conclusion without raw settings or a job", async () => {
@@ -6173,11 +6172,10 @@ describe("CreationTaskWorkspace", () => {
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
     const panel=await productionPanel();
     expect(within(panel).getAllByText("后台制作中")).toHaveLength(1);
-    const raw=within(panel).getByText(/local-worker/);
-    expect(raw).not.toBeVisible();
+    expect(panel).not.toHaveTextContent(/local-worker/);
     expect(within(panel).getByText("步骤与后台记录").closest("details")).not.toHaveAttribute("open");
     expect(within(panel).getByRole("button",{name:"停止制作"})).toBeEnabled();
-    expect(raw.closest("details")).toHaveTextContent("最近更新");
+    expect(within(panel).getByText("步骤与后台记录").closest("details")).toHaveTextContent("最近更新");
   });
 
   it("edits the topic title, requires a non-empty title, and confirms the selected topic", async () => {
