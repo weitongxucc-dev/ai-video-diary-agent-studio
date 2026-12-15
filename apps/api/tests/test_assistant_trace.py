@@ -540,17 +540,33 @@ def test_usage_route_finds_only_verified_original_production_interruptions(tmp_p
                 f'stage-{case}', workspace, task, job.id, 'creation_execution_stage',
                 {'stage': 'narration' if narration else 'render', 'status': 'interrupted',
                  'request_id': request_id, 'permit_generation': 7}))
-        if case in {'original-recovered', 'new-generation', 'wrong-output', 'revoked'}:
-            version_id = f'timeline_delivery_{job.id}'
-            delivery = {'job_id': job.id if case != 'wrong-output' else 'other-job',
-                        'origin_timeline_version_id': version_id}
+        if case in {'original-recovered', 'new-generation', 'wrong-output', 'revoked', 'cpu', 'wrong-cpu'}:
+            single = case in {'cpu', 'wrong-cpu'}
+            version_id = f'timeline_inner_{case}' if single else f'timeline_delivery_{job.id}'
+            final_id, final_key = f'final-{case}', 'render:cpu' if single else 'render:final-mux:v1:test'
+            with repo._connect() as conn:
+                conn.execute("""INSERT INTO device_work_requests
+                    (id,workspace_id,member_id,owner_type,owner_id,input_digest,unit_key,source_refs_json,
+                     work_class,policy,first_ready_at_utc,state,resources_json,created_at,updated_at,last_grant_generation)
+                    SELECT ?,workspace_id,member_id,owner_type,owner_id,input_digest,?,source_refs_json,
+                        work_class,policy,first_ready_at_utc,state,resources_json,created_at,updated_at,8
+                    FROM device_work_requests WHERE id=?""", (final_id, final_key, request_id))
             if case == 'new-generation':
-                delivery['render_generation_id'] = 'later-generation'
+                production.execution_records.append_task_event(TaskEvent(
+                    'later-generation', workspace, task, job.id, 'creation_render_generation', {}))
+            if single:
+                snapshot = {'creation_render_request_id': 'other' if case == 'wrong-cpu' else final_id,
+                            'render_input_timeline_version_id': None}
+            else:
+                snapshot = {'audio_delivery': {'job_id': job.id if case != 'wrong-output' else 'other-job',
+                             'origin_timeline_version_id': version_id, 'request_id': final_id}}
+            snapshot['output_refs'] = ['private-path']
             production.timeline_records.create_timeline_version(TimelineVersion(
-                version_id, workspace, task, None, 1, {'audio_delivery': delivery}, None))
+                version_id, workspace, task, None, 1, snapshot, None))
             production.execution_records.append_task_event(TaskEvent(
-                f'event_{job.id}_delivery_adopted', workspace, task, job.id, 'render_succeeded',
-                {'timeline_version_id': version_id}))
+                f'event_{job.id}_render_succeeded', workspace, task, job.id, 'creation_execution_stage',
+                {'stage': 'render', 'status': 'completed', 'output': f'{version_id}:private-path',
+                 'request_id': final_id, 'unit_key': final_key}))
             # A subsequent edit must not change the delivery shown for the original request.
             production.timeline_records.create_timeline_version(TimelineVersion(
                 f'newer-{case}', workspace, task, version_id, 2, {}, None))
@@ -581,6 +597,8 @@ def test_usage_route_finds_only_verified_original_production_interruptions(tmp_p
     cancelled = save('original-cancelled')
     recovered = save('original-recovered')
     narration = save('original-narration')
+    cpu = save('cpu')
+    wrong_cpu = save('wrong-cpu')
     later = save('new-generation')
     unrelated = save('wrong-output')
     for case in ('normal-five-units', 'no-locator', 'legacy-locator', 'reused-queued', 'reused-narration',
@@ -609,17 +627,19 @@ def test_usage_route_finds_only_verified_original_production_interruptions(tmp_p
         params={**query, 'group_by': 'task', 'failure_reason': 'production_interrupted'})
     assert response.status_code == 200
     rows = {row['turn_id']: row for row in response.json()['details']}
-    assert set(rows) == {cancelled, recovered, narration, later, unrelated}
+    assert set(rows) == {cancelled, recovered, narration, later, unrelated, cpu, wrong_cpu}
     assert rows[narration]['diagnostic_reasons'] == ['production_interrupted']
     assert rows[cancelled]['diagnostic_reasons'] == ['failure_unknown', 'production_interrupted']
     assert rows[recovered]['diagnostic_reasons'] == [
         'output_not_checked', 'production_interrupted', 'production_recovered']
     assert rows[recovered]['production_interruption'] == {'job_id': 'job-original-recovered', 'version': 1}
-    for other in (cancelled, narration, later, unrelated):
+    for other in (cancelled, narration, later, unrelated, wrong_cpu):
         assert rows[other]['production_interruption']['version'] is None
     recovered_only = client.get('/api/assistant/usage', params={**query, 'failure_reason': 'production_recovered'})
     assert recovered_only.status_code == 200
-    assert recovered_only.json()['details'] == [rows[recovered]]
+    assert {row['turn_id'] for row in recovered_only.json()['details']} == {recovered, cpu}
+    assert rows[cpu]['production_interruption'] == {'job_id': 'job-cpu', 'version': 1}
+    assert 'private-path' not in response.text
     assert rows[recovered]['status'] == 'succeeded'
     assert production.job_records.get_job_run('w', 'job-original-cancelled').status == 'cancelled'
     assert production.job_records.get_job_run('w', 'replacement-job').status == 'succeeded'

@@ -284,21 +284,38 @@ class ConversationRepository:
                            WHERE json_extract(input.value,'$.type')='assistant_input'
                              AND json_extract(input.value,'$.status') IN ('consumed','completed','interrupted'))
                        THEN (
-                           -- A later render can reuse this job. Only its original adoption,
-                           -- after this interruption, proves the first delivery recovered.
+                           -- Both renderers commit this outer checkpoint. A later render of
+                           -- the same job must not stand in for its original delivery.
                            SELECT json_object('job_id',j.id,'version',(
                              SELECT v.sequence FROM task_events delivered
+                             JOIN device_work_requests final ON final.id=json_extract(delivered.payload_json,'$.request_id')
+                               AND final.workspace_id=j.workspace_id AND final.member_id=c.member_id
+                               AND final.owner_type='creation_job' AND final.owner_id=j.id AND final.input_digest=j.input_digest
+                               AND final.unit_key=json_extract(delivered.payload_json,'$.unit_key') AND final.state='done'
                              JOIN timeline_versions v ON v.workspace_id=j.workspace_id AND v.task_id=j.task_id
-                               AND v.id=json_extract(delivered.payload_json,'$.timeline_version_id')
-                               AND v.candidate_id IS NULL
-                             WHERE delivered.id='event_'||j.id||'_delivery_adopted'
+                               AND v.candidate_id IS NULL AND v.created_by_operation_id IS NULL
+                               AND v.id=substr(json_extract(delivered.payload_json,'$.output'),1,
+                                   instr(json_extract(delivered.payload_json,'$.output'),':')-1)
+                             WHERE delivered.id='event_'||j.id||'_render_succeeded'
                                AND delivered.workspace_id=j.workspace_id AND delivered.task_id=j.task_id
-                               AND delivered.job_id=j.id AND delivered.event_type='render_succeeded'
+                               AND delivered.job_id=j.id AND delivered.event_type='creation_execution_stage'
                                AND delivered.rowid>stage.rowid
-                               AND json_extract(delivered.payload_json,'$.render_generation_id') IS NULL
-                               AND json_extract(v.snapshot_json,'$.audio_delivery.job_id')=j.id
-                               AND json_extract(v.snapshot_json,'$.audio_delivery.origin_timeline_version_id')=v.id
-                               AND json_extract(v.snapshot_json,'$.audio_delivery.render_generation_id') IS NULL
+                               AND json_extract(delivered.payload_json,'$.stage')='render'
+                               AND json_extract(delivered.payload_json,'$.status')='completed'
+                               AND json_extract(delivered.payload_json,'$.output')=v.id||':'||json_extract(v.snapshot_json,'$.output_refs[0]')
+                               AND ((json_extract(v.snapshot_json,'$.audio_delivery.job_id')=j.id
+                                   AND json_extract(v.snapshot_json,'$.audio_delivery.origin_timeline_version_id')=v.id
+                                   AND json_extract(v.snapshot_json,'$.audio_delivery.request_id')=final.id
+                                   AND json_extract(v.snapshot_json,'$.audio_delivery.render_generation_id') IS NULL)
+                                 OR (json_extract(v.snapshot_json,'$.audio_delivery') IS NULL
+                                   AND json_extract(v.snapshot_json,'$.creation_render_request_id')=final.id
+                                   AND json_extract(v.snapshot_json,'$.render_input_timeline_version_id') IS v.parent_version_id))
+                               AND NOT EXISTS(SELECT 1 FROM task_events rerender
+                                 WHERE rerender.workspace_id=j.workspace_id AND rerender.task_id=j.task_id
+                                   AND rerender.job_id=j.id AND rerender.rowid<delivered.rowid
+                                   AND (rerender.event_type='creation_render_generation'
+                                     OR rerender.event_type='creation_execution_stage'
+                                       AND json_extract(rerender.payload_json,'$.execution_purpose')='render_current'))
                            )) FROM task_events located
                            JOIN job_runs j ON j.id=located.job_id AND j.workspace_id=c.workspace_id
                              AND j.task_id=c.scope_id AND j.kind='creation_task_execution'
