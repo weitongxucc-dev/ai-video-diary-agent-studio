@@ -465,7 +465,7 @@ export default async function SettingsPage({
   const activeGuidance: SettingGuidance = (() => {
     switch (activeCategory) {
       case "model":
-        return { status: llmServiceView(settingItems).label, impact: "影响聊天、选题和写稿；保存配置不会替代一次真实调用。", actionHref: "/health", actionLabel: "查看运行情况" };
+        return { impact: "此连接影响聊天、选题和写稿。更换服务商并保存会替换当前连接。", actionHref: "/health", actionLabel: "查看运行情况" };
       case "production":
         return { status: profile ? "已设置" : "尚未设置", impact: "成片时长可在单个任务调整。要采用品牌样式或字幕模板，请在新作品中选择视频模板。", actionHref: "/templates?mode=manage", actionLabel: "查看视频模板" };
       case "voices":
@@ -491,7 +491,7 @@ export default async function SettingsPage({
     <AppShell
       inspector={
         <div className="settings-status-inspector">
-          <h3>当前生效配置</h3>
+          <h3>当前设置</h3>
           <dl>
             <div>
               <dt>对话与文字模型</dt>
@@ -540,6 +540,7 @@ export default async function SettingsPage({
         <section className={`${own.main} ${formStyles.surface} ${voiceStyles.surface}`}>
           {offline ? <p role="alert">暂时无法连接本地服务。</p> : null}
           <aside className={own.guidance} aria-label="当前设置说明">
+            {activeCategory === "model" ? <LlmServiceBadge settings={settingItems} /> : null}
             {activeGuidance.status ? <div><span>当前状态</span><strong>{activeGuidance.status}</strong></div> : null}
             <p>{activeGuidance.impact}</p>
             {activeGuidance.actionHref && activeGuidance.actionLabel ? <Link href={activeGuidance.actionHref}>{activeGuidance.actionLabel}</Link> : null}
@@ -563,7 +564,7 @@ export default async function SettingsPage({
                   <h2>对话服务</h2>
                   <p>仅发送相关文字，不发送原视频。</p>
                 </div>
-                <LlmServiceBadge settings={settingItems} />
+
               </div>
               <LlmServiceDetail settings={settingItems} />
               {/* 这三处 `status?.llm.configured` 只是回填表单的兵底，不是状态显示。

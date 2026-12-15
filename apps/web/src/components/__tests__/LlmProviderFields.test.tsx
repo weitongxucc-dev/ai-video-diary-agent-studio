@@ -29,16 +29,16 @@ describe("LlmProviderFields 删除密钥", () => {
     expect(address).toHaveValue("https://api.minimax.io/v1");
     fireEvent.change(address, { target: { value: "https://example.com/custom/v1" } });
     expect(address).toHaveValue("https://example.com/custom/v1");
-    fireEvent.change(screen.getByLabelText("模型 API Key"), { target: { value: "synthetic-draft-key" } });
+    fireEvent.change(screen.getByLabelText("连接密钥"), { target: { value: "synthetic-draft-key" } });
     fireEvent.click(screen.getByRole("button", { name: "模型服务" }));
     fireEvent.click(screen.getByRole("option", { name: "DeepSeek" }));
     expect(address).toHaveValue("https://api.deepseek.com");
-    expect(screen.getByLabelText("模型 API Key")).toHaveValue("");
-    expect(screen.getByLabelText("模型")).toHaveValue("deepseek-flash");
+    expect(screen.getByLabelText("连接密钥")).toHaveValue("");
+    expect(screen.getByRole("button", { name: "选择模型" })).toHaveTextContent("deepseek-flash");
     fireEvent.click(screen.getByRole("button", { name: "模型服务" }));
     fireEvent.click(screen.getByRole("option", { name: "MiniMax" }));
     expect(address).toHaveValue("https://api.minimax.io/v1");
-    expect(screen.getByLabelText("模型")).toHaveValue("MiniMax-M3");
+    expect(screen.getByRole("button", { name: "选择模型" })).toHaveTextContent("MiniMax-M3");
   });
   it("keeps ordinary saves separate and submits deletion only from the explicit confirmation", () => {
     const submitted = vi.fn();
@@ -78,8 +78,8 @@ describe("LlmProviderFields 删除密钥", () => {
 
   it.each(["状态未知", "暂不可读取"])("%s 时保留明确确认的删除入口", apiKeyObservation => {
     const form = renderFields(false, apiKeyObservation).container.querySelector("form")!;
-    expect(screen.getByText(apiKeyObservation)).toBeInTheDocument();
-    expect(screen.getByLabelText("模型 API Key")).toHaveAttribute("placeholder", "留空保留当前密钥");
+    expect(screen.queryByText(apiKeyObservation)).toBeNull();
+    expect(screen.getByLabelText("连接密钥")).toHaveAttribute("placeholder", "留空保留当前密钥");
     expect(form.querySelector('[name="llm_key_action"]')).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "移除密钥" }));
     expect(screen.getByRole("button", { name: "确认删除密钥" })).toBeInTheDocument();
@@ -95,7 +95,23 @@ describe("LlmProviderFields 删除密钥", () => {
     fireEvent.click(screen.getByRole("option", { name: "通义千问 · DashScope" }));
 
     expect(screen.getByLabelText("模型服务地址")).toHaveValue("https://dashscope.aliyuncs.com/compatible-mode/v1");
-    expect(screen.getByLabelText("模型")).toHaveValue("qwen3.5-plus");
-    expect(screen.getByText(/保存只记录连接配置/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "选择模型" })).toHaveTextContent("qwen3.5-plus");
+    expect(screen.getByText(/使用云端模型可能产生费用/)).toBeInTheDocument();
   });
+});
+
+it("uses a single selected model, allows custom models, and never submits on selection", () => {
+  const submit = vi.fn();
+  const form = renderFields(false, undefined, submit).container.querySelector("form")!;
+  fireEvent.click(screen.getByRole("button", {name: "模型服务"}));
+  fireEvent.click(screen.getByRole("option", {name: "DeepSeek"}));
+  expect(new FormData(form).getAll("llm_model")).toEqual(["deepseek-flash"]);
+  fireEvent.click(screen.getByRole("button", {name: "选择模型"}));
+  fireEvent.click(screen.getByRole("option", {name: "其他模型"}));
+  fireEvent.change(screen.getByLabelText("模型"), {target: {value: "custom-name"}});
+  expect(new FormData(form).getAll("llm_model")).toEqual(["custom-name"]);
+  fireEvent.click(screen.getByRole("button", {name: "选择模型"}));
+  fireEvent.click(screen.getByRole("option", {name: "deepseek-flash"}));
+  expect(new FormData(form).getAll("llm_model")).toEqual(["deepseek-flash"]);
+  expect(submit).not.toHaveBeenCalled();
 });

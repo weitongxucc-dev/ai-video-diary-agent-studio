@@ -129,7 +129,7 @@ describe("SettingsPage · LLM 服务状态徽章四档", () => {
     expect(chosen.get("llm_provider")).toBe("minimax");
     expect(chosen.get("llm_base_url")).toBe("https://api.minimax.cn/v1");
     expect(chosen.get("llm_model")).toBe("MiniMax-M3");
-    expect(screen.getByLabelText("模型 API Key")).toBeEnabled();
+    expect(screen.getByLabelText("连接密钥")).toBeEnabled();
   });
 
   it("新配置回填国内默认，同时已有国际地址原样保留", async () => {

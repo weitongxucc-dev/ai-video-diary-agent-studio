@@ -33,3 +33,17 @@
   outline: 2px solid var(--danger);
   outline-offset: 2px;
 }
+
+.choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.choice svg {
+  flex: none;
+  color: var(--text-2);
+}
