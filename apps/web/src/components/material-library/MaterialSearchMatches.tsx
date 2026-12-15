@@ -110,7 +110,8 @@ function MatchRow({ asset, segment, hit, disabled, previewKey, onPreviewChange, 
         <div className={styles.matchFacts}>
           <strong>{timeRange}</strong>
           <span>{hit.basis}</span>
-          {!asset.source_available ? <span className={styles.restriction}>原素材离线</span> :
+          {asset.source_available == null ? <span className={styles.restriction}>暂时无法确认原文件，请刷新素材库。</span> :
+            !asset.source_available ? <span className={styles.restriction}>原素材离线</span> :
             hit.restriction ? <span className={styles.restriction}>{hit.restriction}</span> : null}
         </div>
         <p>{hit.excerpt}</p>

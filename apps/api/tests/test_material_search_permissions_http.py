@@ -141,7 +141,14 @@ def test_library_search_returns_only_real_segment_matches_and_current_use_permis
         assert response.json()["total_count"] == 2
         return {item["id"]: item for item in response.json()["assets"]}
 
+    def browse():
+        response = owner_client.get(route)
+        assert response.status_code == 200, response.text
+        return {item["id"]: item["source_available"] for item in response.json()["assets"]}
+
+    assert browse() == {shared.id: True, "name-match": True}
     result = search()
+    assert result["name-match"]["source_available"] is True
     assert result["name-match"]["search_hits"] == []
     visible = result[shared.id]
     assert visible["source_available"] is True
@@ -163,6 +170,9 @@ def test_library_search_returns_only_real_segment_matches_and_current_use_permis
 
     (production.video_library_path / shared.file_name).unlink()
     assert search()[shared.id]["source_available"] is False
+    assert browse()[shared.id] is False
+    (production.video_library_path / shared.file_name).write_bytes(b"source fixture")
+    assert browse()[shared.id] is True
 
 
 def test_role_confirmation_rechecks_bilingual_plans_without_touching_other_material_edits(tmp_path, monkeypatch):
