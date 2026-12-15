@@ -584,7 +584,22 @@ describe("complete source in clip details and replacement", () => {
     fireEvent.seeked(video);
     expect(screen.queryByText("正在读取原片…")).not.toBeInTheDocument();
     expect(screen.getByText("源素材 · 原始画面，非成片")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "查看素材" })).toBeInTheDocument();
+    const located = vi.fn();
+    const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request from source locator"));
+    window.addEventListener(ASSISTANT_LOCATE_REFERENCE_EVENT, located);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "查看素材" }));
+    } finally {
+      window.removeEventListener(ASSISTANT_LOCATE_REFERENCE_EVENT, located);
+    }
+    expect(located).toHaveBeenCalledTimes(1);
+    expect(located.mock.calls[0][0].detail).toEqual({
+      kind: "material",
+      label: "镜头 1 的原片",
+      selection: { scope: "asset", asset_id: selected.asset_id },
+      source_window: { start_ms: 2000, end_ms: 5000, preserve_audio: true },
+    });
+    expect(fetch).not.toHaveBeenCalled();
     expect(onPreview).not.toHaveBeenCalled();
     expect(selected).toMatchObject({ fit_mode: "fill", crop_x: .1, crop_y: .9 });
   });
