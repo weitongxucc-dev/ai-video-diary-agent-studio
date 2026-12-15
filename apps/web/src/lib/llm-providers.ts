@@ -42,7 +42,7 @@ export const LLM_PROVIDER_PRESETS: readonly LlmProviderPreset[] = [
     id: "deepseek",
     label: "DeepSeek",
     baseUrl: "https://api.deepseek.com",
-    models: ["deepseek-chat", "deepseek-reasoner", "deepseek-flash", "deepseek-v4-pro"],
+    models: ["deepseek-flash", "deepseek-v4-pro"],
   },
   {
     id: "openai",
