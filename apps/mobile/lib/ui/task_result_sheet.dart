@@ -9,6 +9,8 @@ import '../data/host_api.dart';
 import '../data/mobile_store.dart';
 import '../data/request_id.dart';
 import 'companion_surfaces.dart';
+import 'conversation_job_status.dart'
+    show needsDesktopConfirmation, workActivityName, workProgressText;
 
 class TaskResultSheet extends StatefulWidget {
   const TaskResultSheet({
@@ -220,13 +222,7 @@ class _TaskResultSheetState extends State<TaskResultSheet>
                 session,
                 widget.taskId,
               );
-              // Only /job-runs maps the job kind into stage. The current
-              // activity can be unrelated to the unavailable execution.
-              activity = switch (runtime.stage) {
-                'creation_task_media' => '媒体预览与处理',
-                'quality_check' => '质检',
-                _ => null,
-              };
+              activity = workActivityName(runtime.stage);
             } on AppFailure catch (progressFailure) {
               if (progressFailure.accessUnavailable) rethrow;
               runtime = TaskExecutionSnapshot.unknown(
@@ -379,7 +375,7 @@ class _TaskResultSheetState extends State<TaskResultSheet>
         : '作品当前版本';
     if (widget.origin == null || playableSequence(task) == null) return version;
     // A later desktop edit can render a new version under the same job.
-    return '$version · 无法确认这版成片是否来自本轮对话';
+    return '$version\n这版成片不一定对应这条请求。';
   }
 
   String _failureHint(Object failure) => switch (failure) {
@@ -541,6 +537,7 @@ class _TaskResultSheetState extends State<TaskResultSheet>
                         verifiedJobTurn: verifiedJobTurn,
                         trace: trace,
                         ready: ready,
+                        taskStatus: task?['status'] as String?,
                       ),
                   ],
                 ),
@@ -596,10 +593,12 @@ class _ExecutionStatusView extends StatelessWidget {
     required this.verifiedJobTurn,
     required this.trace,
     required this.ready,
+    required this.taskStatus,
   });
   final String? verifiedJobTurn;
   final AgentTraceSnapshot? trace;
   final bool ready;
+  final String? taskStatus;
   final ConversationTurn? origin;
 
   String get _jobOwner {
@@ -615,6 +614,7 @@ class _ExecutionStatusView extends StatelessWidget {
     final current = execution.snapshot;
     final activity = execution.activity;
     final status = current.status;
+    final showConfirmation = needsDesktopConfirmation(taskStatus, status);
     final label = switch (status) {
       TaskRuntimeStatus.running when current.rawStatus == 'queued' => '排队中',
       TaskRuntimeStatus.running => '执行中',
@@ -639,16 +639,25 @@ class _ExecutionStatusView extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (!ready) ...[
+        if (!ready && showConfirmation)
+          const Text('请在电脑打开作品，确认下一步。')
+        else if (!ready) ...[
           Text(
-            '${activity ?? ''}$label',
+            workProgressText(
+              current,
+              activity: activity,
+              requestTurn: origin?.turnId,
+              owner: verifiedJobTurn,
+            ),
             style: TextStyle(color: color, fontWeight: FontWeight.w600),
           ),
           if (current.progress != null) Text('进度：${current.progress}%'),
           if (activity != null) const Text('制作状态未确认'),
           if (status == TaskRuntimeStatus.failed)
-            const Text('请在电脑打开作品，检查制作失败的原因后继续。')
-          else if (status == TaskRuntimeStatus.unknown || activity != null)
+            const Text('请在电脑打开作品，查看原因和下一步。')
+          else if (status == TaskRuntimeStatus.unknown ||
+              activity != null ||
+              status == TaskRuntimeStatus.completed)
             const Text('请刷新查看最新制作状态。'),
         ],
         ExpansionTile(
@@ -657,14 +666,15 @@ class _ExecutionStatusView extends StatelessWidget {
           expandedCrossAxisAlignment: CrossAxisAlignment.start,
           title: const Text('问题详情', style: TextStyle(fontSize: 14)),
           children: [
-            if (ready || origin != null)
+            if (ready || showConfirmation || origin != null)
               Text(
                 '$_jobOwner${activity ?? ''}$label',
                 style: TextStyle(color: color),
               ),
-            if (ready && current.progress != null)
+            if ((ready || showConfirmation) && current.progress != null)
               Text('进度：${current.progress}%'),
-            if (ready && activity != null) const Text('制作状态未确认'),
+            if ((ready || showConfirmation) && activity != null)
+              const Text('制作状态未确认'),
             if (activity == null &&
                 const {
                   'render',
