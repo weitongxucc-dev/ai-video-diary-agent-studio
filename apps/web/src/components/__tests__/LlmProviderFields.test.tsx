@@ -32,6 +32,7 @@ describe("LlmProviderFields 删除密钥", () => {
     fireEvent.click(screen.getByRole("button", { name: "模型服务" }));
     fireEvent.click(screen.getByRole("option", { name: "DeepSeek" }));
     expect(address).toHaveValue("https://api.deepseek.com");
+    expect(screen.getByLabelText("模型")).toHaveValue("deepseek-flash");
     fireEvent.click(screen.getByRole("button", { name: "模型服务" }));
     fireEvent.click(screen.getByRole("option", { name: "MiniMax" }));
     expect(address).toHaveValue("https://api.minimax.cn/v1");
