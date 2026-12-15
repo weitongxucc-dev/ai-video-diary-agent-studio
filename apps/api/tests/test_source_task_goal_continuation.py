@@ -605,6 +605,11 @@ def test_source_delivery_uses_the_original_frozen_decision(goal_case, expected_i
         monkeypatch.setattr(main, 'conversation_repo', reopened)
         monkeypatch.setattr(main, '_task_authorizations_for_goal', lambda *_: case.authorizations)
         business = main._task_business()
+        bind(case, [goal_id])
+        monkeypatch.setattr(main, '_goal_readiness_observations', lambda *_: {})
+        readiness = main._goal_readiness_use_case()
+        readiness.render_preparation_required = lambda: True
+        assert readiness.verify(goal, event)['status'] == 'ready'
         def forbidden_runtime():
             pytest.fail('延期交付不能装配制作运行时')
         monkeypatch.setattr(business, 'runtime', forbidden_runtime)
@@ -612,6 +617,80 @@ def test_source_delivery_uses_the_original_frozen_decision(goal_case, expected_i
             business.execute_creation('start_creation_execution', {}, case.actor, case.task, goal,
                 {'raw_command': case.message}, None)
         assert case.repo.job_records.list_job_runs('local', case.task.id) == []
+
+
+@pytest.mark.parametrize('goal_case', [('保留音频，直接做成片。', 'render_adopted')], indirect=True)
+@pytest.mark.parametrize('changed', ['instruction', 'version', 'revoked', 'expired'])
+def test_device_preparation_does_not_revive_superseded_source_goals(goal_case, changed, monkeypatch, tmp_path):
+    case = goal_case
+    complete(case)
+    root, = register(case)
+    bind(case, [root])
+    monkeypatch.setattr(main, 'production_repo', case.repo)
+    monkeypatch.setattr(main, 'conversation_repo', case.conversations)
+    monkeypatch.setattr(main, 'creation_execution', main._new_creation_execution(case.repo))
+    monkeypatch.setattr(main, '_task_authorizations_for_goal', lambda *_: case.authorizations)
+    readiness = main._goal_readiness_use_case()
+    readiness.render_preparation_required = lambda: True
+    case.service.verify_current_goal = readiness.verify
+    assert case.service.reconcile() == 0
+    first = case.conversations.get_turn(root)
+    assert first['result']['goal_continuation']['waiting_reason'] == 'await_render_device_preparation'
+    assert case.service.reconcile() == 0
+    assert case.conversations.get_turn(root)['updated_at'] == first['updated_at']
+
+    if changed == 'instruction':
+        human(case, '取消之前的制作。')
+    elif changed == 'version':
+        case.identity = {'member_id': case.actor.member_id, 'local_diagnostic': False}
+        store = ArtifactStore(tmp_path / 'outputs')
+        case.editor = MetadataEditUseCase(case.repo, store, output_root=tmp_path / 'outputs',
+            audio_service=TaskAudio(case.repo, store, tmp_path / 'temporary'))
+        save(case, 'SplitClip', split_time_seconds=4)
+    else:
+        records = case.repo.task_authorization_records
+        authority = records.get_task_authorization('local', case.task.id)
+        if changed == 'expired':
+            monkeypatch.setattr(case.authorizations, 'clock', lambda: authority.expires_at)
+        else:
+            records.save_task_authorization(replace(authority, revision=authority.revision + 1,
+                revoked_at=case.authorizations.clock()), expected_revision=authority.revision)
+    readiness.render_preparation_required = lambda: False
+    assert case.service.reconcile() == 0 and case.calls == []
+    goal = case.conversations.get_task_goal(root)
+    assert goal['status'] == ('waiting_identity' if changed in {'revoked', 'expired'} else 'invalidated')
+    assert goal['round_count'] == 0
+    assert case.repo.job_records.list_job_runs('local', case.task.id) == []
+
+
+@pytest.mark.parametrize('goal_case', [('先用原声，再直接制作成片。', 'render_adopted')], indirect=True)
+def test_wait_for_preparation_does_not_claim_a_job_from_another_entry(goal_case, monkeypatch, request):
+    from assistant_turn_control_fixtures import isolate_assistant_turn_control
+
+    isolate_assistant_turn_control(monkeypatch, request)
+    case = goal_case
+    complete(case)
+    root, = register(case)
+    bind(case, [root])
+    execution = main._new_creation_execution(case.repo)
+    monkeypatch.setattr(main, 'production_repo', case.repo)
+    monkeypatch.setattr(main, 'conversation_repo', case.conversations)
+    monkeypatch.setattr(main, 'creation_execution', execution)
+    monkeypatch.setattr(main, '_task_authorizations_for_goal', lambda *_: case.authorizations)
+    monkeypatch.setattr(main, '_goal_readiness_observations', lambda *_: {})
+    readiness = main._goal_readiness_use_case()
+    readiness.render_preparation_required = lambda: True
+    service = GoalContinuationService(case.conversations, verify_current_goal=readiness.verify,
+        run_goal_turn=main._task_turn_http_adapter().run_goal)
+    assert service.reconcile() == 0
+    snapshot = case.repo.execution_inputs.read_creation_execution_snapshot('local', case.task.id)
+    other = execution.start('local', case.task.id, None, snapshot.input_digest, actor=case.actor)
+    assert service.reconcile() == 1 and service.reconcile() == 0
+    goal = case.conversations.get_task_goal(root)
+    turn = case.conversations.get_turn(goal['current_turn_id'])
+    assert turn['status'] == 'failed' and '其他来源' in turn['assistant_text']
+    assert execution.jobs('local', case.task.id) == [other]
+    assert main._task_business().execution_sources(goal) == []
 
 
 @pytest.mark.parametrize('changed', ['event_id', 'receipt', 'source', 'plan_adoption', 'source_media_pair'])

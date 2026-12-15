@@ -528,12 +528,18 @@ def test_home_history_projects_only_currently_visible_adopted_task(commands):
           "target_snapshot": {"timeline_version_id": None, "timeline_sequence": 0}} for task in (own, external)],
     )
     assert len(children) == 2
+    reason = "await_render_device_preparation"
+    assert repo.update_goal_checkpoint(children[1], status="waiting_result", waiting_reason=reason)
+    assert all("waiting_reason" not in row for row in commands.client.get(HISTORY).json()["turns"])
+    assert repo.update_goal_checkpoint(children[0], status="waiting_result", waiting_reason=reason)
     before = commands.client.get(HISTORY).json()["turns"]
+    assert [row.get("waiting_reason") for row in before] == [reason, None, None]
     assert [row["task_id"] for row in before] == [own.id, own.id, None]
     assert all(row["client_request_id"] is None for row in before[1:])
     commands.production.task_records.set_creation_task_visibility(WORKSPACE, external.id, "shared")
     after = commands.client.get(HISTORY).json()["turns"]
     assert [row["task_id"] for row in after] == [None, own.id, external.id]
+    assert all("waiting_reason" not in row for row in after)
     assert len(commands.model_calls) == 1
 
 

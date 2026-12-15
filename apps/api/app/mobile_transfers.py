@@ -18,10 +18,14 @@ from uuid import UUID, uuid4
 import psutil
 
 from app.materials.contracts import MATERIAL_MEDIA_LABEL, MaterialAsset, material_media_type_for
-from app.materials.source_files import MaterialSourceFileAccess
+from app.materials.source_files import IntakeDirectoryUnbound, MaterialSourceFileAccess
 from app.media_link_import import DEFAULT_MAX_BYTES
 
 logger = logging.getLogger(__name__)
+
+# Free space retained on the receiving volume after a phone upload. This is
+# independent of measured execution profiles and never grants a render permit.
+DESKTOP_INTAKE_RESERVE_BYTES = 20 * 1024**3
 
 
 @dataclass(frozen=True)
@@ -116,8 +120,16 @@ class MobileTransfers:
             if not path.is_dir():
                 raise OSError("target is not a directory")
             return path
+        except IntakeDirectoryUnbound as exc:
+            raise MobileTransferError(
+                "storage_unavailable", "请在电脑的「素材库 → 导入素材 → 从接收目录或链接导入」中核对目录，点「确认接入」后继续发送。",
+                status=503, retryable=True,
+            ) from exc
         except (OSError, ValueError) as exc:
-            raise MobileTransferError("storage_unavailable", "原工作区素材目录不可用，请先恢复原目录。", status=503, retryable=True) from exc
+            raise MobileTransferError(
+                "storage_unavailable", "请在电脑上检查原素材盘是否已连接，并在素材库核对当前工作区的接收目录。",
+                status=503, retryable=True,
+            ) from exc
 
     def _root(self, row):
         root = self._target(row["workspace_id"])

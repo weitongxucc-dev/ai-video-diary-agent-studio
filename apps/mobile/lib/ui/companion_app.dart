@@ -141,7 +141,8 @@ class _CompanionHomeState extends State<CompanionHome>
   }
 
   Future<void> _review() async {
-    await showModalBottomSheet<void>(
+    unawaited(transfers.verifyCompletedSelection(files, notes.text));
+    final openChat = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
@@ -149,17 +150,19 @@ class _CompanionHomeState extends State<CompanionHome>
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
       builder: (context) => ListenableBuilder(
-        listenable: transfers,
+        listenable: Listenable.merge([store, transfers]),
         builder: (context, _) => MaterialReviewSheet(
           transfers: transfers,
           files: files,
           notes: notes,
-          hasConnection: store.session != null,
+          hasConnection: store.connected && store.accessError == null,
           onNotesChanged: draft.updateNotes,
+          onCommand: () => Navigator.pop(context, true),
         ),
       ),
     );
     await _saveDraft();
+    if (openChat == true && mounted) await _command();
   }
 
   Future<void> _connect() => showModalBottomSheet<void>(
@@ -360,7 +363,11 @@ class _CompanionHomeState extends State<CompanionHome>
                         child: FilledButton.icon(
                           onPressed: _review,
                           icon: const Icon(Icons.upload_outlined, size: 21),
-                          label: Text('确认 ${files.length} 段素材与说明'),
+                          label: Text(
+                            transfers.batchFor(files, notes.text).isNotEmpty
+                                ? '查看这批素材的传输结果'
+                                : '确认 ${files.length} 段素材与说明',
+                          ),
                         ),
                       ),
                     ),

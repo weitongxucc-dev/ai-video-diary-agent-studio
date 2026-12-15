@@ -109,6 +109,105 @@ MobileStore host(
 void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
   testWidgets(
+    'failed follow-up keeps one playable work card without exposing connection IDs or borrowing another task',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      String? failedTask = 'task-a';
+      final store = host(
+        (request) => fail('unexpected request ${request.url.path}'),
+        history: (_) => [
+          turn('剪这两段视频', '剪辑已保存', taskId: 'task-a'),
+          {
+            ...turn('', null, taskId: failedTask, id: conversation),
+            'message': null,
+            'status': 'failed',
+          },
+        ],
+      );
+      store.tasks = [
+        {
+          ...task,
+          'timeline_sequence': 2,
+          'current_timeline_version_id': 'v2',
+          'output_ready': true,
+        },
+      ];
+      addTearDown(store.dispose);
+      final commands = CommandController(store);
+      addTearDown(commands.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConversationPage(commands: commands, onConnect: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('workspace-a'), findsNothing);
+      expect(find.textContaining('电脑已连接'), findsOneWidget);
+      expect(find.text('作品已更新 · 第 2 版可播放'), findsOneWidget);
+      expect(find.textContaining('第 2 版仍可播放'), findsOneWidget);
+      failedTask = null;
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('第 2 版仍可播放'), findsNothing);
+      expect(find.textContaining('这一步未完成'), findsOneWidget);
+      expect(find.text('作品已更新 · 第 2 版可播放'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'device preparation is only shown on an authorized completed home turn and clears after the host resumes',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      var waiting = true;
+      var status = 'running';
+      final store = host(
+        (request) => fail('unexpected request ${request.url.path}'),
+        history: (_) => [
+          {
+            ...turn('剪这两段视频', '已保存', taskId: 'task-a'),
+            'status': status,
+            if (waiting) 'waiting_reason': 'await_render_device_preparation',
+          },
+        ],
+      );
+      addTearDown(store.dispose);
+      final commands = CommandController(store);
+      addTearDown(commands.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConversationPage(commands: commands, onConnect: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final guidance = find.textContaining('请在电脑完成设备准备');
+      expect(guidance, findsNothing);
+      status = 'completed';
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(guidance, findsOneWidget);
+      expect(find.textContaining('await_render'), findsNothing);
+      waiting = false;
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(guidance, findsNothing);
+      expect(find.text('已保存'), findsOneWidget);
+      store.tasks = [
+        {...task, 'timeline_sequence': 2, 'output_ready': true},
+      ];
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(find.text('作品已更新 · 第 2 版可播放'), findsNothing);
+      store.tasks.single['current_timeline_version_id'] = 'v2';
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(find.text('作品已更新 · 第 2 版可播放'), findsOneWidget);
+      expect(find.textContaining('本轮已完成'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
     'home opens composer, requires an explicit work and sends once with verified versions',
     (tester) async {
       tester.platformDispatcher.accessibilityFeaturesTestValue =
@@ -630,6 +729,10 @@ void main() {
         await tester.pumpAndSettle();
       }
 
+      expect(find.textContaining('作业 job-a'), findsNothing);
+      expect(find.textContaining('Trace'), findsNothing);
+      await tester.tap(find.text('问题详情'));
+      await tester.pumpAndSettle();
       checkExecution('本轮发起的作业');
       expect(find.textContaining('第 2 版'), findsOneWidget);
 

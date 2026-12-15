@@ -68,6 +68,10 @@ def automatic_segment_eligible(asset: MaterialAsset, segment: MaterialSegment, w
     return material_segment_eligible(asset, segment, workspace_id, automation_only=True)
 
 
+class IntakeDirectoryUnbound(ValueError):
+    """A writable directory still requires an explicit workspace binding."""
+
+
 class MaterialSourceFileAccess:
     def __init__(self, connection_factory: Callable[[], sqlite3.Connection], video_library_path: Path) -> None:
         self._connect = connection_factory
@@ -839,7 +843,9 @@ class MaterialSourceFileAccess:
         if state["configured_path_changed"]:
             raise ValueError("当前设置的素材目录与本工作区原绑定目录不同；请先处理原绑定。")
         if not state["bound_to_current_workspace"]:
-            raise ValueError("请先把素材目录关联到当前工作区，再导入链接。")
+            if state["status"] == "ready":
+                raise IntakeDirectoryUnbound("请先把素材目录关联到当前工作区，再导入链接。")
+            raise ValueError("素材目录当前不可写；请检查磁盘挂载方式或目录权限。")
         if state["status"] != "ready":
             raise ValueError("素材目录当前不可写；请检查磁盘挂载方式或目录权限。")
         return self.video_library_path

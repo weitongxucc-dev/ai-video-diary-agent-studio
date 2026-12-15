@@ -101,7 +101,7 @@ from app.companion.identity import CompanionIdentity, require_account_principal,
 from app.companion.routes import build_companion_router, companion_http_error
 from app.companion.pairing import CompanionPairingService
 from app.mobile_transfer_routes import build_mobile_transfer_router
-from app.mobile_transfers import MobileTransferActor
+from app.mobile_transfers import DESKTOP_INTAKE_RESERVE_BYTES, MobileTransferActor
 from app.artifact_store import ArtifactStore as ArtifactStore
 from app.bootstrap import DatabaseOwners, RuntimeDependencies, prepare_runtime_dependencies, bind_device_runtime
 from app.workspace_backup_routes import build_workspace_backup_router
@@ -941,7 +941,11 @@ def _prepare_runtime_routes(database: DatabaseOwners, auth: SupabaseAuthContext)
     @cache
     def transfers_for():
         try:
-            minimum = int(os.environ.get("DEVICE_HOST_MIN_FREE_DISK_BYTES", ""))
+            configured = os.environ.get("DEVICE_HOST_MIN_FREE_DISK_BYTES")
+            if configured is None and app.state.desktop_control_token and settings.device_resource_mode == "normal":
+                minimum = DESKTOP_INTAKE_RESERVE_BYTES
+            else:
+                minimum = int(configured or "")
             if minimum <= 0:
                 raise ValueError("positive disk reserve required")
         except ValueError as exc:
@@ -6650,9 +6654,22 @@ def _goal_readiness_resume(goal, task, actor, business, owner, *, read_request, 
         read_request=read_request, read_media=read_media)
 
 
+def _render_preparation_required() -> bool:
+    from app.creation.render_specification import saved_render_capacity
+
+    if settings.device_resource_mode != "normal" or not settings.device_resource_profile_path:
+        return False
+    runtime = device_runtime
+    if runtime is not None:
+        # The preparation driver owns the device until finalize hands it back.
+        return "device_preparation" in runtime.registrations and runtime.last_error is None
+    return saved_render_capacity(settings, os.environ, "cpu_render")["status"] == "missing"
+
+
 def _goal_readiness_use_case():
     # Keep each reader lazy: bootstrap/reload must never retain an old repository or transport.
     return GoalReadinessUseCase(projection_for=_goal_projection, business_for=_task_business,
+        render_preparation_required=_render_preparation_required,
         read_timeline=_goal_readiness_timeline, read_script=_goal_readiness_script,
         completed_sources=_goal_readiness_completed_sources, read_request=_goal_request_metadata,
         read_media=_goal_readiness_media, read_execution=_goal_readiness_execution,

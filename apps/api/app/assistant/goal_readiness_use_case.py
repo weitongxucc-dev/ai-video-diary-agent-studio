@@ -3,6 +3,7 @@
 Readiness is read-only. Existing continuation and conversation owners persist
 its facts and claim the next event with their original CAS and transactions.
 """
+from app.assistant.adopted_source_delivery import adopted_source_delivery_action
 from app.assistant.final_output_review import review_facts
 from app.assistant.references import (AssistantReferenceConflict, normalize_selection,
     validate_timeline_reference, timeline_object_refs)
@@ -27,7 +28,7 @@ class GoalReadinessUseCase:
     def __init__(self, *, projection_for, business_for, read_timeline, read_script,
                  completed_sources, read_request, read_media, read_execution,
                  verify_resume, observations, registered_output, read_plan,
-                 read_subtitles, safe_text):
+                 read_subtitles, safe_text, render_preparation_required=None):
         self.projection_for, self.business_for = projection_for, business_for
         self.read_timeline, self.read_script = read_timeline, read_script
         self.completed_sources, self.read_request = completed_sources, read_request
@@ -35,6 +36,7 @@ class GoalReadinessUseCase:
         self.verify_resume, self.observations = verify_resume, observations
         self.registered_output, self.read_plan = registered_output, read_plan
         self.read_subtitles, self.safe_text = read_subtitles, safe_text
+        self.render_preparation_required = render_preparation_required
 
     def selection_context(self, goal, task, version, scope, removed_refs):
         """Rebuild only derived continuation references over this goal's proved chain."""
@@ -93,6 +95,15 @@ class GoalReadinessUseCase:
         pending = self.projection_for().pending_preview(goal, task.current_timeline_version_id)
         if pending is not None:
             return {**pending, "completed_source_slots": completed_sources}
+        # Keep the adoption event unclaimed until a direct render can start.
+        # A later tick rechecks authority and version before the usual
+        # claim and guarded submission. Existing jobs still use receipt recovery.
+        if (event.get("phase") == "creation" and self.render_preparation_required is not None
+                and (goal.get("creation_adoption") or {}).get("kind") == "source_task"
+                and adopted_source_delivery_action(business.production, business.conversations, goal, event) == "render_adopted"
+                and business.execution.execution.latest(workspace_id, task.id) is None
+                and self.render_preparation_required()):
+            return {"status": "waiting_result", "reason": "await_render_device_preparation"}
         facts = {"business_event": event, "task": {"id": task.id, "stage": task.stage, "output_ready": task.output_ready},
             "completed_source_slots": completed_sources}
         if event.get('phase')=='creation_resume':
