@@ -1,5 +1,5 @@
 import { chooseSelectValue, inspectSelectOptions } from "./select-interaction";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
@@ -10,16 +10,21 @@ const api = vi.hoisted(() => ({
 vi.mock("@/lib/api", () => api);
 const scopeRead = vi.hoisted(() => vi.fn());
 const readOriginal = vi.hoisted(() => vi.fn());
+const closeOriginal = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/preflight-draft", () => ({
   readPreflightDraftScope: scopeRead,
   sameDraftScope: (a: {memberId: string; workspaceId: string}, b: {memberId: string; workspaceId: string}) =>
     a.memberId === b.memberId && a.workspaceId === b.workspaceId,
 }));
-vi.mock("@/lib/api/publishing", () => ({ readPlatformPublishRequest: readOriginal }));
+vi.mock("@/lib/api/publishing", () => ({
+  readPlatformPublishRequest: readOriginal,
+  closeUnsubmittedPublishRequest: closeOriginal,
+}));
 vi.mock("@/components/AppShell", () => ({ AppShell: ({ children, inspector }: { children: React.ReactNode; inspector: React.ReactNode }) => <>{children}{inspector}</> }));
 
 import { ApiRequestError } from "@/lib/api/transport";
 import { PublishingWorkspace } from "@/components/PublishingWorkspace";
+import { storeLocalMemberToken } from "@/lib/local-member-auth";
 import type { CreationTask, PlatformBrowserAccount, PlatformPublishJob } from "@/lib/types";
 
 const task = {
@@ -446,6 +451,82 @@ describe("PublishingWorkspace", () => {
     expect(window.localStorage.getItem("ai-video-diary.publish-pending:local:local%3Amember:task-1")).toBeNull();
   });
 
+  it("keeps a late disconnect with the original member after switching on the same page", async () => {
+    storeLocalMemberToken("fixture-member-a");
+    setup({ tasks: [{ ...task, visibility: "shared" }] });
+    const response = deferred<PlatformPublishJob>();
+    api.createPlatformPublishJob.mockReturnValueOnce(response.promise);
+    await verifyAccount();
+    fireEvent.change(await screen.findByLabelText("发布标题"), {target: {value: "成员甲的成片"}});
+    fireEvent.click(screen.getByRole("button", {name: "检查并确认抖音发布"}));
+    fireEvent.click(await screen.findByRole("button", {name: "我已核对，创建发布作业"}));
+    await waitFor(() => expect(api.createPlatformPublishJob).toHaveBeenCalledTimes(1));
+    const requestKey = api.createPlatformPublishJob.mock.calls[0][1].idempotency_key;
+    const memberAKey = "ai-video-diary.publish-pending:local:local%3Amember:task-1";
+    const memberBKey = "ai-video-diary.publish-pending:local:local%3Aother:task-1";
+
+    scopeRead.mockResolvedValue({memberId: "local:other", workspaceId: "local"});
+    await act(async () => { storeLocalMemberToken("fixture-member-b"); });
+    await act(async () => { response.reject(new TypeError("virtual_transport_error")); });
+    expect(screen.queryByRole("button", {name: "查看本次发布结果"})).not.toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog", {name: "确认抖音发布内容"})).not.toBeInTheDocument();
+    expect(window.localStorage.getItem(memberAKey)).toBe(requestKey);
+    expect(window.localStorage.getItem(memberBKey)).toBeNull();
+    fireEvent.click(screen.getByRole("button", {name: "准备发布"}));
+    await verifyAccount();
+    const title = await screen.findByLabelText("发布标题");
+    expect(title).toHaveValue("");
+    fireEvent.change(title, {target: {value: "成员乙的成片"}});
+    fireEvent.click(screen.getByRole("button", {name: "检查并确认抖音发布"}));
+    expect(await screen.findByRole("alertdialog", {name: "确认抖音发布内容"})).toHaveTextContent("成员乙的成片");
+
+    scopeRead.mockResolvedValue({memberId: "local:member", workspaceId: "local"});
+    await act(async () => { storeLocalMemberToken("fixture-member-a"); });
+    const lookup = await screen.findByRole("button", {name: "查看本次发布结果"});
+    readOriginal.mockResolvedValueOnce(null);
+    fireEvent.click(lookup);
+    expect(await screen.findByText(/暂未查到本次发布记录/)).toBeVisible();
+    expect(readOriginal).toHaveBeenCalledWith("task-1", requestKey);
+    expect(window.localStorage.getItem(memberAKey)).toBe(requestKey);
+    expect(api.createPlatformPublishJob).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends a missing submission only after an explicit action and a definitive response for its original key", async () => {
+    const storageKey = "ai-video-diary.publish-pending:local:local%3Amember:task-1";
+    const requestKey = "12181815-7d7f-4e60-96ea-09bb934896e6";
+    window.localStorage.setItem(storageKey, requestKey);
+    readOriginal.mockResolvedValue(null);
+    closeOriginal.mockRejectedValueOnce(new ApiRequestError(409, "virtual_internal_close_conflict"));
+    setup({prepare:false});
+    const lookup = await screen.findByRole("button", {name: "查看本次发布结果"});
+    expect(screen.queryByRole("button", {name: "结束未受理的发布"})).not.toBeInTheDocument();
+    fireEvent.click(lookup);
+    const close = await screen.findByRole("button", {name: "结束未受理的发布"});
+    expect(screen.getByText(/已经受理的发布不会撤回/)).toBeVisible();
+    expect(window.localStorage.getItem(storageKey)).toBe(requestKey);
+    expect(closeOriginal).not.toHaveBeenCalled();
+    fireEvent.click(close);
+    const refused = await screen.findByText(/暂时无法确认本次发布已结束/);
+    expect(refused).not.toHaveTextContent("virtual_internal_close_conflict");
+    expect(window.localStorage.getItem(storageKey)).toBe(requestKey);
+    expect(lookup).toBeEnabled();
+    expect(screen.queryByRole("button", {name: "结束未受理的发布"})).not.toBeInTheDocument();
+
+    const response = deferred<void>();
+    closeOriginal.mockReturnValueOnce(response.promise);
+    fireEvent.click(lookup);
+    fireEvent.click(await screen.findByRole("button", {name: "结束未受理的发布"}));
+    await waitFor(() => expect(closeOriginal).toHaveBeenCalledTimes(2));
+    expect(closeOriginal).toHaveBeenNthCalledWith(1, "task-1", requestKey);
+    expect(closeOriginal).toHaveBeenNthCalledWith(2, "task-1", requestKey);
+    expect(window.localStorage.getItem(storageKey)).toBe(requestKey);
+    await act(async () => { response.resolve(); });
+    expect(screen.getByText("本次未受理的发布已结束。")).toBeVisible();
+    expect(window.localStorage.getItem(storageKey)).toBeNull();
+    expect(screen.queryByRole("button", {name: "查看本次发布结果"})).not.toBeInTheDocument();
+    expect(api.createPlatformPublishJob).not.toHaveBeenCalled();
+  });
+
   it("shows the saved failure instead of a queued notice when the local queue refuses the job", async () => {
     setup();
     await verifyAccount();
@@ -471,6 +552,9 @@ describe("PublishingWorkspace", () => {
     expect(within(screen.getByRole("dialog",{name:"结果待核对（不会自动重发）"})).getByText("结果待核对（不会自动重发）")).toBeInTheDocument();
     expect(screen.getByText("平台动作可能已经提交；系统不会自动重发。")).toBeInTheDocument();
     expect(screen.getByText("处理：先在平台账号后台核对结果。")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("发布进度"));
+    expect(screen.getByText(/平台结果待核对 ·/)).toBeVisible();
+    expect(screen.queryByText(/publish-unknown|publish_outcome_unknown|platform_publish_unknown|队列：failed/)).not.toBeInTheDocument();
   });
 
   it("refreshes the persisted job state and displays its terminal platform result", async () => {
@@ -494,9 +578,12 @@ describe("PublishingWorkspace", () => {
     fireEvent.click(screen.getByRole("button",{name:/平台已返回发布结果/}));
     const receipt = within(screen.getByRole("dialog", { name: "平台已返回发布结果" }));
     expect(receipt.getByText("平台返回编号：remote-42")).toBeVisible();
-    expect(receipt.getByText(/platform_publish_succeeded/)).not.toBeVisible();
-    fireEvent.click(receipt.getByText("诊断与事件"));
-    expect(receipt.getByText(/platform_publish_succeeded/)).toBeVisible();
+    const progress = receipt.getByText("发布进度");
+    expect(progress.closest("details")).not.toHaveAttribute("open");
+    fireEvent.click(progress);
+    expect(receipt.getByText(/已收到平台发布结果 ·/)).toBeVisible();
+    expect(receipt.getByText(/上次更新/)).toBeVisible();
+    expect(receipt.queryByText(/platform_publish_succeeded|publish-refresh|队列：done/)).not.toBeInTheDocument();
     expect(api.listPlatformPublishJobs).toHaveBeenLastCalledWith("task-1");
   });
 });
