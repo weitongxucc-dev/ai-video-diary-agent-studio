@@ -10,6 +10,7 @@ type Group = {key: string | null; attempts: number; measured: number; succeeded:
 type Attempt = {id: string | null; sequence: number; turn_id: string; day: string; provider: string | null; model: string | null;
   conversation: string; task: string | null; status?: string; response_model?: string | null; provider_usage: Tokens | null;
   connection?: string | null; http_status?: number | null; first_text_ms: number | null; latency_ms: number | null; retry_of?: string | null; estimated_usd?: number | null;
+  production_interruption?: {job_id: string; version: number | null};
   task_conversation?: boolean; turn_status?: string | null; diagnostic_only?: boolean; diagnostic_reasons?: DiagnosticReason[]};
 type Report = {groups: Group[]; details: Attempt[]; count: number};
 const axes = {day:"日期",model:"模型",provider:"服务商",connection:"连接",conversation:"对话",task:"作品"};
@@ -21,6 +22,7 @@ const diagnosticReasons = {
   timeout: "运行超时",
   production_failed: "原回执显示制作失败",
   production_interrupted: "本次制作曾中断",
+  production_recovered: "原制作中断后已交付",
   failure_unknown: "回合失败，原因未知",
   output_not_checked: "原对话尚无完整的助手抽查结论",
 };
@@ -83,6 +85,8 @@ export function ModelUsageOverview() {
         <p>输入 {number(row.provider_usage?.input)} · 输出 {number(row.provider_usage?.output)} · 缓存读取 {number(row.provider_usage?.cacheRead)} · 缓存写入 {number(row.provider_usage?.cacheWrite)}</p>
         <p>首段文字 {number(row.first_text_ms)} ms · 耗时 {number(row.latency_ms)} ms · 价目估算 {row.estimated_usd == null ? "未提供" : row.estimated_usd+" USD"} · 账单实收未提供</p>
         {row.turn_status && <p>回合{turnStates[row.turn_status] ?? "状态未知"}{row.diagnostic_reasons?.map(reason => ` · ${diagnosticReasons[reason]}`)}</p>}
+        {row.production_interruption && <p>原制作作业 {row.production_interruption.job_id} · {row.production_interruption.version != null
+          ? `恢复后交付第 ${row.production_interruption.version} 版` : "尚未核实原作业的交付版本"}</p>}
         <p>对话 {row.conversation} · 作品 {row.task ?? "未归属"} · 轮次 {row.turn_id}{row.id && ` · 尝试 ${row.id}`}{row.retry_of && ` · 重试来源 ${row.retry_of}`}</p>
         {row.task && row.task_conversation && <Link prefetch={false} href={taskTurnDiagnosticHref(row.task, row.conversation, row.turn_id)}>打开原作品的第 {row.sequence} 轮</Link>}
       </details></li>)}</ol>

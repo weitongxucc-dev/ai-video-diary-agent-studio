@@ -7,11 +7,11 @@ from typing import Literal
 TOKEN_FIELDS = ('input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens')
 STATUSES = ('succeeded', 'failed', 'interrupted', 'unknown')
 DiagnosticReason = Literal['tool_rejected', 'tool_failed', 'provider_error', 'timeout',
-                           'production_failed', 'failure_unknown', 'output_not_checked', 'production_interrupted',
+                           'production_failed', 'failure_unknown', 'output_not_checked', 'production_interrupted', 'production_recovered',
                            'reply_only']
 
 
-def diagnostic_reasons(turn, attempts):
+def diagnostic_reasons(turn, attempts, interruption):
     runtime = json.loads(turn.get('runtime_failures') or '[]')
     reasons = []
     rejected = turn.get('tool_rejected')
@@ -33,8 +33,10 @@ def diagnostic_reasons(turn, attempts):
             and turn.get('production_status') == 'succeeded'
             and turn.get('video_ready') == 1 and turn.get('checkpoint_type') in (None, 'null')):
         reasons.append('output_not_checked')
-    if turn.get('production_interrupted'):
+    if interruption:
         reasons.append('production_interrupted')
+        if interruption['version'] is not None:
+            reasons.append('production_recovered')
     if turn.get('reply_only'):
         reasons.append('reply_only')
     return reasons
@@ -96,7 +98,8 @@ def report_usage(turns, scope_visible, group_by, selected, offset, limit, failur
         if task and not allowed('task', task):
             continue
         rows = public_attempts(json.loads(turn['attempts'] or '[]'))
-        reasons = diagnostic_reasons(turn, rows)
+        interruption = json.loads(turn['production_interruption']) if turn.get('production_interruption') else None
+        reasons = diagnostic_reasons(turn, rows, interruption)
         if failure_reason and failure_reason not in reasons:
             continue
         dimensions = {'day': turn['created_at'][:10], 'task': task, 'conversation': turn['conversation_id']}
@@ -129,6 +132,7 @@ def report_usage(turns, scope_visible, group_by, selected, offset, limit, failur
                 if offset <= count < offset + limit:
                     details.append({**row, **dimensions, 'turn_id': turn['turn_id'], 'sequence': turn['sequence'],
                                     'task_conversation': turn['scope_kind'] == 'task',
+                                    **({'production_interruption': interruption} if interruption else {}),
                                     'turn_status': turn.get('turn_status'), 'diagnostic_reasons': reasons})
                 count += 1
     return {'groups': list(groups.values()), 'details': details, 'count': count}

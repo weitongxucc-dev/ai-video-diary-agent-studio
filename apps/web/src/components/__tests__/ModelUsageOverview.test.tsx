@@ -25,3 +25,25 @@ it("finds text-only replies across saved turns without treating the model call a
   expect(screen.getByRole("link", {name: "打开原作品的第 3 轮"})).toHaveAttribute("href",
     "/tasks/work?diagnostic_conversation=chat&diagnostic_turn=turn");
 });
+
+it("shows the original delivery version after an interruption without claiming a completed inspection", async () => {
+  read.mockImplementation(async (url: string) => {
+    const filter = new URL(url, "http://localhost").searchParams.get("failure_reason");
+    if (filter !== "production_recovered") return { groups: [], details: [], count: 0 };
+    return {
+      count: 1,
+      groups: [{ key: "work", attempts: 0, measured: 0, succeeded: 0, latency_samples: 0, tokens: {} }],
+      details: [{ id: null, provider_usage: null, diagnostic_only: true, task: "work", sequence: 4,
+        task_conversation: true, conversation: "chat", turn_id: "turn", turn_status: "failed",
+        production_interruption: {job_id: "job-original", version: 2},
+        diagnostic_reasons: ["production_interrupted", "production_recovered", "output_not_checked"] }],
+    };
+  });
+  render(<ModelUsageOverview/>);
+  fireEvent.change(screen.getByLabelText("诊断筛选"), {target: {value: "production_recovered"}});
+  fireEvent.click(await screen.findByText(/第 4 轮/,{selector: "summary"}));
+  expect(screen.getByText(/原制作作业 job-original.*恢复后交付第 2 版/)).toBeVisible();
+  expect(screen.getByText(/回合未完成.*尚无完整的助手抽查结论/)).toBeVisible();
+  expect(screen.getByRole("link", {name: "打开原作品的第 4 轮"})).toHaveAttribute("href",
+    "/tasks/work?diagnostic_conversation=chat&diagnostic_turn=turn");
+});

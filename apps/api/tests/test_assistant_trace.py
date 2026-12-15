@@ -460,7 +460,7 @@ def test_usage_route_finds_only_verified_original_production_interruptions(tmp_p
     from fastapi.testclient import TestClient
 
     from app.assistant.conversation_routes import ConversationHTTPAdapter, build_conversation_router
-    from app.creation.contracts import CreationTask, JobRun, TaskEvent
+    from app.creation.contracts import CreationTask, JobRun, TaskEvent, TimelineVersion
     from app.creation.plan_contracts import CreationPlan
 
     repo, production = _usage_repositories(tmp_path)
@@ -540,6 +540,20 @@ def test_usage_route_finds_only_verified_original_production_interruptions(tmp_p
                 f'stage-{case}', workspace, task, job.id, 'creation_execution_stage',
                 {'stage': 'narration' if narration else 'render', 'status': 'interrupted',
                  'request_id': request_id, 'permit_generation': 7}))
+        if case in {'original-recovered', 'new-generation', 'wrong-output', 'revoked'}:
+            version_id = f'timeline_delivery_{job.id}'
+            delivery = {'job_id': job.id if case != 'wrong-output' else 'other-job',
+                        'origin_timeline_version_id': version_id}
+            if case == 'new-generation':
+                delivery['render_generation_id'] = 'later-generation'
+            production.timeline_records.create_timeline_version(TimelineVersion(
+                version_id, workspace, task, None, 1, {'audio_delivery': delivery}, None))
+            production.execution_records.append_task_event(TaskEvent(
+                f'event_{job.id}_delivery_adopted', workspace, task, job.id, 'render_succeeded',
+                {'timeline_version_id': version_id}))
+            # A subsequent edit must not change the delivery shown for the original request.
+            production.timeline_records.create_timeline_version(TimelineVersion(
+                f'newer-{case}', workspace, task, version_id, 2, {}, None))
         if case == 'original-cancelled':
             production.job_records.finish_job_run(workspace, job.id, status='cancelled',
                 failure_reason='user_cancelled', impact='Original output unavailable', repair_action='Read the original job')
@@ -567,6 +581,8 @@ def test_usage_route_finds_only_verified_original_production_interruptions(tmp_p
     cancelled = save('original-cancelled')
     recovered = save('original-recovered')
     narration = save('original-narration')
+    later = save('new-generation')
+    unrelated = save('wrong-output')
     for case in ('normal-five-units', 'no-locator', 'legacy-locator', 'reused-queued', 'reused-narration',
                  'added-input', 'different-input', 'new-output', 'legacy-output', 'another-turn',
                  'wrong-task', 'wrong-member', 'wrong-digest', 'different-permit'):
@@ -593,10 +609,17 @@ def test_usage_route_finds_only_verified_original_production_interruptions(tmp_p
         params={**query, 'group_by': 'task', 'failure_reason': 'production_interrupted'})
     assert response.status_code == 200
     rows = {row['turn_id']: row for row in response.json()['details']}
-    assert set(rows) == {cancelled, recovered, narration}
+    assert set(rows) == {cancelled, recovered, narration, later, unrelated}
     assert rows[narration]['diagnostic_reasons'] == ['production_interrupted']
     assert rows[cancelled]['diagnostic_reasons'] == ['failure_unknown', 'production_interrupted']
-    assert rows[recovered]['diagnostic_reasons'] == ['output_not_checked', 'production_interrupted']
+    assert rows[recovered]['diagnostic_reasons'] == [
+        'output_not_checked', 'production_interrupted', 'production_recovered']
+    assert rows[recovered]['production_interruption'] == {'job_id': 'job-original-recovered', 'version': 1}
+    for other in (cancelled, narration, later, unrelated):
+        assert rows[other]['production_interruption']['version'] is None
+    recovered_only = client.get('/api/assistant/usage', params={**query, 'failure_reason': 'production_recovered'})
+    assert recovered_only.status_code == 200
+    assert recovered_only.json()['details'] == [rows[recovered]]
     assert rows[recovered]['status'] == 'succeeded'
     assert production.job_records.get_job_run('w', 'job-original-cancelled').status == 'cancelled'
     assert production.job_records.get_job_run('w', 'replacement-job').status == 'succeeded'

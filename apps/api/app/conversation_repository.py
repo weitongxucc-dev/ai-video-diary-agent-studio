@@ -279,12 +279,27 @@ class ConversationRepository:
                        json_type(t.result_json,'$.goal_continuation.completed_output_checkpoint') checkpoint_type,
                        -- Require the binding written with initial job admission, then match
                        -- the same unit and permit in both execution and scheduler receipts.
-                       (c.scope_kind='task' AND t.user_message<>''
+                       CASE WHEN c.scope_kind='task' AND t.user_message<>''
                          AND NOT EXISTS(SELECT 1 FROM json_each(t.events_json) input
                            WHERE json_extract(input.value,'$.type')='assistant_input'
                              AND json_extract(input.value,'$.status') IN ('consumed','completed','interrupted'))
-                         AND EXISTS(
-                           SELECT 1 FROM task_events located
+                       THEN (
+                           -- A later render can reuse this job. Only its original adoption,
+                           -- after this interruption, proves the first delivery recovered.
+                           SELECT json_object('job_id',j.id,'version',(
+                             SELECT v.sequence FROM task_events delivered
+                             JOIN timeline_versions v ON v.workspace_id=j.workspace_id AND v.task_id=j.task_id
+                               AND v.id=json_extract(delivered.payload_json,'$.timeline_version_id')
+                               AND v.candidate_id IS NULL
+                             WHERE delivered.id='event_'||j.id||'_delivery_adopted'
+                               AND delivered.workspace_id=j.workspace_id AND delivered.task_id=j.task_id
+                               AND delivered.job_id=j.id AND delivered.event_type='render_succeeded'
+                               AND delivered.rowid>stage.rowid
+                               AND json_extract(delivered.payload_json,'$.render_generation_id') IS NULL
+                               AND json_extract(v.snapshot_json,'$.audio_delivery.job_id')=j.id
+                               AND json_extract(v.snapshot_json,'$.audio_delivery.origin_timeline_version_id')=v.id
+                               AND json_extract(v.snapshot_json,'$.audio_delivery.render_generation_id') IS NULL
+                           )) FROM task_events located
                            JOIN job_runs j ON j.id=located.job_id AND j.workspace_id=c.workspace_id
                              AND j.task_id=c.scope_id AND j.kind='creation_task_execution'
                            JOIN assistant_conversation_request_receipts r ON r.turn_id=t.id AND r.conversation_id=c.id
@@ -340,7 +355,8 @@ class ConversationRepository:
                                    OR boundary.event_type='assistant_execution_located' AND boundary.id<>located.id
                                    OR boundary.event_type='creation_execution_stage'
                                      AND json_extract(boundary.payload_json,'$.execution_purpose')='render_current'))
-                         )) production_interrupted,
+                           ORDER BY stage.rowid LIMIT 1
+                       ) END production_interruption,
                        (SELECT json_group_array(DISTINCT json_extract(e.value,'$.failure_class'))
                         FROM json_each(t.result_json,'$.trace_events') e
                         WHERE e.type='object' AND json_type(e.value,'$.failure_class')='text') runtime_failures,
