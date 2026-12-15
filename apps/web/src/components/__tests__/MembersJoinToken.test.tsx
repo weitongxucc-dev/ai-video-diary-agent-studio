@@ -93,3 +93,29 @@ describe("useLocalMemberIdentity refresh", () => {
     vi.unstubAllGlobals();
   });
 });
+
+it("ignores an old identity even when its read finishes after joining a different workspace", async () => {
+  let finish!: (response: Response) => void;
+  const old = new Promise<Response>(resolve => { finish = resolve; });
+  vi.stubGlobal("fetch", vi.fn().mockReturnValueOnce(old).mockResolvedValueOnce(
+    Response.json({role: "member", member_token: "new-token", member_id: "new-id"}),
+  ));
+  const {result} = renderHook(() => useLocalMemberIdentity());
+  window.localStorage.setItem(LOCAL_MEMBER_TOKEN_STORAGE_KEY, "new-token");
+  act(() => result.current.refresh());
+  await waitFor(() => expect(result.current.role).toBe("member"));
+  await act(async () => finish(Response.json({...owner, member_token: "old-token"})));
+  expect(result.current.role).toBe("member");
+  expect(readLocalMemberToken()).toBe("new-token");
+  vi.unstubAllGlobals();
+});
+
+it("keeps an unknown member unprivileged without echoing service details", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json({detail: "HTTP 503 /private/storage"}, {status:503})));
+  const {result} = renderHook(() => useLocalMemberIdentity());
+  await waitFor(() => expect(result.current.ready).toBe(true));
+  expect(result.current.role).toBeNull();
+  expect(result.current.error).toContain("无法确认本机成员");
+  expect(result.current.error).not.toMatch(/HTTP|private/);
+  vi.unstubAllGlobals();
+});

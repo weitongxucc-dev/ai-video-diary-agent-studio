@@ -22,21 +22,23 @@ function localProgressKey(memberId: string) {
   return `welcome-step:local:${memberId}`;
 }
 
+class SetupError extends Error {}
+
 async function checkWorkspaceStorage() {
   const result = await getSetupPreflight("workspace");
   if (result.overall !== "ready") {
-    throw new Error(result.checks.find(check => check.required)?.summary || "工作区存储尚不可用。");
+    throw new SetupError("无法使用工作区存储，请检查原磁盘是否已连接并允许访问。");
   }
 }
 
 async function completeWorkspace() {
   const result = await completeOnboarding();
-  if (!result.completed) throw new Error("工作区尚未完成初始化，请重试。");
+  if (!result.completed) throw new SetupError("工作区尚未完成初始化，请重试。");
   return result.workspace_id;
 }
 
 function failure(cause: unknown) {
-  return cause instanceof Error ? cause.message : "无法打开工作区，请检查原存储位置后重试。";
+  return cause instanceof SetupError ? cause.message : "暂时无法确认工作区状态，请检查原存储位置并重新打开曜核。";
 }
 
 export function useWelcomeSetup() {
@@ -104,7 +106,7 @@ export function useWelcomeSetup() {
       if (local) {
         const member = await ensureLocalMemberIdentity();
         const currentKey = localProgressKey(member.member_id);
-        if (key && currentKey !== key) throw new Error("本机成员已切换，请重新打开首次设置。");
+        if (key && currentKey !== key) throw new SetupError("本机成员已切换，请重新打开首次设置。");
         await completeWorkspace();
         key = currentKey;
       } else if (!key || step === "welcome") {

@@ -118,8 +118,20 @@ export const PREFLIGHT_RESOURCE_PATHS = new Set(["/knowledge", "/sources", "/pro
 
 
 export type PreflightRepairContext = { scope: DraftScope; target: NonNullable<ReturnType<typeof boundedPreflightReturn>>; draft: PreflightDraftFields };
+const repairPrefix = "ai-video-diary.preflight-repair.v1:";
+
+// This is only a negative shortcut. Never read a marker until the scope is verified.
+export function hasPreflightRepairMarker(storage: Storage): boolean {
+  for (let i = 0; i < storage.length; i++) {
+    if (storage.key(i)?.startsWith(repairPrefix)) return true;
+  }
+  return false;
+}
+
+export class MissingPreflightDraft extends Error {}
+
 function repairKey(scope: DraftScope): string {
-  return `ai-video-diary.preflight-repair.v1:${encodeURIComponent(scope.memberId)}:${encodeURIComponent(scope.workspaceId)}`;
+  return `${repairPrefix}${encodeURIComponent(scope.memberId)}:${encodeURIComponent(scope.workspaceId)}`;
 }
 function parseRepairMarker(raw: string, scope: DraftScope): { draftId: string; returnTo: string } {
   if (raw.length > 2000) throw new Error("修复定位超出范围，没有读取草稿。");
@@ -157,7 +169,7 @@ export function resolvePreflightRepairContext(storage: Storage, scope: DraftScop
     if (!target || target.draftId.toLowerCase() !== marker.draftId.toLowerCase()) throw new Error("修复定位返回地址无效，没有读取其他草稿。");
   }
   const draft = loadPreflightDraft(storage, scope, target.draftId);
-  if (!draft || !sameDraftTemplate(draft.template, target.template)) throw new Error("当前成员与工作区没有这份创作草稿或固定版本已失联，不能返回。");
+  if (!draft || !sameDraftTemplate(draft.template, target.template)) throw new MissingPreflightDraft("当前成员与工作区没有这份创作草稿或固定版本已失联，不能返回。");
   return { scope, target, draft };
 }
 export function replacePreflightDraftTemplate(storage: Storage, context: PreflightRepairContext, template: NonNullable<PreflightDraftFields["template"]>, origin: string): string {

@@ -43,28 +43,30 @@ export function requestLocalMemberIdentityRefresh(): void {
 export function useLocalMemberIdentity(): LocalMemberIdentityState {
   const localAuthMode = isLocalAuthMode();
   const [state, setState] = useState<Omit<LocalMemberIdentityState, "refresh">>({ token: null, role: null, onboardingComplete: null, ready: !localAuthMode, error: null });
-  const mountedRef = useRef(false);
+  const revision = useRef(0);
 
   const load = useCallback(async () => {
     if (!isLocalAuthMode()) return;
+    const request = ++revision.current;
     try {
       const identity: LocalMemberIdentity = await ensureLocalMemberIdentity();
-      if (!mountedRef.current) return;
+      if (revision.current !== request) return;
       setState({ token: identity.member_token, role: identity.role, onboardingComplete: identity.onboarding_complete, ready: true, error: null });
     } catch (cause: unknown) {
-      if (!mountedRef.current) return;
-      setState({ token: null, role: null, onboardingComplete: null, ready: true, error: cause instanceof Error ? cause.message : "本地成员身份读取失败" });
+      if (revision.current !== request) return;
+      setState({ token: null, role: null, onboardingComplete: null, ready: true, error: cause instanceof Error && "status" in cause && cause.status === 401
+        ? "无法确认本机成员，请重新加入工作区。"
+        : "暂时无法确认本机成员，请检查曜核是否正常运行。" });
     }
   }, []);
 
   useEffect(() => {
     if (!localAuthMode) return;
-    mountedRef.current = true;
     void load();
     const listener = () => { void load(); };
     refreshListeners.add(listener);
     return () => {
-      mountedRef.current = false;
+      revision.current++;
       refreshListeners.delete(listener);
     };
   }, [load, localAuthMode]);

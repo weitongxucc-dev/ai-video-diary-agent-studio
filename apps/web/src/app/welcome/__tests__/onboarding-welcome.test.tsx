@@ -20,11 +20,12 @@ it.each([false, true])("all-skip initializes the trusted workspace before naviga
   expect(mock.complete).toHaveBeenCalledOnce();
 });
 it("a missing data disk cannot be bypassed by skipping optional setup", async () => {
-  mock.complete.mockRejectedValue(new Error("请连接原磁盘"));
+  mock.complete.mockRejectedValue(new Error("HTTP 503 /private/drive"));
   render(<WelcomePage />);
   fireEvent.click(screen.getByRole("checkbox"));
   fireEvent.click(screen.getByRole("button",{name:"全部跳过，开始使用"}));
-  await screen.findByText("请连接原磁盘");
+  expect(await screen.findByRole("alert")).toHaveTextContent("检查原存储位置");
+  expect(screen.queryByText(/HTTP|private/)).toBeNull();
   expect(mock.replace).not.toHaveBeenCalled();
 });
 
@@ -32,7 +33,7 @@ it("resumes this member's step, preserves it after a failed finish, and clears o
   mock.local = true;
   mock.identity.mockResolvedValue({member_id: "member-b", onboarding_complete: false});
   mock.preflight.mockResolvedValue({overall: "ready"});
-  mock.complete.mockRejectedValueOnce(new Error("请连接原磁盘")).mockResolvedValue({workspace_id: "local", completed: true});
+  mock.complete.mockRejectedValueOnce(new Error("HTTP 503 /private/drive")).mockResolvedValue({workspace_id: "local", completed: true});
   const key = "welcome-step:local:member-b";
   localStorage.setItem("welcome-step:local:owner", "person");
   const first = render(<WelcomePage />);
@@ -49,7 +50,8 @@ it("resumes this member's step, preserves it after a failed finish, and clears o
   expect(mock.complete).not.toHaveBeenCalled();
   const skip = screen.getByRole("button", {name: "跳过剩余设置，开始使用"});
   fireEvent.click(skip);
-  await screen.findByText("请连接原磁盘");
+  expect(await screen.findByRole("alert")).toHaveTextContent("检查原存储位置");
+  expect(screen.queryByText(/HTTP|private/)).toBeNull();
   expect(localStorage.getItem(key)).toBe("voice");
   expect(mock.replace).not.toHaveBeenCalled();
   fireEvent.click(skip);
@@ -61,10 +63,11 @@ it("resumes this member's step, preserves it after a failed finish, and clears o
 it("keeps an unfinished local step when the storage preflight blocks recovery", async () => {
   mock.local = true;
   mock.identity.mockResolvedValue({member_id: "member-b", onboarding_complete: false});
-  mock.preflight.mockResolvedValue({overall: "blocked", checks: [{required: true, summary: "原磁盘不可用"}]});
+  mock.preflight.mockResolvedValue({overall: "blocked", checks: [{required: true, summary: "原磁盘不可用 /private/drive"}]});
   localStorage.setItem("welcome-step:local:member-b", "voice");
   render(<WelcomePage />);
-  await screen.findByText("原磁盘不可用");
+  expect(await screen.findByRole("alert")).toHaveTextContent("检查原磁盘");
+  expect(screen.queryByText(/private/)).toBeNull();
   expect(screen.queryByRole("button", {name: "继续设置人物"})).not.toBeInTheDocument();
   expect(localStorage.getItem("welcome-step:local:member-b")).toBe("voice");
   expect(mock.complete).not.toHaveBeenCalled();
