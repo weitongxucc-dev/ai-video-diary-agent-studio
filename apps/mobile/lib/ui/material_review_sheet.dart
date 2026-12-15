@@ -190,8 +190,7 @@ class MaterialReviewSheet extends StatelessWidget {
               const SizedBox(height: 16),
               TransferStatusList(controller: transfers!, batch: batch),
               const SizedBox(height: 12),
-              if (batch.isEmpty ||
-                  batch.any((draft) => draft.receipt?.state == 'cancelled'))
+              if (batch.isEmpty || batch.any((draft) => draft.isCancelled))
                 FilledButton.icon(
                   onPressed:
                       !hasConnection ||

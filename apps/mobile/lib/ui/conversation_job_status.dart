@@ -64,8 +64,19 @@ class _ConversationJobStatusState extends State<ConversationJobStatus>
 
   void _watch(bool active) {
     _timer?.cancel();
-    if (!active) return;
+    if (!active) {
+      // A response begun before suspension cannot validate the resumed card.
+      _reading = null;
+      if (_job != null || _error != null) {
+        setState(() {
+          _job = null;
+          _error = null;
+        });
+      }
+      return;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(_refresh()));
+    WidgetsBinding.instance.ensureVisualUpdate();
     _timer = Timer.periodic(
       const Duration(seconds: 4),
       (_) => unawaited(_refresh()),

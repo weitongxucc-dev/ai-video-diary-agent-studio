@@ -48,6 +48,8 @@ class TransferReceipt {
   };
 }
 
+enum TransferDeclarationState { notSent, mayHaveBeenSent, cancelledLocally }
+
 class TransferDraft {
   const TransferDraft({
     required this.binding,
@@ -61,6 +63,7 @@ class TransferDraft {
     this.receipt,
     this.observedAt,
     this.cancellationPending = false,
+    this.declarationState = TransferDeclarationState.mayHaveBeenSent,
   });
   final SamplingBinding binding;
   final String requestId, path, filename, mimeType, sha256, description;
@@ -68,11 +71,27 @@ class TransferDraft {
   final TransferReceipt? receipt;
   final DateTime? observedAt;
   final bool cancellationPending;
+  final TransferDeclarationState declarationState;
+  bool get isCancelled =>
+      declarationState == TransferDeclarationState.cancelledLocally ||
+      receipt?.state == 'cancelled';
+
+  TransferDraft withDeclarationAttempt() => _copy(
+    cancellationPending: cancellationPending,
+    declarationState: TransferDeclarationState.mayHaveBeenSent,
+  );
+
+  TransferDraft withLocalCancellation() => _copy(
+    cancellationPending: false,
+    declarationState: TransferDeclarationState.cancelledLocally,
+  );
+
   TransferDraft withCancellationPending() => _copy(cancellationPending: true);
 
   TransferDraft withReceipt(TransferReceipt receipt) => _copy(
     receipt: receipt,
     observedAt: DateTime.now().toUtc(),
+    declarationState: TransferDeclarationState.mayHaveBeenSent,
     cancellationPending:
         cancellationPending &&
         receipt.state != 'cancelled' &&
@@ -83,6 +102,7 @@ class TransferDraft {
     TransferReceipt? receipt,
     DateTime? observedAt,
     required bool cancellationPending,
+    TransferDeclarationState? declarationState,
   }) => TransferDraft(
     binding: binding,
     requestId: requestId,
@@ -95,6 +115,7 @@ class TransferDraft {
     receipt: receipt ?? this.receipt,
     observedAt: observedAt ?? this.observedAt,
     cancellationPending: cancellationPending,
+    declarationState: declarationState ?? this.declarationState,
   );
   Map<String, dynamic> get declaration => {
     'filename': filename,
@@ -111,6 +132,8 @@ class TransferDraft {
     'receipt': receipt?.toJson(),
     'observed_at': observedAt?.toIso8601String(),
     if (cancellationPending) 'cancellation_pending': true,
+    if (declarationState != TransferDeclarationState.mayHaveBeenSent)
+      'local_declaration_state': declarationState.name,
   };
   factory TransferDraft.fromJson(Map<String, dynamic> value) => TransferDraft(
     binding: SamplingBinding.fromJson(value['binding'] as Map<String, dynamic>),
@@ -125,6 +148,12 @@ class TransferDraft {
         ? null
         : TransferReceipt.fromJson(value['receipt'] as Map<String, dynamic>),
     cancellationPending: value['cancellation_pending'] == true,
+    // Older local records have no proof that a declaration was never dispatched.
+    declarationState: switch (value['local_declaration_state']) {
+      'notSent' => TransferDeclarationState.notSent,
+      'cancelledLocally' => TransferDeclarationState.cancelledLocally,
+      _ => TransferDeclarationState.mayHaveBeenSent,
+    },
     observedAt: value['observed_at'] == null
         ? null
         : DateTime.parse(value['observed_at'] as String),

@@ -28,13 +28,14 @@ class TransferStatusList extends StatelessWidget {
         ...entries.map((draft) {
           final receipt = draft.receipt;
           final active = controller.activeId == draft.requestId;
-          final label = switch (receipt?.state) {
-            'completed' => '电脑已入库',
-            'received' => '电脑已核验完整文件，待入库',
-            'receiving' => '电脑正在接收，尚未完成',
-            'declared' => '等待发送',
-            'cancelled' => '已取消接收',
-            'failed' =>
+          final label = switch ((draft.isCancelled, receipt?.state)) {
+            (true, _) when receipt == null => '已取消发送',
+            (true, _) => '已取消接收',
+            (_, 'completed') => '电脑已入库',
+            (_, 'received') => '电脑已核验完整文件，待入库',
+            (_, 'receiving') => '电脑正在接收，尚未完成',
+            (_, 'declared') => '等待发送',
+            (_, 'failed') =>
               receipt?.restartFromZero == true ? '接收失败，可重新发送' : '接收失败',
             _ => '保存在手机，等待确认',
           };
@@ -96,7 +97,7 @@ class TransferStatusList extends StatelessWidget {
                       ),
                     ],
                   )
-                else if (!['completed', 'cancelled'].contains(receipt?.state))
+                else if (!draft.isCancelled && receipt?.state != 'completed')
                   Align(
                     alignment: Alignment.centerRight,
                     child: TextButton(
@@ -113,7 +114,8 @@ class TransferStatusList extends StatelessWidget {
         if (entries.any(
           (draft) =>
               !draft.cancellationPending &&
-              !const {'completed', 'cancelled'}.contains(draft.receipt?.state),
+              !draft.isCancelled &&
+              draft.receipt?.state != 'completed',
         ))
           OutlinedButton(
             onPressed: controller.busy || controller.restoring

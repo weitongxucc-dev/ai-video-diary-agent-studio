@@ -937,6 +937,74 @@ void main() {
   );
 
   testWidgets(
+    'foreground progress ignores the previous version read still in flight',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final old = Completer<void>();
+      var polls = 0, version = 1;
+      final store = host(
+        (request) =>
+            fail('unexpected request ${request.method} ${request.url.path}'),
+        history: (_) => [turn('开始剪辑视频', null, taskId: 'task-a')],
+        currentJob: (_) async {
+          final observed = version;
+          if (++polls == 2) await old.future;
+          return {
+            'id': 'job-$observed',
+            'status': 'running',
+            'assistant_turn_id': turnId,
+            'progress': observed == 1 ? 24 : 73,
+          };
+        },
+      );
+      addTearDown(store.dispose);
+      void showVersion() {
+        store.tasks = [
+          {
+            ...task,
+            'current_timeline_version_id': 'v$version',
+            'timeline_sequence': version,
+            'output_ready': true,
+          },
+        ];
+      }
+
+      showVersion();
+      final commands = CommandController(store);
+      addTearDown(commands.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConversationPage(commands: commands, onConnect: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('这条请求 · 正在处理 24%'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 4));
+      expect(polls, 2);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      version = 2;
+      showVersion();
+      await tester.pump();
+      expect(polls, 2);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(polls, 3);
+      expect(find.text('作品当前第 2 版可播放'), findsOneWidget);
+      expect(find.text('这条请求 · 正在处理 73%'), findsOneWidget);
+
+      old.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('这条请求 · 正在处理 73%'), findsOneWidget);
+      expect(find.text('这条请求 · 正在处理 24%'), findsNothing);
+    },
+  );
+
+  testWidgets(
     'reconnect ignores pre-outage job progress and only queries the pending UUID',
     (tester) async {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);

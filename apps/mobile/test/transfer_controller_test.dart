@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
@@ -116,6 +117,150 @@ void main() {
         expect(find.text('查询结果并继续发送'), findsNothing);
         await reopened.resumeAll();
         expect(requests, [('GET', draft.requestId)]);
+      },
+    );
+  }
+
+  for (final declarationDispatched in [false, true]) {
+    testWidgets(
+      'stopping around the first declaration preserves only genuine uncertainty ($declarationDispatched)',
+      (tester) async {
+        FlutterSecureStorage.setMockInitialValues({});
+        final directory = Directory.systemTemp.createTempSync('stop-first-');
+        addTearDown(() => directory.deleteSync(recursive: true));
+        final file = File('${directory.path}/sample.mp4')
+          ..writeAsBytesSync([1]);
+        final video = DraftVideo(name: 'sample.mp4', path: file.path, size: 1);
+        final releaseFirst = Completer<void>();
+        var initialLookup = true, allowNewSend = false;
+        final requests = <(String, String, String)>[];
+        final declared = <String, Map<String, dynamic>>{};
+        final session = sessionFixture();
+        final store =
+            MobileStore(
+                api: HostApi(
+                  client: MockClient((request) async {
+                    if (request.url.path == '/api/companion/session') {
+                      return http.Response(jsonEncode(identityFixture()), 200);
+                    }
+                    final path = request.url.pathSegments;
+                    final id = path[2],
+                        action = path.length == 3 ? '' : path.last;
+                    requests.add((request.method, id, action));
+                    if (!allowNewSend) {
+                      if (!declarationDispatched && initialLookup ||
+                          request.method == 'PUT') {
+                        initialLookup = false;
+                        await releaseFirst.future;
+                      }
+                      return http.Response(
+                        '',
+                        request.method == 'PUT' ? 503 : 404,
+                      );
+                    }
+                    if (request.method == 'GET' && !declared.containsKey(id)) {
+                      return http.Response('', 404);
+                    }
+                    if (request.method == 'PUT' && action.isEmpty) {
+                      declared[id] =
+                          jsonDecode(request.body) as Map<String, dynamic>;
+                    }
+                    return http.Response(
+                      jsonEncode({
+                        ...declared[id]!,
+                        'request_id': id,
+                        'member_id': session.memberId,
+                        'workspace_id': session.workspaceId,
+                        'state': action == 'complete'
+                            ? 'completed'
+                            : action == 'content'
+                            ? 'received'
+                            : 'declared',
+                        'received_bytes': action.isEmpty ? 0 : 1,
+                        'restart_from_zero': action.isEmpty,
+                        'asset_id': action == 'complete' ? 'ready-asset' : null,
+                      }),
+                      200,
+                    );
+                  }),
+                ),
+              )
+              ..session = session
+              ..connected = true;
+        addTearDown(store.dispose);
+
+        Future<void> show(TransferController controller) async {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: ListenableBuilder(
+                  listenable: controller,
+                  builder: (_, _) => TransferStatusList(controller: controller),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> waitFor(bool Function() condition) async {
+          for (var i = 0; i < 100 && !condition(); i++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 4)),
+            );
+            await tester.pump();
+          }
+          expect(condition(), isTrue);
+        }
+
+        final controller = TransferController(store);
+        await show(controller);
+        final send = controller.prepareAndSend([video], '');
+        final waitingMethod = declarationDispatched ? 'PUT' : 'GET';
+        await waitFor(() => requests.any((entry) => entry.$1 == waitingMethod));
+        final original = controller.drafts.single.requestId;
+        await tester.tap(find.text('停止传输'));
+        await tester.pump();
+        releaseFirst.complete();
+        await send;
+        await tester.pumpAndSettle();
+        expect(
+          requests.where((entry) => entry.$1 != 'GET'),
+          declarationDispatched ? [('PUT', original, '')] : isEmpty,
+        );
+
+        await tester.pumpWidget(const SizedBox());
+        controller.dispose();
+        final reopened = TransferController(store);
+        addTearDown(reopened.dispose);
+        requests.clear();
+        await show(reopened);
+        if (declarationDispatched) {
+          await tester.tap(find.text('查询取消结果'));
+          await tester.pumpAndSettle();
+          expect(find.text('取消结果待确认'), findsOneWidget);
+          expect(requests, [('GET', original, '')]);
+          final selectSame = reopened.prepareAndSend([video], '');
+          await waitFor(() => !reopened.busy);
+          await selectSame;
+          expect(reopened.drafts.single.requestId, original);
+          expect(requests, [('GET', original, '')]);
+        } else {
+          expect(find.text('已取消发送'), findsOneWidget);
+          expect(find.text('查询取消结果'), findsNothing);
+          await reopened.resumeAll();
+          expect(requests, isEmpty);
+          allowNewSend = true;
+          final sendAgain = reopened.prepareAndSend([video], '');
+          await waitFor(() => !reopened.busy);
+          await sendAgain;
+          final replacement = reopened.drafts.last;
+          expect(replacement.requestId, isNot(original));
+          expect(replacement.receipt?.state, 'completed');
+          expect(requests.map((entry) => entry.$2).toSet(), {
+            replacement.requestId,
+          });
+        }
       },
     );
   }

@@ -207,7 +207,7 @@ class TransferController extends ChangeNotifier {
                   draft.path == video.path &&
                   draft.sha256 == digest &&
                   draft.description == description.trim() &&
-                  draft.receipt?.state != 'cancelled',
+                  !draft.isCancelled,
             )
             .firstOrNull;
         if (existing == null) {
@@ -221,6 +221,7 @@ class TransferController extends ChangeNotifier {
               byteLength: length,
               sha256: digest,
               description: description.trim(),
+              declarationState: TransferDeclarationState.notSent,
             ),
           );
         }
@@ -267,7 +268,9 @@ class TransferController extends ChangeNotifier {
         (draft) => draft.requestId == original.requestId,
       );
       if (index < 0) return null;
-      final updated = update(drafts[index]);
+      final previous = drafts[index];
+      final updated = update(previous);
+      if (identical(updated, previous)) return updated;
       final next = [...drafts]..[index] = updated;
       await repository.save(original.binding, next);
       if (!_current(generation)) return null;
@@ -282,26 +285,42 @@ class TransferController extends ChangeNotifier {
     return operation;
   }
 
+  Future<TransferReceipt?> _readReceipt(TransferDraft draft) =>
+      store.withSession((session) async {
+        try {
+          return await store.api.transfer(session, draft);
+        } on AppFailure catch (failure) {
+          if (failure.statusCode == 404) return null;
+          rethrow;
+        }
+      });
+
   Future<TransferReceipt?> _queryOrDeclare(
     TransferDraft draft,
     int generation,
   ) async {
-    try {
-      return await store.withSession(
-        (session) => store.api.transfer(session, draft),
-      );
-    } on AppFailure catch (failure) {
-      if (failure.statusCode != 404) rethrow;
-      return store.withSession((session) async {
-        if (!_current(generation) || _stopRequested) return null;
-        return store.api.transfer(
-          session,
-          draft,
-          method: 'PUT',
-          declaration: true,
-        );
-      });
+    final receipt = await _readReceipt(draft);
+    if (receipt != null || !_current(generation) || _stopRequested) {
+      return receipt;
     }
+    return store.withSession((session) async {
+      if (!_current(generation) || _stopRequested) return null;
+      if (draft.declarationState == TransferDeclarationState.notSent) {
+        // After this point a crash must leave a possible write to reconcile.
+        await _updateDraft(
+          draft,
+          generation,
+          (current) => current.withDeclarationAttempt(),
+        );
+      }
+      if (!_current(generation) || _stopRequested) return null;
+      return store.api.transfer(
+        session,
+        draft,
+        method: 'PUT',
+        declaration: true,
+      );
+    });
   }
 
   Future<void> resumeBatch() => _resume(_batch);
@@ -314,10 +333,11 @@ class TransferController extends ChangeNotifier {
     busy = true;
     error = null;
     notifyListeners();
+    var missingBeforeStop = false;
     try {
       for (final draft in [...drafts]) {
         if (draft.cancellationPending ||
-            draft.receipt?.state == 'cancelled' ||
+            draft.isCancelled ||
             (requestIds != null && !requestIds.contains(draft.requestId))) {
           continue;
         }
@@ -326,7 +346,10 @@ class TransferController extends ChangeNotifier {
         sentBytes = 0;
         notifyListeners();
         var receipt = await _queryOrDeclare(draft, generation);
-        if (receipt == null) return;
+        if (receipt == null) {
+          missingBeforeStop = true;
+          return;
+        }
         await _remember(draft, receipt, generation);
         if (!_current(generation) || _stopRequested) return;
         if (['cancelled', 'completed'].contains(receipt.state)) {
@@ -393,6 +416,7 @@ class TransferController extends ChangeNotifier {
               draft,
               generation,
               requestCancel: true,
+              alreadyMissing: missingBeforeStop,
             );
           }
         }
@@ -414,7 +438,7 @@ class TransferController extends ChangeNotifier {
     try {
       return await _updateDraft(draft, generation, (current) {
         if (current.receipt?.state == 'completed' ||
-            current.receipt?.state == 'cancelled' ||
+            current.isCancelled ||
             current.cancellationPending) {
           return current;
         }
@@ -477,12 +501,23 @@ class TransferController extends ChangeNotifier {
     TransferDraft draft,
     int generation, {
     required bool requestCancel,
+    bool alreadyMissing = false,
   }) async {
     if (!draft.cancellationPending) return;
     try {
-      final receipt = await store.withSession(
-        (session) => store.api.transfer(session, draft),
-      );
+      final receipt = alreadyMissing ? null : await _readReceipt(draft);
+      if (receipt == null) {
+        if (draft.declarationState == TransferDeclarationState.notSent) {
+          await _updateDraft(
+            draft,
+            generation,
+            (current) => current.withLocalCancellation(),
+          );
+        } else if (_current(generation)) {
+          error = '暂时无法核对取消结果，请稍后再查询。';
+        }
+        return;
+      }
       await _remember(draft, receipt, generation);
       if (requestCancel &&
           _current(generation) &&
