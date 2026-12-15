@@ -6,7 +6,7 @@ import { CREATION_STARTERS } from "./workbench/creation-starters";
 
 import Link from "next/link";
 import { AppSelect, AppSelectOption } from "@/components/AppSelect";
-import { AlertCircle, ArrowRight, ChevronRight, Columns3, Cpu, Film, FolderPlus, Globe, Info, List, LoaderCircle, Mic, Plus, Search, Sparkles, Volume2, X } from "lucide-react";
+import { AlertCircle, ArrowRight, ChevronRight, Columns3, Cpu, Film, FolderPlus, Globe, Info, List, LoaderCircle, Mic, Plus, Search, Volume2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { HomeCardDialog } from "@/components/HomeCardDialog";
 import { creationTaskFailureReason, creationTaskRepairAction, creationTaskShortStatus, creationTaskStatusPresentation } from "@/lib/creation-task-status";
@@ -246,7 +246,7 @@ export function HomeWorkspace({ tasks, foundation, insights, live, recentAssets 
             <section aria-label="开始创作" className={styles.startHere}>
               <div className={styles.startHeader}>
                 <div className={styles.startIntro}>
-                  <span className={styles.startIcon} aria-hidden><Sparkles size={16} /></span>
+                  <span className={styles.startIcon} aria-hidden><Film size={16} /></span>
                   <div>
                     <h3>从一个视频目标开始</h3>
                     <p>点选场景，把示例填入新视频草稿，或先导入素材。</p>
