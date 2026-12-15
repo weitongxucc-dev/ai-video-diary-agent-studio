@@ -827,8 +827,8 @@ describe("actual goal progress", () => {
     }};
     render(<AssistantConversationPanel state={state({conversation: saved})} input="" onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="首页" />);
     const result = screen.getByRole("link", { name: "打开这个视频任务" }).parentElement!;
-    expect(result).toHaveTextContent("成片已生成。本轮暂无助手抽查记录。");
-    expect(result).not.toHaveTextContent(/质检通过|质检未完成|助手抽查已完成/);
+    expect(result).toHaveTextContent("成片已生成。本轮尚无完整的助手抽查结论。");
+    expect(result).not.toHaveTextContent(/质检通过|质检未完成|助手抽查已完成|暂无助手抽查记录/);
   });
   it("shows verified production completion without claiming output inspection or reviving an old failure", () => {
     const saved = goalTaskConversation("production_completed");
@@ -839,9 +839,9 @@ describe("actual goal progress", () => {
     render(<AssistantConversationPanel state={state({conversation: saved})} input="" onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="当前任务" />);
     const summary = screen.getByLabelText("本次目标执行状态");
     expect(summary).toHaveTextContent("成片已生成");
-    expect(screen.getByText("本轮回复曾中断。成片已生成，本轮暂无助手抽查记录。")).toBeVisible();
+    expect(screen.getByText("本轮回复曾中断。成片已生成，本轮尚无完整的助手抽查结论。")).toBeVisible();
     fireEvent.click(summary);
-    expect(screen.getByText("本轮暂无助手抽查记录。")).toBeVisible();
+    expect(screen.getByText("本轮尚无完整的助手抽查结论。")).toBeVisible();
     expect(screen.queryByLabelText("实际输出检查范围")).not.toBeInTheDocument();
     expect(screen.queryByText("接续未取得新进展")).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "查看对应任务与成片" })).toHaveAttribute("href", "/tasks/task-one");

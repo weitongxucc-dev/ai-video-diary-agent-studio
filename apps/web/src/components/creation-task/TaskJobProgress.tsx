@@ -141,7 +141,7 @@ export function OriginalJobDetails({ target, diagnostics = false }: { target: Or
           <p className={styles.runEstimate}>{formatJobTimes(result.job)} · 更新于 <time dateTime={result.job.updated_at}>{new Date(result.job.updated_at).toLocaleString("zh-CN")}</time></p>
           {result.job.failure_reason ? <p>失败原因：{creationTaskFailureReason(result.job.failure_reason, result.job.kind)}</p> : null}
           {result.job.repair_action ? <p>下一步：{creationTaskRepairAction(result.job.repair_action)}</p> : null}
-          {result.job.status === "succeeded" && result.proof.outputNotChecked ? <p>本次成片已生成，原对话暂无助手抽查记录。</p> : null}
+          {result.job.status === "succeeded" && result.proof.outputNotChecked ? <p>本次成片已生成，原对话尚无完整的助手抽查结论。</p> : null}
           <details><summary>作业与版本标识</summary><p style={{overflowWrap:"anywhere"}}>原作业：{result.job.id}</p>
             {result.proof.versionId ? <p style={{overflowWrap:"anywhere"}}>原交付版本：{result.proof.versionId}</p> : null}
           </details>

@@ -22,7 +22,7 @@ const diagnosticReasons = {
   production_failed: "原回执显示制作失败",
   production_interrupted: "本次制作曾中断",
   failure_unknown: "回合失败，原因未知",
-  output_not_checked: "原对话暂无助手抽查记录",
+  output_not_checked: "原对话尚无完整的助手抽查结论",
 };
 type DiagnosticReason = keyof typeof diagnosticReasons;
 const turnStates: Record<string, string> = {completed:"已结束", failed:"未完成", stopped:"已停止", running:"运行中"};

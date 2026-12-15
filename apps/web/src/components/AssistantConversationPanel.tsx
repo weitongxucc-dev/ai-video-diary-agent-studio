@@ -69,7 +69,7 @@ const goalStateLabels: Record<string, string> = {
   production_completed: "成片已生成", production_failed: "制作未完成", output_checked: "助手抽查结果已返回",
 };
 const goalReasonLabels: Record<string, string> = {
-  output_not_checked: "本轮暂无助手抽查记录。",
+  output_not_checked: "本轮尚无完整的助手抽查结论。",
   await_real_adoption: "实际预览已返回，请查看修改方案后决定是否采用。",
   await_actual_preview_result: "正在等待原预览作业返回，草稿尚未改变。",
   read_original_request_result: "先查询原请求的实际结果，避免重复提交。",
@@ -729,7 +729,7 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
     <TurnContent turn={turn} blocks={blocks} reading={reading} latest={latest} continuation={businessContinuation}
       visibleResultNotes={visibleResultNotes} recoveryToolId={recoveryToolId} recovery={recovery} receipt={receipt}/>
     {turn.status === "failed" && (outputRecovered || productionRecovered || !blocks.some(block => block.kind === "notice")) ? <p role="status">{outputRecovered ? "本轮回复曾中断。成片已生成，助手抽查已完成。"
-      : productionRecovered ? "本轮回复曾中断。成片已生成，本轮暂无助手抽查记录。"
+      : productionRecovered ? "本轮回复曾中断。成片已生成，本轮尚无完整的助手抽查结论。"
       : businessContinuation ? "接续未完成；原要求和实际结果保留在记录中。" : "本轮未完成；本条要求保留在记录中。"}</p> : null}
     {turn.status === "stopped" ? <p role="status">本轮已停止；先前的业务动作不会因此撤销。</p> : null}
     {model || hasReplyActions ? <footer className="assistant-turn-footer">
