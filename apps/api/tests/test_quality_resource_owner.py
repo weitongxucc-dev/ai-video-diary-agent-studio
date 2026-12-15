@@ -494,9 +494,9 @@ def test_streaming_worker_drains_with_bounded_output_and_cleans_up(monkeypatch, 
         assert context.processing[0]['stderr_bytes'] == 200 > context.budget.max_stderr_bytes
 
 
-@pytest.mark.parametrize("case", ["normal", "clipped", "black"])
+@pytest.mark.parametrize("case", ["normal", "clipped", "black", "vfr"])
 def test_streaming_native_compact_frames_and_pcm_agree_on_tiny_media(tmp_path, granted_media, case):
-    """One 0.3s synthetic clip through an actual grant, not device calibration."""
+    """One short synthetic clip through an actual grant, not device calibration."""
     import shutil
     import sys
     from dataclasses import asdict
@@ -523,27 +523,35 @@ from pathlib import Path
 from dataclasses import asdict, replace
 from app.quality_worker_runtime import QualityBudget, QualityWorkerContext, QUALITY_PHASES, QUALITY_STREAM_PROTOCOL, quality_phase_request, file_identity
 from app.quality_worker import inspect_request, worker_identity
-from app.quality_checks import inspect_media_quality, quality_report_evidence
+from app.quality_checks import inspect_media_quality, quality_report_evidence, _decoded_stream_facts
+from app.quality_worker_runtime import validate_phase_measurement
 import hashlib
 request=json.loads(Path(sys.argv[1]).read_text())
 context=QualityWorkerContext(QualityBudget(**request['budget']), time.monotonic()+15)
 reports=[]
-for name, amplitude in [('normal', .5), ('clipped', 3), ('black', .5)]:
+for name, amplitude in [('normal', .5), ('clipped', 3), ('black', .5), ('vfr', .5)]:
     if name != request['case']: continue
-    target=Path(request['root'])/(name+'.mkv')
-    result=context.run(['ffmpeg','-v','error','-y','-f','lavfi','-i',
-        ('color=black:size=64x48:rate=10:duration=0.3' if name=='black' else 'testsrc=size=64x48:rate=10:duration=0.3'),'-f','lavfi','-i',
-        f'aevalsrc={amplitude}*sin(2*PI*440*t):s=48000:d=0.3',
-        '-c:v','ffv1','-threads:v','1','-pix_fmt','yuv420p','-c:a','pcm_s16le',str(target)],3)
+    if name=='vfr':
+        target=Path(request['root'])/'vfr.mp4'
+        media=['testsrc2=size=96x64:rate=30:duration=1.2','-f','lavfi','-i','sine=frequency=440:duration=1',
+            '-vf',"drawbox=color=black:t=fill:enable='between(t,0.2,0.4)',select='if(lt(t,0.6),1,not(mod(n,2)))'",
+            '-fps_mode','vfr','-c:v','libx264','-bf','3','-threads:v','1','-c:a','aac']
+    else:
+        target=Path(request['root'])/(name+'.mkv')
+        media=[('color=black:size=64x48:rate=10:duration=0.3' if name=='black' else 'testsrc=size=64x48:rate=10:duration=0.3'),
+            '-f','lavfi','-i',f'aevalsrc={amplitude}*sin(2*PI*440*t):s=48000:d=0.3',
+            '-c:v','ffv1','-threads:v','1','-pix_fmt','yuv420p','-c:a','pcm_s16le']
+    result=context.run(['ffmpeg','-v','error','-y','-f','lavfi','-i',*media,str(target)],3)
     if result.returncode: raise RuntimeError(result.stderr.decode())
     report=quality_report_evidence(inspect_media_quality(target,context=context))
     # Only a high full-scale duty warrants locating runs on a second pass.
     pcm=[step for step in context.processing if step['pcm_s16le_mono']]
-    assert [step['stdout_bytes'] for step in pcm]==([28800,28800] if name=='clipped' else [28800])
-    if name in {'normal', 'black'}:
+    if name!='vfr':
+        assert [step['stdout_bytes'] for step in pcm]==([28800,28800] if name=='clipped' else [28800])
+    if name in {'normal', 'black','vfr'}:
         with target.open('rb') as source_file:
             sha = hashlib.file_digest(source_file, 'sha256').hexdigest()
-        source=dict(workspace_id='fixture', task_id='fixture', timeline_version_id='v1', source_ref='fixture.mkv',
+        source=dict(workspace_id='fixture', task_id='fixture', timeline_version_id='v1', source_ref=target.name,
             artifact_id='fixture', render_ref=sha, size_bytes=target.stat().st_size, file_identity=file_identity(target), path=str(target))
         sealed=dict(protocol=QUALITY_STREAM_PROTOCOL, source=source, check_id='synthetic-phase-check', thresholds={},
             budget=asdict(replace(context.budget, max_input_bytes=1, max_pcm_bytes=2, max_frame_json_bytes=3, worker_sha256=worker_identity())))
@@ -552,15 +560,38 @@ for name, amplitude in [('normal', .5), ('clipped', 3), ('black', .5)]:
             phase_request=quality_phase_request(sealed, {'_phases':checkpoints})
             response=inspect_request({**phase_request, 'deadline_monotonic':time.monotonic()+15})
             assert response['phase']==phase
+            validate_phase_measurement(phase_request,response)
             if phase=='finalize':
                 assert response['file_sha256']==sha
                 assert response['evidence']==report
             else:
                 checkpoints[phase]=response['data']
+                if 'measurement' in response:
+                    checkpoints[phase]['_measurement']=response['measurement']
+                if phase=='truncation' and name=='vfr':
+                    expected=_decoded_stream_facts(target,'video',context=context)
+                    actual=response['data']['decoded_streams']['video']
+                    if checkpoints['metadata']['program_version']['version'].startswith(('7.', '8.')):
+                        assert actual=={**expected,'source':'black_frames'}
+                        assert len(response['data']['_processing'])==1
+                        # No saved measurement, or one from another artifact:
+                        # both require a fresh video probe even with matching counts.
+                        black=checkpoints['black_frames']
+                        measurement=black['_measurement']
+                        foreign={**measurement,'source_receipt':{**measurement['source_receipt'],'artifact_id':'other'}}
+                        for previous in (None,foreign):
+                            prefix={'metadata':checkpoints['metadata'],'black_frames':{**black,'_measurement':previous}}
+                            retry=quality_phase_request(sealed, {'_phases':prefix})
+                            fallback=inspect_request({**retry,'deadline_monotonic':time.monotonic()+15})
+                            assert fallback['data']['decoded_streams']['video']==expected
+                            assert len(fallback['data']['_processing'])==2
+                    else:
+                        assert actual==expected
+                    continue
                 if phase=='truncation':
                     assert response['data']['decoded_streams']['audio']['sample_count']==14400
                     assert response['data']['decoded_streams']['video']['frame_count']==3
-                if phase=='clipping':
+                if phase=='clipping' and name!='vfr':
                     assert response['data']['decoded_pcm']['frame_sample_mapping_matches'] is True
                     assert [p['sample_count'] for p in response['data']['decoded_pcm']['passes']]==[14400]
     reports.append({key:report[key] for key in ('status','unavailable','clipping_summary','black_frame_summary')})
@@ -575,6 +606,8 @@ print(json.dumps(reports))
     report, = json.loads(result.stdout)
     if case == "normal":
         assert report['status'] == 'clean'
+    elif case == "vfr":
+        assert report['black_frame_summary']['event_count'] == 1
     elif case == "clipped":
         assert report['unavailable'] == []
         assert report['clipping_summary']['event_count'] > 0
@@ -628,6 +661,40 @@ def test_quality_phase_cancellation_preserves_prefix_without_completing_current_
         assert calls == ["metadata", "black_frames"]
     finally:
         assert runtime.stop(1)
+
+
+def test_black_scan_requires_complete_same_clock_video_and_keeps_black_diagnostics():
+    from app.quality_checks import _BlackFrameLines, _VideoTiming, _video_clock
+    video = dict(codec_type='video', codec_name='h264', time_base='1/30', start_pts=0, nb_frames='2')
+    audio = dict(codec_type='audio', start_pts=0)
+    metadata = {'streams': [video, audio], 'format': {'format_name': 'mov,mp4', 'start_time': '0'}}
+    assert _video_clock(metadata) == (30, 2)
+    for streams in ([video, video, audio], [video, {**audio, 'start_pts': -1}],
+                    [{**video, 'nb_frames': 'N/A'}, audio]):
+        assert _video_clock({**metadata, 'streams': streams}) is None
+
+    prefix = b'[Parsed_showinfo_1 @ 0x1] '
+    header = prefix + b'config in time_base: 1/30, frame_rate: 30/1\n'
+    # The latest PTS does not necessarily give the maximum end.
+    first = prefix + b'n: 0 pts: 0 pts_time:0 duration: 5 duration_time:0.166667 fmt:yuv420p\n'
+    last = prefix + b'n: 1 pts: 1 pts_time:0.0333333 duration: 1 duration_time:0.0333333 fmt:yuv420p\n'
+
+    def read(records):
+        timing = _VideoTiming(*_video_clock(metadata))
+        lines = _BlackFrameLines(256, example_bytes=1024, timing=timing)
+        raw = b'warning\n[blackdetect @ 0x2] black_start:0 black_end:0.1 black_duration:0.1\n' + records
+        for offset in range(0, len(raw), 7):
+            lines.feed(raw[offset:offset+7])
+        lines.finish()
+        assert lines.diagnostics == b'warning\n' and lines.events.count == 1
+        return timing.facts()
+
+    assert read(header + first + last)['end_seconds'] == .166667
+    for broken in (header + first, header + first + last.rstrip(), first + last,
+                   header.replace(b'1/30', b'1/60') + first + last, header + first + first,
+                   header + first + last.replace(b'duration: 1', b'duration: 0'),
+                   header + first + last.replace(b'pts: 1', b'pts: NOPTS')):
+        assert read(broken) is None
 
 
 def test_black_event_stream_keeps_all_totals_and_bounds_diagnostics_and_report():

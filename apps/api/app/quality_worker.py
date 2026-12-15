@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from pathlib import Path
 import sys
 import time
@@ -11,7 +12,7 @@ from app import quality_checks
 from app import quality_worker_runtime
 from app.quality_worker_runtime import (
     QualityBudget, QualityWorkerContext, QualityWorkerError, file_identity, hash_file, source_receipt,
-    QUALITY_PHASE_PROTOCOLS, QUALITY_STREAM_PROTOCOL, quality_phase_request,
+    QUALITY_PHASE_PROTOCOLS, QUALITY_STREAM_PROTOCOL, quality_phase_request, validate_phase_measurement,
 )
 
 
@@ -31,6 +32,34 @@ def worker_identity(*, check=None) -> str:
     if check is not None:
         check()
     return digest.hexdigest()
+
+
+def _scanned_video(request):
+    """An old, unrelated or incomplete scan must not replace the v:0 probe."""
+    metadata = request["checkpoints"]["metadata"]
+    black = request["checkpoints"]["black_frames"]
+    measurement = black.get("_measurement")
+    decoded = black.get("decoded_streams")
+    video = decoded.get("video") if isinstance(decoded, dict) else None
+    clock = quality_checks._video_clock(metadata)
+    if (not clock or not isinstance(video, dict) or not isinstance(measurement, dict)
+            or black.get("unavailable") != [] or video.get("source") != "black_frames"
+            or video.get("complete") is not True or type(video.get("frame_count")) is not int
+            or video["frame_count"] != clock[1]
+            or type(video.get("end_seconds")) is not float
+            or not math.isfinite(video["end_seconds"]) or video["end_seconds"] <= 0):
+        return None
+    # The current attempt may have started after black_frames. Reconstruct
+    # the earlier prefix, requiring the same source, metadata and decoder.
+    original = quality_phase_request({**request, "_phase_attempt": None}, {"_phases": {"metadata": metadata}})
+    try:
+        validate_phase_measurement(original, {"measurement": measurement, "data": black})
+    except ValueError:
+        return None
+    commands = measurement["commands"]
+    if commands == black.get("_processing") and [step["tool"] for step in commands] == ["ffmpeg", "ffmpeg"]:
+        return video
+    return None
 
 
 def inspect_request(request: dict) -> dict:
@@ -66,7 +95,9 @@ def inspect_request(request: dict) -> dict:
             if digest != source["render_ref"]:
                 raise QualityWorkerError("成片与登记产物不匹配，请重新生成。")
         data = quality_checks.inspect_quality_phase(path, phase, request["checkpoints"],
-            context=context, **request["thresholds"])
+            context=context, streaming=streaming,
+            scanned_video=_scanned_video(request) if streaming and phase == "truncation" else None,
+            **request["thresholds"])
         context.check()
         if file_identity(path) != source["file_identity"]:
             raise QualityWorkerError("检查期间成片内容已变化，请重新检查当前成片。")

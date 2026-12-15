@@ -173,12 +173,92 @@ class BlackFrameInspection:
     findings: list[QualityFinding]
     summary: dict | None
     diagnostic_bytes: int
+    decoded_video: dict | None = None
+
+
+def _video_clock(payload):
+    """Only a single zero-based MP4 video has the same selection/clock as v:0."""
+    streams = payload["streams"]
+    video = _stream_of(payload, "video")
+    container = payload.get("format", {})
+    if (len(streams) != 2 or not video or not _stream_of(payload, "audio")
+            or "mp4" not in str(container.get("format_name")).split(",")
+            or video.get("codec_name") != "h264"
+            or _finite(container.get("start_time")) != 0
+            or any(stream.get("start_pts") != 0 for stream in streams)
+            or not re.fullmatch(r"1/[1-9]\d{0,9}", str(video.get("time_base")))
+            or not re.fullmatch(r"[1-9]\d{0,18}", str(video.get("nb_frames")))):
+        return None
+    return int(video["time_base"][2:]), int(video["nb_frames"])
+
+
+class _VideoTiming:
+    """Consume showinfo from the black scan. Never infer a frame from the header."""
+
+    def __init__(self, timescale, expected):
+        self.timescale, self.expected = timescale, expected
+        self.configured = False
+        self.valid = True
+        self.count = 0
+        self.end = 0.
+
+    def consume(self, text):
+        prefix = re.match(r"^\[Parsed_showinfo_1 @ 0x[0-9a-fA-F]+\]\s*", text)
+        if not prefix:
+            return False
+        body = text[prefix.end():]
+        if body.startswith("config in "):
+            if self.configured or not body.startswith(f"config in time_base: 1/{self.timescale},"):
+                self.valid = False
+            self.configured = True
+        elif body.startswith("n:"):
+            frame = re.match(r"n:\s*(\d{1,19})\s+pts:\s*(\d{1,19})\s+"
+                             rf"pts_time:{_BLACK_NUMBER}\s+duration:\s*(\d{{1,19}})\s+"
+                             rf"duration_time:{_BLACK_NUMBER}\s+fmt:", body)
+            if not self.configured or not frame:
+                self.valid = False
+                return True
+            n, pts, duration = map(int, frame.groups())
+            if n != self.count or (n == 0 and pts != 0) or duration <= 0:
+                self.valid = False
+            self.count += 1
+            # ffprobe formats each scaled integer independently with %f.
+            tick = 1 / self.timescale
+            seconds = float(f"{pts * tick:.6f}")
+            length = float(f"{duration * tick:.6f}")
+            if not length:
+                self.valid = False
+            self.end = max(self.end, seconds + length)
+        elif body and not body.startswith(("color_range:", "config out ", "side data ", "User Data=")):
+            return False  # preserve other diagnostics and their byte limit
+        return True
+
+    def facts(self):
+        if self.valid and self.count == self.expected:
+            return {"end_seconds": self.end, "frame_count": self.count, "complete": True,
+                    "sample_rate": None, "sample_count": None, "source": "black_frames"}
+        return None
+
+
+def _scan_timing(payload, context):
+    clock = _video_clock(payload)
+    version = re.match(r"n?([78])\.", str(payload.get("program_version", {}).get("version")))
+    if not clock or not version:
+        return None
+    # A stripped-down build can have blackdetect without showinfo. Ask the
+    # pinned binary before decoding, inside this same command budget/deadline.
+    info = context.run(["ffmpeg", "-h", "filter=showinfo"], PROBE_TIMEOUT_SECONDS)
+    if (info.returncode or not re.match(rb"ffmpeg version n?" + version[1].encode() + rb"\.", info.stderr)
+            or not re.search(rb"\bchecksum\s+<boolean>", info.stdout)):
+        return None
+    return _VideoTiming(*clock)
 
 
 class _BlackFrameLines:
     """Separate complete blackdetect events from genuinely bounded diagnostics."""
 
-    def __init__(self, diagnostic_limit, *, origin=0.0, example_bytes):
+    def __init__(self, diagnostic_limit, *, origin=0.0, example_bytes, timing=None):
+        self.timing = timing
         self.diagnostic_limit, self.origin = diagnostic_limit, origin
         self.pending = b""
         self.diagnostics = bytearray()
@@ -193,6 +273,8 @@ class _BlackFrameLines:
 
     def line(self, raw):
         text = raw.decode("utf-8")
+        if self.timing is not None and self.timing.consume(text):
+            return
         matches = _BLACK_PATTERN.findall(text)
         if matches:
             for start, end in matches:
@@ -224,21 +306,27 @@ class _BlackFrameLines:
 
     def finish(self):
         if self.pending:
+            if self.timing is not None:
+                self.timing.valid = False
             self.line(self.pending)
             self.pending = b""
 
 
 def detect_black_frames(path: str | Path, *, min_duration_seconds: float = DEFAULT_BLACK_MIN_SECONDS,
         pixel_threshold: float = DEFAULT_BLACK_PIXEL_THRESHOLD, timeline_origin_seconds: float = 0.0,
-        context: QualityWorkerContext | None = None) -> BlackFrameInspection:
+        context: QualityWorkerContext | None = None, timing_payload=None) -> BlackFrameInspection:
     """Scan every black interval; retain finite examples and complete totals."""
     if context is None:
         raise QualityCheckError("质检命令缺少受许可的 worker 上下文")
-    lines = _BlackFrameLines(context.budget.max_stderr_bytes, origin=timeline_origin_seconds,
-        example_bytes=context.budget.max_report_bytes)
     try:
+        timing = _scan_timing(timing_payload, context) if timing_payload is not None else None
+        lines = _BlackFrameLines(context.budget.max_stderr_bytes, origin=timeline_origin_seconds,
+            example_bytes=context.budget.max_report_bytes, timing=timing)
+        filters = f"blackdetect=d={min_duration_seconds}:pix_th={pixel_threshold}"
+        if timing is not None:
+            filters += ",showinfo=checksum=0"
         completed = context.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(path),
-            "-vf", f"blackdetect=d={min_duration_seconds}:pix_th={pixel_threshold}",
+            "-vf", filters,
             "-an", "-f", "null", "-"], RUN_TIMEOUT_SECONDS, stderr_consumer=lines.feed)
     except subprocess.TimeoutExpired as exc:
         raise QualityCheckError("ffmpeg 黑场检查超时，检查未完成") from exc
@@ -248,7 +336,8 @@ def detect_black_frames(path: str | Path, *, min_duration_seconds: float = DEFAU
     if completed.returncode:
         raise QualityCheckError(lines.diagnostics.decode("utf-8").strip() or "ffmpeg blackdetect failed")
     return BlackFrameInspection(lines.events.examples[:lines.events.findings_limit],
-        lines.events.summary(None, kind=QUALITY_KIND_BLACK_FRAME), len(lines.diagnostics))
+        lines.events.summary(None, kind=QUALITY_KIND_BLACK_FRAME), len(lines.diagnostics),
+        timing.facts() if timing is not None else None)
 
 
 @dataclass(frozen=True)
@@ -492,13 +581,14 @@ def _run(command: list[str], timeout: int, *, context: QualityWorkerContext | No
     return completed
 
 
-def _probe(path: str | Path, *, context: QualityWorkerContext | None = None) -> dict:
+def _probe(path: str | Path, *, context: QualityWorkerContext | None = None, video_clock=False) -> dict:
     """读容器与流元数据。只用流自身的字段；容器 duration 仅作参考，不作结论依据。"""
     completed = _run([
         "ffprobe", "-v", "error",
         "-show_entries",
         "format=duration:stream=codec_type,start_time,duration,duration_ts,time_base,"
-        "sample_rate,nb_frames,avg_frame_rate,codec_name,width,height,pix_fmt,channels",
+        "sample_rate,nb_frames,avg_frame_rate,codec_name,width,height,pix_fmt,channels"
+        + (",start_pts:format=format_name,start_time:program_version=version" if video_clock else ""),
         "-of", "json", str(path),
     ], PROBE_TIMEOUT_SECONDS, context=context)
     try:
@@ -681,7 +771,7 @@ def detect_truncation(
     return findings, unavailable
 
 
-def _inspect_truncation(path, *, payload=None, origin=None,
+def _inspect_truncation(path, *, payload=None, origin=None, scanned_video=None,
         tolerance_seconds=DEFAULT_TAIL_GAP_TOLERANCE_SECONDS, context=None):
     payload = payload if payload is not None else _probe(path, context=context)
     if origin is None:
@@ -701,8 +791,9 @@ def _inspect_truncation(path, *, payload=None, origin=None,
     if unavailable:
         return [], unavailable, streams
 
-    streams = {kind: _decoded_stream_facts(path, kind, payload=payload, context=context)
-               for kind in ("video", "audio")}
+    streams["video"] = (scanned_video if scanned_video is not None else
+                        _decoded_stream_facts(path, "video", payload=payload, context=context))
+    streams["audio"] = _decoded_stream_facts(path, "audio", payload=payload, context=context)
     video_end, audio_end = streams["video"]["end_seconds"], streams["audio"]["end_seconds"]
     if video_end is None:
         unavailable.append(QualityUnavailable(
@@ -809,7 +900,7 @@ def inspect_media_quality(
     return _report_from_phases(path, checkpoints, **thresholds)
 
 
-def inspect_quality_phase(path, phase, checkpoints, *, context=None,
+def inspect_quality_phase(path, phase, checkpoints, *, context=None, streaming=False, scanned_video=None,
         min_black_seconds=DEFAULT_BLACK_MIN_SECONDS, black_pixel_threshold=DEFAULT_BLACK_PIXEL_THRESHOLD,
         clip_full_scale_duty_threshold=DEFAULT_CLIP_FULL_SCALE_DUTY,
         truncation_tolerance_seconds=DEFAULT_TAIL_GAP_TOLERANCE_SECONDS,
@@ -821,7 +912,7 @@ def inspect_quality_phase(path, phase, checkpoints, *, context=None,
     force; this checkpoint protocol alone does not make those scans resumable.
     """
     if phase == "metadata":
-        return _probe(path, context=context)
+        return _probe(path, context=context, video_clock=streaming)
     payload = checkpoints["metadata"]
     origin = _timeline_origin(payload)
     findings, unavailable, summary = [], [], None
@@ -829,11 +920,14 @@ def inspect_quality_phase(path, phase, checkpoints, *, context=None,
     black = None
     if phase == "black_frames":
         black = detect_black_frames(path, min_duration_seconds=min_black_seconds,
-            pixel_threshold=black_pixel_threshold, timeline_origin_seconds=origin, context=context)
+            pixel_threshold=black_pixel_threshold, timeline_origin_seconds=origin, context=context,
+            timing_payload=payload if streaming else None)
         findings = black.findings
+        if black.decoded_video is not None:
+            decoded_streams = {"video": black.decoded_video}
     elif phase == "truncation":
         findings, unavailable, decoded_streams = _inspect_truncation(path, payload=payload, origin=origin,
-            tolerance_seconds=truncation_tolerance_seconds, context=context)
+            tolerance_seconds=truncation_tolerance_seconds, context=context, scanned_video=scanned_video)
     elif phase == "clipping":
         audio = _stream_of(payload, "audio")
         if audio is None:
