@@ -16,7 +16,7 @@ import { ApiRequestError } from '@/lib/api/transport';
 import { readLocalMemberToken, subscribeLocalMemberTokenChanges } from '@/lib/local-member-auth';
 
 import {
-  cpuPreparationAttemptKey, isPreparationSourceBytes, readCpuPreparationAttempt, saveCpuPreparationAttempt,
+  clearCpuPreparationAttempt, cpuPreparationAttemptKey, isPreparationSourceBytes, readCpuPreparationAttempt, saveCpuPreparationAttempt,
   type CpuPreparationAttempt,
 } from './cpu-preparation-attempt';
 
@@ -345,7 +345,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     if (!attempt?.inputRejected || attempt.workId) return;
     await currentStatus(signal, attempt.scope);
     assertCurrentRun(signal);
-    localStorage.removeItem(cpuPreparationAttemptKey(attempt.scope));
+    clearCpuPreparationAttempt(attempt.scope);
     setMeasureMp4Cut(attempt.payload.shape.measure_mp4_cut === true);
     rememberAttempt(null);
     setReceipt(null);

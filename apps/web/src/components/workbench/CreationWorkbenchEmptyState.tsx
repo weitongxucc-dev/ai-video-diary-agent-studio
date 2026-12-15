@@ -50,7 +50,7 @@ export function CreationWorkbenchEmptyState({ draftId, manualHref, starterId }: 
   const assistant = useContext(AssistantConversationContext);
   const conversation = assistant?.conversation;
   const draftReady = Boolean(
-    page?.active !== false && !assistant?.loading &&
+    page?.active !== false && !assistant?.loading && !assistant?.currentConversationLoadFailed &&
     conversation?.scope_kind === "home" && conversation.scope_id === `draft:${draftId.toLowerCase()}` &&
     assistant?.isCurrentConversation(conversation.id),
   );
@@ -89,7 +89,7 @@ export function CreationWorkbenchEmptyState({ draftId, manualHref, starterId }: 
           </div>
         </header>
         <div className={styles.notice} role="status">
-            {draftReady && notice && notice.draftId === draftId ? notice.message : !draftReady && page?.active !== false
+            {draftReady && notice && notice.draftId === draftId ? notice.message : !draftReady && !assistant?.currentConversationLoadFailed && page?.active !== false
               ? assistant?.error ? "当前草稿无法读取。可以手动填写制作要求。" : "正在打开草稿…" : null}
         </div>
 
