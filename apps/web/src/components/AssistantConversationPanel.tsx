@@ -63,7 +63,7 @@ function TurnResult({ summary, reading, readingKey, showDetails, children }: {
   return <div className="assistant-turn-result">
     {summary ? <div className="assistant-result-summary">{summary}</div> : null}
     {details.length ? <ReadingDetails reading={reading} readingKey={readingKey} defaultOpen={showDetails} className="assistant-result-disclosure">
-      <summary>回执详情</summary><div className="assistant-result-details">{details}</div>
+      <summary>处理详情</summary><div className="assistant-result-details">{details}</div>
     </ReadingDetails> : null}
   </div>;
 }
@@ -206,7 +206,7 @@ function GoalProgress({ value, taskScopeId, reading, refreshPaused, onRead, read
       {goal.production_result && !execution ? <div className="assistant-goal-receipt" aria-label="实际制作结果"><p>{goal.production_result.status === "succeeded" && goal.production_result.video_ready ? "本轮记录显示成片已生成。" : "制作未完成，请查看原任务的实际原因。"}</p></div> : null}
       {goal.status === "production_failed" ? <p>制作未完成，原任务和已保存修改仍保留，可查看实际失败原因后继续。</p> : null}
       {execution && job ? <div className="assistant-goal-receipt" aria-label="实际制作结果">
-        <p>{job.status === "succeeded" ? videoReady ? "本轮记录显示成片已生成。" : "制作作业已完成，有效成片仍待核实。"
+        <p>{job.status === "succeeded" ? videoReady ? "本轮记录显示成片已生成。" : "制作已结束，还需确认成片是否可用。"
           : `制作作业 · ${executionStatusLabels[job.status] ?? "状态待核实"}`}</p>
         {job.failure_reason ? <p>制作未完成，可在原作品中查看这次作业。</p> : null}
         {stages?.length ? <ul aria-label="实际制作阶段">{stages.map((stage, index) => <li key={`${stage.stage}:${index}`}>
@@ -507,14 +507,14 @@ function scriptToolSummary(receipt: AssistantScriptToolReceipt | null | undefine
   const name = typeof receipt.tool?.name === "string" ? `「${receipt.tool.name}」` : "";
   const version = receipt.tool_version ? `（v${receipt.tool_version}）` : "";
   if (receipt.status === "unknown") {
-    return `工具${action}结果尚未核实；原请求和输入已保留，只查询结果，不重复写入。${receipt.action === "update" || receipt.action === "revoke"
+    return `工具${action}结果尚未核实；已保留本次输入，请先查看结果。${receipt.action === "update" || receipt.action === "revoke"
       ? `当前观察到的工具版本${version}不能证明本次${action}成功。` : ""}`;
   }
-  if (receipt.status === "rejected") return `工具${action}请求已被拒绝；本轮没有取得该操作的成功回执。`;
+  if (receipt.status === "rejected") return `未获准${action}此工具，请核对权限和所选版本。`;
   if (receipt.status === "not_submitted") return `工具${action}请求没有提交；请查看具体原因。`;
   return receipt.action === "revoke" ? `工具${name}${version}已停用；已有图片和视频仍保留。`
     : receipt.action === "update" ? `工具${name}的新版本${version}已保存；已有图片和视频保持不变。`
-      : receipt.action === "query" ? `已回读原工具${name}的登记结果${version}；不代表新输入已经保存。`
+      : receipt.action === "query" ? `已查到原工具${name}${version}。本次输入是否保存仍需核对。`
         : `可复用图片工具${name}${version}已保存；尚未应用图片或生成成片。`;
 }
 
@@ -546,7 +546,7 @@ function InputReceipt({ item, reading, onWithdraw }: { item: AssistantInputRecei
       <div className="assistant-input-details">
         {item.catalog_references?.map(ref => <CatalogResourceReferenceDetails key={`${ref.resource_id}:${ref.version}`} item={ref}/>)}
         {item.understanding ? <p>{{query:"查询",clarification:"澄清",candidate:"尝试候选",effective_modification:"修改要求",adoption:"采用要求",independent_goal:"独立目标"}[item.understanding.kind]}：{item.understanding.summary}</p> : null}
-        {item.understanding && !item.business_effect && item.understanding.kind === "effective_modification" ? <p>已理解要求，尚未收到业务生效回执。</p> : null}
+        {item.understanding && !item.business_effect && item.understanding.kind === "effective_modification" ? <p>已理解要求，正在核对修改是否生效。</p> : null}
         {item.business_effect ? <p>{({
           created: "已建立修改请求。", queued: "修改请求已排队。", running: "正在处理修改。",
           applied: "修改已保存。", succeeded: "修改处理已完成。", failed: "修改未完成。",
@@ -702,7 +702,7 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
   const visibleResultNotes = recoveryToolId === undefined
     ? [showResultSummary ? resultSummary : null, readinessMessage].filter(Boolean).join("\n") : "";
   const receipt = <>
-    {windowInputMismatch ? <p role="alert">窗口回执与本轮任务或输入不符，未更新本轮结果。</p> : null}
+    {windowInputMismatch ? <p role="alert">这次文案结果与当前作品或要求不符，未更新本轮结果。</p> : null}
     {noCandidate ? <>
       <p role="status">本轮未生成可确认的修改候选。</p>
       {savedReply ? <ReadingDetails reading={reading} readingKey={`${turn.id}:original-reply`}>
@@ -716,10 +716,10 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
       {toolSummary && toolSummary !== resultSummary ? <p>{toolSummary}</p> : null}
       {storyboardSummary && storyboardSummary !== resultSummary ? <p>{storyboardSummary}</p> : null}
 
-      {scriptWindow ? <section aria-label="文案窗口回执"><p>{{ start: "保存文案开头", patch: "修改部分文案", confirm: "采用完整文案" }[scriptWindow.operation]}</p>{(scriptWindow.status === "saved" || scriptWindow.status === "confirmed") && scriptWindow.total_count != null ? <p>{scriptWindow.status === "confirmed" ? "完整采用" : "当前已存"} {scriptWindow.total_count} 段。</p> : null}
+      {scriptWindow ? <section aria-label="分段文案处理结果"><p>{{ start: "保存文案开头", patch: "修改部分文案", confirm: "采用完整文案" }[scriptWindow.operation]}</p>{(scriptWindow.status === "saved" || scriptWindow.status === "confirmed") && scriptWindow.total_count != null ? <p>{scriptWindow.status === "confirmed" ? "完整采用" : "当前已存"} {scriptWindow.total_count} 段。</p> : null}
 
       </section> : null}
-      {windowReadError ? <p role="alert">暂时无法核对原文案请求，可重新查询。</p> : null}
+      {windowReadError ? <p role="alert">暂时无法确认文案是否保存，请重新查询。</p> : null}
       {segment?.revision?.adoption?.reason ? <p>{segmentAdoptionReason(segment.revision.adoption.reason)}</p> : null}
       {readinessMessage && !readinessAlreadyVisible ? <p>{readinessMessage}</p> : null}
 
@@ -1325,7 +1325,7 @@ export function AssistantConversationPanel({
         <p>可用命令：{capabilities.application_commands.join("、")}</p>
         <p>创作技能：{capabilities.skills.available ? capabilities.skills.names.map(name => ({"source-speech":"原声口播", "narration-materials":"旁白配素材", "local-edit":"局部改片"}[name] ?? name)).join("、") : "当前不可用"}。{capabilities.skills.reason}</p>
         <p>{capabilities.prompt_templates.reason}</p>
-        <p>引用会固定到选中时的版本；版本变化后需要重新选择。助手会区分工具回执与实际画面、声音的检查结果。</p>
+        <p>引用会固定到选中时的版本；版本变化后需要重新选择。</p>
       </div></HomeCardDialog> : null}
     {historyOpen ? <HomeCardDialog title="历史对话" onClose={() => setHistoryOpen(false)}><div className="assistant-resume-list">{state.conversations.map(item => <Button variant="ghost" type="button" key={item.id} onClick={() => void state.resume(item.id).then(next => { onConversationChange?.(); onInput(next.draft_text); setHistoryOpen(false); focus?.focus(); }).catch(() => setError("暂时无法打开所选对话，请重新选择。"))}><strong>{conversationHistoryTitle(item)}</strong><small>{new Date(item.updated_at).toLocaleString()}</small></Button>)}</div></HomeCardDialog> : null}
     {!state.currentConversationLoadFailed && (error || state.error) && !turns.at(-1)?.events.some(event =>

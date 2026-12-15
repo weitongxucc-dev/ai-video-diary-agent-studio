@@ -292,7 +292,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
       assertCurrentRun(signal);
       original = { scope: current.actor_scope, payload: { request_id: crypto.randomUUID(), kind: 'cpu', shape } };
       try { saveCpuPreparationAttempt(original); }
-      catch { throw new PreparationNotice('无法保存原准备记录，尚未发送请求。请恢复应用存储后重试。'); }
+      catch { throw new PreparationNotice('无法保存准备记录，尚未开始。请检查磁盘空间和写入权限后重试。'); }
       rememberAttempt(original);
       setMeasureMp4Cut(false);
       setReceipt(null);
@@ -362,7 +362,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
   const cutMeasurementRecorded = cutRequested && receipt?.state === 'done' && receipt.mp4_cut_measurement === 'recorded'
     && receipt.id === attempt?.workId && /^[0-9a-f]{32}$/.test(receipt.id);
   const cutMeasurementMessage = cutMeasurementRecorded ? 'MP4 截取测量已记录。'
-    : receipt?.mp4_cut_measurement === 'not_requested' ? '本次未请求 MP4 截取测量。'
+    : receipt?.mp4_cut_measurement === 'not_requested' ? '本次准备不包含 MP4 截取。'
     : cutRequested && (receipt?.state === 'failed' || receipt?.state === 'cancelled') ? '本次未完成 MP4 截取测量。'
     : cutRequested && (!receipt || active.has(receipt.state)) ? '本次包含 MP4 截取测量，请等待设备完成。'
     : receipt ? '暂时无法确认本次是否完成了 MP4 截取测量。' : null;

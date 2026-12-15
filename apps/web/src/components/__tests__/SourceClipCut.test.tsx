@@ -99,7 +99,7 @@ it("checks the latest cut preparation on demand before allowing an explicit save
   expect(requests.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
   expect(localStorage.getItem(savedPreparationKey)).toBe(saved);
   fireEvent.click(save);
-  expect(await screen.findByText("原截取作业已取消。")).toBeVisible();
+  expect(await screen.findByText("已取消这次截取。")).toBeVisible();
   const posts = requests.mock.calls.filter(([, init]) => init?.method === "POST");
   expect(posts).toHaveLength(1);
   expect(posts[0][0]).toBe(mediaPath);
@@ -279,7 +279,7 @@ it.each(["rejected", "accepted", "unknown", "timed out"] as const)(
       expect(localStorage.getItem(storageKey)).toBeNull();
     } else if (outcome === "accepted") {
       resolveSubmission(await json(audioCutJob, 202));
-      expect(await screen.findByText("原截取作业已取消。")).toBeVisible();
+      expect(await screen.findByText("已取消这次截取。")).toBeVisible();
       expect(JSON.parse(localStorage.getItem(storageKey)!)).toMatchObject({ jobId: audioCutJob.job_id, input: original });
       fireEvent.click(screen.getByRole("button", { name: "截取另一段" }));
       expect(await screen.findByRole("spinbutton", { name: "原片起点（秒）" })).toHaveValue(target.start);
@@ -294,10 +294,10 @@ it.each(["rejected", "accepted", "unknown", "timed out"] as const)(
       expect(media.mock.calls.filter(([path]) => path === `${mediaPath}?request_id=${original?.request_id}`)).toHaveLength(1);
       if (outcome === "timed out") {
         canReadReceipt = true;
-        const lookup = screen.getByRole("button", { name: "核对原提交" });
+        const lookup = screen.getByRole("button", { name: "核对截取状态" });
         await waitFor(() => expect(lookup).toBeEnabled());
         fireEvent.click(lookup);
-        expect(await screen.findByText("原截取作业已取消。")).toBeVisible();
+        expect(await screen.findByText("已取消这次截取。")).toBeVisible();
         expect(JSON.parse(localStorage.getItem(storageKey)!)).toMatchObject({ jobId: audioCutJob.job_id, input: original });
         expect(media.mock.calls.filter(([path]) => path === `${mediaPath}?request_id=${original?.request_id}`)).toHaveLength(2);
       }
@@ -343,7 +343,7 @@ it("drops expired form inputs and gives an old submitted cut priority on the new
   view.rerender(panel(advanced, "advanced", false));
   view.rerender(panel(advanced, "advanced"));
   expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
-  expect(await screen.findByText("原截取作业已取消。")).toBeVisible();
+  expect(await screen.findByText("已取消这次截取。")).toBeVisible();
   expect(screen.getByText("原片 1.5–2.5 秒")).toBeVisible();
   expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "截取另一段" }));
@@ -494,7 +494,7 @@ it("reconciles a lost cut receipt with the same request, then reopens the publis
   expect(await screen.findByText("还不能确认这次截取是否已经开始。")).toBeVisible();
   expect(original).toEqual({ request_id: expect.any(String), base_version_id: "base", asset_id: "source-asset",
     start_seconds: 1.25, end_seconds: 2.25, preparation_request_id: preparationId });
-  const lookup = screen.getByRole("button", { name: "核对原提交" });
+  const lookup = screen.getByRole("button", { name: "核对截取状态" });
   await waitFor(() => expect(lookup).toBeEnabled());
   fireEvent.click(lookup);
   await screen.findByText("暂未查到这次截取，请稍后再核对。");
@@ -514,7 +514,7 @@ it("reconciles a lost cut receipt with the same request, then reopens the publis
   second.unmount();
 
   const changed = renderCut("unrelated-version", vi.fn().mockResolvedValue(null));
-  expect(await screen.findByRole("alert")).toHaveTextContent("当前作品版本与登记结果不一致");
+  expect(await screen.findByRole("alert")).toHaveTextContent("当前作品版本与截取结果不一致");
   expect(screen.queryByRole("button", { name: "打开截取文件" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "截取另一段" })).not.toBeInTheDocument();
   changed.unmount();
@@ -540,7 +540,7 @@ it("reconciles a lost cut receipt with the same request, then reopens the publis
   const advanced = { ...target, baseVersionId: "advanced", baseSequence: 14, clipNumber: 3,
     assetId: "next-source", sourceName: "next.mp4", start: 2, end: 3 };
   renderCut(advanced.baseVersionId, vi.fn().mockResolvedValue(null), advanced);
-  expect(await screen.findByText(/原截取已登记于第 13 版，当前作品版本已变化/)).toBeInTheDocument();
+  expect(await screen.findByText(/截取文件已保存到第 13 版，当前作品版本已变化/)).toBeInTheDocument();
   expect(screen.queryByLabelText("已保存的截取片段")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "打开截取文件" })).not.toBeInTheDocument();
   expect(media.mock.calls.filter(([path]) => path.endsWith("/outputs/1"))).toHaveLength(1);
@@ -591,10 +591,10 @@ it.each(["existing job", "failed read", "different input", "different version", 
     if (scenario === "different version") {
       view.rerender(<SourceClipCut target={{ ...target, baseVersionId: "advanced", baseSequence: 13 }} currentVersionId="advanced" onJob={vi.fn()} onPublished={vi.fn()} />);
     }
-    const lookup = screen.getByRole("button", { name: "核对原提交" });
+    const lookup = screen.getByRole("button", { name: "核对截取状态" });
     await waitFor(() => expect(lookup).toBeEnabled());
     fireEvent.click(lookup);
-    if (scenario === "existing job") await screen.findByText("原截取作业已取消。");
+    if (scenario === "existing job") await screen.findByText("已取消这次截取。");
     else if (scenario === "different version") await screen.findByText("暂未查到这次截取，请稍后再核对。");
     else await screen.findByRole("alert");
     expect(lookups).toBe(scenario === "different member" ? 1 : 2);
@@ -614,10 +614,10 @@ it("keeps an unverified original receipt when its job is stale", async () => {
   await verifyPreparation();
   await screen.findByText(/已核对这次准备/);
   fireEvent.click(screen.getByRole("button", { name: "截取并保存" }));
-  await screen.findByText("原版本、素材或准备回执已失效。");
+  await screen.findByText("原版本、素材或设备准备已失效。请重新核对。");
   first.unmount();
   renderCut("advanced", vi.fn().mockResolvedValue(null), { ...target, baseVersionId: "advanced", baseSequence: 13 });
-  await screen.findByText("原版本、素材或准备回执已失效。");
+  await screen.findByText("原版本、素材或设备准备已失效。请重新核对。");
   expect(screen.queryByRole("button", { name: "截取另一段" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "打开截取文件" })).not.toBeInTheDocument();
   expect(media.mock.calls.filter(([path]) => path === mediaPath)).toHaveLength(1);
@@ -626,9 +626,9 @@ it("keeps an unverified original receipt when its job is stale", async () => {
 it.each([
   { name: "verified history", parent: "base", recovery: true },
   { name: "a success receipt racing with a head change", parent: "base", currentResult: true, recovery: true },
-  { name: "wrong parent", parent: "unrelated", error: "截取回执与作品历史版本不一致" },
-  { name: "unavailable history", error: "暂时无法核对原截取作业" },
-  { name: "wrong request", parent: "base", wrongRequest: true, error: "暂时无法核对原截取作业" },
+  { name: "wrong parent", parent: "unrelated", error: "截取结果与作品历史版本不一致" },
+  { name: "unavailable history", error: "暂时无法核对这次截取的状态" },
+  { name: "wrong request", parent: "base", wrongRequest: true, error: "暂时无法核对这次截取的状态" },
 ])("checks a first observation of a completed cut with $name", async ({ parent, currentResult, recovery, wrongRequest, error }) => {
   let requestId: string | undefined;
   let completed = false;
@@ -668,7 +668,7 @@ it.each([
   const onPublished = vi.fn().mockResolvedValue(null);
   renderCut(advanced.baseVersionId, onPublished, advanced);
   if (recovery) {
-    expect(await screen.findByText(/原截取已登记于第 13 版，当前作品版本已变化/)).toBeInTheDocument();
+    expect(await screen.findByText(/截取文件已保存到第 13 版，当前作品版本已变化/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "截取另一段" }));
     expect(await screen.findByText("镜头 3 · next.mp4 · 作品第 14 版")).toBeInTheDocument();
   } else {
@@ -695,7 +695,7 @@ it("offers explicit recovery on a failed job with the original identity", async 
   await verifyPreparation();
   await screen.findByText(/已核对这次准备/);
   fireEvent.click(screen.getByRole("button", { name: "截取并保存" }));
-  const retry = await screen.findByRole("button", { name: "重试原作业" });
+  const retry = await screen.findByRole("button", { name: "重试这次截取" });
   expect(screen.getByRole("status")).toHaveTextContent("截取未完成。请先核对原片是否还能打开。");
   expect(screen.queryByText(/cut_failed|\/private\/fixture/)).not.toBeInTheDocument();
   expect(media.mock.calls.some(([path]) => path.endsWith("/retry"))).toBe(false);

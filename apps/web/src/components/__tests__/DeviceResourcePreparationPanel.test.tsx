@@ -298,7 +298,7 @@ it('starts cutoff measurement only on explicit submit and reopens the same recor
 });
 
 it.each([
-  { submitted: payload, result: { ...done, mp4_cut_measurement: 'not_requested' }, label: '本次未请求 MP4 截取测量。' },
+  { submitted: payload, result: { ...done, mp4_cut_measurement: 'not_requested' }, label: '本次准备不包含 MP4 截取。' },
   { submitted: cutPayload, result: { ...done, id: cutId }, label: '暂时无法确认本次是否完成了 MP4 截取测量。' },
   { submitted: cutPayload, result: { ...cutQueued, state: 'failed' }, label: '本次未完成 MP4 截取测量。' },
   { submitted: payload, result: { ...cutQueued, state: 'done', mp4_cut_measurement: 'recorded' }, label: '暂时无法确认本次是否完成了 MP4 截取测量。' },

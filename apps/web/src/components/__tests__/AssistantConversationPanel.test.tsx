@@ -906,7 +906,7 @@ describe("actual goal progress", () => {
     execution.job = {id: "actual-job", status: "succeeded"};
     view.rerender(<AssistantConversationPanel state={state({conversation: saved})} input="下一条草稿" onInput={vi.fn()}
       onSend={vi.fn()} busy={false} configured scopeLabel="当前任务"/>);
-    expect(within(details).getByText("制作作业已完成，有效成片仍待核实。")).toBeInTheDocument();
+    expect(within(details).getByText("制作已结束，还需确认成片是否可用。")).toBeInTheDocument();
     execution.video_ready = true;
     view.rerender(<AssistantConversationPanel state={state({conversation: saved})} input="下一条草稿" onInput={vi.fn()}
       onSend={vi.fn()} busy={false} configured scopeLabel="当前任务"/>);
@@ -1488,7 +1488,7 @@ describe("persisted business result cards", () => {
     expect(within(details).getByText(label)).toBeVisible();
     expect(history).not.toHaveAttribute("open");
     expect(within(history).getByText("首次检查时设备资源余量不足。")).not.toBeVisible();
-    if (!details.querySelector(".assistant-result-disclosure[open]")) fireEvent.click(within(details).getByText("回执详情"));
+    if (!details.querySelector(".assistant-result-disclosure[open]")) fireEvent.click(within(details).getByText("处理详情"));
     fireEvent.click(within(history).getByText("历史资源检查 · 未通过"));
     expect(within(history).getByText("这是该请求的历史检查记录，不能代表当前设备资源或执行许可。")).toBeVisible();
     expect(within(history).getByText("CPU 使用率：实测 95.6%；不高于 91%；检查未通过。")).toBeVisible();
@@ -1580,7 +1580,7 @@ describe("persisted business result cards", () => {
   });
 
   it.each([
-    ["save", "已保存"], ["query", "已回读原工具"], ["update", "新版本"], ["revoke", "已停用"],
+    ["save", "已保存"], ["query", "已查到原工具"], ["update", "新版本"], ["revoke", "已停用"],
   ] as const)("shows the actual %s tool receipt without offering edit adoption", (action, text) => {
     const saved = projectedTaskConversation("queued");
     saved.turns[0].result = {...saved.turns[0].result, response: {
@@ -3376,7 +3376,7 @@ it.each(['saved','confirmed','unknown','failed','rejected','not_submitted'] as c
   const saved=windowConversation(status);saved.turns[0].status='failed';
   const refresh=vi.fn(async()=>saved),send=vi.fn();
   render(<AssistantConversationPanel state={state({conversation:saved,refresh})} input="全新聊天草稿" onInput={vi.fn()} onSend={send} busy={false} configured scopeLabel="当前作品"/>);
-  expect(screen.getByRole('region',{name:'文案窗口回执'})).not.toHaveTextContent(/00000000-0000-4000-8000-000000000001|script-one/);
+  expect(screen.getByRole('region',{name:'分段文案处理结果'})).not.toHaveTextContent(/00000000-0000-4000-8000-000000000001|script-one/);
   if(status==='saved') expect(screen.getByText(/文案窗口已保存，其他已存段保留；尚未完整核查并采用/)).toBeInTheDocument();
   if(status==='confirmed') expect(screen.getByText('完整采用 45 段。')).toBeInTheDocument();
   if(status==='rejected') expect(screen.getByText('这次文案修改已被拒绝，原稿已保留。')).toBeInTheDocument();
@@ -3442,7 +3442,7 @@ it('does not let a historical window from another input block the current input 
   assistantTaskTurnResult(saved.turns[0])!.response!.input_id='current-input';
   expect(assistantTurnHasUnknownRequest(saved.turns[0])).toBe(false);
   render(<AssistantConversationPanel state={state({conversation:saved})} input="另一条新消息" onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="当前作品"/>);
-  expect(screen.getByRole('alert')).toHaveTextContent('窗口回执与本轮任务或输入不符');
+  expect(screen.getByRole('alert')).toHaveTextContent('这次文案结果与当前作品或要求不符');
   expect(screen.getByRole('button',{name:'发送'})).toBeEnabled();
 });
 
@@ -3479,7 +3479,7 @@ it('does not query or lock the current task for an unrelated task window receipt
   await act(async()=>{await result.current.refresh('turn-one');});
   expect(api.readWindow).not.toHaveBeenCalled();
   render(<AssistantConversationPanel state={state({conversation:saved})} input="当前作品的新要求" onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="当前作品"/>);
-  expect(screen.getByRole('alert')).toHaveTextContent('窗口回执与本轮任务或输入不符');
+  expect(screen.getByRole('alert')).toHaveTextContent('这次文案结果与当前作品或要求不符');
   await waitFor(()=>expect(screen.getByRole('button',{name:'发送'})).toBeEnabled());
 });
 
@@ -3872,7 +3872,7 @@ it("reads the confirmed timeline save once while keeping the version action and 
     onOpenResultStage={open} busy={false} configured scopeLabel="当前作品"/>);
   expect(screen.getByText(reply)).toBeVisible();
   expect(screen.queryByText(repeated)).not.toBeInTheDocument();
-  const details = screen.getByText("回执详情").closest("details")!;
+  const details = screen.getByText("处理详情").closest("details")!;
   expect(details).not.toHaveAttribute("open");
   expect(within(details).getByText(event.waiting_reason)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button",{name:"查看当前剪辑"}));
