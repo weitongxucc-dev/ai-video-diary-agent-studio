@@ -149,6 +149,27 @@ describe("incoming companion turns", () => {
     unmount();
   });
 
+  it("does not supersede an explicit receipt lookup while awaiting companion status", async () => {
+    const status = deferred<{ enabled: boolean }>();
+    const check = vi.fn(() => status.promise);
+    vi.stubGlobal("electronAPI", { companionStatus: check });
+    const receipt = deferred<AssistantConversation>();
+    api.getCurrentAssistantConversation.mockResolvedValue(businessConversation());
+    api.getAssistantConversation.mockReturnValueOnce(receipt.promise);
+    vi.useFakeTimers();
+    const { result, unmount } = renderHook(() => useAssistantConversation({ scope_kind: "home", scope_id: "home" }));
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(check).toHaveBeenCalledTimes(1);
+    const manual = result.current.refresh();
+    await act(async () => status.resolve({ enabled: true }));
+    expect(api.getCurrentAssistantConversation).toHaveBeenCalledTimes(1);
+    const finished = businessConversation("confirmed");
+    await act(async () => { receipt.resolve(finished); await manual; });
+    expect(result.current.conversation?.turns).toEqual(finished.turns);
+    unmount();
+  });
+
   it("keeps a desktop draft typed while the alternate home read is outstanding", async () => {
     vi.stubGlobal("electronAPI", { companionStatus: vi.fn(async () => ({ enabled: true })) });
     const initial = conversation();

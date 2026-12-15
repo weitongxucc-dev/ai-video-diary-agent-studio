@@ -1082,14 +1082,17 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
         return;
       }
       reading = true;
-      attempts += 1;
+      const epoch = loadEpoch.current;
+      const read = readRevision.current;
       try {
         // Reuse the pending-result tick too. A finished turn can leave a job
         // pending long after the paired user starts a different creation.
         const readStatus = window.electronAPI?.companionStatus;
         const followHome = !running && scopeKey === "home:home" && document.visibilityState === "visible"
           && !!readStatus && await readStatus().then(status => status.enabled, () => false);
-        if (active && conversationRef.current?.id === id && activeScopeKey.current === scopeKey) {
+        if (active && conversationRef.current?.id === id && activeScopeKey.current === scopeKey
+          && epoch === loadEpoch.current && read === readRevision.current) {
+          attempts += 1;
           await refresh(undefined, false, followHome);
         }
       } catch (cause) {
@@ -1120,9 +1123,10 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
       if (reading || !canRead()) return;
       reading = true;
       try {
+        const read = readRevision.current;
         const status = await readCompanionStatus();
         // Once the original lookup pauses, detect new input without waking its old result.
-        if (status.enabled && canRead()) await refresh(undefined, businessRefreshPaused, true);
+        if (status.enabled && read === readRevision.current && canRead()) await refresh(undefined, businessRefreshPaused, true);
       } catch {
         // A failed background read leaves the current conversation and draft available.
         // The next idle check or reconnect can read the same conversation.
