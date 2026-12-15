@@ -12,6 +12,12 @@ import type { CreationTask, CreationTaskEditPreviewResponse, CreationTaskEditCon
 // 失败之后必须还能再次保存。剪辑（montage）与字幕封面（subtitle_cover）的既有错误行为
 // 由 CreationTaskWorkspace.test.tsx 覆盖，本文件不重复。
 
+// The real task page supplies navigation even when no animation was selected.
+vi.mock("next/navigation", async importOriginal => ({
+  ...await importOriginal<typeof import("next/navigation")>(),
+  useRouter: () => ({ replace: vi.fn() }),
+}));
+
 const mocks = vi.hoisted(() => {
   // 与真实 lib/api 保持同名同形：errorDetails() 无条件执行 `cause instanceof CreationPlanApiError`，
   // 该符号若是 undefined 会直接抛 TypeError，因此即使没有用例构造它也必须存在。
