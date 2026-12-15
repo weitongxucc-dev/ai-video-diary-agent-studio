@@ -90,6 +90,8 @@ const preparationId = /^[0-9a-f]{32}$/;
 const requestId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const validRange = (start: number, end: number) => Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end > start;
 const storageKey = (scope: string, taskId: string) => `yaohe:source-clip-cut:v1:${scope}:${taskId}`;
+// A panel can reopen while its original POST is still settling in this page.
+const pendingSubmissions = new Map<string, { requestId: string; settled: Promise<void> }>();
 
 function readAttempt(key: string): Attempt | null {
   const value = localStorage.getItem(key);
@@ -199,12 +201,16 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
   const callbacks = useRef({ onJob, onPublished, restoreAttempt });
   callbacks.current = { onJob, onPublished, restoreAttempt };
 
-  function restoreAttempt(saved: Attempt | null) {
-    setAttempt(saved);
-    if (saved?.input.base_version_id === baseVersionId && saved.baseSequence === target.baseSequence
+  function clearAcceptedDraft(saved: Attempt) {
+    if (saved.input.base_version_id === baseVersionId && saved.baseSequence === target.baseSequence
         && saved.input.asset_id === target.assetId && saved.clipNumber === target.clipNumber && saved.sourceName === target.sourceName) {
       setDraft(null);
     }
+  }
+
+  function restoreAttempt(saved: Attempt | null) {
+    setAttempt(saved);
+    if (saved?.jobId) clearAcceptedDraft(saved);
   }
 
   const lookupOriginal = useCallback(async (original: Attempt, actorScope: string, signal: AbortSignal) => {
@@ -215,7 +221,7 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
     if (!saved || !sameCutInput(saved.input, original.input) || saved.baseSequence !== original.baseSequence) {
       throw new Error("另一窗口已更新原截取记录，请关闭后重新打开。");
     }
-    setAttempt(saved);
+    callbacks.current.restoreAttempt(saved);
     if (!saved.jobId) setMissingRequestId(original.input.request_id);
     return saved;
   }, [taskId]);
@@ -228,12 +234,20 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
     void getDeviceResourceStatus(signal).then(async current => {
       if (signal.aborted) return;
       const key = storageKey(current.actor_scope, taskId);
-      const saved = readAttempt(key);
+      let saved = readAttempt(key);
       callbacks.current.restoreAttempt(saved);
       setScope(current.actor_scope);
       if (!saved || saved.jobId) return;
       setRecovering(true);
-      await lookupOriginal(saved, current.actor_scope, signal);
+      const pending = pendingSubmissions.get(key);
+      if (pending?.requestId === saved.input.request_id) {
+        const failure = await pending.settled.then(() => null, cause => ({ cause }));
+        signal.throwIfAborted();
+        saved = readAttempt(key);
+        callbacks.current.restoreAttempt(saved);
+        if (!saved && failure) throw failure.cause;
+      }
+      if (saved && !saved.jobId) await lookupOriginal(saved, current.actor_scope, signal);
     }).catch(cause => { if (!signal.aborted) setFailure(failureMessage(cause)); })
       .finally(() => { if (!signal.aborted) setRecovering(false); });
     return () => controller.abort();
@@ -358,17 +372,17 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
     // Save before any write so a lost response or a reopened workbench can use the exact same input.
     if (!existing) localStorage.setItem(key, JSON.stringify(original));
     setAttempt(existing ?? original);
-    try {
-      const value = await submitSourceClipCut(taskId, original.input);
+    const settled = submitSourceClipCut(taskId, original.input).then(value => {
       // The request can finish after the editor has closed.
       const received = rememberCutJob(key, original, value.job_id);
-      if (!existing) setDraft(null);
-      if (received && !signal.aborted) {
+      if (!received) return;
+      clearAcceptedDraft(received);
+      if (!signal.aborted) {
         setJob(value);
         setAttempt(received);
         callbacks.current.onJob(value);
       }
-    } catch (cause) {
+    }, cause => {
       // First-send admission rejections precede submission. An earlier unobserved
       // response may already have committed, so keep its original request.
       if (!existing && cause instanceof CreationPlanApiError
@@ -376,12 +390,20 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
         const pending = readAttempt(key);
         if (pending?.input.request_id === original.input.request_id && !pending.jobId) {
           localStorage.removeItem(key);
-          if (!signal.aborted) setAttempt(null);
+          if (!signal.aborted) {
+            setAttempt(null);
+            setVerifiedId(null);
+          }
         }
-      } else if (!existing) {
-        setDraft(null);
       }
       throw cause;
+    });
+    const pending = { requestId: original.input.request_id, settled };
+    pendingSubmissions.set(key, pending);
+    try {
+      await settled;
+    } finally {
+      if (pendingSubmissions.get(key) === pending) pendingSubmissions.delete(key);
     }
   }
 

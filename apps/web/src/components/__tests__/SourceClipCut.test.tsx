@@ -65,6 +65,76 @@ it("keeps Enter in a range field from implicitly submitting a verified cut", asy
   expect(requests.mock.calls.some(([url]) => url.startsWith(mediaPath))).toBe(false);
 });
 
+it.each(["rejected", "accepted", "unknown"] as const)(
+  "keeps the original cut and draft consistent when submission is %s after reopening the panel",
+  async outcome => {
+    let resolveSubmission!: (response: Response) => void;
+    let rejectSubmission!: (cause: Error) => void;
+    const submission = new Promise<Response>((resolve, reject) => {
+      resolveSubmission = resolve;
+      rejectSubmission = reject;
+    });
+    const storageKey = `yaohe:source-clip-cut:v1:${actorScope}:work`;
+    let original: SourceClipCutInput | undefined;
+    const media = vi.fn((path: string, init?: RequestInit) => {
+      if (path === mediaPath && init?.method === "POST") {
+        original = JSON.parse(init.body as string) as SourceClipCutInput;
+        return submission;
+      }
+      if (path === `${mediaPath}?request_id=${original?.request_id}`) {
+        return json({ detail: "任务媒体作业不存在" }, 404);
+      }
+      if (path === jobPath) return json({ ...audioCutJob, status: "cancelled" });
+      throw new Error(`Unexpected request ${path}`);
+    });
+    mockRequests(media);
+    const panel = (open: boolean) =>
+      <SourceClipCutPanel id="source-cut" draftKey="current-cut" open={open} active target={target}
+        currentVersionId={target.baseVersionId} onClose={vi.fn()} onKeyDown={vi.fn()} onJob={vi.fn()} onPublished={vi.fn()} />;
+    const view = render(panel(true));
+    fireEvent.change(await screen.findByRole("spinbutton", { name: "原片起点（秒）" }), { target: { value: "1.5" } });
+    fireEvent.change(screen.getByRole("spinbutton", { name: "原片终点（秒）" }), { target: { value: "2.75" } });
+    await verifyPreparation();
+    await screen.findByText(/已核对这份准备回执/);
+    fireEvent.click(screen.getByRole("button", { name: "截取并保存" }));
+    await waitFor(() => expect(original?.request_id).toEqual(expect.any(String)));
+    view.rerender(panel(false));
+    view.rerender(panel(true));
+    expect(await screen.findByText("原片 1.5–2.75 秒")).toBeVisible();
+    const lookupOfferedDuringSubmission = screen.queryByRole("button", { name: "按原请求重新提交" });
+    const trafficDuringSubmission = media.mock.calls.map(([path]) => path);
+
+    if (outcome === "rejected") {
+      resolveSubmission(await json({ detail: "准备回执已失效" }, 409));
+      expect(await screen.findByRole("alert")).toHaveTextContent("准备回执已失效");
+      expect(screen.getByRole("spinbutton", { name: "原片起点（秒）" })).toHaveValue(1.5);
+      expect(screen.getByRole("spinbutton", { name: "原片终点（秒）" })).toHaveValue(2.75);
+      expect(screen.getByRole("textbox", { name: "截取准备回执编号" })).toHaveValue(preparationId);
+      expect(localStorage.getItem(storageKey)).toBeNull();
+    } else if (outcome === "accepted") {
+      resolveSubmission(await json(audioCutJob, 202));
+      expect(await screen.findByText("原截取作业已取消。")).toBeVisible();
+      expect(JSON.parse(localStorage.getItem(storageKey)!)).toMatchObject({ jobId: audioCutJob.job_id, input: original });
+      fireEvent.click(screen.getByRole("button", { name: "截取另一段" }));
+      expect(await screen.findByRole("spinbutton", { name: "原片起点（秒）" })).toHaveValue(target.start);
+      expect(screen.getByRole("spinbutton", { name: "原片终点（秒）" })).toHaveValue(target.end);
+      expect(screen.getByRole("textbox", { name: "截取准备回执编号" })).toHaveValue("");
+    } else {
+      rejectSubmission(new Error("lost response"));
+      expect(await screen.findByText("暂未读到原截取回执。")).toBeVisible();
+      expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
+      expect(JSON.parse(localStorage.getItem(storageKey)!)).toMatchObject({ input: original });
+      expect(media.mock.calls.filter(([path]) => path === `${mediaPath}?request_id=${original?.request_id}`)).toHaveLength(1);
+    }
+
+    expect(lookupOfferedDuringSubmission).toBeNull();
+    expect(trafficDuringSubmission).toEqual([mediaPath]);
+    expect(screen.queryByText(/已核对这份准备回执/)).not.toBeInTheDocument();
+    if (outcome !== "unknown") expect(screen.getByRole("button", { name: "截取并保存" })).toBeDisabled();
+    expect(media.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+  },
+);
+
 it("drops expired form inputs and gives an old submitted cut priority on the new version", async () => {
   const requestId = "12345678-1234-4234-8234-123456789abc";
   const oldReceipt = `${mediaPath}?request_id=${requestId}`;
