@@ -388,6 +388,175 @@ def test_real_sdk_subtitle_rounds_canvas_replay_restore_and_undo(metadata_http_s
         worker.join(timeout=5)
 
 
+
+@pytest.mark.parametrize("metadata_http_state", ["local"], indirect=True)
+def test_real_sdk_rejects_pending_subtitle_and_cold_read_cannot_adopt(metadata_http_state, tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.audio_timeline import AudioTimeline
+    from app.montage import creation_task_montage_plan_to_payload
+
+    state = metadata_http_state
+    workspace, member_id = state.task.workspace_id, state.member.member_id
+    # Existing confirmed input for a metadata-only editing task.
+    script = CreationTaskScript("fixed-script", workspace, state.task.id, "fixture-run", "fixture-topic",
+        "既有文案", "zh-CN", [CreationTaskScriptSection("section", "开头", "原字幕", "既有画面", [])],
+        selection_status="confirmed")
+    task = replace(state.task, confirmed_script_id=script.id, narration_cache_key=None)
+    with state.repo._connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("INSERT INTO creation_task_scripts(id,workspace_id,task_id,run_id,payload,updated_at) VALUES(?,?,?,?,?,?)",
+            (script.id, workspace, task.id, script.run_id, script_seed_payload(state.repo, conn, script), script.updated_at.isoformat()))
+        conn.execute("UPDATE creation_tasks SET payload=? WHERE id=?", (json.dumps(asdict(task), default=str), task.id))
+    montage = creation_task_montage_plan_to_payload(replace(state.plan, narration_audio_path=None, audio_timeline=AudioTimeline()))
+    state.repo.montage_plan_adoption.save_creation_task_montage_plan(workspace, task.id, state.plan.id, montage)
+    state.base = replace(state.base, id="silent-subtitle-base", parent_version_id=state.base.id, sequence=2,
+        snapshot={"montage": montage, "subtitle_track_ids": ["silent-zh"]})
+    state.repo.timeline_records.create_timeline_version(state.base)
+    state.track = replace(state.track, id="silent-zh", timeline_version_id=state.base.id)
+    state.repo.subtitle_records.create_subtitle_track(state.track)
+    conversations = ConversationRepository(state.repo.database_path)
+    monkeypatch.setattr(main, "conversation_repo", conversations)
+    monkeypatch.setattr(main, "_goal_continuation_service", None)
+    monkeypatch.setattr(main, "settings", replace(main.settings, database_path=state.repo.database_path))
+    monkeypatch.setattr(main, "creation_execution", main._new_creation_execution(state.repo))
+    monkeypatch.setattr(main, "_workspace_settings_for", lambda _: SimpleNamespace(
+        effective_llm_provider="synthetic", effective_llm_model="synthetic-edit", effective_llm_api_key=None))
+
+    def no_media(*_args, **_kwargs):
+        pytest.fail("subtitle preview and refusal must not request a media runtime")
+    monkeypatch.setattr(main, "_creation_runtime", no_media)
+    monkeypatch.setattr(main.montage_renderer, "render", no_media)
+
+    calls = []
+
+    class Bridge(BaseHTTPRequestHandler):
+        def exchange(self):
+            response = state.client.request(self.command, self.path,
+                content=self.rfile.read(int(self.headers.get("content-length", "0"))),
+                headers={"Content-Type": "application/json"})
+            calls.append((self.command, self.path, response.status_code))
+            self.send_response(response.status_code)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(response.content)
+
+        do_GET = exchange
+        do_POST = exchange
+
+        def log_message(self, *_args):
+            pass
+
+    executable = _pi_executable()
+    module = sdk_module(executable)
+    node = shutil.which("node", path=runtime_node_path(executable, os.environ.get("PATH", "")))
+    assert node and module, "Installed Node and Pi SDK required"
+    api = Path(__file__).parents[1]
+    runner = tmp_path / "refusal-sdk.mjs"
+    runner.write_text(SDK_RUNNER)
+    session_id = str(uuid4())
+    preview_message = "先看看把第一条字幕改成新字幕的方案，等我确认。"
+    refusal_message = "请取消这份待确认的修改方案。"
+    tools = ["read_current_task", "read_task_edit_capabilities", "preview_typed_edit",
+             "read_edit_control_context", "discard_edit_proposal"]
+
+    def run_sdk(_settings, **kwargs):
+        message = kwargs["message"]
+        steps = [{"name": "read_current_task", "args": {}}]
+        if message == preview_message:
+            steps += [{"name": "read_task_edit_capabilities", "args": {}},
+                {"name": "preview_typed_edit", "args": {"operation_type": "UpdateSubtitleCue",
+                    "track_id": state.track.id, "cue_id": "cue", "text": "新字幕"}}]
+        else:
+            assert message == refusal_message
+            steps += [{"name": "read_edit_control_context", "args": {}},
+                      {"name": "discard_edit_proposal", "args": {"proposal_index": 1}}]
+        env = {key: os.environ[key] for key in ("PATH", "TMPDIR") if key in os.environ}
+        env.update(AI_VIDEO_DIARY_AGENT_API_BASE=f"http://127.0.0.1:{server.server_port}",
+            AI_VIDEO_DIARY_AGENT_TASK_ID=state.task.id, AI_VIDEO_DIARY_AGENT_STAGE="montage",
+            AI_VIDEO_DIARY_AGENT_TURN_ID=kwargs["turn_id"], AI_VIDEO_DIARY_AGENT_USER_INSTRUCTION=message,
+            AI_VIDEO_DIARY_AGENT_LOCAL_MEMBER_TOKEN=state.token,
+            AI_VIDEO_DIARY_AGENT_TASK_VERSION=json.dumps(kwargs["task_version"]),
+            AI_VIDEO_DIARY_AGENT_EDIT_CAPABILITIES=json.dumps(state.client.get(
+                state.url + "/assistant/edit-capabilities").json()),
+            AI_VIDEO_DIARY_AGENT_PI_MODULE=str(module), AI_VIDEO_DIARY_AGENT_BUSINESS_TOOLS=",".join(tools))
+        result = subprocess.run([node, str(runner)], env=env, cwd=tmp_path, capture_output=True, text=True,
+            timeout=30, input=json.dumps({"modulePath": str(module), "cwd": str(tmp_path),
+                "sessionModule": str(api / "agent_runtime/session.mjs"), "resultModule": str(api / "agent_runtime/result.mjs"),
+                "inputModule": str(api / "agent_runtime/input-delivery.mjs"),
+                "extensionPath": str(api / "agent_tools/diary_tools.ts"), "sessionDir": str(tmp_path / "sessions"),
+                "sessionId": session_id, "tools": tools, "message": message, "steps": steps}))
+        assert result.returncode == 0, result.stderr
+        assert not any(item.get("isError") for item in json.loads(result.stdout)["tool_results"]), result.stdout
+        return read_sdk_result(result.stdout)
+
+    def send(message):
+        saved = state.client.get(chat_path)
+        assert saved.status_code == 200, saved.text
+        draft = state.client.patch(chat_path, json={"draft_text": message,
+            "expected_draft_version": saved.json()["draft_version"]})
+        assert draft.status_code == 200, draft.text
+        request_id = str(uuid4())
+        response = state.client.post(state.url + "/assistant/turn", json={"conversation_id": chat_id,
+            "client_request_id": request_id, "message": message, "expected_draft_version": draft.json()["draft_version"],
+            "expected_reference_version": draft.json()["reference_version"], "expected_timeline_version_id": state.base.id,
+            "expected_timeline_sequence": state.base.sequence, "context_stage": "montage", "selected_object_refs": []})
+        assert response.status_code == 200, response.text
+        return response.json(), request_id
+
+    chat_response = state.client.post("/api/assistant/conversations/current", json={"scope_kind": "task", "scope_id": state.task.id})
+    assert chat_response.status_code == 200, chat_response.text
+    chat_id = chat_response.json()["id"]
+    chat_path = f"/api/assistant/conversations/{chat_id}"
+    plan = state.repo.get_creation_task_montage_plan(workspace, state.task.id)
+    jobs = state.repo.job_records.list_job_runs(workspace, state.task.id)
+    versions = state.repo.timeline_records.list_timeline_versions(workspace, state.task.id)
+    monkeypatch.setattr(main, "run_task_turn", run_sdk)
+    with ThreadingHTTPServer(("127.0.0.1", 0), Bridge) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            preview, _ = send(preview_message)
+            proposal = preview["edit_preview"]["proposal"]
+            path = state.url + f"/edits/{proposal['id']}"
+            assert proposal["status"] == "proposed"
+            goal = conversations.get_task_goal(preview["turn_id"])
+            assert goal["status"] == "waiting_adoption"
+            assert state.client.get(path).status_code == 200
+            refusal, request_id = send(refusal_message)
+            assert [call for call in calls if call[0] == "POST" and call[1].endswith("/reject")] == [
+                ("POST", path + "/reject", 200)]
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
+
+    # Fresh owners on the same SQLite project the saved refusal to conversation history.
+    cold_repo = type(state.repo)(state.repo.database_path, state.repo.video_library_path)
+    monkeypatch.setattr(main, "production_repo", cold_repo)
+    monkeypatch.setattr(main, "creation_execution", main._new_creation_execution(cold_repo))
+    monkeypatch.setattr(main, "conversation_repo", ConversationRepository(cold_repo.database_path))
+    monkeypatch.setattr(main, "_goal_continuation_service", None)
+    cold = TestClient(main.app, headers={"X-Local-Member-Token": state.token})
+    main._reconcile_assistant_business_results()
+    receipt = cold.get(chat_path + f"/requests/{request_id}")
+    assert receipt.status_code == 200, receipt.text
+    assert receipt.json()["turn_id"] == refusal["turn_id"]
+    history = cold.get(chat_path)
+    assert history.status_code == 200, history.text
+    first, decision = history.json()["turns"]
+    assert (first["id"], decision["id"]) == (preview["turn_id"], refusal["turn_id"])
+    result = first["result"]["continuation"]
+    assert (result["status"], result["actionable"], result["proposal_id"], result["base_version_id"]) == (
+        "rejected", False, proposal["id"], state.base.id)
+    assert first["result"]["goal_continuation"]["status"] != "waiting_adoption"
+    assert cold_repo.edit_records.get_edit_proposal(workspace, proposal["id"]).status == "rejected"
+    assert not cold.get(state.url + "/edit-controls").json()["proposals"]
+    assert cold.get(path).status_code == 409
+    assert cold.post(path + "/confirm").status_code == 409
+    assert cold_repo.timeline_records.list_timeline_versions(workspace, state.task.id) == versions
+    assert cold_repo.get_creation_task_montage_plan(workspace, state.task.id) == plan
+    assert cold_repo.job_records.list_job_runs(workspace, state.task.id) == jobs
+
+
 def test_rejected_direct_request_replays_original_error_without_business_writes(metadata_http_state):
     state=metadata_http_state
     no_request=state.client.post(state.url+"/edits/exact",json={"operation_type":"UpdateSubtitleCue","cue_id":"cue","text":"不应写入",
