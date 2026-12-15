@@ -455,7 +455,7 @@ def test_real_sdk_rejects_pending_subtitle_and_cold_read_cannot_adopt(metadata_h
     runner.write_text(SDK_RUNNER)
     session_id = str(uuid4())
     preview_message = "先看看把第一条字幕改成新字幕的方案，等我确认。"
-    refusal_message = "请取消这份待确认的修改方案。"
+    refusal_message = "不要采用刚才的字幕修改方案，请取消这份待确认的修改，保留当前作品。"
     tools = ["read_current_task", "read_task_edit_capabilities", "preview_typed_edit",
              "read_edit_control_context", "discard_edit_proposal"]
 
@@ -552,6 +552,7 @@ def test_real_sdk_rejects_pending_subtitle_and_cold_read_cannot_adopt(metadata_h
     assert not cold.get(state.url + "/edit-controls").json()["proposals"]
     assert cold.get(path).status_code == 409
     assert cold.post(path + "/confirm").status_code == 409
+    assert cold_repo.task_records.get_creation_task(workspace, state.task.id).current_timeline_version_id == state.base.id
     assert cold_repo.timeline_records.list_timeline_versions(workspace, state.task.id) == versions
     assert cold_repo.get_creation_task_montage_plan(workspace, state.task.id) == plan
     assert cold_repo.job_records.list_job_runs(workspace, state.task.id) == jobs

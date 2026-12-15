@@ -138,6 +138,15 @@ def test_selection_rechecks_actual_audio_source_in_saving_transaction(state):
     '只取消调色',
     '取消已采用的修改方案，不撤销已采用修改',
     '取消待确认方案，并撤销已采用修改',
+    '不要采用这份修改方案，保留当前作品',
+    '不要采用这份修改方案，也不要取消待确认方案，保留当前作品',
+    '不要采用这份修改方案，请取消其中的字幕修改，保留当前作品',
+    '不要采用这份修改方案，请取消待确认方案，并撤销已采用修改',
+    '讨论一下“不要采用这份修改方案，请取消待确认方案，保留当前作品”',
+    '如果不合适，不要采用这份修改方案，请取消待确认方案，保留当前作品',
+    '不要采用这份修改方案，请取消待确认方案，保留当前作品？',
+    '不要采用刚才的字幕修改方案，请取消这份调色方案，保留当前作品',
+    '不要采用刚才的字幕修改方案，请取消这份待确认的修改，保留当前作品',
 ])
 def test_discard_rejects_non_authorizing_or_partial_source_before_writing(state, message):
     task, origin, payload = source(state, message)
@@ -252,6 +261,7 @@ def test_task_business_dispatches_actual_owner_and_preserves_actor_origin_and_co
 @pytest.mark.parametrize('message', [
     '不要撤销，只取消待确认方案',
     '取消待确认方案，不撤销已采用修改',
+    '不要采用这份修改方案，请取消这份待确认的修改，保留当前作品。',
 ])
 def test_http_and_host_share_control_owner_and_keep_shared_read_and_write_access(state, monkeypatch, message):
     from app import main
