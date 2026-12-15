@@ -7120,7 +7120,7 @@ it.each(["task_turn", "failure", "api_restarted", "api_shutdown"] as const)(
   const dialog = within(await screen.findByRole("dialog", { name: "运行详情" }));
   expect(await dialog.findByText(/整条制作 · 已完成 · 进度 100%/)).toBeVisible();
   expect(dialog.getByText(/自创建经过 60 秒 · 最近一次启动后 3 秒/)).toBeVisible();
-  expect(dialog.getByText("本次已登记成片，尚未完成输出检查。")).toBeVisible();
+  expect(dialog.getByText("本次成片已生成，原对话暂无助手抽查记录。")).toBeVisible();
   expect(dialog.queryByText(/更新的制作失败|当前状态|恢复媒体预览/)).not.toBeInTheDocument();
   await user.click(dialog.getByText("作业与版本标识"));
   expect(dialog.getByText(`原作业：${originalJobId}`)).toBeVisible();
@@ -7136,7 +7136,7 @@ it.each(["task_turn", "failure", "api_restarted", "api_shutdown"] as const)(
   const reopened = within(await screen.findByRole("dialog", { name: "运行详情" }));
   expect(await reopened.findByText(/整条制作 · 已完成 · 进度 100%/)).toBeVisible();
   expect(reopened.getByText(/自创建经过 60 秒 · 最近一次启动后 3 秒/)).toBeVisible();
-  expect(reopened.getByText("本次已登记成片，尚未完成输出检查。")).toBeVisible();
+  expect(reopened.getByText("本次成片已生成，原对话暂无助手抽查记录。")).toBeVisible();
   if (receiptType === "failure") {
     const replaced = { ...conversation, turns: [{ ...conversation.turns[0], result: {
       kind: "failure", goal_business_actions: [{ kind: "execution_status", id: latest.id }],

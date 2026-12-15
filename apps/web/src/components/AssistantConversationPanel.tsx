@@ -66,10 +66,10 @@ const goalStateLabels: Record<string, string> = {
   running: "正在执行", waiting_result: "等待后台结果", waiting_adoption: "等待查看并采用修改",
   waiting_identity: "等待核验身份", waiting_unknown: "请求结果待核实", invalidated: "原目标已停止接续",
   no_progress: "接续未取得新进展", limit_reached: "接续已暂停",
-  production_completed: "成片已生成", production_failed: "制作未完成", output_checked: "输出检查已返回",
+  production_completed: "成片已生成", production_failed: "制作未完成", output_checked: "助手抽查结果已返回",
 };
 const goalReasonLabels: Record<string, string> = {
-  output_not_checked: "成片已生成；输出尚未检查。",
+  output_not_checked: "本轮暂无助手抽查记录。",
   await_real_adoption: "实际预览已返回，请查看修改方案后决定是否采用。",
   await_actual_preview_result: "正在等待原预览作业返回，草稿尚未改变。",
   read_original_request_result: "先查询原请求的实际结果，避免重复提交。",
@@ -141,7 +141,7 @@ function GoalOutputInspection({ checkpoint, sampleTimes, historical = false }: {
     {sampleTimes.length ? <p>实际抽帧时间 {sampleTimes.map(time =>
       `${time.toLocaleString("zh-CN", { maximumFractionDigits: 3, useGrouping: false })} 秒`).join("、")}</p> : null}
     {checkpoint.unavailable.length ? <ul aria-label="本次未检查的内容">{checkpoint.unavailable.map((item, index) => <li key={`${item.scope}:${index}`}>{item.reason}</li>)}</ul> : null}
-    <p>这份技术检查不能替代对全部创作要求的验收。</p>
+    <p>助手抽查与自动质检分开记录。请回看成片，确认是否符合创作要求。</p>
   </div>;
 }
 
@@ -157,7 +157,7 @@ function HistoricalGoalOutput({ conversation, root, reading }: {
   const turns = conversation.turns.filter(turn => turn.id === root.id || (!turn.user_message.trim() && turn.events.some(event =>
     event.type === "goal_continuation_started" && event.original_turn_id === root.id)));
   return <ReadingDetails reading={reading} readingKey={`goal:${root.id}`} className="assistant-goal-progress">
-    <summary>历史交付技术检查</summary>
+    <summary>历史成片抽查</summary>
     <div className="assistant-goal-body">
       <GoalOutputInspection checkpoint={checkpoint} sampleTimes={goalOutputSampleTimes(turns, goal.task_id, checkpoint)} historical/>
     </div>
@@ -191,12 +191,12 @@ function GoalProgress({ value, taskScopeId, reading, refreshPaused, onRead, read
     : goal.status === "waiting_result" && media ? `${String(media.result_kind) === "observation" ? "输出检查" : media.result_kind === "graphic_source" ? "准备图片" : "后台预览"}：${executionStatusLabels[media.status] ?? "状态待核实"}`
       : reason;
   return <ReadingDetails reading={reading} readingKey={`goal:${root.id}`} className="assistant-goal-progress">
-    <summary aria-label="本次目标执行状态"><span>{completed ? "制作与技术检查已完成" : goalStateLabels[goal.status] ?? "状态待核实"}</span>
+    <summary aria-label="本次目标执行状态"><span>{completed ? "成片已生成，助手抽查已完成" : goalStateLabels[goal.status] ?? "状态待核实"}</span>
       {active && currentStep && currentStep !== reason ? <small>{currentStep}</small> : null}</summary>
     <div className="assistant-goal-body">
       {completed ? <GoalOutputInspection checkpoint={completed} sampleTimes={sampleTimes}/> : null}
       {reason ? <p>{reason}</p> : null}
-      {goal.status === "production_completed" && !completed ? <p>当前成片已生成，尚未完成输出检查；不能据此判断画面和声音质量。</p> : null}
+      {goal.status === "production_completed" && !completed ? <p>自动质检结果请在作品的「成片检查」中查看。画面和声音请以成片回放为准。</p> : null}
       {goal.production_result && !execution ? <div className="assistant-goal-receipt" aria-label="实际制作结果"><p>{goal.production_result.status === "succeeded" && goal.production_result.video_ready ? "成片已生成，当前输出有效。" : "制作未完成，请查看原任务的实际原因。"}</p></div> : null}
       {goal.status === "production_failed" ? <p>制作未完成，原任务和已保存修改仍保留，可查看实际失败原因后继续。</p> : null}
       {execution && job ? <div className="assistant-goal-receipt" aria-label="实际制作结果">
@@ -728,8 +728,8 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
     {inputReceipts.length ? <div className="assistant-turn-inputs" aria-label="本轮补充要求">{inputReceipts.map(item => <InputReceipt key={item.input_id} item={item} reading={reading}/>)}</div> : null}
     <TurnContent turn={turn} blocks={blocks} reading={reading} latest={latest} continuation={businessContinuation}
       visibleResultNotes={visibleResultNotes} recoveryToolId={recoveryToolId} recovery={recovery} receipt={receipt}/>
-    {turn.status === "failed" && (outputRecovered || productionRecovered || !blocks.some(block => block.kind === "notice")) ? <p role="status">{outputRecovered ? "本轮回复曾中断；制作与技术检查已恢复完成，历史失败保留。"
-      : productionRecovered ? "本轮回复曾中断；成片已生成，输出尚未检查，历史记录保留。"
+    {turn.status === "failed" && (outputRecovered || productionRecovered || !blocks.some(block => block.kind === "notice")) ? <p role="status">{outputRecovered ? "本轮回复曾中断。成片已生成，助手抽查已完成。"
+      : productionRecovered ? "本轮回复曾中断。成片已生成，本轮暂无助手抽查记录。"
       : businessContinuation ? "接续未完成；原要求和实际结果保留在记录中。" : "本轮未完成；本条要求保留在记录中。"}</p> : null}
     {turn.status === "stopped" ? <p role="status">本轮已停止；先前的业务动作不会因此撤销。</p> : null}
     {model || hasReplyActions ? <footer className="assistant-turn-footer">
