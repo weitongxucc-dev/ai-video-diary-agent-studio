@@ -87,21 +87,21 @@ it('rechecks original audio count even when the byte total stays unchanged', asy
   render(<DeviceResourcePreparationPanel sourceTaskId="task-a"/>);
   await screen.findByText(/共 3 路/);
   const count = screen.getByRole('spinbutton', { name: '同时使用的声音' });
-  expect(count).toHaveValue(3);
+  expect(count).toHaveValue(2);
   const start = screen.getByRole('button', { name: '开始准备基础媒体' });
   fireEvent.click(start);
   await screen.findByText(/本作品的原声输入已变化/);
   expect(api.prepare).not.toHaveBeenCalled();
-  expect(count).toHaveValue(4);
-  fireEvent.change(count, { target: { value: '2' } });
+  expect(count).toHaveValue(2);
+  fireEvent.change(count, { target: { value: '1' } });
   fireEvent.click(start);
-  await screen.findByText(/本作品至少需要 4 路原声/);
+  await screen.findByText(/本作品至少需要 2 路原声/);
   expect(api.prepare).not.toHaveBeenCalled();
-  fireEvent.change(count, { target: { value: '4' } });
+  fireEvent.change(count, { target: { value: '2' } });
   fireEvent.click(start);
   await screen.findByText('已排队，等待设备');
   expect(api.prepare).toHaveBeenCalledExactlyOnceWith({ ...payload,
-    shape: { ...payload.shape, duration_seconds: 30, source_bytes: sourceBytes, audio_input_count: 4 } }, scope, requestSignal);
+    shape: { ...payload.shape, duration_seconds: 30, source_bytes: sourceBytes, audio_input_count: 2 } }, scope, requestSignal);
 });
 
 it.each(['verified', 'unknown'])('uses verified input bytes when the audio limit is %s', async limit => {

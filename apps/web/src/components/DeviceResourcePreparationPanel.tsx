@@ -122,7 +122,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
   const activeSourceContext = useRef(sourceContext);
   const displayedSource = sourcePreview?.context === sourceContext ? sourcePreview : null;
   const sourceInput = displayedSource?.input;
-  const audioInputs = audioInputsOverride ?? String(Math.max(Number(defaultSpec.audioInputs), sourceInput?.count ?? 0));
+  const audioInputs = audioInputsOverride ?? defaultSpec.audioInputs;
   const sourceLoading = Boolean(sourceContext && !displayedSource);
 
   useLayoutEffect(() => {
@@ -314,8 +314,9 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
           throw new Error('本作品的原声输入已变化，请核对当前规格后再开始准备。');
         }
         if (input) {
-          if (shape.audio_input_count < input.count) {
-            throw new Error(`本作品至少需要 ${input.count} 路原声，请在「工作负载」中调整声音路数。`);
+          const required = Math.min(2, input.count);
+          if (shape.audio_input_count < required) {
+            throw new Error(`本作品至少需要 ${required} 路原声，请在「工作负载」中调整声音路数。`);
           }
           shape.source_bytes = input.bytes;
         }
@@ -452,7 +453,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     {sourceContext ? <p className={styles.secondary} role="status">
       {sourceLoading ? '正在核实本作品的原声输入大小。' : !sourceInput
         ? '暂未核实本作品的原声输入大小，可按手动规格准备。'
-        : `本作品已核实的原声输入 ${sourceInput.bytes.toLocaleString('zh-CN')} 字节，共 ${sourceInput.count} 路。`}
+        : `本作品已核实的原声输入 ${sourceInput.bytes.toLocaleString('zh-CN')} 字节，共 ${sourceInput.count} 路。${sourceInput.count > 2 ? '至少准备 2 路，可分批混音。' : ''}`}
     </p> : null}
     {attempt && !closed ? <p role="status">{attempt.inputRejected ? '输入尚未被接受，未开始准备。请修改规格后再提交。' : receipt ? receiptLabel(receipt) : '尚未取得原请求的队列回执，请沿原输入继续核对。'}</p> : null}
     {closed ? <p role="status">{receipt?.state === 'done' ? '设备准备已启用。请回到作品查看制作进度。' : '原准备已收束，资源档是否可用以当前读取结果为准。'}</p> : null}

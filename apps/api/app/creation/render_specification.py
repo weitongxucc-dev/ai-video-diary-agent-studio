@@ -31,7 +31,7 @@ def render_target(repository, task, plan, *, connection):
     return size, "presenter_cpu_render" if presenter else "cpu_render", montage
 
 
-def source_audio_bytes(repository, task, source, *, audio, actor, connection):
+def source_audio_bytes(repository, task, source, *, plan, timeline, audio, actor, connection):
     """Stat the registered original through the same source reader used at sealing."""
     if actor is None or actor.workspace_id != task.workspace_id or task.owner_user_id != (actor.user_id or actor.member_id):
         return None
@@ -39,7 +39,14 @@ def source_audio_bytes(repository, task, source, *, audio, actor, connection):
         asset = repository.get_asset(task.workspace_id, source["asset_id"], connection=connection)
         if asset.updated_at.isoformat() != source["asset_updated_at"]:
             return None
-        path = audio.source(task.workspace_id, task.id, source["source_ref"], actor=actor, connection=connection)
+        from app.creation.source_task_use_case import resolve_adopted_manual_source
+        manual = resolve_adopted_manual_source(repository, task, plan, actor, connection=connection)
+        if manual is not None and source["source_ref"] == manual.reference:
+            path = manual.audio(clip for track in timeline.tracks for clip in track.clips)
+            if path is None:
+                return None
+        else:
+            path = audio.source(task.workspace_id, task.id, source["source_ref"], actor=actor, connection=connection)
         observed = path.stat()
         if (S_ISREG(observed.st_mode) and observed.st_size > 0
                 and repository.material_source_files.material_copy_revision(observed) == source["file_signature"]):
@@ -47,6 +54,15 @@ def source_audio_bytes(repository, task, source, *, audio, actor, connection):
     except (KeyError, ValueError, OSError):
         return None
     return None
+
+
+def original_audio_load(sizes, capacity):
+    """Original media only. Later reduction units seal their own intermediate files."""
+    from app.creation.assembly_manifest import audio_input_batches
+    load = {"source_bytes": sum(sizes), "input_count": len(sizes)}
+    if capacity["status"] == "verified" and 2 <= capacity["max_input_count"] < len(sizes):
+        load["peak_batch_bytes"] = max(map(sum, audio_input_batches(sizes, capacity["max_input_count"])))
+    return load
 
 
 def audio_input_capacity(budget):

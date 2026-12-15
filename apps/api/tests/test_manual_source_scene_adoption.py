@@ -3,12 +3,14 @@ from dataclasses import replace
 from datetime import timedelta
 import hashlib
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
 from app.artifact_store import ArtifactStore
 from app.creation.assembly_manifest import plan_audio_assembly
+from app.creation.execution_control import CreationExecutionControl
 from app.creation.contracts import ArtifactRecord, JobRun, TransformRun
 from app.creation.source_task_use_case import (
     SourceRevisionRecoveryCommand, SourceTaskCommand, SourceTaskConflict, SourceTaskUseCase,
@@ -126,6 +128,16 @@ def test_ready_source_returns_to_normal_render_validation_after_revision_recover
     recovered_plan = repo.plan_records.get_creation_plan("local", plan.id)
     assert resolve_adopted_manual_source(repo, task, recovered_plan, actor) is None
     assert case.read(command.request_id, actor) == receipt
+
+
+def test_preparation_checks_authorized_audio_while_semantic_analysis_is_pending(analysed_source, tmp_path):
+    repo, path, actor, case, command = analysed_source
+    task = repo.task_records.get_creation_task("local", case.create(command, actor)["task_id"])
+    audio = TaskAudio(repo, ArtifactStore(tmp_path / "outputs"), tmp_path)
+    control = CreationExecutionControl(repo, None, SimpleNamespace(metadata=SimpleNamespace(audio_service=audio)), None)
+    assert control.source_audio_needs_preparation(task, actor, lambda: {"status": "missing"})
+    assert not control.source_audio_needs_preparation(task, actor, lambda: {
+        "status": "verified", "max_input_bytes": path.stat().st_size, "max_input_count": 1})
 
 
 def test_picture_and_derived_audio_require_the_original_manual_source(analysed_source, tmp_path, monkeypatch):

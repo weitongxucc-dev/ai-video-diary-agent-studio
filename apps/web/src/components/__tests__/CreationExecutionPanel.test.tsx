@@ -158,7 +158,8 @@ type SourceAudioInput = NonNullable<CreationExecutionPreview["source_audio_input
 const sourceInputCases: Array<[SourceAudioInput, string]> = [
   [{ status: "verified", source_bytes: 25_290_553, input_count: 2, max_input_bytes: 23_171_072, max_input_count: 2 }, "缩短所选区间仍按整文件计量"],
   [{ status: "verified", source_bytes: 1_162_731, input_count: 2, max_input_bytes: 23_171_072, max_input_count: 2 }, "原声输入在已核实的上限内"],
-  [{ status: "verified", source_bytes: 1_162_731, input_count: 3, max_input_bytes: 23_171_072, max_input_count: 2 }, "原声路数超出上限"],
+  [{ status: "verified", source_bytes: 1_162_731, input_count: 3, max_input_bytes: 23_171_072, max_input_count: 1 }, "原声路数超出上限"],
+  [{ status: "verified", source_bytes: 25_165_824, input_count: 3, peak_batch_bytes: 16_777_216, max_input_bytes: 23_171_072, max_input_count: 2 }, "原声输入在已核实的上限内"],
   [{ status: "unknown", source_bytes: 26_907_181 }, "已核实原声输入 26,907,181 字节"],
   [{ status: "unknown" }, "暂不能核实原声完整源文件的大小或当前音频输入上限"],
 ];
@@ -186,7 +187,7 @@ it.each(sourceInputCases)("shows the original audio input in production details 
   expect(dialogue.getByText("沿用原片 0–6 秒的当前剪辑。")).toBeVisible();
   expect(dialogue.getByText(text => text.includes(message))).toBeVisible();
   if (input.status === "verified") {
-    expect(dialogue.getByText(`原声输入 ${input.input_count} 路，共 ${input.source_bytes.toLocaleString("zh-CN")} 字节 · 已核实上限 2 路，23,171,072 字节`)).toBeVisible();
+    expect(dialogue.getByText(`原声输入 ${input.input_count} 路，共 ${input.source_bytes.toLocaleString("zh-CN")} 字节 · 已核实上限 ${input.max_input_count} 路，23,171,072 字节`)).toBeVisible();
   } else {
     expect(dialogue.queryByText(/已核实上限 .* 路/)).not.toBeInTheDocument();
   }

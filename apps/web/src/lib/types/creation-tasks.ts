@@ -544,7 +544,7 @@ export type CreationExecutionPreview = {
             | { status: "missing" | "stale" | "unknown" };
     };
     source_audio_input?:
-        | { status: "verified"; source_bytes: number; input_count: number; max_input_bytes: number; max_input_count: number }
+        | { status: "verified"; source_bytes: number; input_count: number; peak_batch_bytes?: number; max_input_bytes: number; max_input_count: number }
         | { status: "unknown"; source_bytes?: number; input_count?: number };
     narration_source: {
         source_kind: "generated" | "recorded";

@@ -320,3 +320,20 @@ def test_execution_preview_compares_the_complete_authorized_original_audio_sourc
             condition in {"no_audio_profile", "lost_audio_receipt", "stale_audio_profile"} or source_bytes > cap))
     assert database_snapshot(case.repo) == db_before
     assert {file.relative_to(tmp_path): file.read_bytes() for file in tmp_path.rglob("*.json")} == archives_before
+
+
+def test_preflight_uses_largest_actual_original_mix_batch(monkeypatch):
+    unit = 1024 * 1024
+    task = SimpleNamespace(workspace_id="local", id="three-originals")
+    control = execution_control.CreationExecutionControl(None, None, None, None)
+    sizes = [8 * unit] * 3
+    monkeypatch.setattr(control, "_preview_facts", lambda *a, **kw: (None, None, None, True, False, sizes))
+    capacity = {"status": "verified", "max_input_count": 2, "max_input_bytes": 20 * unit}
+    assert not control.source_audio_needs_preparation(task, None, lambda: capacity)
+    assert execution_control.original_audio_load(sizes, capacity)["peak_batch_bytes"] == 16 * unit
+    sizes[:] = [8 * unit, 13 * unit, 3 * unit]
+    assert control.source_audio_needs_preparation(task, None, lambda: capacity)
+    sizes.reverse()
+    assert not control.source_audio_needs_preparation(task, None, lambda: capacity)
+    capacity["max_input_count"] = 1
+    assert control.source_audio_needs_preparation(task, None, lambda: capacity)

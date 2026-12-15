@@ -17,7 +17,7 @@ from app.creation_execution import (CreationExecutionActor, CreationJobUnitExecu
     migrate_creation_narration_request, resume_original_narration)
 from app.creation.render_stage_use_case import RenderRejected
 from app.creation.duration_requirement import DurationRequirement
-from app.creation.render_specification import render_target, source_audio_bytes
+from app.creation.render_specification import original_audio_load, render_target, source_audio_bytes
 from app.creation.source_task_use_case import source_selections
 from app.creation.render_reopen import continue_failed_presenter_render
 from app.creation.contracts import TaskEvent, JobRun
@@ -221,11 +221,11 @@ class CreationExecutionControl:
             original_unknown = source is not None and source["preserve_audio"] and timeline is None
             inputs = None
             if has_original and operation == "cpu_render" and actor is not None and self.render_stage is not None:
-                sizes = [source_audio_bytes(self.repository, task, binding,
+                sizes = [source_audio_bytes(self.repository, task, binding, plan=plan, timeline=timeline,
                     audio=self.render_stage.metadata.audio_service, actor=actor, connection=connection)
                     for binding in original_inputs]
                 if all(value is not None for value in sizes):
-                    inputs = {"source_bytes": sum(sizes), "input_count": len(sizes)}
+                    inputs = sizes
         return snapshot, dimensions, operation, has_original, original_unknown, inputs
 
     def source_audio_needs_preparation(self, task, actor, capacity):
@@ -234,10 +234,11 @@ class CreationExecutionControl:
         if inputs is None:
             return False
         limit = capacity()
-        return (limit["status"] in {"missing", "stale"} or
-                (limit["status"] == "verified" and
-                 (inputs["source_bytes"] > limit["max_input_bytes"] or
-                  inputs["input_count"] > limit["max_input_count"])))
+        if limit["status"] != "verified":
+            return limit["status"] in {"missing", "stale"}
+        load = original_audio_load(inputs, limit)
+        return (limit["max_input_count"] < min(len(inputs), 2) or
+                load.get("peak_batch_bytes", load["source_bytes"]) > limit["max_input_bytes"])
 
     def preview(self, workspace_id: str, task_id: str, *, actor_for=None) -> dict[str, object]:
         try:
@@ -288,11 +289,11 @@ class CreationExecutionControl:
             # The authorized input size is a preparation floor even before
             # this device has a measured limit. Only compare verified limits.
             if inputs is not None:
-                source_audio_input.update(inputs)
                 if self.render_capacity is not None:
                     capacity = self.render_capacity("cpu_audio")
                     if capacity["status"] == "verified":
                         source_audio_input.update(capacity)
+                source_audio_input.update(original_audio_load(inputs, source_audio_input))
         return {
             "task_id": task.id,
             "task_execution": task_execution_requirements(task, plan),
