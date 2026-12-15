@@ -279,12 +279,71 @@ class ConversationRepository:
                        json_type(t.result_json,'$.goal_continuation.completed_output_checkpoint') checkpoint_type,
                        -- Require the binding written with initial job admission, then match
                        -- the same unit and permit in both execution and scheduler receipts.
-                       (c.scope_kind='task' AND t.user_message<>''
+                       CASE WHEN c.scope_kind='task' AND t.user_message<>''
                          AND NOT EXISTS(SELECT 1 FROM json_each(t.events_json) input
                            WHERE json_extract(input.value,'$.type')='assistant_input'
                              AND json_extract(input.value,'$.status') IN ('consumed','completed','interrupted'))
-                         AND EXISTS(
-                           SELECT 1 FROM task_events located
+                       THEN (
+                           -- Both renderers commit this outer checkpoint. A later render of
+                           -- the same job must not stand in for its original delivery.
+                           SELECT json_object('job_id',j.id,'version',(
+                             SELECT v.sequence FROM task_events delivered
+                             JOIN device_work_requests final ON final.id=json_extract(delivered.payload_json,'$.request_id')
+                               AND final.workspace_id=j.workspace_id AND final.member_id=c.member_id
+                               AND final.owner_type='creation_job' AND final.owner_id=j.id AND final.input_digest=j.input_digest
+                               AND final.unit_key=json_extract(delivered.payload_json,'$.unit_key') AND final.state='done'
+                             JOIN timeline_versions v ON v.workspace_id=j.workspace_id AND v.task_id=j.task_id
+                               AND v.candidate_id IS NULL AND v.created_by_operation_id IS NULL
+                               AND v.id=substr(json_extract(delivered.payload_json,'$.output'),1,
+                                   instr(json_extract(delivered.payload_json,'$.output'),':')-1)
+                             WHERE delivered.id='event_'||j.id||'_render_succeeded'
+                               AND delivered.workspace_id=j.workspace_id AND delivered.task_id=j.task_id
+                               AND delivered.job_id=j.id AND delivered.event_type='creation_execution_stage'
+                               AND delivered.rowid>stage.rowid
+                               AND json_extract(delivered.payload_json,'$.stage')='render'
+                               AND json_extract(delivered.payload_json,'$.status')='completed'
+                               AND json_extract(delivered.payload_json,'$.output')=v.id||':'||json_extract(v.snapshot_json,'$.output_refs[0]')
+                               AND ((json_extract(v.snapshot_json,'$.audio_delivery.job_id')=j.id
+                                   AND json_extract(v.snapshot_json,'$.audio_delivery.origin_timeline_version_id')=v.id
+                                   AND json_extract(v.snapshot_json,'$.audio_delivery.request_id')=final.id
+                                   AND json_extract(v.snapshot_json,'$.audio_delivery.render_generation_id') IS NULL)
+                                 OR (json_extract(v.snapshot_json,'$.audio_delivery') IS NULL
+                                   AND json_extract(v.snapshot_json,'$.creation_render_request_id')=final.id
+                                   AND json_extract(v.snapshot_json,'$.render_input_timeline_version_id') IS v.parent_version_id))
+                               AND NOT EXISTS(SELECT 1 FROM task_events rerender
+                                 WHERE rerender.workspace_id=j.workspace_id AND rerender.task_id=j.task_id
+                                   AND rerender.job_id=j.id AND rerender.rowid<delivered.rowid
+                                   AND (rerender.event_type='creation_render_generation'
+                                     OR rerender.event_type='creation_execution_stage'
+                                       AND json_extract(rerender.payload_json,'$.execution_purpose')='render_current'
+                                       -- A failed presenter can be resumed before its first output.
+                                       -- Only this write binds both the failed and replacement requests.
+                                       AND NOT EXISTS(
+                                         SELECT 1 FROM device_work_requests prior
+                                         JOIN device_work_requests retry
+                                           ON retry.id=json_extract(rerender.payload_json,'$.new_request_id')
+                                           AND retry.workspace_id=prior.workspace_id AND retry.member_id=prior.member_id
+                                           AND retry.owner_type=prior.owner_type AND retry.owner_id=prior.owner_id
+                                           AND retry.input_digest=prior.input_digest
+                                           AND retry.unit_key=json_extract(rerender.payload_json,'$.unit_key')
+                                           AND substr(retry.unit_key,-length(':retry:'||prior.id))=':retry:'||prior.id
+                                           AND (retry.id=final.id OR (retry.state='failed' AND EXISTS(
+                                             SELECT 1 FROM task_events successor
+                                             WHERE successor.job_id=j.id AND successor.workspace_id=j.workspace_id
+                                               AND successor.task_id=j.task_id AND successor.event_type='creation_execution_stage'
+                                               AND successor.rowid BETWEEN rerender.rowid+1 AND delivered.rowid-1
+                                               AND json_extract(successor.payload_json,'$.execution_purpose')='render_current'
+                                               AND json_extract(successor.payload_json,'$.previous_request_id')=retry.id)))
+                                         WHERE prior.id=json_extract(rerender.payload_json,'$.previous_request_id')
+                                           AND prior.workspace_id=j.workspace_id AND prior.member_id=c.member_id
+                                           AND prior.owner_type='creation_job' AND prior.owner_id=j.id
+                                           AND prior.input_digest=j.input_digest AND prior.state='failed'
+                                           AND prior.last_failure_reason='creation_render_failed' AND prior.checkpoint_ref IS NULL
+                                           AND json_extract(prior.resources_json,'$.kind')='creation_presenter_render'
+                                           AND json_extract(rerender.payload_json,'$.input_digest')=j.input_digest
+                                           AND json_extract(rerender.payload_json,'$.input_timeline_version_id')=v.parent_version_id
+                                           AND json_extract(v.snapshot_json,'$.creation_render_request_id')=final.id)))
+                           )) FROM task_events located
                            JOIN job_runs j ON j.id=located.job_id AND j.workspace_id=c.workspace_id
                              AND j.task_id=c.scope_id AND j.kind='creation_task_execution'
                            JOIN assistant_conversation_request_receipts r ON r.turn_id=t.id AND r.conversation_id=c.id
@@ -340,7 +399,8 @@ class ConversationRepository:
                                    OR boundary.event_type='assistant_execution_located' AND boundary.id<>located.id
                                    OR boundary.event_type='creation_execution_stage'
                                      AND json_extract(boundary.payload_json,'$.execution_purpose')='render_current'))
-                         )) production_interrupted,
+                           ORDER BY stage.rowid LIMIT 1
+                       ) END production_interruption,
                        (SELECT json_group_array(DISTINCT json_extract(e.value,'$.failure_class'))
                         FROM json_each(t.result_json,'$.trace_events') e
                         WHERE e.type='object' AND json_type(e.value,'$.failure_class')='text') runtime_failures,
