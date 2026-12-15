@@ -5,21 +5,37 @@ import { getMaterialIntakeStatus, bindMaterialIntake, confirmMaterialCopyComplet
 import type { MaterialPendingCopy } from "@/lib/types";
 import type { IntakeStatus } from './material-state';
 import { visibleError } from './material-errors';
+type IntakeAction = "bind" | "refresh" | "confirm";
+
 export function useMaterialIntake(readLocally = true) {
     const viewActive = (useWorkspacePage()?.active ?? true) && readLocally;
     const [intake, setIntake] = useState<IntakeStatus | null>(null);
     const [intakeError, setIntakeError] = useState("");
-    const [intakeBusy, setIntakeBusy] = useState<"bind" | "refresh" | "confirm" | null>("refresh");
+    const [intakeBusy, setIntakeBusy] = useState<IntakeAction | null>("refresh");
     const intakeRevision = useRef(0);
+    const intakeAction = useRef<IntakeAction | null>(null);
+
+    function beginAction(action: IntakeAction) {
+        intakeAction.current = action;
+        const revision = ++intakeRevision.current;
+        setIntakeBusy(action);
+        return revision;
+    }
+
+    function endAction() {
+        intakeAction.current = null;
+        setIntakeBusy(null);
+    }
+
     useEffect(() => {
         if (!viewActive) return;
         let active = true;
         let inFlight = false;
         async function refresh() {
-            if (inFlight)
+            if (inFlight || intakeAction.current)
                 return;
             inFlight = true;
-            const revision = intakeRevision.current;
+            const revision = ++intakeRevision.current;
             try {
                 const status = await getMaterialIntakeStatus();
                 if (active && revision === intakeRevision.current) {
@@ -33,7 +49,7 @@ export function useMaterialIntake(readLocally = true) {
             }
             finally {
                 inFlight = false;
-                if (active)
+                if (active && revision === intakeRevision.current)
                     setIntakeBusy((current) => current === "refresh" ? null : current);
             }
         }
@@ -45,8 +61,8 @@ export function useMaterialIntake(readLocally = true) {
         return () => { active = false; window.clearInterval(timer); };
     }, [viewActive]);
     async function refreshIntakeStatus() {
-        const revision = ++intakeRevision.current;
-        setIntakeBusy("refresh");
+        if (intakeAction.current === "bind" || intakeAction.current === "confirm") return;
+        const revision = beginAction("refresh");
         try {
             const status = await getMaterialIntakeStatus();
             if (revision === intakeRevision.current) {
@@ -59,15 +75,14 @@ export function useMaterialIntake(readLocally = true) {
                 setIntakeError(visibleError(cause, "无法查看素材目录状态，请重试。"));
         }
         finally {
-            setIntakeBusy(null);
+            if (revision === intakeRevision.current) endAction();
         }
     }
     async function bindIntake() {
         const directory = intake?.configured_directory;
-        if (!directory || !intake.binding_available || intake.directory_state !== "ready" || intake.bound_to_current_workspace)
+        if (intakeAction.current || !directory || !intake.binding_available || intake.directory_state !== "ready" || intake.bound_to_current_workspace)
             return;
-        ++intakeRevision.current;
-        setIntakeBusy("bind");
+        beginAction("bind");
         setIntakeError("");
         try {
             setIntake(await bindMaterialIntake(directory));
@@ -80,24 +95,29 @@ export function useMaterialIntake(readLocally = true) {
             catch { /* Preserve the reviewed directory and error. */ }
         }
         finally {
-            setIntakeBusy(null);
+            endAction();
         }
     }
     async function confirmCopy(file: MaterialPendingCopy) {
-        ++intakeRevision.current;
-        setIntakeBusy("confirm");
+        if (intakeAction.current) return;
+        beginAction("confirm");
         setIntakeError("");
         try {
             const result = await confirmMaterialCopyComplete({ ...file, confirmation_source: "manual" });
-            ++intakeRevision.current;
             setIntake(result.intake);
         }
         catch (cause) {
             setIntakeError(visibleError(cause, "复制完成确认未保存，请重新检查文件后重试。"));
         }
         finally {
-            setIntakeBusy(null);
+            endAction();
         }
     }
-    return { intake, intakeError, intakeBusy, refreshIntakeStatus, bindIntake, confirmCopy, readIntakeAfterScan: async () => { setIntake(await getMaterialIntakeStatus()); } };
+    async function readIntakeAfterScan() {
+        if (intakeAction.current) return;
+        const revision = ++intakeRevision.current;
+        const status = await getMaterialIntakeStatus();
+        if (revision === intakeRevision.current) setIntake(status);
+    }
+    return { intake, intakeError, intakeBusy, refreshIntakeStatus, bindIntake, confirmCopy, readIntakeAfterScan };
 }

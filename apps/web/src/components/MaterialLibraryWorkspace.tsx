@@ -52,6 +52,15 @@ import { ResourceAudioAdoption } from "./resource-library/ResourceAudioAdoption"
 import { ResourceVisualAdoption } from "./resource-library/ResourceVisualAdoption";
 import { EditorResourceLibraryPanel, type EditorResourceCategory } from './EditorResourceLibraryPanel';
 
+function withKnownSourceAvailability(detail: MaterialAsset, previous?: MaterialAsset | null): MaterialAsset {
+  if (detail.source_available == null && previous?.id === detail.id
+    && previous.workspace_id === detail.workspace_id && previous.path === detail.path
+    && previous.source_available != null) {
+    return { ...detail, source_available: previous.source_available };
+  }
+  return detail;
+}
+
 export function MaterialLibraryWorkspace({
   initialLibrary,
   initialInsights,
@@ -271,8 +280,9 @@ export function MaterialLibraryWorkspace({
           : null;
         // Locating an existing capsule must not silently freeze a newer version.
         setLocatedWindow(range);
-        setLocatedAsset(asset);
-        setAssets(current => current.map(item => item.id === asset.id ? asset : item));
+        const knownAsset = assetsRef.current.find(item => item.id === asset.id) ?? locatedAssetRef.current;
+        setLocatedAsset(withKnownSourceAvailability(asset, knownAsset));
+        setAssets(current => current.map(item => item.id === asset.id ? withKnownSourceAvailability(asset, item) : item));
         setSelectedId(asset.id); setSelectedSegmentId(segment?.id ?? "");
         setAssistantSelection(target); setPreviewErrorId(null);
         setDescriptionDraft(segment?.description ?? ""); setTranscriptDraft(segment?.transcript ?? "");

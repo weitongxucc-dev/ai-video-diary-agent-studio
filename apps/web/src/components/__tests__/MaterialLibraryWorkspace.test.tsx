@@ -2,6 +2,8 @@ import { chooseSelectValue, inspectSelectOptions } from "./select-interaction";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { MaterialAsset, MaterialIntakeStatus, MaterialSegment } from "@/lib/types";
+import * as authRouting from "@/lib/auth/routing";
+import * as localMemberAuth from "@/lib/local-member-auth";
 import type { DesktopVoiceRecorderProps } from "@/components/DesktopVoiceRecorder";
 const navigation = vi.hoisted(() => ({ query: "", push: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: navigation.push }), useSearchParams: () => new URLSearchParams(navigation.query) }));
@@ -2171,6 +2173,29 @@ it("material scan rereads the reset query with its retained tag/media and keeps 
   } finally { window.history.replaceState({}, "", "/library"); }
 });
 
+it("keeps a newer directory check when the post-scan status arrives late", async () => {
+  const file = { relative_path: "scan-pending.mp4", expected_revision: {
+    size_bytes: "200", ctime_ns: "11", mtime_ns: "12", inode: "123",
+  } };
+  const current = { ...boundReadyIntake(), pending_files: [file] };
+  const old = materialListDeferred<MaterialIntakeStatus>();
+  const intakeRead = vi.mocked(getMaterialIntakeStatus);
+  intakeRead.mockResolvedValueOnce(current).mockReturnValueOnce(old.promise).mockResolvedValue({
+    ...current, pending_files: [{ ...file, relative_path: "confirmed-current.mp4" }],
+  });
+  vi.mocked(scanMaterialIntake).mockResolvedValue(library);
+  renderLibrary();
+  await beginMaterialScan();
+  await waitFor(() => expect(intakeRead).toHaveBeenCalledTimes(2));
+
+  fireEvent.click(screen.getByRole("button", { name: "查看接入" }));
+  expect(await screen.findByText("confirmed-current.mp4")).toBeVisible();
+  await act(async () => old.resolve(current));
+  expect(screen.getByText("confirmed-current.mp4")).toBeVisible();
+  expect(screen.queryByText(file.relative_path)).not.toBeInTheDocument();
+  expect(scanMaterialIntake).toHaveBeenCalledTimes(1);
+});
+
 it("material scan preserves the confirmed collection when its scoped first page fails", async () => {
   bindMaterialScan();
   vi.mocked(getProductionMaterials).mockReset().mockRejectedValue(new Error("扫描后的列表读取失败"));
@@ -2215,6 +2240,35 @@ it("material scan cannot reset a reopened identical query after its old intake c
   await act(async () => old.resolve(library));
   expect(materialListCards()).toEqual(["reopened.mp4"]);
   expect(getProductionMaterials).toHaveBeenCalledTimes(2);
+});
+
+it("keeps a known unavailable original blocked after locating its conversation reference", async () => {
+  vi.spyOn(authRouting, "isLocalAuthMode").mockReturnValue(true);
+  vi.spyOn(localMemberAuth, "ensureLocalMemberIdentity").mockResolvedValue({
+    member_id: "test-member", name: "测试成员", role: "owner", onboarding_complete: true,
+    created_at: "2026-09-20", member_token: "test-member-token",
+  });
+  vi.mocked(getProductionMaterial).mockResolvedValue({ ...asset, source_available: null, file_name: "定位原片.mp4" });
+  vi.mocked(getProductionMaterials).mockResolvedValue({ ...library, assets: [{ ...asset, source_available: false }] });
+  renderLibrary();
+  fireEvent.change(screen.getByRole("textbox", { name: "搜索素材" }), { target: { value: "local" } });
+  await screen.findByText("当前无法使用原文件制作。");
+
+  await act(async () => window.dispatchEvent(new CustomEvent("yaohe:assistant-locate-reference", { detail: {
+    kind: "material", label: "原片", selection: { scope: "asset", asset_id: asset.id, expected_updated_at: asset.updated_at },
+  } })));
+  await screen.findByRole("button", { name: /定位原片\.mp4/ });
+  expect(screen.getByText("当前无法使用原文件制作。")).toBeVisible();
+  expect(screen.queryByLabelText("原素材预览")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "以原片创作" }));
+  await waitFor(() => expect(localMemberAuth.ensureLocalMemberIdentity).toHaveBeenCalled());
+  expect(screen.getByText(/暂时不能用这份原片创建作品/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "创建剪辑任务" })).toBeDisabled();
+
+  vi.mocked(getProductionMaterials).mockResolvedValue({ ...library, assets: [{ ...asset, source_available: true }] });
+  fireEvent.click(screen.getByRole("button", { name: "重新读取预览" }));
+  expect(await screen.findByLabelText("原素材预览")).toHaveAttribute("src", "/api/production/materials/asset/media");
+  expect(screen.getByRole("button", { name: "创建剪辑任务" })).toBeEnabled();
 });
 
 it("locates a capsule across pages without changing its frozen version", async () => {
