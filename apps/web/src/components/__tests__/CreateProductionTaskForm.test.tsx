@@ -464,7 +464,7 @@ describe("fixed independent task profile pins",()=>{
     const numbered = screen.getByRole("option", { name: "另一声音" });
     expect(numbered).toHaveAttribute("data-app-select-value", "voice-numbered:12");
     expect(numbered).not.toHaveAttribute("title");});
-  await inspectSelectOptions(screen.getByLabelText("任务人物"),async()=>{const person = await screen.findByRole("option",{name:"我的人物"});expect(person).toHaveAttribute("data-app-select-value",`person-exact:${personVersion}`);expect(person).toHaveAttribute("title",personVersion);expect(screen.getByRole("option",{name:"数字版本人物 · 2"})).toHaveAttribute("title","2");});
+  await inspectSelectOptions(screen.getByLabelText("任务人物"),async()=>{const person = await screen.findByRole("option",{name:"我的人物"});expect(person).toHaveAttribute("data-app-select-value",`person-exact:${personVersion}`);expect(person).not.toHaveAttribute("title");expect(screen.getByRole("option",{name:"数字版本人物 · 2"})).toHaveAttribute("title","2");});
   await chooseSelectValue(screen.getByLabelText("任务声音"), `voice-exact:${voiceVersion}`);
   await chooseSelectValue(screen.getByLabelText("任务人物"), `person-exact:${personVersion}`);
   fireEvent.submit(screen.getByRole("button",{name:"检查可用内容"}).closest("form")!);
@@ -523,7 +523,7 @@ describe("preflight business names and necessary diagnostics", () => {
       people={[{ id: "independent-person", version: "p3", display_name: "所选人物" }] as import("@/lib/media-profiles-api").PersonProfile[]}
     />);
     expect(screen.getByText(/本次声音：我的声音/)).toBeVisible(); expect(screen.getByText(/本次人物：所选人物/)).toBeVisible();
-    expect(screen.getByText("independent-person · p3")).not.toBeVisible(); expect(screen.getByText("knowledge-raw · v1")).not.toBeVisible();
+    expect(screen.queryByText(/independent-person/)).not.toBeInTheDocument(); expect(screen.getByText("knowledge-raw · v1")).not.toBeVisible();
     expect(screen.getByText("未返回证明字段 · 未返回归属字段")).not.toBeVisible();
     fireEvent.click(screen.getByText("资料引用诊断")); expect(screen.getByText("未返回证明字段 · 未返回归属字段")).toBeVisible();
   });

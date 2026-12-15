@@ -119,7 +119,7 @@ export function PreflightFacts({ preview, voices = [], people = [], onRepair, di
         {checkedVoice ? (
           <p>{checkedVoiceName ? `本次声音：${checkedVoiceName}` : "本次已选定声音"}。适用语言：{languageLabels[checkedVoice.language]}。</p>
         ) : <p>本次检查未选定声音。配音需要什么，请查看待处理事项。</p>}
-        {preview.selected_person ? <><p>本次人物：{people.find(item => item.id === preview.selected_person?.profile_id && item.version === preview.selected_person?.version)?.display_name ?? "已固定人物版本"}（与声音独立选择）</p><details className={ui.diagnostics}><summary>人物引用诊断</summary><p>{preview.selected_person.profile_id} · {preview.selected_person.version}</p></details></> : null}
+        {preview.selected_person ? <><p>本次人物：{people.find(item => item.id === preview.selected_person?.profile_id && item.version === preview.selected_person?.version)?.display_name ?? "已固定人物版本"}（与声音独立选择）</p></> : null}
         {preview.pronunciation_references.length ? <ul>{preview.pronunciation_references.map((item) => <li key={`${item.id}-${item.version}`}><strong>发音词典</strong><span>{scopeLabel(item.scope)} · {languageLabels[item.language]}</span></li>)}</ul> : null}
       </section>
       <section>
@@ -534,12 +534,12 @@ export function CreateProductionTaskForm({
         <label>
           配音声音
           <AppSelect aria-label="任务声音" disabled={isPending}
-            value={listedVoice ? `${listedVoice.id}:${listedVoice.version}` : ""}
+            value={voicePin ? `${voicePin.profile_id}:${voicePin.version}` : ""}
             onValueChange={newValue => {
               const selected = voices.find(item => `${item.id}:${item.version}` === newValue);
               if (selected || (!newValue && !missingVoiceChoice)) changeVoiceChoice(selected);
             }}>
-            <AppSelectOption value="" disabled={missingVoiceChoice}>
+            <AppSelectOption value={missingVoiceChoice && voicePin ? `${voicePin.profile_id}:${voicePin.version}` : ""} disabled={missingVoiceChoice}>
               {missingVoiceChoice ? "所选声音暂未列出" : "使用默认声音"}
             </AppSelectOption>
             {voices.map(item => <AppSelectOption key={`${item.id}:${item.version}`} value={`${item.id}:${item.version}`}>
@@ -558,8 +558,8 @@ export function CreateProductionTaskForm({
           }}>
           <AppSelectOption value="">选择独立人物</AppSelectOption>
           {personPin && !people.some(p => p.id === personPin.profile_id && p.version === personPin.version) ?
-            <AppSelectOption value={`${personPin.profile_id}:${personPin.version}`} title={personPin.version} disabled>人物固定版本未返回</AppSelectOption> : null}
-          {people.map(item => <AppSelectOption key={item.id} value={`${item.id}:${item.version}`} title={item.version} disabled={item.runnable === false}>
+            <AppSelectOption value={`${personPin.profile_id}:${personPin.version}`} disabled>所选人物暂未列出</AppSelectOption> : null}
+          {people.map(item => <AppSelectOption key={item.id} value={`${item.id}:${item.version}`} title={/^\d{1,4}$/.test(item.version) ? item.version : undefined} disabled={item.runnable === false}>
             {profileOptionLabel(item)}{item.runnable === false ? " · 不可用于任务" : ""}
           </AppSelectOption>)}
         </AppSelect></label>

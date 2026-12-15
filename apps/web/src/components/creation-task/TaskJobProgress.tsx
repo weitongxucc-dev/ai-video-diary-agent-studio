@@ -92,6 +92,17 @@ function formatJobTimes(job: JobProgress) {
     return `自创建经过 ${formatDuration(job.since_created_seconds ?? null)} · 最近一次启动后 ${formatDuration(job.elapsed_seconds)}`;
 }
 
+function editRecovery(job: JobProgress) {
+    if (job.missing_device_request || (job.status !== "failed" && job.status !== "cancelled")) return null;
+    if (job.kind === "creation_task_person_edit" && job.failure_reason === "人物授权已失效") {
+        return "人物授权已失效。请在人物与声音中核对授权，再重新预览。";
+    }
+    if (job.kind === "creation_task_narration_edit" && job.failure_reason === "配音来源已失效") {
+        return "配音来源已失效。请检查配音使用的声音和授权，再重新预览。";
+    }
+    return null;
+}
+
 function jobStatus(job: JobProgress) {
     if (job.missing_device_request) return "暂时无法确认处理状态";
     const label = jobStatusLabel(job.status);
@@ -325,6 +336,7 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
     const recoveredInList = !mediaLoading && !mediaReadError && recoveredMedia?.job.result_kind === "graphic_source"
       && recoveryCandidates.some(item => item.job_id === recoveredMedia.job.job_id && item.status === "succeeded" && item.result);
     const current = progress?.current ?? null;
+    const editHelp = current && editRecovery(current);
     const history = progress?.items.filter(item => item.id !== current?.id) ?? [];
     const live = !current?.missing_device_request && (current?.status === "running" || current?.status === "queued");
     return <section aria-label="作业进度" className={styles.jobProgress}>
@@ -377,7 +389,8 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
         {current ? <p className={styles.runEstimate}>{formatJobTimes(current)} · 更新于 <time dateTime={current.updated_at}>{new Date(current.updated_at).toLocaleString("zh-CN")}</time></p> : null}
         {live ? <p className={styles.runEstimate}>预计等待：{formatDuration(current.wait_estimate_seconds)} · 预计处理：{formatDuration(current.processing_estimate_seconds)}{current.wait_estimate_seconds === null && current.processing_estimate_seconds === null ? "（暂时无法预计）" : current.estimate_basis === "最近同类作业记录" ? "（依据：最近同类作业记录）" : ""}</p> : null}
         {live && current.kind === "creation_task_media" && current.id !== mediaJob?.job_id ? <div className={styles.runActions}><button type="button" onClick={() => void cancelCurrentMedia()}>取消媒体处理</button></div> : null}
-        {current && (current.status === "failed" || current.status === "interrupted") ? <div role="alert" className={styles.jobFailure} aria-label="当前作业失败信息"><strong>{current.status === "failed" ? "当前作业失败" : "当前作业已中断"}</strong>{current.impact === "当前版本未更新" ? <p>当前版本未更新。</p> : null}
+        {editHelp ? <p role={current?.status === "failed" ? "alert" : "status"}>{editHelp}</p> :
+        current && (current.status === "failed" || current.status === "interrupted") ? <div role="alert" className={styles.jobFailure} aria-label="当前作业失败信息"><strong>{current.status === "failed" ? "当前作业失败" : "当前作业已中断"}</strong>{current.impact === "当前版本未更新" ? <p>当前版本未更新。</p> : null}
           <p>{current.status === "failed" && current.repair_action
               ? creationTaskRepairAction(current.repair_action) : "请回到作品查看可用的处理操作。"}</p></div> : null}
       </section>
