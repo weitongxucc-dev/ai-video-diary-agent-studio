@@ -704,3 +704,27 @@ def test_phone_batch_refuses_unverified_transfers_before_consumption(video_batch
     assert state.client.get(read_url(payload)).status_code == 404
     assert state.client.post(COMMANDS, json=payload).status_code == 409
     assert not state.model_calls
+
+
+@pytest.mark.parametrize("last_status, billing", [(402, True), (503, False), (200, False)])
+def test_phone_billing_refusal_uses_only_final_attempt_without_diagnostics(commands, monkeypatch, last_status, billing):
+    def model(_settings, **kwargs):
+        failure = AssistantUnavailable("服务当时没有留下原因", cause="model_billing_required" if billing else "unknown")
+        failure.runtime_receipt = {"model_attempts": [
+            {"id": "a1b2c3d4-1111-2222-3333-aabbccddeeff:1", "status": "failed", "http_status": 402},
+            {"id": "a1b2c3d4-1111-2222-3333-aabbccddeeff:2", "status": "failed" if last_status != 200 else "succeeded", "http_status": last_status},
+        ]}
+        raise failure
+
+    monkeypatch.setattr(main, "run_plan_turn", model)
+    payload = submission(context(commands))
+    result = commands.client.post(COMMANDS, json=payload)
+    assert result.status_code == 200 and result.json()["status"] == "failed"
+    assert commands.client.get(read_url(payload)).json() == result.json()
+    for record in (result.json(), commands.client.get(HISTORY).json()["turns"][-1]):
+        assert record["reply"] is None
+        assert record.get("failure_reason") == ("model_billing_required" if billing else None)
+        assert "402" not in str(record.get("failure_reason")) and "model_attempts" not in record
+    history = commands.client.get("/api/assistant/conversations/" + payload["conversation_id"]).json()
+    assert ("余额" in history["turns"][-1]["result"]["message"]) == billing
+    assert commands.conversations.get_turn(result.json()["turn_id"])["result"]["message"] == "服务当时没有留下原因"

@@ -173,7 +173,7 @@ class HomePlanTurnUseCase:
         except AssistantUnavailable as exc:
             yield ForgetTurnControl()
             safe_message = yield SafeFailureText(str(exc))
-            self.finish_turn(turn_id, "failed", result={"kind": "failure", "message": safe_message, **exc.runtime_receipt})
+            self.finish_turn(turn_id, "failed", result={"kind": "failure", "message": safe_message, **exc.runtime_receipt, "failure_cause": exc.cause})
             raise HomePlanTurnRejected(503, str(exc)) from exc
 
         if isinstance(preview, dict) and preview.get("kind") == "source_task_attempt":

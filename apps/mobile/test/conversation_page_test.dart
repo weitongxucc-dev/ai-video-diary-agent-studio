@@ -152,6 +152,7 @@ void main() {
             ...turn('', null, taskId: failedTask, id: conversation),
             'message': null,
             'status': 'failed',
+            'failure_reason': 'model_billing_required',
           },
         ],
       );
@@ -181,10 +182,123 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('第 2 版仍可播放'), findsNothing);
       expect(find.textContaining('这一步未完成'), findsOneWidget);
+      expect(find.textContaining('核对余额'), findsNothing);
       expect(find.text('作品已更新 · 第 2 版可播放'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     },
   );
+
+  for (final pending in [false, true]) {
+    testWidgets(
+      'billing failure from ${pending ? 'original request lookup' : 'send'} survives stale history and reopening',
+      (tester) async {
+        const message = '开始拼接素材';
+        const raw = 'HTTP 402 SECRET';
+        const reason = 'model_billing_required';
+        final sends = <String>[];
+        var historyStatus = 'running';
+        var historyReason = reason;
+        String? linkedTask;
+        final store = host(
+          (request) async {
+            if (request.url.path.endsWith('/command-context')) {
+              return json(contextData);
+            }
+            if (request.method == 'POST') {
+              sends.add(body(request)['client_request_id'] as String);
+            } else {
+              expect(pending, isTrue);
+              expect(
+                request.url.path,
+                '/api/companion/commands/$conversation/${sends.single}',
+              );
+            }
+            return json({
+              'task_id': null,
+              'turn_id': turnId,
+              'conversation_id': conversation,
+              'client_request_id': sends.single,
+              'status': pending && request.method == 'POST'
+                  ? 'running'
+                  : 'failed',
+              'reply': pending && request.method == 'POST' ? null : raw,
+              'failure_reason': reason,
+            });
+          },
+          history: (_) => sends.isEmpty
+              ? []
+              : [
+                  {
+                    ...turn(
+                      message,
+                      historyStatus == 'failed' ? raw : null,
+                      request: sends.single,
+                      taskId: linkedTask,
+                    ),
+                    'status': historyStatus,
+                    'failure_reason': historyReason,
+                  },
+                ],
+        );
+        addTearDown(store.dispose);
+        Future<CommandController> open() async {
+          final commands = CommandController(store);
+          addTearDown(commands.dispose);
+          await tester.pumpWidget(
+            MaterialApp(
+              home: ConversationPage(commands: commands, onConnect: () {}),
+            ),
+          );
+          await tester.pumpAndSettle();
+          return commands;
+        }
+
+        final commands = await open();
+        await tester.enterText(find.byType(TextField), message);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('发送'));
+        await tester.pumpAndSettle();
+        final hint = find.textContaining('核对余额');
+        if (pending) {
+          expect(hint, findsNothing);
+          await tester.pump(const Duration(seconds: 4));
+          await tester.pumpAndSettle();
+        }
+        expect(commands.turns.single.requestId, sends.single);
+        expect(hint, findsOneWidget);
+        expect(find.textContaining('SECRET'), findsNothing);
+        expect(find.textContaining(reason), findsNothing);
+        await tester.pumpWidget(const SizedBox());
+        historyStatus = 'failed';
+        final reopened = await open();
+        expect(reopened.turns.single.requestId, sends.single);
+        expect(hint, findsOneWidget);
+        expect(find.textContaining('SECRET'), findsNothing);
+        historyReason = raw;
+        await reopened.sync();
+        await tester.pumpAndSettle();
+        expect(hint, findsNothing);
+        expect(find.textContaining('SECRET'), findsNothing);
+        expect(find.textContaining('这条请求未完成'), findsOneWidget);
+        historyReason = reason;
+        linkedTask = 'task-a';
+        store.tasks = [
+          {
+            ...task,
+            'timeline_sequence': 2,
+            'current_timeline_version_id': 'v2',
+            'output_ready': true,
+          },
+        ];
+        await reopened.sync();
+        await tester.pumpAndSettle();
+        expect(hint, findsNothing);
+        expect(find.textContaining('第 2 版仍可播放'), findsOneWidget);
+        expect(sends, hasLength(1));
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+  }
 
   testWidgets(
     'device preparation is only shown on an authorized completed home turn and clears after the host resumes',

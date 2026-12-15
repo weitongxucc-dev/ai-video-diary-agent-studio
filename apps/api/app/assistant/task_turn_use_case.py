@@ -575,7 +575,7 @@ class TaskAssistantTurnUseCase:
             message = ('模型回复中断，制作请求已受理。请在作品中查看原作业状态。'
                        if accepted else (yield SafeText(str(exc), workspace_id)))
             self._conversations_for().finish_turn(turn_id, 'failed', assistant_text=message if accepted else None,
-                result={'kind': 'failure', 'message': message, **exc.runtime_receipt})
+                result={'kind': 'failure', 'message': message, **exc.runtime_receipt, "failure_cause": exc.cause})
             if accepted:
                 yield WakeContinuations()
             raise TurnRejected(status_code=503, detail=message) from exc

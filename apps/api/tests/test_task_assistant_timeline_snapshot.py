@@ -398,7 +398,9 @@ def test_task_failure_stream_persists_original_message_and_fixed_zero_sequence(t
     turns = ConversationRepository(tmp_path / "conversation.sqlite3").list_turns(payload["conversation_id"])
     assert len(turns) == 1 and turns[0]["id"] == started["turn_id"]
     assert turns[0]["status"] == "failed" and turns[0]["user_message"] == payload["message"]
-    assert turns[0]["result"] == {"kind": "failure", "message": "本机文字连接不可用，请检查配置。"}
+    assert turns[0]["result"] == {
+        "kind": "failure", "message": "本机文字连接不可用，请检查配置。", "failure_cause": "runtime_missing",
+    }
     context = conversations.request_context(payload["client_request_id"], payload["conversation_id"], "qa", member_id)
     assert context["target_snapshot"]["timeline_sequence"] == 0
     replay = client.post("/api/creation-tasks/task/assistant/turn", headers=headers, json=payload)

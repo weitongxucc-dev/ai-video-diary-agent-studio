@@ -6,7 +6,7 @@ from app.assistant.business_failure import _safe_business_failure
 from app.assistant.catalogue import SCRIPT_WINDOW_TOOL_OPERATIONS
 from app.assistant.script_window_receipts import project_script_window_request, script_window_message
 from app.assistant.source_task_result import SOURCE_TASK_CREATE_TOOLS, source_task_failure_message
-from app.assistant.failures import AssistantUnavailable, _fail, _classify_output, FAILURE_UNKNOWN, FAILURE_TOOL_FAILED
+from app.assistant.failures import EMPTY_ANSWER, AssistantUnavailable, _fail, _classify_output, FAILURE_UNKNOWN, FAILURE_TOOL_FAILED
 from app.assistant.trace import safe_runtime_trace_events, runtime_receipt_fields
 
 
@@ -491,7 +491,7 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
         if cause == FAILURE_UNKNOWN:
             raise _fail(
                 cause,
-                explanation="对话没有得到完整回复，日志里没有留下能说明原因的信息，拿不到更具体的原因。",
+                explanation=EMPTY_ANSWER,
             )
         raise _fail(cause)
     related_media_job = media_job if media_job is not None and media_job.get('job_id') in submitted_media_jobs else None

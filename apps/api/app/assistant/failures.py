@@ -10,6 +10,7 @@ FAILURE_RUNTIME_MISSING = "runtime_missing"        # 运行环境缺失
 FAILURE_TOOL_FAILED = "tool_failed"                # 业务工具失败
 FAILURE_OVERLOADED = "overloaded"
 FAILURE_PROVIDER_UNAVAILABLE = "provider_unavailable"
+FAILURE_BILLING_REQUIRED = "model_billing_required"
 FAILURE_QUOTA_EXHAUSTED = "quota_exhausted"
 FAILURE_RATE_LIMITED = "rate_limited"
 FAILURE_UNKNOWN = "unknown"                        # 拿不到更具体的原因
@@ -52,6 +53,11 @@ _FAILURES: dict[str, dict[str, object]] = {
         "service_contacted": True,
         "explanation": "模型服务已返回服务端错误，这次没有拿到完整回复。",
         "next_step": "稍后重试；若已有编辑或制作回执，先查询其结果，不要重复提交。",
+    },
+    FAILURE_BILLING_REQUIRED: {
+        "service_contacted": True,
+        "explanation": "模型服务因账户计费问题拒绝了本次请求。",
+        "next_step": "请在服务商平台核对余额和付费状态。已有作品或制作记录请先查看进度，避免重复提交。",
     },
     FAILURE_QUOTA_EXHAUSTED: {
         "service_contacted": True,
@@ -140,9 +146,31 @@ def last_model_server_failure(attempts: object) -> str | None:
     if not isinstance(last_attempt, dict) or last_attempt.get("status") != "failed":
         return None
     status = last_attempt.get("http_status")
+    if type(status) is int and status == 402:
+        return FAILURE_BILLING_REQUIRED
     if type(status) is int and 500 <= status < 600:
         return FAILURE_OVERLOADED if status == 529 else FAILURE_PROVIDER_UNAVAILABLE
     return None
+
+
+def turn_billing_failure(turn: dict) -> bool:
+    """Use only this failed turn's last attempt. Preserve accepted work and specific refusals."""
+    result = turn.get("result") or {}
+    if (turn["status"] != "failed" or result.get("kind") != "failure" or turn.get("assistant_text")
+            or any(result.get(key) for key in ("submission_effect", "request_id", "error", "response",
+                                              "goal_business_actions", "goal_continuation"))
+            or last_model_server_failure(result.get("model_attempts")) != FAILURE_BILLING_REQUIRED):
+        return False
+    if "failure_cause" in result:
+        return result["failure_cause"] == FAILURE_BILLING_REQUIRED
+    # Older turns have no typed cause. Only replace the host's own generic
+    # empty-answer notice; never reinterpret tool refusals or assistant text.
+    return (result.get("message") == str(_fail(FAILURE_UNKNOWN, explanation=EMPTY_ANSWER))
+            and not any(event.get("type") in {"tool_start", "tool_end", "nested_tool"}
+                        for event in result.get("trace_events", [])))
+
+
+EMPTY_ANSWER = "对话没有得到完整回复，日志里没有留下能说明原因的信息，拿不到更具体的原因。"
 
 
 def _provider_failure(output: str) -> str | None:
@@ -157,6 +185,8 @@ def _provider_failure(output: str) -> str | None:
                 and event.get("protocol") == 1):
             failure = event.get("failure")
             attempts = event.get("model_attempts")
+            if last_model_server_failure(attempts) == FAILURE_BILLING_REQUIRED:
+                return FAILURE_BILLING_REQUIRED
         elif event.get("type") == "message_end":
             message = event.get("message") or {}
             if message.get("role") == "assistant" and message.get("stopReason") == "error":
