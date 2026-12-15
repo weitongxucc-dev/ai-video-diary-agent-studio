@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 
 import { taskMediaJobMatchesContext, type SourceClipCutInput } from "@/lib/api/task-media";
 import type { CreationTask, TaskMediaJob } from "@/lib/types";
@@ -65,7 +65,7 @@ it("keeps Enter in a range field from implicitly submitting a verified cut", asy
   expect(requests.mock.calls.some(([url]) => url.startsWith(mediaPath))).toBe(false);
 });
 
-it.each(["rejected", "accepted", "unknown"] as const)(
+it.each(["rejected", "accepted", "unknown", "timed out"] as const)(
   "keeps the original cut and draft consistent when submission is %s after reopening the panel",
   async outcome => {
     let resolveSubmission!: (response: Response) => void;
@@ -75,13 +75,28 @@ it.each(["rejected", "accepted", "unknown"] as const)(
       rejectSubmission = reject;
     });
     const storageKey = `yaohe:source-clip-cut:v1:${actorScope}:work`;
+    const deadline = new AbortController();
+    if (outcome === "timed out") {
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+      onTestFinished(() => { timeout.mockRestore(); });
+    }
     let original: SourceClipCutInput | undefined;
+    let canReadReceipt = false;
     const media = vi.fn((path: string, init?: RequestInit) => {
       if (path === mediaPath && init?.method === "POST") {
         original = JSON.parse(init.body as string) as SourceClipCutInput;
+        if (outcome === "timed out") {
+          const signal = init.signal;
+          signal?.addEventListener("abort", () => rejectSubmission(signal.reason), { once: true });
+        }
         return submission;
       }
       if (path === `${mediaPath}?request_id=${original?.request_id}`) {
+        expect(init?.method ?? "GET").toBe("GET");
+        if (canReadReceipt && original) return json({ request_id: original.request_id, items: [audioCutJob], submitted_input: {
+          base_version_id: original.base_version_id, asset_id: original.asset_id,
+          start_seconds: original.start_seconds, duration_seconds: 1.25, preparation_request_id: preparationId,
+        } });
         return json({ detail: "任务媒体作业不存在" }, 404);
       }
       if (path === jobPath) return json({ ...audioCutJob, status: "cancelled" });
@@ -120,17 +135,29 @@ it.each(["rejected", "accepted", "unknown"] as const)(
       expect(screen.getByRole("spinbutton", { name: "原片终点（秒）" })).toHaveValue(target.end);
       expect(screen.getByRole("textbox", { name: "截取准备回执编号" })).toHaveValue("");
     } else {
-      rejectSubmission(new Error("lost response"));
+      if (outcome === "timed out") deadline.abort(new DOMException("Request timed out", "TimeoutError"));
+      else rejectSubmission(new Error("lost response"));
       expect(await screen.findByText("暂未读到原截取回执。")).toBeVisible();
       expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
       expect(JSON.parse(localStorage.getItem(storageKey)!)).toMatchObject({ input: original });
       expect(media.mock.calls.filter(([path]) => path === `${mediaPath}?request_id=${original?.request_id}`)).toHaveLength(1);
+      if (outcome === "timed out") {
+        canReadReceipt = true;
+        const lookup = screen.getByRole("button", { name: "核对原提交" });
+        await waitFor(() => expect(lookup).toBeEnabled());
+        fireEvent.click(lookup);
+        expect(await screen.findByText("原截取作业已取消。")).toBeVisible();
+        expect(JSON.parse(localStorage.getItem(storageKey)!)).toMatchObject({ jobId: audioCutJob.job_id, input: original });
+        expect(media.mock.calls.filter(([path]) => path === `${mediaPath}?request_id=${original?.request_id}`)).toHaveLength(2);
+      }
     }
 
     expect(lookupOfferedDuringSubmission).toBeNull();
     expect(trafficDuringSubmission).toEqual([mediaPath]);
     expect(screen.queryByText(/已核对这份准备回执/)).not.toBeInTheDocument();
-    if (outcome !== "unknown") expect(screen.getByRole("button", { name: "截取并保存" })).toBeDisabled();
+    if (outcome === "rejected" || outcome === "accepted") {
+      expect(screen.getByRole("button", { name: "截取并保存" })).toBeDisabled();
+    }
     expect(media.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
   },
 );

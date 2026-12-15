@@ -139,6 +139,7 @@ export async function submitSourceClipCut(taskId: string, input: SourceClipCutIn
     if (!/^[0-9a-f]{32}$/.test(input.preparation_request_id)) throw new Error("请选择已核对的截取准备回执。");
     const job = await creationPlanRequest<TaskMediaJob>(taskMediaPath(taskId), {
         method: "POST", body: JSON.stringify(input),
+        signal: AbortSignal.timeout(30_000),
     });
     requireSourceClipCutJob(taskId, job, input.base_version_id);
     return job;
