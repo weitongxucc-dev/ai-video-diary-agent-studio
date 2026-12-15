@@ -10,7 +10,7 @@ import { referenceAssistantKnowledge, referenceAssistantMaterial, referenceAssis
 import { AssistantConversationProvider } from "../AssistantConversationProvider";
 import { useAssistantConversation, assistantTaskTurnResult, assistantTurnHasUnknownRequest, assistantTurnNeedsResultRefresh } from "../useAssistantConversation";
 import { CreationPlanApiError } from "@/lib/api";
-import type { AssistantScriptWindowRequest } from "@/lib/types/assistant";
+import type { AssistantInputReceipt, AssistantScriptWindowRequest } from "@/lib/types/assistant";
 import type { AssistantConversation, AssistantConversationTurn, AssistantStreamEvent, ResourceAdmissionReceipt } from "@/lib/types";
 import type { AssistantStoryboardRegeneration } from "@/lib/types/assistant";
 
@@ -844,7 +844,7 @@ describe("actual goal progress", () => {
     expect(screen.getByText("本轮尚无完整的助手抽查结论。")).toBeVisible();
     expect(screen.queryByLabelText("实际输出检查范围")).not.toBeInTheDocument();
     expect(screen.queryByText("接续未取得新进展")).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "查看对应任务与成片" })).toHaveAttribute("href", "/tasks/task-one");
+    expect(screen.getByRole("link", { name: "打开作品" })).toHaveAttribute("href", "/tasks/task-one");
   });
   it("exposes the original job action only for a verified in-scope turn receipt", () => {
     const saved = goalTaskConversation("production_completed");
@@ -909,7 +909,7 @@ describe("actual goal progress", () => {
     execution.video_ready = true;
     view.rerender(<AssistantConversationPanel state={state({conversation: saved})} input="下一条草稿" onInput={vi.fn()}
       onSend={vi.fn()} busy={false} configured scopeLabel="当前任务"/>);
-    expect(within(details).getByText("成片已生成，当前输出有效。")).toBeInTheDocument();
+    expect(within(details).getByText("本轮记录显示成片已生成。")).toBeInTheDocument();
     expect(screen.getByRole("textbox")).toHaveValue("下一条草稿");
   });
 
@@ -949,8 +949,7 @@ describe("actual goal progress", () => {
       "生成成片 · 已完成", "生成成片 · 未完成", "生成成片 · 未完成", "生成成片 · 已中断",
       "生成成片 · 待执行", "生成成片 · 正在运行", "生成成片 · 已完成", "封面 · 已完成", "生成成片 · 已完成",
     ]);
-    fireEvent.click(receipt.getByText("诊断详情"));
-    expect(receipt.getByText("resource_pressure")).toBeVisible();
+    expect(receipt.queryByText("resource_pressure")).not.toBeInTheDocument();
     expect(stages).toHaveLength(14);
   });
 
@@ -1041,14 +1040,18 @@ describe("actual goal progress", () => {
     expect(within(details).getByText("助手抽查与自动质检分开记录。请回看成片，确认是否符合创作要求。")).toBeVisible();
     expect(within(details).queryByText("开始制作")).not.toBeInTheDocument();
     expect(screen.getByText("开始制作").parentElement).toHaveTextContent("未收到结果");
-    expect(within(details).getByRole("link", {name: "查看对应任务与成片"})).toHaveAttribute("href", "/tasks/task-one");
+    const work = within(details).getByRole("link", {name: "打开作品"});
+    expect(work).toHaveAttribute("href", "/tasks/task-one");
+    expect(within(details).getByText("作品页会打开当前版本。此前的交付可在版本历史查看。")).toBeVisible();
+    expect(within(details).getByText("这份检查记录对应本轮交付时的成片。")).toBeVisible();
+    expect(within(details).queryByText(/当前输出有效|查看对应.*成片/)).not.toBeInTheDocument();
     expect(saved.turns[0].status).toBe("failed");
     expect(screen.getByRole("textbox")).toHaveValue("下一条草稿");
     goal.status = "invalidated";
     view.rerender(panel());
     expect(summary).toHaveTextContent("原目标已停止接续");
     expect(screen.queryByText(/助手抽查已完成/)).not.toBeInTheDocument();
-    expect(screen.queryByRole("link", {name: "查看对应任务与成片"})).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", {name: "打开作品"})).not.toBeInTheDocument();
   });
 
   it("shows decoded frame times only from the completed goal's matching output observation", () => {
@@ -1311,11 +1314,10 @@ describe("persisted storyboard regeneration receipts", () => {
     render(<AssistantConversationPanel state={state({conversation: saved})} input="保留下一条草稿" onInput={vi.fn()}
       onSend={vi.fn()} busy={false} configured scopeLabel="当前任务"/>);
     const details = document.querySelector<HTMLElement>(".assistant-turn-result")!;
-    if (status === "failed") expect(details.querySelector(".assistant-result-disclosure")).toHaveAttribute("open");
-    else expect(details.querySelector("summary")).toBeNull();
+    expect(details.querySelector("summary")).toBeNull();
     expect(within(details).getByText(label)).toBeVisible();
     expect(details).not.toHaveTextContent(/预览已安排|成片已生成|视频已完成|已提交开始制作/);
-    if (status === "failed") expect(within(details).getByText("来源已变化，原故事板保留。")).toBeVisible();
+    if (status === "failed") expect(details).not.toHaveTextContent("来源已变化，原故事板保留。");
     expect(screen.getByRole("textbox")).toHaveValue("保留下一条草稿");
     expect(saved).toEqual(original);
   });
@@ -1336,8 +1338,7 @@ describe("persisted storyboard regeneration receipts", () => {
     expect(within(details).getByText(kind === "unknown"
       ? "故事板重算结果尚未核实；原请求定位已保留，请查询原请求，不重复提交。"
       : "故事板重算请求已被拒绝；未取得新故事板版本。")).toBeVisible();
-    expect(within(details).getByText("原请求响应未能核验。")).toBeVisible();
-    expect(within(details).getByText("请查询原请求，不重复提交。")).toBeVisible();
+    expect(details).not.toHaveTextContent("原请求响应未能核验。");
     expect(details).not.toHaveTextContent(/新故事板版本已保存|成片已生成/);
     if (kind === "unknown") expect(details).not.toHaveTextContent(/重算失败|请求已被拒绝/);
     expect(onSend).not.toHaveBeenCalled();
@@ -1544,7 +1545,7 @@ describe("persisted business result cards", () => {
       waiting_reason: "媒体处理未完成；查看作业原因后再决定下一步。"});
   });
 
-  it("retains an actual failed media job's reason and repair action", () => {
+  it("shows the failed media job without its unstructured diagnostic fields", () => {
     const saved = projectedTaskConversation("queued");
     const response = saved.turns[0].result!.response as Record<string, unknown>;
     response.media_job = {...response.media_job as Record<string, unknown>, status: "failed", waiting_reason: null,
@@ -1553,10 +1554,8 @@ describe("persisted business result cards", () => {
     render(<AssistantConversationPanel state={state({conversation: saved})} input="" onInput={vi.fn()}
       onSend={vi.fn()} busy={false} configured scopeLabel="当前任务"/>);
     const details = document.querySelector<HTMLElement>(".assistant-turn-result")!;
-    expect(details.querySelector(".assistant-result-disclosure")).toHaveAttribute("open");
     expect(within(details).getByText("后台处理未完成；请查看实际原因，当前草稿未因此改变。")).toBeVisible();
-    expect(within(details).getByText("当前镜头源文件不可读取。")).toBeVisible();
-    expect(within(details).getByText("请重新定位镜头源素材。")).toBeVisible();
+    expect(details).not.toHaveTextContent(/当前镜头源文件不可读取|请重新定位镜头源素材/);
     expect(within(details).queryByText("预览已取消")).not.toBeInTheDocument();
   });
 
@@ -1630,13 +1629,16 @@ describe("persisted business result cards", () => {
     expect(screen.getByText(/尚未应用到草稿或生成成片/)).toBeVisible();
     expect(screen.queryByRole("button", {name: "查看修改方案"})).not.toBeInTheDocument();
   });
-  it("opens the actionable proposal from the same freshly read turn", async () => {
+  it("opens the actionable proposal from the same freshly read turn and preserves the next draft", async () => {
     const saved = projectedTaskConversation("proposed");
-    const open = vi.fn(), refresh = vi.fn().mockResolvedValue(saved);
-    render(<AssistantConversationPanel state={state({conversation: saved, refresh})} input="" onInput={vi.fn()}
-      onSend={vi.fn()} onOpenEditProposal={open} busy={false} configured scopeLabel="当前任务"/>);
+    const open = vi.fn(), send = vi.fn(), editDraft = vi.fn(), refresh = vi.fn().mockResolvedValue(saved);
+    render(<AssistantConversationPanel state={state({conversation: saved, refresh})} input="尚未发送的下一条要求"
+      onInput={editDraft} onSend={send} onOpenEditProposal={open} busy={false} configured scopeLabel="当前任务"/>);
     fireEvent.click(screen.getByRole("button", {name: "查看修改方案"}));
     await waitFor(() => expect(open).toHaveBeenCalledWith(saved.turns[0]));
+    expect(screen.getByRole("textbox")).toHaveValue("尚未发送的下一条要求");
+    expect(editDraft).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("uses the expired projection instead of an older unknown-request flag", () => {
@@ -1905,48 +1907,53 @@ describe("AssistantConversationPanel", () => {
     expect(screen.queryByText(/迟到的上一段回复/)).not.toBeInTheDocument();
   });
 
-  it("shows a readable failure first and keeps raw JSON and codes in collapsed diagnostics", () => {
-    const raw = '{"detail":{"reason":"provider_output_invalid","request_id":"qa-id"}}';
-    render(<AssistantConversationPanel state={state({ error: raw })} input="" onInput={vi.fn()} onSend={vi.fn()}
-      busy={false} configured scopeLabel="首页"/>);
-    const alert = screen.getByRole("alert");
-    expect(alert.firstElementChild).toHaveTextContent("这次操作没有完成，请打开诊断查看原因。");
-    expect(alert.firstElementChild).not.toHaveTextContent("provider_output_invalid");
-    const diagnostic = within(alert).getByText("诊断详情").closest("details")!;
-    expect(diagnostic).not.toHaveAttribute("open");
-    expect(diagnostic).toHaveTextContent(raw);
-  });
-
-  it("keeps private diagnostic fields out of the DOM on a failed request", () => {
-    const raw = '{"reasoning_content":"private-test","authorization":"Bearer private-token"}';
-    render(<AssistantConversationPanel state={state({error:raw})} input="" onInput={vi.fn()} onSend={vi.fn()}
-      busy={false} configured scopeLabel="当前作品"/>);
-    const alert = screen.getByRole("alert");
-    expect(alert).toHaveTextContent("请查询原请求的结果");
-    expect(alert).not.toHaveTextContent(/private-test|private-token/);
-    expect(within(alert).queryByText("诊断详情")).not.toBeInTheDocument();
-  });
-
-  it("folds the actual Chinese invalid-JSON failure and single-underscore code without filtering successful JSON discussion", () => {
+  it("keeps transport errors and persisted failure text out of the ordinary conversation", () => {
+    const marker = "QZX fictitious transport marker";
     const saved = conversation();
-    saved.turns = [{ ...saved.turns[0], assistant_text: "成功回复可以讨论 JSON，也可以引用‘文字模型返回的内容不是有效 JSON’作为例子。", events: [], result: { kind: "conversation" } }];
-    const panel = (error: string | null) => <AssistantConversationPanel state={state({ conversation: saved, error })}
-      input="" onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="首页"/>;
-    const view = render(panel(null));
-    for (const message of ["文字模型返回的内容不是有效 JSON", "provider_error"]) {
-      view.rerender(panel(message));
-      const alert = screen.getByRole("alert");
-      expect(alert.firstElementChild).toHaveTextContent("这次操作没有完成，请打开诊断查看原因。");
-      expect(alert.firstElementChild).not.toHaveTextContent(message);
-      const diagnostic = within(alert).getByText("诊断详情").closest("details")!;
-      expect(diagnostic).not.toHaveAttribute("open");
-      expect(diagnostic.querySelector("pre")).toHaveTextContent(message);
-      expect(screen.getByText(saved.turns[0].assistant_text)).toBeVisible();
-    }
-    view.rerender(panel(null));
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    saved.turns = [{ ...saved.turns[0], status: "failed", assistant_text: marker,
+      events: [{ type: "error", message: marker }], result: { kind: "failure", message: marker } }];
+    render(<AssistantConversationPanel state={state({ conversation: saved, error: marker })}
+      input="" onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="首页"/>);
+    expect(screen.getByRole("alert")).toHaveTextContent("这轮回复未能完成");
+    expect(document.body).not.toHaveTextContent(marker);
+    expect(document.body.innerHTML).not.toContain(marker);
     expect(screen.queryByText("诊断详情")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", {name: "复制回复"})).not.toBeInTheDocument();
+  });
+
+  it("keeps a public reply readable through an unrelated operation failure", () => {
+    const saved = conversation();
+    saved.turns = [{ ...saved.turns[0], assistant_text: "可以讨论 JSON 作为创作示例。", events: [], result: { kind: "conversation" } }];
+    render(<AssistantConversationPanel state={state({ conversation: saved, error: "QZX unrelated transport failure" })}
+      input="" onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="首页"/>);
+    expect(screen.getByRole("alert")).toHaveTextContent("这次操作未能确认");
+    expect(document.body).not.toHaveTextContent("QZX unrelated transport failure");
     expect(screen.getByText(saved.turns[0].assistant_text)).toBeVisible();
+  });
+
+  it("retries the current conversation after an initial read failure and restores its history and draft", async () => {
+    const original = { ...conversation("task"), draft_text: "还未发送的修改" };
+    api.getCurrentAssistantConversation.mockRejectedValueOnce(new Error("QZX fictitious read failure")).mockResolvedValueOnce(original);
+    api.listAssistantConversations.mockResolvedValue({items: [original]});
+    const send = vi.fn();
+    function Harness() {
+      const current = useAssistantConversation({scope_kind: "task", scope_id: "task-one"});
+      return <AssistantConversationPanel state={current} input={current.draftText} onInput={current.setDraftText}
+        onSend={send} busy={false} configured scopeLabel="当前作品"/>;
+    }
+    render(<Harness />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法读取当前对话");
+    expect(screen.getByRole("textbox")).toBeDisabled();
+    expect(screen.queryByLabelText("空对话")).not.toBeInTheDocument();
+    expect(document.body.innerHTML).not.toContain("QZX fictitious read failure");
+    fireEvent.click(screen.getByRole("button", {name: "重新读取对话"}));
+    await waitFor(() => expect(screen.getByRole("textbox")).toHaveValue(original.draft_text));
+    expect(screen.getByText(original.turns[0].user_message)).toBeVisible();
+    expect(api.getCurrentAssistantConversation.mock.calls).toEqual([
+      [{scope_kind: "task", scope_id: "task-one"}], [{scope_kind: "task", scope_id: "task-one"}],
+    ]);
+    expect(api.createAssistantConversation).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("follows streamed text and tools near the bottom, preserves middle reading across navigation, and resumes only after scrolling down", async () => {
@@ -2072,11 +2079,11 @@ describe("AssistantConversationPanel", () => {
     } finally { cleanup(); sizes.restore(); vi.useRealTimers(); }
   });
 
-  it("restores two failed-turn reading expansions before restoring scroll after navigation remount", async () => {
+  it("restores two result reading expansions before restoring scroll after navigation remount", async () => {
     const saved = conversation();
     saved.turns = [1, 2].map(sequence => ({
-      ...saved.turns[0], id: `failed-${sequence}`, sequence, status: "failed" as const,
-      assistant_text: "", result: { kind: "failure", message: `API unreachable: result ${sequence}` },
+      ...windowConversation("saved").turns[0], id: `window-${sequence}`, sequence, status: "completed" as const,
+      assistant_text: "",
       events: [{ type: "tool_end" as const, tool_id: 1, label: "读取当前任务", ok: false,
                  summary: `API unreachable: tool ${sequence}` }],
     }));
@@ -3002,7 +3009,7 @@ describe("persistent workbench conversation and command completion", () => {
       const view = render(panel(""));
       const button = await screen.findByRole("button",{name:"添加制作技能"});
       fireEvent.click(button);
-      expect(await screen.findByRole("option",{name:/ffmpeg-skill.*仅供参考/})).toBeDisabled();
+      expect(await screen.findByRole("option",{name:/ffmpeg-skill.*暂时无法引用此技能/})).toBeDisabled();
       fireEvent.click(await screen.findByRole("option",{name:/局部改片/}));
       await waitFor(()=>expect(api.saveAssistantConversationReference).toHaveBeenLastCalledWith(expect.any(String),reference,0));
       fireEvent.click(await screen.findByRole("button",{name:"移除引用：局部改片"}));
@@ -3196,22 +3203,52 @@ describe("persistent workbench conversation and command completion", () => {
 });
 
 
-it("retries an unknown running-input receipt with its original request id and frozen versions", async () => {
-  const running = conversation(); running.turns[0].status="running";
-  api.getCurrentAssistantConversation.mockResolvedValue(running);
-  api.listAssistantConversations.mockResolvedValue({items:[running]});
-  api.getAssistantConversation.mockResolvedValue(running);
-  api.enqueueAssistantInput.mockRejectedValueOnce(new TypeError("连接断开"))
-    .mockResolvedValueOnce({input_id:"receipt",status:"accepted"});
-  const hook=renderHook(()=>useAssistantConversation({scope_kind:"home",scope_id:"home"}));
-  await waitFor(()=>expect(hook.result.current.loading).toBe(false));
-  act(()=>hook.result.current.setDraftText("字幕缩短"));
-  await act(async()=>{await expect(hook.result.current.sendInput("字幕缩短","steer",2)).rejects.toThrow("连接断开");});
-  const first=api.enqueueAssistantInput.mock.calls[0][1];
-  await act(async()=>{await hook.result.current.sendInput("字幕缩短","steer",3);});
-  expect(api.enqueueAssistantInput.mock.calls[1][1]).toEqual(first);
-  expect(first.expected_reference_version).toBe(2);
+it("queries an accepted append by its original receipt after remount, without resending or touching the newer draft", async () => {
+  const running = conversation("task");
+  running.turns[0].status = "running";
+  api.getCurrentAssistantConversation.mockResolvedValueOnce(running);
+  api.listAssistantConversations.mockResolvedValue({items: [running]});
+  api.enqueueAssistantInput.mockRejectedValueOnce(new TypeError("连接断开"));
+  const first = renderHook(() => useAssistantConversation({scope_kind: "task", scope_id: "task-one"}));
+  await waitFor(() => expect(first.result.current.loading).toBe(false));
+  act(() => first.result.current.setDraftText("字幕缩短"));
+  await act(async () => { await first.result.current.sendInput("字幕缩短", "steer", 2); });
+  expect(first.result.current.inputRecovery).toBe("pending");
+  const payload = api.enqueueAssistantInput.mock.calls[0][1];
+  expect(payload).toMatchObject({target_turn_id: running.turns[0].id, expected_reference_version: 2});
+  expect(Object.values(localStorage).join(" ")).not.toContain("字幕缩短");
+  first.unmount();
+
+  const reopened = { ...running, draft_text: "还有一条手写草稿", draft_version: payload.expected_draft_version + 2 };
+  const receipt: AssistantInputReceipt = {
+    type: "assistant_input", input_id: payload.client_request_id, target_turn_id: payload.target_turn_id,
+    message: payload.message, mode: "steer", status: "accepted", reason: "waiting_agent",
+    created_at: running.created_at, updated_at: running.updated_at,
+  };
+  const acknowledged = { ...reopened, turns: [{...reopened.turns[0], events: [...reopened.turns[0].events, receipt]}] };
+  api.getCurrentAssistantConversation.mockResolvedValueOnce(reopened);
+  api.getAssistantConversation.mockResolvedValueOnce(reopened).mockResolvedValueOnce(acknowledged);
+  const send = vi.fn();
+  function Harness() {
+    const state = useAssistantConversation({scope_kind: "task", scope_id: "task-one"});
+    return <AssistantConversationPanel state={state} input={state.draftText} onInput={state.setDraftText}
+      onSend={send} busy={false} configured scopeLabel="当前作品"/>;
+  }
+
+  render(<Harness/>);
+  const query = await screen.findByRole("button", {name: "查询上一条追加要求"});
+  expect(screen.getByRole("textbox")).toHaveValue(reopened.draft_text);
+  fireEvent.keyDown(screen.getByRole("textbox"), {key:"Enter"});
+  fireEvent.click(query);
+  expect(await screen.findByText("还没有查到上一条追加要求的结果。")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", {name: "查询上一条追加要求"}));
+  expect(await screen.findByRole("region", {name: "待处理追加要求"})).toHaveTextContent("字幕缩短");
+  expect(screen.queryByRole("button", {name: "查询上一条追加要求"})).not.toBeInTheDocument();
+  expect(screen.getByRole("textbox")).toHaveValue(reopened.draft_text);
+  expect(api.getAssistantConversation.mock.calls).toEqual([[running.id], [running.id]]);
+  expect(api.enqueueAssistantInput).toHaveBeenCalledTimes(1);
   expect(api.updateAssistantConversation).toHaveBeenCalledTimes(1);
+  expect(send).not.toHaveBeenCalled();
 });
 
 it("delivers running input while retaining stop and preventing duplicate Enter", async () => {
@@ -3333,11 +3370,11 @@ it.each(['saved','confirmed','unknown','failed','rejected','not_submitted'] as c
   const saved=windowConversation(status);saved.turns[0].status='failed';
   const refresh=vi.fn(async()=>saved),send=vi.fn();
   render(<AssistantConversationPanel state={state({conversation:saved,refresh})} input="全新聊天草稿" onInput={vi.fn()} onSend={send} busy={false} configured scopeLabel="当前作品"/>);
-  expect(screen.getByRole('region',{name:'文案窗口回执'})).toHaveTextContent('00000000-0000-4000-8000-000000000001');
+  expect(screen.getByRole('region',{name:'文案窗口回执'})).not.toHaveTextContent(/00000000-0000-4000-8000-000000000001|script-one/);
   if(status==='saved') expect(screen.getByText(/文案窗口已保存，其他已存段保留；尚未完整核查并采用/)).toBeInTheDocument();
   if(status==='confirmed') expect(screen.getByText('完整采用 45 段。')).toBeInTheDocument();
-  if(status==='rejected') expect(screen.getByText('本次文案窗口请求已被拒绝，原稿保留。')).toBeInTheDocument();
-  if(status==='not_submitted') expect(screen.getByText('本次文案窗口请求未提交，原稿保留。')).toBeInTheDocument();
+  if(status==='rejected') expect(screen.getByText('这次文案修改已被拒绝，原稿已保留。')).toBeInTheDocument();
+  if(status==='not_submitted') expect(screen.getByText('这次文案修改未提交，原稿已保留。')).toBeInTheDocument();
   if(status==='unknown'||status==='failed') {
     expect(assistantTurnHasUnknownRequest(saved.turns[0])).toBe(true);
     expect(assistantTurnNeedsResultRefresh(saved.turns[0])).toBe(true);
@@ -3450,8 +3487,8 @@ it('shows a failed original window GET diagnostic without treating unknown submi
   await waitFor(()=>expect(result.current.loading).toBe(false));
   await act(async()=>{await result.current.refresh('turn-one');});
   render(<AssistantConversationPanel state={result.current} input="当前新草稿" onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="当前作品"/>);
-  expect(screen.getByText('原段事实核查未通过')).toBeInTheDocument();
-  expect(screen.getByText('回执状态：请求失败，提交结果仍待核对')).toBeInTheDocument();
+  expect(screen.queryByText('原段事实核查未通过')).not.toBeInTheDocument();
+  expect(screen.getByText('暂时无法确认这次文案修改是否保存。请先查询原请求。')).toBeVisible();
   expect(assistantTurnHasUnknownRequest(result.current.conversation!.turns[0])).toBe(true);
   await waitFor(()=>expect(screen.getByRole('button',{name:'发送'})).toBeEnabled());
 });
@@ -3792,7 +3829,8 @@ it.each(["error", "unknown"] as const)("keeps standalone %s in place without rep
   turn.events = [{type:"text_delta",delta:turn.assistant_text}, {type,message}, {type,message}, {type:"agent_end"}];
   render(<AssistantConversationPanel state={state({conversation:saved,error:message})} input=""
     onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="当前作品"/>);
-  const notice = screen.getByText(message);
+  const notice = screen.getByText(type === "unknown" ? "这次请求的结果仍待核实。" : "这轮回复未能完成。");
+  expect(document.body).not.toHaveTextContent(message);
   expect(notice).toHaveClass("assistant-notice-message");
   expect(screen.getByText(turn.assistant_text).compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(screen.queryByText("正在处理")).not.toBeInTheDocument();

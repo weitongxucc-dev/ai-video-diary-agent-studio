@@ -216,6 +216,24 @@ function advanceDraftRevision(revisions: Map<string, number>, conversationId: st
 
 type PendingDraft = { conversation: AssistantConversation; version: number; text: string };
 
+type PendingAssistantInput = { requestId: string; turnId: string };
+
+function assistantInputStorageKey(conversation: AssistantConversation) {
+  // Conversation IDs are issued and returned only in the authenticated member's scope.
+  return "ai-video-diary.assistant-pending-input.v1:" + JSON.stringify([
+    conversation.workspace_id, conversation.scope_kind, conversation.scope_id, conversation.id,
+  ]);
+}
+
+function readPendingAssistantInput(key: string): PendingAssistantInput | null {
+  try {
+    const value = JSON.parse(localStorage.getItem(key) ?? "null");
+    return typeof value?.requestId === "string" && typeof value?.turnId === "string" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 export function useScopedAssistantConversation(scope: AssistantConversationScope, referenceBusy?: { readonly current: boolean }) {
   const { scope_kind: scopeKind, scope_id: scopeId } = scope;
   const scopeKey = `${scopeKind}:${scopeId}`;
@@ -233,13 +251,17 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [draftError, setDraftError] = useState<string | null>(null);
+  const [failedLoadScope, setFailedLoadScope] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const reloadCurrentConversation = useCallback(() => setLoadAttempt(attempt => attempt + 1), []);
   const [scriptWindowReadErrors, setScriptWindowReadErrors] = useState<Record<string, string>>({});
   const historyScrollPositions = useRef(new Map<string, number>());
   const historyExpandedDetails = useRef(new Map<string, Map<string, boolean>>());
   const historyFollowBottom = useRef(new Map<string, boolean>());
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftQueue = useRef<Promise<unknown>>(Promise.resolve());
-  const pendingInputs = useRef(new Map<string, Parameters<typeof enqueueAssistantInput>[1]>());
+  const sendingInputs = useRef(new Set<string>());
+  const [inputRecovery, setInputRecovery] = useState<{key: string; state: "pending" | "reading" | "unconfirmed" | "unavailable"} | null>(null);
   const revision = useRef(0);
   const loadedScope = useRef<string | null>(null);
   const streamRevision = useRef(0);
@@ -268,7 +290,11 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
   }>());
 
   const replace = useCallback((next: AssistantConversation | null) => {
-    if (conversationRef.current?.id !== next?.id) setScriptWindowReadErrors({});
+    if (conversationRef.current?.id !== next?.id) {
+      setScriptWindowReadErrors({});
+      const key = next ? assistantInputStorageKey(next) : null;
+      setInputRecovery(key && readPendingAssistantInput(key) ? {key, state: "pending"} : null);
+    }
     conversationRef.current = next;
     setConversation(next);
   }, []);
@@ -512,7 +538,8 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
         && current.scope_kind === "home" && current.scope_id === "home"
         && !current.selected_reference && !referenceBusy?.current
         && !draftValue.current && !current.draft_text && !pendingDrafts.current.has(current.id)
-        && !draftWrites.current.has(current.id) && !pendingInputs.current.has(current.id)
+        && !draftWrites.current.has(current.id) && !sendingInputs.current.has(current.id)
+        && !readPendingAssistantInput(assistantInputStorageKey(current))
         && !current.turns.some(turn => turn.status === "running");
       const followHome = canFollowHome();
       let fresh = followHome
@@ -663,6 +690,7 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
       setDraftTextState("");
     }
     const loadRevision = revision.current;
+    setFailedLoadScope(null);
     setLoading(true);
     setError(null);
     setDraftError(null);
@@ -694,7 +722,12 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
           if (ownsView()) setError(cause instanceof Error ? cause.message : "无法读取对话历史。");
         });
       })
-      .catch((cause) => { if (ownsView()) setError(cause instanceof Error ? cause.message : "无法恢复此范围的对话。"); })
+      .catch(() => {
+        if (ownsView()) {
+          setFailedLoadScope(scopeKey);
+          setError("暂时无法读取此处的对话。");
+        }
+      })
       .finally(() => { if (ownsView()) setLoading(false); });
     const recoveries = localTurnRecovery.current;
     const draftRevisions = draftRevisionByConversation.current;
@@ -712,7 +745,7 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
       }
       if (activeScopeKey.current === scopeKey) activeScopeKey.current = null;
     };
-  }, [scopeKind, scopeId, scopeKey, replace, saveDraftValue, saveEditedDraft, loadList, recoverDraft]);
+  }, [scopeKind, scopeId, scopeKey, loadAttempt, replace, saveDraftValue, saveEditedDraft, loadList, recoverDraft]);
 
   useEffect(() => {
     const saveOnExit = () => {
@@ -1016,43 +1049,93 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
     if (isCurrentConversation(current.id)) await refresh();
   }, [refresh, isCurrentConversation]);
 
-  const sendInput = useCallback(async (message:string, mode:"steer"|"follow_up", referenceVersion:number) => {
-    const current=conversationRef.current;
-    const pending=current ? pendingInputs.current.get(current.id) : undefined;
-    const target=pending ? current?.turns.find(turn=>turn.id===pending.target_turn_id) : current?.turns.at(-1);
-    if (!current || !target || (!pending && target.id.startsWith("pending-"))) throw new Error("正在确认本轮身份，请稍后发送；草稿仍保留。");
-    if (draftTimer.current) { clearTimeout(draftTimer.current); draftTimer.current=null; }
-    const draftRevision=draftRevisionFor(draftRevisionByConversation.current,current.id);
-    let payload=pendingInputs.current.get(current.id);
-    if (payload && (payload.message!==message || payload.mode!==mode || payload.target_turn_id!==target.id)) {
-      const receipts=await getAssistantConversation(current.id);
-      const acknowledged=receipts.turns.some(turn=>turn.events.some(event=>event.type === "assistant_input" && event.input_id===payload!.client_request_id));
-      if (!acknowledged) throw new Error("上一条追加要求的结果尚未确认，请保留原要求重试后再发送其他内容。");
-      pendingInputs.current.delete(current.id); payload=undefined;
+  const clearPendingInput = useCallback((key: string, requestId: string) => {
+    if (readPendingAssistantInput(key)?.requestId !== requestId) return;
+    localStorage.removeItem(key);
+    setInputRecovery(current => current?.key === key ? null : current);
+  }, []);
+  const queryPendingInput = useCallback(async () => {
+    const current = conversationRef.current;
+    if (!current) return;
+    const key = assistantInputStorageKey(current);
+    const pending = readPendingAssistantInput(key);
+    if (!pending || sendingInputs.current.has(current.id)) return;
+    const epoch = loadEpoch.current;
+    const ownsView = () => loadEpoch.current === epoch && conversationRef.current?.id === current.id;
+    setInputRecovery({key, state: "reading"});
+    try {
+      const fresh = await refresh();
+      if (!ownsView()) return;
+      if (fresh?.id === current.id && fresh.workspace_id === current.workspace_id && matchesScope(fresh) && fresh.turns.some(turn =>
+        turn.events.some(event => event.type === "assistant_input" && event.input_id === pending.requestId
+          && event.target_turn_id === pending.turnId))) {
+        clearPendingInput(key, pending.requestId);
+      } else setInputRecovery({key, state: "unconfirmed"});
+    } catch {
+      if (ownsView()) setInputRecovery({key, state: "unavailable"});
     }
-    if (!payload) {
-      const saved=await saveDraftValue(current.id,message);
-      payload={client_request_id:crypto.randomUUID(),target_turn_id:target.id,message,mode,
-        expected_draft_version:saved.draft_version,expected_reference_version:referenceVersion};
-      pendingInputs.current.set(current.id,payload);
+  }, [refresh, matchesScope, clearPendingInput]);
+  const sendInput = useCallback(async (message: string, mode: "steer" | "follow_up", referenceVersion: number) => {
+    const current = conversationRef.current;
+    const target = current?.turns.at(-1);
+    if (!current || !target || target.id.startsWith("pending-")) throw new Error("正在确认本轮归属，草稿已保留。");
+    const key = assistantInputStorageKey(current);
+    if (sendingInputs.current.has(current.id)) return;
+    if (readPendingAssistantInput(key)) {
+      setInputRecovery({key, state: "pending"});
+      return;
     }
-    let receipt;
-    try { receipt=await enqueueAssistantInput(current.id,payload); }
-    catch (cause) {
-      if (cause instanceof Error && "status" in cause && typeof cause.status === "number" && cause.status>=400 && cause.status<500) pendingInputs.current.delete(current.id);
-      throw cause;
+    const epoch = loadEpoch.current;
+    sendingInputs.current.add(current.id);
+    const draftRevision = draftRevisionFor(draftRevisionByConversation.current, current.id);
+    try {
+      if (draftTimer.current) { clearTimeout(draftTimer.current); draftTimer.current = null; }
+      const saved = await saveDraftValue(current.id, message);
+      if (loadEpoch.current !== epoch || conversationRef.current?.id !== current.id
+        || readPendingAssistantInput(key) || draftRevisionFor(draftRevisionByConversation.current, current.id) !== draftRevision) return;
+      const requestId = crypto.randomUUID();
+      try {
+        localStorage.setItem(key, JSON.stringify({requestId, turnId: target.id}));
+      } catch {
+        throw new Error("未能保存追加要求的回查信息。这条要求尚未发送。");
+      }
+      let receipt;
+      try {
+        receipt = await enqueueAssistantInput(current.id, {
+          client_request_id: requestId, target_turn_id: target.id, message, mode,
+          expected_draft_version: saved.draft_version, expected_reference_version: referenceVersion,
+        });
+      } catch (cause) {
+        if (cause instanceof CreationPlanApiError
+          && (cause.submissionEffect === "not_submitted" || cause.submissionEffect === "rejected"
+            || cause.submissionEffect == null && [400, 401, 403, 404, 409, 422].includes(cause.status))) {
+          clearPendingInput(key, requestId);
+          throw cause;
+        }
+        if (loadEpoch.current === epoch && conversationRef.current?.id === current.id) setInputRecovery({key, state: "pending"});
+        return;
+      }
+      if (receipt.input_id !== requestId || receipt.target_turn_id !== target.id) {
+        if (loadEpoch.current === epoch && conversationRef.current?.id === current.id) setInputRecovery({key, state: "pending"});
+        return;
+      }
+      clearPendingInput(key, requestId);
+      if (loadEpoch.current !== epoch || conversationRef.current?.id !== current.id) return receipt;
+      const nextVersion = saved.draft_version + 1;
+      const knownVersion = draftVersionByConversation.current.get(current.id) ?? 0;
+      draftVersionByConversation.current.set(current.id, Math.max(nextVersion, knownVersion));
+      if (knownVersion <= nextVersion && draftValue.current === message
+          && draftRevisionFor(draftRevisionByConversation.current, current.id) === draftRevision) {
+        draftValue.current = "";
+        setDraftTextState("");
+        replace({...conversationRef.current, draft_text: "", draft_version: nextVersion, draft_write_id: null});
+      }
+      await refresh();
+      return receipt;
+    } finally {
+      sendingInputs.current.delete(current.id);
     }
-    pendingInputs.current.delete(current.id);
-    const saved={draft_version:payload.expected_draft_version};
-    draftVersionByConversation.current.set(current.id,saved.draft_version+1);
-    if (conversationRef.current?.id===current.id && draftValue.current===message
-        && draftRevisionFor(draftRevisionByConversation.current,current.id)===draftRevision) {
-      draftValue.current=""; setDraftTextState("");
-      replace({...conversationRef.current,draft_text:"",draft_version:saved.draft_version+1,draft_write_id:null});
-    }
-    await refresh();
-    return receipt;
-  },[saveDraftValue,refresh,replace]);
+  }, [saveDraftValue, refresh, replace, clearPendingInput]);
   const withdrawInput = useCallback(async (inputId:string) => {
     const id=conversationRef.current?.id;
     if (!id) return;
@@ -1150,7 +1233,9 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
   return {
     conversation: scopeReady ? conversation : null, conversations: scopeReady ? conversations : [],
     draftText: loadedScope.current === scopeKey ? draftText : "", setDraftText, loading: loading || (!scopeReady && !error), error: error ?? draftError, setError,
-    beginTurn, bindTurnEvents, isCurrentConversation, failUnpersistedTurn, sendInput, withdrawInput,
+    currentConversationLoadFailed: !scopeReady && failedLoadScope === scopeKey, reloadCurrentConversation,
+    inputRecovery: scopeReady && conversation && inputRecovery?.key === assistantInputStorageKey(conversation) ? inputRecovery.state : null,
+    queryPendingInput, beginTurn, bindTurnEvents, isCurrentConversation, failUnpersistedTurn, sendInput, withdrawInput,
     flushDraft, refresh, scriptWindowReadErrors, refreshAfterTaskAdoption, createNew, resume, rename, stop, loadList, historyScrollPositions, historyExpandedDetails, historyFollowBottom,
     businessRefreshPaused,
   };
