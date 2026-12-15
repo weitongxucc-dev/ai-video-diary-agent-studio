@@ -49,6 +49,12 @@ def source_audio_bytes(repository, task, source, *, audio, actor, connection):
     return None
 
 
+def audio_input_capacity(budget):
+    if budget is None:
+        return {"status": "missing"}
+    return {"status": "verified", "max_input_bytes": budget.max_input_bytes, "max_input_count": budget.max_input_count}
+
+
 def saved_render_capacity(settings, environment, operation):
     """Verify the applicable saved limit without resolving other adapters or live capacity."""
     if settings.device_resource_mode != "normal":
@@ -79,5 +85,5 @@ def saved_render_capacity(settings, environment, operation):
         return {"status": "unknown"}
     budget = getattr(profile.budget, operation)
     if operation == "cpu_audio":
-        return {"status": "verified", "max_input_bytes": budget.max_input_bytes}
+        return audio_input_capacity(budget)
     return {"status": "verified", "max_width_px": budget.max_width_px, "max_height_px": budget.max_height_px}

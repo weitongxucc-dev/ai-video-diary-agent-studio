@@ -102,7 +102,7 @@ class GoalReadinessUseCase:
                 and (goal.get("creation_adoption") or {}).get("kind") == "source_task"
                 and adopted_source_delivery_action(business.production, business.conversations, goal, event) == "render_adopted"
                 and business.execution.execution.latest(workspace_id, task.id) is None
-                and self.render_preparation_required()):
+                and self.render_preparation_required(business.execution, task, actor)):
             return {"status": "waiting_result", "reason": "await_render_device_preparation"}
         facts = {"business_event": event, "task": {"id": task.id, "stage": task.stage, "output_ready": task.output_ready},
             "completed_source_slots": completed_sources}

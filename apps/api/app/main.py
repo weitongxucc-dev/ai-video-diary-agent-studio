@@ -6655,8 +6655,8 @@ def _goal_readiness_resume(goal, task, actor, business, owner, *, read_request, 
         read_request=read_request, read_media=read_media)
 
 
-def _render_preparation_required() -> bool:
-    from app.creation.render_specification import saved_render_capacity
+def _render_preparation_required(execution, task, actor) -> bool:
+    from app.creation.render_specification import audio_input_capacity, saved_render_capacity
 
     if settings.device_resource_mode != "normal" or not settings.device_resource_profile_path:
         return False
@@ -6670,8 +6670,19 @@ def _render_preparation_required() -> bool:
         # Other operations can still be registered after a backend update
         # invalidates only the CPU render budget. Check the actual render owner.
         creation = runtime.registrations.get("creation_job")
-        return creation is not None and creation.owner.cpu_render_limits is None
-    return saved_render_capacity(settings, os.environ, "cpu_render")["status"] in {"missing", "stale"}
+        if creation is None:
+            return False
+        if creation.owner.cpu_render_limits is None:
+            return True
+    elif saved_render_capacity(settings, os.environ, "cpu_render")["status"] in {"missing", "stale"}:
+        return True
+
+    def capacity():
+        if runtime is not None:
+            return audio_input_capacity(runtime.resource_profile.budget.cpu_audio)
+        return saved_render_capacity(settings, os.environ, "cpu_audio")
+
+    return execution.source_audio_needs_preparation(task, actor, capacity)
 
 
 def _goal_readiness_use_case():

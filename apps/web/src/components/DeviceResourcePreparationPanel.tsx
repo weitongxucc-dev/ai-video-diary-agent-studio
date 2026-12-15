@@ -27,12 +27,15 @@ function isSourceBytes(value: number): boolean {
   return Number.isSafeInteger(value) && value > 0;
 }
 
-async function readSourceBytes(taskId: string): Promise<number | null> {
+type SourceInput = { bytes: number; count: number };
+
+async function readSourceInput(taskId: string): Promise<SourceInput | null> {
   try {
     const preview = await previewCreationExecution(taskId);
     const input = preview.source_audio_input;
     return preview.task_id === taskId && input?.source_bytes != null && isSourceBytes(input.source_bytes)
-      ? input.source_bytes : null;
+      && input.input_count != null && Number.isSafeInteger(input.input_count) && input.input_count > 0
+      ? { bytes: input.source_bytes, count: input.input_count } : null;
   } catch {
     // Preparation without a verified source can still use manual specifications.
     return null;
@@ -99,12 +102,12 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
   const [fps, setFps] = useState(defaultSpec.fps);
   const [duration, setDuration] = useState(defaultSpec.duration);
   const [clips, setClips] = useState(defaultSpec.clips);
-  const [audioInputs, setAudioInputs] = useState(defaultSpec.audioInputs);
+  const [audioInputsOverride, setAudioInputs] = useState<string | null>(null);
   const [overlays,setOverlays]=useState('0'),[templates,setTemplates]=useState('0');
   const [nativeCommand,setNativeCommand]=useState(false);
   const [measureMp4Cut, setMeasureMp4Cut] = useState(false);
   const [copyFeedback, setCopyFeedback] = useState<{ id: string; message: string } | null>(null);
-  const [sourcePreview, setSourcePreview] = useState<{ context: SourceContext; bytes: number | null } | null>(null);
+  const [sourcePreview, setSourcePreview] = useState<{ context: SourceContext; input: SourceInput | null } | null>(null);
   const [sourceRefresh, setSourceRefresh] = useState(0);
   const cutDescriptionId = useId();
   const activeRun = useRef<AbortController | null>(null);
@@ -118,6 +121,8 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     ? { taskId: sourceTaskId, actorScope } : null, [sourceTaskId, actorScope, hasOpenAttempt]);
   const activeSourceContext = useRef(sourceContext);
   const displayedSource = sourcePreview?.context === sourceContext ? sourcePreview : null;
+  const sourceInput = displayedSource?.input;
+  const audioInputs = audioInputsOverride ?? String(Math.max(Number(defaultSpec.audioInputs), sourceInput?.count ?? 0));
   const sourceLoading = Boolean(sourceContext && !displayedSource);
 
   useLayoutEffect(() => {
@@ -149,7 +154,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     setCopyFeedback(null);
     if (hadSavedSpecs) {
       setRatio(defaultSpec.ratio); setResolution(defaultSpec.resolution); setFps(defaultSpec.fps);
-      setDuration(defaultSpec.duration); setClips(defaultSpec.clips); setAudioInputs(defaultSpec.audioInputs);
+      setDuration(defaultSpec.duration); setClips(defaultSpec.clips); setAudioInputs(null);
       setOverlays('0'); setTemplates('0'); setNativeCommand(false);
     }
   }, [rememberAttempt]);
@@ -159,11 +164,11 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     syncMember();
     if (activeSourceContext.current !== sourceContext || scope.current !== sourceContext.actorScope) return;
     let active = true;
-    void readSourceBytes(sourceContext.taskId).then(bytes => {
+    void readSourceInput(sourceContext.taskId).then(input => {
       if (!active) return;
       syncMember();
       if (activeSourceContext.current === sourceContext && scope.current === sourceContext.actorScope) {
-        setSourcePreview({ context: sourceContext, bytes });
+        setSourcePreview({ context: sourceContext, input });
       }
     });
     return () => { active = false; };
@@ -302,13 +307,18 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
         shape.measure_mp4_cut = true;
       }
       if (sourceContext) {
-        const bytes = await readSourceBytes(sourceContext.taskId);
+        const input = await readSourceInput(sourceContext.taskId);
         verifyPreparationContext();
-        if (bytes !== displayedSource?.bytes) {
-          setSourcePreview({ context: sourceContext, bytes });
-          throw new Error('本作品的原声输入大小已变化，请核对当前规格后再开始准备。');
+        if (input?.bytes !== displayedSource?.input?.bytes || input?.count !== displayedSource?.input?.count) {
+          setSourcePreview({ context: sourceContext, input });
+          throw new Error('本作品的原声输入已变化，请核对当前规格后再开始准备。');
         }
-        if (bytes !== null) shape.source_bytes = bytes;
+        if (input) {
+          if (shape.audio_input_count < input.count) {
+            throw new Error(`本作品至少需要 ${input.count} 路原声，请在「工作负载」中调整声音路数。`);
+          }
+          shape.source_bytes = input.bytes;
+        }
       }
       assertCurrentRun(signal);
       original = { scope: current.actor_scope, payload: { request_id: crypto.randomUUID(), kind: 'cpu', shape } };
@@ -440,12 +450,12 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     </div>
     <p className={styles.secondary}>音频使用 48 kHz 立体声。准备结果只记录所选规格的条件，不代表整条视频制作已通过。</p>
     {sourceContext ? <p className={styles.secondary} role="status">
-      {sourceLoading ? '正在核实本作品的原声输入大小。' : displayedSource?.bytes == null
+      {sourceLoading ? '正在核实本作品的原声输入大小。' : !sourceInput
         ? '暂未核实本作品的原声输入大小，可按手动规格准备。'
-        : `本作品已核实的原声输入 ${displayedSource.bytes.toLocaleString('zh-CN')} 字节，将作为准备的输入下限。`}
+        : `本作品已核实的原声输入 ${sourceInput.bytes.toLocaleString('zh-CN')} 字节，共 ${sourceInput.count} 路。`}
     </p> : null}
     {attempt && !closed ? <p role="status">{attempt.inputRejected ? '输入尚未被接受，未开始准备。请修改规格后再提交。' : receipt ? receiptLabel(receipt) : '尚未取得原请求的队列回执，请沿原输入继续核对。'}</p> : null}
-    {closed ? <p role="status">{receipt?.state === 'done' ? '已取得核验启用回执，已有作品没有自动开始制作。' : '原准备已收束，资源档是否可用以当前读取结果为准。'}</p> : null}
+    {closed ? <p role="status">{receipt?.state === 'done' ? '已取得核验启用回执，已委托的制作将在条件满足后继续，请回到作品查看进度。' : '原准备已收束，资源档是否可用以当前读取结果为准。'}</p> : null}
     {cutMeasurementMessage ? <p role="status">{cutMeasurementMessage}</p> : null}
     {cutReceiptId ? <div className={styles.cutReceipt}>
       <p>截取准备回执编号 <code>{cutReceiptId}</code></p>

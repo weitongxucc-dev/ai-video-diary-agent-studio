@@ -24,7 +24,7 @@ const cutPayload = { ...payload, shape: { ...payload.shape, measure_mp4_cut: tru
 const cutQueued = { ...queued, id: cutId, mp4_cut_measurement: 'unknown' };
 const sourceBytes = 260_204_973;
 const verifiedPreview = (taskId: string, bytes = sourceBytes) => ({ task_id: taskId,
-  source_audio_input: { status: 'verified', source_bytes: bytes, max_input_bytes: 46_913_536 } });
+  source_audio_input: { status: 'verified', source_bytes: bytes, input_count: 1, max_input_count: 2, max_input_bytes: 46_913_536 } });
 const requestSignal = expect.any(AbortSignal);
 
 beforeEach(() => {
@@ -80,9 +80,33 @@ it('persists the complete input before POST and retries an unknown result with e
   expect(crypto.randomUUID).toHaveBeenCalledTimes(1);
 });
 
+it('rechecks original audio count even when the byte total stays unchanged', async () => {
+  const preview = (count: number) => ({ task_id: 'task-a',
+    source_audio_input: { status: 'unknown', source_bytes: sourceBytes, input_count: count } });
+  api.preview.mockResolvedValueOnce(preview(3)).mockResolvedValue(preview(4));
+  render(<DeviceResourcePreparationPanel sourceTaskId="task-a"/>);
+  await screen.findByText(/共 3 路/);
+  const count = screen.getByRole('spinbutton', { name: '同时使用的声音' });
+  expect(count).toHaveValue(3);
+  const start = screen.getByRole('button', { name: '开始准备基础媒体' });
+  fireEvent.click(start);
+  await screen.findByText(/本作品的原声输入已变化/);
+  expect(api.prepare).not.toHaveBeenCalled();
+  expect(count).toHaveValue(4);
+  fireEvent.change(count, { target: { value: '2' } });
+  fireEvent.click(start);
+  await screen.findByText(/本作品至少需要 4 路原声/);
+  expect(api.prepare).not.toHaveBeenCalled();
+  fireEvent.change(count, { target: { value: '4' } });
+  fireEvent.click(start);
+  await screen.findByText('已排队，等待设备');
+  expect(api.prepare).toHaveBeenCalledExactlyOnceWith({ ...payload,
+    shape: { ...payload.shape, duration_seconds: 30, source_bytes: sourceBytes, audio_input_count: 4 } }, scope, requestSignal);
+});
+
 it.each(['verified', 'unknown'])('uses verified input bytes when the audio limit is %s', async limit => {
   api.preview.mockImplementation(async (taskId: string) => limit === 'verified' ? verifiedPreview(taskId)
-    : { task_id: taskId, source_audio_input: { status: 'unknown', source_bytes: sourceBytes } });
+    : { task_id: taskId, source_audio_input: { status: 'unknown', source_bytes: sourceBytes, input_count: 1 } });
   render(<DeviceResourcePreparationPanel sourceTaskId="task-a"/>);
   expect(await screen.findByText(/本作品已核实的原声输入 260,204,973 字节/)).toBeVisible();
   expect(api.prepare).not.toHaveBeenCalled();
@@ -323,7 +347,7 @@ it('observes a saved queue identity and enables only after verified finalization
   render(<DeviceResourcePreparationPanel/>);
   fireEvent.click(await screen.findByRole('button', { name: '核验并启用' }));
   expect(await screen.findByText('基础媒体准备已记录')).toBeVisible();
-  expect(screen.getByText(/已有作品没有自动开始制作/)).toBeVisible();
+  expect(screen.getByText(/已委托的制作将在条件满足后继续/)).toBeVisible();
   expect(api.read).toHaveBeenCalledWith(queued.id, scope);
   expect(api.finalize).toHaveBeenCalledWith(queued.id, scope, requestSignal);
   expect(api.prepare).not.toHaveBeenCalled();
