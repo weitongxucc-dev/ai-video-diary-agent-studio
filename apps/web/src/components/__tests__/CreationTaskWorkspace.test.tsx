@@ -2056,8 +2056,8 @@ describe("CreationTaskWorkspace", () => {
       "device_budget_unavailable", "配音预算未标定", null, "先标定本机配音资源预算，再重试。"));
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
     const budgetAlert = await screen.findByRole("alert");
-    expect(budgetAlert).toHaveTextContent("这台设备还没有完成制作资源标定，暂时不能开始制作。");
-    expect(within(budgetAlert).getByText("配音预算未标定")).not.toBeVisible();
+    expect(budgetAlert).toHaveTextContent("这台电脑尚未完成制作准备，请先检查运行情况。");
+    expect(budgetAlert).not.toHaveTextContent("配音预算未标定");
     expect(screen.getByLabelText("配音与字幕时间范围")).toBeInTheDocument();
     openEditingStatusTray();
     fireEvent.click(screen.getByRole("button", { name: /查看制作详情|核对制作要求/ }));
@@ -2096,7 +2096,7 @@ describe("CreationTaskWorkspace", () => {
     expect(diagnostic).toHaveTextContent(reference.version);
   });
 
-  it("shows the real uncalibrated CPU budget failure as a short conclusion with folded diagnostics and no job", async () => {
+  it("shows the real uncalibrated CPU budget failure as a short conclusion without raw settings or a job", async () => {
     const initial = workspace({ ...baseTask, stage_status: "not_started", status: "created",
       stage_reason: null, stage_impact: null, stage_repair_action: null });
     mocks.getWorkspace.mockResolvedValue(initial);
@@ -2107,11 +2107,9 @@ describe("CreationTaskWorkspace", () => {
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
     fireEvent.click(await productionAction("确认以上文案和要求，开始制作"));
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("这台设备还没有完成制作资源标定，暂时不能开始制作。");
+    expect(alert).toHaveTextContent("这台电脑尚未完成制作准备，请先检查运行情况。");
     expect(within(alert).getByRole("link", { name: "检查运行情况" })).toHaveAttribute("href", "/health");
-    const diagnostic = within(alert).getByText("制作资源诊断").closest("details")!;
-    expect(diagnostic).not.toHaveAttribute("open");
-    expect(diagnostic).toHaveTextContent("DEVICE_CPU_RENDER_RAM_MB");
+    expect(alert).not.toHaveTextContent(/DEVICE_CPU|制作资源诊断/);
     expect(screen.queryByText("后台制作中")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("制作安排状态")).not.toBeInTheDocument();
   });
@@ -6083,7 +6081,7 @@ describe("CreationTaskWorkspace", () => {
     expect(screen.queryByText("选题已确认，下一步生成文案。")).not.toBeInTheDocument();
   });
 
-  it("keeps the actual provider persistence code in collapsed diagnostics and shows the repair first", async () => {
+  it("keeps the actual provider persistence code out of the work area and shows the repair first", async () => {
     const task: CreationTask = { ...baseTask, stage: "topic", stage_status: "failed", status: "failed",
       stage_reason: "provider_output_invalid", stage_impact: "未保存无效选题。", stage_repair_action: "核对资料引用后重试。" };
     const initial = workspace(task);
@@ -6094,9 +6092,7 @@ describe("CreationTaskWorkspace", () => {
     expect(within(blocker).getByText("未保存无效选题。")).toBeVisible();
     expect(within(blocker).getByText("确认选题后才能编写文案。")).toBeVisible();
     expect(within(blocker).getByText("核对资料引用后重试。")).toBeVisible();
-    const diagnostic = within(blocker).getByText(/provider_output_invalid/);
-    expect(diagnostic.closest("details")).not.toHaveAttribute("open");
-    expect(diagnostic).not.toBeVisible();
+    expect(blocker).not.toHaveTextContent("provider_output_invalid");
     fireEvent.click(screen.getByRole("button", { name: "重试生成选题" }));
     await waitFor(() => expect(generateCreationTaskTopics).toHaveBeenCalledWith(task.id));
   });
@@ -6133,9 +6129,7 @@ describe("CreationTaskWorkspace", () => {
       expect(within(issue).getByText(impact)).toBeVisible();
       expect(within(issue).getByText(repair)).toBeVisible();
       expect(within(issue).getByText("确认选题后才能编写文案。")).toBeVisible();
-      expect(within(issue).getByText("选题运行：topic-run-original")).not.toBeVisible();
-      fireEvent.click(within(issue).getByText("诊断详情"));
-      expect(within(issue).getByText("选题运行：topic-run-original")).toBeVisible();
+      expect(issue).not.toHaveTextContent("topic-run-original");
       expect(screen.getByRole("button", { name: "重试生成选题" })).toBeEnabled();
     };
     await verify();
@@ -6145,7 +6139,7 @@ describe("CreationTaskWorkspace", () => {
     expect(generateCreationTaskTopics).toHaveBeenCalledOnce();
   });
 
-  it("keeps narration failure codes and repair teaching folded while preserving a real next action", async () => {
+  it("hides narration failure codes and explains recovery while preserving a real next action", async () => {
     const task: CreationTask = { ...baseTask, stage: "narration", stage_status:"failed", status:"failed",
       can_revise_script:true, stage_reason:"narration_generation_failed",
       stage_impact:"没有保存新的音频。", stage_repair_action:"文案预计时长超过创作方案上限，请先压缩并重新确认文案。" };
@@ -6153,13 +6147,9 @@ describe("CreationTaskWorkspace", () => {
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
     const issue=screen.getByRole("alert",{name:"配音失败"});
     expect(within(issue).getByText("配音没有完成")).toBeVisible();
-    expect(within(issue).getByText(/narration_generation_failed/)).not.toBeVisible();
-    expect(within(issue).getByText(/后台处理原文/)).not.toBeVisible();
-    expect(within(issue).getByText("诊断详情").closest("details")).not.toHaveAttribute("open");
+    expect(issue).not.toHaveTextContent(/narration_generation_failed|后台处理原文/);
+    expect(within(issue).getByText("缩短文案后重新确认。")).toBeVisible();
     expect(screen.getByRole("button",{name:"修改文案"})).toBeEnabled();
-    fireEvent.click(within(issue).getByText("诊断详情"));
-    expect(within(issue).getByText(/narration_generation_failed/)).toBeVisible();
-    expect(within(issue).getByText(/后台处理原文/)).toHaveTextContent(task.stage_repair_action!);
   });
 
   it("shows one execution status with folded original steps and time", async () => {
@@ -6496,8 +6486,8 @@ describe("CreationTaskWorkspace", () => {
     await act(async () => rejectPreview(new mocks.MockCreationPlanApiError(503,
       "device_budget_unavailable", "配音预算未标定", null, "先标定本机配音资源预算，再重试。")));
     const budgetAlert = await screen.findByRole("alert");
-    expect(budgetAlert).toHaveTextContent("这台设备还没有完成制作资源标定，暂时不能开始制作。");
-    expect(within(budgetAlert).getByText("配音预算未标定")).not.toBeVisible();
+    expect(budgetAlert).toHaveTextContent("这台电脑尚未完成制作准备，请先检查运行情况。");
+    expect(budgetAlert).not.toHaveTextContent("配音预算未标定");
     expect(screen.getByRole("button", { name: "确认以上文案和要求，仅重新输出当前剪辑" })).toBeDisabled();
     expect(mocks.resumeExecution).not.toHaveBeenCalled();
     expect(mocks.startExecution).not.toHaveBeenCalled();
@@ -7866,7 +7856,8 @@ it('shows the actual review protocol failure and recovery without hiding them as
   const repair='核对原报告格式后重新核查，不能改写正文试探。';
   render(<TaskIssue stage="script" code="script_review_invalid" reason={reason} impact={impact} repair={repair}/>);
   const alert=screen.getByRole('alert');
-  for (const text of [reason,impact,repair]) {
+  expect(alert).not.toHaveTextContent(/JSON|工具参数/);
+  for (const text of ["文案核查未完成，暂时无法判断是否通过。",impact,repair]) {
     const visible=within(alert).getByText(text);
     expect(visible.closest('details')).toBeNull();
   }

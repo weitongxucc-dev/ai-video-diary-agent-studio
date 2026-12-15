@@ -3,7 +3,7 @@ import { creationTaskFailureReason, creationTaskRepairAction } from "@/lib/creat
 import { AlertCircle } from "lucide-react";
 import { type ReactNode } from "react";
 import styles from "../CreationTaskWorkspace.module.css";
-export function TaskIssue({ stage, reason, impact, repair, code, label, title, showRecovery, diagnostic, children }: {
+export function TaskIssue({ stage, reason, impact, repair, code, label, title, showRecovery, children }: {
     stage: string;
     reason: string | null;
     impact?: string | null;
@@ -12,11 +12,12 @@ export function TaskIssue({ stage, reason, impact, repair, code, label, title, s
     label?: string;
     title?: string;
     showRecovery?: boolean;
-    diagnostic?: ReactNode;
     children?: ReactNode;
 }) {
     const reviewFailure = ["script_review_invalid", "script_fact_unsupported", "script_goal_conflict"].includes(code ?? "");
-    const heading = reviewFailure ? reason : creationTaskFailureReason(reason ?? impact ?? null, stage);
+    const publicReason = creationTaskFailureReason(reason ?? impact ?? null, stage);
+    const heading = reviewFailure && publicReason !== reason
+        ? "文案核查未完成，暂时无法判断是否通过。" : publicReason;
     const recovery = creationTaskRepairAction(repair ?? null);
     return <section className={styles.blocker} role="alert" aria-label={label}>
     <AlertCircle size={16}/><div className={styles.issueBody}>
@@ -25,14 +26,7 @@ export function TaskIssue({ stage, reason, impact, repair, code, label, title, s
       {(title || reviewFailure || showRecovery) && impact ? <p>{impact}</p> : null}
       {showRecovery && recovery ? <p>{recovery}</p> : reviewFailure && repair ? <p>{repair}</p> : null}
       {children}
-      <details className={styles.traceDetails}><summary>诊断详情</summary>
-        {reason ? <p>原始原因：{reason}</p> : null}
-        {!title && !showRecovery && impact ? <p>本次影响：{impact}</p> : null}
-        {!showRecovery && recovery ? <p>处理建议：{recovery}</p> : null}
-        {diagnostic}
-        {repair ? <p>后台处理原文：{repair}</p> : null}
-        {code ? <p>后台标识：{code}</p> : null}
-      </details>
+      {!showRecovery && !reviewFailure && recovery && recovery !== repair ? <p>{recovery}</p> : null}
     </div>
   </section>;
 }

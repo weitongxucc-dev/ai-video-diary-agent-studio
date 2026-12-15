@@ -2701,8 +2701,6 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     repairAction: task.stage_repair_action ?? failedTopicRun?.repair_action,
     code: null,
   } : null);
-  const topicReceiptId = failedTopicRun && (!topicError || topicError.message === failedTopicRun.reason)
-    ? failedTopicRun.id : undefined;
   const workspaceIssue = error?.topicGeneration ? topicError : error;
   const automaticDetailsReason = workspaceIssue ?? executionError ?? pendingMetadataSave ?? pendingTimelineRestore;
   const detailsRevealReason = useMemo(() => stageDetailsRequest
@@ -3080,9 +3078,9 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
           && error.clipPreviewPreparation.task_id === task.id
           && error.clipPreviewPreparation.base_version_id === task.current_timeline_version_id
           ? <ClipPreviewPreparationPanel key={JSON.stringify(error.clipPreviewPreparation)} shape={error.clipPreviewPreparation} /> : null}
-        {executionError ? <TaskIssue stage={task.stage} reason={executionError.code === "device_budget_unavailable" ? "这台设备还没有完成制作资源标定，暂时不能开始制作。" : executionError.message} impact={executionError.impact} repair={executionError.repairAction} code={executionError.code}>{executionError.code === "device_budget_unavailable" ? <><Link href="/health">检查运行情况</Link><details className={styles.traceDetails}><summary>制作资源诊断</summary><p>{executionError.message}</p></details></> : null}{task.confirmed_script_id || workspace.plan.source_media ? <button className={styles.secondaryButton} disabled={busy !== null} onClick={() => void changeExecution(executionController.recheckRequirements)} type="button">{workspace.plan.source_media ? "重新核对原片制作要求" : "重新核对文案和制作要求"}</button> : null}</TaskIssue> : null}
+        {executionError ? <TaskIssue stage={task.stage} reason={executionError.code === "device_budget_unavailable" ? "这台电脑尚未完成制作准备，请先检查运行情况。" : executionError.message} impact={executionError.impact} repair={executionError.repairAction} code={executionError.code}>{executionError.code === "device_budget_unavailable" ? <Link href="/health">检查运行情况</Link> : null}{task.confirmed_script_id || workspace.plan.source_media ? <button className={styles.secondaryButton} disabled={busy !== null} onClick={() => void changeExecution(executionController.recheckRequirements)} type="button">{workspace.plan.source_media ? "重新核对原片制作要求" : "重新核对文案和制作要求"}</button> : null}</TaskIssue> : null}
         {topicFailure ? <TaskIssue stage="topic" label="选题失败" reason={topicFailure.message} impact={topicFailure.impact}
-          repair={topicFailure.repairAction} code={topicFailure.code} diagnostic={topicReceiptId ? <p>选题运行：{topicReceiptId}</p> : null} showRecovery={activeView === "topic"}>
+          repair={topicFailure.repairAction} code={topicFailure.code} showRecovery={activeView === "topic"}>
           {activeView === "topic" ? <p>确认选题后才能编写文案。</p>
             : <Button variant="outline" type="button" onClick={() => openEditingView("topic")}>前往选题恢复</Button>}
         </TaskIssue> : null}
