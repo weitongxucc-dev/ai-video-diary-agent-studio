@@ -613,6 +613,13 @@ it("opens source cutting below the existing timeline without a modal or a write"
   mocks.getWorkspace.mockResolvedValue(initial);
   const receiptA = "a".repeat(32);
   const receiptB = "c".repeat(32);
+  const scope = "b".repeat(64);
+  const shape = { width_px: 1920, height_px: 1080, duration_seconds: 12, frame_rate: 30, clip_count: 1,
+    audio_input_count: 1, sample_rate: 48000, channels: 2, measure_mp4_cut: true };
+  localStorage.setItem(`yaohe:cpu-preparation:v1:${scope}`, JSON.stringify({
+    scope, workId: receiptA, payload: { kind: "cpu", request_id: "23a3fb3d-8ca3-462e-973b-e92bd4de99b1", shape },
+    earlierCuts: [{ workId: receiptB, width_px: 1280, height_px: 720, duration_seconds: 12, frame_rate: 30 }],
+  }));
   const preparationPath = "/api/device/resource-preparations";
   const fetch = vi.fn(async (url: string, options?: RequestInit) => {
     if ((options?.method ?? "GET") !== "GET") throw new Error(`Unexpected write: ${url}`);
@@ -623,7 +630,7 @@ it("opens source cutting below the existing timeline without a modal or a write"
     if (![preparationPath, "/api/creation-tasks/task-1/timeline/versions"].includes(url)) throw new Error(`Unexpected request: ${url}`);
     return new Response(JSON.stringify(url.endsWith("/timeline/versions")
       ? { task_id: "task-1", items: [], total_count: 0 }
-      : { actor_scope: "b".repeat(64), cpu_preparation_supported: true, preparation_configured: true,
+      : { actor_scope: mocks.memberId === "another-member" ? "d".repeat(64) : scope, cpu_preparation_supported: true, preparation_configured: true,
         profile_status: "available", media_execution_ready: false, status_endpoint: url, prepare_endpoint: url,
         message: "已存档", available_operations: [] }));
   });
@@ -651,8 +658,7 @@ it("opens source cutting below the existing timeline without a modal or a write"
 
   fireEvent.change(start, { target: { value: "1.25" } });
   expect(within(pane).getByText("截取时长 8 秒")).toBeVisible();
-  fireEvent.change(within(pane).getByRole("textbox", { name: "截取准备回执编号" }), { target: { value: receiptA } });
-  await clickAndSettle(within(pane).getByRole("button", { name: "核对回执" }));
+  await clickAndSettle(within(pane).getByRole("button", { name: "核对截取准备" }));
   expect(within(pane).getByRole("button", { name: "截取并保存" })).toBeEnabled();
   fireEvent.keyDown(start, { key: "Escape", isComposing: true });
   expect(pane).toBeVisible();
@@ -667,7 +673,7 @@ it("opens source cutting below the existing timeline without a modal or a write"
   const reopened = within(screen.getByRole("region", { name: "截取并保存" }));
   expect(reopened.getByRole("spinbutton", { name: "原片起点（秒）" })).toHaveValue(1.25);
   expect(reopened.getByRole("button", { name: "截取并保存" })).toBeDisabled();
-  expect(reopened.getByRole("textbox", { name: "截取准备回执编号" })).toHaveValue(receiptA);
+  expect(reopened.getByRole("combobox", { name: "截取准备" })).toHaveValue(receiptA);
   expect(fetch.mock.calls.filter(([url]) => url === `${preparationPath}/${receiptA}`)).toHaveLength(1);
   const history = screen.getByRole("button", { name: "历史时间线版本" });
   await clickAndSettle(history);
@@ -685,22 +691,22 @@ it("opens source cutting below the existing timeline without a modal or a write"
   expect(secondPane.getByText(/镜头 2 · source.mp4/)).toBeVisible();
   expect(secondPane.getByRole("spinbutton", { name: "原片起点（秒）" })).toHaveValue(10);
   expect(secondPane.getByRole("spinbutton", { name: "原片终点（秒）" })).toHaveValue(12);
-  expect(secondPane.getByRole("textbox", { name: "截取准备回执编号" })).toHaveValue("");
+  expect(secondPane.getByRole("combobox", { name: "截取准备" })).toHaveValue(receiptA);
   fireEvent.change(secondPane.getByRole("spinbutton", { name: "原片终点（秒）" }), { target: { value: "11.5" } });
-  fireEvent.change(secondPane.getByRole("textbox", { name: "截取准备回执编号" }), { target: { value: receiptB } });
+  fireEvent.change(secondPane.getByRole("combobox", { name: "截取准备" }), { target: { value: receiptB } });
   await clickAndSettle(openStoryboardClip(1));
   await clickAndSettle(within(screen.getByLabelText("镜头 01 快速编辑")).getByRole("button", { name: "截取并保存" }));
   const firstAgain = within(screen.getByRole("region", { name: "截取并保存" }));
   expect(firstAgain.getByRole("spinbutton", { name: "原片起点（秒）" })).toHaveValue(1.25);
-  expect(firstAgain.getByRole("textbox", { name: "截取准备回执编号" })).toHaveValue(receiptA);
+  expect(firstAgain.getByRole("combobox", { name: "截取准备" })).toHaveValue(receiptA);
   expect(firstAgain.getByRole("button", { name: "截取并保存" })).toBeDisabled();
-  await clickAndSettle(firstAgain.getByRole("button", { name: "核对回执" }));
+  await clickAndSettle(firstAgain.getByRole("button", { name: "核对截取准备" }));
   expect(firstAgain.getByRole("button", { name: "截取并保存" })).toBeEnabled();
   await clickAndSettle(openStoryboardClip(2));
   await clickAndSettle(within(screen.getByLabelText("镜头 02 快速编辑")).getByRole("button", { name: "截取并保存" }));
   const secondAgain = within(screen.getByRole("region", { name: "截取并保存" }));
   expect(secondAgain.getByRole("spinbutton", { name: "原片终点（秒）" })).toHaveValue(11.5);
-  expect(secondAgain.getByRole("textbox", { name: "截取准备回执编号" })).toHaveValue(receiptB);
+  expect(secondAgain.getByRole("combobox", { name: "截取准备" })).toHaveValue(receiptB);
   expect(secondAgain.getByRole("button", { name: "截取并保存" })).toBeDisabled();
   expect(mocks.authChange).not.toBeNull();
   mocks.memberId = "another-member";
@@ -709,7 +715,7 @@ it("opens source cutting below the existing timeline without a modal or a write"
   await clickAndSettle(within(screen.getByLabelText("镜头 02 快速编辑")).getByRole("button", { name: "截取并保存" }));
   const anotherMember = within(screen.getByRole("region", { name: "截取并保存" }));
   expect(anotherMember.getByRole("spinbutton", { name: "原片终点（秒）" })).toHaveValue(12);
-  expect(anotherMember.getByRole("textbox", { name: "截取准备回执编号" })).toHaveValue("");
+  expect(anotherMember.queryByRole("combobox", { name: "截取准备" })).not.toBeInTheDocument();
   expect(anotherMember.getByRole("button", { name: "截取并保存" })).toBeDisabled();
   expect(fetch.mock.calls.filter(([url]) => url === `${preparationPath}/${receiptA}`)).toHaveLength(2);
   expect(fetch.mock.calls.every(([, options]) => (options?.method ?? "GET") === "GET")).toBe(true);
