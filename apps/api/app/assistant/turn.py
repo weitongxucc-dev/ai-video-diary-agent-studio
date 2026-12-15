@@ -10,7 +10,7 @@ from typing import Callable
 from app.config import Settings
 from app.assistant.failures import (
     _fail, AssistantUnavailable, FAILURE_RUNTIME_MISSING, FAILURE_UNKNOWN,
-    FAILURE_TOOL_FAILED, last_model_server_failure,
+    FAILURE_BILLING_REQUIRED, FAILURE_TOOL_FAILED, last_model_server_failure,
 )
 from app.assistant.projection import _safe_business_failure
 from app.assistant.turn_control import AssistantStopped, TurnControl
@@ -262,7 +262,10 @@ def run_turn(
     try:
         answer, preview = parse_result(result.stdout, preview_kind)
     except AssistantUnavailable as exc:
-        failure = failure or exc
+        # A nonzero SDK exit can carry both a refused action and a later
+        # model charge failure. Keep the actual business refusal first.
+        if failure is None or (failure.cause == FAILURE_BILLING_REQUIRED and exc.cause == FAILURE_TOOL_FAILED):
+            failure = exc
         runtime = exc.runtime_receipt
     else:
         runtime = runtime_receipt_fields(preview)

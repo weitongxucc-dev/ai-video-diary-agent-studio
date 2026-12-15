@@ -611,6 +611,10 @@ def test_model_billing_refusal_uses_structured_receipt_without_guessing_from_use
     with pytest.raises(AssistantUnavailable) as tool:
         read_sdk_result(json.dumps(frame))
     assert tool.value.cause == FAILURE_TOOL_FAILED
+    frame["status"] = "failed"
+    with pytest.raises(AssistantUnavailable) as failed:
+        _turn(monkeypatch, tmp_path / "nonzero", returncode=1, stdout=json.dumps(frame), sdk_frame=True)
+    assert failed.value.cause == FAILURE_TOOL_FAILED
     assert not turn_billing_failure({"status": "failed", "result": {
         "kind": "failure", "message": str(tool.value), **tool.value.runtime_receipt}})
     assert not turn_billing_failure({**turn, "assistant_text": "制作请求已受理"})
