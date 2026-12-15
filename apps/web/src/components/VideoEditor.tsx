@@ -38,6 +38,18 @@ export type VideoClipDraft = { start: number; mode: "fill" | "fit"; x: number; y
 export function createVideoClipDraft(clip: CreationTaskMontageClip): VideoClipDraft {
   return { start: clip.source_start_seconds, mode: clip.fit_mode ?? "fill", x: clip.crop_x ?? .5, y: clip.crop_y ?? .5 };
 }
+
+export function hasPendingClipTrim(
+  taskId: string,
+  clips: readonly CreationTaskMontageClip[],
+  drafts: Readonly<Partial<Record<string, VideoClipDraft>>>,
+): boolean {
+  return clips.some(clip => {
+    const draft = drafts[`${taskId}:${clip.id}`];
+    return draft !== undefined && draft.start !== clip.source_start_seconds;
+  });
+}
+
 const sourceUrl = (clip: CreationTaskMontageClip, taskId: string) => apiUrl(clip.person_render_id
   ? `/api/creation-tasks/${encodeURIComponent(taskId)}/person-renders/${encodeURIComponent(clip.person_render_id)}/media`
   : `/api/production/materials/${encodeURIComponent(clip.asset_id)}/media`);

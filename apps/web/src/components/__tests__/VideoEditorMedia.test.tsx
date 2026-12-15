@@ -4,7 +4,7 @@ import { WorkspacePageContext, type WorkspacePageSlot } from "../workbench/conte
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CreationTaskMontageClip, CreationTaskWorkspace } from "@/lib/types";
 import { ASSISTANT_LOCATE_REFERENCE_EVENT } from "@/lib/assistant-reference";
-import { ClipThumbnail, VideoClipInspector, VideoClipQuickEditor, VideoEditingStage } from "../VideoEditor";
+import { ClipThumbnail, VideoClipInspector, VideoClipQuickEditor, VideoEditingStage, createVideoClipDraft, hasPendingClipTrim } from "../VideoEditor";
 
 vi.mock("../NarrationWaveformTrack", () => ({ NarrationWaveformTrack: () => <div>配音</div> }));
 
@@ -31,6 +31,23 @@ const clip: CreationTaskMontageClip = {
   source_start_seconds: 2, source_end_seconds: 5, timeline_start_seconds: 0, timeline_end_seconds: 3,
   match_score: .9, role: "b_roll", locked: false, needs_confirmation: false,
 } as CreationTaskMontageClip;
+
+it("keeps an unapplied trim visible to a work-wide check after selecting another clip", () => {
+  const other = { ...clip, id: "clip-2" };
+  const saved = createVideoClipDraft(clip);
+  const drafts = {
+    "work-a:clip-1": { ...saved, start: 2.5 },
+    "work-a:clip-2": createVideoClipDraft(other),
+  };
+
+  expect(hasPendingClipTrim("work-a", [other, clip], drafts)).toBe(true);
+  expect(hasPendingClipTrim("work-a", [other, clip], {
+    ...drafts, "work-a:clip-1": { ...saved, start: Number.NaN },
+  })).toBe(true);
+  expect(hasPendingClipTrim("work-b", [other, clip], drafts)).toBe(false);
+  expect(hasPendingClipTrim("work-a", [other], drafts)).toBe(false);
+  expect(hasPendingClipTrim("work-a", [other, clip], { ...drafts, "work-a:clip-1": saved })).toBe(false);
+});
 
 function mediaState(video: HTMLVideoElement, readyState: number, seeking = false) {
   Object.defineProperty(video, "readyState", { configurable: true, value: readyState });
