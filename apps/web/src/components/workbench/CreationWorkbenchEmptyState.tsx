@@ -8,11 +8,7 @@ import { useWorkspacePage } from "./context";
 import { CREATION_STARTERS, findCreationStarter } from "./creation-starters";
 import styles from "./CreationWorkbenchEmptyState.module.css";
 
-const QUICK_CHIPS = [
-  { label: "口播精剪", prompt: "帮我把素材剪成一条 45 秒竖屏口播视频，保留重点并加上字幕" },
-  { label: "活动回顾", prompt: "用最新活动素材做一条 30 秒高光回顾短片，节奏紧凑" },
-  { label: "产品演示", prompt: "结合产品资料做一条 60 秒产品介绍视频，先讲核心亮点再展示步骤" },
-  { label: "客户案例", prompt: "整理访谈素材做成一条客户案例短视频，突出真实过程与结果" },
+const EXTRA_EXAMPLES = [
   { label: "添加字幕", prompt: "给当前素材生成精准中文字幕并套用清晰大字样式" },
   { label: "配音成片", prompt: "根据产品要点写一段 30 秒口播稿，配音并匹配补充画面" },
 ] as const;
@@ -84,33 +80,22 @@ export function CreationWorkbenchEmptyState({ draftId, manualHref, starterId }: 
     <section className={styles.root} aria-label="新建视频工作区">
       <div className={styles.inner}>
         <header className={styles.hero}>
-          <h1>今天想创作什么？</h1>
-          <p>在左侧描述目标，或选一条示例填入草稿。</p>
-          <div className={styles.chips} role="group" aria-label="常用创作方式">
-            {QUICK_CHIPS.map((chip) => (
-              <button
-                key={chip.label}
-                type="button"
-                className={styles.chip}
-                disabled={!draftReady}
-                onClick={() => insertExample(chip.prompt)}
-              >
-                {chip.label}
-              </button>
-            ))}
+          <div>
+            <h1>创作示例</h1>
+            {draftReady ? <p>在左侧描述目标，或选取示例补充草稿。</p> : null}
           </div>
           <div className={styles.actions}>
             <Link className={buttonClassName({ variant: "outline" })} href={manualHref}>手动填写制作要求</Link>
           </div>
-          <div className={styles.notice} role="status">
-            {notice && notice.draftId === draftId ? notice.message : !draftReady && page?.active !== false
-              ? assistant?.error ? "当前草稿无法读取。可以手动填写制作要求。" : "正在打开草稿…" : null}
-          </div>
         </header>
+        <div className={styles.notice} role="status">
+            {draftReady && notice && notice.draftId === draftId ? notice.message : !draftReady && page?.active !== false
+              ? assistant?.error ? "当前草稿无法读取。可以手动填写制作要求。" : "正在打开草稿…" : null}
+        </div>
 
-        <section className={styles.gallerySection} aria-label="热门推荐">
+        <section className={styles.gallerySection} aria-label="视频类型">
           <div className={styles.sectionHead}>
-            <h2>热门推荐</h2>
+            <h2>视频类型</h2>
           </div>
           <div className={styles.cardGrid}>
             {CREATION_STARTERS.map((card) => (
@@ -154,6 +139,15 @@ export function CreationWorkbenchEmptyState({ draftId, manualHref, starterId }: 
               </button>
             ))}
           </div>
+        </section>
+        <section className={styles.extras} aria-label="字幕与配音">
+          <h2>字幕与配音</h2>
+          {EXTRA_EXAMPLES.map(example => (
+            <button key={example.label} type="button" className={styles.example}
+              disabled={!draftReady} onClick={() => insertExample(example.prompt)}>
+              {example.label}
+            </button>
+          ))}
         </section>
       </div>
     </section>
