@@ -24,7 +24,9 @@ export class ApiRequestError extends Error {
 }
 /** Identity injection is shared by JSON, streams and native body/media reads. */
 export async function authorizedFetch(url: string, init?: RequestInit): Promise<Response> {
-    const serverAuthorization = await getServerAuthorization();
+    // Dispatch browser requests under the initiating member before yielding
+    // to a possible account switch. Only server requests need async auth.
+    const serverAuthorization = typeof window === "undefined" ? await getServerAuthorization() : null;
     return fetch(url, {
         ...init,
         headers: {

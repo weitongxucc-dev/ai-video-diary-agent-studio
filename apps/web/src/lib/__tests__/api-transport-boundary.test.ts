@@ -21,6 +21,26 @@ it('creation errors retain only finite submission effects for the original write
   }
 });
 
+it('binds the real task list read to the initiating member across an A to B to A switch', async () => {
+  const { listCreationTasks } = await import('../api/creation-tasks');
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  const send = vi.fn(async (_url: string, init: RequestInit) => {
+    const member = new Headers(init.headers).get(LOCAL_MEMBER_TOKEN_HEADER);
+    await pending;
+    return Response.json({ items: [{ id: `private-${member}` }], total_count: 1 });
+  });
+  vi.stubGlobal('fetch', send);
+  window.localStorage.setItem(LOCAL_MEMBER_TOKEN_STORAGE_KEY, 'A');
+  const read = listCreationTasks();
+  window.localStorage.setItem(LOCAL_MEMBER_TOKEN_STORAGE_KEY, 'B');
+  await Promise.resolve();
+  window.localStorage.setItem(LOCAL_MEMBER_TOKEN_STORAGE_KEY, 'A');
+  finish();
+  expect((await read).items.map(item => item.id)).toEqual(['private-A']);
+  expect(send).toHaveBeenCalledOnce();
+});
+
 it('JSON, stream and FormData use one identity boundary without corrupting body headers', async () => {
   const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
     if (init?.headers && (init.headers as Record<string, string>).Accept === 'text/event-stream') {
