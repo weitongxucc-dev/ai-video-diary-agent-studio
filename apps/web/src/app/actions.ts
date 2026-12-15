@@ -65,7 +65,9 @@ function runtimeSaveFeedback(error: unknown, removingKey: boolean): string {
     return unknown;
   }
   if (error.status === 409 && typeof detail === "object" && detail !== null &&
-      "error" in detail && detail.error === "llm_connection_key_required") {
+      "error" in detail) {
+    if (detail.error === "llm_connection_changed") return "连接已在别处更改。本次操作未生效，请核对最新连接。";
+    if (detail.error !== "llm_connection_key_required") return unknown;
     if (removingKey) return "密钥未移除。请先恢复原连接，单独移除密钥后再更换连接。";
     return "原连接已保留。请为新连接填写密钥。如需免密使用，请先在原连接移除密钥。";
   }
@@ -118,6 +120,11 @@ export async function updateRuntimeSettingsAction(formData: FormData) {
     "temporary_root_path",
   ];
   const payload: RuntimeSettingsUpdate = {};
+  if (requestedSection === "model") {
+    const revision = optionalString(formData, "expected_connection_revision");
+    if (!revision) redirectWithToast(destination, "error", "还无法核对当前连接。本次未更改，请重新打开设置。");
+    payload.expected_connection_revision = revision;
+  }
 
   try {
     for (const fieldName of textFieldNames) {

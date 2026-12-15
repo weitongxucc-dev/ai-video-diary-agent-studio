@@ -472,6 +472,62 @@ def test_connection_rebind_is_rejected_under_the_save_lock_before_preparation(
     assert current.effective_llm_api_key == ("synthetic-source-key" if provider else None)
 
 
+@pytest.mark.parametrize("second_save", ["connection", "credential_only"])
+def test_stale_connection_revision_cannot_delete_another_tabs_key(
+        tmp_path, monkeypatch, workspace_secrets_tool_double, second_save):
+    from app import workspace_settings as workspace
+
+    workspace_id = "revision-guard"
+    other_id = "revision-guard-other"
+    env_path = tmp_path / "device.env"
+    monkeypatch.setattr(main_module, "runtime_env_path", env_path)
+    monkeypatch.setattr(env_files, "_resolve_dotenv_path", lambda: env_path)
+    monkeypatch.setattr(main_module, "current_workspace_id", lambda request: request.headers.get("Test-Workspace", workspace_id))
+    original_url = "https://original.invalid/v1"
+    workspace.save_workspace_config(workspace_id, {"llm_base_url": original_url})
+    workspace_secrets_tool_double.items[(workspace_id, workspace._service_name(workspace_id, "deepseek_api_key"))] = "synthetic-original"
+    client = TestClient(main_module.app, client=("127.0.0.1", 50000))
+    path = "/api/settings/runtime"
+
+    first = client.get(path).json()
+    old_revision = first["connection_revision"]
+    assert old_revision and len(old_revision) == 64
+    fields = {item["name"]: item["value"] for item in first["settings"]}
+    assert fields["LLM_PROVIDER"] is None and fields["LLM_BASE_URL"] == original_url
+    other_revision = client.get(path, headers={"Test-Workspace": other_id}).json()["connection_revision"]
+    assert other_revision and other_revision != old_revision
+    with workspace.workspace_connection_lock(workspace_id):
+        busy = client.get(path)
+        assert busy.status_code == 200 and busy.json()["connection_revision"] is None
+
+    updated = {"deepseek_api_key": "synthetic-latest"}
+    if second_save == "connection":
+        updated.update(llm_provider="minimax", llm_base_url="https://latest.invalid/v1", llm_api_key="synthetic-latest")
+        updated.pop("deepseek_api_key")
+    saved = client.post(path, json={**updated, "expected_connection_revision": old_revision})
+    assert saved.status_code == 200, saved.text
+    latest = saved.json()["connection_revision"]
+    assert latest and latest != old_revision
+    assert client.get(path).json()["connection_revision"] == latest
+    config_path = workspace.workspace_config_path(workspace_id)
+    before = config_path.read_bytes(), config_path.stat().st_ino, dict(workspace_secrets_tool_double.items)
+
+    for stale_revision in (old_revision, other_revision):
+        with monkeypatch.context() as reject_writes:
+            reject_writes.setattr(main_module, "_prepare_runtime_reload", lambda *_: pytest.fail("stale save prepared writes"))
+            refused = client.post(path, json={"llm_key_action": "delete", "expected_connection_revision": stale_revision})
+        assert refused.status_code == 409
+        assert refused.json()["detail"]["error"] == "llm_connection_changed"
+        assert "synthetic-latest" not in refused.text
+        assert (config_path.read_bytes(), config_path.stat().st_ino, workspace_secrets_tool_double.items) == before
+        assert not env_path.exists()
+
+    deleted = client.post(path, json={"llm_key_action": "delete", "expected_connection_revision": latest})
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["connection_revision"] != latest
+    assert main_module._workspace_settings_for(workspace_id).effective_llm_api_key is None
+
+
 @pytest.mark.parametrize("saved_provider", [None, "deepseek"])
 def test_delete_keeps_original_connection_and_another_providers_key(
         tmp_path, monkeypatch, workspace_secrets_tool_double, saved_provider):

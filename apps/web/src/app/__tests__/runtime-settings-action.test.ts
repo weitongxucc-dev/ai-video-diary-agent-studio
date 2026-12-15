@@ -18,6 +18,21 @@ async function feedback(data: FormData) {
 }
 
 describe("设置保存反馈", () => {
+  it("旧页面移除只核对原连接，不对新连接重试", async () => {
+    const data = new FormData();
+    data.set("settings_section", "model");
+    data.set("llm_key_action", "delete");
+    vi.mocked(updateRuntimeSettings).mockClear();
+    expect(await feedback(data)).toContain("本次未更改");
+    expect(updateRuntimeSettings).not.toHaveBeenCalled();
+    data.set("expected_connection_revision", "original");
+    vi.mocked(updateRuntimeSettings).mockRejectedValueOnce(new ApiRequestError(409,
+      JSON.stringify({ detail: { error: "llm_connection_changed", message: "sensitive" } })));
+    expect(await feedback(data)).toContain("核对最新连接");
+    expect(updateRuntimeSettings).toHaveBeenCalledExactlyOnceWith({
+      llm_key_action: "delete", expected_connection_revision: "original",
+    });
+  });
   it.each([false, true])("更换连接受阻，区分保存和移除密钥 %s", async removing => {
     const data = new FormData();
     if (removing) data.set("llm_key_action", "delete");

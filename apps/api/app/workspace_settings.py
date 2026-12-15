@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
@@ -272,6 +273,20 @@ def _workspace_config_file_state(path: Path) -> tuple | None:
     if identity(before) != identity(after):
         raise RuntimeError("workspace config changed while reading")
     return (*identity(after), payload)
+
+
+def workspace_connection_revision(workspace_id: str) -> str | None:
+    """Identify the workspace config generation using filesystem metadata only."""
+    try:
+        info = workspace_config_path(workspace_id).lstat()
+    except FileNotFoundError:
+        identity = None
+    else:
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        identity = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size)
+    payload = json.dumps([workspace_id, identity], separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _stage_workspace_config(path: Path, payload: bytes, mode: int = 0o600) -> tuple[Path, tuple]:

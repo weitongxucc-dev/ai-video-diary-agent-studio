@@ -115,11 +115,12 @@ describe("SettingsPage · LLM 服务状态徽章四档", () => {
       }
       if (field.name === "LLM_API_KEY") field.value = "状态未知";
     }
-    api.getRuntimeSettings.mockResolvedValue(observed);
+    api.getRuntimeSettings.mockResolvedValue({ ...observed, connection_revision: "opened" });
     await renderSettings();
     expect(screen.getByRole("button", { name: "模型服务" })).toHaveTextContent("保留当前服务商");
     const form = screen.getByLabelText("模型服务地址").closest("form")!;
     const original = new FormData(form);
+    expect(original.get("expected_connection_revision")).toBe("opened");
     for (const name of ["llm_provider", "llm_model", "llm_base_url", "llm_api_key"]) {
       expect(original.has(name)).toBe(false);
     }
@@ -428,4 +429,13 @@ it("keeps the configured directory and re-reads an unavailable local catalog wit
   expect(within(catalog).queryByRole("alert")).not.toBeInTheDocument();
   expect(within(catalog).getByText("/Volumes/qa/models")).toBeInTheDocument();
   expect(directory).toHaveValue("/Volumes/qa/unsaved-models");
+});
+it("核对不到原连接时只提供读取，不开放保存或移除操作", async () => {
+  api.getRuntimeSettings.mockResolvedValue({ ...runtimeWithServiceState("已填写，未验证"), connection_revision: null });
+  await renderSettings();
+  const form = screen.getByRole("button", { name: "重新读取连接" }).closest("form")!;
+  expect(form.method).toBe("get");
+  expect(new FormData(form).get("section")).toBe("model");
+  expect(screen.queryByRole("button", { name: "移除密钥" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "保存连接" })).toBeNull();
 });

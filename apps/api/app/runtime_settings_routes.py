@@ -8,10 +8,13 @@ from app.auth import OnboardingStateError
 from app.model_installer import ModelInstallError
 from app.repository import LEGACY_WORKSPACE_ID
 from app.runtime_settings import (
-    LlmConnectionKeyRequired, RuntimeSettingsSaveError, checked_runtime_settings_payload,
+    LlmConnectionChanged, LlmConnectionKeyRequired, RuntimeSettingsSaveError,
+    checked_runtime_settings_payload, require_connection_revision,
 )
 from app.config import StorageConfigurationError
-from app.workspace_settings import WorkspaceSecretStoreError
+from app.workspace_settings import (
+    WorkspaceSecretStoreError, workspace_connection_lock, workspace_connection_revision,
+)
 from app.workspace_restore_state import WorkspaceRestoreActivationRequired
 from app.schemas import OnboardingCompletionResponse, RuntimeHealthResponse, RuntimeSettingsResponse, RuntimeSettingsUpdateRequest, SetupPreflightResponse
 
@@ -55,10 +58,28 @@ def build_runtime_settings_router(*, workspace_for, settings_for, auth_for, comp
             raise HTTPException(status_code=503, detail='unable to persist onboarding state') from exc
         return OnboardingCompletionResponse(workspace_id=principal.workspace_id, completed=True)
 
+    def runtime_settings_response(workspace_id: str) -> RuntimeSettingsResponse:
+        connection_lock = workspace_connection_lock(workspace_id)
+        revision = None
+        if connection_lock.acquire(blocking=False):
+            try:
+                revision = workspace_connection_revision(workspace_id)
+                observed = workspace_settings_for()(workspace_id)
+                if revision != workspace_connection_revision(workspace_id):
+                    revision = None
+            finally:
+                connection_lock.release()
+        else:
+            # Keep GET responsive even when a credential prompt or save is in flight.
+            observed = workspace_settings_for()(workspace_id)
+        return RuntimeSettingsResponse.model_validate({
+            **observed.safe_runtime_settings(workspace_id), "connection_revision": revision,
+        })
+
     @router.get('/api/settings/runtime', response_model=RuntimeSettingsResponse)
     def get_runtime_settings(request: Request) -> RuntimeSettingsResponse:
         workspace_id = workspace_for()(request)
-        return RuntimeSettingsResponse.model_validate(workspace_settings_for()(workspace_id).safe_runtime_settings(workspace_id))
+        return runtime_settings_response(workspace_id)
 
     @router.post('/api/settings/runtime', response_model=RuntimeSettingsResponse)
     def update_runtime_settings(request: Request, payload: RuntimeSettingsUpdateRequest) -> RuntimeSettingsResponse:
@@ -69,6 +90,7 @@ def build_runtime_settings_router(*, workspace_for, settings_for, auth_for, comp
         submitted = payload.model_dump()
         try:
             with reload_lock_for():
+                require_connection_revision(workspace_id, payload.expected_connection_revision)
                 reload_allowed_for()()
                 submitted = checked_runtime_settings_payload(workspace_id, settings_for(), submitted)
                 device_values = device_values_for()(submitted)
@@ -85,6 +107,8 @@ def build_runtime_settings_router(*, workspace_for, settings_for, auth_for, comp
                                 activate_for()(prepared, drivers)
                             except Exception as exc:
                                 raise HTTPException(status_code=503, detail='配置已保存，运行重载失败；请检查运行状态。') from exc
+        except LlmConnectionChanged as exc:
+            raise HTTPException(status_code=409, detail={"error": "llm_connection_changed", "message": str(exc)}) from exc
         except LlmConnectionKeyRequired as exc:
             raise HTTPException(status_code=409, detail={"error": "llm_connection_key_required", "message": str(exc)}) from exc
         except RuntimeSettingsSaveError as exc:
@@ -95,7 +119,7 @@ def build_runtime_settings_router(*, workspace_for, settings_for, auth_for, comp
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except (StorageConfigurationError, WorkspaceRestoreActivationRequired) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-        return RuntimeSettingsResponse.model_validate(workspace_settings_for()(workspace_id).safe_runtime_settings(workspace_id))
+        return runtime_settings_response(workspace_id)
 
     @router.get('/api/is_setup')
     async def is_setup():
