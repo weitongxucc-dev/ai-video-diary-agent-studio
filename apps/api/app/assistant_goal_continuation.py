@@ -327,6 +327,8 @@ class GoalContinuationService:
         def validate(conn, goal, human_context):
             if not authorizations.adopted_goal_input_valid(goal,connection=conn):
                 return {'status':'blocked','reason':'原任务授权已到期、撤销或资源范围发生变化，需要重新核实授权'}
+            if human_context.get('transfer_request_ids'):
+                return {'status':'blocked','reason':'当前指令带有新选视频，不能借此恢复原任务组'}
             reference=human_context.get('selected_reference')
             selected=reference['items'] if reference and reference['kind']=='selection' else [reference] if reference else []
             if (any(item not in goal['target_snapshot'].get('selected_references',[]) for item in selected)

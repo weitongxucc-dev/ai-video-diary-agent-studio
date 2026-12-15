@@ -30,11 +30,20 @@ class TurnRejected(Exception):
 
 
 @dataclass(frozen=True)
+class TransferredVideo:
+    request_id: str
+    asset_id: str
+    updated_at: str
+    file_revision: dict[str, str]
+
+
+@dataclass(frozen=True)
 class DirectTurnAdmission:
     """Trusted host capability for a submission with an empty desktop draft."""
 
     companion_device_id: str
     verify_target: Callable[[Connection], None]
+    transferred_videos: tuple[TransferredVideo, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -179,6 +188,13 @@ class TurnAdmissionUseCase:
                     or (previous or conversation).get("selected_reference") is not None):
                 raise TurnRejected(409, "当前对话或引用已变更。")
             request_context = {**request_context, "companion_device_id": direct_admission.companion_device_id}
+            if direct_admission.transferred_videos:
+                if scope_kind != "home":
+                    raise TurnRejected(409, "本批视频只能用于新创作。")
+                request_context["transfer_request_ids"] = [item.request_id for item in direct_admission.transferred_videos]
+                request_context["transfer_revisions"] = {
+                    item.asset_id: item.file_revision for item in direct_admission.transferred_videos
+                }
         pdf_evidence = None
         if expected_reference_version is None:
             if any(request_context.get(key) for key in (
@@ -226,6 +242,15 @@ class TurnAdmissionUseCase:
                 request_context["target_snapshot"] = previous.get("target_snapshot")
                 if request_context.get("kind") == "task":
                     request_context["selected_object_refs"] = previous.get("selected_object_refs", [])
+            elif direct_admission and direct_admission.transferred_videos:
+                # selected_reference is the desktop draft CAS. The phone's
+                # selection belongs exclusively to this consumed input.
+                batch = {"kind": "selection", "items": [
+                    {"kind": "material", "label": f"手机视频 {index}",
+                     "selection": {"scope": "asset", "asset_id": video.asset_id, "expected_updated_at": video.updated_at}}
+                    for index, video in enumerate(direct_admission.transferred_videos, 1)
+                ]}
+                target["selected_references"] = (yield ValidateReference(batch))["items"]
             elif request_context.get("use_current_editor_selection"):
                 if reference is not None:
                     raise TurnRejected(409, "对话已有固定引用，请重新读取发送范围。")
