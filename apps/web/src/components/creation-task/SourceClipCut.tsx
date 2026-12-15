@@ -12,7 +12,9 @@ import {
   taskMediaJobLabel, taskMediaResourceCheckLabel, TaskMediaJobError, type SourceClipCutInput,
 } from "@/lib/api/task-media";
 import { ApiRequestError } from "@/lib/api/transport";
+import { readLocalMemberToken } from "@/lib/local-member-auth";
 import type { TaskMediaJob } from "@/lib/types";
+import { readCpuPreparationAttempt } from "../cpu-preparation-attempt";
 import { Button } from "../ui/button";
 import { WorkspaceVideo } from "../workbench/WorkspaceMedia";
 import { errorDetails } from "./request-errors";
@@ -339,10 +341,16 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
     }
   }
 
-  function checkPreparation() {
-    const id = receiptInput.trim();
+  function checkPreparation(useRecent = false) {
+    if (useRecent && receiptInput !== "") return;
+    const member = useRecent ? readLocalMemberToken() : null;
     setVerifiedId(null);
     void run(async (actorScope, signal) => {
+      const saved = useRecent ? readCpuPreparationAttempt(actorScope) : null;
+      const id = useRecent ? saved?.workId ?? "" : receiptInput.trim();
+      if (useRecent && (saved?.payload.shape.measure_mp4_cut !== true || !preparationId.test(id))) {
+        throw new Error("当前身份没有可核对的最近截取准备。请在设置查看基础媒体准备，或手动输入已有编号。");
+      }
       if (!preparationId.test(id)) throw new Error("请粘贴设置中复制的 32 位截取准备回执编号。");
       const receipt = await getDevicePreparation(id, actorScope, signal);
       signal.throwIfAborted();
@@ -353,6 +361,18 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
       }
       await checkSourceClipCutSource(taskId, baseVersionId, target.assetId, signal);
       signal.throwIfAborted();
+      if (useRecent) {
+        const current = await getDeviceResourceStatus(signal);
+        signal.throwIfAborted();
+        if (current.actor_scope !== actorScope || member !== readLocalMemberToken() || latestVersionId.current !== baseVersionId) {
+          throw new Error("当前成员、设备或作品版本已变化，请重新核对截取准备。");
+        }
+        const latest = readCpuPreparationAttempt(actorScope);
+        if (latest?.workId !== id || latest.payload.request_id !== saved?.payload.request_id || !latest.payload.shape.measure_mp4_cut) {
+          throw new Error("最近一次截取准备已变化，请重新核对。");
+        }
+        setDraft({ start, end, receipt: receipt.id });
+      }
       setVerifiedId(receipt.id);
     });
   }
@@ -516,10 +536,12 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
       {inRange ? <p>截取时长 {Number((endValue - startValue).toFixed(3))} 秒</p> : null}
       <label>截取准备回执编号<input value={receiptInput} required autoComplete="off" spellCheck={false} disabled={busy}
         aria-describedby={warningId} onChange={event => { setDraft({ start, end, receipt: event.target.value }); setVerifiedId(null); }} /></label>
-      <p id={warningId}>从<Link href="/settings?section=runtime">设置 → 高级诊断 → 基础媒体准备</Link>复制编号。</p>
+      <p id={warningId}>也可从<Link href="/settings?section=runtime">设置 → 高级诊断 → 基础媒体准备</Link>复制编号后手动核对。</p>
       {sourceProbeRequested ? <p role="status">已请求原片检测。等待设备完成后，请重新核对回执。</p> : null}
-      {boundReceipt ? <p role="status">已核对这份准备回执。提交时会复查素材、工具和额度。</p> : null}
+      {boundReceipt ? <p role="status">已核对这份准备回执。提交时会复查素材、工具、区间和额度。</p> : null}
       <div className={styles.actions}>
+        <Button type="button" variant="outline" disabled={busy || receiptInput !== ""}
+          onClick={() => checkPreparation(true)}>核对最近一次截取准备</Button>
         <Button type="button" variant="outline" disabled={busy || !scope || !current} onClick={() => {
           void run(async (_, signal) => {
             const receipt = await prepareSourceClipCutSource(taskId, baseVersionId, target.assetId, signal);
@@ -528,7 +550,7 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
             setSourceProbeRequested(true);
           });
         }}>检测截取素材</Button>
-        <Button type="button" variant="outline" disabled={busy || !scope || !current} onClick={checkPreparation}>核对回执</Button>
+        <Button type="button" variant="outline" disabled={busy || !scope || !current} onClick={() => checkPreparation()}>核对回执</Button>
         <Button type="submit" disabled={!scope || busy || !current || !boundReceipt || !inRange}>{busy && boundReceipt ? "正在提交…" : "截取并保存"}</Button>
       </div>
     </form> : null}

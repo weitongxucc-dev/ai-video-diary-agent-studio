@@ -4,7 +4,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { AppSelect, AppSelectOption } from './AppSelect';
 import {
   finalizeDevicePreparation, getDevicePreparation, getDeviceResourceStatus, prepareCpuResources,
-  type CpuPreparationRequest, type CpuPreparationShape, type DevicePreparationReceipt,
+  type CpuPreparationShape, type DevicePreparationReceipt,
   type DeviceResourceStatus,
 } from '@/lib/api/device-preparation';
 import { previewCreationExecution } from '@/lib/api/creation-tasks';
@@ -15,17 +15,15 @@ import styles from './DeviceResourcePreparationPanel.module.css';
 import { ApiRequestError } from '@/lib/api/transport';
 import { readLocalMemberToken, subscribeLocalMemberTokenChanges } from '@/lib/local-member-auth';
 
-type Attempt = { scope: string; payload: CpuPreparationRequest; workId?: string; finalized?: boolean; inputRejected?: boolean };
+import {
+  cpuPreparationAttemptKey, isPreparationSourceBytes, readCpuPreparationAttempt, saveCpuPreparationAttempt,
+  type CpuPreparationAttempt,
+} from './cpu-preparation-attempt';
+
 type SourceContext = { taskId: string; actorScope: string };
-const storageKey = (scope: string) => `yaohe:cpu-preparation:v1:${scope}`;
 const terminal = new Set(['done', 'failed', 'cancelled']);
 const active = new Set(['waiting', 'blocked', 'granted', 'yield_requested']);
-const shapeKeys = ['width_px', 'height_px', 'frame_rate', 'duration_seconds', 'clip_count', 'audio_input_count', 'sample_rate', 'channels'];
 const defaultSpec = { ratio: '9:16', resolution: '1080', fps: '30', duration: '30', clips: '6', audioInputs: '2' };
-
-function isSourceBytes(value: number): boolean {
-  return Number.isSafeInteger(value) && value > 0;
-}
 
 type SourceInput = { bytes: number; count: number };
 
@@ -33,47 +31,13 @@ async function readSourceInput(taskId: string): Promise<SourceInput | null> {
   try {
     const preview = await previewCreationExecution(taskId);
     const input = preview.source_audio_input;
-    return preview.task_id === taskId && input?.source_bytes != null && isSourceBytes(input.source_bytes)
+    return preview.task_id === taskId && input?.source_bytes != null && isPreparationSourceBytes(input.source_bytes)
       && input.input_count != null && Number.isSafeInteger(input.input_count) && input.input_count > 0
       ? { bytes: input.source_bytes, count: input.input_count } : null;
   } catch {
     // Preparation without a verified source can still use manual specifications.
     return null;
   }
-}
-
-function readAttempt(scope: string): Attempt | null {
-  const raw = localStorage.getItem(storageKey(scope));
-  if (!raw) return null;
-  const value = JSON.parse(raw) as Attempt;
-  if (value.scope !== scope || value.payload?.kind !== 'cpu'
-      || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value.payload.request_id)
-      || !value.payload.shape || Object.keys(value.payload.shape).some(key=>![...shapeKeys,'source_bytes','overlay_count','template_count','native_command','measure_mp4_cut'].includes(key))
-      || value.payload.shape.source_bytes !== undefined && !isSourceBytes(value.payload.shape.source_bytes)
-      || ['overlay_count','template_count'].some(key=>{
-        const count=value.payload.shape[key as 'overlay_count'|'template_count'];
-        return count!==undefined&&(!Number.isInteger(count)||count<0);
-      })
-      || (value.payload.shape.template_count??0)>(value.payload.shape.overlay_count??0)
-      || value.payload.shape.native_command!==undefined&&typeof value.payload.shape.native_command!=='boolean'
-      || value.payload.shape.measure_mp4_cut!==undefined&&typeof value.payload.shape.measure_mp4_cut!=='boolean'
-      || shapeKeys.some(key => {
-        const item = value.payload.shape[key as keyof CpuPreparationShape];
-        return typeof item !== 'number' || !Number.isFinite(item) || item <= 0
-          || key !== 'duration_seconds' && !Number.isInteger(item);
-      })
-      || value.payload.shape.width_px % 2 !== 0 || value.payload.shape.height_px % 2 !== 0
-      || value.workId !== undefined && (typeof value.workId !== 'string' || !value.workId)
-      || value.finalized !== undefined && typeof value.finalized !== 'boolean'
-      || value.inputRejected !== undefined && (typeof value.inputRejected !== 'boolean' || Boolean(value.workId))) {
-    throw new Error('本机保存的原准备记录无法核对；未创建替代请求。');
-  }
-  return value;
-}
-
-function saveAttempt(attempt: Attempt) {
-  // Persist before submitting: losing a response must never generate a new UUID.
-  localStorage.setItem(storageKey(attempt.scope), JSON.stringify(attempt));
 }
 
 function failureDetail(error: unknown): string {
@@ -92,7 +56,7 @@ function receiptLabel(receipt: DevicePreparationReceipt): string {
 
 export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?: string } = {}) {
   const [status, setStatus] = useState<DeviceResourceStatus | null>(null);
-  const [attempt, setAttempt] = useState<Attempt | null>(null);
+  const [attempt, setAttempt] = useState<CpuPreparationAttempt | null>(null);
   const [receipt, setReceipt] = useState<DevicePreparationReceipt | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -114,7 +78,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
   const memberToken = useRef<string | null>(null);
   const mounted = useRef(false);
   const scope = useRef<string | null>(null);
-  const attemptRef = useRef<Attempt | null>(null);
+  const attemptRef = useRef<CpuPreparationAttempt | null>(null);
   const actorScope = status?.actor_scope;
   const hasOpenAttempt = Boolean(attempt && !attempt.finalized);
   const sourceContext = useMemo(() => sourceTaskId && actorScope && !hasOpenAttempt
@@ -129,7 +93,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     activeSourceContext.current = sourceContext;
   }, [sourceContext]);
 
-  const rememberAttempt = useCallback((value: Attempt | null) => {
+  const rememberAttempt = useCallback((value: CpuPreparationAttempt | null) => {
     attemptRef.current = value;
     setAttempt(value);
   }, []);
@@ -192,7 +156,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
       setMeasureMp4Cut(false);
       setStorageError(false);
       try {
-        const saved = readAttempt(current.actor_scope);
+        const saved = readCpuPreparationAttempt(current.actor_scope);
         rememberAttempt(saved);
         if (saved) {
           const shape = saved.payload.shape;
@@ -253,7 +217,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     const onRefresh = () => { void refresh(); };
     const unsubscribe = subscribeLocalMemberTokenChanges(onRefresh);
     const onAttemptStorage = (event: StorageEvent) => {
-      if (scope.current && event.key === storageKey(scope.current)) onRefresh();
+      if (scope.current && event.key === cpuPreparationAttemptKey(scope.current)) onRefresh();
     };
     void refresh();
     window.addEventListener('focus', onRefresh);
@@ -323,7 +287,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
       }
       assertCurrentRun(signal);
       original = { scope: current.actor_scope, payload: { request_id: crypto.randomUUID(), kind: 'cpu', shape } };
-      try { saveAttempt(original); }
+      try { saveCpuPreparationAttempt(original); }
       catch { throw new Error('无法保存原准备记录，尚未发送请求。请恢复应用存储后重试。'); }
       rememberAttempt(original);
       setMeasureMp4Cut(false);
@@ -343,7 +307,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
       // Other failures can follow submission and must retain the fixed input.
       if (isCurrentRun(signal) && cause instanceof ApiRequestError && cause.status === 422) {
         const rejected = { ...original, inputRejected: true };
-        saveAttempt(rejected);
+        saveCpuPreparationAttempt(rejected);
         rememberAttempt(rejected);
       }
       throw cause;
@@ -352,7 +316,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     const saved = { ...original, workId: result.id };
     rememberAttempt(saved);
     setReceipt(result);
-    saveAttempt(saved);
+    saveCpuPreparationAttempt(saved);
   });
 
   const finalize = () => run(async signal => {
@@ -366,7 +330,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
       throw new Error('尚未取得有效的核验启用回执，原请求保留。');
     }
     const saved = { ...attempt, finalized: true };
-    saveAttempt(saved);
+    saveCpuPreparationAttempt(saved);
     rememberAttempt(saved);
     setReceipt(result);
     await currentStatus(signal, attempt.scope);
@@ -376,7 +340,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     if (!attempt?.inputRejected || attempt.workId) return;
     await currentStatus(signal, attempt.scope);
     assertCurrentRun(signal);
-    localStorage.removeItem(storageKey(attempt.scope));
+    localStorage.removeItem(cpuPreparationAttemptKey(attempt.scope));
     setMeasureMp4Cut(attempt.payload.shape.measure_mp4_cut === true);
     rememberAttempt(null);
     setReceipt(null);
