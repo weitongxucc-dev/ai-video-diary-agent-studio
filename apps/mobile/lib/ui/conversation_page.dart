@@ -7,6 +7,52 @@ import 'conversation_target.dart';
 import 'conversation_job_status.dart';
 import 'task_result_sheet.dart';
 
+typedef _ConversationRow = ({
+  ConversationTurn turn,
+  List<ConversationTurn> steps,
+});
+
+// Only fold a verified block in its original position. Never move a reply
+// across another command, or use the playable version as proof of success.
+List<_ConversationRow> _conversationRows(
+  List<ConversationTurn> turns,
+  Map<String, ConversationTurn> taskCards,
+  Set<String> playableTasks,
+) {
+  final rows = <_ConversationRow>[];
+  for (var i = 0; i < turns.length; i++) {
+    final turn = turns[i];
+    var end = i + 1;
+    var failed = false;
+    if (turn.hasUserInput &&
+        turn.turnId != null &&
+        turn.status == CommandStatus.completed &&
+        !turn.awaitingRenderDevice &&
+        taskCards[turn.taskId] == turn &&
+        playableTasks.contains(turn.taskId)) {
+      while (end < turns.length) {
+        final step = turns[end];
+        if (step.sourceTurnId != turn.turnId ||
+            step.taskId != turn.taskId ||
+            step.hasUserInput ||
+            step.awaitingRenderDevice ||
+            (step.status != CommandStatus.completed &&
+                step.status != CommandStatus.failed)) {
+          break;
+        }
+        if (step.status == CommandStatus.failed) failed = true;
+        end++;
+      }
+    }
+    rows.add((
+      turn: turn,
+      steps: failed ? turns.sublist(i + 1, end) : const [],
+    ));
+    if (failed) i = end - 1;
+  }
+  return rows;
+}
+
 class ConversationPage extends StatefulWidget {
   const ConversationPage({
     super.key,
@@ -61,6 +107,13 @@ class _ConversationPageState extends State<ConversationPage>
           taskCards[taskId] = turn;
         }
       }
+      final rows = _conversationRows(turns, taskCards, {
+        if (commands.draft.taskId == null && store.connected)
+          for (final task in store.tasks)
+            if (task['workspace_id'] == session?.workspaceId &&
+                playableSequence(task) != null)
+              task['id'] as String,
+      });
       final error = commands.targetChanged
           ? '电脑对话已切换。请点顶部重新选择目标，原文已保留。'
           : commands.error ?? commands.historyError;
@@ -153,14 +206,16 @@ class _ConversationPageState extends State<ConversationPage>
                                   16,
                                   10,
                                 ),
-                                itemCount: turns.length,
+                                itemCount: rows.length,
                                 itemBuilder: (context, index) {
-                                  final turn = turns[turns.length - 1 - index];
+                                  final (:turn, :steps) =
+                                      rows[rows.length - 1 - index];
                                   return _TurnView(
                                     key: ValueKey(
                                       turn.turnId ?? turn.requestId,
                                     ),
                                     turn: turn,
+                                    steps: steps,
                                     commands: commands,
                                     showTask: taskCards[turn.taskId] == turn,
                                   );
@@ -328,8 +383,10 @@ class _TurnView extends StatelessWidget {
     required this.turn,
     required this.commands,
     required this.showTask,
+    required this.steps,
   });
   final bool showTask;
+  final List<ConversationTurn> steps;
   final ConversationTurn turn;
   final CommandController commands;
 
@@ -433,6 +490,35 @@ class _TurnView extends StatelessWidget {
                 ),
               ),
             ),
+          ),
+        if (steps.isNotEmpty)
+          ExpansionTile(
+            key: PageStorageKey((turn.turnId, taskId)),
+            tilePadding: const EdgeInsets.symmetric(horizontal: 6),
+            dense: true,
+            expandedAlignment: Alignment.centerLeft,
+            expandedCrossAxisAlignment: CrossAxisAlignment.start,
+            title: const Text(
+              '此前有制作步骤未完成',
+              style: TextStyle(fontSize: 14, color: Color(0xff5e687c)),
+            ),
+            children: [
+              for (final step in steps)
+                Padding(
+                  key: PageStorageKey(step.turnId),
+                  padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
+                  child: SelectableText(
+                    step.reply ??
+                        (step.status == CommandStatus.failed
+                            ? '这一步未完成。'
+                            : '这一步已结束。'),
+                    style: const TextStyle(
+                      fontSize: 14,
+                      color: Color(0xff5e687c),
+                    ),
+                  ),
+                ),
+            ],
           ),
         const SizedBox(height: 18),
       ],
