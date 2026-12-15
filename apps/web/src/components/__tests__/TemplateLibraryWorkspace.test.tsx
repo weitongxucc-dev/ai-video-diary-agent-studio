@@ -166,7 +166,7 @@ describe("TemplateLibraryWorkspace", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "共享给团队" }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("本地服务没有保存成功");
+    expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法确认共享设置是否已更新");
     expect(screen.getByText("仅自己可见")).toBeInTheDocument();
   });
 
@@ -237,7 +237,8 @@ describe("template version editing", () => {
     fireEvent.change(within(child).getByLabelText("模板名称"), { target: { value: " 新名称 " } });
     fireEvent.change(within(child).getByLabelText("新文案的风格要求"), { target: { value: " 短句 " } });
     fireEvent.click(within(child).getByRole("button", { name: "保存新版本" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("本地服务没有保存成功");
+    expect(await screen.findByRole("alert")).toHaveTextContent("本次输入仍在");
+    expect(screen.queryByText("本地服务没有保存成功。")).not.toBeInTheDocument();
     expect(within(child).getByLabelText("模板名称")).toHaveValue(" 新名称 ");
     expect(createVersion).toHaveBeenLastCalledWith("template_1", { expected_version: 1, name: "新名称", style_instruction: "短句" });
     fireEvent.click(within(child).getByRole("button", { name: "保存新版本" }));

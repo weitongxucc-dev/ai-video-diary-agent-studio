@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from typing import Callable
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Path, Request
 from pydantic import BaseModel, Field
 
 from app.device_scheduler import SchedulePolicy, SubmissionIntent
@@ -129,6 +129,26 @@ def build_platform_publish_router(
                 event_by_job.setdefault(event.job_id, []).append(event)
         return {"items": [serialize_job(repository, job, known_events=event_by_job.get(job.id, []))
                            for job in jobs]}
+
+    @router.get("/tasks/{task_id}/publish-requests/{request_key}")
+    def read_publish_request(request: Request, task_id: str,
+                             request_key: str = Path(min_length=8, max_length=128)):
+        workspace_id = workspace_for(request)
+        user_id, _actor, fields = require_member(request, workspace_id)
+        not_found = HTTPException(404, "未找到本次发布记录")
+        try:
+            task_for_user(workspace_id, task_id, user_id)
+        except (KeyError, PermissionError) as exc:
+            raise not_found from exc
+        job = repository.job_records.get_job_run_by_idempotency_key(workspace_id, request_key)
+        if job is None or job.workspace_id != workspace_id or job.task_id != task_id or job.kind != "platform_publish":
+            raise not_found
+        events = [event for event in repository.execution_records.list_task_events(workspace_id, task_id)
+                  if event.job_id == job.id and event.event_type.startswith("platform_publish_")]
+        if not any(event.event_type == "platform_publish_prepared" and event.payload.get("identity") == fields
+                   for event in events):
+            raise not_found
+        return serialize_job(repository, job, known_events=events)
 
     @router.post("/tasks/{task_id}/publish", status_code=202)
     def create_publish_job(request: Request, task_id: str, payload: PublishRequest):

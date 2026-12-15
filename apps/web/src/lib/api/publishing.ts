@@ -1,7 +1,7 @@
 import type { PublishPlatformCapability, PlatformBrowserAccount, PlatformPublishJob, PublishPlatform } from '../types/publishing';
 import { ensureLocalMemberIdentity, readLocalMemberToken } from "../local-member-auth";
 import { isLocalAuthMode } from "../auth/routing";
-import { request } from './transport';
+import { ApiRequestError, request } from './transport';
 export async function publishingRequest<T>(path: string, init?: RequestInit): Promise<T> {
     if (typeof window !== "undefined" && isLocalAuthMode() && !readLocalMemberToken()) {
         await ensureLocalMemberIdentity();
@@ -37,6 +37,14 @@ export function listPlatformPublishJobs(taskId: string): Promise<{
     items: PlatformPublishJob[];
 }> {
     return publishingRequest(`/api/publishing/tasks/${encodeURIComponent(taskId)}/jobs`);
+}
+export async function readPlatformPublishRequest(taskId: string, requestKey: string): Promise<PlatformPublishJob | null> {
+    try {
+        return await publishingRequest(`/api/publishing/tasks/${encodeURIComponent(taskId)}/publish-requests/${encodeURIComponent(requestKey)}`);
+    } catch (error) {
+        if (error instanceof ApiRequestError && error.status === 404) return null;
+        throw error;
+    }
 }
 export function createPlatformPublishJob(taskId: string, input: {
     platform: PublishPlatform;

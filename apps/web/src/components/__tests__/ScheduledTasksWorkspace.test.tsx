@@ -159,3 +159,25 @@ it("retries the same arrangement's execution records after a read failure", asyn
   expect(api.listAutomationRuns).toHaveBeenLastCalledWith("a");
   expect(api.listAutomations).toHaveBeenCalledTimes(1);
 });
+
+it("does not report existing arrangements as available when both initial reads failed", async () => {
+  vi.mocked(api.getAutomationOptions).mockRejectedValueOnce(new Error("private_options"));
+  vi.mocked(api.listAutomations).mockRejectedValueOnce(new Error("private_list"));
+  render(<ScheduledTasksWorkspace />);
+  expect(await screen.findByRole("button", {name: "重新读取安排"})).toBeVisible();
+  expect(await screen.findByRole("button", {name: "重新读取选项"})).toBeVisible();
+  expect(screen.queryByText(/已有安排仍可查看/)).not.toBeInTheDocument();
+  expect(screen.queryByText("还没有定时任务")).not.toBeInTheDocument();
+});
+
+it("shows understandable old arrangement types without internal fields", async () => {
+  vi.mocked(listScheduledTasks).mockResolvedValueOnce({
+    tasks: [{id: "private_schedule_id", workspace_id: "ws", task_type: "material_analysis", trigger_mode: "idle",
+      target_ref: "private_target", not_before_utc: null, window: null, enabled: true, created_at: "", updated_at: ""}],
+    total_count: 1,
+  });
+  render(<ScheduledTasksWorkspace />);
+  fireEvent.click(screen.getByText("旧版安排记录"));
+  expect(await screen.findByText("素材分析 · 原定闲时执行")).toBeVisible();
+  expect(screen.queryByText(/private_schedule_id|private_target|material_analysis/)).not.toBeInTheDocument();
+});

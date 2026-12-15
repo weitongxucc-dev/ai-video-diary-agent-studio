@@ -20,18 +20,26 @@ export function SaveVideoTemplateForm({ taskId, onEditingChange }: { taskId: str
   const [saved, setSaved] = useState<VideoTemplate | null>(null);
   const formId = useId();
   const close = () => { setOpened(false); onEditingChange(false); };
-  async function open() {
-    setOpened(true); onEditingChange(true); setPending(true); setError("");
+  async function readTemplates() {
+    setPending(true); setError("");
     try { setTemplates((await listVideoTemplates()).items.filter((item) => item.origin === "user" && item.can_edit === true)); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : "无法读取已有模板，请重试。"); }
+    catch { setError("暂时无法读取已有模板。"); }
     finally { setPending(false); }
+  }
+  function open() {
+    setOpened(true); onEditingChange(true); void readTemplates();
   }
   async function save(event: FormEvent) {
     event.preventDefault(); if (pending) return;
     setPending(true); setError("");
     const previous = latest.find((item) => item.id === target);
+    if (target && !previous) {
+      setError("所选模板已不可用。请重新读取并选择，当前输入仍在。");
+      setPending(false);
+      return;
+    }
     try { setSaved(await saveVideoTemplate(taskId, { name: name.trim(), style_instruction: style.trim(), ...(previous ? { template_id: previous.id, expected_version: previous.version } : {}) })); onEditingChange(false); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : "模板保存失败，请重试。"); }
+    catch { setError("暂时无法确认模板是否已保存。本次输入仍在，请核对我的模板后再保存。"); }
     finally { setPending(false); }
   }
   if (!opened) return <button className={styles.secondaryButton} type="button" onClick={() => void open()}>保存为视频模板</button>;
@@ -43,6 +51,6 @@ export function SaveVideoTemplateForm({ taskId, onEditingChange }: { taskId: str
     <label><span>模板名称</span><input required maxLength={120} value={name} disabled={pending} onChange={(event) => setName(event.target.value)} /></label>
     <label><span>新文案的风格要求（可选）</span><textarea maxLength={500} value={style} disabled={pending} onChange={(event) => setStyle(event.target.value)} placeholder="例如：短句，先讲结论，再给操作步骤" /></label>
     <p>保留画幅、节奏、字幕样式与图文组件；新作品中重新选择素材与声音。</p>
-    {error ? <p role="alert">{error}</p> : null}
+    {error ? <div role="alert"><p>{error}</p><button type="button" disabled={pending} onClick={() => void readTemplates()}>重新读取已有模板</button></div> : null}
   </form></HomeCardDialog>;
 }

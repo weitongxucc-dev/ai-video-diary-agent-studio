@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import os
 from contextlib import contextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 
 from fastapi import FastAPI
@@ -114,8 +115,8 @@ class _DeviceAccess:
     def can_view_device_summary(self, actor): return True
 
 
-def _client(tmp_path, *, actor=None, workspace="ws-1", user_id="member-1"):
-    repository = _Repository()
+def _client(tmp_path, *, actor=None, workspace="ws-1", user_id="member-1", repository=None):
+    repository = repository or _Repository()
     sessions = _Sessions()
     auth = PlatformAuthService(tmp_path / "metadata.sqlite3", tmp_path / "profiles", session_manager=sessions)
     auth.verify_current(workspace, user_id, "douyin")
@@ -179,6 +180,33 @@ def test_confirmed_publish_becomes_one_persistent_job_and_queue_intent(tmp_path)
     assert repeated.json()["id"] == body["id"]
     assert len(repository.jobs) == len(runtime.scheduler.intents) == 1
     assert runtime.wakes == 1
+
+
+def test_original_publish_request_read_is_member_scoped_and_does_not_submit(tmp_path):
+    client, repository, runtime = _client(tmp_path)
+    submitted = client.post("/api/publishing/tasks/task-1/publish", json=_payload())
+    assert submitted.status_code == 202
+    path = "/api/publishing/tasks/task-1/publish-requests/client-request-0001"
+    result = client.get(path)
+    assert result.status_code == 200
+    assert result.json() == submitted.json()
+    assert "identity" not in result.json()["events"][0]["payload"]
+    assert client.get(path.replace("task-1", "other-task")).status_code == 404
+    assert client.get(path.replace("request-0001", "request-9999")).status_code == 404
+    other, _, other_runtime = _client(tmp_path, user_id="other-member", repository=repository)
+    assert other.get(path).status_code == 404
+    other_workspace, _, _ = _client(tmp_path, workspace="other-workspace", repository=repository)
+    assert other_workspace.get(path).status_code == 404
+    job = repository.jobs[result.json()["id"]]
+    repository.jobs[job.id] = replace(job, kind="creation_task_execution")
+    assert client.get(path).status_code == 404
+    repository.jobs[job.id] = replace(job, status="failed", failure_reason="publish_queue_unavailable")
+    failed = client.get(path)
+    assert failed.status_code == 200
+    assert failed.json()["id"] == job.id
+    assert failed.json()["status"] == "failed"
+    assert len(repository.jobs) == len(runtime.scheduler.intents) == 1
+    assert not other_runtime.scheduler.intents
 
 
 def test_confirmed_publish_persists_round_trippable_account_identity(tmp_path):

@@ -13,7 +13,6 @@ import styles from "./ScheduledTasksWorkspace.module.css";
 const statuses: Record<string, string> = { active: "已开启", paused: "已暂停", running: "运行中", waiting_review: "待确认", blocked: "受阻", failed: "失败", completed: "已完成", cancelled: "已取消" };
 const stages: Record<string, string> = { inputs: "核对输入", trigger: "触发时间", permission: "成员许可", plan: "方案", topic: "选题", script: "文案", make: "制作", narration: "配音", person_render: "人物画面", montage_plan: "故事板", render: "成片", publish: "发布" };
 const time = (value: string | null) => value ? new Date(value).toLocaleString("zh-CN", { hour12: false }) : "没有后续触发";
-const message = (error: unknown) => error instanceof Error ? error.message : "读取自动化失败，请重试。";
 
 const STARTER_SCENARIOS = [
   { key: "topic", icon: Lightbulb, title: "下周选题研究", desc: "结合近期素材与资料，生成下周可执行选题", cadence: "daily" as const, goal: "整理本周新增资料与素材，生成下周高价值短视频选题与大纲" },
@@ -303,14 +302,14 @@ export function ScheduledTasksWorkspace() {
     if (selectedId) void readRuns(selectedId);
     else runRevision.current++;
   }, [selectedId]);
-  async function action(operation: () => Promise<unknown>) {
-    setBusy(true); setError(""); try { await operation(); await refreshItems(); if (selectedRef.current) await readRuns(selectedRef.current); return true; } catch (cause) { setError(message(cause)); return false; } finally { setBusy(false); }
+  async function action(operation: () => Promise<unknown>, failure: string) {
+    setBusy(true); setError(""); try { await operation(); await refreshItems(); if (selectedRef.current) await readRuns(selectedRef.current); return true; } catch { setError(failure); return false; } finally { setBusy(false); }
   }
   const filtered = items?.filter(item => (filter === "all" || item.status === filter) && (!query.trim() || [item.name, item.goal, item.template_id].some(value => value.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))));
   const closeDetail = () => { setSelectedId(null); setEditing(null); setRunId(null); setPreview(null); };
   function toggleScope(field: keyof AutomationScope, id: string) { setDraft(current => ({ ...current, source_scope: { ...current.source_scope, [field]: current.source_scope[field].includes(id) ? current.source_scope[field].filter(value => value !== id) : [...current.source_scope[field], id] } })); }
   async function save() {
-    const saved = await action(async () => { const item = editing === "edit" && selected ? await reviseAutomation(selected.id, draft, selected.revision) : await createAutomation(draft); setSelectedId(item.id); }); if (saved) setEditing(null);
+    const saved = await action(async () => { const item = editing === "edit" && selected ? await reviseAutomation(selected.id, draft, selected.revision) : await createAutomation(draft); setSelectedId(item.id); }, "暂时无法确认安排是否保存。输入仍在，请先重新读取安排。"); if (saved) setEditing(null);
   }
   function openNew(preset?: Partial<Pick<AutomationInput, "name" | "goal">> & { cadence?: "once" | "daily" }) {
     setDraft(initialInput(preset));
@@ -332,13 +331,13 @@ export function ScheduledTasksWorkspace() {
       </div>
     </header>
 
-    {options && !options.driver.running ? <p role="status" className={styles.errorBox}>本地定时服务未运行，请先启动本地服务。{options.driver.error}</p> : options?.driver.error ? <p role="status" className={styles.errorBox}>定时检查异常：{options.driver.error}</p> : null}
+    {options && !options.driver.running ? <p role="status" className={styles.errorBox}>本地定时服务未运行，请恢复本地服务后重新读取。</p> : options?.driver.error ? <p role="status" className={styles.errorBox}>暂时无法核对自动执行状态，请重新读取选项。</p> : null}
     {itemsFailed ? <div role="alert" className={styles.errorBox}>
       {items === null ? "暂时无法读取定时安排。" : "暂时无法更新定时安排，仍显示上次读取的内容。"}
       <button className={styles.button} disabled={reading} onClick={() => void refreshItems()} type="button">重新读取安排</button>
     </div> : null}
     {optionsFailed && !editing ? <div role="alert" className={styles.errorBox}>
-      暂时无法读取模板和来源选项。已有安排仍可查看。
+      暂时无法读取模板和来源选项。{!itemsFailed && items && items.length > 0 ? "已有安排仍可查看。" : null}
       <button className={styles.button} disabled={readingOptions} onClick={() => void refreshOptions()} type="button">重新读取选项</button>
     </div> : null}
 
@@ -353,7 +352,7 @@ export function ScheduledTasksWorkspace() {
         {items === null ? itemsFailed ? null : <p role="status" className={styles.count}>正在读取…</p> : !filtered?.length ? <div className={styles.emptyCard}>
           <strong>{items.length ? "没有匹配的安排" : "还没有定时任务"}</strong>
           {!items.length ? <button className={styles.primaryButton} disabled={!optionsUsable || busy} type="button" onClick={() => openNew()}><Plus size={15} />新建安排</button> : <p>试试更换关键词或状态筛选</p>}
-        </div> : <ul className={styles.list}>{filtered.map(item => <li key={item.id}><button type="button" className={`${styles.row} ${selectedId === item.id ? styles.selected : ""}`} onClick={() => { setSelectedId(item.id); setEditing(null); }}><Clock3 size={15} /><span className={styles.rowCopy}><strong>{item.name}</strong><small>{item.trigger.cadence === "daily" ? "每日" : "一次"} · {time(item.next_due_at)}</small></span><span className={styles.state}>{statuses[item.status] ?? item.status}</span><ChevronRight size={14} /></button></li>)}</ul>}
+        </div> : <ul className={styles.list}>{filtered.map(item => <li key={item.id}><button type="button" className={`${styles.row} ${selectedId === item.id ? styles.selected : ""}`} onClick={() => { setSelectedId(item.id); setEditing(null); }}><Clock3 size={15} /><span className={styles.rowCopy}><strong>{item.name}</strong><small>{item.trigger.cadence === "daily" ? "每日" : "一次"} · {time(item.next_due_at)}</small></span><span className={styles.state}>{statuses[item.status] ?? "状态待核对"}</span><ChevronRight size={14} /></button></li>)}</ul>}
 
         <div className={styles.scenarioList} aria-label="快捷场景">
           {STARTER_SCENARIOS.map(scene => {
@@ -365,41 +364,54 @@ export function ScheduledTasksWorkspace() {
           })}
         </div>
 
-        <details className={styles.legacyFold} onToggle={event => { if (event.currentTarget.open && legacy === null) void listScheduledTasks().then(result => setLegacy(result.tasks)).catch(cause => setLegacyError(message(cause))); }}><summary>旧版安排记录</summary><p>旧版定义仅保留为历史记录。要定时执行，请新建有固定模板和来源的安排。</p>{legacyError ? <p role="alert">{legacyError}</p> : legacy?.length ? legacy.map(item => <p key={item.id}>{item.task_type} · {item.id} · 仅定义</p>) : <p>暂无旧版记录</p>}</details>
+        <details className={styles.legacyFold} onToggle={event => {
+          if (!event.currentTarget.open || legacy !== null) return;
+          setLegacyError("");
+          void listScheduledTasks().then(result => setLegacy(result.tasks))
+            .catch(() => setLegacyError("暂时无法读取旧版安排。请合上后重新打开。"));
+        }}>
+          <summary>旧版安排记录</summary>
+          <p>旧版安排仅供查看，需新建安排才能按时执行。</p>
+          {legacyError ? <p role="alert">{legacyError}</p> : legacy === null ? <p role="status">正在读取旧版安排…</p>
+            : legacy.length ? <ul>{legacy.map(item => <li key={item.id}>
+              {item.task_type === "material_analysis" ? "素材分析" : item.task_type === "creation_render" ? "成片制作" : "历史安排"}
+              {item.not_before_utc ? ` · 原定 ${time(item.not_before_utc)}` : item.trigger_mode === "idle" ? " · 原定闲时执行" : ""}
+            </li>)}</ul> : <p>暂无旧版记录</p>}
+        </details>
       </div>
 
       {itemsFailed && items === null ? null : <ScheduleCalendar items={filtered ?? items ?? []} onSelect={id => { setSelectedId(id); setEditing(null); }} />}
     </div>
 
-    {selected && !editing ? <HomeCardDialog title="定时任务详情" kind="detail" onClose={closeDetail} footer={<><button className={styles.button} disabled={busy || !optionsUsable} type="button" onClick={() => { setDraft(editable(selected)); setEditing("edit"); }}>编辑安排</button><button className={styles.button} disabled={busy} type="button" onClick={() => void action(() => pauseAutomation(selected.id, !selected.paused, selected.revision))}>{selected.paused ? "重新开启" : "暂停安排"}</button></>}><div className={styles.detail}>{error && !run ? <p role="alert" className={styles.errorBox}>{error}</p> : null}<h2>{selected.name}</h2><p>{selected.goal}</p><dl className={styles.facts}><div><dt>状态</dt><dd>{statuses[selected.status] ?? selected.status}</dd></div><div><dt>模板</dt><dd>{options?.templates.find(t => t.id === selected.template_id && t.version === selected.template_version)?.name ?? selected.template_id} · v{selected.template_version}</dd></div><div><dt>周期</dt><dd>{selected.trigger.cadence === "daily" ? "每日" : "一次"} · {selected.trigger.timezone}<br />{selected.trigger.start_local.replace("T", " ")}</dd></div><div><dt>执行窗口</dt><dd>{selected.trigger.window_start ? `${selected.trigger.window_start}–${selected.trigger.window_end}` : "不限"}</dd></div><div><dt>来源范围</dt><dd>{selected.source_scope.connector_ids.length} 信息源 · {selected.source_scope.knowledge_ids.length} 知识 · {selected.source_scope.material_asset_ids.length} 素材</dd></div><div><dt>修订</dt><dd>第 {selected.revision} 版，只影响后续运行</dd></div></dl><p className={styles.count}>暂停后不建立新运行；正在执行的媒体单元到既有检查点结束，下一单元等待。</p><h3>执行记录</h3>
+    {selected && !editing ? <HomeCardDialog title="定时任务详情" kind="detail" onClose={closeDetail} footer={<><button className={styles.button} disabled={busy || !optionsUsable} type="button" onClick={() => { setDraft(editable(selected)); setEditing("edit"); }}>编辑安排</button><button className={styles.button} disabled={busy} type="button" onClick={() => void action(() => pauseAutomation(selected.id, !selected.paused, selected.revision), "暂时无法确认安排是否更新，请先重新读取安排。")}>{selected.paused ? "重新开启" : "暂停安排"}</button></>}><div className={styles.detail}>{error && !run ? <p role="alert" className={styles.errorBox}>{error}</p> : null}<h2>{selected.name}</h2><p>{selected.goal}</p><dl className={styles.facts}><div><dt>状态</dt><dd>{statuses[selected.status] ?? "状态待核对"}</dd></div><div><dt>模板</dt><dd>{options?.templates.find(t => t.id === selected.template_id && t.version === selected.template_version)?.name ?? "模板名称暂不可读取"} · 第{selected.template_version}版</dd></div><div><dt>周期</dt><dd>{selected.trigger.cadence === "daily" ? "每日" : "一次"} · {selected.trigger.timezone}<br />{selected.trigger.start_local.replace("T", " ")}</dd></div><div><dt>执行窗口</dt><dd>{selected.trigger.window_start ? `${selected.trigger.window_start}–${selected.trigger.window_end}` : "不限"}</dd></div><div><dt>来源范围</dt><dd>{selected.source_scope.connector_ids.length} 信息源 · {selected.source_scope.knowledge_ids.length} 知识 · {selected.source_scope.material_asset_ids.length} 素材</dd></div><div><dt>修订</dt><dd>第 {selected.revision} 版，只影响后续运行</dd></div></dl><p className={styles.count}>暂停后不建立新运行；正在执行的媒体单元到既有检查点结束，下一单元等待。</p><h3>执行记录</h3>
       {currentRunRead?.status === "failed" ? <div role="alert" className={styles.errorBox}>
         {runs.length ? "暂时无法更新执行记录，仍显示上次读取的内容。" : "暂时无法读取本安排的执行记录。"}
         <button className={styles.button} type="button" onClick={() => void readRuns(selected.id)}>重新读取执行记录</button>
       </div> : null}
-      {runs.length ? <ul className={styles.list}>{runs.map(item => <li key={item.id}><button className={styles.row} type="button" onClick={() => { setRunId(item.id); setPreview(null); }}><span className={styles.rowCopy}><strong>{time(item.due_at)}</strong><small>修订 {item.automation_revision} · {stages[item.stage] ?? item.stage}</small></span><span className={styles.state}>{statuses[item.state] ?? item.state}</span><ChevronRight size={14} /></button></li>)}</ul> : currentRunRead?.status === "ready" ? <p className={styles.count}>暂无执行记录</p>
+      {runs.length ? <ul className={styles.list}>{runs.map(item => <li key={item.id}><button className={styles.row} type="button" onClick={() => { setRunId(item.id); setPreview(null); }}><span className={styles.rowCopy}><strong>{time(item.due_at)}</strong><small>修订 {item.automation_revision} · {stages[item.stage] ?? "阶段待核对"}</small></span><span className={styles.state}>{statuses[item.state] ?? "状态待核对"}</span><ChevronRight size={14} /></button></li>)}</ul> : currentRunRead?.status === "ready" ? <p className={styles.count}>暂无执行记录</p>
       : currentRunRead?.status === "failed" ? null : <p role="status" className={styles.count}>正在读取执行记录…</p>}</div>
       {run ? <HomeCardDialog title="本次执行" kind="detail" onClose={() => { setRunId(null); setPreview(null); }}>
         <div className={styles.detail}>
           {error ? <p role="alert" className={styles.errorBox}>{error}</p> : null}
-          <h2>{statuses[run.state] ?? run.state} · {stages[run.stage] ?? run.stage}</h2>
+          <h2>{statuses[run.state] ?? "状态待核对"} · {stages[run.stage] ?? "阶段待核对"}</h2>
           <p>触发 {time(run.due_at)} · 修订 {run.automation_revision}</p>
           {run.reason ? <p>{run.reason}</p> : null}
           {run.repair_action ? <p>{run.repair_action}</p> : null}
           {run.task_id ? <Link className={styles.primaryButton} href={`/tasks/${encodeURIComponent(run.task_id)}`}>打开创作任务</Link>
             : run.review_available ? <button className={styles.primaryButton} disabled={busy} type="button"
-                onClick={() => void action(async () => { setPreview(await previewAutomationRun(run.id)); })}>打开待审核候选</button>
+                onClick={() => void action(async () => { setPreview(await previewAutomationRun(run.id)); }, "暂时无法读取本次方案，请重新打开。")}>打开待审核候选</button>
             : run.reason_code === "outside_window" && run.definition.trigger.cadence === "once"
               ? <button className={styles.button} disabled={busy} type="button" onClick={() => {
                   setRunId(null); setPreview(null); setDraft(editable(selected)); setEditing("edit");
                 }}>修改安排</button>
               : run.state !== "running" ? <div className={styles.actions}>
                   {!run.review_attempted ? <button className={styles.button} disabled={busy || selected.paused} type="button"
-                    onClick={() => void action(() => retryAutomationRun(run.id))}>重试本次输入</button> : null}
+                    onClick={() => void action(() => retryAutomationRun(run.id), "暂时无法确认是否已重试，请先重新读取执行记录。")}>重试本次输入</button> : null}
                   {!run.review_attempted && run.definition.source_scope.connector_ids.length ? <button className={styles.button}
                     disabled={busy || selected.paused} type="button"
-                    onClick={() => { setPreview(null); void action(() => syncAutomationRunSources(run.id)); }}>同步所选信息源</button> : null}
+                    onClick={() => { setPreview(null); void action(() => syncAutomationRunSources(run.id), "暂时无法确认是否已同步，请先重新读取执行记录。"); }}>同步所选信息源</button> : null}
                   <button className={styles.primaryButton} disabled={busy || selected.paused} type="button"
-                    onClick={() => void action(async () => { setPreview(await previewAutomationRun(run.id)); })}>预检本次方案</button>
+                    onClick={() => void action(async () => { setPreview(await previewAutomationRun(run.id)); }, "暂时无法读取本次方案，请重新打开。")}>预检本次方案</button>
                 </div> : null}
           {preview && !run.task_id ? <div className={styles.preview}>
             {preview.topic_review ? <TopicReview review={preview.topic_review} /> : null}
@@ -408,7 +420,7 @@ export function ScheduledTasksWorkspace() {
             <p>{preview.knowledge_references.length} 项知识 · {preview.source_references.length} 条来源 · {preview.approved_asset_count} 条可用素材</p>
             {preview.blockers.map((blocker, index) => <p key={index}>{blocker.impact} {blocker.repair_action}</p>)}
             <button className={styles.primaryButton} type="button" disabled={busy || !preview.confirmable || selected.paused}
-              onClick={() => void action(async () => { await confirmAutomationRun(run.id, preview.preflight_fingerprint); setPreview(null); })}>确认方案并创建任务</button>
+              onClick={() => void action(async () => { await confirmAutomationRun(run.id, preview.preflight_fingerprint); setPreview(null); }, "暂时无法确认是否已创建任务，请先重新读取执行记录。")}>确认方案并创建任务</button>
           </div> : null}
           <details className={styles.diagnostics}>
             <summary>查看引用与确认记录</summary>
