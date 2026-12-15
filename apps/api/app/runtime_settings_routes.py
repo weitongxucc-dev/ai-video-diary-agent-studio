@@ -8,7 +8,7 @@ from app.auth import OnboardingStateError
 from app.model_installer import ModelInstallError
 from app.repository import LEGACY_WORKSPACE_ID
 from app.runtime_settings import (
-    LlmConnectionChanged, LlmConnectionKeyRequired, RuntimeSettingsSaveError,
+    LLM_KEY_DELETE_ACTION, LlmConnectionChanged, LlmConnectionKeyRequired, RuntimeSettingsSaveError,
     checked_runtime_settings_payload, require_connection_revision,
 )
 from app.config import StorageConfigurationError
@@ -97,6 +97,8 @@ def build_runtime_settings_router(*, workspace_for, settings_for, auth_for, comp
         submitted = payload.model_dump()
         try:
             with reload_lock_for():
+                if payload.llm_key_action == LLM_KEY_DELETE_ACTION and not payload.expected_connection_revision:
+                    raise LlmConnectionChanged("请重新读取连接，核对后再移除密钥。")
                 require_connection_revision(workspace_id, payload.expected_connection_revision)
                 reload_allowed_for()()
                 submitted = checked_runtime_settings_payload(workspace_id, settings_for(), submitted)

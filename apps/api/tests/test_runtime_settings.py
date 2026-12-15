@@ -459,7 +459,10 @@ def test_connection_rebind_is_rejected_under_the_save_lock_before_preparation(
     monkeypatch.setattr(runtime_settings, "workspace_settings", read_under_save_lock)
     monkeypatch.setattr(main_module, "_prepare_runtime_reload", lambda *_: pytest.fail("rejected save prepared writes"))
 
-    response = TestClient(main_module.app, client=("127.0.0.1", 50000)).post("/api/settings/runtime", json={
+    client = TestClient(main_module.app, client=("127.0.0.1", 50000))
+    revision = client.get("/api/settings/runtime").json()["connection_revision"]
+    response = client.post("/api/settings/runtime", json={
+        "expected_connection_revision": revision,
         **target, "llm_api_key": " ", "llm_model": "new-model",
         "draft_background_music_path": "/tmp/fixture-bgm.wav",
     })
@@ -512,10 +515,13 @@ def test_stale_connection_revision_cannot_delete_another_tabs_key(
     config_path = workspace.workspace_config_path(workspace_id)
     before = config_path.read_bytes(), config_path.stat().st_ino, dict(workspace_secrets_tool_double.items)
 
-    for stale_revision in (old_revision, other_revision):
+    for stale_revision in (None, "", old_revision, other_revision):
         with monkeypatch.context() as reject_writes:
             reject_writes.setattr(main_module, "_prepare_runtime_reload", lambda *_: pytest.fail("stale save prepared writes"))
-            refused = client.post(path, json={"llm_key_action": "delete", "expected_connection_revision": stale_revision})
+            params = {"llm_key_action": "delete"}
+            if stale_revision is not None:
+                params["expected_connection_revision"] = stale_revision
+            refused = client.post(path, json=params)
         assert refused.status_code == 409
         assert refused.json()["detail"]["error"] == "llm_connection_changed"
         assert "synthetic-latest" not in refused.text
@@ -549,7 +555,10 @@ def test_delete_keeps_original_connection_and_another_providers_key(
     config_path = workspace.workspace_config_path(workspace_id)
 
     for _ in range(2):
-        response = client.post("/api/settings/runtime", json={"llm_key_action": "delete"})
+        revision = client.get("/api/settings/runtime").json()["connection_revision"]
+        response = client.post("/api/settings/runtime", json={
+            "llm_key_action": "delete", "expected_connection_revision": revision,
+        })
         assert response.status_code == 200, response.text
         assert "synthetic-deepseek" not in response.text and "synthetic-minimax" not in response.text
         current = main_module._workspace_settings_for(workspace_id)
