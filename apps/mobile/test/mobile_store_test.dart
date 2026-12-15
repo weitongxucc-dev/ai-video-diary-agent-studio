@@ -77,15 +77,31 @@ void main() {
           'updated_at': '2026-10-10T10:00:00.000Z',
         }),
       });
+      var unreachable = false;
       final store = MobileStore(
         auth: authFixture(),
-        api: HostApi(client: MockClient((_) async => http.Response('', 503))),
+        api: HostApi(
+          client: MockClient((request) async {
+            if (unreachable) {
+              throw http.ClientException('private transport details');
+            }
+            return http.Response('', 503);
+          }),
+        ),
       );
       await store.initialize();
       expect(store.connected, false);
       expect(store.tasks.single['id'], 'persisted-task');
       expect(store.lastUpdated, DateTime.parse('2026-10-10T10:00:00.000Z'));
       expect(store.error, isNotNull);
+      expect(store.reconnectHint, contains('同步'));
+      expect(store.reconnectHint, isNot(contains('Wi-Fi')));
+      unreachable = true;
+      await store.refresh();
+      expect(store.reconnectHint, contains('同一局域网'));
+      expect(store.reconnectHint, isNot(contains('private')));
+      expect(store.tasks.single['id'], 'persisted-task');
+      expect(store.lastUpdated, DateTime.parse('2026-10-10T10:00:00.000Z'));
       await store.disconnect();
       expect(store.tasks, isEmpty);
       expect(store.session, isNull);

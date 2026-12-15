@@ -19,6 +19,7 @@ part 'host_media_api.dart';
 part 'host_command_api.dart';
 
 class AppFailure implements Exception {
+  static const hostUnreachable = 'host_unreachable';
   static const commandConflict = 'companion_command_conflict';
   static const _identityMismatch = 'host_identity_mismatch';
   static const _accessErrors = {
@@ -81,7 +82,11 @@ class HostApi {
             },
           );
     } on Exception {
-      throw const AppFailure('尚未取得主机回执，请检查可信连接并查询原请求后重试。', retryable: true);
+      throw const AppFailure(
+        '尚未取得主机回执，请检查可信连接并查询原请求后重试。',
+        retryable: true,
+        code: AppFailure.hostUnreachable,
+      );
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       final commandConflict =

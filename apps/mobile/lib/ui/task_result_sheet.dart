@@ -390,9 +390,7 @@ class _TaskResultSheetState extends State<TaskResultSheet>
         binding != _binding
             ? '连接身份已变化，请返回进度重新打开作品。'
             : !_connected
-            ? widget.store.loading
-                  ? '正在重新连接电脑'
-                  : '已离线，重新连接后将读取当前版本。'
+            ? widget.store.reconnectHint
             : task == null
             ? (loading ? '正在读取作品' : '请刷新作品状态')
             : playableSequence(task) != null

@@ -86,6 +86,8 @@ void main() {
       await build(true, connected: false);
       expect(find.text('上次同步的作品'), findsOneWidget);
       expect(find.text('重新连接'), findsOneWidget);
+      expect(find.textContaining('同一局域网'), findsOneWidget);
+      expect(find.textContaining('电脑已离线'), findsNothing);
       expect(find.text('查看成片'), findsNothing);
       expect(find.text('查看进度'), findsNothing);
       expect(find.text('需要在电脑确认'), findsNothing);

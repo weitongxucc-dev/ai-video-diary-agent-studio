@@ -169,7 +169,7 @@ class _ConversationPageState extends State<ConversationPage>
                             ),
                     ),
                     if (!store.connected)
-                      _Notice(store.accessError ?? '主机离线，重连后同步对话。草稿不会自动发送。'),
+                      _Notice('${store.reconnectHint} 草稿不会自动发送。'),
                     if (error != null) _Notice(error),
                     if (!commands.ready && commands.error != null)
                       TextButton(
