@@ -4668,7 +4668,7 @@ describe("CreationTaskWorkspace", () => {
     const trimField = screen.getByLabelText("镜头 1 裁剪起点");
     trimField.focus(); fireEvent.change(trimField, { target: { value: "1.5" } });
     mocks.exactEdit.mockResolvedValue({ operation: { id: "trim-edit" } });
-    fireEvent.keyDown(trimField, { key: "Enter" });
+    await userEvent.click(within(screen.getByLabelText("已选镜头详情")).getByRole("button", { name: "应用裁剪" }));
 
     await waitFor(() => expect(mocks.exactEdit).toHaveBeenCalledWith("task-1", {
       request_id: expect.any(String), expected_timeline_version_id: "timeline-version-2", expected_timeline_sequence: 2,
@@ -4676,6 +4676,7 @@ describe("CreationTaskWorkspace", () => {
       clip_id: "clip-1",
       source_start_seconds: 1.5,
     }));
+    expect(mocks.exactEdit).toHaveBeenCalledOnce();
     expect(mocks.exactPreview).not.toHaveBeenCalled();
     await expectTaskVersion(/版本 3$/);
     expect(screen.getByLabelText("源素材预览")).toBeInTheDocument();
@@ -5055,14 +5056,31 @@ describe("CreationTaskWorkspace", () => {
     fireEvent.click(openStoryboardClip(1));
     const quick = screen.getByRole("region", { name: "镜头 01 快速编辑" });
     const quickStart = within(quick).getByLabelText("镜头 1 快速裁剪起点");
+    const user = userEvent.setup();
+    await user.click(quickStart);
     fireEvent.change(quickStart, { target: { value: "1.5" } });
     expect(screen.getByText("未应用")).toBeInTheDocument();
     expect(screen.queryByText(/版本 2$/)).not.toBeVisible();
-    fireEvent.blur(quickStart);
+    await user.click(openStoryboardClip(2));
+    expect(mocks.exactEdit).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("镜头 2 快速裁剪起点")).toHaveValue(1);
+    await user.click(openStoryboardClip(1));
+    const returned = screen.getByLabelText("镜头 1 快速裁剪起点");
+    expect(returned).toHaveValue(1.5);
+    await user.click(returned);
+    await user.click(getWorkspaceViewControl(/^资料准备：/));
+    expect(document.querySelector("[data-active-view=prepare]")).toBeInTheDocument();
+    expect(mocks.exactEdit).not.toHaveBeenCalled();
+    await user.click(getWorkspaceViewControl(/^视频剪辑：/));
+    await user.click(openStoryboardClip(1));
+    const restored = screen.getByLabelText("镜头 1 快速裁剪起点");
+    expect(restored).toHaveValue(1.5);
+    await user.type(restored, "{Enter}");
     await waitFor(() => expect(mocks.exactEdit).toHaveBeenCalledWith(task.id, {
       operation_type: "TrimClip", clip_id: "clip-1", source_start_seconds: 1.5,
       request_id: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i), expected_timeline_version_id: task.current_timeline_version_id, expected_timeline_sequence: 2,
     }));
+    expect(mocks.exactEdit).toHaveBeenCalledOnce();
     expect(mocks.exactPreview).not.toHaveBeenCalled();
     expect(await screen.findByRole("alert")).toHaveTextContent("草稿暂不可用");
     fireEvent.click(openStoryboardClip(2));
@@ -5071,8 +5089,9 @@ describe("CreationTaskWorkspace", () => {
     expect(screen.getByLabelText("镜头 1 快速裁剪起点")).toHaveValue(1.5);
     expect(screen.getByLabelText("镜头 1 裁剪起点")).toHaveValue(1.5);
     await waitFor(() => expect(screen.getByLabelText("镜头 1 快速裁剪起点")).toHaveValue(1.5));
-    fireEvent.click(within(quick).getByRole("button", { name: "换素材" }));
-    fireEvent.click(within(quick).getByRole("button", { name: "打开镜头详情" }));
+    const restoredQuick = within(screen.getByRole("region", { name: "镜头 01 快速编辑" }));
+    fireEvent.click(restoredQuick.getByRole("button", { name: "换素材" }));
+    fireEvent.click(restoredQuick.getByRole("button", { name: "打开镜头详情" }));
     expect(mocks.openQuickDetails).toHaveBeenCalledOnce();
     mocks.undoTimeline.mockResolvedValue({});
     mocks.getWorkspace.mockResolvedValue(workspace(
@@ -5081,6 +5100,7 @@ describe("CreationTaskWorkspace", () => {
     ));
     fireEvent.click(screen.getByRole("button", { name: "撤销" }));
     await waitFor(() => expect(screen.getByLabelText("镜头 1 裁剪起点")).toHaveValue(2));
+    expect(mocks.undoTimeline).toHaveBeenCalledOnce();
   });
 
   it("opens both previews for the inspector’s changed second shot without saving the draft", async () => {
@@ -5791,7 +5811,7 @@ describe("CreationTaskWorkspace", () => {
     expect(mocks.confirmEdit).not.toHaveBeenCalled();
 
   });
-  it("previews original audio from the selected saved clip without immediately confirming", async () => {
+  it("previews adding original audio from the selected saved clip without immediately confirming", async () => {
     const initial=subtitleCoverWorkspace();
     initial.montage!.clips=[{id:"clip-original",cue_id:"cue-1",asset_id:"asset-1",segment_id:"segment-1",
       source_reference:"workspace://video.mp4",source_start_seconds:2,source_end_seconds:8,
@@ -5804,10 +5824,10 @@ describe("CreationTaskWorkspace", () => {
     fireEvent.click(getWorkspaceViewControl(/^视频剪辑：/));
     fireEvent.click(openStoryboardClip(1));
     fireEvent.change(screen.getByLabelText("镜头 1 裁剪起点"),{target:{value:"3"}});
-    expect(screen.getByRole("button",{name:"试听原声"})).toBeDisabled();
+    expect(screen.getByRole("button",{name:"添加镜头原声"})).toBeDisabled();
     fireEvent.change(screen.getByLabelText("镜头 1 裁剪起点"),{target:{value:"2"}});
     fireEvent.change(await readyInput("局部修改要求"),{target:{value:"原有未发送草稿"}});
-    fireEvent.click(screen.getByRole("button",{name:"试听原声"}));
+    fireEvent.click(screen.getByRole("button",{name:"添加镜头原声"}));
     await waitFor(()=>expect(mocks.previewEdit).toHaveBeenCalledWith("task-1",{
       raw_command:"提取当前镜头原声",context_stage:"montage",selected_object_refs:["clip:clip-original"],playhead_ms:1500}));
     await waitFor(() => expect(screen.getByLabelText("局部修改要求")).toHaveValue("原有未发送草稿"));

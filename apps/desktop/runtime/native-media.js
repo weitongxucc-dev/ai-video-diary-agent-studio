@@ -9,7 +9,34 @@ function createNativeMedia({ showSaveDialog, getWindow, webOrigin, getMediaDirec
   const trustedWindow = createTrustedWindowContext({ getWindow, webOrigin, getApiEndpoint });
 
   function captureSaveContext() {
-    return trustedWindow.capture({ errorMessage: saveSourceError });
+    const context = trustedWindow.capture({ errorMessage: saveSourceError });
+    if (!context) return null;
+    let status;
+    return { ...context, readStatus: () => status, async fetchPath(...args) {
+      const response = await context.fetchPath(...args);
+      status = response.status;
+      return response;
+    } };
+  }
+
+  function saveFailure(error, status) {
+    switch (error?.code) {
+      case 'ENOENT':
+      case 'ENOTDIR':
+        return '保存位置已不可用，请选择其他文件夹。';
+      case 'ENOSPC':
+      case 'EDQUOT':
+        return '保存位置空间不足，请释放空间或选择其他位置。';
+      case 'EACCES':
+      case 'EPERM':
+      case 'EROFS':
+      case 'EISDIR':
+        return '无法写入所选位置，请选择可写的文件夹。';
+    }
+    if (error?.message === saveSourceError) return saveSourceError;
+    if (status === 409) return '当前无法按原选择保存，请刷新作品后重新选择。';
+    if (status !== undefined && status !== 200) return '暂时无法读取所选内容，请返回作品核对后重试。';
+    return '请返回作品检查所选内容是否可用，再选择保存位置重试。';
   }
 
   async function saveRenderedVideo(taskId, expectedVersionId) {
@@ -42,7 +69,7 @@ function createNativeMedia({ showSaveDialog, getWindow, webOrigin, getMediaDirec
           taskId,
           errorCode: error.code || error.name || 'unknown',
         });
-        return { saved: false, error: error.message || '成片保存失败。' };
+        return { saved: false, error: saveFailure(error, context.readStatus()) };
       }
     } finally { context.dispose(); }
   }
@@ -72,7 +99,7 @@ function createNativeMedia({ showSaveDialog, getWindow, webOrigin, getMediaDirec
       } catch (error) {
         await fs.promises.unlink(temporaryPath).catch(() => undefined);
         recordLifecycle('cover-image-save-failed', { taskId, coverId, errorCode: error.code || error.name || 'unknown' });
-        return { saved: false, error: error.message || '封面保存失败。' };
+        return { saved: false, error: saveFailure(error, context.readStatus()) };
       }
     } finally { context.dispose(); }
   }
@@ -111,7 +138,7 @@ function createNativeMedia({ showSaveDialog, getWindow, webOrigin, getMediaDirec
       } catch (error) {
         await fs.promises.unlink(temporaryPath).catch(() => undefined);
         recordLifecycle('subtitle-file-save-failed', { taskId: selection.taskId, mode: selection.mode, errorCode: error.code || error.name || 'unknown' });
-        return { saved: false, error: error.message || '字幕保存失败。' };
+        return { saved: false, error: saveFailure(error, context.readStatus()) };
       }
     } finally { context.dispose(); }
   }

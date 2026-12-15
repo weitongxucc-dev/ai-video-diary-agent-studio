@@ -3,6 +3,7 @@ import { createRef, type ComponentProps } from "react";
 import { WorkspacePageContext, type WorkspacePageSlot } from "../workbench/context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CreationTaskMontageClip, CreationTaskWorkspace } from "@/lib/types";
+import { ASSISTANT_LOCATE_REFERENCE_EVENT } from "@/lib/assistant-reference";
 import { ClipThumbnail, VideoClipInspector, VideoClipQuickEditor, VideoEditingStage } from "../VideoEditor";
 
 vi.mock("../NarrationWaveformTrack", () => ({ NarrationWaveformTrack: () => <div>配音</div> }));
@@ -447,6 +448,32 @@ describe("complete source in clip details and replacement", () => {
     expect(source).toHaveAttribute("aria-pressed", "true");
     return screen.getByLabelText<HTMLVideoElement>("镜头源素材预览");
   }
+
+  it("opens each selected clip's original range for playback or source lookup without editing", () => {
+    const onPreview = vi.fn();
+    const located = vi.fn();
+    window.addEventListener(ASSISTANT_LOCATE_REFERENCE_EVENT, located);
+    try {
+      const view = render(inspector(clip, onPreview));
+      fireEvent.click(screen.getByRole("button", { name: "打开原片试听" }));
+      openSource();
+      fireEvent.click(screen.getByRole("button", { name: "查看素材" }));
+      expect(screen.getByLabelText("已选镜头详情")).not.toHaveTextContent("timeline-1");
+      view.rerender(inspector({ ...clip, id: "clip-2", source_start_seconds: 6.5, source_end_seconds: 9 }, onPreview));
+      fireEvent.click(screen.getByRole("button", { name: "查看素材" }));
+      expect(located.mock.calls.map(([event]) => event.detail)).toEqual([
+        { kind: "material", label: "镜头 1 的原片", selection: { scope: "asset", asset_id: clip.asset_id },
+          source_window: { start_ms: 2000, end_ms: 5000, preserve_audio: true } },
+        { kind: "material", label: "镜头 1 的原片", selection: { scope: "asset", asset_id: clip.asset_id },
+          source_window: { start_ms: 2000, end_ms: 5000, preserve_audio: true } },
+        { kind: "material", label: "镜头 1 的原片", selection: { scope: "asset", asset_id: clip.asset_id },
+          source_window: { start_ms: 6500, end_ms: 9000, preserve_audio: true } },
+      ]);
+      expect(onPreview).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener(ASSISTANT_LOCATE_REFERENCE_EVENT, located);
+    }
+  });
 
   it("isolates same-source clip positions and resumes each preview role on its decoded seek target", () => {
     const play = vi.spyOn(HTMLMediaElement.prototype,"play").mockResolvedValue();

@@ -416,7 +416,7 @@ describe("CreationTaskWorkspace 输出页原生保存反馈", () => {
   it("保存失败时在输出页显示未保存状态、原因和可执行下一步", async () => {
     const saveRenderedVideo = vi.fn().mockResolvedValue({
       saved: false,
-      error: "ENOENT: no such file or directory, open '/Volumes/素材盘/成片.mp4'",
+      error: "保存位置已不可用，请选择其他文件夹。",
     });
     useElectronSave(saveRenderedVideo);
 
@@ -429,22 +429,18 @@ describe("CreationTaskWorkspace 输出页原生保存反馈", () => {
     const alert = await screen.findByRole("alert");
     // 1) 未保存状态
     expect(alert).toHaveTextContent(/没有保存到本地/);
-    // 2) 原因：桌面端返回的原始报错必须保留，不得被通用文案吞掉
-    expect(alert).toHaveTextContent("ENOENT: no such file or directory");
-    // 3) 可执行下一步
-    expect(alert).toHaveTextContent(/再次点击「保存到本地」/);
+    expect(alert).toHaveTextContent("保存位置已不可用");
+    expect(alert.querySelector("strong")).toHaveTextContent("请选择其他文件夹");
     // 失败不得留下成功提示
     expect(screen.queryByText(/^已保存(?:：|到所选位置)/)).not.toBeInTheDocument();
     expect(screen.getByRole("status", { name: "成片质量检查状态" })).toHaveTextContent("当前成片尚未检查");
   });
 
   it.each([
-    "本地服务没有返回可保存的 MP4（HTTP 404）。",
-    "作品版本已变化，请刷新当前任务后重新下载。",
-  ])("本地服务拒绝保存时保留具体原因：%s", async reason => {
-    // 真实 IPC 返回形状：main.js 的 save-rendered-video 是 resolve {saved, error}，
-    // 不会 reject、也不会把 API 的 body/code 结构化传回，error 就是一句人话字符串。
-    // 若下一步只写「检查保存位置」，用户会对着完好的外接盘反复重试，永远查不到真正原因。
+    ["暂时无法读取所选内容，请返回作品核对后重试。", "返回作品核对"],
+    ["当前无法按原选择保存，请刷新作品后重新选择。", "刷新作品后重新选择"],
+    ["ENOENT: open '/Volumes/素材盘/成片.mp4'（HTTP 404）", "返回作品检查所选内容"],
+  ])("本地服务拒绝保存时给出可执行下一步", async (reason, action) => {
     const saveRenderedVideo = vi.fn().mockResolvedValue({
       saved: false,
       error: reason,
@@ -458,11 +454,8 @@ describe("CreationTaskWorkspace 输出页原生保存反馈", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(/没有保存到本地/);
-    // 桌面端返回的原始原因必须原样保留
-    expect(alert).toHaveTextContent(reason);
-    // 下一步必须同时覆盖「当前成片/本地服务」和「保存位置」，不能只归因磁盘
-    expect(alert).toHaveTextContent(/当前成片和本地服务/);
-    expect(alert).toHaveTextContent(/保存位置是否可写/);
+    expect(alert.querySelector("strong")).toHaveTextContent(action);
+    expect(alert).not.toHaveTextContent(/ENOENT|HTTP 404|\/Volumes/);
     expect(screen.queryByText(/^已保存(?:：|到所选位置)/)).not.toBeInTheDocument();
   });
 
@@ -487,7 +480,7 @@ describe("CreationTaskWorkspace 输出页原生保存反馈", () => {
 
   it("失败后可以重新保存，成功提示只出现在真正写入之后", async () => {
     const saveRenderedVideo = vi.fn()
-      .mockResolvedValueOnce({ saved: false, error: "ENOSPC: no space left on device, write '/Volumes/素材盘/成片.mp4'" })
+      .mockResolvedValueOnce({ saved: false, error: "保存位置空间不足，请释放空间或选择其他位置。" })
       .mockResolvedValueOnce({ saved: true, fileName: "成片.mp4" });
     useElectronSave(saveRenderedVideo);
 
@@ -496,7 +489,7 @@ describe("CreationTaskWorkspace 输出页原生保存反馈", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: /^检查与输出：/ }));
     fireEvent.click(screen.getByRole("button", { name: "保存到本地" }));
 
-    await screen.findByRole("alert");
+    expect(await screen.findByRole("alert")).toHaveTextContent("请释放空间或选择其他位置");
     expect(screen.queryByText(/^已保存(?:：|到所选位置)/)).not.toBeInTheDocument();
     const retry = screen.getByRole("button", { name: "保存到本地" });
     expect(retry).toBeEnabled();
@@ -530,7 +523,7 @@ describe("CreationTaskWorkspace 输出页原生保存反馈", () => {
     fireEvent.click(screen.getByRole("button", { name: "制作进度" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "检查与输出：成片版本待核对" }));
     fireEvent.click(screen.getByRole("button", { name: "保存到本地" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("当前成片缺少时间线版本");
+    expect(await screen.findByRole("alert")).toHaveTextContent("当前成片还无法核对版本");
     expect(saveRenderedVideo).not.toHaveBeenCalled();
     expect(screen.queryByText(/^已保存(?:：|到所选位置)/)).not.toBeInTheDocument();
   });
@@ -545,7 +538,7 @@ describe("CreationTaskWorkspace 输出页原生保存反馈", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(/没有保存到本地/);
-    expect(alert).toHaveTextContent("请在桌面客户端中使用原生保存功能");
+    expect(alert).toHaveTextContent("请在桌面应用中保存成片");
     expect(screen.queryByText(/^已保存(?:：|到所选位置)/)).not.toBeInTheDocument();
   });
 });
@@ -579,7 +572,7 @@ describe("CreationTaskWorkspace 字幕保存", () => {
   it("显式选择双语后传当前版本和两轨，取消无成功提示，失败可重试", async () => {
     const saveSubtitleFile = vi.fn()
       .mockResolvedValueOnce({ saved: false, canceled: true })
-      .mockResolvedValueOnce({ saved: false, error: "当前字幕版本已变化" })
+      .mockResolvedValueOnce({ saved: false, error: "当前无法按原选择保存，请刷新作品后重新选择。" })
       .mockResolvedValueOnce({ saved: true, fileName: "task-1-zh-en.srt" });
     Object.defineProperty(window, "electronAPI", { configurable: true, value: { saveSubtitleFile } });
     const workspace = subtitleWorkspace();
@@ -599,7 +592,7 @@ describe("CreationTaskWorkspace 字幕保存", () => {
     expect(screen.queryByText(/字幕已保存/)).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("字幕 1 文本"), { target: { value: "本地未提交草稿" } });
     fireEvent.click(save);
-    expect(await screen.findByRole("alert")).toHaveTextContent("当前字幕版本已变化");
+    expect(await screen.findByRole("alert")).toHaveTextContent("刷新作品后重新选择");
     expect(screen.getByLabelText("字幕 1 文本")).toHaveValue("本地未提交草稿");
     expect(screen.getByRole("alert")).toHaveTextContent("当前任务与字幕草稿未修改");
     fireEvent.click(save);
