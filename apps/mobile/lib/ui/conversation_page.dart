@@ -17,38 +17,49 @@ typedef _ConversationRow = ({
 List<_ConversationRow> _conversationRows(
   List<ConversationTurn> turns,
   Map<String, ConversationTurn> taskCards,
-  Set<String> playableTasks,
+  Map<String, Map<String, dynamic>> playableTasks,
 ) {
   final rows = <_ConversationRow>[];
   for (var i = 0; i < turns.length; i++) {
     final turn = turns[i];
+    final task = playableTasks[turn.taskId];
     var end = i + 1;
     var failed = false;
     if (turn.hasUserInput &&
         turn.turnId != null &&
         turn.status == CommandStatus.completed &&
         !turn.awaitingRenderDevice &&
+        !turn.replyOnly &&
         taskCards[turn.taskId] == turn &&
-        playableTasks.contains(turn.taskId)) {
+        task != null) {
       while (end < turns.length) {
         final step = turns[end];
+        final hasReply =
+            step.status == CommandStatus.completed &&
+            step.reply?.trim().isNotEmpty == true;
         if (step.sourceTurnId != turn.turnId ||
             step.taskId != turn.taskId ||
             step.hasUserInput ||
             step.awaitingRenderDevice ||
-            (step.status != CommandStatus.completed &&
-                step.status != CommandStatus.failed)) {
+            step.replyOnly ||
+            (!hasReply && step.status != CommandStatus.failed)) {
           break;
         }
         if (step.status == CommandStatus.failed) failed = true;
         end++;
       }
     }
-    rows.add((
-      turn: turn,
-      steps: failed ? turns.sublist(i + 1, end) : const [],
-    ));
-    if (failed) i = end - 1;
+    // Rendered works wait for review. A playable older version during a
+    // different stage is not enough to hide a new decision or a lone reply.
+    final stepCount = end - i - 1;
+    final fold =
+        failed ||
+        (stepCount >= 2 &&
+            task?['stage'] == 'review' &&
+            (task?['status'] == 'waiting_for_user' ||
+                task?['status'] == 'completed'));
+    rows.add((turn: turn, steps: fold ? turns.sublist(i + 1, end) : const []));
+    if (fold) i = end - 1;
   }
   return rows;
 }
@@ -112,7 +123,7 @@ class _ConversationPageState extends State<ConversationPage>
           for (final task in store.tasks)
             if (task['workspace_id'] == session?.workspaceId &&
                 playableSequence(task) != null)
-              task['id'] as String,
+              task['id'] as String: task,
       });
       final error = commands.targetChanged
           ? '电脑对话已切换。请点顶部重新选择目标，原文已保留。'
@@ -498,9 +509,11 @@ class _TurnView extends StatelessWidget {
             dense: true,
             expandedAlignment: Alignment.centerLeft,
             expandedCrossAxisAlignment: CrossAxisAlignment.start,
-            title: const Text(
-              '此前有制作步骤未完成',
-              style: TextStyle(fontSize: 14, color: Color(0xff5e687c)),
+            title: Text(
+              steps.any((step) => step.status == CommandStatus.failed)
+                  ? '此前有制作步骤未完成'
+                  : '制作过程',
+              style: const TextStyle(fontSize: 14, color: Color(0xff5e687c)),
             ),
             children: [
               for (final step in steps)
