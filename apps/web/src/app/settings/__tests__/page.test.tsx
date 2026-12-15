@@ -439,3 +439,15 @@ it("核对不到原连接时只提供读取，不开放保存或移除操作", a
   expect(screen.queryByRole("button", { name: "移除密钥" })).toBeNull();
   expect(screen.queryByRole("button", { name: "保存连接" })).toBeNull();
 });
+
+it("重开遇到连接恢复未完成时不展示此前可用状态", async () => {
+  api.getRuntimeSettings.mockResolvedValue({ ...runtimeWithServiceState("可用"),
+    connection_revision: "unsettled", connection_recovery_required: true });
+  await renderSettings();
+  expect(screen.getByRole("alert")).toHaveTextContent("重新填写密钥");
+  expect(screen.queryByTestId("llm-service-badge")).toBeNull();
+  expect(screen.getByPlaceholderText("请重新填写密钥")).toBeEnabled();
+  expect(screen.getByRole("button", { name: "移除密钥" })).toBeEnabled();
+  expect(screen.queryByText(/最近调用成功/)).toBeNull();
+  expect(screen.getByRole("button", { name: "保存连接" })).toBeEnabled();
+});

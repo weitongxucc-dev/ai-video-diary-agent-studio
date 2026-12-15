@@ -15,6 +15,7 @@ type LlmProviderFieldsProps = {
   apiKeyConfigured: boolean;
   apiKeyObservation?: string | null;
   providerUnresolved?: boolean;
+  recoveryRequired?: boolean;
 };
 
 export function LlmProviderFields({
@@ -25,6 +26,7 @@ export function LlmProviderFields({
   apiKeyConfigured,
   apiKeyObservation,
   providerUnresolved = false,
+  recoveryRequired = false,
 }: LlmProviderFieldsProps) {
   const fallbackProvider = LLM_PROVIDER_PRESETS.some((item) => item.id === initialProvider)
     ? initialProvider
@@ -109,7 +111,7 @@ export function LlmProviderFields({
             maxLength={512}
             name="llm_api_key"
             onChange={event => setHasKeyDraft(event.currentTarget.value.length > 0)}
-            placeholder={keyConfigured || keyStatusPending ? "留空保留当前密钥" : "粘贴服务商提供的密钥"}
+            placeholder={recoveryRequired ? "请重新填写密钥" : keyConfigured || keyStatusPending ? "留空保留当前密钥" : "粘贴服务商提供的密钥"}
             type="password"
           />
           {keyConfigured || keyStatusPending ? (

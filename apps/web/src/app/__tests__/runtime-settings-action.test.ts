@@ -40,6 +40,20 @@ describe("设置保存反馈", () => {
       JSON.stringify({ detail: { error: "llm_connection_key_required", message: "sensitive" } })));
     expect(await feedback(data)).toContain(removing ? "密钥未移除" : "原连接已保留");
   });
+  it("保存返回仍需恢复时不把连接误报为成功", async () => {
+    const data = new FormData();
+    data.set("settings_section", "model");
+    data.set("expected_connection_revision", "original");
+    vi.mocked(updateRuntimeSettings).mockResolvedValueOnce({
+      connection_recovery_required: true,
+    } as Awaited<ReturnType<typeof updateRuntimeSettings>>);
+    expect(await feedback(data)).toContain("连接仍暂停");
+  });
+  it("恢复未完成时提示暂停，不展示服务原文", async () => {
+    vi.mocked(updateRuntimeSettings).mockRejectedValueOnce(new ApiRequestError(503,
+      JSON.stringify({detail:{error:"llm_connection_recovery_required",message:"sensitive"}})));
+    expect(await feedback(new FormData())).toContain("连接已暂停");
+  });
   it("已保存但未生效时不建议重新提交", async () => {
     vi.mocked(updateRuntimeSettings).mockRejectedValueOnce(new ApiRequestError(503,
       JSON.stringify({ detail: "配置已保存，运行重载失败；请检查运行状态。" })));

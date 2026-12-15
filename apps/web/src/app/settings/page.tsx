@@ -455,6 +455,7 @@ export default async function SettingsPage({
   const { runtime, models, foundation, offline } = await loadSettings();
   const profile = foundation?.profile;
   const settingItems = runtime?.settings ?? [];
+  const recoveryRequired = runtime?.connection_recovery_required === true;
   const providerSetting = getSetting(settingItems, "LLM_PROVIDER");
   const providerUnresolved = providerSetting?.configured === false && providerSetting.value === null;
   const status = runtime?.status;
@@ -496,7 +497,7 @@ export default async function SettingsPage({
             <div>
               <dt>对话与文字模型</dt>
               <dd>
-                {status?.llm.configured
+                {recoveryRequired ? "需重新核对" : status?.llm.configured
                   ? `${llmServiceView(settingItems).label} · ${status.llm.provider} / ${status.llm.model}`
                   : llmServiceView(settingItems).label}
               </dd>
@@ -540,7 +541,7 @@ export default async function SettingsPage({
         <section className={`${own.main} ${formStyles.surface} ${voiceStyles.surface}`}>
           {offline ? <p role="alert">暂时无法连接本地服务。</p> : null}
           <aside className={own.guidance} aria-label="当前设置说明">
-            {activeCategory === "model" ? <LlmServiceBadge settings={settingItems} /> : null}
+            {activeCategory === "model" && !recoveryRequired ? <LlmServiceBadge settings={settingItems} /> : null}
             {activeGuidance.status ? <div><span>当前状态</span><strong>{activeGuidance.status}</strong></div> : null}
             <p>{activeGuidance.impact}</p>
             {activeGuidance.actionHref && activeGuidance.actionLabel ? <Link href={activeGuidance.actionHref}>{activeGuidance.actionLabel}</Link> : null}
@@ -574,7 +575,9 @@ export default async function SettingsPage({
                 </div>
 
               </div>
-              <LlmServiceDetail settings={settingItems} />
+              {recoveryRequired ? (
+                <p role="alert">上次更改的结果还没有确认，连接已暂停。请核对服务商和连接地址，重新填写密钥并保存。</p>
+              ) : <LlmServiceDetail settings={settingItems} />}
               {/* 这三处 `status?.llm.configured` 只是回填表单的兵底，不是状态显示。
                   未配置时后端把 llm.base_url / model / provider 换成占位值
                   （"local" / "source-grounded-v1" / "local-extractive"），
@@ -582,10 +585,11 @@ export default async function SettingsPage({
               <LlmProviderFields
                 formId="llm-settings-form"
                 providerUnresolved={providerUnresolved}
-                apiKeyConfigured={Boolean(
+                recoveryRequired={recoveryRequired}
+                apiKeyConfigured={!recoveryRequired && Boolean(
                   getSetting(settingItems, "LLM_API_KEY")?.configured,
                 )}
-                apiKeyObservation={getSetting(settingItems, "LLM_API_KEY")?.value}
+                apiKeyObservation={recoveryRequired ? "状态未知" : getSetting(settingItems, "LLM_API_KEY")?.value}
                 baseUrl={
                   valueOfSetting(settingItems, "LLM_BASE_URL") ||
                   (providerUnresolved ? "" : (status?.llm.configured ? status.llm.base_url : null) || "https://api.minimax.cn/v1")

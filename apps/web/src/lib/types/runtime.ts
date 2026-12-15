@@ -117,6 +117,7 @@ export type RuntimeSettingItem = {
 };
 export type RuntimeSettings = {
     connection_revision?: string | null;
+    connection_recovery_required?: boolean | null;
     settings: RuntimeSettingItem[];
     status: SystemStatus;
 };
