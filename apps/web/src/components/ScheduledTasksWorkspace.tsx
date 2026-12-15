@@ -230,7 +230,10 @@ export function ScheduledTasksWorkspace() {
   const selected = items?.find(item => item.id === selectedId) ?? null, run = runs.find(item => item.id === runId) ?? null;
   const optionsUsable = Boolean(options && !optionsFailed);
 
+  // A background tick must not invalidate a slower read of the same resource.
+  const inFlight = useRef({ items: false, options: false, runs: false });
   const refreshItems = useCallback(async () => {
+    inFlight.current.items = true;
     const current = ++revision.current;
     setReading(true);
     try {
@@ -239,11 +242,12 @@ export function ScheduledTasksWorkspace() {
     } catch {
       if (current === revision.current) setItemsFailed(true);
     } finally {
-      if (current === revision.current) setReading(false);
+      if (current === revision.current) { inFlight.current.items = false; setReading(false); }
     }
   }, []);
 
   const refreshOptions = useCallback(async () => {
+    inFlight.current.options = true;
     const current = ++optionsRevision.current;
     setReadingOptions(true);
     try {
@@ -252,7 +256,7 @@ export function ScheduledTasksWorkspace() {
     } catch {
       if (current === optionsRevision.current) setOptionsFailed(true);
     } finally {
-      if (current === optionsRevision.current) setReadingOptions(false);
+      if (current === optionsRevision.current) { inFlight.current.options = false; setReadingOptions(false); }
     }
   }, []);
 
@@ -262,6 +266,7 @@ export function ScheduledTasksWorkspace() {
   }, [refreshItems, refreshOptions]);
 
   const readRuns = useCallback(async (id: string) => {
+    inFlight.current.runs = true;
     const current = ++runRevision.current;
     setRunRead(read => ({ id, status: "reading", items: read?.id === id ? read.items : [] }));
     try {
@@ -273,6 +278,8 @@ export function ScheduledTasksWorkspace() {
       if (current === runRevision.current && selectedRef.current === id) {
         setRunRead(read => ({ id, status: "failed", items: read?.id === id ? read.items : [] }));
       }
+    } finally {
+      if (current === runRevision.current) inFlight.current.runs = false;
     }
   }, []);
   useEffect(() => {
@@ -280,13 +287,13 @@ export function ScheduledTasksWorkspace() {
     const reads = revision;
     const optionReads = optionsRevision;
     const runReads = runRevision;
-    function refreshVisibleSchedule() {
-      refresh();
-      if (selectedRef.current) void readRuns(selectedRef.current);
-    }
-    refreshVisibleSchedule();
+    refresh();
+    if (selectedRef.current) void readRuns(selectedRef.current);
     const interval = window.setInterval(() => {
-      if (document.visibilityState === "visible") refreshVisibleSchedule();
+      if (document.visibilityState !== "visible") return;
+      if (!inFlight.current.items) void refreshItems();
+      if (!inFlight.current.options) void refreshOptions();
+      if (selectedRef.current && !inFlight.current.runs) void readRuns(selectedRef.current);
     }, 5000);
     return () => {
       window.clearInterval(interval);
@@ -294,7 +301,7 @@ export function ScheduledTasksWorkspace() {
       optionReads.current++;
       runReads.current++;
     };
-  }, [active, refresh, readRuns]);
+  }, [active, refresh, refreshItems, refreshOptions, readRuns]);
   useEffect(() => {
     setRunId(null);
     setPreview(null);

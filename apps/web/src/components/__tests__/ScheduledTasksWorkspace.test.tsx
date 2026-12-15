@@ -1,5 +1,5 @@
 import { chooseSelectValue } from "./select-interaction";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ScheduledTasksWorkspace } from "../ScheduledTasksWorkspace";
 import type { Automation,AutomationRun } from "@/lib/automation-api";
@@ -180,4 +180,21 @@ it("shows understandable old arrangement types without internal fields", async (
   fireEvent.click(screen.getByText("旧版安排记录"));
   expect(await screen.findByText("素材分析 · 原定闲时执行")).toBeVisible();
   expect(screen.queryByText(/private_schedule_id|private_target|material_analysis/)).not.toBeInTheDocument();
+});
+
+it("keeps a slow list response usable across background refreshes while options keep updating", async () => {
+  vi.useFakeTimers();
+  try {
+    let finish!: (list: Awaited<ReturnType<typeof api.listAutomations>>) => void;
+    vi.mocked(api.listAutomations).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const view = render(<ScheduledTasksWorkspace />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5100); });
+    expect(api.getAutomationOptions).toHaveBeenCalledTimes(2);
+    await act(async () => { finish({ items: [automation({ name: "慢速读取的安排" })], total_count: 1 }); });
+    expect(screen.getByRole("button", { name: /慢速读取的安排/ })).toBeVisible();
+    expect(api.listAutomations).toHaveBeenCalledTimes(1);
+    view.unmount();
+  } finally {
+    vi.useRealTimers();
+  }
 });
