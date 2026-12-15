@@ -123,6 +123,15 @@ class EditControlUseCase:
             actual = self.proposal(latest, proposal_id, actor, connection=conn)
             if actual != proposed:
                 raise EditPreviewRejected(409, '原提案在提交前已变化')
+            # An already rejected proposal is a readback, even if a new draft now exists.
+            if actual.status == 'proposed':
+                candidates = self.repository.edit_records.list_edit_proposals(task.workspace_id, task.id,
+                    base_version_id=latest.current_timeline_version_id, member_id=actor.user_id or actor.member_id,
+                    connection=conn)
+                matching_ids = [item.id for item in candidates if not subtitle_only
+                    or is_subtitle_edit(item.operation['operation_type'], item.operation['payload'])]
+                if matching_ids != [proposal_id]:
+                    raise EditPreviewRejected(409, '无法唯一确定要取消的提案，请明确选择哪一份。作品未改变。')
 
         with self.repository._connect() as conn:
             conn.execute('BEGIN IMMEDIATE')

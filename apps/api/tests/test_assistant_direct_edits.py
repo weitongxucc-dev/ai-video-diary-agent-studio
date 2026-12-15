@@ -390,13 +390,14 @@ def test_real_sdk_subtitle_rounds_canvas_replay_restore_and_undo(metadata_http_s
 
 
 @pytest.mark.parametrize("metadata_http_state", ["local"], indirect=True)
-def test_real_sdk_rejects_pending_subtitle_and_cold_read_cannot_adopt(metadata_http_state, tmp_path, monkeypatch):
+@pytest.mark.parametrize("ambiguous", [False, True], ids=["one-pending", "two-pending"])
+def test_real_sdk_rejects_pending_subtitle_and_cold_read_cannot_adopt(metadata_http_state, tmp_path, monkeypatch, ambiguous):
     from fastapi.testclient import TestClient
     from app.audio_timeline import AudioTimeline
     from app.montage import creation_task_montage_plan_to_payload
 
     state = metadata_http_state
-    workspace, member_id = state.task.workspace_id, state.member.member_id
+    workspace = state.task.workspace_id
     # Existing confirmed input for a metadata-only editing task.
     script = CreationTaskScript("fixed-script", workspace, state.task.id, "fixture-run", "fixture-topic",
         "既有文案", "zh-CN", [CreationTaskScriptSection("section", "开头", "原字幕", "既有画面", [])],
@@ -428,6 +429,7 @@ def test_real_sdk_rejects_pending_subtitle_and_cold_read_cannot_adopt(metadata_h
     monkeypatch.setattr(main.montage_renderer, "render", no_media)
 
     calls = []
+    discard_refusals = []
 
     class Bridge(BaseHTTPRequestHandler):
         def exchange(self):
@@ -435,6 +437,8 @@ def test_real_sdk_rejects_pending_subtitle_and_cold_read_cannot_adopt(metadata_h
                 content=self.rfile.read(int(self.headers.get("content-length", "0"))),
                 headers={"Content-Type": "application/json"})
             calls.append((self.command, self.path, response.status_code))
+            if self.command == "POST" and self.path.endswith("/reject") and response.status_code == 409:
+                discard_refusals.append(response.json()["detail"])
             self.send_response(response.status_code)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -455,6 +459,7 @@ def test_real_sdk_rejects_pending_subtitle_and_cold_read_cannot_adopt(metadata_h
     runner.write_text(SDK_RUNNER)
     session_id = str(uuid4())
     preview_message = "先看看把第一条字幕改成新字幕的方案，等我确认。"
+    alternate_message = "再看看把第一条字幕改成另一条字幕的方案，等我确认。"
     refusal_message = "不要采用刚才的字幕修改方案，请取消这份待确认的修改，保留当前作品。"
     tools = ["read_current_task", "read_task_edit_capabilities", "preview_typed_edit",
              "read_edit_control_context", "discard_edit_proposal"]
@@ -462,14 +467,15 @@ def test_real_sdk_rejects_pending_subtitle_and_cold_read_cannot_adopt(metadata_h
     def run_sdk(_settings, **kwargs):
         message = kwargs["message"]
         steps = [{"name": "read_current_task", "args": {}}]
-        if message == preview_message:
+        if message in {preview_message, alternate_message}:
             steps += [{"name": "read_task_edit_capabilities", "args": {}},
                 {"name": "preview_typed_edit", "args": {"operation_type": "UpdateSubtitleCue",
-                    "track_id": state.track.id, "cue_id": "cue", "text": "新字幕"}}]
+                    "track_id": state.track.id, "cue_id": "cue",
+                    "text": "新字幕" if message == preview_message else "另一条字幕"}}]
         else:
             assert message == refusal_message
             steps += [{"name": "read_edit_control_context", "args": {}},
-                      {"name": "discard_edit_proposal", "args": {"proposal_index": 1}}]
+                      {"name": "discard_edit_proposal", "args": {"proposal_index": 2 if ambiguous else 1}}]
         env = {key: os.environ[key] for key in ("PATH", "TMPDIR") if key in os.environ}
         env.update(AI_VIDEO_DIARY_AGENT_API_BASE=f"http://127.0.0.1:{server.server_port}",
             AI_VIDEO_DIARY_AGENT_TASK_ID=state.task.id, AI_VIDEO_DIARY_AGENT_STAGE="montage",
@@ -486,10 +492,11 @@ def test_real_sdk_rejects_pending_subtitle_and_cold_read_cannot_adopt(metadata_h
                 "extensionPath": str(api / "agent_tools/diary_tools.ts"), "sessionDir": str(tmp_path / "sessions"),
                 "sessionId": session_id, "tools": tools, "message": message, "steps": steps}))
         assert result.returncode == 0, result.stderr
-        assert not any(item.get("isError") for item in json.loads(result.stdout)["tool_results"]), result.stdout
+        errors = [item["toolName"] for item in json.loads(result.stdout)["tool_results"] if item.get("isError")]
+        assert not set(errors) - ({"discard_edit_proposal"} if ambiguous else set()), result.stdout
         return read_sdk_result(result.stdout)
 
-    def send(message):
+    def send(message, *, expected_status=200):
         saved = state.client.get(chat_path)
         assert saved.status_code == 200, saved.text
         draft = state.client.patch(chat_path, json={"draft_text": message,
@@ -500,8 +507,12 @@ def test_real_sdk_rejects_pending_subtitle_and_cold_read_cannot_adopt(metadata_h
             "client_request_id": request_id, "message": message, "expected_draft_version": draft.json()["draft_version"],
             "expected_reference_version": draft.json()["reference_version"], "expected_timeline_version_id": state.base.id,
             "expected_timeline_sequence": state.base.sequence, "context_stage": "montage", "selected_object_refs": []})
-        assert response.status_code == 200, response.text
-        return response.json(), request_id
+        assert response.status_code == expected_status, response.text
+        if expected_status == 200:
+            return response.json(), request_id
+        receipt = state.client.get(chat_path + f"/requests/{request_id}")
+        assert receipt.status_code == 200, receipt.text
+        return receipt.json(), request_id
 
     chat_response = state.client.post("/api/assistant/conversations/current", json={"scope_kind": "task", "scope_id": state.task.id})
     assert chat_response.status_code == 200, chat_response.text
@@ -522,9 +533,16 @@ def test_real_sdk_rejects_pending_subtitle_and_cold_read_cannot_adopt(metadata_h
             goal = conversations.get_task_goal(preview["turn_id"])
             assert goal["status"] == "waiting_adoption"
             assert state.client.get(path).status_code == 200
-            refusal, request_id = send(refusal_message)
+            if ambiguous:
+                other_preview, _ = send(alternate_message)
+                other = other_preview["edit_preview"]["proposal"]
+                pending = state.client.get(state.url + "/edit-controls").json()["proposals"]
+                assert [item["id"] for item in pending] == [other["id"], proposal["id"]]
+            refusal, request_id = send(refusal_message, expected_status=503 if ambiguous else 200)
             assert [call for call in calls if call[0] == "POST" and call[1].endswith("/reject")] == [
-                ("POST", path + "/reject", 200)]
+                ("POST", path + "/reject", 409 if ambiguous else 200)]
+            if ambiguous:
+                assert len(discard_refusals) == 1 and "请明确选择哪一份" in discard_refusals[0]
         finally:
             server.shutdown()
             worker.join(timeout=5)
@@ -542,6 +560,13 @@ def test_real_sdk_rejects_pending_subtitle_and_cold_read_cannot_adopt(metadata_h
     assert receipt.json()["turn_id"] == refusal["turn_id"]
     history = cold.get(chat_path)
     assert history.status_code == 200, history.text
+    if ambiguous:
+        assert [turn["id"] for turn in history.json()["turns"]] == [preview["turn_id"], other_preview["turn_id"], refusal["turn_id"]]
+        assert {item["id"] for item in cold.get(state.url + "/edit-controls").json()["proposals"]} == {proposal["id"], other["id"]}
+        assert cold_repo.timeline_records.list_timeline_versions(workspace, state.task.id) == versions
+        assert cold_repo.get_creation_task_montage_plan(workspace, state.task.id) == plan
+        assert cold_repo.job_records.list_job_runs(workspace, state.task.id) == jobs
+        return
     first, decision = history.json()["turns"]
     assert (first["id"], decision["id"]) == (preview["turn_id"], refusal["turn_id"])
     result = first["result"]["continuation"]
