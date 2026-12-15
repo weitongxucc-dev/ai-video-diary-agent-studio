@@ -1230,10 +1230,11 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
   }, [conversation?.id, loading, running, hasPendingResults, businessRefreshPaused, refresh, scopeKey, scopeKind]);
 
   const scopeReady = loadedScope.current === scopeKey && matchesScope(conversation);
+  const currentConversationLoadFailed = !scopeReady && failedLoadScope === scopeKey;
   return {
     conversation: scopeReady ? conversation : null, conversations: scopeReady ? conversations : [],
-    draftText: loadedScope.current === scopeKey ? draftText : "", setDraftText, loading: loading || (!scopeReady && !error), error: error ?? draftError, setError,
-    currentConversationLoadFailed: !scopeReady && failedLoadScope === scopeKey, reloadCurrentConversation,
+    draftText: loadedScope.current === scopeKey ? draftText : "", setDraftText, loading: loading || (!scopeReady && !currentConversationLoadFailed), error: error ?? draftError, setError,
+    currentConversationLoadFailed, reloadCurrentConversation,
     inputRecovery: scopeReady && conversation && inputRecovery?.key === assistantInputStorageKey(conversation) ? inputRecovery.state : null,
     queryPendingInput, beginTurn, bindTurnEvents, isCurrentConversation, failUnpersistedTurn, sendInput, withdrawInput,
     flushDraft, refresh, scriptWindowReadErrors, refreshAfterTaskAdoption, createNew, resume, rename, stop, loadList, historyScrollPositions, historyExpandedDetails, historyFollowBottom,

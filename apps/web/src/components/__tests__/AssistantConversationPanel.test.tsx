@@ -359,12 +359,13 @@ it("marks a failed duplicate attempt as historical after the same action succeed
     busy={false} configured scopeLabel="当前作品"/>);
   const [activity, completed] = screen.getAllByLabelText("本轮操作");
   expect(within(activity).getByText("本次尝试未执行")).toBeVisible();
-  expect(within(activity).queryByText("请补齐参数后重试。")).not.toBeVisible();
+  expect(within(activity).queryByText("请补齐参数后重试。")).not.toBeInTheDocument();
   fireEvent.click(within(activity).getByText("查看历史失败"));
-  expect(within(activity).getByText("按工具参数契约补齐后再提交。")).toBeVisible();
+  expect(within(activity).getByText("这次要求没有执行。")).toBeVisible();
+  expect(document.body).not.toHaveTextContent("按工具参数契约补齐后再提交。");
   fireEvent.click(completed.querySelector("summary")!);
   expect(within(completed).getByText("已保存 1 项素材。")).toBeVisible();
-  expect(screen.getByText("请补齐参数后重试。")).toBeVisible();
+  expect(screen.queryByText("请补齐参数后重试。")).not.toBeInTheDocument();
 });
 
 it("keeps a pre-tool work note in either language when the answer only arrives at settlement", () => {
@@ -968,16 +969,16 @@ describe("actual goal progress", () => {
     expect(screen.getByRole("textbox")).toHaveValue("先写下一条");
   });
 
-  it("shows the safe, concrete tool rejection and its repair action while retaining the failed record", () => {
+  it("shows the structured rejected tool outcome without exposing transport details", () => {
     const saved = conversation();
     saved.turns[0].events = [{type: "tool_end", tool_id: 3, label: "调整画面", ok: false, summary: "这一步没有完成。",
-      failure: {reason: "曝光数值超出允许范围（-2 到 2）。", repair_action: "请使用范围内的曝光值重新准备修改。"}}];
+      failure: {submission_effect: "rejected", reason: "QZX opaque provider reason", repair_action: "QZX opaque provider action"}}];
     render(<AssistantConversationPanel state={state({conversation: saved})} input="" onInput={vi.fn()}
       onSend={vi.fn()} busy={false} configured scopeLabel="当前任务"/>);
     expect(screen.queryByText("用量与诊断")).not.toBeInTheDocument();
     const failure = screen.getByRole("alert");
-    expect(within(failure).getByText("曝光数值超出允许范围（-2 到 2）。")).toBeVisible();
-    expect(within(failure).getByText("请使用范围内的曝光值重新准备修改。")).toBeVisible();
+    expect(within(failure).getByText("这次操作已被拒绝。")).toBeVisible();
+    expect(document.body.innerHTML).not.toContain("QZX opaque provider");
     expect(within(failure).getByText("调整画面").parentElement).toHaveTextContent("未完成");
     expect(screen.queryByText("这一步没有完成。")).not.toBeInTheDocument();
   });
@@ -1932,16 +1933,19 @@ describe("AssistantConversationPanel", () => {
   });
 
   it("retries the current conversation after an initial read failure and restores its history and draft", async () => {
-    const original = { ...conversation("task"), draft_text: "还未发送的修改" };
+    const original = { ...conversation(), draft_text: "还未发送的修改" };
+    const selected = {kind: "material" as const, label: "已选中的现场片段",
+      selection: {scope: "segment" as const, asset_id: "asset-one", segment_id: "segment-two", expected_updated_at: "2026-10-09T00:00:00Z"}};
     api.getCurrentAssistantConversation.mockRejectedValueOnce(new Error("QZX fictitious read failure")).mockResolvedValueOnce(original);
     api.listAssistantConversations.mockResolvedValue({items: [original]});
+    api.referenceSaved.set(original.id, {selected_reference: selected, reference_version: 2, status: "ready", reason: null});
     const send = vi.fn();
     function Harness() {
-      const current = useAssistantConversation({scope_kind: "task", scope_id: "task-one"});
+      const current = useAssistantConversation({scope_kind: "home", scope_id: "home"});
       return <AssistantConversationPanel state={current} input={current.draftText} onInput={current.setDraftText}
-        onSend={send} busy={false} configured scopeLabel="当前作品"/>;
+        onSend={send} busy={false} configured scopeLabel="首页"/>;
     }
-    render(<Harness />);
+    render(<AssistantConversationProvider><Harness /></AssistantConversationProvider>);
     expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法读取当前对话");
     expect(screen.getByRole("textbox")).toBeDisabled();
     expect(screen.queryByLabelText("空对话")).not.toBeInTheDocument();
@@ -1949,8 +1953,9 @@ describe("AssistantConversationPanel", () => {
     fireEvent.click(screen.getByRole("button", {name: "重新读取对话"}));
     await waitFor(() => expect(screen.getByRole("textbox")).toHaveValue(original.draft_text));
     expect(screen.getByText(original.turns[0].user_message)).toBeVisible();
+    expect(await screen.findByText(selected.label)).toBeVisible();
     expect(api.getCurrentAssistantConversation.mock.calls).toEqual([
-      [{scope_kind: "task", scope_id: "task-one"}], [{scope_kind: "task", scope_id: "task-one"}],
+      [{scope_kind: "home", scope_id: "home"}], [{scope_kind: "home", scope_id: "home"}],
     ]);
     expect(api.createAssistantConversation).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
@@ -2173,7 +2178,8 @@ describe("AssistantConversationPanel", () => {
     expect(completed).toHaveTextContent("读取当前方案");
     expect(completed.closest("details")).not.toHaveAttribute("open");
     expect(screen.getByText("检查新建方案").parentElement).toHaveTextContent("未完成");
-    expect(screen.getByText("这一步没有完成。")).toBeVisible();
+    expect(screen.getByText("这次操作未完成。")).toBeVisible();
+    expect(screen.queryByText("这一步没有完成。")).not.toBeInTheDocument();
     const record = openExecutionRecord(completed);
     expect(within(record).getByText("已读取 1 项方案。")).toBeVisible();
     expect(screen.queryByText("本轮结果")).not.toBeInTheDocument();

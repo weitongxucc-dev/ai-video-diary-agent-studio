@@ -275,7 +275,9 @@ function streamingMarkdown(text: string) {
 function returnedFailureText(turn: AssistantConversationTurn) {
   return [
     turn.result?.kind === "failure" ? turn.result.message : null,
-    ...turn.events.map(event => event.type === "error" || event.type === "unknown" ? event.message : null),
+    ...turn.events.flatMap(event => event.type === "error" || event.type === "unknown" ? [event.message]
+      : event.type === "tool_end" && !event.ok
+        ? [event.summary, event.failure?.reason, event.failure?.impact, event.failure?.repair_action] : []),
   ].filter((value): value is string => typeof value === "string" && Boolean(value.trim()));
 }
 
@@ -285,7 +287,23 @@ function readableAssistantReply(turn: AssistantConversationTurn) {
   return reply;
 }
 
-function TurnContent({ turn, blocks = turnBlocks(turn), reading, latest, continuation, visibleResultNotes, recoveryToolId, recovery, receipt }: {
+function publicConversationBlocks(turn: AssistantConversationTurn, resultEventId?: string): ReturnType<typeof turnBlocks> {
+  return turnBlocks(turn, resultEventId).map(block => block.kind !== "tools" ? block : {
+    ...block,
+    tools: block.tools.map(tool => {
+      if (tool.state !== "failed") return tool;
+      const submission = tool.failure?.submission_effect;
+      const reason = submission === "not_submitted" ? "这次要求没有执行。"
+        : submission === "rejected" ? "这次操作已被拒绝。"
+          : submission === "unknown" ? "这次操作的结果仍待核实。"
+            : "这次操作未完成。";
+      return tool.failure ? {...tool, summary: undefined, failure: {reason, submission_effect: submission}}
+        : {...tool, summary: reason};
+    }),
+  });
+}
+
+function TurnContent({ turn, blocks = publicConversationBlocks(turn), reading, latest, continuation, visibleResultNotes, recoveryToolId, recovery, receipt }: {
   turn: AssistantConversationTurn; blocks?: ReturnType<typeof turnBlocks>; reading?: ReadingState; latest: boolean;
   continuation?: boolean; visibleResultNotes?: string; recoveryToolId?: number; recovery?: ReactNode; receipt?: ReactNode;
 }) {
@@ -507,11 +525,12 @@ function ResourceWaitReceipt({ receipt, reading, readingKey }: {
   return <ReadingDetails reading={reading} readingKey={readingKey} defaultOpen={!historical}>
     <summary>{historical ? "历史资源检查" : "首次资源检查"} · {receipt.observation_kind === "first_unknown" ? "暂未核实" : "未通过"}</summary>
     <p>首次检查时间：<time dateTime={receipt.checked_at}>{new Date(receipt.checked_at).toLocaleString("zh-CN", { timeZone: "UTC", hour12: false })} UTC</time></p>
-    <p>{receipt.summary}</p>
+    <p>{receipt.observation_kind === "first_unknown" ? "首次检查没有确认设备资源是否足够。"
+      : historical ? "首次检查时设备资源余量不足。" : "首次检查时设备资源余量不足，本请求仍在等待。"}</p>
     {historical ? <p>这是该请求的历史检查记录，不能代表当前设备资源或执行许可。</p> : null}
     {receipt.observed_interval_seconds !== null ? <p>采样窗口：{receipt.observed_interval_seconds.toLocaleString("zh-CN", { maximumFractionDigits: 20 })} 秒。</p> : null}
     {receipt.checks.length ? <ul aria-label="首次资源检查数值">{receipt.checks.map(check => <li key={check.metric}>{taskMediaResourceCheckLabel(check)}</li>)}</ul> : null}
-    {receipt.repair_action ? <p>{receipt.repair_action}</p> : null}
+    {!historical ? <p>请等待资源恢复后查询原请求。</p> : null}
   </ReadingDetails>;
 }
 
@@ -528,10 +547,15 @@ function InputReceipt({ item, reading, onWithdraw }: { item: AssistantInputRecei
         {item.catalog_references?.map(ref => <CatalogResourceReferenceDetails key={`${ref.resource_id}:${ref.version}`} item={ref}/>)}
         {item.understanding ? <p>{{query:"查询",clarification:"澄清",candidate:"尝试候选",effective_modification:"修改要求",adoption:"采用要求",independent_goal:"独立目标"}[item.understanding.kind]}：{item.understanding.summary}</p> : null}
         {item.understanding && !item.business_effect && item.understanding.kind === "effective_modification" ? <p>已理解要求，尚未收到业务生效回执。</p> : null}
-        {item.business_effect ? <p>修改回执：{item.business_effect.status}</p> : null}
+        {item.business_effect ? <p>{({
+          created: "已建立修改请求。", queued: "修改请求已排队。", running: "正在处理修改。",
+          applied: "修改已保存。", succeeded: "修改处理已完成。", failed: "修改未完成。",
+          cancelled: "修改已取消。", interrupted: "修改已中断。", result_unknown: "修改结果待核实。",
+        } as Record<string, string>)[item.business_effect.status] ?? "这次修改的状态待核实。"}</p> : null}
       </div>
     </ReadingDetails>
-    {item.reason && item.reason !== "waiting_agent" ? <p>{item.reason === "turn_ended_before_input_receipt" ? "本轮已结束，这条追加要求尚未确认处理；原文已保留。" : item.reason}</p> : null}
+    {item.reason === "turn_ended_before_input_receipt" ? <p>本轮已结束，这条追加要求尚未确认处理；原文已保留。</p>
+      : item.reason === "read_original_input_request" ? <p>仍在核对原修改请求。</p> : null}
     {item.status === "accepted" && onWithdraw ? <Button variant="ghost" type="button" onClick={() => onWithdraw(item.input_id)}>撤回</Button> : null}
   </div>;
 }
@@ -658,7 +682,7 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
     && savedReply.slice(0, -closingReceipt.length).includes("修改已保存到可撤销的时间线版本；本次尚未重新生成视频。");
   const readingTurn = duplicateClosingReceipt && closingReceipt
     ? {...turn, assistant_text: savedReply.slice(0, -closingReceipt.length)} : {...turn, assistant_text: savedReply};
-  const blocks = turnBlocks(readingTurn, continuation?.event_id).filter(block => !noCandidate || block.kind !== "text");
+  const blocks = publicConversationBlocks(readingTurn, continuation?.event_id).filter(block => !noCandidate || block.kind !== "text");
   const tools = blocks.flatMap(block => block.kind === "tools" ? block.tools : []);
   const unknownTool = tools.find(tool => tool.failure?.submission_effect === "unknown" || tool.state === "unreturned");
   const lastTool = tools.at(-1);
@@ -1209,7 +1233,7 @@ export function AssistantConversationPanel({
           className="assistant-creation-context">
           <summary>创建要求与制作记录</summary>
           {context.turns.map(turn => {
-            const blocks = turnBlocks(turn);
+            const blocks = publicConversationBlocks(turn);
             return <article key={turn.id} className="assistant-persisted-turn" data-turn-status={turn.status} data-turn-id={turn.id}>
               {turn.user_message ? <ConversationMessage className="assistant-user-message" savedOpen={reading.get(`${turn.id}:user`, false)}
                 onOpenChange={open => reading.save(`${turn.id}:user`, open)}>{turn.user_message}</ConversationMessage> : null}
