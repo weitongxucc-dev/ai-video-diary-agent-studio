@@ -941,6 +941,7 @@ async function assertAsyncLifecycleLogGate() {
         assert.equal(runtime.dialogs.length, 1);
         assert.equal(runtime.dialogs[0].title, '日志写入失败');
         assert.match(runtime.dialogs[0].message, /恢复后重新打开/);
+        assert.doesNotMatch(runtime.dialogs[0].message, /EACCES|fixture|unknown/);
         assert.equal(writes.length, 1, 'fault reporting must not write recursively into the failed logger');
         assert.equal(stages.filter(stage => stage === 'lifecycle-log-failed').length, 1);
         assert.deepEqual(stages.filter(stage => [
@@ -1126,7 +1127,9 @@ async function assertLocalWebPort() {
   try {
     failedRuntime = await loadMain({ resourcesPath: failedResources, development: false, userDataPath: path.join(failedResources, 'profile'), localWebPort: String(occupiedPort) });
     await waitFor(() => failedRuntime.dialogs.length === 1, 'occupied explicit Web port failure');
-    assert.match(failedRuntime.dialogs[0].message, new RegExp(`端口 ${occupiedPort} 已被占用`));
+    assert.match(failedRuntime.dialogs[0].message, /占用.*重新打开/);
+    assert.doesNotMatch(failedRuntime.dialogs[0].message, new RegExp(`${occupiedPort}|EADDRINUSE|Web|API`));
+    assert.match((await failedRuntime.handlers.get('get-service-status')()).web.error, new RegExp(`端口 ${occupiedPort} 已被占用`));
     assert.equal(failedRuntime.windows.length, 0, 'occupied explicit origin must never open a window or use an old service');
     await waitFor(async () => (await failedRuntime.handlers.get('get-service-status')()).api.pid === null, 'API fixture cleanup after occupied Web port');
     assert.equal(occupied.listening, true, 'the port holder must remain untouched');
@@ -1150,6 +1153,7 @@ async function assertLocalWebPort() {
   try {
     exitRuntime = await loadMain({ resourcesPath: exitResources, development: false, userDataPath: path.join(exitResources, 'profile'), localWebPort: String(exitPort) });
     await waitFor(() => exitRuntime.dialogs.length === 1, 'owned Web child startup failure');
+    assert.doesNotMatch(exitRuntime.dialogs[0].message, /code=|signal=|Web|API|README/);
     assert.equal(exitRuntime.windows.length, 0, 'failed Web child must not fall back to another origin');
     await waitFor(async () => (await exitRuntime.handlers.get('get-service-status')()).api.pid === null, 'API fixture exit after Web failure');
     const status = await exitRuntime.handlers.get('get-service-status')();

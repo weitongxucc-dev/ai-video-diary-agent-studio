@@ -137,7 +137,7 @@ const { configureAutoUpdater, checkForUpdates } = createAutoUpdater({
 function showLifecycleLogFailure(error) {
   dialog.showErrorBox(
     '日志写入失败',
-    `运行日志未能完成写入（${error.code || error.name || 'unknown'}）。应用将结束本实例，不继续制作。\n\n请检查外接数据盘连接与日志目录访问，恢复后重新打开应用。不会自动修改文件权限或用户数据。`,
+    '无法保存这次运行记录，曜核将退出。请检查数据盘连接和写入权限，恢复后重新打开曜核。',
   );
 }
 
@@ -175,17 +175,17 @@ function stopAfterMainLogFailure(stream, error) {
   quitInProgress = true;
   dialog.showErrorBox(
     '日志输出失败',
-    `桌面日志输出发生错误（${error.code || error.name || 'unknown'}）。应用将退出，避免继续显示无法追溯的核心服务状态。`,
+    '无法继续记录运行情况，曜核将退出。请重新打开曜核。',
   );
   void stopAllServices().finally(() => exitAfterLifecycleLog(1));
 }
 
-function reportServiceFailure(name, error, label) {
+function reportServiceFailure() {
   if (quitInProgress || !mainWindow) return;
 
   dialog.showErrorBox(
-    '核心服务已停止',
-    `${label}意外停止：${error.message}\n\n应用将退出，避免继续显示不可用的核心能力。请重新打开应用；若仍失败，请重新安装。`,
+    '曜核意外停止',
+    '曜核将退出。请重新打开并核对作品进度，再决定是否继续制作。',
   );
   app.quit();
 }
@@ -224,7 +224,7 @@ async function startReadyServices() {
     startupService = 'web';
     await services.startNextServer();
     try { await companion.restore(); }
-    catch (error) { dialog.showErrorBox('手机连接未恢复', error.message); }
+    catch { dialog.showErrorBox('手机连接未恢复', '电脑仍可使用。请在手机与电脑连接同一网络后，重新打开手机连接面板。'); }
     createWindow();
   } catch (err) {
     const error = err instanceof Error ? err : new Error(String(err));
@@ -233,11 +233,13 @@ async function startReadyServices() {
     }
     console.error(`[main] Failed to start ${services.getServiceStatus()[startupService].label}:`, error.message);
     if (error.code === 'WORKSPACE_RESTORE_ACTIVATION_REQUIRED') {
-      dialog.showErrorBox('还原工程保持离线', error.message);
+      dialog.showErrorBox('还原工程保持离线', '请先验证原工作区成员身份，再打开还原的工程。');
     } else {
       dialog.showErrorBox(
         '启动失败',
-        `${services.getServiceStatus()[startupService].label}无法就绪：${error.message}\n\n请重新打开应用；若仍失败，请重新安装。开发模式请按 README 分别启动 API 和 Web 服务。`,
+        error.code === 'EADDRINUSE'
+          ? '启动所需的本地连接正被其他程序占用。请关闭冲突的程序后重新打开曜核。'
+          : '曜核未能启动。请重新打开，若问题仍然存在，请重新安装完整的应用。',
       );
     }
     quitInProgress = true;
@@ -309,7 +311,7 @@ void startDesktop().catch(error => {
   if (quitInProgress) return;
   quitInProgress = true;
   void app.whenReady().then(() => {
-    dialog.showErrorBox('启动失败', `桌面初始化未完成（${error.code || error.name || 'unknown'}），请查看本次启动诊断并在恢复后重新打开应用。`);
+    dialog.showErrorBox('启动失败', '曜核未能打开。请检查数据盘连接和访问权限后重试。');
     return stopAllServices();
   }).finally(() => exitAfterLifecycleLog(1));
 });
