@@ -422,6 +422,11 @@ class _TurnView extends StatelessWidget {
               )
               .firstOrNull;
     final playable = commands.store.connected ? playableSequence(task) : null;
+    final reply = turn.reply;
+    final onlyText =
+        turn.status == CommandStatus.completed &&
+        turn.replyOnly &&
+        reply != null;
     final needsDevice =
         turn.awaitingRenderDevice &&
         turn.status == CommandStatus.completed &&
@@ -435,8 +440,7 @@ class _TurnView extends StatelessWidget {
         : switch (turn.status) {
             null => commands.pending ? '正在确认电脑是否收到' : '正在发送…',
             CommandStatus.running => '曜核正在处理…',
-            CommandStatus.completed when turn.replyOnly && turn.reply != null =>
-              '本轮仅回复文字',
+            CommandStatus.completed when onlyText => '本轮仅回复文字，未启动制作。',
             CommandStatus.completed =>
               turn.reply == null ? '本轮对话已结束，请在电脑查看详情。' : null,
             CommandStatus.failed when playable != null =>
@@ -460,7 +464,7 @@ class _TurnView extends StatelessWidget {
             ),
           ),
         if (turn.message != null) _Bubble(text: turn.message!, mine: true),
-        if (turn.reply != null) _Bubble(text: turn.reply!, mine: false),
+        if (!onlyText && reply != null) _Bubble(text: reply, mine: false),
         if (status != null)
           Padding(
             padding: const EdgeInsets.only(left: 6, top: 8),
@@ -469,6 +473,7 @@ class _TurnView extends StatelessWidget {
               style: const TextStyle(color: Color(0xff5e687c), fontSize: 13),
             ),
           ),
+        if (onlyText) _Bubble(text: reply, mine: false),
         if (lastReply != null) _Bubble(text: lastReply.reply!, mine: false),
         if (showTask && task != null && taskId != null)
           Padding(

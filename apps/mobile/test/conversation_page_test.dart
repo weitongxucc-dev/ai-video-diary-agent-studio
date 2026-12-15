@@ -688,7 +688,9 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byType(ExpansionTile));
       await tester.pumpAndSettle();
-      expect(find.textContaining('device-a'), findsOneWidget);
+      expect(find.textContaining('device-a'), findsNothing);
+      expect(find.textContaining('workspace-a'), findsNothing);
+      expect(find.text('账号：A'), findsOneWidget);
       await tester.tap(find.text('河畔日记'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), ' 开始剪辑视频 ');
@@ -752,6 +754,12 @@ void main() {
       const reply = '正在为您进行视频剪辑。';
       final history = <Map<String, dynamic>>[];
       late String requestId;
+      Map<String, dynamic> currentJob = {
+        'id': 'job-media',
+        'kind': 'creation_task_media',
+        'status': 'succeeded',
+        'assistant_turn_id': null,
+      };
       final store = host(
         (request) async {
           if (request.url.path.endsWith('/command-context')) {
@@ -770,12 +778,7 @@ void main() {
           });
         },
         history: (_) => history,
-        currentJob: (_) => {
-          'id': 'job-media',
-          'kind': 'creation_task_media',
-          'status': 'succeeded',
-          'assistant_turn_id': null,
-        },
+        currentJob: (_) => currentJob,
       );
       addTearDown(store.dispose);
       final commands = CommandController(store);
@@ -792,7 +795,12 @@ void main() {
       await commands.send();
       await tester.pumpAndSettle();
       expect(find.text(reply), findsOneWidget);
-      expect(find.text('本轮仅回复文字'), findsOneWidget);
+      final notStarted = find.text('本轮仅回复文字，未启动制作。');
+      expect(notStarted, findsOneWidget);
+      expect(
+        tester.getTopLeft(notStarted).dy,
+        lessThan(tester.getTopLeft(find.text(reply)).dy),
+      );
       expect(find.textContaining('媒体预览与处理已完成'), findsOneWidget);
 
       final row = turn(message, reply, request: requestId, taskId: 'task-a');
@@ -802,6 +810,7 @@ void main() {
         ({'reply_only': 'true'}, findsNothing),
         ({'reply_only': true, 'status': 'failed'}, findsNothing),
         ({'reply_only': true, 'status': 'recovered'}, findsNothing),
+        ({'reply_only': true, 'status': 'running'}, findsNothing),
         ({'reply_only': true}, findsOneWidget),
       ]) {
         history
@@ -810,8 +819,22 @@ void main() {
         await commands.sync();
         await tester.pumpAndSettle();
         expect(find.text(reply), findsOneWidget);
-        expect(find.text('本轮仅回复文字'), expected);
+        expect(find.text('本轮仅回复文字，未启动制作。'), expected);
       }
+
+      history
+        ..clear()
+        ..add(row);
+      currentJob = {
+        'id': 'job-render',
+        'kind': 'creation_task_run',
+        'status': 'queued',
+        'assistant_turn_id': turnId,
+      };
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(find.text('这条请求 · 排队中'), findsOneWidget);
+      expect(notStarted, findsNothing);
       await tester.pumpWidget(const SizedBox());
     },
   );
@@ -1522,7 +1545,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(commands.historyError, isNotNull);
       expect(find.text(reply), findsOneWidget);
-      expect(find.text('本轮仅回复文字'), findsOneWidget);
+      expect(find.text('本轮仅回复文字，未启动制作。'), findsOneWidget);
       expect(find.text('曜核正在处理…'), findsNothing);
       expect(commands.turns.single.createdAt, created);
       expect(commands.canSend, isTrue);
@@ -1539,7 +1562,7 @@ void main() {
         CommandStatus.running,
       ]);
       expect(find.text(reply), findsOneWidget);
-      expect(find.text('本轮仅回复文字'), findsOneWidget);
+      expect(find.text('本轮仅回复文字，未启动制作。'), findsOneWidget);
       expect(find.text('保留原声'), findsOneWidget);
       expect(commands.canSend, isFalse);
       await tester.pumpWidget(const SizedBox());
