@@ -3,7 +3,7 @@
 import { AppSelect, AppSelectOption } from "@/components/AppSelect";
 import { AlertCircle, CheckCircle2, ExternalLink, FileText, Link2, LoaderCircle, Plus, RefreshCw, Save, Upload } from "lucide-react";
 import Link from "next/link";
-import { FormEvent, type ReactNode, useEffect, useMemo, useState } from "react";
+import { FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { ManualSourceForm, UseStateField } from "@/components/sources/ManualSourceForm";
 import { saveVerifiedSourceToKnowledge } from "@/lib/source-knowledge";
 import { AppShell } from "@/components/AppShell";
@@ -92,30 +92,58 @@ export default function SourcesPage() {
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [lastRuns, setLastRuns] = useState<Record<string, SourceRun>>({});
   const [error, setError] = useState<string | null>(null);
+  const [readError, setReadError] = useState(false);
+  const activeSource = useRef<string | null>(null);
+  const readRevision = useRef(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const selectedConnector = connectors.find((connector) => connector.id === selectedConnectorId) ?? null;
   const selectedItem = items.find((item) => item.id === selectedItemId) ?? null;
 
-  async function refresh(connectorId: string | null = selectedConnectorId) {
+  function selectConnector(connectorId: string) {
+    if (activeSource.current === connectorId) return;
+    activeSource.current = connectorId;
+    readRevision.current += 1;
+    setSelectedConnectorId(connectorId);
+    setSelectedItemId(null);
+    setItems([]);
+    setReadError(false);
     setLoading(true);
-    setError(null);
+  }
+
+  async function refresh(connectorId = activeSource.current) {
+    const revision = ++readRevision.current;
+    const isCurrent = () => revision === readRevision.current && connectorId === activeSource.current;
+    setLoading(true);
+    setReadError(false);
     try {
       const [connectorResponse, itemResponse] = await Promise.all([listSourceConnectors(), listSourceItems(connectorId ?? undefined)]);
+      if (!isCurrent()) return;
       setConnectors(connectorResponse.items);
+      const firstConnector = connectorResponse.items[0];
+      if (!connectorId && firstConnector) {
+        selectConnector(firstConnector.id);
+        return;
+      }
       setItems(itemResponse.items);
-      if (!connectorId && connectorResponse.items[0]) setSelectedConnectorId(connectorResponse.items[0].id);
-    } catch (cause) {
-      setError(sourceErrorMessage(cause));
-      setConnectors([]);
-      setItems([]);
+    } catch {
+      if (isCurrent()) setReadError(true);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   }
 
-  useEffect(() => { void refresh(selectedConnectorId); }, [selectedConnectorId]);
+  useEffect(() => {
+    void refresh(selectedConnectorId);
+    return () => { readRevision.current += 1; };
+  }, [selectedConnectorId]);
+
+  function showAddedItem(item: SourceItem) {
+    selectConnector(item.connector_id);
+    setItems(current => [item, ...current.filter(row => row.id !== item.id)]);
+    setSelectedItemId(item.id);
+  }
 
   const platformEntries = useMemo(() => platforms.map((platform) => ({ ...platform, connector: connectors.find((connector) => connector.platform === platform.key) ?? null })), [connectors]);
 
@@ -127,7 +155,7 @@ export default function SourcesPage() {
     try {
       const connector = await createSourceConnector({ platform: String(form.get("platform") ?? ""), protocol: "https", account_or_rule: String(form.get("account_or_rule") ?? ""), frequency: String(form.get("frequency") ?? "每天"), permissions: ["读取公开内容"] });
       setConnectors((current) => [connector, ...current.filter((item) => item.id !== connector.id)]);
-      setSelectedConnectorId(connector.id); setNotice("信息源已保存，可执行同步。");
+      selectConnector(connector.id); setNotice("信息源已保存，可执行同步。");
       formElement.reset();
     } catch (cause) { setError(sourceErrorMessage(cause)); }
     finally { setBusy(null); }
@@ -142,7 +170,7 @@ export default function SourcesPage() {
     try {
       const item = await captureWebSnapshot({ url: String(form.get("url") ?? ""), use_state: String(form.get("use_state") ?? "available") as ContentUseState });
       // 选中快照自己的连接器，否则列表刷新会跳回第一个旧信息源，快照立刻被刷掉。
-      setSelectedConnectorId(item.connector_id); setItems((current) => [item, ...current]); setSelectedItemId(item.id);
+      showAddedItem(item);
       setNotice("网页正文已存为快照，可查看正文并保存到知识库。");
       formElement.reset();
     } catch (cause) { setError(sourceErrorMessage(cause)); }
@@ -169,10 +197,7 @@ export default function SourcesPage() {
         binary += String.fromCharCode(...bytes.subarray(index, index + chunk));
       }
       const item = await importKnowledgeFile({ filename: file.name, content_base64: btoa(binary), use_state: String(form.get("use_state") ?? "available") as ContentUseState });
-      setItems((current) => [item, ...current]);
-      // 列表按当前平台筛选，导入后要落在文件所属的来源上。
-      setSelectedConnectorId(item.connector_id);
-      setSelectedItemId(item.id);
+      showAddedItem(item);
       setNotice(`已解析《${item.title}》：全文 ${(item.body ?? "").length} 字，出处 ${item.sections.length} 处，参数 ${item.parameters.length} 项。可查看解析结果并保存到知识库。`);
       formElement.reset(); setFileName(null);
     } catch (cause) {
@@ -189,11 +214,11 @@ export default function SourcesPage() {
       const response = await syncSourceConnector(connector.id);
       setLastRuns((current) => ({ ...current, [connector.id]: response.run }));
       setConnectors((current) => current.map((item) => item.id === connector.id ? response.connector : item)); setNotice(`同步完成，获取 ${response.run.item_count} 条内容。`);
-      const itemResponse = await listSourceItems(selectedConnectorId ?? undefined); setItems(itemResponse.items);
+      await refresh();
     } catch (cause) {
       const run = cause instanceof SourceApiError ? cause.run : null;
       if (run) setLastRuns((current) => ({ ...current, [connector.id]: run }));
-      setError(sourceErrorMessage(cause)); void refresh(selectedConnectorId);
+      setError(sourceErrorMessage(cause)); void refresh();
     } finally { setBusy(null); }
   }
 
@@ -217,7 +242,7 @@ export default function SourcesPage() {
       <div className="source-workspace">
         {error ? <section className="source-error" role="alert"><AlertCircle size={17} /><div><strong>{error}</strong><p>已有信息不会被改写；修复连接、登录或权限后再重试。</p></div></section> : null}
         {notice ? <p className="source-notice" role="status">{notice} {savedReceipt?.sourceItemId === selectedItemId && savedReceipt.useState !== "excluded" ? <Link href="/knowledge?mode=manage">查看我的资料</Link> : null}</p> : null}
-        <div className="source-content-bar"><nav className="source-content-tabs" aria-label="内容资料视图"><Link href="/knowledge?mode=manage">我的资料</Link><span aria-current="page">资料来源</span></nav><button className="modern-primary-button" disabled={loading} onClick={() => void refresh(selectedConnectorId)} type="button"><RefreshCw className={loading ? "is-spinning" : ""} size={16} />刷新</button></div>
+        <div className="source-content-bar"><nav className="source-content-tabs" aria-label="内容资料视图"><Link href="/knowledge?mode=manage">我的资料</Link><span aria-current="page">资料来源</span></nav><button className="modern-primary-button" disabled={loading} onClick={() => void refresh()} type="button"><RefreshCw className={loading ? "is-spinning" : ""} size={16} />刷新</button></div>
         <section className={styles.entry} aria-label="添加内容">
           <nav className={styles.methods} aria-label="添加方式">
             {([['text', '粘贴文字'], ['file', '导入文件'], ['web', '保存网页']] as const).map(([mode, label]) => <button aria-pressed={entryMode === mode} key={mode} type="button" onClick={() => setEntryMode(mode)}>{label}</button>)}
@@ -225,7 +250,7 @@ export default function SourcesPage() {
           <section hidden={entryMode !== "text"} className="source-manual-entry">
             <header><div><h2>粘贴文字</h2><p>保存已有笔记或产品资料，核对后加入知识库。</p></div></header>
             <ManualSourceForm busy={busy !== null} onStart={() => { setBusy("manual-item"); setError(null); setNotice(null); setSavedReceipt(null); }}
-              onCreated={item => { setSelectedConnectorId(item.connector_id); setItems(current => [item, ...current]); setSelectedItemId(item.id); setNotice("信息条目已添加，可查看正文并保存到知识库。"); }}
+              onCreated={item => { showAddedItem(item); setNotice("信息条目已添加，可查看正文并保存到知识库。"); }}
               onError={cause => setError(sourceErrorMessage(cause))} onEnd={() => setBusy(null)} />
           </section>
           <section hidden={entryMode !== "file"} className="source-manual-entry">
@@ -253,9 +278,9 @@ export default function SourcesPage() {
         </section>
         <details className={styles.subscriptions} open={subscriptionOpen} onToggle={event => setSubscriptionOpen(event.currentTarget.open)}>
           <summary>持续订阅与信息源 · 高级</summary>
-          <section className="source-platforms" aria-label="可连接平台">{platformEntries.map(({ key, label, available, connector }) => available ? <button className={`source-platform${subscriptionPlatform === key ? " is-selected" : ""}`} key={key} onClick={() => { setSubscriptionPlatform(key); setSelectedItemId(null); if (connector) setSelectedConnectorId(connector.id); }} type="button"><span>{label}</span><small className="status-success">{connector ? connectorState(connector).label : "可配置"}</small></button> : <div className="source-platform" key={key}><span>{label}</span><small className="status-warning">尚未接入自动采集</small></div>)}</section>
+          <section className="source-platforms" aria-label="可连接平台">{platformEntries.map(({ key, label, available, connector }) => available ? <button className={`source-platform${subscriptionPlatform === key ? " is-selected" : ""}`} key={key} onClick={() => { setSubscriptionPlatform(key); setSelectedItemId(null); if (connector) selectConnector(connector.id); }} type="button"><span>{label}</span><small className="status-success">{connector ? connectorState(connector).label : "可配置"}</small></button> : <div className="source-platform" key={key}><span>{label}</span><small className="status-warning">尚未接入自动采集</small></div>)}</section>
           <div className="source-workspace__grid">
-            <section className="source-panel"><header><h2>已配置信息源</h2><small>{connectors.length} 个</small></header>{loading ? <p className="source-panel__state"><LoaderCircle className="is-spinning" size={16} />正在读取本地服务…</p> : connectors.length ? <div className="source-connector-list">{connectors.map((connector) => { const state = connectorState(connector); const run = lastRuns[connector.id]; return <article className={`source-connector${selectedConnectorId === connector.id ? " is-selected" : ""}`} key={connector.id}><button onClick={() => { setSelectedConnectorId(connector.id); setSelectedItemId(null); }} type="button"><span className={`source-state-dot status-${state.tone}`} /><div><strong>{platformLabel(connector.platform)}</strong><p>{connector.account_or_rule === "user-provided content" ? "由你手工添加的内容" : connector.account_or_rule}</p><small>{state.label} · 最近运行 {run ? formatTime(run.finished_at) : connector.latest_run_id ? "有记录" : "暂无记录"}</small></div></button><button aria-label={`同步 ${platformLabel(connector.platform)}`} className="source-sync-button" disabled={busy === `sync-${connector.id}`} onClick={() => void sync(connector)} type="button"><RefreshCw className={busy === `sync-${connector.id}` ? "is-spinning" : ""} size={14} />同步</button></article>; })}</div> : <Empty icon={<Link2 size={20} />} title="还没有信息源" text="选择平台并填写可访问的地址或规则。" />}</section>
+            <section className="source-panel"><header><h2>已配置信息源</h2><small>{loading ? "正在读取" : readError ? "读取失败" : `${connectors.length} 个`}</small></header>{loading && !connectors.length ? <p className="source-panel__state"><LoaderCircle className="is-spinning" size={16} />正在读取信息源…</p> : readError && !connectors.length ? null : connectors.length ? <div className="source-connector-list">{connectors.map((connector) => { const state = connectorState(connector); const run = lastRuns[connector.id]; return <article className={`source-connector${selectedConnectorId === connector.id ? " is-selected" : ""}`} key={connector.id}><button onClick={() => { selectConnector(connector.id); }} type="button"><span className={`source-state-dot status-${state.tone}`} /><div><strong>{platformLabel(connector.platform)}</strong><p>{connector.account_or_rule === "user-provided content" ? "由你手工添加的内容" : connector.account_or_rule}</p><small>{state.label} · 最近运行 {run ? formatTime(run.finished_at) : connector.latest_run_id ? "有记录" : "暂无记录"}</small></div></button><button aria-label={`同步 ${platformLabel(connector.platform)}`} className="source-sync-button" disabled={busy === `sync-${connector.id}`} onClick={() => void sync(connector)} type="button"><RefreshCw className={busy === `sync-${connector.id}` ? "is-spinning" : ""} size={14} />同步</button></article>; })}</div> : <Empty icon={<Link2 size={20} />} title="还没有信息源" text="选择平台并填写可访问的地址或规则。" />}</section>
             <section className="source-panel source-panel--form"><header><h2>添加信息源</h2></header><form className={styles.entryForm} onSubmit={addConnector}>
               <label><span>平台</span><AppSelect name="platform" value={subscriptionPlatform} onValueChange={newValue => setSubscriptionPlatform(newValue)}>{platforms.filter(platform => platform.available).map(platform => <AppSelectOption key={platform.key} value={platform.key}>{platform.label}</AppSelectOption>)}</AppSelect></label>
               <label><span>地址或规则</span><input name="account_or_rule" placeholder="粘贴网页地址" required /></label>
@@ -264,7 +289,7 @@ export default function SourcesPage() {
             </form></section>
           </div>
         </details>
-        <section className="source-items"><header><h2>{selectedConnector ? `${platformLabel(selectedConnector.platform)}最近获取` : "最近获取"}</h2><small>{items.length} 条</small></header>{loading ? null : items.length ? <div className="source-item-list">{items.map((item) => <button data-open-details className={`source-item${selectedItemId === item.id ? " is-selected" : ""}`} key={item.id} onClick={() => setSelectedItemId(item.id)} type="button"><span className="source-item__type">{{text:"文字",video:"视频",file:"文件",link:"链接"}[item.content_type] ?? "内容"}</span><div><strong>{item.title}</strong><p>{item.body || item.subtitles || item.source_url || item.file_reference || "没有可预览的正文。"}</p><small>{sourceLabel(item.source_label)} · {formatTime(item.created_at)} · {item.license === "unknown" ? "许可未记录" : item.license}</small></div><Save size={15} /></button>)}</div> : <Empty icon={<FileText size={20} />} title="还没有信息条目" text="同步已配置的信息源，或手工添加已有内容。" />}</section>
+        <section className="source-items"><header><h2>{selectedConnector ? `${platformLabel(selectedConnector.platform)}最近获取` : "最近获取"}</h2><small>{loading ? "正在读取" : readError ? "读取失败" : `${items.length} 条`}</small></header>{readError ? <div role="alert"><p>{items.length ? "暂时无法更新当前来源，以下是上次读到的内容。" : "暂时无法读取当前来源的内容。"}</p><button type="button" onClick={() => void refresh()}>重新读取来源</button></div> : null}{loading ? null : items.length ? <div className="source-item-list">{items.map((item) => <button data-open-details className={`source-item${selectedItemId === item.id ? " is-selected" : ""}`} key={item.id} onClick={() => setSelectedItemId(item.id)} type="button"><span className="source-item__type">{{text:"文字",video:"视频",file:"文件",link:"链接"}[item.content_type] ?? "内容"}</span><div><strong>{item.title}</strong><p>{item.body || item.subtitles || item.source_url || item.file_reference || "没有可预览的正文。"}</p><small>{sourceLabel(item.source_label)} · {formatTime(item.created_at)} · {item.license === "unknown" ? "许可未记录" : item.license}</small></div><Save size={15} /></button>)}</div> : readError ? null : <Empty icon={<FileText size={20} />} title="还没有信息条目" text="同步已配置的信息源，或手工添加已有内容。" />}</section>
       </div>
     </AppShell>
   );

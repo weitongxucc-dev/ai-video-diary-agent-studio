@@ -1223,6 +1223,41 @@ it("switches audio assets and video without seeking the previous media element",
 
 const linkUrl = "https://media.example.com/clip.mp4";
 
+it("only imports the address that was checked and ignores a check cleared while in flight", async () => {
+  vi.mocked(getMaterialIntakeStatus).mockResolvedValue(boundReadyIntake());
+  const nextUrl = "https://media.example.com/other.mp4";
+  const checked = { url: linkUrl, supported: true, media_type: "video" as const, file_name: "clip.mp4", size_bytes: 4096, message: "检查通过：第一条链接" };
+  let finishOld!: (result: typeof checked) => void;
+  vi.mocked(checkMediaLink)
+    .mockResolvedValueOnce(checked)
+    .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }))
+    .mockResolvedValueOnce({ ...checked, url: nextUrl, message: "检查通过：第二条链接" });
+  renderBound();
+  const input = await screen.findByLabelText("媒体文件直链");
+  const check = screen.getByRole("button", { name: "检查直链" });
+  const importButton = screen.getByRole("button", { name: "导入这条链接" });
+  fireEvent.change(input, { target: { value: linkUrl } });
+  fireEvent.click(check);
+  await screen.findByText(checked.message);
+  expect(importButton).toBeEnabled();
+
+  fireEvent.change(input, { target: { value: nextUrl } });
+  expect(importButton).toBeDisabled();
+  expect(screen.queryByText(checked.message)).not.toBeInTheDocument();
+  fireEvent.click(check);
+  fireEvent.change(input, { target: { value: "" } });
+  await act(async () => finishOld({ ...checked, url: nextUrl }));
+  expect(importButton).toBeDisabled();
+  expect(screen.queryByText(checked.message)).not.toBeInTheDocument();
+  expect(importMediaLink).not.toHaveBeenCalled();
+
+  fireEvent.change(input, { target: { value: nextUrl } });
+  fireEvent.click(check);
+  await screen.findByText("检查通过：第二条链接");
+  expect(importButton).toBeEnabled();
+});
+
+
 it("shows the media type before importing and keeps the source visible after a complete import", async () => {
   vi.mocked(getMaterialIntakeStatus).mockResolvedValue(boundReadyIntake());
   vi.mocked(scanMaterialIntake).mockResolvedValue(library);

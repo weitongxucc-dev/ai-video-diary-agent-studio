@@ -16,7 +16,7 @@ type Props = {
 export function MediaLinkImportPanel({ linkUrl, linkBusy, linkCheck, linkImport, linkError, disabled, onUrlChange, onCheck, onImport }: Props) {
     return <>
     <div className={`${styles.intakeRow} ${styles.intakeLinkRow}`}>
-                <input aria-label="媒体文件直链" className={styles.intakeLinkInput} disabled={linkBusy !== null} onChange={(event) => onUrlChange(event.target.value)} placeholder="粘贴公开的视频、音频或图片直链" type="url" value={linkUrl}/>
+                <input aria-label="媒体文件直链" className={styles.intakeLinkInput} disabled={linkBusy === "import"} onChange={(event) => onUrlChange(event.target.value)} placeholder="粘贴公开的视频、音频或图片直链" type="url" value={linkUrl}/>
                 <span className={styles.intakeRow}>
                   <button className={styles.intakeSecondary} disabled={linkBusy !== null || !linkUrl.trim() || disabled} onClick={onCheck} type="button">
                     {linkBusy === "check" ? <LoaderCircle className="is-spinning" size={15}/> : <ShieldCheck size={15}/>}
