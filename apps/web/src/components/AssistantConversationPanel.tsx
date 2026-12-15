@@ -224,7 +224,7 @@ function GoalProgress({ value, taskScopeId, reading, refreshPaused, onRead, read
   </ReadingDetails>;
 }
 
-export function AssistantFailureMessage({ summary = "这次操作未能确认。请查看当前对话中的结果，再决定是否继续。" }: { message?: string; summary?: string }) {
+export function AssistantFailureMessage({ summary = "这次操作未能确认。请查看当前对话中的结果，再决定是否继续。" }: { summary?: string }) {
   return <span>{summary}</span>;
 }
 

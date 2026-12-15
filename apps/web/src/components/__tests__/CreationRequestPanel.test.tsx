@@ -7,7 +7,10 @@ import { CreationRequestPanel } from "../CreationRequestPanel";
 
 const voiceApi = vi.hoisted(() => ({ list: vi.fn() }));
 const personApi = vi.hoisted(() => ({ list: vi.fn() }));
-vi.mock("@/lib/media-profiles-api", () => ({ listVoiceProfiles: voiceApi.list, listPersonProfiles: personApi.list, mediaProfilesErrorMessage: (cause: unknown) => cause instanceof Error ? cause.message : "声音读取失败" }));
+vi.mock("@/lib/media-profiles-api", async original => ({
+  ...await original<typeof import("@/lib/media-profiles-api")>(),
+  listVoiceProfiles: voiceApi.list, listPersonProfiles: personApi.list,
+}));
 const api = vi.hoisted(() => ({ get: vi.fn(), items: vi.fn(), update: vi.fn(), prepare: vi.fn(), confirm: vi.fn(), replan: vi.fn() }));
 vi.mock("@/lib/creation-request-api", () => ({ getCreationRequest: api.get, getCreationRequestItems: api.items, updateCreationRequest: api.update, prepareCreationRequestWindow: api.prepare, confirmCreationRequestWindow: api.confirm, replanCreationRequestWindow: api.replan }));
 
@@ -237,11 +240,12 @@ describe("persistent creation request panel", () => {
   });
 
   it("does not turn a conflict into created tasks and reads a newer revision before retry", async () => {
-    api.get.mockResolvedValue(proposed()); api.confirm.mockRejectedValue(new Error("创作目标已变化，请重新查看"));
+    api.get.mockResolvedValue(proposed()); api.confirm.mockRejectedValue(new ApiRequestError(409, "QZX internal confirmation conflict"));
     render(<CreationRequestPanel requestId="request-a" scopeKey="conversation-a" isCurrentScope={() => true} />);
     const confirm = await screen.findByRole("button", { name: "确认创建本组任务" });
     await waitFor(() => expect(confirm).toBeEnabled()); fireEvent.click(confirm);
-    expect(await screen.findByRole("alert")).toHaveTextContent("创作目标已变化");
+    expect(await screen.findByRole("alert")).toHaveTextContent("当前创作目标或方案有冲突。请刷新当前状态后再操作。");
+    expect(document.body.innerHTML).not.toContain("QZX internal confirmation conflict");
     expect(screen.queryByRole("link", { name: /^第 \d+ 条/ })).not.toBeInTheDocument();
     expect(screen.getByText("目标 10,000 条视频 · 已建 0 条任务")).toBeInTheDocument();
     api.get.mockResolvedValue({ ...proposed(), revision: 8 });
@@ -324,11 +328,12 @@ it("selects an existing runnable voice for this request and rechecks exact froze
 it("does not recheck or replace request state when the voice PATCH is rejected", async () => {
   api.get.mockResolvedValue(proposed());
   voiceApi.list.mockResolvedValue({ items: [availableVoice], total_count: 1 });
-  api.update.mockRejectedValue(new Error("制作要求已变化，请重新读取"));
+  api.update.mockRejectedValue(new ApiRequestError(409, "QZX internal voice conflict"));
   render(<CreationRequestPanel requestId="request-a" scopeKey="member-a" isCurrentScope={() => true} />);
   await choosePersonalVoice();
   fireEvent.click(screen.getByRole("button", { name: "保存声音并重新核对" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("制作要求已变化");
+  expect(await screen.findByRole("alert")).toHaveTextContent("制作要求与当前状态有冲突。请刷新当前状态后重新选择声音。");
+  expect(document.body.innerHTML).not.toContain("QZX internal voice conflict");
   expect(api.update).toHaveBeenCalledTimes(1);
   expect(api.prepare).not.toHaveBeenCalled();
   expect(api.confirm).not.toHaveBeenCalled();
@@ -368,10 +373,11 @@ it("reports a saved voice separately from failed planning and retains the exact 
   voiceApi.list.mockResolvedValue({ items: [availableVoice], total_count: 1 });
   const saved = { ...before, revision: 7, status: "awaiting_plan", current_window: null,
     requirements: { ...before.requirements, selected_voice: { profile_id: availableVoice.id, version: "v2" } } };
-  api.update.mockResolvedValue(saved); api.prepare.mockRejectedValueOnce(new Error("暂时无法核对资料"));
+  api.update.mockResolvedValue(saved); api.prepare.mockRejectedValueOnce(new Error("QZX internal check failure"));
   render(<CreationRequestPanel requestId="request-a" scopeKey="member-a" isCurrentScope={() => true} />);
   await choosePersonalVoice(); fireEvent.click(screen.getByRole("button", { name: "保存声音并重新核对" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("声音已保存，本组方案尚未重新核对");
+  expect(document.body.innerHTML).not.toContain("QZX internal check failure");
   expect(api.update).toHaveBeenCalledTimes(1); expect(api.prepare).toHaveBeenCalledTimes(1);
   api.prepare.mockResolvedValue({ ...saved, current_window: before.current_window });
   fireEvent.click(screen.getByRole("button", { name: "重新核对已保存声音的方案" }));
@@ -426,10 +432,11 @@ it("does not offer voice requirement mutations after any task was confirmed", as
 
 it("lets the user retry a voice list failure without changing request requirements or choosing a voice automatically", async () => {
   api.get.mockResolvedValue(proposed());
-  voiceApi.list.mockRejectedValueOnce(new Error("声音暂时读取失败"))
+  voiceApi.list.mockRejectedValueOnce(new Error("QZX internal listing failure"))
     .mockResolvedValueOnce({ items: [availableVoice], total_count: 1 });
   render(<CreationRequestPanel requestId="request-a" scopeKey="member-a" isCurrentScope={() => true} />);
   expect(await screen.findByRole("alert")).toHaveTextContent("声音暂时读取失败");
+  expect(document.body.innerHTML).not.toContain("QZX internal listing failure");
   fireEvent.click(screen.getByRole("button", { name: "重新读取声音" }));
   expect(await screen.findByRole("combobox", { name: "声音版本" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "保存声音并重新核对" })).toBeDisabled();

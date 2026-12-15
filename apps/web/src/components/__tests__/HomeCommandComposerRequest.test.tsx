@@ -15,7 +15,7 @@ vi.mock("@/components/AssistantConversationProvider", () => ({ useAssistantSelec
 vi.mock("@/components/HomeCardDialog", () => ({ HomeCardDialog: ({ children, title, onClose }: { children: ReactNode; title: string; onClose: () => void }) => <div role="dialog" aria-label={title}><button onClick={onClose}>关闭目标</button>{children}</div> }));
 vi.mock("@/components/AssistantConversationPanel", () => ({
   AssistantConversationPanel: ({ configured, onSend, state, onOpenCreationRequest }: { configured: boolean; onSend: (message: string) => void; state: { conversation: AssistantConversation | null }; onOpenCreationRequest: (turn: AssistantConversationTurn) => void }) => <><button disabled={!configured} onClick={() => onSend("制作一万条视频")}>发送</button>{state.conversation?.turns.filter(turn => turn.result?.kind === "creation_request").map(turn => <button key={turn.id} onClick={() => onOpenCreationRequest(turn)}>查看这次创作目标</button>)}</>,
-  AssistantFailureMessage: ({ message }: { message: string }) => <>{message}</>,
+  AssistantFailureMessage: ({ summary }: { summary: string }) => <>{summary}</>,
 }));
 vi.mock("@/lib/api", () => ({ apiUrl: (url: string) => url, getRuntimeSettings: async () => ({ status: { llm: { configured: true } } }), sendWorkspaceAssistantPlanTurn: mocks.send,
   confirmCreationPlan: vi.fn(), confirmCreationTaskEdit: vi.fn(), previewCreationPlan: vi.fn(), sendCreationTaskAssistantTurn: vi.fn(), sendMaterialAssistantTurn: mocks.send, undoCreationTaskTimeline: vi.fn(), updateAssistantPlanPreview: vi.fn(),
