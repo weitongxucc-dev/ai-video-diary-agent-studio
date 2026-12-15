@@ -114,6 +114,12 @@ class AudioAssemblyManifest:
         return result
 
 
+def audio_input_batches(inputs, max_input_count):
+    """Each audible clip occupies one slot, in track and clip order."""
+    for start in range(0, len(inputs), max_input_count):
+        yield inputs[start:start + max_input_count]
+
+
 def plan_audio_assembly(timeline: AudioTimeline, duration_ms: int, *, workspace_id: str, task_id: str, producer_job_id: str,
                         source_hashes: dict[str, str], max_input_count: int,
                         normalize_voice_sources: bool = False, output_sample_count: int | None = None) -> AudioAssemblyManifest:
@@ -163,18 +169,10 @@ def plan_audio_assembly(timeline: AudioTimeline, duration_ms: int, *, workspace_
             selected.setdefault(track.id, (track, []))[1].append(clip)
         return AudioTimeline(tracks=[track.model_copy(update={'clips': clips}) for track, clips in selected.values()])
 
-    # Match the existing declaration: each audible clip consumes one mix input.
-    batch, uses = [], 0
-    leaves = []
-    for track, clip in active:
-        cost = 1
-        if batch and uses + cost > max_input_count:
-            leaves.append(add(graph_for(batch), normalize=normalize_voice_sources))
-            batch, uses = [], 0
-        batch.append((track, clip))
-        uses += cost
-    if batch or not active:
-        leaves.append(add(graph_for(batch), master=has_sidechain, normalize=normalize_voice_sources))
+    leaves = [add(graph_for(batch), master=has_sidechain, normalize=normalize_voice_sources)
+              for batch in audio_input_batches(active, max_input_count)]
+    if not active:
+        leaves.append(add(graph_for([]), normalize=normalize_voice_sources))
     if len(leaves) > 1 and max_input_count < 2:
         raise ValueError('多个混音片段的归约至少需要两个输入槽位')
 

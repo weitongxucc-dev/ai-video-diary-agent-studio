@@ -624,7 +624,7 @@ def test_source_delivery_uses_the_original_frozen_decision(goal_case, expected_i
         bind(case, [goal_id])
         monkeypatch.setattr(main, '_goal_readiness_observations', lambda *_: {})
         readiness = main._goal_readiness_use_case()
-        readiness.render_preparation_required = lambda: True
+        readiness.render_preparation_required = lambda *_: True
         assert readiness.verify(goal, event)['status'] == 'ready'
         def forbidden_runtime():
             pytest.fail('延期交付不能装配制作运行时')
@@ -647,7 +647,7 @@ def test_device_preparation_does_not_revive_superseded_source_goals(goal_case, c
     monkeypatch.setattr(main, 'creation_execution', main._new_creation_execution(case.repo))
     monkeypatch.setattr(main, '_task_authorizations_for_goal', lambda *_: case.authorizations)
     readiness = main._goal_readiness_use_case()
-    readiness.render_preparation_required = lambda: True
+    readiness.render_preparation_required = lambda *_: True
     case.service.verify_current_goal = readiness.verify
     assert case.service.reconcile() == 0
     first = case.conversations.get_turn(root)
@@ -671,7 +671,7 @@ def test_device_preparation_does_not_revive_superseded_source_goals(goal_case, c
         else:
             records.save_task_authorization(replace(authority, revision=authority.revision + 1,
                 revoked_at=case.authorizations.clock()), expected_revision=authority.revision)
-    readiness.render_preparation_required = lambda: False
+    readiness.render_preparation_required = lambda *_: False
     assert case.service.reconcile() == 0 and case.calls == []
     goal = case.conversations.get_task_goal(root)
     assert goal['status'] == ('waiting_identity' if changed in {'revoked', 'expired'} else 'invalidated')
@@ -695,7 +695,7 @@ def test_wait_for_preparation_does_not_claim_a_job_from_another_entry(goal_case,
     monkeypatch.setattr(main, '_task_authorizations_for_goal', lambda *_: case.authorizations)
     monkeypatch.setattr(main, '_goal_readiness_observations', lambda *_: {})
     readiness = main._goal_readiness_use_case()
-    readiness.render_preparation_required = lambda: True
+    readiness.render_preparation_required = lambda *_: True
     service = GoalContinuationService(case.conversations, verify_current_goal=readiness.verify,
         run_goal_turn=main._task_turn_http_adapter().run_goal)
     assert service.reconcile() == 0

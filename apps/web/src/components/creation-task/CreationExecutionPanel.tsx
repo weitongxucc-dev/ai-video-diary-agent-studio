@@ -28,12 +28,15 @@ function SourceAudioInput({ input }: {
         }
         return <p>暂不能核实原声完整源文件的大小或当前音频输入上限。</p>;
     }
-    const { source_bytes: bytes, max_input_bytes: limit } = input;
+    const { source_bytes: bytes, max_input_bytes: limit, input_count: count, max_input_count: maxCount } = input;
+    const exceedsBytes = (input.peak_batch_bytes ?? bytes) > limit;
+    const exceedsCount = Math.min(count, 2) > maxCount;
     return <>
-        <p>完整原声源文件 {bytes.toLocaleString("zh-CN")} 字节 · 已核实单文件上限 {limit.toLocaleString("zh-CN")} 字节</p>
-        <p>{bytes > limit
-            ? "原声源文件超出上限。缩短所选区间仍按整文件计量。可换用更小的源文件，或到设备准备测量并核对更高规格。"
-            : "原声源文件大小在已核实的单文件上限内。"}</p>
+        <p>原声输入 {count} 路，共 {bytes.toLocaleString("zh-CN")} 字节 · 已核实上限 {maxCount} 路，{limit.toLocaleString("zh-CN")} 字节</p>
+        {input.peak_batch_bytes != null && <p>分批处理原声，最大一批 {input.peak_batch_bytes.toLocaleString("zh-CN")} 字节。</p>}
+        {exceedsBytes && <p>原声输入超出上限。缩短所选区间仍按整文件计量。可换用更小的源文件，或重新准备设备。</p>}
+        {exceedsCount && <p>原声路数超出上限，请至少准备 2 路声音。</p>}
+        {!exceedsBytes && !exceedsCount && <p>原声输入在已核实的上限内。</p>}
     </>;
 }
 

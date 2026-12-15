@@ -31,7 +31,7 @@ def render_target(repository, task, plan, *, connection):
     return size, "presenter_cpu_render" if presenter else "cpu_render", montage
 
 
-def source_audio_bytes(repository, task, source, *, audio, actor, connection):
+def source_audio_bytes(repository, task, source, *, plan, timeline, audio, actor, connection):
     """Stat the registered original through the same source reader used at sealing."""
     if actor is None or actor.workspace_id != task.workspace_id or task.owner_user_id != (actor.user_id or actor.member_id):
         return None
@@ -39,7 +39,14 @@ def source_audio_bytes(repository, task, source, *, audio, actor, connection):
         asset = repository.get_asset(task.workspace_id, source["asset_id"], connection=connection)
         if asset.updated_at.isoformat() != source["asset_updated_at"]:
             return None
-        path = audio.source(task.workspace_id, task.id, source["source_ref"], actor=actor, connection=connection)
+        from app.creation.source_task_use_case import resolve_adopted_manual_source
+        manual = resolve_adopted_manual_source(repository, task, plan, actor, connection=connection)
+        if manual is not None and source["source_ref"] == manual.reference:
+            path = manual.audio(clip for track in timeline.tracks for clip in track.clips)
+            if path is None:
+                return None
+        else:
+            path = audio.source(task.workspace_id, task.id, source["source_ref"], actor=actor, connection=connection)
         observed = path.stat()
         if (S_ISREG(observed.st_mode) and observed.st_size > 0
                 and repository.material_source_files.material_copy_revision(observed) == source["file_signature"]):
@@ -49,7 +56,22 @@ def source_audio_bytes(repository, task, source, *, audio, actor, connection):
     return None
 
 
-def saved_render_capacity(settings, environment, operation):
+def original_audio_load(sizes, capacity):
+    """Original media only. Later reduction units seal their own intermediate files."""
+    from app.creation.assembly_manifest import audio_input_batches
+    load = {"source_bytes": sum(sizes), "input_count": len(sizes)}
+    if capacity["status"] == "verified" and 2 <= capacity["max_input_count"] < len(sizes):
+        load["peak_batch_bytes"] = max(map(sum, audio_input_batches(sizes, capacity["max_input_count"])))
+    return load
+
+
+def audio_input_capacity(budget):
+    if budget is None:
+        return {"status": "missing"}
+    return {"status": "verified", "max_input_bytes": budget.max_input_bytes, "max_input_count": budget.max_input_count}
+
+
+def saved_render_capacity(settings, environment, operation, *, for_admission=False):
     """Verify the applicable saved limit without resolving other adapters or live capacity."""
     if settings.device_resource_mode != "normal":
         return {"status": "unknown"}
@@ -75,9 +97,13 @@ def saved_render_capacity(settings, environment, operation):
         return {"status": "unknown"}
     if profile.unavailable.get(operation) == "backend_identity_changed_or_unavailable":
         return {"status": "stale"}
+    # A cold driver will enforce the loaded audio limits even for a declared
+    # profile. The UI can only call them measured with a recorded receipt.
+    if for_admission and operation == "cpu_audio":
+        return audio_input_capacity(profile.budget.cpu_audio)
     if profile.evidence.get(operation, {}).get("status") != "recorded":
         return {"status": "unknown"}
     budget = getattr(profile.budget, operation)
     if operation == "cpu_audio":
-        return {"status": "verified", "max_input_bytes": budget.max_input_bytes}
+        return audio_input_capacity(budget)
     return {"status": "verified", "max_width_px": budget.max_width_px, "max_height_px": budget.max_height_px}

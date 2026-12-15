@@ -36,7 +36,7 @@ from test_host_resource_probes import _render_budget
 
 @pytest.mark.parametrize('edit,preserve_audio', [
     ('', True), ('ripple', True), ('', False), ('replace', True), ('subtitle', True), ('subtitle', False),
-    ('evidence', True), ('published_retry', True),
+    ('evidence', True), ('evidence_both', True), ('published_retry', True),
 ])
 def test_source_video_renders_requested_sound_without_script_or_narration(tmp_path, monkeypatch, edit, preserve_audio):
     if edit == 'subtitle':
@@ -57,21 +57,25 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
     asset = repo.get_asset('local', 'asset_1')
     source_case = SourceTaskUseCase(repo, lambda current: 'ready' if current == actor else 'unauthorized')
     other_source = None
+    both = edit == 'evidence_both'
+    if both:
+        edit = 'evidence'
     if edit == 'evidence':
         path = tmp_path/'library'/'second-source.mp4'
         subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=red:size=160x90:rate=30',
+            *(['-f', 'lavfi', '-i', 'sine=frequency=630:sample_rate=48000'] if both else []),
             '-t', '4', '-pix_fmt', 'yuv420p', str(path)], check=True, capture_output=True)
         info = path.stat()
         other_source = repo._save_asset(MaterialAsset('second', 'local', path.name, str(path), info.st_size,
             datetime.fromtimestamp(info.st_mtime, timezone.utc), duration_seconds=4, analysis_status='ready',
             owner_user_id=actor.member_id, segments=[MaterialSegment('other-clip', 'second', 2, 4,
-                description='红色取景，无音轨')]))
+                description='红色取景，保留原声' if both else '红色取景，无音轨')]))
         with repo._connect() as conn:
             repo._claim_workspace_media_reference(conn, workspace_id='local',
                 reference=repo.workspace_media_reference_for_asset('local', other_source.id, connection=conn))
         command = EvidenceSourceTaskCommand(str(uuid4()), '证据双原片', '16:9', (
             EvidenceCut(asset.id, asset.updated_at, 'segment_1', 1, 0, 1000, True, '保留一秒原声'),
-            EvidenceCut(other_source.id, other_source.updated_at, 'other-clip', 1, 2300, 3300, False, '选用红色画面'),
+            EvidenceCut(other_source.id, other_source.updated_at, 'other-clip', 1, 2300, 3300, both, '选用红色画面'),
         ), duration_range_seconds=(2, 3), delivery_intent='render_adopted')
         auth = TaskAuthorizationUseCase(repo, lambda identity: owner.verify_identity(
             CreationExecutionActor.from_event(identity['workspace_id'], identity)))
@@ -205,6 +209,20 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
                 assert service.reconcile() == 0
                 assert execution.latest('local', task_id) is None
                 assert reopened.get_task_goal(goal_id)['handled_event_ids'] == []
+            # A usable picture budget alone cannot deliver adopted source audio.
+            # Keep the original event pending across both a missing and too-small audio profile.
+            prepared = cap
+            source_size = asset.size_bytes + (other_source.size_bytes if both else 0)
+            limits = [None, replace(prepared, max_input_bytes=source_size - 1)]
+            if both:
+                limits.append(replace(prepared, max_input_count=1))
+            for cap in limits:
+                runtime.resource_profile = SimpleNamespace(budget=replace(scheduler.resources.budget, cpu_audio=cap))
+                assert service.reconcile() == 0
+                assert execution.latest('local', task_id) is None
+                assert reopened.get_task_goal(goal_id)['handled_event_ids'] == []
+            cap = replace(prepared, max_input_bytes=source_size)
+            runtime.resource_profile = SimpleNamespace(budget=replace(scheduler.resources.budget, cpu_audio=cap))
             assert service.reconcile() == 1
             assert service.reconcile() == 0
             saved_goal = conversations.get_task_goal(goal_id)
@@ -330,6 +348,10 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
             '-ac', '1', '-ar', '16000', '-f', 's16le', '-'], check=True, capture_output=True).stdout
         peak = max(abs(value) for value in array('h', decoded))
         assert peak > 500 if preserve_audio else peak == 0
+        if both:
+            second_pcm = subprocess.run(['ffmpeg', '-v', 'error', '-ss', '1.20', '-i', str(output), '-t', '0.5',
+                '-ac', '1', '-ar', '16000', '-f', 's16le', '-'], check=True, capture_output=True).stdout
+            assert max(abs(value) for value in array('h', second_pcm)) > 500
         if other_source is not None:
             pixel = subprocess.run(['ffmpeg', '-v', 'error', '-ss', '1.50', '-i', str(output), '-frames:v', '1',
                 '-vf', 'scale=1:1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-'], check=True, capture_output=True).stdout

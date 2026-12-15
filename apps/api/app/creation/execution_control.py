@@ -17,7 +17,7 @@ from app.creation_execution import (CreationExecutionActor, CreationJobUnitExecu
     migrate_creation_narration_request, resume_original_narration)
 from app.creation.render_stage_use_case import RenderRejected
 from app.creation.duration_requirement import DurationRequirement
-from app.creation.render_specification import render_target, source_audio_bytes
+from app.creation.render_specification import original_audio_load, render_target, source_audio_bytes
 from app.creation.source_task_use_case import source_selections
 from app.creation.render_reopen import continue_failed_presenter_render
 from app.creation.contracts import TaskEvent, JobRun
@@ -219,14 +219,26 @@ class CreationExecutionControl:
                                for clip in track.clips if clip.source_ref in indexed] if timeline is not None else []
             has_original = bool(original_inputs)
             original_unknown = source is not None and source["preserve_audio"] and timeline is None
-            size = None
+            inputs = None
             if has_original and operation == "cpu_render" and actor is not None and self.render_stage is not None:
-                sizes = [source_audio_bytes(self.repository, task, binding,
+                sizes = [source_audio_bytes(self.repository, task, binding, plan=plan, timeline=timeline,
                     audio=self.render_stage.metadata.audio_service, actor=actor, connection=connection)
                     for binding in original_inputs]
                 if all(value is not None for value in sizes):
-                    size = sum(sizes)
-        return snapshot, dimensions, operation, has_original, original_unknown, size
+                    inputs = sizes
+        return snapshot, dimensions, operation, has_original, original_unknown, inputs
+
+    def source_audio_needs_preparation(self, task, actor, capacity):
+        """Check only verified original inputs. Actual sealing still verifies every source and limit."""
+        _, _, _, _, _, inputs = self._preview_facts(task.workspace_id, task.id, actor=actor)
+        if inputs is None:
+            return False
+        limit = capacity()
+        if limit["status"] != "verified":
+            return limit["status"] in {"missing", "stale"}
+        load = original_audio_load(inputs, limit)
+        return (limit["max_input_count"] < min(len(inputs), 2) or
+                load.get("peak_batch_bytes", load["source_bytes"]) > limit["max_input_bytes"])
 
     def preview(self, workspace_id: str, task_id: str, *, actor_for=None) -> dict[str, object]:
         try:
@@ -243,7 +255,7 @@ class CreationExecutionControl:
             raise ExecutionControlRejected(status_code=404, detail="创作任务或确认对象不存在") from exc
         except ValueError as exc:
             raise ExecutionControlRejected(status_code=409, detail=str(exc)) from exc
-        snapshot, (width, height), operation, has_original, original_unknown, size = facts
+        snapshot, (width, height), operation, has_original, original_unknown, inputs = facts
         task, plan, script = snapshot.task, snapshot.plan, snapshot.script_header
         narration_artifact = (
             self.repository.narration_artifacts.get_narration_artifact(workspace_id, task.narration_cache_key)
@@ -276,12 +288,12 @@ class CreationExecutionControl:
             source_audio_input = {"status": "unknown"}
             # The authorized input size is a preparation floor even before
             # this device has a measured limit. Only compare verified limits.
-            if size is not None:
-                source_audio_input["source_bytes"] = size
+            if inputs is not None:
                 if self.render_capacity is not None:
                     capacity = self.render_capacity("cpu_audio")
                     if capacity["status"] == "verified":
                         source_audio_input.update(capacity)
+                source_audio_input.update(original_audio_load(inputs, source_audio_input))
         return {
             "task_id": task.id,
             "task_execution": task_execution_requirements(task, plan),

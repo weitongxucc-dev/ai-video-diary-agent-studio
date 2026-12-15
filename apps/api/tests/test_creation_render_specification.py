@@ -70,6 +70,7 @@ def test_execution_preview_reads_only_bound_saved_canvas_profile(
     source_case, tmp_path, monkeypatch, state, width, height, expected,
 ):
     case = source_case
+    case.command = replace(case.command, preserve_audio=False)
     task, _ = prepared_source(case)
     for tool in ("ffmpeg", "ffprobe"):
         executable = tmp_path / tool
@@ -100,7 +101,10 @@ def test_execution_preview_reads_only_bound_saved_canvas_profile(
     monkeypatch.setattr(ModelCatalog, "status", forbidden)
     before = database_snapshot(case.repo)
     monkeypatch.setattr(main, "device_runtime", None)
-    assert main._render_preparation_required() is (expected in {"missing", "stale"})
+    # This profile tests only picture capacity. A source without original
+    # audio must not wait for an unrelated audio profile.
+    assert main._render_preparation_required(main._creation_execution_control(), task, case.actor) is (
+        expected in {"missing", "stale"})
     archives_before = {file.relative_to(tmp_path): file.read_bytes() for file in tmp_path.rglob("*.json")}
 
     result = TestClient(main.app).get(f"/api/creation-tasks/{task.id}/execution/preview")
@@ -190,7 +194,7 @@ def test_preview_releases_its_snapshot_without_waiting_on_a_draft_commit(source_
             pending_observed.set()
         response, saved = preview.result(timeout=10), draft.result(timeout=10)
     assert response.status_code == 200, response.text
-    assert response.json()["source_audio_input"] == {"status": "unknown", "source_bytes": case.path.stat().st_size}
+    assert response.json()["source_audio_input"] == {"status": "unknown", "source_bytes": case.path.stat().st_size, "input_count": 1}
     assert saved.status_code == 200, saved.text
     resumed = client.post("/api/assistant/conversations/current", json=scope).json()
     assert resumed["id"] == current_response.json()["id"]
@@ -229,6 +233,9 @@ def test_preview_consults_identity_only_for_applicable_original_audio(
     (1_162_731, "current", True),
     (25_290_553, "stale_audio_profile", False),
     (25_290_553, "unrecorded_audio_profile", False),
+    (1_162_731, "unrecorded_audio_profile", False),
+    (1_162_731, "no_audio_profile", False),
+    (1_162_731, "lost_audio_receipt", False),
     (25_290_553, "source_replaced", False),
     (25_290_553, "other_actor", False),
     (25_290_553, "no_original_audio", False),
@@ -254,7 +261,10 @@ def test_execution_preview_compares_the_complete_authorized_original_audio_sourc
     path = tmp_path / "device-resource-profile.json"
     settings = replace(main.settings, device_resource_profile_path=str(path), device_resource_mode="normal")
     cap = 23_171_072
-    write_render_profile(tmp_path, settings, width=1920, height=1080, audio_input_cap=cap)
+    write_render_profile(tmp_path, settings, width=1920, height=1080,
+                         audio_input_cap=None if condition == "no_audio_profile" else cap)
+    if condition == "lost_audio_receipt":
+        (tmp_path / "resource-profile-evidence" / "audio.json").unlink()
     if condition in {"stale_audio_profile", "unrecorded_audio_profile"}:
         document = json.loads(path.read_bytes())
         if condition == "stale_audio_profile":
@@ -295,12 +305,35 @@ def test_execution_preview_compares_the_complete_authorized_original_audio_sourc
     assert data["requirements"]["can_continue"] is True
     assert data["render_specification"]["profile"]["status"] == "verified"
     if verified:
-        assert data["source_audio_input"] == {"status": "verified", "source_bytes": source_bytes, "max_input_bytes": cap}
-    elif condition in {"stale_audio_profile", "unrecorded_audio_profile"}:
-        assert data["source_audio_input"] == {"status": "unknown", "source_bytes": source_bytes}
+        assert data["source_audio_input"] == {"status": "verified", "source_bytes": source_bytes,
+                                               "input_count": 1, "max_input_bytes": cap, "max_input_count": 2}
+    elif condition in {"stale_audio_profile", "unrecorded_audio_profile", "no_audio_profile", "lost_audio_receipt"}:
+        assert data["source_audio_input"] == {"status": "unknown", "source_bytes": source_bytes, "input_count": 1}
     elif condition == "no_original_audio":
         assert "source_audio_input" not in data
     else:
         assert data["source_audio_input"] == {"status": "unknown"}
+    if condition not in {"other_actor", "source_replaced"}:
+        monkeypatch.setattr(main, "device_runtime", None)
+        waiting = main._render_preparation_required(main._creation_execution_control(), task, case.actor)
+        assert waiting is (condition != "no_original_audio" and (
+            condition in {"no_audio_profile", "lost_audio_receipt", "stale_audio_profile"} or source_bytes > cap))
     assert database_snapshot(case.repo) == db_before
     assert {file.relative_to(tmp_path): file.read_bytes() for file in tmp_path.rglob("*.json")} == archives_before
+
+
+def test_preflight_uses_largest_actual_original_mix_batch(monkeypatch):
+    unit = 1024 * 1024
+    task = SimpleNamespace(workspace_id="local", id="three-originals")
+    control = execution_control.CreationExecutionControl(None, None, None, None)
+    sizes = [8 * unit] * 3
+    monkeypatch.setattr(control, "_preview_facts", lambda *a, **kw: (None, None, None, True, False, sizes))
+    capacity = {"status": "verified", "max_input_count": 2, "max_input_bytes": 20 * unit}
+    assert not control.source_audio_needs_preparation(task, None, lambda: capacity)
+    assert execution_control.original_audio_load(sizes, capacity)["peak_batch_bytes"] == 16 * unit
+    sizes[:] = [8 * unit, 13 * unit, 3 * unit]
+    assert control.source_audio_needs_preparation(task, None, lambda: capacity)
+    sizes.reverse()
+    assert not control.source_audio_needs_preparation(task, None, lambda: capacity)
+    capacity["max_input_count"] = 1
+    assert control.source_audio_needs_preparation(task, None, lambda: capacity)
