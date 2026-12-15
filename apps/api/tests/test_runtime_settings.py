@@ -421,6 +421,93 @@ def test_blank_runtime_save_preserves_unobserved_legacy_deepseek(tmp_path, monke
     assert workspace.read_workspace_secret_fresh(workspace_id, "deepseek_api_key") == old_key
 
 
+@pytest.mark.parametrize(("provider", "key_owner", "field", "target"), [
+    ("minimax", "minimax", "llm_api_key", {"llm_base_url": "https://service-b.invalid/v1"}),
+    ("minimax", "minimax", "llm_api_key", {"llm_base_url": "https://service-a.invalid/account-b/v1"}),
+    ("minimax", None, "llm_api_key", {"llm_provider": "openai"}),
+    ("deepseek", None, "deepseek_api_key", {"llm_base_url": "https://service-b.invalid/v1"}),
+    (None, "deepseek", "llm_api_key", {"deepseek_api_key": "synthetic-new-dedicated-key"}),
+    ("minimax", "minimax", "llm_api_key", {"llm_key_action": "delete", "llm_base_url": "https://service-b.invalid/v1"}),
+    ("minimax", "minimax", "llm_api_key", {"llm_key_action": "delete", "llm_provider": "openai"}),
+    ("minimax", None, "llm_api_key", {"llm_provider": "ollama", "llm_base_url": "http://127.0.0.1:11434/v1"}),
+])
+def test_connection_rebind_is_rejected_under_the_save_lock_before_preparation(
+        tmp_path, monkeypatch, workspace_secrets_tool_double, provider, key_owner, field, target):
+    from app import workspace_settings as workspace
+    from app import runtime_settings
+
+    workspace_id = "connection-save-guard"
+    env_path = tmp_path / "device.env"
+    env_path.write_text("VIDEO_OUTPUT_PATH=/existing/output\n")
+    monkeypatch.setattr(main_module, "runtime_env_path", env_path)
+    monkeypatch.setattr(main_module, "current_workspace_id", lambda _: workspace_id)
+    config = {"llm_base_url": "https://service-a.invalid/v1", "llm_model": "old-model"}
+    if provider:
+        config["llm_provider"] = provider
+    if key_owner:
+        config["llm_api_key_provider"] = key_owner
+    workspace.save_workspace_config(workspace_id, config)
+    workspace.save_workspace_secret(workspace_id, field, "synthetic-source-key")
+    config_path = workspace.workspace_config_path(workspace_id)
+    before = config_path.read_bytes(), env_path.read_bytes(), dict(workspace_secrets_tool_double.items)
+    workspace_reader = runtime_settings.workspace_settings
+
+    def read_under_save_lock(*args):
+        assert main_module._runtime_reload_lock._is_owned()
+        return workspace_reader(*args)
+
+    monkeypatch.setattr(runtime_settings, "workspace_settings", read_under_save_lock)
+    monkeypatch.setattr(main_module, "_prepare_runtime_reload", lambda *_: pytest.fail("rejected save prepared writes"))
+
+    response = TestClient(main_module.app, client=("127.0.0.1", 50000)).post("/api/settings/runtime", json={
+        **target, "llm_api_key": " ", "llm_model": "new-model",
+        "draft_background_music_path": "/tmp/fixture-bgm.wav",
+    })
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["error"] == "llm_connection_key_required"
+    assert "synthetic-source-key" not in response.text
+    assert (config_path.read_bytes(), env_path.read_bytes(), workspace_secrets_tool_double.items) == before
+    current = main_module._workspace_settings_for(workspace_id)
+    assert current.llm_model == "old-model"
+    assert current.effective_llm_api_key == ("synthetic-source-key" if provider else None)
+
+
+@pytest.mark.parametrize("saved_provider", [None, "deepseek"])
+def test_delete_keeps_original_connection_and_another_providers_key(
+        tmp_path, monkeypatch, workspace_secrets_tool_double, saved_provider):
+    from app import workspace_settings as workspace
+
+    workspace_id = "isolated-delete-binding"
+    env_path = tmp_path / "device.env"
+    monkeypatch.setattr(main_module, "runtime_env_path", env_path)
+    monkeypatch.setattr(env_files, "_resolve_dotenv_path", lambda: env_path)
+    monkeypatch.setattr(main_module, "current_workspace_id", lambda _: workspace_id)
+    target = "https://saved-deepseek.invalid/v1"
+    config = {"llm_base_url": target, "llm_model": "saved-model", "llm_api_key_provider": "minimax"}
+    if saved_provider:
+        config["llm_provider"] = saved_provider
+    workspace.save_workspace_config(workspace_id, config)
+    workspace.save_workspace_secret(workspace_id, "deepseek_api_key", "synthetic-deepseek")
+    workspace.save_workspace_secret(workspace_id, "llm_api_key", "synthetic-minimax")
+    client = TestClient(main_module.app, client=("127.0.0.1", 50000))
+    config_path = workspace.workspace_config_path(workspace_id)
+
+    for _ in range(2):
+        response = client.post("/api/settings/runtime", json={"llm_key_action": "delete"})
+        assert response.status_code == 200, response.text
+        assert "synthetic-deepseek" not in response.text and "synthetic-minimax" not in response.text
+        current = main_module._workspace_settings_for(workspace_id)
+        assert (current.effective_llm_provider, current.effective_llm_base_url, current.effective_llm_model) == (
+            "deepseek", target, "saved-model",
+        )
+        assert current.effective_llm_api_key is None
+        assert workspace.read_workspace_secret_fresh(workspace_id, "deepseek_api_key") is None
+        assert workspace.read_workspace_secret_fresh(workspace_id, "llm_api_key") == "synthetic-minimax"
+        assert workspace.load_workspace_config(workspace_id)["llm_api_key_provider"] == "minimax"
+
+    assert config_path.exists() and not env_path.exists()
+
+
 def test_runtime_settings_HTTP_reports_incomplete_secret_restoration(tmp_path, monkeypatch):
     import subprocess
     from pathlib import Path

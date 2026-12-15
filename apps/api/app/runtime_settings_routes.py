@@ -7,7 +7,9 @@ from app.local_members import LocalMembersError
 from app.auth import OnboardingStateError
 from app.model_installer import ModelInstallError
 from app.repository import LEGACY_WORKSPACE_ID
-from app.runtime_settings import RuntimeSettingsSaveError
+from app.runtime_settings import (
+    LlmConnectionKeyRequired, RuntimeSettingsSaveError, checked_runtime_settings_payload,
+)
 from app.config import StorageConfigurationError
 from app.workspace_settings import WorkspaceSecretStoreError
 from app.workspace_restore_state import WorkspaceRestoreActivationRequired
@@ -65,10 +67,11 @@ def build_runtime_settings_router(*, workspace_for, settings_for, auth_for, comp
             raise HTTPException(status_code=403, detail='runtime settings can only be updated from a local client')
         workspace_id = workspace_for()(request)
         submitted = payload.model_dump()
-        device_values = device_values_for()(submitted)
         try:
             with reload_lock_for():
                 reload_allowed_for()()
+                submitted = checked_runtime_settings_payload(workspace_id, settings_for(), submitted)
+                device_values = device_values_for()(submitted)
                 prospective_environment = {**os.environ, **env_updates_for()(device_values)}
                 prospective_settings = settings_type_for().from_env(prospective_environment)
                 validate_storage_for()(prospective_settings, submitted)
@@ -82,6 +85,8 @@ def build_runtime_settings_router(*, workspace_for, settings_for, auth_for, comp
                                 activate_for()(prepared, drivers)
                             except Exception as exc:
                                 raise HTTPException(status_code=503, detail='配置已保存，运行重载失败；请检查运行状态。') from exc
+        except LlmConnectionKeyRequired as exc:
+            raise HTTPException(status_code=409, detail={"error": "llm_connection_key_required", "message": str(exc)}) from exc
         except RuntimeSettingsSaveError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except WorkspaceSecretStoreError as exc:
