@@ -417,7 +417,9 @@ it('keeps failed preparation bound until it is explicitly finalized without star
     shape: { ...payload.shape, duration_seconds: 23 } }, scope, requestSignal);
 });
 
-it('permits explicit input correction only after a known 422 rejection', async () => {
+it.each([false, true])('corrects only a known 422 rejection and preserves earlier cuts (%s)', async (hasEarlier) => {
+  const earlierCuts = [{ workId: 'a'.repeat(32), width_px: 1280, height_px: 720, frame_rate: 30, duration_seconds: 20 }];
+  if (hasEarlier) localStorage.setItem(key(), JSON.stringify({ scope, cleared: true, earlierCuts }));
   api.prepare.mockRejectedValueOnce(new ApiRequestError(422, '{"detail":"规格格式不匹配"}'));
   render(<DeviceResourcePreparationPanel/>);
   await screen.findByText('基础媒体尚未准备');
@@ -426,7 +428,8 @@ it('permits explicit input correction only after a known 422 rejection', async (
   expect(screen.getByRole('spinbutton', { name: '镜头数量' })).toBeDisabled();
   fireEvent.click(correct);
   await waitFor(() => expect(screen.getByRole('spinbutton', { name: '镜头数量' })).toBeEnabled());
-  expect(localStorage.getItem(key())).toBeNull();
+  if (hasEarlier) expect(JSON.parse(localStorage.getItem(key())!)).toEqual({ scope, cleared: true, earlierCuts });
+  else expect(localStorage.getItem(key())).toBeNull();
   expect(api.prepare).toHaveBeenCalledTimes(1);
 });
 
