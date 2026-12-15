@@ -94,14 +94,14 @@ describe("uncreated task repair return", () => {
     ["template_material_matches_missing", "video_editing", "补充素材", "/library"],
     ["approved_material_clips_missing", "video_editing", "补充素材", "/library"],
     ["template_voice_unavailable", "narration", "重新选择模板版本", "/templates"],
-    ["voice_reference_missing", "narration", "检查声音版本", "/profiles"],
+    ["voice_reference_missing", "narration", "检查声音", "/profiles"],
     ["person_reference_missing", "avatar_lipsync", "检查人物参考", "/profiles"],
     ["voice_model_unavailable", "narration", "检查连接设置", "/settings"],
     ["person_render_unavailable", "avatar_lipsync", "检查本地能力", "/health"],
   ])("maps actual %s/%s to a saved bounded resource entry", async (reason, stage, label, path) => {
     mocks.preview.mockResolvedValue(preview({ blockers: [{ reason, stage, impact: "真实缺项", repair_action: "真实建议", blocks_confirmation: false }] }));
-    render(<CreateProductionTaskForm initialGoal="目标" assignLocation={mocks.assign} />); check(); await screen.findByText("真实缺项");
-    fireEvent.click(screen.getByRole("button", { name: label })); await waitFor(() => expect(mocks.assign).toHaveBeenCalled());
+    render(<CreateProductionTaskForm initialGoal="目标" assignLocation={mocks.assign} />); check();
+    fireEvent.click(await screen.findByRole("button", { name: label })); await waitFor(() => expect(mocks.assign).toHaveBeenCalled());
     expect(new URL(mocks.assign.mock.calls[0][0], window.location.origin).pathname).toBe(path); expect(mocks.confirm).not.toHaveBeenCalled();
   });
   it("explicit abandonment clears only its own draft without creating a task", async () => {
@@ -152,6 +152,22 @@ describe("uncreated task repair return", () => {
     mocks.scope.mockResolvedValue({ memberId: "local:member-b", workspaceId: "space-b" });
     await act(async () => oldProfiles.resolve({ items: [{ id: "old-voice", version: "v1", display_name: "前成员声音" }] }));
     expect(await screen.findByRole("alert")).toHaveTextContent("成员或工作区"); await inspectSelectOptions(screen.getByLabelText("任务声音"),()=>expect(screen.queryByRole("option", { name: /前成员声音/ })).toBeNull());
+  });
+  it("keeps the saved voice choice after a list failure and reads the same voice when reopened", async () => {
+    saveRepairDraft();
+    mocks.voices.mockRejectedValueOnce(new Error("raw-voice-profile:ver_1234"));
+    const view = render(<CreateProductionTaskForm draftId={id} template={template} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法读取声音和人物。请重新打开制作表单后再选择。");
+    expect(screen.queryByText(/raw-voice-profile|ver_1234/)).not.toBeInTheDocument();
+    await screen.findByText("所选声音暂未列出");
+    expect(loadPreflightDraft(sessionStorage, scope, id)?.voicePin).toEqual(fields.voicePin);
+    view.unmount();
+
+    render(<CreateProductionTaskForm draftId={id} template={template} />);
+    await screen.findByText("所选声音");
+    expect(screen.getByLabelText("任务声音")).toHaveAttribute("data-selected-value", "voice-a:v2");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(mocks.confirm).not.toHaveBeenCalled();
   });
   it("discards a preflight when the workspace changes while the actual request is in flight", async () => {
     const late = defer<CreationPlanPreview>(); mocks.preview.mockReturnValueOnce(late.promise);

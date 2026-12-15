@@ -454,33 +454,67 @@ describe("fixed independent task profile pins",()=>{
   })));
  });
 
- it("uses names for opaque versions while retaining exact values and version titles",async()=>{
+ it("uses names for voices while retaining exact choices and independent person labels",async()=>{
   const voiceVersion = "v-11111111-1111-4111-8111-111111111111";
   const personVersion = "v-22222222-2222-4222-8222-222222222222";
-  profileMocks.listVoiceProfiles.mockResolvedValue({items:[{id:"voice-exact",version:voiceVersion,display_name:"我的声音"}]});
+  profileMocks.listVoiceProfiles.mockResolvedValue({items:[{id:"voice-exact",version:voiceVersion,display_name:"我的声音"},{id:"voice-numbered",version:"12",display_name:"另一声音"}]});
   profileMocks.listPersonProfiles.mockResolvedValue({items:[{id:"person-exact",version:personVersion,display_name:"我的人物"},{id:"person-numeric",version:"2",display_name:"数字版本人物"}]});
   mocks.previewCreationPlan.mockResolvedValue(preview());renderForm();
-  await inspectSelectOptions(screen.getByLabelText("任务声音"),async()=>{const voice = await screen.findByRole("option",{name:"我的声音"});expect(voice).toHaveAttribute("data-app-select-value",`voice-exact:${voiceVersion}`);expect(voice).toHaveAttribute("title",voiceVersion);});
+  await inspectSelectOptions(screen.getByLabelText("任务声音"),async()=>{const voice = await screen.findByRole("option",{name:"我的声音"});expect(voice).toHaveAttribute("data-app-select-value",`voice-exact:${voiceVersion}`);expect(voice).not.toHaveAttribute("title");
+    const numbered = screen.getByRole("option", { name: "另一声音" });
+    expect(numbered).toHaveAttribute("data-app-select-value", "voice-numbered:12");
+    expect(numbered).not.toHaveAttribute("title");});
   await inspectSelectOptions(screen.getByLabelText("任务人物"),async()=>{const person = await screen.findByRole("option",{name:"我的人物"});expect(person).toHaveAttribute("data-app-select-value",`person-exact:${personVersion}`);expect(person).toHaveAttribute("title",personVersion);expect(screen.getByRole("option",{name:"数字版本人物 · 2"})).toHaveAttribute("title","2");});
   await chooseSelectValue(screen.getByLabelText("任务声音"), `voice-exact:${voiceVersion}`);
   await chooseSelectValue(screen.getByLabelText("任务人物"), `person-exact:${personVersion}`);
   fireEvent.submit(screen.getByRole("button",{name:"检查可用内容"}).closest("form")!);
   await waitFor(()=>expect(mocks.previewCreationPlan).toHaveBeenCalledWith(expect.objectContaining({selected_voice:{profile_id:"voice-exact",version:voiceVersion},selected_person:{profile_id:"person-exact",version:personVersion}})));
  });
- it("uses the historical default voice and an independently chosen person in the same real preflight request",async()=>{
-  profileMocks.listVoiceProfiles.mockResolvedValue({items:[{id:"voice",version:"v2",display_name:"最新声音"}]});profileMocks.getDefaultVoice.mockResolvedValue({id:"voice",version:"v1"});profileMocks.listPersonProfiles.mockResolvedValue({items:[{id:"person-other",version:"p3",display_name:"另一个人物"}]});mocks.previewCreationPlan.mockResolvedValue(preview());renderForm();await screen.findByText("声音固定版本未返回");expect(screen.getByLabelText("任务声音")).toHaveAttribute("data-selected-value", "voice:v1");await chooseSelectValue(screen.getByLabelText("任务人物"), "person-other:p3");fireEvent.submit(screen.getByRole("button",{name:"检查可用内容"}).closest("form")!);await waitFor(()=>expect(mocks.previewCreationPlan).toHaveBeenCalledWith(expect.objectContaining({selected_voice:{profile_id:"voice",version:"v1"},selected_person:{profile_id:"person-other",version:"p3"}})));
+ it("keeps the historical default until the user changes or clears the voice selection", async () => {
+  mocks.previewCreationPlan.mockReset();
+  profileMocks.listVoiceProfiles.mockResolvedValue({ items: [{ id: "voice", version: "v2", display_name: "最新声音" }] });
+  profileMocks.getDefaultVoice.mockResolvedValue({ id: "voice", version: "v1" });
+  profileMocks.listPersonProfiles.mockResolvedValue({ items: [{ id: "person-other", version: "p3", display_name: "另一个人物" }] });
+  mocks.previewCreationPlan.mockResolvedValue(preview());
+  renderForm();
+  await screen.findByText("所选声音暂未列出");
+  const voice = screen.getByLabelText("任务声音");
+  await inspectSelectOptions(voice, () => {
+    const retained = screen.getByRole("option", { name: "所选声音暂未列出" });
+    expect(retained).not.toHaveAttribute("title");
+    expect(retained).toHaveAttribute("aria-disabled", "true");
+  });
+  await chooseSelectValue(screen.getByLabelText("任务人物"), "person-other:p3");
+  const form = screen.getByRole("button", { name: "检查可用内容" }).closest("form")!;
+  fireEvent.submit(form);
+  await waitFor(() => expect(mocks.previewCreationPlan).toHaveBeenLastCalledWith(expect.objectContaining({
+    selected_voice: { profile_id: "voice", version: "v1" }, selected_person: { profile_id: "person-other", version: "p3" },
+  })));
+  await waitFor(() => expect(voice).toBeEnabled());
+  await chooseSelectValue(voice, "voice:v2");
+  expect(voice).toHaveAttribute("data-selected-value", "voice:v2");
+  fireEvent.submit(form);
+  await waitFor(() => expect(mocks.previewCreationPlan).toHaveBeenLastCalledWith(expect.objectContaining({
+    selected_voice: { profile_id: "voice", version: "v2" },
+  })));
+  await waitFor(() => expect(voice).toBeEnabled());
+  await chooseSelectValue(voice, "");
+  expect(voice).toHaveAttribute("data-selected-value", "");
+  fireEvent.submit(form);
+  await waitFor(() => expect(mocks.previewCreationPlan).toHaveBeenCalledTimes(3));
+  expect(mocks.previewCreationPlan.mock.lastCall?.[0]).not.toHaveProperty("selected_voice");
  });
 });
 
 
 describe("preflight business names and necessary diagnostics", () => {
-  it("labels model readiness as installation checks and keeps the complete message in diagnostics", () => {
+  it("labels voice readiness as an installation check without displaying model internals", () => {
     const message = "模型安装记录与权重文件检查完成；内部权重路径保留用于诊断。";
     render(<PreflightFacts preview={preview({ model_snapshot: [{ id: "voice-local", capability: "voice_generation", state: "ready", ready: true, message }] })} />);
     expect(screen.getByText("声音生成 · 安装检查通过")).toBeVisible();
-    expect(screen.getByText("安装检查核对运行程序与模型文件，不代表生成实测通过或设备资源许可。")).toBeVisible();
-    expect(screen.getByText(message)).not.toBeVisible();
-    fireEvent.click(screen.getByText("模型诊断"));expect(screen.getByText(message)).toBeVisible();
+    expect(screen.getByText("实际制作时还会检查能否运行。")).toBeVisible();
+    expect(screen.queryByText(message)).not.toBeInTheDocument();
+    expect(screen.queryByText(/voice-local|voice_generation/)).not.toBeInTheDocument();
   });
   it("shows names for the exact independent pins and leaves IDs/empty proof fields in diagnostics", () => {
     render(<PreflightFacts
@@ -493,30 +527,33 @@ describe("preflight business names and necessary diagnostics", () => {
     expect(screen.getByText("未返回证明字段 · 未返回归属字段")).not.toBeVisible();
     fireEvent.click(screen.getByText("资料引用诊断")); expect(screen.getByText("未返回证明字段 · 未返回归属字段")).toBeVisible();
   });
-  it("keeps raw template voice impact available in diagnostics without using its ID as business copy", () => {
-    render(<Blockers preview={preview({ blockers: [{ reason: "template_voice_unavailable", stage: "narration", impact: "模板指定声音 raw-profile · v3 不可用，未替换为其他声音。", repair_action: "恢复指定版本或选择其他模板", blocks_confirmation: true }] })} />);
-    expect(screen.getByText("模板指定的固定声音版本不可用，未替换为其他声音。")).toBeVisible();
-    expect(screen.getByText(/raw-profile/)).not.toBeVisible(); fireEvent.click(screen.getByText("阻断诊断")); expect(screen.getByText(/raw-profile/)).toBeVisible();
+  it("gives a template voice blocker a recovery action without exposing the profile or version", () => {
+    render(<Blockers preview={preview({ blockers: [{ reason: "template_voice_unavailable", stage: "narration", impact: "模板指定声音 raw-profile · v3 不可用，未替换为其他声音。", repair_action: "恢复 raw-profile · v3 的授权", blocks_confirmation: true }] })} />);
+    expect(screen.getByText("这个模板需要的声音当前不可用。")).toBeVisible();
+    expect(screen.getByText(/到人物与声音检查该声音，或重新选择模板/)).toBeVisible();
+    expect(screen.getByText("阻止创建任务")).toBeVisible();
+    expect(screen.queryByText(/raw-profile|template_voice_unavailable/)).not.toBeInTheDocument();
   });
 });
 
-it("shows API shot roles and zh voice in ordinary language while retaining raw diagnostics in a bilingual plan", () => {
+it("shows Chinese for the chosen voice in a bilingual plan and retains shot diagnostics", () => {
   const facts = preview({ language: "zh-CN/en-US", pronunciation_references: [],
     material_matches: [{ asset_ref: "asset:actual", segment_ref: "segment:actual", score: .8,
       reasons: ["用途匹配 a_roll", "用途匹配 b_roll"], match_tier: "text" } as CreationPlanPreview["material_matches"][number]],
   });
-  render(<PreflightFacts preview={facts} />);
+  render(<PreflightFacts preview={facts} voices={[
+    { id: "voice-1", version: "v3", display_name: "另一版声音" } as import("@/lib/media-profiles-api").VoiceProfile,
+  ]} />);
   expect(screen.getByText("用途匹配 主镜头；用途匹配 补充画面")).toBeVisible();
+  expect(screen.getByText(/本次已选定声音/)).toBeVisible();
+  expect(screen.queryByText(/另一版声音/)).not.toBeInTheDocument();
   expect(screen.getByText(/适用语言：中文。/)).toBeVisible();
   expect(screen.queryByText(/适用语言：中英混读/)).not.toBeInTheDocument();
   const reasons = screen.getByText("原始理由：用途匹配 a_roll；用途匹配 b_roll");
-  const language = screen.getByText("语言：zh");
+  expect(screen.queryByText(/声音：voice-1|语言：zh|声音引用诊断/)).not.toBeInTheDocument();
   expect(reasons).not.toBeVisible();
-  expect(language).not.toBeVisible();
   fireEvent.click(screen.getByText("候选诊断"));
-  fireEvent.click(screen.getByText("声音引用诊断"));
   expect(reasons).toBeVisible();
-  expect(language).toBeVisible();
   expect(facts.selected_voice?.language).toBe("zh");
   expect(facts.material_matches[0].reasons).toEqual(["用途匹配 a_roll", "用途匹配 b_roll"]);
 });
