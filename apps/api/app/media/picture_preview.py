@@ -400,6 +400,9 @@ class PicturePreviewRenderer:
             if fact not in files:
                 files.append(fact)
         self.validate_material_use(workspace_id, plan, connection=connection, manual_source=manual_source)
+        # Only equivalent cuts in this transaction share the actor's path resolution.
+        # Manual ranges and file revisions are still checked for each cut.
+        qualified_paths = {}
         for clip in plan.clips:
             if clip.person_render_id:
                 from app.creation.person_stage_use_case import adopted_person_render_source
@@ -407,12 +410,17 @@ class PicturePreviewRenderer:
                 path = adopted_person_render_source(self.repository, task, clip, cue, self.person_path)
             else:
                 path = manual_source.video(clip) if manual_source is not None else None
+                key = (clip.asset_id, clip.source_path)
+                if path is None:
+                    path = qualified_paths.get(key)
                 if path is None:
                     asset = self.repository.get_asset(workspace_id, clip.asset_id, connection=connection)
                     if not content_readable(user_id=actor.user_id or actor.member_id, local_diagnostic=False, visibility=asset.visibility, owner_user_id=asset.owner_user_id):
                         raise PermissionError('当前成员不能读取镜头素材')
                     path = self.repository.resolve_clip_media_reference(workspace_id, clip.asset_id, clip.source_path,
                         connection=connection)
+                    if connection is not None and connection.in_transaction:
+                        qualified_paths[key] = path
             remember(clip.source_path, path)
         for reference in dict.fromkeys((item['source_ref'] for candidate in picture_candidates for item in candidate.graphic_overlays if item.get('kind') == 'image')):
             item = graphic_source_facts(self.repository, self.store, workspace_id, task_id, reference,

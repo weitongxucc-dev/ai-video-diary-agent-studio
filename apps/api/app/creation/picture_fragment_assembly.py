@@ -83,6 +83,9 @@ class PictureFragmentAssembly:
         sources = {}
         for clip in montage.clips:
             adopted = manual_source is not None and manual_source.video(clip) is not None
+            # Every asset/reference pair was qualified above. Registration belongs to the reference.
+            if connection is not None and connection.in_transaction and clip.source_path in sources:
+                continue
             path = self.repository.resolve_workspace_media_reference(job.workspace_id, clip.source_path,
                 require_registered=True, connection=connection)
             sources[clip.source_path] = {'path': str(path), 'file_identity': _identity(path)}

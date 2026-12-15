@@ -12,6 +12,7 @@ from app.artifact_store import ArtifactStore
 from app.creation.contracts import ArtifactRecord, JobRun, SubtitleCue, SubtitleTrack, TimelineVersion, TransformRun
 from app.creation.editing.metadata_use_case import MetadataEditUseCase, default_subtitle_style
 from app.creation.picture_fragment_assembly import PictureFragmentAssembly
+from app.materials.contracts import MediaAuthorityError
 from app.media.picture_preview import PicturePreviewRenderer
 from app.models import utc_now
 from app.task_audio import TaskAudio
@@ -127,6 +128,48 @@ def test_picture_snapshot_finishes_while_writer_waits_without_nested_readers(sou
         assert writer_done.is_set() and not writer.is_alive() and not errors
     with case.repo._connect() as conn:
         assert conn.execute('SELECT updated_at FROM creation_tasks WHERE id=?', (job.task_id,)).fetchone()[0] == marker
+
+
+def test_repeated_cuts_qualify_the_same_source_once_per_snapshot(source_case, tmp_path, monkeypatch):
+    case = source_case
+    service, job, _audio = _snapshot_case(case, tmp_path, layered=False)
+    plan = case.repo.get_creation_task_montage_plan('local', job.task_id)
+    clip, = plan['clips']
+    plan['clips'] = [
+        dict(clip, source_end_seconds=4, timeline_end_seconds=4),
+        dict(clip, id='second-cut', source_start_seconds=4, timeline_start_seconds=4),
+    ]
+    case.repo.montage_plan_adoption.save_creation_task_montage_plan('local', job.task_id, plan['id'], plan)
+    resolved = []
+    resolve = case.repo.resolve_clip_media_reference
+
+    def qualify(workspace_id, asset_id, reference, *, connection):
+        resolved.append((asset_id, reference))
+        return resolve(workspace_id, asset_id, reference, connection=connection)
+
+    monkeypatch.setattr(case.repo, 'resolve_clip_media_reference', qualify)
+    with case.repo.execution_inputs.creation_execution_read() as snapshot:
+        _, montage, _, _, sources, _, files, _ = service._inputs(job, case.actor, connection=snapshot)
+        assert len(montage.clips) == 2 and len(files) == 1
+        assert sources[case.reference]['file_identity']['size_bytes'] == case.path.stat().st_size
+        assert resolved == [(case.asset.id, case.reference)]
+
+    plan['clips'][1]['source_path'] = 'workspace://wrong.mp4'
+    case.repo.montage_plan_adoption.save_creation_task_montage_plan('local', job.task_id, plan['id'], plan)
+    with case.repo.execution_inputs.creation_execution_read() as snapshot:
+        with pytest.raises(MediaAuthorityError) as error:
+            service._inputs(job, case.actor, connection=snapshot)
+        assert error.value.reason == 'clip_media_reference_mismatch'
+    assert resolved[-2:] == [(case.asset.id, case.reference), (case.asset.id, 'workspace://wrong.mp4')]
+
+    # A matching reference cannot stand in for permission to read a different asset.
+    private = case.repo._save_asset(replace(case.asset, id='private', owner_user_id='other',
+        visibility='private', path=str(case.path.with_name('other.mp4'))))
+    plan['clips'][1].update(asset_id=private.id, source_path=case.reference)
+    case.repo.montage_plan_adoption.save_creation_task_montage_plan('local', job.task_id, plan['id'], plan)
+    with case.repo.execution_inputs.creation_execution_read() as snapshot:
+        with pytest.raises(PermissionError, match='不能读取镜头素材'):
+            service._inputs(job, case.actor, connection=snapshot)
 
 
 def test_snapshot_still_rejects_actual_material_use_revocation(source_case, tmp_path, monkeypatch):
