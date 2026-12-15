@@ -369,6 +369,8 @@ class _TurnView extends StatelessWidget {
               '这一步未完成。当前作品的第 $playable 版仍可播放。',
             CommandStatus.failed when !turn.hasUserInput =>
               '这一步未完成，可在电脑查看当时的原因。',
+            CommandStatus.failed when turn.modelBillingRequired =>
+              '本轮模型服务可能余额不足，请到模型服务商的账号页面核对余额和计费状态。',
             CommandStatus.failed => '这条请求未完成，可在电脑查看原因。',
             CommandStatus.stopped => '本轮对话已停止。',
             CommandStatus.recovered => '主机已恢复本轮对话，请在电脑核对结果。',

@@ -36,7 +36,7 @@ void main() {
       final observed = <String>[];
       final declared = <String, Map<String, dynamic>>{};
       final complete = <String>{};
-      var interrupted = true;
+      var interrupted = true, duplicateAsset = false;
       final api = HostApi(
         client: MockClient((request) async {
           if (request.url.path.endsWith('/companion/session')) {
@@ -87,7 +87,9 @@ void main() {
               'state': state,
               'received_bytes': state == 'declared' ? 0 : 1,
               'restart_from_zero': state == 'declared',
-              'asset_id': state == 'completed' ? 'asset-$id' : null,
+              'asset_id': state == 'completed'
+                  ? (duplicateAsset ? 'same-asset' : 'asset-$id')
+                  : null,
             }),
             200,
           );
@@ -149,6 +151,11 @@ void main() {
       expect(controller.batchFor(selected, ''), hasLength(2));
       expect(controller.batchFor(old, ''), isEmpty);
       interrupted = false;
+      duplicateAsset = true;
+      await finishIO(controller.resumeBatch());
+      expect(find.textContaining('同一份素材'), findsOneWidget);
+      expect(find.text('用这 2 段开始剪辑'), findsNothing);
+      duplicateAsset = false;
       await finishIO(controller.resumeBatch());
       await tester.pumpAndSettle();
       expect(find.text('2 段视频已传到电脑'), findsOneWidget);

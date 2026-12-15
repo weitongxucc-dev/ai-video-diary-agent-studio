@@ -78,6 +78,7 @@ class CommandController extends ChangeNotifier {
         status: receipt.status,
         reply: receipt.reply,
         replyOnly: receipt.replyOnly,
+        modelBillingRequired: receipt.modelBillingRequired,
       );
     }
     if (local != null && !merged.any(local.matches)) merged.add(local);
@@ -349,6 +350,7 @@ class CommandController extends ChangeNotifier {
     message: original.message.trim(),
     reply: receipt?.reply,
     replyOnly: receipt?.replyOnly ?? false,
+    modelBillingRequired: receipt?.modelBillingRequired ?? false,
     requestId: original.requestId,
     status: receipt?.status,
     taskId: receipt?.taskId,

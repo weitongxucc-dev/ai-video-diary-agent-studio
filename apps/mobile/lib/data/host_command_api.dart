@@ -2,6 +2,18 @@ part of 'host_api.dart';
 
 enum CommandStatus { running, completed, failed, stopped, recovered }
 
+// Structured failures are rendered from known codes, never provider text.
+({String? reply, bool billing}) _projectReply(
+  CommandStatus status,
+  String? reply,
+  Object? reason,
+) {
+  if (status == CommandStatus.failed && reason != null) {
+    return (reply: null, billing: reason == 'model_billing_required');
+  }
+  return (reply: reply, billing: false);
+}
+
 class CommandReceipt {
   const CommandReceipt(
     this.status,
@@ -9,8 +21,9 @@ class CommandReceipt {
     this.taskId,
     this.turnId, {
     this.replyOnly = false,
+    this.modelBillingRequired = false,
   });
-  final bool replyOnly;
+  final bool replyOnly, modelBillingRequired;
   final CommandStatus status;
   final String? reply, taskId, turnId;
 
@@ -31,12 +44,14 @@ class CommandReceipt {
             (turn == null || isCommandUuid(turn))) {
       final state = CommandStatus.values.asNameMap()[status];
       if (state != null) {
+        final result = _projectReply(state, reply, data['failure_reason']);
         return CommandReceipt(
           state,
-          reply,
+          result.reply,
           taskId,
           turn,
           replyOnly: data['reply_only'] == true,
+          modelBillingRequired: result.billing,
         );
       }
     }
@@ -160,9 +175,10 @@ class ConversationTurn {
     this.createdAt,
     this.turnId,
     this.replyOnly = false,
+    this.modelBillingRequired = false,
     this.awaitingRenderDevice = false,
   });
-  final bool replyOnly, awaitingRenderDevice;
+  final bool replyOnly, modelBillingRequired, awaitingRenderDevice;
   final String? turnId, requestId, message, reply, taskId;
   final CommandStatus? status;
   final DateTime? createdAt;
@@ -191,12 +207,14 @@ class ConversationTurn {
       final state = CommandStatus.values.asNameMap()[status];
       final time = DateTime.tryParse(created);
       if (time != null && state != null) {
+        final result = _projectReply(state, reply, data['failure_reason']);
         return ConversationTurn(
           turnId: id,
           requestId: request,
           message: message,
-          reply: reply,
+          reply: result.reply,
           replyOnly: data['reply_only'] == true,
+          modelBillingRequired: result.billing,
           awaitingRenderDevice:
               data['waiting_reason'] == 'await_render_device_preparation',
           status: state,

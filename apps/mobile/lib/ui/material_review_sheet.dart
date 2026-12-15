@@ -39,6 +39,9 @@ class MaterialReviewSheet extends StatelessWidget {
         sent == files.length &&
         transfers?.error == null &&
         transfers?.busy == false;
+    final repeatedAsset =
+        done &&
+        batch.map((item) => item.receipt!.assetId).toSet().length != sent;
     final blocked = commands.videoBlockReason;
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -73,6 +76,8 @@ class MaterialReviewSheet extends StatelessWidget {
             if (done) ...[
               if (sent > CommandDraft.maxVideos)
                 const Text('每次剪辑最多可选 ${CommandDraft.maxVideos} 段视频，请返回首页调整选择。')
+              else if (repeatedAsset)
+                const Text('多段视频对应电脑里的同一份素材。请返回首页移除重复项，再开始剪辑。')
               else ...[
                 Text(blocked ?? '下一步核对视频、输入剪辑要求，点发送后电脑才会开始。'),
                 const SizedBox(height: 16),
