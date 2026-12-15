@@ -1608,6 +1608,142 @@ void main() {
     },
   );
 
+  for (final change in ['none', 'new draft', 'other work', 'disconnected']) {
+    testWidgets(
+      'late draft save failure respects its target after backgrounding ($change)',
+      (tester) async {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        final historyStarted = Completer<void>(),
+            historyReturns = Completer<void>();
+        var holdHistory = false;
+        final store =
+            host(
+                (_) async => fail('saving a draft must not submit'),
+                history: (_) async {
+                  if (holdHistory) {
+                    historyStarted.complete();
+                    await historyReturns.future;
+                  }
+                  return [];
+                },
+              )
+              ..tasks = [
+                task,
+                {...task, 'id': 'task-b', 'name': '雨后小城'},
+              ];
+        addTearDown(store.dispose);
+        final repository = _DelayedEditSave();
+        final commands = CommandController(store, repository: repository);
+        addTearDown(commands.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ConversationPage(commands: commands, onConnect: () {}),
+          ),
+        );
+        await tester.pumpAndSettle();
+        commands.select('task-a');
+        await tester.pumpAndSettle();
+        holdHistory = true;
+        final read = commands.sync();
+        await historyStarted.future;
+        await tester.enterText(
+          find.byType(TextField),
+          _DelayedEditSave.message,
+        );
+        await repository.started.future;
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        holdHistory = false;
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        if (change == 'new draft') {
+          await tester.enterText(find.byType(TextField), '这是后来输入的新草稿');
+        } else if (change == 'other work') {
+          commands.select('task-b');
+        } else if (change == 'disconnected') {
+          await store.disconnect();
+        }
+        repository.result.completeError(Exception('storage unavailable'));
+        historyReturns.complete();
+        await read;
+        await tester.pumpAndSettle();
+        final warning = find.text('草稿尚未保存，请检查手机存储。');
+        expect(warning, change == 'none' ? findsOneWidget : findsNothing);
+        if (change == 'none' || change == 'other work') {
+          expect(find.text(_DelayedEditSave.message), findsOneWidget);
+        }
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+  }
+
+  testWidgets(
+    'a completed receipt save failure remains visible across backgrounding',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      const requestId = '7de99f89-e7ae-42d4-aa5a-caf67c997493';
+      final repository = _DelayedReceiptSave();
+      final scope = commandScope(sessionFixture());
+      await repository.save(
+        scope,
+        const CommandDraft(
+          message: '开始剪辑视频',
+          followUp: '保留原声',
+          taskId: 'task-a',
+          conversationId: conversation,
+          requestId: requestId,
+        ),
+      );
+      final requests = <String>[];
+      final store = host((request) async {
+        requests.add('${request.method} ${request.url.path}');
+        return json({
+          'task_id': 'task-a',
+          'conversation_id': conversation,
+          'client_request_id': requestId,
+          'turn_id': turnId,
+          'status': 'completed',
+          'reply': '电脑已经收到。',
+        });
+      });
+      addTearDown(store.dispose);
+      final commands = CommandController(store, repository: repository);
+      addTearDown(commands.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConversationPage(commands: commands, onConnect: () {}),
+        ),
+      );
+      await repository.started.future;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      const lookup = 'GET /api/companion/commands/$conversation/$requestId';
+      repository.result.completeError(Exception('storage unavailable'));
+      await tester.pumpAndSettle();
+      expect(find.text('无法保存指令状态，请检查手机存储。'), findsOneWidget);
+      expect(requests, [lookup]);
+      expect(commands.pending, isTrue);
+      expect((await repository.read(scope)).requestId, requestId);
+      expect(find.text('电脑已经收到。'), findsOneWidget);
+      expect(find.text('保留原声'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(commands.pending, isFalse);
+      expect((await repository.read(scope)).requestId, isNull);
+      expect((await repository.read(scope)).message, '保留原声');
+      expect(requests, [lookup, lookup]);
+      expect(find.text('无法保存指令状态，请检查手机存储。'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   for (final delayed in ['receipt', 'history']) {
     test(
       'reconnect reconciles the pending UUID before late $delayed returns',
@@ -2358,6 +2494,33 @@ class _FailPendingSave extends CommandDraftRepository {
   @override
   Future<void> save(String scope, CommandDraft draft) async {
     if (draft.requestId != null) throw Exception('storage unavailable');
+    return super.save(scope, draft);
+  }
+}
+
+class _DelayedEditSave extends CommandDraftRepository {
+  static const message = '保留这条未发送的草稿';
+  final started = Completer<void>(), result = Completer<void>();
+
+  @override
+  Future<void> save(String scope, CommandDraft draft) {
+    if (draft.taskId == 'task-a' && draft.message == message) {
+      started.complete();
+      return result.future;
+    }
+    return super.save(scope, draft);
+  }
+}
+
+class _DelayedReceiptSave extends CommandDraftRepository {
+  final started = Completer<void>(), result = Completer<void>();
+
+  @override
+  Future<void> save(String scope, CommandDraft draft) {
+    if (!started.isCompleted && draft.requestId == null) {
+      started.complete();
+      return result.future;
+    }
     return super.save(scope, draft);
   }
 }
