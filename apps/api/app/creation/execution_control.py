@@ -274,10 +274,14 @@ class CreationExecutionControl:
         source_audio_input = None
         if has_original or original_unknown:
             source_audio_input = {"status": "unknown"}
-            if size is not None and self.render_capacity is not None:
-                capacity = self.render_capacity("cpu_audio")
-                if capacity["status"] == "verified":
-                    source_audio_input = {**capacity, "source_bytes": size}
+            # The authorized input size is a preparation floor even before
+            # this device has a measured limit. Only compare verified limits.
+            if size is not None:
+                source_audio_input["source_bytes"] = size
+                if self.render_capacity is not None:
+                    capacity = self.render_capacity("cpu_audio")
+                    if capacity["status"] == "verified":
+                        source_audio_input.update(capacity)
         return {
             "task_id": task.id,
             "task_execution": task_execution_requirements(task, plan),

@@ -31,7 +31,7 @@ async function readSourceBytes(taskId: string): Promise<number | null> {
   try {
     const preview = await previewCreationExecution(taskId);
     const input = preview.source_audio_input;
-    return preview.task_id === taskId && input?.status === 'verified' && isSourceBytes(input.source_bytes)
+    return preview.task_id === taskId && input?.source_bytes != null && isSourceBytes(input.source_bytes)
       ? input.source_bytes : null;
   } catch {
     // Preparation without a verified source can still use manual specifications.
