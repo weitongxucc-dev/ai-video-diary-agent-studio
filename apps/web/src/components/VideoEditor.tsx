@@ -16,7 +16,7 @@ import { AppSelect, AppSelectOption } from "@/components/AppSelect";
 import { GraphicOverlayEditor } from "./GraphicOverlayEditor";
 import { VisualEffectsInspector } from "./VisualEffectsInspector";
 
-import { useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type RefObject, type ReactNode, type KeyboardEvent } from "react";
+import { useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type RefObject, type ReactNode, type KeyboardEvent, type ComponentProps } from "react";
 import { ArrowLeft, ArrowRight, Check, Lock, Unlock, Maximize, Pause, Play, Plus, Replace, Volume2, VolumeX, ListVideo, SlidersHorizontal, ChevronDown, SkipBack, SkipForward } from "lucide-react";
 import { apiUrl, listenCreationTaskAudio, resolveCreationTaskMediaResponse, cancelCreationTaskMediaJob, taskMediaJobLabel, TaskMediaJobError } from "@/lib/api";
 import { authorizedFetch } from "@/lib/api/transport";
@@ -642,10 +642,12 @@ export function ClipTimelineAudioPreview({ taskId, versionId, start, end, busy }
   </>;
 }
 
-export function VideoClipQuickEditor({ clip, index, busy, draft, onDraftStateChange, onDraftChange, onPreview, onOpenDetails, onCutSource }: {
+type SourceCutControl = Pick<ComponentProps<"button">, "onClick" | "onKeyDown" | "aria-controls" | "aria-expanded">;
+
+export function VideoClipQuickEditor({ clip, index, busy, draft, onDraftStateChange, onDraftChange, onPreview, onOpenDetails, sourceCutControl }: {
   clip: CreationTaskMontageClip; index: number; busy: boolean; draft: VideoClipDraft;
   onDraftStateChange: (draft: VideoClipDraft) => void; onDraftChange: () => void;
-  onPreview: (input: CreationTaskExactEditInput) => void; onOpenDetails: () => void; onCutSource?: () => void;
+  onPreview: (input: CreationTaskExactEditInput) => void; onOpenDetails: () => void; sourceCutControl?: SourceCutControl;
 }) {
   const [tab, setTab] = useWorkspaceViewState<"trim" | "frame" | "replace">("video.tab", "trim");
   const latestDraft = useRef(draft);
@@ -701,7 +703,7 @@ export function VideoClipQuickEditor({ clip, index, busy, draft, onDraftStateCha
     </div>
     <footer className={quickUi.footer}>
       <small>{clip.locked ? "镜头已锁定" : tab === "trim" && trimChanged || tab === "frame" && frameChanged ? "结束输入或拖动后应用到草稿" : tab === "replace" ? "" : "已保存"}</small>
-      {tab === "trim" && onCutSource ? <button type="button" disabled={busy} aria-haspopup="dialog" onClick={onCutSource}>截取并保存</button> : null}
+      {tab === "trim" && sourceCutControl ? <button type="button" disabled={busy} {...sourceCutControl}>截取并保存</button> : null}
       {tab === "replace" ? <button onClick={onOpenDetails} type="button">打开镜头详情</button> : null}
     </footer>
   </div>;
@@ -767,7 +769,7 @@ function InsertCandidateEditor({ draft, update, candidates, clip, duration, busy
   </section>;
 }
 
-export function VideoClipInspector({ activeRangeDraft, onRangeDraft, canStartInsert, activeSplitDraft, splitDraftReady = true, onSplitDraftChange, clip, index, count, taskId, versionId, subtitleTracks, personRender, personRenderCapability, portraitAvailable, graphicOverlays, durationSeconds, allClipIds, hasOutput, busy, initialDraft, onDraftStateChange, onPreview, onDraftChange, onReplace, candidates, replacing, onAddSegment, inserting, onPerson, onAddOriginal, onVisualSave, onVisualPreview, getPlayhead, onSelectOverlay, onTemplatePreview, onCutSource }: {
+export function VideoClipInspector({ activeRangeDraft, onRangeDraft, canStartInsert, activeSplitDraft, splitDraftReady = true, onSplitDraftChange, clip, index, count, taskId, versionId, subtitleTracks, personRender, personRenderCapability, portraitAvailable, graphicOverlays, durationSeconds, allClipIds, hasOutput, busy, initialDraft, onDraftStateChange, onPreview, onDraftChange, onReplace, candidates, replacing, onAddSegment, inserting, onPerson, onAddOriginal, onVisualSave, onVisualPreview, getPlayhead, onSelectOverlay, onTemplatePreview, sourceCutControl }: {
   activeRangeDraft?: InsertDraft;
   onRangeDraft?: (input: InsertDraft, candidateName: string) => void;
   canStartInsert?: () => boolean;
@@ -779,7 +781,7 @@ export function VideoClipInspector({ activeRangeDraft, onRangeDraft, canStartIns
   graphicOverlays: GraphicOverlay[] | undefined; durationSeconds: number; allClipIds: string[]; hasOutput: boolean; busy: boolean;
   initialDraft?: VideoClipDraft; onDraftStateChange?: (draft: VideoClipDraft) => void;
   getPlayhead?: () => number | null;
-  onCutSource?: () => void;
+  sourceCutControl?: SourceCutControl;
   onSelectOverlay?: (id:string|null)=>void;
   onPreview: (input: CreationTaskExactEditInput) => void; onTemplatePreview?: (input: CreationTaskExactEditInput) => void; onDraftChange: (changed: boolean) => void; onReplace: () => void;
   candidates: MontageClipCandidate[]; replacing: boolean; onAddSegment?: (atPlayhead?: boolean) => void; inserting?: boolean; onPerson: (command: string) => void; onAddOriginal?: () => void;
@@ -849,7 +851,7 @@ export function VideoClipInspector({ activeRangeDraft, onRangeDraft, canStartIns
   }
   return <div className={ui.inspector} aria-label="已选镜头详情">
     <nav className={ui.inspectorTabs} aria-label="镜头详情视图"><button aria-pressed={tab === "properties"} onClick={() => setTab("properties")} type="button">属性</button><button aria-pressed={tab === "source"} onClick={() => setTab("source")} type="button">来源</button></nav>
-    {tab === "source" ? <div className={ui.source} data-timeline-version={versionId ?? "uninitialized"}><ClipMedia key={clipMediaKey(clip, taskId)} clip={clip} taskId={taskId} preview bounded className={ui.inspectorImage} /><strong>{clip.person_render_id ? "当前人物口型" : clip.source_reference.split("/").pop()}</strong><dl className={ui.properties}><div><dt>源 In</dt><dd>{editorTime(clip.source_start_seconds)}</dd></div><div><dt>源 Out</dt><dd>{editorTime(clip.source_end_seconds)}</dd></div><div><dt>成片区间</dt><dd>{editorTime(clip.timeline_start_seconds)} – {editorTime(clip.timeline_end_seconds)}</dd></div><div><dt>时间线版本</dt><dd>{versionId ?? "未建立"}</dd></div>{getPlayhead ? <div><dt>当前播放头</dt><dd>{currentPlayhead === null ? "未定位" : editorTime(currentPlayhead)}</dd></div> : null}</dl>{clip.person_render_id ? <span>根据当前任务配音制作</span> : <a href="/library">查看素材</a>}{onCutSource ? <button className={ui.button} type="button" disabled={busy} aria-haspopup="dialog" onClick={onCutSource}>截取并保存</button> : null}<h3>选片依据</h3><ul>{clip.match_reasons?.map(reason => <li key={reason}>{reason}</li>)}</ul><span>匹配程度 {clip.match_score.toFixed(2)}</span></div> : <>
+    {tab === "source" ? <div className={ui.source} data-timeline-version={versionId ?? "uninitialized"}><ClipMedia key={clipMediaKey(clip, taskId)} clip={clip} taskId={taskId} preview bounded className={ui.inspectorImage} /><strong>{clip.person_render_id ? "当前人物口型" : clip.source_reference.split("/").pop()}</strong><dl className={ui.properties}><div><dt>源 In</dt><dd>{editorTime(clip.source_start_seconds)}</dd></div><div><dt>源 Out</dt><dd>{editorTime(clip.source_end_seconds)}</dd></div><div><dt>成片区间</dt><dd>{editorTime(clip.timeline_start_seconds)} – {editorTime(clip.timeline_end_seconds)}</dd></div><div><dt>时间线版本</dt><dd>{versionId ?? "未建立"}</dd></div>{getPlayhead ? <div><dt>当前播放头</dt><dd>{currentPlayhead === null ? "未定位" : editorTime(currentPlayhead)}</dd></div> : null}</dl>{clip.person_render_id ? <span>根据当前任务配音制作</span> : <a href="/library">查看素材</a>}{sourceCutControl ? <button className={ui.button} type="button" disabled={busy} {...sourceCutControl}>截取并保存</button> : null}<h3>选片依据</h3><ul>{clip.match_reasons?.map(reason => <li key={reason}>{reason}</li>)}</ul><span>匹配程度 {clip.match_score.toFixed(2)}</span></div> : <>
       <dl className={ui.properties}><div><dt>画面用途</dt><dd>{clip.person_render_id ? "人物口型" : clip.role === "a_roll" ? "人物主镜头" : "补充画面"}</dd></div><div><dt>成片位置</dt><dd>{editorTime(clip.timeline_start_seconds)} – {editorTime(clip.timeline_end_seconds)}</dd></div></dl>
       <section className={ui.propertySection}><h3>裁剪</h3><div className={ui.twoFields}><label>起点（秒）<input aria-label={`镜头 ${index + 1} 裁剪起点`} type="number" min={0} step={.1} value={Number.isFinite(start) ? start : ""} disabled={busy || clip.locked} onChange={event => { const value = event.target.value === "" ? Number.NaN : Number(event.target.value); onDraftChange(value !== clip.source_start_seconds || framingChanged); setStart(value); onDraftStateChange?.({ start: value, mode, x, y }); }} onBlur={() => applyTrim()} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); applyTrim(); } }} /></label><label>终点（秒）<output>{Number.isFinite(start) ? (start + clip.source_end_seconds - clip.source_start_seconds).toFixed(1) : "—"}</output></label></div></section>
       <details className={ui.advancedGroup}><summary>更多剪辑</summary><div className={ui.advancedContent}>
