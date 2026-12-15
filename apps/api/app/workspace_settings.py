@@ -68,6 +68,15 @@ class WorkspaceSecretStoreError(RuntimeError):
     """系统安全存储读写失败。调用方只能报错，不许改用明文兜底。"""
 
 
+class WorkspaceCredentialRecoveryRequired(WorkspaceSecretStoreError):
+    code = "llm_connection_recovery_required"
+    message = "上次连接保存的恢复未完成，暂时停用文字模型连接。"
+    repair_action = "请重新填写并保存目标连接的密钥，或单独移除当前连接的密钥。"
+
+    def __init__(self) -> None:
+        super().__init__(f"{self.message}{self.repair_action}")
+
+
 def workspace_config_root() -> Path:
     """工作区配置根目录。没显式配置时贴在 dotenv 旁边，不进仓库。"""
     override = os.getenv(_CONFIG_ROOT_ENV)
@@ -275,17 +284,77 @@ def _workspace_config_file_state(path: Path) -> tuple | None:
     return (*identity(after), payload)
 
 
+def _credential_recovery_path(workspace_id: str) -> Path:
+    return workspace_config_path(workspace_id).with_name("llm-credential-recovery.json")
+
+
+def pending_workspace_credential_recovery(workspace_id: str) -> frozenset[str]:
+    """Return the credential slots covered by the durable write-ahead record."""
+    path = _credential_recovery_path(workspace_id)
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return frozenset(WORKSPACE_SECRET_FIELDS)
+        fields = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return frozenset()
+    except (OSError, UnicodeError, ValueError):
+        return frozenset(WORKSPACE_SECRET_FIELDS)
+    if (isinstance(fields, list) and fields
+            and all(isinstance(field, str) and field in WORKSPACE_SECRET_FIELDS for field in fields)):
+        return frozenset(fields)
+    return frozenset(WORKSPACE_SECRET_FIELDS)
+
+
+def _sync_workspace_directory(path: Path) -> None:
+    if os.name == "nt":
+        return
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def record_workspace_credential_recovery(workspace_id: str, fields: frozenset[str], *, verified: bool = False) -> None:
+    """Durably fence the affected slots, or release them after verified persistence."""
+    path = _credential_recovery_path(workspace_id)
+    if verified:
+        try:
+            with workspace_config_path(workspace_id).open("rb") as config:
+                os.fsync(config.fileno())
+        except FileNotFoundError:
+            pass
+        _sync_workspace_directory(path.parent)
+    if not fields:
+        path.unlink(missing_ok=True)
+    else:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        temporary, staged = _stage_workspace_config(path, json.dumps(sorted(fields)).encode("utf-8"))
+        try:
+            with temporary.open("rb") as marker:
+                os.fsync(marker.fileno())
+            os.replace(temporary, path)
+        finally:
+            if _workspace_config_file_state(temporary) == staged:
+                temporary.unlink()
+    _sync_workspace_directory(path.parent)
+    if fields:
+        _sync_workspace_directory(path.parent.parent)
+
+
 def workspace_connection_revision(workspace_id: str) -> str | None:
     """Identify the workspace config generation using filesystem metadata only."""
-    try:
-        info = workspace_config_path(workspace_id).lstat()
-    except FileNotFoundError:
-        identity = None
-    else:
+    identities = []
+    for path in (workspace_config_path(workspace_id), _credential_recovery_path(workspace_id)):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            identities.append(None)
+            continue
         if not stat.S_ISREG(info.st_mode):
             return None
-        identity = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size)
-    payload = json.dumps([workspace_id, identity], separators=(",", ":"))
+        identities.append((info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size))
+    payload = json.dumps([workspace_id, identities], separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -494,6 +563,8 @@ def workspace_settings(
     旧密钥分给了这个工作区。
     """
     with workspace_connection_lock(workspace_id):
+        if pending_workspace_credential_recovery(workspace_id):
+            raise WorkspaceCredentialRecoveryRequired()
         settings = _workspace_connection_settings(workspace_id, base)
         secrets = {
             field: value for field in WORKSPACE_SECRET_FIELDS
@@ -529,6 +600,14 @@ def observed_workspace_settings(workspace_id: str, base: Settings | None = None)
                        llm_api_key_observation="unknown", deepseek_api_key_observation="unknown")
     try:
         settings = _workspace_connection_settings(workspace_id, base)
+        if pending_workspace_credential_recovery(workspace_id):
+            recovery = WorkspaceCredentialRecoveryRequired
+            return replace(settings, llm_api_key_observation="unavailable", deepseek_api_key_observation="unavailable",
+                workspace_llm_service_observation=(workspace_id, {
+                    "state": "unavailable", "label": "连接待恢复", "fields_filled": False, "verified": False,
+                    "cause": recovery.code, "detail": recovery.message, "repair_action": recovery.repair_action,
+                    "observed_at": "",
+                }))
         with _lock:
             observations = {field: _secret_observations.get((workspace_id, field), "unknown")
                             for field in WORKSPACE_SECRET_FIELDS}

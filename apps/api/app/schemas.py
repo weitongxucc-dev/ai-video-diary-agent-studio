@@ -4541,6 +4541,7 @@ class RuntimeSettingsResponse(BaseModel):
     settings: list[RuntimeSettingItemResponse]
     status: SystemStatusResponse
     connection_revision: str | None = None
+    connection_recovery_required: bool | None = None
 
 
 class JobProgressResponse(BaseModel):
