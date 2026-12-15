@@ -6097,6 +6097,19 @@ describe("CreationTaskWorkspace", () => {
     await waitFor(() => expect(generateCreationTaskTopics).toHaveBeenCalledWith(task.id));
   });
 
+  it("keeps an unrecognized server error out of a failed stage and its recovery action", async () => {
+    const task = { ...baseTask, stage: "narration" as const, stage_status: "failed" as const,
+      status: "failed" as const, can_revise_script: true, stage_reason: "unfamiliar upstream value",
+      stage_impact: "hidden trace", stage_repair_action: "opaque repair" };
+    const initial = workspace(task);
+    mocks.getWorkspace.mockResolvedValue(initial);
+    renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+    const issue = screen.getByRole("alert", { name: "配音失败" });
+    expect(issue).not.toHaveTextContent(/unfamiliar|hidden trace|opaque repair/);
+    expect(issue).toHaveTextContent("配音没有完成");
+    expect(screen.getByRole("button", { name: "修改文案" })).toBeEnabled();
+  });
+
   it("shows one actionable topic failure whether the original request is immediate or recorded", async () => {
     const task: CreationTask = { ...baseTask, stage: "topic", stage_status: "not_started", status: "waiting_for_user",
       stage_reason: null, stage_impact: null, stage_repair_action: null };

@@ -3084,7 +3084,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
           {activeView === "topic" ? <p>确认选题后才能编写文案。</p>
             : <Button variant="outline" type="button" onClick={() => openEditingView("topic")}>前往选题恢复</Button>}
         </TaskIssue> : null}
-        {taskFailure && !topicFailure ? <TaskIssue stage={task.stage} reason={task.stage_reason} impact={task.stage_impact} repair={task.stage_repair_action} label={`${stageLabels[task.stage]}失败`}>
+        {taskFailure && !topicFailure ? <TaskIssue stage={task.stage} reason={task.stage_reason} impact={task.stage_impact} repair={task.stage_repair_action} showRecovery label={`${stageLabels[task.stage]}失败`}>
           {activeView !== task.stage ? <Button variant="outline" type="button" onClick={openCurrentStage}>前往{stageLabels[task.stage]}恢复</Button> : null}
         </TaskIssue> : null}
         {sourceRecovery && workspace.plan.source_media ? ("selections" in workspace.plan.source_media
