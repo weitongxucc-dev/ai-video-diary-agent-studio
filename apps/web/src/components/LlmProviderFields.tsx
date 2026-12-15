@@ -61,8 +61,9 @@ export function LlmProviderFields({
   }
 
   const keepingProvider = providerUnresolved && provider === "";
-  const keyConfigured = apiKeyConfigured && provider === initialProvider;
-  const keyStatusPending = (keepingProvider || provider === initialProvider)
+  const originalAddress = baseUrl === initialBaseUrl;
+  const keyConfigured = apiKeyConfigured && provider === initialProvider && originalAddress;
+  const keyStatusPending = originalAddress && (keepingProvider || provider === initialProvider)
     && (apiKeyObservation === "状态未知" || apiKeyObservation === "暂不可读取");
   const providerOptions = [
     ...(providerUnresolved ? [{ value: "", label: "保留当前服务商" }] : []),
@@ -104,7 +105,7 @@ export function LlmProviderFields({
             autoComplete="off"
             disabled={keepingProvider}
             id={keyInputId}
-            key={provider}
+            key={JSON.stringify([provider, baseUrl])}
             maxLength={512}
             name="llm_api_key"
             onChange={event => setHasKeyDraft(event.currentTarget.value.length > 0)}
@@ -127,7 +128,7 @@ export function LlmProviderFields({
             </span>
           ) : null}
         </div>
-        <small role="status" className="settings-field-helper">{hasKeyDraft ? "切换服务商会清空尚未保存的密钥。" : "仅保存在这台电脑，不会显示完整内容。"}</small>
+        <small role="status" className="settings-field-helper">{hasKeyDraft ? "切换服务商会清空尚未保存的密钥，修改连接地址也会清空。" : "仅保存在这台电脑，不会显示完整内容。"}</small>
       </div>
 
       <div className="settings-field wide">
@@ -156,7 +157,10 @@ export function LlmProviderFields({
           <input
             aria-label="模型服务地址"
             name={keepingProvider && baseUrl === initialBaseUrl ? undefined : "llm_base_url"}
-            onChange={(event) => setBaseUrl(event.target.value)}
+            onChange={(event) => {
+              setHasKeyDraft(false);
+              setBaseUrl(event.target.value);
+            }}
             placeholder="https://api.example.com/v1"
             required={!keepingProvider}
             type="url"

@@ -21,6 +21,7 @@ import threading
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from weakref import WeakValueDictionary
 
 from app.config import Settings, runtime_env_file_path
 
@@ -43,10 +44,23 @@ _ITEM_NOT_FOUND_RETURNCODE = 44
 _ITEM_NOT_FOUND_TEXT = "could not be found"
 
 _lock = threading.Lock()
+_connection_locks: WeakValueDictionary[str, threading.RLock] = WeakValueDictionary()
 # 键值读取缓存。删除时必须连缓存一起清掉，否则旧密钥会被缓存复活。
 _secret_cache: dict[tuple[str, str], str] = {}
 # Last results from authorized access in this process. Page reads never refresh them.
 _secret_observations: dict[tuple[str, str], str] = {}
+
+
+def workspace_connection_lock(workspace_id: str) -> threading.RLock:
+    """Return the in-process lock for this workspace's configuration and usable keys."""
+    # Only registry lookup uses the cache lock. Release it before the caller
+    # acquires the workspace lock or calls the credential backend.
+    with _lock:
+        connection_lock = _connection_locks.get(workspace_id)
+        if connection_lock is None:
+            connection_lock = threading.RLock()
+            _connection_locks[workspace_id] = connection_lock
+    return connection_lock
 
 
 class WorkspaceSecretStoreError(RuntimeError):
@@ -464,8 +478,12 @@ def workspace_settings(
     配置和明文密钥不叠进来——它们没有工作区归属，叠进来就等于把一把没有归属的
     旧密钥分给了这个工作区。
     """
-    settings = _workspace_connection_settings(workspace_id, base)
-    secrets = {field: value for field in WORKSPACE_SECRET_FIELDS if (value := read_workspace_secret(workspace_id, field))}
+    with workspace_connection_lock(workspace_id):
+        settings = _workspace_connection_settings(workspace_id, base)
+        secrets = {
+            field: value for field in WORKSPACE_SECRET_FIELDS
+            if (value := read_workspace_secret(workspace_id, field))
+        }
     return WorkspaceSettings(workspace_id=workspace_id, settings=replace(settings, **secrets))
 
 
@@ -488,13 +506,22 @@ def _workspace_connection_settings(workspace_id: str, base: Settings | None) -> 
 
 def observed_workspace_settings(workspace_id: str, base: Settings | None = None) -> Settings:
     """Project the current config and existing credential observations without a Keychain read."""
-    settings = _workspace_connection_settings(workspace_id, base)
-    with _lock:
-        observations = {field: _secret_observations.get((workspace_id, field), "unknown")
-                        for field in WORKSPACE_SECRET_FIELDS}
-        # A prior model result is only reusable with the same known credential.
-        cached = {field: _secret_cache.get((workspace_id, field)) for field, state in observations.items()
-                  if state == "present"}
+    connection_lock = workspace_connection_lock(workspace_id)
+    if not connection_lock.acquire(blocking=False):
+        # An observation must not wait for the credential backend, or reuse the
+        # cached verification while the configuration and keys may be changing.
+        return replace(_workspace_connection_settings(workspace_id, base),
+                       llm_api_key_observation="unknown", deepseek_api_key_observation="unknown")
+    try:
+        settings = _workspace_connection_settings(workspace_id, base)
+        with _lock:
+            observations = {field: _secret_observations.get((workspace_id, field), "unknown")
+                            for field in WORKSPACE_SECRET_FIELDS}
+            # A prior model result is only reusable with the same known credential.
+            cached = {field: _secret_cache.get((workspace_id, field)) for field, state in observations.items()
+                      if state == "present"}
+    finally:
+        connection_lock.release()
     observed = replace(settings, **{f"{field}_observation": state for field, state in observations.items()})
     service = replace(observed, **cached).llm_service_status(workspace_id)
     return replace(observed, workspace_llm_service_observation=(workspace_id, service))

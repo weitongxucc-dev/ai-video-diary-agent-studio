@@ -42,6 +42,20 @@ describe("LlmProviderFields 删除密钥", () => {
     expect(address).toHaveValue("https://api.minimax.io/v1");
     expect(screen.getByRole("button", { name: "选择模型" })).toHaveTextContent("MiniMax-M3");
   });
+  it("同一服务商改地址不会捎带已输入的密钥或显示原连接的移除操作", () => {
+    const { container } = renderFields(true);
+    const address = screen.getByLabelText("模型服务地址");
+    const original = address.getAttribute("value");
+    const key = () => container.querySelector<HTMLInputElement>('input[name="llm_api_key"]')!;
+    fireEvent.change(key(), { target: { value: "synthetic-draft" } });
+    fireEvent.change(address, { target: { value: "https://api.minimax.io/different" } });
+    expect(new FormData(key().form!).get("llm_api_key")).toBe("");
+    expect(screen.queryByRole("button", { name: "移除密钥" })).toBeNull();
+    fireEvent.change(address, { target: { value: original } });
+    expect(key()).toHaveValue("");
+    expect(screen.getByRole("button", { name: "移除密钥" })).toBeVisible();
+  });
+
   it("keeps ordinary saves separate and submits deletion only from the explicit confirmation", () => {
     const submitted = vi.fn();
     renderFields(true, undefined, submitted);
