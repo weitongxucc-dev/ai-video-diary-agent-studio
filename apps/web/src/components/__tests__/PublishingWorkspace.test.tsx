@@ -109,14 +109,15 @@ describe("PublishingWorkspace", () => {
     expect(api.createPlatformPublishJob).not.toHaveBeenCalled();
   });
 
-  it("keeps external metrics unknown and does not display local jobs as external data", async () => {
+  it("keeps unavailable external metrics out of the reporting path and retains real publishing records", async () => {
     setup({prepare:false});
-    fireEvent.click(screen.getByRole("button",{name:"外部数据"}));
-    expect(screen.getByText("外部数据尚未接入")).toBeVisible();
-    expect(screen.getByText(/暂无平台数据来源与采集时间/)).toBeVisible();
-    expect(screen.getByText("尚无可核对的平台内容数据")).toBeVisible();
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", {name: "账号"}));
+    expect(screen.getByText(/外部数据尚未接入/)).toBeVisible();
+    expect(screen.queryByRole("button", {name: "外部数据"})).not.toBeInTheDocument();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
     expect(screen.queryByText("0 播放")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", {name: "发布记录"}));
+    expect(await screen.findByRole("button", {name: "刷新结果"})).toBeVisible();
     expect(api.createPlatformPublishJob).not.toHaveBeenCalled();
   });
 

@@ -81,7 +81,7 @@ function accountStatus(platform: PublishPlatformCapability, account: PlatformBro
 }
 
 export function PublishingWorkspace() {
-  const [view, setView] = useState<"videos"|"jobs"|"accounts"|"data">("videos");
+  const [view, setView] = useState<"videos"|"jobs"|"accounts">("videos");
   const [card, setCard] = useState<"prepare"|"account"|"job"|null>(null);
   const [query, setQuery] = useState("");
   const [selectedPlatform, setSelectedPlatform] = useState<PublishPlatform>("douyin");
@@ -487,7 +487,7 @@ export function PublishingWorkspace() {
         </div>
       </header>
       <div className={styles.toolbar}>
-        <nav aria-label="发布视图" className={styles.tabs}>{([['videos','成片'],['jobs','发布记录'],['accounts','账号'],['data','外部数据']] as const).map(([id,label])=><button key={id} type="button" aria-pressed={view===id} onClick={()=>changeView(id)}>{label}</button>)}</nav>
+        <nav aria-label="发布视图" className={styles.tabs}>{([['videos','成片'],['jobs','发布记录'],['accounts','账号']] as const).map(([id,label])=><button key={id} type="button" aria-pressed={view===id} onClick={()=>changeView(id)}>{label}</button>)}</nav>
       </div>
       {card ? null : feedback}
       {view==='videos' ? <>
@@ -504,7 +504,8 @@ export function PublishingWorkspace() {
       {view==='accounts' ? <div className={styles.connectorPage}>
         {publishingError ? <div role="alert" className={styles.gate}>账号信息读取失败。<button type="button" onClick={()=>void refreshPublishing()}>重新读取账号</button></div> : null}
         <section className={styles.connectorGroup}>
-          <div className={styles.connectorHead}><h2>发布与表现</h2><button type="button" className={styles.secondaryButton} onClick={()=>changeView('data')}>在数据看板中查看</button></div>
+          <div className={styles.connectorHead}><h2>发布平台</h2></div>
+          <p className={styles.source}>外部数据尚未接入。可在「发布记录」查看已保存的发布结果。</p>
           <ol className={styles.connectorGrid} aria-label="发布平台">{platforms.map(platform => {
             const account = accounts.find(item => item.platform === platform.platform);
             const status = accountStatus(platform, account, verifiedAccountRef);
@@ -526,36 +527,6 @@ export function PublishingWorkspace() {
           <div className={styles.connectorGrid}>
             <Link className={styles.connectorItem} href="/library?mode=manage"><span className={`${styles.brandBadge} ${styles.brandLocal}`} aria-hidden><FolderOpen size={18}/></span><span className={styles.connectorCopy}><span className={styles.connectorTitle}><strong>本地素材库</strong></span><small>从本机目录导入视频、图片和音频素材。</small></span><span className={styles.connectorAction} aria-hidden><ChevronRight size={16}/></span></Link>
             <Link className={styles.connectorItem} href="/sources"><span className={`${styles.brandBadge} ${styles.brandSource}`} aria-hidden><Globe size={18}/></span><span className={styles.connectorCopy}><span className={styles.connectorTitle}><strong>知识与信息源</strong></span><small>接入文档、网页与外部订阅源作为创作依据。</small></span><span className={styles.connectorAction} aria-hidden><Plus size={16}/></span></Link>
-          </div>
-        </section>
-      </div> : null}
-      {view==='data' ? <div className={styles.dashboard}>
-        <div className={styles.dashboardNotice}>
-          <strong>外部数据尚未接入</strong>
-          <span>播放、互动和平台统计均未知；暂无平台数据来源与采集时间。</span>
-        </div>
-        <section className={styles.kpiSection} aria-label="核心指标">
-          <h2>核心指标</h2>
-          <div className={styles.kpiGrid}>
-            {["播放量", "粉丝数", "互动次数"].map(metric => (
-              <article key={metric} className={styles.kpiCard}>
-                <div className={styles.kpiHead}><span>{metric}</span></div>
-                <strong className={styles.kpiValue}>—</strong>
-                <div className={styles.kpiChart} aria-hidden="true">
-                  <div className={styles.kpiLines}><i/><i/><i/></div>
-                  <span className={styles.kpiEmptyPill}>还没有数据</span>
-                </div>
-              </article>
-            ))}
-          </div>
-        </section>
-        <section className={styles.tableSection} aria-label="内容表现">
-          <h2>内容表现</h2>
-          <div className={styles.perfTableWrap}>
-            <table className={styles.perfTable}>
-              <thead><tr><th>作品</th><th>播放量</th><th>互动次数</th><th>互动率</th><th>点赞</th><th>评论</th><th>收藏数</th><th>转发数</th></tr></thead>
-              <tbody><tr><td colSpan={8} className={styles.perfEmpty}>尚无可核对的平台内容数据</td></tr></tbody>
-            </table>
           </div>
         </section>
       </div> : null}
