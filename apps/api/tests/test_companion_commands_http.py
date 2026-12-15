@@ -709,10 +709,10 @@ def test_phone_batch_refuses_unverified_transfers_before_consumption(video_batch
 @pytest.mark.parametrize("last_status, billing", [(402, True), (503, False), (200, False)])
 def test_phone_billing_refusal_uses_only_final_attempt_without_diagnostics(commands, monkeypatch, last_status, billing):
     def model(_settings, **kwargs):
-        failure = AssistantUnavailable("服务当时没有留下原因")
+        failure = AssistantUnavailable("服务当时没有留下原因", cause="model_billing_required" if billing else "unknown")
         failure.runtime_receipt = {"model_attempts": [
-            {"status": "failed", "http_status": 402},
-            {"status": "failed" if last_status != 200 else "succeeded", "http_status": last_status},
+            {"id": "a1b2c3d4-1111-2222-3333-aabbccddeeff:1", "status": "failed", "http_status": 402},
+            {"id": "a1b2c3d4-1111-2222-3333-aabbccddeeff:2", "status": "failed" if last_status != 200 else "succeeded", "http_status": last_status},
         ]}
         raise failure
 

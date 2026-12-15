@@ -156,10 +156,21 @@ def last_model_server_failure(attempts: object) -> str | None:
 def turn_billing_failure(turn: dict) -> bool:
     """Use only this failed turn's last attempt. Preserve accepted work and specific refusals."""
     result = turn.get("result") or {}
-    return (turn["status"] == "failed" and result.get("kind") == "failure"
-            and not turn.get("assistant_text") and not result.get("submission_effect")
-            and not result.get("request_id") and not result.get("error")
-            and last_model_server_failure(result.get("model_attempts")) == FAILURE_BILLING_REQUIRED)
+    if (turn["status"] != "failed" or result.get("kind") != "failure" or turn.get("assistant_text")
+            or any(result.get(key) for key in ("submission_effect", "request_id", "error", "response",
+                                              "goal_business_actions", "goal_continuation"))
+            or last_model_server_failure(result.get("model_attempts")) != FAILURE_BILLING_REQUIRED):
+        return False
+    if "failure_cause" in result:
+        return result["failure_cause"] == FAILURE_BILLING_REQUIRED
+    # Older turns have no typed cause. Only replace the host's own generic
+    # empty-answer notice; never reinterpret tool refusals or assistant text.
+    return (result.get("message") == str(_fail(FAILURE_UNKNOWN, explanation=EMPTY_ANSWER))
+            and not any(event.get("type") in {"tool_start", "tool_end", "nested_tool"}
+                        for event in result.get("trace_events", [])))
+
+
+EMPTY_ANSWER = "对话没有得到完整回复，日志里没有留下能说明原因的信息，拿不到更具体的原因。"
 
 
 def _provider_failure(output: str) -> str | None:
@@ -174,6 +185,8 @@ def _provider_failure(output: str) -> str | None:
                 and event.get("protocol") == 1):
             failure = event.get("failure")
             attempts = event.get("model_attempts")
+            if last_model_server_failure(attempts) == FAILURE_BILLING_REQUIRED:
+                return FAILURE_BILLING_REQUIRED
         elif event.get("type") == "message_end":
             message = event.get("message") or {}
             if message.get("role") == "assistant" and message.get("stopReason") == "error":

@@ -587,7 +587,7 @@ def test_edit_scope_refusal_never_projects_a_fabricated_save():
 def test_model_billing_refusal_uses_structured_receipt_without_guessing_from_user_text(monkeypatch, tmp_path):
     from app.assistant.failures import FAILURE_BILLING_REQUIRED, _classify_output, turn_billing_failure
 
-    attempt = {"status": "failed", "http_status": 402}
+    attempt = {"id": "a1b2c3d4-1111-2222-3333-aabbccddeeff:1", "status": "failed", "http_status": 402}
     output = json.dumps({
         "type": "creation_session_result", "protocol": 1, "owner": "pi-coding-agent-sdk",
         "status": "settled", "answer": "", "tool_results": [], "model_attempts": [attempt],
@@ -598,6 +598,20 @@ def test_model_billing_refusal_uses_structured_receipt_without_guessing_from_use
     status = _settings(tmp_path).llm_service_status("w")
     assert status["state"] == LLM_SERVICE_FAILED and "计费" in status["detail"]
     assert _classify_output('{"type":"message_end","message":{"role":"user","text":"402"}}') == FAILURE_UNKNOWN
-    turn = {"status": "failed", "result": {"kind": "failure", "model_attempts": [attempt]}}
+    from app.assistant.failures import EMPTY_ANSWER, _fail
+    turn = {"status": "failed", "result": {"kind": "failure", "model_attempts": [attempt],
+                                          "message": str(_fail(FAILURE_UNKNOWN, explanation=EMPTY_ANSWER))}}
+    assert turn_billing_failure(turn)
+    assert not turn_billing_failure({**turn, "result": {**turn["result"], "failure_cause": "tool_failed"}})
+    assert not turn_billing_failure({**turn, "result": {**turn["result"], "goal_business_actions": [{}]}})
+    frame = json.loads(output)
+    frame["tool_results"] = [{"type": "tool_execution_end", "toolName": "start_creation_execution",
+                              "isError": True, "result": {"details": {"failure": {
+                                  "error": "device_profile_unprepared", "reason": "DEVICE_CPU_RENDER_PROFILE"}}}}]
+    with pytest.raises(AssistantUnavailable) as tool:
+        read_sdk_result(json.dumps(frame))
+    assert tool.value.cause == FAILURE_TOOL_FAILED
+    assert not turn_billing_failure({"status": "failed", "result": {
+        "kind": "failure", "message": str(tool.value), **tool.value.runtime_receipt}})
     assert not turn_billing_failure({**turn, "assistant_text": "制作请求已受理"})
     assert not turn_billing_failure({**turn, "result": {**turn["result"], "submission_effect": "unknown"}})
