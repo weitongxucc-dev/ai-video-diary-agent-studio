@@ -448,6 +448,7 @@ export default async function SettingsPage({
   const { runtime, models, foundation, offline } = await loadSettings();
   const profile = foundation?.profile;
   const settingItems = runtime?.settings ?? [];
+  const recoveryRequired = runtime?.connection_recovery_required === true;
   const providerSetting = getSetting(settingItems, "LLM_PROVIDER");
   const providerUnresolved = providerSetting?.configured === false && providerSetting.value === null;
   const status = runtime?.status;
@@ -458,7 +459,7 @@ export default async function SettingsPage({
   const activeGuidance: SettingGuidance = (() => {
     switch (activeCategory) {
       case "model":
-        return { status: llmServiceView(settingItems).label, impact: "影响聊天、选题和写稿；保存配置不会替代一次真实调用。", actionHref: "/health", actionLabel: "查看运行情况" };
+        return { status: recoveryRequired ? "需重新核对" : llmServiceView(settingItems).label, impact: "此连接影响聊天、选题和写稿。更换服务商并保存会替换当前连接。", actionHref: "/health", actionLabel: "查看运行情况" };
       case "production":
         return { status: profile ? "已设置" : "尚未设置", impact: "成片时长可在单个任务调整。要采用品牌样式或字幕模板，请在新作品中选择视频模板。", actionHref: "/templates?mode=manage", actionLabel: "查看视频模板" };
       case "voices":
@@ -489,7 +490,7 @@ export default async function SettingsPage({
             <div>
               <dt>对话与文字模型</dt>
               <dd>
-                {status?.llm.configured
+                {recoveryRequired ? "需重新核对" : status?.llm.configured
                   ? `${llmServiceView(settingItems).label} · ${status.llm.provider} / ${status.llm.model}`
                   : llmServiceView(settingItems).label}
               </dd>
@@ -564,9 +565,11 @@ export default async function SettingsPage({
                   <h2>对话服务</h2>
                   <p>仅发送相关文字，不发送原视频。</p>
                 </div>
-                <LlmServiceBadge settings={settingItems} />
+                {!recoveryRequired && <LlmServiceBadge settings={settingItems} />}
               </div>
-              <LlmServiceDetail settings={settingItems} />
+              {recoveryRequired ? (
+                <p role="alert">上次更改的结果还没有确认，连接已暂停。请核对服务商和连接地址，重新填写密钥并保存。</p>
+              ) : <LlmServiceDetail settings={settingItems} />}
               {/* 这三处 `status?.llm.configured` 只是回填表单的兵底，不是状态显示。
                   未配置时后端把 llm.base_url / model / provider 换成占位值
                   （"local" / "source-grounded-v1" / "local-extractive"），
@@ -574,10 +577,11 @@ export default async function SettingsPage({
               <LlmProviderFields
                 formId="llm-settings-form"
                 providerUnresolved={providerUnresolved}
-                apiKeyConfigured={Boolean(
+                recoveryRequired={recoveryRequired}
+                apiKeyConfigured={!recoveryRequired && Boolean(
                   getSetting(settingItems, "LLM_API_KEY")?.configured,
                 )}
-                apiKeyObservation={getSetting(settingItems, "LLM_API_KEY")?.value}
+                apiKeyObservation={recoveryRequired ? "状态未知" : getSetting(settingItems, "LLM_API_KEY")?.value}
                 baseUrl={
                   valueOfSetting(settingItems, "LLM_BASE_URL") ||
                   (providerUnresolved ? "" : (status?.llm.configured ? status.llm.base_url : null) || "https://api.minimax.cn/v1")

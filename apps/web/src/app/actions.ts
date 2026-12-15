@@ -64,8 +64,9 @@ function runtimeSaveFeedback(error: unknown, removingKey: boolean): string {
   } catch {
     return unknown;
   }
-  if (error.status === 409 && typeof detail === "object" && detail !== null &&
-      "error" in detail) {
+  if (typeof detail === "object" && detail !== null && "error" in detail) {
+    if (detail.error === "llm_connection_recovery_required") return "连接已暂停，请核对连接地址和密钥。";
+    if (error.status !== 409) return unknown;
     if (detail.error === "llm_connection_changed") return "连接已在别处更改。本次操作未生效，请核对最新连接。";
     if (detail.error !== "llm_connection_key_required") return unknown;
     if (removingKey) return "密钥未移除。请先恢复原连接，单独移除密钥后再更换连接。";
@@ -120,6 +121,7 @@ export async function updateRuntimeSettingsAction(formData: FormData) {
     "temporary_root_path",
   ];
   const payload: RuntimeSettingsUpdate = {};
+  let connectionStillPaused = false;
   if (requestedSection === "model") {
     const revision = optionalString(formData, "expected_connection_revision");
     if (!revision) redirectWithToast(destination, "error", "还无法核对当前连接。本次未更改，请重新打开设置。");
@@ -159,7 +161,8 @@ export async function updateRuntimeSettingsAction(formData: FormData) {
         .filter(Boolean);
     }
 
-    await updateRuntimeSettings(payload);
+    const saved = await updateRuntimeSettings(payload);
+    connectionStillPaused = requestedSection === "model" && saved.connection_recovery_required === true;
     revalidatePath("/settings");
   } catch (err) {
     redirectWithToast(
@@ -168,6 +171,7 @@ export async function updateRuntimeSettingsAction(formData: FormData) {
       runtimeSaveFeedback(err, payload.llm_key_action === "delete"),
     );
   }
+  if (connectionStillPaused) redirectWithToast(destination, "error", "设置已保存，连接仍暂停。请核对尚未恢复的连接。");
   redirectWithToast(destination, "success", "配置已保存");
 }
 
