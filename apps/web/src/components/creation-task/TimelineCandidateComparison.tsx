@@ -1,6 +1,6 @@
 "use client";
 
-import { useContext, useEffect, useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from "react";
 import { taskMediaResourceCheckLabel } from "@/lib/api/task-media";
 import { CreationPlanApiError } from "@/lib/api/creation-transport";
 import type { ClipPreviewPreparationShape } from "@/lib/api/device-preparation";
@@ -15,7 +15,7 @@ import {
 } from "@/lib/api/timeline-candidates";
 import { Button } from "../ui/button";
 import { ClipPreviewPreparationPanel } from "../ClipPreviewPreparationPanel";
-import { MediaVisibilityContext } from "../ui/media-visibility";
+import { MediaVisibility, MediaVisibilityContext } from "../ui/media-visibility";
 import { WorkspaceVideo } from "../workbench/WorkspaceMedia";
 import styles from "./TimelineCandidateComparison.module.css";
 
@@ -88,7 +88,10 @@ function CandidateResourceWait({ receipt }: { receipt: ResourceAdmissionReceipt 
   </details>;
 }
 
-function CandidateVideo({ side, preview, target }: {
+type PreviewPosition = { current: { range: string; seconds: number } | null };
+
+function CandidateVideo({ side, preview, target, baseVersionId, position }: {
+  baseVersionId: string; position: PreviewPosition;
   side: Side; preview: TimelineCandidatePreview; target: { taskId: string; candidateId: string };
 }) {
   const visible = useContext(MediaVisibilityContext);
@@ -115,8 +118,19 @@ function CandidateVideo({ side, preview, target }: {
   }, [taskId, candidateId, preview, visible]);
   if (error) return <p className={styles.error} role="alert">{error}</p>;
   if (!source || source.jobId !== preview.job_id) return <p role="status">正在读取预览画面…</p>;
+  // Sides can point to different clips or whole edits. Only identical
+  // windows of a shared base have the same local playback clock.
+  const range = JSON.stringify([taskId, baseVersionId, preview.clip_id, preview.timeline_start_seconds,
+    preview.timeline_end_seconds, preview.source_start_seconds, preview.source_end_seconds]);
   return <WorkspaceVideo className={styles.video} src={source.url} width={preview.width_px} height={preview.height_px}
-    controls playsInline muted={preview.silent} preload="none"
+    controls playsInline muted={preview.silent} preload="metadata" positionKey=""
+    onTimeUpdate={event => { position.current = { range, seconds: event.currentTarget.currentTime }; }}
+    onLoadedMetadata={event => {
+      const saved = position.current;
+      if (saved?.range === range && saved.seconds < event.currentTarget.duration) {
+        event.currentTarget.currentTime = saved.seconds;
+      }
+    }}
     aria-label={`候选 ${side} 的${preview.whole_candidate ? "整段有声" : `镜头${preview.silent ? "静音" : "有声"}`}预览`}
     onError={() => setError("无法播放此候选画面，请重新打开预览。")} />;
 }
@@ -126,9 +140,9 @@ function cropSummary(crop: TimelineCandidateCropChange["before"]) {
   return `${crop.fit_mode === "fit" ? "适应" : "填满"} · 水平 ${percent(crop.crop_x)}% · 垂直 ${percent(crop.crop_y)}%`;
 }
 
-function CandidateEdit({ side, taskId, candidateId, initialClipId, openJobId, onVideo, base, currentFormalId,
+function CandidateEdit({ side, position, taskId, candidateId, initialClipId, openJobId, onVideo, base, currentFormalId,
   adoptionSide, adopting, onSelectAdoption, onAdopting, onAdopted }: {
-  side: Side; taskId: string; candidateId: string; initialClipId: string;
+  side: Side; position: PreviewPosition; taskId: string; candidateId: string; initialClipId: string;
   openJobId: string | null; onVideo: Dispatch<SetStateAction<string | null>>;
   base: CandidateComparisonTarget["base"]; currentFormalId: string | null;
   adoptionSide: Side | null; adopting: boolean; onSelectAdoption: (side: Side | null) => void;
@@ -406,7 +420,7 @@ function CandidateEdit({ side, taskId, candidateId, initialClipId, openJobId, on
       {preview?.resource_wait ? <CandidateResourceWait key={preview.resource_wait.observation_id}
         receipt={preview.resource_wait} /> : null}
       {preview?.status === "succeeded" && openJobId === preview.job_id
-        ? <CandidateVideo key={preview.job_id} side={side} target={target} preview={preview} /> : null}
+        ? <CandidateVideo key={preview.job_id} side={side} target={target} preview={preview} position={position} baseVersionId={detail.base_version_id} /> : null}
       {detail.adoption ? <p role="status" className={styles.meta}>
         候选第 {detail.adoption.candidate_sequence} 版已采用为正式第 {detail.adoption.result_sequence} 版。采用记录可在历史版本中查看。
       </p> : !currentBase ? <p className={styles.meta}>此候选基于较早的正式版本，可继续比较画面。</p> : null}
@@ -437,8 +451,41 @@ function CandidateEdit({ side, taskId, candidateId, initialClipId, openJobId, on
   </>;
 }
 
-export function TimelineCandidateComparison({ taskId, clipId, clipNumber, base, currentFormalId, onAdopted }:
-  CandidateComparisonTarget & { currentFormalId: string | null; onAdopted: (result: TimelineCandidateAdoptionResult) => Promise<void> }) {
+type ComparisonProps = CandidateComparisonTarget & {
+  currentFormalId: string | null;
+  onAdopted: (result: TimelineCandidateAdoptionResult) => Promise<void>;
+};
+
+export function CandidateComparisonView({ active, onClose, ...comparison }: ComparisonProps & {
+  active: boolean;
+  onClose: () => void;
+}) {
+  const headingId = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    heading.current?.focus({ preventScroll: true });
+  }, []);
+
+  return <section className={styles.view} hidden={!active} aria-labelledby={headingId}
+    onKeyDown={event => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || document.fullscreenElement) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    }}>
+    <header className={styles.header}>
+      <h3 id={headingId} tabIndex={-1} ref={heading}>比较候选</h3>
+      <Button variant="ghost" type="button" onClick={onClose}>返回剪辑</Button>
+    </header>
+    <div className={styles.body}>
+      <MediaVisibility visible={active}>
+        <TimelineCandidateComparison {...comparison} />
+      </MediaVisibility>
+    </div>
+  </section>;
+}
+
+export function TimelineCandidateComparison({ taskId, clipId, clipNumber, base, currentFormalId, onAdopted }: ComparisonProps) {
   const visible = useContext(MediaVisibilityContext);
   const selectionKey = `timeline-candidate-comparison:${taskId}`;
   const [items, setItems] = useState<TimelineCandidateSummary[] | null>(null);
@@ -446,6 +493,7 @@ export function TimelineCandidateComparison({ taskId, clipId, clipNumber, base, 
   const selected = selection?.taskId === taskId ? selection.sides : emptySides;
   const [error, setError] = useState<string | null>(null);
   const [forking, setForking] = useState<Side | null>(null);
+  const position = useRef<PreviewPosition["current"]>(null);
   const [openJobId, setOpenJobId] = useState<string | null>(null);
   const [adoptionSide, setAdoptionSide] = useState<Side | null>(null);
   const [adopting, setAdopting] = useState(false);
@@ -528,7 +576,7 @@ export function TimelineCandidateComparison({ taskId, clipId, clipNumber, base, 
           {!selected[side] && other && !choices.length && other.base_version_id !== base.id
             ? <p className={styles.meta}>这个基线只有一个候选。可以清除另一侧选择，切回当前版。</p> : null}
           {selected[side] ? <CandidateEdit key={`${taskId}:${clipId}:${selected[side]}`} side={side}
-            taskId={taskId} candidateId={selected[side]} initialClipId={clipId} openJobId={openJobId} onVideo={setOpenJobId}
+            taskId={taskId} candidateId={selected[side]} initialClipId={clipId} position={position} openJobId={openJobId} onVideo={setOpenJobId}
             base={base} currentFormalId={currentFormalId} adoptionSide={adoptionSide} adopting={adopting}
             onSelectAdoption={setAdoptionSide} onAdopting={setAdopting} onAdopted={onAdopted} /> : null}
         </section>;

@@ -35,7 +35,7 @@ export function TimelineEditingActions({ busy, canUndo, canRedo, onUndo, onRedo,
   busy: boolean; canUndo: boolean; canRedo: boolean; onUndo: () => void; onRedo: () => void;
   onRecord: () => void;
   historyControl: Pick<ComponentProps<"button">, "aria-controls" | "aria-expanded" | "onClick" | "onKeyDown">;
-  onCompare?: () => void; referenceAction?: ReactNode;
+  onCompare?: ComponentProps<"button">["onClick"]; referenceAction?: ReactNode;
 }) {
   return <div className={styles.timelineEditingActions} role="group" aria-label="时间线编辑工具">
     <IconButton label="撤销" description={busy ? "请等待当前操作完成" : canUndo ? "撤销上一次修改" : "没有可撤销的修改"} disabled={busy || !canUndo} onClick={onUndo}><Undo2 /></IconButton>
@@ -45,6 +45,6 @@ export function TimelineEditingActions({ busy, canUndo, canRedo, onUndo, onRedo,
     <IconButton label="电脑录音替换旁白" description={busy ? "请等待当前操作完成" : "录制声音，替换整条旁白"} disabled={busy} onClick={onRecord}><Mic /></IconButton>
     <IconButton label="历史时间线版本" description="查看和恢复历史时间线版本" {...historyControl}><History /></IconButton>
     <IconButton label="比较候选" description={onCompare ? "比较所选镜头的候选剪法" : "请选择一个未锁定的素材镜头"}
-      disabled={busy || !onCompare} aria-haspopup="dialog" onClick={onCompare}><GitCompareArrows /></IconButton>
+      disabled={busy || !onCompare} onClick={onCompare}><GitCompareArrows /></IconButton>
   </div>;
 }

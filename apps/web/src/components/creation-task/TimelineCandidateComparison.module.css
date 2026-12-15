@@ -1,3 +1,32 @@
+.view {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px 0 16px;
+  border-block-end: 1px solid var(--rule);
+}
+
+.header h3 {
+  margin: 0;
+  font-size: var(--font-size-body);
+  font-weight: 600;
+}
+
+.body {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px 16px;
+  overflow-wrap: anywhere;
+}
+
 .comparison {
   container-type: inline-size;
   display: grid;
