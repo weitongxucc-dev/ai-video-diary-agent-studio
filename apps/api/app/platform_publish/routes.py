@@ -150,6 +150,41 @@ def build_platform_publish_router(
             raise not_found
         return serialize_job(repository, job, known_events=events)
 
+    def closure_id(fields, task_id, key):
+        # An explicit stop only rules out this member's still-unaccepted submission.
+        return "event_publish_closed_" + _json_hash([fields, task_id, key])
+
+    def closed_before_acceptance(workspace_id, event_id, conn):
+        try:
+            repository.execution_records.get_task_event(workspace_id, event_id, connection=conn)
+        except KeyError:
+            return False
+        return True
+
+    @router.post("/tasks/{task_id}/publish-requests/{request_key}/close-if-unsubmitted")
+    def close_unsubmitted(request: Request, task_id: str,
+                          request_key: str = Path(min_length=8, max_length=128)):
+        workspace_id = workspace_for(request)
+        user_id, _actor, fields = require_member(request, workspace_id)
+        try:
+            task_for_user(workspace_id, task_id, user_id)
+        except (KeyError, PermissionError) as exc:
+            raise HTTPException(404, "无法核对这次发布") from exc
+        event_id = closure_id(fields, task_id, request_key)
+        with repository._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            # Serialize against the actual job write. Never infer non-admission from a previous GET.
+            if repository.job_records.get_job_run_by_idempotency_key(
+                    workspace_id, request_key, connection=conn) is not None:
+                raise HTTPException(409, "无法结束，请先核对本次发布结果")
+            if not closed_before_acceptance(workspace_id, event_id, conn):
+                repository.execution_records.append_task_event(TaskEvent(
+                    id=event_id, workspace_id=workspace_id, task_id=task_id, job_id=None,
+                    event_type="platform_publish_closed_before_acceptance",
+                    payload={"identity": fields}, created_at=datetime.now(UTC),
+                ), connection=conn)
+        return {"closed_before_acceptance": True}
+
     @router.post("/tasks/{task_id}/publish", status_code=202)
     def create_publish_job(request: Request, task_id: str, payload: PublishRequest):
         workspace_id = workspace_for(request)
@@ -236,6 +271,8 @@ def build_platform_publish_router(
         )
         with repository._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            if closed_before_acceptance(workspace_id, closure_id(actor_fields, task_id, payload.idempotency_key), conn):
+                raise HTTPException(409, "这次发布已在受理前结束")
             repository.job_records.create_job_run(job, connection=conn)
             repository.execution_records.append_task_event(prepared, connection=conn)
         intent = SubmissionIntent(

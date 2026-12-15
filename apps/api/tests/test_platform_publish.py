@@ -55,7 +55,7 @@ class _JobRecords:
     def create_job_run(self, job, *, connection=None):
         self.jobs[job.id] = job
         return job
-    def get_job_run_by_idempotency_key(self, _workspace, key):
+    def get_job_run_by_idempotency_key(self, _workspace, key, *, connection=None):
         return next((job for job in self.jobs.values() if job.idempotency_key == key), None)
     def get_job_run(self, _workspace, job_id): return self.jobs[job_id]
     def list_job_runs(self, _workspace, task_id):
@@ -64,6 +64,11 @@ class _JobRecords:
 
 class _ExecutionRecords:
     def __init__(self, events): self.events = events
+    def get_task_event(self, workspace, event_id, *, connection=None):
+        for event in self.events:
+            if event.workspace_id == workspace and event.id == event_id:
+                return event
+        raise KeyError(event_id)
     def append_task_event(self, event, *, connection=None):
         self.events.append(event)
         return event
@@ -380,3 +385,38 @@ def test_real_repository_device_runtime_persists_result_and_never_replays_unknow
         assert len([call for call in driver.calls if call[0] == "click"]) == before == 1
     runtime.stop(timeout_seconds=1)
     auth.sessions.close_all()
+
+
+def test_close_only_an_unaccepted_publish_cannot_cancel_or_duplicate_a_job(tmp_path):
+    client, repository, runtime, driver, _auth = _persistent_runtime_fixture(tmp_path)
+    base = "/api/publishing/tasks/task-1/publish"
+    original = base + "-requests/client-request-0001"
+    stop = original + "/close-if-unsubmitted"
+    driver.calls.clear()
+    assert client.get(original).status_code == 404
+    assert client.post(stop).json() == {"closed_before_acceptance": True}
+    assert client.post(stop).json() == {"closed_before_acceptance": True}
+    assert not driver.calls
+    reopened = ProductionRepository(repository.database_path, repository.video_library_path)
+    events = reopened.execution_records.list_task_events("local", "task-1")
+    assert sum(e.event_type == "platform_publish_closed_before_acceptance" for e in events) == 1
+    # A late delivery cannot become a job after the user explicitly stopped it.
+    assert client.post(base, json=_payload()).status_code == 409
+    assert not reopened.job_records.list_job_runs("local", "task-1")
+    assert not runtime.run_once()
+    # An independent, explicitly confirmed request wins the opposite race.
+    saved = client.post(base, json=_payload(idempotency_key="client-request-0002"))
+    assert saved.status_code == 202
+    assert client.post(stop.replace("0001", "0002")).status_code == 409
+    assert client.get(original.replace("0001", "0002")).json()["id"] == saved.json()["id"]
+    assert len(reopened.job_records.list_job_runs("local", "task-1")) == 1
+    assert not any(call[0] in {"click", "upload"} for call in driver.calls)
+
+
+def test_unaccepted_publish_stop_is_bound_to_the_verified_actor(tmp_path):
+    client, repository, runtime = _client(tmp_path)
+    other, _, _ = _client(tmp_path, user_id="other-member", repository=repository)
+    base = "/api/publishing/tasks/task-1/publish"
+    assert other.post(base + "-requests/client-request-0001/close-if-unsubmitted").status_code == 200
+    assert client.post(base, json=_payload()).status_code == 202
+    assert len(repository.jobs) == len(runtime.scheduler.intents) == 1

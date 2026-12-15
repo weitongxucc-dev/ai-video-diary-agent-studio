@@ -46,6 +46,13 @@ export async function readPlatformPublishRequest(taskId: string, requestKey: str
         throw error;
     }
 }
+export async function closeUnsubmittedPublishRequest(taskId: string, requestKey: string): Promise<void> {
+    const result = await publishingRequest<{ closed_before_acceptance: boolean }>(
+        `/api/publishing/tasks/${encodeURIComponent(taskId)}/publish-requests/${encodeURIComponent(requestKey)}/close-if-unsubmitted`,
+        { method: "POST", body: "{}" },
+    );
+    if (result?.closed_before_acceptance !== true) throw new Error("请先核对本次发布结果。");
+}
 export function createPlatformPublishJob(taskId: string, input: {
     platform: PublishPlatform;
     account_ref: string;
