@@ -2831,6 +2831,8 @@ describe("CreationTaskWorkspace", () => {
       fireEvent.click(getWorkspaceViewControl("字幕与封面：已完成"));
       return { ...view, slot };
     };
+    const redoControl = () => within(screen.getByRole("group", { name: "字幕历史编辑" }))
+      .getByRole("button", { name: "重做" });
     const first = mount();
     const originalSet = Storage.prototype.setItem;
     const storageGuard = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function(this: Storage, key, value) {
@@ -2838,7 +2840,7 @@ describe("CreationTaskWorkspace", () => {
       originalSet.call(this, key, value);
     });
     try {
-      await clickAndSettle(screen.getByRole("button", { name: "重做" }));
+      await clickAndSettle(redoControl());
       expect(storageGuard.mock.calls.filter(([key]) => key.startsWith("timeline-restore:"))).toHaveLength(1);
       expect(screen.getAllByText(/^本次撤销重做没有提交：/).length).toBeGreaterThan(0);
       expect(mocks.redoTimeline).not.toHaveBeenCalled();
@@ -2846,7 +2848,7 @@ describe("CreationTaskWorkspace", () => {
     } finally { storageGuard.mockRestore(); }
     let rejectPost!: (cause: Error) => void;
     mocks.redoTimeline.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectPost = reject; }));
-    const redo = screen.getByRole("button", { name: "重做" });
+    const redo = redoControl();
     expect(redo).toBeEnabled();
     await clickAndSettle(redo);
     expect(mocks.redoTimeline).toHaveBeenCalledOnce();
@@ -2861,7 +2863,7 @@ describe("CreationTaskWorkspace", () => {
     await act(async () => { rejectPost(new Error("redo response lost")); });
     expect(screen.queryByText(/redo response lost/)).not.toBeInTheDocument();
     expect(mocks.readTimelineRestore).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "重做" })).toBeEnabled();
+    expect(redoControl()).toBeEnabled();
     expect(sessionStorage.getItem(key)).not.toBeNull();
     first.unmount();
     const foreign = mount();
@@ -2871,8 +2873,9 @@ describe("CreationTaskWorkspace", () => {
     mocks.memberId = "member-1";
     const reopened = mount();
     expect(reopened.slot.viewState).not.toBe(first.slot.viewState);
-    const queryReceipt = await screen.findByRole("button", { name: "查询原撤销重做结果" });
-    fireEvent.click(screen.getByRole("button", { name: "重做" }));
+    const pending = await screen.findByText("撤销或重做请求等待核对。");
+    const queryReceipt = within(pending).getByRole("button", { name: "查询原撤销重做结果" });
+    fireEvent.click(redoControl());
     expect(mocks.redoTimeline).toHaveBeenCalledOnce();
     mocks.readTimelineRestore.mockResolvedValue({ task_id: initial.task.id, request_id: original.request_id, action: "redo",
       target_operation_id: "resolved-original-operation", status: "result_unknown", operation_id: null, result_version_id: null, failure: null });
