@@ -4,7 +4,10 @@ import { ResourceVisualAdoption, ResourceVisualPreview } from "../resource-libra
 import type { CatalogResource } from "../EditorResourceLibraryPanel";
 import { VideoTemplateRequestError } from "@/lib/video-template-api";
 
-const api = vi.hoisted(() => ({ read: vi.fn(), template: vi.fn(), preview: vi.fn(), resolve: vi.fn(), confirm: vi.fn(), undo: vi.fn() }));
+const api = vi.hoisted(() => ({ scope: vi.fn(), read: vi.fn(), template: vi.fn(), preview: vi.fn(), resolve: vi.fn(), confirm: vi.fn(), undo: vi.fn() }));
+vi.mock("@/lib/preflight-draft", async load => ({
+  ...await load<typeof import("@/lib/preflight-draft")>(), readPreflightDraftScope: api.scope,
+}));
 vi.mock("@/lib/api/creation-tasks", () => ({ getCreationTaskWorkspace: api.read, previewCreationTaskExactEdit: api.preview, confirmCreationTaskEdit: api.confirm, undoCreationTaskTimeline: api.undo }));
 vi.mock("@/lib/api/task-media", () => ({ resolveCreationTaskMediaResponse: api.resolve }));
 vi.mock("@/lib/video-template-api", async (load) => ({
@@ -14,7 +17,7 @@ vi.mock("@/lib/video-template-api", async (load) => ({
 vi.mock("../VisualTemplatePreview", () => ({ VisualTemplatePreview: () => null }));
 const resource: CatalogResource = { id: "openfilm:transition-glitch", category_id: "transitions", version: 2, name: "信号故障", status: "connected", resource_type: "css_transition", preview: { kind: "html" }, provenance: [], entrypoints: [], runtime_requirements: { engine: "openfilm-html-v1", adapter: "original-css-overlay", template_id: "builtin_visual_openfilm-transition-glitch", template_version: 1 } };
 const visual = { engine: "openfilm-html-v1", category: "reaction", width: 384, height: 216, duration_seconds: .6, source: "original-css-host", values: {}, bindings: [], dependencies: [], provenance: [{ path: "transition/glitch/overlay.css", source_sha256: "original-digest" }] };
-const workspace = { task: { current_timeline_version_id: "v1", timeline_sequence: 1 }, montage: { duration_seconds: 4, aspect_ratio: "9:16" } };
+const workspace = { task: { id: "task", workspace_id: "local", current_timeline_version_id: "v1", timeline_sequence: 1 }, montage: { duration_seconds: 4, aspect_ratio: "9:16" } };
 const nameCard: CatalogResource = {
   ...resource, id: "template:lower-corporate", category_id: "templates", version: 1, name: "人物名片·商务",
   resource_type: "visual_template",
@@ -32,6 +35,8 @@ const nameCardVisual = {
 };
 beforeEach(() => {
   vi.resetAllMocks();
+  localStorage.clear();
+  api.scope.mockResolvedValue({ memberId: "member-a", workspaceId: "local" });
   api.read.mockResolvedValue(workspace);
   api.template.mockResolvedValue({ id: "builtin_visual_openfilm-transition-glitch", version: 1, settings: { visual } });
   api.preview.mockResolvedValue({ proposal: { id: "p1", summary: "加入信号故障" } });
@@ -47,7 +52,8 @@ it("adopts the fixed CSS template at the selected time and canvas ratio through 
   expect(api.preview).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "准备采用" }));
   const confirm = await screen.findByRole("button", { name: "确认加入动画" });
-  expect(api.preview).toHaveBeenCalledWith("task", { operation_type: "EditGraphicOverlay", overlay_action: "add", graphic_overlay: expect.objectContaining({
+  expect(api.preview).toHaveBeenCalledWith("task", { operation_type: "EditGraphicOverlay", overlay_action: "add",
+    expected_timeline_version_id: "v1", expected_timeline_sequence: 1, graphic_overlay: expect.objectContaining({
     name: "信号故障 · v2", template_id: "builtin_visual_openfilm-transition-glitch", template_version: 1,
     start_seconds: 1, end_seconds: 1.6, width: 1, x: .5, y: .5,
     definition: { ...visual, height: 683 },
@@ -72,7 +78,7 @@ it("invalidates an old proposal when position changes and rejects an interval be
 it("requires a new preparation after the task head changes", async () => {
   render(<ResourceVisualAdoption taskId="task" resource={resource} playheadMs={1000} />);
   await waitFor(() => expect(screen.getByRole("button", { name: "准备采用" })).toBeEnabled());
-  api.read.mockResolvedValue({ ...workspace, task: { current_timeline_version_id: "v2", timeline_sequence: 2 } });
+  api.read.mockResolvedValue({ ...workspace, task: { ...workspace.task, current_timeline_version_id: "v2", timeline_sequence: 2 } });
   fireEvent.click(screen.getByRole("button", { name: "准备采用" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("作品已更新");
   expect(api.preview).not.toHaveBeenCalled();
@@ -98,7 +104,7 @@ it.each(["9:16", "16:9"])("saves the visible name card bindings and fixed source
   }), { draftOnly: true });
   expect(api.confirm).not.toHaveBeenCalled();
   fireEvent.click(confirm);
-  expect(await screen.findByRole("status")).toHaveTextContent("已加入动画图层");
+  expect(await screen.findByText(/已加入动画图层/)).toHaveAttribute("role", "status");
   expect(api.confirm).toHaveBeenCalledWith("task", "p1");
   expect(nameCardVisual.values).toEqual({ role: "", accent: "#11aabb" });
 });
@@ -200,6 +206,6 @@ it("adopts a sticker with editable duration and placement while preserving its s
   fireEvent.change(screen.getByLabelText("宽度（画面 %）"), { target: { value: "25" } });
   fireEvent.click(prepare);
   fireEvent.click(await screen.findByRole("button", { name: "确认加入贴纸" }));
-  expect(await screen.findByRole("status")).toHaveTextContent("已加入贴纸图层");
+  expect(await screen.findByText(/已加入贴纸图层/)).toHaveAttribute("role", "status");
   expect(api.confirm).toHaveBeenCalledWith("task", "p1");
 });

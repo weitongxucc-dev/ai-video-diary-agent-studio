@@ -49,7 +49,7 @@ function displayTaskText(value?: string | null) {
     .replace(/\bSRT\s+字幕/gi, "字幕");
 }
 
-function CreationTaskRow({ task, query = "" }: { task: CreationTask; query?: string }) {
+function CreationTaskRow({ task, query = "", checkEditAccess = false }: { task: CreationTask; query?: string; checkEditAccess?: boolean }) {
   const taskState = creationTaskStatusPresentation(
     task.stage_status,
     task.stage,
@@ -72,6 +72,7 @@ function CreationTaskRow({ task, query = "" }: { task: CreationTask; query?: str
           <strong>{displayTaskText(task.name)}</strong>
           <span className={`status-${taskState.tone}`}>{creationTaskShortStatus(task.stage_status, task.stage)}</span>
         </div>
+        {checkEditAccess && task.visibility === "shared" ? <small>共享作品 · 编辑权限待确认</small> : null}
 
       </div>
       <span className="queue-row__open" aria-hidden><ArrowRight size={16}/></span>
@@ -100,7 +101,7 @@ export default async function ProductionPage({
     const valid = typeof id === "string" && id.length > 0 && id.length <= 120
       && typeof rawVersion === "string" && /^[1-9][0-9]*$/.test(rawVersion) && Number.isSafeInteger(Number(rawVersion));
     const pin = valid ? new URLSearchParams({ visual_template_id: id, visual_template_version: rawVersion }).toString() : null;
-    const editableTasks = creationTasks.filter(task => task.montage_plan_id && task.current_timeline_version_id);
+    const worksWithTimeline = creationTasks.filter(task => task.montage_plan_id && task.current_timeline_version_id);
     return <WorkspaceRoute label="选择作品"><AppShell creationTasks={creationTasks}>
       <div className="modern-queue"><section className="queue-section">
         <header><h1>选择放置动画的作品</h1><Link href="/templates?mode=manage">返回视频模板</Link></header>
@@ -108,9 +109,12 @@ export default async function ProductionPage({
           : persistedTasks === null ? <div role="alert" className="queue-empty">
             <p>暂时无法读取作品。所选动画版本已保留。</p>
             <a href={`/production?view=choose-animation-work&${pin}`}>重新读取作品</a>
-          </div> : editableTasks.length ? <div className="queue-list">
-            {editableTasks.map(task => <CreationTaskRow key={task.id} task={task} query={`?${pin}`} />)}
-          </div> : <p>当前没有可以放置动画的作品，请先在作品中准备视频剪辑。</p>}
+          </div> : worksWithTimeline.length ? <>
+            <p>打开作品后，再确认是否有权添加动画。</p>
+            <div className="queue-list">
+              {worksWithTimeline.map(task => <CreationTaskRow key={task.id} task={task} query={`?${pin}`} checkEditAccess />)}
+            </div>
+          </> : <p>当前可查看的作品都还没有时间线，请先准备视频剪辑。</p>}
       </section></div>
     </AppShell></WorkspaceRoute>;
   }

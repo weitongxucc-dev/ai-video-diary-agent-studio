@@ -32,3 +32,12 @@ it("keeps the fixed version while retrying the read-only work list", async () =>
     "href", "/production?view=choose-animation-work&visual_template_id=my-old%2Fanimation&visual_template_version=1",
   );
 });
+
+it("keeps a shared work selectable while its editing permission is unknown", async () => {
+  mocks.list.mockResolvedValueOnce({ items: [{ ...source, visibility: "shared" }] });
+  render(await ProductionPage({ searchParams: Promise.resolve(pin) }));
+  expect(screen.getByText("共享作品 · 编辑权限待确认")).toBeVisible();
+  expect(screen.getByRole("link", { name: "打开 目标作品" })).toHaveAttribute(
+    "href", "/tasks/work-1?visual_template_id=my-old%2Fanimation&visual_template_version=1",
+  );
+});

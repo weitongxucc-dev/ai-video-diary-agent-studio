@@ -3,9 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import { getCreationTaskWorkspace, previewCreationTaskExactEdit, confirmCreationTaskEdit, undoCreationTaskTimeline } from "@/lib/api/creation-tasks";
 import { resolveCreationTaskMediaResponse } from "@/lib/api/task-media";
-import { CreationPlanApiError } from "@/lib/api/creation-transport";
+import { CreationPlanApiError, creationPlanRequest } from "@/lib/api/creation-transport";
+import { subscribeLocalMemberTokenChanges } from "@/lib/local-member-auth";
+import { readPreflightDraftScope, sameDraftScope, type DraftScope } from "@/lib/preflight-draft";
 import { readVideoTemplateVersion, VideoTemplateRequestError } from "@/lib/video-template-api";
-import type { CreationTaskWorkspace, CreationTaskEditPreviewResponse, CreationTaskEditOperation, VideoTemplate } from "@/lib/types";
+import type { CreationTaskWorkspace, CreationTaskEditPreviewResponse, CreationTaskEditOperation, CreationTaskEditResult, CreationTaskMontage, VideoTemplate } from "@/lib/types";
 import type { CatalogResource } from "../EditorResourceLibraryPanel";
 import { VisualTemplatePreview } from "../VisualTemplatePreview";
 import styles from "../EditorResourceLibraryPanel.module.css";
@@ -35,7 +37,7 @@ export function ResourceVisualPreview({ resource }: { resource: CatalogResource 
     return () => { active = false; };
   }, [resource]);
   return template?.settings.visual ? <VisualTemplatePreview definition={template.settings.visual} />
-    : <p role={error ? "alert" : "status"}>{error ?? "正在读取动画源码…"}</p>;
+    : <p role={error ? "alert" : "status"}>{error ?? "正在读取动画…"}</p>;
 }
 
 function adoptionReadIssue(cause: unknown) {
@@ -57,6 +59,54 @@ function adoptionReadIssue(cause: unknown) {
   return { message: "暂时无法读取作品或所选动画版本，请重新读取。", retry: true };
 }
 
+type VisualAdoption = {
+  proposalId: string;
+  baseVersionId: string;
+  overlayId: string;
+  templateId: string;
+  templateVersion: number;
+};
+
+type VisualAdoptionReceipt = {
+  proposal_id: string;
+  base_version_id: string;
+  status: "proposed" | "confirmed" | "rejected" | "expired";
+  result: CreationTaskEditResult | null;
+};
+
+function adoptionKey(scope: DraftScope, taskId: string) {
+  return `visual-adoption:${JSON.stringify([scope.workspaceId, scope.memberId, taskId])}`;
+}
+
+function readAdoption(key: string): VisualAdoption | null {
+  const stored = localStorage.getItem(key);
+  if (stored === null) return null;
+  const pending: VisualAdoption | null = JSON.parse(stored);
+  if (!pending || ![pending.proposalId, pending.baseVersionId, pending.overlayId, pending.templateId].every(
+    field => typeof field === "string" && field.length > 0,
+  ) || !Number.isSafeInteger(pending.templateVersion) || pending.templateVersion < 1) {
+    throw new Error();
+  }
+  return pending;
+}
+
+function hasAdoptedLayer(montage: CreationTaskMontage | null | undefined, pending: VisualAdoption) {
+  return montage?.graphic_overlays?.some(layer => layer.kind === "template" && layer.id === pending.overlayId
+    && layer.template_id === pending.templateId && layer.template_version === pending.templateVersion) ?? false;
+}
+
+function editRejection(cause: unknown) {
+  if (!(cause instanceof CreationPlanApiError)) return null;
+  if (cause.status === 403) return "当前成员没有修改此作品的权限。请选另一部作品，或请作品所有者添加。";
+  if (cause.status === 401) return "暂时无法确认登录身份。请重新登录后核对作品。";
+  if (cause.status === 404) return "当前作品或这份修改已无法打开。请返回作品核对。";
+  if (cause.status === 422) return "这次添加未通过检查，请核对动画和开始位置。";
+  if (cause.submissionEffect === "not_submitted" || cause.submissionEffect === "rejected") {
+    return "这次添加未获接受。请重新读取作品并核对位置。";
+  }
+  return null;
+}
+
 /** Packaged visual resources use ordinary versioned template layers and edits. */
 export function ResourceVisualAdoption({ taskId, resource, templatePin, playheadMs, onTaskUpdated, onBusyChange }: {
   taskId: string; playheadMs: number; onTaskUpdated?: () => void; onBusyChange?: (busy: boolean) => void;
@@ -73,7 +123,10 @@ export function ResourceVisualAdoption({ taskId, resource, templatePin, playhead
   const [width, setWidth] = useState(typeof defaults.width === "number" ? defaults.width : isFullFrameTransition ? 1 : .8);
   const [x, setX] = useState(typeof defaults.x === "number" ? defaults.x : .5);
   const [y, setY] = useState(typeof defaults.y === "number" ? defaults.y : .5);
-  const [preview, setPreview] = useState<CreationTaskEditPreviewResponse | null>(null);
+  const [scope, setScope] = useState<DraftScope | null>(null);
+  const [preview, setPreview] = useState<{ response: CreationTaskEditPreviewResponse; adoption: VisualAdoption } | null>(null);
+  const [pending, setPending] = useState<VisualAdoption | null>(null);
+  const [storageFailed, setStorageFailed] = useState(false);
   const [applied, setApplied] = useState<CreationTaskEditOperation | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -86,14 +139,45 @@ export function ResourceVisualAdoption({ taskId, resource, templatePin, playhead
     return () => onBusyChange?.(false);
   }, [busy, onBusyChange]);
   useEffect(() => {
-    const controller = new AbortController(); lifetime.current = controller;
+    const controller = new AbortController();
+    lifetime.current = controller;
     setWorkspace(null);
     setTemplate(null);
+    setScope(null);
+    setPreview(null);
+    setPending(null);
+    setApplied(null);
+    setBusy(false);
+    setError(null);
+    setNotice("");
+    setStorageFailed(false);
     setReadIssue(null);
-    void Promise.all([getCreationTaskWorkspace(taskId), readFixedTemplate(templateId, templateVersion)])
-      .then(([work, value]) => { if (!controller.signal.aborted) { setWorkspace(work); setTemplate(value); } })
-      .catch(cause => { if (!controller.signal.aborted) setReadIssue(adoptionReadIssue(cause)); });
-    return () => controller.abort();
+
+    void Promise.all([getCreationTaskWorkspace(taskId), readPreflightDraftScope()]).then(([work, currentScope]) => {
+      if (controller.signal.aborted) return;
+      if (work.task.id !== taskId || work.task.workspace_id !== currentScope.workspaceId) throw new Error();
+      try {
+        setPending(readAdoption(adoptionKey(currentScope, taskId)));
+      } catch {
+        setStorageFailed(true);
+      }
+      setWorkspace(work);
+      setScope(currentScope);
+    }).catch(cause => {
+      if (!controller.signal.aborted) setReadIssue(adoptionReadIssue(cause));
+    });
+
+    void readFixedTemplate(templateId, templateVersion).then(value => {
+      if (!controller.signal.aborted) setTemplate(value);
+    }).catch(cause => {
+      if (!controller.signal.aborted) setReadIssue(adoptionReadIssue(cause));
+    });
+
+    const unsubscribe = subscribeLocalMemberTokenChanges(() => {
+      controller.abort();
+      setReadAttempt(value => value + 1);
+    });
+    return () => { controller.abort(); unsubscribe(); };
   }, [taskId, templateId, templateVersion, readAttempt]);
   const name = resource?.name ?? template?.name;
   const definition = template?.settings.visual;
@@ -103,12 +187,16 @@ export function ResourceVisualAdoption({ taskId, resource, templatePin, playhead
     && width >= .05 && width <= 1 && x >= 0 && x <= 1 && y >= 0 && y <= 1;
 
   async function prepare() {
-    if (!workspace || !template || !definition || !valid || busy) return;
+    if (!workspace || !scope || !template || !definition || !valid || busy || pending || storageFailed) return;
     const signal = lifetime.current!.signal;
     setBusy(true); setError(null); setPreview(null); setNotice("");
     try {
-      const latest = await getCreationTaskWorkspace(taskId);
+      const [latest, currentScope] = await Promise.all([getCreationTaskWorkspace(taskId), readPreflightDraftScope()]);
       if (signal.aborted) return;
+      if (!sameDraftScope(currentScope, scope) || latest.task.id !== taskId || latest.task.workspace_id !== scope.workspaceId) {
+        setError("当前成员或作品已变化。请重新打开作品再添加。");
+        return;
+      }
       if (latest.task.current_timeline_version_id !== workspace.task.current_timeline_version_id) {
         setWorkspace(latest);
         setError("作品已更新，请核对位置后重新准备。");
@@ -125,42 +213,157 @@ export function ResourceVisualAdoption({ taskId, resource, templatePin, playhead
         const [w, h] = (workspace.montage?.aspect_ratio ?? workspace.plan.aspect_ratio).split(":").map(Number);
         overlayDefinition = { ...overlayDefinition, width: 384, height: Math.round(384 * h / w) };
       }
-      const response = await previewCreationTaskExactEdit(taskId, {
-        operation_type: "EditGraphicOverlay", overlay_action: "add", graphic_overlay: {
-          kind: "template", id: crypto.randomUUID(), name: templatePin ? template.name : `${name} · v${resource?.version}`,
+      const baseVersionId = latest.task.current_timeline_version_id;
+      if (!baseVersionId) {
+        setError("当前作品还没有时间线，请先准备视频剪辑。");
+        return;
+      }
+      const overlayId = crypto.randomUUID();
+      const input = {
+        operation_type: "EditGraphicOverlay" as const, overlay_action: "add" as const,
+        expected_timeline_version_id: baseVersionId, expected_timeline_sequence: latest.task.timeline_sequence,
+        graphic_overlay: {
+          kind: "template" as const, id: overlayId, name: templatePin ? template.name : `${name} · v${resource?.version}`,
           template_id: template.id, template_version: template.version,
           definition: overlayDefinition,
           start_seconds: start, end_seconds: start + span, x, y, width,
           opacity: 1, keyframes: [], z_index: 1000, animation_offset_seconds: 0,
         },
-      }, { draftOnly: true });
+      };
+      const response = await previewCreationTaskExactEdit(taskId, input, { draftOnly: true });
       const result = await resolveCreationTaskMediaResponse(taskId, response, "edit_preview", {
         baseVersionId: workspace.task.current_timeline_version_id,
         signal, onUpdate: job => { if (!signal.aborted) setNotice(job.status === "running" ? "正在准备动画…" : "正在核对动画准备结果…"); },
       });
-      if (!signal.aborted) setPreview(result);
-    } catch { if (!signal.aborted) setError("暂时无法准备动画，请核对作品和开始位置后再试。"); }
+      if (!signal.aborted) setPreview({ response: result, adoption: {
+        proposalId: result.proposal.id, baseVersionId, overlayId, templateId: template.id, templateVersion: template.version,
+      } });
+    } catch (cause) {
+      if (!signal.aborted) setError(editRejection(cause) ?? "暂时无法准备动画，请核对作品和开始位置后再试。");
+    }
     finally { if (!signal.aborted) setBusy(false); }
   }
   async function confirm() {
-    if (!preview || busy) return;
+    if (!preview || !scope || busy || pending || storageFailed) return;
     if (navigator.onLine === false) {
       setError("网络未连接。请恢复网络后再确认采用。");
       return;
     }
     const signal = lifetime.current!.signal;
+    const original = preview.adoption;
+    const key = adoptionKey(scope, taskId);
     setBusy(true); setError(null);
     try {
-      const result = await confirmCreationTaskEdit(taskId, preview.proposal.id);
+      const previous = readAdoption(key);
+      if (previous) {
+        setPending(previous);
+        setPreview(null);
+        setBusy(false);
+        return;
+      }
+      localStorage.setItem(key, JSON.stringify(original));
+    } catch {
+      setStorageFailed(true);
+      setBusy(false);
+      return;
+    }
+
+    setPending(original);
+    try {
+      // The saved proposal binds its originating member and timeline on the server.
+      const result = await confirmCreationTaskEdit(taskId, original.proposalId);
       if (signal.aborted) return;
-      setPreview(null);
+      const resultScope = await readPreflightDraftScope();
+      if (signal.aborted || !sameDraftScope(resultScope, scope)) return;
       if ("operation" in result && result.operation.status === "applied") {
-        setApplied(result.operation); setNotice(`已加入${isSticker ? "贴纸" : "动画"}图层。重新渲染后会进入成片，可从图文与动画中调整或撤销。`);
-      } else setNotice("采用请求已提交，请在作品运行记录中回查实际结果。");
-      onTaskUpdated?.();
-    } catch { if (!signal.aborted) setError("暂时无法确认动画是否已加入。请先在作品中查看图文与动画。"); }
-    finally { if (!signal.aborted) setBusy(false); }
+        finishAdoption(key, original);
+        setApplied(result.operation);
+        setNotice(`已加入${isSticker ? "贴纸" : "动画"}图层。重新渲染后会进入成片，可从图文与动画中调整或撤销。`);
+        onTaskUpdated?.();
+      }
+    } catch (cause) {
+      if (signal.aborted) return;
+      const rejected = editRejection(cause);
+      if (rejected) {
+        const resultScope = await readPreflightDraftScope().catch(() => null);
+        if (!signal.aborted && resultScope && sameDraftScope(resultScope, scope)) {
+          finishAdoption(key, original);
+          setError(rejected);
+        }
+      }
+    } finally {
+      if (!signal.aborted) { setPreview(null); setBusy(false); }
+    }
   }
+
+  function finishAdoption(key: string, original: VisualAdoption) {
+    try {
+      if (readAdoption(key)?.proposalId === original.proposalId) localStorage.removeItem(key);
+    } catch {
+      // Reopening can still read the same proposal if the local marker remains.
+    }
+    setPending(null);
+  }
+
+  async function checkAdoption() {
+    if (!pending || !scope || busy) return;
+    const original = pending;
+    const signal = lifetime.current!.signal;
+    setBusy(true); setError(null);
+    try {
+      const currentScope = await readPreflightDraftScope();
+      if (signal.aborted) return;
+      if (!sameDraftScope(currentScope, scope)) {
+        setError("当前成员或作品已变化，请重新打开作品核对。");
+        return;
+      }
+      const path = `/api/creation-tasks/${encodeURIComponent(taskId)}/edits/${encodeURIComponent(original.proposalId)}/result`;
+      const receipt = await creationPlanRequest<VisualAdoptionReceipt>(path, { signal });
+      if (signal.aborted) return;
+      const latest = await getCreationTaskWorkspace(taskId);
+      if (signal.aborted) return;
+      const resultScope = await readPreflightDraftScope();
+      if (signal.aborted) return;
+      if (!sameDraftScope(resultScope, scope)) {
+        setError("当前成员或作品已变化，请重新打开作品核对。");
+        return;
+      }
+      if (receipt.proposal_id !== original.proposalId || receipt.base_version_id !== original.baseVersionId
+        || latest.task.id !== taskId || latest.task.workspace_id !== scope.workspaceId || !latest.montage) {
+        setError("暂时无法核对这次添加与当前作品的关系，请重新查看结果。");
+        return;
+      }
+      const key = adoptionKey(scope, taskId);
+      const visible = hasAdoptedLayer(latest.montage, original);
+      const result = receipt.result;
+      if (receipt.status === "confirmed" && result && "operation" in result) {
+        const { operation } = result;
+        if (operation.status === "applied" && operation.operation_type === "EditGraphicOverlay"
+          && operation.proposal_id === original.proposalId && operation.base_version_id === original.baseVersionId
+          && operation.task_id === taskId && operation.workspace_id === scope.workspaceId && operation.result_version_id
+          && hasAdoptedLayer(result.montage, original)
+          && (visible || (latest.task.current_timeline_version_id
+            && latest.task.current_timeline_version_id !== operation.result_version_id
+            && latest.task.current_timeline_version_id !== original.baseVersionId))) {
+          finishAdoption(key, original);
+          setWorkspace(latest);
+          if (visible) setApplied(operation);
+          setNotice(visible ? "已查到这次添加，原图层在当前作品中。" : "已查到这次添加，当前版本已没有这个图层。");
+          onTaskUpdated?.();
+          return;
+        }
+      } else if ((receipt.status === "rejected" || receipt.status === "expired") && result === null && !visible) {
+        finishAdoption(key, original);
+        setWorkspace(latest);
+        setNotice("这次修改已结束，当前作品没有加入这个图层。");
+        return;
+      }
+      setError("暂时无法确认这次添加的结果。请稍后重新查看，避免重复添加。");
+    } catch (cause) {
+      if (!signal.aborted) setError(editRejection(cause) ?? "暂时无法查看这次添加的结果，请稍后重试。");
+    } finally { if (!signal.aborted) setBusy(false); }
+  }
+
   async function undo() {
     if (!applied || busy) return;
     const signal = lifetime.current!.signal;
@@ -185,7 +388,7 @@ export function ResourceVisualAdoption({ taskId, resource, templatePin, playhead
       <p role="alert">{readIssue.message}</p>
       {readIssue.retry ? <button type="button" onClick={() => setReadAttempt(value => value + 1)}>重读资源与作品</button> : null}
     </div> : !workspace || !template ? <p role="status">正在读取作品和固定资源版本…</p> : null}
-    {!applied ? <fieldset className={styles.adoptionFields} disabled={busy || !definition || !workspace} onChange={() => setPreview(null)}>
+    {!applied ? <fieldset className={styles.adoptionFields} disabled={busy || !definition || !workspace || !scope || Boolean(pending) || storageFailed} onChange={() => setPreview(null)}>
       <legend>添加到当前作品</legend>
       <label>开始位置（秒）<input type="number" min={0} max={Math.max(0, duration - span)} step="0.01" value={start}
         onChange={event => { setStart(event.target.valueAsNumber); setPreview(null); }} /></label>
@@ -201,7 +404,12 @@ export function ResourceVisualAdoption({ taskId, resource, templatePin, playhead
       {!valid && definition ? <p>{isSticker ? "请检查贴纸时长、位置和宽度，显示区间不能超出作品。" : `请选取能完整放下 ${span} 秒动画的位置。`}</p> : null}
       <button type="button" disabled={!valid} onClick={() => void prepare()}>{busy ? "正在准备…" : "准备采用"}</button>
     </fieldset> : null}
-    {preview ? <div><p>{preview.proposal.summary}</p><button type="button" disabled={busy} onClick={() => void confirm()}>确认加入{isSticker ? "贴纸" : "动画"}</button></div> : null}
+    {storageFailed ? <p role="alert">暂时无法保留这次添加的记录。请重新打开作品核对后再添加。</p> : null}
+    {pending ? <div>
+      <p role="status">{busy ? "正在处理这次添加…" : "这次添加的结果还未核实。请先查看结果，避免重复添加。"}</p>
+      <button type="button" disabled={busy} onClick={() => void checkAdoption()}>{busy ? "正在查看…" : "查看这次添加的结果"}</button>
+    </div> : null}
+    {preview && (!pending || busy) ? <div><p>{preview.response.proposal.summary}</p><button type="button" disabled={busy || Boolean(pending)} onClick={() => void confirm()}>确认加入{isSticker ? "贴纸" : "动画"}</button></div> : null}
     {applied ? <button type="button" disabled={busy} onClick={() => void undo()}>撤销本次采用</button> : null}
     {notice ? <p role="status">{notice}</p> : null}
     {error ? <p role="alert">{error}</p> : null}
