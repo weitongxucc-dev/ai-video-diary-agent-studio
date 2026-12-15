@@ -27,6 +27,16 @@ class MobileStore extends ChangeNotifier {
   String? error;
   String? _accessError;
   String? get accessError => _accessError;
+
+  static const networkHint = '暂时连不上电脑。请打开手机 Wi-Fi，确认两端在同一局域网，且电脑上的曜核已打开。';
+  static const syncHint = '暂时无法同步作品，请稍后重试。';
+
+  String get reconnectHint {
+    if (accessError != null) return accessError!;
+    if (loading) return '正在连接电脑…';
+    return error ?? networkHint;
+  }
+
   bool _foreground = false, _retryable = true, _disposed = false;
   int _connectionEpoch = 0, _refreshEpoch = -1;
   Timer? _connectionTimer;
@@ -249,7 +259,11 @@ class MobileStore extends ChangeNotifier {
       if (_connectionIsCurrent(epoch)) {
         connected = false;
         _retryable = failure.retryable;
-        error = failure.message;
+        error = switch (failure) {
+          AppFailure(code: AppFailure.hostUnreachable) => networkHint,
+          AppFailure(statusCode: int status) when status >= 500 => syncHint,
+          _ => failure.message,
+        };
         if (failure.accessUnavailable) {
           await _denyAccess(epoch, failure.message);
         }

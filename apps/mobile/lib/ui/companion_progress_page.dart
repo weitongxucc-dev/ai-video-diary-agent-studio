@@ -156,11 +156,12 @@ class _CompanionProgressPageState extends State<CompanionProgressPage> {
                 padding: const EdgeInsets.only(bottom: 16),
                 child: companionPanel([
                   Text(
-                    widget.store?.accessError != null
-                        ? '当前连接无法查看作品，请重新连接电脑并核对账号。'
-                        : widget.loading
-                        ? '正在连接电脑…'
-                        : '电脑已离线，重新连接后可查看最新作品。',
+                    widget.connected
+                        ? MobileStore.syncHint
+                        : widget.store?.reconnectHint ??
+                              (widget.loading
+                                  ? '正在连接电脑…'
+                                  : MobileStore.networkHint),
                     style: const TextStyle(
                       fontSize: 13,
                       color: Color(0xffa33a3a),
@@ -169,7 +170,7 @@ class _CompanionProgressPageState extends State<CompanionProgressPage> {
                   ),
                   TextButton(
                     onPressed: widget.loading ? null : widget.onRefresh,
-                    child: const Text('重新连接'),
+                    child: Text(widget.connected ? '重新同步' : '重新连接'),
                   ),
                 ]),
               ),
