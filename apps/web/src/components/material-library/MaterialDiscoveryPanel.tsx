@@ -18,9 +18,14 @@ import { MaterialIntakePanel } from "./MaterialIntakePanel";
 const statusLabel = { scanning: "正在扫描", paused: "扫描已暂停", cancelled: "扫描已取消", completed: "本次扫描已结束" };
 function size(bytes: number) { return bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`; }
 
-export function MaterialDiscoveryPanel({ onReceived }: { onReceived?: () => void }) {
-  const { intake, intakeError, intakeBusy, refreshIntakeStatus, bindIntake, confirmCopy } = useMaterialIntake();
-  const intakeReady = Boolean(intake?.bound_to_current_workspace && intake.directory_state === "ready");
+export function MaterialDiscoveryPanel({ active = true, intakeAvailable, onOpenReception, onReceived }: {
+  active?: boolean;
+  intakeAvailable?: boolean;
+  onOpenReception?: () => void;
+  onReceived?: () => void;
+}) {
+  const { intake, intakeError, intakeBusy, refreshIntakeStatus, bindIntake, confirmCopy } = useMaterialIntake(intakeAvailable === undefined);
+  const intakeReady = intakeAvailable ?? Boolean(intake?.bound_to_current_workspace && intake.directory_state === "ready");
   const { importBusy, importResult, runImport } = useLocalMaterialImport(intakeReady);
   const [roots, setRoots] = useState<DiscoveryRoots | null>(null);
   const [rootIds, setRootIds] = useState<string[]>([]);
@@ -55,23 +60,27 @@ export function MaterialDiscoveryPanel({ onReceived }: { onReceived?: () => void
   const sessionId = session?.id;
   const state = session?.state;
   useEffect(() => {
-    if (!sessionId || state !== "scanning" || !autoAdvance || busy) return;
-    let active = true;
+    if (!active) setAutoAdvance(false);
+  }, [active]);
+
+  useEffect(() => {
+    if (!active || !sessionId || state !== "scanning" || !autoAdvance || busy) return;
+    let observing = true;
     let timer: ReturnType<typeof setTimeout>;
     const version = revision.current;
     async function advance() {
       try {
         const next = await advanceMaterialDiscovery(sessionId!);
-        if (!active || version !== revision.current) return;
+        if (!observing || version !== revision.current) return;
         setSession(next);
         if (next.state === "scanning") timer = setTimeout(() => void advance(), 350);
       } catch {
-        if (active) { setError("暂时无法更新本次扫描进度，可以继续查看上次的结果。"); setAutoAdvance(false); }
+        if (observing) { setError("暂时无法更新本次扫描进度，可以继续查看上次的结果。"); setAutoAdvance(false); }
       }
     }
     timer = setTimeout(() => void advance(), 100);
-    return () => { active = false; clearTimeout(timer); };
-  }, [sessionId, state, autoAdvance, busy]);
+    return () => { observing = false; clearTimeout(timer); };
+  }, [active, sessionId, state, autoAdvance, busy]);
 
   async function action(run: () => Promise<MaterialDiscovery>, afterward?: () => void, failure = "暂未确认扫描状态，请重新读取。") {
     const version = ++revision.current;
@@ -113,7 +122,8 @@ export function MaterialDiscoveryPanel({ onReceived }: { onReceived?: () => void
       {session.state === "scanning" && !autoAdvance ? <p>上次进度已保留；点击继续后恢复读取。</p> : null}
       {session.issues.length ? <details><summary>查看未扫描位置</summary><ul>{session.issues.map((issue, i) => <li key={i}>{issue.location}：未能读取</li>)}</ul><p>仅表示可访问范围已检查，未读取位置仍需恢复系统权限或连接磁盘后重扫。</p></details> : null}
       {session.total_count === 0 ? <p>还没有发现候选素材。未扫描或排除的位置不会出现在这里。</p> : <>
-        {!intakeReady ? <><p>候选已保留。先确认素材接收位置，再把勾选文件加入素材库。</p><MaterialIntakePanel intake={intake} intakeError={intakeError} intakeBusy={intakeBusy} busy={null} importBusy={importBusy} importResult={importResult} onRefresh={() => void refreshIntakeStatus()} onBind={() => void bindIntake()} onLocalImport={() => void runImport()} onScan={() => void action(async () => { await scanMaterialIntake(); return getMaterialDiscovery(session.id); })} onConfirmCopy={file => void confirmCopy(file)} mediaLinkImport={null} /></> : null}
+        {!intakeReady ? <><p>候选已保留。先确认素材接收位置，再把勾选文件加入素材库。</p>{onOpenReception ? <button type="button" className={buttonClassName({ variant: "outline" })}
+          onClick={onOpenReception}>查看接收目录</button> : <MaterialIntakePanel intake={intake} intakeError={intakeError} intakeBusy={intakeBusy} busy={null} importBusy={importBusy} importResult={importResult} onRefresh={() => void refreshIntakeStatus()} onBind={() => void bindIntake()} onLocalImport={() => void runImport()} onScan={() => void action(async () => { await scanMaterialIntake(); return getMaterialDiscovery(session.id); })} onConfirmCopy={file => void confirmCopy(file)} mediaLinkImport={null} />}</> : null}
         <div className={styles.actions}><label><input type="checkbox" checked={selectable.length > 0 && selectable.every(c => selected.includes(c.id))} disabled={busy || !selectable.length || session.state === "cancelled"} onChange={e => setSelected(e.target.checked ? selectable.map(c => c.id) : [])} />选择本页可接收素材</label>
           <button type="button" className={buttonClassName({ variant: "default" })} disabled={busy || !intakeReady || !selectedVisible.length || session.state === "paused" || session.state === "cancelled"} onClick={() => { setAutoAdvance(false); void action(() => receiveDiscoveryCandidates(session.id, selectedVisible), () => { setSelected([]); onReceived?.(); }, "暂未确认所选素材是否已接收。请重新读取扫描状态后，再处理未接收的文件。"); }}>{busy ? "正在处理…" : `加入素材库${selectedVisible.length ? `（${selectedVisible.length}）` : ""}`}</button>
         </div>

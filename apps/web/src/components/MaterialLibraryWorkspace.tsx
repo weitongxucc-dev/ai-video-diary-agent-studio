@@ -1,6 +1,8 @@
 "use client";
 import { Button } from "./ui/button";
 import { IconButton } from "./ui/icon-button";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
+import { MediaVisibility } from "./ui/media-visibility";
 import { MaterialLibraryToolbar } from "./material-library/MaterialLibraryToolbar";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "./ui/input-group";
 import { WorkbenchAssistantTargetContext, useWorkspaceViewState, useWorkspacePage } from "./workbench/context";
@@ -95,7 +97,9 @@ export function MaterialLibraryWorkspace({
   );
   const [query, setQuery] = useWorkspaceViewState("library.query", "");
   const [importOpen, setImportOpen] = useState(false);
-  const [intakeExpanded, setIntakeExpanded] = useState(false);
+  const [importVisited, setImportVisited] = useState(false);
+  const [importMode, setImportMode] = useState<"link" | "discovery" | "reception">("link");
+  const [discoveryVisited, setDiscoveryVisited] = useState(false);
   const [statisticsOpen, setStatisticsOpen] = useState(false);
   const [previewErrorId, setPreviewErrorId] = useState<string | null>(null);
   const [readablePreview, setReadablePreview] = useState<MaterialAsset | null>(null);
@@ -111,8 +115,9 @@ export function MaterialLibraryWorkspace({
   const [scanReadRevision, setScanReadRevision] = useState(0);
   const [error, setError] = useState("");
   const { intake, intakeError, intakeBusy, refreshIntakeStatus, bindIntake, confirmCopy, readIntakeAfterScan } = useMaterialIntake();
-  const canImportLocally = !intakeError && Boolean(intake?.bound_to_current_workspace
-    && intake.directory_state === "ready" && hasMaterialImporter());
+  const canReceiveMaterials = !intakeError && Boolean(intake?.bound_to_current_workspace
+    && intake.directory_state === "ready");
+  const canImportLocally = canReceiveMaterials && hasMaterialImporter();
   const { importBusy, importResult, runImport } = useLocalMaterialImport(canImportLocally);
 
   const cancelledImportTrigger = useRef<HTMLElement | null>(null);
@@ -123,15 +128,27 @@ export function MaterialLibraryWorkspace({
     if (trigger.isConnected) trigger.focus({ preventScroll: true });
   }, [importBusy, importResult]);
 
+  function selectImportMode(mode: typeof importMode) {
+    setImportMode(mode);
+    if (mode === "discovery") setDiscoveryVisited(true);
+  }
+
+  function openImportMethods() {
+    selectImportMode(canReceiveMaterials || !hasMaterialImporter() ? "link" : "reception");
+    setImportVisited(true);
+    setImportOpen(true);
+  }
+
   function openReception() {
-    setIntakeExpanded(true);
+    selectImportMode("reception");
+    setImportVisited(true);
     setImportOpen(true);
     void refreshIntakeStatus();
   }
 
   async function openImport(trigger?: HTMLElement) {
     if (!canImportLocally) {
-      setImportOpen(true);
+      openImportMethods();
       return;
     }
     const outcome = await runImport();
@@ -998,7 +1015,7 @@ export function MaterialLibraryWorkspace({
           {page?.auxiliary ? <IconButton label={canImportLocally ? "选择本地文件" : "导入素材"} disabled={importBusy} onClick={event => void openImport(event.currentTarget)}><Plus/></IconButton>
             : <Button variant="outline" className={styles.importButton} disabled={importBusy}
                 onClick={event => void openImport(event.currentTarget)} type="button"><Plus size={16}/>{canImportLocally ? "选择本地文件" : "导入素材"}</Button>}
-          {canImportLocally ? <Button variant="ghost" type="button" onClick={() => setImportOpen(true)}>其他导入方式</Button> : null}
+          {canImportLocally ? <Button variant="ghost" type="button" onClick={openImportMethods}>其他导入方式</Button> : null}
         </>} />
       {!importOpen ? <MaterialImportFeedback importResult={importResult} onCheckReception={openReception} /> : null}
       {intakeError || intake?.pending_files.length || (intake && intake.bound_to_current_workspace && intake.directory_state !== "ready") ? <div className={styles.intakeNotice} role={intakeError ? "alert" : "status"}><span>{intakeError ? "素材接入暂不可用" : intake?.pending_files.length ? `${intake.pending_files.length} 个外部文件等待确认复制完成` : "素材目录需要检查"}</span>{!importResult?.failures.length || importOpen ? <Button variant="ghost" onClick={openReception} type="button">查看接入</Button> : null}</div> : null}
@@ -1076,12 +1093,35 @@ export function MaterialLibraryWorkspace({
           <Button variant="ghost" disabled={busy !== null || !noteBatchAssets.length} onClick={() => void saveNotes(noteBatchAssets, batchContext)} type="button">保存选中素材背景</Button>
         </details>
       </div>}
-      {importOpen ? <HomeCardDialog kind="config" title="导入素材" onClose={() => setImportOpen(false)}>
-        <MaterialDiscoveryPanel onReceived={() => { void refreshLibrary(); void refreshInsights(); }} />
-        <details open={intakeExpanded} onToggle={event => setIntakeExpanded(event.currentTarget.open)}><summary>从接收目录或链接导入</summary>
-        <MaterialIntakePanel intake={intake} intakeError={intakeError} intakeBusy={intakeBusy} busy={busy} importBusy={importBusy} importResult={importResult} onRefresh={() => void refreshIntakeStatus()} onBind={() => void bindIntake()} onLocalImport={() => void runImport()} onScan={() => void scan()} onConfirmCopy={file => void confirmCopy(file)} mediaLinkImport={<MediaLinkImportPanel linkUrl={linkUrl} linkBusy={linkBusy} linkCheck={linkCheck} linkImport={linkImport} linkError={linkError} disabled={busy !== null} onUrlChange={changeLinkUrl} onCheck={() => void runLinkCheck()} onImport={() => void runLinkImport()} />} />
-        </details>
-        </HomeCardDialog> : null}
+      {importVisited ? <HomeCardDialog kind="config" title="导入素材" open={importOpen} onClose={() => setImportOpen(false)}>
+        <Tabs value={importMode} onValueChange={selectImportMode}>
+          <TabsList variant="line" aria-label="导入方式" style={{ width: "100%", flexWrap: "wrap" }}>
+            <TabsTrigger value="link">媒体直链</TabsTrigger>
+            <TabsTrigger value="discovery">扫描电脑</TabsTrigger>
+            <TabsTrigger value="reception">接收目录</TabsTrigger>
+          </TabsList>
+          <TabsContent value="link">
+            {importMode === "link" ? canReceiveMaterials ? <MediaLinkImportPanel linkUrl={linkUrl} linkBusy={linkBusy} linkCheck={linkCheck}
+              linkImport={linkImport} linkError={linkError} disabled={busy !== null} onUrlChange={changeLinkUrl}
+              onCheck={() => void runLinkCheck()} onImport={() => void runLinkImport()} /> : <>
+              <p>{intakeBusy === "refresh" && !intake ? "正在确认接收目录…" : "接收目录可用后，才能导入媒体直链。"}</p>
+              <Button type="button" variant="outline" onClick={openReception}>查看接收目录</Button>
+            </> : null}
+          </TabsContent>
+          <TabsContent value="discovery" keepMounted>
+            {discoveryVisited ? <div hidden={importMode !== "discovery"}><MediaVisibility visible={importMode === "discovery"}>
+              <MaterialDiscoveryPanel active={importOpen && viewActive && importMode === "discovery"} intakeAvailable={canReceiveMaterials}
+                onOpenReception={openReception} onReceived={() => { void refreshLibrary(); void refreshInsights(); }} />
+            </MediaVisibility></div> : null}
+          </TabsContent>
+          <TabsContent value="reception">
+            {importMode === "reception" ? <MaterialIntakePanel intake={intake} intakeError={intakeError} intakeBusy={intakeBusy}
+              busy={busy} importBusy={importBusy} importResult={importResult}
+              onRefresh={() => void refreshIntakeStatus()} onBind={() => void bindIntake()}
+              onScan={() => void scan()} onConfirmCopy={file => void confirmCopy(file)} /> : null}
+          </TabsContent>
+        </Tabs>
+      </HomeCardDialog> : null}
         {statisticsOpen ? <HomeCardDialog kind="detail" title="素材统计" onClose={() => setStatisticsOpen(false)}>
         <section className={styles.statistics} aria-label="素材覆盖"><p>{insights.asset_count} 个可见文件 · {insights.segment_count} 个片段</p><div className={styles.statTags}>{insights.tags.filter(entry => entry.asset_count > 0).map(entry => <Link key={entry.tag} href={"/library?tag=" + encodeURIComponent(entry.tag)}>{tagLabel(entry.tag)}<small>{entry.asset_count} 份素材</small></Link>)}</div><p>此处统计已有内容；具体缺口会在制作任务检查素材时显示。</p></section>        </HomeCardDialog> : null}
     </AppShell>

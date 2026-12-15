@@ -72,4 +72,42 @@ describe("discovery user boundaries", () => {
     expect(api.startMaterialDiscovery).not.toHaveBeenCalled();
     expect(api.advanceMaterialDiscovery).not.toHaveBeenCalled();
   });
+
+  it("keeps discovery selection when leaving for the independent reception view", async () => {
+    const openReception = vi.fn();
+    const props = { intakeAvailable: false, onOpenReception: openReception };
+    const view = render(<MaterialDiscoveryPanel {...props} />);
+    const candidate = await screen.findByRole("checkbox", { name: "选择 片段.mp4" });
+    fireEvent.click(candidate);
+    expect(screen.getByRole("button", { name: "加入素材库（1）" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "查看接收目录" }));
+    expect(openReception).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("region", { name: "素材自动接入" })).not.toBeInTheDocument();
+
+    view.rerender(<MaterialDiscoveryPanel {...props} active={false} />);
+    view.rerender(<MaterialDiscoveryPanel {...props} active intakeAvailable />);
+    expect(candidate).toBeChecked();
+    expect(screen.getByRole("button", { name: "加入素材库（1）" })).toBeEnabled();
+    expect(api.startMaterialDiscovery).not.toHaveBeenCalled();
+    expect(api.receiveDiscoveryCandidates).not.toHaveBeenCalled();
+  });
+
+  it("does not advance a scan when the user leaves and returns without resuming it", async () => {
+    const view = render(<MaterialDiscoveryPanel />);
+    await screen.findByRole("button", { name: "继续本次扫描" });
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "继续本次扫描" }));
+      view.rerender(<MaterialDiscoveryPanel active={false} />);
+      await act(async () => vi.advanceTimersByTimeAsync(500));
+      expect(api.advanceMaterialDiscovery).not.toHaveBeenCalled();
+
+      view.rerender(<MaterialDiscoveryPanel active />);
+      await act(async () => vi.advanceTimersByTimeAsync(500));
+      expect(api.advanceMaterialDiscovery).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: "继续本次扫描" })).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

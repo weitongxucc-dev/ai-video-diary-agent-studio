@@ -18,10 +18,10 @@ type Props = {
     importResult: ReturnType<typeof useLocalMaterialImport>["importResult"];
     onRefresh: () => void;
     onBind: () => void;
-    onLocalImport: () => void;
+    onLocalImport?: () => void;
     onScan: () => void;
     onConfirmCopy: (file: MaterialPendingCopy) => void;
-    mediaLinkImport: ReactNode;
+    mediaLinkImport?: ReactNode;
 };
 export function MaterialIntakePanel({ intake, intakeError, intakeBusy, busy, importBusy, importResult, onRefresh, onBind, onLocalImport, onScan, onConfirmCopy, mediaLinkImport }: Props) {
     const directoryNeedsRepair = intake?.binding_available && intake.configured_directory
@@ -66,7 +66,7 @@ export function MaterialIntakePanel({ intake, intakeError, intakeBusy, busy, imp
                   </details>
                 </div>
                 {intake.directory_state === "ready" ? (<span className={styles.intakeRow}>
-                    {hasMaterialImporter() ? <button className={styles.intakeSecondary} disabled={importBusy || busy !== null || intakeBusy !== null} onClick={onLocalImport} type="button">
+                    {onLocalImport && hasMaterialImporter() ? <button className={styles.intakeSecondary} disabled={importBusy || busy !== null || intakeBusy !== null} onClick={onLocalImport} type="button">
                       {importBusy ? <LoaderCircle className="is-spinning" size={15}/> : <FolderPlus size={15}/>}
                       {importBusy ? "正在导入…" : "导入本地素材"}
                     </button> : null}
