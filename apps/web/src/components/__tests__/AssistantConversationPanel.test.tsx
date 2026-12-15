@@ -3257,6 +3257,103 @@ it("queries an accepted append by its original receipt after remount, without re
   expect(send).not.toHaveBeenCalled();
 });
 
+it("reports a rejected 409 append as unsent and keeps the draft available to check its reference", async () => {
+  const running = conversation();
+  running.turns[0].status = "running";
+  api.getCurrentAssistantConversation.mockResolvedValueOnce(running);
+  api.listAssistantConversations.mockResolvedValue({items: [running]});
+  api.enqueueAssistantInput.mockRejectedValueOnce(new CreationPlanApiError(409, null, "QZX internal conflict"));
+  const send = vi.fn();
+  function Harness() {
+    const state = useAssistantConversation({scope_kind: "home", scope_id: "home"});
+    return <AssistantConversationPanel state={state} input={state.draftText} onInput={state.setDraftText}
+      onSend={send} busy={false} configured scopeLabel="首页"/>;
+  }
+  render(<AssistantConversationProvider><Harness/></AssistantConversationProvider>);
+  const input = await screen.findByRole("textbox");
+  await waitFor(() => expect(input).toBeEnabled());
+  fireEvent.change(input, {target: {value: "字幕缩短"}});
+  const append = screen.getByRole("button", {name: "追加要求"});
+  await waitFor(() => expect(append).toBeEnabled());
+  fireEvent.click(append);
+  expect(await screen.findByRole("alert")).toHaveTextContent("上一条追加要求没有发送，草稿已保留。请核对草稿和引用后再发送。");
+  expect(document.body.innerHTML).not.toContain("QZX internal conflict");
+  expect(screen.queryByRole("button", {name: "查询上一条追加要求"})).not.toBeInTheDocument();
+  expect(input).toHaveValue("字幕缩短");
+  const reads = api.getAssistantConversationReference.mock.calls.length;
+  fireEvent.click(screen.getByRole("button", {name: "重新核对引用"}));
+  await waitFor(() => expect(api.getAssistantConversationReference).toHaveBeenCalledTimes(reads + 1));
+  expect(api.enqueueAssistantInput).toHaveBeenCalledTimes(1);
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("keeps an absent append pending on a terminal turn until the original draft version can no longer be submitted", async () => {
+  const running = conversation("task");
+  running.turns[0].status = "running";
+  api.getCurrentAssistantConversation.mockResolvedValueOnce(running);
+  api.listAssistantConversations.mockResolvedValue({items: [running]});
+  api.enqueueAssistantInput.mockRejectedValueOnce(new TypeError("连接断开"));
+  const hook = renderHook(() => useAssistantConversation({scope_kind: "task", scope_id: "task-one"}));
+  await waitFor(() => expect(hook.result.current.loading).toBe(false));
+  act(() => hook.result.current.setDraftText("字幕缩短"));
+  await act(async () => { await hook.result.current.sendInput("字幕缩短", "steer", 2); });
+  const original = api.enqueueAssistantInput.mock.calls[0][1];
+  const terminal = {...running, draft_text: "字幕缩短", draft_version: original.expected_draft_version,
+    turns: [{...running.turns[0], status: "completed" as const}]};
+  api.getAssistantConversation
+    .mockRejectedValueOnce(new CreationPlanApiError(404, null, "没有读到对话"))
+    .mockResolvedValueOnce({...terminal, draft_version: terminal.draft_version + 1, turns: []})
+    .mockResolvedValueOnce(terminal)
+    .mockResolvedValueOnce({...terminal, draft_version: terminal.draft_version + 1, draft_text: "已经保存的较新草稿"});
+  await act(async () => { await hook.result.current.queryPendingInput(); });
+  expect(hook.result.current.inputRecovery).toBe("unavailable");
+  for (let read = 0; read < 2; read++) {
+    await act(async () => { await hook.result.current.queryPendingInput(); });
+    expect(hook.result.current.inputRecovery).toBe("unconfirmed");
+  }
+  await act(async () => { await expect(hook.result.current.queryPendingInput()).resolves.toBe("not_submitted"); });
+  expect(hook.result.current.inputRecovery).toBeNull();
+  expect(hook.result.current.draftText).toBe("已经保存的较新草稿");
+  expect(Object.values(localStorage).join(" ")).not.toContain(original.client_request_id);
+  expect(api.enqueueAssistantInput).toHaveBeenCalledTimes(1);
+  expect(api.updateAssistantConversation).toHaveBeenCalledTimes(1);
+});
+
+it("opens a new conversation only by request, retaining the draft and pending append in the original history", async () => {
+  const original = {...conversation("task"), draft_text: "已经保存的新草稿"};
+  const next = {...original, id: "another-conversation", title: "新对话", turns: [], draft_text: ""};
+  const pendingKey = "ai-video-diary.assistant-pending-input.v1:" + JSON.stringify([original.workspace_id, original.scope_kind, original.scope_id, original.id]);
+  const pending = JSON.stringify({requestId: "unverified-input", turnId: original.turns[0].id});
+  localStorage.setItem(pendingKey, pending);
+  api.getCurrentAssistantConversation.mockResolvedValueOnce(original);
+  api.listAssistantConversations.mockResolvedValue({items: [original]});
+  api.createAssistantConversation.mockResolvedValueOnce(next);
+  api.resumeAssistantConversation.mockResolvedValueOnce(original);
+  const send = vi.fn();
+  function Harness() {
+    const state = useAssistantConversation({scope_kind: "task", scope_id: "task-one"});
+    return <AssistantConversationPanel state={state} input={state.draftText} onInput={state.setDraftText}
+      onSend={send} busy={false} configured scopeLabel="当前作品"/>;
+  }
+  render(<Harness/>);
+  const leave = await screen.findByRole("button", {name: "保留原草稿并另开对话"});
+  expect(api.createAssistantConversation).not.toHaveBeenCalled();
+  expect(screen.getByRole("textbox")).toHaveValue(original.draft_text);
+  fireEvent.click(leave);
+  await waitFor(() => expect(screen.getByRole("textbox")).toHaveValue(""));
+  expect(screen.queryByRole("button", {name: "查询上一条追加要求"})).not.toBeInTheDocument();
+  expect(localStorage.getItem(pendingKey)).toBe(pending);
+  fireEvent.click(screen.getByRole("button", {name: "历史对话"}));
+  const history = await screen.findByRole("dialog", {name: "历史对话"});
+  fireEvent.click(within(history).getByRole("button", {name: new RegExp(original.title)}));
+  expect(await screen.findByRole("button", {name: "查询上一条追加要求"})).toBeVisible();
+  expect(screen.getByRole("textbox")).toHaveValue(original.draft_text);
+  expect(api.createAssistantConversation).toHaveBeenCalledExactlyOnceWith({scope_kind: "task", scope_id: "task-one"});
+  expect(api.updateAssistantConversation).not.toHaveBeenCalled();
+  expect(api.enqueueAssistantInput).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+});
+
 it("delivers running input while retaining stop and preventing duplicate Enter", async () => {
   const running=conversation();running.turns[0].status="running";
   api.getCurrentAssistantConversation.mockResolvedValue(running);

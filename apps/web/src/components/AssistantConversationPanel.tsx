@@ -39,6 +39,8 @@ const commandDescriptions: Record<string, { title: string; description: string; 
 
 type Conversation = ReturnType<typeof useAssistantConversation>;
 
+const appendRejectedFeedback = "上一条追加要求没有发送，草稿已保留。请核对草稿和引用后再发送。";
+
 const conversationActionFeedback = {
   history: "暂时无法读取历史对话，请重新打开。",
   create: "暂时无法创建对话，当前对话仍保留。",
@@ -1160,11 +1162,35 @@ export function AssistantConversationPanel({
       if (acceptsQueuedInput) {
         if (selection?.version === undefined) { setError("引用版本尚未恢复，请稍后发送。"); return; }
         setSendingInput(true);
-        await state.sendInput(text,inputMode,selection.version);
+        const result = await state.sendInput(text, inputMode, selection.version);
+        if (result?.status === "not_submitted" && conversationId && state.isCurrentConversation(conversationId)) {
+          setError(appendRejectedFeedback);
+        }
       } else await onSend(text);
       focus?.focus();
     } catch { setError("暂时无法确认本次发送。请先查看当前对话中的结果。"); }
     finally { setSendingInput(false); }
+  }
+
+  async function queryOriginalAppend() {
+    const result = await state.queryPendingInput();
+    if (result === "not_submitted" && conversationId && state.isCurrentConversation(conversationId)) {
+      setError("已确认上一条追加要求没有提交。可核对当前草稿后发送。");
+    }
+  }
+
+  async function leavePendingAppendInHistory() {
+    try {
+      const next = await state.createNew();
+      if (!state.isCurrentConversation(next.id)) return;
+      onConversationChange?.();
+      onInput(next.draft_text);
+      setError(null);
+    } catch {
+      if (conversationId && state.isCurrentConversation(conversationId)) {
+        setError("暂时无法另开对话，原草稿和待查记录仍保留。");
+      }
+    }
   }
 
   function keyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -1279,7 +1305,10 @@ export function AssistantConversationPanel({
         : state.inputRecovery === "unavailable" ? "暂时无法查询上一条追加要求。"
           : "上一条追加要求的结果待确认。"}</p>
       <Button variant="outline" type="button" disabled={state.inputRecovery === "reading"}
-        onClick={() => void state.queryPendingInput()}>{state.inputRecovery === "reading" ? "正在查询…" : "查询上一条追加要求"}</Button>
+        onClick={() => void queryOriginalAppend()}>{state.inputRecovery === "reading" ? "正在查询…" : "查询上一条追加要求"}</Button>
+      <Button variant="ghost" type="button" disabled={state.loading || sendingInput || state.inputRecovery === "reading"}
+        onClick={() => void leavePendingAppendInHistory()}>保留原草稿并另开对话</Button>
+      <p>原草稿和待查记录留在原对话。</p>
     </div> : null}
     {pendingInputs.length ? <section className="assistant-pending-inputs" aria-label="待处理追加要求">{pendingInputs.map(({ item }) => <InputReceipt key={item.input_id} item={item} reading={reading} onWithdraw={id => void state.withdrawInput(id).catch(() => setError("暂时无法确认这条要求是否已撤回。请查看当前对话。"))}/>)}</section> : null}
     <form ref={entryRef} className="assistant-conversation-entry" onSubmit={(event) => void submit(event)}><InputGroup data-composer aria-label="对话输入">
@@ -1330,6 +1359,10 @@ export function AssistantConversationPanel({
     {historyOpen ? <HomeCardDialog title="历史对话" onClose={() => setHistoryOpen(false)}><div className="assistant-resume-list">{state.conversations.map(item => <Button variant="ghost" type="button" key={item.id} onClick={() => void state.resume(item.id).then(next => { onConversationChange?.(); onInput(next.draft_text); setHistoryOpen(false); focus?.focus(); }).catch(() => setError("暂时无法打开所选对话，请重新选择。"))}><strong>{conversationHistoryTitle(item)}</strong><small>{new Date(item.updated_at).toLocaleString()}</small></Button>)}</div></HomeCardDialog> : null}
     {!state.currentConversationLoadFailed && (error || state.error) && !turns.at(-1)?.events.some(event =>
       (event.type === "error" || event.type === "unknown") && event.message.trim() === (error ?? state.error)?.trim())
-      ? <div className="assistant-conversation-error" role="alert"><AssistantFailureMessage summary={error ?? trustedActionError}/></div> : null}
+      ? <div className="assistant-conversation-error" role="alert">
+        <AssistantFailureMessage summary={error ?? trustedActionError}/>
+        {error === appendRejectedFeedback && referenceStatus.readAgain && !referenceStatus.reason
+          ? <Button variant="ghost" type="button" disabled={referenceStatus.pending} onClick={referenceStatus.readAgain}>重新核对引用</Button> : null}
+      </div> : null}
   </section>;
 }

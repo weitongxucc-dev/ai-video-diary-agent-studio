@@ -216,7 +216,7 @@ function advanceDraftRevision(revisions: Map<string, number>, conversationId: st
 
 type PendingDraft = { conversation: AssistantConversation; version: number; text: string };
 
-type PendingAssistantInput = { requestId: string; turnId: string };
+type PendingAssistantInput = { requestId: string; turnId: string; expectedDraftVersion?: number };
 
 function assistantInputStorageKey(conversation: AssistantConversation) {
   // Conversation IDs are issued and returned only in the authenticated member's scope.
@@ -228,7 +228,13 @@ function assistantInputStorageKey(conversation: AssistantConversation) {
 function readPendingAssistantInput(key: string): PendingAssistantInput | null {
   try {
     const value = JSON.parse(localStorage.getItem(key) ?? "null");
-    return typeof value?.requestId === "string" && typeof value?.turnId === "string" ? value : null;
+    if (typeof value?.requestId !== "string" || typeof value?.turnId !== "string") return null;
+    return {
+      requestId: value.requestId,
+      turnId: value.turnId,
+      expectedDraftVersion: Number.isSafeInteger(value.expectedDraftVersion) && value.expectedDraftVersion >= 0
+        ? value.expectedDraftVersion : undefined,
+    };
   } catch {
     return null;
   }
@@ -1066,15 +1072,29 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
     try {
       const fresh = await refresh();
       if (!ownsView()) return;
-      if (fresh?.id === current.id && fresh.workspace_id === current.workspace_id && matchesScope(fresh) && fresh.turns.some(turn =>
-        turn.events.some(event => event.type === "assistant_input" && event.input_id === pending.requestId
-          && event.target_turn_id === pending.turnId))) {
-        clearPendingInput(key, pending.requestId);
-      } else setInputRecovery({key, state: "unconfirmed"});
+      if (fresh?.id === current.id && fresh.workspace_id === current.workspace_id
+          && fresh.scope_kind === current.scope_kind && fresh.scope_id === current.scope_id) {
+        const receipt = fresh.turns.flatMap(turn => turn.events).find(event =>
+          event.type === "assistant_input" && event.input_id === pending.requestId);
+        if (receipt?.type === "assistant_input" && receipt.target_turn_id === pending.turnId) {
+          clearPendingInput(key, pending.requestId);
+          return;
+        }
+        const originalTurn = fresh.turns.find(turn => turn.id === pending.turnId);
+        // A finished turn may still accept input for a later safe point. Only a newer
+        // server draft version fences off a late submission for the frozen request.
+        if (!receipt && originalTurn && ["completed", "failed", "stopped"].includes(originalTurn.status)
+            && pending.expectedDraftVersion !== undefined && Number.isSafeInteger(fresh.draft_version)
+            && fresh.draft_version > pending.expectedDraftVersion) {
+          clearPendingInput(key, pending.requestId);
+          return "not_submitted" as const;
+        }
+      }
+      setInputRecovery({key, state: "unconfirmed"});
     } catch {
       if (ownsView()) setInputRecovery({key, state: "unavailable"});
     }
-  }, [refresh, matchesScope, clearPendingInput]);
+  }, [refresh, clearPendingInput]);
   const sendInput = useCallback(async (message: string, mode: "steer" | "follow_up", referenceVersion: number) => {
     const current = conversationRef.current;
     const target = current?.turns.at(-1);
@@ -1095,7 +1115,9 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
         || readPendingAssistantInput(key) || draftRevisionFor(draftRevisionByConversation.current, current.id) !== draftRevision) return;
       const requestId = crypto.randomUUID();
       try {
-        localStorage.setItem(key, JSON.stringify({requestId, turnId: target.id}));
+        localStorage.setItem(key, JSON.stringify({
+          requestId, turnId: target.id, expectedDraftVersion: saved.draft_version,
+        } satisfies PendingAssistantInput));
       } catch {
         throw new Error("未能保存追加要求的回查信息。这条要求尚未发送。");
       }
@@ -1110,6 +1132,7 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
           && (cause.submissionEffect === "not_submitted" || cause.submissionEffect === "rejected"
             || cause.submissionEffect == null && [400, 401, 403, 404, 409, 422].includes(cause.status))) {
           clearPendingInput(key, requestId);
+          if (cause.status === 409) return {status: "not_submitted"} as const;
           throw cause;
         }
         if (loadEpoch.current === epoch && conversationRef.current?.id === current.id) setInputRecovery({key, state: "pending"});
