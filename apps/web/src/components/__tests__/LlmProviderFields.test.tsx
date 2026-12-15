@@ -23,19 +23,21 @@ function renderFields(apiKeyConfigured: boolean, apiKeyObservation?: string, onS
 }
 
 describe("LlmProviderFields 删除密钥", () => {
-  it("保留已有国际地址，主动选择 MiniMax 才填国内默认", () => {
+  it("返回已保存的服务商时恢复原地址，密钥输入不跨服务商", () => {
     renderFields(true);
     const address = screen.getByLabelText("模型服务地址");
     expect(address).toHaveValue("https://api.minimax.io/v1");
     fireEvent.change(address, { target: { value: "https://example.com/custom/v1" } });
     expect(address).toHaveValue("https://example.com/custom/v1");
+    fireEvent.change(screen.getByLabelText("模型 API Key"), { target: { value: "synthetic-draft-key" } });
     fireEvent.click(screen.getByRole("button", { name: "模型服务" }));
     fireEvent.click(screen.getByRole("option", { name: "DeepSeek" }));
     expect(address).toHaveValue("https://api.deepseek.com");
+    expect(screen.getByLabelText("模型 API Key")).toHaveValue("");
     expect(screen.getByLabelText("模型")).toHaveValue("deepseek-flash");
     fireEvent.click(screen.getByRole("button", { name: "模型服务" }));
     fireEvent.click(screen.getByRole("option", { name: "MiniMax" }));
-    expect(address).toHaveValue("https://api.minimax.cn/v1");
+    expect(address).toHaveValue("https://api.minimax.io/v1");
     expect(screen.getByLabelText("模型")).toHaveValue("MiniMax-M3");
   });
   it("keeps ordinary saves separate and submits deletion only from the explicit confirmation", () => {

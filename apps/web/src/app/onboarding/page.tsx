@@ -22,35 +22,25 @@ async function loadOnboardingSnapshot() {
   return buildOnboardingSnapshot({
     preflight: preflightResult.status === "fulfilled" ? preflightResult.value : null,
     preflightError: preflightResult.status === "rejected"
-      ? extractMessage(preflightResult.reason)
+      ? "暂时无法检查工作区存储"
       : null,
     setup: setupResult.status === "fulfilled" ? setupResult.value : null,
     setupError: setupResult.status === "rejected"
-      ? extractMessage(setupResult.reason)
+      ? "暂时无法读取工作区状态"
       : null,
     health: healthResult.status === "fulfilled" ? healthResult.value : null,
     healthError: healthResult.status === "rejected"
-      ? extractMessage(healthResult.reason)
+      ? "暂时无法读取本机运行情况"
       : null,
     settings: settingsResult.status === "fulfilled" ? settingsResult.value : null,
     settingsError: settingsResult.status === "rejected"
-      ? extractMessage(settingsResult.reason)
+      ? "设置暂时不可读，请重新检查"
       : null,
     status: statusResult.status === "fulfilled" ? statusResult.value : null,
     statusError: statusResult.status === "rejected"
-      ? extractMessage(statusResult.reason)
+      ? "暂时无法确认本机可用能力"
       : null,
   });
-}
-
-function extractMessage(err: unknown): string {
-  if (err instanceof Error && err.message) {
-    return err.message;
-  }
-  if (typeof err === "string") {
-    return err;
-  }
-  return "请求失败";
 }
 
 type OnboardingPageProps = {
@@ -125,29 +115,8 @@ export default async function OnboardingPage({ searchParams }: OnboardingPagePro
             snapshot.sources.settingsError ||
             snapshot.sources.statusError) ? (
             <div className="onboarding-source-errors" role="alert">
-              <strong>部分检查接口未连通：</strong>
-              <ul>
-                {snapshot.sources.preflightError ? (
-                  <li>/api/setup/preflight · {snapshot.sources.preflightError}</li>
-                ) : null}
-                {snapshot.sources.setupError ? (
-                  <li>/api/is_setup · {snapshot.sources.setupError}</li>
-                ) : null}
-                {snapshot.sources.healthError ? (
-                  <li>/api/runtime/health · {snapshot.sources.healthError}</li>
-                ) : null}
-                {snapshot.sources.settingsError ? (
-                  <li>/api/settings/runtime · {snapshot.sources.settingsError}</li>
-                ) : null}
-                {snapshot.sources.statusError ? (
-                  <li>/api/system/status · {snapshot.sources.statusError}</li>
-                ) : null}
-              </ul>
-              <p>
-                这些接口的失败不会阻塞页面渲染，但相应项目会显示「未知」。可以在
-                <Link href="/health"> 运行健康</Link>
-                页面查看更多诊断信息。
-              </p>
+              <strong>部分工作区检查暂时没有结果</strong>
+              <p>请用下方的「重新检查」更新状态。其他已取得的检查结果仍可查看。</p>
             </div>
           ) : null}
 

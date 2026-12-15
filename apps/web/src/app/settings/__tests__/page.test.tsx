@@ -178,7 +178,7 @@ describe("SettingsPage · LLM 服务状态徽章四档", () => {
     const node = screen.getByTestId("llm-service-badge");
     expect(node).toHaveTextContent("未配置");
     const detail = screen.getByTestId("llm-service-detail");
-    expect(detail).toHaveTextContent("API Key");
+    expect(detail).toHaveTextContent("连接密钥");
   });
 
   it("接不到后端状态线时如实说接不到，不拿 configured 硬凑四档", async () => {
@@ -196,25 +196,26 @@ describe("SettingsPage · LLM 服务状态徽章四档", () => {
     api.getRuntimeSettings.mockResolvedValue(runtimeWithServiceState("失败"));
     await renderSettings();
     const detail = screen.getByTestId("llm-service-detail");
-    expect(detail).toHaveTextContent("拿不到更具体的原因");
+    expect(detail).toHaveTextContent("暂时无法确认原因");
     // 不许把某个具体失败原因当成已知事实编上去
     expect(detail.textContent).not.toContain("拒绝了这把密钥");
     expect(detail.textContent).not.toContain("超时");
     expect(detail.textContent).not.toContain("地址填错");
   });
 
-  it("展示后端安全失败原因和修复动作，不保留可用徽章", async () => {
+  it("按已知原因提供恢复动作，不显示服务错误原文", async () => {
     const runtime = runtimeWithServiceState("失败");
     runtime.settings.push(
-      { name: "LLM_SERVICE_CAUSE", configured: true, value: "transport_failed", secret: false },
-      { name: "LLM_SERVICE_DETAIL", configured: true, value: "文字模型连接失败。", secret: false },
-      { name: "LLM_SERVICE_REPAIR_ACTION", configured: true, value: "检查网络后重试。", secret: false },
+      { name: "LLM_SERVICE_CAUSE", configured: true, value: "address_unreachable", secret: false },
+      { name: "LLM_SERVICE_DETAIL", configured: true, value: "private-fixture-connection-error", secret: false },
+      { name: "LLM_SERVICE_REPAIR_ACTION", configured: true, value: "/api/internal/connection", secret: false },
     );
     api.getRuntimeSettings.mockResolvedValue(runtime);
     await renderSettings();
-    expect(screen.getByTestId("llm-service-detail")).toHaveTextContent("文字模型连接失败。");
-    expect(screen.getByTestId("llm-service-detail")).toHaveTextContent("下一步：检查网络后重试。");
-    expect(screen.getByTestId("llm-service-detail")).not.toHaveTextContent("拿不到更具体的原因");
+    expect(screen.getByTestId("llm-service-detail")).toHaveTextContent("最近一次调用无法连接到服务。");
+    expect(screen.getByTestId("llm-service-detail")).toHaveTextContent("请核对连接地址");
+    expect(screen.getByTestId("llm-service-detail")).not.toHaveTextContent(/private-fixture|\/api\/internal/);
+    expect(screen.getByTestId("llm-service-badge")).not.toHaveAttribute("title", expect.stringContaining("private-fixture"));
     expect(screen.getByTestId("llm-service-badge").className).not.toContain("is-ready");
   });
 
@@ -409,6 +410,8 @@ it("keeps the configured directory and re-reads an unavailable local catalog wit
   expect(within(catalog).getByRole("alert")).toHaveTextContent("暂时无法读取本机模型");
   expect(within(catalog).getByRole("alert")).not.toHaveTextContent("catalog-details");
   expect(within(catalog).getByText("/Volumes/qa/models")).toBeInTheDocument();
+  const directory = screen.getByRole("textbox", { name: "本地模型与缓存目录" });
+  fireEvent.change(directory, { target: { value: "/Volumes/qa/unsaved-models" } });
   const retry = within(catalog).getByRole("button", { name: "重新读取模型" });
   expect(retry).toHaveAttribute("type", "button");
   api.refresh.mockClear();
@@ -417,9 +420,12 @@ it("keeps the configured directory and re-reads an unavailable local catalog wit
 
   api.getLocalModels.mockResolvedValueOnce({ models: [{ model: { id: "local-model", display_name: "本机模型样本",
     approximate_download_bytes: 1, license_name: "样本许可证", license_url: "https://example.invalid/license" },
-    ready: true, message: "已安装" }] });
+    state: "ready", ready: true, message: "private-model-detail" }] });
   view.rerender(await SettingsPage(props));
   expect(within(catalog).getByText("本机模型样本")).toBeInTheDocument();
+  expect(within(catalog).getByText("已可使用")).toBeInTheDocument();
+  expect(within(catalog).queryByText("private-model-detail")).not.toBeInTheDocument();
   expect(within(catalog).queryByRole("alert")).not.toBeInTheDocument();
   expect(within(catalog).getByText("/Volumes/qa/models")).toBeInTheDocument();
+  expect(directory).toHaveValue("/Volumes/qa/unsaved-models");
 });

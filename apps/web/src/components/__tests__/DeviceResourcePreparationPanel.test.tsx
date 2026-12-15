@@ -73,7 +73,7 @@ it('persists the complete input before POST and retries an unknown result with e
   fireEvent.click(screen.getByRole('button', { name: '开始准备基础媒体' }));
   await screen.findByRole('alert');
   expect(screen.getByRole('spinbutton', { name: '处理时长（秒）' })).toBeDisabled();
-  fireEvent.click(screen.getByRole('button', { name: '继续核对原请求' }));
+  fireEvent.click(screen.getByRole('button', { name: '继续这次准备' }));
   await screen.findByText('已排队，等待设备');
   expect(api.prepare).toHaveBeenNthCalledWith(1, payload, scope, requestSignal);
   expect(api.prepare).toHaveBeenNthCalledWith(2, payload, scope, requestSignal);
@@ -188,10 +188,11 @@ it('hides the old source immediately on a cross-window member change even if the
     window.dispatchEvent(new StorageEvent('storage', { key: LOCAL_MEMBER_TOKEN_STORAGE_KEY }));
   });
   expect(screen.queryByText(/原声输入|核实本作品/)).not.toBeInTheDocument();
-  expect(screen.getByText('正在读取资源档')).toBeVisible();
+  expect(screen.getByText('正在读取本机准备状态')).toBeVisible();
 
-  await act(async () => denyStatus(new ApiRequestError(403, '当前成员不能读取设备状态')));
+  await act(async () => denyStatus(new ApiRequestError(403, 'private-fixture-permission')));
   expect(screen.getByRole('alert')).toHaveTextContent('当前成员不能读取设备状态');
+  expect(screen.queryByText(/private-fixture-permission/)).not.toBeInTheDocument();
   await act(async () => finishOldPreview(verifiedPreview('task-a')));
   expect(screen.queryByText(/260,204,973 字节/)).not.toBeInTheDocument();
 });
@@ -225,9 +226,9 @@ it('retries a stored source-bound preparation with its frozen bytes after openin
   const frozen = { ...payload, shape: { ...payload.shape, source_bytes: sourceBytes } };
   localStorage.setItem(key(), JSON.stringify({ scope, payload: frozen }));
   render(<DeviceResourcePreparationPanel sourceTaskId="task-other"/>);
-  await screen.findByRole('button', { name: '继续核对原请求' });
+  await screen.findByRole('button', { name: '继续这次准备' });
   expect(api.prepare).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: '继续核对原请求' }));
+  fireEvent.click(screen.getByRole('button', { name: '继续这次准备' }));
   await screen.findByText('已排队，等待设备');
   expect(api.preview).not.toHaveBeenCalled();
   expect(api.prepare).toHaveBeenCalledExactlyOnceWith(frozen, scope, requestSignal);
@@ -240,7 +241,7 @@ it('only shows the saved preparation to its original member and resumes its exac
   const saved = JSON.stringify({ scope, payload: frozen });
   localStorage.setItem(key(), saved);
   render(<DeviceResourcePreparationPanel/>);
-  await screen.findByRole('button', { name: '继续核对原请求' });
+  await screen.findByRole('button', { name: '继续这次准备' });
   fireEvent.click(screen.getByText('本次准备记录'));
   expect(screen.getByText(/原声输入下限 260,204,973 字节/)).toBeVisible();
 
@@ -252,7 +253,7 @@ it('only shows the saved preparation to its original member and resumes its exac
 
   api.status.mockResolvedValue(status);
   act(() => storeLocalMemberToken('member-a'));
-  fireEvent.click(await screen.findByRole('button', { name: '继续核对原请求' }));
+  fireEvent.click(await screen.findByRole('button', { name: '继续这次准备' }));
   await screen.findByText('已排队，等待设备');
   expect(api.prepare).toHaveBeenCalledExactlyOnceWith(frozen, scope, requestSignal);
   expect(crypto.randomUUID).not.toHaveBeenCalled();
@@ -273,7 +274,7 @@ it('starts cutoff measurement only on explicit submit and reopens the same recor
   expect(api.prepare).not.toHaveBeenCalled();
   fireEvent.change(screen.getByRole('spinbutton', { name: '处理时长（秒）' }), { target: { value: '17' } });
   fireEvent.click(screen.getByRole('button', { name: '开始准备基础媒体' }));
-  await screen.findByText('本次包含 MP4 截取测量，等待原准备回执。');
+  await screen.findByText('本次包含 MP4 截取测量，请等待设备完成。');
   expect(api.prepare).toHaveBeenCalledWith(cutPayload, scope, requestSignal);
   expect(checkbox).toBeChecked();
   expect(checkbox).toBeDisabled();
@@ -282,26 +283,31 @@ it('starts cutoff measurement only on explicit submit and reopens the same recor
 
   render(<DeviceResourcePreparationPanel/>);
   await screen.findByText('MP4 截取测量已记录。');
-  expect(screen.getByText(cutId)).toBeVisible();
-  expect(screen.getByText('提交截取时会核对素材、区间和当前设备条件。')).toBeVisible();
+  expect(screen.queryByText(cutId)).not.toBeInTheDocument();
+  expect(screen.getByText(/回到原片截取，核对最近一次截取准备/)).toBeVisible();
   expect(api.read).toHaveBeenCalledWith(cutId, scope);
   fireEvent.click(screen.getByRole('button', { name: '核验并启用' }));
   await screen.findByText(/设备准备已启用/);
   expect(api.finalize).toHaveBeenCalledWith(cutId, scope, requestSignal);
   expect(api.prepare).toHaveBeenCalledTimes(1);
   expect(screen.getByRole('checkbox', { name: '同时测量 MP4 截取' })).not.toBeChecked();
-  expect(screen.getByRole('button', { name: '复制截取准备回执编号' })).toBeEnabled();
+  expect(screen.queryByRole('button', { name: '复制截取准备回执编号' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText('本次准备记录'));
+  expect(screen.queryByText(payload.request_id, { exact: false })).not.toBeInTheDocument();
+  expect(screen.queryByText(cutId)).not.toBeInTheDocument();
 });
 
 it.each([
   { submitted: payload, result: { ...done, mp4_cut_measurement: 'not_requested' }, label: '本次未请求 MP4 截取测量。' },
-  { submitted: cutPayload, result: { ...done, id: cutId }, label: 'MP4 截取测量回执状态未知。' },
-  { submitted: cutPayload, result: { ...cutQueued, state: 'failed' }, label: '本次未取得 MP4 截取测量回执。' },
+  { submitted: cutPayload, result: { ...done, id: cutId }, label: '暂时无法确认本次是否完成了 MP4 截取测量。' },
+  { submitted: cutPayload, result: { ...cutQueued, state: 'failed' }, label: '本次未完成 MP4 截取测量。' },
+  { submitted: payload, result: { ...cutQueued, state: 'done', mp4_cut_measurement: 'recorded' }, label: '暂时无法确认本次是否完成了 MP4 截取测量。' },
 ])('shows $label without a copyable receipt number', async ({ submitted, result, label }) => {
   localStorage.setItem(key(), JSON.stringify({ scope, payload: submitted, workId: result.id }));
   api.read.mockResolvedValue(result);
   render(<DeviceResourcePreparationPanel/>);
   expect(await screen.findByText(label)).toBeVisible();
+  expect(screen.queryByText(/核对最近一次截取准备/)).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '复制截取准备回执编号' })).not.toBeInTheDocument();
   expect(api.prepare).not.toHaveBeenCalled();
 });
@@ -324,13 +330,13 @@ it('restores unknown submissions after refresh without automatically submitting 
   const original={...payload,shape:{...payload.shape,overlay_count:3,template_count:1,native_command:true}};
   localStorage.setItem(key(), JSON.stringify({ scope, payload:original }));
   render(<DeviceResourcePreparationPanel/>);
-  await screen.findByRole('button', { name: '继续核对原请求' });
+  await screen.findByRole('button', { name: '继续这次准备' });
   expect(screen.getByRole('spinbutton', { name: '处理时长（秒）' })).toHaveValue(17);
   expect(screen.getByRole('spinbutton', { name: '图文与字幕总层数' })).toHaveValue(3);
   expect(screen.getByRole('spinbutton', { name: '动画模板层数' })).toHaveValue(1);
   expect(screen.getByRole('checkbox', { name: '同时准备程序化制作' })).toBeChecked();
   expect(api.prepare).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: '继续核对原请求' }));
+  fireEvent.click(screen.getByRole('button', { name: '继续这次准备' }));
   await screen.findByText('已排队，等待设备');
   expect(api.prepare).toHaveBeenCalledWith(original, scope, requestSignal);
   expect(crypto.randomUUID).not.toHaveBeenCalled();
@@ -368,7 +374,7 @@ it('retains the original completed request when publication is not confirmed', a
 it('does not reuse an earlier identity request when the current identity changes before submission', async () => {
   localStorage.setItem(key(), JSON.stringify({ scope, payload }));
   render(<DeviceResourcePreparationPanel/>);
-  const resume = await screen.findByRole('button', { name: '继续核对原请求' });
+  const resume = await screen.findByRole('button', { name: '继续这次准备' });
   api.status.mockResolvedValue({ ...status, actor_scope: otherScope });
   fireEvent.click(resume);
   await screen.findByRole('alert');
@@ -390,15 +396,16 @@ it('does not submit when the original input cannot be persisted', async () => {
 
 it('keeps failed preparation bound until it is explicitly finalized without starting new work', async () => {
   localStorage.setItem(key(), JSON.stringify({ scope, payload, workId: queued.id }));
-  const failed = { ...queued, state: 'failed', wait_reason: 'device_preparation_sampling_incomplete',
-    failure_reason: '资源采样不完整，未启用新的资源档。', repair_action: '收束原准备后重新准备相同规格。' };
+  const failed = { ...queued, state: 'failed', failure_code: 'device_preparation_sampling_incomplete', wait_reason: 'internal-fixture-status',
+    failure_reason: '资源采样不完整，未启用新的资源档。', repair_action: '确认结束后重新准备相同规格。' };
   api.read.mockResolvedValue(failed);
   api.finalize.mockResolvedValue({ ...failed, profile_published: false, normal_work_started: false });
   render(<DeviceResourcePreparationPanel/>);
-  expect(await screen.findByText(failed.failure_reason)).toBeVisible();
-  expect(screen.getByText(failed.repair_action)).toBeVisible();
-  fireEvent.click(await screen.findByRole('button', { name: '收束原准备' }));
-  await screen.findByText(/原准备已收束/);
+  expect(await screen.findByRole('alert')).toHaveTextContent('本次未完成所需测量');
+  expect(screen.getByText('请先确认结束这次准备，再按需要重新准备。')).toBeVisible();
+  expect(screen.queryByText(failed.failure_reason)).not.toBeInTheDocument();
+  fireEvent.click(await screen.findByRole('button', { name: '确认结束' }));
+  await screen.findByText(/这次准备已结束/);
   expect(api.prepare).not.toHaveBeenCalled();
   expect(screen.getByRole('button', { name: '重新准备基础媒体' })).toBeEnabled();
   const nextId = '3df004ea-d5c9-4ef8-ab73-c1c5e0507eb3';
@@ -415,7 +422,7 @@ it('permits explicit input correction only after a known 422 rejection', async (
   render(<DeviceResourcePreparationPanel/>);
   await screen.findByText('基础媒体尚未准备');
   fireEvent.click(screen.getByRole('button', { name: '开始准备基础媒体' }));
-  const correct = await screen.findByRole('button', { name: '修改准备规格' });
+  const correct = await screen.findByRole('button', { name: '调整准备设置' });
   expect(screen.getByRole('spinbutton', { name: '镜头数量' })).toBeDisabled();
   fireEvent.click(correct);
   await waitFor(() => expect(screen.getByRole('spinbutton', { name: '镜头数量' })).toBeEnabled());
@@ -429,18 +436,19 @@ it('retains fixed input on a 409 refusal without assuming that submission never 
   await screen.findByText('基础媒体尚未准备');
   fireEvent.click(screen.getByRole('button', { name: '开始准备基础媒体' }));
   await screen.findByRole('alert');
-  expect(screen.getByRole('button', { name: '继续核对原请求' })).toBeEnabled();
-  expect(screen.queryByRole('button', { name: '修改准备规格' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '继续这次准备' })).toBeEnabled();
+  expect(screen.queryByRole('button', { name: '调整准备设置' })).not.toBeInTheDocument();
   expect(screen.getByRole('spinbutton', { name: '镜头数量' })).toBeDisabled();
   expect(JSON.parse(localStorage.getItem(key())!).payload.request_id).toBe(uuid);
 });
 
 it('keeps a known queue identity after a read failure and retries GET rather than POST', async () => {
   localStorage.setItem(key(), JSON.stringify({ scope, payload, workId: queued.id }));
-  api.read.mockRejectedValueOnce(new Error('暂时离线')).mockResolvedValueOnce(queued);
+  api.read.mockRejectedValueOnce(new ApiRequestError(503, '{"detail":"private-fixture-status /api/internal"}')).mockResolvedValueOnce(queued);
   render(<DeviceResourcePreparationPanel/>);
-  await screen.findByRole('alert');
-  fireEvent.click(screen.getByRole('button', { name: '刷新原准备进度' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('暂时无法确认本次操作的结果');
+  expect(screen.queryByText(/private-fixture-status/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '更新准备进度' }));
   await screen.findByText('已排队，等待设备');
   await waitFor(() => expect(api.read).toHaveBeenCalledTimes(2));
   expect(api.prepare).not.toHaveBeenCalled();

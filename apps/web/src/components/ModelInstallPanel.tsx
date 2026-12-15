@@ -5,6 +5,7 @@ import { buttonClassName } from "@/components/ui/button-styles";
 import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { getModelInstallJob, installLocalModel } from "@/lib/api";
+import { ApiRequestError } from "@/lib/api/transport";
 import type { LocalModelStatus, ModelInstallJob } from "@/lib/types";
 
 type Props = {
@@ -16,14 +17,28 @@ function humanSize(bytes: number): string {
   return `${(bytes / 1024 ** 3).toFixed(2)} GiB`;
 }
 
-function errorMessage(error: unknown): string {
-  if (!(error instanceof Error)) return "安装失败";
-  try {
-    const payload = JSON.parse(error.message) as { detail?: string };
-    return payload.detail ?? error.message;
-  } catch {
-    return error.message;
+const MODEL_STATUS: Record<LocalModelStatus["state"], string> = {
+  ready: "已可使用",
+  missing_runtime: "本机还缺少使用这个模型所需的环境。",
+  missing_worker: "本机还缺少启动这个模型所需的组件。",
+  not_installed: "尚未安装。",
+  invalid: "模型文件或使用环境未通过检查，请核对模型目录。",
+};
+
+const INSTALL_STATUS: Record<ModelInstallJob["status"], string> = {
+  queued: "安装已排队。",
+  running: "正在安装模型。",
+  ready: "模型文件已安装。能否使用以本机模型列表为准。",
+  failed: "安装未完成。请核对模型目录和可用空间，再决定是否重试。",
+  interrupted: "安装已中断。可以继续安装。",
+};
+
+function installErrorMessage(error: unknown): string {
+  if (error instanceof ApiRequestError) {
+    if (error.status === 403) return "此入口无法安装模型。请从桌面应用重新打开设置。";
+    if (error.status === 400 || error.status === 409) return "本次未开始安装。请核对模型目录和可用空间；已有安装时请先等待完成。";
   }
+  return "暂时无法确认安装是否开始，请重新查看本机模型状态。";
 }
 
 export function ModelInstallPanel({ models, modelRootPath }: Props) {
@@ -66,7 +81,7 @@ export function ModelInstallPanel({ models, modelRootPath }: Props) {
     } catch (error) {
       setErrors((current) => ({
         ...current,
-        [model.model.id]: errorMessage(error),
+        [model.model.id]: installErrorMessage(error),
       }));
     }
   }
@@ -95,7 +110,7 @@ export function ModelInstallPanel({ models, modelRootPath }: Props) {
           return (
             <div className="ui-panel side-note" key={model.model.id}>
               <h2>{model.model.display_name}</h2>
-              <p>{model.message}</p>
+              <p>{MODEL_STATUS[model.state] ?? "暂时无法确认这个模型能否使用。"}</p>
               <p>
                 下载约 {humanSize(model.model.approximate_download_bytes)} · {model.model.license_name}
               </p>
@@ -115,7 +130,7 @@ export function ModelInstallPanel({ models, modelRootPath }: Props) {
                     />
                     <em>{progress}%</em>
                   </div>
-                  <small className="settings-field-helper">{job.message}</small>
+                  <small className="settings-field-helper">{INSTALL_STATUS[job.status] ?? "暂时无法确认安装状态。"}</small>
                 </>
               ) : null}
               {!model.ready ? (

@@ -40,13 +40,7 @@ async function readSourceInput(taskId: string): Promise<SourceInput | null> {
   }
 }
 
-function failureDetail(error: unknown): string {
-  if (!(error instanceof Error)) return '无法读取本机服务的回复。';
-  try {
-    const value = JSON.parse(error.message) as { detail?: unknown };
-    return typeof value.detail === 'string' ? value.detail : error.message;
-  } catch { return error.message; }
-}
+class PreparationNotice extends Error {}
 
 function receiptLabel(receipt: DevicePreparationReceipt): string {
   return ({ waiting: '已排队，等待设备', blocked: '正在等待准备条件', granted: '正在准备基础媒体能力',
@@ -70,7 +64,6 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
   const [overlays,setOverlays]=useState('0'),[templates,setTemplates]=useState('0');
   const [nativeCommand,setNativeCommand]=useState(false);
   const [measureMp4Cut, setMeasureMp4Cut] = useState(false);
-  const [copyFeedback, setCopyFeedback] = useState<{ id: string; message: string } | null>(null);
   const [sourcePreview, setSourcePreview] = useState<{ context: SourceContext; input: SourceInput | null } | null>(null);
   const [sourceRefresh, setSourceRefresh] = useState(0);
   const cutDescriptionId = useId();
@@ -115,7 +108,6 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     setError('');
     setBusy(false);
     setMeasureMp4Cut(false);
-    setCopyFeedback(null);
     if (hadSavedSpecs) {
       setRatio(defaultSpec.ratio); setResolution(defaultSpec.resolution); setFps(defaultSpec.fps);
       setDuration(defaultSpec.duration); setClips(defaultSpec.clips); setAudioInputs(null);
@@ -145,7 +137,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
   }, [syncMember]);
 
   const assertCurrentRun = useCallback((signal: AbortSignal) => {
-    if (!isCurrentRun(signal)) throw new Error('当前成员或设置页已变化，原请求保留。');
+    if (!isCurrentRun(signal)) throw new PreparationNotice('成员或页面已变化，这次准备的记录会保留。');
   }, [isCurrentRun]);
 
   const adoptStatus = useCallback((current: DeviceResourceStatus) => {
@@ -169,7 +161,11 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
           setNativeCommand(shape.native_command??false);
         }
       }
-      catch (cause) { rememberAttempt(null); setStorageError(true); setError(failureDetail(cause)); }
+      catch {
+        rememberAttempt(null);
+        setStorageError(true);
+        setError('暂时无法读取原准备。请重新打开此页核对，避免重复开始。');
+      }
     }
   }, [rememberAttempt]);
 
@@ -181,7 +177,10 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     setBusy(true);
     setError('');
     try { await action(operation.signal); }
-    catch (cause) { if (isCurrentRun(operation.signal)) setError(failureDetail(cause)); }
+    catch (cause) {
+      if (isCurrentRun(operation.signal)) setError(cause instanceof PreparationNotice
+        ? cause.message : '暂时无法确认本次操作的结果。请重新读取准备状态。');
+    }
     finally {
       if (activeRun.current === operation) {
         activeRun.current = null;
@@ -192,11 +191,16 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
 
   const currentStatus = useCallback(async (signal: AbortSignal, expected?: string) => {
     assertCurrentRun(signal);
-    const current = await getDeviceResourceStatus();
+    const current = await getDeviceResourceStatus().catch(cause => {
+      if (cause instanceof ApiRequestError && cause.status === 403) {
+        throw new PreparationNotice('当前成员不能读取设备状态。');
+      }
+      throw cause;
+    });
     assertCurrentRun(signal);
     adoptStatus(current);
     if (expected && current.actor_scope !== expected) {
-      throw new Error('当前账号、工作区或主机已变化；没有继续另一身份的准备。');
+      throw new PreparationNotice('当前账号、工作区或主机已变化；没有继续另一身份的准备。');
     }
     return current;
   }, [adoptStatus, assertCurrentRun]);
@@ -247,7 +251,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
       const verifyPreparationContext = () => {
         assertCurrentRun(signal);
         if (activeSourceContext.current !== sourceContext || scope.current !== current.actor_scope) {
-          throw new Error('当前作品或成员已变化，请核对后重新准备。');
+          throw new PreparationNotice('当前作品或成员已变化，请核对后重新准备。');
         }
       };
       verifyPreparationContext();
@@ -258,16 +262,16 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
         duration_seconds: Number(duration), clip_count: Number(clips), audio_input_count: Number(audioInputs), sample_rate: 48000, channels: 2 };
       if (Object.values(shape).some(value => typeof value!=='number' || !Number.isFinite(value) || value <= 0)
           || !Number.isInteger(shape.clip_count) || !Number.isInteger(shape.audio_input_count)) {
-        throw new Error('请填写大于零的时长、镜头数量和声音数量，数量须为整数。');
+        throw new PreparationNotice('请填写大于零的时长、镜头数量和声音数量，数量须为整数。');
       }
       const layerCount=Number(overlays),templateCount=Number(templates);
       if(!Number.isInteger(layerCount)||!Number.isInteger(templateCount)||templateCount<0||layerCount<templateCount)
-        throw new Error('请填写非负整数图层数，动画图层不能多于总图层。');
+        throw new PreparationNotice('请填写非负整数图层数，动画图层不能多于总图层。');
       if(layerCount)shape.overlay_count=layerCount;
       if(templateCount)shape.template_count=templateCount;
       if(nativeCommand)shape.native_command=true;
       if (measureMp4Cut) {
-        if (shape.duration_seconds < 1) throw new Error('MP4 截取测量需要至少 1 秒的处理时长。');
+        if (shape.duration_seconds < 1) throw new PreparationNotice('MP4 截取测量需要至少 1 秒的处理时长。');
         shape.measure_mp4_cut = true;
       }
       if (sourceContext) {
@@ -275,12 +279,12 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
         verifyPreparationContext();
         if (input?.bytes !== displayedSource?.input?.bytes || input?.count !== displayedSource?.input?.count) {
           setSourcePreview({ context: sourceContext, input });
-          throw new Error('本作品的原声输入已变化，请核对当前规格后再开始准备。');
+          throw new PreparationNotice('本作品的原声输入已变化，请检查准备设置后再开始。');
         }
         if (input) {
           const required = Math.min(2, input.count);
           if (shape.audio_input_count < required) {
-            throw new Error(`本作品至少需要 ${required} 路原声，请在「工作负载」中调整声音路数。`);
+            throw new PreparationNotice(`本作品至少需要 ${required} 路原声，请在「镜头、声音与图层」中调整声音路数。`);
           }
           shape.source_bytes = input.bytes;
         }
@@ -288,7 +292,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
       assertCurrentRun(signal);
       original = { scope: current.actor_scope, payload: { request_id: crypto.randomUUID(), kind: 'cpu', shape } };
       try { saveCpuPreparationAttempt(original); }
-      catch { throw new Error('无法保存原准备记录，尚未发送请求。请恢复应用存储后重试。'); }
+      catch { throw new PreparationNotice('无法保存原准备记录，尚未发送请求。请恢复应用存储后重试。'); }
       rememberAttempt(original);
       setMeasureMp4Cut(false);
       setReceipt(null);
@@ -309,6 +313,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
         const rejected = { ...original, inputRejected: true };
         saveCpuPreparationAttempt(rejected);
         rememberAttempt(rejected);
+        throw new PreparationNotice('所填条件未被接受。请调整准备设置后再试。');
       }
       throw cause;
     }
@@ -327,7 +332,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     assertCurrentRun(signal);
     if (result.id !== attempt.workId || result.normal_work_started !== false || !terminal.has(result.state)
         || typeof result.profile_published !== 'boolean' || result.state === 'done' && !result.profile_published) {
-      throw new Error('尚未取得有效的核验启用回执，原请求保留。');
+      throw new PreparationNotice('暂时无法确认是否启用。请重新读取准备状态。');
     }
     const saved = { ...attempt, finalized: true };
     saveCpuPreparationAttempt(saved);
@@ -348,28 +353,19 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
 
   const locked = Boolean(attempt && !attempt.finalized) || busy || !status?.cpu_preparation_supported || !status.preparation_configured || storageError;
   const recorded = status?.profile_status === 'available' && ['cpu_render', 'cpu_audio'].every(item => status.available_operations.includes(item));
-  const profileLabel = !status ? error ? '暂时无法读取资源档' : '正在读取资源档' : recorded ? '基础媒体准备已记录'
-    : status.profile_status === 'invalid' ? '资源档需要重新准备' : status.profile_status === 'available' ? '资源档已就绪，基础媒体仍需准备' : '基础媒体尚未准备';
+  const profileLabel = !status ? error ? '暂时无法读取本机准备状态' : '正在读取本机准备状态' : recorded ? '基础媒体准备已记录'
+    : status.profile_status === 'invalid' ? '本机需要重新准备' : status.profile_status === 'available' ? '本机已完成其他准备，仍需准备基础媒体' : '基础媒体尚未准备';
   const closed = attempt?.finalized;
   const cutRequested = attempt?.payload.shape.measure_mp4_cut === true;
   const measureCutChecked = attempt && !closed ? cutRequested : measureMp4Cut;
   const cutDurationTooShort = !locked && measureCutChecked && Number(duration) < 1;
-  const cutReceiptId = receipt?.state === 'done' && receipt.mp4_cut_measurement === 'recorded'
-    && receipt.id === attempt?.workId && /^[0-9a-f]{32}$/.test(receipt.id) ? receipt.id : null;
-  const cutMeasurementMessage = cutReceiptId ? 'MP4 截取测量已记录。'
+  const cutMeasurementRecorded = cutRequested && receipt?.state === 'done' && receipt.mp4_cut_measurement === 'recorded'
+    && receipt.id === attempt?.workId && /^[0-9a-f]{32}$/.test(receipt.id);
+  const cutMeasurementMessage = cutMeasurementRecorded ? 'MP4 截取测量已记录。'
     : receipt?.mp4_cut_measurement === 'not_requested' ? '本次未请求 MP4 截取测量。'
-    : cutRequested && (receipt?.state === 'failed' || receipt?.state === 'cancelled') ? '本次未取得 MP4 截取测量回执。'
-    : cutRequested && (!receipt || active.has(receipt.state)) ? '本次包含 MP4 截取测量，等待原准备回执。'
-    : receipt ? 'MP4 截取测量回执状态未知。' : null;
-
-  const copyCutReceipt = async (id: string) => {
-    try {
-      await navigator.clipboard.writeText(id);
-      setCopyFeedback({ id, message: '已复制截取准备回执编号。' });
-    } catch {
-      setCopyFeedback({ id, message: '复制未成功，可以手动选择并复制编号。' });
-    }
-  };
+    : cutRequested && (receipt?.state === 'failed' || receipt?.state === 'cancelled') ? '本次未完成 MP4 截取测量。'
+    : cutRequested && (!receipt || active.has(receipt.state)) ? '本次包含 MP4 截取测量，请等待设备完成。'
+    : receipt ? '暂时无法确认本次是否完成了 MP4 截取测量。' : null;
 
   return <section className={styles.panel} aria-label="基础媒体准备">
     <header className={styles.header}><div><h3>基础媒体准备</h3><span className={recorded ? styles.ready : styles.secondary}>{profileLabel}</span></div><IconButton label="重新读取状态" disabled={busy} onClick={() => {
@@ -378,11 +374,11 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
       void refresh();
     }}><RefreshCw/></IconButton></header>
     <p className={styles.secondary}>检查本机画面与音频处理能力。启用后，等待设备的已授权制作可能自动继续。配音模型另行检查。</p>
-    {status?.production_blocker && <p role="status">{status.production_blocker}</p>}
+    {status?.production_blocker && <p role="status">本机暂不能开始制作。请先查看运行情况，再重新读取准备状态。</p>}
     {status && !status.preparation_configured ? <p>请从桌面应用打开设置，绑定本机设备配置后再准备。</p>
       : status && !status.cpu_preparation_supported ? <p>当前系统尚不支持基础媒体准备；请使用已适配的 macOS 桌面版本。</p> : null}
     <fieldset className={styles.fields} disabled={locked}>
-      <legend>本次准备的视频规格</legend>
+      <legend>本次准备的画面与时长</legend>
       <label><span>画面比例</span><AppSelect aria-label="画面比例" value={ratio} onValueChange={setRatio}>
         <AppSelectOption value="9:16">竖屏 9:16</AppSelectOption><AppSelectOption value="16:9">横屏 16:9</AppSelectOption><AppSelectOption value="1:1">方形 1:1</AppSelectOption>
       </AppSelect></label>
@@ -395,7 +391,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
       <label><span>处理时长（秒）</span><input aria-label="处理时长（秒）" type="number" min={measureCutChecked ? 1 : 0} step="any" value={duration} onChange={event => setDuration(event.target.value)}/></label>
     </fieldset>
     <details className={styles.workload}>
-      <summary>工作负载<span>{clips} 个镜头 · {audioInputs} 路声音 · {overlays} 层图文{Number(templates) ? ` · ${templates} 层动画` : ''}{nativeCommand ? ' · 程序化制作' : ''}</span></summary>
+      <summary>镜头、声音与图层<span>{clips} 个镜头 · {audioInputs} 路声音 · {overlays} 层图文{Number(templates) ? ` · ${templates} 层动画` : ''}{nativeCommand ? ' · 程序化制作' : ''}</span></summary>
       <fieldset className={styles.fields} disabled={locked}><legend>按作品的实际复杂度准备</legend>
       <label><span>镜头数量</span><input aria-label="镜头数量" type="number" min="1" step="1" value={clips} onChange={event => setClips(event.target.value)}/></label>
       <label><span>同时使用的声音</span><input aria-label="同时使用的声音" type="number" min="1" step="1" value={audioInputs} onChange={event => setAudioInputs(event.target.value)}/></label>
@@ -413,38 +409,32 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
       <p id={cutDescriptionId} className={styles.secondary}>开始准备时使用合成的 30 帧/秒样片测量截取能力。处理时长至少 1 秒。</p>
       {cutDurationTooShort ? <p className={styles.error}>请将处理时长设为至少 1 秒。</p> : null}
     </div>
-    <p className={styles.secondary}>音频使用 48 kHz 立体声。准备结果只记录所选规格的条件，不代表整条视频制作已通过。</p>
+    <p className={styles.secondary}>音频使用 48 kHz 立体声。本次准备覆盖上述画面和声音条件。</p>
     {sourceContext ? <p className={styles.secondary} role="status">
       {sourceLoading ? '正在核实本作品的原声输入大小。' : !sourceInput
-        ? '暂未核实本作品的原声输入大小，可按手动规格准备。'
+        ? '暂未核实本作品的原声输入大小，可使用你填写的条件准备。'
         : `本作品已核实的原声输入 ${sourceInput.bytes.toLocaleString('zh-CN')} 字节，共 ${sourceInput.count} 路。${sourceInput.count > 2 ? '至少准备 2 路，可分批混音。' : ''}`}
     </p> : null}
-    {attempt && !closed ? <p role="status">{attempt.inputRejected ? '输入尚未被接受，未开始准备。请修改规格后再提交。' : receipt ? receiptLabel(receipt) : '尚未取得原请求的队列回执，请沿原输入继续核对。'}</p> : null}
-    {closed ? <p role="status">{receipt?.state === 'done' ? '设备准备已启用。请回到作品查看制作进度。' : '原准备已收束，资源档是否可用以当前读取结果为准。'}</p> : null}
+    {attempt && !closed ? <p role="status">{attempt.inputRejected ? '准备还未开始。请调整准备设置后再试。' : receipt ? receiptLabel(receipt) : '暂时无法确认设备是否已开始。继续时会沿用这次准备的设置。'}</p> : null}
+    {closed ? <p role="status">{receipt?.state === 'done' ? '设备准备已启用。请回到作品查看制作进度。' : '这次准备已结束。需要时可以重新准备。'}</p> : null}
     {cutMeasurementMessage ? <p role="status">{cutMeasurementMessage}</p> : null}
-    {cutReceiptId ? <div className={styles.cutReceipt}>
-      <p>截取准备回执编号 <code>{cutReceiptId}</code></p>
-      <p className={styles.secondary}>提交截取时会核对素材、区间和当前设备条件。</p>
-      <Button type="button" variant="outline" onClick={() => void copyCutReceipt(cutReceiptId)}>复制截取准备回执编号</Button>
-      <p role="status">{copyFeedback?.id === cutReceiptId ? copyFeedback.message : null}</p>
-    </div> : null}
-    {receipt?.state === 'failed' && receipt.failure_reason ? <div role="alert">
-      <p className={styles.error}>{receipt.failure_reason}</p>
-      {receipt.repair_action ? <p>{receipt.repair_action}</p> : null}
+    {cutMeasurementRecorded ? <p className={styles.secondary}>回到原片截取，核对最近一次截取准备。提交时会重新检查素材、区间和设备条件。</p> : null}
+    {receipt?.state === 'failed' && !closed ? <div role="alert">
+      <p className={styles.error}>{receipt.failure_code === 'device_preparation_sampling_incomplete'
+        ? '本次未完成所需测量，未启用新的准备结果。' : '本次准备未完成。'}</p>
+      <p>请先确认结束这次准备，再按需要重新准备。</p>
     </div> : null}
     <div className={styles.actions}>
-      {attempt?.workId && receipt && terminal.has(receipt.state) && !closed ? <Button type="button" disabled={busy} onClick={() => void finalize()}>{busy ? '正在核验…' : receipt.state === 'done' ? '核验并启用' : '收束原准备'}</Button>
+      {attempt?.workId && receipt && terminal.has(receipt.state) && !closed ? <Button type="button" disabled={busy} onClick={() => void finalize()}>{busy ? '正在核验…' : receipt.state === 'done' ? '核验并启用' : '确认结束'}</Button>
         : <Button type="button" disabled={busy || !status?.cpu_preparation_supported || !status.preparation_configured || storageError || cutDurationTooShort || sourceLoading} onClick={() => void (attempt?.inputRejected ? correctInput() : submit())}>
-          {busy ? '正在处理…' : attempt && !closed ? attempt.inputRejected ? '修改准备规格' : attempt.workId ? '刷新原准备进度' : '继续核对原请求' : recorded || closed ? '重新准备基础媒体' : '开始准备基础媒体'}
+          {busy ? '正在处理…' : attempt && !closed ? attempt.inputRejected ? '调整准备设置' : attempt.workId ? '更新准备进度' : '继续这次准备' : recorded || closed ? '重新准备基础媒体' : '开始准备基础媒体'}
         </Button>}
     </div>
-    {error ? <div role="alert"><p className={styles.error}>本次操作未完成，原准备记录保留。</p><details className={styles.details}><summary>原因与处理</summary><p>{error}</p></details></div> : null}
+    {error ? <p role="alert" className={styles.error}>{error}</p> : null}
     {attempt ? <details className={styles.details}><summary>本次准备记录</summary>
-      <p>规格：{attempt.payload.shape.width_px} × {attempt.payload.shape.height_px} · {attempt.payload.shape.frame_rate} 帧/秒 · {attempt.payload.shape.duration_seconds} 秒 · {attempt.payload.shape.clip_count} 个镜头 · {attempt.payload.shape.audio_input_count} 路声音</p>
+      <p>本次设置：{attempt.payload.shape.width_px} × {attempt.payload.shape.height_px} · {attempt.payload.shape.frame_rate} 帧/秒 · {attempt.payload.shape.duration_seconds} 秒 · {attempt.payload.shape.clip_count} 个镜头 · {attempt.payload.shape.audio_input_count} 路声音</p>
       {attempt.payload.shape.source_bytes !== undefined ? <p>原声输入下限 {attempt.payload.shape.source_bytes.toLocaleString('zh-CN')} 字节。</p> : null}
       {cutRequested ? <p>本次包含 MP4 截取测量。</p> : null}
-      <p>请求：{attempt.payload.request_id}{attempt.workId ? `；队列：${attempt.workId}` : ''}</p>
-      {receipt?.wait_reason && !receipt.failure_reason ? <p>设备等待原因：{receipt.wait_reason}</p> : null}
     </details> : null}
   </section>;
 }

@@ -119,32 +119,32 @@ const LLM_SERVICE_VIEWS: Record<
   missing: {
     label: "未配置",
     detail:
-      "服务地址、模型或 API Key 没有填全，现在走不了外部文字模型。",
-    nextStep: "下一步：在下面填齐服务商、连接地址、模型和 API Key 后保存。",
+      "对话服务配置尚未填齐，目前无法使用这个服务。",
+    nextStep: "请核对服务商、连接地址、模型及所需的连接密钥，再保存。",
     tone: "missing",
   },
   unverified: {
     label: "已配置·待验证",
     detail:
-      "已填写连接所需的设置，但还没有真的连过一次服务。发起一次对话或写稿后，这里会显示实际调用结果。",
+      "连接配置已保存，尚未验证。",
     nextStep:
-      "下一步：保存后发起一次对话或写稿，再回到这一页查看最近实际调用结果。",
+      "完成一次有授权的对话或写稿后，可在这里查看调用结果。",
     tone: "unverified",
   },
   available: {
     label: "最近调用成功",
     detail:
-      "上一次真实调用成功返回了回复；这里只记录那次结果，不代表下一次调用一定成功。",
+      "最近一次使用此配置的对话或写稿已收到回复。",
     nextStep:
-      "下一步：改动地址、模型或密钥之后会退回「已配置·待验证」，需要重新验证一次；上次成功不保证本次可用。",
+      "",
     tone: "available",
   },
   failed: {
     label: "最近调用失败",
     detail:
-      "上一次真实调用没有成功。当前状态接口没有返回失败原因，所以这里拿不到更具体的原因，不替它猜一个。",
+      "最近一次调用失败，暂时无法确认原因。",
     nextStep:
-      "下一步：到对话里看那一次失败提示写的原因和修复办法；或先核对服务地址与 API Key，保存后重试一次。",
+      "请回原对话查看当时的提示，再决定如何继续。",
     tone: "failed",
   },
 };
@@ -152,7 +152,7 @@ const LLM_SERVICE_VIEWS: Record<
 const LLM_SERVICE_UNKNOWN_VIEW = {
   label: "暂时无法读取连接状态",
   detail:
-    "这一页没有取到后端的服务状态行，所以不知道现在是可用还是失败。字段填了也不等于服务认得它。",
+    "暂时无法核实最近一次调用的结果。",
   nextStep:
     "刷新此页查看当前工作区的连接状态。",
   tone: "unknown",
@@ -168,7 +168,7 @@ type LlmServiceView = {
 
 function llmServiceView(settings: RuntimeSettingItem[]): LlmServiceView {
   const label = getSetting(settings, "LLM_SERVICE_STATE")?.value ?? "";
-  const state = LLM_SERVICE_STATE_BY_LABEL[label];
+  const state = Object.hasOwn(LLM_SERVICE_STATE_BY_LABEL, label) ? LLM_SERVICE_STATE_BY_LABEL[label] : undefined;
   if (!state) {
     return { state: "unknown", ...LLM_SERVICE_UNKNOWN_VIEW };
   }
@@ -176,17 +176,23 @@ function llmServiceView(settings: RuntimeSettingItem[]): LlmServiceView {
     return {
       state,
       label,
-      detail: getSetting(settings, "LLM_SERVICE_DETAIL")?.value ?? "",
-      nextStep: getSetting(settings, "LLM_SERVICE_REPAIR_ACTION")?.value ?? "",
+      detail: state === "unavailable" ? "本机暂时无法读取已保存的连接密钥。" : "尚未确认本机保存的连接密钥能否读取。",
+      nextStep: state === "unavailable" ? "请检查应用能否使用本机保存的密钥，再重新读取连接状态。" : "请重新读取连接状态。",
       tone: "unknown",
     };
   }
   const view = { state, ...LLM_SERVICE_VIEWS[state] };
   if (state === "failed") {
-    const detail = getSetting(settings, "LLM_SERVICE_DETAIL")?.value;
-    const repairAction = getSetting(settings, "LLM_SERVICE_REPAIR_ACTION")?.value;
-    if (detail) view.detail = detail;
-    if (repairAction) view.nextStep = `下一步：${repairAction}`;
+    switch (getSetting(settings, "LLM_SERVICE_CAUSE")?.value) {
+      case "key_rejected": return { ...view, detail: "服务商未接受本次身份验证。", nextStep: "请核对该服务是否需要密钥，再检查已保存的密钥。" };
+      case "address_unreachable": return { ...view, detail: "最近一次调用无法连接到服务。", nextStep: "请核对连接地址，确认能访问后再继续。" };
+      case "timeout": return { ...view, detail: "最近一次调用未能及时收到回复。", nextStep: "请回原对话查看结果后再决定是否重试。" };
+      case "model_billing_required":
+      case "quota_exhausted": return { ...view, detail: "最近一次调用受服务商的费用或用量限制。", nextStep: "请到服务商处检查账户状态，再回原对话继续。" };
+      case "rate_limited":
+      case "overloaded":
+      case "provider_unavailable": return { ...view, detail: "服务商暂未能处理最近一次调用。", nextStep: "请稍后回原对话查看状态。" };
+    }
   }
   return view;
 }

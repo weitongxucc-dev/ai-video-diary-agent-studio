@@ -49,8 +49,9 @@ export function LlmProviderFields({
     const next = LLM_PROVIDER_PRESETS.find((item) => item.id === nextProvider);
     if (!next) return;
     setProvider(next.id);
-    setBaseUrl(next.baseUrl);
-    setModel(next.models[0] ?? "");
+    const savedProvider = !providerUnresolved && next.id === fallbackProvider;
+    setBaseUrl(savedProvider ? initialBaseUrl : next.baseUrl);
+    setModel(savedProvider ? initialModel : next.models[0] ?? "");
   }
 
   const keepingProvider = providerUnresolved && provider === "";
@@ -85,6 +86,7 @@ export function LlmProviderFields({
             autoComplete="off"
             disabled={keepingProvider}
             id={keyInputId}
+            key={provider}
             maxLength={512}
             name="llm_api_key"
             placeholder={keyConfigured || keyStatusPending ? "留空保留当前密钥" : "粘贴服务商提供的密钥"}
@@ -142,7 +144,7 @@ export function LlmProviderFields({
             value={baseUrl}
           />
           <small className="settings-field-helper">
-            系统调用该地址下的 /chat/completions；自定义代理和本地服务也可接入。实际可用性在保存后单独验证。
+            请填写服务商或本机模型提供的连接地址。保存后可查看实际调用结果。
           </small>
         </label>
       </details>
