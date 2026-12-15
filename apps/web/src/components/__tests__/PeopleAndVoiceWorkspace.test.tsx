@@ -254,10 +254,11 @@ describe("independent profile consumers",()=>{
   const bilingual = {...voice, language:"zh-en"};
   api.listVoiceProfiles.mockResolvedValue({items:[bilingual]});
   api.getVoiceProfile.mockResolvedValue(bilingual);
-  api.listMediaPreviews.mockResolvedValue({items:[{id:"zh", identity:"failed-zh", preview_type:"voice", voice_profile_id:"voice", voice_version:"v1", language:"zh", status:"failed", preview_text:voice.reference_text, reason:"中文生成失败"}]});
+  api.listMediaPreviews.mockResolvedValue({items:[{id:"zh", identity:"failed-zh", preview_type:"voice", voice_profile_id:"voice", voice_version:"v1", language:"zh", status:"failed", preview_text:voice.reference_text, reason:"preview_internal_marker",repair_action:"private_repair_marker"}]});
   render(<PeopleAndVoiceWorkspace initialView="voices"/>);
   await openProfile("独立声音");
-  expect(screen.getByText("中文生成失败")).toBeInTheDocument();
+  expect(screen.getByText(/本次预览没有生成/)).toBeVisible();
+  expect(screen.queryByText(/preview_internal_marker|private_repair_marker/)).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", {name:"English"}));
   expect(screen.queryByLabelText("生成预览状态")).not.toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("短试听文字"), {target:{value:"A short English audition."}});

@@ -259,8 +259,12 @@ export function PeopleAndVoiceWorkspace({ initialView = "people", embedded = fal
       <strong>{view==="voices"?"生成试听结果":"生成口型结果"}</strong>
       {view==="voices" ? <><p>这次结果的试听语言：{resultLanguageLabel}</p><p>这次结果的试听文字：{displayedPreview.preview_text || "历史记录未保存试听文字"}</p>{!inResourcePane && displayedPreview.preview_text!==previewText.trim() ? <p>当前输入与这条结果不同，修改文字后需要生成新的试听。</p> : null}</> : null}
       <p>{({queued:"等待设备许可",running:"正在生成",succeeded:"已生成",cancelled:"已取消",failed:"失败",blocked:"阻断",unavailable:"能力不可用"})[displayedPreview.status]}</p>
-      <p>{displayedPreview.impact} {displayedPreview.repair_action}</p>
-      {displayedPreview.reason ? <details><summary>预览诊断</summary><p>{displayedPreview.reason}</p></details> : null}
+      {displayedPreview.status === "queued" && displayedPreview.reason === "resource_pressure"
+        ? <p>正在等待电脑空闲，原请求会继续处理。</p> : null}
+      {displayedPreview.status === "failed"
+        ? <p>本次预览没有生成。参考和输入仍在，可查看运行条件后重试。</p> : null}
+      {displayedPreview.status === "blocked" || displayedPreview.status === "unavailable"
+        ? <p>本次预览暂不可用，参考和输入仍在。<Link href="/health">查看运行条件</Link></p> : null}
       {displayedPreview.status==="succeeded" && displayedPreview.output_url ? view==="voices"
         ? <WorkspaceAudio aria-label="已生成试听" controls preload="none" src={displayedPreview.output_url} onError={reportPreviewPlaybackError}/>
         : <WorkspaceVideo aria-label="已生成口型预览" controls preload="none" src={displayedPreview.output_url} onError={reportPreviewPlaybackError}/> : null}

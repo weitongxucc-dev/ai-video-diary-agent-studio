@@ -3,7 +3,7 @@
 import { AppSelect, AppSelectOption } from "@/components/AppSelect";
 import Link from "next/link";
 import { Search, RefreshCw, X, ChevronLeft, ChevronRight, Clock3, Plus, Lightbulb, Scissors, Film, BarChart3 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listScheduledTasks, type ScheduledTask } from "@/lib/api";
 import { getAutomationOptions, listAutomations, createAutomation, reviseAutomation, pauseAutomation, listAutomationRuns, retryAutomationRun, previewAutomationRun, confirmAutomationRun, syncAutomationRunSources, type Automation, type AutomationInput, type AutomationOptions, type AutomationPlanPreview, type AutomationRun, type AutomationScope } from "@/lib/automation-api";
 import { HomeCardDialog } from "./HomeCardDialog";
@@ -230,7 +230,7 @@ export function ScheduledTasksWorkspace() {
   const selected = items?.find(item => item.id === selectedId) ?? null, run = runs.find(item => item.id === runId) ?? null;
   const optionsUsable = Boolean(options && !optionsFailed);
 
-  async function refreshItems() {
+  const refreshItems = useCallback(async () => {
     const current = ++revision.current;
     setReading(true);
     try {
@@ -241,9 +241,9 @@ export function ScheduledTasksWorkspace() {
     } finally {
       if (current === revision.current) setReading(false);
     }
-  }
+  }, []);
 
-  async function refreshOptions() {
+  const refreshOptions = useCallback(async () => {
     const current = ++optionsRevision.current;
     setReadingOptions(true);
     try {
@@ -254,14 +254,14 @@ export function ScheduledTasksWorkspace() {
     } finally {
       if (current === optionsRevision.current) setReadingOptions(false);
     }
-  }
+  }, []);
 
-  function refresh() {
+  const refresh = useCallback(() => {
     void refreshItems();
     void refreshOptions();
-  }
+  }, [refreshItems, refreshOptions]);
 
-  async function readRuns(id: string) {
+  const readRuns = useCallback(async (id: string) => {
     const current = ++runRevision.current;
     setRunRead(read => ({ id, status: "reading", items: read?.id === id ? read.items : [] }));
     try {
@@ -274,7 +274,7 @@ export function ScheduledTasksWorkspace() {
         setRunRead(read => ({ id, status: "failed", items: read?.id === id ? read.items : [] }));
       }
     }
-  }
+  }, []);
   useEffect(() => {
     if (!active) return;
     const reads = revision;
@@ -294,14 +294,14 @@ export function ScheduledTasksWorkspace() {
       optionReads.current++;
       runReads.current++;
     };
-  }, [active]);
+  }, [active, refresh, readRuns]);
   useEffect(() => {
     setRunId(null);
     setPreview(null);
     setRunRead(null);
     if (selectedId) void readRuns(selectedId);
     else runRevision.current++;
-  }, [selectedId]);
+  }, [selectedId, readRuns]);
   async function action(operation: () => Promise<unknown>, failure: string) {
     setBusy(true); setError(""); try { await operation(); await refreshItems(); if (selectedRef.current) await readRuns(selectedRef.current); return true; } catch { setError(failure); return false; } finally { setBusy(false); }
   }

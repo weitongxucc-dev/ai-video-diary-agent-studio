@@ -179,13 +179,14 @@ export function PublishingWorkspace() {
 
   useEffect(() => {
     if (!selectedId) return;
+    const lookupReads = publishLookupRevision;
     function readPending() {
-      const revision = ++publishLookupRevision.current;
+      const revision = ++lookupReads.current;
       setPendingPublish(null);
       setCheckingPublish(false);
       setPublishLookupMessage(null);
       void readPreflightDraftScope().then(scope => {
-        if (!selectedId || revision !== publishLookupRevision.current) return;
+        if (!selectedId || revision !== lookupReads.current) return;
         const key = window.localStorage.getItem(publishRequestStorageKey(scope, selectedId));
         if (key) setPendingPublish({ taskId: selectedId, key, scope });
       }).catch(() => {
@@ -194,7 +195,7 @@ export function PublishingWorkspace() {
     }
     readPending();
     const unsubscribe = subscribeLocalMemberTokenChanges(readPending);
-    return () => { ++publishLookupRevision.current; unsubscribe(); };
+    return () => { ++lookupReads.current; unsubscribe(); };
   }, [selectedId]);
 
   async function readOriginalPublish() {
