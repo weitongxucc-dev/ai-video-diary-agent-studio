@@ -370,7 +370,7 @@ it("loads the named work's execution preview only from the runtime settings deep
     }
     if (path.endsWith("/api/creation-tasks/task-original/execution/preview")) {
       return Response.json({task_id: "task-original",
-        source_audio_input: {status: "verified", source_bytes: 260_204_973, max_input_bytes: 46_913_536}});
+        source_audio_input: {status: "verified", source_bytes: 260_204_973, input_count: 2, max_input_bytes: 46_913_536, max_input_count: 2}});
     }
     return Response.json({}, {status: 404});
   });
