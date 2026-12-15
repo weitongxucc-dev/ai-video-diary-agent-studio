@@ -623,3 +623,84 @@ def test_phone_instruction_uses_the_existing_host_job_admission_and_desktop_read
     assert progress.status_code == 200 and progress.json()["current"]["id"] == job_id
     assert len(commands.model_calls) == 1
     assert [job.id for job in production.job_records.list_job_runs(WORKSPACE, task_id)] == [job_id]
+
+
+@pytest.fixture
+def video_batch(commands, tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from test_mobile_transfers import declaration
+
+    root = tmp_path / "library"
+    root.mkdir(exist_ok=True)
+    commands.production.material_source_files.bind_material_ingestion(WORKSPACE, expected_directory=str(root))
+    owners = replace(main._current_database_owners(), production=commands.production, conversations=commands.conversations)
+    app = FastAPI()
+    app.state.desktop_pending_editors = None
+    app.middleware("http")(main.auth_boundary_middleware)
+    app.router.routes.extend(route for route in main._prepare_runtime_routes(owners, main.auth_context)
+                             if route.path.startswith(("/api/mobile-transfers", "/api/companion")))
+    monkeypatch.setenv("DEVICE_HOST_MIN_FREE_DISK_BYTES", "1")
+    commands.client = client = TestClient(app, headers=dict(commands.client.headers))
+    commands.uploads = []
+    for data in (b"first", b"second"):
+        path = "/api/mobile-transfers/" + str(uuid4())
+        assert client.put(path, json=declaration(data)).status_code == 200
+        assert client.put(path + "/content", content=data,
+                          headers={"Content-Type": "application/octet-stream"}).status_code == 200
+        result = client.post(path + "/complete")
+        assert result.status_code == 200, result.text
+        commands.uploads.append(result.json())
+    return commands
+
+
+def test_phone_batch_frozen_in_selection_order_only_for_consumed_input(video_batch):
+    state = video_batch
+    ids = [item["request_id"] for item in reversed(state.uploads)]
+    payload = {**submission(context(state), "按选择顺序拼接并保留原声"), "transfer_request_ids": ids}
+    response = state.client.post(COMMANDS, json=payload)
+    assert response.status_code == 200, response.text
+    refs = state.model_calls[0]["selected_references"]
+    assert [ref["selection"]["asset_id"] for ref in refs] == [item["asset_id"] for item in reversed(state.uploads)]
+    assert all(ref["selection"]["expected_updated_at"] for ref in refs)
+    saved = state.conversations.request_context(payload["client_request_id"], payload["conversation_id"], WORKSPACE, USER)
+    assert saved["selected_reference"] is None
+    assert saved["transfer_request_ids"] == ids
+    assert saved["target_snapshot"]["selected_references"] == refs
+    assert state.conversations.get_current(WORKSPACE, USER, "home", "home")["selected_reference"] is None
+    from pathlib import Path
+    Path(state.production.get_asset(WORKSPACE, state.uploads[0]["asset_id"]).path).unlink()
+    assert state.client.get(read_url(payload)).json() == response.json()
+    assert state.client.post(COMMANDS, json=payload).json() == response.json()
+    for changed in (ids[::-1], ids[:1], None):
+        other = dict(payload)
+        if changed:
+            other["transfer_request_ids"] = changed
+        else:
+            del other["transfer_request_ids"]
+        assert state.client.post(COMMANDS, json=other).status_code == 409
+    assert len(state.model_calls) == 1
+
+
+def test_phone_batch_refuses_unverified_transfers_before_consumption(video_batch, monkeypatch):
+    state = video_batch
+    ids = [item["request_id"] for item in state.uploads]
+    original = context(state)
+    for target, chosen in [(original, ids[:1] * 2), (original, [str(uuid4())]),
+                           (context(state, register_task(state).id), ids)]:
+        refused = state.client.post(COMMANDS, json={**submission(target), "transfer_request_ids": chosen})
+        assert refused.status_code == 409 and refused.json()["detail"]["error"] == "companion_command_conflict"
+    create = state.conversations.create_turn_idempotent
+
+    def replace_before_consumption(*args, **kwargs):
+        from pathlib import Path
+        path = Path(state.production.get_asset(WORKSPACE, state.uploads[0]["asset_id"]).path)
+        path.write_bytes(b"other")
+        return create(*args, **kwargs)
+
+    monkeypatch.setattr(state.conversations, "create_turn_idempotent", replace_before_consumption)
+    payload = {**submission(original), "transfer_request_ids": ids}
+    assert state.client.post(COMMANDS, json=payload).status_code == 409
+    assert state.client.get(read_url(payload)).status_code == 404
+    assert state.client.post(COMMANDS, json=payload).status_code == 409
+    assert not state.model_calls

@@ -964,6 +964,7 @@ def _prepare_runtime_routes(database: DatabaseOwners, auth: SupabaseAuthContext)
         pairings=CompanionPairingService(database.production.database_path),
     ))
     router.include_router(build_command_router(
+        transfers_for=transfers_for,
         identity_for=companion_identity_for, conversations_for=lambda: conversation_repo,
         validate_scope=lambda request, kind, scope_id: _validate_assistant_scope(request, kind, scope_id),
         owned_conversation=lambda request, conversation_id: _assistant_conversation_for_request(request, conversation_id),
@@ -3157,7 +3158,7 @@ def _source_task_origin(request, turn_id, actor, request_id, payload):
             raise HTTPException(409, "助手原片创作缺少原回合身份")
         return None, None
     from app.assistant.source_task_binding import SourceTaskBinding
-    return SourceTaskBinding(conversation_repo).prepare(
+    return SourceTaskBinding(conversation_repo, read_asset=production_repo.get_asset).prepare(
         str(turn_id), request.headers.get("x-assistant-input-id") or None, actor, request_id, payload)
 
 

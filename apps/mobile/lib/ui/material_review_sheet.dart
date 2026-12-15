@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import '../data/command_controller.dart';
+import '../data/command_draft.dart';
 import '../data/local_media_draft.dart';
 import '../data/mobile_transfer.dart';
 import '../data/transfer_controller.dart';
@@ -12,10 +14,12 @@ class MaterialReviewSheet extends StatelessWidget {
     required this.notes,
     required this.hasConnection,
     required this.onNotesChanged,
+    required this.commands,
     required this.onCommand,
     this.transfers,
   });
   final TransferController? transfers;
+  final CommandController commands;
   final VoidCallback onCommand;
   final List<DraftVideo> files;
   final TextEditingController notes;
@@ -32,8 +36,10 @@ class MaterialReviewSheet extends StatelessWidget {
     final done =
         sent > 0 &&
         sent == batch.length &&
+        sent == files.length &&
         transfers?.error == null &&
         transfers?.busy == false;
+    final blocked = commands.videoBlockReason;
     return Padding(
       padding: EdgeInsets.fromLTRB(
         22,
@@ -65,13 +71,29 @@ class MaterialReviewSheet extends StatelessWidget {
             ),
             const SizedBox(height: 12),
             if (done) ...[
-              const Text('素材已入库。请在对话里说明要剪哪些视频、怎么剪。'),
-              const SizedBox(height: 16),
-              FilledButton.icon(
-                onPressed: onCommand,
-                icon: const Icon(Icons.chat_bubble_outline),
-                label: const Text('去对话说剪辑要求'),
-              ),
+              if (sent > CommandDraft.maxVideos)
+                const Text('每次剪辑最多可选 ${CommandDraft.maxVideos} 段视频，请返回首页调整选择。')
+              else ...[
+                Text(blocked ?? '下一步核对视频、输入剪辑要求，点发送后电脑才会开始。'),
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  onPressed: () {
+                    if (blocked != null) {
+                      if (commands.store.session != null) onCommand();
+                      return;
+                    }
+                    if (commands.attachVideos(batch)) {
+                      onCommand();
+                    } else {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('无法核对这批视频，请检查连接和发送记录。')),
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.chat_bubble_outline),
+                  label: Text(blocked == null ? '用这 $sent 段开始剪辑' : '查看原对话'),
+                ),
+              ],
               const SizedBox(height: 12),
             ] else if (batch.isEmpty) ...[
               Container(

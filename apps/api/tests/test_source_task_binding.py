@@ -63,3 +63,33 @@ def test_source_adoption_never_uses_stale_or_unbound_input(source_case, change):
             case.use_case.create(case.command, case.actor, source=source, write_guard=guard)
     assert case.use_case.read(case.command.request_id, case.actor) is None
     assert not case.repo.task_records.list_creation_tasks('local')
+
+
+def test_phone_source_replacement_preserving_size_and_mtime_cannot_be_adopted(source_case):
+    import os
+
+    case = source_case
+    conversations = ConversationRepository(case.repo.database_path)
+    member = case.actor.member_id
+    chat = conversations.create('local', member, 'home', 'home')
+    message = '保留原声制作'
+    draft = conversations.save_draft(chat['id'], 'local', member, message, 0)
+    before = case.path.stat()
+    context = {'kind': 'home', 'companion_device_id': 'phone', 'transfer_request_ids': [str(uuid4())],
+               'transfer_revisions': {case.asset.id: case.repo.material_source_files.material_copy_revision(before)},
+               'target_snapshot': {'selected_references': [{'kind': 'material', 'selection': {
+                   'scope': 'asset', 'asset_id': case.asset.id, 'expected_updated_at': case.asset.updated_at.isoformat()}}]}}
+    turn, _ = conversations.create_turn_idempotent(chat['id'], 'local', member, message, str(uuid4()),
+                                                   draft['draft_version'], context)
+    binding = SourceTaskBinding(conversations, read_asset=case.repo.get_asset)
+    args = (turn['id'], None, case.actor, case.command.request_id, command_payload(case))
+    source, guard = binding.prepare(*args)
+    changed = case.path.with_name('changed.mp4')
+    changed.write_bytes(b'x' * before.st_size)
+    os.utime(changed, ns=(before.st_atime_ns, before.st_mtime_ns))
+    changed.replace(case.path)
+    with pytest.raises(SourceTaskConflict, match='选片来源已变化'):
+        binding.prepare(*args)
+    with pytest.raises(SourceTaskConflict, match='选片来源已变化'):
+        case.use_case.create(case.command, case.actor, source=source, write_guard=guard)
+    assert not case.repo.task_records.list_creation_tasks('local')

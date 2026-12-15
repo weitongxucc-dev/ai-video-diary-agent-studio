@@ -2,7 +2,7 @@
 
 以 [桌面连续创作 #117](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/117) 为回归基线，当前优先解决 [已授权制作接续 #120](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/120) 和 [手机与电脑协同 #138](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/138)。从手机传片、发送一次要求，到电脑执行、手机原对话查看同版成片，断线和冷开均查原请求。电脑负责制作和复杂编辑。并行优化长片质检、桌面工作台和手机体验，排期与证据只在对应工单维护。
 
-本轮从主线 `016b4565` 起步。手机线程负责 Flutter 对话和进度，接续线程负责目标准入和原事件，性能线程负责质检，桌面交互线程负责剪辑工作台。主控负责接收目录与磁盘策略、主机组装、等待原因的对话投影、共享契约和集成。产品范围与交付条件见[产品验收](../docs/product-requirements.md#14-产品验收)，专项规则按[文档入口](../docs/README.md)定位。
+本轮从主线 `016b4565` 起步。手机线程负责 Flutter 对话和进度，接续线程负责目标准入和原事件，性能线程负责质检，桌面交互线程负责剪辑工作台。主控负责手机选片的主机准入与采用校验、接收目录与磁盘策略、主机组装、等待原因的对话投影、共享契约和集成。产品范围与交付条件见[产品验收](../docs/product-requirements.md#14-产品验收)，专项规则按[文档入口](../docs/README.md)定位。
 
 ## 交付目标
 

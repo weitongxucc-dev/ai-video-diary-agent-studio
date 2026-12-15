@@ -8,15 +8,21 @@ final _uuid = RegExp(
 
 bool isCommandUuid(String value) => _uuid.hasMatch(value);
 
+typedef CommandVideo = ({String requestId, String filename});
+
 class CommandDraft {
+  static const maxVideos = 12;
+
   const CommandDraft({
     this.message = '',
     this.followUp = '',
     this.taskId,
     this.conversationId,
     this.requestId,
+    this.videos = const [],
   });
   final String message, followUp;
+  final List<CommandVideo> videos;
   final String? taskId, conversationId, requestId;
   int get length => message.trim().runes.length;
   bool get valid => length >= 2 && length <= 1000;
@@ -27,6 +33,11 @@ class CommandDraft {
     'task_id': taskId,
     'conversation_id': conversationId,
     'client_request_id': requestId,
+    if (videos.isNotEmpty)
+      'videos': [
+        for (final video in videos)
+          {'request_id': video.requestId, 'filename': video.filename},
+      ],
   };
 
   factory CommandDraft.fromJson(Object? data) {
@@ -42,7 +53,30 @@ class CommandDraft {
             (conversation == null || isCommandUuid(conversation)) &&
             (request == null ||
                 (conversation != null && isCommandUuid(request)))) {
+      final videos = <CommandVideo>[];
+      if (data.containsKey('videos')) {
+        final raw = data['videos'];
+        const invalid = FormatException('无法核对指令里的视频，请保留原草稿。');
+        if (taskId != null ||
+            raw is! List ||
+            raw.isEmpty ||
+            raw.length > maxVideos) {
+          throw invalid;
+        }
+        final ids = <String>{};
+        for (final item in raw) {
+          if (item case {'request_id': String id, 'filename': String name}
+              when isCommandUuid(id) &&
+                  name.isNotEmpty &&
+                  ids.add(id.toLowerCase())) {
+            videos.add((requestId: id, filename: name));
+          } else {
+            throw invalid;
+          }
+        }
+      }
       return CommandDraft(
+        videos: List.unmodifiable(videos),
         message: message,
         followUp: followUp,
         taskId: taskId,

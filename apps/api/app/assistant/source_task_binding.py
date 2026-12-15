@@ -1,17 +1,22 @@
 """Bind source adoption to a real consumed home input, rechecked in its writer."""
+from datetime import datetime
 import hashlib
+from itertools import groupby
 import json
+from pathlib import Path
 
+from app.materials.source_files import MaterialSourceFileAccess
 from app.creation.intent_use_case import CreationIntentUseCase
 from app.creation.source_task_use_case import SourceTaskConflict
 from app.creation.request_workflow_use_case import current_input, require_running_turn
 
 
 class SourceTaskBinding:
-    def __init__(self, conversations):
+    def __init__(self, conversations, *, read_asset=None):
         self.conversations = conversations
+        self.read_asset = read_asset
 
-    def _source(self, conn, turn_id, input_id, actor, request_id, *, evidence_cut=False):
+    def _source(self, conn, turn_id, input_id, actor, request_id, *, payload):
         member_id = actor.user_id or actor.member_id
         row = conn.execute(
             "SELECT t.*,r.request_context_json FROM assistant_conversation_turns t "
@@ -39,7 +44,27 @@ class SourceTaskBinding:
             item for item in context.get("target_snapshot", {}).get("selected_references", [])
             if item.get("kind") == "material"
         ]
-        if evidence_cut and material_refs:
+        if context.get("transfer_request_ids"):
+            expected = [(ref["selection"]["asset_id"], datetime.fromisoformat(ref["selection"]["expected_updated_at"]))
+                        for ref in material_refs]
+            cuts = payload.get("cuts", [payload])
+            actual = [(cut["asset_id"], datetime.fromisoformat(cut["expected_asset_updated_at"])) for cut in cuts]
+            if (not context.get("companion_device_id") or len(expected) != len(context["transfer_request_ids"])
+                    or [key for key, _ in groupby(actual)] != expected):
+                raise SourceTaskConflict("请按手机选择顺序使用本轮全部视频和原版本。")
+            if self.read_asset is None:
+                raise SourceTaskConflict("无法核对手机选片来源。")
+            for asset_id, version in expected:
+                try:
+                    asset = self.read_asset(actor.workspace_id, asset_id, connection=conn)
+                    path = Path(asset.path)
+                    revision = MaterialSourceFileAccess.material_copy_revision(path.stat())
+                except (KeyError, OSError) as exc:
+                    raise SourceTaskConflict("手机选片已不可用。") from exc
+                if (asset.owner_user_id != member_id or asset.updated_at != version or path.is_symlink()
+                        or revision != context.get("transfer_revisions", {}).get(asset_id)):
+                    raise SourceTaskConflict("手机选片来源已变化，请重新选择。")
+        elif "cuts" in payload and material_refs:
             raise SourceTaskConflict("自主选片不能覆盖用户已固定的原片选择")
         windows = [
             {**item["source_window"], "asset_id": item["selection"]["asset_id"],
@@ -60,7 +85,7 @@ class SourceTaskBinding:
 
     def prepare(self, turn_id, input_id, actor, request_id, payload):
         def read_source(conn):
-            return self._source(conn, turn_id, input_id, actor, request_id, evidence_cut="cuts" in payload)
+            return self._source(conn, turn_id, input_id, actor, request_id, payload=payload)
         with self.conversations._connect() as conn:
             source = read_source(conn)
         try:

@@ -5,6 +5,7 @@ or creation. Interrupted content restarts from byte zero using the same request.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -34,6 +35,14 @@ class MobileTransferActor:
     workspace_id: str
     member_id: str
     owner_user_id: str
+
+
+@dataclass(frozen=True)
+class ReceivedVideo:
+    asset_id: str
+    updated_at: datetime
+    revision: dict[str, str]
+    sha256: str
 
 
 class MobileTransferError(ValueError):
@@ -302,6 +311,39 @@ class MobileTransfers:
             if not received:
                 self._cleanup(row)
 
+    @staticmethod
+    def _destination(actor, root, manifest, receipt):
+        scope = hashlib.sha256(f"{actor.workspace_id}\0{actor.owner_user_id}".encode()).hexdigest()[:16]
+        return root / f"discovery-{scope}-{receipt['sha256']}{Path(manifest['filename']).suffix.lower()}"
+
+    def _video(self, conn, actor, request_id, *, verify_bytes):
+        row = self._row(conn, actor, request_id)
+        if row["state"] != "completed":
+            raise MobileTransferError("not_completed", "请先完成视频接收。")
+        receipt = json.loads(row["receipt_json"])
+        root = self._root(row)
+        path = self._destination(actor, root, json.loads(row["manifest_json"]), receipt)
+        asset = self.assets.get_asset(actor.workspace_id, row["asset_id"], connection=conn)
+        if (asset.owner_user_id != actor.owner_user_id or asset.media_type != "video"
+                or Path(asset.path) != path or path.is_symlink() or not path.is_file()
+                or receipt.get("asset_ref") != f"workspace://{path.name}"):
+            raise MobileTransferError("changed", "所选视频已变更。")
+        # Staging has a different ctime. Verify bytes outside the writer,
+        # then compare the exact file revision under its lock.
+        revision = self._verified_revision(path, receipt) if verify_bytes else _revision(path)
+        return ReceivedVideo(asset.id, asset.updated_at, revision, receipt["sha256"])
+
+    def command_videos(self, actor, request_ids, *, connection=None):
+        try:
+            with (self._connect() if connection is None else nullcontext(connection)) as conn:
+                videos = tuple(self._video(conn, actor, key, verify_bytes=connection is None)
+                               for key in request_ids)
+        except (OSError, KeyError) as exc:
+            raise MobileTransferError("unavailable", "所选视频不可用。") from exc
+        if len({video.asset_id for video in videos}) != len(videos):
+            raise MobileTransferError("duplicate", "所选视频重复。")
+        return videos
+
     def complete(self, actor, request_id):
         with self._connect() as conn:
             row = self._row(conn, actor, request_id)
@@ -312,8 +354,7 @@ class MobileTransfers:
         root, manifest = self._root(row), json.loads(row["manifest_json"])
         source = self._stage(row) / row["temporary_name"]
         receipt = json.loads(row["receipt_json"])
-        scope = hashlib.sha256(f"{actor.workspace_id}\0{actor.owner_user_id}".encode()).hexdigest()[:16]
-        destination = root / f"discovery-{scope}-{receipt['sha256']}{Path(manifest['filename']).suffix.lower()}"
+        destination = self._destination(actor, root, manifest, receipt)
         # Publication may have finished before a process exit or DB rollback.
         # Reconcile the same fully verified file; never infer receipt from size.
         source_revision = self._verified_revision(source, receipt) if source.exists() or source.is_symlink() else None

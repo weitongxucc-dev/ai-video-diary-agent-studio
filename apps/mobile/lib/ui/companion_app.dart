@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../data/mobile_store.dart';
 import '../data/command_controller.dart';
+import '../data/command_draft.dart';
 import 'command_entry.dart';
 import 'conversation_page.dart';
 import '../data/local_media_draft.dart';
@@ -142,7 +143,7 @@ class _CompanionHomeState extends State<CompanionHome>
 
   Future<void> _review() async {
     unawaited(transfers.verifyCompletedSelection(files, notes.text));
-    final openChat = await showModalBottomSheet<bool>(
+    final chatScope = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
@@ -150,19 +151,23 @@ class _CompanionHomeState extends State<CompanionHome>
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
       builder: (context) => ListenableBuilder(
-        listenable: Listenable.merge([store, transfers]),
+        listenable: Listenable.merge([store, transfers, commands]),
         builder: (context, _) => MaterialReviewSheet(
           transfers: transfers,
           files: files,
           notes: notes,
           hasConnection: store.connected && store.accessError == null,
           onNotesChanged: draft.updateNotes,
-          onCommand: () => Navigator.pop(context, true),
+          commands: commands,
+          onCommand: () => Navigator.pop(context, commandScope(store.session!)),
         ),
       ),
     );
     await _saveDraft();
-    if (openChat == true && mounted) await _command();
+    final session = store.session;
+    if (mounted && session != null && chatScope == commandScope(session)) {
+      await _command();
+    }
   }
 
   Future<void> _connect() => showModalBottomSheet<void>(

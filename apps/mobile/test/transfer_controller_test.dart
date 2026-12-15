@@ -2,11 +2,15 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:yaohe_mobile/ui/material_review_sheet.dart';
+import 'package:yaohe_mobile/ui/companion_app.dart';
+import 'package:yaohe_mobile/data/command_draft.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:yaohe_mobile/data/command_controller.dart';
 import 'package:yaohe_mobile/data/host_api.dart';
 import 'package:yaohe_mobile/data/local_media_draft.dart';
 import 'package:yaohe_mobile/data/mobile_store.dart';
@@ -37,6 +41,15 @@ void main() {
         client: MockClient((request) async {
           if (request.url.path.endsWith('/companion/session')) {
             return http.Response(jsonEncode(identityFixture()), 200);
+          }
+          if (request.url.path == '/api/creation-tasks') {
+            return http.Response('{"items":[]}', 200);
+          }
+          if (request.url.path == '/api/companion/conversation') {
+            return http.Response(
+              '{"conversation_id":null,"task_id":null,"turns":[]}',
+              200,
+            );
           }
           final parts = request.url.pathSegments;
           final id = parts[2];
@@ -80,7 +93,11 @@ void main() {
           );
         }),
       );
-      final store = MobileStore(api: api)..session = sessionFixture();
+      final store = MobileStore(api: api)
+        ..session = sessionFixture()
+        ..connected = true;
+      final commands = CommandController(store);
+      addTearDown(commands.dispose);
       final controller = TransferController(store);
       addTearDown(store.dispose);
       addTearDown(controller.dispose);
@@ -113,6 +130,7 @@ void main() {
             body: ListenableBuilder(
               listenable: controller,
               builder: (_, _) => MaterialReviewSheet(
+                commands: commands,
                 files: selected,
                 notes: notes,
                 transfers: controller,
@@ -127,7 +145,7 @@ void main() {
       await send(selected);
       expect(find.text('已入库 1 / 2 段'), findsOneWidget);
       expect(find.textContaining('SECRET'), findsNothing);
-      expect(find.text('去对话说剪辑要求'), findsNothing);
+      expect(find.text('用这 2 段开始剪辑'), findsNothing);
       expect(controller.batchFor(selected, ''), hasLength(2));
       expect(controller.batchFor(old, ''), isEmpty);
       interrupted = false;
@@ -141,12 +159,68 @@ void main() {
       expect(controller.drafts.first.requestId, oldId);
       expect(controller.drafts.first.receipt?.state, 'declared');
       final before = observed.length;
-      await tester.tap(find.text('去对话说剪辑要求'));
+      await tester.tap(find.text('用这 2 段开始剪辑'));
       expect(opened, 1);
+      expect(commands.draft.message, isEmpty);
+      expect(commands.draft.videos.map((v) => v.requestId), complete.toList());
       expect(observed, hasLength(before));
       await finishIO(controller.resumeAll());
       expect(complete, contains(oldId));
       expect(complete, hasLength(3));
+      await tester.pumpWidget(const SizedBox());
+      final reversed = selected.reversed.toList();
+      for (final video in commands.draft.videos) {
+        commands.removeVideo(video);
+      }
+      await LocalMediaDraftRepository().write(LocalMediaDraft(files: reversed));
+      await tester.pumpAndSettle();
+      final calls = observed.length;
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      // App startup creates the native recorder even when only reviewing video.
+      const recorder = MethodChannel('com.llfbandit.record/messages');
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(recorder, (
+        call,
+      ) async {
+        expect(call.method, isIn(['create', 'dispose']));
+        return null;
+      });
+      store.ready = true;
+      await tester.pumpWidget(CompanionApp(store: store));
+      Future<void> waitFor(Finder finder) async {
+        for (var i = 0; i < 300 && finder.evaluate().isEmpty; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 3)),
+          );
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await tester.pumpAndSettle();
+        expect(finder, findsOneWidget);
+      }
+
+      final review = find.text('确认 2 段素材与说明');
+      await waitFor(review);
+      await tester.tap(review);
+      final use = find.text('用这 2 段开始剪辑');
+      await waitFor(use);
+      await tester.tap(use);
+      await tester.pumpAndSettle();
+      expect(find.text('新创作'), findsOneWidget);
+      expect(find.text('1 · video.mp4'), findsOneWidget);
+      expect(find.text('2 · video.mp4'), findsOneWidget);
+      await tester.tap(find.byTooltip('发送'));
+      await tester.pumpAndSettle();
+      final saved = await CommandDraftRepository().read(
+        commandScope(sessionFixture()),
+      );
+      expect(
+        saved.videos.map((v) => v.requestId),
+        complete.take(2).toList().reversed,
+      );
+      expect(observed, hasLength(calls));
       await tester.pumpWidget(const SizedBox());
     },
   );

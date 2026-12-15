@@ -15,10 +15,11 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from app.assistant.inputs import latest_consumed_input
 from app.assistant.projection import public_assistant_text
-from app.assistant.turn_admission_use_case import DirectTurnAdmission
+from app.assistant.turn_admission_use_case import DirectTurnAdmission, TransferredVideo
 from app.companion.identity import CompanionIdentity
 from app.conversation_repository import ConversationRepository
 from app.creation.contracts import CreationTask, TimelineVersion
+from app.mobile_transfers import MobileTransferActor, MobileTransferError, MobileTransfers
 from app.schemas import CreationTaskAssistantTurnRequest, WorkspaceAssistantPlanTurnRequest
 from app.source_policy import knowledge_item_readable
 
@@ -60,6 +61,7 @@ class CommandContext(CommandTarget):
 class CommandSubmission(CommandContext):
     client_request_id: UUID
     message: Instruction
+    transfer_request_ids: list[UUID] = Field(default_factory=list, min_length=1, max_length=12)
 
 
 class CommandReply(CommandTarget):
@@ -103,6 +105,7 @@ def build_command_router(
     *,
     identity_for: Callable[[Request], CompanionIdentity],
     conversations_for: Callable[[], ConversationRepository],
+    transfers_for: Callable[[], MobileTransfers],
     validate_scope: Callable[[Request, str, str], None],
     owned_conversation: Callable[[Request, str], tuple[str, str, dict]],
     read_task: Callable[..., CreationTask],
@@ -226,6 +229,7 @@ def build_command_router(
     def replay(identity, payload, receipt):
         saved = receipt["request_context"]
         if (receipt["user_message"] != payload.message
+                or saved.get("transfer_request_ids", []) != [str(key) for key in payload.transfer_request_ids]
                 or receipt["expected_draft_version"] != payload.expected_draft_version
                 or receipt["expected_reference_version"] != payload.expected_reference_version
                 or (saved.get("expected_timeline_version_id"), saved.get("expected_timeline_sequence"))
@@ -310,17 +314,39 @@ def build_command_router(
 
         try:
             task, current = context_for(request, identity, task_id)
-            if current != CommandContext.model_validate(payload.model_dump(exclude={"client_request_id", "message"})):
+            if current != CommandContext.model_validate(payload.model_dump(
+                    exclude={"client_request_id", "message", "transfer_request_ids"})):
                 raise desktop_conflict()
 
+            transfer_ids = tuple(map(str, payload.transfer_request_ids))
+            if transfer_ids and (task is not None or len(set(transfer_ids)) != len(transfer_ids)):
+                raise desktop_conflict()
+
+            def selected_videos(connection=None):
+                if not transfer_ids:
+                    return ()
+                actor = MobileTransferActor(identity.workspace_id, identity.member_id, identity.member_id)
+                try:
+                    return transfers_for().command_videos(actor, transfer_ids, connection=connection)
+                except MobileTransferError as exc:
+                    raise desktop_conflict() from exc
+
+            videos = selected_videos()
+
             def verify_target(connection: Connection) -> None:
+                if selected_videos(connection) != videos:
+                    raise desktop_conflict()
                 check_editor(request, identity, task_id)
                 latest_task, latest_timeline = read_target(identity, task_id, connection=connection)
                 if (latest_timeline != (current.expected_timeline_version_id, current.expected_timeline_sequence)
                         or (latest_task is not None and latest_task.stage != task.stage)):
                     raise desktop_conflict()
 
-            request.state.direct_turn_admission = DirectTurnAdmission(identity.device_id, verify_target)
+            request.state.direct_turn_admission = DirectTurnAdmission(
+                identity.device_id, verify_target, tuple(
+                    TransferredVideo(key, video.asset_id, video.updated_at.isoformat(), video.revision)
+                    for key, video in zip(transfer_ids, videos, strict=True)
+                ))
             common = {
                 "conversation_id": payload.conversation_id,
                 "client_request_id": payload.client_request_id,

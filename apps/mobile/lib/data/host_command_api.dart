@@ -117,6 +117,10 @@ extension HostCommandApi on HostApi {
         ...context,
         'client_request_id': draft.requestId,
         'message': draft.message.trim(),
+        if (draft.videos.isNotEmpty)
+          'transfer_request_ids': [
+            for (final video in draft.videos) video.requestId,
+          ],
       },
     );
     return CommandReceipt.parse(result, draft);

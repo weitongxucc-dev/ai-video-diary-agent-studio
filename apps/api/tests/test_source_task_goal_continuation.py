@@ -116,7 +116,8 @@ def test_fixed_source_windows_commit_in_reference_order_and_replay(goal_case):
     assert [(item.start_seconds, item.end_seconds) for item in edit_bounds] == [(4.25, 6), (.5, 1.25)]
 
 
-def test_evidence_cuts_publish_one_ordered_task_and_seal_every_source(goal_case):
+@pytest.mark.parametrize("phone", [False, True])
+def test_evidence_cuts_publish_one_ordered_task_and_seal_every_source(goal_case, phone):
     case = goal_case
     member = case.actor.member_id
     second_path = case.path.with_name('second.mp4')
@@ -135,15 +136,30 @@ def test_evidence_cuts_publish_one_ordered_task_and_seal_every_source(goal_case)
     chat = case.conversations.create('local', member, 'home', 'evidence-cuts')
     message = '找有来源的设备铭牌与实际操作镜头，剪成一条视频。'
     draft = case.conversations.save_draft(chat['id'], 'local', member, message, 0)
+    context = {'kind': 'home', 'target_snapshot': {}}
+    if phone:
+        context.update(companion_device_id='phone', transfer_request_ids=[str(uuid4()), str(uuid4())],
+                       transfer_revisions={asset.id: case.repo.material_source_files.material_copy_revision(path.stat())
+                                           for asset, path in zip(assets, [case.path, second_path], strict=True)})
+        context['target_snapshot']['selected_references'] = [
+            {'kind': 'material', 'selection': {'scope': 'asset', 'asset_id': asset.id,
+                                               'expected_updated_at': asset.updated_at.isoformat()}}
+            for asset in reversed(assets)]
     turn, _ = case.conversations.create_turn_idempotent(chat['id'], 'local', member, message, str(uuid4()),
-        draft['draft_version'], request_context={'kind': 'home', 'target_snapshot': {}})
+        draft['draft_version'], request_context=context)
     cuts = tuple(EvidenceCut(asset.id, asset.updated_at, asset.segments[0].id, 3, left, right, sound, reason)
                  for asset, left, right, sound, reason in [
                      (assets[1], 3000, 5500, False, '实地操作展示业务过程'),
                      (assets[0], 1500, 4000, True, '设备铭牌核对型号')])
     command = EvidenceSourceTaskCommand(str(uuid4()), '证据首版', '16:9', cuts, duration_range_seconds=(4, 6))
     body = json.loads(json.dumps(asdict(command), default=lambda timestamp: timestamp.isoformat()))
-    source, guard = SourceTaskBinding(case.conversations).prepare(turn['id'], None, case.actor, command.request_id, body)
+    if phone:
+        first, second = body['cuts']
+        for changed in (first, {'cuts': [second, first]}, {'cuts': [first, {**second, 'asset_id': 'foreign'}]},
+                        {'cuts': [first, {**second, 'expected_asset_updated_at': '2020-01-01T00:00:00Z'}]}):
+            with pytest.raises(SourceTaskConflict, match='手机选择顺序'):
+                SourceTaskBinding(case.conversations).prepare(turn['id'], None, case.actor, command.request_id, changed)
+    source, guard = SourceTaskBinding(case.conversations, read_asset=case.repo.get_asset).prepare(turn['id'], None, case.actor, command.request_id, body)
     with pytest.raises(SourceTaskConflict, match='原始委托'):
         case.use_case.create_evidence_cut(command, case.actor)
     with pytest.raises(SourceTaskConflict, match='修订'):
