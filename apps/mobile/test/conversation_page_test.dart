@@ -1196,6 +1196,7 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       final sent = <Map<String, dynamic>>[];
+      var connected = true;
       final store = host((request) async {
         if (request.url.path.endsWith('/command-context')) {
           return json(contextData);
@@ -1220,7 +1221,7 @@ void main() {
           'status': 'completed',
           'reply': '收到',
         });
-      });
+      }, online: () => connected);
       addTearDown(store.dispose);
       final initial = CommandController(store);
       await tester.pump();
@@ -1255,6 +1256,20 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('1 · 片段3.mp4'), findsOneWidget);
       expect(find.text('按顺序拼接，保留原声'), findsOneWidget);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      connected = false;
+      await store.refresh();
+      await tester.pumpAndSettle();
+      connected = true;
+      await store.refresh();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('按顺序拼接，保留原声'), findsOneWidget);
+      expect(commands.draft.videos.map((item) => item.requestId), [
+        video(3).requestId,
+        video(1).requestId,
+        video(2).requestId,
+      ]);
       expect(sent, isEmpty);
       await tester.tap(find.byTooltip('移除第 1 段视频'));
       await tester.pumpAndSettle();
@@ -1512,6 +1527,83 @@ void main() {
       await read;
       await tester.pump();
       checkComposition();
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'resuming an existing work reads new replies before the old GET returns',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final oldRead = Completer<void>(), oldStarted = Completer<void>();
+      final nextWork = {...task, 'id': 'task-b', 'name': '雨后小城'};
+      var holdOld = false, newReply = false;
+      var workReads = 0;
+      final store = host(
+        (_) async => fail('foreground recovery must not submit'),
+        history: (target) async {
+          if (target == null) return [];
+          if (target == 'task-b') {
+            return [turn('第二部作品', '第二部作品的回复', taskId: target)];
+          }
+          workReads++;
+          final reply = newReply ? '电脑新增的回复' : '电脑旧回复';
+          if (holdOld) {
+            oldStarted.complete();
+            await oldRead.future;
+          }
+          return [turn('核对作品', reply, taskId: target)];
+        },
+      )..tasks = [task, nextWork];
+      addTearDown(store.dispose);
+      final commands = CommandController(store);
+      addTearDown(commands.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConversationPage(commands: commands, onConnect: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('新创作'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('河畔日记'));
+      await tester.pumpAndSettle();
+      expect(find.text('电脑旧回复'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '尚未发出的追问');
+      await tester.pump();
+
+      holdOld = true;
+      final read = commands.sync();
+      await oldStarted.future;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      final beforeResume = workReads;
+      newReply = true;
+      holdOld = false;
+      await tester.pump(const Duration(seconds: 5));
+      expect(workReads, beforeResume);
+      expect(find.text('电脑新增的回复'), findsNothing);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('电脑新增的回复'), findsOneWidget);
+      expect(find.text('尚未发出的追问'), findsOneWidget);
+
+      await tester.tap(
+        find.descendant(of: find.byType(AppBar), matching: find.text('河畔日记')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('雨后小城'));
+      await tester.pumpAndSettle();
+      oldRead.complete();
+      await read;
+      await tester.pumpAndSettle();
+      expect(find.text('第二部作品的回复'), findsOneWidget);
+      expect(find.text('电脑旧回复'), findsNothing);
+      expect(find.text('电脑新增的回复'), findsNothing);
+      expect(find.text('尚未发出的追问'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     },
   );

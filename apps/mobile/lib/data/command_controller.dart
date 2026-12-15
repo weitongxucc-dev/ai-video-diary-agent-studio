@@ -98,7 +98,16 @@ class CommandController extends ChangeNotifier {
         (_) => unawaited(sync()),
       );
       unawaited(sync());
+    } else {
+      _invalidateRead();
     }
+  }
+
+  void _invalidateRead() {
+    if (!_reading) return;
+    // The next sync can query again without replacing the focused draft.
+    _generation++;
+    _reading = busy = false;
   }
 
   void _resetTarget() {
@@ -140,10 +149,7 @@ class CommandController extends ChangeNotifier {
       _openingHome = busy = _posting = false;
       targetNotice = _unconfirmed;
     } else if (!store.connected && _reading) {
-      // A pre-outage receipt or history read must not block the reconnect
-      // query. Keep the pending UUID, follow-up and confirmed turns intact.
-      _generation++;
-      _reading = busy = false;
+      _invalidateRead();
     } else if (reconnect) {
       unawaited(sync());
     }
