@@ -6680,7 +6680,7 @@ def _render_preparation_required(execution, task, actor) -> bool:
     def capacity():
         if runtime is not None:
             return audio_input_capacity(runtime.resource_profile.budget.cpu_audio)
-        return saved_render_capacity(settings, os.environ, "cpu_audio")
+        return saved_render_capacity(settings, os.environ, "cpu_audio", for_admission=True)
 
     return execution.source_audio_needs_preparation(task, actor, capacity)
 

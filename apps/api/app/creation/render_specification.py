@@ -55,7 +55,7 @@ def audio_input_capacity(budget):
     return {"status": "verified", "max_input_bytes": budget.max_input_bytes, "max_input_count": budget.max_input_count}
 
 
-def saved_render_capacity(settings, environment, operation):
+def saved_render_capacity(settings, environment, operation, *, for_admission=False):
     """Verify the applicable saved limit without resolving other adapters or live capacity."""
     if settings.device_resource_mode != "normal":
         return {"status": "unknown"}
@@ -81,6 +81,10 @@ def saved_render_capacity(settings, environment, operation):
         return {"status": "unknown"}
     if profile.unavailable.get(operation) == "backend_identity_changed_or_unavailable":
         return {"status": "stale"}
+    # A cold driver will enforce the loaded audio limits even for a declared
+    # profile. The UI can only call them measured with a recorded receipt.
+    if for_admission and operation == "cpu_audio":
+        return audio_input_capacity(profile.budget.cpu_audio)
     if profile.evidence.get(operation, {}).get("status") != "recorded":
         return {"status": "unknown"}
     budget = getattr(profile.budget, operation)

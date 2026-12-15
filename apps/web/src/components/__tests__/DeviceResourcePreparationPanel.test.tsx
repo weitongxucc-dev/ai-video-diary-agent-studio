@@ -286,7 +286,7 @@ it('starts cutoff measurement only on explicit submit and reopens the same recor
   expect(screen.getByText('提交截取时会核对素材、区间和当前设备条件。')).toBeVisible();
   expect(api.read).toHaveBeenCalledWith(cutId, scope);
   fireEvent.click(screen.getByRole('button', { name: '核验并启用' }));
-  await screen.findByText(/已取得核验启用回执/);
+  await screen.findByText(/设备准备已启用/);
   expect(api.finalize).toHaveBeenCalledWith(cutId, scope, requestSignal);
   expect(api.prepare).toHaveBeenCalledTimes(1);
   expect(screen.getByRole('checkbox', { name: '同时测量 MP4 截取' })).not.toBeChecked();
@@ -347,7 +347,7 @@ it('observes a saved queue identity and enables only after verified finalization
   render(<DeviceResourcePreparationPanel/>);
   fireEvent.click(await screen.findByRole('button', { name: '核验并启用' }));
   expect(await screen.findByText('基础媒体准备已记录')).toBeVisible();
-  expect(screen.getByText(/已委托的制作将在条件满足后继续/)).toBeVisible();
+  expect(screen.getByText(/请回到作品查看制作进度/)).toBeVisible();
   expect(api.read).toHaveBeenCalledWith(queued.id, scope);
   expect(api.finalize).toHaveBeenCalledWith(queued.id, scope, requestSignal);
   expect(api.prepare).not.toHaveBeenCalled();

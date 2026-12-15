@@ -412,7 +412,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
       setSourceRefresh(value => value + 1);
       void refresh();
     }}><RefreshCw/></IconButton></header>
-    <p className={styles.secondary}>按你使用的视频规格检查本机画面与音频处理条件，不会制作已有作品。配音模型等能力另行检查。</p>
+    <p className={styles.secondary}>检查本机画面与音频处理能力。启用后，等待设备的已授权制作可能自动继续。配音模型另行检查。</p>
     {status?.production_blocker && <p role="status">{status.production_blocker}</p>}
     {status && !status.preparation_configured ? <p>请从桌面应用打开设置，绑定本机设备配置后再准备。</p>
       : status && !status.cpu_preparation_supported ? <p>当前系统尚不支持基础媒体准备；请使用已适配的 macOS 桌面版本。</p> : null}
@@ -455,7 +455,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
         : `本作品已核实的原声输入 ${sourceInput.bytes.toLocaleString('zh-CN')} 字节，共 ${sourceInput.count} 路。`}
     </p> : null}
     {attempt && !closed ? <p role="status">{attempt.inputRejected ? '输入尚未被接受，未开始准备。请修改规格后再提交。' : receipt ? receiptLabel(receipt) : '尚未取得原请求的队列回执，请沿原输入继续核对。'}</p> : null}
-    {closed ? <p role="status">{receipt?.state === 'done' ? '已取得核验启用回执，已委托的制作将在条件满足后继续，请回到作品查看进度。' : '原准备已收束，资源档是否可用以当前读取结果为准。'}</p> : null}
+    {closed ? <p role="status">{receipt?.state === 'done' ? '设备准备已启用。请回到作品查看制作进度。' : '原准备已收束，资源档是否可用以当前读取结果为准。'}</p> : null}
     {cutMeasurementMessage ? <p role="status">{cutMeasurementMessage}</p> : null}
     {cutReceiptId ? <div className={styles.cutReceipt}>
       <p>截取准备回执编号 <code>{cutReceiptId}</code></p>
