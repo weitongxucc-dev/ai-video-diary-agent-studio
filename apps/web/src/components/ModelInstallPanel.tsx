@@ -2,13 +2,13 @@
 
 import formStyles from "./SettingsForm.module.css";
 import { buttonClassName } from "@/components/ui/button-styles";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { getModelInstallJob, installLocalModel } from "@/lib/api";
 import type { LocalModelStatus, ModelInstallJob } from "@/lib/types";
 
 type Props = {
-  models: LocalModelStatus[];
+  models: LocalModelStatus[] | null;
   modelRootPath: string;
 };
 
@@ -28,6 +28,7 @@ function errorMessage(error: unknown): string {
 
 export function ModelInstallPanel({ models, modelRootPath }: Props) {
   const router = useRouter();
+  const [checkingCatalog, startCatalogCheck] = useTransition();
   const [accepted, setAccepted] = useState<Record<string, boolean>>({});
   const [jobs, setJobs] = useState<Record<string, ModelInstallJob>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -80,7 +81,14 @@ export function ModelInstallPanel({ models, modelRootPath }: Props) {
         <code>{modelRootPath || "未配置"}</code>
       </p>
       <div className="settings-grid">
-        {models.map((model) => {
+        {models === null ? <div>
+          <p role="alert">暂时无法读取本机模型。可以重新读取，已保存的目录设置会保留。</p>
+          <button className={buttonClassName({ variant: "outline" })} type="button" disabled={checkingCatalog}
+            onClick={() => startCatalogCheck(() => router.refresh())}>
+            {checkingCatalog ? "正在读取模型…" : "重新读取模型"}
+          </button>
+        </div> : models.length === 0 ? <p>当前没有列出的本机模型。</p> : null}
+        {models?.map((model) => {
           const job = jobs[model.model.id];
           const active = job && ["queued", "running"].includes(job.status);
           const progress = Math.round((job?.progress ?? 0) * 100);

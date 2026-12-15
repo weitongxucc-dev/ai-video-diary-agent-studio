@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { needsInitialVideoDraft } from "@/lib/preflight-draft-url";
 import {
+  isDeviceInviteAcceptApiPath,
   isLocalAuthMode,
   isOnboardingSupportPath,
   isPublicApiPath,
@@ -129,6 +130,12 @@ export async function middleware(request: NextRequest) {
         session.response,
       );
     }
+    if (session.onboardingReadFailed && !isDeviceInviteAcceptApiPath(request.method, pathname)) {
+      return copyRefreshedSession(NextResponse.json(
+        { error: "auth_dependency_unavailable", detail: "暂时无法核验工作区，请稍后重新读取。" },
+        { status: 503, headers: { "Cache-Control": "no-store" } },
+      ), session.response);
+    }
     if (
       shouldBlockOnboarding(
         session.userId,
@@ -158,6 +165,14 @@ export async function middleware(request: NextRequest) {
       signInRedirectUrl(request.nextUrl, error),
       session.response,
     );
+  }
+
+  if (session.onboardingReadFailed) {
+    // Keep the original URL so a document reload returns to the same work.
+    const recovery = NextResponse.rewrite(new URL("/onboarding/check-workspace", request.nextUrl));
+    const response = copyRefreshedSession(recovery, session.response);
+    response.headers.set("Cache-Control", "no-store");
+    return response;
   }
 
   if (!session.onboardingComplete && !isOnboardingSupportPath(pathname)) {

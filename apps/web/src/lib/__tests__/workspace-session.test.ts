@@ -32,3 +32,11 @@ it('keeps failed readiness reads unavailable without returning raw diagnostics',
   mocks.createClient.mockResolvedValue(fixture({ readError: true }).client); expect(await readWorkspaceSession()).toEqual({ status: 'unavailable' });
   mocks.createClient.mockRejectedValue(new Error('private configuration detail')); expect(await readWorkspaceSession()).toEqual({ status: 'unavailable' });
 });
+
+it('keeps the verified account when the workspace lookup itself rejects', async () => {
+  const current = fixture();
+  current.query.maybeSingle.mockRejectedValueOnce(new Error('private diagnostic'));
+  const value = await readVerifiedWorkspaceSession(current.client);
+  expect(value).toMatchObject({ userId: 'user-a', onboardingComplete: false, onboardingReadFailed: true });
+  expect(JSON.stringify(value)).not.toContain('private diagnostic');
+});

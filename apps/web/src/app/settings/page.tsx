@@ -34,23 +34,24 @@ import type {
 
 import styles from "./llm-service-state.module.css";
 import own from "./SettingsWorkspace.module.css";
+import { isLocalAuthMode } from "@/lib/auth/routing";
 
 export const dynamic = "force-dynamic";
 
 async function loadSettings(): Promise<{
   runtime: RuntimeSettings | null;
-  models: LocalModelStatus[];
+  models: LocalModelStatus[] | null;
   foundation: ProductionFoundation | null;
   offline: boolean;
 }> {
   const [runtime, catalog, foundation] = await Promise.all([
     getRuntimeSettings().catch(() => null),
-    getLocalModels().catch(() => ({ models: [] })),
+    getLocalModels().catch(() => null),
     getProductionFoundation().catch(() => null),
   ]);
   return {
     runtime,
-    models: catalog.models,
+    models: catalog?.models ?? null,
     foundation,
     offline: runtime === null,
   };
@@ -472,7 +473,7 @@ export default async function SettingsPage({
       case "runtime":
         return { status: "按需查看", impact: "用于解释能力阻断和修复动作，不改变普通创作默认值。", actionHref: "/health", actionLabel: "打开运行检查" };
       case "creators":
-        return { status: "当前工作区", impact: "影响成员权限、共享范围和手机伴侣归属。", actionHref: "/members", actionLabel: "管理成员" };
+        return { status: "当前工作区", impact: "影响成员权限、共享范围和手机伴侣归属。", actionHref: "/members", actionLabel: isLocalAuthMode() ? "管理成员" : "查看成员身份" };
       case "appearance":
         return { status: "当前界面偏好", impact: "只影响本机界面和操作习惯，不影响成片内容。" };
       case "about":

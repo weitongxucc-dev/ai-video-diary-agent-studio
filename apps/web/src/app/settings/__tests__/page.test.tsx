@@ -8,6 +8,7 @@ const api = vi.hoisted(() => ({
   getLocalModels: vi.fn(),
   getProductionFoundation: vi.fn(),
   getVoiceProfiles: vi.fn(),
+  refresh: vi.fn(),
 }));
 vi.mock("@/lib/api.server", () => api);
 vi.mock("@/app/actions", () => ({
@@ -30,7 +31,10 @@ vi.mock("@/components/FormErrorBanner", () => ({
   FormErrorBanner: ({ children }: { children: ReactNode }) => <form>{children}</form>,
 }));
 vi.mock("@/components/DirectoryPickerButton", () => ({ DirectoryPickerButton: ({ kind = "directory", targetName }: { kind?: string; targetName: string }) => <button data-picker-kind={kind} data-target={targetName}>选择{kind === "file" ? "文件" : "目录"}</button> }));
-vi.mock("@/components/ModelInstallPanel", () => ({ ModelInstallPanel: () => null }));
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...await importOriginal<typeof import("next/navigation")>(),
+  useRouter: () => ({ refresh: api.refresh }),
+}));
 
 vi.mock("@/components/PeopleAndVoiceWorkspace", () => ({
   PeopleAndVoiceWorkspace: ({ initialView }: { initialView: string }) => <div>档案管理入口 {initialView}</div>,
@@ -391,4 +395,31 @@ it("keeps the voice registry usable without a production profile", async () => {
   expect(screen.getByText("档案管理入口 voices")).toBeVisible();
   expect(screen.getByRole("link", { name: "管理人物与声音" })).toHaveAttribute("href", "/profiles?mode=manage&view=voices");
   expect(screen.queryByText("尚未选择默认声音")).not.toBeInTheDocument();
+});
+
+it("keeps the configured directory and re-reads an unavailable local catalog without saving", async () => {
+  const runtime = runtimeWithServiceState("available");
+  runtime.settings.push({ name: "MODEL_ROOT_PATH", configured: true, value: "/Volumes/qa/models", secret: false });
+  api.getRuntimeSettings.mockResolvedValue(runtime);
+  api.getLocalModels.mockRejectedValueOnce(new Error('{"internal":"catalog-details"}'));
+  const props = { searchParams: Promise.resolve({ section: "paths" }) };
+  const view = render(await SettingsPage(props));
+  const catalog = screen.getByRole("group", { name: "本地模型安装" });
+  fireEvent.click(screen.getByText("本地模型安装与诊断"));
+  expect(within(catalog).getByRole("alert")).toHaveTextContent("暂时无法读取本机模型");
+  expect(within(catalog).getByRole("alert")).not.toHaveTextContent("catalog-details");
+  expect(within(catalog).getByText("/Volumes/qa/models")).toBeInTheDocument();
+  const retry = within(catalog).getByRole("button", { name: "重新读取模型" });
+  expect(retry).toHaveAttribute("type", "button");
+  api.refresh.mockClear();
+  fireEvent.click(retry);
+  expect(api.refresh).toHaveBeenCalledOnce();
+
+  api.getLocalModels.mockResolvedValueOnce({ models: [{ model: { id: "local-model", display_name: "本机模型样本",
+    approximate_download_bytes: 1, license_name: "样本许可证", license_url: "https://example.invalid/license" },
+    ready: true, message: "已安装" }] });
+  view.rerender(await SettingsPage(props));
+  expect(within(catalog).getByText("本机模型样本")).toBeInTheDocument();
+  expect(within(catalog).queryByRole("alert")).not.toBeInTheDocument();
+  expect(within(catalog).getByText("/Volumes/qa/models")).toBeInTheDocument();
 });
