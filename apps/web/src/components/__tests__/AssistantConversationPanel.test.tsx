@@ -816,6 +816,20 @@ describe("actual goal progress", () => {
     expect(screen.queryByText("任务已采用，等待接续制作。")).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "打开这个视频任务" })).toHaveAttribute("href", "/tasks/task-one");
   });
+  it("distinguishes a delivered home task from an assistant spot check", () => {
+    const saved = conversation("home");
+    const turn = saved.turns[0];
+    turn.events = [];
+    turn.result = { kind: "creation_task_adopted", goal_continuation: {
+      original_turn_id: turn.id, current_turn_id: turn.id, workspace_id: saved.workspace_id, conversation_id: saved.id,
+      task_id: "task-one", status: "production_completed", waiting_reason: "output_not_checked",
+      production_result: { scope: "production", status: "succeeded", job_id: "finished-job", timeline_version_id: "v5", video_ready: true },
+    }};
+    render(<AssistantConversationPanel state={state({conversation: saved})} input="" onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="首页" />);
+    const result = screen.getByRole("link", { name: "打开这个视频任务" }).parentElement!;
+    expect(result).toHaveTextContent("成片已生成。本轮尚无完整的助手抽查结论。");
+    expect(result).not.toHaveTextContent(/质检通过|质检未完成|助手抽查已完成|暂无助手抽查记录/);
+  });
   it("shows verified production completion without claiming output inspection or reviving an old failure", () => {
     const saved = goalTaskConversation("production_completed");
     saved.turns[0].status = "failed";
@@ -825,9 +839,9 @@ describe("actual goal progress", () => {
     render(<AssistantConversationPanel state={state({conversation: saved})} input="" onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="当前任务" />);
     const summary = screen.getByLabelText("本次目标执行状态");
     expect(summary).toHaveTextContent("成片已生成");
-    expect(screen.getByText("本轮回复曾中断；成片已生成，输出尚未检查，历史记录保留。")).toBeVisible();
+    expect(screen.getByText("本轮回复曾中断。成片已生成，本轮尚无完整的助手抽查结论。")).toBeVisible();
     fireEvent.click(summary);
-    expect(screen.getByText("成片已生成；输出尚未检查。")).toBeVisible();
+    expect(screen.getByText("本轮尚无完整的助手抽查结论。")).toBeVisible();
     expect(screen.queryByLabelText("实际输出检查范围")).not.toBeInTheDocument();
     expect(screen.queryByText("接续未取得新进展")).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "查看对应任务与成片" })).toHaveAttribute("href", "/tasks/task-one");
@@ -1008,7 +1022,7 @@ describe("actual goal progress", () => {
       onSend={vi.fn()} busy={false} configured scopeLabel="当前任务"/>;
     const view = render(panel());
     expect(screen.getByLabelText("本次目标执行状态")).toHaveTextContent("接续未取得新进展");
-    expect(screen.queryByText(/制作与技术检查已恢复完成/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/助手抽查已完成/)).not.toBeInTheDocument();
     goal.completed_output_checkpoint = {status: "completed", scope: "production_and_output_observation",
       job_id: "real-creation", observation_job_id: "real-observation", timeline_version_id: "actual-version",
       sha256: "a".repeat(64), measurement_scope: "actual_output_bounded_frames", unavailable: [
@@ -1017,14 +1031,14 @@ describe("actual goal progress", () => {
       ]};
     view.rerender(panel());
     const summary = screen.getByLabelText("本次目标执行状态");
-    expect(summary).toHaveTextContent("制作与技术检查已完成");
-    expect(screen.getByText("本轮回复曾中断；制作与技术检查已恢复完成，历史失败保留。")).toBeVisible();
+    expect(summary).toHaveTextContent("成片已生成，助手抽查已完成");
+    expect(screen.getByText("本轮回复曾中断。成片已生成，助手抽查已完成。")).toBeVisible();
     fireEvent.click(summary);
     const details = summary.closest("details")!;
     expect(within(details).getByText(/实际成片的有限抽帧与媒体参数，未逐帧检查/)).toBeVisible();
     expect(within(details).getByText("像素测量不代表看懂内容。")).toBeVisible();
     expect(within(details).getByText("本次没有转写或听感检查。")).toBeVisible();
-    expect(within(details).getByText("这份技术检查不能替代对全部创作要求的验收。")).toBeVisible();
+    expect(within(details).getByText("助手抽查与自动质检分开记录。请回看成片，确认是否符合创作要求。")).toBeVisible();
     expect(within(details).queryByText("开始制作")).not.toBeInTheDocument();
     expect(screen.getByText("开始制作").parentElement).toHaveTextContent("未收到结果");
     expect(within(details).getByRole("link", {name: "查看对应任务与成片"})).toHaveAttribute("href", "/tasks/task-one");
@@ -1033,7 +1047,7 @@ describe("actual goal progress", () => {
     goal.status = "invalidated";
     view.rerender(panel());
     expect(summary).toHaveTextContent("原目标已停止接续");
-    expect(screen.queryByText(/制作与技术检查已恢复完成/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/助手抽查已完成/)).not.toBeInTheDocument();
     expect(screen.queryByRole("link", {name: "查看对应任务与成片"})).not.toBeInTheDocument();
   });
 
@@ -1119,7 +1133,7 @@ describe("actual goal progress", () => {
     view.rerender(panel());
     expect(screen.getByText("当前是 V10。")).toBeVisible();
     expect(screen.queryByLabelText("本次目标执行状态")).not.toBeInTheDocument();
-    const history = screen.getByText("历史交付技术检查");
+    const history = screen.getByText("历史成片抽查");
     expect(history.closest("article")).toHaveAttribute("data-turn-id", root.id);
     fireEvent.click(history);
     const historical = within(history.closest("details")!);
@@ -1143,20 +1157,20 @@ describe("actual goal progress", () => {
       "unrelated_timeline_change", "new_user_turn", undefined]) {
       goal.waiting_reason = reason;
       view.rerender(panel());
-      expect(screen.queryByText("历史交付技术检查")).not.toBeInTheDocument();
+      expect(screen.queryByText("历史成片抽查")).not.toBeInTheDocument();
     }
     goal.waiting_reason = "new_user_instruction";
     view.rerender(panel());
 
     valid.result = null;
     view.rerender(panel());
-    const restoredHistory = screen.getByText("历史交付技术检查").closest("details")!;
+    const restoredHistory = screen.getByText("历史成片抽查").closest("details")!;
     expect(within(restoredHistory).queryByText(/实际抽帧时间/)).not.toBeInTheDocument();
     for (const key of ["task_id", "conversation_id", "workspace_id", "original_turn_id", "completed_output_checkpoint"]) {
       const original = goal[key];
       goal[key] = "mismatched";
       view.rerender(panel());
-      expect(screen.queryByText("历史交付技术检查")).not.toBeInTheDocument();
+      expect(screen.queryByText("历史成片抽查")).not.toBeInTheDocument();
       goal[key] = original;
     }
 
@@ -1167,7 +1181,7 @@ describe("actual goal progress", () => {
         original_turn_id: "new-production", current_turn_id: "new-production"}}});
     view.rerender(panel());
     expect(screen.getByLabelText("本次目标执行状态")).toHaveTextContent("等待查看并采用修改");
-    expect(screen.getByText("历史交付技术检查").closest("article")).toHaveAttribute("data-turn-id", root.id);
+    expect(screen.getByText("历史成片抽查").closest("article")).toHaveAttribute("data-turn-id", root.id);
   });
 
   it("retains the expanded goal and middle reading while a bound continuation appends real steps", async () => {
