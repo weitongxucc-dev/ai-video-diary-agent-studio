@@ -45,6 +45,59 @@ it("only rereads a failed status until the original check is known, then allows 
     expect(api.fresh).toHaveBeenCalledExactlyOnceWith("task");
 });
 
+it("keeps a lost start unresolved until a different check is verified for the same output", async () => {
+    const before = { ...failed(), check_state:"done", result_status:"clean", continuation:null } as const;
+    const newCheck = { ...before, check_id:"check-new" };
+    api.read.mockResolvedValueOnce(before)
+        .mockResolvedValueOnce(before)
+        .mockRejectedValueOnce(new Error("STATUS_READ_LOST"))
+        .mockResolvedValueOnce({ ...newCheck, timeline_version_id:"other-version" })
+        .mockResolvedValueOnce({ ...newCheck, render_ref:"other-output" })
+        .mockResolvedValueOnce({ ...newCheck, check_id:null, render_ref:null })
+        .mockResolvedValueOnce(newCheck);
+    api.fresh.mockRejectedValueOnce(new Error("START_REPLY_LOST"));
+    render(<FinalVideoQualityCheck {...props}/>);
+    await screen.findByText("未发现确定性媒体问题");
+    fireEvent.click(screen.getByRole("button", { name:"重新检查成片" }));
+    await screen.findByText(/暂时无法确认成片检查是否已开始/);
+
+    fireEvent.click(screen.getByRole("button", { name:"查询原检查状态" }));
+    expect(await screen.findByText(/只查到启动前的检查记录/)).toBeVisible();
+    expect(screen.queryByText("未发现确定性媒体问题")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name:"重新检查成片" })).not.toBeInTheDocument();
+    for (const expectedReads of [3, 4, 5, 6]) {
+        fireEvent.click(screen.getByRole("button", { name:"查询原检查状态" }));
+        await waitFor(()=>expect(api.read).toHaveBeenCalledTimes(expectedReads));
+        await waitFor(()=>expect(screen.getByRole("button", { name:"查询原检查状态" })).toBeEnabled());
+        expect(screen.queryByRole("button", { name:"重新检查成片" })).not.toBeInTheDocument();
+    }
+    expect(api.fresh).toHaveBeenCalledExactlyOnceWith("task");
+    expect(api.resume).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name:"查询原检查状态" }));
+    expect(await screen.findByText("未发现确定性媒体问题")).toBeVisible();
+    expect(screen.getByRole("button", { name:"重新检查成片" })).toBeEnabled();
+    expect(api.fresh).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the lost start scoped to its output when the view switches away and back", async () => {
+    const before = failed();
+    api.read.mockResolvedValueOnce(before)
+        .mockResolvedValueOnce({ ...before, timeline_version_id:"other-version", check_state:"none", check_id:null, continuation:null })
+        .mockResolvedValueOnce(before);
+    api.fresh.mockRejectedValueOnce(new Error("START_REPLY_LOST"));
+    const view = render(<FinalVideoQualityCheck {...props}/>);
+    await screen.findByText("成片检查失败");
+    fireEvent.click(screen.getByRole("button", { name:"重新检查成片" }));
+    await screen.findByText(/暂时无法确认成片检查是否已开始/);
+    view.rerender(<FinalVideoQualityCheck {...props} versionId="other-version" outputUrl="/other-output"/>);
+    await screen.findByText("当前成片尚未检查");
+    expect(screen.getByRole("button", { name:"重新检查成片" })).toBeEnabled();
+    view.rerender(<FinalVideoQualityCheck {...props}/>);
+    expect(await screen.findByText(/只查到启动前的检查记录/)).toBeVisible();
+    expect(screen.queryByRole("button", { name:"重新检查成片" })).not.toBeInTheDocument();
+    expect(api.fresh).toHaveBeenCalledExactlyOnceWith("task");
+});
+
 it("continues only the original failed phase, preserves its completed prefix and reads actual progress rather than claiming admission", async () => {
     api.read.mockResolvedValueOnce(failed()).mockResolvedValue({ ...failed(), check_state: "checking", continuation: { ...failed().continuation!, can_request: false, reason_code: "request_in_flight" } });
     api.resume.mockResolvedValue({ check_id: "check-original", job_id: "job-original", request_id: "successor-request" });

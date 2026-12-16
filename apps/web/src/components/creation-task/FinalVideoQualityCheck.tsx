@@ -12,6 +12,11 @@ const findingLabels: Record<CreationTaskQualityCheck["findings"][number]["kind"]
 };
 type Continuation = NonNullable<CreationTaskQualityCheck["continuation"]>;
 type PendingContinuation = { check_id: string; job_id: string; failed_request_id: string };
+type PendingCheckStart = {
+    previousCheckId: string | null;
+    previousCheckKnown: boolean;
+    previousRenderRef: string | null;
+};
 type VerifiedVideoDuration = { taskId: string; versionId: string; outputUrl: string; seconds: number };
 const phaseLabels: Record<string, string> = { metadata: "媒体信息", black_frames: "黑帧检查", truncation: "尾部截断检查", clipping: "音频削波检查", finalize: "结果汇总" };
 const continuationReasons: Record<NonNullable<Continuation["reason_code"]>, string> = {
@@ -34,7 +39,7 @@ export function FinalVideoQualityCheck({ taskId, versionId, outputUrl, onLocate,
     const [reading, setReading] = useState<{ sourceKey: string; result: CreationTaskQualityCheck } | null>(null);
     const result = reading?.sourceKey === sourceKey ? reading.result : null;
     const setResult = useCallback((result: CreationTaskQualityCheck) => setReading({ sourceKey, result }), [sourceKey]);
-    const [error, setError] = useState<"read" | "start" | null>(null);
+    const [error, setError] = useState<"read" | "start" | "start-old" | null>(null);
     const [submitting, setSubmitting] = useState(false);
     const [continuing, setContinuing] = useState(false);
     const [pendingContinuation, setPendingContinuation] = useState<PendingContinuation | null>(null);
@@ -42,17 +47,31 @@ export function FinalVideoQualityCheck({ taskId, versionId, outputUrl, onLocate,
     const [continuationNotice, setContinuationNotice] = useState<string | null>(null);
     const [continuationError, setContinuationError] = useState<string | null>(null);
     const revision = useRef(0);
+    const pendingStarts = useRef(new Map<string, PendingCheckStart>());
     const readCheck = useCallback(async (current: number) => {
         try {
             const next = await getCreationTaskQualityCheck(taskId);
             if (current !== revision.current) return;
+            const pending = pendingStarts.current.get(sourceKey);
+            if (pending) {
+                // The latest read can still return the previous check. Only a
+                // different check for the current output can settle the view.
+                const sameOutput = versionId && next.timeline_version_id === versionId && !next.stale && next.render_ref
+                    && (!pending.previousRenderRef || pending.previousRenderRef === next.render_ref);
+                if (!sameOutput || !next.check_id || next.check_state === "none" || !pending.previousCheckKnown
+                    || next.check_id === pending.previousCheckId) {
+                    setError(sameOutput && next.check_id && next.check_id === pending.previousCheckId ? "start-old" : "start");
+                    return;
+                }
+                pendingStarts.current.delete(sourceKey);
+            }
             setResult(next);
             setError(null);
             return next;
         } catch {
-            if (current === revision.current) setError("read");
+            if (current === revision.current) setError(pendingStarts.current.has(sourceKey) ? "start" : "read");
         }
-    }, [taskId, setResult]);
+    }, [taskId, setResult, sourceKey, versionId]);
     useEffect(() => {
         const current = ++revision.current;
         setReading(null);
@@ -74,7 +93,14 @@ export function FinalVideoQualityCheck({ taskId, versionId, outputUrl, onLocate,
     }, [result, readCheck, error, submitting, continuing]);
     async function check() {
         if (!result || error || submitting || pendingContinuation || continuing) return;
+        if (pendingStarts.current.has(sourceKey)) return;
         const current = revision.current;
+        const attempt: PendingCheckStart = {
+            previousCheckId: result.check_id,
+            previousCheckKnown: Boolean(result.check_id) || result.check_state === "none",
+            previousRenderRef: result.timeline_version_id === versionId && !result.stale ? result.render_ref : null,
+        };
+        pendingStarts.current.set(sourceKey, attempt);
         setSubmitting(true);
         setError(null);
         setContinuedFrom(null);
@@ -82,6 +108,7 @@ export function FinalVideoQualityCheck({ taskId, versionId, outputUrl, onLocate,
         setContinuationError(null);
         try {
             const next = await checkCreationTaskQuality(taskId);
+            if (pendingStarts.current.get(sourceKey) === attempt) pendingStarts.current.delete(sourceKey);
             if (current === revision.current)
                 setResult(next);
         }
@@ -146,7 +173,7 @@ export function FinalVideoQualityCheck({ taskId, versionId, outputUrl, onLocate,
         && !submitting && !continuing && !continuationError
         && typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0
         ? { taskId, versionId, outputUrl, seconds } : null;
-    const label = error === "read" ? "检查结果读取失败" : error === "start" ? "检查是否开始待核对"
+    const label = error === "read" ? "检查结果读取失败" : error ? "检查是否开始待核对"
         : stale ? "旧检查已失效，请检查当前成片"
         : !current ? "正在读取检查结果" : current.check_state === "checking" ? "成片检查中"
             : current.check_state === "failed" ? "成片检查失败"
@@ -161,6 +188,7 @@ export function FinalVideoQualityCheck({ taskId, versionId, outputUrl, onLocate,
     <p>检查黑帧、尾部截断、音频削波、起点时间戳错位和交付时长偏差；内容质量仍需人工确认。</p>
     {error === "read" ? <p role="alert">暂时无法读取成片检查结果，请重新查询。</p> : null}
     {error === "start" ? <p role="alert">暂时无法确认成片检查是否已开始，请查询原检查状态。</p> : null}
+    {error === "start-old" ? <p role="alert">只查到启动前的检查记录。这次检查是否已开始仍待核对。</p> : null}
     {current?.error && current.check_state !== "failed" ? <p role="alert">部分检查信息暂时无法读取。</p> : null}
     {current?.continuation ? <section aria-label="原失败阶段续检">
       <h3>原失败阶段续检</h3>
