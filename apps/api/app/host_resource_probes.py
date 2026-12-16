@@ -1535,6 +1535,16 @@ class HostResourceProbe:
             if any(resources[name] == 0 for name in
                    ("width_px", "height_px", "clip_count", "max_output_bytes", "threads")):
                 return decision(None, "render_required_fields_zero")
+            if kind == "creation_render" and "picture_fragment_unit" in resources:
+                temporary = resources.get("picture_temporary_limit_bytes")
+                if type(temporary) is not int or temporary <= 0:
+                    return decision(None, "render_integer_fields_invalid")
+                checks["picture_temporary_limit_bytes"] = {
+                    "actual": temporary, "maximum": render.additional_disk_bytes,
+                    "passed": temporary <= render.additional_disk_bytes,
+                }
+                if temporary > render.additional_disk_bytes:
+                    return decision(False, "declared_resources_exceed_budget")
             if kind == "task_clip_preview" and (resources.get("silent") is not True or resources.get("clip_preview") is not True
                     or resources.get("output_count") != 2 or resources.get("preview_window_limit_seconds") != 5.
                     or resources["duration_seconds"] > 5 or resources["clip_count"] != 1 or resources["overlay_count"] != 0
