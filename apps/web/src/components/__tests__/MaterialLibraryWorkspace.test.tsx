@@ -516,6 +516,25 @@ it("links the empty material library to the shared new video entry", () => {
   expect(screen.getByRole("link", { name: "新建视频" })).toHaveAttribute("href", "/production?new=1");
 });
 
+it.each([false, true])("retries an unverified initial list before showing a result (has assets: %s)", async hasAssets => {
+  vi.mocked(getProductionMaterials)
+    .mockRejectedValueOnce(new Error("internal_list_failure"))
+    .mockResolvedValueOnce(hasAssets ? library : { ...library, assets: [], total_count: 0 });
+  render(<MaterialLibraryWorkspace initialLibrary={null} initialInsights={insights} initialCollections={{collections:[],total_count:0}} />);
+  expect(screen.queryByText(/素材库还是空的|没有匹配的素材|已载入 0/)).not.toBeInTheDocument();
+  expect(await screen.findByText("搜索素材失败，请重试。")).toBeVisible();
+  expect(screen.queryByText(/素材库还是空的|没有匹配的素材|已载入 0|internal_list_failure/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "重新读取素材" }));
+  if (hasAssets) {
+    expect(await screen.findByRole("button", { name: /local\.mp4/ })).toBeVisible();
+    expect(screen.queryByText("素材库还是空的")).not.toBeInTheDocument();
+  } else {
+    expect(await screen.findByText("素材库还是空的")).toBeVisible();
+    expect(screen.getByText(/已载入 0 \/ 0/)).toBeVisible();
+  }
+  expect(screen.queryByText("搜索素材失败，请重试。")).not.toBeInTheDocument();
+});
+
 it("preserves an explicitly selected material's unsaved description while it leaves the filtered list", async () => {
   vi.mocked(getProductionMaterials).mockResolvedValueOnce({ ...taggedLibrary, assets: [], total_count: 0 });
   vi.mocked(getProductionMaterials).mockResolvedValueOnce(taggedLibrary);

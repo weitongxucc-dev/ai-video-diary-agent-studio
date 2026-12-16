@@ -69,7 +69,7 @@ export function MaterialLibraryWorkspace({
   initialMode,
   initialResource,
 }: {
-  initialLibrary: MaterialLibrary;
+  initialLibrary: MaterialLibrary | null;
   initialInsights: MaterialLibraryInsights;
   initialCollections: MaterialCollections;
   // 来自 /library?tag= 的精确标签筛选；URL 是唯一来源，清除后由页面重挂载恢复
@@ -85,24 +85,26 @@ export function MaterialLibraryWorkspace({
   const resourceMode = (searchParams?.get("mode") ?? initialMode) === "panel";
   const resourceCategory = (searchParams?.get("resource") ?? initialResource ?? "materials") as EditorResourceCategory;
   const locateQuery = searchParams?.get("locate_ref") ?? "";
-  const [assets, setAssets] = useState(initialLibrary.assets);
+  const initialLimit = initialLibrary?.limit ?? 24;
+  const initialAsset = initialLibrary?.assets[0];
+  const [assets, setAssets] = useState(initialLibrary?.assets ?? []);
   const [locatedAsset, setLocatedAsset] = useState<MaterialAsset | null>(null);
   const [locatedWindow, setLocatedWindow] = useState<{ assetId: string; start: number; end: number } | null>(null);
   const locatedAssetRef = useRef(locatedAsset);
   locatedAssetRef.current = locatedAsset;
   const assetsRef = useRef(assets);
   assetsRef.current = assets;
-  const [totalCount, setTotalCount] = useState(initialLibrary.total_count);
-  const [hasMore, setHasMore] = useState(initialLibrary.has_more);
+  const [totalCount, setTotalCount] = useState(initialLibrary?.total_count ?? 0);
+  const [hasMore, setHasMore] = useState(initialLibrary?.has_more ?? false);
   const [insights, setInsights] = useState(initialInsights);
   const [collections, setCollections] = useState(
     initialCollections.collections,
   );
   const [selectedId, setSelectedId] = useWorkspaceViewState("library.selectedId",
-    initialLibrary.assets[0]?.id ?? "",
+    initialAsset?.id ?? "",
   );
   const [selectedSegmentId, setSelectedSegmentId] = useWorkspaceViewState("library.selectedSegmentId",
-    initialLibrary.assets[0]?.segments[0]?.id ?? "",
+    initialAsset?.segments[0]?.id ?? "",
   );
   const [query, setQuery] = useWorkspaceViewState("library.query", "");
   const [importOpen, setImportOpen] = useState(false);
@@ -119,7 +121,7 @@ export function MaterialLibraryWorkspace({
   const [mediaType, setMediaType] = useWorkspaceViewState<MediaTypeFilter>("library.mediaType", "all");
   const [viewMode, setViewMode] = useWorkspaceViewState<"grid" | "list">("library.viewMode", "grid");
   const [actionBusy, setBusy] = useState<Busy>(null);
-  const [listBusy, setListBusy] = useState<"search" | "load" | null>(null);
+  const [listBusy, setListBusy] = useState<"search" | "load" | null>(initialLibrary ? null : "search");
   const [needsVisibleRead, setNeedsVisibleRead] = useState(false);
   const [scanReadRevision, setScanReadRevision] = useState(0);
   const [error, setError] = useState("");
@@ -182,12 +184,12 @@ export function MaterialLibraryWorkspace({
   const [tagDrafts, setTagDrafts] = useWorkspaceViewState<Record<string, string>>("library.tagDrafts", {});
   const [collectionQuery, setCollectionQuery] = useWorkspaceViewState("library.collectionQuery", "");
   const [collectionDraft, setCollectionDraft] = useWorkspaceViewState("library.collectionDraft",
-    initialLibrary.assets[0]?.segments[0]?.collection_ids[0] ?? "",
+    initialAsset?.segments[0]?.collection_ids[0] ?? "",
   );
   const [newCollectionName, setNewCollectionName] = useWorkspaceViewState("library.newCollectionName", "");
-  const [descriptionDraft, setDescriptionDraft] = useWorkspaceViewState("library.descriptionDraft", initialLibrary.assets[0]?.segments[0]?.description ?? "");
-  const [transcriptDraft, setTranscriptDraft] = useWorkspaceViewState("library.transcriptDraft", initialLibrary.assets[0]?.segments[0]?.transcript ?? "");
-  const [usageRoleDraft, setUsageRoleDraft] = useWorkspaceViewState<MaterialSegment["usage_role"]>("library.usageRoleDraft", initialLibrary.assets[0]?.segments[0]?.usage_role ?? "unassigned");
+  const [descriptionDraft, setDescriptionDraft] = useWorkspaceViewState("library.descriptionDraft", initialAsset?.segments[0]?.description ?? "");
+  const [transcriptDraft, setTranscriptDraft] = useWorkspaceViewState("library.transcriptDraft", initialAsset?.segments[0]?.transcript ?? "");
+  const [usageRoleDraft, setUsageRoleDraft] = useWorkspaceViewState<MaterialSegment["usage_role"]>("library.usageRoleDraft", initialAsset?.segments[0]?.usage_role ?? "unassigned");
   const [editAnchor, setEditAnchor] = useWorkspaceViewState<SegmentEditAnchor | null>("library.editAnchor", null);
   const editAnchorRef = useRef<SegmentEditAnchor | null>(editAnchor);
   const editDraftRevision = useRef(0);
@@ -196,12 +198,12 @@ export function MaterialLibraryWorkspace({
   const selectionRevision = useRef(0);
   // 服务端渲染的第一页没有类型条件，所以这里的 mediaType 只能是「全部」；
   // 挂载后从 URL 读回的类型会让下面的搜索 effect 重新取第一页。
-  const searchScope = useMemo(() => ({ filter, query, tag: initialTag ?? "", mediaType, limit: initialLibrary.limit }),
-    [filter, query, initialTag, mediaType, initialLibrary.limit]);
+  const searchScope = useMemo(() => ({ filter, query, tag: initialTag ?? "", mediaType, limit: initialLimit }),
+    [filter, query, initialTag, mediaType, initialLimit]);
   const lastSearch = useRef(searchScope);
   lastSearch.current = searchScope;
-  const initialSearch = useRef(query || filter !== "all" || mediaType !== "all" ? null : searchScope);
-  const [acceptedSearch, setAcceptedSearch] = useState(searchScope);
+  const initialSearch = useRef(initialLibrary && !query && filter === "all" && mediaType === "all" ? searchScope : null);
+  const [acceptedSearch, setAcceptedSearch] = useState(initialSearch.current);
   const listReadSequence = useRef(0);
   const assetWriteRevision = useRef(0);
   useEffect(() => () => { listReadSequence.current += 1; }, []);
@@ -317,7 +319,7 @@ export function MaterialLibraryWorkspace({
       const scope = lastSearch.current;
       const request = ++listReadSequence.current;
       const revision = assetWriteRevision.current;
-      const loadedCount = Math.max(initialLibrary.limit, assets.length);
+      const loadedCount = Math.max(initialLimit, assets.length);
       try {
         const libraries: MaterialLibrary[] = [];
         for (let offset = 0; offset < loadedCount; offset += 100) {
@@ -343,7 +345,7 @@ export function MaterialLibraryWorkspace({
       }
     }, 15000);
     return () => { active = false; window.clearInterval(timer); };
-  }, [viewActive, assets.length, busy, filter, initialLibrary.limit, initialTag, intake?.bound_to_current_workspace, mediaType, query, selectedId, ownsListRead]);
+  }, [viewActive, assets.length, busy, filter, initialLimit, initialTag, intake?.bound_to_current_workspace, mediaType, query, selectedId, ownsListRead]);
 
   // 首屏是服务端按「全部」渲染的，URL 里的类型在挂载后才读回来，
   // 于是下面那次搜索会带上类型重新取第一页；URL 里没有类型时状态不变，不会多取一次。
@@ -363,7 +365,7 @@ export function MaterialLibraryWorkspace({
     const timer = window.setTimeout(() => {
       const revision = assetWriteRevision.current;
       getProductionMaterials({
-        limit: initialLibrary.limit,
+        limit: initialLimit,
         offset: 0,
         query: query.trim(),
         reviewStatus: filter,
@@ -609,7 +611,7 @@ export function MaterialLibraryWorkspace({
     const request = ++listReadSequence.current;
     const revision = assetWriteRevision.current;
     const searchAtRequest = lastSearch.current;
-    const loadedCount = Math.max(initialLibrary.limit, assets.length);
+    const loadedCount = Math.max(initialLimit, assets.length);
     setListBusy("search"); setError("");
     try {
       const pages: MaterialLibrary[] = [];
@@ -625,7 +627,7 @@ export function MaterialLibraryWorkspace({
     } catch (cause) {
       if (ownsListRead(searchAtRequest, request)) setError(visibleError(cause, "素材列表刷新失败，请重试。"));
     } finally { if (ownsListRead(searchAtRequest, request)) setListBusy(null); }
-  }, [assets.length, initialLibrary.limit, query, filter, initialTag, mediaType, ownsListRead]);
+  }, [assets.length, initialLimit, query, filter, initialTag, mediaType, ownsListRead]);
 
   const wasViewActive = useRef(viewActive);
   useLayoutEffect(() => {
@@ -682,7 +684,7 @@ export function MaterialLibraryWorkspace({
     setError("");
     try {
       const result = await getProductionMaterials({
-        limit: initialLibrary.limit,
+        limit: initialLimit,
         offset: assets.length,
         query: query.trim(),
         reviewStatus: filter,
@@ -990,8 +992,10 @@ export function MaterialLibraryWorkspace({
     </div>
   ) : null;
 
+  const showEmpty = acceptedSearch === searchScope && !needsVisibleRead && listBusy !== "search";
+  const hasListCount = acceptedSearch !== null && (assets.length > 0 || acceptedSearch === searchScope);
   const materialBrowser = <>
-      <MaterialLibraryToolbar summary={`已载入 ${assets.length} / ${totalCount} · 最近更新在前`} auxiliary={Boolean(page?.auxiliary)} filtered={Boolean(query || filter !== "all" || mediaType !== "all" || initialTag)}
+      <MaterialLibraryToolbar summary={hasListCount ? `已载入 ${assets.length} / ${totalCount} · 最近更新在前` : null} auxiliary={Boolean(page?.auxiliary)} filtered={Boolean(query || filter !== "all" || mediaType !== "all" || initialTag)}
         search={<InputGroup data-input-group aria-label="素材检索" className="library-search">
           <InputGroupAddon><Search size={16} /></InputGroupAddon>
           <InputGroupInput
@@ -1034,6 +1038,7 @@ export function MaterialLibraryWorkspace({
         <div className="library-error" role="alert">
           <AlertCircle size={15} />
           {error}
+          {!hasListCount && listBusy === null ? <Button variant="ghost" type="button" onClick={() => void refreshLibrary()}>重新读取素材</Button> : null}
         </div>
       ) : null}
       {listBusy === "search" ? <p className={styles.searchStatus} role="status">正在更新素材列表…</p> : needsVisibleRead ? <p className={styles.searchStatus} role="status">请刷新素材列表后再选择或引用。</p> : null}
@@ -1051,7 +1056,7 @@ export function MaterialLibraryWorkspace({
         </div>
       ) : null}
 
-      <MaterialResults assets={visible} selectedId={selected?.id ?? null} selectionDisabled={selectionBlocked || acceptedSearch !== searchScope} viewMode={viewMode} hasFilters={Boolean(query || filter !== "all" || mediaType !== "all" || initialTag)} hasTagFilter={Boolean(initialTag)} intakeBound={Boolean(intake?.bound_to_current_workspace)} failedThumbnails={failedThumbnails} onThumbnailFailure={id => setFailedThumbnails(current => ({ ...current, [id]: true }))} onSelect={(asset, segment) => selectAsset(asset, true, segment)} onReference={referenceSelection ? appendMaterialReference : undefined} onReplace={materialUsage?.versionId && selectedClip && !selectedClip.locked && replaceClipFromMaterial ? replaceCurrentClip : undefined} onResetFilters={resetAllFilters} onImport={event => void openImport(event.currentTarget)} />
+      {visible.length > 0 || showEmpty ? <MaterialResults assets={visible} selectedId={selected?.id ?? null} selectionDisabled={selectionBlocked || acceptedSearch !== searchScope} viewMode={viewMode} hasFilters={Boolean(query || filter !== "all" || mediaType !== "all" || initialTag)} hasTagFilter={Boolean(initialTag)} intakeBound={Boolean(intake?.bound_to_current_workspace)} failedThumbnails={failedThumbnails} onThumbnailFailure={id => setFailedThumbnails(current => ({ ...current, [id]: true }))} onSelect={(asset, segment) => selectAsset(asset, true, segment)} onReference={referenceSelection ? appendMaterialReference : undefined} onReplace={materialUsage?.versionId && selectedClip && !selectedClip.locked && replaceClipFromMaterial ? replaceCurrentClip : undefined} onResetFilters={resetAllFilters} onImport={event => void openImport(event.currentTarget)} /> : null}
       {hasMore ? (
         <div className="library-load-more">
           <Button variant="ghost"
