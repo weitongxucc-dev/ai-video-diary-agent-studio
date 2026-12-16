@@ -1247,6 +1247,28 @@ const resourceReceipt: ResourceAdmissionReceipt = {
 };
 
 describe('persisted section and restore receipts',()=>{
+  it.each([
+    ["not_ready", "task_authorization_expired", "本次保存时后台执行授权未就绪（原授权已过期）；修改已保留。", "保存时制作授权已过期。继续制作前，请重新授权。"],
+    ["not_ready", "task_authorization_outside_scope", "本次保存时后台执行授权未就绪（修改超出原授权范围）；修改已保留。", "保存时原授权未覆盖当前制作。请核对作品的制作授权。"],
+    ["authorization_ready", null, "本次保存时后台执行授权已核验；设备准入尚未检查。", "保存时已确认制作权限，尚未检查电脑是否能开始制作。"],
+  ])("updates only the presentation of stored restore replies for %s / %s", (status, reason_code, old, expected) => {
+    const saved = projectedTaskConversation("queued");
+    const turn = saved.turns[0];
+    const original = "原修改的撤销或重做已保存为新版本；实际采用和产物以当前作品为准。" + old;
+    turn.assistant_text = original;
+    turn.status = "completed";
+    const response = turn.result!.response as Record<string,unknown>;
+    response.media_job = null;
+    response.timeline_restore = {kind: "timeline_restore_request", action: "query", request_id: "original",
+      receipt: {status: "applied", execution_readiness: {status, reason_code}}};
+    render(<AssistantConversationPanel state={state({conversation:saved})} input="" onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="当前任务"/>);
+    expect(screen.queryByText(/后台执行授权|设备准入/)).not.toBeInTheDocument();
+    const copies = screen.getAllByText(expected, {exact: false});
+    expect(copies).toHaveLength(1);
+    expect(copies[0]).toBeVisible();
+    expect(turn.assistant_text).toBe(original);
+  });
+
   it.each(['apply','restore'])('shows saved authorization checks separately from successful %s and device admission',kind=>{
     const saved=projectedTaskConversation('queued');
     const response=saved.turns[0].result!.response as Record<string,unknown>;

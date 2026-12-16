@@ -6,7 +6,7 @@ import { timelineVersionVideoPath } from "@/lib/native-media-auth";
 import { InputGroup, InputGroupTextarea } from "./ui/input-group";
 import { Button } from "./ui/button";
 import { Tooltip } from "./ui/tooltip";
-import { segmentRevisionStatus, segmentAdoptionReason, editExecutionReadinessMessage } from './creation-task/stage-labels';
+import { segmentRevisionStatus, segmentAdoptionReason, displaySavedReadiness, editExecutionReadinessMessage } from './creation-task/stage-labels';
 
 import { ConversationMessage } from "./ui/conversation-message";
 import { TurnActivity, TurnToolActivity, hasPrivateExecutionText, publicExecutionText, turnBlocks, type TurnReadingState } from "./AssistantTurnExecutionRecord";
@@ -621,7 +621,8 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
   const readiness = restore?.receipt?.status === 'applied'
     ? restore.receipt.execution_readiness : appliedEdit && 'execution_readiness' in appliedEdit ? appliedEdit.execution_readiness : null;
   const readinessMessage = editExecutionReadinessMessage(readiness);
-  const readinessAlreadyVisible = Boolean(readinessMessage && turn.assistant_text.includes(readinessMessage));
+  const savedReply = displaySavedReadiness(readableAssistantReply(turn), readiness, readinessMessage);
+  const readinessAlreadyVisible = Boolean(readinessMessage && savedReply.includes(readinessMessage));
   const readinessBlocked = Boolean(readiness && typeof readiness === "object" && "status" in readiness && readiness.status === "not_ready");
   const restoreSummary=restore?.receipt?.status==='applied'?'原修改的撤销或重做已保存为新版本'
     : restore?.receipt?.status==='refused' || restore?.failure?.submission_effect==='rejected'?'原撤销或重做已被拒绝'
@@ -708,7 +709,6 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
   const resultTarget = location?.stage === "montage" ? location.target : undefined;
   // The saved reply can include both the host's timeline receipt and its
   // standardized closing paragraph. Keep the former in the reading flow.
-  const savedReply = readableAssistantReply(turn);
   const closingReceipt = businessSummary ? `\n\n${businessSummary}` : null;
   const duplicateClosingReceipt = continuation?.phase === "apply" && continuation.status === "confirmed"
     && Boolean(continuation.result_version_id) && !unknownRequest && closingReceipt

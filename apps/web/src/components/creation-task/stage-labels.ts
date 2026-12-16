@@ -12,7 +12,7 @@ export function editExecutionReadinessMessage(readiness: unknown) {
             case 'task_authorization_revoked':
                 return '保存时制作授权已撤销。请联系作品负责人确认权限。';
             case 'task_authorization_outside_scope':
-                return '这次修改超出了原来的制作授权范围。请先确认新的制作范围。';
+                return '保存时原授权未覆盖当前制作。请核对作品的制作授权。';
             case 'original_execution_identity_differs':
                 return '保存时使用的账号与原制作账号不同。请核对当前账号。';
             case 'original_execution_identity_unverified':
@@ -24,6 +24,28 @@ export function editExecutionReadinessMessage(readiness: unknown) {
     if (readiness.status === 'authorization_ready') return '保存时已确认制作权限，尚未检查电脑是否能开始制作。';
     return null;
 }
+const previousReadinessReasons = new Map([
+    ["task_authorization_unavailable", "原任务尚无后台执行授权"],
+    ["task_authorization_unverified", "原任务授权尚未核验"],
+    ["task_authorization_expired", "原授权已过期"],
+    ["task_authorization_revoked", "原授权已撤销"],
+    ["task_authorization_outside_scope", "修改超出原授权范围"],
+    ["original_execution_identity_differs", "原执行身份已变化"],
+    ["original_execution_identity_unverified", "原执行身份尚未核验"],
+]);
+
+// Older saved replies ended with a host-generated notice. Match only the
+// exact suffix for this applied receipt, without rewriting stored history.
+export function displaySavedReadiness(reply: string, readiness: unknown, message: string | null) {
+    if (!message || !readiness || typeof readiness !== "object" || !("status" in readiness)) return reply;
+    const code = "reason_code" in readiness ? readiness.reason_code : null;
+    const reason = typeof code === "string" ? previousReadinessReasons.get(code) : undefined;
+    const prior = readiness.status === "authorization_ready"
+        ? "本次保存时后台执行授权已核验；设备准入尚未检查。"
+        : "本次保存时后台执行授权未就绪" + (reason ? `（${reason}）` : "") + "；修改已保留。";
+    return reply.endsWith(prior) ? reply.slice(0, -prior.length) + message : reply;
+}
+
 export function segmentRevisionStatus(receipt: CreationTaskSegmentRevision) {
     const adoption = receipt.adoption?.status;
     if (adoption === 'current') return '本段结果已被当前作品采用；整片输出仍须核对';

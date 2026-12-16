@@ -102,7 +102,7 @@ def execution_readiness_message(readiness: dict | None) -> str:
             'task_authorization_unavailable': '保存时还没有制作权限。请先确认这部作品的制作授权。',
             'task_authorization_expired': '保存时制作授权已过期。继续制作前，请重新授权。',
             'task_authorization_revoked': '保存时制作授权已撤销。请联系作品负责人确认权限。',
-            'task_authorization_outside_scope': '这次修改超出了原来的制作授权范围。请先确认新的制作范围。',
+            'task_authorization_outside_scope': '保存时原授权未覆盖当前制作。请核对作品的制作授权。',
             'original_execution_identity_differs': '保存时使用的账号与原制作账号不同。请核对当前账号。',
             'original_execution_identity_unverified': '保存时无法确认原制作账号。请先核对账号和作品权限。',
         }
