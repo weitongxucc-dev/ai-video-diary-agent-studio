@@ -50,7 +50,7 @@ def prepare(tmp_path, monkeypatch, message=MESSAGE, delta=3, *, role='music', ci
 
 def test_saved_music_gain_returns_actual_values_and_does_not_schedule_an_empty_continuation(tmp_path, monkeypatch):
     state = prepare(tmp_path, monkeypatch)
-    completion = state.conversations.completed_audio_gain_edit(state.turn['id'], state.locator)
+    completion = state.conversations.completed_local_edit(state.turn['id'], state.locator)
     assert completion['gain_before_db'] == -18 and completion['gain_after_db'] == -15
     monkeypatch.setattr(main, '_goal_service', lambda: SimpleNamespace(
         register_turn=lambda turn_id: state.conversations.register_task_goal(turn_id)))
@@ -76,7 +76,7 @@ def test_saved_music_gain_returns_actual_values_and_does_not_schedule_an_empty_c
 ])
 def test_incomplete_instruction_or_wrong_effect_is_not_completed(tmp_path,monkeypatch,message,delta):
     state = prepare(tmp_path,monkeypatch,message,delta)
-    assert state.conversations.completed_audio_gain_edit(state.turn['id'],state.locator) is None
+    assert state.conversations.completed_local_edit(state.turn['id'],state.locator) is None
     state.conversations.finish_turn(state.turn['id'],'completed','已完成',result={
         'response':{'edit_request':state.locator},
         'goal_business_actions':[{'kind':'edit_request','id':str(state.payload.request_id)}],
@@ -87,12 +87,12 @@ def test_incomplete_instruction_or_wrong_effect_is_not_completed(tmp_path,monkey
 
 def test_history_read_and_unknown_locator_cannot_certify_a_local_gain_edit(tmp_path,monkeypatch):
     state = prepare(tmp_path,monkeypatch)
-    assert state.conversations.completed_audio_gain_edit(state.turn['id'],{**state.locator,'status':'unknown'}) is None
+    assert state.conversations.completed_local_edit(state.turn['id'],{**state.locator,'status':'unknown'}) is None
     chat=state.conversations.create('local',state.actor.member_id,'task','task')
     state.conversations.save_draft(chat['id'],'local',state.actor.member_id,MESSAGE,0)
     later,_=state.conversations.create_turn_idempotent(chat['id'],'local',state.actor.member_id,MESSAGE,str(uuid4()),1,
         request_context={'kind':'task','task_id':'task'})
-    assert state.conversations.completed_audio_gain_edit(later['id'],state.locator) is None
+    assert state.conversations.completed_local_edit(later['id'],state.locator) is None
 
 
 
@@ -100,7 +100,7 @@ def test_history_read_and_unknown_locator_cannot_certify_a_local_gain_edit(tmp_p
 def test_narration_gain_requires_one_bound_clip_and_no_pending_work(tmp_path, monkeypatch, extra, cited, expected):
     message = '把已引用的这一段配音音量从 0 dB 降低 3 dB 至 −3 dB，直接保存到当前草稿。只改该片段的音量，不生成预览，不重新出片。'
     state = prepare(tmp_path, monkeypatch, message + extra, -3, role='narration', cite_clip=cited)
-    receipt = state.conversations.completed_audio_gain_edit(state.turn['id'], state.locator)
+    receipt = state.conversations.completed_local_edit(state.turn['id'], state.locator)
     if not expected:
         assert receipt is None
         return
