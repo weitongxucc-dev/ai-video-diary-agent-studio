@@ -1,6 +1,7 @@
 "use client";
 import { WorkspaceVideo, WorkspaceAudio } from "../workbench/WorkspaceMedia";
 import { LoaderCircle, UserRound } from "lucide-react";
+import { deviceWaitMessage } from "@/lib/creation-task-status";
 import { apiUrl } from "@/lib/api";
 import type { CreationTaskPersonRender, CreationTaskWorkspace as WorkspaceState } from "@/lib/types";
 import styles from "../CreationTaskWorkspace.module.css";
@@ -105,13 +106,9 @@ type WindowWithSectionCandidate = Window & { electronAPI?: {
     querySectionCandidateConfirmation?: SectionCandidateAction;
 } };
 
-function segmentWaitMessage(reason: string | null) {
-    switch (reason) {
-        case "resource_busy": return "电脑正忙，请稍后查看进度。";
-        case "device_profile_unprepared": return "请先在电脑上完成制作准备。";
-        case "queue_submission_pending": return "正在确认是否已排队，请稍后再查看。";
-        default: return null;
-    }
+function SegmentWait({ reason }: { reason: string | null }) {
+    const message = deviceWaitMessage(reason);
+    return message ? <p>{message}</p> : null;
 }
 
 export function SegmentProductionPanel({ taskId, onAdopted }: { taskId: string; onAdopted?: () => Promise<void> }) {
@@ -125,8 +122,17 @@ export function SegmentProductionPanel({ taskId, onAdopted }: { taskId: string; 
     const [revision,setRevision]=useState(0);
     const [offset,setOffset]=useState(0);
     const [receipt,setReceipt]=useState<CreationTaskSegmentRevision|null>(null);
+    const detailsPanel=useRef<HTMLDivElement>(null);
+    const detailTrigger=useRef<HTMLButtonElement|null>(null);
     const [readingReceipt,setReadingReceipt]=useState(false);
     const [receiptUnknown,setReceiptUnknown]=useState(false);
+    useEffect(() => {
+        if (readingReceipt) return;
+        const trigger=detailTrigger.current;
+        detailTrigger.current=null;
+        if (trigger && trigger === document.activeElement && receipt?.task_id === taskId && !receiptUnknown)
+            detailsPanel.current?.focus();
+    }, [readingReceipt, receipt, receiptUnknown, taskId]);
     const [adoption,setAdoption]=useState<{ taskId: string; proposalId: string; result: SectionCandidateReceipt }>();
     const [adopting,setAdopting]=useState(false);
     const adoptionInFlight=useRef(false);
@@ -240,19 +246,23 @@ export function SegmentProductionPanel({ taskId, onAdopted }: { taskId: string; 
                 {!segment.video && segment.historical_video?<Button variant="outline" onClick={()=>setPreview({...segment,video:segment.historical_video!})}>查看历史段视频</Button>:null}
                 {current.revision_requests.items.filter(request=>request.section_id===segment.section_id).map((request, index)=><div className={styles.segmentRevisionReceipt} key={request.request_id}>
                     <strong>本段修改 {index + 1} · {Object.hasOwn(statuses, request.status) ? statuses[request.status] : '状态待核对'}</strong>
-                    {segmentWaitMessage(request.waiting_reason) && <p>{segmentWaitMessage(request.waiting_reason)}</p>}
-                    <Button variant="outline" disabled={readingReceipt || adopting} onClick={()=>void inspectReceipt(request.request_id)}>查看修改详情</Button>
+                    <SegmentWait reason={request.waiting_reason}/>
+                    <Button variant="outline" aria-disabled={readingReceipt || adopting} onClick={event=>{
+                        if (readingReceipt || adopting) return;
+                        detailTrigger.current=event.currentTarget;
+                        void inspectReceipt(request.request_id);
+                    }}>查看修改详情</Button>
                 </div>)}
             </article>)}
         </div>
         {current && (current.offset>0 || current.truncated)?<div><Button variant="outline" disabled={reading || offset===0} onClick={()=>setOffset(Math.max(0,offset-30))}>上一页</Button><Button variant="outline" disabled={reading || !current.truncated} onClick={()=>setOffset(offset+30)}>下一页</Button></div>:null}
         {current?.revision_requests.truncated?<p>当前显示 {current.revision_requests.items.length} / {current.revision_requests.total_count} 条修改记录。</p>:null}
-        {receipt?.task_id===taskId?<div className={styles.segmentRevisionReceipt} aria-label="修改详情"><strong>{segmentRevisionStatus(receipt)}</strong>
+        {receipt?.task_id===taskId?<div ref={detailsPanel} tabIndex={-1} role="region" className={styles.segmentRevisionReceipt} aria-label="修改详情"><strong>{segmentRevisionStatus(receipt)}</strong>
             <p>内容检查：{receipt.rules_check.status==='passed'?'通过':receipt.rules_check.status==='failed'?'未通过':'待核对'}{receipt.semantic_review_ref ? ' · 已记录修改前后的对照' : ''}</p>
-            {segmentWaitMessage(receipt.waiting_reason) && <p>{segmentWaitMessage(receipt.waiting_reason)}</p>}
+            <SegmentWait reason={receipt.waiting_reason}/>
             {receipt.adoption?.reason?<p>{segmentAdoptionReason(receipt.adoption.reason)}</p>:null}
             {receiptUnknown?<p role="status">暂时无法确认修改结果，请查询原修改结果。</p>:null}
-            <Button variant="outline" disabled={readingReceipt || adopting} onClick={()=>void inspectReceipt(receipt.request_id)}>查询原修改结果</Button>
+            <Button variant="outline" aria-disabled={readingReceipt || adopting} onClick={()=>{if (!readingReceipt && !adopting) void inspectReceipt(receipt.request_id);}}>查询原修改结果</Button>
             {receipt.recovery?.action==='resume_original' && !receiptUnknown?<Button variant="outline" disabled={readingReceipt || adopting} onClick={()=>void inspectReceipt(receipt.request_id,true)}>恢复原段修改</Button>:null}
             {proposalId && adoptionResult?.status!=='applied' ? bridge?.confirmSectionCandidate && bridge.querySectionCandidateConfirmation
                 ? <Button type="button" disabled={readingReceipt} aria-disabled={adopting}

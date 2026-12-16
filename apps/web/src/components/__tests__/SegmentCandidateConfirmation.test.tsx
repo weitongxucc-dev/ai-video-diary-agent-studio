@@ -73,13 +73,32 @@ describe("section candidate adoption from the original revision receipt", () => 
     const {container} = render(<SegmentProductionPanel taskId={taskId}/>);
     expect(await screen.findByText(/本段修改 1 · 状态待核对/)).toBeVisible();
     const inspect = screen.getByRole("button", {name:"查看修改详情"});
+    inspect.focus();
     fireEvent.click(inspect);
     expect(await screen.findByText(/暂时无法查看这次修改/)).toBeVisible();
+    expect(inspect).toHaveFocus();
     fireEvent.click(inspect);
     expect(await screen.findByText("本段修改状态待核对")).toBeVisible();
+    expect(screen.getByRole("region",{name:"修改详情"})).toHaveFocus();
     expect(api.readCreationTaskSegmentRevision.mock.calls).toEqual([[taskId,revision.request_id],[taskId,revision.request_id]]);
     expect(api.resumeCreationTaskSegmentRevision).not.toHaveBeenCalled();
     expect(container.innerHTML).not.toMatch(/future_backend_status|private_failure|job_original|revision_request|review_original|HTTP 503|Pi 语义/);
+  });
+
+  it("shows an authorization hold for the original queued edit in both the list and details", async () => {
+    const source=segments(taskId);
+    const waiting={...revision,status:"queued",waiting_reason:"authorization_lost",result:null,
+      adoption:{...revision.adoption,status:"not_produced" as const}};
+    source.revision_requests.items=[waiting];
+    api.readCreationTaskSegments.mockResolvedValue(source);
+    api.readCreationTaskSegmentRevision.mockResolvedValue(waiting);
+    const {container}=render(<SegmentProductionPanel taskId={taskId}/>);
+    const hint="当前任务授权已变化，请核对权限。";
+    expect(await screen.findByText(hint)).toBeVisible();
+    fireEvent.click(screen.getByRole("button",{name:"查看修改详情"}));
+    expect(await screen.findByRole("region",{name:"修改详情"})).toHaveTextContent(hint);
+    expect(container.innerHTML).not.toContain("authorization_lost");
+    expect(api.resumeCreationTaskSegmentRevision).not.toHaveBeenCalled();
   });
 
   it("offers the existing desktop entry only for a produced candidate with a proposal", async () => {

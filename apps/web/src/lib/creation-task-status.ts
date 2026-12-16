@@ -96,3 +96,25 @@ export function creationTaskStatusPresentation(stageStatus: CreationTask["stage_
   if (stageStatus === "completed") return { label: "已完成", stageLabel: `${stageName}：已完成`, tone: "success" };
   return { label: "需要处理", stageLabel: `${stageName}：需要处理`, tone: "danger" };
 }
+
+const waitingText: Record<string, string> = {
+    device_profile_unprepared: "请先在电脑上完成制作准备。",
+    queue_submission_pending: "正在确认是否已排队，请稍后再查看。",
+    dependency: "请等待上一步完成或设备就绪。",
+    owner_unknown: "当前成员或任务归属暂不能核实。",
+    authorization_lost: "当前任务授权已变化，请核对权限。",
+    input_stale: "文案或制作要求已变化，请重新确认。",
+    scheduled_time: "等待指定开始时间。",
+    outside_window: "当前不在选择的执行时段内。",
+    activity_unknown: "暂不能确认设备是否空闲。",
+    device_active: "设备有人正在播放、录音或编辑。",
+    resource_unknown: "暂不能确认设备资源是否足够。",
+    resource_busy: "本机资源检查尚未通过，正在等待满足制作条件。",
+    resource_pressure: "本机资源暂时不足，等待恢复。",
+    retry_not_before: "等待下次可重试时间。",
+    recovered: "设备恢复后等待重新核验。",
+};
+
+export function deviceWaitMessage(reason: string | null | undefined): string | null {
+    return reason && Object.hasOwn(waitingText, reason) ? waitingText[reason] : null;
+}
