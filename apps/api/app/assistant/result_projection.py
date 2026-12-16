@@ -98,14 +98,17 @@ def execution_readiness_message(readiness: dict | None) -> str:
     if readiness is None:
         return ''
     if readiness.get('status') == 'not_ready':
-        reason = {'task_authorization_unavailable': '原任务尚无后台执行授权',
-            'task_authorization_unverified': '原任务授权尚未核验', 'task_authorization_expired': '原授权已过期',
-            'task_authorization_revoked': '原授权已撤销', 'task_authorization_outside_scope': '修改超出原授权范围',
-            'original_execution_identity_differs': '原执行身份已变化',
-            'original_execution_identity_unverified': '原执行身份尚未核验'}.get(readiness.get('reason_code'))
-        return '本次保存时后台执行授权未就绪' + (f'（{reason}）' if reason else '') + '；修改已保留。'
+        reasons = {
+            'task_authorization_unavailable': '保存时还没有制作权限。请先确认这部作品的制作授权。',
+            'task_authorization_expired': '保存时制作授权已过期。继续制作前，请重新授权。',
+            'task_authorization_revoked': '保存时制作授权已撤销。请联系作品负责人确认权限。',
+            'task_authorization_outside_scope': '保存时原授权未覆盖当前制作。请核对作品的制作授权。',
+            'original_execution_identity_differs': '保存时使用的账号与原制作账号不同。请核对当前账号。',
+            'original_execution_identity_unverified': '保存时无法确认原制作账号。请先核对账号和作品权限。',
+        }
+        return reasons.get(readiness.get('reason_code'), '保存时未能确认制作权限。继续制作前，请核对作品权限。')
     if readiness.get('status') == 'authorization_ready':
-        return '本次保存时后台执行授权已核验；设备准入尚未检查。'
+        return '保存时已确认制作权限，尚未检查电脑是否能开始制作。'
     return ''
 
 

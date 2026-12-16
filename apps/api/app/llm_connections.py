@@ -100,15 +100,20 @@ class _ConnectionSlot:
         )
 
     def read(self, *, observe_credential: bool = False) -> dict | None:
+        config_path, recovery_path = self.config_path, self.recovery_path
         try:
-            revision = workspace_config_revision(self.workspace_id, self.config_path, self.recovery_path)
+            revision = workspace_config_revision(self.workspace_id, config_path, recovery_path)
             if revision is None:
                 raise _unavailable()
             try:
-                configured_model = json.loads(self.config_path.read_text(encoding="utf-8"))
+                configured_model = json.loads(config_path.read_text(encoding="utf-8"))
             except FileNotFoundError:
-                return None
-            if configured_model == {}:  # An explicitly deleted slot.
+                configured_model = {}
+            # The list route can read while a save holds the workspace lock.
+            # A model must be returned with the revision of that same snapshot.
+            if revision != workspace_config_revision(self.workspace_id, config_path, recovery_path):
+                raise _unavailable()
+            if configured_model == {}:
                 return None
             model = configured_model.get("model") if isinstance(configured_model, dict) else None
             if not _model_id(model):

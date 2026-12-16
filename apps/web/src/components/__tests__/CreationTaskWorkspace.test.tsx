@@ -2452,7 +2452,7 @@ describe("CreationTaskWorkspace", () => {
     await waitFor(() => expect(screen.getByLabelText("封面标题")).toHaveValue("恢复后的标题"));
     expect(screen.getByLabelText("封面画面时间")).toHaveValue(1.2);
     expect(within(screen.getByRole("group", { name: "封面标题位置" })).getByRole("button", { name: "中部" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText(/本次保存时后台执行授权未就绪（原授权已过期）；修改已保留。/)).toBeVisible();
+    expect(screen.getByText(/保存时制作授权已过期。继续制作前，请重新授权。/)).toBeVisible();
   });
 
   it.each([

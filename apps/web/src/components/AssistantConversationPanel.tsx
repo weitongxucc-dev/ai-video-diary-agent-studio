@@ -6,7 +6,7 @@ import { timelineVersionVideoPath } from "@/lib/native-media-auth";
 import { InputGroup, InputGroupTextarea } from "./ui/input-group";
 import { Button } from "./ui/button";
 import { Tooltip } from "./ui/tooltip";
-import { segmentRevisionStatus, segmentAdoptionReason, editExecutionReadinessMessage } from './creation-task/stage-labels';
+import { segmentRevisionStatus, segmentAdoptionReason, displaySavedReadiness, editExecutionReadinessMessage } from './creation-task/stage-labels';
 
 import { ConversationMessage } from "./ui/conversation-message";
 import { TurnActivity, TurnToolActivity, hasPrivateExecutionText, publicExecutionText, turnBlocks, type TurnReadingState } from "./AssistantTurnExecutionRecord";
@@ -29,7 +29,7 @@ import Link from "next/link";
 import { getAssistantCapabilities, taskMediaJobLabel, taskMediaResourceCheckLabel } from "@/lib/api";
 import type { AssistantConversation, AssistantConversationTurn, AssistantScriptToolReceipt, ResourceAdmissionReceipt } from "@/lib/types";
 import type { AssistantGoalContinuation, AssistantInputReceipt, AssistantStoryboardRegeneration, AssistantScriptWindowRequest, AssistantResultStage, OpenAssistantResult } from "@/lib/types/assistant";
-import { originalProductionJob, savedAssistantResultLocation, timelineEditTargetLabel } from "./creation-task/assistant-result-location";
+import { completedSubtitleReplyMatchesReceipt, originalProductionJob, savedAssistantResultLocation, timelineEditTargetLabel } from "./creation-task/assistant-result-location";
 import { completedAudioReplyMatchesReceipt } from "./creation-task/assistant-result-audio";
 import type { useAssistantConversation } from "@/components/useAssistantConversation";
 import { assistantTaskTurnResult, assistantTurnNeedsResultRefresh, assistantTurnHasUnknownRequest, assistantConversationGoal, assistantTurnScriptWindowRequest, assistantScriptWindowReadKey, assistantTurnGoalRefreshState } from "./useAssistantConversation";
@@ -621,7 +621,6 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
   const readiness = restore?.receipt?.status === 'applied'
     ? restore.receipt.execution_readiness : appliedEdit && 'execution_readiness' in appliedEdit ? appliedEdit.execution_readiness : null;
   const readinessMessage = editExecutionReadinessMessage(readiness);
-  const readinessAlreadyVisible = Boolean(readinessMessage && turn.assistant_text.includes(readinessMessage));
   const readinessBlocked = Boolean(readiness && typeof readiness === "object" && "status" in readiness && readiness.status === "not_ready");
   const restoreSummary=restore?.receipt?.status==='applied'?'原修改的撤销或重做已保存为新版本'
     : restore?.receipt?.status==='refused' || restore?.failure?.submission_effect==='rejected'?'原撤销或重做已被拒绝'
@@ -695,7 +694,8 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
     || job?.resource_wait?.context === "pending_request")
     || ["failed", "interrupted", "rejected"].includes(outcomeStatus ?? "");
   const resultNeedsAttention = otherResultNeedsAttention || readinessBlocked;
-  const completedAudioReply = !otherResultNeedsAttention && !businessSummary && completedAudioReplyMatchesReceipt(turn);
+  const completedEditReply = !otherResultNeedsAttention && !businessSummary
+    && (completedAudioReplyMatchesReceipt(turn) || (taskScopeId && completedSubtitleReplyMatchesReceipt(turn, taskScopeId)));
   const resultSummaryRepeated = Boolean(resultSummary && turn.assistant_text.includes(resultSummary));
   const repeatedTimelineSave = continuation?.status === "confirmed" && Boolean(continuation.result_version_id)
     && /(?:已保存|已落到当前时间线)/.test(turn.assistant_text) && !resultNeedsAttention;
@@ -707,14 +707,16 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
   const resultTarget = location?.stage === "montage" ? location.target : undefined;
   // The saved reply can include both the host's timeline receipt and its
   // standardized closing paragraph. Keep the former in the reading flow.
-  const savedReply = readableAssistantReply(turn);
+  const rawReply = readableAssistantReply(turn);
   const closingReceipt = businessSummary ? `\n\n${businessSummary}` : null;
   const duplicateClosingReceipt = continuation?.phase === "apply" && continuation.status === "confirmed"
     && Boolean(continuation.result_version_id) && !unknownRequest && closingReceipt
-    && savedReply.endsWith(closingReceipt)
-    && savedReply.slice(0, -closingReceipt.length).includes("修改已保存到可撤销的时间线版本；本次尚未重新生成视频。");
-  const readingTurn = duplicateClosingReceipt && closingReceipt
-    ? {...turn, assistant_text: savedReply.slice(0, -closingReceipt.length)} : {...turn, assistant_text: savedReply};
+    && rawReply.endsWith(closingReceipt)
+    && rawReply.slice(0, -closingReceipt.length).includes("修改已保存到可撤销的时间线版本；本次尚未重新生成视频。");
+  const replyBody = duplicateClosingReceipt && closingReceipt ? rawReply.slice(0, -closingReceipt.length) : rawReply;
+  const savedReply = displaySavedReadiness(replyBody, readiness, readinessMessage);
+  const readinessAlreadyVisible = Boolean(readinessMessage && savedReply.includes(readinessMessage));
+  const readingTurn = {...turn, assistant_text: savedReply};
   const blocks = publicConversationBlocks(readingTurn, continuation?.event_id).filter(block => !noCandidate || block.kind !== "text");
   const tools = blocks.flatMap(block => block.kind === "tools" ? block.tools : []);
   const unknownTool = tools.find(tool => tool.failure?.submission_effect === "unknown" || tool.state === "unreturned");
@@ -743,7 +745,7 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
         <div className="assistant-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{savedReply}</ReactMarkdown></div>
       </ReadingDetails> : null}
     </> : null}
-    {resultSummary && !completedAudioReply && !(unknownRequest && recoveryToolId !== undefined) ? <TurnResult
+    {resultSummary && !completedEditReply && !(unknownRequest && recoveryToolId !== undefined) ? <TurnResult
       summary={showResultSummary ? resultSummary : null} reading={reading} readingKey={`${turn.id}:result`}
       showDetails={(otherResultNeedsAttention || readinessBlocked && !readinessAlreadyVisible) && recoveryToolId === undefined}>
       {toolSummary && toolSummary !== resultSummary ? <p>{toolSummary}</p> : null}
@@ -765,8 +767,8 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
       {job?.resource_wait ? <ResourceWaitReceipt receipt={job.resource_wait} reading={reading} readingKey={`${turn.id}:resource:${job.resource_wait.observation_id}:${job.resource_wait.context}`}/> : null}
       {refreshPaused && pendingResult ? <p>自动查询已暂停；后台状态仍以实际结果为准，可以手动查询。</p> : null}
     </TurnResult> : null}
-    {completedAudioReply && readinessMessage && readinessBlocked ? <p role="status">{readinessMessage}</p> : null}
-    {completedAudioReply && readinessMessage && !readinessBlocked ? <ReadingDetails reading={reading} readingKey={`${turn.id}:readiness`} className="assistant-turn-result">
+    {completedEditReply && readinessMessage && readinessBlocked ? <p role="status">{readinessMessage}</p> : null}
+    {completedEditReply && readinessMessage && !readinessBlocked ? <ReadingDetails reading={reading} readingKey={`${turn.id}:readiness`} className="assistant-turn-result">
       <summary>制作条件</summary><div className="assistant-result-details"><p>{readinessMessage}</p></div>
     </ReadingDetails> : null}
     <div className={onOpenEditProposal && canOpenTurnProposal(turn) ? "assistant-result-actions assistant-confirmation" : "assistant-result-actions"}>

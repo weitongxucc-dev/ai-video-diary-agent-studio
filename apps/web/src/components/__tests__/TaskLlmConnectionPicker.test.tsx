@@ -1,3 +1,4 @@
+import { useLayoutEffect } from "react";
 import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TaskLlmConnectionPicker } from "../TaskLlmConnectionPicker";
@@ -46,6 +47,19 @@ beforeEach(() => {
 });
 
 afterEach(() => { localStorage.clear(); });
+
+it("keeps a first click made as soon as a newly identified member sees the picker", async () => {
+  function View() {
+    const model = useTaskLlmConnection(task, true, async () => task);
+    useLayoutEffect(() => {
+      if (model.scope) screen.getByRole("button", { name: "本轮模型：默认连接" }).click();
+    }, [model.scope]);
+    return <TaskLlmConnectionPicker model={model} disabled={false} allowOverride />;
+  }
+  render(<View/>);
+  expect(await screen.findByRole("button", {name:/MiniMax.*发送时核对/})).toBeEnabled();
+  expect(screen.getByRole("button", {name:"本轮模型：默认连接"})).toHaveAttribute("aria-expanded", "true");
+});
 
 it("reads the catalog only on request, preserves a choice across a failed read, and requires an explicit default", async () => {
   function View() {

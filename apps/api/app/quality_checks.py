@@ -180,15 +180,19 @@ def _video_clock(payload):
     """Only a single zero-based MP4 video has the same selection/clock as v:0."""
     streams = payload["streams"]
     video = _stream_of(payload, "video")
+    audio = _stream_of(payload, "audio")
     container = payload.get("format", {})
-    if (len(streams) != 2 or not video or not _stream_of(payload, "audio")
+    if (len(streams) != 2 or not video or not audio
             or "mp4" not in str(container.get("format_name")).split(",")
             or video.get("codec_name") != "h264"
             or _finite(container.get("start_time")) != 0
-            or any(stream.get("start_pts") != 0 for stream in streams)
+            or video.get("start_pts") != 0
+            or type(audio.get("start_pts")) is not int or audio["start_pts"] < 0
             or not re.fullmatch(r"1/[1-9]\d{0,9}", str(video.get("time_base")))
             or not re.fullmatch(r"[1-9]\d{0,18}", str(video.get("nb_frames")))):
         return None
+    # Later audio does not shift a zero-based container or its first video.
+    # Truncation still measures the real audio tail on its own clock.
     return int(video["time_base"][2:]), int(video["nb_frames"])
 
 

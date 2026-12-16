@@ -1247,6 +1247,28 @@ const resourceReceipt: ResourceAdmissionReceipt = {
 };
 
 describe('persisted section and restore receipts',()=>{
+  it.each([
+    ["not_ready", "task_authorization_expired", "本次保存时后台执行授权未就绪（原授权已过期）；修改已保留。", "保存时制作授权已过期。继续制作前，请重新授权。"],
+    ["not_ready", "task_authorization_outside_scope", "本次保存时后台执行授权未就绪（修改超出原授权范围）；修改已保留。", "保存时原授权未覆盖当前制作。请核对作品的制作授权。"],
+    ["authorization_ready", null, "本次保存时后台执行授权已核验；设备准入尚未检查。", "保存时已确认制作权限，尚未检查电脑是否能开始制作。"],
+  ])("updates only the presentation of stored restore replies for %s / %s", (status, reason_code, old, expected) => {
+    const saved = projectedTaskConversation("queued");
+    const turn = saved.turns[0];
+    const original = "原修改的撤销或重做已保存为新版本；实际采用和产物以当前作品为准。" + old;
+    turn.assistant_text = original;
+    turn.status = "completed";
+    const response = turn.result!.response as Record<string,unknown>;
+    response.media_job = null;
+    response.timeline_restore = {kind: "timeline_restore_request", action: "query", request_id: "original",
+      receipt: {status: "applied", execution_readiness: {status, reason_code}}};
+    render(<AssistantConversationPanel state={state({conversation:saved})} input="" onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="当前任务"/>);
+    expect(screen.queryByText(/后台执行授权|设备准入/)).not.toBeInTheDocument();
+    const copies = screen.getAllByText(expected, {exact: false});
+    expect(copies).toHaveLength(1);
+    expect(copies[0]).toBeVisible();
+    expect(turn.assistant_text).toBe(original);
+  });
+
   it.each(['apply','restore'])('shows saved authorization checks separately from successful %s and device admission',kind=>{
     const saved=projectedTaskConversation('queued');
     const response=saved.turns[0].result!.response as Record<string,unknown>;
@@ -1262,17 +1284,17 @@ describe('persisted section and restore receipts',()=>{
       } else response.timeline_restore={kind:'timeline_restore_request',action:'query',request_id:'original',
         receipt:{status:'applied',execution_readiness:readiness}};
       view.rerender(panel());
-      if(status==='not_ready') expect(screen.getByText('本次保存时后台执行授权未就绪（原授权已过期）；修改已保留。')).toBeVisible();
-      else expect(screen.queryByText(/后台执行授权未就绪/)).not.toBeInTheDocument();
+      if(status==='not_ready') expect(screen.getByText('保存时制作授权已过期。继续制作前，请重新授权。')).toBeVisible();
+      else expect(screen.queryByText(/保存时制作授权已过期/)).not.toBeInTheDocument();
       if(status==='authorization_ready') {
-        const readinessMessage = screen.getByText('本次保存时后台执行授权已核验；设备准入尚未检查。');
+        const readinessMessage = screen.getByText('保存时已确认制作权限，尚未检查电脑是否能开始制作。');
         expect(readinessMessage).not.toBeVisible();
         const result = readinessMessage.closest("details")!;
         fireEvent.click(result.querySelector("summary")!);
         expect(readinessMessage).toBeVisible();
         fireEvent.click(result.querySelector("summary")!);
       }
-      else expect(screen.queryByText(/后台执行授权已核验/)).not.toBeInTheDocument();
+      else expect(screen.queryByText(/保存时已确认制作权限/)).not.toBeInTheDocument();
     }
   });
   it('shows an invalidated section as history and offers original request readback for unknown restoration',()=>{
@@ -3824,6 +3846,34 @@ describe("conversation panel width changes", () => {
   });
 });
 
+it("shows one concrete saved subtitle reply only when it matches the applied edit", () => {
+  const saved = conversation("task");
+  const turn = saved.turns[0];
+  const summary = "字幕已保存，可以撤销。成片尚未更新。";
+  turn.assistant_text = summary;
+  turn.status = "completed";
+  const operation = { id: "subtitle-1", task_id: "task-one", workspace_id: saved.workspace_id, status: "applied",
+    operation_type: "UpdateSubtitleCue", base_version_id: "before", result_version_id: "after",
+    payload: { cue_id: "cue", text: "新的一句" } };
+  const completion = { scope: "single_subtitle_text_edit", task_id: operation.task_id, request_id: "request-1",
+    operation_id: operation.id, base_version_id: "before", result_version_id: "after", target_id: "cue",
+    text_after: operation.payload.text, summary };
+  turn.result = { kind: "task_turn", timeline_action: "apply", completed_local_edit: completion,
+    response: { timeline_action: "apply", edit_request: { task_id: "task-one", request_id: completion.request_id,
+      phase: "apply", status: "recorded", result: { operation } } } };
+  const open = vi.fn();
+  const panel = () => <AssistantConversationPanel state={state({conversation:saved})} input="" onInput={vi.fn()}
+    onSend={vi.fn()} onOpenResultStage={open} busy={false} configured scopeLabel="当前作品"/>;
+  const view = render(panel());
+  expect(screen.getAllByText(summary)).toHaveLength(1);
+  expect(screen.queryByText("修改已保存，可撤销；成片尚未重新生成")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", {name: "定位修改的字幕"}));
+  expect(open).toHaveBeenCalledExactlyOnceWith("montage", turn);
+  completion.result_version_id = "unrelated";
+  view.rerender(panel());
+  expect(screen.getByText("修改已保存，可撤销；成片尚未重新生成")).toBeVisible();
+});
+
 it("keeps the concrete saved gain reply and folds supplementary admission facts", () => {
   const saved = conversation("task");
   const turn = saved.turns[0];
@@ -3853,7 +3903,7 @@ it("keeps the concrete saved gain reply and folds supplementary admission facts"
 
   applied.execution_readiness = { status: "not_ready" };
   view.rerender(panel());
-  expect(screen.getByText(/本次保存时后台执行授权未就绪/)).toBeVisible();
+  expect(screen.getByText(/保存时未能确认制作权限。继续制作前，请核对作品权限。/)).toBeVisible();
   expect(screen.queryByText("修改已保存，可撤销；成片尚未重新生成")).not.toBeInTheDocument();
 });
 
@@ -4061,12 +4111,20 @@ it("keeps a persisted confirmation waiting after reopening the settled turn", ()
   expect(screen.queryByText("未收到结果")).not.toBeInTheDocument();
 });
 
-it("reads the confirmed timeline save once while keeping the version action and source receipt", () => {
+it.each([false, true])("reads the confirmed timeline save once and keeps the action and original receipt (old permission notice %s)", oldNotice => {
   const saved = projectedTaskConversation("confirmed");
   const turn = saved.turns[0];
   const reply = "修改已保存到可撤销的时间线版本；本次尚未重新生成视频。";
   const repeated = "修改已应用并保存到草稿，可撤销；成片尚未重新生成。";
-  turn.assistant_text = `${reply}\n\n${repeated}`;
+  const previous = "本次保存时后台执行授权未就绪（原授权已过期）；修改已保留。";
+  if (oldNotice) {
+    const response = turn.result!.response as Record<string,unknown>;
+    response.timeline_action = "apply";
+    response.edit_request = {phase: "apply", status: "recorded", result: {
+      execution_readiness: {status: "not_ready", reason_code: "task_authorization_expired"}}};
+  }
+  const raw = `${reply}${oldNotice ? previous : ""}\n\n${repeated}`;
+  turn.assistant_text = raw;
   const event = {type:"business_result" as const,event_id:"confirmed-save",status:"confirmed",phase:"apply",
     task_id:"task-one",actionable:false,result_version_id:"v2",waiting_reason:"当前草稿已保存；这次修改尚未反映到成片。"};
   turn.events = [event];
@@ -4074,7 +4132,9 @@ it("reads the confirmed timeline save once while keeping the version action and 
   const open = vi.fn();
   render(<AssistantConversationPanel state={state({conversation:saved})} input="" onInput={vi.fn()} onSend={vi.fn()}
     onOpenResultStage={open} busy={false} configured scopeLabel="当前作品"/>);
-  expect(screen.getByText(reply)).toBeVisible();
+  expect(screen.queryByText(/后台执行授权/)).not.toBeInTheDocument();
+  expect(screen.getByText(oldNotice ? reply + "保存时制作授权已过期。继续制作前，请重新授权。" : reply)).toBeVisible();
+  expect(turn.assistant_text).toBe(raw);
   expect(screen.queryByText(repeated)).not.toBeInTheDocument();
   const details = screen.getByText("处理详情").closest("details")!;
   expect(details).not.toHaveAttribute("open");

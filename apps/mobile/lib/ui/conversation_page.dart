@@ -280,9 +280,10 @@ class _Composer extends StatelessWidget {
   Widget build(BuildContext context) {
     final draft = commands.draft;
     final locked = commands.locked;
+    final hideDraft = !commands.canEdit && !commands.pending;
     final text = commands.pending
         ? draft.followUp
-        : locked
+        : hideDraft
         ? ''
         : draft.message;
     final length = text.trim().runes.length;
@@ -305,7 +306,7 @@ class _Composer extends StatelessWidget {
                 children: [
                   Expanded(
                     child: TextFormField(
-                      key: ValueKey((commands.inputRevision, locked)),
+                      key: ValueKey((commands.inputRevision, hideDraft)),
                       initialValue: text,
                       readOnly: !commands.canEdit,
                       textInputAction: TextInputAction.newline,

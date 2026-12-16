@@ -1642,6 +1642,26 @@ void main() {
       expect(commands.pending, isTrue);
       final disclosure = find.text('查看文字回复');
       expect(disclosure, findsNothing);
+      await tester.showKeyboard(find.byType(TextField));
+      const composing = TextEditingValue(
+        text: '保留yuan',
+        selection: TextSelection.collapsed(offset: 6),
+        composing: TextRange(start: 2, end: 6),
+      );
+      tester.testTextInput.updateEditingValue(composing);
+      await tester.pump();
+      void expectActiveDraft() {
+        final field = tester.widget<EditableText>(
+          find.descendant(
+            of: find.byType(TextField),
+            matching: find.byType(EditableText),
+          ),
+        );
+        expect(field.focusNode.hasFocus, isTrue);
+        expect(field.controller.value, composing);
+      }
+
+      expectActiveDraft();
       final created = commands.turns.single.createdAt;
       completed = offline = true;
       await tester.pump(const Duration(seconds: 4));
@@ -1649,15 +1669,13 @@ void main() {
       expect(commands.historyError, isNotNull);
       expect(find.text(reply), findsNothing);
       expect(find.text('本轮仅回复文字，未启动制作。'), findsOneWidget);
-      await tester.tap(disclosure);
-      await tester.pumpAndSettle();
-      expect(find.text(reply), findsOneWidget);
       expect(find.text('曜核正在处理…'), findsNothing);
       expect(commands.turns.single.createdAt, created);
       expect(commands.canSend, isTrue);
+      expectActiveDraft();
       final saved = await repository.read(scope);
       expect(saved.requestId, isNull);
-      expect(saved.message, '保留原声');
+      expect(saved.message, composing.text);
 
       offline = false;
       desktopRunning = true;
@@ -1667,10 +1685,14 @@ void main() {
         CommandStatus.completed,
         CommandStatus.running,
       ]);
+      expectActiveDraft();
+      expect(find.text('电脑上的新要求'), findsOneWidget);
+      expect(commands.canSend, isFalse);
+      await tester.tap(disclosure);
+      await tester.pumpAndSettle();
       expect(find.text(reply), findsOneWidget);
       expect(find.text('本轮仅回复文字，未启动制作。'), findsOneWidget);
-      expect(find.text('保留原声'), findsOneWidget);
-      expect(commands.canSend, isFalse);
+      expect(find.text(composing.text), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     },
   );

@@ -32,6 +32,7 @@ def edit_result_native_guards(request, monkeypatch):
     # metadata_http_state dependency is resolved; SDK/media nodes are not run.
     selected = {'test_rejected_direct_request_replays_original_error_without_business_writes',
                 'test_stale_canvas_save_records_definitive_refusal_for_original_request',
+                'test_saved_subtitle_with_unproven_scope_retains_goal',
                 'test_http_exact_journal_source_is_readable_from_business_after_head_advances'}
     if request.node.originalname not in selected:
         return
@@ -100,7 +101,8 @@ try{await current.session.prompt(input.message,{source:'rpc'});
 
 
 @pytest.mark.parametrize("metadata_http_state", ["local"], indirect=True)
-def test_real_sdk_subtitle_rounds_canvas_replay_restore_and_undo(metadata_http_state, tmp_path, monkeypatch):
+@pytest.mark.parametrize("quoted", [False, True], ids=["legacy-home", "explicit-task"])
+def test_real_sdk_subtitle_rounds_canvas_replay_restore_and_undo(metadata_http_state, tmp_path, monkeypatch, quoted):
     state = metadata_http_state
     workspace_id = state.task.workspace_id
     assert workspace_id == "local"
@@ -144,7 +146,18 @@ def test_real_sdk_subtitle_rounds_canvas_replay_restore_and_undo(metadata_http_s
     state.base=replace(state.base,id="confirmed-input",parent_version_id=state.base.id,sequence=2,
         snapshot={**state.base.snapshot,"subtitle_track_ids":["confirmed-zh"],
                   "narration_segments":[json.loads(json.dumps(asdict(segment),default=str))]})
+    if quoted:
+        # Exercise a previous delivery without actually rendering or decoding it.
+        from app.creation.contracts import CoverAsset
+        montage = dict(state.base.snapshot['montage'], status='rendered',
+            output_path='artifacts/task/old.mp4', subtitle_path='artifacts/task/old.srt')
+        state.repo.montage_plan_adoption.save_creation_task_montage_plan(workspace_id, task.id, montage['id'], montage)
+        cover = CoverAsset("before-cover", workspace_id, task.id, state.base.id, montage['output_path'], 0,
+            "旧版封面", {}, {}, "video_frame", "test-engine", "artifacts/task/old.jpg", "fixture-transform", "valid")
+        state.base = replace(state.base, snapshot={**state.base.snapshot, 'montage': montage, 'cover_asset_id': cover.id})
     state.repo.timeline_records.create_timeline_version(state.base)
+    if quoted:
+        state.repo.cover_records.create_cover_asset(cover)
     state.repo.subtitle_records.create_subtitle_track(replace(state.track,id="confirmed-zh",timeline_version_id=state.base.id))
     conversations = ConversationRepository(state.repo.database_path)
     monkeypatch.setattr(main, "conversation_repo", conversations)
@@ -245,7 +258,7 @@ def test_real_sdk_subtitle_rounds_canvas_replay_restore_and_undo(metadata_http_s
             steps += [{"name":"apply_typed_edit","args":{"operation_type":"ChangeCanvas","aspect_ratio":"16:9","fit_mode":"fit"}}]
         else:
             steps += [{"name": "apply_typed_edit", "args": {
-                "operation_type": "UpdateSubtitleCue", "cue_id": "cue", "text": kwargs["message"].split("：")[1]}}]
+                "operation_type": "UpdateSubtitleCue", "cue_id": "cue", "text": replacements[kwargs["message"]]}}]
         result = subprocess.run([node, str(runner)], env=env, cwd=cwd, text=True, capture_output=True,
             timeout=30, input=json.dumps({"modulePath": str(module), "cwd": str(cwd),
                 "sessionModule": str(api_root / "agent_runtime/session.mjs"),
@@ -261,11 +274,14 @@ def test_real_sdk_subtitle_rounds_canvas_replay_restore_and_undo(metadata_http_s
         return read_sdk_result(result.stdout)
 
     monkeypatch.setattr(main, "run_task_turn", run_sdk)
-    chat = state.client.post("/api/assistant/conversations/current", json={"scope_kind": "home", "scope_id": "home"}).json()
+    scope = {"scope_kind": "task", "scope_id": task.id} if quoted else {"scope_kind": "home", "scope_id": "home"}
+    replacements = ({"把当前字幕改为：“第一轮文字”": "第一轮文字", "再把刚才那句改为：「第二轮文字，准备出片」": "第二轮文字，准备出片"}
+        if quoted else {"把当前字幕改为：第一轮文字": "第一轮文字", "再把这句改为：第二轮文字": "第二轮文字"})
+    chat = state.client.post("/api/assistant/conversations/current", json=scope).json()
     session_id = str(uuid4())
     replies = []
     try:
-        for message in ("把当前字幕改为：第一轮文字", "再把这句改为：第二轮文字", "撤销上一步修改", "画布改成横屏16:9", "撤销上一步修改"):
+        for message in (*replacements, "撤销上一步修改", "画布改成横屏16:9", "撤销上一步修改"):
             current = state.repo.task_records.get_creation_task(workspace_id, state.task.id)
             version = state.repo.timeline_records.get_timeline_version(workspace_id, current.current_timeline_version_id)
             saved = conversations.get(chat["id"], workspace_id, state.member.member_id)
@@ -282,7 +298,14 @@ def test_real_sdk_subtitle_rounds_canvas_replay_restore_and_undo(metadata_http_s
             if len(replies) < 3:
                 assert response.json()["timeline_action"] == "apply"
                 cue = state.repo.get_creation_task_montage_plan(workspace_id, state.task.id)["cues"][0]
-                assert cue["text"] == message.split("：")[1]
+                assert cue["text"] == replacements[message]
+                if quoted:
+                    restarted = ConversationRepository(conversations.database_path)
+                    actual_turn = restarted.get_turn(response.json()['turn_id'])
+                    completion = actual_turn['result']['completed_local_edit']
+                    assert completion['scope'] == 'single_subtitle_text_edit' and completion['text_after'] == cue['text']
+                    assert restarted.get_task_goal(actual_turn['id']) is None
+                    assert not restarted.goal_event_candidates()
                 locator=response.json()["edit_request"]
                 saved_source=state.repo.execution_records.get_task_event(workspace_id,f"event_edit_locator_{response.json()['turn_id']}_{locator['request_id']}").payload["source"]
                 assert saved_source["expected_timeline_version_id"] == version.id
@@ -296,6 +319,16 @@ def test_real_sdk_subtitle_rounds_canvas_replay_restore_and_undo(metadata_http_s
                 assert projection.event["status"] == "confirmed" and projection.event["phase"] == "apply"
                 assert projection.response_patch["timeline_action"] == "apply"
                 assert projection.event["result_version_id"] == context.task.current_timeline_version_id
+                if quoted:
+                    original_turns = len(restarted.list_turns(chat['id']))
+                    monkeypatch.setattr(main, "LEGACY_WORKSPACE_ID", workspace_id)
+                    main._reconcile_assistant_business_results()
+                    assert main._goal_service().reconcile() == 0
+                    assert len(restarted.list_turns(chat['id'])) == original_turns
+                    assert restarted.get_turn(actual_turn['id'])['assistant_text'] == completion['summary']
+                    if len(replies) == 2:
+                        assert restarted.completed_local_edit(replies[0]['turn_id'], replies[0]['edit_request']) is None
+                    assert restarted.completed_local_edit(actual_turn['id'], {**locator, 'status': 'unknown'}) is None
             if len(replies) == 4:
                 assert response.json()["timeline_action"] == "apply"
                 assert state.repo.get_creation_task_montage_plan(workspace_id,task.id)["aspect_ratio"] == "16:9"
@@ -581,6 +614,51 @@ def test_real_sdk_rejects_pending_subtitle_and_cold_read_cannot_adopt(metadata_h
     assert cold_repo.timeline_records.list_timeline_versions(workspace, state.task.id) == versions
     assert cold_repo.get_creation_task_montage_plan(workspace, state.task.id) == plan
     assert cold_repo.job_records.list_job_runs(workspace, state.task.id) == jobs
+
+
+@pytest.mark.parametrize('message,text,multi_cue', [
+    ('把当前字幕改为：“新字幕”，然后导出成片。', '新字幕', False),
+    ('把当前字幕改为：“新字幕”然后回放“原片”', '新字幕”然后回放“原片', False),
+    ('把当前字幕改为：新字幕给我生成成片', '新字幕给我生成成片', False),
+    ('把当前字幕改为：新字幕', '新字幕', False),
+    ('把当前字幕改为：“新字幕”，然后回放。', '新字幕', False),
+    ('把当前字幕改为：新字幕然后出片', '新字幕然后出片', False),
+    ('再把刚才那句改为：“新字幕”', '新字幕', False),
+    ('把当前字幕改为：“另一条字幕”', '新字幕', False),
+    ('把当前字幕改为：“新字幕”', '新字幕', True),
+])
+def test_saved_subtitle_with_unproven_scope_retains_goal(metadata_http_state, monkeypatch, message, text, multi_cue):
+    from app.creation_execution import CreationExecutionActor
+
+    state = metadata_http_state
+    workspace, task_id, member_id = state.task.workspace_id, state.task.id, state.member.member_id
+    if multi_cue:
+        cue = state.track.cues[0]
+        state.base = state.repo.timeline_records.create_timeline_version(replace(state.base, id='two-cues', sequence=2,
+            parent_version_id=state.base.id, snapshot={**state.base.snapshot, 'subtitle_track_ids': ['two-cues-track']}))
+        state.repo.subtitle_records.create_subtitle_track(replace(state.track, id='two-cues-track',
+            timeline_version_id=state.base.id, cues=[replace(cue, end_seconds=2),
+                replace(cue, id='second-cue', start_seconds=2, text='第二条旧字幕')]))
+    conversations = ConversationRepository(state.repo.database_path)
+    monkeypatch.setattr(main, 'conversation_repo', conversations)
+    chat = conversations.create(workspace, member_id, 'task', task_id)
+    conversations.save_draft(chat['id'], workspace, member_id, message, 0)
+    version = {'timeline_version_id': state.base.id, 'timeline_sequence': state.base.sequence}
+    turn, _ = conversations.create_turn_idempotent(chat['id'], workspace, member_id, message, str(uuid4()), 1,
+        {'kind': 'task', 'task_id': task_id, 'target_snapshot': version})
+    origin = {**conversations.task_turn_source(turn['id'], workspace, member_id, task_id), 'assistant_turn_id': turn['id']}
+    task = state.repo.task_records.get_creation_task(workspace, task_id)
+    request_id = str(uuid4())
+    payload = {'request_id': request_id, 'operation_type': 'UpdateSubtitleCue', 'cue_id': 'cue', 'text': text,
+        'expected_timeline_version_id': state.base.id, 'expected_timeline_sequence': state.base.sequence}
+    actor = CreationExecutionActor(workspace, member_id)
+    main._task_business().execute('apply_task_edit', {'payload': payload}, actor, task, {}, origin, {}, lambda conn: None)
+    receipt = main._exact_preview_use_case().read_request_receipt(task, member_id, request_id, 'apply')
+    assert receipt['status'] == 'recorded' and receipt['result']['operation']['status'] == 'applied'
+    assert conversations.completed_local_edit(turn['id'], receipt) is None
+    conversations.finish_turn(turn['id'], 'completed', '字幕已保存', result={
+        'response': {'edit_request': receipt}, 'goal_business_actions': [{'kind': 'edit_request', 'id': request_id}]})
+    assert conversations.register_task_goal(turn['id'])['status'] == 'waiting_result'
 
 
 def test_rejected_direct_request_replays_original_error_without_business_writes(metadata_http_state):

@@ -948,7 +948,7 @@ class TaskAssistantTurnUseCase:
         if edit_request is not None and not any((media_job, edit_preview, execution_status, script_draft,
                 timeline_restore, quality_continuation, script_window_request, segment_revision,
                 storyboard_regeneration, script_tool, topic_candidates)):
-            completed_local_edit = self._conversations_for().completed_audio_gain_edit(turn_id, edit_request.model_dump(mode='json'))
+            completed_local_edit = self._conversations_for().completed_local_edit(turn_id, edit_request.model_dump(mode='json'))
             if completed_local_edit is not None:
                 reply = (yield SafeText(completed_local_edit['summary'], workspace_id))
         reference_outcome = None

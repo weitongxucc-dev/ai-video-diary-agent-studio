@@ -217,6 +217,8 @@ type CanvasDraft = { baseVersionId: string | null; ratio: CanvasRatio; fit: Canv
 
 type VideoStageMontage = Pick<CreationTaskMontage, "clips" | "cues" | "duration_seconds" | "output_url" | "low_confidence_clip_count" | "aspect_ratio" | "graphic_overlays" | "video_tracks" | "audio_timeline">;
 export type TitleReplayRequest = { turnId: string; versionId: string; isCurrent: () => boolean };
+type ScrubControl = "monitor" | "timeline";
+
 export type CaptureReplayPermission = () => (() => boolean) | undefined;
 
 export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montage, planAspectRatio, subtitleTracks, selectedId, onSelect, onPosition, videoRef, initialTime, renderAction, timelineActions, audioTracks, busy = false, onPreview, onDraftChange = () => {}, selectedOverlayId, onSelectOverlay,
@@ -251,7 +253,7 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
   const positionRef = useRef(time);
   const boundedReplay = useRef<{ identity: string; endSeconds: number } | null>(null);
   const interactionRevision = useRef(0);
-  const scrubbing = useRef(false);
+  const scrubbing = useRef<ScrubControl | null>(null);
   const sourcePlaying = useRef(false);
   const attemptedReplay = useRef(new Set<string>());
   const [blockedReplay, setBlockedReplay] = useState<string | null>(null);
@@ -269,6 +271,16 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
   const continuePlayback = useRef(false);
   const [muted, setMuted] = useWorkspaceViewState("video.muted", false);
   const outputIdentity = JSON.stringify([taskId, versionId, montage.output_url]);
+  useLayoutEffect(() => {
+    if (!scrubbing.current) return;
+    // Removing the monitor slider can leave its drag without a pointerup.
+    if (scrubbing.current === "monitor" && !montage.output_url) scrubbing.current = null;
+    // A version that arrives during a drag must load at the user's position and stay paused,
+    // even if the user releases the playhead before the new metadata is ready.
+    boundedReplay.current = null;
+    continuePlayback.current = false;
+    setPlaying(false);
+  }, [montage.output_url, outputIdentity]);
   const [outputState, setOutputState] = useState<{ identity: string; state: "loading" | "ready" | "error" }>({ identity: outputIdentity, state: "loading" });
   const playbackState = outputState.identity === outputIdentity ? outputState.state : "loading";
   const [outputRetry, setOutputRetry] = useState(0);
@@ -307,7 +319,7 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
   useLayoutEffect(() => {
     if (!viewActive) {
       interactionRevision.current += 1;
-      scrubbing.current = false;
+      scrubbing.current = null;
     }
   }, [viewActive]);
   useImperativeHandle(replayPermissionRef, () => () => {
@@ -431,12 +443,14 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
   const outputUrl = montage.output_url && versionId
     ? `${montage.output_url}${montage.output_url.includes("?") ? "&" : "?"}expected_version_id=${encodeURIComponent(versionId)}`
     : montage.output_url;
-  function setScrubbing(active: boolean) {
+  function setScrubbing(control: ScrubControl, active: boolean) {
     if (active) {
       onReplayInterruption?.();
       interactionRevision.current += 1;
+      scrubbing.current = control;
+    } else if (scrubbing.current === control) {
+      scrubbing.current = null;
     }
-    scrubbing.current = active;
   }
   function replayTitleEdit(turnId?: string) {
     const video = videoRef.current;
@@ -510,15 +524,17 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
             video.currentTime = replay.endSeconds;
             video.pause();
           }
-          position(video.currentTime);
+          if (!scrubbing.current) position(video.currentTime);
         }}
-        onSeeked={event => { if (event.currentTarget === videoRef.current) position(event.currentTarget.currentTime); }}
+        onSeeked={event => {
+          if (event.currentTarget === videoRef.current && !scrubbing.current) position(event.currentTarget.currentTime);
+        }}
         onPlay={event => { if (event.currentTarget === videoRef.current) { interactionRevision.current += 1; continuePlayback.current = true; setPlaying(true); } }}
         onPause={event => { if (event.currentTarget === videoRef.current) {
           boundedReplay.current = null;
           continuePlayback.current = false;
           setPlaying(false);
-          position(event.currentTarget.currentTime);
+          if (!scrubbing.current) position(event.currentTarget.currentTime);
         } }}
         onEnded={event => { if (event.currentTarget === videoRef.current) { boundedReplay.current = null; continuePlayback.current = false; setPlaying(false); } }}
         onError={event => {
@@ -550,8 +566,10 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
         <IconButton className={ui.iconButton} label="跳到结尾" onClick={() => { onReplayInterruption?.(); seek(montage.duration_seconds); }}><SkipForward /></IconButton>
         <IconButton className={ui.iconButton} label={muted ? "取消静音" : "静音"} onClick={() => setMuted(!muted)}>{muted ? <VolumeX /> : <Volume2 />}</IconButton>
         <input aria-label="成片播放位置" aria-valuetext={editorTime(time)} type="range" min={0} max={montage.duration_seconds} step={0.01} value={Math.min(time, montage.duration_seconds)}
-          onPointerDown={() => setScrubbing(true)}
-          onPointerUp={() => setScrubbing(false)} onPointerCancel={() => setScrubbing(false)} onLostPointerCapture={() => setScrubbing(false)}
+          onPointerDown={() => setScrubbing("monitor", true)}
+          onPointerUp={() => setScrubbing("monitor", false)}
+          onPointerCancel={() => setScrubbing("monitor", false)}
+          onLostPointerCapture={() => setScrubbing("monitor", false)}
           onChange={event => { onReplayInterruption?.(); seek(Number(event.target.value)); }} />
         <div className={ui.monitorReadout}>
           <span className={ui.monitorMode}>合成预览</span>
@@ -597,7 +615,7 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
       <span className={ui.shotImage}><ClipThumbnail clip={clip} taskId={taskId} statusId={`${storyboardId}-thumbnail-${index}`} />{clip.locked ? <Lock size={13} /> : clip.needs_confirmation ? <span className={ui.reviewDot} title="待确认" /> : null}</span>
       <span className={ui.shotLabel}><strong>镜头 {String(index + 1).padStart(2, "0")}</strong><small>{editorTime(clip.timeline_start_seconds)}–{editorTime(clip.timeline_end_seconds)}</small></span>
     </button>)}</div> : null}
-    <TimelineViewport actions={timelineActions} duration={montage.duration_seconds} time={time} playing={playing} selectedTime={audioSelection?.seconds ?? timelineCue?.start_seconds ?? selected?.timeline_start_seconds} selectionKey={audioSelection?.id ?? timelineCue?.id ?? selectedId} formatTime={editorTime} onScrubChange={setScrubbing} onSeek={value => { onReplayInterruption?.(); seek(value); }}>
+    <TimelineViewport actions={timelineActions} duration={montage.duration_seconds} time={time} playing={playing} selectedTime={audioSelection?.seconds ?? timelineCue?.start_seconds ?? selected?.timeline_start_seconds} selectionKey={audioSelection?.id ?? timelineCue?.id ?? selectedId} formatTime={editorTime} onScrubChange={active => setScrubbing("timeline", active)} onSeek={value => { onReplayInterruption?.(); seek(value); }}>
       {onSelectOverlay && montage.graphic_overlays?.length ? <OverlayTimeline formatTime={editorTime} items={montage.graphic_overlays} duration={montage.duration_seconds} selectedId={selectedOverlayId} disabled={busy} onSelect={onSelectOverlay}/> : null}
       <VideoTrackEditor montage={montage} versionId={versionId} busy={busy} selectedClipId={audioSelection ? null : selectedId}
         onSelectClip={clip => { onSelect(clip.id, false); seek(clip.timeline_start_seconds); }}

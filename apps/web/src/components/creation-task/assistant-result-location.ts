@@ -104,6 +104,24 @@ export function assistantSavedEdit(taskId: string, result: CreationTaskAssistant
   }
 }
 
+export function completedSubtitleReplyMatchesReceipt(turn: AssistantConversationTurn, taskId: string) {
+  const proof = turn.result?.completed_local_edit;
+  const response = assistantTaskTurnResult(turn)?.response;
+  if (!response || turn.status !== "completed" || !proof || typeof proof !== "object"
+    || !("scope" in proof) || proof.scope !== "single_subtitle_text_edit") return false;
+  const op = assistantSavedEdit(taskId, response)?.operation;
+  const payload = op?.payload;
+  return Boolean(op?.operation_type === "UpdateSubtitleCue" && payload && "cue_id" in payload && "text" in payload
+    && "task_id" in proof && proof.task_id === taskId
+    && "request_id" in proof && proof.request_id === response.edit_request?.request_id
+    && "operation_id" in proof && proof.operation_id === op.id
+    && "base_version_id" in proof && proof.base_version_id === op.base_version_id
+    && "result_version_id" in proof && proof.result_version_id === op.result_version_id
+    && "target_id" in proof && proof.target_id === payload.cue_id
+    && "text_after" in proof && proof.text_after === payload.text
+    && "summary" in proof && proof.summary === turn.assistant_text && turn.assistant_text.trim());
+}
+
 type RenderVersion = { timeline_version_id: string; timeline_sequence: number };
 // The existing execution endpoint supplies this only for a verified publication.
 type RenderExecution = CreationExecutionStatus & {
