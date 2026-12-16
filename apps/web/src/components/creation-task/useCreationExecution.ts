@@ -29,6 +29,12 @@ type ExecutionInput = {
 function executionSnapshot(execution: CreationExecutionStatus) {
     return `${execution.job?.id ?? "none"}:${execution.job?.status ?? "none"}:${execution.stages.length}`;
 }
+type ExecutionProblem = ReturnType<typeof errorDetails> & { readIssue?: string };
+
+function readProblem(cause: unknown, readIssue: string): ExecutionProblem {
+    return { ...errorDetails(cause), readIssue };
+}
+
 // Production facts own a separate lifecycle from selection, chat, and unsaved inputs.
 export function useCreationExecution({ taskId, confirmedScriptId, sourceMedia = false, timelineVersionId, voiceId, voiceVersion, presenterSelectionKey, workspaceReadRevision, onWorkspaceRead }: ExecutionInput) {
     const viewActive = useWorkspacePage()?.active ?? true;
@@ -46,7 +52,7 @@ export function useCreationExecution({ taskId, confirmedScriptId, sourceMedia = 
     }, [taskId]);
     const [executionPreview, setExecutionPreview] = useState<CreationExecutionPreview | null>(null);
     const [execution, setExecution] = useState<CreationExecutionStatus | null>(null);
-    const [executionError, setExecutionError] = useState<ReturnType<typeof errorDetails> | null>(null);
+    const [executionError, setExecutionError] = useState<ExecutionProblem | null>(null);
     const applyWorkspace = useRef(onWorkspaceRead);
     applyWorkspace.current = onWorkspaceRead;
     const receiptRevision = useRef(workspaceReadRevision);
@@ -75,7 +81,7 @@ export function useCreationExecution({ taskId, confirmedScriptId, sourceMedia = 
         let snapshot = "";
         let pollRequest = 0;
         let workspaceRequest = 0;
-        let readError: { kind: "execution" | "workspace"; detail: ReturnType<typeof errorDetails> } | null = null;
+        let readError: { kind: "execution" | "workspace"; detail: ExecutionProblem } | null = null;
         function clearReadError(kind?: "execution") {
             const previous = readError;
             if (!previous || (kind && previous.kind !== kind)) return;
@@ -100,7 +106,7 @@ export function useCreationExecution({ taskId, confirmedScriptId, sourceMedia = 
                 return true;
             } catch (cause) {
                 if (active && request === workspaceRequest && command === commandRequest.current && readRevision === receiptRevision.current) {
-                    readError = { kind: "workspace", detail: errorDetails(cause) };
+                    readError = { kind: "workspace", detail: readProblem(cause, "暂时无法刷新作品，当前内容可能不是最新版。请稍后重新打开作品。") };
                     setExecutionError(readError.detail);
                 }
                 return false;
@@ -111,11 +117,13 @@ export function useCreationExecution({ taskId, confirmedScriptId, sourceMedia = 
         setExecutionPreview(null);
         setExecutionError(null);
         if (confirmedScriptId || sourceMedia) {
+            const command = commandRequest.current;
             void previewCreationExecution(taskId).then((preview) => {
-                if (active)
-                    setExecutionPreview(preview);
-            }).catch((cause) => { if (active)
-                setExecutionError(errorDetails(cause)); });
+                if (active && command === commandRequest.current) setExecutionPreview(preview);
+            }).catch((cause) => {
+                if (active && command === commandRequest.current)
+                    setExecutionError(readProblem(cause, "暂时无法读取制作要求，请重新核对。"));
+            });
         }
         async function poll() {
             const request = ++pollRequest;
@@ -147,7 +155,7 @@ export function useCreationExecution({ taskId, confirmedScriptId, sourceMedia = 
             }
             catch (cause) {
                 if (active && request === pollRequest && command === commandRequest.current) {
-                    readError = { kind: "execution", detail: errorDetails(cause) };
+                    readError = { kind: "execution", detail: readProblem(cause, "暂时无法查看制作进度，请稍后再查看。") };
                     setExecutionError(readError.detail);
                 }
             }
@@ -210,7 +218,7 @@ export function useCreationExecution({ taskId, confirmedScriptId, sourceMedia = 
         if (attempt) await settleStoryboard(attempt, () => readCreationTaskStoryboardRegeneration(taskId, attempt.input.request_id), true);
     }
 
-    async function changeExecution(operation: () => Promise<CreationExecutionStatus>) {
+    async function changeExecution(operation: () => Promise<CreationExecutionStatus>, checkingRequirements = false) {
         const readWorkspace = workspaceRead.current;
         const command = ++commandRequest.current;
         setExecutionError(null);
@@ -226,6 +234,10 @@ export function useCreationExecution({ taskId, confirmedScriptId, sourceMedia = 
         catch (cause) {
             if (currentTask.current !== taskId || workspaceRead.current !== readWorkspace || command !== commandRequest.current)
                 return;
+            if (checkingRequirements) {
+                setExecutionError(readProblem(cause, "暂时无法核对制作要求和进度，请稍后重新核对。"));
+                return;
+            }
             setExecutionError(errorDetails(cause));
             if (confirmedScriptId || sourceMedia) {
                 void previewCreationExecution(taskId).then(preview => {

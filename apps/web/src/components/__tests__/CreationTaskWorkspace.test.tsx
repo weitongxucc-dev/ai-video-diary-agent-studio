@@ -738,6 +738,27 @@ it("opens the first subtitle editor for a silent source without a narration or a
   expect(mocks.startExecution).not.toHaveBeenCalled();
 });
 
+it("keeps an unavailable source preview separate from a failed production and rechecks without resubmitting", async () => {
+  const initial = originalMediaWorkspace();
+  mocks.getWorkspace.mockResolvedValue(initial);
+  mocks.getExecution.mockResolvedValue(queueStatus(null));
+  mocks.previewExecution.mockRejectedValueOnce(new Error("Not Found"))
+    .mockRejectedValueOnce(new mocks.MockCreationPlanApiError(503, "unfamiliar_error", "private backend detail", "payload", "debug"))
+    .mockResolvedValue({ ...queuePreview(), script_id: null, script_updated_at: null });
+  renderTaskSubject(<CreationTaskWorkspace initialWorkspace={initial} initialTopics={null} initialTasks={[initial.task]} />);
+  expect(await screen.findByText("暂时无法读取制作要求，请重新核对。")).toBeVisible();
+  const retry = () => fireEvent.click(screen.getByRole("button", { name: "重新核对原片制作要求" }));
+  retry();
+  expect(await screen.findByText("暂时无法核对制作要求和进度，请稍后重新核对。")).toBeVisible();
+  expect(document.body.textContent).not.toMatch(/Not Found|private backend detail|payload|unfamiliar_error|制作未完成/);
+  expect(mocks.previewExecution).toHaveBeenCalledTimes(2);
+  retry();
+  await waitFor(() => expect(screen.queryByText(/暂时无法核对制作要求/)).not.toBeInTheDocument());
+  expect(mocks.previewExecution).toHaveBeenCalledTimes(3);
+  expect(mocks.startExecution).not.toHaveBeenCalled();
+  expect(mocks.resumeExecution).not.toHaveBeenCalled();
+});
+
 it("opens and renders an original-media task without inventing script, narration or analyzed segment", async () => {
   const initial = originalMediaWorkspace();
   const task = initial.task;
