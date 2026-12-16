@@ -993,9 +993,16 @@ class RenderStageUseCase:
                  "deadline_monotonic": render_context.command_deadline_monotonic}
                 if render_context is not None else {}
             )
+            audio_expected = True
+            if is_silent_source_render(input_plan, creation_plan.source_media):
+                # Legacy deliveries may include a silent AAC stream. New video-only
+                # grants must validate the absence of audio on every media check.
+                resources = (render_context.scheduler.resources._grant_resources(render_context.grant)
+                             if render_context is not None else None)
+                audio_expected = False if resources and resources.get("video_only") is True else None
             _validate_rendered_media(path, expected_size=canvas_size(str(plan["aspect_ratio"])),
                                      expected_duration_seconds=float(plan["duration_seconds"]),
-                                     audio_expected=None if is_silent_source_render(input_plan, creation_plan.source_media) else True,
+                                     audio_expected=audio_expected,
                                      duration_requirement=DurationRequirement.for_output(creation_plan, input_plan),
                                      **media_options)
             return True

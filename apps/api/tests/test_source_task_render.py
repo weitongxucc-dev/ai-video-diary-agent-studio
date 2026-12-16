@@ -37,6 +37,7 @@ from test_host_resource_probes import _render_budget
 @pytest.mark.parametrize('edit,preserve_audio', [
     ('', True), ('ripple', True), ('', False), ('replace', True), ('subtitle', True), ('subtitle', False),
     ('evidence', True), ('evidence_both', True), ('published_retry', True), ('missing_audio_budget', True),
+    ('full_silent', False), ('fragment_silent', False),
 ])
 def test_source_video_renders_requested_sound_without_script_or_narration(tmp_path, monkeypatch, edit, preserve_audio):
     if edit == 'subtitle':
@@ -95,7 +96,7 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
     task_id = receipt['task_id']
     expected_duration = 2
     replacement = None
-    if edit == 'ripple':
+    if edit in {'ripple', 'fragment_silent'}:
         from app.creation.contracts import EditCommand
         task = repo.task_records.get_creation_task('local', task_id)
         outcome = main._linked_timeline_use_case().apply(EditCommand('local', task_id,
@@ -145,7 +146,9 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
     audio = TaskAudio(repo, store, settings.effective_temporary_root_path)
     cap = CpuAudioBudget(3, 8_000_000, 60, 10, 48000, 2, 4_000_000, 1, 60,
         512*1024**2, 16, .05, 1024**3, 1_000_000)
-    if not preserve_audio or edit == 'missing_audio_budget':
+    if edit in {'full_silent', 'fragment_silent'}:
+        owner.audio_assembly, owner.narration_audio_budget = audio, cap
+    elif not preserve_audio or edit == 'missing_audio_budget':
         cap = None
         owner.audio_assembly = audio
     owner.audio_mix_facts = lambda ws, task, montage, *, actor, connection=None: audio.mix_facts(ws, task,
@@ -153,6 +156,25 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
         normalize_voice_sources=montage.narration_linkage_created_audio_timeline, budget=cap, connection=connection)
     render_cap = CpuRenderBudget(10, 30_000_000, 1920, 1920, 8_000_000, 4, 0, 8_000_000, 1, 60,
         512*1024**2, 64*1024**2, 16, running_cpu_policy=_render_budget().running_cpu_policy)
+    if edit in {'full_silent', 'fragment_silent'}:
+        from app.audio_delivery_policy import AudioEncodeBudget, FinalMuxBudget
+        from app.creation.audio_delivery_assembly import AudioDeliveryAssembly
+        from app.creation.packet_copy_assembly import PacketCopyAssembly
+        from app.creation.picture_fragment_assembly import PictureFragmentAssembly
+        from app.packet_copy_policy import PacketCopyBudget
+
+        work = tmp_path / 'work'
+        _, metadata, renderer = main._picture_preview_components(repo)
+        if edit == 'fragment_silent':
+            render_cap = replace(render_cap, max_clip_count=1)
+        packet = owner.packet_copy_assembly = PacketCopyAssembly(repo, store, work, reserve_bytes=1024,
+            budget=PacketCopyBudget('a'*64, 1024**3, 1024**3, 32, 1, .1, 16384, 32768, 65536, 30))
+        owner.picture_fragments = PictureFragmentAssembly(repo, store, work, metadata=metadata,
+            picture_renderer=renderer, render_budget=render_cap, packet_copy_assembly=packet)
+        owner.audio_delivery = AudioDeliveryAssembly(repo, store, work, audio=audio,
+            packet_copy_assembly=packet, reserve_bytes=1024,
+            audio_budget=AudioEncodeBudget('b'*64, 1024**3, 1024**3, 32, 1, .1, 24576, 49152, 65536, 30),
+            mux_budget=FinalMuxBudget('c'*64, 1024**3, 1024**3, 32, 1, .1, 24576, 49152, 65536, 30))
     scheduler.resources = HostResourceProbe(repo.database_path, disk_paths=(tmp_path,),
         budget=HostBudget(100, 1, 2**63, 0, 2**63, 8_000_000, sample_seconds=.01,
             cpu_render=render_cap, cpu_audio=cap), memory_monitor=IsolatedMemoryMonitor())
@@ -251,6 +273,13 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
                 start = repo.execution_records.get_task_event("local", f"event_{job.id}_start")
                 repo.execution_records.append_task_event(render_generation_event(job, snapshot.task, start, actor))
             request_id = submit_creation_stage(execution, scheduler, job, actor)
+        if edit == 'fragment_silent':
+            resources = scheduler._get(request_id).resources
+            assert resources['picture_fragment_unit'] and resources['clip_count'] == 1
+            assert 'audio_mix' not in resources
+            return
+        if edit == 'full_silent':
+            assert scheduler._get(request_id).resources.get('video_only') is True
         deadline = time.monotonic()+scheduler.resources.io_window_seconds+2
         grant = scheduler.pick_and_grant()
         while grant is None and time.monotonic() < deadline:

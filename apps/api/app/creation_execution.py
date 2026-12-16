@@ -1172,7 +1172,7 @@ class CreationJobOwnerVerifier:
         picture_fragments_enabled = self.picture_fragments is not None and job is not None and not plan.presenter_share_target
         silent_source_candidate = (request is None and retry_from is None and plan.source_media is not None
             and plan.source_media.get('preserve_audio') is False
-            and not plan.presenter_share_target and (self.audio_delivery is None or self.narration_audio_budget is None))
+            and not plan.presenter_share_target)
         if picture_fragments_enabled or silent_source_candidate:
             montage = creation_task_montage_plan_from_payload(
                 self.repository.get_creation_task_montage_plan(task.workspace_id, task.id, connection=conn))
@@ -1187,8 +1187,13 @@ class CreationJobOwnerVerifier:
                 if not sealed_picture:
                     if self.cpu_render_limits is None:
                         raise ValueError('CPU 成片资源预算尚未配置')
-                    return cpu_render_facts(self.repository, conn, task, plan, self.cpu_render_limits,
+                    key, resources = cpu_render_facts(self.repository, conn, task, plan, self.cpu_render_limits,
                         actor=actor, graphic_source_facts=self.graphic_source_facts, video_only=True)
+                    # Keep large timelines on their bounded fragment path. Selecting a
+                    # single pass here never grants permission to run the encoder.
+                    budget = self.picture_fragments.budget if picture_fragments_enabled else None
+                    if budget is None or not budget.exceeds_picture_limits(resources, resources["timeout_seconds"]):
+                        return key, resources
         if picture_fragments_enabled:
             if any(clip.transition_in_seconds for clip in montage.clips):
                 # An overlap needs both adjacent clips. Its single FFmpeg job owns
