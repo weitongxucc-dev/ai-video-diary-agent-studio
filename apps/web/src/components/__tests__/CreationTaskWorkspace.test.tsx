@@ -30,6 +30,8 @@ vi.mock("@/lib/api/creation-tasks", async importOriginal => ({
   getCreationTaskNarrationVoiceSelection: (...args: unknown[]) => mocks.getVoiceSelection(...args),
 }));
 
+type AuthChangeListener = (event: string, session: { user: { id: string } } | null) => void;
+
 const mocks = vi.hoisted(() => {
   class MockCreationPlanApiError extends Error {
     constructor(
@@ -73,7 +75,7 @@ const mocks = vi.hoisted(() => {
     exactEdit: vi.fn(),
     readEditRequest: vi.fn(),
     memberId: "member-1",
-    authChange: null as null | ((event: string, session: { user: { id: string } } | null) => void),
+    authChanges: new Set<AuthChangeListener>(),
     exactPreview: vi.fn(),
     createMontage: vi.fn(),
     generateNarration: vi.fn(),
@@ -146,7 +148,22 @@ vi.mock("next/navigation", () => {
   const router = { push: vi.fn(), back: vi.fn(), replace: navigationSearch.replace };
   return { usePathname: () => "/tasks/task-1", useRouter: () => router, useSearchParams: () => new URLSearchParams(navigationSearch.value) };
 });
-vi.mock("@/lib/supabase/client", () => ({ createClient: () => ({ auth: { getUser: async () => ({ data: { user: { id: mocks.memberId } }, error: null }), getSession: async () => ({ data: { session: { user: { id: mocks.memberId } } }, error: null }), onAuthStateChange: (callback: typeof mocks.authChange) => { mocks.authChange = callback; return {data:{subscription:{unsubscribe:vi.fn()}}}; } } }) }));
+vi.mock("@/lib/supabase/client", () => ({
+  createClient: () => ({
+    auth: {
+      getUser: async () => ({ data: { user: { id: mocks.memberId } }, error: null }),
+      getSession: async () => ({ data: { session: { user: { id: mocks.memberId } } }, error: null }),
+      onAuthStateChange: (listener: AuthChangeListener) => {
+        mocks.authChanges.add(listener);
+        return { data: { subscription: { unsubscribe: () => { mocks.authChanges.delete(listener); } } } };
+      },
+    },
+  }),
+}));
+
+function emitAuthChange(...args: Parameters<AuthChangeListener>) {
+  for (const listener of [...mocks.authChanges]) listener(...args);
+}
 vi.mock("@/lib/local-member-auth", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/local-member-auth")>(),
   ensureLocalMemberIdentity: async () => ({ member_id: mocks.memberId, role: "owner", member_token: "fixture-token" }),
 }));
@@ -719,9 +736,9 @@ it("opens source cutting below the existing timeline without a modal or a write"
   expect(secondAgain.getByRole("spinbutton", { name: "原片终点（秒）" })).toHaveValue(11.5);
   expect(secondAgain.getByRole("combobox", { name: "截取准备" })).toHaveValue(receiptB);
   expect(secondAgain.getByRole("button", { name: "截取并保存" })).toBeDisabled();
-  expect(mocks.authChange).not.toBeNull();
+  expect(mocks.authChanges.size).toBeGreaterThan(0);
   mocks.memberId = "another-member";
-  await act(async () => { mocks.authChange!("SIGNED_IN", { user: { id: "another-member" } }); });
+  await act(async () => { emitAuthChange("SIGNED_IN", { user: { id: "another-member" } }); });
   expect(screen.queryByRole("region", { name: "截取并保存" })).not.toBeInTheDocument();
   await clickAndSettle(within(screen.getByLabelText("镜头 02 快速编辑")).getByRole("button", { name: "截取并保存" }));
   const anotherMember = within(screen.getByRole("region", { name: "截取并保存" }));
@@ -1078,7 +1095,7 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   mocks.memberId = "member-1";
-  mocks.authChange = null;
+  mocks.authChanges.clear();
   mocks.readEditRequest.mockReset().mockImplementation(async (taskId: string, requestId: string) => ({
     task_id: taskId, request_id: requestId, phase: "apply", input_digest: "fixture-digest", status: "recorded",
     submitted_input: mocks.exactEdit.mock.calls.find(([, input]) => input.request_id === requestId)?.[1],
@@ -3149,7 +3166,7 @@ describe("CreationTaskWorkspace", () => {
   it("preserves feedback on identity refresh but clears it across logout and a new login", async () => {
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={workspaceWithCover()} />);
     await act(async () => {});
-    expect(mocks.authChange).not.toBeNull();
+    expect(mocks.authChanges.size).toBeGreaterThan(0);
     const showFeedback = async () => {
       fireEvent.click(getWorkspaceViewControl("字幕与封面：已完成"));
       fireEvent.click(screen.getByRole("tab", { name: "封面" }));
@@ -3157,12 +3174,12 @@ describe("CreationTaskWorkspace", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent("请在桌面应用中保存封面");
     };
     await showFeedback();
-    await act(async () => { mocks.authChange!("TOKEN_REFRESHED", { user: { id: "member-1" } }); });
+    await act(async () => { emitAuthChange("TOKEN_REFRESHED", { user: { id: "member-1" } }); });
     expect(screen.getByRole("alert")).toHaveTextContent("请在桌面应用中保存封面");
-    await act(async () => { mocks.authChange!("SIGNED_OUT", null); });
+    await act(async () => { emitAuthChange("SIGNED_OUT", null); });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     await showFeedback();
-    await act(async () => { mocks.authChange!("SIGNED_IN", { user: { id: "member-other" } }); });
+    await act(async () => { emitAuthChange("SIGNED_IN", { user: { id: "member-other" } }); });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(mocks.exactEdit).not.toHaveBeenCalled();
     expect(mocks.readEditRequest).not.toHaveBeenCalled();

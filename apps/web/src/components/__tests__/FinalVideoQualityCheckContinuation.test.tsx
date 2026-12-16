@@ -134,7 +134,9 @@ it("sends the stored request ID in the start body and only in the verified recov
         api.fresh.mockImplementation(checkCreationTaskQuality);
         render(<FinalVideoQualityCheck {...props}/>);
 
-        fireEvent.click(await screen.findByRole("button", { name:"重新检查成片" }));
+        const start = screen.getByRole("button", { name:"重新检查成片" });
+        await waitFor(() => expect(start).toBeEnabled());
+        fireEvent.click(start);
         await screen.findByText(/暂时无法确认成片检查是否已开始/);
         const { id } = JSON.parse(sessionStorage.getItem(sessionStorage.key(0)!)!);
         const endpoint = "/api/creation-tasks/task/quality-check";
