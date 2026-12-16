@@ -122,14 +122,14 @@ function AudioTimelineClip({ taskId, versionId, clip, duration, selected, muted,
 }) {
   const identity = JSON.stringify([taskId, versionId, clip.id, clip.source_ref]);
   const [wave, setWave] = useState<{ identity: string; peaks: number[]; seconds_per_peak: number } | null>(null);
-  const [error, setError] = useState<{ identity: string; message: string } | null>(null);
+  const [failedIdentity, setFailedIdentity] = useState<string | null>(null);
   const [job, setJob] = useState<{ identity: string; value: TaskMediaJob } | null>(null);
   const [details, setDetails] = useState(false);
   const [reading, setReading] = useState(false);
   const controllerRef = useRef<AbortController | null>(null);
   const detailsAnchor = useRef<HTMLButtonElement>(null);
   const data = wave?.identity === identity ? wave : null;
-  const currentError = error?.identity === identity ? error.message : null;
+  const waveformFailed = failedIdentity === identity;
   const currentJob = job?.identity === identity ? job.value : null;
   useEffect(() => {
     controllerRef.current?.abort();
@@ -142,8 +142,8 @@ function AudioTimelineClip({ taskId, versionId, clip, duration, selected, muted,
         signal: controller.signal, baseVersionId: versionId,
         onUpdate: value => { if (!controller.signal.aborted) setJob({ identity, value }); },
       }))
-      .then(value => { if (!controller.signal.aborted) { setWave({ ...value, identity }); setError(null); } })
-      .catch(cause => { if (!controller.signal.aborted) setError({ identity, message: cause instanceof Error ? cause.message : "波形读取失败" }); });
+      .then(value => { if (!controller.signal.aborted) { setWave({ ...value, identity }); setFailedIdentity(null); } })
+      .catch(() => { if (!controller.signal.aborted) setFailedIdentity(identity); });
     return () => controller.abort();
   }, [taskId, versionId, clip.id, clip.source_ref, identity]);
   useEffect(() => {
@@ -160,9 +160,9 @@ function AudioTimelineClip({ taskId, versionId, clip, duration, selected, muted,
         signal: controller.signal, baseVersionId: versionId,
         onUpdate: next => { if (!controller.signal.aborted) setJob({ identity, value: next }); },
       });
-      if (!controller.signal.aborted) { setWave({ ...value, identity }); setError(null); setDetails(false); }
-    } catch (cause) {
-      if (!controller.signal.aborted) setError({ identity, message: cause instanceof Error ? cause.message : "波形读取失败" });
+      if (!controller.signal.aborted) { setWave({ ...value, identity }); setFailedIdentity(null); setDetails(false); }
+    } catch {
+      if (!controller.signal.aborted) setFailedIdentity(identity);
     } finally { if (!controller.signal.aborted) setReading(false); }
   }
   useEffect(() => () => controllerRef.current?.abort(), []);
@@ -179,7 +179,7 @@ function AudioTimelineClip({ taskId, versionId, clip, duration, selected, muted,
     }
     waveform = <svg viewBox="0 0 240 32" preserveAspectRatio="none" aria-hidden><path d={points.join(" ")} vectorEffect="non-scaling-stroke" /></svg>;
   }
-  const state = currentError ? "波形不可用" : currentJob ? taskMediaJobLabel(currentJob) : "读取波形…";
+  const state = waveformFailed ? "波形不可用" : currentJob ? taskMediaJobLabel(currentJob) : "读取波形…";
   return <>
     <div className={ui.audioClip} data-selected={selected || undefined}
       style={{left:`${clip.timeline_start_ms/1000/duration*100}%`,width:`${audioClipDurationMs(clip)/1000/duration*100}%`,opacity:muted || clip.muted ? .45 : 1}}>
@@ -188,17 +188,17 @@ function AudioTimelineClip({ taskId, versionId, clip, duration, selected, muted,
           const fraction=event.detail && bounds.width ? Math.max(0,Math.min(1,(event.clientX-bounds.left)/bounds.width)) : 0;
           onSelect((clip.timeline_start_ms+fraction*audioClipDurationMs(clip))/1000); }}>
         <span className={ui.audioClipName}>{clip.name}{clip.locked ? " · 已锁定" : ""}</span>
-        {waveform ?? <span className={ui.audioWaveState} role="status" title={currentError ?? state}>{state}</span>}
+        {waveform ?? <span className={ui.audioWaveState} role="status" title={state}>{state}</span>}
       </button>
     </div>
-    {selected && currentError && waveformTools ? createPortal(<>
+    {selected && waveformFailed && waveformTools ? createPortal(<>
       <IconButton ref={detailsAnchor} type="button" label={`查看波形问题：${clip.name}`}
         aria-haspopup="dialog" aria-expanded={details} onClick={() => setDetails(true)}>
         <CircleAlert size={14} aria-hidden />
       </IconButton>
       {details ? <HomeCardDialog kind="selection" title="波形未加载" anchor={detailsAnchor} onClose={() => setDetails(false)}>
-        <p role="alert">{currentError}</p>
-        {currentJob ? <><button className={ui.button} disabled={reading} type="button" onClick={() => void reread()}>{reading ? "读取中…" : "重新读取波形"}</button><p>读取原请求的结果，不会重新生成配音。</p></> : <p>尚未取得可读取的波形作业；先核对本机媒体准备与运行详情，保留当前音轨。</p>}
+        <p role="alert">暂时无法读取波形，当前音轨仍保留。</p>
+        {currentJob ? <button className={ui.button} disabled={reading} type="button" onClick={() => void reread()}>{reading ? "读取中…" : "重新读取波形"}</button> : null}
         <Link href="/settings">检查本机媒体准备</Link>
       </HomeCardDialog> : null}
     </>, waveformTools) : null}

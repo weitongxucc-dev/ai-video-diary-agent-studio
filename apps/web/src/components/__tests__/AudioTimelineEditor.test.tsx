@@ -293,7 +293,8 @@ it("uses an existing import track and requires a new choice when that track disa
 
 
 it("separates the source name from waveform failure and rereads only the original job", async () => {
-  const failed = { job_id:"wave-original", result_kind:"waveform", base_version_id:"version", status:"failed", result:null, failure_reason:"波形资源检查未通过", repair_action:null } as import("@/lib/types").TaskMediaJob;
+  const rawFailure = "TRACE_WAVEFORM_JOB_PRIVATE";
+  const failed = { job_id:"wave-original", result_kind:"waveform", base_version_id:"version", status:"failed", result:null, failure_reason:rawFailure, repair_action:null } as import("@/lib/types").TaskMediaJob;
   const fetcher=vi.fn(async()=>new Response(JSON.stringify(failed)));
   vi.stubGlobal("fetch",fetcher);
   vi.mocked(getCreationTaskMediaJob).mockResolvedValue({...failed,status:"succeeded",result:{peaks:[.1,.5],seconds_per_peak:1}});
@@ -301,7 +302,8 @@ it("separates the source name from waveform failure and rereads only the origina
   const props = { taskId:"task", versionId:"version", durationSeconds:10, onSelect, onPreview:vi.fn(), busy:false,
     audioTimeline:{format_version:1 as const,tracks:[{...track,clips:[{...track.clips[0],name:"当前配音"}]}]} };
   const { rerender } = render(<AudioTimelineTracks {...props} selectedId={null}/>);
-  expect(await screen.findByText("波形不可用")).toBeInTheDocument();
+  expect(await screen.findByRole("status",{name:"波形不可用"})).toHaveTextContent("波形不可用");
+  expect(screen.queryByTitle(rawFailure)).not.toBeInTheDocument();
   const selection=screen.getByRole("button",{name:"选择音频：当前配音"});
   expect(selection).toHaveTextContent("当前配音");
   expect(screen.queryByRole("button",{name:"查看波形问题：当前配音"})).not.toBeInTheDocument();
@@ -311,7 +313,8 @@ it("separates the source name from waveform failure and rereads only the origina
   const problem=screen.getByRole("button",{name:"查看波形问题：当前配音"});
   expect(selection.contains(problem)).toBe(false);
   fireEvent.click(problem);
-  expect(await screen.findByRole("alert")).toHaveTextContent("波形资源检查未通过");
+  expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法读取波形，当前音轨仍保留。");
+  expect(screen.queryByText(rawFailure)).not.toBeInTheDocument();
   expect(onSelect).toHaveBeenCalledTimes(1);
   rerender(<AudioTimelineTracks {...props} selectedId="music"/>);
   expect(screen.queryByRole("dialog",{name:"波形未加载"})).not.toBeInTheDocument();
@@ -325,11 +328,15 @@ it("separates the source name from waveform failure and rereads only the origina
   expect(screen.queryByRole("button",{name:"查看波形问题：当前配音"})).not.toBeInTheDocument();
 });
 
-it("keeps the original request error without offering an unbound resubmission", async () => {
-  vi.stubGlobal("fetch",vi.fn(async()=>{throw new Error("连接已断开");}));
+it("shows a safe waveform read failure without offering an unbound resubmission", async () => {
+  const rawFailure = "TRACE_WAVEFORM_READ_PRIVATE";
+  vi.stubGlobal("fetch",vi.fn(async()=>new Response(JSON.stringify({detail:rawFailure}), {status:503})));
   render(<AudioTimelineTracks taskId="task" versionId="version" durationSeconds={10} audioTimeline={{format_version:1,tracks:[track]}} selectedId="clip" onSelect={vi.fn()} onPreview={vi.fn()} busy={false}/>);
   fireEvent.click(await screen.findByRole("button",{name:"查看波形问题：背景音乐"}));
-  expect(await screen.findByRole("alert")).toHaveTextContent("本地服务未接通。");
+  expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法读取波形，当前音轨仍保留。");
+  expect(screen.getByRole("status",{name:"波形不可用"})).toHaveTextContent("波形不可用");
+  expect(screen.queryByText(rawFailure)).not.toBeInTheDocument();
+  expect(screen.queryByTitle(rawFailure)).not.toBeInTheDocument();
   expect(screen.queryByRole("button",{name:"重新读取波形"})).not.toBeInTheDocument();
   expect(screen.getByRole("link", { name: "检查本机媒体准备" })).toHaveAttribute("href", "/settings");
 });
