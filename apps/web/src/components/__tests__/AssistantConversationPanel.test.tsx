@@ -1960,7 +1960,11 @@ describe("AssistantConversationPanel", () => {
     }
     render(<AssistantConversationProvider><Harness /></AssistantConversationProvider>);
     expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法读取当前对话");
-    expect(screen.getByRole("textbox")).toBeDisabled();
+    const unavailable = screen.getByRole("textbox");
+    expect(unavailable).toBeDisabled();
+    expect(unavailable).not.toHaveAttribute("placeholder");
+    expect(unavailable).toHaveAccessibleDescription(/重新读取/);
+    expect(unavailable).not.toHaveAccessibleDescription(/Enter|发送/);
     expect(screen.queryByLabelText("空对话")).not.toBeInTheDocument();
     expect(document.body.innerHTML).not.toContain("QZX fictitious read failure");
     fireEvent.click(screen.getByRole("button", {name: "重新读取对话"}));

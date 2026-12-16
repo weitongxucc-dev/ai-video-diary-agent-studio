@@ -967,9 +967,10 @@ export function AssistantConversationPanel({
   const latestHistoryContent = useRef(historyContent);
   latestHistoryContent.current = historyContent;
   const isLocalCommand = input.trim().startsWith("/");
-  const commandDisabled = state.loading || !conversation || busy || currentRunning || composing;
+  const inputDisabled = state.loading || !conversation;
+  const commandDisabled = inputDisabled || busy || currentRunning || composing;
   const sendLabel = acceptsQueuedInput && !isLocalCommand ? inputMode === "follow_up" ? "排入后续" : "追加要求" : busy && !isLocalCommand ? "正在处理" : "发送";
-  const sendDisabled = (isLocalCommand ? commandDisabled : Boolean(state.inputRecovery) || state.loading || !conversation || composing || sendingInput || attachmentTurnRunning || (acceptsQueuedInput && selection !== null && selection.version === undefined) || (busy && !acceptsQueuedInput)) || !input.trim() || (!isLocalCommand && (referenceStatus.pending || Boolean(referenceStatus.reason) || staleTimelineReference || !configured));
+  const sendDisabled = (isLocalCommand ? commandDisabled : Boolean(state.inputRecovery) || inputDisabled || composing || sendingInput || attachmentTurnRunning || (acceptsQueuedInput && selection !== null && selection.version === undefined) || (busy && !acceptsQueuedInput)) || !input.trim() || (!isLocalCommand && (referenceStatus.pending || Boolean(referenceStatus.reason) || staleTimelineReference || !configured));
   const sendReason = state.currentConversationLoadFailed ? "请先重新读取当前对话"
     : state.loading || !conversation ? "正在恢复对话"
     : state.inputRecovery && !isLocalCommand ? "请先查询上一条追加要求"
@@ -1360,7 +1361,7 @@ export function AssistantConversationPanel({
         {skillCatalogError && !skillMenuOpen ? <p>技能目录暂不可用，关闭后可重试。</p> : null}
         {!skillMenuOpen && (busy || currentRunning) ? <p>本轮运行中，可以编辑草稿，暂不能执行命令。</p> : null}
       </div> : null}
-      <InputGroupTextarea ref={setFocus} autoComplete="off" aria-autocomplete="list" aria-controls={menuOpen ? `${diagnosticsId}-commands` : undefined} aria-activedescendant={menuOpen && choices[activeCommand] ? `${diagnosticsId}-choice-${activeCommand}` : undefined} aria-describedby={`${diagnosticsId}-input-help`} aria-label={inputLabel} value={input} disabled={state.loading || !conversation} onChange={(event) => { setSkillMenuOpen(false); onInput(event.target.value); const caret = event.target.selectionStart; if (caret > 0 && event.target.value[caret - 1] === "@" && !composing) setReferencePickerOpen(true); }} onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)} onKeyDown={keyDown} placeholder={acceptsQueuedInput ? "还有什么要补充？" : placeholder ?? "描述你想做的视频，或输入 @ 引用素材…"} rows={1} />
+      <InputGroupTextarea ref={setFocus} autoComplete="off" aria-autocomplete="list" aria-controls={menuOpen ? `${diagnosticsId}-commands` : undefined} aria-activedescendant={menuOpen && choices[activeCommand] ? `${diagnosticsId}-choice-${activeCommand}` : undefined} aria-describedby={`${diagnosticsId}-input-help`} aria-label={inputLabel} value={input} disabled={inputDisabled} onChange={(event) => { setSkillMenuOpen(false); onInput(event.target.value); const caret = event.target.selectionStart; if (caret > 0 && event.target.value[caret - 1] === "@" && !composing) setReferencePickerOpen(true); }} onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)} onKeyDown={keyDown} placeholder={inputDisabled ? undefined : acceptsQueuedInput ? "还有什么要补充？" : placeholder ?? "描述你想做的视频，或输入 @ 引用素材…"} rows={1} />
       <div className="assistant-conversation-actions">
         <div className="assistant-input-tools">
           <ReferencePicker key={conversationId} conversationId={conversationId} open={referencePickerOpen} onOpenChange={setReferencePickerOpen} onAdded={()=>{const caret=focus?.selectionStart??input.length;if(caret>0&&input[caret-1]==="@")onInput(input.slice(0,caret-1)+input.slice(caret));else if(input.endsWith("@"))onInput(input.slice(0,-1));focus?.focus();}}/>
@@ -1376,7 +1377,9 @@ export function AssistantConversationPanel({
           : null}
         {!currentRunning || input.trim() ? <Tooltip label={sendReason}><Button variant="ghost" className="assistant-send" type="submit" aria-label={sendLabel} aria-description={sendReason} disabled={sendDisabled}><ArrowUp aria-hidden="true" size={16} /></Button></Tooltip> : null}
       </div>
-      <span className="assistant-visually-hidden" id={`${diagnosticsId}-input-help`}>Enter 发送，Shift+Enter 换行；中文组合输入不会发送。{sendDisabled ? sendReason : "输入 / 查找命令。"}</span>
+      <span className="assistant-visually-hidden" id={`${diagnosticsId}-input-help`}>
+        {inputDisabled ? sendReason : <>Enter 发送，Shift+Enter 换行；中文组合输入不会发送。{sendDisabled ? sendReason : "输入 / 查找命令。"}</>}
+      </span>
     </InputGroup></form>
       {capabilities && diagnosticsExpanded ? <HomeCardDialog title="对话诊断" onClose={() => setDiagnosticsExpanded(false)}><div className="assistant-capability-diagnostics" id={diagnosticsId}>
         <p>对话服务：{capabilities.runtime.status === "ready" ? "已就绪" : capabilities.runtime.reason}</p>
