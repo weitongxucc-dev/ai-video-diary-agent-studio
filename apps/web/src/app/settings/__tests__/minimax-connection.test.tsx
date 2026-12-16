@@ -32,7 +32,9 @@ describe("SettingsPage MiniMax 地址保存（原首次设置表单已退役）"
     ["已有自定义", "minimax", "https://example.com/v1", "https://example.com/v1"],
     ["主动从DeepSeek连接MiniMax", "deepseek", "https://api.deepseek.com", "https://api.minimax.cn/v1"],
   ])("%s", async (_name, provider, address, expected) => {
+    const connectionRevision = "a1".repeat(32);
     api.getRuntimeSettings.mockResolvedValue({
+      connection_revision: connectionRevision,
       settings: [
         { name: "LLM_PROVIDER", configured: Boolean(provider), value: provider, secret: false },
         { name: "LLM_BASE_URL", configured: Boolean(address), value: address, secret: false },
@@ -57,6 +59,7 @@ describe("SettingsPage MiniMax 地址保存（原首次设置表单已退役）"
     expect(screen.getByLabelText("模型服务地址")).toHaveValue(expected);
     fireEvent.click(screen.getByRole("button", { name: "保存连接" }));
     await waitFor(() => expect(api.updateRuntimeSettings).toHaveBeenCalledWith({
+      expected_connection_revision: connectionRevision,
       llm_provider: "minimax", llm_base_url: expected, llm_model: "MiniMax-M3", llm_api_key: "synthetic-offline-key",
     }));
     expect(api.updateRuntimeSettings).toHaveBeenCalledOnce();
