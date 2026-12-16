@@ -329,18 +329,59 @@ it("describes storage locations and saving without claiming that files were move
   const storageStatus = within(screen.getByRole("complementary", { name: "设置状态" }));
   expect(storageStatus.getByText("已找到目录")).toBeVisible();
   expect(storageStatus.getByText("未找到目录")).toBeVisible();
-  expect(within(screen.getByRole("complementary", { name: "当前设置说明" })).queryByText("目录可用")).toBeNull();
+  const guidance = within(screen.getByRole("complementary", { name: "当前设置说明" }));
+  expect(guidance.getByText("有目录未找到")).toBeVisible();
+  expect(guidance.getByRole("link", { name: "检查运行情况" })).toHaveAttribute("href", "/health");
+  expect(guidance.queryByText("目录可用")).toBeNull();
 });
 
-it("keeps failed settings reads distinct from missing programs or databases", async () => {
+it("offers a read-only retry when connection settings fail to load and restores the saved provider", async () => {
+  api.getRuntimeSettings.mockRejectedValueOnce(new Error("fixture offline"));
+  const view = await renderSettings();
+  expect(screen.getByRole("alert")).toHaveTextContent("暂时无法核对当前连接");
+  expect(view.container).not.toHaveTextContent(/MiniMax|未配置|fixture offline/);
+  expect(screen.queryByRole("button", { name: "模型服务" })).toBeNull();
+  expect(screen.queryByLabelText("连接密钥")).toBeNull();
+  expect(screen.queryByRole("button", { name: "保存连接" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "移除密钥" })).toBeNull();
+  const status = within(screen.getByRole("complementary", { name: "设置状态" }));
+  expect(status.queryByText("未创建")).toBeNull();
+  expect(status.queryByText("未找到程序")).toBeNull();
+  expect(status.getAllByText("暂时无法读取配置")).toHaveLength(4);
+
+  const retry = screen.getByRole("button", { name: "重新读取连接" }).closest("form")!;
+  expect(retry).toHaveAttribute("action", "/settings");
+  expect(retry.method).toBe("get");
+  expect([...new FormData(retry)]).toEqual([["section", "model"]]);
+
+  const recovered = runtimeWithServiceState("已填写，未验证");
+  recovered.connection_revision = "recovered-revision";
+  recovered.settings.find(field => field.name === "LLM_PROVIDER")!.value = "deepseek";
+  recovered.settings.find(field => field.name === "LLM_BASE_URL")!.value = "https://api.deepseek.com";
+  recovered.settings.find(field => field.name === "LLM_MODEL")!.value = "deepseek-chat";
+  Object.assign(recovered.status.llm, { provider: "deepseek", base_url: "https://api.deepseek.com", model: "deepseek-chat" });
+  api.getRuntimeSettings.mockResolvedValueOnce(recovered);
+
+  const section = String(new FormData(retry).get("section"));
+  view.unmount();
+  render(await SettingsPage({ searchParams: Promise.resolve({ section }) }));
+  expect(api.getRuntimeSettings).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("button", { name: "重新读取连接" })).toBeNull();
+  expect(screen.getByRole("button", { name: "模型服务" })).toHaveTextContent("DeepSeek");
+  const address = screen.getByLabelText("模型服务地址");
+  expect(address).toHaveValue("https://api.deepseek.com");
+  expect(new FormData(address.closest("form")!).get("expected_connection_revision")).toBe("recovered-revision");
+});
+
+it.each(["asr", "sources"])("offers retry in %s instead of showing assumed connection fields", async section => {
   api.getRuntimeSettings.mockRejectedValue(new Error("fixture offline"));
-  await renderSettings();
-  expect(screen.getByRole("alert")).toHaveTextContent("暂时无法连接本地服务");
-  expect(screen.getByRole("button", { name: "保存连接" })).toBeDisabled();
-  const status = screen.getByRole("complementary", { name: "设置状态" });
-  expect(within(status).queryByText("未创建")).toBeNull();
-  expect(within(status).queryByText("未找到程序")).toBeNull();
-  expect(within(status).getAllByText("暂时无法读取配置")).toHaveLength(4);
+  const view = render(await SettingsPage({ searchParams: Promise.resolve({ section }) }));
+  expect(screen.getByRole("alert")).toHaveTextContent("暂时无法读取这部分设置");
+  expect(view.container).not.toHaveTextContent(/未配置/);
+  expect(screen.queryByRole("button", { name: "保存配置" })).toBeNull();
+  const retry = screen.getByRole("button", { name: "重新读取设置" }).closest("form")!;
+  expect(retry.method).toBe("get");
+  expect([...new FormData(retry)]).toEqual([["section", section]]);
 });
 
 it("exposes every settings destination directly and keeps public legal links in About",async()=>{

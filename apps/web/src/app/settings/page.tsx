@@ -463,20 +463,22 @@ export default async function SettingsPage({
   const activeRuntimeSection = SECTIONS.find(
     (section) => section.id === activeCategory,
   );
+  const retryConnection = activeCategory === "model" && (offline || runtime?.connection_revision === null);
+  const retryRuntimeSettings = offline && activeRuntimeSection !== undefined;
   const activeGuidance: SettingGuidance = (() => {
     switch (activeCategory) {
       case "model":
-        return { impact: "此连接影响聊天、选题和写稿。更换服务商并保存会替换当前连接。", actionHref: "/health", actionLabel: "查看运行情况" };
+        return { impact: retryConnection ? "此连接用于聊天、选题和写稿。" : "此连接影响聊天、选题和写稿。更换服务商并保存会替换当前连接。", actionHref: "/health", actionLabel: "查看运行情况" };
       case "production":
         return { status: profile ? "已设置" : "尚未设置", impact: "成片时长可在单个任务调整。要采用品牌样式或字幕模板，请在新作品中选择视频模板。", actionHref: "/templates?mode=manage", actionLabel: "查看视频模板" };
       case "voices":
         return { impact: "影响新任务的配音；授权和模型不可用时不会静默替换。", actionHref: "/profiles?mode=manage&view=voices", actionLabel: "管理人物与声音" };
       case "paths":
-        return { impact: "这些位置用于读取素材和保存处理结果。", actionHref: "/health", actionLabel: "检查运行情况" };
+        return { status: status && (!status.video.inbox_exists || !status.video.output_exists) ? "有目录未找到" : undefined, impact: "这些位置用于读取素材和保存处理结果。", actionHref: "/health", actionLabel: "检查运行情况" };
       case "asr":
         return { status: status ? status.asr.local_whisper_configured || status.asr.configured ? "已配置·待验证" : "尚未配置" : "暂时无法读取", impact: "影响听写、字幕和配音前的文字准备；外部服务可能产生费用。", actionHref: "/health", actionLabel: "检查本机能力" };
       case "sources":
-        return { status: status?.external_sources.configured ? "已配置" : "尚未配置", impact: "影响选题和资料检索；内容添加仍在信息源和知识库页面完成。", actionHref: "/sources", actionLabel: "管理信息源" };
+        return { status: status ? status.external_sources.configured ? "已配置" : "尚未配置" : "暂时无法读取", impact: "影响选题和资料检索；内容添加仍在信息源和知识库页面完成。", actionHref: "/sources", actionLabel: "管理信息源" };
       case "runtime":
         return { status: "按需查看", impact: "用于解释能力阻断和修复动作，不改变普通创作默认值。", actionHref: "/health", actionLabel: "打开运行检查" };
       case "creators":
@@ -539,9 +541,9 @@ export default async function SettingsPage({
           ><span className={own.categoryLabel}>{category.label}</span><small id={`settings-category-${category.id}-description`}>{category.description}</small></Link>)}
         </nav>
         <section className={`${own.main} ${formStyles.surface} ${voiceStyles.surface}`}>
-          {offline ? <p role="alert">暂时无法连接本地服务。</p> : null}
+          {offline && !retryConnection && !retryRuntimeSettings ? <p role="alert">暂时无法连接本地服务。</p> : null}
           <aside className={own.guidance} aria-label="当前设置说明">
-            {activeCategory === "model" && !recoveryRequired ? <LlmServiceBadge settings={settingItems} /> : null}
+            {activeCategory === "model" && !recoveryRequired && !retryConnection ? <LlmServiceBadge settings={settingItems} /> : null}
             {activeGuidance.status ? <div><span>当前状态</span><strong>{activeGuidance.status}</strong></div> : null}
             <p>{activeGuidance.impact}</p>
             {activeGuidance.actionHref && activeGuidance.actionLabel ? <Link href={activeGuidance.actionHref}>{activeGuidance.actionLabel}</Link> : null}
@@ -552,13 +554,21 @@ export default async function SettingsPage({
           {activeCategory === "about" ? <section className={own.auxiliary} aria-label="关于与隐私"><h2>曜核AI剪辑</h2><SettingsHelpButton/><nav aria-label="法律与帮助"><Link href="/privacy">隐私政策</Link><Link href="/terms">使用条款</Link><Link href="/health">运行检查与技术诊断</Link></nav><details><summary>数据与模型使用说明</summary><p>本地素材处理使用本机能力；对话和文案使用你配置的文字服务。发送范围、凭据与外部服务费用在相应设置中说明。原始音视频不会因普通文字对话自动上传。</p></details></section> : null}
 
 
-          {activeCategory === "model" && runtime?.connection_revision === null ? (
+          {retryConnection || retryRuntimeSettings ? (
             <form action="/settings" method="get" className="settings-actions">
-              <p role="status">暂时无法核对当前连接，请重新读取后再修改。</p>
-              <input type="hidden" name="section" value="model" />
-              <button className={buttonClassName({ variant: "outline" })} type="submit">重新读取连接</button>
+              <p role={offline ? "alert" : "status"}>
+                {retryConnection
+                  ? "暂时无法核对当前连接，请重新读取后再修改。"
+                  : "暂时无法读取这部分设置，请重新读取后再修改。"}
+              </p>
+              <input type="hidden" name="section" value={activeCategory} />
+              <button className={buttonClassName({ variant: "outline" })} type="submit">
+                {retryConnection ? "重新读取连接" : "重新读取设置"}
+              </button>
             </form>
-          ) : activeCategory === "model" ? (
+          ) : null}
+
+          {activeCategory === "model" && !retryConnection ? (
             <FormErrorBanner
               action={updateRuntimeSettingsAction}
               key={runtime?.connection_revision}
@@ -606,7 +616,6 @@ export default async function SettingsPage({
               <div className="settings-actions">
                 <button
                   className={buttonClassName({ variant: "default" })}
-                  disabled={offline}
                   type="submit"
                 >
                   保存连接
@@ -772,7 +781,7 @@ export default async function SettingsPage({
             </div>
           ) : null}
 
-          {activeRuntimeSection ? (
+          {activeRuntimeSection && (!offline || activeCategory === "paths") ? (
             <FormErrorBanner
               action={updateRuntimeSettingsAction}
               className="settings-form settings-focused-form"
