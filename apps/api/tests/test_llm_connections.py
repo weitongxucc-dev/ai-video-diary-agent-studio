@@ -1,5 +1,7 @@
+from functools import partial
 from inspect import signature
 
+import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
@@ -15,12 +17,12 @@ def settings_client():
     app = FastAPI()
 
     def require_connection_access(request, workspace_id):
-        if request.headers.get("x-test-role") == "member":
+        if request.headers.get("x-test-role") == "member" or getattr(app.state, "connection_denied", False):
             raise HTTPException(403, "当前成员尚未获得此文字服务的使用权限。")
 
     parameters = dict.fromkeys(signature(build_runtime_settings_router).parameters)
     parameters.update(
-        route_names=("get_llm_connections", "update_llm_connections"),
+        route_names=("get_llm_connections", "update_llm_connections", "list_llm_connection_models"),
         workspace_for=lambda: lambda request: request.headers.get("x-test-workspace", "test-owner"),
         local_host_for=lambda: lambda host: host == "127.0.0.1",
         llm_connection_access=require_connection_access,
@@ -160,3 +162,139 @@ def test_interrupted_optional_key_recovery_is_scoped_and_requires_a_deliberate_r
     healed = _save(settings_client, "deepseek", "synthetic-repair", revision=pending["revision"])
     assert healed.status_code == 200
     assert connections.resolve_llm_connection("test-owner", healed.json()["items"][0], Settings()).effective_llm_api_key == "synthetic-repair"
+
+
+
+def _catalog_selection(connection):
+    return {key: connection[key] for key in ("connection_id", "revision", "model")}
+
+
+@pytest.fixture
+def use_model_directory(monkeypatch):
+    def configure(handler):
+        monkeypatch.setattr(
+            connections, "_fetch_model_directory",
+            partial(connections._fetch_model_directory, transport=httpx.MockTransport(handler)),
+        )
+    return configure
+
+
+@pytest.mark.parametrize(("provider", "provider_url", "ids"), [
+    ("deepseek", "https://api.deepseek.com/models", ["deepseek-flash", "deepseek-v4-pro"]),
+    ("minimax", "https://api.minimax.cn/v1/models", ["MiniMax-M4", "MiniMax-M3"]),
+])
+def test_reads_only_the_official_model_directory_for_its_saved_connection(
+    settings_client, use_model_directory, provider, provider_url, ids,
+):
+    key = "synthetic-directory-key"
+    saved = _save(settings_client, provider, key).json()["items"][0]
+    calls = []
+
+    def get_models(request):
+        calls.append(request)
+        assert request.method == "GET"
+        assert str(request.url) == provider_url
+        assert request.headers["authorization"] == f"Bearer {key}"
+        assert not request.content
+        return httpx.Response(200, json={
+            "object": "list", "data": [{"id": model, "unknown": "private-provider-data"} for model in [*ids, ids[0]]],
+        })
+
+    use_model_directory(get_models)
+    response = settings_client.post(PATH + "/models", json=_catalog_selection(saved))
+    assert response.status_code == 200
+    assert response.json() == {"models": ids, "connection_id": provider, "revision": saved["revision"]}
+    assert len(calls) == 1
+    assert settings_client.get(PATH).json()["items"] == [saved]
+    assert saved["thinking_levels"] == (["off", "low", "high", "max"] if provider == "deepseek" else [])
+
+
+@pytest.mark.parametrize(("provider_reply", "error"), [
+    ("redirect", "llm_model_directory_unavailable"),
+    ("timeout", "llm_model_directory_unavailable"),
+    ("truncated", "llm_model_directory_unavailable"),
+    ("rejected", "llm_model_directory_key_rejected"),
+])
+def test_model_directory_failure_preserves_the_saved_configuration_and_hides_provider_data(
+    settings_client, use_model_directory, provider_reply, error,
+):
+    saved = _save(settings_client, "deepseek", "synthetic-directory-key").json()["items"][0]
+    calls = []
+
+    def get_models(request):
+        calls.append(str(request.url))
+        if provider_reply == "redirect":
+            return httpx.Response(307, headers={"Location": "https://other.invalid/catalog"})
+        if provider_reply == "timeout":
+            raise httpx.ReadTimeout("private-provider-data", request=request)
+        if provider_reply == "truncated":
+            return httpx.Response(200, content=b'{"object":"list","data":[{"id":"private-provider-data"')
+        return httpx.Response(403, json={"message": "private-provider-data"})
+
+    use_model_directory(get_models)
+    response = settings_client.post(PATH + "/models", json=_catalog_selection(saved))
+    assert response.status_code == 502
+    assert response.json()["detail"]["error"] == error
+    assert "private-provider-data" not in response.text and "synthetic-directory-key" not in response.text
+    assert calls == ["https://api.deepseek.com/models"]
+    assert settings_client.get(PATH).json()["items"] == [saved]
+
+
+def test_model_directory_denies_stale_or_unauthorized_selections_before_reading_credentials(
+    settings_client, monkeypatch, use_model_directory,
+):
+    saved = _save(settings_client, "deepseek", "synthetic-directory-key").json()["items"][0]
+    no_key = _save(settings_client, "minimax", None).json()["items"][1]
+    use_model_directory(lambda _: pytest.fail("an ineligible connection must not reach the provider"))
+    missing = settings_client.post(PATH + "/models", json=_catalog_selection(no_key))
+    assert missing.status_code == 409 and missing.json()["detail"]["error"] == "llm_connection_key_required"
+    monkeypatch.setattr(connections, "read_workspace_secret", lambda *_args, **_kwargs: pytest.fail("unexpected key read"))
+    assert settings_client.post(PATH + "/models", headers={"x-test-role": "member"}, json=_catalog_selection(saved)).status_code == 403
+    assert settings_client.post(PATH + "/models", headers={"x-test-workspace": "other"}, json=_catalog_selection(saved)).status_code == 409
+    assert settings_client.post(PATH + "/models", json={**_catalog_selection(saved), "revision": "0" * 64}).status_code == 409
+    assert settings_client.post(PATH + "/models", json={**_catalog_selection(saved), "model": "deepseek-v4-pro"}).status_code == 409
+
+
+@pytest.mark.parametrize("change", ["revision", "permission"])
+def test_model_directory_drops_late_results_if_the_original_selection_is_no_longer_usable(
+    settings_client, use_model_directory, change,
+):
+    saved = _save(settings_client, "deepseek", "synthetic-directory-key").json()["items"][0]
+
+    def get_models(_):
+        if change == "revision":
+            # No provider request should hold the workspace lock.
+            assert _save(settings_client, "deepseek", None, revision=saved["revision"], model="deepseek-v4-pro").status_code == 200
+        else:
+            settings_client.app.state.connection_denied = True
+        return httpx.Response(200, json={"object": "list", "data": [{"id": "deepseek-flash"}]})
+
+    use_model_directory(get_models)
+    response = settings_client.post(PATH + "/models", json=_catalog_selection(saved))
+    assert response.status_code == (409 if change == "revision" else 403)
+    assert "models" not in response.json()
+
+
+def test_only_the_canonical_deepseek_flash_connection_accepts_explicit_thinking_levels(
+    settings_client, monkeypatch,
+):
+    workspace = "test-owner"
+    saved = _save(settings_client, "deepseek", "synthetic-flash-key").json()["items"][0]
+    for level in ("off", "low", "high", "max", None):
+        resolved = connections.resolve_llm_connection(workspace, {**_catalog_selection(saved), "thinking_level": level},
+                                                      Settings(llm_thinking_level="high"))
+        assert resolved.llm_thinking_level == level
+    with monkeypatch.context() as patch:
+        patch.setattr(connections, "read_workspace_secret", lambda *_args, **_kwargs: pytest.fail("unexpected key read"))
+        with pytest.raises(connections.LlmConnectionSelectionError) as error:
+            connections.resolve_llm_connection(workspace, {**_catalog_selection(saved), "thinking_level": "medium"}, Settings())
+        assert error.value.code == "llm_connection_thinking_unsupported"
+    other = _save(settings_client, "minimax", "synthetic-minimax-key").json()["items"][1]
+    alias = _save(settings_client, "deepseek", None, revision=saved["revision"],
+                  model="deepseek-v4-flash").json()["items"][0]
+    assert alias["thinking_levels"] == []
+    monkeypatch.setattr(connections, "read_workspace_secret", lambda *_args, **_kwargs: pytest.fail("unexpected key read"))
+    for connection, level in ((other, "high"), (alias, "low")):
+        with pytest.raises(connections.LlmConnectionSelectionError) as error:
+            connections.resolve_llm_connection(workspace, {**_catalog_selection(connection), "thinking_level": level}, Settings())
+        assert error.value.code == "llm_connection_thinking_unsupported"

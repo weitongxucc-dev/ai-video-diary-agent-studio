@@ -1,13 +1,13 @@
 "use client";
 
-import { Cloud } from "lucide-react";
+import { Cloud, Cpu } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { AppSelect, AppSelectOption } from "@/components/AppSelect";
 import { HomeCardDialog } from "@/components/HomeCardDialog";
 import { Button } from "@/components/ui/button";
 import { useWorkspaceBoot } from "@/components/WorkspaceBootContext";
 import {
-  LlmRecoveryRequired, listLlmConnections,
+  LlmRecoveryRequired, listLlmConnections, readLlmConnectionModels,
   updateLlmConnection,
   type LlmConnection,
   type LlmConnectionProvider,
@@ -25,15 +25,25 @@ import styles from "./SettingsWorkspace.module.css";
 const providers = ["deepseek", "minimax"] as const;
 const noAccess = "当前成员没有管理额外连接的权限。";
 const readError = "暂时无法读取额外连接。请重新读取后再修改。";
+const directoryError = "暂时无法读取模型目录。当前填写和选择已保留，可以重试。";
 
 type Editor = {
   provider: LlmConnectionProvider;
   connection: LlmConnection | null;
   action: "save" | "delete";
   model: string;
+  manualModel: string;
 };
 type ListState = { items: LlmConnection[] | null; fresh: boolean; issue: string | null };
 const initialList: ListState = { items: null, fresh: false, issue: null };
+type DirectoryState = {
+  models: string[] | null;
+  issue: string | null;
+  preservedModel: string;
+  filter: string;
+  filterModel: string;
+};
+const initialDirectory: DirectoryState = { models: null, issue: null, preservedModel: "", filter: "", filterModel: "" };
 
 function connectionFor(items: LlmConnection[] | null, provider: LlmConnectionProvider) {
   return items?.find(item => item.provider === provider && item.connection_id === provider) ?? null;
@@ -50,7 +60,8 @@ export function LlmConnectionSettings() {
   const local = isLocalAuthMode();
   const [list, setList] = useState(initialList);
   const [editor, setEditor] = useState<Editor | null>(null);
-  const [busy, setBusy] = useState<"read" | "write" | null>(null);
+  const [busy, setBusy] = useState<"read" | "write" | "models" | null>(null);
+  const [directory, setDirectory] = useState(initialDirectory);
   const [notice, setNotice] = useState("");
   const [denied, setDenied] = useState(false);
   const [epoch, setEpoch] = useState(0);
@@ -102,6 +113,7 @@ export function LlmConnectionSettings() {
       setBusy(null);
       setDenied(false);
       setEditor(null);
+      setDirectory(initialDirectory);
       setNotice("");
       setList(initialList);
       setEpoch(value => value + 1);
@@ -119,12 +131,57 @@ export function LlmConnectionSettings() {
   const revision = editor?.connection?.revision ?? null;
   const editorIsCurrent = editor && (connectionFor(list.items, editor.provider)?.revision ?? null) === revision;
 
+  const savedConnection = editor?.connection;
+  const hasModelDirectory = editor?.action === "save"
+    && (savedConnection?.provider === "deepseek" || savedConnection?.provider === "minimax")
+    && savedConnection.base_url === llmProviderPreset(savedConnection.provider).baseUrl;
+
   function edit(provider: LlmConnectionProvider, action: Editor["action"], trigger: HTMLButtonElement) {
     const connection = connectionFor(list.items, provider);
     if (!list.fresh || busy || denied || (action === "delete" && !connection)) return;
     anchor.current = trigger;
-    setEditor({ provider, connection, action, model: connection?.model ?? "" });
+    setEditor({ provider, connection, action, model: connection?.model ?? "", manualModel: "" });
+    setDirectory(initialDirectory);
     setNotice("");
+  }
+
+  function closeEditor() {
+    if (busy === "write") return;
+    if (busy === "models") {
+      active.current?.abort();
+      active.current = null;
+      setBusy(null);
+    }
+    setEditor(null);
+  }
+
+  async function readModels() {
+    if (!hasModelDirectory || !editor || !savedConnection || savedConnection.configured === false
+        || !editorIsCurrent || !list.fresh || denied || active.current) return;
+    const token = readLocalMemberToken();
+    if (local && (!token || scopeToken.current !== token)) return;
+
+    const controller = new AbortController();
+    active.current = controller;
+    setBusy("models");
+    setDirectory(previous => ({ ...previous, issue: null }));
+    try {
+      const { models } = await readLlmConnectionModels(savedConnection, controller.signal);
+      if (controller.signal.aborted || (local && readLocalMemberToken() !== token)) return;
+      setDirectory({ ...initialDirectory, models, preservedModel: editor.model });
+    } catch (error) {
+      if (controller.signal.aborted || (local && readLocalMemberToken() !== token)) return;
+      setDirectory(previous => ({ ...previous, issue: error instanceof LlmRecoveryRequired
+        ? error.message
+        : previous.models?.length
+          ? "暂时无法重新读取模型目录。列表仍显示上次读取的模型，当前填写和选择已保留。"
+          : directoryError }));
+    } finally {
+      if (active.current === controller) {
+        active.current = null;
+        setBusy(null);
+      }
+    }
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -132,7 +189,8 @@ export function LlmConnectionSettings() {
     if (!editor || !editorIsCurrent || !list.fresh || denied || active.current) return;
     const token = readLocalMemberToken();
     if (local && (!token || scopeToken.current !== token)) return;
-    const { provider, action, connection, model } = editor;
+    const { provider, action, connection } = editor;
+    const model = editor.model.trim();
     const key = String(new FormData(event.currentTarget).get("api_key") ?? "").trim();
     if ((action === "delete" && !connection) || (action === "save" && (!model || (!connection && !key)))) return;
 
@@ -180,9 +238,18 @@ export function LlmConnectionSettings() {
   if (blocked) return null;
 
   const preset = editor ? llmProviderPreset(editor.provider) : null;
-  const models = preset && editor
-    ? Array.from(new Set(editor.connection ? [...preset.models, editor.connection.model] : preset.models))
-    : [];
+  const availableModels = hasModelDirectory ? directory.models : null;
+  const savedModel = savedConnection?.model;
+  const models = Array.from(new Set([
+    ...(availableModels ?? []),
+    ...(preset?.models ?? []),
+    ...(savedModel ? [savedModel] : []),
+    ...(editor?.manualModel ? [editor.manualModel] : []),
+    ...(directory.preservedModel ? [directory.preservedModel] : []),
+  ]));
+  const filter = directory.filter.trim().toLowerCase();
+  const visibleModels = models.filter(model => model === directory.filterModel || model.toLowerCase().includes(filter));
+  const canChangeModel = busy === null && !denied && Boolean(editorIsCurrent);
   const retryButton = <Button variant="outline" disabled={busy !== null || denied} onClick={() => void reload()} type="button">
     {busy === "read" ? "正在读取额外连接…" : "重新读取额外连接"}
   </Button>;
@@ -219,10 +286,10 @@ export function LlmConnectionSettings() {
       anchor={anchor}
       kind={editor.action === "delete" ? "confirmation" : "config"}
       title={`${editor.action === "delete" ? "移除" : editor.connection ? "编辑" : "添加"} ${preset.label} 连接`}
-      onClose={() => { if (busy !== "write") setEditor(null); }}
+      onClose={closeEditor}
       footer={<>
-        <Button type="button" variant="outline" disabled={busy === "write"} onClick={() => setEditor(null)}>关闭</Button>
-        <Button form={formId} type="submit" disabled={busy !== null || denied || !list.fresh || !editorIsCurrent || (editor.action === "save" && !editor.model)}>
+        <Button type="button" variant="outline" disabled={busy === "write"} onClick={closeEditor}>关闭</Button>
+        <Button form={formId} type="submit" disabled={busy !== null || denied || !list.fresh || !editorIsCurrent || (editor.action === "save" && !editor.model.trim())}>
           {editor.action === "delete" ? "确认移除" : "保存额外连接"}
         </Button>
       </>}>
@@ -230,18 +297,61 @@ export function LlmConnectionSettings() {
         {editor.action === "delete"
           ? <p>移除后，作品将无法再选择此连接。默认连接继续使用。</p>
           : <>
+            {hasModelDirectory ? <div className="settings-field">
+              <div className="settings-actions">
+                <Button type="button" variant="outline"
+                  disabled={busy !== null || !canChangeModel || !list.fresh || savedConnection?.configured === false}
+                  onClick={() => void readModels()}>
+                  {busy === "models" ? "正在读取模型目录…" : availableModels || directory.issue ? "重新读取模型目录" : "读取模型目录"}
+                </Button>
+              </div>
+              <small>{savedConnection?.configured === false
+                ? "请先保存连接密钥，再读取模型目录。"
+                : `从 ${preset.label} 读取模型目录，不会发送作品内容或启动对话。`}</small>
+              {directory.issue ? <p role="alert">{directory.issue}</p> : availableModels ? <p role="status">
+                {availableModels.length > 0
+                  ? `${preset.label} 模型目录已读取。模型能否使用，以实际对话为准。`
+                  : `${preset.label} 目录中没有模型。可以选择预设或手动填写。`}
+              </p> : null}
+            </div> : savedConnection ? <small>当前 {preset.label} 连接地址暂不支持读取模型目录。可以选择预设或手动填写。</small> : null}
+            {availableModels && availableModels.length > 10 ? <label className="settings-field">
+              <span>搜索模型目录</span>
+              <input type="search" value={directory.filter} disabled={!canChangeModel}
+                onChange={event => setDirectory({
+                  ...directory, filter: event.currentTarget.value, filterModel: editor.model,
+                })} />
+            </label> : null}
             <label className="settings-field">
               <span>模型</span>
-              <AppSelect aria-label="额外连接模型" value={editor.model} disabled={busy !== null || denied || !editorIsCurrent}
+              <AppSelect aria-label="额外连接模型" value={editor.model} disabled={!canChangeModel}
                 onValueChange={model => setEditor({ ...editor, model })}>
                 <AppSelectOption value="" disabled>选择模型</AppSelectOption>
-                {models.map(model => <AppSelectOption key={model} value={model}>{model}</AppSelectOption>)}
+                {visibleModels.map(model => <AppSelectOption key={model} value={model}>
+                  <span className={styles.modelChoice}><Cpu size={16} aria-hidden="true" /><span>
+                    {model}
+                    {availableModels && !availableModels.includes(model)
+                      ? preset.models.includes(model) ? "（预设）" : "（未列在目录中）"
+                      : null}
+                  </span></span>
+                </AppSelectOption>)}
               </AppSelect>
+              {filter && !availableModels?.some(model => model.toLowerCase().includes(filter)) ? <small role="status">目录中没有匹配的模型。</small> : null}
             </label>
+            <details className="settings-advanced">
+              <summary>手动填写模型</summary>
+              <label className="settings-field">
+                <span>模型名称</span>
+                <input type="text" autoComplete="off" maxLength={256} value={editor.model}
+                  disabled={!canChangeModel} onChange={event => {
+                    const model = event.currentTarget.value;
+                    setEditor({ ...editor, model, manualModel: model });
+                  }} />
+              </label>
+            </details>
             <label className="settings-field">
               <span>连接密钥</span>
               <input type="password" name="api_key" autoComplete="off" required={!editor.connection}
-                disabled={busy !== null || denied || !editorIsCurrent}
+                disabled={!canChangeModel}
                 placeholder={editor.connection ? "留空保留当前密钥" : "填写服务商提供的密钥"} />
             </label>
           </>}

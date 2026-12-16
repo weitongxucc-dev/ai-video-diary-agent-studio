@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { listLlmConnections, updateLlmConnection } from "../llm-connections";
+import { listLlmConnections, readLlmConnectionModels, updateLlmConnection } from "../llm-connections";
 
 const request = vi.hoisted(() => vi.fn());
 
@@ -36,4 +36,25 @@ it("offers credential repair only for a confirmed recovery requirement", async (
   } }, { status: 409 }));
   await expect(updateLlmConnection({action: "save", provider: "minimax", expected_revision: "rev"}))
     .rejects.toMatchObject({status: 409, message: expect.stringMatching(/重新填写密钥.*移除/)});
+});
+
+it("requests only the saved connection identity, revision and model, and rejects mismatched directory responses", async () => {
+  const connection = { connection_id: "deepseek", revision: "saved", model: "deepseek-flash" };
+  const signal = new AbortController().signal;
+  const result = { connection_id: "deepseek", revision: "saved", models: ["deepseek-directory-model"] };
+  request.mockResolvedValueOnce(Response.json(result));
+  await expect(readLlmConnectionModels(connection, signal)).resolves.toEqual(result);
+  expect(request).toHaveBeenCalledExactlyOnceWith("/api/settings/llm-connections/models", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(connection),
+    signal,
+  });
+  request.mockResolvedValueOnce(Response.json({ ...result, revision: "other" }));
+  await expect(readLlmConnectionModels(connection)).rejects.toThrow("暂时无法核对模型目录。");
+  request.mockResolvedValueOnce(Response.json({ detail: "private upstream error" }, { status: 503 }));
+  await expect(readLlmConnectionModels(connection)).rejects.toMatchObject({
+    status: 503,
+    message: "暂时无法读取模型目录。",
+  });
 });

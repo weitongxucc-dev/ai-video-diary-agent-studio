@@ -380,6 +380,7 @@ class Settings:
     workspace_llm_service_observation: tuple[str, dict[str, Any]] | None = dataclass_field(default=None, repr=False)
     llm_base_url: str | None = None
     llm_model: str | None = None
+    llm_thinking_level: str | None = None
     deepseek_api_key: str | None = None
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-flash"

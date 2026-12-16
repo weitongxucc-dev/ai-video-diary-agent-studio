@@ -6,7 +6,8 @@ import { HomeCardDialog } from "@/components/HomeCardDialog";
 import { Button } from "@/components/ui/button";
 import { readCompanionContext, type CompanionIdentity } from "@/lib/api/companion";
 import type { CompanionInvitationResult, CompanionStatus } from "@/lib/directoryPicker";
-import { InvitationRequestError, issueDeviceInvite, reserveMemberSpace, revokeDeviceInvite, type DeviceInvite } from "./device-invitations";
+import { DeviceAccountRequestError } from "./device-account-request";
+import { issueDeviceInvite, reserveMemberSpace, revokeDeviceInvite, type DeviceInvite } from "./device-invitations";
 import {
   InvitationProgressError, invitationProgressKey, readInvitationProgress, withInvitationProgress,
   type InvitationProgress, type IssuedInvitation,
@@ -31,8 +32,8 @@ function hostEndpoint(status: CompanionStatus | null, deviceId: string) {
   return status?.device_id === deviceId && status.enabled && status.endpoint?.startsWith("https://") ? status.endpoint : null;
 }
 
-function isRejected(cause: unknown): cause is InvitationRequestError {
-  return cause instanceof InvitationRequestError && cause.outcome === "rejected";
+function isRejected(cause: unknown): cause is DeviceAccountRequestError {
+  return cause instanceof DeviceAccountRequestError && cause.outcome === "rejected";
 }
 
 function canStartAnother(issued: IssuedInvitation) {

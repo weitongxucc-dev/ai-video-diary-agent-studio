@@ -2,6 +2,7 @@ import Link from "next/link";
 import Image from "next/image";
 import { redirect } from "next/navigation";
 import { LockKeyhole, UserRound } from "lucide-react";
+import { WORKSPACE_ACCESS_DENIED } from "@/lib/auth/bootstrap";
 import { signIn } from "./actions";
 import { getSupabasePublicConfig } from "@/lib/supabase/config";
 import { createClient } from "@/lib/supabase/server";
@@ -11,7 +12,7 @@ type SignInPageProps = { searchParams?: Promise<{ error?: string; next?: string 
 export default async function SignInPage({ searchParams }: SignInPageProps) {
   const params = searchParams ? await searchParams : {};
   const config = getSupabasePublicConfig();
-  if (config.ok) {
+  if (config.ok && params.error !== WORKSPACE_ACCESS_DENIED) {
     try {
       const supabase = await createClient();
       const { data } = await supabase.auth.getClaims();

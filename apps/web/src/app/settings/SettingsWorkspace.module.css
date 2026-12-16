@@ -60,3 +60,6 @@
 .connectionList li > div:first-child { display:grid; gap:4px; min-width:0; overflow-wrap:anywhere; }
 .connectionList strong { display:flex; align-items:center; gap:8px; }
 .connectionList span { color:var(--text-2); }
+
+.modelChoice { display:inline-flex; align-items:center; gap:8px; }
+.modelChoice > svg { flex-shrink:0; }

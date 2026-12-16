@@ -141,6 +141,7 @@ class SupabaseAuthContext:
 
     def resolve_workspace_id(
         self, user_id: str, access_token: str, *, selected_workspace_id: str | None = None,
+        desktop_device_id: str | None = None,
     ) -> str | None:
         """Resolve the user's authorized workspace membership server-side.
 
@@ -156,6 +157,8 @@ class SupabaseAuthContext:
             "select": "workspace_id,role",
             "order": "created_at.asc",
         }
+        if desktop_device_id is not None:
+            params["select"] += ",workspaces!inner(kind,provisioning_state,provisioned_device_id)"
         if selected_workspace_id is not None:
             try:
                 selected_workspace_id = str(UUID(selected_workspace_id))
@@ -185,6 +188,25 @@ class SupabaseAuthContext:
             for row in rows
         ):
             raise AuthDependencyUnavailableError()
+        if desktop_device_id is not None:
+            # A single account may own both personal and invited workspaces.
+            # RLS establishes membership. Native permission is checked separately.
+            candidates = []
+            for row in rows:
+                space = row.get("workspaces")
+                if (not isinstance(space, dict) or space.get("kind") not in ("personal", "team", "member_private")
+                        or space.get("provisioning_state") not in ("ready", "reserved")):
+                    raise AuthDependencyUnavailableError()
+                if space["provisioning_state"] != "ready":
+                    continue
+                if space["kind"] == "member_private":
+                    if not space.get("provisioned_device_id"):
+                        raise AuthDependencyUnavailableError()
+                    if space["provisioned_device_id"] == desktop_device_id:
+                        return row["workspace_id"]
+                else:
+                    candidates.append(row)
+            rows = candidates
         if not rows:
             return None
         if selected_workspace_id is not None:
@@ -290,7 +312,7 @@ class SupabaseAuthContext:
             raise AuthDependencyUnavailableError()
         return bool(rows and rows[0]["completed_at"])
 
-    def authenticate(self, request: Request) -> AuthPrincipal:
+    def authenticate(self, request: Request, *, desktop_device_id: str | None = None) -> AuthPrincipal:
         """Authenticate a request and resolve its authorized workspace.
 
         Returns a local (unauthenticated) principal when auth is disabled so
@@ -310,8 +332,12 @@ class SupabaseAuthContext:
         if not user_id:
             raise UnauthorizedError("token missing subject claim")
         selected = request.headers.get(WORKSPACE_SELECTION_HEADER)
-        workspace_id = (self.resolve_workspace_id(user_id, token, selected_workspace_id=selected)
-            if selected is not None else self.resolve_workspace_id(user_id, token))
+        if selected is not None:
+            workspace_id = self.resolve_workspace_id(user_id, token, selected_workspace_id=selected)
+        elif desktop_device_id is not None:
+            workspace_id = self.resolve_workspace_id(user_id, token, desktop_device_id=desktop_device_id)
+        else:
+            workspace_id = self.resolve_workspace_id(user_id, token)
         if workspace_id is None:
             raise ForbiddenError("no authorized workspace membership")
         return AuthPrincipal(

@@ -66,8 +66,64 @@ it("reads the catalog only on request, preserves a choice across a failed read, 
   expect(await screen.findByRole("button",{name:"重新读取连接"})).toBeVisible();
   expect(screen.getByRole("button",{name:/MiniMax.*发送时核对/})).toBeDisabled();
   expect(selected).toBeVisible();
+  expect(screen.queryByRole("combobox",{name:"本轮思考强度"})).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button",{name:"默认连接"}));
   expect(screen.getByRole("button",{name:"本轮模型：默认连接"})).toBeVisible();
+});
+
+it("shows only advertised supported levels and clears the strength when switching connections", async () => {
+  const first = {...minimax, thinking_levels: ["high", "off", "future-level", "off"]};
+  const second = {...deepseek, thinking_levels: ["medium"]};
+  mocks.list.mockResolvedValue({items: [first, second]});
+  function View() {
+    const model = useTaskLlmConnection(task,true,async () => task);
+    return <>
+      <TaskLlmConnectionPicker model={model} disabled={false} allowOverride />
+      <output aria-label="待发送连接">{JSON.stringify(model.attempt()?.connection)}</output>
+    </>;
+  }
+  render(<View/>);
+  fireEvent.click(await screen.findByRole("button",{name:"本轮模型：默认连接"}));
+  expect(screen.queryByRole("combobox",{name:"本轮思考强度"})).not.toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("button",{name:/MiniMax.*发送时核对/}));
+  const chosen = () => JSON.parse(screen.getByLabelText("待发送连接").textContent!);
+  const strengths = screen.getByRole("combobox",{name:"本轮思考强度"});
+  expect(Array.from((strengths as HTMLSelectElement).options, option => [option.value, option.label]))
+    .toEqual([["","不指定"],["off","关闭"],["high","高"]]);
+  expect(strengths).toHaveValue("");
+  expect(chosen()).not.toHaveProperty("thinking_level");
+  fireEvent.change(strengths,{target:{value:"off"}});
+  expect(chosen()).toMatchObject({connection_id:"minimax", revision:"r2", thinking_level:"off"});
+  fireEvent.change(strengths,{target:{value:""}});
+  expect(chosen()).not.toHaveProperty("thinking_level");
+  fireEvent.change(strengths,{target:{value:"high"}});
+  fireEvent.click(screen.getByRole("button",{name:"本轮模型：MiniMax-M3"}));
+  fireEvent.click(await screen.findByRole("button",{name:/DeepSeek.*deepseek-v4-flash/}));
+  expect(screen.getByRole("combobox",{name:"本轮思考强度"})).toHaveValue("");
+  expect(screen.getByRole("option",{name:"中"})).toBeVisible();
+  expect(chosen()).toEqual({connection_id:"deepseek", revision:"r1", model:"deepseek-v4-flash"});
+  expect(mocks.read).not.toHaveBeenCalled();
+});
+
+it("keeps the old binding through a revision change until the user reselects", async () => {
+  const previous = {...minimax, thinking_levels: ["xhigh"]};
+  const current = {...minimax, revision:"r3", thinking_levels: ["max"]};
+  mocks.list.mockResolvedValueOnce({items:[previous]}).mockResolvedValueOnce({items:[current]});
+  const {result} = renderHook(() => useTaskLlmConnection(task,true,async () => task));
+  await waitFor(() => expect(result.current.scope).toBeTruthy());
+  act(() => result.current.toggle());
+  await waitFor(() => expect(result.current.catalog?.status).toBe("ready"));
+  act(() => result.current.pick(previous));
+  act(() => result.current.pickThinkingLevel("xhigh"));
+  const original = result.current.attempt()?.connection;
+  expect(original).toMatchObject({revision:"r2",thinking_level:"xhigh"});
+  act(() => result.current.toggle());
+  await waitFor(() => expect(result.current.catalog?.items[0]?.revision).toBe("r3"));
+  expect(result.current.selected).toEqual(original);
+  expect(result.current.attempt()).toBeUndefined();
+  act(() => result.current.pick(current));
+  expect(result.current.thinkingLevels).toEqual(["max"]);
+  expect(result.current.attempt()?.connection).toEqual({connection_id:"minimax",revision:"r3",model:"MiniMax-M3"});
 });
 
 it("cold-reads the original UUID and exact connection, retaining the guard on 404 or a different revision", async () => {
@@ -75,18 +131,22 @@ it("cold-reads the original UUID and exact connection, retaining the guard on 40
     id:"turn-a", status:"completed", sequence:1, user_message:"原输入", assistant_text:"已完成",
     result:null, events:[], created_at:"", updated_at:"",
   }]}));
+  const withStrength = {...minimax, thinking_levels:["minimal", "medium"]};
+  mocks.list.mockResolvedValueOnce({items:[withStrength]});
   const first = renderHook(() => useTaskLlmConnection(task,true,refresh));
   await waitFor(() => expect(first.result.current.scope).toBeTruthy());
   act(() => first.result.current.toggle());
   await waitFor(() => expect(first.result.current.catalog?.status).toBe("ready"));
-  act(() => first.result.current.pick(minimax));
+  act(() => first.result.current.pick(withStrength));
+  act(() => first.result.current.pickThinkingLevel("minimal"));
   const attempt = first.result.current.attempt()!;
-  expect(attempt.connection).toEqual({connection_id:"minimax",revision:"r2",model:"MiniMax-M3"});
+  expect(attempt.connection).toEqual({connection_id:"minimax",revision:"r2",model:"MiniMax-M3",thinking_level:"minimal"});
   act(() => expect(attempt.dispatch("uuid-original",4)).toBe(true));
   first.unmount();
 
   const recovered = renderHook(() => useTaskLlmConnection(task,true,refresh));
   await waitFor(() => expect(recovered.result.current.original?.requestId).toBe("uuid-original"));
+  expect(recovered.result.current.original?.connection).toEqual(attempt.connection);
   expect(recovered.result.current.attempt()).toBeUndefined();
   mocks.read.mockRejectedValueOnce(new CreationPlanApiError(404,null,"missing"));
   await act(() => recovered.result.current.queryOriginal());
@@ -94,16 +154,22 @@ it("cold-reads the original UUID and exact connection, retaining the guard on 40
   const receipt = {conversation_id:task.id, client_request_id:"uuid-original", expected_draft_version:4,
     request_context:{kind:"task",task_id:task.scope_id,llm_connection:attempt.connection},outcome:"consumed",turn_id:"turn-a"};
   mocks.read.mockResolvedValueOnce({...receipt,request_context:{...receipt.request_context,
-    llm_connection:{...attempt.connection,revision:"newer"}}}).mockResolvedValueOnce(receipt);
+    llm_connection:{...attempt.connection,revision:"newer"}}})
+    .mockResolvedValueOnce({...receipt,request_context:{...receipt.request_context,
+      llm_connection:{...attempt.connection,thinking_level:"medium"}}})
+    .mockResolvedValueOnce(receipt);
   await act(() => recovered.result.current.queryOriginal());
   expect(recovered.result.current.original?.requestId).toBe("uuid-original");
+  expect(refresh).not.toHaveBeenCalled();
+  await act(() => recovered.result.current.queryOriginal());
+  expect(recovered.result.current.original?.connection.thinking_level).toBe("minimal");
   expect(refresh).not.toHaveBeenCalled();
   await act(() => recovered.result.current.queryOriginal());
   expect(refresh).toHaveBeenCalledTimes(1);
   expect(recovered.result.current.original).toBeNull();
   expect(recovered.result.current.selected).toBeNull();
   expect(mocks.read.mock.calls.map(([conversationId, requestId])=>[conversationId,requestId]))
-    .toEqual(Array(3).fill([task.id,"uuid-original"]));
+    .toEqual(Array(4).fill([task.id,"uuid-original"]));
 });
 
 it("discards an old member's late directory response and never reuses their choice", async () => {

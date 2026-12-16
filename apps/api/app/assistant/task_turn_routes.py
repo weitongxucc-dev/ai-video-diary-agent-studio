@@ -32,6 +32,13 @@ from app.schemas import (
 )
 
 
+def task_access_unavailable_detail():
+    return {
+        "error": "llm_device_access_unavailable", "submission_effect": "not_submitted",
+        "message": "暂时无法核实访问权限，要求未发送。请稍后再试。",
+    }
+
+
 class TaskTurnHTTPAdapter:
     def __init__(self, *, conversations_for, window_case_for, workspace_for, read_task, read_task_record, read_caller, content_visible, read_member, conversation_owner, member_scope, clean_text, safe_text, validate_reference, profile_snapshot, knowledge_snapshot, access_task, read_subtitles, resolve_scope, read_timeline, timeline_for_task, clip_material, material_snapshot, settings_for, connection_access, continuation_access, selected_settings_for, read_goal_plan, goal_shutting_down, runtime_for, local_token, request_actor, require_actor, native_handler, run_task, register_control, forget_control, stop_control, stream_for, applied_edit, storyboard, script_tool, related_media, edit_request, media_binding, completed_media, read_media, read_script, bound_execution, bind_observation, bind_execution, read_proposal, read_intent, render_edit_preview, read_event, list_events, goal_for, bind_goal_scope, wake, read_quality, read_window, read_segment, read_restore, generation_for):
         self._conversations_for = conversations_for
@@ -109,6 +116,9 @@ class TaskTurnHTTPAdapter:
     @staticmethod
     def command(task_id, payload):
         values = payload.model_dump(mode="python")
+        if payload.llm_connection is not None:
+            # An omitted override must keep the original request identity across upgrades.
+            values["llm_connection"] = payload.llm_connection.model_dump(exclude_none=True)
         if values["selected_profile_reference"] is not None:
             values["selected_profile_reference"] = task.ProfileReference(**values["selected_profile_reference"])
         if values["selected_knowledge_reference"] is not None:
@@ -359,10 +369,7 @@ class TaskTurnHTTPAdapter:
                 except HTTPException as exc:
                     if exc.status_code != 503:
                         raise
-                    raise HTTPException(503, {
-                        "error": "llm_device_access_unavailable", "submission_effect": "not_submitted",
-                        "message": "暂时无法核实设备权限，要求未发送。请稍后再试。",
-                    }) from exc
+                    raise HTTPException(503, task_access_unavailable_detail()) from exc
             try:
                 return self._turn_settings(stage.workspace_id, stage.selection)
             except LlmConnectionSelectionError as exc:

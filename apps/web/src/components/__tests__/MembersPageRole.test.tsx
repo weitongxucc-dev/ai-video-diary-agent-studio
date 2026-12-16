@@ -48,7 +48,10 @@ beforeEach(() => {
   api.listLocalMembers.mockResolvedValue({ members: [owner, member] });
 });
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
 
 describe("members page renders by real identity", () => {
   it("a member sees NO owner-only controls (the controls that would 403)", async () => {
@@ -137,10 +140,16 @@ describe("members page renders by real identity", () => {
 it("recovers a failed formal identity read without opening the local roster", async () => {
   vi.stubEnv("NEXT_PUBLIC_AUTH_MODE", "supabase");
   formal.readIdentity.mockRejectedValueOnce(new Error("internal-fixture-error"))
-    .mockResolvedValueOnce({
-      member_id: "account-a", device_id: "device-a", workspace_id: "workspace-a",
-      name: "正式主账号", role: "owner",
+    .mockResolvedValue({
+      member_id: "00000000-0000-4000-a000-000000000001", device_id: "device-a", workspace_id: "workspace-a",
+      name: "正式主账号", role: "owner", accessToken: "fixture-only",
     });
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    expect(path).toBe("/api/device-members");
+    return Response.json({ items: [{
+      member_id: "00000000-0000-4000-a000-000000000001", name: null, role: "owner", revision: "2026-12-16T00:00:00Z",
+    }] });
+  }));
   render(<MembersPage />);
 
   expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法确认当前成员身份");
@@ -149,7 +158,8 @@ it("recovers a failed formal identity read without opening the local roster", as
   const membersPage = within(screen.getByRole("region", { name: "成员与空间" }));
   expect(await membersPage.findByText("正式主账号")).toBeVisible();
   expect(membersPage.queryByRole("alert")).not.toBeInTheDocument();
-  expect(membersPage.getByText(/成员名册/)).toBeVisible();
+  expect(membersPage.getByRole("heading", { name: "设备成员名册" })).toBeVisible();
+  expect(await membersPage.findByText("当前账号")).toBeVisible();
   expect(api.listLocalMembers).not.toHaveBeenCalled();
   expect(membersPage.queryByText("本机创作者")).not.toBeInTheDocument();
   expect(membersPage.queryByText("小王")).not.toBeInTheDocument();

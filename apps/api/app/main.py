@@ -6,7 +6,7 @@ from app.assistant.execution_binding import AssistantExecutionBinding, Execution
 from app.assistant import home_plan_turn_use_case as home_plan
 from app.assistant.stream_response import AssistantStreamTransport
 from app.llm_connections import resolve_llm_connection
-from app.assistant.task_turn_routes import TaskTurnHTTPAdapter, build_task_turn_router
+from app.assistant.task_turn_routes import TaskTurnHTTPAdapter, build_task_turn_router, task_access_unavailable_detail
 from app.assistant.workspace_save_notifications import WorkspaceSaveNotifications
 from app.assistant.conversation_routes import ConversationHTTPAdapter, build_conversation_router
 from app.materials.library_routes import MaterialLibraryHTTPAdapter, build_material_library_router
@@ -656,6 +656,7 @@ PAIRING_ACCEPT_PATH = "/api/companion/pairings/accept"
 ONBOARDING_REPAIR_PATHS: set[str] = {
     # Binding facts only; accepting an invite has not initialized the workspace.
     "/api/companion/session",
+    "/api/device-workspace",
     "/api/runtime/health",
     "/api/onboarding/complete",
     "/api/settings/runtime",
@@ -733,12 +734,24 @@ async def auth_boundary_middleware(request: Request, call_next):
             return await call_next(request)
         # JWT/JWKS, membership, device and onboarding checks use synchronous I/O.
         # Await them in the existing pool; keep request context in this coroutine.
-        request.state.principal = await run_in_threadpool(auth_context.authenticate, request)
-        principal = request.state.principal
-        if WORKSPACE_SELECTION_HEADER in request.headers:
+        explicit = WORKSPACE_SELECTION_HEADER in request.headers or path.startswith("/api/companion/")
+        desktop = None
+        if not explicit and (app.state.desktop_control_token or "DEVICE_ID" in os.environ or "DEVICE_PROOF" in os.environ):
+            desktop = trusted_device_credential()
+            principal = await run_in_threadpool(auth_context.authenticate, request, desktop_device_id=desktop.device_id)
+        else:
+            principal = await run_in_threadpool(auth_context.authenticate, request)
+        request.state.principal = principal
+        if explicit:
             request.state.companion_identity = await run_in_threadpool(require_companion_identity,
                 request, DeviceAccountService(settings, trusted_device_credential()),
             )
+        elif desktop is not None:
+            # The ordinary desktop resolves its default workspace without an
+            # explicit selection. Revocation still applies to every request.
+            # Do not set companion_identity here: pairing needs explicit scope.
+            accounts = DeviceAccountService(settings, desktop)
+            request.state.desktop_binding = await run_in_threadpool(accounts.require_workspace_access, principal)
         if (
             not is_onboarding_repair_path(path)
             and not await run_in_threadpool(auth_context.is_onboarding_complete,
@@ -758,12 +771,16 @@ async def auth_boundary_middleware(request: Request, call_next):
             status_code=403,
             content={"error": "forbidden", "detail": str(exc)},
         )
-    except AuthDependencyUnavailableError as exc:
-        return JSONResponse(status_code=503,
-            content={"error": "auth_dependency_unavailable", "detail": str(exc)})
-    except DeviceAccountError as exc:
-        return JSONResponse(status_code=DEVICE_ACCOUNT_ERROR_STATUS[exc.kind],
-            content={"error": exc.kind, "detail": str(exc)})
+    except (AuthDependencyUnavailableError, DeviceAccountError) as exc:
+        kind = exc.kind if isinstance(exc, DeviceAccountError) else "auth_dependency_unavailable"
+        status = DEVICE_ACCOUNT_ERROR_STATUS[kind] if isinstance(exc, DeviceAccountError) else 503
+        if status == 503 and request.method == "POST" and re.fullmatch(
+            r"/api/creation-tasks/[^/]+/assistant/turn", path,
+        ):
+            # No task handler ran. A lost response after dispatch must remain unknown.
+            detail = task_access_unavailable_detail()
+            return JSONResponse(status_code=503, content={"detail": {**detail, "reason": detail["message"]}})
+        return JSONResponse(status_code=status, content={"error": kind, "detail": str(exc)})
     workspace_id = request.state.principal.workspace_id or LEGACY_WORKSPACE_ID
     token = set_workspace_context(workspace_id)
     try:
@@ -5282,6 +5299,8 @@ def _require_llm_connection_access(request: Request, workspace_id: str) -> None:
         if (not principal or principal.workspace_id != workspace_id or _local_member_token(request)
                 or workspace_id == LEGACY_WORKSPACE_ID):
             raise HTTPException(403, "请先切换到自己的工作区。")
+        # Directory reads call this again after network I/O. A binding from
+        # request admission must not mask revocation during the provider call.
         try:
             DeviceAccountService(settings, trusted_device_credential()).require_workspace_access(principal)
         except DeviceAccountError as exc:
@@ -5303,6 +5322,7 @@ def _runtime_settings_http_router(route_names):
         auth_for=lambda: auth_context,
         llm_connection_access=_require_llm_connection_access,
         workspace_settings_for=lambda: _workspace_observed_settings_for,
+        device_accounts_for=lambda: DeviceAccountService(settings, trusted_device_credential()),
         complete_local_onboarding=lambda request: local_members_service.complete_onboarding(_local_member_token(request)),
         health_for=lambda: runtime_health,
         setup_for=lambda: setup_preflight,
@@ -5334,7 +5354,7 @@ app.include_router(_runtime_settings_http_router(("get_setup_preflight",)))
 app.include_router(_runtime_settings_http_router(("complete_onboarding",)))
 
 
-app.include_router(_runtime_settings_http_router(("get_runtime_settings", "get_llm_connections", "update_llm_connections")))
+app.include_router(_runtime_settings_http_router(("get_runtime_settings", "get_llm_connections", "update_llm_connections", "list_llm_connection_models")))
 
 
 app.include_router(_runtime_settings_http_router(("update_runtime_settings",)))

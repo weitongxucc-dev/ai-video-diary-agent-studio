@@ -9,6 +9,7 @@ export type SessionRefreshResult = {
   accessToken: string | null;
   onboardingComplete: boolean;
   onboardingReadFailed: boolean;
+  workspaceAccessDenied?: boolean;
   configurationError: string | null;
 };
 
@@ -53,6 +54,7 @@ export async function refreshSession(
       accessToken: session.accessToken,
       onboardingComplete: session.onboardingComplete,
       onboardingReadFailed: session.onboardingReadFailed,
+      workspaceAccessDenied: session.workspaceAccessDenied,
       configurationError: null,
     };
   } catch {

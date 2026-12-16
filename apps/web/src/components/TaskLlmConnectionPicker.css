@@ -14,6 +14,12 @@
   text-overflow: ellipsis;
 }
 
+.task-llm-picker > .task-llm-picker__thinking {
+  display: inline-flex;
+  gap: 4px;
+  vertical-align: middle;
+}
+
 .task-llm-options {
   position: absolute;
   inset-inline-start: 0;

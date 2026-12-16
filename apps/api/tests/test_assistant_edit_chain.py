@@ -598,6 +598,7 @@ def test_parallel_tasks_keep_their_own_selected_model_and_readback(
         barrier.wait()
         provider = providers[kwargs["task_id"]]
         assert settings.effective_llm_provider == provider
+        assert settings.llm_thinking_level == ("low" if provider == "deepseek" else None)
         assert settings.effective_llm_api_key == "synthetic-" + provider
         return "仅核对，未开始制作。", None
 
@@ -616,6 +617,8 @@ def test_parallel_tasks_keep_their_own_selected_model_and_readback(
                    "expected_draft_version": draft["draft_version"], "expected_reference_version": 0,
                    "context_stage": "montage",
                    "llm_connection": {key: item[key] for key in ("connection_id", "revision", "model")}}
+        if provider == "deepseek":
+            payload["llm_connection"]["thinking_level"] = "low"
         jobs.append((client, task_id, payload))
 
     def send(job):
@@ -626,6 +629,9 @@ def test_parallel_tasks_keep_their_own_selected_model_and_readback(
         receipt = turn["result"]["response"]
         assert receipt["provider"] == providers[task_id]
         assert receipt["model"] == payload["llm_connection"]["model"]
+        if providers[task_id] == "deepseek":
+            changed = {**payload, "llm_connection": {**payload["llm_connection"], "thinking_level": "max"}}
+            assert client.post(f"/api/creation-tasks/{task_id}/assistant/turn", json=changed).status_code == 409
         assert "synthetic-" not in json.dumps(turn)
 
     with ThreadPoolExecutor(max_workers=2) as workers:

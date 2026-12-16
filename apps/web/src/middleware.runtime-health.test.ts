@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({ refreshSession: vi.fn(), copyRefreshedSession:
 vi.mock('@/lib/supabase/middleware', () => ({
   refreshSession: mocks.refreshSession,
   copyRefreshedSession: mocks.copyRefreshedSession,
-  redirectWithRefreshedCookies: vi.fn(),
+  redirectWithRefreshedCookies: (target: URL) => NextResponse.redirect(target),
 }));
 import { middleware } from './middleware';
 
@@ -101,6 +101,23 @@ it('keeps a non-2xx API response visible instead of converting it to a proxy fai
   expect(await response.json()).toEqual({ error: 'assistant_draft_conflict' });
 });
 
+it('distinguishes a revoked workspace from a retryable failure without forwarding the old work', async () => {
+  const session = { userId: 'verified-user', accessToken: 'verified-token', response: refreshed,
+    onboardingComplete: false, onboardingReadFailed: false, workspaceAccessDenied: true };
+  mocks.refreshSession.mockResolvedValue(session);
+  const response = await middleware(new NextRequest('http://localhost:3000/tasks/old-work'));
+  const destination = new URL(response.headers.get('location')!);
+  expect(destination.pathname).toBe('/signin');
+  expect(destination.searchParams.get('error')).toContain('无权');
+  expect(destination.searchParams.has('next')).toBe(false);
+  for (const path of ['/tasks/old-work', '/api/settings/runtime']) {
+    const blocked = await middleware(new NextRequest('http://localhost:3000' + path, { method: 'POST' }));
+    expect(blocked.status).toBe(403);
+    expect(await blocked.json()).toMatchObject({ error: 'forbidden' });
+  }
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
 it('keeps the original work URL on an unavailable workspace read and opens it after recovery', async () => {
   const session = { userId: 'verified-user', accessToken: 'verified-token', response: refreshed };
   mocks.refreshSession.mockResolvedValueOnce({ ...session, onboardingComplete: false, onboardingReadFailed: true });
@@ -146,5 +163,17 @@ it('blocks product requests while workspace readiness is unknown without reporti
   const response = await middleware(new NextRequest('http://localhost:3000/api/creation-tasks/original'));
   expect(response.status).toBe(503);
   expect(await response.json()).toMatchObject({ error: 'auth_dependency_unavailable' });
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it('keeps the original draft editable when the workspace check stops a turn before dispatch', async () => {
+  mocks.refreshSession.mockResolvedValueOnce({ userId: 'verified-user', accessToken: 'verified-token',
+    onboardingComplete: false, onboardingReadFailed: true, response: refreshed });
+  const blocked = await middleware(new NextRequest('http://localhost:3000/api/creation-tasks/work/assistant/turn',
+    { method: 'POST' }));
+  expect(blocked.status).toBe(503);
+  expect(await blocked.json()).toMatchObject({
+    detail: { error: 'llm_device_access_unavailable', submission_effect: 'not_submitted' },
+  });
   expect(fetchMock).not.toHaveBeenCalled();
 });

@@ -2918,6 +2918,8 @@ class AssistantKnowledgeReferenceRequest(BaseModel):
 class TaskLlmConnectionSelection(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    thinking_level: Literal["off", "low", "high", "max"] | None = None
+
     connection_id: Literal["deepseek", "minimax"]
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
     model: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}$")

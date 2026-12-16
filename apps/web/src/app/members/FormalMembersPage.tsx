@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { AppShell } from "@/components/AppShell";
 import { Button } from "@/components/ui/button";
 import { readCompanionContext, type CompanionIdentity } from "@/lib/api/companion";
 import { createClient } from "@/lib/supabase/client";
 import { DeviceInvitationManagement } from "./DeviceInvitationManagement";
+import { DeviceMemberRoster } from "./DeviceMemberRoster";
 
 type IdentityState =
   | { status: "loading" | "unavailable" | "signed_out" }
@@ -70,8 +71,10 @@ export function FormalMembersPage() {
         {state.status === "signed_out" ? <p><a href="/signin">重新登录</a>后可查看成员身份。</p> : null}
         {state.status === "ready" ? <>
           <p>当前身份：<strong>{state.identity.name ?? "已确认账号"}</strong> · {state.identity.role === "owner" ? "设备主账号" : "设备成员"}</p>
-          <p>此页暂不提供正式成员名册，也无法移除已加入的成员。</p>
-          {state.identity.role === "owner" ? <DeviceInvitationManagement key={state.revision} identity={state.identity} scope={state.scope} /> : null}
+          {state.identity.role === "owner" ? <Fragment key={state.revision}>
+            <DeviceMemberRoster identity={state.identity} scope={state.scope} />
+            <DeviceInvitationManagement identity={state.identity} scope={state.scope} />
+          </Fragment> : null}
         </> : null}
       </section>
     </AppShell>

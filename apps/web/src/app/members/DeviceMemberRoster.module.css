@@ -1,0 +1,23 @@
+.roster,
+.list {
+  display: grid;
+  gap: 12px;
+}
+
+.roster {
+  justify-items: start;
+  max-inline-size: 44rem;
+}
+
+.list {
+  inline-size: 100%;
+  padding: 0;
+}
+
+.member {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}

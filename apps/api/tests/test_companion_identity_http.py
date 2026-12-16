@@ -64,12 +64,18 @@ def linked(tmp_path, monkeypatch, request):
     auth._jwks_client = lambda: _fake_jwks_client(public)
     state = SimpleNamespace(calls=[], member=True, permit=True, rpc_error=None, role='member', onboarded=True)
 
+    state.spaces = [
+        {'workspace_id': DEFAULT_SPACE, 'role': 'owner', 'workspaces': {
+            'kind': 'personal', 'provisioning_state': 'ready', 'provisioned_device_id': None}},
+        {'workspace_id': WORKSPACE, 'role': 'owner', 'workspaces': {
+            'kind': 'member_private', 'provisioning_state': 'ready', 'provisioned_device_id': str(uuid4())}},
+    ]
+
     def get(url, **kwargs):
         state.calls.append(('GET', url, kwargs))
         if url.endswith('/workspace_members'):
             selected = kwargs['params'].get('workspace_id')
-            result = ([{'workspace_id': WORKSPACE, 'role': 'owner'}] if state.member else []) if selected else [
-                {'workspace_id': DEFAULT_SPACE, 'role': 'owner'}, {'workspace_id': WORKSPACE, 'role': 'owner'}]
+            result = ([{'workspace_id': WORKSPACE, 'role': 'owner'}] if state.member else []) if selected else state.spaces
         elif url.endswith('/onboarding_states'):
             result = [{'completed_at': '2026-10-18T00:00:00Z'}] if state.onboarded else []
         else:
@@ -88,7 +94,11 @@ def linked(tmp_path, monkeypatch, request):
             return httpx.Response(200, json=result)
         if state.rpc_error:
             return httpx.Response(403, json={'code': state.rpc_error, 'message': 'device owner required'})
-        if url.endswith('/device_create_member_space'):
+        if url.endswith('/device_list_members'):
+            result = state.members
+        elif url.endswith('/device_revoke_member_access'):
+            result = state.revoked
+        elif url.endswith('/device_create_member_space'):
             result = WORKSPACE
         elif url.endswith('/device_create_invite'):
             result = [{'invite_id': INVITE, 'invite_token': 'cd' * 32, 'expires_at': '2026-10-18T12:00:00Z'}]
@@ -153,6 +163,52 @@ def test_session_does_not_fallback_on_unverified_binding(linked, failure, status
     response = linked.client.get('/api/companion/session')
     assert response.status_code == status, response.text
     assert 'local' != response.json().get('workspace_id')
+
+
+def test_implicit_desktop_workspace_follows_the_current_invitation_before_onboarding(linked):
+    del linked.client.headers["X-Workspace-Id"]
+    linked.onboarded = False
+    linked.spaces[0]["workspaces"] = dict(linked.spaces[1]["workspaces"])
+    linked.spaces[1]["workspaces"]["provisioned_device_id"] = DEVICE
+    response = linked.client.get("/api/device-workspace")
+    assert response.status_code == 200
+    assert response.json() == {"workspace_id": WORKSPACE}
+    assert linked.client.get("/api/settings/runtime").status_code == 200
+    assert linked.calls[-1][2]["json"]["target_workspace_id"] == WORKSPACE
+    linked.spaces[1]["workspaces"]["provisioning_state"] = "reserved"
+    assert linked.client.get("/api/device-workspace").status_code == 403
+    del linked.spaces[0]["workspaces"]
+    assert linked.client.get("/api/device-workspace").status_code == 503
+
+
+def test_device_workspace_never_returns_an_unbound_default(linked, monkeypatch):
+    del linked.client.headers["X-Workspace-Id"]
+    monkeypatch.delenv("DEVICE_ID")
+    monkeypatch.delenv("DEVICE_PROOF")
+    result = linked.client.get("/api/device-workspace")
+    assert result.status_code == 503
+    assert DEFAULT_SPACE not in result.text
+
+
+def test_revocation_also_stops_desktop_without_a_workspace_header(linked):
+    del linked.client.headers["X-Workspace-Id"]
+    linked.permit = [dict(device_id=DEVICE, workspace_id=DEFAULT_SPACE, member_id=USER, role="member")]
+    assert linked.client.get("/api/runtime/health").status_code == 200
+    assert linked.client.get("/api/companion/session").status_code == 400
+    linked.permit = False
+    conversation = f"/api/assistant/conversations/{uuid4()}"
+    for method, path in (("GET", conversation), ("PATCH", conversation),
+                         ("POST", "/api/creation-tasks/previous/assistant/turn"),
+                         ("GET", "/api/settings/runtime")):
+        assert linked.client.request(method, path).status_code == 403
+        assert linked.calls[-1][1].endswith("/device_member_context")
+        assert linked.calls[-1][2]["json"]["target_workspace_id"] == DEFAULT_SPACE
+    linked.permit = httpx.ConnectError("offline")
+    assert linked.client.get(conversation).status_code == 503
+    refused = linked.client.post("/api/creation-tasks/previous/assistant/turn", headers={"Accept": "text/event-stream"})
+    assert refused.status_code == 503
+    assert refused.json()["detail"]["submission_effect"] == "not_submitted"
+    assert refused.json()["detail"]["error"] == "llm_device_access_unavailable"
 
 
 def test_revocation_is_rechecked_on_next_request(linked):
@@ -296,3 +352,57 @@ def test_current_member_can_read_own_private_or_explicitly_shared_task(linked, t
     monkeypatch.setattr(main, 'production_repo', repository)
     response = linked.client.get('/api/creation-tasks/readable/job-runs')
     assert response.status_code == 200 and response.json()['task_id'] == task.id
+
+
+def test_owner_only_device_roster_and_original_membership_revocation(linked):
+    path = "/api/device-members"
+    revoke = f"{path}/{OTHER}/revoke"
+    revision = "2026-12-16T03:00:00.123456+00:00"
+    body = {"revision": revision}
+    # JWT metadata says owner. The verified device binding says member.
+    assert linked.client.get(path).status_code == 403
+    assert linked.client.post(revoke, json=body).status_code == 403
+    assert not any(url.endswith(("/device_list_members", "/device_revoke_member_access"))
+                   for _, url, _ in linked.calls)
+    linked.role = "owner"
+    linked.members = [
+        dict(member_id=USER, role="owner", name=None, status="active", joined_at=revision),
+        dict(member_id=OTHER, role="member", name="成员甲", status="active", joined_at=revision, private_note=PROOF),
+    ]
+    response = linked.client.get(path)
+    assert response.status_code == 200 and PROOF not in response.text
+    assert response.json()["items"][1] == dict(member_id=OTHER, name="成员甲", role="member", revision=revision)
+    for result in (True, False):
+        linked.revoked = result
+        assert linked.client.post(revoke, json=body).json() == {"member_id": OTHER, "revoked": result}
+        assert linked.calls[-1][2]["json"] == dict(target_device_id=DEVICE, device_proof=PROOF,
+                                                  target_member_id=OTHER, expected_joined_at=revision)
+    linked.members.pop(0)
+    assert linked.client.get(path).status_code == 503
+    assert linked.client.post(revoke, json={**body, "target_device_id": DEVICE}).status_code == 422
+    linked.rpc_error = "23514"
+    stale = linked.client.post(revoke, json=body)
+    assert stale.status_code == 409 and "device owner required" not in stale.text
+    linked.permit = False
+    assert linked.client.get(path).status_code == 403
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_delayed_directory_rechecks_formal_device_after_provider_response(linked, monkeypatch, explicit):
+    from app import runtime_settings_routes
+
+    if not explicit:
+        del linked.client.headers["X-Workspace-Id"]
+        linked.permit = [dict(device_id=DEVICE, workspace_id=DEFAULT_SPACE, member_id=USER, role="member")]
+
+    def directory(workspace, selection):
+        assert workspace == (WORKSPACE if explicit else DEFAULT_SPACE)
+        linked.permit = False
+        return {**selection, "models": ["private-model"]}
+
+    monkeypatch.setattr(runtime_settings_routes, "read_connection_model_directory", directory)
+    response = linked.client.post("/api/settings/llm-connections/models", json={
+        "connection_id": "deepseek", "revision": "a" * 64, "model": "deepseek-flash",
+    })
+    assert response.status_code == 403 and "private-model" not in response.text
+    assert linked.permit is False
