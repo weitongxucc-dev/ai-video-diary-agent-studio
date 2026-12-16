@@ -14,7 +14,7 @@ import {
 import { ApiRequestError } from "@/lib/api/transport";
 import { readLocalMemberToken } from "@/lib/local-member-auth";
 import type { TaskMediaJob } from "@/lib/types";
-import { readCpuCutPreparations } from "../cpu-preparation-attempt";
+import { formatCpuPreparationTime, readCpuCutPreparations } from "../cpu-preparation-attempt";
 import { Button } from "../ui/button";
 import { WorkspaceVideo } from "../workbench/WorkspaceMedia";
 import styles from "./SourceClipCut.module.css";
@@ -507,22 +507,23 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
     </> : !current ? <p role="status">作品版本已变化，请关闭后重新选择镜头。</p> : scope ? <form className={styles.form} onSubmit={startCut} onKeyDown={event => {
       if (event.key === "Enter" && !event.nativeEvent.isComposing && event.target instanceof HTMLInputElement) event.preventDefault();
     }}>
-      <p>从镜头绑定的原素材截出一段有声 MP4，保存到当前作品。</p>
+      <p>从镜头 {target.clipNumber} 的原片「{target.sourceName}」截出有声 MP4，保存到当前作品。</p>
       <div className={styles.fields}>
         <label>原片起点（秒）<input type="number" required min={target.start} max={target.end} step="any" value={start}
           disabled={busy} onChange={event => setDraft({ start: event.target.value, end, receipt: receiptInput })} /></label>
         <label>原片终点（秒）<input type="number" required min={target.start} max={target.end} step="any" value={end}
           disabled={busy} onChange={event => setDraft({ start, end: event.target.value, receipt: receiptInput })} /></label>
       </div>
-      {inRange ? <p>截取时长 {Number((endValue - startValue).toFixed(3))} 秒</p> : null}
-      {preparations.length ? <label>截取准备<select value={receiptInput || preparations[0].workId}
+      {inRange ? <p>当前截取 {startValue}–{endValue} 秒 · 截取时长 {Number((endValue - startValue).toFixed(3))} 秒</p> : null}
+      {preparations.length ? <><label>截取准备<select value={receiptInput || preparations[0].workId}
         disabled={busy} onChange={event => { setDraft({ start, end, receipt: event.target.value }); setVerifiedId(null); }}>
         {receiptInput && !preparations.some(item => item.workId === receiptInput)
           ? <option value={receiptInput} disabled>原准备暂不可用</option> : null}
-        {preparations.map(({ workId, width_px, height_px, frame_rate, duration_seconds }, index) => (
-          <option key={workId} value={workId}>{index === 0 ? "最近记录" : `此前的准备 ${index}`} · {width_px}×{height_px} · {frame_rate} 帧/秒 · {duration_seconds} 秒</option>
+        {preparations.map(({ workId, width_px, height_px, frame_rate, duration_seconds, submittedAt }, index) => (
+          <option key={workId} value={workId}>{index === 0 ? "最近记录" : `此前的准备 ${index}`} · {formatCpuPreparationTime(submittedAt)} · 准备设置 {width_px}×{height_px}、{frame_rate} 帧/秒、{duration_seconds} 秒</option>
         ))}
-      </select></label> : null}
+      </select></label>
+      <p>这些准备请求来自设置，截取能力使用合成样片测量。保存时会按当前原片复核适用范围。</p></> : null}
       {!boundReceipt ? <Link href="/settings?section=runtime">查看基础媒体准备</Link> : null}
       {sourceProbeRequested ? <p role="status">已开始检测原片，完成后请重新核对。</p> : null}
       {boundReceipt ? <p role="status">已核对这次准备。保存时会复查素材、截取区间和设备条件。</p> : null}

@@ -49,7 +49,7 @@ function mockRequests(media: (path: string, init?: RequestInit) => Promise<Respo
 }
 
 async function verifyPreparation() {
-  if (!localStorage.getItem(savedPreparationKey)) saveCpuPreparationAttempt(savedPreparation);
+  if (!localStorage.getItem(savedPreparationKey)) await saveCpuPreparationAttempt(savedPreparation, null);
   await waitFor(() => expect(screen.getByRole("button", { name: "核对截取准备" })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: "核对截取准备" }));
 }
@@ -87,6 +87,9 @@ it("checks the latest cut preparation on demand before allowing an explicit save
   const input = screen.getByRole("combobox", { name: "截取准备" });
   const save = screen.getByRole("button", { name: "截取并保存" });
   expect(input).toHaveValue(preparationId);
+  expect(screen.getByRole("option", { name: /发起时间未记录.*准备设置/ })).toHaveValue(preparationId);
+  expect(screen.getByText(/镜头 2 的原片「source\.mp4」/)).toBeVisible();
+  expect(screen.getByText(/当前截取 1\.25–4\.5 秒/)).toBeVisible();
   expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
   expect(save).toBeDisabled();
   expect(requests.mock.calls.some(([path]) => path === `${preparationPath}/${preparationId}`)).toBe(false);
@@ -108,9 +111,11 @@ it("checks the latest cut preparation on demand before allowing an explicit save
 
 it("recovers an older cut preparation after a newer receipt cannot be used", async () => {
   const newerId = "c".repeat(32);
-  saveCpuPreparationAttempt(savedPreparation);
-  saveCpuPreparationAttempt({ ...savedPreparation, workId: newerId, payload: { ...savedPreparation.payload,
-    request_id: "d5f4c852-b615-485e-91f4-005ac9b74e23" } });
+  const earlier = { ...savedPreparation, submittedAt: new Date(2026, 11, 15, 12).toISOString() };
+  const newer = { ...savedPreparation, workId: newerId, submittedAt: new Date(2026, 11, 16, 12).toISOString(), payload: { ...savedPreparation.payload,
+    request_id: "d5f4c852-b615-485e-91f4-005ac9b74e23" } };
+  await saveCpuPreparationAttempt(earlier, null);
+  await saveCpuPreparationAttempt(newer, earlier);
   const media = vi.fn((path: string) => {
     if (path === `${preparationPath}/${newerId}`) return json({ detail: "unknown /private/fixture" }, 404);
     throw new Error(`Unexpected request ${path}`);
@@ -118,6 +123,10 @@ it("recovers an older cut preparation after a newer receipt cannot be used", asy
   const requests = mockRequests(media);
   const view = renderCut();
   const check = await screen.findByRole("button", { name: "核对截取准备" });
+  const options = screen.getAllByRole("option");
+  expect(options).toHaveLength(2);
+  expect(options[0]).toHaveTextContent(/发起于 .*2026\/12\/16.*准备设置/);
+  expect(options[1]).toHaveTextContent(/发起于 .*2026\/12\/15.*准备设置/);
   fireEvent.click(check);
   expect(await screen.findByRole("alert")).toHaveTextContent("找不到这次截取准备");
   expect(screen.getByRole("alert")).not.toHaveTextContent("/private/fixture");
@@ -132,9 +141,10 @@ it("recovers an older cut preparation after a newer receipt cannot be used", asy
   view.unmount();
 
   // Correcting a rejected settings draft preserves both earlier lookups in the same record.
-  saveCpuPreparationAttempt({ ...savedPreparation, workId: undefined, inputRejected: true, payload: { ...savedPreparation.payload,
-    request_id: "80a58c49-24ae-4b63-b0ba-d88be5085006" } });
-  clearCpuPreparationAttempt(actorScope);
+  const rejected = { ...savedPreparation, workId: undefined, inputRejected: true, payload: { ...savedPreparation.payload,
+    request_id: "80a58c49-24ae-4b63-b0ba-d88be5085006" } };
+  await saveCpuPreparationAttempt(rejected, newer);
+  await clearCpuPreparationAttempt(rejected);
   renderCut();
   const history = await screen.findByRole("combobox", { name: "截取准备" });
   expect(history.querySelector(`option[value="${preparationId}"]`)).toBeInTheDocument();

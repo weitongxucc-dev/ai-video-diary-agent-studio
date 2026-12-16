@@ -658,7 +658,7 @@ it("opens source cutting below the existing timeline without a modal or a write"
   expect(end).toHaveAttribute("max", "9.25");
 
   fireEvent.change(start, { target: { value: "1.25" } });
-  expect(within(pane).getByText("截取时长 8 秒")).toBeVisible();
+  expect(within(pane).getByText(/截取时长 8 秒$/)).toBeVisible();
   await clickAndSettle(within(pane).getByRole("button", { name: "核对截取准备" }));
   expect(within(pane).getByRole("button", { name: "截取并保存" })).toBeEnabled();
   fireEvent.keyDown(start, { key: "Escape", isComposing: true });

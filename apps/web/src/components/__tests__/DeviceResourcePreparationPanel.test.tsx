@@ -26,6 +26,7 @@ const sourceBytes = 260_204_973;
 const verifiedPreview = (taskId: string, bytes = sourceBytes) => ({ task_id: taskId,
   source_audio_input: { status: 'verified', source_bytes: bytes, input_count: 1, max_input_count: 2, max_input_bytes: 46_913_536 } });
 const requestSignal = expect.any(AbortSignal);
+const newerAttempt = { scope, payload: { ...payload, request_id: 'd5f4c852-b615-485e-91f4-005ac9b74e23' } };
 
 beforeEach(() => {
   vi.resetAllMocks(); localStorage.clear();
@@ -61,9 +62,9 @@ it('requires a configured desktop and keeps server status authoritative over sav
 });
 
 it('persists the complete input before POST and retries an unknown result with exactly the same UUID and shape', async () => {
-  api.prepare.mockImplementationOnce(async (submitted, owner) => {
-    expect(JSON.parse(localStorage.getItem(key())!)).toEqual({ scope, payload: submitted });
-    expect(owner).toBe(scope);
+  let persistedBeforePost: unknown;
+  api.prepare.mockImplementationOnce(async () => {
+    persistedBeforePost = JSON.parse(localStorage.getItem(key())!);
     throw new Error('连接中断，提交结果未知');
   }).mockResolvedValueOnce(queued);
   render(<DeviceResourcePreparationPanel/>);
@@ -72,12 +73,79 @@ it('persists the complete input before POST and retries an unknown result with e
   fireEvent.change(screen.getByRole('spinbutton', { name: '处理时长（秒）' }), { target: { value: '17' } });
   fireEvent.click(screen.getByRole('button', { name: '开始准备基础媒体' }));
   await screen.findByRole('alert');
+  expect(persistedBeforePost).toMatchObject({ scope, payload, submittedAt: expect.any(String) });
   expect(screen.getByRole('spinbutton', { name: '处理时长（秒）' })).toBeDisabled();
   fireEvent.click(screen.getByRole('button', { name: '继续这次准备' }));
   await screen.findByText('已排队，等待设备');
   expect(api.prepare).toHaveBeenNthCalledWith(1, payload, scope, requestSignal);
   expect(api.prepare).toHaveBeenNthCalledWith(2, payload, scope, requestSignal);
   expect(crypto.randomUUID).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  { label: 'late success with a newer request', replacement: newerAttempt, rejected: false },
+  { label: 'late success after clearing', replacement: null, rejected: false },
+  { label: 'late input rejection with a newer request', replacement: newerAttempt, rejected: true },
+])('preserves what another window stored on $label', async ({ replacement, rejected }) => {
+  localStorage.setItem(key(), JSON.stringify({ scope, payload }));
+  let settle!: () => void;
+  api.prepare.mockImplementationOnce(() => new Promise((resolve, reject) => {
+    settle = () => rejected ? reject(new ApiRequestError(422, '规格未接受')) : resolve(queued);
+  }));
+  render(<DeviceResourcePreparationPanel/>);
+  fireEvent.click(await screen.findByRole('button', { name: '继续这次准备' }));
+  await waitFor(() => expect(api.prepare).toHaveBeenCalledExactlyOnceWith(payload, scope, requestSignal));
+
+  const replacementValue = replacement ? JSON.stringify(replacement) : null;
+  if (replacementValue === null) localStorage.removeItem(key());
+  else localStorage.setItem(key(), replacementValue);
+  await act(async () => settle());
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('另一窗口已更新准备记录');
+  expect(localStorage.getItem(key())).toBe(replacementValue);
+  expect(screen.queryByText('已排队，等待设备')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '调整准备设置' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: replacement ? '继续这次准备' : '开始准备基础媒体' })).toBeEnabled();
+  expect(api.prepare).toHaveBeenCalledTimes(1);
+});
+
+it('does not write late finalization over the newer open preparation', async () => {
+  localStorage.setItem(key(), JSON.stringify({ scope, payload, workId: queued.id }));
+  api.read.mockResolvedValue(done);
+  let finish!: () => void;
+  api.finalize.mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ ...done, profile_published: true, normal_work_started: false });
+  }));
+  render(<DeviceResourcePreparationPanel/>);
+  fireEvent.click(await screen.findByRole('button', { name: '核验并启用' }));
+  await waitFor(() => expect(api.finalize).toHaveBeenCalledExactlyOnceWith(queued.id, scope, requestSignal));
+  const replacement = JSON.stringify(newerAttempt);
+  localStorage.setItem(key(), replacement);
+  await act(async () => finish());
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('另一窗口已更新准备记录');
+  expect(localStorage.getItem(key())).toBe(replacement);
+  expect(screen.queryByText(/设备准备已启用/)).not.toBeInTheDocument();
+  expect(api.prepare).not.toHaveBeenCalled();
+});
+
+it('does not clear a newer preparation when the old correction checks device status', async () => {
+  localStorage.setItem(key(), JSON.stringify({ scope, payload, inputRejected: true }));
+  let finish!: () => void;
+  api.status.mockResolvedValueOnce(status).mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve(status);
+  }));
+  render(<DeviceResourcePreparationPanel/>);
+  fireEvent.click(await screen.findByRole('button', { name: '调整准备设置' }));
+  await waitFor(() => expect(api.status).toHaveBeenCalledTimes(2));
+  const replacement = JSON.stringify(newerAttempt);
+  localStorage.setItem(key(), replacement);
+  await act(async () => finish());
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('另一窗口已更新准备记录');
+  expect(localStorage.getItem(key())).toBe(replacement);
+  expect(screen.getByRole('button', { name: '继续这次准备' })).toBeEnabled();
+  expect(api.prepare).not.toHaveBeenCalled();
 });
 
 it('rechecks original audio count even when the byte total stays unchanged', async () => {
@@ -273,8 +341,12 @@ it('starts cutoff measurement only on explicit submit and reopens the same recor
   expect(screen.getByRole('button', { name: '开始准备基础媒体' })).toBeDisabled();
   expect(api.prepare).not.toHaveBeenCalled();
   fireEvent.change(screen.getByRole('spinbutton', { name: '处理时长（秒）' }), { target: { value: '17' } });
+  const beforeSubmit = Date.now();
   fireEvent.click(screen.getByRole('button', { name: '开始准备基础媒体' }));
   await screen.findByText('本次包含 MP4 截取测量，请等待设备完成。');
+  const submittedAt = JSON.parse(localStorage.getItem(key())!).submittedAt;
+  expect(Date.parse(submittedAt)).toBeGreaterThanOrEqual(beforeSubmit);
+  expect(Date.parse(submittedAt)).toBeLessThanOrEqual(Date.now());
   expect(api.prepare).toHaveBeenCalledWith(cutPayload, scope, requestSignal);
   expect(checkbox).toBeChecked();
   expect(checkbox).toBeDisabled();
@@ -284,7 +356,7 @@ it('starts cutoff measurement only on explicit submit and reopens the same recor
   render(<DeviceResourcePreparationPanel/>);
   await screen.findByText('MP4 截取测量已记录。');
   expect(screen.queryByText(cutId)).not.toBeInTheDocument();
-  expect(screen.getByText(/回到原片截取，核对最近一次截取准备/)).toBeVisible();
+  expect(screen.getByText(/回到原片截取，按发起时间选择准备记录/)).toBeVisible();
   expect(api.read).toHaveBeenCalledWith(cutId, scope);
   fireEvent.click(screen.getByRole('button', { name: '核验并启用' }));
   await screen.findByText(/设备准备已启用/);
@@ -293,6 +365,8 @@ it('starts cutoff measurement only on explicit submit and reopens the same recor
   expect(screen.getByRole('checkbox', { name: '同时测量 MP4 截取' })).not.toBeChecked();
   expect(screen.queryByRole('button', { name: '复制截取准备回执编号' })).not.toBeInTheDocument();
   fireEvent.click(screen.getByText('本次准备记录'));
+  expect(screen.getByText(/发起于 .*设置中的基础媒体准备/)).toBeVisible();
+  expect(JSON.parse(localStorage.getItem(key())!).submittedAt).toBe(submittedAt);
   expect(screen.queryByText(payload.request_id, { exact: false })).not.toBeInTheDocument();
   expect(screen.queryByText(cutId)).not.toBeInTheDocument();
 });
@@ -307,7 +381,7 @@ it.each([
   api.read.mockResolvedValue(result);
   render(<DeviceResourcePreparationPanel/>);
   expect(await screen.findByText(label)).toBeVisible();
-  expect(screen.queryByText(/核对最近一次截取准备/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/回到原片截取，按发起时间选择准备记录/)).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '复制截取准备回执编号' })).not.toBeInTheDocument();
   expect(api.prepare).not.toHaveBeenCalled();
 });

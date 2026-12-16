@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LocalMemberRole } from "@/lib/local-member-auth";
@@ -137,16 +137,23 @@ describe("members page renders by real identity", () => {
 it("recovers a failed formal identity read without opening the local roster", async () => {
   vi.stubEnv("NEXT_PUBLIC_AUTH_MODE", "supabase");
   formal.readIdentity.mockRejectedValueOnce(new Error("internal-fixture-error"))
-    .mockResolvedValueOnce({ member_id: "account-a", name: "正式主账号", role: "owner" });
+    .mockResolvedValueOnce({
+      member_id: "account-a", device_id: "device-a", workspace_id: "workspace-a",
+      name: "正式主账号", role: "owner",
+    });
   render(<MembersPage />);
 
   expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法确认当前成员身份");
   expect(screen.queryByText("internal-fixture-error")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "重新读取身份" }));
-  expect(await screen.findByText("正式主账号")).toBeInTheDocument();
-  expect(screen.getByText(/暂不提供正式成员名册/)).toBeInTheDocument();
+  const membersPage = within(screen.getByRole("region", { name: "成员与空间" }));
+  expect(await membersPage.findByText("正式主账号")).toBeVisible();
+  expect(membersPage.queryByRole("alert")).not.toBeInTheDocument();
+  expect(membersPage.getByText(/成员名册/)).toBeVisible();
   expect(api.listLocalMembers).not.toHaveBeenCalled();
-  expect(screen.queryByRole("button", { name: "加入" })).not.toBeInTheDocument();
+  expect(membersPage.queryByText("本机创作者")).not.toBeInTheDocument();
+  expect(membersPage.queryByText("小王")).not.toBeInTheDocument();
+  expect(membersPage.queryByRole("button", { name: /添加成员|管理成员|移除|加入/ })).not.toBeInTheDocument();
 });
 
 it("ignores a late formal identity after the verified account changes", async () => {
