@@ -881,7 +881,7 @@ it.each(["await_render_device_preparation", "await_explicit_render_after_device_
   expect(screen.queryByRole("link", {name: "查看设备准备"})).not.toBeInTheDocument();
 });
 
-it("requires a new user request after the saved edit's continuation was refused before production", async () => {
+function savedEditWithDeviceRefusal() {
   const saved = savedEditWaitingForDevice("await_explicit_render_after_device_refusal");
   const root = saved.turns[0];
   root.result!.timeline_action = "apply";
@@ -894,11 +894,19 @@ it("requires a new user request after the saved edit's continuation was refused 
       source_turn_id:root.id, event_id:"confirmed-saved-edit"}],
     result:{kind:"failure", settled_device_refusal:true,
       business_failure:{task_id:saved.scope_id, stage:"execution_preflight", error:"device_profile_unprepared", submission_effect:"not_submitted"}}});
+  return saved;
+}
+
+it("requires a new user request after the saved edit's continuation was refused before production", async () => {
+  const saved = savedEditWithDeviceRefusal();
+  const root = saved.turns[0];
   const onSend = vi.fn();
   const stop = vi.fn().mockRejectedValue(new Error("stop response lost"));
   const refresh = vi.fn().mockResolvedValue(saved);
-  render(<AssistantConversationPanel state={state({conversation:saved, stop, refresh, isCurrentConversation:() => true})}
-    input="未发送的草稿" onInput={vi.fn()} onSend={onSend} busy={false} configured scopeLabel="当前作品"/>);
+  const panel = (conversation: AssistantConversation) => <AssistantConversationPanel
+    state={state({conversation, stop, refresh, isCurrentConversation:() => true})}
+    input="未发送的草稿" onInput={vi.fn()} onSend={onSend} busy={false} configured scopeLabel="当前作品"/>;
+  const view = render(panel(saved));
 
   expect(screen.getByText("修改已保存，成片尚未更新。")).toBeVisible();
   expect(screen.getByText(/这次制作没有开始。请完成设备准备，再在这里发送「继续制作」/)).toBeVisible();
@@ -913,6 +921,43 @@ it("requires a new user request after the saved edit's continuation was refused 
   expect(await screen.findByRole("button", {name:"停止后续制作"})).toBeEnabled();
   expect(stop).toHaveBeenCalledExactlyOnceWith(root.id);
   expect(onSend).not.toHaveBeenCalled();
+
+  const stopped = structuredClone(saved);
+  Object.assign(stopped.turns[0].result!.goal_continuation as object, {status:"invalidated", waiting_reason:"user_stopped"});
+  view.rerender(panel(stopped));
+  expect(screen.getByText("后续制作已停止。已保存的修改仍保留。")).toBeVisible();
+  expect(screen.queryByText(/制作没有提交|再在这里发送「继续制作」/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", {name:"停止后续制作"})).not.toBeInTheDocument();
+});
+
+it("keeps the original result query when a child refuses production after a job was accepted", async () => {
+  const saved = savedEditWithDeviceRefusal();
+  const [root, child] = saved.turns;
+  // The accepted job is recorded separately. The original goal exposes its
+  // uncertain result, while the child still exposes the local refusal.
+  const savedReply = "修改已保存，本次制作尚未开始。请在电脑的「设置 → 高级诊断」中完成基础媒体准备。";
+  root.assistant_text = savedReply;
+  Object.assign(root.result!.goal_continuation as object, {status:"waiting_unknown", current_turn_id:child.id,
+    waiting_reason:"waiting_unknown", unfinished_steps:["read_original_request_result"]});
+  const refresh = vi.fn().mockResolvedValue(saved);
+  const stop = vi.fn(), onSend = vi.fn(), onInput = vi.fn();
+  render(<AssistantConversationPanel state={state({conversation:saved, stop, refresh, isCurrentConversation:() => true})}
+    input="未发送的草稿" onInput={onInput} onSend={onSend} busy={false} configured scopeLabel="当前作品"/>);
+
+  expect(screen.getByLabelText("本次目标执行状态")).toHaveTextContent("请求结果待核实");
+  expect(screen.getByText("修改已保存。")).toBeVisible();
+  expect(screen.getByText(savedReply)).not.toBeVisible();
+  expect(screen.queryByText(/制作没有提交|再在这里发送「继续制作」|设备准备完成后将继续制作/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", {name:"查看设备准备"})).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", {name:"停止后续制作"})).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText("查看保存时的回复"));
+  expect(screen.getByText(savedReply)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", {name:"查询本轮结果"}));
+  await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+  expect(screen.getByRole("textbox")).toHaveValue("未发送的草稿");
+  expect(onInput).not.toHaveBeenCalled();
+  expect(onSend).not.toHaveBeenCalled();
+  expect(stop).not.toHaveBeenCalled();
 });
 
 it("stops only the current saved edit's later production and displays its stopped readback", async () => {
