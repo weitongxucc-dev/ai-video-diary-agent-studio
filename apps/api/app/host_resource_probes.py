@@ -1171,6 +1171,7 @@ class HostResourceProbe:
         self._running_io = deque()
         self._running_io_key = None
         self._running_io_unavailable: str | None = None
+        self._running_io_exceeded = None
         self._diagnostic_lock = threading.Lock()
         self._diagnostic_io = None
         self._running_cpu_key = None
@@ -1237,7 +1238,10 @@ class HostResourceProbe:
                 if unavailable:
                     return self._io_observation_failed(unavailable)
                 if self._running_io_key is not None and self._running_io_unavailable is None:
-                    _, self._running_io_unavailable = self._io_evidence(before, after, start, end, self._running_io)
+                    measured, self._running_io_unavailable = self._io_evidence(before, after, start, end, self._running_io)
+                    # A later quiet window cannot erase an overrun between safe points.
+                    if measured is not None and not measured["passed"] and self._running_io_exceeded is None:
+                        self._running_io_exceeded = measured
                 return evidence, None
             except (OSError, psutil.Error, ValueError):
                 return self._io_observation_failed("disk_io_measurement_unavailable")
@@ -2105,8 +2109,13 @@ class HostResourceProbe:
                     self._running_io.clear()
                     self._running_io_key = key
                     self._running_io_unavailable = None
+                    self._running_io_exceeded = None
                 if self._running_io_unavailable is not None:
                     decision = HostResourceDecision(None, resources, {}, self._running_io_unavailable)
+                elif self._running_io_exceeded is not None:
+                    io = self._running_io_exceeded
+                    decision = HostResourceDecision(False, resources, {"disk_io_bytes_per_second": io},
+                                                    observed_interval_seconds=io["sample_interval_seconds"])
                 else:
                     decision = self._sample(resources, running_io=tracked, running_render=render, cpu_grant=grant)
                     if decision.reason == "io_observation_gap":

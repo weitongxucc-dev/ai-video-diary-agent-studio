@@ -344,6 +344,32 @@ def test_render_io_limits_total_bytes_per_grant_not_single_peak(tmp_path, monkey
     assert missing.value.decision.reason == "disk_io_before_unavailable"
 
 
+def test_render_cannot_miss_background_overrun_after_window_rolls(tmp_path, monkeypatch, render_metadata_host):
+    import app.host_resource_probes as probes
+    probe = HostResourceProbe(tmp_path/"db", disk_paths=(tmp_path,), budget=HostBudget(
+        100, 100, None, 100, 100, 1024, sample_seconds=.1, cpu_render=_render_budget()))
+    grant = Grant("request", "workspace", "creation_job", "job", "render:digest",
+                  "a"*64, 1, 1, "token", probe.database_path)
+    monkeypatch.setattr(probe, "_grant_resources", lambda _: _render_resources())
+    clock = [0.]
+    monkeypatch.setattr(probes, "time", SimpleNamespace(monotonic=lambda: clock[0],
+        sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds)))
+    monkeypatch.setattr(psutil, "disk_partitions", lambda **_: [])
+    total = [0]
+    monkeypatch.setattr(psutil, "disk_io_counters", lambda *, perdisk:
+        {"disk0": SimpleNamespace(read_bytes=total[0], write_bytes=0)})
+    assert probe.continue_unit(grant)
+    total[0] = 320
+    for second in range(1, 6):
+        clock[0] = float(second)
+        probe._observe_base()
+    with pytest.raises(HostResourceRefusal) as error:
+        probe.continue_unit(grant)
+    assert error.value.recoverable_pressure
+    assert error.value.decision.checks["disk_io_bytes_per_second"]["delta_bytes"] == 320
+    assert probe.continue_unit(replace(grant, generation=2))
+
+
 def test_scheduled_render_diagnostics_do_not_delay_or_bypass_checks(tmp_path, monkeypatch, render_metadata_host):
     import app.host_resource_probes as probes
     probe = HostResourceProbe(tmp_path/"db", disk_paths=(tmp_path,), budget=HostBudget(
