@@ -21,6 +21,6 @@ it("does not offer owner management to the identity actually returned as member"
 });
 it("keeps directory failures folded and retries the actual read",async()=>{
  mocks.members.mockRejectedValueOnce(new Error("raw local member diagnostic"));render(<SettingsCreators/>);
- expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法读取创作者资料");expect(screen.getByText("raw local member diagnostic")).not.toBeVisible();
+ expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法读取创作者资料");expect(screen.queryByText("raw local member diagnostic")).not.toBeInTheDocument();
  fireEvent.click(screen.getByRole("button",{name:"重新确认身份"}));await waitFor(()=>expect(mocks.members).toHaveBeenCalledTimes(2));expect(await screen.findByText(/当前身份：/)).toBeVisible();
 });

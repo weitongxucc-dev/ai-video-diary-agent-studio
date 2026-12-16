@@ -7,10 +7,7 @@
 .secondaryButton:disabled, .primaryButton:disabled { cursor: not-allowed; opacity: .5; }
 
 .notice { margin: 12px 0 0; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--success) 30%, var(--border-1)); border-radius: 8px; background: color-mix(in srgb, var(--success) 5%, var(--surface-1)); color: var(--success); font-size: 12px; }
-.error { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: start; gap: 10px; margin: 12px 0 0; padding: 13px; border: 1px solid color-mix(in srgb, var(--danger) 32%, var(--border-1)); border-radius: 9px; background: color-mix(in srgb, var(--danger) 4%, var(--surface-1)); color: var(--danger); }
-.error strong { font-size: 13px; font-weight: 500; }
-.error p { margin: 3px 0 0; color: var(--text-2); font-size: 12px; }
-.error button, .serviceEmpty button { min-height: 34px; padding: 0 11px; border: 1px solid var(--border-2); border-radius: 8px; background: var(--surface-1); color: var(--text-1); cursor: pointer; }
+.serviceEmpty button { min-height: 34px; padding: 0 11px; border: 1px solid var(--border-2); border-radius: 8px; background: var(--surface-1); color: var(--text-1); cursor: pointer; }
 .loading, .serviceEmpty { display: flex; min-height: 220px; align-items: center; justify-content: center; gap: 10px; color: var(--text-2); }
 .serviceEmpty > div { max-width: 520px; }
 .serviceEmpty strong { display: block; color: var(--text-1); font-size: 15px; font-weight: 500; }

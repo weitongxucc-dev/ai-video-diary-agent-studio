@@ -1,25 +1,33 @@
 import type { LocalMember, LocalMemberListResponse } from '../types/members';
 export type { LocalMember, LocalMemberListResponse } from '../types/members';
-import { request } from './transport';
-/**
- * Local member commands fail with a JSON body `{"error": kind, "detail": message}`;
- * surface the human-readable `detail` instead of the raw body.
- */
-export function membersErrorMessage(cause: unknown): string {
-    if (cause instanceof Error && cause.message) {
-        try {
-            const payload = JSON.parse(cause.message) as {
-                detail?: unknown;
-            };
-            if (payload && typeof payload.detail === "string")
-                return payload.detail;
-        }
-        catch {
-            // not a JSON error body; fall through to the raw message
-        }
-        return cause.message;
+import { ApiRequestError, request } from './transport';
+// Only known member refusals have safe, actionable copy. A transport failure
+// does not tell us whether a write took effect.
+const memberRefusals = new Map([
+    ["成员名已存在", "成员名已存在，请换一个名称。"],
+    ["成员名不能为空", "请填写成员名称。"],
+    ["邀请码无效或已使用", "邀请码无效或已使用，请向邀请人索取新邀请码。"],
+    ["使用名额已满：包含主账号在内上限五人", "使用名额已满，当前空间最多容纳 5 人。"],
+    ["至少保留一个 owner", "请至少保留一位空间所有者。"],
+    ["成员不存在", "这位成员已不在列表中，请刷新成员列表。"],
+]);
+
+export function membersErrorMessage(cause: unknown, operation: "join" | "change" = "change"): string {
+    if (cause instanceof ApiRequestError && (cause.status === 401 || cause.status === 403)) {
+        return "当前无法操作，请核对身份和空间权限。";
     }
-    return "成员操作失败";
+    if (cause instanceof ApiRequestError && [400, 404, 409, 422].includes(cause.status)) {
+        try {
+            const detail = JSON.parse(cause.message)?.detail;
+            const message = memberRefusals.get(detail);
+            if (message) return message;
+        } catch {
+            // An unreadable response gives no evidence about the operation.
+        }
+        return "成员操作被拒绝，请刷新列表并核对空间权限。";
+    }
+    if (operation === "join") return "还不能确认是否已加入，请先联系邀请人核对成员列表。";
+    return "还不能确认更改是否生效，请先刷新成员列表。";
 }
 export function listLocalMembers(): Promise<LocalMemberListResponse> {
     return request<LocalMemberListResponse>("/api/members");
