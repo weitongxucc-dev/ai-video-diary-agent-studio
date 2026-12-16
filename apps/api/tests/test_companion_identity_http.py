@@ -64,12 +64,18 @@ def linked(tmp_path, monkeypatch, request):
     auth._jwks_client = lambda: _fake_jwks_client(public)
     state = SimpleNamespace(calls=[], member=True, permit=True, rpc_error=None, role='member', onboarded=True)
 
+    state.spaces = [
+        {'workspace_id': DEFAULT_SPACE, 'role': 'owner', 'workspaces': {
+            'kind': 'personal', 'provisioning_state': 'ready', 'provisioned_device_id': None}},
+        {'workspace_id': WORKSPACE, 'role': 'owner', 'workspaces': {
+            'kind': 'member_private', 'provisioning_state': 'ready', 'provisioned_device_id': str(uuid4())}},
+    ]
+
     def get(url, **kwargs):
         state.calls.append(('GET', url, kwargs))
         if url.endswith('/workspace_members'):
             selected = kwargs['params'].get('workspace_id')
-            result = ([{'workspace_id': WORKSPACE, 'role': 'owner'}] if state.member else []) if selected else [
-                {'workspace_id': DEFAULT_SPACE, 'role': 'owner'}, {'workspace_id': WORKSPACE, 'role': 'owner'}]
+            result = ([{'workspace_id': WORKSPACE, 'role': 'owner'}] if state.member else []) if selected else state.spaces
         elif url.endswith('/onboarding_states'):
             result = [{'completed_at': '2026-10-18T00:00:00Z'}] if state.onboarded else []
         else:
@@ -157,6 +163,22 @@ def test_session_does_not_fallback_on_unverified_binding(linked, failure, status
     response = linked.client.get('/api/companion/session')
     assert response.status_code == status, response.text
     assert 'local' != response.json().get('workspace_id')
+
+
+def test_implicit_desktop_workspace_follows_the_current_invitation_before_onboarding(linked):
+    del linked.client.headers["X-Workspace-Id"]
+    linked.onboarded = False
+    linked.spaces[0]["workspaces"] = dict(linked.spaces[1]["workspaces"])
+    linked.spaces[1]["workspaces"]["provisioned_device_id"] = DEVICE
+    response = linked.client.get("/api/device-workspace")
+    assert response.status_code == 200
+    assert response.json() == {"workspace_id": WORKSPACE}
+    assert linked.client.get("/api/settings/runtime").status_code == 200
+    assert linked.calls[-1][2]["json"]["target_workspace_id"] == WORKSPACE
+    linked.spaces[1]["workspaces"]["provisioning_state"] = "reserved"
+    assert linked.client.get("/api/device-workspace").status_code == 403
+    del linked.spaces[0]["workspaces"]
+    assert linked.client.get("/api/device-workspace").status_code == 503
 
 
 def test_revocation_also_stops_desktop_without_a_workspace_header(linked):

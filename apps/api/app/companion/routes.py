@@ -101,6 +101,17 @@ def build_companion_router(
 ) -> APIRouter:
     router = APIRouter()
 
+    @router.get("/api/device-workspace", response_model=MemberSpaceResponse)
+    def desktop_workspace(request: Request):
+        # Only return the default already selected by the authenticated API.
+        try:
+            principal = require_account_principal(request)
+        except (DeviceAccountError, UnauthorizedError) as exc:
+            raise companion_http_error(exc) from exc
+        if not principal.workspace_id or getattr(request.state, "companion_identity", None) is not None:
+            raise HTTPException(status_code=403, detail="请重新核对当前工作区。")
+        return {"workspace_id": principal.workspace_id}
+
     @router.get("/api/companion/session", response_model=CompanionSessionResponse)
     def session(request: Request):
         try:

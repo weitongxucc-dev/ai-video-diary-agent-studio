@@ -656,6 +656,7 @@ PAIRING_ACCEPT_PATH = "/api/companion/pairings/accept"
 ONBOARDING_REPAIR_PATHS: set[str] = {
     # Binding facts only; accepting an invite has not initialized the workspace.
     "/api/companion/session",
+    "/api/device-workspace",
     "/api/runtime/health",
     "/api/onboarding/complete",
     "/api/settings/runtime",
@@ -733,17 +734,23 @@ async def auth_boundary_middleware(request: Request, call_next):
             return await call_next(request)
         # JWT/JWKS, membership, device and onboarding checks use synchronous I/O.
         # Await them in the existing pool; keep request context in this coroutine.
-        request.state.principal = await run_in_threadpool(auth_context.authenticate, request)
-        principal = request.state.principal
-        if WORKSPACE_SELECTION_HEADER in request.headers or path.startswith("/api/companion/"):
+        explicit = WORKSPACE_SELECTION_HEADER in request.headers or path.startswith("/api/companion/")
+        desktop = None
+        if not explicit and (app.state.desktop_control_token or "DEVICE_ID" in os.environ or "DEVICE_PROOF" in os.environ):
+            desktop = trusted_device_credential()
+            principal = await run_in_threadpool(auth_context.authenticate, request, desktop_device_id=desktop.device_id)
+        else:
+            principal = await run_in_threadpool(auth_context.authenticate, request)
+        request.state.principal = principal
+        if explicit:
             request.state.companion_identity = await run_in_threadpool(require_companion_identity,
                 request, DeviceAccountService(settings, trusted_device_credential()),
             )
-        elif app.state.desktop_control_token or "DEVICE_ID" in os.environ or "DEVICE_PROOF" in os.environ:
+        elif desktop is not None:
             # The ordinary desktop resolves its default workspace without an
             # explicit selection. Revocation still applies to every request.
             # Do not set companion_identity here: pairing needs explicit scope.
-            accounts = DeviceAccountService(settings, trusted_device_credential())
+            accounts = DeviceAccountService(settings, desktop)
             request.state.desktop_binding = await run_in_threadpool(accounts.require_workspace_access, principal)
         if (
             not is_onboarding_repair_path(path)
