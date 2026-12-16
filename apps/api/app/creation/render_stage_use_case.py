@@ -31,6 +31,7 @@ from app.creation.source_task_use_case import MANUAL_SCENE_PROOF, resolve_adopte
 from app.media.picture_preview import PicturePreviewRejected
 from app.models import utc_now
 from app.montage import CreationTaskMontagePlan, creation_task_montage_plan_from_payload, creation_task_montage_plan_to_payload, _validate_rendered_media
+from app.task_audio import is_silent_source_render
 from app.materials.contracts import MediaAuthorityError
 from app.creation.contracts import CreationTask
 from app.task_runtime import JobFailure, JobResult
@@ -994,8 +995,8 @@ class RenderStageUseCase:
             )
             _validate_rendered_media(path, expected_size=canvas_size(str(plan["aspect_ratio"])),
                                      expected_duration_seconds=float(plan["duration_seconds"]),
-                                     duration_requirement=DurationRequirement.for_output(
-                                         self.repository.plan_records.get_creation_plan(workspace_id, task.plan_id), input_plan),
+                                     audio_expected=None if is_silent_source_render(input_plan, creation_plan.source_media) else True,
+                                     duration_requirement=DurationRequirement.for_output(creation_plan, input_plan),
                                      **media_options)
             return True
         except (KeyError, FileNotFoundError, ValueError, OSError):

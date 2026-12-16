@@ -36,7 +36,7 @@ from test_host_resource_probes import _render_budget
 
 @pytest.mark.parametrize('edit,preserve_audio', [
     ('', True), ('ripple', True), ('', False), ('replace', True), ('subtitle', True), ('subtitle', False),
-    ('evidence', True), ('evidence_both', True), ('published_retry', True),
+    ('evidence', True), ('evidence_both', True), ('published_retry', True), ('missing_audio_budget', True),
 ])
 def test_source_video_renders_requested_sound_without_script_or_narration(tmp_path, monkeypatch, edit, preserve_audio):
     if edit == 'subtitle':
@@ -145,6 +145,9 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
     audio = TaskAudio(repo, store, settings.effective_temporary_root_path)
     cap = CpuAudioBudget(3, 8_000_000, 60, 10, 48000, 2, 4_000_000, 1, 60,
         512*1024**2, 16, .05, 1024**3, 1_000_000)
+    if not preserve_audio or edit == 'missing_audio_budget':
+        cap = None
+        owner.audio_assembly = audio
     owner.audio_mix_facts = lambda ws, task, montage, *, actor, connection=None: audio.mix_facts(ws, task,
         montage.audio_timeline, montage.duration_seconds, actor=actor,
         normalize_voice_sources=montage.narration_linkage_created_audio_timeline, budget=cap, connection=connection)
@@ -236,6 +239,13 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
             request_id = request['id']
         else:
             job = execution.start('local', task_id, None, snapshot.input_digest, actor=actor)
+            if edit == 'missing_audio_budget':
+                with pytest.raises(ValueError, match='音频组装缺少已标定CPU音频预算'):
+                    submit_creation_stage(execution, scheduler, job, actor)
+                assert repo.job_records.get_job_run('local', job.id).status == 'failed'
+                assert not repo.job_records.active_creation_request_ids('local', job.id)
+                assert not repo.task_records.get_creation_task('local', task_id).output_ready
+                return
             if edit == "published_retry":
                 from app.creation.render_generation import render_generation_event
                 start = repo.execution_records.get_task_event("local", f"event_{job.id}_start")
@@ -342,12 +352,12 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
                        for red, green, blue in zip(pixels[::3], pixels[1::3], pixels[2::3]))
         probe = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-show_streams', '-of', 'json', str(output)],
             check=True, capture_output=True, text=True).stdout)
-        assert {stream['codec_type'] for stream in probe['streams']} >= {'video','audio'}
+        assert {stream['codec_type'] for stream in probe['streams']} == ({'video', 'audio'} if preserve_audio else {'video'})
         assert abs(float(next(s for s in probe['streams'] if s['codec_type']=='video')['duration'])-expected_duration) < .04
-        decoded = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(output), '-t', '1', '-vn',
-            '-ac', '1', '-ar', '16000', '-f', 's16le', '-'], check=True, capture_output=True).stdout
-        peak = max(abs(value) for value in array('h', decoded))
-        assert peak > 500 if preserve_audio else peak == 0
+        if preserve_audio:
+            decoded = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(output), '-t', '1', '-vn',
+                '-ac', '1', '-ar', '16000', '-f', 's16le', '-'], check=True, capture_output=True).stdout
+            assert max(abs(value) for value in array('h', decoded)) > 500
         if both:
             second_pcm = subprocess.run(['ffmpeg', '-v', 'error', '-ss', '1.20', '-i', str(output), '-t', '0.5',
                 '-ac', '1', '-ar', '16000', '-f', 's16le', '-'], check=True, capture_output=True).stdout

@@ -38,6 +38,7 @@ from app.creation.contracts import (JobRun, TaskEvent)
 from app.repository import reset_workspace_context, set_workspace_context
 from app.creation.execution_budget import narration_limits, narration_remaining, finite_unit_limit, exhausted
 from app.task_runtime import JobContext, JobFailure, JobResult, TaskRuntime
+from app.task_audio import is_silent_source_render
 
 
 KIND = "creation_task_execution"
@@ -613,14 +614,16 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
                      *, request: WorkRequest | None = None, presenter_limits=None,
                      presenter_models=None, resolve_presenter_output=None,
                      actor=None, graphic_source_facts=None, audio_mix_facts=None,
-                     retry_from: WorkRequest | None = None, verify_published=False) -> tuple[str, dict[str, object]]:
+                     retry_from: WorkRequest | None = None, verify_published=False,
+                     video_only=False) -> tuple[str, dict[str, object]]:
     """Derive a bounded pure-material render from current confirmed inputs."""
     if not conn.in_transaction:
         with repository.execution_inputs.creation_execution_read() as reader:
             return cpu_render_facts(repository, reader, task, creation_plan, limits, request=request,
                 presenter_limits=presenter_limits, presenter_models=presenter_models,
                 resolve_presenter_output=resolve_presenter_output, actor=actor,
-                graphic_source_facts=graphic_source_facts, audio_mix_facts=audio_mix_facts, retry_from=retry_from, verify_published=verify_published)
+                graphic_source_facts=graphic_source_facts, audio_mix_facts=audio_mix_facts,
+                retry_from=retry_from, verify_published=verify_published, video_only=video_only)
     source_mode = creation_plan.source_media is not None
     if not task.montage_plan_id or (not source_mode and (not task.narration_cache_key or not task.confirmed_script_id)):
         raise ValueError("当前任务缺少已确认故事板或配音")
@@ -682,8 +685,10 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
         script, _ = repository.script_records.read_execution_script_metadata(conn, task.workspace_id, task.confirmed_script_id)
         person_inputs = {segment.id: item for segment, item in iter_presenter_inputs(
             repository, task, script, creation_plan, presenter_models or {}, connection=conn)}
+    if video_only and not is_silent_source_render(montage, creation_plan.source_media):
+        raise ValueError('当前成片需要核对实际音轨，不能按无声制作')
     audio_mix = None
-    if montage.audio_timeline is not None:
+    if montage.audio_timeline is not None and not video_only:
         if not isinstance(actor, CreationExecutionActor) or audio_mix_facts is None:
             raise PermissionError("音轨成片缺少当前成员或已许可来源解析器")
         audio_mix = audio_mix_facts(task.workspace_id, task.id, montage, actor=actor, connection=conn)
@@ -821,6 +826,8 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
         manifest["graphic_sources"] = graphics
     if audio_mix is not None:
         manifest["audio_mix"] = audio_mix
+    if video_only:
+        manifest['video_only'] = True
     def unit_key(value):
         digest = hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
                                            default=str).encode("utf-8")).hexdigest()
@@ -869,6 +876,8 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
     if template_count:
         resources["template_count"] = template_count
         resources["template_renderer"] = template_renderer
+    if video_only:
+        resources['video_only'] = True
     if audio_mix is not None:
         audio_resources = audio_mix["resources"]
         resources["audio_mix"] = audio_resources
@@ -1134,7 +1143,8 @@ class CreationJobOwnerVerifier:
             return cpu_render_facts(self.repository, conn, task, plan, self.cpu_render_limits, request=request,
                 actor=actor, graphic_source_facts=self.graphic_source_facts, audio_mix_facts=mix_facts,
                 presenter_limits=self.presenter_cpu_render_limits, presenter_models=self.presenter_models,
-                resolve_presenter_output=self.resolve_presenter_output, verify_published=True)
+                resolve_presenter_output=self.resolve_presenter_output, verify_published=True,
+                video_only=request.resources.get('video_only') is True)
         key, resources = self._render_facts(conn, task, plan, request=request, actor=actor, job=job,
             prepare_assembly=prepare_assembly, retry_from=retry_from)
         if retry_from is not None:
@@ -1154,10 +1164,32 @@ class CreationJobOwnerVerifier:
                       retry_from=None):
         if self.packet_copy_assembly is not None and job is None and request is not None:
             job = self.repository.job_records.get_job_run(task.workspace_id, request.owner_id, connection=conn)
+        if request is not None and request.resources.get('video_only') is True:
+            if self.cpu_render_limits is None:
+                raise ValueError('CPU 成片资源预算尚未配置')
+            return cpu_render_facts(self.repository, conn, task, plan, self.cpu_render_limits, request=request,
+                actor=actor, graphic_source_facts=self.graphic_source_facts, video_only=True)
         picture_fragments_enabled = self.picture_fragments is not None and job is not None and not plan.presenter_share_target
-        if picture_fragments_enabled:
+        silent_source_candidate = (request is None and retry_from is None and plan.source_media is not None
+            and plan.source_media.get('preserve_audio') is False
+            and not plan.presenter_share_target and (self.audio_delivery is None or self.narration_audio_budget is None))
+        if picture_fragments_enabled or silent_source_candidate:
             montage = creation_task_montage_plan_from_payload(
                 self.repository.get_creation_task_montage_plan(task.workspace_id, task.id, connection=conn))
+            if silent_source_candidate and is_silent_source_render(montage, plan.source_media):
+                # A new plain CPU render may omit audio. An existing split
+                # render keeps its sealed plan and the original continuation.
+                sealed_picture = job is not None and (
+                    (self.picture_fragments is not None
+                     and self.picture_fragments.manifest(job, actor=actor, connection=conn) is not None)
+                    or (self.packet_copy_assembly is not None
+                        and self.packet_copy_assembly.manifest(job, connection=conn) is not None))
+                if not sealed_picture:
+                    if self.cpu_render_limits is None:
+                        raise ValueError('CPU 成片资源预算尚未配置')
+                    return cpu_render_facts(self.repository, conn, task, plan, self.cpu_render_limits,
+                        actor=actor, graphic_source_facts=self.graphic_source_facts, video_only=True)
+        if picture_fragments_enabled:
             if any(clip.transition_in_seconds for clip in montage.clips):
                 # An overlap needs both adjacent clips. Its single FFmpeg job owns
                 # picture and sound, so it cannot depend on a fragment picture master.

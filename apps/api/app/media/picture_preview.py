@@ -16,7 +16,7 @@ from app.creation.person_renders import PersonRender
 from app.production import material_allows_footage
 from app.source_policy import knowledge_item_readable as content_readable
 from app.creation.contracts import SubtitleTrack, SubtitleCue
-from app.task_audio import TASK_MEDIA_KIND, TaskMediaRequired, media_digest, audio_mix_resources
+from app.task_audio import TASK_MEDIA_KIND, TaskMediaRequired, media_digest, audio_mix_resources, has_empty_render_audio
 from app.canvas import canvas_size
 from app.media.video_track_picture import extend_visible_dissolve_sources, render_picture_count, track_picture_spans
 from app.visual_effects import VisualEffects
@@ -330,9 +330,18 @@ class PicturePreviewRenderer:
             if job_staging_path is None:
                 return self.montage_renderer.render(plan, narration_audio_path)
             if isinstance(plan, CreationTaskMontagePlan) and plan.audio_timeline is not None:
-                mixed_audio = Path(job_staging_path) / "timeline-mix.wav"
                 if render_context is None:
                     raise PermissionError("成片音轨处理必须持有当前设备许可")
+                resources = (render_context.scheduler.resources._grant_resources(render_context.grant)
+                             if has_empty_render_audio(plan) else None)
+                video_only = (resources is not None and resources.get('kind') == 'creation_render'
+                              and resources.get('video_only') is True and 'audio_mix' not in resources)
+                if video_only:
+                    narration_audio_path = None
+            else:
+                video_only = False
+            if isinstance(plan, CreationTaskMontagePlan) and plan.audio_timeline is not None and not video_only:
+                mixed_audio = Path(job_staging_path) / "timeline-mix.wav"
                 with bounded_audio_context(render_context) as audio_context:
                     adopted = {"manual_source": manual_source} if manual_source is not None else {}
                     audio_facts, source_paths = self.audio_mix_sources(workspace_id, plan, audio_context, **adopted)
