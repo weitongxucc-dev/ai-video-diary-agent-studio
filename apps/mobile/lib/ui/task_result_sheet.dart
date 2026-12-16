@@ -53,12 +53,14 @@ class _TaskResultSheetState extends State<TaskResultSheet>
   Object? _operation;
   bool get loading => _operation != null;
   late bool _connected;
+  bool _backgrounded = false, _refreshScheduled = false;
   int downloaded = 0;
   int? total;
   late final String binding;
   String get _binding =>
       widget.store.session == null ? '' : commandScope(widget.store.session!);
-  bool get _current => mounted && binding == _binding && _connected;
+  bool get _current =>
+      mounted && !_backgrounded && binding == _binding && _connected;
   @override
   void initState() {
     super.initState();
@@ -94,6 +96,7 @@ class _TaskResultSheetState extends State<TaskResultSheet>
             (latest['output_ready'] == false ||
                 (playableSequence(latest) != null && !_sameVersion(latest)))) {
           _dropResult('电脑上的成片状态已变化。');
+          _refreshVisible();
         }
       }
       return;
@@ -115,9 +118,37 @@ class _TaskResultSheetState extends State<TaskResultSheet>
     unawaited(_replaceTask(null));
   }
 
+  void _refreshVisible() {
+    if (_backgrounded || _refreshScheduled) return;
+    _refreshScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _refreshScheduled = false;
+      if (_current && ModalRoute.of(context)?.isCurrent == true) {
+        unawaited(_load());
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed) unawaited(player?.pause());
+    if (state == AppLifecycleState.resumed) {
+      if (!_backgrounded) return;
+      _backgrounded = false;
+      _refreshVisible();
+      return;
+    }
+    unawaited(player?.pause());
+    if (state == AppLifecycleState.inactive || _backgrounded) return;
+    _backgrounded = true;
+    // A read or download started before the app left the foreground cannot
+    // validate the result when it comes back. Keep a fully loaded same-version
+    // player paused until the fresh snapshot confirms it.
+    setState(() {
+      _operation = null;
+      downloaded = 0;
+      total = null;
+    });
   }
 
   bool _sameVersion(Map<String, dynamic> next) =>

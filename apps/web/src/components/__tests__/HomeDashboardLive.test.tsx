@@ -83,7 +83,9 @@ describe("首页真实数据容器", () => {
     </WorkspacePageContext.Provider>);
 
     const overview = screen.getByRole("region", { name: "当前成员概览" });
-    expect(await within(overview).findByRole("alert")).toHaveTextContent("首页连接失败");
+    const alert = await within(overview).findByRole("alert");
+    expect(alert).toHaveTextContent("首页概览读取失败");
+    expect(alert).not.toHaveTextContent("首页连接失败");
     expect(within(overview).queryByText("0")).not.toBeInTheDocument();
     fireEvent.click(within(overview).getByRole("button", { name: "重新读取" }));
     expect((await within(overview).findByText("作品记录")).parentElement).toHaveTextContent("作品记录0");
@@ -135,7 +137,9 @@ describe("首页真实数据容器", () => {
   it("keeps a failed first read distinct from an empty workspace and retries the request", async () => {
     api.getHomeDashboard.mockRejectedValueOnce(new Error("首页连接失败"));
     render(<HomeDashboardLive />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("首页连接失败");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("首页数据读取失败");
+    expect(alert).not.toHaveTextContent("首页连接失败");
     expect(screen.queryByRole("region", { name: "开始创作" })).not.toBeInTheDocument();
     expect(screen.queryByText("这段时间没有素材接收记录")).not.toBeInTheDocument();
     api.getHomeDashboard.mockResolvedValue(payload(7, "重读任务"));
@@ -227,10 +231,9 @@ describe("首页真实数据容器", () => {
     await screen.findByText("部分首页数据读取失败");
     const alert = screen.getByText("部分首页数据读取失败").closest('[role="alert"]') as HTMLElement;
     expect(alert).toHaveTextContent("部分首页数据读取失败");
-    const detail = within(alert).getByText("查看详情").closest("details") as HTMLElement;
-    expect(detail).not.toHaveAttribute("open");
-    fireEvent.click(within(detail).getByText("查看详情"));
-    expect(alert).toHaveTextContent("读取失败：503");
+    expect(alert).toHaveTextContent("暂时无法更新素材接收趋势");
+    expect(alert).not.toHaveTextContent("读取失败：503");
+    expect(within(alert).queryByText("查看详情")).not.toBeInTheDocument();
     api.getHomeDashboard.mockImplementation(async (days: 7 | 30) => payload(days, `${days} 天任务`));
     fireEvent.click(screen.getByRole("button", { name: "重新读取" }));
     await waitFor(() => expect(api.getHomeDashboard).toHaveBeenLastCalledWith(30));

@@ -1,5 +1,5 @@
 import { chooseSelectValue, inspectSelectOptions } from "./select-interaction";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
@@ -8,9 +8,23 @@ const api = vi.hoisted(() => ({
   createPlatformPublishJob: vi.fn(), listPlatformPublishJobs: vi.fn(), getCreationTaskTimelineVersion: vi.fn(),
 }));
 vi.mock("@/lib/api", () => api);
+const scopeRead = vi.hoisted(() => vi.fn());
+const readOriginal = vi.hoisted(() => vi.fn());
+const closeOriginal = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/preflight-draft", () => ({
+  readPreflightDraftScope: scopeRead,
+  sameDraftScope: (a: {memberId: string; workspaceId: string}, b: {memberId: string; workspaceId: string}) =>
+    a.memberId === b.memberId && a.workspaceId === b.workspaceId,
+}));
+vi.mock("@/lib/api/publishing", () => ({
+  readPlatformPublishRequest: readOriginal,
+  closeUnsubmittedPublishRequest: closeOriginal,
+}));
 vi.mock("@/components/AppShell", () => ({ AppShell: ({ children, inspector }: { children: React.ReactNode; inspector: React.ReactNode }) => <>{children}{inspector}</> }));
 
+import { ApiRequestError } from "@/lib/api/transport";
 import { PublishingWorkspace } from "@/components/PublishingWorkspace";
+import { storeLocalMemberToken } from "@/lib/local-member-auth";
 import type { CreationTask, PlatformBrowserAccount, PlatformPublishJob } from "@/lib/types";
 
 const task = {
@@ -31,7 +45,11 @@ const platforms = { items: [
   { platform: "xiaohongshu", label: "小红书", browser_connect: false, browser_publish: false, verified: false, status: "not_connected", requirement: "尚未接通" },
 ] };
 
-beforeEach(() => vi.resetAllMocks());
+beforeEach(() => {
+  vi.resetAllMocks();
+  window.localStorage.clear();
+  scopeRead.mockResolvedValue({memberId: "local:member", workspaceId: "local"});
+});
 
 function versionDetail(taskId = "task-1", versionId = "timeline-v4") {
   const sequence = Number(versionId.match(/\d+$/)?.[0] ?? 4);
@@ -58,8 +76,9 @@ function setup({ accounts = { items: [] }, jobs = { items: [] }, tasks = [task],
   api.listPlatformPublishJobs.mockResolvedValue(jobs);
   api.verifyPublishingAccount.mockResolvedValue({ platform: "douyin", connected: true, account_ref: "creator-001" });
   api.getCreationTaskTimelineVersion.mockImplementation(versionRead ?? ((taskId: string, versionId: string) => Promise.resolve(versionDetail(taskId, versionId))));
-  render(<PublishingWorkspace />);
+  const mounted = render(<PublishingWorkspace />);
   if (prepare) fireEvent.click(screen.getByRole("button", {name:"准备发布"}));
+  return mounted;
 }
 
 async function verifyAccount() {
@@ -95,14 +114,15 @@ describe("PublishingWorkspace", () => {
     expect(api.createPlatformPublishJob).not.toHaveBeenCalled();
   });
 
-  it("keeps external metrics unknown and does not display local jobs as external data", async () => {
+  it("keeps unavailable external metrics out of the reporting path and retains real publishing records", async () => {
     setup({prepare:false});
-    fireEvent.click(screen.getByRole("button",{name:"外部数据"}));
-    expect(screen.getByText("外部数据尚未接入")).toBeVisible();
-    expect(screen.getByText(/暂无平台数据来源与采集时间/)).toBeVisible();
-    expect(screen.getByText("尚无可核对的平台内容数据")).toBeVisible();
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", {name: "账号"}));
+    expect(screen.getByText(/外部数据尚未接入/)).toBeVisible();
+    expect(screen.queryByRole("button", {name: "外部数据"})).not.toBeInTheDocument();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
     expect(screen.queryByText("0 播放")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", {name: "发布记录"}));
+    expect(await screen.findByRole("button", {name: "刷新结果"})).toBeVisible();
     expect(api.createPlatformPublishJob).not.toHaveBeenCalled();
   });
 
@@ -168,13 +188,14 @@ describe("PublishingWorkspace", () => {
   });
 
   it("opens the isolated browser via an explicit action and does not simulate account completion", async () => {
-    api.connectPublishingAccount.mockResolvedValue({ platform: "douyin", state: "waiting_for_user_login", detail: "请在专用浏览器登录后回来核验。" });
+    api.connectPublishingAccount.mockResolvedValue({ platform: "douyin", state: "waiting_for_user_login", detail: "internal_connector_marker" });
     setup();
     const browserButton=await screen.findByRole("button", {name:"打开专用浏览器"});
     await waitFor(()=>expect(browserButton).toBeEnabled());
     fireEvent.click(browserButton);
-    expect(await screen.findByText("请在专用浏览器登录后回来核验。")).toHaveAttribute("role","status");
+    expect(await screen.findByText("已打开专用浏览器。请登录后返回核验账号。")).toHaveAttribute("role","status");
     expect(api.connectPublishingAccount).toHaveBeenCalledWith("douyin");
+    expect(screen.queryByText("internal_connector_marker")).not.toBeInTheDocument();
     expect(screen.queryByText(/openid_mock/)).not.toBeInTheDocument();
   });
 
@@ -198,7 +219,7 @@ describe("PublishingWorkspace", () => {
       platform: "douyin", account_ref: "creator-001", timeline_version_id: "timeline-v4",
       title: "确认过的标题", description: "完整确认文案", topics: ["家庭", "记录"], confirmed: true,
     }));
-    expect(await screen.findByText(/发布作业 publish-1 已写入任务“新品讲解视频”的本机队列/)).toBeInTheDocument();
+    expect(await screen.findByText("“新品讲解视频” · 等待本机发布队列。请查看发布记录。")).toBeInTheDocument();
     expect(screen.queryByText("已发布", { exact: true })).not.toBeInTheDocument();
   });
 
@@ -388,13 +409,139 @@ describe("PublishingWorkspace", () => {
 
   it("reports a rejected create request without claiming the job was queued", async () => {
     setup();
-    api.createPlatformPublishJob.mockRejectedValueOnce(new Error("当前成片或版本已变化；请重新检查并确认"));
+    api.createPlatformPublishJob.mockRejectedValueOnce(new ApiRequestError(409, "virtual_internal_publish_conflict"));
     await verifyAccount();
     fireEvent.change(await screen.findByLabelText("发布标题"), { target: { value: "待确认标题" } });
     fireEvent.click(screen.getByRole("button", { name: "检查并确认抖音发布" }));
     fireEvent.click(await screen.findByRole("button", { name: "我已核对，创建发布作业" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("当前成片或版本已变化");
+    expect(await screen.findByRole("alert")).toHaveTextContent("本次没有创建新的发布记录");
+    expect(screen.queryByText("virtual_internal_publish_conflict")).not.toBeInTheDocument();
     expect(screen.queryByText(/已写入本机队列/)).not.toBeInTheDocument();
+  });
+
+  it("reopens a lost submission and reads only its original request without another post", async () => {
+    const first = setup();
+    await verifyAccount();
+    fireEvent.change(await screen.findByLabelText("发布标题"), {target: {value: "待核对成片"}});
+    fireEvent.click(screen.getByRole("button", {name: "检查并确认抖音发布"}));
+    api.createPlatformPublishJob.mockRejectedValueOnce(new TypeError("virtual_transport_error"));
+    fireEvent.click(await screen.findByRole("button", {name: "我已核对，创建发布作业"}));
+    const unknown = await screen.findByRole("alert");
+    expect(unknown).toHaveTextContent("是否已受理还不能确认");
+    expect(unknown).not.toHaveTextContent("virtual_transport_error");
+    const requestKey = api.createPlatformPublishJob.mock.calls[0][1].idempotency_key;
+    first.unmount();
+    scopeRead.mockResolvedValueOnce({memberId: "local:other", workspaceId: "local"});
+    const other = setup({prepare:false});
+    await screen.findByRole("button", {name: /检查成片/});
+    expect(screen.queryByRole("button", {name: "查看本次发布结果"})).not.toBeInTheDocument();
+    other.unmount();
+    setup({prepare:false});
+    readOriginal.mockResolvedValueOnce(null);
+    fireEvent.click(await screen.findByRole("button", {name: "查看本次发布结果"}));
+    expect(await screen.findByText(/暂未查到本次发布记录/)).toBeVisible();
+    expect(readOriginal).toHaveBeenLastCalledWith("task-1", requestKey);
+    readOriginal.mockResolvedValueOnce({
+      id: "accepted-job", task_id: "task-1", status: "queued", events: [],
+    });
+    fireEvent.click(screen.getByRole("button", {name: "查看本次发布结果"}));
+    expect(await screen.findByRole("dialog", {name: "等待本机发布队列"})).toBeVisible();
+    expect(readOriginal).toHaveBeenLastCalledWith("task-1", requestKey);
+    expect(api.createPlatformPublishJob).toHaveBeenCalledTimes(1);
+    expect(window.localStorage.getItem("ai-video-diary.publish-pending:local:local%3Amember:task-1")).toBeNull();
+  });
+
+  it("keeps a late disconnect with the original member after switching on the same page", async () => {
+    storeLocalMemberToken("fixture-member-a");
+    setup({ tasks: [{ ...task, visibility: "shared" }] });
+    const response = deferred<PlatformPublishJob>();
+    api.createPlatformPublishJob.mockReturnValueOnce(response.promise);
+    await verifyAccount();
+    fireEvent.change(await screen.findByLabelText("发布标题"), {target: {value: "成员甲的成片"}});
+    fireEvent.click(screen.getByRole("button", {name: "检查并确认抖音发布"}));
+    fireEvent.click(await screen.findByRole("button", {name: "我已核对，创建发布作业"}));
+    await waitFor(() => expect(api.createPlatformPublishJob).toHaveBeenCalledTimes(1));
+    const requestKey = api.createPlatformPublishJob.mock.calls[0][1].idempotency_key;
+    const memberAKey = "ai-video-diary.publish-pending:local:local%3Amember:task-1";
+    const memberBKey = "ai-video-diary.publish-pending:local:local%3Aother:task-1";
+
+    scopeRead.mockResolvedValue({memberId: "local:other", workspaceId: "local"});
+    await act(async () => { storeLocalMemberToken("fixture-member-b"); });
+    await act(async () => { response.reject(new TypeError("virtual_transport_error")); });
+    expect(screen.queryByRole("button", {name: "查看本次发布结果"})).not.toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog", {name: "确认抖音发布内容"})).not.toBeInTheDocument();
+    expect(window.localStorage.getItem(memberAKey)).toBe(requestKey);
+    expect(window.localStorage.getItem(memberBKey)).toBeNull();
+    fireEvent.click(screen.getByRole("button", {name: "准备发布"}));
+    await verifyAccount();
+    const title = await screen.findByLabelText("发布标题");
+    expect(title).toHaveValue("");
+    fireEvent.change(title, {target: {value: "成员乙的成片"}});
+    fireEvent.click(screen.getByRole("button", {name: "检查并确认抖音发布"}));
+    expect(await screen.findByRole("alertdialog", {name: "确认抖音发布内容"})).toHaveTextContent("成员乙的成片");
+
+    scopeRead.mockResolvedValue({memberId: "local:member", workspaceId: "local"});
+    await act(async () => { storeLocalMemberToken("fixture-member-a"); });
+    const lookup = await screen.findByRole("button", {name: "查看本次发布结果"});
+    readOriginal.mockResolvedValueOnce(null);
+    fireEvent.click(lookup);
+    expect(await screen.findByText(/暂未查到本次发布记录/)).toBeVisible();
+    expect(readOriginal).toHaveBeenCalledWith("task-1", requestKey);
+    expect(window.localStorage.getItem(memberAKey)).toBe(requestKey);
+    expect(api.createPlatformPublishJob).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends a missing submission only after an explicit action and a definitive response for its original key", async () => {
+    const storageKey = "ai-video-diary.publish-pending:local:local%3Amember:task-1";
+    const requestKey = "12181815-7d7f-4e60-96ea-09bb934896e6";
+    window.localStorage.setItem(storageKey, requestKey);
+    readOriginal.mockResolvedValue(null);
+    closeOriginal.mockRejectedValueOnce(new ApiRequestError(409, "virtual_internal_close_conflict"));
+    setup({prepare:false});
+    const lookup = await screen.findByRole("button", {name: "查看本次发布结果"});
+    expect(screen.queryByRole("button", {name: "结束未受理的发布"})).not.toBeInTheDocument();
+    fireEvent.click(lookup);
+    const close = await screen.findByRole("button", {name: "结束未受理的发布"});
+    expect(screen.getByText(/已经受理的发布不会撤回/)).toBeVisible();
+    expect(window.localStorage.getItem(storageKey)).toBe(requestKey);
+    expect(closeOriginal).not.toHaveBeenCalled();
+    fireEvent.click(close);
+    const refused = await screen.findByText(/暂时无法确认本次发布已结束/);
+    expect(refused).not.toHaveTextContent("virtual_internal_close_conflict");
+    expect(window.localStorage.getItem(storageKey)).toBe(requestKey);
+    expect(lookup).toBeEnabled();
+    expect(screen.queryByRole("button", {name: "结束未受理的发布"})).not.toBeInTheDocument();
+
+    const response = deferred<void>();
+    closeOriginal.mockReturnValueOnce(response.promise);
+    fireEvent.click(lookup);
+    fireEvent.click(await screen.findByRole("button", {name: "结束未受理的发布"}));
+    await waitFor(() => expect(closeOriginal).toHaveBeenCalledTimes(2));
+    expect(closeOriginal).toHaveBeenNthCalledWith(1, "task-1", requestKey);
+    expect(closeOriginal).toHaveBeenNthCalledWith(2, "task-1", requestKey);
+    expect(window.localStorage.getItem(storageKey)).toBe(requestKey);
+    await act(async () => { response.resolve(); });
+    expect(screen.getByText("本次未受理的发布已结束。")).toBeVisible();
+    expect(window.localStorage.getItem(storageKey)).toBeNull();
+    expect(screen.queryByRole("button", {name: "查看本次发布结果"})).not.toBeInTheDocument();
+    expect(api.createPlatformPublishJob).not.toHaveBeenCalled();
+  });
+
+  it("shows the saved failure instead of a queued notice when the local queue refuses the job", async () => {
+    setup();
+    await verifyAccount();
+    fireEvent.change(await screen.findByLabelText("发布标题"), {target: {value: "确认成片"}});
+    fireEvent.click(screen.getByRole("button", {name: "检查并确认抖音发布"}));
+    api.createPlatformPublishJob.mockResolvedValueOnce({
+      id: "failed-job", task_id: "task-1", status: "failed", failure_reason: "publish_queue_unavailable",
+      impact: "发布尚未提交到平台。", events: [],
+    });
+    fireEvent.click(await screen.findByRole("button", {name: "我已核对，创建发布作业"}));
+    await screen.findByText("“新品讲解视频” · 发布失败。请查看发布记录。");
+    fireEvent.click(screen.getByRole("button", {name: /发布失败/}));
+    expect(screen.getByText("发布尚未提交到平台。")).toBeVisible();
+    expect(screen.queryByText(/已写入本机队列/)).not.toBeInTheDocument();
+    expect(api.createPlatformPublishJob).toHaveBeenCalledTimes(1);
   });
 
   it("renders unknown publication outcomes as blocked from automatic retry", async () => {
@@ -405,6 +552,9 @@ describe("PublishingWorkspace", () => {
     expect(within(screen.getByRole("dialog",{name:"结果待核对（不会自动重发）"})).getByText("结果待核对（不会自动重发）")).toBeInTheDocument();
     expect(screen.getByText("平台动作可能已经提交；系统不会自动重发。")).toBeInTheDocument();
     expect(screen.getByText("处理：先在平台账号后台核对结果。")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("发布进度"));
+    expect(screen.getByText(/平台结果待核对 ·/)).toBeVisible();
+    expect(screen.queryByText(/publish-unknown|publish_outcome_unknown|platform_publish_unknown|队列：failed/)).not.toBeInTheDocument();
   });
 
   it("refreshes the persisted job state and displays its terminal platform result", async () => {
@@ -428,9 +578,12 @@ describe("PublishingWorkspace", () => {
     fireEvent.click(screen.getByRole("button",{name:/平台已返回发布结果/}));
     const receipt = within(screen.getByRole("dialog", { name: "平台已返回发布结果" }));
     expect(receipt.getByText("平台返回编号：remote-42")).toBeVisible();
-    expect(receipt.getByText(/platform_publish_succeeded/)).not.toBeVisible();
-    fireEvent.click(receipt.getByText("诊断与事件"));
-    expect(receipt.getByText(/platform_publish_succeeded/)).toBeVisible();
+    const progress = receipt.getByText("发布进度");
+    expect(progress.closest("details")).not.toHaveAttribute("open");
+    fireEvent.click(progress);
+    expect(receipt.getByText(/已收到平台发布结果 ·/)).toBeVisible();
+    expect(receipt.getByText(/上次更新/)).toBeVisible();
+    expect(receipt.queryByText(/platform_publish_succeeded|publish-refresh|队列：done/)).not.toBeInTheDocument();
     expect(api.listPlatformPublishJobs).toHaveBeenLastCalledWith("task-1");
   });
 });

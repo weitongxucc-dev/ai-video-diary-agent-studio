@@ -1,4 +1,5 @@
 .root {
+  container-type: inline-size;
   height: 100%;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -15,19 +16,19 @@
 }
 
 .hero {
-  display: grid;
-  justify-items: center;
-  gap: 10px;
-  padding-top: 8px;
-  text-align: center;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 .hero h1 {
   margin: 0;
   color: var(--text-1);
-  font-size: 24px;
+  font-size: 20px;
   font-weight: 600;
-  line-height: 32px;
+  line-height: 28px;
   letter-spacing: -0.02em;
 }
 
@@ -38,32 +39,30 @@
   line-height: 20px;
 }
 
-.chips {
+.extras {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px;
-  margin-top: 6px;
+  gap: 12px;
+  border-top: 1px solid var(--border-1);
+  padding-top: 16px;
 }
 
-.chip {
-  min-height: 30px;
-  padding: 0 12px;
-  border: 1px solid var(--border-1);
-  border-radius: 999px;
-  background: var(--surface-2);
-  color: var(--text-2);
+.example {
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--control-radius);
+  background: transparent;
+  color: var(--accent);
   font: inherit;
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 13px;
   cursor: pointer;
-  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
 }
 
-.chip:hover:not(:disabled) {
-  background: var(--surface-3);
-  border-color: var(--border-2);
-  color: var(--text-1);
+.example:hover:not(:disabled) {
+  background: var(--surface-2);
+  text-decoration: underline;
 }
 
 .gallerySection {
@@ -77,6 +76,7 @@
   justify-content: space-between;
 }
 
+.extras h2,
 .sectionHead h2 {
   margin: 0;
   color: var(--text-1);
@@ -87,8 +87,16 @@
 
 .cardGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 184px), 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px;
+}
+
+@container (max-width: 660px) {
+  .cardGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@container (max-width: 310px) {
+  .cardGrid { grid-template-columns: minmax(0, 1fr); }
 }
 
 .showcaseCard {
@@ -105,13 +113,13 @@
   cursor: pointer;
 }
 
-.chip:focus-visible,
+.example:focus-visible,
 .showcaseCard:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 3px;
 }
 
-.chip:disabled,
+.example:disabled,
 .showcaseCard:disabled {
   opacity: .62;
   cursor: default;
@@ -125,7 +133,6 @@
   overflow: hidden;
   border-radius: 10px;
   background: var(--surface-2);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 8%);
 }
 
 .coverWrap img {
@@ -164,8 +171,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .coverWrap img,
-  .chip {
+  .coverWrap img {
     transition: none;
   }
 }
@@ -173,4 +179,4 @@
 .actions { margin-top: 4px; }
 
 .notice { color: var(--text-2); font-size: 12px; }
-.notice:empty { position: absolute; }
+.notice:empty { display: none; }

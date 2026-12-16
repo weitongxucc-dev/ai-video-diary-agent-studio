@@ -104,9 +104,10 @@ describe("HomeWorkspace v3.2 real facts and overview linkage", () => {
     expect(screen.getByRole("tab",{name:"设备与存储"})).toHaveFocus();
     expect(screen.getByRole("tab",{name:"设备与存储"})).toHaveAttribute("aria-selected","true");
   });
-  it("keeps one row status and next action, and folds raw diagnostics in the named task detail", () => {
+  it("keeps one row status and next action without exposing raw task details", () => {
     render(<HomeWorkspace foundation={null} tasks={[{ ...task, stage: "topic", stage_status: "failed", status: "failed",
-      stage_reason: "provider_output_invalid", stage_repair_action: "核对资料引用后重试。" }]} live={live()} recentAssets={[]} />);
+      stage_reason: "provider_output_invalid", stage_impact: "后台文本 task_internal_42 /private/work",
+      stage_repair_action: "核对资料引用后重试。" }]} live={live()} recentAssets={[]} />);
     const row = screen.getByRole("button", { name: /设备演示/ });
     expect(row).toHaveTextContent("选题未生成");
     expect(row.textContent?.match(/选题未生成/g)).toHaveLength(1);
@@ -117,13 +118,13 @@ describe("HomeWorkspace v3.2 real facts and overview linkage", () => {
     const card = screen.getByRole("dialog", { name: "设备演示" });
     expect(within(card).getByText("选题没有生成成功")).toBeVisible();
     expect(card).toHaveTextContent("核对资料引用后重试。");
-    expect(within(card).getByText("provider_output_invalid")).not.toBeVisible();
-    expect(within(card).getByText("原因与任务记录").closest("details")).not.toHaveAttribute("open");
+    expect(card).not.toHaveTextContent(/provider_output_invalid|task_internal_42|后[台臺]/);
+    expect(within(card).queryByText("原因与任务记录")).not.toBeInTheDocument();
     expect(within(card).getAllByRole("link")).toHaveLength(1);
     expect(within(card).getByRole("link", { name:"查看选题" })).toHaveAttribute("href", "/tasks/task-one");
   });
   it("merges tasks once, trusts the current stage, and keeps previous output separate from a current failure", () => {
-    render(<HomeWorkspace foundation={null} tasks={[{ ...task, stage_status: "failed", status: "failed", output_ready: true, stage_reason: "新版本检查失败", stage_repair_action: "选择可写位置后重试" }]} live={live()} recentAssets={[]} />);
+    render(<HomeWorkspace foundation={null} tasks={[{ ...task, stage_status: "failed", status: "failed", output_ready: true, stage_reason: "新版本检查失败", stage_impact: "本次执行未完成，上游有效产物和已采用版本保留。", stage_repair_action: "选择可写位置后重试" }]} live={live()} recentAssets={[]} />);
     expect(screen.getAllByText("设备演示")).toHaveLength(1);
     expect(screen.getByRole("region", { name: "待处理" })).not.toHaveTextContent("新版本检查失败");
     expect(screen.getByRole("region", { name: "进行中" })).not.toHaveTextContent("设备演示");
@@ -131,6 +132,7 @@ describe("HomeWorkspace v3.2 real facts and overview linkage", () => {
     fireEvent.click(screen.getByRole("button", { name: /设备演示/ }));
     const card = screen.getByRole("dialog", { name: "设备演示" });
     expect(card).toHaveTextContent("选择可写位置后重试");
+    expect(card).toHaveTextContent("上游有效产物和已采用版本保留");
     expect(within(card).getByRole("link", { name: "查看视频剪辑" })).toHaveAttribute("href", "/tasks/task-one");
     expect(card).not.toHaveTextContent("68%");
     expect(within(card).getByText("已有本地成片可查看")).toBeVisible();
@@ -315,26 +317,43 @@ describe("HomeWorkspace v3.2 real facts and overview linkage", () => {
     const state = { ...live(null), error: "HTTP 503 /private/path" };
     render(<HomeWorkspace foundation={null} tasks={[]} live={state} />);
     expect(screen.getByRole("alert")).toHaveTextContent("首页数据读取失败");
-    expect(screen.getByText("HTTP 503 /private/path").closest("details")).not.toHaveAttribute("open");
+    expect(screen.queryByText(/HTTP 503|\/private\/path/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "重新读取" }));
     expect(state.onRetry).toHaveBeenCalledOnce();
     expect(screen.queryByRole("region", { name: "开始创作" })).not.toBeInTheDocument();
   });
 
   it.each([
-    ["versioned_voice_authorization_missing", "/settings?section=voices", "添加或检查声音"],
-    ["voice_model_not_ready", "/settings?section=paths", "检查本地模型"],
-    ["source_pool_empty", "/sources", "管理选题来源"],
-    ["approved_materials_empty", "/library", "补充或检查素材"],
-  ])("retains the real %s preparation action below the primary work", (code, href, label) => {
-    const foundation = { readiness: { ready: false, blockers: [{ code, message: "真实缺项" }, { code: "brand_profile_missing", message: "品牌" }] } } as ProductionFoundation;
+    ["versioned_voice_authorization_missing", "/settings?section=voices", "添加或检查声音", "暂时不能生成配音"],
+    ["voice_model_not_ready", "/settings?section=paths", "检查本地模型", "影响配音生成"],
+    ["source_pool_empty", "/sources", "管理选题来源", "影响自动选题"],
+    ["approved_materials_empty", "/library", "补充或检查素材", "影响后续画面选择与剪辑"],
+    ["future_job_internal", "/health", "检查运行情况", "有一项制作条件需要检查"],
+  ])("retains the real %s preparation action without exposing backend records", (code, href, label, impact) => {
+    const foundation = { readiness: { ready: false, blockers: [
+      { code, message: "job_internal_42 /private/work" }, { code: "brand_profile_missing", message: "品牌" },
+    ] } } as ProductionFoundation;
     render(<HomeWorkspace foundation={foundation} tasks={[]} />);
     expect(screen.queryByText(/制作前还有/)).not.toBeInTheDocument();
     expect(screen.getByText("制作准备")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name:"查看准备事项" }));
-    expect(screen.getByRole("region", { name: "制作准备事项" })).toHaveTextContent("真实缺项");
-    expect(screen.getByRole("link", { name: label })).toHaveAttribute("href", href);
-    expect(screen.queryByText("品牌")).not.toBeInTheDocument();
+    const section = screen.getByRole("region", { name: "制作准备事项" });
+    expect(section).toHaveTextContent(impact);
+    expect(within(section).getByRole("link", { name: label })).toHaveAttribute("href", href);
+    expect(section).not.toHaveTextContent(code);
+    expect(section).not.toHaveTextContent(/后台准备记录|job_internal_42|品牌/);
+  });
+
+  it("shows a safe partial-read message and leaves existing media visible until retry", () => {
+    const state = { ...live(), materialsError: "HTTP 500 /private/materials" };
+    render(<HomeWorkspace foundation={null} tasks={[]} live={state} recentAssets={[asset]} />);
+    const recent = screen.getByRole("region", { name: "最近素材" });
+    const alert = within(recent).getByRole("alert");
+    expect(alert).toHaveTextContent("最近素材暂未更新");
+    expect(recent).not.toHaveTextContent(/HTTP 500|materials/);
+    expect(within(recent).getByRole("button", { name: /真实画面/ })).toBeVisible();
+    fireEvent.click(within(alert).getByRole("button", { name: "重新读取" }));
+    expect(state.onRetry).toHaveBeenCalledOnce();
   });
 
   it("keeps zero, one and thirty real trend points inside the plot", () => {

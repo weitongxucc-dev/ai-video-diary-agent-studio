@@ -34,13 +34,31 @@ it.each([{ memberId: "local:other", workspaceId: "space-a" }, { ...scope, worksp
 it("refuses an adjacent UUID marker change between rendering and the actual return click", async () => {
   mocks.search = ""; render(<PreflightDraftReturn />); await screen.findByRole("button", { name: "返回创作" });
   savePreflightDraft(sessionStorage, scope, otherId, { ...fields, goal: "第二草稿" }); savePreflightRepairContext(sessionStorage, scope, otherId, null);
-  fireEvent.click(screen.getByRole("button", { name: "返回创作" })); expect(await screen.findByRole("alert")).toHaveTextContent("定位已改变"); expect(mocks.push).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "返回创作" })); expect(await screen.findByRole("alert")).toHaveTextContent("草稿已改变"); expect(mocks.push).not.toHaveBeenCalled();
 });
 it("does not navigate on storage refusal or a late member reply from a departed resource page", async () => {
   mocks.search = ""; const view = render(<PreflightDraftReturn />); await screen.findByRole("button", { name: "返回创作" });
   const get = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("denied"); });
-  fireEvent.click(screen.getByRole("button", { name: "返回创作" })); expect(await screen.findByRole("alert")).toHaveTextContent("denied"); expect(mocks.push).not.toHaveBeenCalled(); get.mockRestore(); view.unmount();
+  fireEvent.click(screen.getByRole("button", { name: "返回创作" })); expect(await screen.findByRole("alert")).toHaveTextContent("无法打开创作草稿"); expect(screen.queryByText(/denied/)).toBeNull(); expect(mocks.push).not.toHaveBeenCalled(); get.mockRestore(); view.unmount();
   const next = render(<PreflightDraftReturn />); await screen.findByRole("button", { name: "返回创作" });
   let resolve!: (value: typeof scope) => void; mocks.scope.mockReturnValueOnce(new Promise(done => { resolve = done; }));
   fireEvent.click(screen.getByRole("button", { name: "返回创作" })); next.unmount(); await act(async () => resolve(scope)); expect(mocks.push).not.toHaveBeenCalled();
+});
+it("does not query unrelated drafts or show an offline error when no return was started", async () => {
+  mocks.search = "";
+  sessionStorage.clear();
+  mocks.scope.mockRejectedValue(new Error("internal"));
+  render(<PreflightDraftReturn />);
+  await act(async () => {});
+  expect(mocks.scope).not.toHaveBeenCalled();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+it("recovers a requested draft without displaying technical errors or auto navigating", async () => {
+  mocks.scope.mockRejectedValueOnce(new Error("API server unreachable /private/data"));
+  render(<PreflightDraftReturn />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("无法读取创作草稿");
+  expect(screen.queryByText(/unreachable|private/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name: "重新核对草稿"}));
+  await screen.findByRole("button", {name: "返回创作"});
+  expect(mocks.push).not.toHaveBeenCalled();
 });

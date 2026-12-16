@@ -140,9 +140,9 @@ class JobRunRecordStore:
 
 
     def get_job_run_by_idempotency_key(
-        self, workspace_id: str, idempotency_key: str
+        self, workspace_id: str, idempotency_key: str, *, connection: sqlite3.Connection | None = None
     ) -> _JobRun | None:
-        with self._connect() as conn:
+        with (self._connect() if connection is None else nullcontext(connection)) as conn:
             row = conn.execute(
                 """
                 SELECT * FROM job_runs

@@ -7,6 +7,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppShell } from "@/components/AppShell";
 import { HomeCardDialog } from "@/components/HomeCardDialog";
 import { connectPublishingAccount, createPlatformPublishJob, getCreationTaskTimelineVersion, listCreationTasks, listPlatformPublishJobs, listPublishingAccounts, listPublishingPlatforms, verifyPublishingAccount } from "@/lib/api";
+import { ApiRequestError } from "@/lib/api/transport";
+import { closeUnsubmittedPublishRequest, readPlatformPublishRequest } from "@/lib/api/publishing";
+import { subscribeLocalMemberTokenChanges } from "@/lib/local-member-auth";
+import { readPreflightDraftScope, sameDraftScope, type DraftScope } from "@/lib/preflight-draft";
 import type { CreationTask, CreationTaskTimelineVersionDetail, PlatformBrowserAccount, PlatformPublishJob, PublishPlatform, PublishPlatformCapability } from "@/lib/types";
 import styles from "./PublishingWorkspace.module.css";
 
@@ -16,10 +20,46 @@ const statusLabels: Record<PlatformPublishJob["status"], string> = {
   failed: "发布失败", cancelled: "已取消", interrupted: "结果待核对（不会自动重发）",
 };
 const platformNames: Record<string, string> = { douyin: "抖音", wechat: "微信视频号", xiaohongshu: "小红书" };
+const publishEventLabels: Record<string, string> = {
+  platform_publish_prepared: "发布内容已确认",
+  platform_publish_submission_started: "开始提交到平台",
+  platform_publish_succeeded: "已收到平台发布结果",
+  platform_publish_unknown: "平台结果待核对",
+  platform_publish_safe_retry: "未提交到平台",
+  platform_publish_queue_failure: "未能进入本机发布队列",
+  platform_publish_recovered: "已恢复本机发布记录",
+};
 export { statusLabels as publishStatusLabels, platformNames as publishingPlatformNames, formatTime as formatPublishingTime };
 type PublishDraft = { title: string; description: string; topics: string };
-type PublishConfirmation = PublishDraft & { taskId: string; taskName: string; versionId: string; accountRef: string };
+type PublishConfirmation = PublishDraft & { taskId: string; taskName: string; versionId: string; accountRef: string; scope: DraftScope };
+type PendingPublish = { taskId: string; key: string; scope: DraftScope };
+
+function publishRequestStorageKey(scope: DraftScope, taskId: string) {
+  return `ai-video-diary.publish-pending:${[scope.workspaceId, scope.memberId, taskId].map(encodeURIComponent).join(":")}`;
+}
+
+function forgetPublishRequest(pending: PendingPublish) {
+  const storageKey = publishRequestStorageKey(pending.scope, pending.taskId);
+  try {
+    if (window.localStorage.getItem(storageKey) === pending.key) window.localStorage.removeItem(storageKey);
+  } catch {
+    // If the marker could not be removed, the next open can only look up this same request.
+  }
+}
+
 const emptyDraft: PublishDraft = { title: "", description: "", topics: "" };
+const rejectedPublishMessages: Partial<Record<number, string>> = {
+  400: "发布请求未受理，请核对填写的内容。",
+  401: "发布请求未受理，请登录后重新核对。",
+  403: "当前账号无权提交此作品发布。",
+  404: "当前作品或成片已不可用，请回到作品核对。",
+  409: "本次没有创建新的发布记录。请先查看已有发布记录，再核对成片和账号。",
+  422: "发布内容未通过检查，请核对标题、描述与话题。",
+};
+
+function publishReceiptMessage(status: PlatformPublishJob["status"], taskName: string) {
+  return `“${taskName}” · ${statusLabels[status]}。请查看发布记录。`;
+}
 
 function PlatformBrandIcon({ platform }: { platform: string }) {
   if (platform === "douyin") {
@@ -50,7 +90,7 @@ function accountStatus(platform: PublishPlatformCapability, account: PlatformBro
 }
 
 export function PublishingWorkspace() {
-  const [view, setView] = useState<"videos"|"jobs"|"accounts"|"data">("videos");
+  const [view, setView] = useState<"videos"|"jobs"|"accounts">("videos");
   const [card, setCard] = useState<"prepare"|"account"|"job"|null>(null);
   const [query, setQuery] = useState("");
   const [selectedPlatform, setSelectedPlatform] = useState<PublishPlatform>("douyin");
@@ -70,6 +110,11 @@ export function PublishingWorkspace() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [pendingPublish, setPendingPublish] = useState<PendingPublish | null>(null);
+  const [publishRecovery, setPublishRecovery] = useState<"lookup" | "close" | null>(null);
+  const [unlocatedPublishKey, setUnlocatedPublishKey] = useState<string | null>(null);
+  const [publishLookupMessage, setPublishLookupMessage] = useState<string | null>(null);
+  const publishLookupRevision = useRef(0);
   const [drafts, setDrafts] = useState<Record<string, PublishDraft>>({});
   const [verifiedAccountRef, setVerifiedAccountRef] = useState<string | null>(null);
   const [versionDetail, setVersionDetail] = useState<CreationTaskTimelineVersionDetail | null>(null);
@@ -81,6 +126,8 @@ export function PublishingWorkspace() {
   const latestJobsRequest = useRef(new Map<string, number>());
   const latestVersionRequest = useRef(0);
   const operationRevision = useRef(0);
+  const memberRevision = useRef(0);
+  const [memberGeneration, setMemberGeneration] = useState(0);
   const busyOperation = useRef<number | null>(null);
   const sendInFlight = useRef<number | null>(null);
 
@@ -93,9 +140,9 @@ export function PublishingWorkspace() {
       setTasks(response.items);
       setReadAt(new Date().toISOString());
       setSelectedId((current) => response.items.some((task) => task.id === current) ? current : response.items[0]?.id ?? null);
-    } catch (cause) {
+    } catch {
       if (requestId !== latestRequest.current) return;
-      setError(cause instanceof Error ? cause.message : "暂时无法读取创作记录。");
+      setError("暂时无法读取创作记录，请重新读取。");
     } finally { if (requestId === latestRequest.current) setLoading(false); }
   }, []);
 
@@ -106,27 +153,50 @@ export function PublishingWorkspace() {
       const [platformResponse, accountResponse] = await Promise.all([listPublishingPlatforms(), listPublishingAccounts()]);
       if (revision !== publishingRequest.current) return;
       setPlatforms(platformResponse.items); setAccounts(accountResponse.items);
-    } catch (cause) { if (revision === publishingRequest.current) setPublishingError(cause instanceof Error ? cause.message : "暂时无法读取发布账号。"); }
+    } catch { if (revision === publishingRequest.current) setPublishingError("暂时无法读取发布账号。"); }
   }, []);
 
   const refreshJobs = useCallback(async (taskId: string | null) => {
     if (!taskId) return;
+    const memberAtRead = memberRevision.current;
     const requestId = (latestJobsRequest.current.get(taskId) ?? 0) + 1;
     latestJobsRequest.current.set(taskId, requestId);
+    const isCurrentRead = () => memberAtRead === memberRevision.current && requestId === latestJobsRequest.current.get(taskId);
     setJobsLoading(current=>({...current,[taskId]:true}));
     setJobsErrors(current=>({...current,[taskId]:null}));
     try {
       const response = await listPlatformPublishJobs(taskId);
-      if (requestId === latestJobsRequest.current.get(taskId)) {
+      if (isCurrentRead()) {
         setJobsByTask((current) => ({ ...current, [taskId]: response.items }));
         setJobsReadAt(current => ({ ...current, [taskId]: new Date().toISOString() }));
       }
-    } catch (cause) {
-      if (requestId === latestJobsRequest.current.get(taskId)) setJobsErrors(current=>({...current,[taskId]:cause instanceof Error ? cause.message : "无法读取发布记录。"}));
-    } finally { if (requestId === latestJobsRequest.current.get(taskId)) setJobsLoading(current=>({...current,[taskId]:false})); }
+    } catch {
+      if (isCurrentRead()) setJobsErrors(current=>({...current,[taskId]:"暂时无法读取发布记录。"}));
+    } finally { if (isCurrentRead()) setJobsLoading(current=>({...current,[taskId]:false})); }
   }, []);
 
-  useEffect(() => { void refreshTasks(); void refreshPublishing(); }, [refreshTasks, refreshPublishing]);
+  useEffect(() => {
+    const memberLifetime = memberRevision;
+    const unsubscribe = subscribeLocalMemberTokenChanges(() => {
+      ++operationRevision.current;
+      ++publishLookupRevision.current;
+      ++publishingRequest.current;
+      ++latestRequest.current;
+      ++latestVersionRequest.current;
+      sendInFlight.current = null;
+      busyOperation.current = null;
+      setMemberGeneration(++memberLifetime.current);
+      setBusy(null); setError(null); setNotice(null);
+      setCard(null); setConfirmOpen(false); setConfirmation(null);
+      setVerifiedAccountRef(null); setDrafts({});
+      setTasks([]); setReadAt(null); setAccounts([]); setPlatforms([]);
+      setVersionDetail(null); setSelectedJobId(null);
+      setJobsByTask({}); setJobsErrors({}); setJobsLoading({}); setJobsReadAt({});
+    });
+    return () => { ++memberLifetime.current; unsubscribe(); };
+  }, []);
+
+  useEffect(() => { void refreshTasks(); void refreshPublishing(); }, [memberGeneration, refreshTasks, refreshPublishing]);
 
   const filtered = useMemo(() => tasks.filter(task=>task.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())), [tasks,query]);
   const selected = tasks.find((task) => task.id === selectedId) ?? null;
@@ -140,6 +210,91 @@ export function PublishingWorkspace() {
   const currentOutputReady = Boolean(selected?.output_ready && versionId && versionDetail?.task_id === selected.id
     && versionDetail.version.id === versionId && versionDetail.version.is_current && videoArtifact?.status === "available" && videoArtifact.url);
   const accountReady = Boolean(verifiedAccountRef);
+  const submissionUnconfirmed = Boolean(selected && pendingPublish?.taskId === selected.id);
+
+  useEffect(() => {
+    const lookupReads = publishLookupRevision;
+    const revision = ++lookupReads.current;
+    setPendingPublish(null);
+    setPublishRecovery(null);
+    setUnlocatedPublishKey(null);
+    setPublishLookupMessage(null);
+    if (selectedId) {
+      void readPreflightDraftScope().then(scope => {
+        if (revision !== lookupReads.current) return;
+        const key = window.localStorage.getItem(publishRequestStorageKey(scope, selectedId));
+        if (key) setPendingPublish({ taskId: selectedId, key, scope });
+      }).catch(() => {
+        // Submission checks the authenticated scope and durable storage again before sending.
+      });
+    }
+    return () => { ++lookupReads.current; };
+  }, [memberGeneration, selectedId]);
+
+  async function readOriginalPublish() {
+    const original = pendingPublish;
+    if (!original || original.taskId !== selected?.id || publishRecovery) return;
+    const revision = ++publishLookupRevision.current;
+    setPublishRecovery("lookup");
+    setUnlocatedPublishKey(null);
+    setPublishLookupMessage(null);
+    try {
+      const scope = await readPreflightDraftScope();
+      if (revision !== publishLookupRevision.current || !sameDraftScope(scope, original.scope)) return;
+      const job = await readPlatformPublishRequest(original.taskId, original.key);
+      if (revision !== publishLookupRevision.current) return;
+      if (!job) {
+        setUnlocatedPublishKey(original.key);
+        setPublishLookupMessage("暂未查到本次发布记录，结果仍待确认。请先在平台后台核对，避免重复发布。");
+        return;
+      }
+      if (!sameDraftScope(await readPreflightDraftScope(), original.scope) || revision !== publishLookupRevision.current) return;
+      forgetPublishRequest(original);
+      setPendingPublish(null);
+      showPublishReceipt(job);
+      setSelectedJobId(job.id);
+      setCard("job");
+      setView("jobs");
+    } catch {
+      if (revision === publishLookupRevision.current) setPublishLookupMessage("暂时无法核对本次发布。请重新查看本次发布结果。");
+    } finally {
+      if (revision === publishLookupRevision.current) setPublishRecovery(null);
+    }
+  }
+
+  async function closeOriginalPublish() {
+    const original = pendingPublish;
+    if (!original || original.taskId !== selected?.id || original.key !== unlocatedPublishKey || publishRecovery) return;
+    const revision = ++publishLookupRevision.current;
+    setPublishRecovery("close");
+    try {
+      const scope = await readPreflightDraftScope();
+      if (revision !== publishLookupRevision.current || !sameDraftScope(scope, original.scope)) return;
+      await closeUnsubmittedPublishRequest(original.taskId, original.key);
+      if (revision !== publishLookupRevision.current) return;
+      const currentScope = await readPreflightDraftScope();
+      if (revision !== publishLookupRevision.current || !sameDraftScope(currentScope, original.scope)) return;
+      forgetPublishRequest(original);
+      setPendingPublish(null);
+      setNotice("本次未受理的发布已结束。");
+    } catch {
+      if (revision === publishLookupRevision.current) {
+        setPublishLookupMessage("暂时无法确认本次发布已结束。请重新查看本次发布结果。");
+      }
+    } finally {
+      if (revision === publishLookupRevision.current) {
+        setUnlocatedPublishKey(null);
+        setPublishRecovery(null);
+      }
+    }
+  }
+
+  function showPublishReceipt(job: PlatformPublishJob) {
+    latestJobsRequest.current.set(job.task_id, (latestJobsRequest.current.get(job.task_id) ?? 0) + 1);
+    setJobsByTask(current => ({ ...current, [job.task_id]: [job, ...(current[job.task_id] ?? []).filter(item => item.id !== job.id)] }));
+    setJobsErrors(current => ({ ...current, [job.task_id]: null }));
+    setJobsLoading(current => ({ ...current, [job.task_id]: false }));
+  }
 
   function invalidatePendingOperation() {
     operationRevision.current += 1;
@@ -159,14 +314,14 @@ export function PublishingWorkspace() {
     setVersionLoading(true);
     getCreationTaskTimelineVersion(taskId, selectedVersionId)
       .then((detail) => { if (requestId === latestVersionRequest.current) setVersionDetail(detail); })
-      .catch((cause) => { if (requestId === latestVersionRequest.current) setVersionError(cause instanceof Error ? cause.message : "暂时无法核对当前成片版本。"); })
+      .catch(() => { if (requestId === latestVersionRequest.current) setVersionError("暂时无法核对当前成片版本。"); })
       .finally(() => { if (requestId === latestVersionRequest.current) setVersionLoading(false); });
   }, []);
 
   useEffect(() => {
     readVersionDetail(selected?.output_ready ? selected.id : null, selected?.output_ready ? versionId : null);
     return () => { latestVersionRequest.current += 1; };
-  }, [readVersionDetail, selected?.id, selected?.output_ready, versionId]);
+  }, [memberGeneration, readVersionDetail, selected?.id, selected?.output_ready, versionId]);
 
   useEffect(() => {
     if (confirmation && (confirmation.taskId !== selected?.id || confirmation.versionId !== versionId)) {
@@ -179,7 +334,7 @@ export function PublishingWorkspace() {
     const id=selected?.id;
     void refreshJobs(id ?? null);
     return () => { if (id) requests.set(id, (requests.get(id) ?? 0) + 1); };
-  }, [refreshJobs, selected?.id]);
+  }, [memberGeneration, refreshJobs, selected?.id]);
 
   async function refreshAll() {
     invalidatePendingOperation();
@@ -193,9 +348,9 @@ export function PublishingWorkspace() {
     busyOperation.current = operationId;
     setBusy("connect"); setError(null); setNotice(null); setVerifiedAccountRef(null); setConfirmOpen(false); setConfirmation(null);
     try {
-      const result = await connectPublishingAccount("douyin");
-      if (operationId === operationRevision.current) setNotice(result.detail);
-    } catch (cause) { if (operationId === operationRevision.current) setError(cause instanceof Error ? cause.message : "无法打开独立浏览器。"); }
+      await connectPublishingAccount("douyin");
+      if (operationId === operationRevision.current) setNotice("已打开专用浏览器。请登录后返回核验账号。");
+    } catch { if (operationId === operationRevision.current) setError("暂时无法打开专用浏览器，请重试。"); }
     finally { if (busyOperation.current === operationId) { busyOperation.current = null; setBusy(null); } }
   }
 
@@ -210,8 +365,8 @@ export function PublishingWorkspace() {
         setVerifiedAccountRef(result.account_ref);
         setNotice(`已从独立浏览器读取账号 ${result.account_ref}；请提交前再次核对。`);
         await refreshPublishing();
-      } else { setVerifiedAccountRef(null); setNotice(result.detail || "未读到当前登录账号，请先在独立浏览器完成登录。"); }
-    } catch (cause) { if (operationId === operationRevision.current) setError(cause instanceof Error ? cause.message : "账号核验失败。"); }
+      } else { setVerifiedAccountRef(null); setNotice("未读到当前登录账号。请检查专用浏览器的登录状态后重新核验。"); }
+    } catch { if (operationId === operationRevision.current) setError("暂时无法核验账号，请检查登录状态后重新核验。"); }
     finally { if (busyOperation.current === operationId) { busyOperation.current = null; setBusy(null); } }
   }
 
@@ -244,15 +399,15 @@ export function PublishingWorkspace() {
   }
 
   async function openPublishConfirmation() {
-    if (!selected || !versionId || !currentOutputReady || !verifiedAccountRef || !douyinCapability?.browser_publish || busy !== null) return;
+    if (!selected || !versionId || !currentOutputReady || !verifiedAccountRef || !douyinCapability?.browser_publish || submissionUnconfirmed || busy !== null) return;
     const operationId = ++operationRevision.current;
     const target = { taskId: selected.id, versionId, accountRef: verifiedAccountRef };
     const copy = { ...currentDraft };
     busyOperation.current = operationId;
     setBusy("preflight"); setError(null); setNotice(null); setConfirmOpen(false); setConfirmation(null);
     try {
-      const [taskResponse, accountCheck, detail] = await Promise.all([
-        listCreationTasks(), verifyPublishingAccount("douyin"), getCreationTaskTimelineVersion(selected.id, versionId),
+      const [taskResponse, accountCheck, detail, scope] = await Promise.all([
+        listCreationTasks(), verifyPublishingAccount("douyin"), getCreationTaskTimelineVersion(selected.id, versionId), readPreflightDraftScope(),
       ]);
       if (operationId !== operationRevision.current) return;
       const freshTask = taskResponse.items.find((task) => task.id === selected.id);
@@ -268,22 +423,24 @@ export function PublishingWorkspace() {
         return;
       }
       setVersionDetail(detail);
-      setConfirmation({ taskId: target.taskId, taskName: freshTask.name, versionId: target.versionId, accountRef: target.accountRef, ...copy });
+      setConfirmation({ taskId: target.taskId, taskName: freshTask.name, versionId: target.versionId, accountRef: target.accountRef, scope, ...copy });
       setConfirmOpen(true);
-    } catch (cause) {
-      if (operationId === operationRevision.current) { setVerifiedAccountRef(null); setError(cause instanceof Error ? cause.message : "发布预检未完成，请重新读取任务和账号。"); }
+    } catch {
+      if (operationId === operationRevision.current) { setVerifiedAccountRef(null); setError("暂时无法核对发布目标，请重新读取任务和账号。"); }
     } finally { if (busyOperation.current === operationId) { busyOperation.current = null; setBusy(null); } }
   }
 
   async function submitPublish() {
-    if (!confirmation || !selected || !douyinCapability?.browser_publish || busy !== null) return;
+    if (!confirmation || !selected || !douyinCapability?.browser_publish || submissionUnconfirmed || busy !== null) return;
     const operationId = ++operationRevision.current;
+    const memberAtSubmit = memberRevision.current;
     const snapshot = { ...confirmation };
+    let submitted: PendingPublish | null = null;
     busyOperation.current = operationId;
     setBusy("publish"); setError(null); setNotice(null);
     try {
-      const [taskResponse, accountCheck, detail] = await Promise.all([
-        listCreationTasks(), verifyPublishingAccount("douyin"), getCreationTaskTimelineVersion(snapshot.taskId, snapshot.versionId),
+      const [taskResponse, accountCheck, detail, scope] = await Promise.all([
+        listCreationTasks(), verifyPublishingAccount("douyin"), getCreationTaskTimelineVersion(snapshot.taskId, snapshot.versionId), readPreflightDraftScope(),
       ]);
       if (operationId !== operationRevision.current) return;
       const freshTask = taskResponse.items.find((task) => task.id === snapshot.taskId);
@@ -302,23 +459,62 @@ export function PublishingWorkspace() {
       }
       if (operationId !== operationRevision.current) return;
       const normalizedTopics = snapshot.topics.split(/[，,\n]/).map((topic) => topic.trim().replace(/^#/, "")).filter(Boolean);
+      if (!sameDraftScope(scope, snapshot.scope) || scope.workspaceId !== freshTask.workspace_id) {
+        setConfirmOpen(false); setConfirmation(null);
+        setError("当前成员或工作区已变化。本次未提交发布，请重新核对。");
+        return;
+      }
+      const storageKey = publishRequestStorageKey(scope, snapshot.taskId);
+      const existingKey = window.localStorage.getItem(storageKey);
+      if (existingKey) {
+        setPendingPublish({ taskId: snapshot.taskId, key: existingKey, scope });
+        setConfirmOpen(false); setConfirmation(null); setCard(null); setView("jobs");
+        return;
+      }
+      const key = crypto.randomUUID();
+      window.localStorage.setItem(storageKey, key);
+      submitted = { taskId: snapshot.taskId, key, scope };
       sendInFlight.current = operationId;
       const job = await createPlatformPublishJob(snapshot.taskId, {
         platform: "douyin", account_ref: snapshot.accountRef,
         timeline_version_id: snapshot.versionId,
         title: snapshot.title, description: snapshot.description, topics: normalizedTopics,
-        idempotency_key: crypto.randomUUID(), confirmed: true,
+        idempotency_key: key, confirmed: true,
       });
-      sendInFlight.current = null;
-      latestJobsRequest.current.set(snapshot.taskId, (latestJobsRequest.current.get(snapshot.taskId) ?? 0) + 1);
-      setJobsByTask((current) => ({ ...current, [snapshot.taskId]: [job, ...(current[snapshot.taskId] ?? []).filter((item) => item.id !== job.id)] }));
-      setJobsErrors(current=>({...current,[snapshot.taskId]:null}));
-      setConfirmOpen(false); setConfirmation(null);
-      if (operationId === operationRevision.current) { setCard(null); setView("jobs"); setNotice(`发布作业 ${job.id} 已写入任务“${snapshot.taskName}”的本机队列；实际平台结果以记录回读为准。`); }
+      if (memberAtSubmit !== memberRevision.current) return;
+      forgetPublishRequest(submitted);
+      setPendingPublish(current => current?.key === key ? null : current);
+      showPublishReceipt(job);
+      if (operationId === operationRevision.current) {
+        setConfirmOpen(false); setConfirmation(null);
+        setCard(null); setView("jobs"); setNotice(publishReceiptMessage(job.status, snapshot.taskName));
+      }
     } catch (cause) {
-      sendInFlight.current = null;
-      if (operationId === operationRevision.current) { setVerifiedAccountRef(null); setConfirmOpen(false); setConfirmation(null); setError(cause instanceof Error ? cause.message : "发布作业未能提交。"); }
-    } finally { if (busyOperation.current === operationId) { busyOperation.current = null; setBusy(null); } }
+      if (memberAtSubmit !== memberRevision.current) return;
+      const rejected = cause instanceof ApiRequestError ? rejectedPublishMessages[cause.status] : undefined;
+      if (submitted && rejected) forgetPublishRequest(submitted);
+      if (operationId === operationRevision.current) {
+        setVerifiedAccountRef(null); setConfirmOpen(false); setConfirmation(null);
+        if (submitted && !rejected) {
+          setPendingPublish(submitted);
+          setCard(null); setView("jobs");
+        } else {
+          setError(submitted ? rejected ?? "暂时无法读取本次发布结果。" : "暂时无法完成发布前检查。本次未提交，请重新核对。");
+        }
+      } else if (submitted && !rejected) {
+        // The original record remains scoped in storage even if the user has left the confirmation.
+        const lookup = publishLookupRevision.current;
+        const original = submitted;
+        void readPreflightDraftScope().then(scope => {
+          if (memberAtSubmit === memberRevision.current && lookup === publishLookupRevision.current && sameDraftScope(scope, original.scope)) {
+            setPendingPublish(current => current ?? original);
+          }
+        }).catch(() => {});
+      }
+    } finally {
+      if (sendInFlight.current === operationId) sendInFlight.current = null;
+      if (busyOperation.current === operationId) { busyOperation.current = null; setBusy(null); }
+    }
   }
 
   const selectedJob = jobs.find(job=>job.id===selectedJobId) ?? null;
@@ -332,13 +528,24 @@ export function PublishingWorkspace() {
   const queueReason = (job:PlatformPublishJob) => queueReasons[job.queue_wait_reason ?? ""] ?? null;
   function closeCard() { closeConfirmation(); setCard(null); }
   function changeView(next:typeof view) { closeCard(); setView(next); setQuery(""); }
-  const feedback = <>{error ? <div className={styles.gate} role="alert"><strong>操作未完成</strong><details><summary>诊断信息</summary><p>{error}</p></details><button type="button" className={styles.secondaryButton} onClick={()=>void refreshAll()}>重新读取</button></div> : null}{notice ? <p role="status" className={styles.muted}>{notice}</p> : null}</>;
+  const feedback = <>{selected && submissionUnconfirmed ? <div role="alert" className={styles.gate}>
+    <p>{publishLookupMessage ?? "这次发布是否已受理还不能确认。请先查看本次发布结果，避免重复提交。"}</p>
+    <button className={styles.secondaryButton} type="button" disabled={publishRecovery !== null} onClick={() => void readOriginalPublish()}>
+      {publishRecovery === "lookup" ? "正在核对…" : "查看本次发布结果"}
+    </button>
+    {unlocatedPublishKey === pendingPublish?.key ? <>
+      <p>此操作仅阻止尚未受理的发布，已经受理的发布不会撤回。</p>
+      <button className={styles.secondaryButton} type="button" disabled={publishRecovery !== null} onClick={() => void closeOriginalPublish()}>
+        {publishRecovery === "close" ? "正在核对能否结束…" : "结束未受理的发布"}
+      </button>
+    </> : null}
+  </div> : null}{error ? <div className={styles.gate} role="alert"><p>{error}</p><button type="button" className={styles.secondaryButton} onClick={()=>void refreshAll()}>重新读取</button></div> : null}{notice ? <p role="status" className={styles.muted}>{notice}</p> : null}</>;
   const targetSelector = <label className={styles.field}>任务与成片版本<AppSelect aria-label="发布目标（任务与成片版本）" value={selected?.id ?? ""} onValueChange={newValue =>selectTask(newValue || null)}>
     <AppSelectOption value="" disabled>选择创作任务</AppSelectOption>{tasks.map(task=><AppSelectOption key={task.id} value={task.id}>{task.name} · {task.current_timeline_version_id ? `V${task.timeline_sequence}` : "无当前版本"} · {task.output_ready ? "待核对成片" : "未就绪"}</AppSelectOption>)}
   </AppSelect></label>;
   const confirmCard = confirmOpen && selected && confirmation ? <HomeCardDialog kind="confirmation" title="确认抖音发布内容" onClose={closeConfirmation} footer={<><button className={styles.secondaryButton} data-card-cancel onClick={closeConfirmation} type="button">返回修改</button><button className={styles.primaryButton} disabled={busy !== null || !douyinCapability?.browser_publish} onClick={()=>void submitPublish()} type="button">{busy === "publish" ? "正在重新核验…" : "我已核对，创建发布作业"}</button></>}>
     <dl className={styles.properties}><div><dt>平台</dt><dd>抖音</dd></div><div><dt>账号</dt><dd>账号：{confirmation.accountRef}</dd></div><div><dt>成片</dt><dd>{confirmation.taskName} · 当前版本 V{selected.timeline_sequence}</dd></div><div><dt>标题</dt><dd>{confirmation.title}</dd></div><div><dt>描述</dt><dd>{confirmation.description || "（空）"}</dd></div><div><dt>话题</dt><dd>{confirmation.topics || "（无）"}</dd></div></dl>
-    <p className={styles.gate}>将视频和文案发送到上述平台账号。提交前再次复核版本与账号；创建本机发布作业后，以平台返回结果判断发布是否完成。</p><details><summary>版本身份</summary>{confirmation.versionId}</details>
+    <p className={styles.gate}>将视频和文案发送到上述平台账号。提交前再次复核版本与账号；创建本机发布作业后，以平台返回结果判断发布是否完成。</p>
   </HomeCardDialog> : null;
 
   return <AppShell creationTasks={tasks}>
@@ -353,7 +560,7 @@ export function PublishingWorkspace() {
         </div>
       </header>
       <div className={styles.toolbar}>
-        <nav aria-label="发布视图" className={styles.tabs}>{([['videos','成片'],['jobs','发布记录'],['accounts','账号'],['data','外部数据']] as const).map(([id,label])=><button key={id} type="button" aria-pressed={view===id} onClick={()=>changeView(id)}>{label}</button>)}</nav>
+        <nav aria-label="发布视图" className={styles.tabs}>{([['videos','成片'],['jobs','发布记录'],['accounts','账号']] as const).map(([id,label])=><button key={id} type="button" aria-pressed={view===id} onClick={()=>changeView(id)}>{label}</button>)}</nav>
       </div>
       {card ? null : feedback}
       {view==='videos' ? <>
@@ -363,14 +570,15 @@ export function PublishingWorkspace() {
       </> : null}
       {view==='jobs' ? <>
         <div className={styles.tools}>{targetSelector}<button className={styles.secondaryButton} type="button" disabled={!selected || busy!==null} onClick={()=>void refreshJobs(selected?.id ?? null)}>刷新结果</button></div>
-        {selected && jobsErrors[selected.id] ? <div role="alert" className={styles.gate}>发布记录读取失败，当前结果未确认。<details><summary>诊断信息</summary>{jobsErrors[selected.id]}</details></div> : null}
+        {selected && jobsErrors[selected.id] ? <div role="alert" className={styles.gate}>发布记录读取失败，当前结果未确认。</div> : null}
         {jobs.length ? <ol className={styles.records} aria-label="发布记录列表">{jobs.map(job=><li key={job.id}><button className={styles.objectRow} type="button" onClick={()=>{setSelectedJobId(job.id);setCard('job');}}><Send size={18}/><span className={styles.recordBody}><strong>{statusLabels[job.status]}</strong><small>{selected?.name} · {job.events.length ? formatTime(job.events.at(-1)!.created_at) : "事件时间未知"}</small></span><ArrowRight size={15}/></button></li>)}</ol> : selected && jobsLoading[selected.id] ? <p role="status">正在读取发布记录…</p> : selected && jobsErrors[selected.id] ? null : <div className={styles.emptyStage}><Send size={20}/><p>{selected ? "当前任务没有已保存的发布作业。" : "选择任务查看发布记录。"}</p></div>}
         {selected && !jobsErrors[selected.id] && jobsReadAt[selected.id] ? <p className={styles.source}>上次刷新 {formatTime(jobsReadAt[selected.id])}</p> : null}
       </> : null}
       {view==='accounts' ? <div className={styles.connectorPage}>
-        {publishingError ? <div role="alert" className={styles.gate}>账号信息读取失败。<details><summary>诊断信息</summary>{publishingError}</details><button type="button" onClick={()=>void refreshPublishing()}>重新读取账号</button></div> : null}
+        {publishingError ? <div role="alert" className={styles.gate}>账号信息读取失败。<button type="button" onClick={()=>void refreshPublishing()}>重新读取账号</button></div> : null}
         <section className={styles.connectorGroup}>
-          <div className={styles.connectorHead}><h2>发布与表现</h2><button type="button" className={styles.secondaryButton} onClick={()=>changeView('data')}>在数据看板中查看</button></div>
+          <div className={styles.connectorHead}><h2>发布平台</h2></div>
+          <p className={styles.source}>外部数据尚未接入。可在「发布记录」查看已保存的发布结果。</p>
           <ol className={styles.connectorGrid} aria-label="发布平台">{platforms.map(platform => {
             const account = accounts.find(item => item.platform === platform.platform);
             const status = accountStatus(platform, account, verifiedAccountRef);
@@ -395,41 +603,11 @@ export function PublishingWorkspace() {
           </div>
         </section>
       </div> : null}
-      {view==='data' ? <div className={styles.dashboard}>
-        <div className={styles.dashboardNotice}>
-          <strong>外部数据尚未接入</strong>
-          <span>播放、互动和平台统计均未知；暂无平台数据来源与采集时间。</span>
-        </div>
-        <section className={styles.kpiSection} aria-label="核心指标">
-          <h2>核心指标</h2>
-          <div className={styles.kpiGrid}>
-            {["播放量", "粉丝数", "互动次数"].map(metric => (
-              <article key={metric} className={styles.kpiCard}>
-                <div className={styles.kpiHead}><span>{metric}</span></div>
-                <strong className={styles.kpiValue}>—</strong>
-                <div className={styles.kpiChart} aria-hidden="true">
-                  <div className={styles.kpiLines}><i/><i/><i/></div>
-                  <span className={styles.kpiEmptyPill}>还没有数据</span>
-                </div>
-              </article>
-            ))}
-          </div>
-        </section>
-        <section className={styles.tableSection} aria-label="内容表现">
-          <h2>内容表现</h2>
-          <div className={styles.perfTableWrap}>
-            <table className={styles.perfTable}>
-              <thead><tr><th>作品</th><th>播放量</th><th>互动次数</th><th>互动率</th><th>点赞</th><th>评论</th><th>收藏数</th><th>转发数</th></tr></thead>
-              <tbody><tr><td colSpan={8} className={styles.perfEmpty}>尚无可核对的平台内容数据</td></tr></tbody>
-            </table>
-          </div>
-        </section>
-      </div> : null}
-      {card==='prepare' ? <HomeCardDialog kind="config" title={selected ? `发布准备 · ${selected.name}` : "发布准备"} onClose={closeCard} footer={<>{selected ? <Link className={styles.secondaryButton} href={`/tasks/${encodeURIComponent(selected.id)}`}>打开任务检查</Link> : <Link href="/production">查看创作任务</Link>}{currentOutputReady && accountReady ? <button className={styles.primaryButton} type="button" disabled={busy!==null || !currentDraft.title.trim() || !douyinCapability?.browser_publish} title={!douyinCapability?.browser_publish ? "当前平台未接通发布" : undefined} onClick={()=>void openPublishConfirmation()}><Send size={14}/>{busy==='preflight' ? "正在复核…" : "检查并确认抖音发布"}</button> : null}</>}>
+      {card==='prepare' ? <HomeCardDialog kind="config" title={selected ? `发布准备 · ${selected.name}` : "发布准备"} onClose={closeCard} footer={<>{selected ? <Link className={styles.secondaryButton} href={`/tasks/${encodeURIComponent(selected.id)}`}>打开任务检查</Link> : <Link href="/production">查看创作任务</Link>}{currentOutputReady && accountReady ? <button className={styles.primaryButton} type="button" disabled={busy!==null || submissionUnconfirmed || !currentDraft.title.trim() || !douyinCapability?.browser_publish} title={!douyinCapability?.browser_publish ? "当前平台未接通发布" : undefined} onClick={()=>void openPublishConfirmation()}><Send size={14}/>{busy==='preflight' ? "正在复核…" : "检查并确认抖音发布"}</button> : null}</>}>
         {feedback}<div className={styles.publishFlow}>{targetSelector}
           {selected ? <div className={styles.targetSummary} data-ready={currentOutputReady || undefined}><i aria-hidden /><span>发布目标：{selected.name} · {versionId ? `V${selected.timeline_sequence}` : "无当前版本"} · {currentOutputReady ? "当前视频产物可用" : "尚未核对可用视频"}</span></div> : <p>暂无创作任务。</p>}
           {versionLoading ? <p role="status">正在核对成片文件…</p> : null}
-          {versionError ? <div role="alert" className={styles.gate}>成片版本核对失败。<details><summary>诊断信息</summary>{versionError}</details><button className={styles.secondaryButton} type="button" onClick={retryVersionDetail}>重新核对</button></div> : null}
+          {versionError ? <div role="alert" className={styles.gate}>成片版本核对失败。<button className={styles.secondaryButton} type="button" onClick={retryVersionDetail}>重新核对</button></div> : null}
           {currentOutputReady && videoArtifact?.url ? <div className={styles.previewStage}><video className={styles.preview} src={videoArtifact.url} controls preload="metadata" aria-label="当前成片预览"/></div> : null}
           {!selected?.output_ready || !versionId ? <p className={styles.gate}>这个任务还没有当前可发布成片。请打开任务继续制作。</p> : !versionLoading && !versionError && !currentOutputReady ? <p className={styles.gate}>当前版本未提供可核验的视频文件，暂不能作为发布目标；请打开任务检查成片。</p> : null}
           {currentOutputReady ? <div className={styles.accountCard}>
@@ -462,11 +640,11 @@ export function PublishingWorkspace() {
         <details><summary>接入诊断</summary><p>{activePlatform.requirement}</p></details>
       </HomeCardDialog> : null}
       {card==='job' && selectedJob ? <HomeCardDialog kind="detail" title={statusLabels[selectedJob.status]} onClose={closeCard} footer={<button className={styles.secondaryButton} type="button" onClick={()=>void refreshJobs(selected?.id ?? null)}>刷新结果</button>}>
-        <dl className={styles.properties}><div><dt>创作任务</dt><dd>{selected?.name}</dd></div><div><dt>平台</dt><dd>{typeof jobPlatform==='string' ? platformNames[jobPlatform] ?? jobPlatform : "未知"}</dd></div><div><dt>账号</dt><dd>{typeof jobAccount==='string' ? jobAccount : "未知"}</dd></div><div><dt>成片版本</dt><dd>{typeof jobFacts?.timeline_version_id==='string' ? "发布时固定版本" : "未知"}</dd></div></dl>
+        <dl className={styles.properties}><div><dt>创作任务</dt><dd>{selected?.name}</dd></div><div><dt>平台</dt><dd>{typeof jobPlatform==='string' ? platformNames[jobPlatform] ?? "未知" : "未知"}</dd></div><div><dt>账号</dt><dd>{typeof jobAccount==='string' ? jobAccount : "未知"}</dd></div><div><dt>成片版本</dt><dd>{typeof jobFacts?.timeline_version_id==='string' ? "发布时固定版本" : "未知"}</dd></div></dl>
         {typeof jobFacts?.title==='string' ? <p>发布标题：{jobFacts.title}</p> : null}{queueReason(selectedJob) ? <p>{queueReason(selectedJob)}</p> : null}{selectedJob.impact ? <p>{selectedJob.impact}</p> : null}{selectedJob.repair_action ? <p>处理：{selectedJob.repair_action}</p> : null}
         {typeof selectedJob.events.find(event=>event.type==='platform_publish_succeeded')?.payload.remote_publish_id==='string' ? <p>平台返回编号：{String(selectedJob.events.find(event=>event.type==='platform_publish_succeeded')?.payload.remote_publish_id)}</p> : null}
         {selectedJob.events.length ? <p>上次更新 {formatTime(selectedJob.events.at(-1)!.created_at)}</p> : null}
-        <details><summary>诊断与事件</summary><p>作业：{selectedJob.id}</p><p>队列：{selectedJob.queue_state}</p>{selectedJob.queue_wait_reason ? <p>等待原因：{selectedJob.queue_wait_reason}</p> : null}{typeof jobFacts?.timeline_version_id==='string' ? <p>成片版本身份：{jobFacts.timeline_version_id}</p> : null}{selectedJob.failure_reason ? <p>{selectedJob.failure_reason}</p> : null}<ol>{selectedJob.events.map((event,index)=><li key={index}>{event.type} · {formatTime(event.created_at)}</li>)}</ol></details>
+        {selectedJob.events.length ? <details><summary>发布进度</summary><ol>{selectedJob.events.map((event,index)=><li key={index}>{publishEventLabels[event.type] ?? "发布记录已更新"} · {formatTime(event.created_at)}</li>)}</ol></details> : null}
       </HomeCardDialog> : null}
     </div>
   </AppShell>;

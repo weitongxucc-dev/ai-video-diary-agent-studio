@@ -34,23 +34,24 @@ import type {
 
 import styles from "./llm-service-state.module.css";
 import own from "./SettingsWorkspace.module.css";
+import { isLocalAuthMode } from "@/lib/auth/routing";
 
 export const dynamic = "force-dynamic";
 
 async function loadSettings(): Promise<{
   runtime: RuntimeSettings | null;
-  models: LocalModelStatus[];
+  models: LocalModelStatus[] | null;
   foundation: ProductionFoundation | null;
   offline: boolean;
 }> {
   const [runtime, catalog, foundation] = await Promise.all([
     getRuntimeSettings().catch(() => null),
-    getLocalModels().catch(() => ({ models: [] })),
+    getLocalModels().catch(() => null),
     getProductionFoundation().catch(() => null),
   ]);
   return {
     runtime,
-    models: catalog.models,
+    models: catalog?.models ?? null,
     foundation,
     offline: runtime === null,
   };
@@ -68,7 +69,7 @@ const SECTIONS: SectionDef[] = [
     id: "paths",
     title: "保存位置",
     description:
-      "Obsidian、视频、剪映、数据库与本地模型都使用绝对路径；大模型建议放在空间充足的移动硬盘。",
+      "这些位置供本机读取和保存文件。请填写完整路径，或直接选择文件和文件夹。大模型可以放在空间充足的移动硬盘上。",
     tone: "green",
   },
   {
@@ -118,32 +119,32 @@ const LLM_SERVICE_VIEWS: Record<
   missing: {
     label: "未配置",
     detail:
-      "服务地址、模型或 API Key 没有填全，现在走不了外部文字模型。",
-    nextStep: "下一步：在下面填齐服务商、连接地址、模型和 API Key 后保存。",
+      "对话服务配置尚未填齐，目前无法使用这个服务。",
+    nextStep: "请核对服务商、连接地址、模型及所需的连接密钥，再保存。",
     tone: "missing",
   },
   unverified: {
     label: "已配置·待验证",
     detail:
-      "已填写连接所需的设置，但还没有真的连过一次服务。发起一次对话或写稿后，这里会显示实际调用结果。",
+      "连接配置已保存，尚未验证。",
     nextStep:
-      "下一步：保存后发起一次对话或写稿，再回到这一页查看最近实际调用结果。",
+      "完成一次有授权的对话或写稿后，可在这里查看调用结果。",
     tone: "unverified",
   },
   available: {
     label: "最近调用成功",
     detail:
-      "上一次真实调用成功返回了回复；这里只记录那次结果，不代表下一次调用一定成功。",
+      "最近一次使用此配置的对话或写稿已收到回复。",
     nextStep:
-      "下一步：改动地址、模型或密钥之后会退回「已配置·待验证」，需要重新验证一次；上次成功不保证本次可用。",
+      "",
     tone: "available",
   },
   failed: {
     label: "最近调用失败",
     detail:
-      "上一次真实调用没有成功。当前状态接口没有返回失败原因，所以这里拿不到更具体的原因，不替它猜一个。",
+      "最近一次调用失败，暂时无法确认原因。",
     nextStep:
-      "下一步：到对话里看那一次失败提示写的原因和修复办法；或先核对服务地址与 API Key，保存后重试一次。",
+      "请回原对话查看当时的提示，再决定如何继续。",
     tone: "failed",
   },
 };
@@ -151,7 +152,7 @@ const LLM_SERVICE_VIEWS: Record<
 const LLM_SERVICE_UNKNOWN_VIEW = {
   label: "暂时无法读取连接状态",
   detail:
-    "这一页没有取到后端的服务状态行，所以不知道现在是可用还是失败。字段填了也不等于服务认得它。",
+    "暂时无法核实最近一次调用的结果。",
   nextStep:
     "刷新此页查看当前工作区的连接状态。",
   tone: "unknown",
@@ -167,7 +168,7 @@ type LlmServiceView = {
 
 function llmServiceView(settings: RuntimeSettingItem[]): LlmServiceView {
   const label = getSetting(settings, "LLM_SERVICE_STATE")?.value ?? "";
-  const state = LLM_SERVICE_STATE_BY_LABEL[label];
+  const state = Object.hasOwn(LLM_SERVICE_STATE_BY_LABEL, label) ? LLM_SERVICE_STATE_BY_LABEL[label] : undefined;
   if (!state) {
     return { state: "unknown", ...LLM_SERVICE_UNKNOWN_VIEW };
   }
@@ -175,17 +176,23 @@ function llmServiceView(settings: RuntimeSettingItem[]): LlmServiceView {
     return {
       state,
       label,
-      detail: getSetting(settings, "LLM_SERVICE_DETAIL")?.value ?? "",
-      nextStep: getSetting(settings, "LLM_SERVICE_REPAIR_ACTION")?.value ?? "",
+      detail: state === "unavailable" ? "本机暂时无法读取已保存的连接密钥。" : "尚未确认本机保存的连接密钥能否读取。",
+      nextStep: state === "unavailable" ? "请检查应用能否使用本机保存的密钥，再重新读取连接状态。" : "请重新读取连接状态。",
       tone: "unknown",
     };
   }
   const view = { state, ...LLM_SERVICE_VIEWS[state] };
   if (state === "failed") {
-    const detail = getSetting(settings, "LLM_SERVICE_DETAIL")?.value;
-    const repairAction = getSetting(settings, "LLM_SERVICE_REPAIR_ACTION")?.value;
-    if (detail) view.detail = detail;
-    if (repairAction) view.nextStep = `下一步：${repairAction}`;
+    switch (getSetting(settings, "LLM_SERVICE_CAUSE")?.value) {
+      case "key_rejected": return { ...view, detail: "服务商未接受本次身份验证。", nextStep: "请核对该服务是否需要密钥，再检查已保存的密钥。" };
+      case "address_unreachable": return { ...view, detail: "最近一次调用无法连接到服务。", nextStep: "请核对连接地址，确认能访问后再继续。" };
+      case "timeout": return { ...view, detail: "最近一次调用未能及时收到回复。", nextStep: "请回原对话查看结果后再决定是否重试。" };
+      case "model_billing_required":
+      case "quota_exhausted": return { ...view, detail: "最近一次调用受服务商的费用或用量限制。", nextStep: "请到服务商处检查账户状态，再回原对话继续。" };
+      case "rate_limited":
+      case "overloaded":
+      case "provider_unavailable": return { ...view, detail: "服务商暂未能处理最近一次调用。", nextStep: "请稍后回原对话查看状态。" };
+    }
   }
   return view;
 }
@@ -232,15 +239,15 @@ function buildFields(
       {
         name: "obsidian_vault_path",
         label: "本地资料目录",
-        helper: "存放选题素材与每日日记的 Vault 根目录。",
+        helper: "选择保存选题资料和日记的 Obsidian 文件夹。",
         kind: "directory",
         defaultValue: valueOf("OBSIDIAN_VAULT_PATH"),
-        placeholder: "/Users/you/Documents/ObsidianVault",
+        placeholder: "/Users/you/Documents/Notes",
       },
       {
         name: "video_inbox_path",
         label: "视频待处理目录",
-        helper: "新视频落到这里，会被自动扫描。",
+        helper: "素材库从这个文件夹读取视频。添加或查看素材请前往素材库。",
         kind: "directory",
         defaultValue: valueOf("VIDEO_INBOX_PATH"),
         placeholder: "/Users/you/Movies/AI-Video-Inbox",
@@ -248,23 +255,23 @@ function buildFields(
       {
         name: "video_output_path",
         label: "视频输出目录",
-        helper: "剪完的成片和重录报告写到这里。",
+        helper: "保存处理完成的视频和重录报告。",
         kind: "directory",
         defaultValue: valueOf("VIDEO_OUTPUT_PATH"),
         placeholder: "/Users/you/Movies/AI-Video-Output",
       },
       {
         name: "draft_output_path",
-        label: "剪映草稿目录",
-        helper: "剪映草稿素材包 (subtitle / cover / video) 输出位置。",
+        label: "剪映草稿素材包目录",
+        helper: "存放供剪映使用的素材包，其中包含字幕、封面和视频。",
         kind: "directory",
         defaultValue: valueOf("DRAFT_OUTPUT_PATH"),
         placeholder: "/Users/you/Movies/JianyingDrafts",
       },
       {
         name: "jianying_draft_root_path",
-        label: "剪映根目录（自动导入检测）",
-        helper: "10.7 检测会扫描这里，确认草稿可编辑。",
+        label: "剪映草稿位置",
+        helper: "用于查找剪映已有的草稿。新作品请从作品页面保存成片。",
         kind: "directory",
         defaultValue: valueOf("JIANYING_DRAFT_ROOT_PATH"),
         placeholder: "/Users/you/Library/.../JianyingPro",
@@ -272,7 +279,7 @@ function buildFields(
       {
         name: "database_path",
         label: "数据库文件",
-        helper: "选择已有的 SQLite 数据库文件，保存只更改使用位置，不会搬迁现有数据。",
+        helper: "选择已有的数据库文件。保存只更改使用位置，不会搬迁现有数据。",
         kind: "file",
         defaultValue: valueOf("DATABASE_PATH"),
         placeholder: "/Users/you/.ai-video-diary/studio.db",
@@ -290,7 +297,7 @@ function buildFields(
         name: "temporary_root_path",
         label: "临时处理目录",
         helper:
-          "抽帧、ASR、配音和草稿中间文件写到这里；应与模型一起放在移动硬盘。",
+          "存放抽帧、听写、配音和草稿生成时的临时文件。可以与模型放在同一块移动硬盘上。",
         kind: "directory",
         defaultValue: valueOf("TEMPORARY_ROOT_PATH"),
         placeholder: "/Volumes/External/AI视频日记/temporary",
@@ -456,24 +463,26 @@ export default async function SettingsPage({
   const activeRuntimeSection = SECTIONS.find(
     (section) => section.id === activeCategory,
   );
+  const retryConnection = activeCategory === "model" && (offline || runtime?.connection_revision === null);
+  const retryRuntimeSettings = offline && activeRuntimeSection !== undefined;
   const activeGuidance: SettingGuidance = (() => {
     switch (activeCategory) {
       case "model":
-        return { status: recoveryRequired ? "需重新核对" : llmServiceView(settingItems).label, impact: "此连接影响聊天、选题和写稿。更换服务商并保存会替换当前连接。", actionHref: "/health", actionLabel: "查看运行情况" };
+        return { impact: retryConnection ? "此连接用于聊天、选题和写稿。" : "此连接影响聊天、选题和写稿。更换服务商并保存会替换当前连接。", actionHref: "/health", actionLabel: "查看运行情况" };
       case "production":
         return { status: profile ? "已设置" : "尚未设置", impact: "成片时长可在单个任务调整。要采用品牌样式或字幕模板，请在新作品中选择视频模板。", actionHref: "/templates?mode=manage", actionLabel: "查看视频模板" };
       case "voices":
         return { impact: "影响新任务的配音；授权和模型不可用时不会静默替换。", actionHref: "/profiles?mode=manage&view=voices", actionLabel: "管理人物与声音" };
       case "paths":
-        return { status: status ? status.video.inbox_exists && status.video.output_exists ? "目录可用" : "目录待准备" : "暂时无法读取", impact: "影响素材接收、处理中间文件和成片输出。", actionHref: "/health", actionLabel: "检查运行情况" };
+        return { status: status && (!status.video.inbox_exists || !status.video.output_exists) ? "有目录未找到" : undefined, impact: "这些位置用于读取素材和保存处理结果。", actionHref: "/health", actionLabel: "检查运行情况" };
       case "asr":
         return { status: status ? status.asr.local_whisper_configured || status.asr.configured ? "已配置·待验证" : "尚未配置" : "暂时无法读取", impact: "影响听写、字幕和配音前的文字准备；外部服务可能产生费用。", actionHref: "/health", actionLabel: "检查本机能力" };
       case "sources":
-        return { status: status?.external_sources.configured ? "已配置" : "尚未配置", impact: "影响选题和资料检索；内容添加仍在信息源和知识库页面完成。", actionHref: "/sources", actionLabel: "管理信息源" };
+        return { status: status ? status.external_sources.configured ? "已配置" : "尚未配置" : "暂时无法读取", impact: "影响选题和资料检索；内容添加仍在信息源和知识库页面完成。", actionHref: "/sources", actionLabel: "管理信息源" };
       case "runtime":
         return { status: "按需查看", impact: "用于解释能力阻断和修复动作，不改变普通创作默认值。", actionHref: "/health", actionLabel: "打开运行检查" };
       case "creators":
-        return { status: "当前工作区", impact: "影响成员权限、共享范围和手机伴侣归属。", actionHref: "/members", actionLabel: "管理成员" };
+        return { status: "当前工作区", impact: "影响成员权限、共享范围和手机伴侣归属。", actionHref: "/members", actionLabel: isLocalAuthMode() ? "管理成员" : "查看成员身份" };
       case "appearance":
         return { status: "当前界面偏好", impact: "只影响本机界面和操作习惯，不影响成片内容。" };
       case "about":
@@ -485,7 +494,7 @@ export default async function SettingsPage({
     <AppShell
       inspector={
         <div className="settings-status-inspector">
-          <h3>当前生效配置</h3>
+          <h3>当前设置</h3>
           <dl>
             <div>
               <dt>对话与文字模型</dt>
@@ -509,11 +518,11 @@ export default async function SettingsPage({
             </div>
             <div>
               <dt>素材接收目录</dt>
-              <dd>{!status ? "暂时无法读取配置" : status.video.inbox_exists ? "可用" : "未准备"}</dd>
+              <dd>{!status ? "暂时无法读取配置" : status.video.inbox_exists ? "已找到目录" : "未找到目录"}</dd>
             </div>
             <div>
               <dt>输出目录</dt>
-              <dd>{!status ? "暂时无法读取配置" : status.video.output_exists ? "可用" : "未准备"}</dd>
+              <dd>{!status ? "暂时无法读取配置" : status.video.output_exists ? "已找到目录" : "未找到目录"}</dd>
             </div>
           </dl>
           <p>密钥只显示是否已填写，不会返回原文。</p>
@@ -532,8 +541,9 @@ export default async function SettingsPage({
           ><span className={own.categoryLabel}>{category.label}</span><small id={`settings-category-${category.id}-description`}>{category.description}</small></Link>)}
         </nav>
         <section className={`${own.main} ${formStyles.surface} ${voiceStyles.surface}`}>
-          {offline ? <p role="alert">暂时无法连接本地服务。</p> : null}
+          {offline && !retryConnection && !retryRuntimeSettings ? <p role="alert">暂时无法连接本地服务。</p> : null}
           <aside className={own.guidance} aria-label="当前设置说明">
+            {activeCategory === "model" && !recoveryRequired && !retryConnection ? <LlmServiceBadge settings={settingItems} /> : null}
             {activeGuidance.status ? <div><span>当前状态</span><strong>{activeGuidance.status}</strong></div> : null}
             <p>{activeGuidance.impact}</p>
             {activeGuidance.actionHref && activeGuidance.actionLabel ? <Link href={activeGuidance.actionHref}>{activeGuidance.actionLabel}</Link> : null}
@@ -544,13 +554,21 @@ export default async function SettingsPage({
           {activeCategory === "about" ? <section className={own.auxiliary} aria-label="关于与隐私"><h2>曜核AI剪辑</h2><SettingsHelpButton/><nav aria-label="法律与帮助"><Link href="/privacy">隐私政策</Link><Link href="/terms">使用条款</Link><Link href="/health">运行检查与技术诊断</Link></nav><details><summary>数据与模型使用说明</summary><p>本地素材处理使用本机能力；对话和文案使用你配置的文字服务。发送范围、凭据与外部服务费用在相应设置中说明。原始音视频不会因普通文字对话自动上传。</p></details></section> : null}
 
 
-          {activeCategory === "model" && runtime?.connection_revision === null ? (
+          {retryConnection || retryRuntimeSettings ? (
             <form action="/settings" method="get" className="settings-actions">
-              <p role="status">暂时无法核对当前连接，请重新读取后再修改。</p>
-              <input type="hidden" name="section" value="model" />
-              <button className={buttonClassName({ variant: "outline" })} type="submit">重新读取连接</button>
+              <p role={offline ? "alert" : "status"}>
+                {retryConnection
+                  ? "暂时无法核对当前连接，请重新读取后再修改。"
+                  : "暂时无法读取这部分设置，请重新读取后再修改。"}
+              </p>
+              <input type="hidden" name="section" value={activeCategory} />
+              <button className={buttonClassName({ variant: "outline" })} type="submit">
+                {retryConnection ? "重新读取连接" : "重新读取设置"}
+              </button>
             </form>
-          ) : activeCategory === "model" ? (
+          ) : null}
+
+          {activeCategory === "model" && !retryConnection ? (
             <FormErrorBanner
               action={updateRuntimeSettingsAction}
               key={runtime?.connection_revision}
@@ -565,7 +583,7 @@ export default async function SettingsPage({
                   <h2>对话服务</h2>
                   <p>仅发送相关文字，不发送原视频。</p>
                 </div>
-                {!recoveryRequired && <LlmServiceBadge settings={settingItems} />}
+
               </div>
               {recoveryRequired ? (
                 <p role="alert">上次更改的结果还没有确认，连接已暂停。请核对服务商和连接地址，重新填写密钥并保存。</p>
@@ -598,7 +616,6 @@ export default async function SettingsPage({
               <div className="settings-actions">
                 <button
                   className={buttonClassName({ variant: "default" })}
-                  disabled={offline}
                   type="submit"
                 >
                   保存连接
@@ -764,7 +781,7 @@ export default async function SettingsPage({
             </div>
           ) : null}
 
-          {activeRuntimeSection ? (
+          {activeRuntimeSection && (!offline || activeCategory === "paths") ? (
             <FormErrorBanner
               action={updateRuntimeSettingsAction}
               className="settings-form settings-focused-form"
@@ -834,7 +851,11 @@ export default async function SettingsPage({
                 >
                   保存配置
                 </button>
-                <span>保存后会重载本地服务；密钥留空时保持原值。</span>
+                <span>
+                  {activeCategory === "paths"
+                    ? "更改保存后，本地服务会使用新位置。"
+                    : "更改保存后，本地服务会重新读取设置。密钥留空时保留原值。"}
+                </span>
               </div>
             </FormErrorBanner>
           ) : null}

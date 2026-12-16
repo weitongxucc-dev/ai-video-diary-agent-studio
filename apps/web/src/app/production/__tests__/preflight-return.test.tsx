@@ -37,7 +37,10 @@ it("opens the Agent-first empty workbench before the draft form for a plain new-
   expect(target.searchParams.get("draft_start")).toBe("1");
   render(await ProductionPage({ searchParams: Promise.resolve(Object.fromEntries(target.searchParams)) }));
 
-  expect(screen.getByRole("region", { name: "新建视频工作区" })).toHaveTextContent("在左侧描述目标");
+  const start = screen.getByRole("region", { name: "新建视频工作区" });
+  expect(start).toHaveTextContent("创作示例");
+  expect(start).not.toHaveTextContent("在左侧描述目标");
+  expect(screen.getByRole("link", { name: "手动填写制作要求" })).toBeVisible();
   expect(screen.queryByText("绑定表单")).not.toBeInTheDocument();
 });
 

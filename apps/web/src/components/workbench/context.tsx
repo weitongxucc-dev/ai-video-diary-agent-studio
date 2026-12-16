@@ -21,6 +21,8 @@ export const WorkbenchRegistry = createContext<{ register: (page: Omit<Workspace
 export const WorkspacePageContext = createContext<WorkspacePageSlot | null>(null);
 export const WorkbenchAssistantTargetContext = createContext<AppShellProps["assistantContext"]>(undefined);
 
+export const SOURCE_RANGE_OPENER = "video.source-range-opener";
+
 export const HOME_OVERVIEW_HREF = "/?mode=panel";
 export const FULL_HOME_HREF = "/?mode=manage";
 export const DEVICE_STATUS_PATH = "/device-status";
@@ -59,19 +61,22 @@ export function shouldDockWorkspaceResource(pathname: string, search?: Pick<URLS
 }
 
 export function isCreationDraftRoute(pathname: string, search?: Pick<URLSearchParams, "get"> | null) {
-  return pathname === "/production" && search?.get("new") === "1" && search.get("view") !== "automations";
+  return pathname === "/production" && search?.get("new") === "1" && !productionWorkspaceId(pathname, search);
 }
 
 export function isCreationDraftPage(id: string) {
   return id.startsWith(NEW_VIDEO_HREF);
 }
 
-function isAutomationRoute(pathname: string, search?: Pick<URLSearchParams, "get"> | null) {
-  return pathname === "/production" && search?.get("view") === "automations";
+function productionWorkspaceId(pathname: string, search?: Pick<URLSearchParams, "get"> | null) {
+  if (pathname !== "/production") return null;
+  const view = search?.get("view");
+  // One chooser tab. Its registered href retains the exact template and version.
+  return view === "automations" || view === "choose-animation-work" ? `/production?view=${view}` : null;
 }
 
 export function isWorkbenchManagedPath(pathname: string, search?: Pick<URLSearchParams, "get"> | null) {
-  return isCreationDraftRoute(pathname, search) || isAutomationRoute(pathname, search) || pathname === "/" || workspaceResourcePaths.includes(pathname) || pathname.startsWith("/tasks/");
+  return isCreationDraftRoute(pathname, search) || productionWorkspaceId(pathname, search) !== null || pathname === "/" || workspaceResourcePaths.includes(pathname) || pathname.startsWith("/tasks/");
 }
 
 export function useWorkspacePage() { return useContext(WorkspacePageContext); }
@@ -111,6 +116,5 @@ export function workspacePageId(pathname: string, search: Pick<URLSearchParams, 
     if (id) return `${NEW_VIDEO_HREF}&draft_id=${encodeURIComponent(id)}`;
     return requestId ? `${NEW_VIDEO_HREF}&request_id=${encodeURIComponent(requestId)}` : NEW_VIDEO_HREF;
   }
-  if (isAutomationRoute(pathname, search)) return "/production?view=automations";
-  return pathname;
+  return productionWorkspaceId(pathname, search) ?? pathname;
 }

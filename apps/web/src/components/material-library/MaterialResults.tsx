@@ -21,7 +21,7 @@ type Props = MaterialResultActions & {
     failedThumbnails: Readonly<Record<string, boolean>>;
     onThumbnailFailure: (assetId: string) => void;
     onResetFilters: () => void;
-    onImport: () => void;
+    onImport: React.MouseEventHandler<HTMLButtonElement>;
 };
 export function MaterialResults({ assets, selectedId, selectionDisabled, viewMode, hasFilters, hasTagFilter, intakeBound, failedThumbnails, onThumbnailFailure, onSelect, onReference, onReplace, onResetFilters, onImport }: Props) {
     const [previewKey, setPreviewKey] = useState<string | null>(null);
@@ -56,7 +56,7 @@ export function MaterialResults({ assets, selectedId, selectionDisabled, viewMod
                 if (asset.search_hits?.length) return <MaterialSearchMatches key={asset.id} asset={asset}
                   disabled={selectionDisabled} previewKey={previewKey} onPreviewChange={setPreviewKey} replacing={replacing}
                   replaceNotice={replaceNotice} onSelect={onSelect} onReference={onReference} onReplace={replace} />;
-                const summary = asset.analysis_status === "ready" ? analysisSummary(asset) : null;
+                const summary = asset.source_available === false ? "原文件当前不可用" : asset.analysis_status === "ready" ? analysisSummary(asset) : null;
                 const AssetStateIcon = asset.analysis_status === "failed" ? CircleAlert
                     : asset.analysis_status === "blocked" ? CircleMinus : summary || asset.use_state === "excluded" ? CircleDot : CircleDashed;
                 return (<div className={styles.referenceEntry} key={asset.id}><button className={`library-card ${styles.materialCard}${selectedId === asset.id ? " is-selected" : ""}`} data-open-details disabled={selectionDisabled} onClick={() => onSelect(asset)} type="button">
@@ -66,7 +66,7 @@ export function MaterialResults({ assets, selectedId, selectionDisabled, viewMod
                   <small>
                     {asset.media_type === "image" ? mediaLabel(asset.media_type) : assetDuration(asset.duration_seconds)}
                   </small>
-                  <i aria-hidden={summary ? true : undefined} className={`library-card__state state-${asset.analysis_status}`} title={summary ?? (asset.analysis_status === "failed" ? "分析失败" : asset.analysis_status === "blocked" ? "分析受阻" : "等待分析")}>
+                  <i aria-hidden={summary ? true : undefined} className={`library-card__state state-${asset.source_available === false ? "failed" : asset.analysis_status}`} title={summary ?? (asset.analysis_status === "failed" ? "分析失败" : asset.analysis_status === "blocked" ? "分析受阻" : "等待分析")}>
                     <AssetStateIcon size={13}/>
                   </i>
                 </span>

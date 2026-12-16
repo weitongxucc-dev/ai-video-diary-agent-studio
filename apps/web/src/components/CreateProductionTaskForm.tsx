@@ -52,6 +52,8 @@ type FormError = {
   repairAction: string | null;
 };
 
+class DraftScopeChangedError extends Error {}
+
 function assignDocumentLocation(url: string) {
   window.location.assign(url);
 }
@@ -86,7 +88,7 @@ function capabilityLabel(capability: string) {
   return "模型能力";
 }
 
-function profileOptionLabel(profile: VoiceProfile | PersonProfile) {
+function profileOptionLabel(profile: PersonProfile) {
   return /^\d{1,4}$/.test(profile.version) ? `${profile.display_name} · ${profile.version}` : profile.display_name;
 }
 
@@ -96,6 +98,10 @@ function stateLabel(ready: boolean) {
 
 export function PreflightFacts({ preview, voices = [], people = [], onRepair, disabled = false }: { preview: CreationPlanPreview; voices?: VoiceProfile[]; people?: PersonProfile[]; onRepair?: (href: string) => void; disabled?: boolean }) {
   const matches = preview.material_matches as PreflightMatch[];
+  const checkedVoice = preview.selected_voice;
+  const checkedVoiceName = checkedVoice
+    ? voices.find(item => item.id === checkedVoice.profile_id && item.version === checkedVoice.version)?.display_name
+    : undefined;
   return (
     <div className="creation-plan-facts" aria-label="可用内容检查结果">
       <section>
@@ -110,14 +116,21 @@ export function PreflightFacts({ preview, voices = [], people = [], onRepair, di
         {matches.length ? <ul>{matches.slice(0, 4).map((item) => <li key={`${item.asset_ref}-${item.segment_ref}`}><strong>{matchTierLabel(item.match_tier)}</strong><span>{item.reasons.map(materialSummary).join("；")}</span><details className={ui.diagnostics}><summary>候选诊断</summary><p>原始理由：{item.reasons.join("；")}</p><p>引用：{item.asset_ref} · {item.segment_ref}</p><p>层级：{item.match_tier ?? "未返回"} · 启发分值：{item.score}（用于排序，不是适配概率）</p>{item.asset_file_name ? <p>文件：{item.asset_file_name}</p> : null}</details></li>)}</ul> : <p>当前目标没有返回检索候选。{onRepair ? <button type="button" disabled={disabled} onClick={() => onRepair("/library")}>前往素材库补充内容</button> : <a href="/library">前往素材库补充内容</a>}</p>}
         {matches.length > 4 ? <p>当前展示前 4 个，检查共返回 {matches.length} 个候选。</p> : null}
         <details className={ui.diagnostics}><summary>素材计数与筛选口径</summary><p>本次可自动选用：{preview.approved_asset_count} 个素材 · {preview.approved_clip_count} 个补充片段；检索候选与可用计数分别核验。</p><p>{materialSummary(preview.material_rule_summary)}</p></details>
-        {preview.selected_voice ? <><p>本次声音：{voices.find(item => item.id === preview.selected_voice?.profile_id && item.version === preview.selected_voice?.version)?.display_name ?? "已固定声音版本"}，适用语言：{languageLabels[preview.selected_voice.language]}。配音及人物阶段是否可进入，见待处理事项。</p><details className={ui.diagnostics}><summary>声音引用诊断</summary><p>声音：{preview.selected_voice.profile_id} · {preview.selected_voice.version}</p><p>模型：{preview.selected_voice.model_id}</p><p>语言：{preview.selected_voice.language}</p></details></> : <p>本次检查未选定声音，配音阶段的影响见待处理事项。</p>}
-        {preview.selected_person ? <><p>本次人物：{people.find(item => item.id === preview.selected_person?.profile_id && item.version === preview.selected_person?.version)?.display_name ?? "已固定人物版本"}（与声音独立选择）</p><details className={ui.diagnostics}><summary>人物引用诊断</summary><p>{preview.selected_person.profile_id} · {preview.selected_person.version}</p></details></> : null}
+        {checkedVoice ? (
+          <p>{checkedVoiceName ? `本次声音：${checkedVoiceName}` : "本次已选定声音"}。适用语言：{languageLabels[checkedVoice.language]}。</p>
+        ) : <p>本次检查未选定声音。配音需要什么，请查看待处理事项。</p>}
+        {preview.selected_person ? <><p>本次人物：{people.find(item => item.id === preview.selected_person?.profile_id && item.version === preview.selected_person?.version)?.display_name ?? "已固定人物版本"}（与声音独立选择）</p></> : null}
         {preview.pronunciation_references.length ? <ul>{preview.pronunciation_references.map((item) => <li key={`${item.id}-${item.version}`}><strong>发音词典</strong><span>{scopeLabel(item.scope)} · {languageLabels[item.language]}</span></li>)}</ul> : null}
       </section>
       <section>
         <header><CheckCircle2 size={16} /><div><span>模型与人工确认</span><strong>{preview.model_snapshot.length} 项安装状态已检查</strong></div></header>
-        <p>安装检查核对运行程序与模型文件，不代表生成实测通过或设备资源许可。</p>
-        {preview.model_snapshot.length ? <ul>{preview.model_snapshot.map((item) => <li key={item.id}><strong>{capabilityLabel(item.capability)} · {stateLabel(item.ready)}</strong><details className={ui.diagnostics}><summary>模型诊断</summary><p>{item.message}</p><p>{item.id} · {item.capability} · {item.state}</p></details></li>)}</ul> : <p>本地服务没有返回模型状态。</p>}
+        <p>实际制作时还会检查能否运行。</p>
+        {preview.model_snapshot.length ? <ul>{preview.model_snapshot.map(item => (
+          <li key={item.id}>
+            <strong>{capabilityLabel(item.capability)} · {stateLabel(item.ready)}</strong>
+            {!item.capability.includes("voice") ? <details className={ui.diagnostics}><summary>模型诊断</summary><p>{item.message}</p><p>{item.id} · {item.capability} · {item.state}</p></details> : null}
+          </li>
+        ))}</ul> : <p>本地服务没有返回模型状态。</p>}
         {preview.confirmation_points.length ? <ul>{preview.confirmation_points.map((item) => <li key={item}><strong>需要你确认</strong><span>{item}</span></li>)}</ul> : null}
       </section>
     </div>
@@ -125,16 +138,49 @@ export function PreflightFacts({ preview, voices = [], people = [], onRepair, di
 }
 
 function repairEntries(reason: string, stage: string): { href: string; label: string }[] {
-  if (reason === "template_voice_unavailable") return [{ href: "/profiles", label: "检查声音版本" }, { href: "/templates", label: "重新选择模板版本" }];
+  if (reason === "template_voice_unavailable") return [{ href: "/profiles", label: "检查声音" }, { href: "/templates", label: "重新选择模板版本" }];
   if (reason === "content_sources_missing") return [{ href: "/knowledge", label: "补充知识资料" }, { href: "/sources", label: "管理信息源" }];
   if (["approved_material_clips_missing", "template_material_matches_missing"].includes(reason)) return [{ href: "/library", label: "补充素材" }];
   if (["voice_model_unavailable", "person_render_unavailable"].includes(reason)) return [{ href: "/health", label: "检查本地能力" }, { href: "/settings", label: "检查连接设置" }];
-  if (stage === "narration" || stage === "avatar_lipsync" || stage === "person_lipsync") return [{ href: "/profiles", label: stage === "narration" ? "检查声音版本" : "检查人物参考" }];
+  if (stage === "narration" || stage === "avatar_lipsync" || stage === "person_lipsync") return [{ href: "/profiles", label: stage === "narration" ? "检查声音" : "检查人物参考" }];
   return [];
 }
+function voiceBlockerCopy(reason: string, hasSelectedVoice: boolean) {
+  switch (reason) {
+    case "template_voice_unavailable":
+      return { impact: "这个模板需要的声音当前不可用。", action: "到人物与声音检查该声音，或重新选择模板。" };
+    case "voice_language_unavailable":
+      return { impact: "当前没有适合本次语言的可用声音。", action: "到人物与声音选择支持本次语言的声音，再重新检查。" };
+    case "voice_model_unavailable":
+      return { impact: "配音所需的模型当前不可用。", action: "检查本地配音能力或连接设置，再继续配音。" };
+    default:
+      return {
+        impact: hasSelectedVoice ? "暂时无法使用本次选定的声音配音。" : "本次尚未找到可用的声音。",
+        action: "到人物与声音检查可用的声音，再重新检查。",
+      };
+  }
+}
+
 export function Blockers({ preview, onRepair, disabled = false }: { preview: CreationPlanPreview; onRepair?: (href: string) => void; disabled?: boolean }) {
   if (!preview.blockers.length) return null;
-  return <section className="creation-plan-blockers" aria-label="本次任务预检待处理事项"><header><AlertCircle size={17} /><div><span>本次任务预检</span><h3>{preview.blockers.length} 项需要处理</h3></div></header><div>{preview.blockers.map((item, index) => <article key={`${item.reason}-${index}`}><strong>{item.reason === "template_voice_unavailable" ? "模板指定的固定声音版本不可用，未替换为其他声音。" : item.impact}</strong><p>受影响阶段：{stageLabel(item.stage)}</p><p>怎么处理：{item.repair_action}</p><span className={item.blocks_confirmation ? "is-blocking" : ""}>{item.blocks_confirmation ? "阻止创建任务" : `不阻止创建；进入${stageLabel(item.stage)}前需处理`}</span>{onRepair ? <div className={ui.repairActions}>{repairEntries(item.reason, item.stage).map(entry => <button key={entry.href} type="button" disabled={disabled} onClick={() => onRepair(entry.href)}>{entry.label}</button>)}</div> : null}<details className={ui.diagnostics}><summary>阻断诊断</summary><p>{item.reason} · {item.stage}</p>{item.reason === "template_voice_unavailable" ? <p>{item.impact}</p> : null}</details></article>)}</div></section>;
+  return (
+    <section className="creation-plan-blockers" aria-label="本次任务预检待处理事项">
+      <header><AlertCircle size={17} /><div><span>本次任务预检</span><h3>{preview.blockers.length} 项需要处理</h3></div></header>
+      <div>{preview.blockers.map((item, index) => {
+        const voiceCopy = item.stage === "narration" ? voiceBlockerCopy(item.reason, Boolean(preview.selected_voice)) : null;
+        return (
+          <article key={`${item.reason}-${index}`}>
+            <strong>{voiceCopy?.impact ?? item.impact}</strong>
+            <p>受影响阶段：{stageLabel(item.stage)}</p>
+            <p>怎么处理：{voiceCopy?.action ?? item.repair_action}</p>
+            <span className={item.blocks_confirmation ? "is-blocking" : ""}>{item.blocks_confirmation ? "阻止创建任务" : `不阻止创建；进入${stageLabel(item.stage)}前需处理`}</span>
+            {onRepair ? <div className={ui.repairActions}>{repairEntries(item.reason, item.stage).map(entry => <button key={entry.href} type="button" disabled={disabled} onClick={() => onRepair(entry.href)}>{entry.label}</button>)}</div> : null}
+            {!voiceCopy ? <details className={ui.diagnostics}><summary>阻断诊断</summary><p>{item.reason} · {item.stage}</p></details> : null}
+          </article>
+        );
+      })}</div>
+    </section>
+  );
 }
 
 export function CreateProductionTaskForm({
@@ -189,11 +235,16 @@ export function CreateProductionTaskForm({
     void verifiedScope().then(async scope => {
       const [v, p, d] = await Promise.all([listVoiceProfiles(), listPersonProfiles(), getDefaultVoice()]);
       const current = await verifiedScope();
-      if (!sameDraftScope(scope, current)) throw new Error("成员或工作区在档案读取期间变化，没有使用旧档案。");
+      if (!sameDraftScope(scope, current)) throw new DraftScopeChangedError();
       if (!active) return;
       setVoices(v.items); setPeople(p.items);
       if (d && !voiceSelectionEdited.current && !submittingRef.current) { setVoicePin({ profile_id: d.id, version: d.version }); ++inputRevision.current; setPreview(null); }
-    }).catch(cause => { if (active) setProfilesError(cause instanceof Error ? cause.message : "档案读取失败"); });
+    }).catch(cause => {
+      if (!active) return;
+      setProfilesError(cause instanceof DraftScopeChangedError
+        ? "成员或工作区已切换。请在当前工作区重新打开制作表单。"
+        : "暂时无法读取声音和人物。请重新打开制作表单后再选择。");
+    });
     return () => { active = false; };
   }, [savedRequestId]);
   const [goal, setGoal] = useState(initialGoal);
@@ -277,7 +328,7 @@ export function CreateProductionTaskForm({
   }
   async function verifiedScope(): Promise<DraftScope> {
     const scope = await readPreflightDraftScope();
-    if (draftScope.current && !sameDraftScope(scope, draftScope.current)) throw new Error("成员或工作区已切换，请重新打开新建表单；没有发送原草稿。");
+    if (draftScope.current && !sameDraftScope(scope, draftScope.current)) throw new DraftScopeChangedError("成员或工作区已切换，请重新打开新建表单；没有发送原草稿。");
     return scope;
   }
   async function saveDraft(repairHref?: string) {
@@ -446,6 +497,15 @@ export function CreateProductionTaskForm({
   }
 
   const isPending = pending !== null || created;
+  const listedVoice = voicePin && voices.find(item => item.id === voicePin.profile_id && item.version === voicePin.version);
+  const missingVoiceChoice = Boolean(voicePin && !listedVoice);
+
+  function changeVoiceChoice(voice: VoiceProfile | undefined) {
+    voiceSelectionEdited.current = true;
+    setVoicePin(voice ? { profile_id: voice.id, version: voice.version } : undefined);
+    invalidatePreview();
+  }
+
   return (
     <div className={`creation-plan-form ${ui.form}`}>
       {template ? <section aria-label="所选模板"><strong>{template.name} · v{template.version}</strong><p>{template.settings.script_section_count ? `${template.settings.script_section_count} 段文案 · ` : ""}{template.settings.fit_mode === "fit" ? "完整显示画面" : "填满画面"} · 复用字幕样式</p><p>{template.settings.style_instruction || "未指定额外文案风格"}</p><TemplateSubtitlePreview settings={template.settings} /><button type="button" disabled={!draftReady || isPending} onClick={() => void saveDraft("/templates")}>重新选择模板</button></section> : null}
@@ -471,7 +531,23 @@ export function CreateProductionTaskForm({
         </div>
         <p className="creation-plan-form__ratio">画幅：{aspectRatio}（{template ? "继承所选模板" : "当前本地服务支持的画幅"}）</p>
         {profilesError ? <p role="alert">{profilesError}</p> : null}
-        <label>声音固定版本<AppSelect aria-label="任务声音" disabled={isPending} value={voicePin ? `${voicePin.profile_id}:${voicePin.version}` : ""} onValueChange={newValue =>{voiceSelectionEdited.current=true;const selected=voices.find(item=>`${item.id}:${item.version}`===newValue);setVoicePin(selected ? {profile_id:selected.id,version:selected.version}:undefined);invalidatePreview();}}><AppSelectOption value="">使用已保存默认版本</AppSelectOption>{voicePin && !voices.some(v=>v.id===voicePin.profile_id && v.version===voicePin.version) ? <AppSelectOption value={`${voicePin.profile_id}:${voicePin.version}`} title={voicePin.version}>声音固定版本未返回</AppSelectOption> : null}{voices.map(item=><AppSelectOption key={item.id} value={`${item.id}:${item.version}`} title={item.version}>{profileOptionLabel(item)}</AppSelectOption>)}</AppSelect></label>
+        <label>
+          配音声音
+          <AppSelect aria-label="任务声音" disabled={isPending}
+            value={voicePin ? `${voicePin.profile_id}:${voicePin.version}` : ""}
+            onValueChange={newValue => {
+              const selected = voices.find(item => `${item.id}:${item.version}` === newValue);
+              if (selected || (!newValue && !missingVoiceChoice)) changeVoiceChoice(selected);
+            }}>
+            <AppSelectOption value={missingVoiceChoice && voicePin ? `${voicePin.profile_id}:${voicePin.version}` : ""} disabled={missingVoiceChoice}>
+              {missingVoiceChoice ? "所选声音暂未列出" : "使用默认声音"}
+            </AppSelectOption>
+            {voices.map(item => <AppSelectOption key={`${item.id}:${item.version}`} value={`${item.id}:${item.version}`}>
+              {item.display_name}
+            </AppSelectOption>)}
+          </AppSelect>
+        </label>
+        {missingVoiceChoice ? <button type="button" disabled={isPending} onClick={() => changeVoiceChoice(undefined)}>使用默认声音</button> : null}
         <label>人物固定版本<AppSelect aria-label="任务人物" disabled={isPending || presenterShare===0}
           value={personPin ? `${personPin.profile_id}:${personPin.version}` : ""}
           onValueChange={newValue => {
@@ -482,8 +558,8 @@ export function CreateProductionTaskForm({
           }}>
           <AppSelectOption value="">选择独立人物</AppSelectOption>
           {personPin && !people.some(p => p.id === personPin.profile_id && p.version === personPin.version) ?
-            <AppSelectOption value={`${personPin.profile_id}:${personPin.version}`} title={personPin.version} disabled>人物固定版本未返回</AppSelectOption> : null}
-          {people.map(item => <AppSelectOption key={item.id} value={`${item.id}:${item.version}`} title={item.version} disabled={item.runnable === false}>
+            <AppSelectOption value={`${personPin.profile_id}:${personPin.version}`} disabled>所选人物暂未列出</AppSelectOption> : null}
+          {people.map(item => <AppSelectOption key={item.id} value={`${item.id}:${item.version}`} title={/^\d{1,4}$/.test(item.version) ? item.version : undefined} disabled={item.runnable === false}>
             {profileOptionLabel(item)}{item.runnable === false ? " · 不可用于任务" : ""}
           </AppSelectOption>)}
         </AppSelect></label>

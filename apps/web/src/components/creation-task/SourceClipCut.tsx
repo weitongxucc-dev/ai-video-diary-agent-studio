@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEventHandler } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEventHandler } from "react";
 
 import { getCreationTaskTimelineVersion } from "@/lib/api/creation-tasks";
 import { CreationPlanApiError } from "@/lib/api/creation-transport";
@@ -9,15 +9,14 @@ import { getDevicePreparation, getDeviceResourceStatus } from "@/lib/api/device-
 import {
   cancelCreationTaskMediaJob, checkSourceClipCutSource, getCreationTaskMediaJob, prepareSourceClipCutSource, readSourceClipCutOutput, readSourceClipCutRequest, requireSourceClipCutJob,
   requireSourceClipCutResult, resolveCreationTaskMediaResponse, retryCreationTaskMediaJob, sourceClipCutPublishedVersion, submitSourceClipCut,
-  taskMediaJobLabel, taskMediaResourceCheckLabel, TaskMediaJobError, type SourceClipCutInput,
+  taskMediaJobLabel, TaskMediaJobError, type SourceClipCutInput,
 } from "@/lib/api/task-media";
 import { ApiRequestError } from "@/lib/api/transport";
 import { readLocalMemberToken } from "@/lib/local-member-auth";
 import type { TaskMediaJob } from "@/lib/types";
-import { readCpuPreparationAttempt } from "../cpu-preparation-attempt";
+import { readCpuCutPreparations } from "../cpu-preparation-attempt";
 import { Button } from "../ui/button";
 import { WorkspaceVideo } from "../workbench/WorkspaceMedia";
-import { errorDetails } from "./request-errors";
 import styles from "./SourceClipCut.module.css";
 
 export type SourceClipCutTarget = {
@@ -103,13 +102,13 @@ function readAttempt(key: string): Attempt | null {
       || !saved.input.base_version_id || !saved.input.asset_id || !validRange(saved.input.start_seconds, saved.input.end_seconds)
       || typeof saved.sourceName !== "string" || !Number.isSafeInteger(saved.clipNumber) || !Number.isSafeInteger(saved.baseSequence)
       || (saved.jobId !== undefined && (typeof saved.jobId !== "string" || !saved.jobId))) {
-    throw new Error("无法核对本机保存的原截取请求。");
+    throw new CutFeedback("无法核对本机保存的原截取记录。");
   }
   const publication = saved.observedPublication;
   if (publication !== undefined && (!saved.jobId || typeof publication?.id !== "string" || !publication.id
       || publication.id === saved.input.base_version_id || !Number.isSafeInteger(publication.sequence)
       || publication.sequence <= saved.baseSequence)) {
-    throw new Error("无法核对本机保存的截取发布记录。");
+    throw new CutFeedback("无法核对本机保存的截取保存记录。");
   }
   return saved;
 }
@@ -129,25 +128,28 @@ function rememberCutJob(key: string, original: Attempt, jobId: string): Attempt 
   return received;
 }
 
-function failureMessage(cause: unknown) {
-  if (cause instanceof ApiRequestError) {
-    try {
-      const detail = JSON.parse(cause.message).detail;
-      if (typeof detail === "string") return detail;
-    } catch { /* Retain the original service message. */ }
+class CutFeedback extends Error {}
+
+function failureMessage(cause: unknown, fallback: string) {
+  return cause instanceof CutFeedback ? cause.message : fallback;
+}
+
+function availableCutPreparations(scope: string) {
+  try {
+    return readCpuCutPreparations(scope);
+  } catch {
+    throw new CutFeedback("暂时无法读取本机的截取准备，请在设置查看。");
   }
-  const details = errorDetails(cause);
-  return [details.message, details.repairAction].filter(Boolean).join(" ");
 }
 
 function cutStatus(job: TaskMediaJob) {
   if (job.status === "queued") return taskMediaJobLabel(job);
   if (job.status === "running") return "正在截取并保存 MP4…";
-  if (job.status === "interrupted") return "截取已中断，等待原作业恢复。";
-  if (job.status === "cancelled") return "原截取作业已取消。";
-  if (job.status === "stale") return "原版本、素材或准备回执已失效。";
-  if (job.status === "failed") return job.failure_reason === "result_invalid" ? "原截取文件已丢失或发生变化。" : "截取未完成。";
-  return "截取作业已完成，正在核对登记版本。";
+  if (job.status === "interrupted") return "截取已中断，等待恢复。";
+  if (job.status === "cancelled") return "已取消这次截取。";
+  if (job.status === "stale") return "原版本、素材或设备准备已失效。请重新核对。";
+  if (job.status === "failed") return job.failure_reason === "result_invalid" ? "原截取文件已丢失或发生变化。" : "截取未完成。请先核对原片是否还能打开。";
+  return "已完成截取，正在确认保存到了哪一版。";
 }
 
 export function CutOutput({ taskId, jobId, clipNumber }: { taskId: string; jobId: string; clipNumber?: number }) {
@@ -162,7 +164,7 @@ export function CutOutput({ taskId, jobId, clipNumber }: { taskId: string; jobId
       if (controller.signal.aborted) return;
       output = URL.createObjectURL(blob);
       setUrl(output);
-    }).catch(cause => { if (!controller.signal.aborted) setFailure(failureMessage(cause)); });
+    }).catch(cause => { if (!controller.signal.aborted) setFailure(failureMessage(cause, "暂时无法打开截取文件，请收起后重新打开。")); });
     return () => { controller.abort(); if (output) URL.revokeObjectURL(output); };
   }, [opened, taskId, jobId]);
   return <div className={styles.form}>
@@ -194,7 +196,7 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
   const { start, end, receipt: receiptInput } = (draft ? draft.value : localDraft) ?? emptyDraft(target);
   const setDraft = draft?.onChange ?? setLocalDraft;
   const [verifiedId, setVerifiedId] = useState<string | null>(null);
-  const warningId = useId();
+  const [preparations, setPreparations] = useState<ReturnType<typeof readCpuCutPreparations>>([]);
   const interaction = useRef(false);
   const lifetime = useRef<AbortSignal | null>(null);
   const latestVersionId = useRef(currentVersionId);
@@ -217,11 +219,13 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
 
   const lookupOriginal = useCallback(async (original: Attempt, actorScope: string, signal: AbortSignal) => {
     const key = storageKey(actorScope, taskId);
-    const job = await readSourceClipCutRequest(taskId, original.input, signal);
+    const job = await readSourceClipCutRequest(taskId, original.input, signal).catch(() => {
+      throw new CutFeedback("暂时无法核对这次截取，请稍后再核对。");
+    });
     signal.throwIfAborted();
     const saved = job ? rememberCutJob(key, original, job.job_id) : readAttempt(key);
     if (!saved || !sameCutInput(saved.input, original.input) || saved.baseSequence !== original.baseSequence) {
-      throw new Error("另一窗口已更新原截取记录，请关闭后重新打开。");
+      throw new CutFeedback("另一窗口已更新原截取记录，请关闭后重新打开。");
     }
     callbacks.current.restoreAttempt(saved);
     if (!saved.jobId) setMissingRequestId(original.input.request_id);
@@ -239,7 +243,11 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
       let saved = readAttempt(key);
       callbacks.current.restoreAttempt(saved);
       setScope(current.actor_scope);
-      if (!saved || saved.jobId) return;
+      if (!saved) {
+        setPreparations(availableCutPreparations(current.actor_scope));
+        return;
+      }
+      if (saved.jobId) return;
       setRecovering(true);
       const pending = pendingSubmissions.get(key);
       if (pending?.requestId === saved.input.request_id) {
@@ -247,10 +255,13 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
         signal.throwIfAborted();
         saved = readAttempt(key);
         callbacks.current.restoreAttempt(saved);
-        if (!saved && failure) throw failure.cause;
+        if (!saved) {
+          setPreparations(availableCutPreparations(current.actor_scope));
+          if (failure) throw failure.cause;
+        }
       }
       if (saved && !saved.jobId) await lookupOriginal(saved, current.actor_scope, signal);
-    }).catch(cause => { if (!signal.aborted) setFailure(failureMessage(cause)); })
+    }).catch(cause => { if (!signal.aborted) setFailure(failureMessage(cause, "暂时无法读取截取记录，请稍后重新打开。")); })
       .finally(() => { if (!signal.aborted) setRecovering(false); });
     return () => controller.abort();
   }, [taskId, lookupOriginal, scopeRevision]);
@@ -284,7 +295,7 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
         if (!versionId) return;
         const current = await getDeviceResourceStatus(signal);
         if (signal.aborted) return;
-        if (current.actor_scope !== scope) throw new Error("当前设备或成员已变化，请关闭后重新打开截取。");
+        if (current.actor_scope !== scope) throw new CutFeedback("当前设备或成员已变化，请关闭后重新打开截取。");
         const sequence = hasCurrentResult ? await callbacks.current.onPublished(versionId, signal) : null;
         if (signal.aborted) return;
         let observedPublication: PublishedCut;
@@ -300,11 +311,11 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
               || historical.id === latestVersionId.current || latestVersionId.current !== baseVersionId
               || !Number.isSafeInteger(historical.sequence) || historical.sequence <= originalSequence
               || historical.sequence >= target.baseSequence) {
-            throw new Error("截取回执与作品历史版本不一致，原截取请求已保留。");
+            throw new CutFeedback("截取结果与作品历史版本不一致，原截取记录已保留。");
           }
           observedPublication = { id: historical.id, sequence: historical.sequence };
         } else {
-          throw new Error("截取回执已返回，当前作品版本与登记结果不一致。");
+          throw new CutFeedback("当前作品版本与截取结果不一致，请查看作品历史。");
         }
         // Retain the observed terminal result for dismissing an old receipt.
         // Opening bytes still requires today's authorized result and version.
@@ -315,14 +326,14 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
           setAttempt(current => current?.jobId === jobId ? { ...current, observedPublication } : current);
         }
       } catch (cause) {
-        if (!signal.aborted && !(cause instanceof TaskMediaJobError)) setFailure(failureMessage(cause));
+        if (!signal.aborted && !(cause instanceof TaskMediaJobError)) setFailure(failureMessage(cause, "暂时无法核对这次截取的状态，请稍后重新读取。"));
       }
     };
     void read();
     return () => controller.abort();
   }, [originalInput, originalSequence, jobId, taskId, baseVersionId, target.baseSequence, scope, readRevision]);
 
-  async function run(action: (scope: string, signal: AbortSignal) => Promise<void>) {
+  async function run(action: (scope: string, signal: AbortSignal) => Promise<void>, fallback = "暂时无法完成这次截取操作，请稍后再试。") {
     const signal = lifetime.current;
     if (!scope || !signal || signal.aborted || interaction.current) return;
     interaction.current = true;
@@ -331,67 +342,67 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
     try {
       const current = await getDeviceResourceStatus(signal);
       signal.throwIfAborted();
-      if (current.actor_scope !== scope) throw new Error("当前设备或成员已变化，请关闭后重新打开截取。");
+      if (current.actor_scope !== scope) throw new CutFeedback("当前设备或成员已变化，请关闭后重新打开截取。");
       await action(scope, signal);
     } catch (cause) {
-      if (!signal.aborted) setFailure(failureMessage(cause));
+      if (!signal.aborted) setFailure(failureMessage(cause, fallback));
     } finally {
       interaction.current = false;
       if (!signal.aborted) setBusy(false);
     }
   }
 
-  function checkPreparation(useRecent = false) {
-    if (useRecent && receiptInput !== "") return;
-    const member = useRecent ? readLocalMemberToken() : null;
+  function checkPreparation() {
+    const member = readLocalMemberToken();
     setVerifiedId(null);
     void run(async (actorScope, signal) => {
-      const saved = useRecent ? readCpuPreparationAttempt(actorScope) : null;
-      const id = useRecent ? saved?.workId ?? "" : receiptInput.trim();
-      if (useRecent && (saved?.payload.shape.measure_mp4_cut !== true || !preparationId.test(id))) {
-        throw new Error("当前身份没有可核对的最近截取准备。请在设置查看基础媒体准备，或手动输入已有编号。");
-      }
-      if (!preparationId.test(id)) throw new Error("请粘贴设置中复制的 32 位截取准备回执编号。");
-      const receipt = await getDevicePreparation(id, actorScope, signal);
+      const available = availableCutPreparations(actorScope);
+      setPreparations(available);
+      const selected = available.find(item => item.workId === receiptInput) ?? (!receiptInput ? available[0] : undefined);
+      if (!selected) throw new CutFeedback(available.length
+        ? "原来的准备暂时不可用，请选择另一项准备后重新核对。"
+        : "还没有可核对的截取准备。请在设置完成基础媒体准备，再回到这里核对。");
+      const { workId } = selected;
+      const receipt = await getDevicePreparation(workId, actorScope, signal).catch(cause => {
+        if (cause instanceof ApiRequestError && cause.status === 403) throw new CutFeedback("当前成员无法查看这次截取准备，请选择可使用的准备。");
+        if (cause instanceof ApiRequestError && cause.status === 404) throw new CutFeedback("找不到这次截取准备，请选择其他准备或在设置中准备。");
+        throw new CutFeedback("暂时无法核对这次截取准备，请稍后再试。");
+      });
       signal.throwIfAborted();
-      if (receipt.state !== "done") throw new Error("这次准备尚未完成，请在设置中核对原回执。");
-      const measurement = "mp4_cut_measurement" in receipt ? receipt.mp4_cut_measurement : undefined;
-      if (measurement !== "recorded") {
-        throw new Error(measurement === "not_requested" ? "这次准备未选择 MP4 截取测量。" : "这份回执的截取测量状态未知，请在设置核对。");
-      }
-      await checkSourceClipCutSource(taskId, baseVersionId, target.assetId, signal);
+      if (receipt.state !== "done") throw new CutFeedback("这次准备尚未完成，请在设置查看进度。");
+      if (receipt.mp4_cut_measurement !== "recorded") throw new CutFeedback(receipt.mp4_cut_measurement === "not_requested"
+        ? "这次准备未包含截取测量，请选择其他准备。"
+        : "暂时无法确认这次准备包含截取测量，请在设置核对。");
+      await checkSourceClipCutSource(taskId, baseVersionId, target.assetId, signal).catch(() => {
+        throw new CutFeedback("暂时无法确认这段原片可以截取，请检测截取素材后重新核对。");
+      });
       signal.throwIfAborted();
-      if (useRecent) {
-        const current = await getDeviceResourceStatus(signal);
-        signal.throwIfAborted();
-        if (current.actor_scope !== actorScope || member !== readLocalMemberToken() || latestVersionId.current !== baseVersionId) {
-          throw new Error("当前成员、设备或作品版本已变化，请重新核对截取准备。");
-        }
-        const latest = readCpuPreparationAttempt(actorScope);
-        if (latest?.workId !== id || latest.payload.request_id !== saved?.payload.request_id || !latest.payload.shape.measure_mp4_cut) {
-          throw new Error("最近一次截取准备已变化，请重新核对。");
-        }
-        setDraft({ start, end, receipt: receipt.id });
+      const current = await getDeviceResourceStatus(signal);
+      signal.throwIfAborted();
+      if (current.actor_scope !== actorScope || member !== readLocalMemberToken() || latestVersionId.current !== baseVersionId) {
+        throw new CutFeedback("当前成员、设备或作品版本已变化，请重新核对截取准备。");
       }
+      const latest = availableCutPreparations(actorScope);
+      if (receiptInput ? !latest.some(item => item.workId === workId) : latest[0]?.workId !== workId) {
+        setPreparations(latest);
+        throw new CutFeedback("可用的截取准备已变化，请重新选择后核对。");
+      }
+      setDraft({ start, end, receipt: receipt.id });
       setVerifiedId(receipt.id);
     });
   }
 
-  async function submit(original: Attempt, actorScope: string, signal: AbortSignal, resubmit = false) {
+  async function submit(original: Attempt, actorScope: string, signal: AbortSignal) {
     const key = storageKey(actorScope, taskId);
     const existing = readAttempt(key);
-    if (resubmit && (!existing || !sameCutInput(existing.input, original.input)
-        || existing.baseSequence !== original.baseSequence)) {
-      throw new Error("本机保存的原截取请求已变化，请关闭后重新打开。");
-    }
-    if (existing?.jobId || existing && !sameCutInput(existing.input, original.input)) {
+    if (existing) {
       restoreAttempt(existing);
       return;
     }
-    if (latestVersionId.current !== original.input.base_version_id) throw new Error("作品版本已变化，无法重新提交原截取。");
-    // Save before any write so a lost response or a reopened workbench can use the exact same input.
-    if (!existing) localStorage.setItem(key, JSON.stringify(original));
-    setAttempt(existing ?? original);
+    if (latestVersionId.current !== original.input.base_version_id) throw new CutFeedback("作品已有新版本，请重新选择镜头，再确定截取范围。");
+    // Save before sending so an unknown response remains bound to the original input.
+    localStorage.setItem(key, JSON.stringify(original));
+    setAttempt(original);
     const settled = submitSourceClipCut(taskId, original.input).then(value => {
       // The request can finish after the editor has closed.
       const received = rememberCutJob(key, original, value.job_id);
@@ -403,10 +414,8 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
         callbacks.current.onJob(value);
       }
     }, cause => {
-      // First-send admission rejections precede submission. An earlier unobserved
-      // response may already have committed, so keep its original request.
-      if (!existing && cause instanceof CreationPlanApiError
-          && ([403, 409, 422].includes(cause.status) || cause.submissionEffect === "not_submitted")) {
+      if (cause instanceof CreationPlanApiError && (cause.submissionEffect === "not_submitted"
+          || cause.submissionEffect === null && [403, 409, 422].includes(cause.status))) {
         const pending = readAttempt(key);
         if (pending?.input.request_id === original.input.request_id && !pending.jobId) {
           localStorage.removeItem(key);
@@ -414,9 +423,9 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
             setAttempt(null);
             setVerifiedId(null);
           }
+          throw new CutFeedback("这次截取没有开始，所选范围已保留。请重新核对素材和截取准备。");
         }
       }
-      throw cause;
     });
     const pending = { requestId: original.input.request_id, settled };
     pendingSubmissions.set(key, pending);
@@ -442,31 +451,9 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
   }
 
   const originalMissing = attempt !== null && !attempt.jobId && missingRequestId === attempt.input.request_id;
-  const canResubmit = originalMissing && current && baseVersionId === attempt.input.base_version_id
-    && target.baseSequence === attempt.baseSequence && target.assetId === attempt.input.asset_id
-    && target.clipNumber === attempt.clipNumber && attempt.input.start_seconds >= target.start
-    && attempt.input.end_seconds <= target.end;
-
-  function checkOriginal(original: Attempt, resubmit: boolean) {
+  function checkOriginal(original: Attempt) {
     setMissingRequestId(null);
-    void run(async (actorScope, signal) => {
-      const saved = await lookupOriginal(original, actorScope, signal);
-      if (!resubmit || saved.jobId) return;
-      // A missing receipt can race a committed submission, so retain the original UUID and exact input.
-      setMissingRequestId(null);
-      const detail = await getCreationTaskTimelineVersion(taskId, original.input.base_version_id);
-      if (detail.task_id !== taskId || detail.version.id !== original.input.base_version_id
-          || detail.version.sequence !== original.baseSequence || detail.version.is_current !== true) {
-        throw new Error("作品版本已变化，无法重新提交原截取。");
-      }
-      signal.throwIfAborted();
-      const device = await getDeviceResourceStatus(signal);
-      signal.throwIfAborted();
-      if (device.actor_scope !== actorScope) throw new Error("当前设备或成员已变化，请关闭后重新打开截取。");
-      await checkSourceClipCutSource(taskId, original.input.base_version_id, original.input.asset_id, signal);
-      signal.throwIfAborted();
-      await submit(original, actorScope, signal, true);
-    });
+    void run(async (actorScope, signal) => { await lookupOriginal(original, actorScope, signal); });
   }
 
   const taskBusy = job && ["queued", "running", "interrupted"].includes(job.status);
@@ -487,38 +474,32 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
     }}>重新读取截取记录</Button> : null}
     {attempt ? <>
       <p>原片 {attempt.input.start_seconds}–{attempt.input.end_seconds} 秒</p>
-      <p role="status">{savedVersion ? `MP4 已保存到作品，登记于第 ${savedVersion.sequence} 版。`
-        : previousPublication ? `原截取已登记于第 ${previousPublication.sequence} 版，当前作品版本已变化。`
-        : job ? cutStatus(job) : attempt.jobId ? "正在读取原截取作业…" : recovering ? "正在核对原截取提交…"
-        : originalMissing ? "暂未读到原截取回执。" : "原请求尚未取得队列回执。"}</p>
-      {job?.status === "failed" && job.failure_reason && job.failure_reason !== "result_invalid" ? <p>原因：{job.failure_reason}</p> : null}
-      {job?.repair_action ? <p>{job.repair_action}</p> : null}
-      {job?.resource_wait ? <details><summary>设备等待条件</summary><p>{job.resource_wait.summary}</p>
-        <ul>{job.resource_wait.checks.map(check => <li key={check.metric}>{taskMediaResourceCheckLabel(check)}</li>)}</ul>
-      </details> : null}
-      {savedVersion && !savedCurrent ? <p>作品当前版本已变化，请从历史核对原登记版本。</p> : null}
+      <p role="status">{savedVersion ? `MP4 已保存到作品第 ${savedVersion.sequence} 版。`
+        : previousPublication ? `截取文件已保存到第 ${previousPublication.sequence} 版，当前作品版本已变化。`
+        : job ? cutStatus(job) : attempt.jobId ? "正在读取这次截取的状态…" : recovering ? "正在核对截取状态…"
+        : originalMissing ? "暂未查到这次截取，请稍后再核对。" : "还不能确认这次截取是否已经开始。"}</p>
+      {savedVersion && !savedCurrent ? <p>作品当前版本已变化，请在作品历史中查看截取文件。</p> : null}
       {savedCurrent && attempt.jobId ? <CutOutput taskId={taskId} jobId={attempt.jobId} clipNumber={attempt.clipNumber} /> : null}
       <div className={styles.actions}>
         {!attempt.jobId ? <Button type="button" variant="outline" disabled={busy || recovering}
-          onClick={() => checkOriginal(attempt, false)}>核对原提交</Button> : null}
-        {canResubmit ? <Button type="button" disabled={busy || recovering}
-          onClick={() => checkOriginal(attempt, true)}>按原请求重新提交</Button> : null}
+          onClick={() => checkOriginal(attempt)}>核对截取状态</Button> : null}
         {attempt.jobId && failure ? <Button variant="outline" disabled={busy} onClick={() => {
           setFailure(null); setReadRevision(value => value + 1);
-        }}>重读原作业</Button> : null}
+        }}>重新查看截取状态</Button> : null}
         {taskBusy ? <Button variant="outline" disabled={busy} onClick={() => void run(async (_, signal) => {
           await cancelCreationTaskMediaJob(taskId, job.job_id);
           if (!signal.aborted) setReadRevision(value => value + 1);
-        })}>取消截取</Button> : null}
+        }, "暂时无法确认是否已取消，请重新查看截取状态。")}>取消截取</Button> : null}
         {originalRetry ? <Button variant="outline" disabled={busy} onClick={() => void run(async (_, signal) => {
           await retryCreationTaskMediaJob(taskId, job.job_id);
           if (!signal.aborted) setReadRevision(value => value + 1);
-        })}>重试原作业</Button> : null}
+        }, "暂时无法确认截取是否已继续，请重新查看截取状态。")}>重试这次截取</Button> : null}
         {canStartAnother ? <Button variant="ghost" disabled={busy} onClick={() => void run(async actorScope => {
           const key = storageKey(actorScope, taskId);
           if (readAttempt(key)?.input.request_id !== attempt.input.request_id) {
-            throw new Error("另一窗口已更新原截取记录，请关闭后重新打开。");
+            throw new CutFeedback("另一窗口已更新原截取记录，请关闭后重新打开。");
           }
+          setPreparations(availableCutPreparations(actorScope));
           localStorage.removeItem(key);
           setAttempt(null); setJob(null); setSavedVersion(null); setVerifiedId(null);
         })}>截取另一段</Button> : null}
@@ -534,23 +515,27 @@ export function SourceClipCut({ target, currentVersionId, onJob, onPublished, dr
           disabled={busy} onChange={event => setDraft({ start, end: event.target.value, receipt: receiptInput })} /></label>
       </div>
       {inRange ? <p>截取时长 {Number((endValue - startValue).toFixed(3))} 秒</p> : null}
-      <label>截取准备回执编号<input value={receiptInput} required autoComplete="off" spellCheck={false} disabled={busy}
-        aria-describedby={warningId} onChange={event => { setDraft({ start, end, receipt: event.target.value }); setVerifiedId(null); }} /></label>
-      <p id={warningId}>也可从<Link href="/settings?section=runtime">设置 → 高级诊断 → 基础媒体准备</Link>复制编号后手动核对。</p>
-      {sourceProbeRequested ? <p role="status">已请求原片检测。等待设备完成后，请重新核对回执。</p> : null}
-      {boundReceipt ? <p role="status">已核对这份准备回执。提交时会复查素材、工具、区间和额度。</p> : null}
+      {preparations.length ? <label>截取准备<select value={receiptInput || preparations[0].workId}
+        disabled={busy} onChange={event => { setDraft({ start, end, receipt: event.target.value }); setVerifiedId(null); }}>
+        {receiptInput && !preparations.some(item => item.workId === receiptInput)
+          ? <option value={receiptInput} disabled>原准备暂不可用</option> : null}
+        {preparations.map(({ workId, width_px, height_px, frame_rate, duration_seconds }, index) => (
+          <option key={workId} value={workId}>{index === 0 ? "最近记录" : `此前的准备 ${index}`} · {width_px}×{height_px} · {frame_rate} 帧/秒 · {duration_seconds} 秒</option>
+        ))}
+      </select></label> : null}
+      {!boundReceipt ? <Link href="/settings?section=runtime">查看基础媒体准备</Link> : null}
+      {sourceProbeRequested ? <p role="status">已开始检测原片，完成后请重新核对。</p> : null}
+      {boundReceipt ? <p role="status">已核对这次准备。保存时会复查素材、截取区间和设备条件。</p> : null}
       <div className={styles.actions}>
-        <Button type="button" variant="outline" disabled={busy || receiptInput !== ""}
-          onClick={() => checkPreparation(true)}>核对最近一次截取准备</Button>
+        <Button type="button" variant="outline" disabled={busy} onClick={checkPreparation}>核对截取准备</Button>
         <Button type="button" variant="outline" disabled={busy || !scope || !current} onClick={() => {
           void run(async (_, signal) => {
             const receipt = await prepareSourceClipCutSource(taskId, baseVersionId, target.assetId, signal);
             signal.throwIfAborted();
-            if (!receipt.request_id) throw new Error("未收到原片检测请求回执。");
+            if (!receipt.request_id) throw new CutFeedback("暂时无法确认检测是否开始，请在素材库查看原片状态。");
             setSourceProbeRequested(true);
-          });
+          }, "暂时无法确认检测是否开始，请在素材库查看原片状态。");
         }}>检测截取素材</Button>
-        <Button type="button" variant="outline" disabled={busy || !scope || !current} onClick={() => checkPreparation()}>核对回执</Button>
         <Button type="submit" disabled={!scope || busy || !current || !boundReceipt || !inRange}>{busy && boundReceipt ? "正在提交…" : "截取并保存"}</Button>
       </div>
     </form> : null}

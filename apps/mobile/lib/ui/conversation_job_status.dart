@@ -15,10 +15,12 @@ class ConversationJobStatus extends StatefulWidget {
     required this.taskId,
     required this.turnId,
     required this.taskStatus,
+    this.playableVersion,
   });
   final MobileStore store;
   final String taskId;
   final String? turnId, taskStatus;
+  final int? playableVersion;
   @override
   State<ConversationJobStatus> createState() => _ConversationJobStatusState();
 }
@@ -62,8 +64,19 @@ class _ConversationJobStatusState extends State<ConversationJobStatus>
 
   void _watch(bool active) {
     _timer?.cancel();
-    if (!active) return;
+    if (!active) {
+      // A response begun before suspension cannot validate the resumed card.
+      _reading = null;
+      if (_job != null || _error != null) {
+        setState(() {
+          _job = null;
+          _error = null;
+        });
+      }
+      return;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(_refresh()));
+    WidgetsBinding.instance.ensureVisualUpdate();
     _timer = Timer.periodic(
       const Duration(seconds: 4),
       (_) => unawaited(_refresh()),
@@ -125,15 +138,16 @@ class _ConversationJobStatusState extends State<ConversationJobStatus>
     super.dispose();
   }
 
-  String get _label {
+  String? get _label {
     if (!widget.store.connected) return '已离线';
     if (_error != null) return _error!;
     final job = _job;
-    if (job == null) return '正在查看进度';
+    if (job == null) return widget.playableVersion == null ? '正在查看进度' : null;
     if (needsDesktopConfirmation(widget.taskStatus, job.status)) {
       return '请在电脑打开作品，确认下一步';
     }
     if (job.jobId == null) {
+      if (widget.playableVersion != null) return null;
       return widget.taskStatus == 'completed'
           ? '请刷新查看当前版本'
           : '作品${taskStatusLabel(widget.taskStatus)}';
@@ -155,17 +169,24 @@ class _ConversationJobStatusState extends State<ConversationJobStatus>
   }
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Text(_label),
-      Text(
-        widget.store.connected ? '查看进度和结果' : '查看连接状态',
-        style: const TextStyle(color: blue, fontSize: 13),
-      ),
-    ],
-  );
+  Widget build(BuildContext context) {
+    final status = _label;
+    final version = widget.playableVersion;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (status != null) Text(status),
+        Text(
+          version != null
+              ? '作品当前第 $version 版可播放'
+              : widget.store.connected
+              ? '查看进度和结果'
+              : '查看连接状态',
+          style: const TextStyle(color: blue, fontSize: 13),
+        ),
+      ],
+    );
+  }
 }
 
 bool needsDesktopConfirmation(String? taskStatus, TaskRuntimeStatus status) =>

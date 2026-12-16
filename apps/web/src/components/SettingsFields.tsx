@@ -84,7 +84,7 @@ export function FieldRow({ field }: { field: FieldDef }) {
             maxLength={512}
             name={field.name}
             placeholder={field.placeholder}
-            title="支持 POSIX 与 Windows 绝对路径，留空保持现有值"
+            title={`请填写${field.kind === "file" ? "文件" : "文件夹"}的完整路径。留空时保留原设置。`}
             type="text"
             defaultValue={field.defaultValue ?? ""}
           />

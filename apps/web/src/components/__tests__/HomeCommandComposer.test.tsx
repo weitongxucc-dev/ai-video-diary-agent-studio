@@ -957,11 +957,11 @@ describe("HomeCommandComposer", () => {
   });
 
   it.each([
-    new CreationPlanApiError(409, "another_conflict", "当前任务版本已变化，请重新查看选中对象后发送。"),
-    new CreationPlanApiError(403, "creation_task_timeline_version_conflict", "当前权限不可用。"),
-    new CreationPlanApiError(409, null, "当前任务版本已变化，请重新查看选中对象后发送。"),
-    new Error("当前任务版本已变化，请重新查看选中对象后发送。"),
-  ])("keeps non-target errors unchanged without refreshing the task (%#)", async failure => {
+    [new CreationPlanApiError(409, "another_conflict", "QZX internal conflict"), "暂时无法确认这条要求是否送达"],
+    [new CreationPlanApiError(403, "creation_task_timeline_version_conflict", "QZX internal permission"), "当前账号无法发送这条要求"],
+    [new CreationPlanApiError(409, null, "QZX internal unclassified"), "暂时无法确认这条要求是否送达"],
+    [new Error("当前任务版本已变化，请重新查看选中对象后发送。"), "暂时无法确认这条要求是否送达"],
+  ] as const)("preserves the draft and projects a non-target send error without refreshing the task (%#)", async (failure, feedback) => {
     configuredModel();
     const onTaskUpdated = vi.fn();
     mocks.sendTaskTurn.mockRejectedValueOnce(failure);
@@ -970,7 +970,8 @@ describe("HomeCommandComposer", () => {
     fireEvent.change(input, {target: {value: "保留未发送要求"}});
     await waitFor(() => expect(screen.getByRole("button", {name: "发送"})).toBeEnabled());
     fireEvent.click(screen.getByRole("button", {name: "发送"}));
-    expect(await screen.findAllByText(failure.message)).not.toHaveLength(0);
+    expect(await screen.findByRole("alert")).toHaveTextContent(feedback);
+    expect(document.body.innerHTML).not.toContain(failure.message);
     expect(input).toHaveValue("保留未发送要求");
     expect(onTaskUpdated).not.toHaveBeenCalled();
     expect(mocks.sendTaskTurn).toHaveBeenCalledOnce();
@@ -1036,7 +1037,8 @@ describe("HomeCommandComposer", () => {
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     await screen.findByRole("dialog", { name: "修改预览" });
     fireEvent.click(screen.getByRole("button", { name: "确认修改" }));
-    expect(await screen.findByText("修改已排队，作业 ID：person-job。队列回执不代表制作完成，当前版本保持不变。")).toBeInTheDocument();
+    expect(await screen.findByText("修改已排队，当前版本尚未更新。")).toBeInTheDocument();
+    expect(document.body.innerHTML).not.toContain("person-job");
     expect(mocks.confirmEdit).toHaveBeenCalledWith("task-1", "proposal-person");
     expect(onTaskUpdated).toHaveBeenCalledOnce();
     expect(screen.queryByText("修改已完成。")).not.toBeInTheDocument();
@@ -1112,7 +1114,8 @@ describe("HomeCommandComposer", () => {
     const view=render(<HomeCommandComposer task={task} onTaskUpdated={onTaskUpdated}/>);
     await readyInput('任务对话要求');
     fireEvent.click(screen.getByRole('button',{name:'撤销修改'}));
-    await screen.findByText('原读取拒绝');
+    await screen.findByText('暂时无法读取原撤销结果，请查询原撤销结果。');
+    expect(document.body.innerHTML).not.toContain('原读取拒绝');
     await waitFor(()=>expect(onTaskUpdated).toHaveBeenCalledOnce());
     const requestId=mocks.undoEdit.mock.calls[0][1].request_id;
     view.rerender(<HomeCommandComposer task={{...task}} onTaskUpdated={onTaskUpdated}/>);

@@ -25,7 +25,7 @@ function KnowledgePageContent() {
       setItems(response.items);
     } catch (cause) {
       if (request !== latestRequest.current) return;
-      setError(sourceErrorMessage(cause));
+      setError(sourceErrorMessage(cause, "暂时无法读取知识库，请重新读取。"));
     } finally { if (request === latestRequest.current) setLoading(false); }
   }, []);
   useEffect(() => {

@@ -2,6 +2,7 @@
 import { Button } from "../ui/button";
 import Link from "next/link";
 import { FolderPlus, FolderSearch, LoaderCircle } from "lucide-react";
+import { hasMaterialImporter } from "@/lib/directoryPicker";
 import type { ReactNode } from "react";
 import type { MaterialIntakeStatus, MaterialPendingCopy } from "@/lib/types";
 import type { useLocalMaterialImport } from "./useLocalMaterialImport";
@@ -17,10 +18,10 @@ type Props = {
     importResult: ReturnType<typeof useLocalMaterialImport>["importResult"];
     onRefresh: () => void;
     onBind: () => void;
-    onLocalImport: () => void;
+    onLocalImport?: () => void;
     onScan: () => void;
     onConfirmCopy: (file: MaterialPendingCopy) => void;
-    mediaLinkImport: ReactNode;
+    mediaLinkImport?: ReactNode;
 };
 export function MaterialIntakePanel({ intake, intakeError, intakeBusy, busy, importBusy, importResult, onRefresh, onBind, onLocalImport, onScan, onConfirmCopy, mediaLinkImport }: Props) {
     const directoryNeedsRepair = intake?.binding_available && intake.configured_directory
@@ -65,10 +66,10 @@ export function MaterialIntakePanel({ intake, intakeError, intakeBusy, busy, imp
                   </details>
                 </div>
                 {intake.directory_state === "ready" ? (<span className={styles.intakeRow}>
-                    <button className={styles.intakeSecondary} disabled={importBusy || busy !== null || intakeBusy !== null} onClick={onLocalImport} type="button">
+                    {onLocalImport && hasMaterialImporter() ? <button className={styles.intakeSecondary} disabled={importBusy || busy !== null || intakeBusy !== null} onClick={onLocalImport} type="button">
                       {importBusy ? <LoaderCircle className="is-spinning" size={15}/> : <FolderPlus size={15}/>}
                       {importBusy ? "正在导入…" : "导入本地素材"}
-                    </button>
+                    </button> : null}
                     <button className={styles.intakeSecondary} disabled={busy !== null || intakeBusy !== null || importBusy} onClick={onScan} type="button">
                       {busy === "scan" ? <LoaderCircle className="is-spinning" size={15}/> : <FolderSearch size={15}/>}
                       {busy === "scan" ? "正在检查…" : "立即检查"}
@@ -84,24 +85,7 @@ export function MaterialIntakePanel({ intake, intakeError, intakeBusy, busy, imp
                       </button>
                     </div>))}
                 </section>) : null}
-              {importResult ? (<p className={styles.intakeDescription} role={importResult.error || importResult.failures.length > 0 ? "alert" : "status"}>
-                  {importResult.canceled ? "已取消导入，源文件保持不变。" : null}
-                  {!importResult.canceled && importResult.error ? importResult.error : null}
-                  {!importResult.error && importResult.copied.length > 0
-                    ? `已复制 ${importResult.copied.length} 个文件到素材目录：${importResult.copied.map((entry) => entry.fileName).join("、")}。复制完成确认已保存，等待接收并分析，源文件保持不变。`
-                    : null}
-                  {!importResult.error && importResult.copied.length === 0 && !importResult.canceled
-                    && importResult.failures.length === 0 && importResult.skipped.length > 0
-                    ? `没有可导入的文件：${importResult.skipped.join("、")}。仅支持 MP4、MOV、M4V、WebM。`
-                    : null}
-                  {importResult.failures.length > 0
-                    ? `导入失败 ${importResult.failures.length} 个：${importResult.failures.map((entry) => `${entry.sourceName}（${entry.error}）`).join("；")}`
-                    : null}
-                  {importResult.skipped.length > 0 && importResult.copied.length > 0
-                    ? `跳过不支持的文件：${importResult.skipped.join("、")}。`
-                    : null}
-                  {importResult.warning ? ` ${importResult.warning}` : null}
-                </p>) : null}
+              <MaterialImportFeedback importResult={importResult} onCheckReception={onRefresh} />
               {mediaLinkImport}
               <div className={styles.intakeCounts} aria-label="自动接入进度">
                 <span>待确认复制 {intake.pending_files.length}</span>
@@ -112,4 +96,26 @@ export function MaterialIntakePanel({ intake, intakeError, intakeBusy, busy, imp
               </div>
             </>)}
         </section>);
+}
+
+export function MaterialImportFeedback({ importResult, onCheckReception }: Pick<Props, "importResult"> & { onCheckReception: () => void }) {
+  return importResult ? <p className={styles.intakeDescription} role={importResult.error || importResult.failures.length > 0 ? "alert" : "status"}>
+    {importResult.canceled ? "已取消导入，源文件保持不变。" : null}
+    {!importResult.canceled && importResult.error ? importResult.error : null}
+    {!importResult.error && importResult.copied.length > 0
+      ? `已复制 ${importResult.copied.length} 个文件到素材目录：${importResult.copied.map((entry) => entry.fileName).join("、")}。复制完成确认已保存，等待接收并分析，源文件保持不变。`
+      : null}
+    {!importResult.error && importResult.copied.length === 0 && !importResult.canceled
+      && importResult.failures.length === 0 && importResult.skipped.length > 0
+      ? `没有可导入的文件：${importResult.skipped.join("、")}。仅支持 MP4、MOV、M4V、WebM 视频及 JPG、PNG 图片。`
+      : null}
+    {importResult.failures.length > 0
+      ? `${importResult.failures.length} 个文件需要核对：${importResult.failures.map((entry) => `${entry.sourceName}（${entry.error}）`).join("；")}`
+      : null}
+    {importResult.skipped.length > 0 && importResult.copied.length > 0
+      ? `跳过不支持的文件：${importResult.skipped.join("、")}。`
+      : null}
+    {importResult.warning ? ` ${importResult.warning}` : null}
+    {importResult.failures.length ? <Button variant="ghost" type="button" onClick={onCheckReception}>查看接收情况</Button> : null}
+  </p> : null;
 }

@@ -1,5 +1,5 @@
 import { chooseSelectValue, inspectSelectOptions } from "@/components/__tests__/select-interaction";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { AnchorHTMLAttributes, ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -301,4 +301,50 @@ it("saves the supported subscription selected by its platform control without a 
   expect(await screen.findByText("信息源已保存，可执行同步。")).toBeInTheDocument();
   expect(rule).toHaveValue("");
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+const firstSource = { id: "a", platform: "external_urls", connection_status: "ready", account_or_rule: "https://example.com/a", permissions: [], frequency: "手动", latest_run_id: null };
+const secondSource = { ...firstSource, id: "b", account_or_rule: "https://example.com/b" };
+
+it("only displays the selected source after an older read returns late", async () => {
+  api.listSourceConnectors.mockResolvedValue({ items: [firstSource, secondSource] });
+  const earlier = { ...parsed, connector_id: "a", title: "来源 A 条目" };
+  const current = { ...parsed, connector_id: "b", title: "来源 B 条目" };
+  let resolveEarlier!: (value: { items: typeof parsed[]; total_count: number }) => void;
+  api.listSourceItems.mockImplementation((id?: string) => id === "a"
+    ? new Promise(resolve => { resolveEarlier = resolve; })
+    : Promise.resolve({ items: id === "b" ? [current] : [], total_count: id === "b" ? 1 : 0 }));
+  render(<SourcesPage />);
+  fireEvent.click(screen.getByText("持续订阅与信息源 · 高级"));
+  await waitFor(() => expect(api.listSourceItems).toHaveBeenCalledWith("a"));
+  fireEvent.click(screen.getByRole("button", { name: /https:\/\/example.com\/b/ }));
+  expect(await screen.findByText(current.title)).toBeVisible();
+  await act(async () => resolveEarlier({ items: [earlier], total_count: 1 }));
+  expect(screen.getByText(current.title)).toBeVisible();
+  expect(screen.queryByText(earlier.title)).not.toBeInTheDocument();
+});
+
+it("shows a list read error instead of an empty library and can read again", async () => {
+  api.listSourceItems.mockRejectedValueOnce(new Error("synthetic transport error"));
+  render(<SourcesPage />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法读取当前来源的内容");
+  expect(screen.queryByText("还没有信息条目")).not.toBeInTheDocument();
+  expect(screen.queryByText("0 条")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "重新读取来源" }));
+  expect(await screen.findByText("还没有信息条目")).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("retains the sync failure when the list refresh succeeds", async () => {
+  api.listSourceConnectors.mockResolvedValue({ items: [firstSource] });
+  api.listSourceItems.mockResolvedValue({ items: [parsed], total_count: 1 });
+  api.syncSourceConnector.mockRejectedValue(new SourceApiError("sync unavailable", 503));
+  api.sourceErrorMessage.mockReturnValue("暂时无法同步此来源，请稍后重试。");
+  render(<SourcesPage />);
+  fireEvent.click(screen.getByText("持续订阅与信息源 · 高级"));
+  await screen.findByText(parsed.title);
+  fireEvent.click(screen.getByRole("button", { name: /^同步 / }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法同步此来源");
+  expect(await screen.findByText(parsed.title)).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent("暂时无法同步此来源");
 });

@@ -43,6 +43,8 @@ const usageLabel = (value?: string) => value ? useLabels[value] ?? "历史使用
 
 type View = "people" | "voices" | "dictionary" | "authorizations";
 const id = (prefix: string) => `${prefix}-${crypto.randomUUID()}`;
+class ProfileInputError extends Error {}
+
 const viewLabel: Record<View, string> = { people: "人物形象", voices: "声音", dictionary: "朗读替换", authorizations: "授权记录" };
 const profileViews = ["people", "voices"] as const;
 const previewLanguageLabels = { zh: "中文", en: "English" };
@@ -183,9 +185,9 @@ export function PeopleAndVoiceWorkspace({ initialView = "people", embedded = fal
     const timer = setInterval(() => { void listMediaPreviews().then(r => setPreviews(r.items)).catch(cause => setError(mediaProfilesErrorMessage(cause))); }, 1500);
     return () => clearInterval(timer);
   }, [previews]);
-  async function run(action: () => Promise<unknown>) {
+  async function run(action: () => Promise<unknown>, fallback: string) {
     setBusy(true); setError(null);
-    try { await action(); } catch (cause) { setError(cause instanceof Error ? cause.message : mediaProfilesErrorMessage(cause)); }
+    try { await action(); } catch (cause) { setError(cause instanceof ProfileInputError ? cause.message : mediaProfilesErrorMessage(cause, fallback)); }
     finally { setBusy(false); }
   }
   async function preview() {
@@ -194,17 +196,17 @@ export function PeopleAndVoiceWorkspace({ initialView = "people", embedded = fal
         await createVoicePreview({ voice_profile_id: selectedVoice.id, voice_version: selectedVoice.version, preview_text: previewText, language: previewLanguage, retry: Boolean(activePreview && !["queued", "running", "succeeded"].includes(activePreview.status)) });
       } else if (selectedPerson && selectedVoice) {
         const upstream = selectedVoicePreview;
-        if (!upstream) throw new Error("先完成当前声音版本的独立试听，再制作人物短预览。");
+        if (!upstream) throw new ProfileInputError("先完成当前声音版本的独立试听，再制作人物短预览。");
         const capability = await getMediaCapability("avatar-lipsync");
-        if (!capability.model_id) throw new Error(capability.message);
+        if (!capability.model_id) throw new ProfileInputError("暂时无法制作人物预览，请查看运行条件。");
         await createAvatarLipsyncPreview({ person_profile_id: selectedPerson.id, person_version: selectedPerson.version, voice_profile_id: selectedVoice.id, voice_version: selectedVoice.version, voice_preview_identity: upstream.identity, motion: "natural", expression: "neutral", model_id: capability.model_id, authorization_id: selectedPerson.current_authorization?.id ?? null, authorization_version: selectedPerson.current_authorization?.version ?? null, retry: Boolean(activePreview && !["queued", "running", "succeeded"].includes(activePreview.status)) });
       }
       await refresh();
-    });
+    }, "暂时无法确认预览请求是否受理。参考已保留，请先刷新并核对试听或预览记录。");
   }
   async function entry(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); const form = event.currentTarget; const data = new FormData(form);
-    await run(async () => { await savePronunciationEntry({ id:id("pronunciation"), term:String(data.get("term")), language:String(data.get("language")) as "zh", target_pronunciation:String(data.get("target")), scope:"workspace", scope_reference:null, version:"v1" }); await refresh(); form.reset(); });
+    await run(async () => { await savePronunciationEntry({ id:id("pronunciation"), term:String(data.get("term")), language:String(data.get("language")) as "zh", target_pronunciation:String(data.get("target")), scope:"workspace", scope_reference:null, version:"v1" }); await refresh(); form.reset(); }, "暂时无法确认朗读替换是否保存。原输入已保留，请先刷新规则列表。");
   }
   function closeDetail() {
     ++editorGeneration.current;
@@ -231,12 +233,11 @@ export function PeopleAndVoiceWorkspace({ initialView = "people", embedded = fal
           const object = await getPersonProfile(selected.id, version);
           if (editorGeneration.current === ticket) setPerson(object);
         }
-      });
+      }, "暂时无法读取所选档案版本。请重新选择版本。");
     }}>{versions.map((item,index) => <AppSelectOption key={item.version} value={item.version}>第{versions.length-index}版</AppSelectOption>)}</AppSelect></label>
     <ReferencePlayback object={selected} voice={view === "voices"}/>
     <details><summary>档案标识</summary><p>{selected.id} · {selected.version}</p></details>
     {!selected.runnable ? <p>当前参考不能用于生成。编辑参考可重新选择来源或检查使用限制。</p> : null}
-    {selected.runnable_reason ? <details><summary>参考诊断</summary><p>{selected.runnable_reason}</p></details> : null}
     {inResourcePane ? <p>{displayedPreview ? "已保存的固定版本预览。" : "此版本暂无已生成的预览。"}在完整管理中可编辑档案或检查生成条件。</p> : <>
       {view === "voices" && selectedVoice ? <><p>{selectedVoice.reference_text || "参考文字未填写；生成前需填写实际对应文字。"}</p>{selectedVoice.language === "zh-en" ? <div role="group" aria-label="试听语言" className={styles.previewLanguage}><span>试听语言</span>{(["zh", "en"] as const).map(language => <Button key={language} type="button" variant={previewLanguage === language ? "secondary" : "outline"} aria-pressed={previewLanguage === language} disabled={busy} onClick={() => setBilingualPreviewLanguage(language)}>{previewLanguageLabels[language]}</Button>)}</div> : <p>试听语言：{previewLanguageLabels[selectedVoice.language]}</p>}<label>短试听文字<textarea aria-label="短试听文字" value={previewText} onChange={event => setPreviewText(event.target.value)} disabled={busy}/></label></> : <label>本次预览声音<AppSelect aria-label="人物预览声音" value={selectedVoice?.id ?? ""} onValueChange={newValue => setVoice(voices.find(v => v.id===newValue) ?? null)}><AppSelectOption value="">选择独立声音</AppSelectOption>{voices.map(v => <AppSelectOption key={v.id} value={v.id}>{v.display_name}</AppSelectOption>)}</AppSelect></label>}
       {view!=="voices" ? selectedVoicePreview ? <p>口型将使用该声音版本最近成功的试听：{selectedVoicePreview.preview_text || "历史记录未保存文字，音频身份仍为已记录的同一声音版本。"}</p> : <p>先为选中的声音生成短试听，再回来制作人物口型。 <button type="button" onClick={()=>{setView("voices");setShowDetail(Boolean(selectedVoice));}}>打开声音试听</button></p> : null}
@@ -249,7 +250,7 @@ export function PeopleAndVoiceWorkspace({ initialView = "people", embedded = fal
           ++defaultVoiceRead.current;
           setDefault(saved);
           setNotice("已保存默认声音的固定版本。");
-        })}>{defaultVoice?.id===selectedVoice.id && defaultVoice.version===selectedVoice.version ? "当前默认版本" : "设为默认声音"}</button> : null}
+        }, "暂时无法确认默认声音是否已更新，请先刷新列表。")}>{defaultVoice?.id===selectedVoice.id && defaultVoice.version===selectedVoice.version ? "当前默认版本" : "设为默认声音"}</button> : null}
         <button type="button" disabled={busy || voicePreviewBusy || Boolean(voiceModelMismatch) || !selected.runnable || generationCapability?.available === false || (view === "voices" ? !selectedVoice?.reference_text.trim() || !previewText.trim() : !selectedVoice || !selectedVoicePreview) || activePreview?.status==="queued" || activePreview?.status==="running"} onClick={() => void preview()}>{view==="voices" ? "生成短试听" : "制作人物短预览"}</button>
       </div>
     </>}
@@ -257,12 +258,16 @@ export function PeopleAndVoiceWorkspace({ initialView = "people", embedded = fal
       <strong>{view==="voices"?"生成试听结果":"生成口型结果"}</strong>
       {view==="voices" ? <><p>这次结果的试听语言：{resultLanguageLabel}</p><p>这次结果的试听文字：{displayedPreview.preview_text || "历史记录未保存试听文字"}</p>{!inResourcePane && displayedPreview.preview_text!==previewText.trim() ? <p>当前输入与这条结果不同，修改文字后需要生成新的试听。</p> : null}</> : null}
       <p>{({queued:"等待设备许可",running:"正在生成",succeeded:"已生成",cancelled:"已取消",failed:"失败",blocked:"阻断",unavailable:"能力不可用"})[displayedPreview.status]}</p>
-      <p>{displayedPreview.impact} {displayedPreview.repair_action}</p>
-      {displayedPreview.reason ? <details><summary>预览诊断</summary><p>{displayedPreview.reason}</p></details> : null}
+      {displayedPreview.status === "queued" && displayedPreview.reason === "resource_pressure"
+        ? <p>正在等待电脑空闲，原请求会继续处理。</p> : null}
+      {displayedPreview.status === "failed"
+        ? <p>本次预览没有生成。参考和输入仍在，可查看运行条件后重试。</p> : null}
+      {displayedPreview.status === "blocked" || displayedPreview.status === "unavailable"
+        ? <p>本次预览暂不可用，参考和输入仍在。<Link href="/health">查看运行条件</Link></p> : null}
       {displayedPreview.status==="succeeded" && displayedPreview.output_url ? view==="voices"
         ? <WorkspaceAudio aria-label="已生成试听" controls preload="none" src={displayedPreview.output_url} onError={reportPreviewPlaybackError}/>
         : <WorkspaceVideo aria-label="已生成口型预览" controls preload="none" src={displayedPreview.output_url} onError={reportPreviewPlaybackError}/> : null}
-      {!inResourcePane && ["queued","running"].includes(displayedPreview.status) ? <button type="button" onClick={() => void run(async () => { await cancelPreview(displayedPreview); await refresh(); })}>取消预览</button> : null}
+      {!inResourcePane && ["queued","running"].includes(displayedPreview.status) ? <button type="button" onClick={() => void run(async () => { await cancelPreview(displayedPreview); await refresh(); }, "暂时无法确认预览是否取消，请先刷新列表。")}>取消预览</button> : null}
     </section> : null}
     {inResourcePane && error ? <p role="alert">{error}</p> : null}
   </section> : null;
@@ -287,7 +292,7 @@ export function PeopleAndVoiceWorkspace({ initialView = "people", embedded = fal
       </header>
     ) : null}
     {!embedded ? <nav className={styles.workspaceTabs} aria-label="档案分类">{visibleViews.map(key => <button key={key} type="button" onClick={() => { closeDetail(); setView(key); setQuery(""); }} aria-pressed={view===key}>{viewLabel[key]}</button>)}</nav> : null}
-    {error ? error.includes("预算尚未标定") ? <section><p role="alert">本机生成资源限额尚未配置，参考已保存。 <Link href="/health">查看运行条件</Link></p><details><summary>资源限额诊断</summary><p>{error}</p></details></section> : <p role="alert">{error}</p> : null}{notice ? <p role="status">{notice}</p> : null}
+    {error ? <p role="alert">{error}</p> : null}{notice ? <p role="status">{notice}</p> : null}
     {view === "dictionary" ? <Dictionary entries={entries} onSubmit={entry} busy={busy}/> : view === "authorizations" ? <AuthorizationList authorizations={authorizations}/> : <>
       <header className={styles.sectionHeader}>
         <h2 className={styles.srOnly}>{viewLabel[view]}</h2>
@@ -378,7 +383,7 @@ function ReferencePlayback({object,voice}:{object:PersonProfile|VoiceProfile;voi
   useEffect(() => { let active=true; setMaterial(null); setError(null); if(object.reference?.asset_id) void getReferenceMaterial(object.reference.asset_id).then(item=>{if(active)setMaterial(item);}).catch(cause=>{if(active)setError(mediaProfilesErrorMessage(cause));}); return()=>{active=false;}; }, [object.id,object.version,object.reference?.asset_id]);
   const ref=object.reference; const url=object.reference_url;
   const importedWav = voice && (!ref?.asset_id || ref.asset_id.startsWith("voice_source_"));
-  if (!url) return <p>{object.reference_issue || "参考来源失联或不可读取；保留原档案，可重新选择来源并保存新版本。"}</p>;
+  if (!url) return <p>暂时无法读取已保存的参考来源。原档案已保留。</p>;
   if (!voice && ref?.asset_id && !material) return error
     ? <p role="alert">{error}</p>
     : <p role="status">正在读取人物参考…</p>;
@@ -421,11 +426,11 @@ function ProfileEditor({voice,selected,onSave,formId,onBusyChange,voiceCapabilit
     setBusy(true);setError(null);setNotice(null);setImportRepair(false);
     try {
       const result=await importLocalMaterials();
-      if("kind" in result) throw new Error("请在桌面客户端导入文件，或从已有素材中选择参考。");
+      if("kind" in result) throw new ProfileInputError("请在桌面客户端导入文件，或从已有素材中选择参考。");
       if(result.canceled) return;
-      if(result.error) {setImportRepair(true);throw new Error(result.error);}
+      if(result.error) {setImportRepair(true);throw new ProfileInputError("暂时无法导入文件。请检查素材接收目录，或从已有素材选择参考。");}
       const copied=result.copied??[];
-      if(!copied.length) throw new Error(result.failures?.[0]?.error || "没有新文件导入，请重新选择文件。");
+      if(!copied.length) throw new ProfileInputError("没有新文件导入，请重新选择文件。");
       await scanReferenceMaterials();
       const directory="directory" in result && typeof result.directory==="string" ? result.directory : null;
       const isImported=(item:ReferenceMaterial,file:{fileName:string})=>item.file_name===file.fileName && (!directory || item.path===`${directory}/${file.fileName}`);
@@ -435,28 +440,28 @@ function ProfileEditor({voice,selected,onSave,formId,onBusyChange,voiceCapabilit
       setMaterials(all);setTotal(count);
       const matches=all.filter(item=>copied.some(file=>isImported(item,file)) && permittedMaterial(item));
       if(directory && matches.length===1) selectMaterial(matches[0].id);
-      if(!matches.length) throw new Error("文件已接收，参考素材尚未登记。请点击刷新素材后选择；原文件和当前草稿已保留。");
+      if(!matches.length) throw new ProfileInputError("文件已接收，参考素材尚未登记。请点击刷新素材后选择；原文件和当前草稿已保留。");
       setNotice(`已导入${matches.length}条可选参考。${matches.length>1 ? "请在已有素材中选择本次参考。" : "请选择同一人物连续出现或说话的范围。"}${result.failures?.length ? "部分文件未导入，请重新选择。" : ""}`);
-    } catch(cause){setError(cause instanceof Error ? cause.message : mediaProfilesErrorMessage(cause));}finally{setBusy(false);}
+    } catch(cause){setError(cause instanceof ProfileInputError ? cause.message : mediaProfilesErrorMessage(cause, "暂时无法确认素材是否可用，请刷新素材列表后核对。"));}finally{setBusy(false);}
   }
   async function importWav(file:File) {
     setBusy(true);setError(null);
     try {const result=await importVoiceReference(file);setImported(result.reference);setImportInfo({...result,file_name:file.name});setAsset("");setStart("");setEnd("");setSegment("");setLocalPreview(URL.createObjectURL(file));}
-    catch(cause){setError(cause instanceof Error ? cause.message : mediaProfilesErrorMessage(cause));}finally{setBusy(false);}
+    catch(cause){setError(cause instanceof ProfileInputError ? cause.message : mediaProfilesErrorMessage(cause, "暂时无法导入声音，请核对文件后重新选择。"));}finally{setBusy(false);}
   }
   async function save(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();const data=new FormData(event.currentTarget);setBusy(true);setError(null);
     try {
       const referencePath=imported || material?.workspace_reference;
-      if(!referencePath) throw new Error("请选择真实参考文件。");
-      if(material && material.media_type!=="image" && material.duration_seconds==null) throw new Error("文件已接收，正在读取真实时长。完成后再保存参考，当前草稿已保留。");
-      if((start==="")!==(end==="")) throw new Error("请同时填写起止时间。");
-      if(start!=="" && (!Number.isFinite(Number(start)) || !Number.isFinite(Number(end)) || Number(start)<0 || Number(end)<=Number(start) || (material?.duration_seconds!=null && Number(end)>material.duration_seconds))) throw new Error("请选择有效范围：结束时间需晚于开始时间，且不能超出文件时长。");
+      if(!referencePath) throw new ProfileInputError("请选择真实参考文件。");
+      if(material && material.media_type!=="image" && material.duration_seconds==null) throw new ProfileInputError("文件已接收，正在读取真实时长。完成后再保存参考，当前草稿已保留。");
+      if((start==="")!==(end==="")) throw new ProfileInputError("请同时填写起止时间。");
+      if(start!=="" && (!Number.isFinite(Number(start)) || !Number.isFinite(Number(end)) || Number(start)<0 || Number(end)<=Number(start) || (material?.duration_seconds!=null && Number(end)>material.duration_seconds))) throw new ProfileInputError("请选择有效范围：结束时间需晚于开始时间，且不能超出文件时长。");
       const reference:ProfileReference|undefined=material ? {asset_id:material.id,segment_id:segmentId||null,start_seconds:start===""?null:Number(start),end_seconds:end===""?null:Number(end)} : undefined;
       const common={id:selected?.id??id(voice?"voice":"person"),display_name:String(data.get("display_name")).trim(),reference,use_state:String(data.get("use_state"))};
       const saved=voice ? await saveVoiceProfile({...common,language:String(data.get("language")) as VoiceProfile["language"],reference_audio_path:referencePath,reference_text:String(data.get("reference_text")??"").trim(),model_id:String(data.get("model_id")??"").trim(),...((selected as VoiceProfile|null)?.person_profile_id ? {person_profile_id:(selected as VoiceProfile).person_profile_id,person_version:(selected as VoiceProfile).person_version} : {})}) : await savePersonProfile({...common,avatar_reference:referencePath,background_capabilities:(selected as PersonProfile|null)?.background_capabilities ?? [],shot_capabilities:(selected as PersonProfile|null)?.shot_capabilities ?? []});
       await onSave(saved);
-    } catch(cause){setError(cause instanceof Error ? cause.message : mediaProfilesErrorMessage(cause));}finally{setBusy(false);}
+    } catch(cause){setError(cause instanceof ProfileInputError ? cause.message : mediaProfilesErrorMessage(cause, "暂时无法确认参考是否已保存。本次输入仍在，请先刷新档案列表。"));}finally{setBusy(false);}
   }
   const previewUrl=material ? `/api/production/materials/${encodeURIComponent(material.id)}/media` : imported ? localPreview ?? selected?.reference_url : null;
   return <form id={formId} className={styles.editorForm} onSubmit={save}>{error?<p role="alert">{error}</p>:null}{importRepair ? <button type="button" onClick={()=>setShowIntakeRepair(true)}>接入素材目录</button> : null}{showIntakeRepair ? <HomeCardDialog title="素材接收目录" onClose={()=>setShowIntakeRepair(false)}><ProfileIntakeRepair onReady={()=>{setShowIntakeRepair(false);setImportRepair(false);setError(null);setNotice("目录已关联到当前工作区，可以继续导入；当前草稿已保留。");}}/></HomeCardDialog> : null}{notice?<p role="status">{notice}</p>:null}
@@ -478,12 +483,12 @@ function ProfileEditor({voice,selected,onSave,formId,onBusyChange,voiceCapabilit
 function ProfileIntakeRepair({onReady}:{onReady:()=>void}) {
   const [status,setStatus]=useState<MaterialIntakeStatus|null>(null);
   const [busy,setBusy]=useState(false);const [error,setError]=useState<string|null>(null);
-  useEffect(()=>{let active=true;void getMaterialIntakeStatus().then(value=>{if(active)setStatus(value);}).catch(cause=>{if(active)setError(cause instanceof Error?cause.message:"素材接收状态读取失败，请重试。");});return()=>{active=false;};},[]);
+  useEffect(()=>{let active=true;void getMaterialIntakeStatus().then(value=>{if(active)setStatus(value);}).catch(()=>{if(active)setError("暂时无法读取素材接收情况，请关闭后重新打开。");});return()=>{active=false;};},[]);
   async function bind() {
     if(!status?.configured_directory || !status.binding_available || status.directory_state!=="ready")return;
     setBusy(true);setError(null);
     try {const value=await bindMaterialIntake(status.configured_directory);setStatus(value);if(value.bound_to_current_workspace)onReady();}
-    catch(cause){setError(cause instanceof Error?cause.message:"目录关联失败，请重试。");}finally{setBusy(false);}
+    catch {setError("暂时无法确认目录是否已关联，请重新打开并核对。");}finally{setBusy(false);}
   }
   return <div className={styles.intakeRepair}>{error?<p role="alert">{error}</p>:null}{!status ? <p>正在读取素材接收状态…</p> : <><p>{status.directory_message}</p>{status.repair_action?<p>{status.repair_action}</p>:null}{status.bound_to_current_workspace && status.directory_state==="ready" ? <button type="button" onClick={onReady}>返回并继续导入</button> : !status.bound_to_current_workspace && status.binding_available && status.directory_state==="ready" && status.configured_directory ? <><p>关联当前设置的素材目录后，导入内容归属此工作区；现有人物草稿保留。</p><button type="button" disabled={busy} onClick={()=>void bind()}>{busy?"正在关联…":"关联到当前工作区"}</button></> : <Link href="/settings?section=paths">打开保存位置设置</Link>}<details><summary>目录详情</summary><p>{status.configured_directory || "目录不可披露"}</p></details></>}</div>;
 }

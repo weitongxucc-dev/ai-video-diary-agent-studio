@@ -67,7 +67,9 @@ for (const required of [
   "defaultInspector",
   "已创建任务",
   "等待开始",
-  'href={`/tasks/${encodeURIComponent(task.id)}`}',
+  'href={`/tasks/${encodeURIComponent(task.id)}${query}`}',
+  'function CreationTaskRow({ task, query = ""',
+  '<CreationTaskRow key={task.id} task={task} />',
 ]) {
   if (!sources.production.includes(required)) {
     failures.push(`CreationTask list or preflight is missing: ${required}`);

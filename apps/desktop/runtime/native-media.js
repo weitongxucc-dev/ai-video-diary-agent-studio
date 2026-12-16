@@ -9,7 +9,41 @@ function createNativeMedia({ showSaveDialog, getWindow, webOrigin, getMediaDirec
   const trustedWindow = createTrustedWindowContext({ getWindow, webOrigin, getApiEndpoint });
 
   function captureSaveContext() {
-    return trustedWindow.capture({ errorMessage: saveSourceError });
+    const context = trustedWindow.capture({ errorMessage: saveSourceError });
+    if (!context) return null;
+    let status;
+    return { ...context, readStatus: () => status, async fetchPath(...args) {
+      const response = await context.fetchPath(...args);
+      status = response.status;
+      return response;
+    } };
+  }
+
+  function saveFailure(error, status) {
+    switch (error?.code) {
+      case 'ENOENT':
+      case 'ENOTDIR':
+        return '保存位置已不可用，请选择其他文件夹。';
+      case 'ENOSPC':
+      case 'EDQUOT':
+        return '保存位置空间不足，请释放空间或选择其他位置。';
+      case 'EACCES':
+      case 'EPERM':
+      case 'EROFS':
+      case 'EISDIR':
+        return '无法写入所选位置，请选择可写的文件夹。';
+    }
+    if (error?.message === saveSourceError) return saveSourceError;
+    if (status === 409) return '当前无法按原选择保存，请刷新作品后重新选择。';
+    if (status !== undefined && status !== 200) return '暂时无法读取所选内容，请返回作品核对后重试。';
+    return '请返回作品检查所选内容是否可用，再选择保存位置重试。';
+  }
+
+  function suggestedFile(directory, label, extension) {
+    const now = new Date();
+    const stamp = [now.getFullYear(), now.getMonth() + 1, now.getDate(), now.getHours(), now.getMinutes(), now.getSeconds()]
+      .map(value => String(value).padStart(2, '0'));
+    return path.join(getMediaDirectory(directory), `${label} ${stamp.slice(0, 3).join('-')} ${stamp.slice(3).join('-')}.${extension}`);
   }
 
   async function saveRenderedVideo(taskId, expectedVersionId) {
@@ -23,8 +57,8 @@ function createNativeMedia({ showSaveDialog, getWindow, webOrigin, getMediaDirec
     if (!context) return { saved: false, error: saveSourceError };
     try {
       const result = await showSaveDialog({
-        title: '保存初版成片',
-        defaultPath: path.join(getMediaDirectory('videos'), `${taskId}.mp4`),
+        title: '保存成片',
+        defaultPath: suggestedFile('videos', '成片', 'mp4'),
         filters: [{ name: 'MP4 视频', extensions: ['mp4'] }],
       });
       if (result.canceled || !result.filePath) return { saved: false, canceled: true };
@@ -42,7 +76,7 @@ function createNativeMedia({ showSaveDialog, getWindow, webOrigin, getMediaDirec
           taskId,
           errorCode: error.code || error.name || 'unknown',
         });
-        return { saved: false, error: error.message || '成片保存失败。' };
+        return { saved: false, error: saveFailure(error, context.readStatus()) };
       }
     } finally { context.dispose(); }
   }
@@ -57,7 +91,7 @@ function createNativeMedia({ showSaveDialog, getWindow, webOrigin, getMediaDirec
     try {
       const result = await showSaveDialog({
         title: '保存封面',
-        defaultPath: path.join(getMediaDirectory('pictures'), `${taskId}-cover.png`),
+        defaultPath: suggestedFile('pictures', '封面', 'png'),
         filters: [{ name: 'PNG 图片', extensions: ['png'] }],
       });
       if (result.canceled || !result.filePath) return { saved: false, canceled: true };
@@ -72,7 +106,7 @@ function createNativeMedia({ showSaveDialog, getWindow, webOrigin, getMediaDirec
       } catch (error) {
         await fs.promises.unlink(temporaryPath).catch(() => undefined);
         recordLifecycle('cover-image-save-failed', { taskId, coverId, errorCode: error.code || error.name || 'unknown' });
-        return { saved: false, error: error.message || '封面保存失败。' };
+        return { saved: false, error: saveFailure(error, context.readStatus()) };
       }
     } finally { context.dispose(); }
   }
@@ -90,13 +124,13 @@ function createNativeMedia({ showSaveDialog, getWindow, webOrigin, getMediaDirec
         || (selection.mode === 'en' && selection.zhTrackId)) {
       return { saved: false, error: '字幕保存选择无效，请重新选择语言和当前字幕轨。' };
     }
-    const suffix = { zh: 'zh', en: 'en', 'zh-en': 'zh-en' }[selection.mode];
+    const subtitleLabel = { zh: '中文字幕', en: '英文字幕', 'zh-en': '双语字幕' }[selection.mode];
     const context = captureSaveContext();
     if (!context) return { saved: false, error: saveSourceError };
     try {
       const result = await showSaveDialog({
         title: '保存字幕',
-        defaultPath: path.join(getMediaDirectory('videos'), `${selection.taskId}-${suffix}.srt`),
+        defaultPath: suggestedFile('videos', subtitleLabel, 'srt'),
         filters: [{ name: 'SRT 字幕', extensions: ['srt'] }],
       });
       if (result.canceled || !result.filePath) return { saved: false, canceled: true };
@@ -111,7 +145,7 @@ function createNativeMedia({ showSaveDialog, getWindow, webOrigin, getMediaDirec
       } catch (error) {
         await fs.promises.unlink(temporaryPath).catch(() => undefined);
         recordLifecycle('subtitle-file-save-failed', { taskId: selection.taskId, mode: selection.mode, errorCode: error.code || error.name || 'unknown' });
-        return { saved: false, error: error.message || '字幕保存失败。' };
+        return { saved: false, error: saveFailure(error, context.readStatus()) };
       }
     } finally { context.dispose(); }
   }

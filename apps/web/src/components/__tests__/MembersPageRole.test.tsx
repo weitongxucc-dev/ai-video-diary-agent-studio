@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LocalMemberRole } from "@/lib/local-member-auth";
 
 const identity = vi.hoisted(() => ({
@@ -11,6 +11,9 @@ const identity = vi.hoisted(() => ({
 }));
 
 const api = vi.hoisted(() => ({ listLocalMembers: vi.fn() }));
+const formal = vi.hoisted(() => ({ readIdentity: vi.fn(), subscribe: vi.fn() }));
+vi.mock("@/lib/api/companion", () => ({ readCompanionContext: formal.readIdentity }));
+vi.mock("@/lib/supabase/client", () => ({ createClient: () => ({ auth: { onAuthStateChange: formal.subscribe } }) }));
 
 vi.mock("@/components/AppShell", () => ({ AppShell: ({ children }: { children: ReactNode }) => <div data-testid="app-shell">{children}</div> }));
 vi.mock("@/lib/api", () => ({ ...api, membersErrorMessage: vi.fn((c: unknown) => (c instanceof Error ? c.message : "成员操作失败")) }));
@@ -34,6 +37,9 @@ const OWNER_CONTROLS = [
 ];
 
 beforeEach(() => {
+  vi.stubEnv("NEXT_PUBLIC_AUTH_MODE", "local");
+  formal.subscribe.mockReset().mockReturnValue({ data: { subscription: { unsubscribe: vi.fn() } } });
+  formal.readIdentity.mockReset();
   identity.role = null;
   identity.ready = true;
   identity.error = null;
@@ -41,6 +47,8 @@ beforeEach(() => {
   api.listLocalMembers.mockReset();
   api.listLocalMembers.mockResolvedValue({ members: [owner, member] });
 });
+
+afterEach(() => vi.unstubAllEnvs());
 
 describe("members page renders by real identity", () => {
   it("a member sees NO owner-only controls (the controls that would 403)", async () => {
@@ -89,10 +97,11 @@ describe("members page renders by real identity", () => {
   it("shows an honest error and withholds controls when identity lookup fails", async () => {
     identity.role = null;
     identity.ready = true;
-    identity.error = "成员凭据无效";
+    identity.error = "internal-fixture-error";
     const { rerender } = render(<MembersPage />);
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("成员凭据无效");
+    expect(alert).toHaveTextContent("暂时无法确认本机成员");
+    expect(alert).not.toHaveTextContent("internal-fixture-error");
     expect(screen.getByTestId("app-shell")).toContainElement(alert);
     expect(api.listLocalMembers).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
@@ -123,4 +132,35 @@ describe("members page renders by real identity", () => {
     expect(screen.getByRole("button", { name: "加入" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "添加成员" })).not.toBeInTheDocument();
   });
+});
+
+it("recovers a failed formal identity read without opening the local roster", async () => {
+  vi.stubEnv("NEXT_PUBLIC_AUTH_MODE", "supabase");
+  formal.readIdentity.mockRejectedValueOnce(new Error("internal-fixture-error"))
+    .mockResolvedValueOnce({ member_id: "account-a", name: "正式主账号", role: "owner" });
+  render(<MembersPage />);
+
+  expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法确认当前成员身份");
+  expect(screen.queryByText("internal-fixture-error")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "重新读取身份" }));
+  expect(await screen.findByText("正式主账号")).toBeInTheDocument();
+  expect(screen.getByText(/暂不提供正式成员名册/)).toBeInTheDocument();
+  expect(api.listLocalMembers).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", { name: "加入" })).not.toBeInTheDocument();
+});
+
+it("ignores a late formal identity after the verified account changes", async () => {
+  vi.stubEnv("NEXT_PUBLIC_AUTH_MODE", "supabase");
+  let resolveOld!: (value: { member_id: string; name: string; role: "owner" }) => void;
+  formal.readIdentity.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }))
+    .mockResolvedValueOnce({ member_id: "account-b", name: "正式成员B", role: "member" });
+  render(<MembersPage />);
+
+  const authChanged = formal.subscribe.mock.calls[0][0];
+  act(() => authChanged("SIGNED_IN", { user: { id: "account-b" } }));
+  expect(await screen.findByText("正式成员B")).toBeInTheDocument();
+  await act(async () => { resolveOld({ member_id: "account-a", name: "旧主账号", role: "owner" }); });
+  expect(screen.queryByText("旧主账号")).not.toBeInTheDocument();
+  expect(screen.getByText("正式成员B")).toBeInTheDocument();
+  expect(api.listLocalMembers).not.toHaveBeenCalled();
 });

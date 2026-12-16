@@ -3,7 +3,8 @@ import { createRef, type ComponentProps } from "react";
 import { WorkspacePageContext, type WorkspacePageSlot } from "../workbench/context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CreationTaskMontageClip, CreationTaskWorkspace } from "@/lib/types";
-import { ClipThumbnail, VideoClipInspector, VideoClipQuickEditor, VideoEditingStage } from "../VideoEditor";
+import { ASSISTANT_LOCATE_REFERENCE_EVENT } from "@/lib/assistant-reference";
+import { ClipThumbnail, VideoClipInspector, VideoClipQuickEditor, VideoEditingStage, createVideoClipDraft, hasPendingClipTrim } from "../VideoEditor";
 
 vi.mock("../NarrationWaveformTrack", () => ({ NarrationWaveformTrack: () => <div>配音</div> }));
 
@@ -30,6 +31,23 @@ const clip: CreationTaskMontageClip = {
   source_start_seconds: 2, source_end_seconds: 5, timeline_start_seconds: 0, timeline_end_seconds: 3,
   match_score: .9, role: "b_roll", locked: false, needs_confirmation: false,
 } as CreationTaskMontageClip;
+
+it("keeps an unapplied trim visible to a work-wide check after selecting another clip", () => {
+  const other = { ...clip, id: "clip-2" };
+  const saved = createVideoClipDraft(clip);
+  const drafts = {
+    "work-a:clip-1": { ...saved, start: 2.5 },
+    "work-a:clip-2": createVideoClipDraft(other),
+  };
+
+  expect(hasPendingClipTrim("work-a", [other, clip], drafts)).toBe(true);
+  expect(hasPendingClipTrim("work-a", [other, clip], {
+    ...drafts, "work-a:clip-1": { ...saved, start: Number.NaN },
+  })).toBe(true);
+  expect(hasPendingClipTrim("work-b", [other, clip], drafts)).toBe(false);
+  expect(hasPendingClipTrim("work-a", [other], drafts)).toBe(false);
+  expect(hasPendingClipTrim("work-a", [other, clip], { ...drafts, "work-a:clip-1": saved })).toBe(false);
+});
 
 function mediaState(video: HTMLVideoElement, readyState: number, seeking = false) {
   Object.defineProperty(video, "readyState", { configurable: true, value: readyState });
@@ -448,6 +466,32 @@ describe("complete source in clip details and replacement", () => {
     return screen.getByLabelText<HTMLVideoElement>("镜头源素材预览");
   }
 
+  it("opens each selected clip's original range for playback or source lookup without editing", () => {
+    const onPreview = vi.fn();
+    const located = vi.fn();
+    window.addEventListener(ASSISTANT_LOCATE_REFERENCE_EVENT, located);
+    try {
+      const view = render(inspector(clip, onPreview));
+      fireEvent.click(screen.getByRole("button", { name: "打开原片试听" }));
+      openSource();
+      fireEvent.click(screen.getByRole("button", { name: "查看素材" }));
+      expect(screen.getByLabelText("已选镜头详情")).not.toHaveTextContent("timeline-1");
+      view.rerender(inspector({ ...clip, id: "clip-2", source_start_seconds: 6.5, source_end_seconds: 9 }, onPreview));
+      fireEvent.click(screen.getByRole("button", { name: "查看素材" }));
+      expect(located.mock.calls.map(([event]) => event.detail)).toEqual([
+        { kind: "material", label: "镜头 1 的原片", selection: { scope: "asset", asset_id: clip.asset_id },
+          source_window: { start_ms: 2000, end_ms: 5000, preserve_audio: true } },
+        { kind: "material", label: "镜头 1 的原片", selection: { scope: "asset", asset_id: clip.asset_id },
+          source_window: { start_ms: 2000, end_ms: 5000, preserve_audio: true } },
+        { kind: "material", label: "镜头 1 的原片", selection: { scope: "asset", asset_id: clip.asset_id },
+          source_window: { start_ms: 6500, end_ms: 9000, preserve_audio: true } },
+      ]);
+      expect(onPreview).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener(ASSISTANT_LOCATE_REFERENCE_EVENT, located);
+    }
+  });
+
   it("isolates same-source clip positions and resumes each preview role on its decoded seek target", () => {
     const play = vi.spyOn(HTMLMediaElement.prototype,"play").mockResolvedValue();
     const first = { ...clip, id:"clip-first", source_start_seconds:22.422, source_end_seconds:28.422 };
@@ -540,7 +584,22 @@ describe("complete source in clip details and replacement", () => {
     fireEvent.seeked(video);
     expect(screen.queryByText("正在读取原片…")).not.toBeInTheDocument();
     expect(screen.getByText("源素材 · 原始画面，非成片")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "查看素材" })).toBeInTheDocument();
+    const located = vi.fn();
+    const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request from source locator"));
+    window.addEventListener(ASSISTANT_LOCATE_REFERENCE_EVENT, located);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "查看素材" }));
+    } finally {
+      window.removeEventListener(ASSISTANT_LOCATE_REFERENCE_EVENT, located);
+    }
+    expect(located).toHaveBeenCalledTimes(1);
+    expect(located.mock.calls[0][0].detail).toEqual({
+      kind: "material",
+      label: "镜头 1 的原片",
+      selection: { scope: "asset", asset_id: selected.asset_id },
+      source_window: { start_ms: 2000, end_ms: 5000, preserve_audio: true },
+    });
+    expect(fetch).not.toHaveBeenCalled();
     expect(onPreview).not.toHaveBeenCalled();
     expect(selected).toMatchObject({ fit_mode: "fill", crop_x: .1, crop_y: .9 });
   });

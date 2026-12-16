@@ -215,7 +215,7 @@ export function taskMediaJobLabel(job: TaskMediaJob): string {
     if (job.status === "queued") {
         // Reuse the ordinary device-wait wording projected by creation execution.
         const waitingText: Record<string, string> = {
-            dependency: "等待前一步或受许可执行能力就绪。",
+            dependency: "请等待上一步完成或设备就绪。",
             owner_unknown: "当前成员或任务归属暂不能核实。",
             authorization_lost: "当前任务授权已变化，请核对权限。",
             input_stale: "文案或制作要求已变化，请重新确认。",
@@ -241,7 +241,7 @@ export function taskMediaJobLabel(job: TaskMediaJob): string {
     if (job.status === "stale")
         return "输入已变化，请重新预览";
     if (job.status === "failed")
-        return job.failure_reason ? `预览未完成：${job.failure_reason}` : "预览未完成";
+        return job.failure_reason === "所选字体未安装" ? "预览未完成：所选字体未安装" : "预览未完成";
     return "预览已生成";
 }
 export function taskMediaResourceCheckLabel(check: ResourceAdmissionCheck): string {

@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import os
 from contextlib import contextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 
 from fastapi import FastAPI
@@ -54,7 +55,7 @@ class _JobRecords:
     def create_job_run(self, job, *, connection=None):
         self.jobs[job.id] = job
         return job
-    def get_job_run_by_idempotency_key(self, _workspace, key):
+    def get_job_run_by_idempotency_key(self, _workspace, key, *, connection=None):
         return next((job for job in self.jobs.values() if job.idempotency_key == key), None)
     def get_job_run(self, _workspace, job_id): return self.jobs[job_id]
     def list_job_runs(self, _workspace, task_id):
@@ -63,6 +64,11 @@ class _JobRecords:
 
 class _ExecutionRecords:
     def __init__(self, events): self.events = events
+    def get_task_event(self, workspace, event_id, *, connection=None):
+        for event in self.events:
+            if event.workspace_id == workspace and event.id == event_id:
+                return event
+        raise KeyError(event_id)
     def append_task_event(self, event, *, connection=None):
         self.events.append(event)
         return event
@@ -114,8 +120,8 @@ class _DeviceAccess:
     def can_view_device_summary(self, actor): return True
 
 
-def _client(tmp_path, *, actor=None, workspace="ws-1", user_id="member-1"):
-    repository = _Repository()
+def _client(tmp_path, *, actor=None, workspace="ws-1", user_id="member-1", repository=None):
+    repository = repository or _Repository()
     sessions = _Sessions()
     auth = PlatformAuthService(tmp_path / "metadata.sqlite3", tmp_path / "profiles", session_manager=sessions)
     auth.verify_current(workspace, user_id, "douyin")
@@ -179,6 +185,34 @@ def test_confirmed_publish_becomes_one_persistent_job_and_queue_intent(tmp_path)
     assert repeated.json()["id"] == body["id"]
     assert len(repository.jobs) == len(runtime.scheduler.intents) == 1
     assert runtime.wakes == 1
+
+
+def test_original_publish_request_read_is_member_scoped_and_does_not_submit(tmp_path):
+    client, repository, runtime = _client(tmp_path)
+    submitted = client.post("/api/publishing/tasks/task-1/publish", json=_payload())
+    assert submitted.status_code == 202
+    path = "/api/publishing/tasks/task-1/publish-requests/client-request-0001"
+    result = client.get(path)
+    assert result.status_code == 200
+    assert result.json() == submitted.json()
+    assert "identity" not in result.json()["events"][0]["payload"]
+    assert client.get(path.replace("task-1", "other-task")).status_code == 404
+    assert client.get(path.replace("request-0001", "request-9999")).status_code == 404
+    other, _, other_runtime = _client(tmp_path, user_id="other-member", repository=repository)
+    assert other.get(path).status_code == 404
+    assert other.post("/api/publishing/tasks/task-1/publish", json=_payload()).status_code == 409
+    other_workspace, _, _ = _client(tmp_path, workspace="other-workspace", repository=repository)
+    assert other_workspace.get(path).status_code == 404
+    job = repository.jobs[result.json()["id"]]
+    repository.jobs[job.id] = replace(job, kind="creation_task_execution")
+    assert client.get(path).status_code == 404
+    repository.jobs[job.id] = replace(job, status="failed", failure_reason="publish_queue_unavailable")
+    failed = client.get(path)
+    assert failed.status_code == 200
+    assert failed.json()["id"] == job.id
+    assert failed.json()["status"] == "failed"
+    assert len(repository.jobs) == len(runtime.scheduler.intents) == 1
+    assert not other_runtime.scheduler.intents
 
 
 def test_confirmed_publish_persists_round_trippable_account_identity(tmp_path):
@@ -352,3 +386,39 @@ def test_real_repository_device_runtime_persists_result_and_never_replays_unknow
         assert len([call for call in driver.calls if call[0] == "click"]) == before == 1
     runtime.stop(timeout_seconds=1)
     auth.sessions.close_all()
+
+
+def test_close_only_an_unaccepted_publish_cannot_cancel_or_duplicate_a_job(tmp_path):
+    client, repository, runtime, driver, _auth = _persistent_runtime_fixture(tmp_path)
+    base = "/api/publishing/tasks/task-1/publish"
+    original = base + "-requests/client-request-0001"
+    stop = original + "/close-if-unsubmitted"
+    driver.calls.clear()
+    assert client.get(original).status_code == 404
+    assert client.post(stop).json() == {"closed_before_acceptance": True}
+    assert client.post(stop).json() == {"closed_before_acceptance": True}
+    assert not driver.calls
+    reopened = ProductionRepository(repository.database_path, repository.video_library_path)
+    events = reopened.execution_records.list_task_events("local", "task-1")
+    assert sum(e.event_type == "platform_publish_closed_before_acceptance" for e in events) == 1
+    # A late delivery cannot become a job after the user explicitly stopped it.
+    assert client.post(base, json=_payload()).status_code == 409
+    assert not driver.calls
+    assert not reopened.job_records.list_job_runs("local", "task-1")
+    assert not runtime.run_once()
+    # An independent, explicitly confirmed request wins the opposite race.
+    saved = client.post(base, json=_payload(idempotency_key="client-request-0002"))
+    assert saved.status_code == 202
+    assert client.post(stop.replace("0001", "0002")).status_code == 409
+    assert client.get(original.replace("0001", "0002")).json()["id"] == saved.json()["id"]
+    assert len(reopened.job_records.list_job_runs("local", "task-1")) == 1
+    assert not any(call[0] in {"click", "upload"} for call in driver.calls)
+
+
+def test_unaccepted_publish_stop_is_bound_to_the_verified_actor(tmp_path):
+    client, repository, runtime = _client(tmp_path)
+    other, _, _ = _client(tmp_path, user_id="other-member", repository=repository)
+    base = "/api/publishing/tasks/task-1/publish"
+    assert other.post(base + "-requests/client-request-0001/close-if-unsubmitted").status_code == 200
+    assert client.post(base, json=_payload()).status_code == 202
+    assert len(repository.jobs) == len(runtime.scheduler.intents) == 1

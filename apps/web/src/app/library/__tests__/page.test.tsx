@@ -17,8 +17,8 @@ vi.mock("@/lib/api.server", () => ({
   getProductionMaterials: serverMocks.getProductionMaterials,
 }));
 vi.mock("@/components/MaterialLibraryWorkspace", () => ({
-  MaterialLibraryWorkspace: ({ initialTag, initialMode, initialResource }: { initialTag?: string; initialMode?: string; initialResource?: string }) => (
-    <div data-testid="workspace" data-tag={initialTag ?? ""} data-mode={initialMode ?? ""} data-resource={initialResource ?? ""} />
+  MaterialLibraryWorkspace: ({ initialTag, initialMode, initialResource, initialLibrary }: { initialTag?: string; initialMode?: string; initialResource?: string; initialLibrary: {total_count: number} | null }) => (
+    <div data-testid="workspace" data-tag={initialTag ?? ""} data-mode={initialMode ?? ""} data-resource={initialResource ?? ""} data-library-total={initialLibrary?.total_count ?? "unknown"} />
   ),
 }));
 
@@ -46,6 +46,13 @@ describe("LibraryPage tag filter", () => {
     render(await LibraryPage({ searchParams: Promise.resolve({}) }));
     expect(serverMocks.getProductionMaterials).toHaveBeenCalledWith({ tag: undefined });
     expect(screen.getByTestId("workspace")).toHaveAttribute("data-tag", "");
+    expect(screen.getByTestId("workspace")).toHaveAttribute("data-library-total", "0");
+  });
+
+  it("keeps a failed server library read unknown for the client to retry", async () => {
+    serverMocks.getProductionMaterials.mockRejectedValueOnce(new Error("internal list failure"));
+    render(await LibraryPage({ searchParams: Promise.resolve({}) }));
+    expect(screen.getByTestId("workspace")).toHaveAttribute("data-library-total", "unknown");
   });
 
   it("passes panel navigation through to the real resource workspace", async () => {

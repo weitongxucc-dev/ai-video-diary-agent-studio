@@ -37,6 +37,13 @@ class CloudAuthConfiguration {
   };
 }
 
+enum InvitationIssue { unsupported, expired }
+
+class InvitationFormatException extends FormatException {
+  const InvitationFormatException(this.issue);
+  final InvitationIssue issue;
+}
+
 class ConnectionInvitation {
   const ConnectionInvitation({
     required this.endpoint,
@@ -58,7 +65,7 @@ class ConnectionInvitation {
     if (value is! Map<String, dynamic> ||
         value['type'] != 'yaohe-companion' ||
         value['version'] != 1) {
-      throw const FormatException('这不是当前支持的曜核手机邀请。');
+      throw const InvitationFormatException(InvitationIssue.unsupported);
     }
     String required(String key) {
       final field = value[key];
@@ -74,10 +81,11 @@ class ConnectionInvitation {
     }
     final expires = required('expires_at');
     final expiry = DateTime.tryParse(expires);
-    if (expiry == null ||
-        !RegExp(r'(Z|[+-]\d{2}:\d{2})$').hasMatch(expires) ||
-        !expiry.isAfter((now ?? DateTime.now()).toUtc())) {
-      throw const FormatException('邀请已过期或时间不可核验，请在电脑重新生成。');
+    if (expiry == null || !RegExp(r'(Z|[+-]\d{2}:\d{2})$').hasMatch(expires)) {
+      throw const FormatException('邀请时间无法核对。');
+    }
+    if (!expiry.isAfter((now ?? DateTime.now()).toUtc())) {
+      throw const InvitationFormatException(InvitationIssue.expired);
     }
     final certificate = required('tls_ca_pem').trim();
     if (!certificate.startsWith('-----BEGIN CERTIFICATE-----') ||

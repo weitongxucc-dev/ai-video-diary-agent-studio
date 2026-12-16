@@ -1,7 +1,9 @@
 """查看历史时间线版本：只读旧版本自己的快照与产物，不动当前版本。"""
 from script_seed_fixtures import script_seed_payload
 
+import hashlib
 import json
+import os
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 
@@ -10,6 +12,7 @@ from fastapi.testclient import TestClient
 
 import app.main as main_module
 from app.artifact_store import ArtifactStore
+from app.creation.picture_leaf_reuse import _content_digest
 from app.montage import (CreationTaskMontagePlan, MontageClip, NarrationCue,
                          creation_task_montage_plan_to_payload)
 from app.production import ProductionRepository
@@ -93,7 +96,10 @@ def persist_task(repo: ProductionRepository, task: CreationTask, script_id: str,
 def history_task(tmp_path, monkeypatch, request):
     from test_production_foundation import edit_adoption_no_execution
     edit_adoption_no_execution(monkeypatch)
-    authenticated_preview = request.node.name == "test_history_video_preview_preserves_download_and_requires_readable_version"
+    authenticated_preview = request.node.name in {
+        "test_history_video_preview_preserves_download_and_requires_readable_version",
+        "test_history_video_preview_checks_expected_digest_for_each_file_revision",
+    }
     metadata_only = authenticated_preview or request.node.name in {
         "test_version_list_shows_sequence_time_and_current_marker",
         "test_old_version_detail_reads_its_own_snapshot_without_touching_current",
@@ -348,6 +354,45 @@ def test_history_video_preview_preserves_download_and_requires_readable_version(
     for version_id in ("timeline_other_v1", "timeline_history_v2"):
         assert client.get(f"{base}/{version_id}/artifacts/video?preview=true", headers=owner).status_code == 404
     assert repo.task_records.get_creation_task(WORKSPACE_ID, task_id).current_timeline_version_id == "timeline_history_v2"
+
+
+def test_history_video_preview_checks_expected_digest_for_each_file_revision(history_task):
+    _, task_id, client = history_task
+    owner_token, other_token = client.history_tokens
+    headers = {"X-Local-Member-Token": owner_token, "Range": "bytes=0-2"}
+    video = f"/api/creation-tasks/{task_id}/timeline/versions/timeline_history_v1/artifacts/video"
+    original = b"old-version-video-bytes"
+    digest = hashlib.sha256(original).hexdigest()
+    checked = f"{video}?preview=true&expected_sha256={digest}"
+    for raw_digest in ("", "not-a-digest", f"{digest}&expected_sha256={digest}"):
+        invalid = client.get(f"{video}?preview=true&expected_sha256={raw_digest}", headers=headers)
+        assert invalid.status_code == 400
+    assert client.get(checked).status_code == 401
+    assert client.get(checked, headers={"X-Local-Member-Token": other_token}).status_code == 404
+    assert client.get(f"{video}?expected_sha256=invalid").content == original
+
+    before = _content_digest.cache_info()
+    first = client.get(checked, headers=headers)
+    second = client.get(checked, headers={**headers, "Range": "bytes=3-5"})
+    after = _content_digest.cache_info()
+    assert (first.status_code, first.content) == (206, original[:3])
+    assert (second.status_code, second.content) == (206, original[3:6])
+    assert second.headers["cache-control"] == "no-store"
+    assert (after.misses - before.misses, after.hits - before.hits) == (1, 1)
+
+    path = main_module.artifact_store.resolve_file("artifacts/task_history/v1.mp4")
+    original_stat = path.stat()
+    altered = b"new" + original[3:]
+    try:
+        path.write_bytes(altered)
+        os.utime(path, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+        changed = client.get(checked, headers=headers)
+        assert changed.status_code == 409
+        assert "content-range" not in changed.headers
+        assert not changed.headers["content-type"].startswith("video/")
+        assert client.get(f"{video}?preview=true", headers=headers).content == altered[:3]
+    finally:
+        path.write_bytes(original)
 
 
 def test_history_detail_preserves_original_operation_from_list(history_task):

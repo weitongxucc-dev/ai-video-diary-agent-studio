@@ -133,6 +133,7 @@ export type AppShellProps = {
   toolbar?: ReactNode;
   toolbarActions?: ReactNode;
   inspectorDismissKey?: string;
+  sourceRangeReturnTrigger?: string;
   assistantContext?: HomeCommandComposerProps;
   workspaceTabs?: ReactNode;
   resourceOpen?: boolean;
@@ -237,6 +238,7 @@ export function AppShellFrame({
   conversation, conversationActions, assistantContext,
   autoFocus = false,
   inspectorDismissKey,
+  sourceRangeReturnTrigger,
   inspectorTitle = "当前任务详情",
   inspectorLayout = "properties",
   workspaceStatus,
@@ -284,6 +286,7 @@ export function AppShellFrame({
   const [detailsOpen, setDetailsOpen] = useState(false);
   const quickInspectorOpener = useRef<HTMLElement | null>(null);
   const detailsOpener = useRef<HTMLElement | null>(null);
+  const pendingSourceRangeFocus = useRef<string | undefined>(undefined);
   const [resourceDetailsOpen, setResourceDetailsOpen] = useState(false);
   const resourceDetailsOpener = useRef<HTMLElement | null>(null);
   const resourceInspectorOpenKey = resourcePanel?.inspectorOpenKey;
@@ -494,6 +497,21 @@ export function AppShellFrame({
   }, [creationTasks]);
 
   useEffect(() => { setSidebarOpen(false); setDetailsOpen(false); }, [pathname]);
+  useEffect(() => {
+    pendingSourceRangeFocus.current = sourceRangeReturnTrigger;
+    if (!sourceRangeReturnTrigger) return;
+    detailsOpener.current = null;
+    setQuickOpen(false);
+    setDetailsOpen(true);
+  }, [sourceRangeReturnTrigger]);
+  useEffect(() => {
+    if (!dockInspector || !sourceRangeReturnTrigger || pendingSourceRangeFocus.current !== sourceRangeReturnTrigger) return;
+    pendingSourceRangeFocus.current = undefined;
+    const trigger = Array.from(document.querySelectorAll<HTMLButtonElement>("button[data-source-range-trigger]"))
+      .find(button => button.dataset.sourceRangeTrigger === sourceRangeReturnTrigger && !button.closest("[hidden]"));
+    trigger?.focus({ preventScroll: true });
+  }, [dockInspector, sourceRangeReturnTrigger]);
+
 
   function toggleTheme() {
     const next: ThemeMode = document.documentElement.dataset.theme === "dark" ? "light" : "dark";

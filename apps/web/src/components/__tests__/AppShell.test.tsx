@@ -919,6 +919,38 @@ describe("hidden workspace media", () => {
     expect(pause).toHaveBeenCalledTimes(2);
   });
 
+  it("reopens clip details once and returns focus after a source range visit", async () => {
+    function editor(resource = false, returned?: string) {
+      return <AppShellFrame activeCreationTaskId="a" inspectorTitle="镜头详情" inspectorDismissKey="/tasks/a"
+        sourceRangeReturnTrigger={returned}
+        inspector={<button data-source-range-trigger="clip:source">查看素材</button>}
+        resourcePanel={resource ? { content: <p>素材列表</p>, inspector: <p>原片 2.5 秒</p>, inspectorTitle: "素材详情", inspectorOpenKey: "source-a" } : undefined}>
+        <div>剪辑工作区</div>
+      </AppShellFrame>;
+    }
+
+    pathname = "/tasks/a";
+    const view = render(editor());
+    fireEvent.click(screen.getByRole("button", { name: "查看详情" }));
+    const original = screen.getByRole("button", { name: "查看素材" });
+    original.focus();
+
+    pathname = "/library";
+    view.rerender(editor(true));
+    expect(screen.getByRole("heading", { name: "素材详情" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "查看素材" })).not.toBeInTheDocument();
+
+    pathname = "/tasks/a";
+    view.rerender(editor(false, "clip:source"));
+    const returned = await screen.findByRole("button", { name: "查看素材" });
+    await waitFor(() => expect(returned).toHaveFocus());
+
+    fireEvent.click(screen.getByRole("button", { name: "关闭属性面板" }));
+    expect(screen.queryByRole("button", { name: "查看素材" })).not.toBeInTheDocument();
+    view.rerender(editor(false, "clip:source"));
+    expect(screen.queryByRole("button", { name: "查看素材" })).not.toBeInTheDocument();
+  });
+
   it("routes resource links into the active work and keeps narrow chat visible while showing resource details", async () => {
     pathname = "/library";
     search = "mode=panel";

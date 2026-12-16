@@ -92,7 +92,7 @@ export function TemplateLibraryWorkspace({ offline, templates, catalog = [] }: {
       const value = resolvePreflightRepairContext(window.sessionStorage, scope, rawReturn, window.location.origin);
       if (value && rawReturn !== null) savePreflightRepairContext(window.sessionStorage, scope, value.target.draftId, value.draft.template);
       setRepairContext(value); setRepairReady(true);
-    }).catch(cause => { if (active) setRepairError(`不能读取修复上下文：${cause instanceof Error ? cause.message : "读取失败"}`); });
+    }).catch(() => { if (active) setRepairError("暂时无法读取原创作草稿。请回到创作页，再选择模板。"); });
     return () => { active = false; };
   }, [inResourcePane, rawReturn]);
   async function handleUseDraftTemplate(item: VideoTemplate) {
@@ -102,10 +102,13 @@ export function TemplateLibraryWorkspace({ offline, templates, catalog = [] }: {
     try {
       const scope = await readPreflightDraftScope();
       if (request !== repairRevision.current || !activeRef.current) return;
-      if (!sameDraftScope(scope, repairContext.scope)) throw new Error("成员或工作区已变化，没有修改原草稿。");
+      if (!sameDraftScope(scope, repairContext.scope)) {
+        if (request === repairRevision.current) setRepairError("成员或工作区已变化，原草稿没有修改。请回到创作页重新选择。");
+        return;
+      }
       const href = replacePreflightDraftTemplate(window.sessionStorage, repairContext, { id: item.id, version: item.version }, window.location.origin);
       router.push(href);
-    } catch (cause) { if (request === repairRevision.current) setRepairError(`草稿模板未更换：${cause instanceof Error ? cause.message : "存储不可用"}`); }
+    } catch { if (request === repairRevision.current) setRepairError("暂时无法在原草稿中核对所选模板。请回到创作页查看当前模板。"); }
     finally { if (request === repairRevision.current) setRepairBusy(false); }
   }
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -135,8 +138,8 @@ export function TemplateLibraryWorkspace({ offline, templates, catalog = [] }: {
         ...current,
         [item.id]: saved.item.visibility,
       }));
-    } catch (err) {
-      setVisibilityError({id:item.id, message:err instanceof Error ? err.message : "共享设置没有保存成功，请再试一次。"});
+    } catch {
+      setVisibilityError({id:item.id, message:"暂时无法确认共享设置是否已更新，请先刷新模板页。"});
     } finally {
       setVisibilityBusy(false);
     }
@@ -159,8 +162,11 @@ export function TemplateLibraryWorkspace({ offline, templates, catalog = [] }: {
   }
   const creationHref = selected ? `/production?new=1&template_id=${encodeURIComponent(selected.id)}&template_version=${selected.version}` : "";
   const useLabel = selected?.origin === "built_in" ? "使用此制作结构" : "使用此模板";
+  const animationWorkHref = selected ? `/production?${new URLSearchParams({
+    view: "choose-animation-work", visual_template_id: selected.id, visual_template_version: String(selected.version),
+  })}` : "";
   const useAction = selected?.settings.kind === 'visual_component'
-    ? <Link className={styles.primaryButton} href="/production">到作品中使用 <ArrowRight size={15}/></Link>
+    ? <Link className={styles.primaryButton} href={animationWorkHref}>到作品中使用 <ArrowRight size={15}/></Link>
     : selected ? !repairReady
     ? <button className={styles.primaryButton} type="button" disabled>用这个做 <ArrowRight size={15} /></button>
     : repairContext
@@ -291,7 +297,7 @@ function TemplateVersionEditor({ template, ticket, open, onClose, onSaved }: {
     event.preventDefault();if (pending || !name.trim()) return;
     setPending(true);setError(null);
     try { const saved=await createVideoTemplateVersion(template.id,{expected_version:template.version,name:name.trim(),style_instruction:style.trim()});onSaved(saved,ticket); }
-    catch(cause) { setError(cause instanceof Error ? cause.message : "模板新版本没有保存，请重试。"); }
+    catch { setError("暂时无法确认新版本是否已保存。本次输入仍在，请核对版本记录后再保存。"); }
     finally { setPending(false); }
   }
   return <HomeCardDialog kind="config" title="编辑模板" open={open} onClose={onClose} footer={<><button type="button" onClick={onClose}>取消</button><button className={styles.primaryButton} type="submit" form={formId} disabled={pending || !name.trim() || name.trim().length > 80}>{pending ? "正在保存…" : "保存新版本"}</button></>}>

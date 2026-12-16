@@ -81,6 +81,8 @@ function KnowledgeWorkspaceContent({ items, loading, error, onRefresh, exampleMo
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<KnowledgeItemDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [detailRevision, setDetailRevision] = useState(0);
+  const retryDetail = () => setDetailRevision(revision => revision + 1);
   const [viewVersion, setViewVersion] = useState<string | null>(null);
   useEffect(() => {
     if (!selectedId || exampleMode) { setDetail(null); setDetailError(null); setViewVersion(null); return; }
@@ -92,18 +94,22 @@ function KnowledgeWorkspaceContent({ items, loading, error, onRefresh, exampleMo
         const ref = location.reference?.knowledge_item_id === selectedId ? location.reference : null;
         if (ref) {
           const fixed = result.version === ref.version ? result : result.versions.find(version => version.version === ref.version);
-          if (!fixed) throw new Error("引用的资料版本已不可用；没有替换成当前版本。");
+          if (!fixed) {
+            setDetailError("引用的资料版本已不可用。请重新选择可用版本。");
+            return;
+          }
           if (ref.locator && !fixed.sections.some(section => section.locator === ref.locator)
               && !fixed.parameters.some(parameter => parameter.locator === ref.locator)) {
-            throw new Error("引用的资料范围已不可用；没有改绑其他片段。");
+            setDetailError("引用的资料范围已不可用。请重新选择所需片段。");
+            return;
           }
           setViewVersion(result.version === ref.version ? null : ref.version);
         }
         setDetail(result);
       })
-      .catch(cause => { if (active) setDetailError(cause instanceof Error ? cause.message : "知识详情读取失败"); });
+      .catch(cause => { if (active) setDetailError(sourceErrorMessage(cause, "暂时无法读取这份资料。")); });
     return () => { active = false; };
-  }, [selectedId, exampleMode, location.reference]);
+  }, [selectedId, exampleMode, location.reference, detailRevision]);
   // 详情可能晚于列表刷新到达；只展示与当前选中条目一致的详情。
   const shownDetail = detail && detail.id === selectedId ? detail : null;
   const [query, setQuery] = useState("");
@@ -132,11 +138,11 @@ function KnowledgeWorkspaceContent({ items, loading, error, onRefresh, exampleMo
     if (updated.id !== selectedId) return;
     setDetail((current) => current && current.id === updated.id ? { ...current, visibility: updated.visibility } : current);
   }
-  const inspector = selected && (!location.reference || shownDetail) ? <KnowledgeInspector key={selected.id} detail={shownDetail} detailError={detailError} exampleMode={exampleMode} item={selected} viewVersion={viewVersion} onViewVersion={setViewVersion} onVisibilityChanged={applyVisibilityUpdate} onContentSaved={(updated) => { setDetail(updated); setViewVersion(null); onRefresh(); }} /> : undefined;
+  const inspector = selected && (!location.reference || shownDetail) ? <KnowledgeInspector key={selected.id} detail={shownDetail} detailError={detailError} onRetryDetail={retryDetail} exampleMode={exampleMode} item={selected} viewVersion={viewVersion} onViewVersion={setViewVersion} onVisibilityChanged={applyVisibilityUpdate} onContentSaved={(updated) => { setDetail(updated); setViewVersion(null); onRefresh(); }} /> : undefined;
 
   return <AppShell inspector={inspector} inspectorTitle="资料详情" inspectorLayout="reading" inspectorOpenKey={shownDetail && location.reference ? locateRaw ?? undefined : undefined}>
     <div className={styles.page}>
-      {location.error || (location.reference && detailError) ? <p role="alert">{location.error ?? detailError}</p> : null}
+      {location.error || (location.reference && detailError) ? <div role="alert"><p>{location.error ?? detailError}</p>{!location.error ? <button type="button" onClick={retryDetail}>重新读取资料</button> : null}</div> : null}
       {exampleMode ? <div className={styles.exampleBanner}>{exampleLabel ?? "隔离视觉示例"} · 所有名称、分类、摘要和状态均非真实服务数据</div> : null}
       {!exampleMode ? (
         <header className={styles.pageHero}>
@@ -196,10 +202,10 @@ function grantErrorMessage(cause: unknown): string {
     if (cause.status === 401) return "知识授权需要已验证成员身份。";
     if (cause.status === 404) return "知识资料或授权目标不可访问。";
   }
-  return cause instanceof Error ? cause.message : "授权请求失败。";
+  return "暂未确认授权结果，请重新打开授权页面核对。";
 }
 
-function KnowledgeInspector({ item, detail, detailError, exampleMode, viewVersion, onViewVersion, onVisibilityChanged, onContentSaved }: { item: KnowledgeDisplayItem; detail: KnowledgeItemDetail | null; detailError: string | null; exampleMode: boolean; viewVersion: string | null; onViewVersion: (version: string | null) => void; onVisibilityChanged: (updated: KnowledgeItem) => void; onContentSaved: (updated: KnowledgeItemDetail) => void }) {
+function KnowledgeInspector({ item, detail, detailError, onRetryDetail, exampleMode, viewVersion, onViewVersion, onVisibilityChanged, onContentSaved }: { item: KnowledgeDisplayItem; detail: KnowledgeItemDetail | null; detailError: string | null; onRetryDetail: () => void; exampleMode: boolean; viewVersion: string | null; onViewVersion: (version: string | null) => void; onVisibilityChanged: (updated: KnowledgeItem) => void; onContentSaved: (updated: KnowledgeItemDetail) => void }) {
   const [versionCardOpen, setVersionCardOpen] = useState(false);
   const [editDraft, setEditDraft] = useState<{ expected_version: string; title: string; body: string } | null>(null);
   const [editBusy, setEditBusy] = useState(false);
@@ -211,7 +217,7 @@ function KnowledgeInspector({ item, detail, detailError, exampleMode, viewVersio
     try {
       const updated = await editKnowledgeItem(item.id, editDraft);
       onContentSaved(updated); setEditDraft(null);
-    } catch (cause) { setEditError(sourceErrorMessage(cause)); }
+    } catch (cause) { setEditError(sourceErrorMessage(cause, "暂未确认资料是否已保存。请先读取当前版本，编辑内容已保留。")); }
     finally { setEditBusy(false); }
   }
   async function readLatestForEdit() {
@@ -222,7 +228,7 @@ function KnowledgeInspector({ item, detail, detailError, exampleMode, viewVersio
       setLatestForReview(latest);
       setEditDraft(current => current ? { ...current, expected_version: latest.version } : current);
       setEditError(null);
-    } catch (cause) { setEditError(sourceErrorMessage(cause)); }
+    } catch (cause) { setEditError(sourceErrorMessage(cause, "暂时无法读取当前版本，编辑内容已保留。")); }
     finally { setEditBusy(false); }
   }
   const [grantCardOpen, setGrantCardOpen] = useState(false);
@@ -265,7 +271,7 @@ function KnowledgeInspector({ item, detail, detailError, exampleMode, viewVersio
       // 保存返回的条目就是服务端写入后的真实状态。
       onVisibilityChanged(await setKnowledgeItemVisibility(item.id, next));
     } catch (cause) {
-      setVisibilityError(sourceErrorMessage(cause));
+      setVisibilityError(sourceErrorMessage(cause, "暂未确认可见范围是否已更改，请重新打开这份资料核对。"));
     } finally { setVisibilityBusy(false); }
   }
   const versions = detail?.versions ?? [];
@@ -317,7 +323,7 @@ function KnowledgeInspector({ item, detail, detailError, exampleMode, viewVersio
       <section><h3>{exampleMode ? "原始来源片段 · 示例" : "已保存正文"}</h3>{!sections.length ? <p>{shown.body || "这个条目没有可显示的正文。"}</p> : null}{sections.length ? <ol>{sections.map(section => <li key={section.locator}><strong>{section.locator}{section.title ? ` ${section.title}` : ""}</strong><pre>{section.text}</pre>{!exampleMode ? <Button variant="outline" type="button" disabled={!detail || Boolean(detailError)} onClick={() => referenceShown(section.locator)}>引用{section.locator}</Button> : null}</li>)}</ol> : null}</section>
       {exampleMode ? <section><h3>AI 摘要 · 示例</h3><p>{item.exampleSummary ?? "示例暂无摘要"}</p></section> : null}
     </div>
-    <section className={styles.detailSection}><h3>参数与出处</h3>{detailError ? <p role="alert">{detailError}</p> : parameters.length ? <table><thead><tr><th>参数</th><th>值</th><th>单位</th><th>出处</th></tr></thead><tbody>{parameters.map(parameter => <tr key={`${parameter.locator}-${parameter.key}`}><td>{parameter.key}</td><td>{parameter.value}</td><td>{parameter.unit ?? "—"}</td><td>{parameter.locator}</td></tr>)}</tbody></table> : <p>{exampleMode ? item.exampleParameters ?? "示例暂无参数" : "此版本未记录结构化参数。"}</p>}<details><summary>资料记录</summary><dl><div><dt>来源</dt><dd>{item.source_item_id ? "已关联信息源" : "当前条目无信息源关联"}</dd></div><div><dt>文件引用</dt><dd>{shown.file_reference || "无"}</dd></div><div><dt>{isHistorical ? "该版来源条目" : "内容指纹"}</dt><dd>{isHistorical ? (selectedVersion?.source_item_id ?? "无") : ((detail?.content_hash ?? item.content_hash) ?? "无")}</dd></div><div><dt>原网址</dt><dd>{shownWebUrl ? <a href={shownWebUrl} rel="noreferrer" target="_blank">{shownWebUrl}</a> : "无网页来源"}</dd></div><div><dt>{isHistorical ? "该版抓取时间" : "抓取时间"}</dt><dd>{formatFetchTime(shownFetchedAt)}</dd></div><div><dt>可见范围</dt><dd>{visibility === "shared" ? "团队共享" : "仅自己"}</dd></div><div><dt>归属</dt><dd>{item.ownership || "未记录"}</dd></div><div><dt>授权范围</dt><dd>{item.authorization || "未记录"}</dd></div><div><dt>版本</dt><dd>{shown.version ?? item.version}</dd></div></dl>{versions.length > 1 ? <ol>{versions.map(version => <li key={version.version}>版本 {version.version} · {formatTime(version.saved_at)} · {version.content_hash ?? "无指纹"}</li>)}</ol> : null}</details></section>
+    <section className={styles.detailSection}><h3>参数与出处</h3>{detailError ? <div role="alert"><p>{detailError}</p><button type="button" onClick={onRetryDetail}>重新读取资料</button></div> : parameters.length ? <table><thead><tr><th>参数</th><th>值</th><th>单位</th><th>出处</th></tr></thead><tbody>{parameters.map(parameter => <tr key={`${parameter.locator}-${parameter.key}`}><td>{parameter.key}</td><td>{parameter.value}</td><td>{parameter.unit ?? "—"}</td><td>{parameter.locator}</td></tr>)}</tbody></table> : <p>{exampleMode ? item.exampleParameters ?? "示例暂无参数" : "此版本未记录结构化参数。"}</p>}<details><summary>资料记录</summary><dl><div><dt>来源</dt><dd>{item.source_item_id ? "已关联信息源" : "当前条目无信息源关联"}</dd></div><div><dt>文件引用</dt><dd>{shown.file_reference || "无"}</dd></div><div><dt>{isHistorical ? "该版来源条目" : "内容指纹"}</dt><dd>{isHistorical ? (selectedVersion?.source_item_id ?? "无") : ((detail?.content_hash ?? item.content_hash) ?? "无")}</dd></div><div><dt>原网址</dt><dd>{shownWebUrl ? <a href={shownWebUrl} rel="noreferrer" target="_blank">{shownWebUrl}</a> : "无网页来源"}</dd></div><div><dt>{isHistorical ? "该版抓取时间" : "抓取时间"}</dt><dd>{formatFetchTime(shownFetchedAt)}</dd></div><div><dt>可见范围</dt><dd>{visibility === "shared" ? "团队共享" : "仅自己"}</dd></div><div><dt>归属</dt><dd>{item.ownership || "未记录"}</dd></div><div><dt>授权范围</dt><dd>{item.authorization || "未记录"}</dd></div><div><dt>版本</dt><dd>{shown.version ?? item.version}</dd></div></dl>{versions.length > 1 ? <ol>{versions.map(version => <li key={version.version}>版本 {version.version} · {formatTime(version.saved_at)} · {version.content_hash ?? "无指纹"}</li>)}</ol> : null}</details></section>
     <div className={styles.detailSection}><h3>可见范围</h3>{exampleMode ? <p>示例：可见范围设置不会保存。</p> : <><p>{grantState?.access_via_grant ? "原空间的可见范围保持不变；你通过显式授权读取和引用这条资料。" : visibility === "shared" ? "当前与团队成员共享，成员可读取这条资料。" : "当前仅自己可见，成员读不到这条资料。"}</p><div className={styles.detailActions}>{grantState?.can_manage ? visibility === "private" ? <button disabled={visibilityBusy} onClick={() => void changeVisibility("shared")} type="button">共享给团队</button> : <button disabled={visibilityBusy} onClick={() => void changeVisibility("private")} type="button">收回为仅自己可见</button> : null}</div>{visibilityError ? <p role="alert">{visibilityError}</p> : null}</>}</div>
     <section className={styles.detailSection}><h3>修订资料</h3>
       <p>核对原始来源后，可修订自己保存的标题与正文。保存新版本后，旧引用仍指向原来的版本。</p>

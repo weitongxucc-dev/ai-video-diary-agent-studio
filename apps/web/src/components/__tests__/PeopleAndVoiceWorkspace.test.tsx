@@ -1,7 +1,7 @@
 import { chooseSelectValue, inspectSelectOptions } from "./select-interaction";
 import {act,fireEvent,render,screen,waitFor,cleanup} from "@testing-library/react";
 import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
-const api=vi.hoisted(()=>({listPersonProfiles:vi.fn(),listVoiceProfiles:vi.fn(),getDefaultVoice:vi.fn(),listPronunciationEntries:vi.fn(),listAuthorizations:vi.fn(),listMediaPreviews:vi.fn(),listPersonProfileVersions:vi.fn(),listVoiceProfileVersions:vi.fn(),getPersonProfile:vi.fn(),getVoiceProfile:vi.fn(),getReferenceMaterial:vi.fn(),listReferenceMaterials:vi.fn(),savePersonProfile:vi.fn(),saveVoiceProfile:vi.fn(),setDefaultVoice:vi.fn(),importVoiceReference:vi.fn(),createVoicePreview:vi.fn(),createAvatarLipsyncPreview:vi.fn(),scanReferenceMaterials:vi.fn(),getMediaCapability:vi.fn(),cancelPreview:vi.fn(),savePronunciationEntry:vi.fn(),mediaProfilesErrorMessage:vi.fn(cause=>cause instanceof Error?cause.message:"请求失败")}));
+const api=vi.hoisted(()=>({listPersonProfiles:vi.fn(),listVoiceProfiles:vi.fn(),getDefaultVoice:vi.fn(),listPronunciationEntries:vi.fn(),listAuthorizations:vi.fn(),listMediaPreviews:vi.fn(),listPersonProfileVersions:vi.fn(),listVoiceProfileVersions:vi.fn(),getPersonProfile:vi.fn(),getVoiceProfile:vi.fn(),getReferenceMaterial:vi.fn(),listReferenceMaterials:vi.fn(),savePersonProfile:vi.fn(),saveVoiceProfile:vi.fn(),setDefaultVoice:vi.fn(),importVoiceReference:vi.fn(),createVoicePreview:vi.fn(),createAvatarLipsyncPreview:vi.fn(),scanReferenceMaterials:vi.fn(),getMediaCapability:vi.fn(),cancelPreview:vi.fn(),savePronunciationEntry:vi.fn()}));
 vi.mock("@/lib/media-profiles-api",async importOriginal=>({...await importOriginal<typeof import("@/lib/media-profiles-api")>(),...api}));
 const referenceProfile=vi.hoisted(()=>vi.fn());
 vi.mock("@/lib/assistant-reference",async importOriginal=>({...await importOriginal<typeof import("@/lib/assistant-reference")>(),referenceAssistantProfile:referenceProfile}));
@@ -61,7 +61,7 @@ beforeEach(()=>{
   navigation.query="";
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
   vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
-  api.listPersonProfiles.mockResolvedValue({items:[person]});api.listVoiceProfiles.mockResolvedValue({items:[voice]});api.getDefaultVoice.mockResolvedValue(voice);api.listPronunciationEntries.mockResolvedValue({items:[]});api.listAuthorizations.mockResolvedValue({items:[]});api.listMediaPreviews.mockResolvedValue({items:[]});api.listPersonProfileVersions.mockResolvedValue({items:[person]});api.listVoiceProfileVersions.mockResolvedValue({items:[voice,{...voice,version:"v0"}]});api.getVoiceProfile.mockImplementation((id,version)=>Promise.resolve({...voice,id,version}));api.getPersonProfile.mockImplementation((id,version)=>Promise.resolve({...person,id,version}));api.getReferenceMaterial.mockImplementation(id=>Promise.resolve(id==="audio"?audio:visual));api.listReferenceMaterials.mockResolvedValue({assets:[audio,visual],total_count:2});api.getMediaCapability.mockResolvedValue({available:true,model_id:null,message:"未配置模型"});vi.stubGlobal("URL",{...URL,createObjectURL:vi.fn(()=>"blob:synthetic-audio"),revokeObjectURL:vi.fn()});api.mediaProfilesErrorMessage.mockImplementation(cause=>cause instanceof Error?cause.message:"请求失败");});
+  api.listPersonProfiles.mockResolvedValue({items:[person]});api.listVoiceProfiles.mockResolvedValue({items:[voice]});api.getDefaultVoice.mockResolvedValue(voice);api.listPronunciationEntries.mockResolvedValue({items:[]});api.listAuthorizations.mockResolvedValue({items:[]});api.listMediaPreviews.mockResolvedValue({items:[]});api.listPersonProfileVersions.mockResolvedValue({items:[person]});api.listVoiceProfileVersions.mockResolvedValue({items:[voice,{...voice,version:"v0"}]});api.getVoiceProfile.mockImplementation((id,version)=>Promise.resolve({...voice,id,version}));api.getPersonProfile.mockImplementation((id,version)=>Promise.resolve({...person,id,version}));api.getReferenceMaterial.mockImplementation(id=>Promise.resolve(id==="audio"?audio:visual));api.listReferenceMaterials.mockResolvedValue({assets:[audio,visual],total_count:2});api.getMediaCapability.mockResolvedValue({available:true,model_id:null,message:"未配置模型"});vi.stubGlobal("URL",{...URL,createObjectURL:vi.fn(()=>"blob:synthetic-audio"),revokeObjectURL:vi.fn()});});
 afterEach(()=>{cleanup();vi.restoreAllMocks();vi.unstubAllGlobals();});
 async function openProfile(name:string) { fireEvent.click(await screen.findByRole("button",{name:new RegExp(`^${name}.*参考`)}));await screen.findByRole("heading",{name}); }
 
@@ -171,7 +171,7 @@ describe("independent profile consumers",()=>{
   api.listVoiceProfiles.mockResolvedValue({items:[{...voice,language:"zh-en"}]});const run={id:"r",identity:"i",preview_type:"voice",voice_profile_id:"voice",voice_version:"v1",language,status:"succeeded"};api.listMediaPreviews.mockResolvedValue({items:[run]});api.getMediaCapability.mockResolvedValue({available:true,model_id:"avatar-model"});render(<PeopleAndVoiceWorkspace/>);await openProfile("人物");fireEvent.click(screen.getByRole("button",{name:"制作人物短预览"}));await waitFor(()=>expect(api.createAvatarLipsyncPreview).toHaveBeenCalledWith(expect.objectContaining({person_profile_id:"person",person_version:"p1",voice_profile_id:"voice",voice_version:"v1",voice_preview_identity:"i",authorization_id:null,authorization_version:null,model_id:"avatar-model"})));
  });
  it("save failure keeps the selected source and original draft",async()=>{
-  api.savePersonProfile.mockRejectedValue(new Error("synthetic save failed"));render(<PeopleAndVoiceWorkspace/>);await openProfile("人物");fireEvent.click(screen.getByRole("button",{name:"新增人物"}));fireEvent.change(screen.getByLabelText("名称"),{target:{value:"保留输入"}});await inspectSelectOptions(screen.getByLabelText("参考素材"),()=>screen.findByRole("option",{name:"合成照片.png"}));await chooseSelectValue(screen.getByLabelText("参考素材"), "visual");fireEvent.submit(screen.getByLabelText("名称").closest("form")!);await screen.findByText("synthetic save failed");expect(screen.getByLabelText("名称")).toHaveValue("保留输入");expect(screen.getByLabelText("参考素材")).toHaveAttribute("data-selected-value", "visual");
+  api.savePersonProfile.mockRejectedValue(new Error("synthetic save failed"));render(<PeopleAndVoiceWorkspace/>);await openProfile("人物");fireEvent.click(screen.getByRole("button",{name:"新增人物"}));fireEvent.change(screen.getByLabelText("名称"),{target:{value:"保留输入"}});await inspectSelectOptions(screen.getByLabelText("参考素材"),()=>screen.findByRole("option",{name:"合成照片.png"}));await chooseSelectValue(screen.getByLabelText("参考素材"), "visual");fireEvent.submit(screen.getByLabelText("名称").closest("form")!);expect(await screen.findByRole("alert")).toHaveTextContent("本次输入仍在");expect(screen.queryByText("synthetic save failed")).not.toBeInTheDocument();expect(screen.getByLabelText("名称")).toHaveValue("保留输入");expect(screen.getByLabelText("参考素材")).toHaveAttribute("data-selected-value", "visual");
  });
  it("saving a reading replacement does not audition or alter script; a short audition is explicit",async()=>{
   api.savePronunciationEntry.mockResolvedValue({});render(<PeopleAndVoiceWorkspace/>);await openProfile("人物");fireEvent.click(screen.getByRole("button",{name:"朗读替换"}));expect(screen.getByText(/原文仍用于文案和字幕/)).toBeInTheDocument();fireEvent.change(screen.getByLabelText("词语"),{target:{value:"AI"}});fireEvent.change(screen.getByLabelText("朗读文字"),{target:{value:"诶艾"}});fireEvent.submit(screen.getByLabelText("词语").closest("form")!);await waitFor(()=>expect(api.savePronunciationEntry).toHaveBeenCalledWith(expect.objectContaining({term:"AI",target_pronunciation:"诶艾",scope:"workspace"})));expect(api.createVoicePreview).not.toHaveBeenCalled();fireEvent.click(screen.getByRole("button",{name:"声音"}));await openProfile("独立声音");fireEvent.change(await screen.findByLabelText("短试听文字"),{target:{value:"这是一条AI演示。"}});fireEvent.click(screen.getByRole("button",{name:"生成短试听"}));await waitFor(()=>expect(api.createVoicePreview).toHaveBeenCalledWith(expect.objectContaining({voice_profile_id:"voice",voice_version:"v1",preview_text:"这是一条AI演示。"})));
@@ -179,8 +179,30 @@ describe("independent profile consumers",()=>{
  it("a late old save updates the list without closing a newly opened editor or replacing its draft",async()=>{
   let resolveSave!:(value:unknown)=>void;api.savePersonProfile.mockReturnValue(new Promise(resolve=>{resolveSave=resolve;}));render(<PeopleAndVoiceWorkspace/>);await openProfile("人物");fireEvent.click(screen.getByRole("button",{name:"新增人物"}));fireEvent.change(screen.getByLabelText("名称"),{target:{value:"旧保存"}});await inspectSelectOptions(screen.getByLabelText("参考素材"),()=>screen.findByRole("option",{name:"合成照片.png"}));await chooseSelectValue(screen.getByLabelText("参考素材"), "visual");fireEvent.submit(screen.getByLabelText("名称").closest("form")!);await waitFor(()=>expect(api.savePersonProfile).toHaveBeenCalledTimes(1));fireEvent.click(screen.getByRole("button",{name:"关闭卡片"}));fireEvent.click(screen.getByRole("button",{name:"新增人物"}));fireEvent.change(screen.getByLabelText("名称"),{target:{value:"新的未保存输入"}});await act(async()=>{resolveSave({...person,id:"old-created",display_name:"旧保存",version:"p2"});});expect(screen.getByLabelText("名称")).toHaveValue("新的未保存输入");expect(screen.getByRole("heading",{name:"登记人物"})).toBeInTheDocument();
  });
- it("refresh rereads the selected fixed version and reports a lost reference without generating",async()=>{
-  render(<PeopleAndVoiceWorkspace initialView="voices"/>);await openProfile("独立声音");api.getVoiceProfile.mockResolvedValue({...voice,reference_url:null,runnable:false,reference_issue:"源文件失联",runnable_reason:"source_missing"});fireEvent.click(screen.getByRole("button",{name:"刷新列表"}));await screen.findByText("源文件失联");expect(api.getVoiceProfile).toHaveBeenCalledWith("voice","v1");expect(screen.getByText(/当前参考不能用于生成/)).toBeInTheDocument();expect(api.createVoicePreview).not.toHaveBeenCalled();expect(screen.getByText("source_missing").closest("details")).not.toHaveAttribute("open");
+ it("rereads the fixed voice version and lets users replace an unavailable reference without exposing the failure", async () => {
+  const sourceFailure = "QZX reference reader failed at /Volumes/qa-only/missing.wav";
+  const profileFailure = "QZX OPAQUE REFERENCE ERROR 4132";
+  const replacement = {...audio, id: "replacement-audio", file_name: "新的声音参考.wav"};
+  api.listReferenceMaterials.mockResolvedValue({assets: [audio, replacement], total_count: 2});
+  render(<PeopleAndVoiceWorkspace initialView="voices"/>);
+  await openProfile("独立声音");
+  api.getVoiceProfile.mockResolvedValue({...voice, reference_url: null, runnable: false,
+    reference_issue: sourceFailure, runnable_reason: profileFailure});
+  fireEvent.click(screen.getByRole("button", {name: "刷新列表"}));
+  expect(await screen.findByText("暂时无法读取已保存的参考来源。原档案已保留。")).toBeVisible();
+  expect(api.getVoiceProfile).toHaveBeenCalledWith("voice", "v1");
+  expect(screen.getByText(/当前参考不能用于生成/)).toBeVisible();
+  expect(screen.getByRole("button", {name: "生成短试听"})).toBeDisabled();
+  expect(screen.queryByText("参考诊断")).not.toBeInTheDocument();
+  expect(document.body).not.toHaveTextContent(/QZX/);
+
+  fireEvent.click(screen.getByRole("button", {name: "编辑参考"}));
+  const source = await screen.findByLabelText("参考素材");
+  await chooseSelectValue(source, "replacement-audio");
+  expect(source).toHaveAttribute("data-selected-value", "replacement-audio");
+  expect(screen.getByLabelText("名称")).toHaveValue("独立声音");
+  expect(api.saveVoiceProfile).not.toHaveBeenCalled();
+  expect(api.createVoicePreview).not.toHaveBeenCalled();
  });
  it("a new version retains its actual source range, historical person pairing and explicit usage limit",async()=>{
   const linked={...voice,person_profile_id:"historical-person",person_version:"p0",use_state:"not_for_automation",reference:{asset_id:"audio",start_seconds:0.5,end_seconds:1.5}};api.listVoiceProfiles.mockResolvedValue({items:[linked]});api.saveVoiceProfile.mockResolvedValue({...linked,version:"v2"});render(<PeopleAndVoiceWorkspace initialView="voices"/>);await openProfile("独立声音");fireEvent.click(screen.getByRole("button",{name:"编辑参考"}));await waitFor(()=>expect(screen.getByLabelText("参考素材")).toHaveAttribute("data-selected-value", "audio"));expect(screen.getByLabelText("参考开始秒")).toHaveValue(0.5);fireEvent.submit(screen.getByLabelText("名称").closest("form")!);await waitFor(()=>expect(api.saveVoiceProfile).toHaveBeenCalledWith(expect.objectContaining({id:"voice",person_profile_id:"historical-person",person_version:"p0",use_state:"not_for_automation",reference:{asset_id:"audio",segment_id:null,start_seconds:0.5,end_seconds:1.5}})));
@@ -200,7 +222,7 @@ describe("independent profile consumers",()=>{
  });
 
  it("preserves the person draft when native import needs the real intake binding, and binds through its existing API",async()=>{
-  importer.mockResolvedValue({error:"当前工作区还没有接入素材目录，请先接入后再导入。"});const status={bound_to_current_workspace:false,binding_available:true,directory_state:"ready",directory_message:"素材目录可访问，等待关联到当前工作区。",configured_directory:"/isolated-fixtures/inbox"};intake.getMaterialIntakeStatus.mockResolvedValue(status);intake.bindMaterialIntake.mockResolvedValue({...status,bound_to_current_workspace:true});render(<PeopleAndVoiceWorkspace/>);await openProfile("人物");fireEvent.click(screen.getByRole("button",{name:"新增人物"}));fireEvent.change(screen.getByLabelText("名称"),{target:{value:"保留未完成的人物草稿"}});fireEvent.click(screen.getByRole("button",{name:"导入人物视频"}));await screen.findByText("当前工作区还没有接入素材目录，请先接入后再导入。");fireEvent.click(screen.getByRole("button",{name:"接入素材目录"}));fireEvent.click(await screen.findByRole("button",{name:"关联到当前工作区"}));await waitFor(()=>expect(intake.bindMaterialIntake).toHaveBeenCalledWith("/isolated-fixtures/inbox"));expect(screen.getByLabelText("名称")).toHaveValue("保留未完成的人物草稿");expect(api.scanReferenceMaterials).not.toHaveBeenCalled();
+  importer.mockResolvedValue({error:"当前工作区还没有接入素材目录，请先接入后再导入。"});const status={bound_to_current_workspace:false,binding_available:true,directory_state:"ready",directory_message:"素材目录可访问，等待关联到当前工作区。",configured_directory:"/isolated-fixtures/inbox"};intake.getMaterialIntakeStatus.mockResolvedValue(status);intake.bindMaterialIntake.mockResolvedValue({...status,bound_to_current_workspace:true});render(<PeopleAndVoiceWorkspace/>);await openProfile("人物");fireEvent.click(screen.getByRole("button",{name:"新增人物"}));fireEvent.change(screen.getByLabelText("名称"),{target:{value:"保留未完成的人物草稿"}});fireEvent.click(screen.getByRole("button",{name:"导入人物视频"}));await screen.findByText("暂时无法导入文件。请检查素材接收目录，或从已有素材选择参考。");fireEvent.click(screen.getByRole("button",{name:"接入素材目录"}));fireEvent.click(await screen.findByRole("button",{name:"关联到当前工作区"}));await waitFor(()=>expect(intake.bindMaterialIntake).toHaveBeenCalledWith("/isolated-fixtures/inbox"));expect(screen.getByLabelText("名称")).toHaveValue("保留未完成的人物草稿");expect(api.scanReferenceMaterials).not.toHaveBeenCalled();
  });
 
  it("references the exact historical profile version without inventing an asset selection",async()=>{
@@ -254,10 +276,11 @@ describe("independent profile consumers",()=>{
   const bilingual = {...voice, language:"zh-en"};
   api.listVoiceProfiles.mockResolvedValue({items:[bilingual]});
   api.getVoiceProfile.mockResolvedValue(bilingual);
-  api.listMediaPreviews.mockResolvedValue({items:[{id:"zh", identity:"failed-zh", preview_type:"voice", voice_profile_id:"voice", voice_version:"v1", language:"zh", status:"failed", preview_text:voice.reference_text, reason:"中文生成失败"}]});
+  api.listMediaPreviews.mockResolvedValue({items:[{id:"zh", identity:"failed-zh", preview_type:"voice", voice_profile_id:"voice", voice_version:"v1", language:"zh", status:"failed", preview_text:voice.reference_text, reason:"preview_internal_marker",repair_action:"private_repair_marker"}]});
   render(<PeopleAndVoiceWorkspace initialView="voices"/>);
   await openProfile("独立声音");
-  expect(screen.getByText("中文生成失败")).toBeInTheDocument();
+  expect(screen.getByText(/本次预览没有生成/)).toBeVisible();
+  expect(screen.queryByText(/preview_internal_marker|private_repair_marker/)).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", {name:"English"}));
   expect(screen.queryByLabelText("生成预览状态")).not.toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("短试听文字"), {target:{value:"A short English audition."}});
@@ -288,10 +311,9 @@ describe("independent profile consumers",()=>{
 
 });
 
-it("keeps the full resource-budget failure in folded diagnostics beside an actionable summary",async()=>{
+it("keeps unclassified preview failures out of the interface and points to the persisted result",async()=>{
  api.createVoicePreview.mockRejectedValueOnce(new Error("CPU渲染预算尚未标定：缺少 DEVICE_CPU_RENDER_MAX_DURATION_SECONDS"));
  render(<PeopleAndVoiceWorkspace initialView="voices"/>);await openProfile("独立声音");fireEvent.click(screen.getByRole("button",{name:"生成短试听"}));
- expect(await screen.findByRole("alert")).toHaveTextContent("本机生成资源限额尚未配置，参考已保存");
- expect(screen.getByRole("link",{name:"查看运行条件"})).toHaveAttribute("href","/health");
- expect(screen.getByText(/缺少 DEVICE_CPU_RENDER/).closest("details")).not.toHaveAttribute("open");
+ expect(await screen.findByRole("alert")).toHaveTextContent("请先刷新并核对试听或预览记录");
+ expect(screen.queryByText(/DEVICE_CPU_RENDER/)).not.toBeInTheDocument();
 });

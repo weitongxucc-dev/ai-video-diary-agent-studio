@@ -7,16 +7,20 @@ import { CreationExecutionPanel } from "../creation-task/CreationExecutionPanel"
 afterEach(() => vi.unstubAllGlobals());
 
 const waitingReason = "故事板仍有镜头等待确认；确认后点击继续制作。";
+const internal = "PRIVATE_FIXTURE_92";
 type JobStatus = NonNullable<CreationExecutionStatus["job"]>["status"];
 
 function execution(status: JobStatus, failureReason: string): CreationExecutionStatus {
   return {
     task_id: "task-1",
     job: {
-      id: "job-1", kind: "creation_task_execution", status, progress: 66,
-      failure_reason: failureReason, impact: null, repair_action: null,
+      id: `job-${internal}`, kind: "creation_task_execution", status, progress: 66,
+      failure_reason: failureReason, impact: "当前制作未完成，上游产物保留。", repair_action: `后台原文 ${internal}`,
     },
-    stages: [], current_stage: "montage_plan",
+    stages: [
+      { stage: "narration", status: "reused", reason: `/tmp/${internal}.wav`, at: "2026-10-18T06:55:13Z" },
+      { stage: `future_${internal}`, status: "unrecognized", reason: `unexpected ${internal}`, at: "2026-10-18T06:56:13Z" },
+    ], current_stage: "montage_plan",
     waiting_reason: status === "queued" ? waitingReason : null,
     status_updated_at: "2026-10-18T06:57:13Z",
     video_ready: false, cover_status: "pending", cover_message: null,
@@ -76,11 +80,12 @@ it("keeps the video ready while details distinguish pending background records f
 
   await user.click(screen.getByRole("button", { name: "查看制作详情" }));
   const dialog = await screen.findByRole("dialog", { name: "制作文案与要求" });
-  const detail = within(dialog).getByText(/后台记录：2 条待结清，1 条有设备请求，1 条未发现设备请求/);
+  const detail = within(dialog).getByText("音频波形尚未准备好。");
   expect(detail).not.toBeVisible();
+  expect(dialog).not.toHaveTextContent(/待结清|设备请求|audio_waveform/);
   await user.click(within(dialog).getByText("步骤与后台记录"));
   expect(detail).toBeVisible();
-  expect(detail).toHaveTextContent("已识别的操作：音频波形");
+  expect(dialog).not.toHaveTextContent(/待结清|设备请求|audio_waveform/);
   expect(within(dialog).getByText("成片已生成，等待检查")).toBeVisible();
   expect(within(dialog).queryByText(/后台制作中|成片产物需要检查/)).not.toBeInTheDocument();
   expect(within(dialog).queryByRole("button", { name: "停止制作" })).not.toBeInTheDocument();
@@ -96,7 +101,7 @@ it.each([true, false])("uses original-media requirements with no script or voice
     script_updated_at: null, script_sections_total_count: 0, script_sections_loaded: false, plan_id: "source-plan",
     narration_source: null, input_digest: "source-digest", requirements: { aspect_ratio: "16:9",
       duration_target_seconds: 8.5, presenter_share_target: 0, lipsync_quality: "fast", selected_voice: null,
-      can_continue: canContinue, continuation_blocker: canContinue ? null : "原视频已发生变化", template_settings: {} } };
+      can_continue: canContinue, continuation_blocker: canContinue ? null : `未识别的阻断 ${internal}`, template_settings: {} } };
   render(<CreationExecutionPanel taskStage="montage" taskReason={null} sourceMedia={source}
     voice={null} availableVoices={[]} preview={preview} execution={null} busy={false}
     onStart={onStart} onResume={vi.fn()} onCancel={vi.fn()} onOpenMontage={vi.fn()} />);
@@ -105,7 +110,12 @@ it.each([true, false])("uses original-media requirements with no script or voice
   expect(screen.queryByText(/这次使用的文案|声音：尚未选择/)).not.toBeInTheDocument();
   const start = screen.getByRole("button", { name: canContinue ? "生成当前剪辑成片" : "暂不能开始制作" });
   if (canContinue) { await userEvent.click(start); expect(onStart).toHaveBeenCalledOnce(); }
-  else { expect(start).toBeDisabled(); expect(screen.getByText("原视频已发生变化")).toBeVisible(); }
+  else {
+    expect(start).toBeDisabled();
+    expect(screen.getByText("暂不能开始制作，请重新核对原片和制作要求。")).toBeVisible();
+    expect(document.body).not.toHaveTextContent(internal);
+    expect(onStart).not.toHaveBeenCalled();
+  }
 });
 
 type RenderProfile = NonNullable<CreationExecutionPreview["render_specification"]>["profile"];
@@ -153,6 +163,33 @@ it.each(renderProfileCases)("shows production canvas facts for saved profile %j"
   expect(onStart).not.toHaveBeenCalled();
 });
 
+it("shows only the matched voice version and readable template settings", async () => {
+  const profileId = `voice-${internal}`, version = `v-${internal}`;
+  const voice = { profile_id: profileId, version } as NonNullable<Parameters<typeof CreationExecutionPanel>[0]["voice"]>;
+  const option = { profile_id: profileId, version, person_display_name: "演示旁白", language: "zh" as const,
+    model_id: `model-${internal}`, runnable: true, runnable_reason: null };
+  const preview: CreationExecutionPreview = {
+    task_id: "task-1", script_id: "script-1", script_title: "确认文案", script_updated_at: "2026-11-09",
+    script_sections_total_count: 1, script_sections_loaded: false, plan_id: "plan-1", narration_source: null, input_digest: "digest-1",
+    requirements: { aspect_ratio: "16:9", duration_target_seconds: 2, presenter_share_target: 0, lipsync_quality: "fast",
+      selected_voice: profileId, can_continue: true, continuation_blocker: null,
+      template_settings: { fit_mode: "fit", subtitle_style: { position: "top", font_size: 36, internal }, [internal]: internal } },
+  };
+  const props = { taskStage: "montage" as const, taskReason: null, voice, preview, execution: null, busy: false,
+    onStart: vi.fn(), onResume: vi.fn(), onCancel: vi.fn(), onOpenMontage: vi.fn() };
+  const view = render(<CreationExecutionPanel {...props} availableVoices={[option]} />);
+  expect(screen.getByText(/声音：演示旁白 · 已核对固定版本/)).toBeVisible();
+  expect(document.body).not.toHaveTextContent(internal);
+  await userEvent.click(screen.getByText("查看模板中的具体设置"));
+  expect(screen.getByText("完整显示")).toBeVisible();
+  expect(screen.getByText("居上 · 字号 36")).toBeVisible();
+  expect(document.body).not.toHaveTextContent(internal);
+  view.rerender(<CreationExecutionPanel {...props} availableVoices={[{ ...option, version: "different" }]} />);
+  expect(screen.getByText(/声音：已选择声音参考/)).toBeVisible();
+  expect(screen.queryByText(/演示旁白|已核对固定版本/)).not.toBeInTheDocument();
+  expect(document.body).not.toHaveTextContent(internal);
+});
+
 type SourceAudioInput = NonNullable<CreationExecutionPreview["source_audio_input"]>;
 
 const sourceInputCases: Array<[SourceAudioInput, string]> = [
@@ -196,6 +233,12 @@ it.each(sourceInputCases)("shows the original audio input in production details 
   expect(onStart).not.toHaveBeenCalled();
 });
 
+it("keeps the next action for a verified production limit without showing its internal fields", () => {
+  render(panel(false, "failed", `固定输入超出当前执行档：${internal} 12 > 10`));
+  expect(screen.getByText("本次制作超出设备已准备的范围。请调整制作要求或重新准备设备后再核对。")).toBeVisible();
+  expect(document.body).not.toHaveTextContent(internal);
+});
+
 describe.each([false, true])("CreationExecutionPanel compact=%s", compact => {
   it("shows storyboard confirmation without reporting narration failure from the old task stage", async () => {
     render(panel(compact, "queued", "waiting_for_user"));
@@ -213,18 +256,25 @@ describe.each([false, true])("CreationExecutionPanel compact=%s", compact => {
     }
   });
 
-  it.each(["failed", "interrupted", "cancelled"] as const)("keeps the actual %s failure reason", async status => {
+  it.each([
+    ["failed", "这一步未完成，请核对制作要求和上次处理结果。"],
+    ["interrupted", "制作中断，请核对上次处理结果。"],
+    ["cancelled", "制作已停止。"],
+  ] as const)("shows the %s outcome, impact and steps without exposing raw diagnostics", async (status, message) => {
     render(panel(compact, status, "narration_source_unavailable"));
     const visible = screen.getByRole("region", { name: compact ? "制作状态" : "连续制作" });
-    expect(within(visible).getByText("配音没有完成")).toBeVisible();
-    if (compact) {
-      await userEvent.click(screen.getByRole("button", { name: "查看制作详情" }));
-      const details = await screen.findByRole("dialog", { name: "制作文案与要求" });
-      expect(within(details).getByText("配音没有完成")).toBeVisible();
-      expect(within(details).getByText("原始原因：narration_source_unavailable")).toBeInTheDocument();
-    } else {
-      expect(screen.getByText("原始原因：narration_source_unavailable")).toBeInTheDocument();
-    }
+    expect(within(visible).getByText(message)).toBeVisible();
+    expect(document.body).not.toHaveTextContent(new RegExp(`${internal}|narration_source_unavailable|后台处理原文`));
+    if (compact) await userEvent.click(screen.getByRole("button", { name: "查看制作详情" }));
+    const details = compact ? screen.getByRole("dialog", { name: "制作文案与要求" }) : visible;
+    expect(within(details).getByText(message)).toBeVisible();
+    expect(within(details).getByText("此前已完成的结果仍保留。")).toBeVisible();
+    expect(document.body).not.toHaveTextContent(new RegExp(`${internal}|narration_source_unavailable|后台处理原文`));
+    await userEvent.click(within(details).getByText("步骤与后台记录"));
+    expect(within(details).getByText("生成配音：沿用有效结果")).toBeVisible();
+    expect(within(details).getByText("其他制作步骤：状态待核对")).toBeVisible();
+    expect(details.querySelector("time")).toHaveAttribute("datetime", "2026-10-18T06:57:13Z");
+    expect(document.body).not.toHaveTextContent(new RegExp(`${internal}|narration_source_unavailable|后台处理原文`));
   });
 
   it("resumes only the original user-waiting job after confirmation and an allowed preview", async () => {
@@ -254,8 +304,8 @@ describe.each([false, true])("CreationExecutionPanel compact=%s", compact => {
     rerender(view(ready, null));
     expect(screen.queryByRole("button", { name: resumeName })).not.toBeInTheDocument();
     rerender(view(ready, { ...preview, requirements: { ...preview.requirements,
-      can_continue: false, continuation_blocker: "请先选择已授权声音。" } }));
-    if (!compact) expect(screen.getByText("请先选择已授权声音。")).toBeInTheDocument();
+      can_continue: false, continuation_blocker: "请先选择已授权声音，或保存并明确采用本人录音；本人录音仅支持纯素材成片。" } }));
+    if (!compact) expect(screen.getByText("请先选择已授权声音，或保存并明确采用本人录音；本人录音仅支持纯素材成片。")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: resumeName })).not.toBeInTheDocument();
 
     rerender(view(ready, preview));
@@ -314,10 +364,12 @@ it('keeps stale decisions non-adoptable and exposes only original-receipt readba
   const decision = { ...visualDecision(), status: 'stale' as const };
   render(<CreationExecutionPanel taskStage="montage" taskReason={null} voice={null} availableVoices={[]} preview={null}
     execution={execution('queued', 'waiting_for_visual_decision')} busy={false} onStart={vi.fn()} onResume={vi.fn()}
-    onCancel={vi.fn()} onOpenMontage={vi.fn()} visualDecision={decision} visualError="原作业排队状态未知，请回查原决定"
+    onCancel={vi.fn()} onOpenMontage={vi.fn()} visualDecision={decision} visualError={`未知返回 ${internal}`} visualReadRequired
     onReadVisualDecision={read} onAdoptVisualDecision={adopt} onCloseVisualDecision={vi.fn()} />);
   expect(screen.getByRole('checkbox')).toBeDisabled();
   expect(screen.getByRole('button', { name: '确认画面并继续原作业' })).toBeDisabled();
+  expect(screen.getByText("暂时无法确认画面处理结果，请回查原决定。")).toBeVisible();
+  expect(document.body).not.toHaveTextContent(internal);
   await user.click(screen.getByRole('button', { name: '回查原决定' }));
   expect(read).toHaveBeenCalledWith(decision);
   expect(adopt).not.toHaveBeenCalled();
@@ -388,6 +440,11 @@ it.each([false, true])("exposes explicit keep-voice storyboard action and unknow
     base_timeline_sequence: 1, result: null, failure_reason: null, result_url: "/original-result" };
   rerender(<CreationExecutionPanel {...props} storyboard={{ ...storyboard, requestId: "original-request", receipt }} />);
   expect(screen.getByText("画面编排已更新，请检查候选后重新输出。")).toBeVisible();
+  rerender(<CreationExecutionPanel {...props} storyboard={{ ...storyboard, requestId: "original-request", error: internal,
+    receipt: { ...receipt, status: "failed", failure_reason: internal } }} />);
+  expect(screen.getByText("画面重排未完成，请检查上次操作结果。")).toBeVisible();
+  expect(screen.getByRole("alert")).toHaveTextContent("暂时无法确认上次画面重排结果");
+  expect(document.body).not.toHaveTextContent(internal);
   expect(props.onResume).not.toHaveBeenCalled();
   expect(props.onStart).not.toHaveBeenCalled();
 });
@@ -396,20 +453,20 @@ it("shows a real planning conflict and preserved audio without candidate selecti
   const read = vi.fn(), adopt = vi.fn();
   const conflict: import('@/lib/types/creation-tasks').SegmentVisualPlanningConflict = {
     task_id: "task-a", job_id: "job-1", section_id: "section-1", status: "planning_conflict", can_adopt: false,
-    reason: "当前合法素材无法满足目标时长", decision_digest: null, adopted: false,
+    reason: `当前合法素材无法满足目标时长 ${internal}`, decision_digest: null, adopted: false,
     audio: { artifact_reference: "narration:original-audio", persisted: true },
     usage: { settled: true, used_seconds: 4, used_output_bytes: 1024 },
     candidate_clips: [], candidate_total_count: 0, candidate_offset: 0, next_offset: null,
     required_confirmation_ids: [], confirmed_clip_ids: [], device_request_id: null,
-    recovery: { action: "resume_original", requires_revalidation: true, detail: "请处理时长或合法素材冲突后恢复原请求。" },
+    recovery: { action: "resume_original", requires_revalidation: true, detail: `请处理时长或合法素材冲突 ${internal}` },
   };
   const props = {taskStage:"montage" as const,taskReason:null,voice:null,availableVoices:[],preview:null,execution:null,busy:false,onReadVisualDecision:read,onAdoptVisualDecision:adopt,onStart:vi.fn(),onResume:vi.fn(),onCancel:vi.fn(),onOpenMontage:vi.fn()};
   const {rerender} = render(<CreationExecutionPanel taskStage="montage" taskReason={null} voice={null} availableVoices={[]} preview={null}
     execution={null} busy={false} visualDecision={conflict} onReadVisualDecision={read} onAdoptVisualDecision={adopt}
     onStart={vi.fn()} onResume={vi.fn()} onCancel={vi.fn()} onOpenMontage={vi.fn()} />);
-  expect(screen.getByRole("alert")).toHaveTextContent(conflict.reason);
+  expect(screen.getByRole("alert")).toHaveTextContent("画面安排未完成，请核对本段时长和可用素材，再回查原决定。");
   expect(screen.getByText("原配音已保留，不会重新生成已就绪配音。")).toBeVisible();
-  expect(screen.getByText("当前没有可采用的画面候选，请先处理以上冲突。")).toBeVisible();
+  expect(document.body).not.toHaveTextContent(internal);
   expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "确认画面并继续原作业" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "查看更多原候选" })).not.toBeInTheDocument();
@@ -421,7 +478,7 @@ it("shows a real planning conflict and preserved audio without candidate selecti
   };
   rerender(<CreationExecutionPanel {...props} visualDecision={recovered}/>);
   expect(screen.getByRole("dialog", {name:"原画面准备记录"})).toBeVisible();
-  expect(screen.getByText(recovered.reason)).toBeVisible();
+  expect(screen.getByText("所需画面已准备，原制作可以继续。")).toBeVisible();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", {name:"确认画面并继续原作业"})).not.toBeInTheDocument();
@@ -434,6 +491,7 @@ it("shows a real planning conflict and preserved audio without candidate selecti
 it("bounded execution preview reads 45 sections by version and refreshes the parent after a stale page", async () => {
   const user = userEvent.setup();
   let changed = false;
+  let unavailable = true;
   const requests: URL[] = [];
   const version = "2026-10-26T00:00:00Z", nextVersion = "2026-10-26T00:00:01Z";
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
@@ -446,6 +504,7 @@ it("bounded execution preview reads 45 sections by version and refreshes the par
     requests.push(request);
     expect(request.pathname).toBe("/api/creation-tasks/task-1/scripts/script-1/sections");
     const expected = request.searchParams.get("expected_updated_at");
+    if (unavailable) return new Response(JSON.stringify({ detail: `读取失败 ${internal}` }), { status: 503 });
     if (changed && expected === version) return new Response(JSON.stringify({ detail: "文案版本冲突" }), { status: 409 });
     const after = Number(request.searchParams.get("after_ordinal"));
     const end = Math.min(after + 20, 45);
@@ -473,6 +532,10 @@ it("bounded execution preview reads 45 sections by version and refreshes the par
   expect(screen.getByText("共 45 段")).toBeVisible();
   expect(screen.getByRole("button", { name: "确认以上文案和要求，开始制作" })).toBeEnabled();
   await user.click(screen.getByText(/这次使用的文案：45段已确认稿/));
+  expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法读取已确认文案，请重试读取原版本。");
+  expect(document.body).not.toHaveTextContent(internal);
+  unavailable = false;
+  await user.click(screen.getByRole("button", { name: "重试读取原版本文案" }));
   await screen.findByText("第 20 段 · 标题20：正式正文20");
   await user.click(screen.getByRole("button", { name: "下一页已确认文案" }));
   await screen.findByText("第 40 段 · 标题40：正式正文40");
@@ -493,6 +556,6 @@ it("bounded execution preview reads 45 sections by version and refreshes the par
   await user.click(screen.getByText(/这次使用的文案：45段已确认稿/));
   await screen.findByText("第 1 段 · 标题1：正式正文1");
   await waitFor(() => expect(screen.getByRole("button", { name: "确认以上文案和要求，开始制作" })).toBeEnabled());
-  expect(requests.map(request => request.searchParams.get("after_ordinal"))).toEqual(["0", "20", "40", "20", "0"]);
-  expect(requests.map(request => request.searchParams.get("expected_updated_at"))).toEqual([version, version, version, version, nextVersion]);
+  expect(requests.map(request => request.searchParams.get("after_ordinal"))).toEqual(["0", "0", "20", "40", "20", "0"]);
+  expect(requests.map(request => request.searchParams.get("expected_updated_at"))).toEqual([version, version, version, version, version, nextVersion]);
 });

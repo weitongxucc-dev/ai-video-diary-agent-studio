@@ -41,6 +41,7 @@ void main() {
   testWidgets('refresh distinguishes queued, running and unknown at 0%', (
     tester,
   ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     String? status = 'queued';
     var waiting = false;
     http.Response json(Object body) =>
@@ -59,7 +60,8 @@ void main() {
                 'workspace_id': 'workspace-a',
                 'status': waiting ? 'waiting_for_user' : 'created',
                 'stage': 'topic',
-                'timeline_sequence': 0,
+                'current_timeline_version_id': 'v1',
+                'timeline_sequence': 1,
                 'output_ready': false,
               },
             });
@@ -96,8 +98,11 @@ void main() {
     expect(find.text('排队中'), findsOneWidget);
     expect(find.text('进度：0%'), findsOneWidget);
 
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
     status = 'running';
-    await tester.tap(find.text('刷新作品状态'));
+    await tester.pump();
+    expect(find.text('排队中'), findsOneWidget);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
     expect(find.text('正在处理'), findsOneWidget);
     expect(find.text('进度：0%'), findsOneWidget);
@@ -501,22 +506,35 @@ void main() {
             expect(players.single.value.isPlaying, isTrue);
             expect(find.text('暂停'), findsOneWidget);
           }
-          // A detail read for V1 can finish after the next 30s list sync.
+          // A detail read for V1 can finish after the foreground read of V2.
           delayOld = true;
           await tester.tap(find.text('刷新作品状态'));
           await tester.pump();
           expect(oldStarted, isTrue);
-          snapshot = scenario;
-          await store.refresh();
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.paused,
+          );
           await tester.pump();
+          expect(players.single.value.isPlaying, isFalse);
+          snapshot = scenario;
+          delayOld = false;
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          await tester.pump();
+          await tester.pump();
+          await settleIO();
           expect(players.single.released, isTrue);
           expect(find.byType(VideoPlayer), findsNothing);
+          final currentVersion = find.text('作品当前第 ${scenario.sequence} 版');
+          expect(currentVersion, findsOneWidget);
           old.complete();
           await tester.pumpAndSettle();
-          expect(find.textContaining('作品当前第 1 版'), findsNothing);
-          expect(find.text('下载并播放'), findsNothing);
-          expect(find.text('电脑上的成片状态已变化。'), findsOneWidget);
-          await refresh();
+          expect(currentVersion, findsOneWidget);
+          expect(
+            find.text('下载并播放'),
+            scenario.ready ? findsOneWidget : findsNothing,
+          );
         } else {
           snapshot = scenario;
           if (snapshot.reread) {

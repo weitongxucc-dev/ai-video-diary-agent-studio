@@ -72,13 +72,14 @@ async function main() {
   });
   let dialogAction = async () => ({ canceled: true });
   let dialogCalls = 0;
+  let suggestedPath;
   let beforeFetch = null;
   let afterDownload = null;
   let shortTimeout = null;
   let apiState = 'ready';
   const media = createNativeMedia({
     getWindow: () => current, webOrigin,
-    showSaveDialog: async () => { dialogCalls += 1; return dialogAction(); },
+    showSaveDialog: async ({defaultPath}) => { suggestedPath = defaultPath; dialogCalls += 1; return dialogAction(); },
     getMediaDirectory: () => root,
     // Deliberately not the loopback server port: saves must use the Web origin.
     getApiEndpoint: () => ({ port: 1, state: apiState }), recordLifecycle: () => {},
@@ -90,6 +91,7 @@ async function main() {
     downloadSelectedSubtitles: async (context, selection, temporaryPath, timeoutMs) => {
       assert.equal(timeoutMs, 30000, 'native entry preserves the production timeout');
       await downloadSelectedSubtitles(context, selection, temporaryPath, shortTimeout ?? timeoutMs);
+      if (afterDownload) afterDownload();
     },
   });
   const handlers = new Map();
@@ -126,8 +128,28 @@ async function main() {
       response = { status: 200, type: `${type}; charset=utf-8`, body };
       assert.deepEqual(await invoke(channel, args, file), { saved: true, fileName: file });
       assert.equal(fs.readFileSync(path.join(root, file), 'utf8'), body);
+      assert.equal(path.dirname(suggestedPath), root);
+      assert.equal(path.extname(suggestedPath), path.extname(file));
+      assert.doesNotMatch(path.basename(suggestedPath), /task_export|version_2|cover_fixture|subtitle_zh|subtitle_en/);
+      assert.match(path.basename(suggestedPath), /成片|封面|双语字幕/);
       assert.equal(calls.at(-1).accept, type);
       assert.deepEqual(await invoke(channel, args, '', async () => ({ canceled: true })), { saved: false, canceled: true });
+    }
+    for (const [channel, args, file, type, body] of formats) {
+      response = { status: 200, type, body };
+      const missing = path.join('missing-folder', file);
+      assert.deepEqual(await invoke(channel, args, missing), {
+        saved: false, error: '保存位置已不可用，请选择其他文件夹。',
+      });
+      assert.equal(fs.existsSync(path.join(root, missing)), false);
+      const failedFile = 'no-space-' + file;
+      afterDownload = () => { throw Object.assign(new Error('ENOSPC: ' + path.join(root, failedFile)), { code: 'ENOSPC' }); };
+      assert.deepEqual(await invoke(channel, args, failedFile), {
+        saved: false, error: '保存位置空间不足，请释放空间或选择其他位置。',
+      });
+      afterDownload = null;
+      assert.equal(fs.existsSync(path.join(root, failedFile)), false);
+      noPartials();
     }
     assert.equal(requests[0].url, '/api/creation-tasks/task_export/output?expected_version_id=version_2');
     assert.equal(requests[1].url, '/api/creation-tasks/task_export/covers/cover_fixture/image');
@@ -156,7 +178,7 @@ async function main() {
       return { canceled: false, filePath: path.join(root, 'stale-video.mp4') };
     });
     assert.equal(changedDuringDialog.saved, false);
-    assert.match(changedDuringDialog.error, /作品版本已变化/);
+    assert.match(changedDuringDialog.error, /刷新作品后重新选择/);
     assert.equal(requests.at(-1).url, '/api/creation-tasks/task_export/output?expected_version_id=version_2');
     assert.equal(fs.existsSync(path.join(root, 'stale-video.mp4')), false);
     noPartials();
@@ -164,7 +186,7 @@ async function main() {
     fs.writeFileSync(existingDestination, 'previous-export');
     const refusedOverwrite = await invoke('save-rendered-video', ['task_export', 'version_2'], 'existing-video.mp4');
     assert.equal(refusedOverwrite.saved, false);
-    assert.match(refusedOverwrite.error, /作品版本已变化/);
+    assert.match(refusedOverwrite.error, /刷新作品后重新选择/);
     assert.equal(fs.readFileSync(existingDestination, 'utf8'), 'previous-export');
     noPartials();
     outputHead = 'version_2';
@@ -174,11 +196,11 @@ async function main() {
     outputHead = null;
 
     for (const [channel, args, file, status, type, body, error] of [
-      ['save-rendered-video', ['task_export', 'version_2'], 'missing.mp4', 404, 'application/json', '{}', /HTTP 404/],
-      ['save-cover-image', ['task_export','cover_fixture'], 'wrong.png', 200, 'text/html', 'html', /没有返回可保存/],
-      ['save-subtitle-file', [selection], 'stale.srt', 409, 'application/json', JSON.stringify({ detail: '当前字幕版本已变化，请重新选择后保存。' }), /当前字幕版本已变化/],
-      ['save-rendered-video', ['task_export', 'version_2'], 'empty.mp4', 200, 'video/mp4', '', /空的成片/],
-      ['save-subtitle-file', [selection], 'empty.srt', 200, 'application/x-subrip', '', /空的字幕/],
+      ['save-rendered-video', ['task_export', 'version_2'], 'missing.mp4', 404, 'application/json', '{}', /暂时无法读取所选内容/],
+      ['save-cover-image', ['task_export','cover_fixture'], 'wrong.png', 200, 'text/html', 'html', /检查所选内容是否可用/],
+      ['save-subtitle-file', [selection], 'stale.srt', 409, 'application/json', JSON.stringify({ detail: '当前字幕版本已变化，请重新选择后保存。' }), /刷新作品后重新选择/],
+      ['save-rendered-video', ['task_export', 'version_2'], 'empty.mp4', 200, 'video/mp4', '', /检查所选内容是否可用/],
+      ['save-subtitle-file', [selection], 'empty.srt', 200, 'application/x-subrip', '', /检查所选内容是否可用/],
     ]) {
       response = { status, type, body };
       const result = await invoke(channel, args, file);
@@ -191,7 +213,7 @@ async function main() {
       behaviour = mode;
       const started = Date.now();
       const result = await invoke('save-subtitle-file', [selection], `${mode}.srt`);
-      assert.equal(result.saved, false); assert.match(result.error, /长时间没有返回/);
+      assert.equal(result.saved, false); assert.match(result.error, /检查所选内容是否可用/);
       assert.ok(Date.now()-started < 3000);
       assert.equal(fs.existsSync(path.join(root, `${mode}.srt`)), false); noPartials();
     }
@@ -239,7 +261,7 @@ async function main() {
     assert.equal((await invoke('save-rendered-video', ['task_export', 'version_2'], 'commit-recheck.mp4')).saved, false);
     assert.equal(fs.existsSync(path.join(root, 'commit-recheck.mp4')), false); afterDownload = null; noPartials();
     current = windowFixture(); apiState = 'failed';
-    assert.match((await invoke('save-rendered-video', ['task_export', 'version_2'], 'not-ready.mp4')).error, /尚未就绪/);
+    assert.match((await invoke('save-rendered-video', ['task_export', 'version_2'], 'not-ready.mp4')).error, /检查所选内容是否可用/);
     assert.equal(requests.length, count+1); apiState = 'ready'; noPartials();
     current = windowFixture();
     afterDownload = () => { apiState = 'failed'; };

@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:yaohe_mobile/ui/material_review_sheet.dart';
+import 'package:yaohe_mobile/ui/transfer_status_list.dart';
 import 'package:yaohe_mobile/ui/companion_app.dart';
 import 'package:yaohe_mobile/data/command_draft.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -14,11 +16,255 @@ import 'package:yaohe_mobile/data/command_controller.dart';
 import 'package:yaohe_mobile/data/host_api.dart';
 import 'package:yaohe_mobile/data/local_media_draft.dart';
 import 'package:yaohe_mobile/data/mobile_store.dart';
+import 'package:yaohe_mobile/data/mobile_transfer.dart';
 import 'package:yaohe_mobile/data/transfer_controller.dart';
 import 'fixtures.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  for (final hostState in ['cancelled', 'declared', 'received']) {
+    testWidgets(
+      'a cold-open check never sends after cancellation with $hostState on the computer',
+      (tester) async {
+        FlutterSecureStorage.setMockInitialValues({});
+        final session = sessionFixture();
+        final draft = TransferDraft(
+          binding: session.samplingBinding,
+          requestId: '9f7bad7c-2800-4c66-8362-729dbfa0afa1',
+          path: '/unused-test-video.mp4',
+          filename: '测试视频.mp4',
+          mimeType: 'video/mp4',
+          byteLength: 1,
+          sha256: sha256.convert([1]).toString(),
+          description: '',
+        );
+        await TransferDraftRepository().save(draft.binding, [draft]);
+        var state = hostState == 'cancelled' ? 'declared' : hostState;
+        final requests = <(String, String)>[];
+        final api = HostApi(
+          client: MockClient((request) async {
+            final path = request.url.path;
+            if (path == '/api/companion/session') {
+              return http.Response(jsonEncode(identityFixture()), 200);
+            }
+            expect(
+              path,
+              startsWith('/api/mobile-transfers/${draft.requestId}'),
+            );
+            requests.add((request.method, path.split('/').last));
+            if (request.method == 'POST' && path.endsWith('/cancel')) {
+              state = hostState;
+              throw http.ClientException(
+                'synthetic cancellation response lost',
+              );
+            }
+            return http.Response(
+              jsonEncode({
+                ...draft.declaration,
+                'request_id': draft.requestId,
+                'member_id': draft.binding.memberId,
+                'workspace_id': draft.binding.workspaceId,
+                'state': state,
+                'received_bytes': state == 'received' ? 1 : 0,
+                'restart_from_zero': state == 'declared',
+              }),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }),
+        );
+        final store = MobileStore(api: api)
+          ..session = session
+          ..connected = true;
+        addTearDown(store.dispose);
+        Future<void> show(TransferController controller) async {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: ListenableBuilder(
+                  listenable: controller,
+                  builder: (_, _) => TransferStatusList(controller: controller),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        final first = TransferController(store);
+        await show(first);
+        await tester.tap(find.text('取消发送'));
+        await tester.pumpAndSettle();
+        expect(requests, [('GET', draft.requestId), ('POST', 'cancel')]);
+        expect(find.text('取消结果待确认'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+        first.dispose();
+
+        final reopened = TransferController(store);
+        addTearDown(reopened.dispose);
+        requests.clear();
+        await show(reopened);
+        expect(find.text('取消结果待确认'), findsOneWidget);
+        expect(find.text('查询结果并继续发送'), findsNothing);
+        expect(requests, isEmpty);
+        await tester.tap(find.text('查询取消结果'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text(hostState == 'cancelled' ? '已取消接收' : '取消结果待确认'),
+          findsOneWidget,
+        );
+        expect(find.text('查询结果并继续发送'), findsNothing);
+        await reopened.resumeAll();
+        expect(requests, [('GET', draft.requestId)]);
+      },
+    );
+  }
+
+  for (final declarationDispatched in [false, true]) {
+    testWidgets(
+      'stopping around the first declaration preserves only genuine uncertainty ($declarationDispatched)',
+      (tester) async {
+        FlutterSecureStorage.setMockInitialValues({});
+        final directory = Directory.systemTemp.createTempSync('stop-first-');
+        addTearDown(() => directory.deleteSync(recursive: true));
+        final file = File('${directory.path}/sample.mp4')
+          ..writeAsBytesSync([1]);
+        final video = DraftVideo(name: 'sample.mp4', path: file.path, size: 1);
+        final releaseFirst = Completer<void>();
+        var initialLookup = true, allowNewSend = false;
+        final requests = <(String, String, String)>[];
+        final declared = <String, Map<String, dynamic>>{};
+        final session = sessionFixture();
+        final store =
+            MobileStore(
+                api: HostApi(
+                  client: MockClient((request) async {
+                    if (request.url.path == '/api/companion/session') {
+                      return http.Response(jsonEncode(identityFixture()), 200);
+                    }
+                    final path = request.url.pathSegments;
+                    final id = path[2],
+                        action = path.length == 3 ? '' : path.last;
+                    requests.add((request.method, id, action));
+                    if (!allowNewSend) {
+                      if (!declarationDispatched && initialLookup ||
+                          request.method == 'PUT') {
+                        initialLookup = false;
+                        await releaseFirst.future;
+                      }
+                      return http.Response(
+                        '',
+                        request.method == 'PUT' ? 503 : 404,
+                      );
+                    }
+                    if (request.method == 'GET' && !declared.containsKey(id)) {
+                      return http.Response('', 404);
+                    }
+                    if (request.method == 'PUT' && action.isEmpty) {
+                      declared[id] =
+                          jsonDecode(request.body) as Map<String, dynamic>;
+                    }
+                    return http.Response(
+                      jsonEncode({
+                        ...declared[id]!,
+                        'request_id': id,
+                        'member_id': session.memberId,
+                        'workspace_id': session.workspaceId,
+                        'state': action == 'complete'
+                            ? 'completed'
+                            : action == 'content'
+                            ? 'received'
+                            : 'declared',
+                        'received_bytes': action.isEmpty ? 0 : 1,
+                        'restart_from_zero': action.isEmpty,
+                        'asset_id': action == 'complete' ? 'ready-asset' : null,
+                      }),
+                      200,
+                    );
+                  }),
+                ),
+              )
+              ..session = session
+              ..connected = true;
+        addTearDown(store.dispose);
+
+        Future<void> show(TransferController controller) async {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: ListenableBuilder(
+                  listenable: controller,
+                  builder: (_, _) => TransferStatusList(controller: controller),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> waitFor(bool Function() condition) async {
+          for (var i = 0; i < 100 && !condition(); i++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 4)),
+            );
+            await tester.pump();
+          }
+          expect(condition(), isTrue);
+        }
+
+        final controller = TransferController(store);
+        await show(controller);
+        final send = controller.prepareAndSend([video], '');
+        final waitingMethod = declarationDispatched ? 'PUT' : 'GET';
+        await waitFor(() => requests.any((entry) => entry.$1 == waitingMethod));
+        final original = controller.drafts.single.requestId;
+        await tester.tap(find.text('停止传输'));
+        await tester.pump();
+        releaseFirst.complete();
+        await send;
+        await tester.pumpAndSettle();
+        expect(
+          requests.where((entry) => entry.$1 != 'GET'),
+          declarationDispatched ? [('PUT', original, '')] : isEmpty,
+        );
+
+        await tester.pumpWidget(const SizedBox());
+        controller.dispose();
+        final reopened = TransferController(store);
+        addTearDown(reopened.dispose);
+        requests.clear();
+        await show(reopened);
+        if (declarationDispatched) {
+          await tester.tap(find.text('查询取消结果'));
+          await tester.pumpAndSettle();
+          expect(find.text('取消结果待确认'), findsOneWidget);
+          expect(requests, [('GET', original, '')]);
+          final selectSame = reopened.prepareAndSend([video], '');
+          await waitFor(() => !reopened.busy);
+          await selectSame;
+          expect(reopened.drafts.single.requestId, original);
+          expect(requests, [('GET', original, '')]);
+        } else {
+          expect(find.text('已取消发送'), findsOneWidget);
+          expect(find.text('查询取消结果'), findsNothing);
+          await reopened.resumeAll();
+          expect(requests, isEmpty);
+          allowNewSend = true;
+          final sendAgain = reopened.prepareAndSend([video], '');
+          await waitFor(() => !reopened.busy);
+          await sendAgain;
+          final replacement = reopened.drafts.last;
+          expect(replacement.requestId, isNot(original));
+          expect(replacement.receipt?.state, 'completed');
+          expect(requests.map((entry) => entry.$2).toSet(), {
+            replacement.requestId,
+          });
+        }
+      },
+    );
+  }
+
   testWidgets(
     'new batch skips interrupted history; chat opens only after both files are confirmed',
     (tester) async {

@@ -47,9 +47,10 @@ it('local mode retains whoami, saved credentials, and manual and shared refresh'
 it('failed local lookup does not invent an owner or replace the existing credential', async () => {
   vi.stubEnv('NEXT_PUBLIC_AUTH_MODE', 'local');
   window.localStorage.setItem(LOCAL_MEMBER_TOKEN_STORAGE_KEY, 'invalid-token');
-  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ detail: '成员凭据无效' }, { status: 401 })));
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ detail: 'QA_INTERNAL_401' }, { status: 401 })));
   const { result } = renderHook(() => useLocalMemberIdentity());
   await waitFor(() => expect(result.current.ready).toBe(true));
-  expect(result.current).toMatchObject({ token: null, role: null, error: '成员凭据无效' });
+  expect(result.current).toMatchObject({ token: null, role: null, error: expect.stringContaining('重新加入工作区') });
+  expect(result.current.error).not.toContain('QA_INTERNAL_401');
   expect(window.localStorage.getItem(LOCAL_MEMBER_TOKEN_STORAGE_KEY)).toBe('invalid-token');
 });

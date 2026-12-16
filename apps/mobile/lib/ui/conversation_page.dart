@@ -422,6 +422,13 @@ class _TurnView extends StatelessWidget {
               )
               .firstOrNull;
     final playable = commands.store.connected ? playableSequence(task) : null;
+    final reply = turn.reply;
+    final onlyText =
+        turn.status == CommandStatus.completed &&
+        turn.replyOnly &&
+        !turn.awaitingRenderDevice &&
+        reply != null &&
+        reply.trim().isNotEmpty;
     final needsDevice =
         turn.awaitingRenderDevice &&
         turn.status == CommandStatus.completed &&
@@ -435,8 +442,7 @@ class _TurnView extends StatelessWidget {
         : switch (turn.status) {
             null => commands.pending ? '正在确认电脑是否收到' : '正在发送…',
             CommandStatus.running => '曜核正在处理…',
-            CommandStatus.completed when turn.replyOnly && turn.reply != null =>
-              '本轮仅回复文字',
+            CommandStatus.completed when onlyText => '本轮仅回复文字，未启动制作。',
             CommandStatus.completed =>
               turn.reply == null ? '本轮对话已结束，请在电脑查看详情。' : null,
             CommandStatus.failed when playable != null =>
@@ -460,7 +466,7 @@ class _TurnView extends StatelessWidget {
             ),
           ),
         if (turn.message != null) _Bubble(text: turn.message!, mine: true),
-        if (turn.reply != null) _Bubble(text: turn.reply!, mine: false),
+        if (!onlyText && reply != null) _Bubble(text: reply, mine: false),
         if (status != null)
           Padding(
             padding: const EdgeInsets.only(left: 6, top: 8),
@@ -468,6 +474,29 @@ class _TurnView extends StatelessWidget {
               status,
               style: const TextStyle(color: Color(0xff5e687c), fontSize: 13),
             ),
+          ),
+        if (onlyText)
+          ExpansionTile(
+            key: PageStorageKey(('text-reply', turn.turnId ?? turn.requestId)),
+            tilePadding: const EdgeInsets.symmetric(horizontal: 6),
+            childrenPadding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
+            expandedAlignment: Alignment.centerLeft,
+            expandedCrossAxisAlignment: CrossAxisAlignment.start,
+            title: const Text('查看文字回复', style: TextStyle(fontSize: 14)),
+            children: [
+              const Text(
+                '曜核原回复',
+                style: TextStyle(color: Color(0xff5e687c), fontSize: 13),
+              ),
+              SelectableText(
+                reply,
+                key: PageStorageKey((
+                  'text-reply-body',
+                  turn.turnId ?? turn.requestId,
+                )),
+                style: const TextStyle(fontSize: 16, height: 1.5, color: ink),
+              ),
+            ],
           ),
         if (lastReply != null) _Bubble(text: lastReply.reply!, mine: false),
         if (showTask && task != null && taskId != null)
@@ -483,18 +512,14 @@ class _TurnView extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
-                subtitle: playable != null
-                    ? Text(
-                        '作品已更新 · 第 $playable 版可播放',
-                        style: const TextStyle(color: blue),
-                      )
-                    : ConversationJobStatus(
-                        key: ValueKey(taskId),
-                        store: commands.store,
-                        taskId: taskId,
-                        turnId: turn.turnId,
-                        taskStatus: task['status'] as String?,
-                      ),
+                subtitle: ConversationJobStatus(
+                  key: ValueKey(taskId),
+                  store: commands.store,
+                  taskId: taskId,
+                  turnId: turn.turnId,
+                  taskStatus: task['status'] as String?,
+                  playableVersion: playable,
+                ),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => showModalBottomSheet<void>(
                   context: context,

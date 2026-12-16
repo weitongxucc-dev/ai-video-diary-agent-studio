@@ -159,6 +159,11 @@ export async function fetchLocalMemberIdentity(token?: string | null): Promise<L
 export async function ensureLocalMemberIdentity(): Promise<LocalMemberIdentity> {
   const stored = readLocalMemberToken();
   const identity = await fetchLocalMemberIdentity(stored);
+  // A delayed identity lookup must never overwrite a member who joined meanwhile.
+  const current = readLocalMemberToken();
+  if (current !== stored && current !== identity.member_token) {
+    throw new Error("本机成员已变化，请重新打开工作区。");
+  }
   if (identity.member_token) storeLocalMemberToken(identity.member_token);
   return identity;
 }

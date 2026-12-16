@@ -109,10 +109,16 @@ class MaterialLibraryHTTPAdapter:
         results = []
         for asset in assets:
             hits = material_library_hits(asset, query=q or "", tag=tag)
-            path = self._material_path(asset.path) if hits else None
+            # Only probe this visible page, with the same boundary as playback.
+            try:
+                path = self._material_path(asset.path)
+                available = path is not None and path.is_file()
+            except (OSError, RuntimeError):
+                # A device or symlink can become inaccessible during the read.
+                available = None
             results.append(MaterialLibrarySearchAsset(
                 **self._asset_response(asset).model_dump(), search_hits=hits,
-                source_available=bool(path and path.is_file()) if hits else None,
+                source_available=available,
             ))
         return MaterialLibrarySearchPage(assets=results, total_count=total, limit=limit, offset=offset, has_more=offset + len(assets) < total)
 

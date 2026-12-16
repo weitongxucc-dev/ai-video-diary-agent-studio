@@ -24,7 +24,7 @@ export function HomeCardDialog({ kind = "modal", open = true, parentLayerId: _pa
 }
 
 export function CardSelect({ label, value, options, onChange, disabled = false, name }: {
-  label: string; value: string; options: { value: string; label: string }[];
+  label: string; value: string; options: { value: string; label: ReactNode }[];
   onChange: (value: string) => void; disabled?: boolean; name?: string;
 }) {
   const [open, setOpen] = useState(false);

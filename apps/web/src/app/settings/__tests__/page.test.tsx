@@ -8,6 +8,7 @@ const api = vi.hoisted(() => ({
   getLocalModels: vi.fn(),
   getProductionFoundation: vi.fn(),
   getVoiceProfiles: vi.fn(),
+  refresh: vi.fn(),
 }));
 vi.mock("@/lib/api.server", () => api);
 vi.mock("@/app/actions", () => ({
@@ -30,7 +31,10 @@ vi.mock("@/components/FormErrorBanner", () => ({
   FormErrorBanner: ({ children }: { children: ReactNode }) => <form>{children}</form>,
 }));
 vi.mock("@/components/DirectoryPickerButton", () => ({ DirectoryPickerButton: ({ kind = "directory", targetName }: { kind?: string; targetName: string }) => <button data-picker-kind={kind} data-target={targetName}>选择{kind === "file" ? "文件" : "目录"}</button> }));
-vi.mock("@/components/ModelInstallPanel", () => ({ ModelInstallPanel: () => null }));
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...await importOriginal<typeof import("next/navigation")>(),
+  useRouter: () => ({ refresh: api.refresh }),
+}));
 
 vi.mock("@/components/PeopleAndVoiceWorkspace", () => ({
   PeopleAndVoiceWorkspace: ({ initialView }: { initialView: string }) => <div>档案管理入口 {initialView}</div>,
@@ -126,7 +130,7 @@ describe("SettingsPage · LLM 服务状态徽章四档", () => {
     expect(chosen.get("llm_provider")).toBe("minimax");
     expect(chosen.get("llm_base_url")).toBe("https://api.minimax.cn/v1");
     expect(chosen.get("llm_model")).toBe("MiniMax-M3");
-    expect(screen.getByLabelText("模型 API Key")).toBeEnabled();
+    expect(screen.getByLabelText("连接密钥")).toBeEnabled();
   });
 
   it("新配置回填国内默认，同时已有国际地址原样保留", async () => {
@@ -175,7 +179,7 @@ describe("SettingsPage · LLM 服务状态徽章四档", () => {
     const node = screen.getByTestId("llm-service-badge");
     expect(node).toHaveTextContent("未配置");
     const detail = screen.getByTestId("llm-service-detail");
-    expect(detail).toHaveTextContent("API Key");
+    expect(detail).toHaveTextContent("连接密钥");
   });
 
   it("接不到后端状态线时如实说接不到，不拿 configured 硬凑四档", async () => {
@@ -193,25 +197,26 @@ describe("SettingsPage · LLM 服务状态徽章四档", () => {
     api.getRuntimeSettings.mockResolvedValue(runtimeWithServiceState("失败"));
     await renderSettings();
     const detail = screen.getByTestId("llm-service-detail");
-    expect(detail).toHaveTextContent("拿不到更具体的原因");
+    expect(detail).toHaveTextContent("暂时无法确认原因");
     // 不许把某个具体失败原因当成已知事实编上去
     expect(detail.textContent).not.toContain("拒绝了这把密钥");
     expect(detail.textContent).not.toContain("超时");
     expect(detail.textContent).not.toContain("地址填错");
   });
 
-  it("展示后端安全失败原因和修复动作，不保留可用徽章", async () => {
+  it("按已知原因提供恢复动作，不显示服务错误原文", async () => {
     const runtime = runtimeWithServiceState("失败");
     runtime.settings.push(
-      { name: "LLM_SERVICE_CAUSE", configured: true, value: "transport_failed", secret: false },
-      { name: "LLM_SERVICE_DETAIL", configured: true, value: "文字模型连接失败。", secret: false },
-      { name: "LLM_SERVICE_REPAIR_ACTION", configured: true, value: "检查网络后重试。", secret: false },
+      { name: "LLM_SERVICE_CAUSE", configured: true, value: "address_unreachable", secret: false },
+      { name: "LLM_SERVICE_DETAIL", configured: true, value: "private-fixture-connection-error", secret: false },
+      { name: "LLM_SERVICE_REPAIR_ACTION", configured: true, value: "/api/internal/connection", secret: false },
     );
     api.getRuntimeSettings.mockResolvedValue(runtime);
     await renderSettings();
-    expect(screen.getByTestId("llm-service-detail")).toHaveTextContent("文字模型连接失败。");
-    expect(screen.getByTestId("llm-service-detail")).toHaveTextContent("下一步：检查网络后重试。");
-    expect(screen.getByTestId("llm-service-detail")).not.toHaveTextContent("拿不到更具体的原因");
+    expect(screen.getByTestId("llm-service-detail")).toHaveTextContent("最近一次调用无法连接到服务。");
+    expect(screen.getByTestId("llm-service-detail")).toHaveTextContent("请核对连接地址");
+    expect(screen.getByTestId("llm-service-detail")).not.toHaveTextContent(/private-fixture|\/api\/internal/);
+    expect(screen.getByTestId("llm-service-badge")).not.toHaveAttribute("title", expect.stringContaining("private-fixture"));
     expect(screen.getByTestId("llm-service-badge").className).not.toContain("is-ready");
   });
 
@@ -299,26 +304,84 @@ it("keeps first-use sending and credential explanations while folding repeated s
   expect(detail).not.toBeVisible();
   expect(detail.closest("details")).not.toHaveAttribute("open");
 });
-it("folds optional model installation diagnostics without changing actual file values", async () => {
+it("describes storage locations and saving without claiming that files were moved or verified", async () => {
   const runtime = runtimeWithServiceState("已填写，未验证");
   runtime.settings.push({ name: "DATABASE_PATH", value: "/fixture/current.sqlite3", secret: false, configured: true });
+  runtime.status.video.inbox_exists = true;
+  runtime.status.video.output_exists = false;
   api.getRuntimeSettings.mockResolvedValue(runtime);
   render(await SettingsPage({ searchParams: Promise.resolve({ section: "paths" }) }));
-  expect(screen.getByLabelText("数据库文件")).toHaveValue("/fixture/current.sqlite3");
+
+  const database = screen.getByLabelText("数据库文件");
+  const inbox = screen.getByLabelText("视频待处理目录");
+  expect(database).toHaveValue("/fixture/current.sqlite3");
+  expect(database).toHaveAttribute("title", expect.stringContaining("文件的完整路径"));
+  expect(inbox).toHaveAttribute("title", expect.stringContaining("文件夹的完整路径"));
   expect(screen.getByText(/保存只更改使用位置，不会搬迁现有数据/)).toBeVisible();
-  expect(screen.getByText("本地模型安装与诊断").closest("details")).not.toHaveAttribute("open");
-  expect(screen.getByRole("button", { name: "保存配置" })).toBeEnabled();
+
+  const save = screen.getByRole("button", { name: "保存配置" });
+  const form = save.closest("form")!;
+  expect(save).toBeEnabled();
+  expect(within(form).getByText("更改保存后，本地服务会使用新位置。")).toBeVisible();
+  expect(within(form).getByText("本地模型安装与诊断").closest("details")).not.toHaveAttribute("open");
+  expect(form).not.toHaveTextContent(/SQLite|Vault 根目录|10\.7 检测|subtitle \/ cover \/ video|自动扫描|密钥留空/);
+
+  const storageStatus = within(screen.getByRole("complementary", { name: "设置状态" }));
+  expect(storageStatus.getByText("已找到目录")).toBeVisible();
+  expect(storageStatus.getByText("未找到目录")).toBeVisible();
+  const guidance = within(screen.getByRole("complementary", { name: "当前设置说明" }));
+  expect(guidance.getByText("有目录未找到")).toBeVisible();
+  expect(guidance.getByRole("link", { name: "检查运行情况" })).toHaveAttribute("href", "/health");
+  expect(guidance.queryByText("目录可用")).toBeNull();
 });
 
-it("keeps failed settings reads distinct from missing programs or databases", async () => {
+it("offers a read-only retry when connection settings fail to load and restores the saved provider", async () => {
+  api.getRuntimeSettings.mockRejectedValueOnce(new Error("fixture offline"));
+  const view = await renderSettings();
+  expect(screen.getByRole("alert")).toHaveTextContent("暂时无法核对当前连接");
+  expect(view.container).not.toHaveTextContent(/MiniMax|未配置|fixture offline/);
+  expect(screen.queryByRole("button", { name: "模型服务" })).toBeNull();
+  expect(screen.queryByLabelText("连接密钥")).toBeNull();
+  expect(screen.queryByRole("button", { name: "保存连接" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "移除密钥" })).toBeNull();
+  const status = within(screen.getByRole("complementary", { name: "设置状态" }));
+  expect(status.queryByText("未创建")).toBeNull();
+  expect(status.queryByText("未找到程序")).toBeNull();
+  expect(status.getAllByText("暂时无法读取配置")).toHaveLength(4);
+
+  const retry = screen.getByRole("button", { name: "重新读取连接" }).closest("form")!;
+  expect(retry).toHaveAttribute("action", "/settings");
+  expect(retry.method).toBe("get");
+  expect([...new FormData(retry)]).toEqual([["section", "model"]]);
+
+  const recovered = runtimeWithServiceState("已填写，未验证");
+  recovered.connection_revision = "recovered-revision";
+  recovered.settings.find(field => field.name === "LLM_PROVIDER")!.value = "deepseek";
+  recovered.settings.find(field => field.name === "LLM_BASE_URL")!.value = "https://api.deepseek.com";
+  recovered.settings.find(field => field.name === "LLM_MODEL")!.value = "deepseek-chat";
+  Object.assign(recovered.status.llm, { provider: "deepseek", base_url: "https://api.deepseek.com", model: "deepseek-chat" });
+  api.getRuntimeSettings.mockResolvedValueOnce(recovered);
+
+  const section = String(new FormData(retry).get("section"));
+  view.unmount();
+  render(await SettingsPage({ searchParams: Promise.resolve({ section }) }));
+  expect(api.getRuntimeSettings).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("button", { name: "重新读取连接" })).toBeNull();
+  expect(screen.getByRole("button", { name: "模型服务" })).toHaveTextContent("DeepSeek");
+  const address = screen.getByLabelText("模型服务地址");
+  expect(address).toHaveValue("https://api.deepseek.com");
+  expect(new FormData(address.closest("form")!).get("expected_connection_revision")).toBe("recovered-revision");
+});
+
+it.each(["asr", "sources"])("offers retry in %s instead of showing assumed connection fields", async section => {
   api.getRuntimeSettings.mockRejectedValue(new Error("fixture offline"));
-  await renderSettings();
-  expect(screen.getByRole("alert")).toHaveTextContent("暂时无法连接本地服务");
-  expect(screen.getByRole("button", { name: "保存连接" })).toBeDisabled();
-  const status = screen.getByRole("complementary", { name: "设置状态" });
-  expect(within(status).queryByText("未创建")).toBeNull();
-  expect(within(status).queryByText("未找到程序")).toBeNull();
-  expect(within(status).getAllByText("暂时无法读取配置")).toHaveLength(4);
+  const view = render(await SettingsPage({ searchParams: Promise.resolve({ section }) }));
+  expect(screen.getByRole("alert")).toHaveTextContent("暂时无法读取这部分设置");
+  expect(view.container).not.toHaveTextContent(/未配置/);
+  expect(screen.queryByRole("button", { name: "保存配置" })).toBeNull();
+  const retry = screen.getByRole("button", { name: "重新读取设置" }).closest("form")!;
+  expect(retry.method).toBe("get");
+  expect([...new FormData(retry)]).toEqual([["section", section]]);
 });
 
 it("exposes every settings destination directly and keeps public legal links in About",async()=>{
@@ -394,6 +457,37 @@ it("keeps the voice registry usable without a production profile", async () => {
   expect(screen.queryByText("尚未选择默认声音")).not.toBeInTheDocument();
 });
 
+it("keeps the configured directory and re-reads an unavailable local catalog without saving", async () => {
+  const runtime = runtimeWithServiceState("available");
+  runtime.settings.push({ name: "MODEL_ROOT_PATH", configured: true, value: "/Volumes/qa/models", secret: false });
+  api.getRuntimeSettings.mockResolvedValue(runtime);
+  api.getLocalModels.mockRejectedValueOnce(new Error('{"internal":"catalog-details"}'));
+  const props = { searchParams: Promise.resolve({ section: "paths" }) };
+  const view = render(await SettingsPage(props));
+  const catalog = screen.getByRole("group", { name: "本地模型安装" });
+  fireEvent.click(screen.getByText("本地模型安装与诊断"));
+  expect(within(catalog).getByRole("alert")).toHaveTextContent("暂时无法读取本机模型");
+  expect(within(catalog).getByRole("alert")).not.toHaveTextContent("catalog-details");
+  expect(within(catalog).getByText("/Volumes/qa/models")).toBeInTheDocument();
+  const directory = screen.getByRole("textbox", { name: "本地模型与缓存目录" });
+  fireEvent.change(directory, { target: { value: "/Volumes/qa/unsaved-models" } });
+  const retry = within(catalog).getByRole("button", { name: "重新读取模型" });
+  expect(retry).toHaveAttribute("type", "button");
+  api.refresh.mockClear();
+  fireEvent.click(retry);
+  expect(api.refresh).toHaveBeenCalledOnce();
+
+  api.getLocalModels.mockResolvedValueOnce({ models: [{ model: { id: "local-model", display_name: "本机模型样本",
+    approximate_download_bytes: 1, license_name: "样本许可证", license_url: "https://example.invalid/license" },
+    state: "ready", ready: true, message: "private-model-detail" }] });
+  view.rerender(await SettingsPage(props));
+  expect(within(catalog).getByText("本机模型样本")).toBeInTheDocument();
+  expect(within(catalog).getByText("已可使用")).toBeInTheDocument();
+  expect(within(catalog).queryByText("private-model-detail")).not.toBeInTheDocument();
+  expect(within(catalog).queryByRole("alert")).not.toBeInTheDocument();
+  expect(within(catalog).getByText("/Volumes/qa/models")).toBeInTheDocument();
+  expect(directory).toHaveValue("/Volumes/qa/unsaved-models");
+});
 it("核对不到原连接时只提供读取，不开放保存或移除操作", async () => {
   api.getRuntimeSettings.mockResolvedValue({ ...runtimeWithServiceState("已填写，未验证"), connection_revision: null });
   await renderSettings();

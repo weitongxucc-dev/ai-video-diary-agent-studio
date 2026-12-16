@@ -8,6 +8,7 @@ export type SessionRefreshResult = {
   userId: string | null;
   accessToken: string | null;
   onboardingComplete: boolean;
+  onboardingReadFailed: boolean;
   configurationError: string | null;
 };
 
@@ -23,6 +24,7 @@ export async function refreshSession(
       userId: null,
       accessToken: null,
       onboardingComplete: false,
+      onboardingReadFailed: false,
       configurationError: config.message,
     };
   }
@@ -50,6 +52,7 @@ export async function refreshSession(
       userId: session.userId,
       accessToken: session.accessToken,
       onboardingComplete: session.onboardingComplete,
+      onboardingReadFailed: session.onboardingReadFailed,
       configurationError: null,
     };
   } catch {
@@ -58,6 +61,7 @@ export async function refreshSession(
       userId: null,
       accessToken: null,
       onboardingComplete: false,
+      onboardingReadFailed: false,
       configurationError: null,
     };
   }

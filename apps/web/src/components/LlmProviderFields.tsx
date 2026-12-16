@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useMemo, useRef, useState } from "react";
+import { Cloud, Cpu, Laptop, Pencil, Plug } from "lucide-react";
 import formStyles from "./SettingsForm.module.css";
 import styles from "./LlmProviderFields.module.css";
 import { CardSelect, HomeCardDialog } from "./HomeCardDialog";
@@ -33,6 +34,7 @@ export function LlmProviderFields({
   const [provider, setProvider] = useState(providerUnresolved ? "" : fallbackProvider);
   const [baseUrl, setBaseUrl] = useState(initialBaseUrl);
   const [model, setModel] = useState(initialModel);
+  const [customModel, setCustomModel] = useState(false);
   const [hasKeyDraft, setHasKeyDraft] = useState(false);
   const [keyDeleteArmed, setKeyDeleteArmed] = useState(false);
   const keyInputId = useId();
@@ -45,6 +47,7 @@ export function LlmProviderFields({
   function selectProvider(nextProvider: string) {
     if (nextProvider === provider) return;
     setHasKeyDraft(false);
+    setCustomModel(false);
     if (nextProvider === "") {
       setProvider("");
       setBaseUrl(initialBaseUrl);
@@ -54,8 +57,9 @@ export function LlmProviderFields({
     const next = LLM_PROVIDER_PRESETS.find((item) => item.id === nextProvider);
     if (!next) return;
     setProvider(next.id);
-    setBaseUrl(next.baseUrl);
-    setModel(next.models[0] ?? "");
+    const savedProvider = !providerUnresolved && next.id === fallbackProvider;
+    setBaseUrl(savedProvider ? initialBaseUrl : next.baseUrl);
+    setModel(savedProvider ? initialModel : next.models[0] ?? "");
   }
 
   const keepingProvider = providerUnresolved && provider === "";
@@ -65,7 +69,19 @@ export function LlmProviderFields({
     && (apiKeyObservation === "状态未知" || apiKeyObservation === "暂不可读取");
   const providerOptions = [
     ...(providerUnresolved ? [{ value: "", label: "保留当前服务商" }] : []),
-    ...LLM_PROVIDER_PRESETS.map(item => ({ value: item.id, label: item.label })),
+    ...LLM_PROVIDER_PRESETS.map(item => {
+      const Icon = !item.baseUrl ? Plug : new URL(item.baseUrl).hostname === "127.0.0.1" ? Laptop : Cloud;
+      return { value: item.id, label: <span className={styles.choice}><Icon size={16} aria-hidden="true"/>{item.label}</span> };
+    }),
+  ];
+
+  const manual = customModel || !preset.models.includes(model);
+  const modelName = keepingProvider && model === initialModel ? undefined : "llm_model";
+  const modelOptions = [
+    ...preset.models.map(value => ({
+      value, label: <span className={styles.choice}><Cpu size={16} aria-hidden="true"/>{value}</span>,
+    })),
+    { value: "", label: <span className={styles.choice}><Pencil size={16} aria-hidden="true"/>其他模型</span> },
   ];
 
   return (
@@ -74,20 +90,20 @@ export function LlmProviderFields({
           <span>服务商</span>
         <CardSelect label="模型服务" name={keepingProvider ? undefined : "llm_provider"} onChange={selectProvider} value={provider} options={providerOptions} />
         <small className="settings-field-helper">
-          {keepingProvider ? "更换密钥前请先选定服务商。" : "选择你已开通的服务。保存只记录连接配置，不会在这里验证或消耗额度。"}
+          {keepingProvider ? "更换密钥前请先选定服务商。" : "使用云端模型可能产生费用。"}
         </small>
       </label>
 
       <div className="settings-field wide">
         <span>
           <label htmlFor={keyInputId}>连接密钥</label>
-          <span className={`settings-secret-badge ${keyStatusPending ? "" : keyConfigured ? "green" : "red"}`}>
-            {keyStatusPending ? apiKeyObservation : keyConfigured ? "已配置" : preset.apiKeyOptional ? "可选" : "未配置"}
-          </span>
+          {!keyStatusPending && <span className={`settings-secret-badge ${keyConfigured ? "green" : ""}`}>
+            {keyConfigured ? "已保存" : preset.apiKeyOptional ? "可选" : "未配置"}
+          </span>}
         </span>
         <div className={styles.keyRow}>
           <input
-            aria-label="模型 API Key"
+            aria-label="连接密钥"
             autoComplete="off"
             disabled={keepingProvider}
             id={keyInputId}
@@ -117,24 +133,24 @@ export function LlmProviderFields({
         <small role="status" className="settings-field-helper">{hasKeyDraft ? "切换服务商会清空尚未保存的密钥，修改连接地址也会清空。" : "仅保存在这台电脑，不会显示完整内容。"}</small>
       </div>
 
-      <label className="settings-field wide">
+      <div className="settings-field wide">
         <span>模型</span>
-        <input
-          aria-label="模型"
-          list="llm-model-presets"
-          name={keepingProvider && model === initialModel ? undefined : "llm_model"}
-          onChange={(event) => setModel(event.target.value)}
-          placeholder="输入模型标识"
-          required={!keepingProvider}
-          value={model}
-        />
-        <datalist id="llm-model-presets">
-          {preset.models.map((item) => (
-            <option key={item} value={item} />
-          ))}
-        </datalist>
-        {preset.helper ? <small className="settings-field-helper">{preset.helper}</small> : null}
-      </label>
+        {!keepingProvider && preset.models.length > 0 && (
+          <CardSelect label="选择模型" name={manual ? undefined : modelName}
+            value={manual ? "" : model} options={modelOptions}
+            onChange={value => {
+              if (!value && manual) return;
+              setCustomModel(!value);
+              setModel(value);
+            }} />
+        )}
+        {manual && <input aria-label="模型" name={modelName} disabled={keepingProvider}
+          onChange={event => setModel(event.target.value)} placeholder="填写服务商提供的模型名称"
+          required={!keepingProvider} value={model} />}
+        {preset.apiKeyOptional && !keepingProvider && <small className="settings-field-helper">
+          {preset.id === "custom" ? "请核对连接地址和模型名称。" : preset.helper}
+        </small>}
+      </div>
 
       <details className="settings-advanced">
         <summary>连接详情</summary>
@@ -153,7 +169,7 @@ export function LlmProviderFields({
             value={baseUrl}
           />
           <small className="settings-field-helper">
-            请填写服务商或本机模型提供的连接地址。
+            请填写服务商或本机模型提供的连接地址。保存后可查看实际调用结果。
           </small>
         </label>
       </details>

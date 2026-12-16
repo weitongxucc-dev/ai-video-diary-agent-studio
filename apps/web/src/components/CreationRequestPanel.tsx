@@ -2,8 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { CreationPlanPreview, CreationRequest } from "@/lib/types";
+import { ApiRequestError } from "@/lib/api/transport";
 import { confirmCreationRequestWindow, getCreationRequest, getCreationRequestItems, prepareCreationRequestWindow, replanCreationRequestWindow, updateCreationRequest, type CreationRequestItems, type DeliveryGoal } from "@/lib/creation-request-api";
-import { listPersonProfiles, listVoiceProfiles, mediaProfilesErrorMessage, type PersonProfile, type VoiceProfile } from "@/lib/media-profiles-api";
+import { listPersonProfiles, listVoiceProfiles, MediaProfilesApiError, type PersonProfile, type VoiceProfile } from "@/lib/media-profiles-api";
 import { AppSelect, AppSelectOption } from "./AppSelect";
 import { creationTaskShortStatus } from "@/lib/creation-task-status";
 import { BilingualDeliveryControls, type VoiceChoice } from "./creation-task/BilingualDeliveryControls";
@@ -26,6 +27,24 @@ const profileLabels = { selected_voice: "声音", selected_person: "人物" };
 const voiceLanguages = { zh: "中文", en: "英文", "zh-en": "中英混合" };
 const requestStates = { awaiting_clarification: "需要补充条件", awaiting_plan: "待规划", awaiting_confirmation: "方案待确认", active: "已建立任务" };
 const taskStates = { created: "待开始", running: "处理中", waiting_for_user: "等待确认", completed: "已完成", failed: "需要处理" };
+
+const mutationFeedback = {
+  update: "暂时无法确认制作要求是否已保存。请先刷新当前状态。",
+  prepare: "暂时无法确认本组方案是否已核对。请先刷新当前状态。",
+  confirm: "暂时无法确认本组任务是否已创建。请先刷新当前状态。",
+};
+
+function requestConflict(cause: unknown) {
+  return cause instanceof ApiRequestError && cause.status === 409;
+}
+
+function profileListFeedback(cause: unknown, field: ProfileField) {
+  const label = profileLabels[field];
+  if (cause instanceof MediaProfilesApiError && cause.status === 401) return `请先登录，再读取${label}。`;
+  if (cause instanceof MediaProfilesApiError && cause.status === 403) return `当前账号无法查看${label}。`;
+  return `${label}暂时读取失败，请重新读取。`;
+}
+
 
 function goalForProfileChange(plan: CreationPlanPreview, defaults: CreationRequest["requirements"], field: ProfileField): DeliveryGoal {
   const requirements: DeliveryGoal["requirements"] = {};
@@ -75,14 +94,17 @@ export function CreationRequestPanel({ requestId, scopeKey, isCurrentScope, goal
     const operation = ++sequence.current;
     const current = () => operation === sequence.current && identity === currentIdentity.current && scopeCheck.current();
     setPending(true); setError(null);
+    let readGoal = false;
     try {
       const next = await getCreationRequest(requestId);
       if (!current()) return;
+      readGoal = true;
       setLoaded({ identity, value: next });
       const page = await getCreationRequestItems(requestId);
       if (current()) setItems(page);
-    } catch (cause) {
-      if (current()) setError(cause instanceof Error ? cause.message : "创作目标读取失败，请重新读取。");
+    } catch {
+      if (current()) setError(readGoal ? "创作目标已读取，暂时看不到已创建的任务。请刷新当前状态。"
+        : "暂时无法读取创作目标，请刷新当前状态。");
     } finally { if (current()) setPending(false); }
   }
   useEffect(() => {
@@ -91,20 +113,24 @@ export function CreationRequestPanel({ requestId, scopeKey, isCurrentScope, goal
     return () => { sequence.current += 1; };
   }, [identity]);
 
-  async function mutate(action: () => Promise<CreationRequest>, clearGoals = false) {
+  async function mutate(kind: keyof typeof mutationFeedback, action: () => Promise<CreationRequest>, clearGoals = false) {
     if (pending || !value || !scopeCheck.current()) return;
     const operation = ++sequence.current;
     const current = () => operation === sequence.current && identity === currentIdentity.current && scopeCheck.current();
     setPending(true); setError(null);
+    let saved = false;
     try {
       const next = await action();
       if (!current()) return;
+      saved = true;
       setLoaded({ identity, value: next });
       if (clearGoals) changeGoals("");
       const page = await getCreationRequestItems(requestId);
       if (current()) setItems(page);
     } catch (cause) {
-      if (current()) setError(cause instanceof Error ? cause.message : "操作没有完成，请重新读取当前状态后再试。");
+      if (current()) setError(saved ? "已收到这次操作的结果，暂时看不到已创建的任务。请刷新当前状态。"
+        : requestConflict(cause) ? "当前创作目标或方案有冲突。请刷新当前状态后再操作。"
+          : mutationFeedback[kind]);
     } finally { if (current()) setPending(false); }
   }
   async function readPage(after: number) {
@@ -113,7 +139,7 @@ export function CreationRequestPanel({ requestId, scopeKey, isCurrentScope, goal
     const current = () => operation === sequence.current && identity === currentIdentity.current && scopeCheck.current();
     setPending(true); setError(null);
     try { const page = await getCreationRequestItems(requestId, after); if (current()) setItems(page); }
-    catch (cause) { if (current()) setError(cause instanceof Error ? cause.message : "任务列表读取失败，请重试。"); }
+    catch { if (current()) setError("暂时无法读取这组任务，请重新查看。"); }
     finally { if (current()) setPending(false); }
   }
 
@@ -138,7 +164,7 @@ export function CreationRequestPanel({ requestId, scopeKey, isCurrentScope, goal
       setVoices({ identity, items, loading: false, error: null });
       setVoiceSelection(items.some(voice => profileKey(voice) === boundVoiceKey) ? boundVoiceKey : "");
     }).catch(cause => {
-      if (current()) setVoices({ identity, items: [], loading: false, error: mediaProfilesErrorMessage(cause) });
+      if (current()) setVoices({ identity, items: [], loading: false, error: profileListFeedback(cause, "selected_voice") });
     });
     return () => { active = false; };
   }, [identity, canChooseVoice, boundVoiceKey, voiceRead]);
@@ -154,7 +180,7 @@ export function CreationRequestPanel({ requestId, scopeKey, isCurrentScope, goal
       setPeople({ identity, items, loading: false, error: null });
       setPersonSelection(items.some(person => profileKey(person) === boundPersonKey) ? boundPersonKey : "");
     }).catch(cause => {
-      if (current()) setPeople({ identity, items: [], loading: false, error: mediaProfilesErrorMessage(cause) });
+      if (current()) setPeople({ identity, items: [], loading: false, error: profileListFeedback(cause, "selected_person") });
     });
     return () => { active = false; };
   }, [identity, canChoosePerson, boundPersonKey, personRead]);
@@ -186,7 +212,14 @@ export function CreationRequestPanel({ requestId, scopeKey, isCurrentScope, goal
       const page = await getCreationRequestItems(requestId);
       if (current()) setItems(page);
     } catch (cause) {
-      if (current()) setError((saved && !prepared ? `${profileLabels[field]}已保存，本组方案尚未重新核对。` : "") + (cause instanceof Error ? cause.message : "请重新读取当前状态后再试。"));
+      if (current()) {
+        const label = profileLabels[field];
+        const conflict = requestConflict(cause);
+        setError(prepared ? "本组方案已核对，暂时看不到已创建的任务。请刷新当前状态。"
+          : saved ? `${label}已保存，本组方案尚未重新核对。${conflict ? "请先刷新当前状态。" : "可以重新核对本组方案。"}`
+            : conflict ? `制作要求与当前状态有冲突。请刷新当前状态后重新选择${label}。`
+              : `暂时无法确认${label}是否保存。请先刷新当前状态。`);
+      }
     } finally { if (current()) setPending(false); }
   }
   const remaining = value ? value.target_count - value.expanded_count : 0;
@@ -201,7 +234,7 @@ export function CreationRequestPanel({ requestId, scopeKey, isCurrentScope, goal
       { goal: value.goal, name: commonName + " · 中文版", requirements: { language: "zh-CN", ...(voices.zh && { selected_voice: voices.zh }) } },
       { goal: value.goal, name: commonName + " · 英文版", requirements: { language: "en-US", ...(voices.en && { selected_voice: voices.en }) } },
     ];
-    void mutate(() => prepareCreationRequestWindow(requestId, { expected_revision: value.revision, goals: versions }));
+    void mutate("prepare", () => prepareCreationRequestWindow(requestId, { expected_revision: value.revision, goals: versions }));
   }
   const tasks = items?.items.filter(item => item.task !== null) ?? [];
 
@@ -209,8 +242,8 @@ export function CreationRequestPanel({ requestId, scopeKey, isCurrentScope, goal
     {!value ? <p role="status">{pending ? "正在读取创作目标…" : "尚未读取当前创作目标。"}</p> : <>
       <div className={ui.heading}><strong>{value.goal}</strong><p className={ui.summary}>目标 {value.target_count.toLocaleString()} 条视频 · 已建 {value.confirmed_count.toLocaleString()} 条任务</p><p className={ui.note}>{requestStates[value.status]}</p><p className={ui.note}>每条 {value.requirements.duration_target_seconds} 秒 · {value.requirements.aspect_ratio}</p>{value.confirmed_count > 0 ? <p className={ui.note}>{Object.entries(taskStates).filter(([status]) => value.task_status_counts[status] > 0).map(([status, label]) => `${label} ${value.task_status_counts[status]} 条`).join(" · ")}</p> : null}</div>
       {value.confirmed_count < value.target_count && <div className={ui.actions}><WorkMaterialImport /><WorkSourceImport key={identity} /></div>}
-      {value.clarification_questions.length ? <section className={ui.section}><h3>需要补充</h3><ul className={ui.questions}>{value.clarification_questions.map((question, index) => <li key={index}>{question}</li>)}</ul>{value.material_scope.kind === "today_received" ? <><p className={ui.note}>来源范围需要核实；也可以明确选择当前素材库中的可用素材。</p><button className={ui.button} type="button" disabled={pending || value.output_relation === null} onClick={() => void mutate(() => updateCreationRequest(requestId, { expected_revision: value.revision, output_relation: value.output_relation, material_scope: "workspace_library" }))}>使用当前素材库</button></> : null}</section> : null}
-      {value.target_count > 1 ? <section className={ui.section}><h3>这些视频的关系</h3>{value.confirmed_count > 0 ? <p>{relations.find(relation => relation.value === value.output_relation)?.label}</p> : <div className={ui.choices}>{relations.map(relation => <button className={ui.button} key={relation.value} type="button" aria-pressed={value.output_relation === relation.value} disabled={pending || value.output_relation === relation.value} onClick={() => void mutate(() => updateCreationRequest(requestId, { expected_revision: value.revision, output_relation: relation.value }))}>{relation.label}</button>)}</div>}</section> : null}
+      {value.clarification_questions.length ? <section className={ui.section}><h3>需要补充</h3><ul className={ui.questions}>{value.clarification_questions.map((question, index) => <li key={index}>{question}</li>)}</ul>{value.material_scope.kind === "today_received" ? <><p className={ui.note}>来源范围需要核实；也可以明确选择当前素材库中的可用素材。</p><button className={ui.button} type="button" disabled={pending || value.output_relation === null} onClick={() => void mutate("update", () => updateCreationRequest(requestId, { expected_revision: value.revision, output_relation: value.output_relation, material_scope: "workspace_library" }))}>使用当前素材库</button></> : null}</section> : null}
+      {value.target_count > 1 ? <section className={ui.section}><h3>这些视频的关系</h3>{value.confirmed_count > 0 ? <p>{relations.find(relation => relation.value === value.output_relation)?.label}</p> : <div className={ui.choices}>{relations.map(relation => <button className={ui.button} key={relation.value} type="button" aria-pressed={value.output_relation === relation.value} disabled={pending || value.output_relation === relation.value} onClick={() => void mutate("update", () => updateCreationRequest(requestId, { expected_revision: value.revision, output_relation: relation.value }))}>{relation.label}</button>)}</div>}</section> : null}
       {canChooseVoice ? <section className={ui.section} aria-label="本请求声音"><h3>本请求的声音</h3>
         <p className={ui.note}>选择已登记的可用声音版本，保存后重新核对本组方案。</p>
         <button className={ui.button} type="button" disabled={pending || voiceChoices?.loading} onClick={() => setVoiceRead(value => value + 1)}>重新读取声音</button>
@@ -233,7 +266,7 @@ export function CreationRequestPanel({ requestId, scopeKey, isCurrentScope, goal
         </> : <p>当前没有可用人物版本。<a href="/profiles">前往人物与声音</a></p>}
       </section> : null}
       {retry ? <section className={ui.section}><p>{profileLabels[retry.field]}已保存，请重新核对本组方案后再确认任务。</p>
-        <button className={ui.button} type="button" disabled={pending} onClick={() => void mutate(async () => {
+        <button className={ui.button} type="button" disabled={pending} onClick={() => void mutate("prepare", async () => {
           const next = await prepareCreationRequestWindow(requestId, { expected_revision: value.revision, goals: retry.goals });
           setRecheckGoals(previous => previous?.identity === identity ? null : previous); return next;
         })}>重新核对已保存{profileLabels[retry.field]}的方案</button></section> : null}
@@ -256,17 +289,17 @@ export function CreationRequestPanel({ requestId, scopeKey, isCurrentScope, goal
               if (scopeCheck.current() && identity === currentIdentity.current) setChangedMaterialPlan(materialPlanKey);
             }} />
           <button className={ui.button} type="button" disabled={pending}
-            onClick={() => void mutate(() => replanCreationRequestWindow(requestId, window.id, value.revision))}>重新核对本组方案</button>
+            onClick={() => void mutate("prepare", () => replanCreationRequestWindow(requestId, window.id, value.revision))}>重新核对本组方案</button>
           <button className={ui.primary} type="button" disabled={pending || needsMaterialRecheck || !window.entries.length || window.entries.some(entry => !entry.plan?.confirmable)}
-            onClick={() => void mutate(() => confirmCreationRequestWindow(requestId, window.id, { expected_revision: value.revision, input_fingerprint: window.input_fingerprint }))}>确认创建本组任务</button>
+            onClick={() => void mutate("confirm", () => confirmCreationRequestWindow(requestId, window.id, { expected_revision: value.revision, input_fingerprint: window.input_fingerprint }))}>确认创建本组任务</button>
         </div>
       </section> : remaining > 0 && value.status !== "awaiting_clarification" && value.output_relation !== null ? <section className={ui.section}><h3>{value.confirmed_count ? "准备下一组方案" : "准备方案"}</h3>
         {value.output_relation === "variants" && remaining >= 2 && !goalsText.trim() ?
           <BilingualDeliveryControls key={identity} pending={pending} requestVoice={value.requirements.selected_voice ?? undefined} onPrepare={prepareLanguageVersions} /> : null}
-        {!single ? <><label htmlFor={`request-goals-${requestId}`}>每行写一条视频的具体目标</label><textarea className={ui.goals} id={`request-goals-${requestId}`} value={goalsText} onChange={event => changeGoals(event.target.value)} disabled={pending} /><p className={ui.note}>本次可准备 1–{limit} 条；分别写清主题、版本差异或分集内容。</p>{goals.length > limit ? <p role="alert">本次最多准备 {limit} 条，请减少本组目标。</p> : new Set(goals).size !== goals.length ? <p role="alert">请分别写出每条视频的具体目标。</p> : null}</> : null}<button className={ui.primary} type="button" disabled={pending || !validGoals} onClick={() => void mutate(() => prepareCreationRequestWindow(requestId, { expected_revision: value.revision, goals: goals.map(goal => ({ goal })) }), true)}>准备本组方案</button></section> : null}
+        {!single ? <><label htmlFor={`request-goals-${requestId}`}>每行写一条视频的具体目标</label><textarea className={ui.goals} id={`request-goals-${requestId}`} value={goalsText} onChange={event => changeGoals(event.target.value)} disabled={pending} /><p className={ui.note}>本次可准备 1–{limit} 条；分别写清主题、版本差异或分集内容。</p>{goals.length > limit ? <p role="alert">本次最多准备 {limit} 条，请减少本组目标。</p> : new Set(goals).size !== goals.length ? <p role="alert">请分别写出每条视频的具体目标。</p> : null}</> : null}<button className={ui.primary} type="button" disabled={pending || !validGoals} onClick={() => void mutate("prepare", () => prepareCreationRequestWindow(requestId, { expected_revision: value.revision, goals: goals.map(goal => ({ goal })) }), true)}>准备本组方案</button></section> : null}
       {tasks.length || items?.has_more ? <section className={ui.section} aria-label="已创建的任务"><h3>已创建的任务</h3><div className={ui.entries}>{tasks.map(entry => <article className={ui.entry} key={entry.ordinal}><a href={`/tasks/${encodeURIComponent(entry.task!.id)}`}>第 {entry.ordinal} 条 · {entry.task!.name}</a><p className={ui.note}>{creationTaskShortStatus(entry.task!.stage_status, entry.task!.stage)}</p></article>)}</div><div className={ui.actions}><button className={ui.button} disabled={pending} type="button" onClick={() => void readPage(0)}>返回首组任务</button>{items?.has_more && items.next_after_ordinal !== null ? <button className={ui.button} disabled={pending} type="button" onClick={() => void readPage(items.next_after_ordinal!)}>查看下一组任务</button> : null}</div></section> : null}
     </>}
-    {error ? <div className={ui.error} role="alert"><AssistantFailureMessage message={error} /></div> : null}
+    {error ? <div className={ui.error} role="alert"><AssistantFailureMessage summary={error} /></div> : null}
     <div className={ui.actions}><button className={ui.button} disabled={pending} type="button" onClick={() => void load()}>{pending ? "读取中…" : "刷新当前状态"}</button></div>
   </section>;
 }

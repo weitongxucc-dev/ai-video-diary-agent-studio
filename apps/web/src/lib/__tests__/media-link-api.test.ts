@@ -83,7 +83,10 @@ describe("media link API client", () => {
     ).toBe(expected);
   });
 
-  it("keeps a backend reason that has no known code", () => {
-    expect(mediaLinkErrorMessage(new MediaLinkApiError("来源未声明大小", 400))).toBe("来源未声明大小");
+  it("keeps unrecognized error details out of both check and uncertain import results", () => {
+    const error = new MediaLinkApiError("QA_PRIVATE_503", 503);
+    expect(mediaLinkErrorMessage(error)).toContain("核对网址");
+    expect(mediaLinkErrorMessage(error, "import")).toContain("先在素材库核对");
+    expect(mediaLinkErrorMessage(error, "import")).not.toMatch(/QA_PRIVATE|重新导入/);
   });
 });

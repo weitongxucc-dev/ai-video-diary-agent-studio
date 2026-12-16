@@ -293,13 +293,13 @@ export function captureWebSnapshot(input: { url: string; use_state: ContentUseSt
   return request<SourceItem>("/api/source-items/link", { method: "POST", body: JSON.stringify(input) });
 }
 
-export function sourceErrorMessage(error: unknown): string {
-  if (!(error instanceof SourceApiError)) return "同步失败，请稍后重试。";
+export function sourceErrorMessage(error: unknown, fallback = "暂时无法完成操作，请稍后重试。"): string {
+  if (!(error instanceof SourceApiError)) return fallback;
   if (error.status === 0) return "本地服务未接通。";
   if (error.status === 401 || error.code === "authentication_required") return "需要登录后才能访问此信息源。";
   if (error.status === 403 || error.code === "access_denied") return "当前账号无权限访问此信息源。";
   if (error.status === 429 || error.code === "rate_limited") return "信息源被限流，请稍后重试。";
   if (error.status === 501 || error.code === "capability_unavailable") return "此平台尚未支持。";
-  if (error.status === 409 || error.code === "configuration_required") return "信息源需要先完成配置。";
-  return error.message || "同步失败，请稍后重试。";
+  if (error.code === "configuration_required") return "信息源需要先完成配置。";
+  return fallback;
 }

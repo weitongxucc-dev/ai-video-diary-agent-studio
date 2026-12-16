@@ -28,6 +28,7 @@ async function main() {
   const confirmations = [];
   const receivedIdentities = [];
   let status = 200;
+  let interruptReply = false;
   const server = http.createServer((request, reply) => {
     receivedIdentities.push({ member: request.headers['x-local-member-token'], authorization: request.headers.authorization });
     if (request.method === 'GET' && request.url === '/api/production/materials/intake') {
@@ -44,6 +45,7 @@ async function main() {
     request.on('data', (chunk) => chunks.push(chunk));
     request.on('end', () => {
       confirmations.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      if (interruptReply) { reply.destroy(); return; }
       reply.writeHead(status, { 'content-type': 'application/json' });
       reply.end(JSON.stringify({ confirmed: status === 200 }));
     });
@@ -92,17 +94,18 @@ async function main() {
     });
     console.log('PASS current credentials on binding/revalidation/confirmation; committed exact revision and collision name');
 
-    status = 409;
+    interruptReply = true;
     const second = await bridge.importMaterials(options.identity);
     assert.equal(second.copied.length, 0);
     assert.equal(second.failures.length, 1);
-    assert.match(second.failures[0].error, /文件已复制.*接收确认未保存.*HTTP 409/);
+    assert.match(second.failures[0].error, /已复制为“clip \(2\).mp4”.*接收情况尚未核实/);
+    assert.doesNotMatch(second.failures[0].error, /HTTP|socket|暂存/);
     assert.deepEqual(fs.readFileSync(path.join(materials, confirmations[1].relative_path)), bytes);
     assert.deepEqual(fs.readFileSync(source), bytes);
     const after = fs.statSync(source, { bigint: true });
     for (const field of ['size', 'mtimeNs', 'ctimeNs', 'ino']) assert.equal(after[field], originalStat[field]);
     assert.equal(fs.readFileSync(path.join(materials, 'clip.mp4'), 'utf8'), 'existing file');
-    console.log('PASS rejected confirmation preserves copy and original, reports no intake success');
+    console.log('PASS lost confirmation preserves the exact copy and source without claiming completed intake');
   } finally {
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(root, { recursive: true, force: true });

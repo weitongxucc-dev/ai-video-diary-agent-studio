@@ -49,7 +49,7 @@ function displayTaskText(value?: string | null) {
     .replace(/\bSRT\s+字幕/gi, "字幕");
 }
 
-function CreationTaskRow({ task }: { task: CreationTask }) {
+function CreationTaskRow({ task, query = "", checkEditAccess = false }: { task: CreationTask; query?: string; checkEditAccess?: boolean }) {
   const taskState = creationTaskStatusPresentation(
     task.stage_status,
     task.stage,
@@ -63,7 +63,7 @@ function CreationTaskRow({ task }: { task: CreationTask }) {
           ? AlertCircle
           : Clock3;
   return (
-    <Link className="queue-row" href={`/tasks/${encodeURIComponent(task.id)}`} aria-label={`打开 ${displayTaskText(task.name)}`}>
+    <Link className="queue-row" href={`/tasks/${encodeURIComponent(task.id)}${query}`} aria-label={`打开 ${displayTaskText(task.name)}`}>
       <div className={`queue-row__state status-${taskState.tone}`}>
         <TaskStateIcon size={17} />
       </div>
@@ -72,6 +72,7 @@ function CreationTaskRow({ task }: { task: CreationTask }) {
           <strong>{displayTaskText(task.name)}</strong>
           <span className={`status-${taskState.tone}`}>{creationTaskShortStatus(task.stage_status, task.stage)}</span>
         </div>
+        {checkEditAccess && task.visibility === "shared" ? <small>共享作品 · 编辑权限待确认</small> : null}
 
       </div>
       <span className="queue-row__open" aria-hidden><ArrowRight size={16}/></span>
@@ -82,7 +83,7 @@ function CreationTaskRow({ task }: { task: CreationTask }) {
 export default async function ProductionPage({
   searchParams,
 }: {
-  searchParams?: Promise<{ new?: string; goal?: string; starter?: string; view?: string; mode?: string; template_id?: string; template_version?: string; draft_id?: string; draft_start?: string; request_id?: string; knowledge_item_id?: string; knowledge_version?: string; reply_conversation_id?: string; reply_turn_id?: string; reply_request_id?: string }>;
+  searchParams?: Promise<{ new?: string; goal?: string; starter?: string; view?: string; mode?: string; visual_template_id?: string; visual_template_version?: string; template_id?: string; template_version?: string; draft_id?: string; draft_start?: string; request_id?: string; knowledge_item_id?: string; knowledge_version?: string; reply_conversation_id?: string; reply_turn_id?: string; reply_request_id?: string }>;
 }) {
   const params = searchParams ? await searchParams : {};
   const draftStartHref = initialVideoDraftHref(params);
@@ -93,6 +94,30 @@ export default async function ProductionPage({
     loadCreationTasks(),
   ]);
   const creationTasks = persistedTasks ?? [];
+
+  if (params.view === "choose-animation-work") {
+    const id = params.visual_template_id;
+    const rawVersion = params.visual_template_version;
+    const valid = typeof id === "string" && id.length > 0 && id.length <= 120
+      && typeof rawVersion === "string" && /^[1-9][0-9]*$/.test(rawVersion) && Number.isSafeInteger(Number(rawVersion));
+    const pin = valid ? new URLSearchParams({ visual_template_id: id, visual_template_version: rawVersion }).toString() : null;
+    const worksWithTimeline = creationTasks.filter(task => task.montage_plan_id && task.current_timeline_version_id);
+    return <WorkspaceRoute label="选择作品"><AppShell creationTasks={creationTasks}>
+      <div className="modern-queue"><section className="queue-section">
+        <header><h1>选择放置动画的作品</h1><Link href="/templates?mode=manage">返回视频模板</Link></header>
+        {!pin ? <p role="alert">无法识别所选动画版本，请从视频模板重新选择。</p>
+          : persistedTasks === null ? <div role="alert" className="queue-empty">
+            <p>暂时无法读取作品。所选动画版本已保留。</p>
+            <a href={`/production?view=choose-animation-work&${pin}`}>重新读取作品</a>
+          </div> : worksWithTimeline.length ? <>
+            <p>打开作品后，再确认是否有权添加动画。</p>
+            <div className="queue-list">
+              {worksWithTimeline.map(task => <CreationTaskRow key={task.id} task={task} query={`?${pin}`} checkEditAccess />)}
+            </div>
+          </> : <p>当前可查看的作品都还没有时间线，请先准备视频剪辑。</p>}
+      </section></div>
+    </AppShell></WorkspaceRoute>;
+  }
 
   if (params.view === "automations") {
     return (

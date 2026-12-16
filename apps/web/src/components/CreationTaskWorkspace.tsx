@@ -42,6 +42,8 @@ import { TimelineHistoryPanel } from "./TimelineVersionHistory";
 import { CandidateComparisonView, type CandidateComparisonTarget } from "./creation-task/TimelineCandidateComparison";
 import { SourceClipCutPanel, type SourceClipCutTarget } from "./creation-task/SourceClipCut";
 import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { ResourceVisualAdoption } from "./resource-library/ResourceVisualAdoption";
 import { EditorPaneMount } from "./workbench/EditorPaneMount";
 import { creationTaskShortStatus, creationTaskStatusPresentation } from "@/lib/creation-task-status";
 import { CheckCircle2, Clapperboard, FileText, LoaderCircle } from "lucide-react";
@@ -59,7 +61,7 @@ import { previewCreationTaskAudio, previewCreationTaskVisual, saveCreationTaskRe
 import type { AudioEditInput, VisualEditInput } from "@/lib/types";
 import { SaveVideoTemplateForm } from "./SaveVideoTemplateForm";
 import { useClipSplitDraft, useSourceRangeDraft } from "./creation-task/useManualTimelineDraft";
-import { VideoEditingStage, VideoClipInspector, VideoClipQuickEditor, createVideoClipDraft, editorTime, type CaptureReplayPermission, type TitleReplayRequest, type VideoClipDraft } from "./VideoEditor";
+import { VideoEditingStage, VideoClipInspector, VideoClipQuickEditor, createVideoClipDraft, hasPendingClipTrim, editorTime, type CaptureReplayPermission, type TitleReplayRequest, type VideoClipDraft } from "./VideoEditor";
 import editorUi from "./VideoEditor.module.css";
 import type { BusyAction, PendingLocalEdit } from './creation-task/edit-context';
 import type { OpenAssistantResult } from "@/lib/types/assistant";
@@ -674,6 +676,33 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   const latestSelectionSnapshot = useRef(selectionSnapshot);
   latestSelectionSnapshot.current = selectionSnapshot;
   const locateSearch = useSearchParams();
+  const pathname = usePathname();
+  const router = useRouter();
+  const templateId = locateSearch.get("visual_template_id");
+  const templateVersionParam = locateSearch.get("visual_template_version");
+  const visualTemplateVersion = Number(templateVersionParam);
+  const hasVisualTemplateLink = templateId !== null || templateVersionParam !== null;
+  const visualTemplatePin = templateId && templateId.length <= 120
+    && templateVersionParam && /^[1-9][0-9]*$/.test(templateVersionParam) && Number.isSafeInteger(visualTemplateVersion)
+    ? { id: templateId, version: visualTemplateVersion } : null;
+  const [dismissedVisualTemplateLink, setDismissedVisualTemplateLink] = useState<string | null>(null);
+  const [visualAdoptionBusy, setVisualAdoptionBusy] = useState(false);
+  const visualTemplateLinkKey = JSON.stringify([task.id, templateId, templateVersionParam]);
+  const showVisualTemplateLink = hasVisualTemplateLink && visualTemplateLinkKey !== dismissedVisualTemplateLink
+    && workbenchPage?.active !== false && pathname === `/tasks/${encodeURIComponent(task.id)}`;
+  useEffect(() => {
+    if (!hasVisualTemplateLink) setDismissedVisualTemplateLink(null);
+  }, [hasVisualTemplateLink]);
+
+  function closeVisualTemplateLink() {
+    if (visualAdoptionBusy) return;
+    setDismissedVisualTemplateLink(visualTemplateLinkKey);
+    const nextSearch = new URLSearchParams(locateSearch);
+    nextSearch.delete("visual_template_id");
+    nextSearch.delete("visual_template_version");
+    const query = nextSearch.toString();
+    router.replace(`${pathname}${query ? `?${query}` : ""}${window.location.hash}`, { scroll: false });
+  }
   const refreshVoicesOnReturn = locateSearch.get("refresh") === "voices";
   const refreshedVoiceCatalogTask = useRef<string | null>(null);
   function referenceSelectedObject() {
@@ -1508,16 +1537,21 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     const conversationId = assistantConversation.conversation?.id;
     if (!conversationId) return;
     const revision = editContextRevision.current;
+    const ownsRead = () => currentTaskId.current === task.id && editContextRevision.current === revision
+      && assistantConversation.isCurrentConversation(conversationId);
     setBusy("edit-preview");
     setError(null);
     try {
       const latest = await getCreationTaskEditPreview(task.id, proposal.id);
-      if (currentTaskId.current !== task.id || editContextRevision.current !== revision
-          || !assistantConversation.isCurrentConversation(conversationId)) return;
+      if (!ownsRead()) return;
       setEditPreview(latest);
       setAssistantPreview(true);
     } catch (cause) {
-      if (currentTaskId.current === task.id && editContextRevision.current === revision) setError(errorDetails(cause));
+      if (!ownsRead()) return;
+      const message = cause instanceof CreationPlanApiError && cause.status === 409
+        ? "这份修改方案已处理或作品版本已变化。请查看当前作品版本。"
+        : "暂时无法读取这份修改方案。未发送的草稿已保留，可从原消息重新查看。";
+      setError(errorDetails(new Error(message)));
     } finally {
       if (currentTaskId.current === task.id) setBusy(null);
     }
@@ -2672,8 +2706,6 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     repairAction: task.stage_repair_action ?? failedTopicRun?.repair_action,
     code: null,
   } : null);
-  const topicReceiptId = failedTopicRun && (!topicError || topicError.message === failedTopicRun.reason)
-    ? failedTopicRun.id : undefined;
   const workspaceIssue = error?.topicGeneration ? topicError : error;
   const automaticDetailsReason = workspaceIssue ?? executionError ?? pendingMetadataSave ?? pendingTimelineRestore;
   const detailsRevealReason = useMemo(() => stageDetailsRequest
@@ -2881,6 +2913,31 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         durationDetail={durationDetails(videoSeconds)} reviewChecks={reviewChecks}
         busy={busy} onEditMontage={editShotAtPlayhead} onRecord={() => setRecordingOpen(true)} onEditSubtitles={() => openView("subtitle_cover")} onSave={() => void saveVideo()} />;
     } : undefined} />;
+  const visualAdoptionResolving = !editRequestRecoveryReady || !editorMemberTaskScope;
+  const visualAdoptionBlocked = Boolean(manualDraftEditBlock || editorDraft || clipDraftChanged
+    || hasPendingClipTrim(task.id, workspace.montage?.clips ?? [], clipDrafts) || editPreview || pendingMetadataSave
+    || pendingTimelineRestore || busy !== null || recordingOpen || sharingOpen || segmentsOpen || comparing);
+  const fixedAnimationPanel = showVisualTemplateLink ? (
+    !visualTemplatePin || !hasSavedTimeline(workspace) || visualAdoptionResolving || visualAdoptionBlocked
+      ? <div role="status">
+          <p>{!visualTemplatePin ? "无法识别所选动画版本，请从视频模板重新选择。"
+            : !hasSavedTimeline(workspace) ? "当前作品还没有可编辑的时间线，请先准备视频剪辑。"
+            : visualAdoptionResolving ? "正在核对当前作品和编辑状态…"
+            : "请先保存或结束当前编辑，再准备所选动画。"}</p>
+          <button type="button" onClick={closeVisualTemplateLink}>关闭动画采用提示</button>
+        </div>
+      : <HomeCardDialog key={visualTemplateLinkKey} title="在此作品中添加动画" kind="config" onClose={closeVisualTemplateLink}>
+          <p>当前作品：{task.name}</p>
+          {visualAdoptionBusy ? <p role="status">正在处理本次修改，完成后可以关闭。</p> : null}
+          <ResourceVisualAdoption taskId={task.id} templatePin={visualTemplatePin}
+            playheadMs={taskAssistantProps.taskContext?.getPlayheadMs() ?? 0}
+            onBusyChange={setVisualAdoptionBusy}
+            onTaskUpdated={() => void refresh(true, next => next.task.id === task.id
+              && currentTaskId.current === task.id && !currentEditorDraft.current, true).catch(() => {
+                if (currentTaskId.current === task.id) setNotice("暂时无法读取更新后的作品版本。请返回作品重新查看。");
+              })} />
+        </HomeCardDialog>
+  ) : null;
   const editConfirmationCard = editPreview ? <EditPreviewCard key={inRunDetails ? "run-details" : editPreview.proposal.id}
     preview={editPreview} busy={busy} compact command={previewCommand} kind={inRunDetails ? "inline" : "modal"} onCancel={invalidateEditPreview}
     onConfirm={() => void confirmEdit()}
@@ -2890,6 +2947,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   return (
     <AppShell editingPane={hasTimeline && !isEditor ? activeView : undefined} closeBlockedReason={recordingOpen ? "录音窗口仍打开，请先保存或结束录音，再关闭作品页签。" : undefined} assistantContext={taskAssistantProps} inspectorOpenKey={resultInspectorRequest ? `edit-result:${resultInspectorRequest}` : undefined} inspectorConfirmation={inspectorConfirmation} inspectorConfirmationKey={localConfirmation ? editPreview?.proposal.id : undefined} conversation={conversation} creationTasks={shellTasks} inspector={inspector} quickInspector={quickInspector} quickInspectorKey={quickInspector ? clipDraftKey : undefined} quickInspectorLabel={quickInspector ? `镜头 ${String(selectedClipIndex + 1).padStart(2, "0")} 快速编辑` : undefined} editorLayout={hasTimeline} toolbar={<div className={editorUi.toolbarTitle}><h1>{task.name}</h1><span aria-label="当前作品版本">{task.current_timeline_version_id ? `作品版本 #${task.timeline_sequence}` : "作品版本尚未建立"}</span></div>}
       toolbarActions={<><TaskSaveState busy={busy !== null} pending={Boolean(editPreview)} dirty={Boolean(editorDraft || splitDraftPending || quickInspector && clipDraftChanged)} saved={isEditor} /><TaskOutputActions shareOpen={sharingOpen} onShare={() => setSharingOpen(true)} onSave={isEditor ? () => { void saveVideoFromEditor(); } : undefined} busy={busy !== null} canSave={Boolean(task.output_ready && workspace.montage?.output_url)} /></>} inspectorTitle={isEditor ? selectedSubtitleCue ? "字幕详情" : selectedOverlay ? selectedEditContext?.label : selectedAudioTrack ? selectedAudioClip?.name ?? selectedAudioTrack.name : `镜头 ${String(selectedClipIndex + 1).padStart(2, "0")}` : activeView === "subtitle_cover" ? "当前选择" : "任务详情"} workspaceStatus={workspaceStatus}>
+      {fixedAnimationPanel}
       {recordingOpen ? <HomeCardDialog title="电脑录音" onClose={() => setRecordingOpen(false)}>
         {confirmedScript ? <><p>录音提词：以下按页显示已确认文案，不是全文载入。</p><ConfirmedScriptView script={confirmedScript}/></> : null}
         {recordingsError ? <p role="alert">{recordingsError}</p> : null}
@@ -3025,13 +3083,13 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
           && error.clipPreviewPreparation.task_id === task.id
           && error.clipPreviewPreparation.base_version_id === task.current_timeline_version_id
           ? <ClipPreviewPreparationPanel key={JSON.stringify(error.clipPreviewPreparation)} shape={error.clipPreviewPreparation} /> : null}
-        {executionError ? <TaskIssue stage={task.stage} reason={executionError.code === "device_budget_unavailable" ? "这台设备还没有完成制作资源标定，暂时不能开始制作。" : executionError.message} impact={executionError.impact} repair={executionError.repairAction} code={executionError.code}>{executionError.code === "device_budget_unavailable" ? <><Link href="/health">检查运行情况</Link><details className={styles.traceDetails}><summary>制作资源诊断</summary><p>{executionError.message}</p></details></> : null}{task.confirmed_script_id || workspace.plan.source_media ? <button className={styles.secondaryButton} disabled={busy !== null} onClick={() => void changeExecution(executionController.recheckRequirements)} type="button">{workspace.plan.source_media ? "重新核对原片制作要求" : "重新核对文案和制作要求"}</button> : null}</TaskIssue> : null}
+        {executionError ? <TaskIssue stage={task.stage} reason={executionError.code === "device_budget_unavailable" ? "这台电脑尚未完成制作准备，请先检查运行情况。" : executionError.message} impact={executionError.impact} repair={executionError.repairAction} code={executionError.code}>{executionError.code === "device_budget_unavailable" ? <Link href="/health">检查运行情况</Link> : null}{task.confirmed_script_id || workspace.plan.source_media ? <button className={styles.secondaryButton} disabled={busy !== null} onClick={() => void changeExecution(executionController.recheckRequirements)} type="button">{workspace.plan.source_media ? "重新核对原片制作要求" : "重新核对文案和制作要求"}</button> : null}</TaskIssue> : null}
         {topicFailure ? <TaskIssue stage="topic" label="选题失败" reason={topicFailure.message} impact={topicFailure.impact}
-          repair={topicFailure.repairAction} code={topicFailure.code} diagnostic={topicReceiptId ? <p>选题运行：{topicReceiptId}</p> : null} showRecovery={activeView === "topic"}>
+          repair={topicFailure.repairAction} code={topicFailure.code} showRecovery={activeView === "topic"}>
           {activeView === "topic" ? <p>确认选题后才能编写文案。</p>
             : <Button variant="outline" type="button" onClick={() => openEditingView("topic")}>前往选题恢复</Button>}
         </TaskIssue> : null}
-        {taskFailure && !topicFailure ? <TaskIssue stage={task.stage} reason={task.stage_reason} impact={task.stage_impact} repair={task.stage_repair_action} label={`${stageLabels[task.stage]}失败`}>
+        {taskFailure && !topicFailure ? <TaskIssue stage={task.stage} reason={task.stage_reason} impact={task.stage_impact} repair={task.stage_repair_action} showRecovery label={`${stageLabels[task.stage]}失败`}>
           {activeView !== task.stage ? <Button variant="outline" type="button" onClick={openCurrentStage}>前往{stageLabels[task.stage]}恢复</Button> : null}
         </TaskIssue> : null}
         {sourceRecovery && workspace.plan.source_media ? ("selections" in workspace.plan.source_media

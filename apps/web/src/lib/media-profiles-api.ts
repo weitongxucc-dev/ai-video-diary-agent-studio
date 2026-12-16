@@ -124,7 +124,7 @@ export const getMediaCapability = async (name: "voice-clone" | "avatar-lipsync")
   try { return await request<MediaCapability>(`/api/media/capabilities/${name}`); }
   catch (error) {
     if (!(error instanceof MediaProfilesApiError) || error.status !== 501 || error.code !== "capability_unavailable") throw error;
-    return { capability_id: name === "voice-clone" ? "voice_clone" : "avatar_lipsync", available: false, model_id: null, message: error.message, impact: error.impact, repair_action: error.repairAction };
+    return { capability_id: name === "voice-clone" ? "voice_clone" : "avatar_lipsync", available: false, model_id: null, message: mediaProfilesErrorMessage(error), impact: null, repair_action: null };
   }
 };
 export type ReferenceMaterial = { path?: string; id: string; file_name: string; media_type: "video" | "audio" | "image"; duration_seconds: number | null; workspace_reference: string | null; use_state: string; segments: Array<{ id: string; start_seconds: number; end_seconds: number }> };
@@ -147,13 +147,11 @@ export const createAvatarLipsyncPreview = (input: {
 export const listMediaPreviews = (previewType?: MediaPreview["preview_type"]) => request<{ items: MediaPreview[]; total_count: number }>(`/api/media/previews${previewType ? `?preview_type=${previewType}` : ""}`);
 export const listMediaPreviewAttempts = (previewType: MediaPreview["preview_type"], identity: string) => request<{ items: MediaPreview[]; total_count: number }>(`/api/media/previews/${previewType}/${encodeURIComponent(identity)}/attempts`);
 
-export function mediaProfilesErrorMessage(error: unknown) {
-  if (!(error instanceof MediaProfilesApiError)) return "读取人物与声音信息失败，请重试。";
-  if (error.status === 502) return "本机服务暂时连不上，请重试。";
-  if (error.status === 0) return "本地服务未接通。";
-  if (error.status === 404) return "本地服务版本未接通人物与声音接口。";
+export function mediaProfilesErrorMessage(error: unknown, fallback = "暂时无法读取人物与声音信息，请重新读取。") {
+  if (!(error instanceof MediaProfilesApiError)) return fallback;
   if (error.status === 401) return "需要登录后才能管理人物与声音。";
   if (error.status === 403) return "当前账号无权限管理这些档案。";
-  if (error.status === 501 || error.code === "capability_unavailable") return error.message || "此能力尚未配置。";
-  return error.message || "读取人物与声音信息失败，请重试。";
+  if (error.code === "voice_preview_not_succeeded") return "请先完成同一声音版本的试听，再制作人物预览。";
+  if (error.status === 501 || error.code === "capability_unavailable") return "此功能暂不可用，请查看运行条件。";
+  return fallback;
 }

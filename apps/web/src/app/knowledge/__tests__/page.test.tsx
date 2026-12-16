@@ -87,7 +87,7 @@ beforeEach(() => {
   });
   api.listKnowledgeItems.mockResolvedValue({ items: [item], total_count: 1 });
   api.getKnowledgeItem.mockRejectedValue(new Error("detail read failed"));
-  api.sourceErrorMessage.mockReturnValue("请求失败：502");
+  api.sourceErrorMessage.mockImplementation((_cause: unknown, fallback: string) => fallback);
   api.parseKnowledgeReferenceId.mockReturnValue(null);
   api.listScriptLibraryEntries.mockResolvedValue({ items: [], total_count: 0 });
   api.getScriptLibrarySources.mockResolvedValue([]);
@@ -99,6 +99,18 @@ beforeEach(() => {
   });
 });
 describe("KnowledgePage", () => {
+  it("keeps detail errors readable and retries the same selected document", async () => {
+    api.getKnowledgeItem.mockRejectedValueOnce(new Error("unknown_detail_code {synthetic_payload}"));
+    render(<KnowledgePage />);
+    fireEvent.click(await screen.findByRole("button", { name: /设备说明书/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法读取这份资料");
+    expect(screen.queryByText(/synthetic_payload/)).not.toBeInTheDocument();
+    api.getKnowledgeItem.mockResolvedValueOnce({ ...item, body: "重新读到的正文", versions: [] });
+    fireEvent.click(screen.getByRole("button", { name: "重新读取资料" }));
+    expect(await screen.findByText("重新读到的正文")).toBeInTheDocument();
+    expect(api.getKnowledgeItem.mock.calls).toEqual([[item.id], [item.id]]);
+  });
+
   it("reads a newly saved item when returning to a mounted knowledge tab", async () => {
     api.listKnowledgeItems.mockResolvedValueOnce({ items: [], total_count: 0 });
     const page = { id: "knowledge", href: "/knowledge", auxiliary: false, updateShell: vi.fn(), viewState: new Map() };
@@ -215,7 +227,7 @@ describe("KnowledgePage", () => {
   it("does not describe a failed request as a zero result", async () => {
     api.listKnowledgeItems.mockRejectedValue(new Error("offline"));
     render(<KnowledgePage />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("请求失败：502");
+    expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法读取知识库");
     expect(screen.getByText("读取失败", { exact: true })).toBeInTheDocument();
     expect(screen.queryByText(/0 条当前工作区结果/)).not.toBeInTheDocument();
   });

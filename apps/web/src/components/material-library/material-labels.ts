@@ -78,15 +78,6 @@ export function analysisSummary(asset: MaterialAsset) {
     const ocr = summarize(ocrStatuses, "文字识别", "文字识别已完成");
     return (asset.media_type === "video" ? [visual, speech, ocr] : [visual, ocr]).join(" · ");
 }
-export function analysisMessage(asset: MaterialAsset) {
-    const message = asset.analysis_message.trim();
-    if (!message || /[{}\n\r]|Traceback|Error:|\/Users\/|\/Volumes\/|[A-Za-z]:\\/.test(message)) {
-        return asset.analysis_status === "blocked"
-            ? "素材目录暂不可用，请连接原盘后重新检查。"
-            : "素材分析失败，请检查文件或本地模型后重试。";
-    }
-    return message;
-}
 export function tagLabel(value: string) {
     return value
         .replaceAll("a_roll", "人物主镜头")

@@ -8,7 +8,7 @@ beforeEach(() => vi.resetAllMocks());
 
 it("saves a new version with its expected predecessor and leaves conflicts editable", async () => {
   api.listVideoTemplates.mockResolvedValue({ items: [{ id: "template-1", version: 2, name: "讲解", origin: "user", can_edit: true, settings: { style_instruction: "短句" } }] });
-  api.saveVideoTemplate.mockRejectedValueOnce(new Error("模板版本已变化，请刷新后重新保存。"));
+  api.saveVideoTemplate.mockRejectedValueOnce(new Error("private_template_marker"));
   api.saveVideoTemplate.mockResolvedValueOnce({ id: "template-1", version: 3, name: "讲解" });
   const editing = vi.fn();
   render(<SaveVideoTemplateForm taskId="source-task" onEditingChange={editing} />);
@@ -18,7 +18,8 @@ it("saves a new version with its expected predecessor and leaves conflicts edita
   expect(screen.getByRole("dialog", { name: "保存视频模板" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "保存模板设置" }).closest("footer")).not.toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "保存模板设置" }));
-  await screen.findByRole("alert");
+  expect(await screen.findByRole("alert")).toHaveTextContent("本次输入仍在");
+  expect(screen.queryByText(/private_template_marker/)).not.toBeInTheDocument();
   expect(api.saveVideoTemplate).toHaveBeenCalledWith("source-task", { template_id: "template-1", expected_version: 2, name: "讲解", style_instruction: "短句" });
   expect(screen.getByRole("textbox", { name: "模板名称" })).toHaveValue("讲解");
   fireEvent.click(screen.getByRole("button", { name: "取消" }));

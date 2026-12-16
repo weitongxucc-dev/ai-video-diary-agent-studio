@@ -251,6 +251,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
     let requestConversationId: string | null = null;
     let requestLocalTurnId: string | null = null;
     let sendOutcome: AssistantSendOutcome = "not-dispatched";
+    let responseReceived = false;
     try {
       if (!assistant.conversation) await assistant.createNew();
       const turn = assistant.beginTurn(command);
@@ -285,6 +286,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
             playhead_ms: timelineReferences.length ? pinned?.kind === "shot" ? pinned.start_ms ?? null : null : taskContext?.getPlayheadMs() ?? null,
           }),
         }, onStreamEvent);
+        responseReceived = true;
         const fresh = assistant.isCurrentConversation(turn.conversationId) ? await assistant.refresh() : null;
         const isCurrent = () => revision === scopeRevision.current && assistant.isCurrentConversation(turn.conversationId);
         if (!isCurrent()) return;
@@ -316,6 +318,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
             turn.clientRequestId, expectedDraftVersion, onStreamEvent, selectionState?.version)
           : await sendWorkspaceAssistantPlanTurn(command, turn.conversationId,
           turn.clientRequestId, expectedDraftVersion, onStreamEvent, profileReference ? {kind:profileReference.kind,profile_id:profileReference.profile_id,version:profileReference.version} : undefined, knowledgeReference ? {knowledge_item_id:knowledgeReference.knowledge_item_id,version:knowledgeReference.version,...(knowledgeReference.locator ? {locator:knowledgeReference.locator} : {})} : undefined, selectionState?.version)) as WorkspaceAssistantPlanTurnResponse & { material_result?: MaterialAssistantResult };
+        responseReceived = true;
         if (assistant.isCurrentConversation(turn.conversationId)) await assistant.refresh();
         if (assistant.isCurrentConversation(turn.conversationId) && materialContext?.selection && result.material_result) materialContext.onResult(materialContext.selection, result.material_result);
         if (revision !== scopeRevision.current || !assistant.isCurrentConversation(turn.conversationId)) return;
@@ -329,12 +332,19 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
       }
       if (assistant.isCurrentConversation(turn.conversationId)) await assistant.refresh();
     } catch (cause) {
-      const versionConflict = task && cause instanceof CreationPlanApiError
+      const versionConflict = !responseReceived && task && cause instanceof CreationPlanApiError
         && cause.status === 409 && cause.code === "creation_task_timeline_version_conflict";
       if (versionConflict && sendOutcome === "dispatched") sendOutcome = "rejected-before-credential";
+      const rejected = cause instanceof CreationPlanApiError
+        && (cause.submissionEffect === "not_submitted" || cause.submissionEffect === "rejected");
+      const permissionDenied = cause instanceof CreationPlanApiError && (cause.status === 401 || cause.status === 403);
+      const feedback = responseReceived ? "已收到回复，暂时无法重新读取这次结果。请查看当前对话。"
+        : sendOutcome === "not-dispatched" ? "这条要求尚未发送。请检查当前草稿后再试。"
+          : permissionDenied ? "当前账号无法发送这条要求。请核对登录状态和作品权限。"
+            : rejected ? "这条要求未能提交。请核对当前作品和输入。"
+              : "暂时无法确认这条要求是否送达。请先查看当前对话中的结果。";
       if (requestConversationId && requestLocalTurnId) {
-        await assistant.failUnpersistedTurn(requestConversationId, requestLocalTurnId,
-          cause instanceof Error ? cause.message : "本轮没有建立持久轮次，请检查后可重试。");
+        await assistant.failUnpersistedTurn(requestConversationId, requestLocalTurnId, feedback);
       }
       if (revision === scopeRevision.current && (!requestConversationId || assistant.isCurrentConversation(requestConversationId))) {
         if (versionConflict) {
@@ -342,7 +352,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
           setError(null);
           onTaskUpdated?.();
         } else {
-          setError(cause instanceof Error ? cause.message : "对话没有完成，请检查模型设置。");
+          setError(feedback);
         }
       }
     } finally {
@@ -368,11 +378,14 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
         taskContext?.onTaskEditSaved?.(result, conversationId);
         setTaskAwaitingRead(latestTaskFacts.current);
       }
-      setTaskActionStatus(queued ? `修改已排队，作业 ID：${result.job_id}。队列回执不代表制作完成，当前版本保持不变。` : '修改已保存，可撤销。'+(editExecutionReadinessMessage(result.execution_readiness) ?? ''));
+      setTaskActionStatus(queued ? "修改已排队，当前版本尚未更新。" : '修改已保存，可撤销。'+(editExecutionReadinessMessage(result.execution_readiness) ?? ''));
       onTaskUpdated?.();
     } catch (cause) {
       if (revision === scopeRevision.current && latestTaskFacts.current?.id === task.id) {
-        setError(cause instanceof Error ? cause.message : "修改未完成，请重新预览。");
+        const rejected = cause instanceof CreationPlanApiError
+          && (cause.submissionEffect === "not_submitted" || cause.submissionEffect === "rejected");
+        setError(rejected ? "这次修改未保存。查看当前作品后可重新预览。"
+          : "暂时无法确认修改是否已保存。请先核对当前作品。");
         setTaskPreview(null);
         setTaskPreviewOpen(false);
         setTaskAwaitingRead(latestTaskFacts.current);
@@ -403,15 +416,18 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
       if (revision !== scopeRevision.current || latestTaskFacts.current?.id !== task.id) return;
       if (receipt.task_id!==task.id || receipt.request_id!==requestId) throw new Error('原撤销回执身份不一致');
       if (receipt.status==='applied' || receipt.status==='refused') setRestoreRequests(value=>{const next={...value};delete next[task.id];return next;});
-      if (receipt.status!=='applied') setError(receipt.failure?.reason ?? '原撤销结果尚未核实，请查询原请求。');
+      if (receipt.status !== "applied") setError(receipt.status === "refused" ? "这次撤销已被拒绝。请查看当前作品。"
+        : "原撤销结果尚未确认，请查询原撤销结果。");
       else setTaskActionStatus('原修改的撤销已保存。'+(editExecutionReadinessMessage(receipt.execution_readiness) ?? ''));
       setTaskAwaitingRead(latestTaskFacts.current);
       onTaskUpdated?.();
     } catch (cause) {
       if (revision === scopeRevision.current && latestTaskFacts.current?.id === task.id) {
-        if (!writeReturned && cause instanceof CreationPlanApiError && ['not_submitted','rejected'].includes(cause.submissionEffect ?? ''))
-          setRestoreRequests(value=>{const next={...value};delete next[task.id];return next;});
-        setError(cause instanceof Error ? cause.message : "撤销未完成，请到任务页查看。");
+        const rejected = !writeReturned && cause instanceof CreationPlanApiError
+          && (cause.submissionEffect === "not_submitted" || cause.submissionEffect === "rejected");
+        if (rejected) setRestoreRequests(value=>{const next={...value};delete next[task.id];return next;});
+        setError(rejected ? "这次撤销未执行。请先查看当前作品。"
+          : "暂时无法读取原撤销结果，请查询原撤销结果。");
         setTaskAwaitingRead(latestTaskFacts.current);
         onTaskUpdated?.();
       }
@@ -429,10 +445,14 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
       if (revision!==scopeRevision.current || latestTaskFacts.current?.id!==task.id) return;
       if (receipt.task_id!==task.id || receipt.request_id!==restoreRequest) throw new Error('原撤销回执身份不一致');
       if (receipt.status==='applied' || receipt.status==='refused') setRestoreRequests(value=>{const next={...value};delete next[task.id];return next;});
-      if (receipt.status!=='applied') setError(receipt.failure?.reason ?? '原结果尚未核实，请继续查询原请求。');
+      if (receipt.status !== "applied") setError(receipt.status === "refused" ? "这次撤销已被拒绝。请查看当前作品。"
+        : "原撤销结果尚未确认，请查询原撤销结果。");
       else setTaskActionStatus('原修改的撤销已保存。'+(editExecutionReadinessMessage(receipt.execution_readiness) ?? ''));
       setTaskAwaitingRead(latestTaskFacts.current);onTaskUpdated?.();
-    } catch(cause) {if (revision===scopeRevision.current) setError(cause instanceof Error?cause.message:'原撤销结果暂不可读取。');}
+    } catch {
+      if (revision === scopeRevision.current && latestTaskFacts.current?.id === task.id)
+        setError("暂时无法读取原撤销结果，请查询原撤销结果。");
+    }
     finally {if (revision===scopeRevision.current) setPending(null);}
   }
 
@@ -456,7 +476,11 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
       assignLocation(`/tasks/${encodeURIComponent(plan.creation_task.id)}`);
     } catch (cause) {
       if (revision === scopeRevision.current && (!conversationId || assistant.isCurrentConversation(conversationId))) {
-        setError(cause instanceof Error ? cause.message : "创建任务没有完成，请重新预检。");
+        const rejected = cause instanceof CreationPlanApiError
+          && (cause.submissionEffect === "not_submitted" || cause.submissionEffect === "rejected"
+            || cause.status === 409 && cause.code === "creation_plan_preflight_stale");
+        setError(rejected ? "这次未创建任务。请重新核对方案。"
+          : "暂时无法确认任务是否已创建。请先查看作品列表。");
         setPreview(null);
         setPreviewOpen(false);
       }
@@ -520,10 +544,10 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
         : await previewCreationPlan(input);
       if (revision === shareRevision.current && scopeAtStart === scopeRevision.current
         && (!conversationId || assistant.isCurrentConversation(conversationId))) setPreview(updated);
-    } catch (cause) {
+    } catch {
       if (revision === shareRevision.current && scopeAtStart === scopeRevision.current
         && (!conversationId || assistant.isCurrentConversation(conversationId))) {
-        setError(cause instanceof Error ? cause.message : "制作方案未能检查，请重新查看方案。");
+        setError("暂时无法核对制作方案。请重新查看方案。");
         setPreview(null);
         setPreviewOpen(false);
       }
@@ -610,7 +634,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
           <div className="home-edit-preview__actions"><button onClick={() => setTaskPreviewOpen(false)} type="button">先不改</button><button className="composer-submit" disabled={pending !== null} onClick={() => void confirmTaskPreview()} type="button">{pending === "confirm" ? "修改中" : "确认修改"}</button></div>
         </div>
       </HomeCardDialog> : null}
-      {error ? <div className="home-composer__error" role="alert"><AssistantFailureMessage message={error}/></div> : null}
+      {error ? <div className="home-composer__error" role="alert"><AssistantFailureMessage summary={error}/></div> : null}
       {taskVersionConflict && taskVersionConflict.id === task?.id ? <p role="status">{awaitingVersionRead
         ? "作品版本已变化，正在重新读取；原要求与引用保持原值，暂不发送。"
         : "当前作品已重新读取，请核对内容与引用后再发送；原要求已保留。"}</p> : null}

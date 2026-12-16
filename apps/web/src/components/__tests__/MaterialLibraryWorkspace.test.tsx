@@ -2,8 +2,10 @@ import { chooseSelectValue, inspectSelectOptions } from "./select-interaction";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { MaterialAsset, MaterialIntakeStatus, MaterialSegment } from "@/lib/types";
+import * as authRouting from "@/lib/auth/routing";
+import * as localMemberAuth from "@/lib/local-member-auth";
 import type { DesktopVoiceRecorderProps } from "@/components/DesktopVoiceRecorder";
-const navigation = vi.hoisted(() => ({ query: "", push: vi.fn() }));
+const navigation = vi.hoisted(() => ({ query: "", push: vi.fn(), dockInspector: false }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: navigation.push }), useSearchParams: () => new URLSearchParams(navigation.query) }));
 vi.mock("@/components/material-library/MaterialDiscoveryPanel", () => ({ MaterialDiscoveryPanel: () => <span>候选扫描独立组件</span> }));
 vi.mock("@/lib/api/materials", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/api/materials")>(), getProductionMaterial: vi.fn() }));
@@ -19,7 +21,7 @@ vi.mock("@/components/DesktopVoiceRecorder", () => ({ DesktopVoiceRecorder: (pro
   return <span>录音组件测试替身</span>;
 } }));
 vi.mock("@/hooks/useLocalMemberIdentity", () => ({ useLocalMemberIdentity: () => ({ token:"test-member", role:"owner", ready:true, error:null, refresh:vi.fn() }) }));
-vi.mock("@/components/AppShell", () => ({ AppShell: ({ children, inspector, conversation }: { children: React.ReactNode; inspector: React.ReactNode; conversation: React.ReactNode }) => <>{children}{inspector}{conversation}</> }));
+vi.mock("@/components/AppShell", () => ({ AppShell: ({ children, inspector, conversation, inspectorOpenKey }: import("../AppShell").AppShellProps) => <>{children}{!navigation.dockInspector || inspectorOpenKey ? inspector : null}{conversation}</> }));
 vi.mock("@/lib/api", () => ({
   getProductionMaterials: vi.fn(), getMaterialLibraryInsights: vi.fn(), getMaterialIntakeStatus: vi.fn(), getRuntimeSettings: vi.fn(), sendMaterialAssistantTurn: vi.fn(), bindMaterialIntake: vi.fn(), confirmMaterialCopyComplete: vi.fn(), scanMaterialIntake: vi.fn(), retryMaterialIntake: vi.fn(), updateMaterialUseState: vi.fn(), updateMaterialAssetTags: vi.fn(), updateProductionMaterialSegment: vi.fn(), updateMaterialNotes: vi.fn(), transcribeMaterialVoiceNote: vi.fn(), getMaterialBusinessObjects: vi.fn(), createMaterialBusinessObject: vi.fn(), getAssetBusinessObjects: vi.fn(), saveAssetBusinessObjects: vi.fn(), getAssetSegmentUsageRecords: vi.fn(),
   getCurrentAssistantConversation: vi.fn(async (scope: { scope_kind: "home" | "task" | "material"; scope_id: string }) => {
@@ -67,15 +69,15 @@ vi.mock("@/lib/api", () => ({
   }),
   getAssistantCapabilities: vi.fn().mockResolvedValue({ application_commands: ["/new", "/name <名称>", "/resume <会话ID>", "/help"], pi_tui_commands: { available: false, inventory_source: "静态命令清单", inventory_version: "1.1.0", runtime_version: null, runtime_status: "missing", runtime_reason: "未确认", runtime_check: "隔离检查", product_mode: "headless", reason: "未接通", commands: [] }, extension_commands: { available: false, reason: "未接通" }, skills: { available: false, reason: "未接通" }, prompt_templates: { available: false, reason: "未接通" }, business_tools: {} }),
 }));
-vi.mock("@/lib/directoryPicker", () => ({ importLocalMaterials: vi.fn(), hasMaterialImporter: () => true }));
-vi.mock("@/lib/media-link-api", () => ({
+vi.mock("@/lib/directoryPicker", () => ({ importLocalMaterials: vi.fn(), hasMaterialImporter: vi.fn(() => true) }));
+vi.mock("@/lib/media-link-api", async importOriginal => ({
+  ...await importOriginal<typeof import("@/lib/media-link-api")>(),
   checkMediaLink: vi.fn(),
   importMediaLink: vi.fn(),
-  mediaLinkErrorMessage: (cause: unknown) => (cause instanceof Error ? cause.message : "链接导入失败，请重试。"),
 }));
 import { getProductionMaterials, getMaterialLibraryInsights, getMaterialIntakeStatus, getRuntimeSettings, sendMaterialAssistantTurn, bindMaterialIntake, confirmMaterialCopyComplete, scanMaterialIntake, retryMaterialIntake, updateMaterialUseState, updateMaterialAssetTags, updateProductionMaterialSegment, updateMaterialNotes, transcribeMaterialVoiceNote, getMaterialBusinessObjects, createMaterialBusinessObject, getAssetBusinessObjects, saveAssetBusinessObjects, getAssetSegmentUsageRecords, getCurrentAssistantConversation, listAssistantConversations, getAssistantCapabilities } from "@/lib/api";
-import { importLocalMaterials } from "@/lib/directoryPicker";
-import { checkMediaLink, importMediaLink } from "@/lib/media-link-api";
+import { hasMaterialImporter, importLocalMaterials } from "@/lib/directoryPicker";
+import { checkMediaLink, importMediaLink, MediaLinkApiError } from "@/lib/media-link-api";
 import { MaterialLibraryWorkspace } from "@/components/MaterialLibraryWorkspace";
 import { WorkbenchAssistantTargetContext, WorkspacePageContext } from "@/components/workbench/context";
 import { AssistantConversationProvider, useAssistantMaterialReference, useAssistantSelection } from "@/components/AssistantConversationProvider";
@@ -97,6 +99,8 @@ const intakeReady: MaterialIntakeStatus = {
   file_counts: { observing: 0, running: 0, ready: 0, failed: 0, blocked_disk: 0 },
 };
 beforeEach(() => {
+  navigation.dockInspector = false;
+  vi.mocked(hasMaterialImporter).mockReturnValue(true);
   vi.clearAllMocks();
   navigation.query = "";
   assistantFixtures.conversations.clear();
@@ -206,21 +210,17 @@ it("shows pending analysis and unknown duration without inventing a queue or man
   expect(within(card).getByText(/建议：人物主镜头/)).toBeInTheDocument();
   fireEvent.click(card);
   expect(screen.getByText("等待分析，完成时间暂未知。")).toBeInTheDocument();
-  expect(screen.getByText(waiting.analysis_message)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name:/开始分析|重新分析|重试分析/ })).not.toBeInTheDocument();
   expect(screen.queryByText(/队列中|预计.*秒/)).not.toBeInTheDocument();
 });
 
-it("folds a pending backend diagnostic while keeping its original text", async () => {
+it("shows pending analysis without showing the underlying diagnostic", async () => {
   const waiting = { ...asset, analysis_status:"pending" as const, analysis_message:"Error: source probe\n/Volumes/Test/source.mp4", duration_seconds:null };
   const waitingLibrary = { ...library, assets:[waiting] };
   render(<MaterialLibraryWorkspace initialLibrary={waitingLibrary} initialInsights={insights} initialCollections={{collections:[],total_count:0}} />);
   fireEvent.click(screen.getByRole("button", { name:/local\.mp4/ }));
-  const diagnostic = screen.getByText("后台分析记录").closest("details")!;
-  expect(diagnostic).not.toHaveAttribute("open");
-  expect(diagnostic.textContent).toContain(waiting.analysis_message);
-  fireEvent.click(screen.getByText("后台分析记录"));
-  expect(screen.getByText("后台分析记录")).toBeInTheDocument();
+  expect(screen.getByText("等待分析，完成时间暂未知。")).toBeInTheDocument();
+  expect(screen.queryByText(/source probe|\/Volumes\/Test\/source.mp4/)).not.toBeInTheDocument();
 });
 
 it("keeps the reviewed role label when the saved role differs from a suggestion", async () => {
@@ -517,6 +517,25 @@ it("links the empty material library to the shared new video entry", () => {
   expect(screen.getByRole("link", { name: "新建视频" })).toHaveAttribute("href", "/production?new=1");
 });
 
+it.each([false, true])("retries an unverified initial list before showing a result (has assets: %s)", async hasAssets => {
+  vi.mocked(getProductionMaterials)
+    .mockRejectedValueOnce(new Error("internal_list_failure"))
+    .mockResolvedValueOnce(hasAssets ? library : { ...library, assets: [], total_count: 0 });
+  render(<MaterialLibraryWorkspace initialLibrary={null} initialInsights={insights} initialCollections={{collections:[],total_count:0}} />);
+  expect(screen.queryByText(/素材库还是空的|没有匹配的素材|已载入 0/)).not.toBeInTheDocument();
+  expect(await screen.findByText("搜索素材失败，请重试。")).toBeVisible();
+  expect(screen.queryByText(/素材库还是空的|没有匹配的素材|已载入 0|internal_list_failure/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "重新读取素材" }));
+  if (hasAssets) {
+    expect(await screen.findByRole("button", { name: /local\.mp4/ })).toBeVisible();
+    expect(screen.queryByText("素材库还是空的")).not.toBeInTheDocument();
+  } else {
+    expect(await screen.findByText("素材库还是空的")).toBeVisible();
+    expect(screen.getByText(/已载入 0 \/ 0/)).toBeVisible();
+  }
+  expect(screen.queryByText("搜索素材失败，请重试。")).not.toBeInTheDocument();
+});
+
 it("preserves an explicitly selected material's unsaved description while it leaves the filtered list", async () => {
   vi.mocked(getProductionMaterials).mockResolvedValueOnce({ ...taggedLibrary, assets: [], total_count: 0 });
   vi.mocked(getProductionMaterials).mockResolvedValueOnce(taggedLibrary);
@@ -783,7 +802,7 @@ it("keeps failed intake visible and retries the selected asset", async () => {
   vi.mocked(retryMaterialIntake).mockResolvedValue(retried);
   render(<MaterialLibraryWorkspace initialLibrary={{ ...library, assets:[failed] }} initialInsights={insights} initialCollections={{collections:[],total_count:0}} />);
   fireEvent.click(screen.getByRole("button", { name: "导入素材" }));
-  expect((await screen.findAllByText("本地分析服务暂不可用；检查服务后重试。")).length).toBeGreaterThan(0);
+  expect(await screen.findByText("失败 1")).toBeVisible();
   fireEvent.click(within(screen.getByRole("dialog", { name:"导入素材" })).getByRole("button", { name:"关闭卡片" }));
   fireEvent.click(screen.getByRole("button", { name:"重试分析" }));
   await waitFor(() => expect(retryMaterialIntake).toHaveBeenCalledWith("asset"));
@@ -805,7 +824,7 @@ it("keeps a loaded second page, selected asset and draft during background refre
   try {
     const firstPage = { ...library, assets:[taggedAsset], total_count:2, limit:1, has_more:true };
     const secondPage = { ...firstPage, assets:[{ ...otherAsset, review_status:"raw" as const, analysis_status:"pending" as const }], offset:1, has_more:false };
-    const updatedSecond = { ...secondPage.assets[0], analysis_status:"failed" as const, analysis_message:"分析服务暂不可用" };
+    const updatedSecond = { ...secondPage.assets[0], analysis_status:"failed" as const, analysis_message:"QA_INTERNAL_ANALYSIS_503", source_available:true };
     vi.mocked(getProductionMaterials).mockImplementation(async (input) => {
       if (input?.offset === 1) return secondPage;
       return { ...firstPage, assets:input?.limit === 2 ? [taggedAsset, updatedSecond] : [taggedAsset], has_more:input?.limit !== 2 };
@@ -820,7 +839,11 @@ it("keeps a loaded second page, selected asset and draft during background refre
     expect(getProductionMaterials).toHaveBeenCalledWith(expect.objectContaining({ limit:2, offset:0 }));
     expect(screen.getByRole("button", { name:/自造素材B\.mp4/ })).toHaveClass("is-selected");
     expect(screen.getByLabelText("添加标签")).toHaveValue("尚未保存的草稿");
-    expect(screen.getAllByText("分析服务暂不可用")).toHaveLength(1);
+    expect(screen.queryByText(/QA_INTERNAL_ANALYSIS/)).not.toBeInTheDocument();
+    expect(screen.getByText(/分析未完成。请先核对原文件/)).toBeVisible();
+    fireEvent.canPlay(screen.getByLabelText("原素材预览"));
+    expect(screen.getByText(/仅原片可用。当前分析结果可能不完整/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "重试分析" })).toBeEnabled();
     expect(screen.getByText(/已载入 2 \/ 2/)).toBeInTheDocument();
   } finally {
     vi.useRealTimers();
@@ -832,17 +855,100 @@ const boundReadyIntake = () => ({
   bound_to_current_workspace: true,
   bound_directory: intakeReady.configured_directory,
 });
+const renderLibrary = (props = {}) => render(<MaterialLibraryWorkspace initialLibrary={library} initialInsights={insights} initialCollections={{collections:[],total_count:0}} {...props} />);
 const renderBound = (props = {}) => {
-  const result = render(<MaterialLibraryWorkspace initialLibrary={library} initialInsights={insights} initialCollections={{collections:[],total_count:0}} {...props} />);
+  const result = renderLibrary(props);
   fireEvent.click(screen.getByRole("button", { name:"导入素材" }));
   return result;
 };
 
+
+it("opens native selection from the library and restores focus when cancelled", async () => {
+  vi.mocked(getMaterialIntakeStatus).mockResolvedValue(boundReadyIntake());
+  let closePicker!: (value: { canceled: boolean }) => void;
+  vi.mocked(importLocalMaterials).mockImplementation(() => new Promise(resolve => { closePicker = resolve; }));
+  render(<MaterialLibraryWorkspace initialLibrary={library} initialInsights={insights} initialCollections={{ collections: [], total_count: 0 }} />);
+  const trigger = await screen.findByRole("button", { name: "选择本地文件" });
+  const card = screen.getByRole("button", { name: /local.mp4/ });
+  fireEvent.click(card);
+  trigger.focus();
+  fireEvent.click(trigger);
+  expect(importLocalMaterials).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("dialog", { name: "导入素材" })).not.toBeInTheDocument();
+  await act(async () => closePicker({ canceled: true }));
+  expect(await screen.findByText("已取消导入，源文件保持不变。")).toBeInTheDocument();
+  expect(trigger).toHaveFocus();
+  expect(card).toHaveClass("is-selected");
+  expect(scanMaterialIntake).not.toHaveBeenCalled();
+});
+
+it("offers other import methods when there is no native selector", async () => {
+  vi.mocked(hasMaterialImporter).mockReturnValue(false);
+  vi.mocked(getMaterialIntakeStatus).mockResolvedValue(boundReadyIntake());
+  renderBound();
+  expect(await screen.findByLabelText("媒体文件直链")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "选择本地文件" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "导入本地素材" })).not.toBeInTheDocument();
+  expect(importLocalMaterials).not.toHaveBeenCalled();
+});
+
+
+it("shows one import method at a time and keeps the unsubmitted link", async () => {
+  vi.mocked(hasMaterialImporter).mockReturnValue(false);
+  vi.mocked(getMaterialIntakeStatus).mockResolvedValue(boundReadyIntake());
+  const url = "https://media.example.com/unsubmitted.mp4";
+  renderBound();
+  fireEvent.change(await screen.findByLabelText("媒体文件直链"), { target: { value: url } });
+  expect(screen.queryByText("候选扫描独立组件")).not.toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "素材自动接入" })).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("tab", { name: "扫描电脑" }));
+  expect(screen.getByText("候选扫描独立组件")).toBeVisible();
+  expect(screen.queryByRole("textbox", { name: "媒体文件直链" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "素材自动接入" })).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("tab", { name: "接收目录" }));
+  const reception = screen.getByRole("region", { name: "素材自动接入" });
+  expect(within(reception).getByRole("button", { name: "立即检查" })).toBeVisible();
+  expect(screen.getByText("候选扫描独立组件")).not.toBeVisible();
+  expect(screen.queryByRole("textbox", { name: "媒体文件直链" })).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("tab", { name: "媒体直链" }));
+  expect(screen.getByRole("textbox", { name: "媒体文件直链" })).toHaveValue(url);
+  fireEvent.click(within(screen.getByRole("dialog", { name: "导入素材" })).getByRole("button", { name: "关闭卡片" }));
+  fireEvent.click(screen.getByRole("button", { name: "导入素材" }));
+  expect(screen.getByRole("textbox", { name: "媒体文件直链" })).toHaveValue(url);
+  expect(checkMediaLink).not.toHaveBeenCalled();
+  expect(importMediaLink).not.toHaveBeenCalled();
+  expect(scanMaterialIntake).not.toHaveBeenCalled();
+});
+
+it("reads the intake directory for a copied file with unconfirmed receipt without copying again", async () => {
+  vi.mocked(getMaterialIntakeStatus).mockResolvedValue(boundReadyIntake());
+  vi.mocked(importLocalMaterials).mockResolvedValue({ copied: [], failures: [{
+    sourceName: "片段.mp4", error: "已复制为“片段 (1).mp4”，接收情况尚未核实。请先在素材库查看这份文件。",
+  }] });
+  render(<MaterialLibraryWorkspace initialLibrary={library} initialInsights={insights} initialCollections={{ collections: [], total_count: 0 }} />);
+  fireEvent.click(await screen.findByRole("button", { name: "选择本地文件" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("已复制为“片段 (1).mp4”，接收情况尚未核实");
+  expect(screen.queryByText(/复制完成确认已保存/)).not.toBeInTheDocument();
+  vi.mocked(getMaterialIntakeStatus).mockResolvedValue({
+    ...boundReadyIntake(), pending_files: [{ relative_path: "片段 (1).mp4", expected_revision: {
+      size_bytes: "200", ctime_ns: "11", mtime_ns: "12", inode: "123",
+    } }],
+  });
+  fireEvent.click(screen.getByRole("button", { name: "查看接收情况" }));
+  expect(await screen.findByText("片段 (1).mp4")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "复制完成，开始接收" })).toBeInTheDocument();
+  expect(importLocalMaterials).toHaveBeenCalledTimes(1);
+  expect(confirmMaterialCopyComplete).not.toHaveBeenCalled();
+});
+
 it("offers local import only for a bound ready directory and sends no path", async () => {
   vi.mocked(getMaterialIntakeStatus).mockResolvedValue(boundReadyIntake());
   vi.mocked(importLocalMaterials).mockResolvedValue({ canceled: true });
-  renderBound();
-  fireEvent.click(await screen.findByRole("button", { name:"导入本地素材" }));
+  renderLibrary();
+  fireEvent.click(await screen.findByRole("button", { name:"选择本地文件" }));
   await waitFor(() => expect(importLocalMaterials).toHaveBeenCalledTimes(1));
   // The renderer must not be able to name a write target.
   expect(importLocalMaterials).toHaveBeenCalledWith();
@@ -853,7 +959,7 @@ it("hides local import while the directory is not bound", async () => {
   vi.mocked(getMaterialIntakeStatus).mockResolvedValue(intakeReady);
   renderBound();
   await screen.findByRole("button", { name:"确认接入" });
-  expect(screen.queryByRole("button", { name:"导入本地素材" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name:"选择本地文件" })).not.toBeInTheDocument();
 });
 
 it("hides local import while a bound directory is not ready", async () => {
@@ -862,7 +968,7 @@ it("hides local import while a bound directory is not ready", async () => {
   });
   renderBound();
   await waitFor(() => expect(screen.getByText(/素材盘未连接/)).toBeInTheDocument());
-  expect(screen.queryByRole("button", { name:"导入本地素材" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name:"选择本地文件" })).not.toBeInTheDocument();
 });
 
 it("reports copied files as confirmed for intake, never as already analyzed", async () => {
@@ -873,8 +979,8 @@ it("reports copied files as confirmed for intake, never as already analyzed", as
     skipped: [],
     failures: [],
   });
-  renderBound();
-  fireEvent.click(await screen.findByRole("button", { name:"导入本地素材" }));
+  renderLibrary();
+  fireEvent.click(await screen.findByRole("button", { name:"选择本地文件" }));
   const message = await screen.findByText(/复制完成确认已保存，等待接收并分析/);
   expect(message).toHaveTextContent("已复制 2 个文件到素材目录");
   expect(message).toHaveTextContent("a.mp4");
@@ -893,10 +999,10 @@ it("shows a per-file import failure and a top-level error without claiming a fix
     skipped: [],
     failures: [{ sourceName:"x.mp4", error:"该素材盘的文件系统不支持本导入入口所需的原子提交方式，本次未导入，源文件保持不变。" }],
   });
-  renderBound();
-  fireEvent.click(await screen.findByRole("button", { name:"导入本地素材" }));
+  renderLibrary();
+  fireEvent.click(await screen.findByRole("button", { name:"选择本地文件" }));
   const alert = await screen.findByRole("alert");
-  expect(alert).toHaveTextContent("导入失败 1 个");
+  expect(alert).toHaveTextContent("1 个文件需要核对");
   expect(alert).toHaveTextContent("x.mp4");
   expect(alert).toHaveTextContent("不支持本导入入口所需的原子提交方式");
   expect(alert).not.toHaveTextContent("格式化");
@@ -908,8 +1014,8 @@ it("does not offer a formatting suggestion when the intake bridge cannot be read
     canceled: false, copied: [], skipped: [], failures: [],
     error: "本地服务要求登录，桌面端当前没有可用凭据，无法确认素材接入目录。本次未导入，源文件保持不变。",
   });
-  renderBound();
-  fireEvent.click(await screen.findByRole("button", { name:"导入本地素材" }));
+  renderLibrary();
+  fireEvent.click(await screen.findByRole("button", { name:"选择本地文件" }));
   const alert = await screen.findByRole("alert");
   expect(alert).toHaveTextContent("没有可用凭据");
   expect(alert).not.toHaveTextContent("登录后重试");
@@ -919,8 +1025,8 @@ it("does not offer a formatting suggestion when the intake bridge cannot be read
 it("explains which files were skipped as unsupported", async () => {
   vi.mocked(getMaterialIntakeStatus).mockResolvedValue(boundReadyIntake());
   vi.mocked(importLocalMaterials).mockResolvedValue({ canceled:false, copied:[], skipped:["notes.txt"], failures:[] });
-  renderBound();
-  fireEvent.click(await screen.findByRole("button", { name:"导入本地素材" }));
+  renderLibrary();
+  fireEvent.click(await screen.findByRole("button", { name:"选择本地文件" }));
   const status = await screen.findByText(/没有可导入的文件：notes\.txt/);
   expect(status).toHaveAttribute("role", "status");
   expect(status).toHaveTextContent("notes.txt");
@@ -933,8 +1039,8 @@ it("surfaces a cleanup warning without turning a completed copy into a failure",
     canceled:false, copied:[{ sourceName:"a.mp4", fileName:"a.mp4" }], skipped:[], failures:[],
     warning: "部分临时文件未能自动清理（素材已导入成功），这些文件对素材接入不可见，可稍后重试导入或联系支持。",
   });
-  renderBound();
-  fireEvent.click(await screen.findByRole("button", { name:"导入本地素材" }));
+  renderLibrary();
+  fireEvent.click(await screen.findByRole("button", { name:"选择本地文件" }));
   const status = await screen.findByText(/已复制 1 个文件到素材目录/);
   expect(status).toHaveAttribute("role", "status");
   expect(status).toHaveTextContent("已复制 1 个文件到素材目录");
@@ -1133,6 +1239,16 @@ it("does not invent target-specific shortages from taxonomy counts", async () =>
   expect(await screen.findByRole("dialog", { name: "素材统计" })).toHaveTextContent("具体缺口会在制作任务检查素材时显示");
 });
 
+it("distinguishes unavailable material statistics from a confirmed empty count", async () => {
+  vi.mocked(getMaterialLibraryInsights).mockResolvedValue({ ...insights, asset_count: 0 });
+  render(<MaterialLibraryWorkspace initialLibrary={library} initialInsights={null} initialCollections={null} />);
+  fireEvent.click(screen.getByRole("button", { name: "查看素材统计" }));
+  const stats = await screen.findByLabelText("素材覆盖");
+  expect(stats).not.toHaveTextContent("0 个可见文件");
+  fireEvent.click(within(stats).getByRole("button", { name: "重新读取统计" }));
+  await waitFor(() => expect(stats).toHaveTextContent("0 个可见文件"));
+});
+
 it("leaves the coverage suggestion out when every taxonomy tag already has material", async () => {
   render(<MaterialLibraryWorkspace initialLibrary={library} initialInsights={insights} initialCollections={{collections:[],total_count:0}} />);
 
@@ -1223,12 +1339,49 @@ it("switches audio assets and video without seeking the previous media element",
 
 const linkUrl = "https://media.example.com/clip.mp4";
 
+it("only imports the address that was checked and ignores a check cleared while in flight", async () => {
+  vi.mocked(getMaterialIntakeStatus).mockResolvedValue(boundReadyIntake());
+  const nextUrl = "https://media.example.com/other.mp4";
+  const checked = { url: linkUrl, supported: true, media_type: "video" as const, file_name: "clip.mp4", size_bytes: 4096, message: "检查通过：第一条链接" };
+  let finishOld!: (result: typeof checked) => void;
+  vi.mocked(checkMediaLink)
+    .mockResolvedValueOnce(checked)
+    .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }))
+    .mockResolvedValueOnce({ ...checked, url: nextUrl, message: "检查通过：第二条链接" });
+  renderBound();
+  fireEvent.click(screen.getByRole("tab", { name: "媒体直链" }));
+  const input = await screen.findByLabelText("媒体文件直链");
+  const check = screen.getByRole("button", { name: "检查直链" });
+  const importButton = screen.getByRole("button", { name: "导入这条链接" });
+  fireEvent.change(input, { target: { value: linkUrl } });
+  fireEvent.click(check);
+  await screen.findByText(checked.message);
+  expect(importButton).toBeEnabled();
+
+  fireEvent.change(input, { target: { value: nextUrl } });
+  expect(importButton).toBeDisabled();
+  expect(screen.queryByText(checked.message)).not.toBeInTheDocument();
+  fireEvent.click(check);
+  fireEvent.change(input, { target: { value: "" } });
+  await act(async () => finishOld({ ...checked, url: nextUrl }));
+  expect(importButton).toBeDisabled();
+  expect(screen.queryByText(checked.message)).not.toBeInTheDocument();
+  expect(importMediaLink).not.toHaveBeenCalled();
+
+  fireEvent.change(input, { target: { value: nextUrl } });
+  fireEvent.click(check);
+  await screen.findByText("检查通过：第二条链接");
+  expect(importButton).toBeEnabled();
+});
+
+
 it("shows the media type before importing and keeps the source visible after a complete import", async () => {
   vi.mocked(getMaterialIntakeStatus).mockResolvedValue(boundReadyIntake());
   vi.mocked(scanMaterialIntake).mockResolvedValue(library);
   vi.mocked(checkMediaLink).mockResolvedValue({ url: linkUrl, supported: true, media_type: "video", file_name: "link-abcd.mp4", size_bytes: 4096, message: "可接入的视频直链，约 4.0 KB" });
   vi.mocked(importMediaLink).mockResolvedValue({ url: linkUrl, media_type: "video", file_name: "link-abcd.mp4", size_bytes: 4096, file_path: "/Volumes/Test/media/link-abcd.mp4", asset_id: "asset-abcd", provenance_id: "asset-abcd", reused_existing_file: false, analysis_status: "pending", analysis_message: "待分析镜头和画面内容。" });
   renderBound();
+  fireEvent.click(screen.getByRole("tab", { name: "媒体直链" }));
   await waitFor(() => expect(screen.getByLabelText("媒体文件直链")).toBeInTheDocument());
 
   fireEvent.change(screen.getByLabelText("媒体文件直链"), { target: { value: linkUrl } });
@@ -1241,6 +1394,23 @@ it("shows the media type before importing and keeps the source visible after a c
   await waitFor(() => expect(importMediaLink).toHaveBeenCalledWith(linkUrl));
   await waitFor(() => expect(screen.getByText(/已导入：link-abcd.mp4，4096 字节/)).toBeInTheDocument());
   expect(screen.getByText(/来源：https:\/\/media\.example\.com\/clip\.mp4/)).toBeInTheDocument();
+});
+
+it("requires checking the library after an uncertain link import and hides the raw failure", async () => {
+  vi.mocked(getMaterialIntakeStatus).mockResolvedValue(boundReadyIntake());
+  vi.mocked(checkMediaLink).mockResolvedValueOnce({ url: linkUrl, supported: true, media_type: "video", file_name: "clip.mp4", size_bytes: 4096, message: "已通过检查" });
+  vi.mocked(importMediaLink).mockRejectedValueOnce(new MediaLinkApiError("QA_PRIVATE_503", 503));
+  renderBound();
+  fireEvent.click(screen.getByRole("tab", { name: "媒体直链" }));
+  fireEvent.change(await screen.findByLabelText("媒体文件直链"), { target: { value: linkUrl } });
+  fireEvent.click(screen.getByRole("button", { name: "检查直链" }));
+  await screen.findByText("已通过检查");
+  const submit = screen.getByRole("button", { name: "导入这条链接" });
+  fireEvent.click(submit);
+  await screen.findByText(/先在素材库核对/);
+  expect(submit).toBeDisabled();
+  expect(screen.queryByText(/QA_PRIVATE/)).not.toBeInTheDocument();
+  expect(importMediaLink).toHaveBeenCalledTimes(1);
 });
 
 it("previews an imported image with its own element and shows the recorded source", async () => {
@@ -1259,6 +1429,7 @@ it("previews an imported image with its own element and shows the recorded sourc
   };
   vi.mocked(getProductionMaterials).mockResolvedValue(stillLibrary);
   renderBound({ initialLibrary: stillLibrary });
+  fireEvent.click(screen.getByRole("tab", { name: "媒体直链" }));
   fireEvent.click(within(await screen.findByRole("dialog", { name:"导入素材" })).getByRole("button", { name:"关闭卡片" }));
 
   const preview = await screen.findByAltText(/原素材预览：link-abcd\.jpg/);
@@ -1266,13 +1437,14 @@ it("previews an imported image with its own element and shows the recorded sourc
   expect(screen.queryByLabelText("原素材预览")).not.toBeInTheDocument();
   fireEvent.click(screen.getByText("原文件与来源"));
   expect(screen.getByRole("link", { name: "https://media.example.com/still.png" })).toBeInTheDocument();
-  expect(screen.getAllByText(/内容分析尚未接入/).length).toBeGreaterThan(0);
+  expect(screen.getByText(/分析未完成。请先核对原文件/)).toBeVisible();
 });
 
 it("does not report an import when the source is refused before submission", async () => {
   vi.mocked(getMaterialIntakeStatus).mockResolvedValue(boundReadyIntake());
-  vi.mocked(checkMediaLink).mockRejectedValue(new Error("这是社交平台页面，不是媒体文件直链，暂不支持。"));
+  vi.mocked(checkMediaLink).mockRejectedValue(new MediaLinkApiError("QA_RAW", 422, "social_page"));
   renderBound();
+  fireEvent.click(screen.getByRole("tab", { name: "媒体直链" }));
   await waitFor(() => expect(screen.getByLabelText("媒体文件直链")).toBeInTheDocument());
 
   fireEvent.change(screen.getByLabelText("媒体文件直链"), { target: { value: "https://youtube.com/watch?v=abc" } });
@@ -1676,9 +1848,9 @@ it("opens intake only from the toolbar and closes the sidecard without losing th
   vi.mocked(getMaterialIntakeStatus).mockResolvedValue(boundReadyIntake());
   render(<MaterialLibraryWorkspace initialLibrary={library} initialInsights={insights} initialCollections={{collections:[],total_count:0}} />);
   expect(screen.queryByRole("dialog", { name:"导入素材" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name:"导入本地素材" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name:"选择本地文件" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name:"导入素材" }));
-  await screen.findByRole("button", { name:"导入本地素材" });
+  expect(await screen.findByRole("tab", { name:"接收目录", selected:true })).toBeVisible();
   fireEvent.click(within(screen.getByRole("dialog", { name:"导入素材" })).getByRole("button", { name:"关闭卡片" }));
   expect(screen.queryByRole("dialog", { name:"导入素材" })).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name:/local\.mp4/ })).toBeInTheDocument();
@@ -1799,12 +1971,28 @@ it("reopens the actual original media after a visible preview failure", async ()
   render(<MaterialLibraryWorkspace initialLibrary={library} initialInsights={insights} initialCollections={{collections:[],total_count:0}} />);
   const failedPreview = screen.getByLabelText("原素材预览");
   fireEvent.error(failedPreview);
-  expect(screen.getByRole("alert")).toHaveTextContent("原素材暂时无法预览");
+  expect(screen.getByRole("alert")).toHaveTextContent("暂时无法确认原文件能否播放");
   fireEvent.click(screen.getByRole("button", { name:"重新读取预览" }));
   const retryPreview = screen.getByLabelText("原素材预览");
   expect(retryPreview).not.toBe(failedPreview);
   expect(retryPreview).toHaveAttribute("src", "/api/production/materials/asset/media");
-  expect(screen.queryByText(/原素材暂时无法预览/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/暂时无法确认原文件能否播放/)).not.toBeInTheDocument();
+});
+
+it("shows original file availability separately from analysis and recovers the same asset", async () => {
+  const offline = { ...asset, source_available: false };
+  const restored = { ...asset, source_available: true, analysis_status: "failed" as const };
+  vi.mocked(getProductionMaterials).mockResolvedValue({ ...library, assets: [restored] });
+  render(<MaterialLibraryWorkspace initialLibrary={{ ...library, assets: [offline] }} initialInsights={insights} initialCollections={{ collections: [], total_count: 0 }} />);
+  expect(screen.getByRole("alert")).toHaveTextContent("当前无法使用原文件制作");
+  expect(screen.queryByLabelText("原素材预览")).not.toBeInTheDocument();
+  expect(screen.queryByText(/仅原片可用/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "重新读取预览" }));
+  const player = await screen.findByLabelText("原素材预览");
+  expect(player).toHaveAttribute("src", "/api/production/materials/asset/media");
+  expect(screen.queryByText(/仅原片可用/)).not.toBeInTheDocument();
+  fireEvent.canPlay(player);
+  expect(screen.getByText(/仅原片可用/)).toBeInTheDocument();
 });
 
 it("retries a failed usage read for the same real segment", async () => {
@@ -1976,7 +2164,8 @@ it("material list background head read preserves tag selection and focused unsav
 });
 
 async function beginMaterialScan() {
-  fireEvent.click(screen.getByRole("button", { name: "导入素材" }));
+  fireEvent.click(screen.queryByRole("button", { name: "其他导入方式" }) ?? screen.getByRole("button", { name: "导入素材" }));
+  fireEvent.click(screen.getByRole("tab", { name: "接收目录" }));
   fireEvent.click(await screen.findByRole("button", { name: "立即检查" }));
   fireEvent.click(screen.getByRole("button", { name: "关闭卡片" }));
 }
@@ -2012,6 +2201,29 @@ it("material scan rereads the reset query with its retained tag/media and keeps 
     expect(screen.getByLabelText("片段描述")).toHaveValue("扫描保留片段草稿");
     expect(screen.getByLabelText("本素材说明（可选）")).toHaveValue("扫描保留笔记草稿");
   } finally { window.history.replaceState({}, "", "/library"); }
+});
+
+it("keeps a newer directory check when the post-scan status arrives late", async () => {
+  const file = { relative_path: "scan-pending.mp4", expected_revision: {
+    size_bytes: "200", ctime_ns: "11", mtime_ns: "12", inode: "123",
+  } };
+  const current = { ...boundReadyIntake(), pending_files: [file] };
+  const old = materialListDeferred<MaterialIntakeStatus>();
+  const intakeRead = vi.mocked(getMaterialIntakeStatus);
+  intakeRead.mockResolvedValueOnce(current).mockReturnValueOnce(old.promise).mockResolvedValue({
+    ...current, pending_files: [{ ...file, relative_path: "confirmed-current.mp4" }],
+  });
+  vi.mocked(scanMaterialIntake).mockResolvedValue(library);
+  renderLibrary();
+  await beginMaterialScan();
+  await waitFor(() => expect(intakeRead).toHaveBeenCalledTimes(2));
+
+  fireEvent.click(screen.getByRole("button", { name: "查看接入" }));
+  expect(await screen.findByText("confirmed-current.mp4")).toBeVisible();
+  await act(async () => old.resolve(current));
+  expect(screen.getByText("confirmed-current.mp4")).toBeVisible();
+  expect(screen.queryByText(file.relative_path)).not.toBeInTheDocument();
+  expect(scanMaterialIntake).toHaveBeenCalledTimes(1);
 });
 
 it("material scan preserves the confirmed collection when its scoped first page fails", async () => {
@@ -2060,6 +2272,35 @@ it("material scan cannot reset a reopened identical query after its old intake c
   expect(getProductionMaterials).toHaveBeenCalledTimes(2);
 });
 
+it("keeps a known unavailable original blocked after locating its conversation reference", async () => {
+  vi.spyOn(authRouting, "isLocalAuthMode").mockReturnValue(true);
+  vi.spyOn(localMemberAuth, "ensureLocalMemberIdentity").mockResolvedValue({
+    member_id: "test-member", name: "测试成员", role: "owner", onboarding_complete: true,
+    created_at: "2026-09-20", member_token: "test-member-token",
+  });
+  vi.mocked(getProductionMaterial).mockResolvedValue({ ...asset, source_available: null, file_name: "定位原片.mp4" });
+  vi.mocked(getProductionMaterials).mockResolvedValue({ ...library, assets: [{ ...asset, source_available: false }] });
+  renderLibrary();
+  fireEvent.change(screen.getByRole("textbox", { name: "搜索素材" }), { target: { value: "local" } });
+  await screen.findByText("当前无法使用原文件制作。");
+
+  await act(async () => window.dispatchEvent(new CustomEvent("yaohe:assistant-locate-reference", { detail: {
+    kind: "material", label: "原片", selection: { scope: "asset", asset_id: asset.id, expected_updated_at: asset.updated_at },
+  } })));
+  await screen.findByRole("button", { name: /定位原片\.mp4/ });
+  expect(screen.getByText("当前无法使用原文件制作。")).toBeVisible();
+  expect(screen.queryByLabelText("原素材预览")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "以原片创作" }));
+  await waitFor(() => expect(localMemberAuth.ensureLocalMemberIdentity).toHaveBeenCalled());
+  expect(screen.getByText(/暂时不能用这份原片创建作品/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "创建剪辑任务" })).toBeDisabled();
+
+  vi.mocked(getProductionMaterials).mockResolvedValue({ ...library, assets: [{ ...asset, source_available: true }] });
+  fireEvent.click(screen.getByRole("button", { name: "重新读取预览" }));
+  expect(await screen.findByLabelText("原素材预览")).toHaveAttribute("src", "/api/production/materials/asset/media");
+  expect(screen.getByRole("button", { name: "创建剪辑任务" })).toBeEnabled();
+});
+
 it("locates a capsule across pages without changing its frozen version", async () => {
   navigation.query = new URLSearchParams({ locate_ref: JSON.stringify({kind:"material",label:"原片段",selection:{scope:"segment",asset_id:otherAsset.id,segment_id:otherSegment.id,expected_updated_at:"old-version"}}) }).toString();
   vi.mocked(getProductionMaterial).mockResolvedValue(otherAsset);
@@ -2078,7 +2319,8 @@ it("plays two fixed asset windows independently and restores whole-asset playbac
     selection: { scope: "asset", asset_id: taggedAsset.id, expected_updated_at: taggedAsset.updated_at },
     source_window: { start_ms, end_ms, preserve_audio: true },
   });
-  navigation.query = new URLSearchParams({ locate_ref: JSON.stringify(reference(1500, 2000)) }).toString();
+  navigation.dockInspector = true;
+  navigation.query = new URLSearchParams({ mode: "panel", locate_ref: JSON.stringify(reference(1500, 2000)) }).toString();
   render(<MaterialLibraryWorkspace initialLibrary={taggedLibrary} initialInsights={insights} initialCollections={{collections:[],total_count:0}} />);
   const media = await screen.findByLabelText<HTMLVideoElement>("原素材预览");
   await waitFor(() => expect(getProductionMaterial).toHaveBeenCalledWith(taggedAsset.id));

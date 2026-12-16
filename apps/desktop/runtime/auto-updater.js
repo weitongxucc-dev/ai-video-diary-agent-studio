@@ -69,11 +69,11 @@ function createAutoUpdater({ autoUpdater, dialog, getWindow, isPackaged, resourc
       }
       return;
     }
-    autoUpdater.checkForUpdates().catch((err) => {
+    autoUpdater.checkForUpdates().catch(() => {
       if (!silent) {
         dialog.showErrorBox(
           '检查更新失败',
-          `无法检查更新：${err.message}`
+          '暂时无法检查更新。你可以继续使用当前版本，稍后在菜单中再次检查。'
         );
       }
     });

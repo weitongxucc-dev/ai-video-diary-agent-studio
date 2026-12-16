@@ -45,24 +45,76 @@ it("preserves the original normal creation link when no repair context exists", 
 it("never turns a malformed explicit URL or an orphan marker into a new task goal", async () => {
   seed(); mocks.raw = "return_to=https%3A%2F%2Fevil.test"; const view = render(<TemplateLibraryWorkspace offline={false} templates={[selected]} />);
   expect(await screen.findByRole("alert")).toHaveTextContent("地址无效"); expect(screen.queryByRole("link", { name: /用这个做/ })).toBeNull(); expect(mocks.push).not.toHaveBeenCalled(); view.unmount();
-  mocks.raw = ""; const key = Object.keys(sessionStorage).find(key => key.includes("preflight-draft"))!; sessionStorage.removeItem(key);
-  render(<TemplateLibraryWorkspace offline={false} templates={[selected]} />); expect(await screen.findByRole("alert")).toHaveTextContent("失联"); expect(screen.queryByRole("button", { name: "换用此模板并返回创作" })).toBeNull();
+  mocks.raw = "";
+  const key = Object.keys(sessionStorage).find(key => key.includes("preflight-draft"))!;
+  sessionStorage.removeItem(key);
+  const orphan = render(<TemplateLibraryWorkspace offline={false} templates={[selected]} />);
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("暂时无法读取原创作草稿");
+  expect(alert).toHaveTextContent("请回到创作页，再选择模板");
+  expect(alert).not.toHaveTextContent(/固定版本已失联|preflight-draft|12345678-1234/);
+  expect(screen.queryByRole("link", { name: /用这个做/ })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /用这个做/ })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "换用此模板并返回创作" })).toBeNull();
+  expect(mocks.push).not.toHaveBeenCalled();
+  orphan.unmount();
+
+  savePreflightDraft(sessionStorage, scope, id, fields);
+  render(<TemplateLibraryWorkspace offline={false} templates={[selected]} />);
+  fireEvent.click(await screen.findByRole("button", { name: "换用此模板并返回创作" }));
+  const template = { id: selected.id, version: selected.version };
+  await waitFor(() => expect(mocks.push).toHaveBeenCalledExactlyOnceWith(preflightReturnUrl(id, template)));
+  expect(loadPreflightDraft(sessionStorage, scope, id)).toEqual({ ...fields, template });
+  expect(mocks.confirm).not.toHaveBeenCalled();
 });
 it("keeps the original draft and page on marker quota failure after the real toolbar use click", async () => {
   seed(); render(<TemplateLibraryWorkspace offline={false} templates={[selected]} />); await screen.findByRole("button", { name: "换用此模板并返回创作" });
   const set = Storage.prototype.setItem;
-  const quota = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function(this: Storage, key, value) { if (key.includes("preflight-repair")) throw new Error("quota"); set.call(this, key, value); });
+  const internalDetail = "quota: preflight-repair storage refused";
+  const quota = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function(this: Storage, key, value) { if (key.includes("preflight-repair")) throw new Error(internalDetail); set.call(this, key, value); });
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "换用此模板并返回创作" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("暂时无法在原草稿中核对所选模板");
+    expect(alert).toHaveTextContent("请回到创作页查看当前模板");
+    expect(alert).not.toHaveTextContent(/quota|preflight-repair/);
+    expect(loadPreflightDraft(sessionStorage, scope, id)).toEqual(fields);
+    expect(mocks.push).not.toHaveBeenCalled();
+  } finally {
+    quota.mockRestore();
+  }
+  expect(screen.getByRole("button", { name: "换用此模板并返回创作" })).toBeEnabled();
   fireEvent.click(screen.getByRole("button", { name: "换用此模板并返回创作" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("quota"); expect(loadPreflightDraft(sessionStorage, scope, id)).toEqual(fields); expect(mocks.push).not.toHaveBeenCalled(); quota.mockRestore();
-  fireEvent.click(screen.getByRole("button", { name: "换用此模板并返回创作" }));
-  await waitFor(() => expect(mocks.push).toHaveBeenCalledWith(preflightReturnUrl(id, { id: selected.id, version: selected.version })));
+  await waitFor(() => expect(mocks.push).toHaveBeenCalledExactlyOnceWith(preflightReturnUrl(id, { id: selected.id, version: selected.version })));
   expect(loadPreflightDraft(sessionStorage, scope, id)).toEqual({ ...fields, template: { id: selected.id, version: selected.version } });
 });
 it.each(["scope", "uuid"])("refuses a changed %s before template use without touching another draft", async change => {
-  seed(); render(<TemplateLibraryWorkspace offline={false} templates={[selected]} />); await screen.findByRole("button", { name: "换用此模板并返回创作" });
-  if (change === "scope") mocks.scope.mockResolvedValue({ ...scope, memberId: "local:other" });
-  else { savePreflightDraft(sessionStorage, scope, next, { ...fields, goal: "第二草稿" }); savePreflightRepairContext(sessionStorage, scope, next, fields.template); }
-  fireEvent.click(screen.getByRole("button", { name: "换用此模板并返回创作" })); expect(await screen.findByRole("alert")).toHaveTextContent(change === "scope" ? "成员或工作区已变化" : "定位已变化"); expect(loadPreflightDraft(sessionStorage, scope, id)).toEqual(fields); expect(mocks.push).not.toHaveBeenCalled();
+  seed();
+  const view = render(<TemplateLibraryWorkspace offline={false} templates={[selected]} />);
+  const use = await screen.findByRole("button", { name: "换用此模板并返回创作" });
+  const otherScope = change === "scope" ? { ...scope, memberId: "local:other" } : scope;
+  const otherDraft = { ...fields, goal: "第二草稿" };
+  savePreflightDraft(sessionStorage, otherScope, next, otherDraft);
+  savePreflightRepairContext(sessionStorage, otherScope, next, otherDraft.template);
+  if (change === "scope") mocks.scope.mockResolvedValue(otherScope);
+  fireEvent.click(use);
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent(change === "scope" ? "成员或工作区已变化" : "暂时无法在原草稿中核对所选模板");
+  expect(alert).toHaveTextContent("请回到创作页");
+  expect(alert).not.toHaveTextContent(/定位已变化|12345678-1234|local:other/);
+  expect(loadPreflightDraft(sessionStorage, scope, id)).toEqual(fields);
+  expect(loadPreflightDraft(sessionStorage, otherScope, next)).toEqual(otherDraft);
+  expect(mocks.push).not.toHaveBeenCalled();
+
+  mocks.scope.mockResolvedValue(scope);
+  mocks.raw = new URLSearchParams({ return_to: preflightReturnUrl(id, fields.template) }).toString();
+  view.rerender(<TemplateLibraryWorkspace offline={false} templates={[selected]} />);
+  await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  fireEvent.click(await screen.findByRole("button", { name: "换用此模板并返回创作" }));
+  const template = { id: selected.id, version: selected.version };
+  await waitFor(() => expect(mocks.push).toHaveBeenCalledExactlyOnceWith(preflightReturnUrl(id, template)));
+  expect(loadPreflightDraft(sessionStorage, scope, id)).toEqual({ ...fields, template });
+  expect(loadPreflightDraft(sessionStorage, otherScope, next)).toEqual(otherDraft);
 });
 it("does not apply a late identity reply after leaving templates", async () => {
   seed(); const view = render(<TemplateLibraryWorkspace offline={false} templates={[selected]} />); await screen.findByRole("button", { name: "换用此模板并返回创作" });

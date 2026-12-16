@@ -6,7 +6,7 @@ import { CREATION_STARTERS } from "./workbench/creation-starters";
 
 import Link from "next/link";
 import { AppSelect, AppSelectOption } from "@/components/AppSelect";
-import { AlertCircle, ArrowRight, ChevronRight, Columns3, Cpu, Film, FolderPlus, Globe, Info, List, LoaderCircle, Mic, Plus, Search, Sparkles, Volume2, X } from "lucide-react";
+import { AlertCircle, ArrowRight, ChevronRight, Columns3, Cpu, Film, FolderPlus, Globe, Info, List, LoaderCircle, Mic, Plus, Search, Volume2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { HomeCardDialog } from "@/components/HomeCardDialog";
 import { creationTaskFailureReason, creationTaskRepairAction, creationTaskShortStatus, creationTaskStatusPresentation } from "@/lib/creation-task-status";
@@ -39,13 +39,13 @@ function readinessRepair(code: string) {
     case "versioned_voice_authorization_missing":
     case "voice_reference_missing":
     case "voice_reference_unavailable":
-      return { icon: "voice" as const, impact: "影响配音生成；可以先讨论目标和编写文案。", href: "/settings?section=voices", label: "添加或检查声音" };
+      return { icon: "voice" as const, title: "没有可用于配音的声音", impact: "暂时不能生成配音，可以先讨论目标和编写文案。", href: "/settings?section=voices", label: "添加或检查声音" };
     case "voice_model_not_ready":
-      return { icon: "model" as const, impact: "影响配音生成；可以先讨论目标和编写文案。", href: "/settings?section=paths", label: "检查本地模型" };
+      return { icon: "model" as const, title: "配音模型尚未就绪", impact: "影响配音生成；可以先讨论目标和编写文案。", href: "/settings?section=paths", label: "检查本地模型" };
     case "source_pool_empty":
-      return { icon: "source" as const, impact: "影响自动选题的来源范围。", href: "/sources", label: "管理选题来源" };
+      return { icon: "source" as const, title: "尚未配置选题来源", impact: "影响自动选题的来源范围。", href: "/sources", label: "管理选题来源" };
     case "approved_materials_empty":
-      return { icon: "material" as const, impact: "影响后续画面选择与剪辑。", href: "/library", label: "补充或检查素材" };
+      return { icon: "material" as const, title: "缺少可用的补充画面", impact: "影响后续画面选择与剪辑。", href: "/library", label: "补充或检查素材" };
     default: return null;
   }
 }
@@ -85,28 +85,28 @@ export function TrendChart({ values }: { values: TrendPoint[] }) {
 }
 type Overview = "trend" | "tags" | "device" | null;
 type TaskFilter = "all" | CreationTask["stage_status"];
-type HomeTaskStatus = CreationTask["stage_status"] | "needs_action";
+type HomeTaskStatus = CreationTask["stage_status"] | "needs_action" | "unknown";
 type HomeTaskItem = {
   id: string; title: string; stage: string; status: HomeTaskStatus;
-  reason: string | null; rawReason: string | null; repair: string | null; updatedAt: string; outputReady: boolean;
+  reason: string | null; repair: string | null; updatedAt: string; outputReady: boolean;
   task?: CreationTask;
 };
 
 function mergeHomeTasks(tasks: CreationTask[], home: HomeAggregation | null): HomeTaskItem[] {
   const items = new Map<string, HomeTaskItem>();
   home?.entries.works.forEach(work => items.set(work.task_id, {
-    id: work.task_id, title: work.title, stage: "review", status: "completed", reason: null, rawReason: null,
+    id: work.task_id, title: work.title, stage: "review", status: "completed", reason: null,
     repair: null, updatedAt: work.updated_at, outputReady: true,
   }));
   home?.entries.queue.forEach(entry => items.set(entry.task_id, {
     id: entry.task_id, title: entry.title, stage: entry.stage,
-    status: entry.status === "created" ? "not_started" : entry.status === "处理中" ? "running" : entry.status as CreationTask["stage_status"],
-    reason: null, rawReason: null, repair: null, updatedAt: entry.updated_at,
+    status: homeQueueStatus(entry.status),
+    reason: null, repair: null, updatedAt: entry.updated_at,
     outputReady: items.get(entry.task_id)?.outputReady ?? false,
   }));
   home?.entries.todos.forEach(todo => items.set(todo.task_id, {
     id: todo.task_id, title: todo.title, stage: todo.stage, status: "needs_action",
-    reason: creationTaskFailureReason(todo.reason, todo.stage), rawReason: todo.reason, repair: todo.repair_action,
+    reason: todo.reason, repair: todo.repair_action,
     updatedAt: items.get(todo.task_id)?.updatedAt ?? "", outputReady: items.get(todo.task_id)?.outputReady ?? false,
   }));
   // The full task is the current stage fact. A previous output never overrides a new failure or running stage.
@@ -114,21 +114,32 @@ function mergeHomeTasks(tasks: CreationTask[], home: HomeAggregation | null): Ho
     items.set(task.id, {
       id: task.id, title: task.name, stage: task.stage,
       status: task.status === "created" ? "not_started" : task.stage_status,
-      reason: creationTaskFailureReason(task.stage_reason, task.stage),
-      rawReason: task.stage_reason,
+      reason: task.stage_reason,
       repair: task.stage_repair_action,
       updatedAt: task.updated_at, outputReady: task.output_ready, task,
     });
   });
   return [...items.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
-function itemPresentation(item: HomeTaskItem) {
-  if (item.status === "needs_action") return { stageLabel: `${homeStageLabel(item.stage)}：待处理`, label: "待处理" };
+function itemStageLabel(item: HomeTaskItem) {
+  if (item.status === "needs_action") return `${homeStageLabel(item.stage)} · 待处理`;
+  if (item.status === "unknown") return "状态待确认";
   return homeStageKeys.has(item.stage)
-    ? creationTaskStatusPresentation(item.status, item.stage as CreationTask["stage"])
-    : { stageLabel: homeStageLabel(item.stage), label: homeStatusLabel(item.status) };
+    ? creationTaskStatusPresentation(item.status, item.stage as CreationTask["stage"]).stageLabel
+    : "阶段待确认";
 }
+// These impacts are fixed in the creation service. Other stored explanations
+// stay with the original task, where the current result can be checked.
+const knownTaskImpacts = new Set([
+  "当前阶段已停止，上游有效产物保留。",
+  "当前制作未完成，上游有效产物保留。",
+  "本次执行未完成，上游有效产物和已采用版本保留。",
+  "原音频产物和已结算消耗保留，未发布版本。",
+  "未生成可检查的成片。",
+]);
+
 function taskNextAction(item: HomeTaskItem): { label: string; view?: "review" } {
+  if (item.status === "unknown") return { label: "打开任务" };
   if (item.status === "running") return { label: "查看制作进度" };
   if (item.task?.can_revise_script) return { label: "修改文案" };
   if (item.status === "completed" && !item.outputReady) return { label: "查看已完成步骤（尚无成片）" };
@@ -176,6 +187,10 @@ export function HomeWorkspace({ tasks, foundation, insights, live, recentAssets 
   ];
   const selectedTask = items.find(item => item.id === selectedTaskId);
   const selectedTaskAction = selectedTask && taskNextAction(selectedTask);
+  const taskReason = selectedTask && creationTaskFailureReason(selectedTask.reason, selectedTask.stage);
+  const taskRepair = selectedTask && creationTaskRepairAction(selectedTask.repair);
+  const taskImpact = selectedTask?.task?.stage_impact;
+  const unknownFactKeys = [...new Set(home?.unknown.map(item => item.key))];
   const displayedCounts = home?.counts ?? [];
   const hasCounts = displayedCounts.some(item => item.value > 0);
   const trendValues = home?.trend.points ?? [];
@@ -199,7 +214,7 @@ export function HomeWorkspace({ tasks, foundation, insights, live, recentAssets 
     return <Link href={"/library?mode=manage&tag=" + encodeURIComponent(item.tag)} key={item.tag} data-frequency={item.asset_count} title={`${tagLabel(item.tag)} · ${item.asset_count} 条素材`} style={{fontSize:12 + 18 * weight,fontWeight:weight > .65 ? 500 : 400,marginInline:2 + 5 * weight}}>{tagLabel(item.tag)}<sup>{item.asset_count}</sup></Link>;
   }
   function taskRow(item: HomeTaskItem) {
-    const shortStatus = creationTaskShortStatus(item.status, item.stage);
+    const shortStatus = item.status === "unknown" ? "状态待确认" : creationTaskShortStatus(item.status, item.stage);
     const { label: nextAction } = taskNextAction(item);
     const showNext = nextAction && nextAction !== shortStatus && !(shortStatus === "成片待检查" && nextAction === "检查成片");
     return <button className={view === "board" ? styles.taskCard : styles.taskRow} key={item.id} onClick={() => setSelectedTaskId(item.id)} type="button" title={taskName(item.title)}>
@@ -210,7 +225,7 @@ export function HomeWorkspace({ tasks, foundation, insights, live, recentAssets 
   }
   const trendRangePicker = <div aria-label="趋势范围" className={styles.range}>{([7, 30] as const).map(days => <button aria-pressed={range === days} key={days} onClick={() => { setRange(days); live?.onDays(days); }} type="button">{days} 天</button>)}</div>;
   if (live?.loading && !home) return <div className={styles.home}><p className={styles.cardEmpty} role="status">正在读取整机概览…</p></div>;
-  if (live?.error && !home) return <div className={styles.home}><div className={styles.readiness} role="alert"><strong>首页数据读取失败</strong><button onClick={live.onRetry} type="button">重新读取</button><details><summary>查看详情</summary><p>{live.error}</p></details></div></div>;
+  if (live?.error && !home) return <div className={styles.home}><div className={styles.readiness} role="alert"><strong>首页数据读取失败</strong><button onClick={live.onRetry} type="button">重新读取</button></div></div>;
 
   return <div className={styles.home}>
     <div className={styles.content}>
@@ -224,7 +239,7 @@ export function HomeWorkspace({ tasks, foundation, insights, live, recentAssets 
             {!foundation ? (
               <div className={styles.readinessPill}>
                 <strong>暂时连不上制作服务</strong>
-                <Link href="/health">查看原因</Link>
+                <Link href="/health">检查运行情况</Link>
               </div>
             ) : dependencyBlockers.length && !foundation.readiness.ready ? (
               <div className={styles.preparation}>
@@ -246,7 +261,7 @@ export function HomeWorkspace({ tasks, foundation, insights, live, recentAssets 
             <section aria-label="开始创作" className={styles.startHere}>
               <div className={styles.startHeader}>
                 <div className={styles.startIntro}>
-                  <span className={styles.startIcon} aria-hidden><Sparkles size={16} /></span>
+                  <span className={styles.startIcon} aria-hidden><Film size={16} /></span>
                   <div>
                     <h3>从一个视频目标开始</h3>
                     <p>点选场景，把示例填入新视频草稿，或先导入素材。</p>
@@ -317,7 +332,7 @@ export function HomeWorkspace({ tasks, foundation, insights, live, recentAssets 
               )}
             </div>
           )}
-          {live?.materialsError ? <div className={styles.tagReadError} role="alert"><span>最近素材暂未更新</span><details className={styles.metaDetails}><summary>查看素材读取详情</summary><p>{live.materialsError}</p></details></div> : null}
+          {live?.materialsError && recentAssets !== null ? <div className={styles.tagReadError} role="alert"><span>最近素材暂未更新</span><button onClick={live.onRetry} type="button">重新读取</button></div> : null}
         </div>
       </section>
 
@@ -371,7 +386,7 @@ export function HomeWorkspace({ tasks, foundation, insights, live, recentAssets 
         </div>
       </section>
       {live?.loading ? <p className={styles.compactEmpty} role="status">正在更新首页数据…</p> : null}
-      {live?.error ? <div className={styles.readiness} role="alert"><strong>部分首页数据读取失败</strong><button onClick={live.onRetry} type="button">重新读取</button><details><summary>查看详情</summary><p>{live.error}</p></details></div> : null}
+      {live?.error ? <div className={styles.readiness} role="alert"><strong>部分首页数据读取失败</strong><span>{homeReadImpact(live.error)}</span><button onClick={live.onRetry} type="button">重新读取</button></div> : null}
     </div>
     {overviewInfo ? <HomeCardDialog kind="detail" title={overviewInfo === 'trend' ? '趋势统计口径' : overviewInfo === 'tags' ? '标签统计口径' : '设备范围与诊断'} onClose={() => setOverviewInfo(null)}><div className={styles.infoDetails}>
       {overviewInfo === 'trend' && home ? <dl className={styles.homeFacts}>
@@ -382,8 +397,8 @@ export function HomeWorkspace({ tasks, foundation, insights, live, recentAssets 
       </dl> : null}
       {overviewInfo === 'tags' ? <><dl className={styles.homeFacts}>
         <div><dt>排序依据</dt><dd>字号依据当前可见素材的真实出现频数；点击词语可查看对应素材。</dd></div>
-        <div><dt>更新时间</dt><dd>标签接口未提供统计更新时间。暂无可信行业分类。</dd></div>
-      </dl>{home?.unknown.filter(item => item.key.startsWith('materials.')).length ? <div className={styles.unknownCard}>{home.unknown.filter(item => item.key.startsWith('materials.')).map(item => <p key={item.key}><strong>{unknownKeyLabel(item.key)}</strong><span>{item.reason}</span></p>)}</div> : null}</> : null}
+        <div><dt>更新时间</dt><dd>标签统计的更新时间未知。行业分类暂无统计。</dd></div>
+      </dl><UnknownHomeFacts keys={unknownFactKeys.filter(key => key.startsWith("materials."))} /></> : null}
       {overviewInfo === 'device' && home ? <><dl className={styles.homeFacts}>
         <div><dt>作业分布</dt><dd>{Object.keys(home.device_queue.counts).length ? Object.entries(home.device_queue.counts).map(([key,value]) => `${runtimeStateLabel(key)} ${value}`).join(' · ') : '状态分布未读到'}</dd></div>
         <div><dt>作业记录</dt><dd>作业记录 {home.device_queue.records_total ?? '未知'} · {scopeLabel(home.device_queue.meta.scope)} · {sourceLabel(home.device_queue.meta.source)}</dd></div>
@@ -393,12 +408,12 @@ export function HomeWorkspace({ tasks, foundation, insights, live, recentAssets 
         <div><dt>可用</dt><dd>{home.storage.capacity ? formatBytes(home.storage.capacity.free_bytes) : '未知'}</dd></div>
         <div><dt>数据盘</dt><dd>{directoryStateLabel(home.storage.directory_state)}{home.storage.bound_to_another_workspace ? '（绑定在其他空间）' : ''}{home.storage.configured_path_changed ? '（保存位置已变更）' : ''} · {home.storage.bound_to_current_workspace ? '已绑定当前空间' : '未绑定当前空间'}</dd></div>
         <div><dt>存储口径</dt><dd>{scopeLabel(home.storage.meta.scope)} · {sourceLabel(home.storage.meta.source)} · 更新于 {new Date(home.storage.meta.as_of).toLocaleString('zh-CN')}</dd></div>
-      </dl>{home.unknown.filter(item => !item.key.startsWith('materials.')).length ? <div className={styles.unknownCard}>{home.unknown.filter(item => !item.key.startsWith('materials.')).map(item => <p key={item.key}><strong>{unknownKeyLabel(item.key)}</strong><span>{item.reason}</span></p>)}</div> : null}</> : null}
+      </dl><UnknownHomeFacts keys={unknownFactKeys.filter(key => key.startsWith("device_queue") || key.startsWith("storage."))} /></> : null}
     </div></HomeCardDialog> : null}
     {preparationOpen ? <HomeCardDialog kind="detail" title="制作准备事项" onClose={() => setPreparationOpen(false)}><section aria-label="制作准备事项" className={styles.preparationSheet}>
       <div className={styles.preparationBanner}>
         <strong>还有 {dependencyBlockers.length} 项待准备</strong>
-        <span>补齐以下条件可顺畅完成配音与自动剪辑；现在也可以先讨论目标和写文案。</span>
+        <span>可以先讨论目标和写文案。</span>
       </div>
       <div className={styles.preparationList}>
         {dependencyBlockers.map((blocker,index) => {
@@ -407,7 +422,7 @@ export function HomeWorkspace({ tasks, foundation, insights, live, recentAssets 
             <div className={styles.preparationCardBody}>
               <span className={styles.preparationIcon}><ReadinessIcon kind={repair?.icon} /></span>
               <div>
-                <p>{blocker.message}</p>
+                <p>{repair?.title ?? "有一项制作条件需要检查"}</p>
                 {repair ? <small>{repair.impact}</small> : null}
               </div>
             </div>
@@ -417,26 +432,21 @@ export function HomeWorkspace({ tasks, foundation, insights, live, recentAssets 
           </article>;
         })}
       </div>
-      <details className={styles.metaDetails}><summary>后台准备记录</summary>{dependencyBlockers.map((blocker,index) => <p key={`${blocker.code}-${index}`}>{blocker.code}：{blocker.message}</p>)}</details>
     </section></HomeCardDialog> : null}
-    {factsOpen ? <HomeCardDialog kind="detail" title="内容总览" onClose={() => setFactsOpen(false)}><section aria-label="工作空间七项概览" className={styles.metrics}>{displayedCounts.map(item => <div className={styles.metric} key={item.label}><strong>{item.value}</strong><small>{item.label}</small></div>)}</section>{!hasCounts ? <p className={styles.compactEmpty}>当前已读取的统计暂无记录。</p> : null}{home ? <><details className={styles.metaDetails}><summary>每个数字的口径与更新时间</summary><dl className={styles.homeFacts}>{home.counts.map(entry => <div key={entry.key}><dt>{entry.label}</dt><dd>{entry.value} · {scopeLabel(entry.meta.scope)} · {sourceLabel(entry.meta.source)} · {new Date(entry.meta.as_of).toLocaleString("zh-CN")}</dd></div>)}</dl></details><p className={styles.compactEmpty}>{scopeLabel(home.entries.meta.scope)} · {sourceLabel(home.entries.meta.source)} · 更新于 {new Date(home.entries.meta.as_of).toLocaleString("zh-CN")}</p>{home.unknown.length ? <details className={styles.metaDetails}><summary>暂时没有数据的统计（{home.unknown.length}）</summary><dl className={styles.homeFacts}>{home.unknown.map(item => <div key={item.key}><dt>{unknownKeyLabel(item.key)}</dt><dd>{item.reason}</dd></div>)}</dl></details> : null}</> : null}</HomeCardDialog> : null}
+    {factsOpen ? <HomeCardDialog kind="detail" title="内容总览" onClose={() => setFactsOpen(false)}><section aria-label="工作空间七项概览" className={styles.metrics}>{displayedCounts.map(item => <div className={styles.metric} key={item.label}><strong>{item.value}</strong><small>{item.label}</small></div>)}</section>{!hasCounts ? <p className={styles.compactEmpty}>当前已读取的统计暂无记录。</p> : null}{home ? <><details className={styles.metaDetails}><summary>每个数字的口径与更新时间</summary><dl className={styles.homeFacts}>{home.counts.map(entry => <div key={entry.key}><dt>{entry.label}</dt><dd>{entry.value} · {scopeLabel(entry.meta.scope)} · {sourceLabel(entry.meta.source)} · {new Date(entry.meta.as_of).toLocaleString("zh-CN")}</dd></div>)}</dl></details><p className={styles.compactEmpty}>{scopeLabel(home.entries.meta.scope)} · {sourceLabel(home.entries.meta.source)} · 更新于 {new Date(home.entries.meta.as_of).toLocaleString("zh-CN")}</p>{unknownFactKeys.length ? <details className={styles.metaDetails}><summary>暂时没有数据的统计（{unknownFactKeys.length}）</summary><UnknownHomeFacts keys={unknownFactKeys} /></details> : null}</> : null}</HomeCardDialog> : null}
     {selectedTask && selectedTaskAction ? <HomeCardDialog kind="detail" onClose={() => setSelectedTaskId(null)} title={taskName(selectedTask.title)} footer={<Link className={styles.taskOpen} href={`/tasks/${encodeURIComponent(selectedTask.id)}${selectedTaskAction.view ? `?view=${selectedTaskAction.view}` : ""}`}>{selectedTaskAction.label}<ArrowRight aria-hidden size={15} /></Link>}><div className={styles.taskDetail}>
       <div className={styles.taskDetailHero}>
-        <span className={styles.taskState} data-status={selectedTask.status}><i className={styles.stateDot} aria-hidden />{itemPresentation(selectedTask).stageLabel}</span>
+        <span className={styles.taskState} data-status={selectedTask.status}><i className={styles.stateDot} aria-hidden />{itemStageLabel(selectedTask)}</span>
         {selectedTask.outputReady ? <span className={styles.outputBadge}>已有本地成片可查看</span> : null}
       </div>
-      {selectedTask.reason ? <p className={styles.taskDetailReason}>{selectedTask.reason}</p> : null}
+      {taskReason && taskReason !== selectedTask.reason ? <p className={styles.taskDetailReason}>{taskReason}</p> : null}
+      {taskImpact && knownTaskImpacts.has(taskImpact) ? <p className={styles.taskDetailReason}>{taskImpact}</p> : null}
+      {taskRepair ? <p className={styles.taskDetailReason}>{taskRepair}</p> : null}
       <dl className={styles.taskDetailGrid}>
         <div><dt>当前阶段</dt><dd>{homeStageLabel(selectedTask.stage)}</dd></div>
         {selectedTask.task?.timeline_sequence ? <div><dt>时间线版本</dt><dd>V{selectedTask.task.timeline_sequence}</dd></div> : null}
         {selectedTask.updatedAt ? <div><dt>最近更新</dt><dd><time dateTime={selectedTask.updatedAt}>{new Date(selectedTask.updatedAt).toLocaleString("zh-CN")}</time></dd></div> : null}
       </dl>
-      <details className={styles.metaDetails}><summary>原因与任务记录</summary><dl className={styles.homeFacts}>
-        {selectedTask.rawReason ? <div><dt>后台原始原因</dt><dd>{selectedTask.rawReason}</dd></div> : null}
-        {selectedTask.task?.stage_impact ? <div><dt>本次影响</dt><dd>{selectedTask.task.stage_impact}</dd></div> : null}
-        {selectedTask.repair ? <div><dt>处理建议</dt><dd>{creationTaskRepairAction(selectedTask.repair)}</dd></div> : null}
-        {selectedTask.repair ? <div><dt>后台处理原文</dt><dd>{selectedTask.repair}</dd></div> : null}
-      </dl></details>
     </div></HomeCardDialog> : null}
     {selectedAsset ? <HomeCardDialog kind="detail" title={selectedAsset.file_name} onClose={() => setSelectedAsset(null)} footer={<button type="button" onClick={() => { referenceAssistantMaterial({ selection: { scope: "asset", asset_id: selectedAsset.id, expected_updated_at: selectedAsset.updated_at }, label: selectedAsset.file_name }); setSelectedAsset(null); }}>引用到对话</button>}><div className={styles.assetDetail}><MaterialPreview asset={selectedAsset} controls /><p>{selectedAsset.user_description || "尚未填写素材说明"}</p><p>{selectedAsset.user_tags.join(" · ")}</p><Link href="/library?mode=manage">打开素材库 <ArrowRight aria-hidden size={14} /></Link></div></HomeCardDialog> : null}
 
@@ -473,8 +483,18 @@ const unknownKeyLabels: Record<string, string> = {
   knowledge_sources: "知识来源统计", analysis_ready: "分析可用数",
   analysis_pending: "待分析数", visible_assets: "可见素材数",
 };
-function unknownKeyLabel(key: string) {
-  return unknownKeyLabels[key] ?? "其他统计";
+function UnknownHomeFacts({ keys }: { keys: string[] }) {
+  if (!keys.length) return null;
+  return <dl className={styles.homeFacts}>{keys.map(key => {
+    const label = Object.hasOwn(unknownKeyLabels, key) ? unknownKeyLabels[key] : "其他统计";
+    return <div key={key}><dt>{label}</dt><dd>{label}暂不能读取</dd></div>;
+  })}</dl>;
+}
+
+function homeReadImpact(error: string) {
+  if (error === "trend") return "暂时无法更新素材接收趋势。";
+  if (error === "tasks") return "暂时无法更新创作任务。";
+  return "暂时无法更新首页概览。";
 }
 const directoryStateLabels: Record<string, string> = {
   missing: "数据盘目录不存在", unmounted: "数据盘未挂载",
@@ -514,19 +534,14 @@ function runtimeStateLabel(key: string) {
 }
 
 const homeStageKeys = new Set(["topic", "script", "narration", "montage", "review"]);
-const homeStatusKeys = new Set(["created", "running", "waiting_for_user", "completed", "failed"]);
-// 首页条目里的 stage/status 复用既有中文映射；服务端已经给中文时直接用它的说法。
+const homeStatusKeys = new Set(["not_started", "running", "waiting_for_user", "completed", "failed"]);
 function homeStageLabel(stage: string) {
-  return homeStageKeys.has(stage) ? creationTaskStatusPresentation("running", stage as CreationTask["stage"]).stageLabel.split("：")[0] : stage;
+  return homeStageKeys.has(stage) ? creationTaskStatusPresentation("running", stage as CreationTask["stage"]).stageLabel.split("：")[0] : "阶段待确认";
 }
-function homeStatusLabel(status: string) {
-  // 创建后的任务还没开始执行：按任务自身状态说「等待开始」，
-  // 不能拿时间线的 not_started 冒充。
-  if (status === "created" || status === "not_started") return "等待开始";
-  if (!homeStatusKeys.has(status)) return status;
-  const stage: CreationTask["stage"] = "montage";
-  const label = creationTaskStatusPresentation(status as CreationTask["stage_status"], stage).label;
-  return label.replace("视频剪辑", "");
+function homeQueueStatus(status: string): HomeTaskStatus {
+  if (status === "created") return "not_started";
+  if (status === "处理中") return "running";
+  return homeStatusKeys.has(status) ? status as CreationTask["stage_status"] : "unknown";
 }
 
 function formatBytes(value: number | null) {
@@ -579,9 +594,9 @@ export function HomeDashboardLive() {
         const dashboard = await getHomeDashboard(targetDays);
         if (request !== requestRef.current) return;
         setData(dashboard);
-      } catch (cause) {
+      } catch {
         if (request !== requestRef.current) return;
-        setError(cause instanceof Error ? cause.message : overview ? "首页概览读取失败。" : "接收趋势读取失败。");
+        setError(onlyTrend ? "trend" : "home");
       }
       if (request === requestRef.current) setLoading(false);
       return;
@@ -592,15 +607,15 @@ export function HomeDashboardLive() {
     ]);
     if (request !== requestRef.current) return;
     if (dashboard.status === "fulfilled") setData(dashboard.value);
-    else setError(dashboard.reason instanceof Error ? dashboard.reason.message : "首页数据读取失败。");
+    else setError("home");
     if (taskResponse.status === "fulfilled") setTasks(taskResponse.value.items);
-    else if (dashboard.status === "fulfilled") setError(taskResponse.reason instanceof Error ? taskResponse.reason.message : "创作任务读取失败。");
+    else if (dashboard.status === "fulfilled") setError("tasks");
     setFoundation(foundationResult.status === "fulfilled" ? foundationResult.value : null);
     setInsights(insightsResult.status === "fulfilled" ? insightsResult.value : null);
     if (materialsResult.status === "fulfilled") {
       setRecentAssets(materialsResult.value.assets); setMaterialsError(null);
     } else {
-      setMaterialsError(materialsResult.reason instanceof Error ? materialsResult.reason.message : "最近素材读取失败。");
+      setMaterialsError("materials");
     }
     setLoading(false);
   }, [overview]);
@@ -654,7 +669,7 @@ export function HomeDashboardLive() {
   if (overview) {
     const counts = data?.counts.filter(fact => ["visible_assets", "tasks", "works"].includes(fact.key)) ?? [];
     return <section className={styles.workOverview} aria-label="当前成员概览">
-      {error ? <div role="alert"><p>首页概览读取失败。{error}</p><button type="button" onClick={() => void load(daysRef.current)}>重新读取</button></div>
+      {error ? <div role="alert"><p>首页概览读取失败。</p><button type="button" onClick={() => void load(daysRef.current)}>重新读取</button></div>
         : loading && !data ? <p role="status">正在读取首页概览…</p>
         : counts.length ? <dl className={styles.workOverviewCounts}>
           {counts.map(fact => <div key={fact.key}><dt>{fact.label}</dt><dd>{fact.value}</dd></div>)}
@@ -673,13 +688,5 @@ export function HomeDashboardLive() {
     onRetry: () => void load(daysRef.current),
   };
 
-  if (loading && !data) {
-    return <div className={styles.home}><p className={styles.cardEmpty} role="status">正在读取整机概览…</p></div>;
-  }
-  if (error && !data) {
-    return <div className={styles.home}>
-      <div className={styles.readiness} role="alert"><strong>首页数据读取失败</strong><details><summary>查看详情</summary><p>{error}</p></details><button onClick={live.onRetry} type="button">重新读取</button></div>
-    </div>;
-  }
   return <HomeWorkspace foundation={foundation} insights={insights} live={live} tasks={tasks} recentAssets={recentAssets} />;
 }

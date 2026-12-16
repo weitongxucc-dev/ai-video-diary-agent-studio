@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from typing import Callable
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Path, Request
 from pydantic import BaseModel, Field
 
 from app.device_scheduler import SchedulePolicy, SubmissionIntent
@@ -130,6 +130,61 @@ def build_platform_publish_router(
         return {"items": [serialize_job(repository, job, known_events=event_by_job.get(job.id, []))
                            for job in jobs]}
 
+    @router.get("/tasks/{task_id}/publish-requests/{request_key}")
+    def read_publish_request(request: Request, task_id: str,
+                             request_key: str = Path(min_length=8, max_length=128)):
+        workspace_id = workspace_for(request)
+        user_id, _actor, fields = require_member(request, workspace_id)
+        not_found = HTTPException(404, "未找到本次发布记录")
+        try:
+            task_for_user(workspace_id, task_id, user_id)
+        except (KeyError, PermissionError) as exc:
+            raise not_found from exc
+        job = repository.job_records.get_job_run_by_idempotency_key(workspace_id, request_key)
+        if job is None or job.workspace_id != workspace_id or job.task_id != task_id or job.kind != "platform_publish":
+            raise not_found
+        events = [event for event in repository.execution_records.list_task_events(workspace_id, task_id)
+                  if event.job_id == job.id and event.event_type.startswith("platform_publish_")]
+        if not any(event.event_type == "platform_publish_prepared" and event.payload.get("identity") == fields
+                   for event in events):
+            raise not_found
+        return serialize_job(repository, job, known_events=events)
+
+    def closure_id(fields, task_id, key):
+        # An explicit stop only rules out this member's still-unaccepted submission.
+        return "event_publish_closed_" + _json_hash([fields, task_id, key])
+
+    def closed_before_acceptance(workspace_id, event_id, conn=None):
+        try:
+            repository.execution_records.get_task_event(workspace_id, event_id, connection=conn)
+        except KeyError:
+            return False
+        return True
+
+    @router.post("/tasks/{task_id}/publish-requests/{request_key}/close-if-unsubmitted")
+    def close_unsubmitted(request: Request, task_id: str,
+                          request_key: str = Path(min_length=8, max_length=128)):
+        workspace_id = workspace_for(request)
+        user_id, _actor, fields = require_member(request, workspace_id)
+        try:
+            task_for_user(workspace_id, task_id, user_id)
+        except (KeyError, PermissionError) as exc:
+            raise HTTPException(404, "无法核对这次发布") from exc
+        event_id = closure_id(fields, task_id, request_key)
+        with repository._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            # Serialize against the actual job write. Never infer non-admission from a previous GET.
+            if repository.job_records.get_job_run_by_idempotency_key(
+                    workspace_id, request_key, connection=conn) is not None:
+                raise HTTPException(409, "无法结束，请先核对本次发布结果")
+            if not closed_before_acceptance(workspace_id, event_id, conn):
+                repository.execution_records.append_task_event(TaskEvent(
+                    id=event_id, workspace_id=workspace_id, task_id=task_id, job_id=None,
+                    event_type="platform_publish_closed_before_acceptance",
+                    payload={"identity": fields}, created_at=datetime.now(UTC),
+                ), connection=conn)
+        return {"closed_before_acceptance": True}
+
     @router.post("/tasks/{task_id}/publish", status_code=202)
     def create_publish_job(request: Request, task_id: str, payload: PublishRequest):
         workspace_id = workspace_for(request)
@@ -145,6 +200,10 @@ def build_platform_publish_router(
                 or output.get("timeline_version_id") != payload.timeline_version_id
                 or getattr(task, "current_timeline_version_id", None) != payload.timeline_version_id):
             raise HTTPException(409, "当前成片或版本已变化；请重新检查并确认")
+        stop_id = closure_id(actor_fields, task_id, payload.idempotency_key)
+        # Avoid opening the browser on a late request. Recheck inside the write transaction below.
+        if closed_before_acceptance(workspace_id, stop_id):
+            raise HTTPException(409, "这次发布已在受理前结束")
         account = auth_service.get_account(workspace_id, user_id, payload.platform)
         if account is None or account.account_ref != payload.account_ref:
             raise HTTPException(409, "尚未核验所选发布账号")
@@ -187,6 +246,14 @@ def build_platform_publish_router(
         if existing is not None:
             if existing.task_id != task_id or existing.kind != "platform_publish" or existing.input_digest != digest:
                 raise HTTPException(409, "幂等键已用于不同的发布内容")
+            try:
+                prepared_event = repository.execution_records.get_task_event(workspace_id, f"event_{existing.id}_prepared")
+            except KeyError as exc:
+                raise HTTPException(409, "无法核对这次发布") from exc
+            if (prepared_event.task_id != task_id or prepared_event.job_id != existing.id
+                    or prepared_event.event_type != "platform_publish_prepared"
+                    or prepared_event.payload.get("identity") != actor_fields):
+                raise HTTPException(409, "无法核对这次发布")
             return serialize_job(repository, existing)
 
         # A different key must not repeat a prior non-terminal or successful
@@ -216,6 +283,8 @@ def build_platform_publish_router(
         )
         with repository._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            if closed_before_acceptance(workspace_id, stop_id, conn):
+                raise HTTPException(409, "这次发布已在受理前结束")
             repository.job_records.create_job_run(job, connection=conn)
             repository.execution_records.append_task_event(prepared, connection=conn)
         intent = SubmissionIntent(

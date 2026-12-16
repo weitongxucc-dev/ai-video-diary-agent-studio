@@ -21,6 +21,7 @@ part 'host_command_api.dart';
 class AppFailure implements Exception {
   static const hostUnreachable = 'host_unreachable';
   static const commandConflict = 'companion_command_conflict';
+  static const invitationExpired = 'connection_invitation_expired';
   static const _identityMismatch = 'host_identity_mismatch';
   static const _accessErrors = {
     401: '登录已失效，请重新登录后连接。',
@@ -193,7 +194,10 @@ class HostApi {
     AuthTokens credentials,
   ) async {
     if (!invitation.expiresAt.isAfter(DateTime.now().toUtc())) {
-      throw const AppFailure('邀请已过期，请在电脑重新生成。');
+      throw const AppFailure(
+        '邀请已过期，请在电脑重新生成。',
+        code: AppFailure.invitationExpired,
+      );
     }
     final accepted = await _send(
       invitation.endpoint,

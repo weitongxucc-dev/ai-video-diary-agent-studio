@@ -138,3 +138,15 @@ it("keeps unknown duration visible without submitting an invented range", async 
   expect(screen.getByRole("button", { name: "创建剪辑任务" })).toBeDisabled();
   expect(api.create).not.toHaveBeenCalled();
 });
+
+it("waits for the original to be available before offering a new edit", async () => {
+  const onCreated = vi.fn();
+  const view = render(<SourceTaskForm asset={asset} onCreated={onCreated} sourceUnavailable />);
+  fireEvent.click(screen.getByRole("button", { name: "以原片创作" }));
+  expect(screen.getByRole("button", { name: "创建剪辑任务" })).toBeDisabled();
+  expect(screen.getByText(/请先重新读取预览/)).toBeInTheDocument();
+  expect(api.create).not.toHaveBeenCalled();
+  view.rerender(<SourceTaskForm asset={asset} onCreated={onCreated} />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "创建剪辑任务" })).toBeEnabled());
+  expect(api.create).not.toHaveBeenCalled();
+});

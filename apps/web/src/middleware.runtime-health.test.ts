@@ -100,3 +100,29 @@ it('keeps a non-2xx API response visible instead of converting it to a proxy fai
   expect(response.status).toBe(409);
   expect(await response.json()).toEqual({ error: 'assistant_draft_conflict' });
 });
+
+it('keeps the original work URL on an unavailable workspace read and opens it after recovery', async () => {
+  const session = { userId: 'verified-user', accessToken: 'verified-token', response: refreshed };
+  mocks.refreshSession.mockResolvedValueOnce({ ...session, onboardingComplete: false, onboardingReadFailed: true });
+  const url = 'http://localhost:3000/tasks/original?view=timeline';
+  const blocked = await middleware(new NextRequest(url));
+  expect(blocked.headers.get('location')).toBeNull();
+  expect(blocked.headers.get('x-middleware-rewrite')).toBe('http://localhost:3000/onboarding/check-workspace');
+  expect(blocked.headers.get('cache-control')).toBe('no-store');
+  expect(fetchMock).not.toHaveBeenCalled();
+
+  mocks.refreshSession.mockResolvedValueOnce({ ...session, onboardingComplete: true, onboardingReadFailed: false });
+  const recovered = await middleware(new NextRequest(url));
+  expect(recovered).toBe(refreshed);
+  expect(recovered.headers.get('location')).toBeNull();
+  expect(recovered.headers.get('x-middleware-rewrite')).toBeNull();
+});
+
+it('blocks product requests while workspace readiness is unknown without reporting first use', async () => {
+  mocks.refreshSession.mockResolvedValueOnce({ userId: 'verified-user', accessToken: 'verified-token',
+    onboardingComplete: false, onboardingReadFailed: true, response: refreshed });
+  const response = await middleware(new NextRequest('http://localhost:3000/api/creation-tasks/original'));
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({ error: 'auth_dependency_unavailable' });
+  expect(fetchMock).not.toHaveBeenCalled();
+});

@@ -3,7 +3,6 @@ import Link from "next/link";
 import { CompositionTimingSummary } from "../CompositionTimingSummary";
 import { PreviewVideo } from "./EditPreviewCard";
 import { ExecutionQueueStatus } from "../ExecutionQueueStatus";
-import { creationTaskFailureReason } from "@/lib/creation-task-status";
 import { useEffect, useRef, useState } from "react";
 import { HomeCardDialog } from "@/components/HomeCardDialog";
 import { Button } from "@/components/ui/button";
@@ -18,6 +17,80 @@ import type { CreationTaskScriptSectionWindow } from "@/lib/types/creation-tasks
 import type { SourceMedia } from "@/lib/types/creation-plans";
 import { formatSourceMediaRanges } from "./source-media-ranges";
 import { InlineEditingDetails } from "./EditingStatusTray";
+
+const stageLabels: Record<string, string> = { ...executionStageLabels, segment_video: "段落画面", segment_revision: "段落修改" };
+const stepStatuses = new Map([
+    ["running", "正在处理"], ["completed", "已完成"], ["reused", "沿用有效结果"],
+    ["failed", "未完成"], ["pending", "待完成"], ["interrupted", "已中断"], ["cancelled", "已停止"],
+]);
+const failureImpacts = new Map([
+    ["当前制作未完成，上游产物保留。", "此前已完成的结果仍保留。"],
+    ["本次执行未完成，上游有效产物和已采用版本保留。", "此前已完成的结果和已采用的版本仍保留。"],
+    ["当前阶段在下一个安全边界停止；此前有效产物保留。", "此前已完成的结果仍保留。"],
+    ["制作输入已变化，未继续执行下游阶段。", "制作条件已变化，后续步骤尚未开始。"],
+    ["本次执行单元未获设备许可；原作业、上游产物和已采用版本保留。", "这一步尚未开始，此前的结果和已采用的版本仍保留。"],
+    ["当前阶段未领取许可，上游已完成结果和累计消耗已保存。", "这一步尚未开始，此前已完成的结果仍保留。"],
+]);
+const failureMessages = new Map([
+    ["输出磁盘写入失败", "成片未能写入磁盘，请检查保存位置的可用空间。"],
+    ["device_budget_unavailable", "这台电脑尚未完成制作准备，请先检查运行情况。"],
+    ["请先完成当前作品的故事板资源准备，再继续原作业。", "请先完成这部作品的故事板制作准备，再继续。"],
+    ["请先完成故事板资源准备，再继续原作业。", "请先完成故事板制作准备，再继续。"],
+    ["请先完成人物口型资源准备，再继续原作业。", "请先完成人物口型的设备准备，再继续。"],
+    ["请先完成人物组合 CPU 成片准备，再继续原作业。", "请先完成带人物成片的设备准备，再继续。"],
+    ["完整配音已保存，按帧排入时间线需要更长的交付时长。请确认新的目标。", "完整配音已保存，请在配音页确认新的成片时长，再继续制作。"],
+    ["成片产物不可用", "这次成片暂不可播放，请检查输出后再继续制作。"],
+]);
+const waitingMessages = new Map([
+    ["设备资源正在处理其他工作。", "电脑正忙，正在等待制作。"],
+    ["等待前一步或受许可执行能力就绪。", "等待前一步完成或设备就绪。"],
+    ["当前成员或任务归属暂不能核实。", "暂不能确认当前成员可继续制作，请核对作品权限。"],
+    ["当前任务授权已变化，请核对权限。", "当前任务授权已变化，请核对权限。"],
+    ["文案或制作要求已变化，请重新确认。", "文案或制作要求已变化，请重新确认。"],
+    ["等待指定开始时间。", "等待指定开始时间。"],
+    ["当前不在选择的执行时段内。", "当前不在选择的执行时段内。"],
+    ["暂不能确认设备是否空闲。", "暂不能确认设备是否空闲。"],
+    ["设备有人正在播放、录音或编辑。", "设备有人正在播放、录音或编辑。"],
+    ["暂不能确认设备资源是否足够。", "暂不能确认设备资源是否足够。"],
+    ["本机资源检查尚未通过，正在等待满足制作条件。", "电脑暂未满足制作条件，仍在等待。"],
+    ["等待下次可重试时间。", "等待下次可重试时间。"],
+    ["设备恢复后等待重新核验。", "设备已恢复，正在等待再次核对。"],
+    ["故事板仍有镜头等待确认；确认后点击继续制作。", "故事板仍有镜头等待确认；确认后点击继续制作。"],
+    ["段落配音已保存，画面候选需要用户明确确认。", "段落配音已保存，请确认候选画面。"],
+    ["画面采用已保存，原作业排队状态待回查。", "已保存所选画面，请查看原制作是否已安排。"],
+]);
+const blockerMessages = new Map([
+    ["当前配音是本人录音，不能满足露脸目标与口型身份；请将露脸目标设为0，或改用与授权声音匹配的生成配音。",
+        "本人录音仅支持纯素材成片。请将露脸比例设为 0%，或改用与授权声音匹配的生成配音。"],
+    ["当前已有配音产物，但制作要求未选定授权声音版本；请选择授权声音后重新确认。",
+        "已有配音。请选定获授权的声音版本，再确认制作要求。"],
+    ["当前配音产物不可用或不再对应这版文案；请重新采用录音或选择已授权声音。",
+        "当前配音不可用或不再对应这版文案。请重新采用录音或选择已授权声音。"],
+    ["请先选择已授权声音，或保存并明确采用本人录音；本人录音仅支持纯素材成片。",
+        "请先选择已授权声音，或保存并明确采用本人录音；本人录音仅支持纯素材成片。"],
+]);
+
+function templateSettingsSummary(settings: Record<string, unknown>) {
+    const { fit_mode: fit, color_style: color, subtitle_style: subtitle } = settings;
+    const framing = fit === "fill" ? "填满画面" : fit === "fit" ? "完整显示" : null;
+    const adjustments = color && typeof color === "object"
+        ? [["exposure", "曝光"], ["contrast", "对比度"], ["saturation", "饱和度"], ["temperature", "冷暖"]]
+            .flatMap(([key, label]) => {
+                const value = (color as Record<string, unknown>)[key];
+                return typeof value === "number" && Number.isFinite(value) ? [`${label} ${value}`] : [];
+            }) : [];
+    const { position, font_size: fontSize } = subtitle && typeof subtitle === "object" ? subtitle as Record<string, unknown> : {};
+    const subtitleSettings = [
+        position === "top" ? "居上" : position === "middle" ? "居中" : position === "bottom" ? "居下" : null,
+        typeof fontSize === "number" && Number.isFinite(fontSize) && fontSize > 0 ? `字号 ${fontSize}` : null,
+    ].filter(Boolean);
+    if (!framing && !adjustments.length && !subtitleSettings.length) return null;
+    return <details><summary>查看模板中的具体设置</summary><dl>
+        {framing ? <><dt>画面适配</dt><dd>{framing}</dd></> : null}
+        {adjustments.length ? <><dt>调色</dt><dd>{adjustments.join(" · ")}</dd></> : null}
+        {subtitleSettings.length ? <><dt>字幕样式</dt><dd>{subtitleSettings.join(" · ")}</dd></> : null}
+    </dl></details>;
+}
 
 function SourceAudioInput({ input }: {
     input: NonNullable<CreationExecutionPreview["source_audio_input"]>;
@@ -88,7 +161,7 @@ function ExecutionScriptWindow({ preview, onStale }: {
             if (cause instanceof CreationPlanApiError && cause.status === 409) {
                 onStale(`${taskId}:${digest}`);
                 setError("文案版本已变化，旧页已清除；请重新核对文案和制作要求。");
-            } else setError(cause instanceof Error ? cause.message : "文案窗口读取失败。");
+            } else setError("暂时无法读取已确认文案，请重试读取原版本。");
         }).finally(() => { if (active) setLoading(false); });
         return () => { active = false; };
     }, [open, taskId, scriptId, version, digest, after, retry, onStale]);
@@ -106,7 +179,7 @@ function ExecutionScriptWindow({ preview, onStale }: {
     </details>;
 }
 
-export function CreationExecutionPanel({ taskStage, taskReason, sourceMedia, voice, availableVoices, template, compositionDurationSeconds, preview, execution, busy, visualDecision, visualBusy = false, visualError, visualReadRequired = false, onReadVisualDecision, onAdoptVisualDecision, onCloseVisualDecision, storyboard, onRegenerateStoryboard, onReadStoryboard, compact = false, inlineDetails, onStart, onResume, onCancel, onOpenMontage, onRefreshPreview }: {
+export function CreationExecutionPanel({ taskReason, sourceMedia, voice, availableVoices, template, compositionDurationSeconds, preview, execution, busy, visualDecision, visualBusy = false, visualError, visualReadRequired = false, onReadVisualDecision, onAdoptVisualDecision, onCloseVisualDecision, storyboard, onRegenerateStoryboard, onReadStoryboard, compact = false, inlineDetails, onStart, onResume, onCancel, onOpenMontage, onRefreshPreview }: {
     sourceMedia?: SourceMedia | null;
     taskReason: string | null;
     taskStage: WorkspaceState["task"]["stage"];
@@ -138,19 +211,27 @@ export function CreationExecutionPanel({ taskStage, taskReason, sourceMedia, voi
     const templateTiming = template?.template_id && template.template_version != null
       && template.template_settings?.composition_timing
       ? { version: template.template_version, timing: template.template_settings.composition_timing } : null;
-    const otherTemplateSettings = Object.entries(preview?.requirements.template_settings ?? {})
-      .filter(([name]) => name !== "composition_timing");
+    const storyboardStatus = storyboard?.receipt?.status;
+    const storyboardMessage = storyboardStatus === "succeeded" ? "画面编排已更新，请检查候选后重新输出。"
+      : storyboardStatus === "failed" ? "画面重排未完成，请检查上次操作结果。"
+      : storyboardStatus === "interrupted" ? "画面重排已中断，请检查上次操作结果。"
+      : storyboardStatus === "cancelled" ? "画面重排已取消。"
+      : storyboardStatus === "running" ? "正在重新安排画面。"
+      : storyboardStatus === "queued" ? "画面重排已安排，请等待开始。"
+      : storyboard?.busy ? "正在提交或检查画面重排结果。"
+      : "上次操作结果尚未核实，请先检查结果；不会重复提交。";
+    const storyboardProblem = storyboard?.error ? storyboard.requestId
+      ? "暂时无法确认上次画面重排结果，请检查上次操作结果。"
+      : "暂时无法重新安排画面，请核对制作要求后再试。" : null;
     const storyboardControls = !sourceMedia && storyboard && onRegenerateStoryboard ? <section aria-label="重新安排画面" className={styles.workSection}>
       <Button variant="outline" disabled={busy || visualBusy || !storyboard.canSubmit} onClick={onRegenerateStoryboard} type="button">重新安排画面，保留配音</Button>
       <p>重新编排当前文案的镜头，保留原配音、字幕与图层；不会自动生成成片。</p>
       {storyboard.requestId ? <>
-        <p role="status">{storyboard.receipt?.status === "succeeded" ? "画面编排已更新，请检查候选后重新输出。"
-          : storyboard.receipt?.failure_reason ?? (storyboard.receipt ? "画面重排已提交，请等待完成。"
-            : storyboard.busy ? "正在提交或检查画面重排结果。" : "上次操作结果尚未核实，请先检查结果；不会重复提交。")}</p>
+        <p role="status">{storyboardMessage}</p>
         <Button variant="outline" disabled={busy || storyboard.busy} onClick={onReadStoryboard} type="button">检查上次操作结果</Button>
       </> : null}
       {storyboard.refreshPending ? <p role="status">上次操作结果已取得，但当前任务尚未刷新；请先检查上次操作结果。</p> : null}
-      {storyboard.error ? <p role="alert">{storyboard.error}</p> : null}
+      {!compact && storyboardProblem ? <p role="alert">{storyboardProblem}</p> : null}
     </section> : null;
     const [dialogOpen, setDialogOpen] = useState(false);
     const detailsOpen = inlineDetails?.open ?? dialogOpen;
@@ -162,6 +243,9 @@ export function CreationExecutionPanel({ taskStage, taskReason, sourceMedia, voi
     const required = visualDecision?.required_confirmation_ids ?? [];
     const canAdopt = visualDecision?.status === 'waiting_for_user' && !visualDecision.adopted
         && required.length > 0 && required.every(id => selected.includes(id)) && !visualBusy && !busy && !visualReadRequired;
+    const visualProblem = visualError ? visualReadRequired
+        ? "暂时无法确认画面处理结果，请回查原决定。"
+        : "暂时无法读取原画面安排，请重新查看。" : null;
     const visualControls = <>
       {locators && locators.items.length > 0 && <section className={styles.visualDecisionNotice} aria-label="段落画面待确认">
         <strong>{locators.items.every(item => item.adopted) ? "画面采用已保存，原作业待继续" : "配音已保留，画面待确认"}</strong><p>明确确认原候选后继续原作业，不会重新生成这段配音。</p>
@@ -169,17 +253,18 @@ export function CreationExecutionPanel({ taskStage, taskReason, sourceMedia, voi
           disabled={visualBusy || busy} onClick={() => onReadVisualDecision?.(item)}>{item.section_title} · {item.adopted ? "查看已保存采用" : "查看画面"}</Button>)}
         {locators.truncated && <p>当前显示 {locators.items.length} / {locators.total_count} 项等待决定；处理后继续回读。</p>}
       </section>}
-      {visualError && !visualDecision && <p role="alert">{visualError}</p>}
+      {visualProblem && !visualDecision && <p role="alert">{visualProblem}</p>}
       {visualDecision && <HomeCardDialog kind="config" title={visualDecision.status === "planning_conflict" ? "画面安排暂时冲突" : visualDecision.decision_digest === null ? "原画面准备记录" : "确认段落画面"} onClose={() => { if (!visualBusy) onCloseVisualDecision?.(); }}
         footer={<><Button variant="ghost" disabled={visualBusy} onClick={onCloseVisualDecision}>关闭</Button>
           {visualDecision.decision_digest !== null && <Button disabled={!canAdopt} onClick={() => onAdoptVisualDecision?.(selected)}>确认画面并继续原作业</Button>}</>}>
         {visualDecision.decision_digest === null ? <>
-          <p role={visualDecision.adopted ? "status" : "alert"}>{visualDecision.reason}</p>
+          <p role={visualDecision.adopted ? "status" : "alert"}>{visualDecision.adopted
+            ? "所需画面已准备，原制作可以继续。"
+            : "画面安排未完成，请核对本段时长和可用素材，再回查原决定。"}</p>
           <p>{visualDecision.audio.persisted ? "原配音已保留，不会重新生成已就绪配音。" : "原配音保存状态尚未核实，不会自动重新配音。"}</p>
-          <p>{visualDecision.adopted ? "这是已恢复的原请求记录，无需再次采用画面。请沿原作业查看执行状态。" : "当前没有可采用的画面候选，请先处理以上冲突。"}</p>
-          <p>{visualDecision.recovery.detail}</p>
+          {visualDecision.adopted ? <p>请查看原制作的进度。</p> : null}
         </> : <>
-        <p>原配音已保存{visualDecision.usage.settled ? '，用量已对账' : '，用量仍待核对'}；本次只确认画面，不重新配音。</p>
+        <p>{visualDecision.audio.persisted ? "原配音已保存，本次只确认画面。" : "暂未核实原配音是否已保存，本次只确认画面。"}</p>
         {visualDecision.adopted && <p role="status">画面采用已保存；沿原作业查看排队与完成状态。</p>}
         {visualDecision.adopted && visualDecision.status !== 'stale' && !visualDecision.device_request_id &&
           <Button disabled={visualBusy || busy || visualReadRequired} onClick={() => onAdoptVisualDecision?.(visualDecision.confirmed_clip_ids)}>继续已采用的原作业</Button>}
@@ -196,20 +281,39 @@ export function CreationExecutionPanel({ taskStage, taskReason, sourceMedia, voi
         <p>已展示 {visualDecision.candidate_clips.length} / {visualDecision.candidate_total_count} 个候选；已明确确认 {selected.length} / {required.length} 个待决定画面。</p>
         {visualDecision.next_offset !== null && <Button variant="outline" disabled={visualBusy} onClick={() => onReadVisualDecision?.(visualDecision, true)}>查看更多原候选</Button>}
         </>}
-        {visualError && <p role="alert">{visualError}</p>}
+        {visualProblem && <p role="alert">{visualProblem}</p>}
         <Button variant="ghost" disabled={visualBusy} onClick={() => onReadVisualDecision?.(visualDecision)}>回查原决定</Button>
       </HomeCardDialog>}
     </>;
-    const stageLabels: Record<string, string> = { ...executionStageLabels, segment_video: "段落画面", segment_revision: "段落修改" };
     const selectedVoice = voice && preview?.requirements.selected_voice === voice.profile_id
         ? availableVoices.find(item => item.profile_id === voice.profile_id && item.version === voice.version) : null;
-    const voiceLabel = selectedVoice?.person_display_name || (preview?.requirements.selected_voice ? "已选择声音参考" : "尚未选择");
+    const voiceLabel = selectedVoice?.person_display_name
+        ? `${selectedVoice.person_display_name} · 已核对固定版本`
+        : preview?.requirements.selected_voice ? "已选择声音参考" : "尚未选择";
     const job = execution?.job;
     const mediaQueue = execution?.media_queue;
-    const knownWaveformOperation = mediaQueue?.pending_operations.length === 1 && mediaQueue.pending_operations[0] === "audio_waveform";
+    const backgroundWork = mediaQueue && mediaQueue.pending_count > 0
+        ? mediaQueue.pending_operations.length === 1 && mediaQueue.pending_operations[0] === "audio_waveform"
+            ? "音频波形尚未准备好。" : "还有后台处理尚未完成。"
+        : null;
     const hasInitialExecutionControls = !job || job.kind === "creation_task_execution";
-    const failureReason = job && (job.status === "failed" || job.status === "interrupted" || job.status === "cancelled")
-        ? job.failure_reason : null;
+    const failedOrInterrupted = job?.status === "failed" || job?.status === "interrupted";
+    const failureMessage = failedOrInterrupted
+        ? failureMessages.get(job.failure_reason ?? "")
+            ?? (job.failure_reason?.startsWith("固定输入超出当前执行档：")
+                ? "本次制作超出设备已准备的范围。请调整制作要求或重新准备设备后再核对。"
+                : job.status === "interrupted" ? "制作中断，请核对上次处理结果。" : "这一步未完成，请核对制作要求和上次处理结果。")
+        : job?.status === "cancelled" ? "制作已停止。" : null;
+    const failureImpact = failureMessage && job?.impact ? failureImpacts.get(job.impact) : null;
+    const currentStage = execution?.current_stage;
+    const currentStageLabel = currentStage && Object.hasOwn(stageLabels, currentStage) ? stageLabels[currentStage] : null;
+    const waitingMessage = execution?.waiting_reason
+        ? waitingMessages.get(execution.waiting_reason) ?? "暂不能确认等待原因。"
+        : null;
+    const continuationBlocker = preview && !preview.requirements.can_continue
+        ? blockerMessages.get(preview.requirements.continuation_blocker ?? "")
+            ?? (sourceMedia ? "暂不能开始制作，请重新核对原片和制作要求。" : "暂不能开始制作，请重新核对文案和制作要求。")
+        : null;
     const waitingForUser = job?.status === "queued" && job.failure_reason === "waiting_for_user";
     const awaitingMontageConfirmation = hasInitialExecutionControls && waitingForUser && execution?.current_stage === "montage_plan" && Boolean(execution.waiting_reason);
     const resumeWaiting = hasInitialExecutionControls && waitingForUser && !execution?.waiting_reason && preview?.requirements.can_continue === true;
@@ -238,23 +342,24 @@ export function CreationExecutionPanel({ taskStage, taskReason, sourceMedia, voi
                 : preview.narration_source?.source_kind === "generated"
                     ? `配音来源：已生成 · ${preview.narration_source.duration_seconds.toFixed(1)} 秒`
                     : `声音：${voiceLabel}`}</p>}
-        {preview.requirements.selected_voice ? <details><summary>声音引用诊断</summary><p>声音身份：{preview.requirements.selected_voice}{voice?.profile_id === preview.requirements.selected_voice ? ` · 固定版本：${voice.version}` : ""}</p></details> : null}
-        {otherTemplateSettings.length ? <details><summary>查看模板中的具体设置</summary><dl>{otherTemplateSettings.map(([name, value]) => <div key={name}><dt>{({ fit_mode: "画面适配", color_style: "调色", subtitle_style: "字幕样式" } as Record<string, string>)[name] ?? name}</dt><dd>{typeof value === "string" ? value : JSON.stringify(value)}</dd></div>)}</dl></details> : null}
+        {templateSettingsSummary(preview.requirements.template_settings)}
       </section>
-      {!preview.requirements.can_continue && preview.requirements.continuation_blocker ? <p role="status">{preview.requirements.continuation_blocker}</p> : null}
+      {continuationBlocker ? <p role="status">{continuationBlocker}</p> : null}
       {!job ? <div className={styles.primaryAction}><button className="modern-primary-button" disabled={busy || previewStale || !preview.requirements.can_continue} onClick={onStart} type="button">{preview.requirements.can_continue ? sourceMedia ? "生成当前剪辑成片" : "确认以上文案和要求，开始制作" : "暂不能开始制作"}</button></div> : null}
     </> : null}
     {templateTiming ? <CompositionTimingSummary {...templateTiming} targetDurationSeconds={compositionDurationSeconds} /> : null}
     {job ? <div>
-      {execution?.waiting_reason ? <p role="status">{creationTaskFailureReason(execution.waiting_reason, taskStage)}</p> : null}
-      {!taskReason && failureReason ? <p>{creationTaskFailureReason(failureReason, taskStage)}</p> : null}
+      {waitingMessage ? <p role="status">{waitingMessage}</p> : null}
+      {!taskReason && failureMessage ? <p>{failureMessage}</p> : null}
+      {!taskReason && failureImpact ? <p>{failureImpact}</p> : null}
       <details className={styles.traceDetails}><summary>步骤与后台记录</summary>
-        <ExecutionQueueStatus status={job.status} currentStage={execution?.current_stage ?? null} waitingReason={execution?.waiting_reason ?? null} statusUpdatedAt={execution?.status_updated_at ?? null}/>
-        {mediaQueue && mediaQueue.pending_count > 0 ? <p>后台记录：{mediaQueue.pending_count} 条待结清，{mediaQueue.pending_with_device_request_count} 条有设备请求，{mediaQueue.pending_without_device_request_count} 条未发现设备请求。{knownWaveformOperation ? "已识别的操作：音频波形。" : null}</p> : null}
-        {failureReason ? <p>原始原因：{failureReason}</p> : null}{job.repair_action ? <p>后台处理原文：{job.repair_action}</p> : null}
-        <ol>{execution?.stages.map((event, index) => <li key={`${event.at}-${index}`}>{stageLabels[event.stage] ?? event.stage}：{event.status === "running" ? "正在处理" : event.status === "completed" ? "已完成" : event.status === "reused" ? "沿用有效结果" : event.status === "failed" ? "失败" : "待完成"}{event.reason ? ` · ${event.reason}` : ""}</li>)}</ol>
+        <ExecutionQueueStatus status={job.status}
+          currentStage={currentStage && Object.hasOwn(executionStageLabels, currentStage) ? currentStage : null}
+          waitingReason={waitingMessage} statusUpdatedAt={execution?.status_updated_at ?? null}/>
+        {backgroundWork ? <p>{backgroundWork}</p> : null}
+        <ol>{execution?.stages.map((event, index) => <li key={`${event.at}-${index}`}>{Object.hasOwn(stageLabels, event.stage) ? stageLabels[event.stage] : "其他制作步骤"}：{stepStatuses.get(event.status) ?? "状态待核对"}</li>)}</ol>
       </details>
-      {execution?.video_ready ? <p>成片可检查；{execution.cover_status === "ready" ? "封面已准备好。" : execution.cover_message}</p> : null}
+      {execution?.video_ready ? <p>成片可检查；{execution.cover_status === "ready" ? "封面已准备好。" : "尚未准备封面，可单独制作或选择封面。"}</p> : null}
       {needsOutput ? <><p>原成片不再对应当前时间线，请先核对以上文案和制作要求，再确认重新输出。</p><div className={styles.primaryAction}><button className="modern-primary-button" disabled={busy || visualBusy} onClick={onOpenMontage} type="button">查看剪辑与已有产物</button></div></> : null}
       {hasInitialExecutionControls && active && job.status !== "interrupted" ? <button className={styles.secondaryButton} disabled={busy || visualBusy} onClick={onCancel} type="button">停止制作</button> : null}
       {awaitingMontageConfirmation ? <Button variant="outline" disabled={busy || visualBusy} onClick={onOpenMontage} type="button">审核镜头</Button> : null}
@@ -267,9 +372,9 @@ export function CreationExecutionPanel({ taskStage, taskReason, sourceMedia, voi
     const detailsAction = job ? "查看制作详情" : "核对制作要求";
     return <>
     <section data-production-summary aria-label="制作状态" className={editorUi.productionSummary}>
-      <div>{job && job.status !== "succeeded" ? <strong>连续制作 · {statusText}{execution?.current_stage ? ` · ${stageLabels[execution.current_stage]}` : ""}</strong> : !job ? <strong>制作要求</strong> : null}
-        {execution?.waiting_reason ? <p>{creationTaskFailureReason(execution.waiting_reason, taskStage)}</p> : null}
-        {failureReason ? <p>{creationTaskFailureReason(failureReason, taskStage)}</p> : null}
+      <div>{job && job.status !== "succeeded" ? <strong>连续制作 · {statusText}{currentStageLabel ? ` · ${currentStageLabel}` : ""}</strong> : !job ? <strong>制作要求</strong> : null}
+        {waitingMessage ? <p>{waitingMessage}</p> : null}
+        {failureMessage ? <p>{failureMessage}</p> : null}
         {needsOutput ? <p>原成片不再对应当前时间线，请核对文案和要求后重新输出。</p> : null}
       </div>
       {inlineDetails ? <InlineEditingDetails title={detailsTitle} actionLabel={detailsAction} closeLabel="收起制作详情" {...inlineDetails}>
@@ -280,8 +385,8 @@ export function CreationExecutionPanel({ taskStage, taskReason, sourceMedia, voi
       {resumeWaiting && !detailsOpen ? <Button className={editorUi.button} disabled={busy || visualBusy || previewStale} onClick={onResume} type="button">继续制作</Button> : null}
       {hasInitialExecutionControls && active && job?.status !== "interrupted" && !detailsOpen ? <button className={editorUi.button} type="button" disabled={busy || visualBusy} onClick={onCancel}>停止制作</button> : null}
     </section>
-    {storyboard?.requestId && !storyboard.receipt ? <span role="status">原画面安排结果待核对</span> : null}
-    {storyboard?.error ? <p role="alert">{storyboard.error}</p> : null}
+    {storyboard?.requestId && !storyboard.receipt && !storyboardProblem ? <span role="status">原画面安排结果待核对</span> : null}
+    {storyboardProblem ? <p role="alert">{storyboardProblem}</p> : null}
     {visualControls}
     {!inlineDetails && <HomeCardDialog kind="detail" title={detailsTitle} open={dialogOpen} onClose={() => setDialogOpen(false)} footer={<>
       <button type="button" onClick={() => setDialogOpen(false)}>收起制作详情</button>

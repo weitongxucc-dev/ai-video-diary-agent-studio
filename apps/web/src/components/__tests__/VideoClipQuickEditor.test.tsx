@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import { useState } from "react";
 import type { CreationTaskMontageClip, CreationTaskWorkspace } from "@/lib/types";
 import { createVideoClipDraft, VideoClipInspector, VideoClipQuickEditor } from "@/components/VideoEditor";
+import { ASSISTANT_LOCATE_REFERENCE_EVENT } from "@/lib/assistant-reference";
 
 const clip = {
   id: "clip-1", asset_id: "asset-1", source_reference: "workspace://clip.mp4",
@@ -11,7 +12,7 @@ const clip = {
   match_score: .9, role: "b_roll", locked: false, needs_confirmation: false,
 } as CreationTaskMontageClip;
 
-it("keeps a clip draft across categories and applies valid changes on completion", () => {
+it("keeps a clip draft across categories and applies trimming only on confirmation", () => {
   const onPreview = vi.fn();
   const onOpenDetails = vi.fn();
   const onCutSource = vi.fn();
@@ -27,10 +28,13 @@ it("keeps a clip draft across categories and applies valid changes on completion
   const trimStart = screen.getByRole("spinbutton", { name:"镜头 1 快速裁剪起点" });
   fireEvent.change(trimStart, { target:{ value:"" } });
   fireEvent.blur(trimStart);
+  expect(screen.getByRole("button", { name:"应用裁剪" })).toBeDisabled();
   expect(onPreview).not.toHaveBeenCalled();
   fireEvent.change(trimStart, { target:{ value:"1.5" } });
   expect(onPreview).not.toHaveBeenCalled();
   fireEvent.blur(trimStart);
+  expect(onPreview).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name:"应用裁剪" }));
   expect(onPreview).toHaveBeenCalledWith({ operation_type:"TrimClip", clip_id:"clip-1", source_start_seconds:1.5 });
   fireEvent.click(screen.getByRole("button", { name:"画面" }));
   const cropX = screen.getByRole("slider", { name:"镜头 1 快速裁切水平位置" });
@@ -87,7 +91,8 @@ it("labels the float card draft state honestly and never fakes a replacement pre
   // 裁剪 tab 未改：已保存
   expect(screen.getByText("已保存")).toBeInTheDocument();
   fireEvent.change(screen.getByRole("spinbutton", { name:"镜头 1 快速裁剪起点" }), { target:{ value:"1.5" } });
-  expect(screen.getByText("结束输入或拖动后应用到草稿")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name:"应用裁剪" })).toBeEnabled();
+  expect(screen.queryByText("已保存")).not.toBeInTheDocument();
   // 换素材 tab：诚实委托详情，不伪造“预览修改”
   fireEvent.click(screen.getByRole("button", { name:"换素材" }));
   expect(screen.getByText("在镜头详情中选择已审核候选并预览替换。")).toBeInTheDocument();
@@ -109,13 +114,19 @@ it("disables every fine-edit control for a locked clip", () => {
   expect(screen.getByRole("spinbutton", { name:"镜头 1 快速裁剪起点" })).toBeDisabled();
 });
 
-it("submits ordinary inspector fields on valid completion without preview buttons", async () => {
+it("confirms inspector trimming with Enter and keeps the other direct edits", async () => {
   const onPreview = vi.fn();
   const workspace = { task:{ id:"task-1" }, montage:{ clips:[clip], duration_seconds:3, graphic_overlays:[] }, subtitle_tracks:[], person_renders:[], person_render_capability:{ available:false, message:"", repair_action:null } } as unknown as CreationTaskWorkspace;
   render(<VideoClipInspector clip={clip} index={1} count={2} taskId={workspace.task.id} versionId={workspace.task.current_timeline_version_id} subtitleTracks={workspace.subtitle_tracks} personRender={workspace.person_renders.find(item => item.id === clip.person_render_id)} personRenderCapability={workspace.person_render_capability} portraitAvailable={workspace.portrait_available} graphicOverlays={workspace.montage!.graphic_overlays} durationSeconds={workspace.montage!.duration_seconds} allClipIds={workspace.montage!.clips.map(item => item.id)} hasOutput={Boolean(workspace.montage!.output_url)} busy={false} onPreview={onPreview} onDraftChange={() => {}} onReplace={() => {}} candidates={[]} replacing={false} onPerson={() => {}} />);
   const trim = screen.getByRole("spinbutton", { name:"镜头 2 裁剪起点" });
   fireEvent.change(trim, { target:{ value:"1.5" } });
   fireEvent.blur(trim);
+  expect(onPreview).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name:"应用裁剪" })).toBeEnabled();
+  fireEvent.keyDown(trim, { key:"Enter", isComposing:true });
+  expect(onPreview).not.toHaveBeenCalled();
+  fireEvent.keyDown(trim, { key:"Enter" });
+  expect(onPreview).toHaveBeenCalledOnce();
   expect(onPreview).toHaveBeenLastCalledWith({ operation_type:"TrimClip", clip_id:"clip-1", source_start_seconds:1.5 });
   expect(screen.queryByRole("button", { name:"预览裁剪" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByText("更多剪辑"));
@@ -165,10 +176,10 @@ it("shows source and timeline ranges and routes playhead edits", async () => {
   const view = render(inspector());
 
   fireEvent.click(screen.getByRole("button", { name:"来源" }));
-  expect(screen.getByText("源 In").parentElement).toHaveTextContent("00:01.0");
-  expect(screen.getByText("源 Out").parentElement).toHaveTextContent("00:04.0");
+  expect(screen.getByText("原片起点").parentElement).toHaveTextContent("00:01.0");
+  expect(screen.getByText("原片终点").parentElement).toHaveTextContent("00:04.0");
   expect(screen.getByText("成片区间").parentElement).toHaveTextContent("00:00.0 – 00:03.0");
-  expect(screen.getByText("时间线版本").parentElement).toHaveTextContent("timeline-v1");
+  expect(screen.getByLabelText("镜头源素材预览").closest("[data-timeline-version]")).toHaveAttribute("data-timeline-version", "timeline-v1");
   expect(screen.getByText("当前播放头").parentElement).toHaveTextContent("00:01.3");
 
   fireEvent.click(screen.getByRole("button", { name:"属性" }));
@@ -203,17 +214,33 @@ it("shows source and timeline ranges and routes playhead edits", async () => {
 });
 
 it("rereads the selected source range from the current timeline version", () => {
+  const onPreview = vi.fn();
   const workspace = { task:{ id:"task-1", current_timeline_version_id:"timeline-v1" }, montage:{ clips:[clip], duration_seconds:3, graphic_overlays:[] }, subtitle_tracks:[], person_renders:[], person_render_capability:{ available:false, message:"", repair_action:null } } as unknown as CreationTaskWorkspace;
-  const renderInspector = (value: CreationTaskMontageClip, versionId: string) => <VideoClipInspector clip={value} index={0} count={1} taskId={workspace.task.id} versionId={versionId} subtitleTracks={workspace.subtitle_tracks} personRender={undefined} personRenderCapability={workspace.person_render_capability} portraitAvailable={workspace.portrait_available} graphicOverlays={workspace.montage!.graphic_overlays} durationSeconds={workspace.montage!.duration_seconds} allClipIds={[value.id]} hasOutput={false} busy={false} onPreview={vi.fn()} onDraftChange={vi.fn()} onReplace={vi.fn()} candidates={[]} replacing={false} onPerson={vi.fn()} />;
+  const renderInspector = (value: CreationTaskMontageClip, versionId: string) => <VideoClipInspector clip={value} index={0} count={1} taskId={workspace.task.id} versionId={versionId} subtitleTracks={workspace.subtitle_tracks} personRender={undefined} personRenderCapability={workspace.person_render_capability} portraitAvailable={workspace.portrait_available} graphicOverlays={workspace.montage!.graphic_overlays} durationSeconds={workspace.montage!.duration_seconds} allClipIds={[value.id]} hasOutput={false} busy={false} onPreview={onPreview} onDraftChange={vi.fn()} onReplace={vi.fn()} candidates={[]} replacing={false} onPerson={vi.fn()} />;
   const view = render(renderInspector(clip, "timeline-v1"));
   fireEvent.click(screen.getByRole("button", { name:"来源" }));
-  expect(screen.getByText("时间线版本").parentElement).toHaveTextContent("timeline-v1");
-  expect(screen.getByText("源 In").parentElement).toHaveTextContent("00:01.0");
-  const nextClip = { ...clip, source_start_seconds: 1.5, source_end_seconds: 4.25, timeline_end_seconds: 2.75 };
-  view.rerender(renderInspector(nextClip, "timeline-v2"));
-  expect(screen.getByText("时间线版本").parentElement).toHaveTextContent("timeline-v2");
-  expect(screen.getByText("源 In").parentElement).toHaveTextContent("00:01.5");
-  expect(screen.getByText("源 Out").parentElement).toHaveTextContent("00:04.3");
+  expect(screen.getByLabelText("镜头源素材预览").closest("[data-timeline-version]")).toHaveAttribute("data-timeline-version", "timeline-v1");
+  expect(screen.getByText("原片起点").parentElement).toHaveTextContent("00:01.0");
+  const located = vi.fn();
+  window.addEventListener(ASSISTANT_LOCATE_REFERENCE_EVENT, located);
+  try {
+    fireEvent.click(screen.getByRole("button", { name:"查看素材" }));
+    const nextClip = { ...clip, source_start_seconds: 1.5, source_end_seconds: 4.25, timeline_end_seconds: 2.75 };
+    view.rerender(renderInspector(nextClip, "timeline-v2"));
+    fireEvent.click(screen.getByRole("button", { name:"查看素材" }));
+  } finally {
+    window.removeEventListener(ASSISTANT_LOCATE_REFERENCE_EVENT, located);
+  }
+  expect(located.mock.calls.map(([event]) => event.detail)).toEqual([
+    { kind:"material", label:"镜头 1 的原片", selection:{ scope:"asset", asset_id:clip.asset_id },
+      source_window:{ start_ms:1000, end_ms:4000, preserve_audio:true } },
+    { kind:"material", label:"镜头 1 的原片", selection:{ scope:"asset", asset_id:clip.asset_id },
+      source_window:{ start_ms:1500, end_ms:4250, preserve_audio:true } },
+  ]);
+  expect(onPreview).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("镜头源素材预览").closest("[data-timeline-version]")).toHaveAttribute("data-timeline-version", "timeline-v2");
+  expect(screen.getByText("原片起点").parentElement).toHaveTextContent("00:01.5");
+  expect(screen.getByText("原片终点").parentElement).toHaveTextContent("00:04.3");
   expect(screen.getByText("成片区间").parentElement).toHaveTextContent("00:00.0 – 00:02.8");
 });
 
@@ -249,9 +276,18 @@ it("allows the same QuickEditor value to retry after its busy callback completes
   }
   render(<Harness />);
   const trim = screen.getByRole("spinbutton", { name:"镜头 1 快速裁剪起点" });
+  const apply = screen.getByRole("button", { name:"应用裁剪" });
   fireEvent.blur(trim);
+  expect(onPreview).not.toHaveBeenCalled();
+  fireEvent.click(apply);
+  expect(apply).toBeDisabled();
+  fireEvent.click(apply);
   expect(onPreview).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole("button", { name:"完成尝试" }));
   fireEvent.blur(trim);
+  expect(onPreview).toHaveBeenCalledTimes(1);
+  expect(apply).toBeEnabled();
+  fireEvent.click(apply);
   expect(onPreview).toHaveBeenCalledTimes(2);
+  expect(onPreview).toHaveBeenLastCalledWith({ operation_type:"TrimClip", clip_id:"clip-1", source_start_seconds:1.5 });
 });

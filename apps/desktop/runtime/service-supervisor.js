@@ -69,9 +69,9 @@ function createServiceSupervisor({ isDev, webPort, resourcesPath, apiEnvironment
     return new Promise((resolve, reject) => {
       const server = require('net').createServer();
       server.once('error', (error) => {
-        reject(new Error(error.code === 'EADDRINUSE'
+        reject(Object.assign(new Error(error.code === 'EADDRINUSE'
           ? `本地 Web 端口 ${port} 已被占用，本次未启动 Web 服务。`
-          : `本地 Web 端口 ${port} 无法绑定（${error.code || error.message}）。`));
+          : `本地 Web 端口 ${port} 无法绑定（${error.code || error.message}）。`), { code: error.code }));
       });
       server.listen(port, '127.0.0.1', () => {
         server.close(resolve);

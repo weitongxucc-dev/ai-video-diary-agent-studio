@@ -22,39 +22,61 @@ function localProgressKey(memberId: string) {
   return `welcome-step:local:${memberId}`;
 }
 
+class SetupError extends Error {}
+class StorageError extends SetupError {}
+
 async function checkWorkspaceStorage() {
   const result = await getSetupPreflight("workspace");
   if (result.overall !== "ready") {
-    throw new Error(result.checks.find(check => check.required)?.summary || "工作区存储尚不可用。");
+    throw new StorageError("无法使用工作区存储，请检查原磁盘是否已连接并允许访问。");
   }
 }
 
 async function completeWorkspace() {
   const result = await completeOnboarding();
-  if (!result.completed) throw new Error("工作区尚未完成初始化，请重试。");
+  if (!result.completed) throw new SetupError("工作区尚未完成初始化，请重试。");
   return result.workspace_id;
 }
 
 function failure(cause: unknown) {
-  return cause instanceof Error ? cause.message : "无法打开工作区，请检查原存储位置后重试。";
+  return {
+    message: cause instanceof SetupError ? cause.message : "暂时无法确认工作区状态，请稍后重试。",
+    storage: cause instanceof StorageError,
+  };
 }
 
 export function useWelcomeSetup() {
-  const router = useRouter();
+  const { replace, refresh } = useRouter();
   const local = isLocalAuthMode();
   const [step, setStep] = useState<Step>("welcome");
   const [restoring, setRestoring] = useState(local);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<ReturnType<typeof failure> | null>(null);
+  const [restoreAttempt, setRestoreAttempt] = useState(0);
+  const [restoreError, setRestoreError] = useState<ReturnType<typeof failure> | null>(null);
+
+  function retryRestore() {
+    setRestoring(true);
+    setRestoreError(null);
+    setRestoreAttempt(value => value + 1);
+  }
   const [progressKey, setProgressKey] = useState<string | null>(null);
   const [consent, setConsent] = useState(false);
 
   useEffect(() => {
     if (!local) return;
     let active = true;
+    let returning = false;
     async function restore() {
       const member = await ensureLocalMemberIdentity();
-      if (!active || member.onboarding_complete) return;
+      if (!active) return;
+      if (member.onboarding_complete) {
+        if (restoreAttempt > 0) {
+          replace("/");
+          returning = true;
+        }
+        return;
+      }
       const key = localProgressKey(member.member_id);
       const saved = savedStep(key);
       if (!saved) return;
@@ -65,14 +87,14 @@ export function useWelcomeSetup() {
         setStep(saved);
       }
     }
-    void restore().catch(cause => { if (active) setError(failure(cause)); })
-      .finally(() => { if (active) setRestoring(false); });
+    void restore().catch(cause => { if (active) setRestoreError(failure(cause)); })
+      .finally(() => { if (active && !returning) setRestoring(false); });
     return () => { active = false; };
-  }, [local]);
+  }, [local, restoreAttempt, replace]);
 
   async function start() {
     setBusy(true);
-    setError("");
+    setError(null);
     try {
       let key: string;
       if (local) {
@@ -98,24 +120,24 @@ export function useWelcomeSetup() {
 
   async function finish() {
     setBusy(true);
-    setError("");
+    setError(null);
     try {
       let key = progressKey;
       if (local) {
         const member = await ensureLocalMemberIdentity();
         const currentKey = localProgressKey(member.member_id);
-        if (key && currentKey !== key) throw new Error("本机成员已切换，请重新打开首次设置。");
+        if (key && currentKey !== key) throw new SetupError("本机成员已切换，请重新打开首次设置。");
         await completeWorkspace();
         key = currentKey;
       } else if (!key || step === "welcome") {
         key = `welcome-step:${await completeWorkspace()}`;
       }
       localStorage.removeItem(key);
-      router.replace("/");
-      router.refresh();
+      replace("/");
+      refresh();
     } catch (cause) { setError(failure(cause)); }
     finally { setBusy(false); }
   }
 
-  return { step, restoring, busy, error, progressKey, consent, setConsent, start, go, finish };
+  return { step, restoring, retryRestore, restoreError, busy, error, progressKey, consent, setConsent, start, go, finish };
 }

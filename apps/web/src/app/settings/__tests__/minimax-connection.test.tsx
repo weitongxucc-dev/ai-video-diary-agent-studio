@@ -55,7 +55,7 @@ describe("SettingsPage MiniMax 地址保存（原首次设置表单已退役）"
       fireEvent.click(screen.getByRole("button", { name: "模型服务" }));
       fireEvent.click(screen.getByRole("option", { name: "MiniMax" }));
     }
-    fireEvent.change(screen.getByLabelText("模型 API Key"), { target: { value: "synthetic-offline-key" } });
+    fireEvent.change(screen.getByLabelText("连接密钥"), { target: { value: "synthetic-offline-key" } });
     expect(screen.getByLabelText("模型服务地址")).toHaveValue(expected);
     fireEvent.click(screen.getByRole("button", { name: "保存连接" }));
     await waitFor(() => expect(api.updateRuntimeSettings).toHaveBeenCalledWith({

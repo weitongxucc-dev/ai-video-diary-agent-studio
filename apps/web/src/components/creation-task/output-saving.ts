@@ -1,86 +1,68 @@
 import type { CreationTaskSubtitleTrack } from "@/lib/types";
-import { errorDetails } from "./request-errors";
+import type { errorDetails } from "./request-errors";
+
 export type SaveFeedback = {
     error: ReturnType<typeof errorDetails> | null;
     notice: string | null;
 };
+
+type NativeSaveResult = { saved: boolean; canceled?: boolean; fileName?: string; error?: string };
+
+const retrySave = "请返回作品检查所选内容是否可用，再选择保存位置重试。";
+const nativeSaveActions = new Set([
+    "保存位置已不可用，请选择其他文件夹。",
+    "保存位置空间不足，请释放空间或选择其他位置。",
+    "无法写入所选位置，请选择可写的文件夹。",
+    "保存来源已失效，请返回当前应用窗口后重试。",
+    "当前无法按原选择保存，请刷新作品后重新选择。",
+    "暂时无法读取所选内容，请返回作品核对后重试。",
+]);
+
+function unsaved(label: string, nextStep: string): SaveFeedback {
+    const retained = label === "字幕" ? "当前任务与字幕草稿未修改。" : "";
+    return { error: { message: `${label}没有保存到本地。${retained}${nextStep}`, repairAction: null, impact: null, code: null }, notice: null };
+}
+
+async function saveLocally(label: string, save: () => Promise<NativeSaveResult>): Promise<SaveFeedback> {
+    try {
+        const result = await save();
+        if (result.error) return unsaved(label, nativeSaveActions.has(result.error) ? result.error : retrySave);
+        if (result.saved) return { error: null, notice: `${label === "成片" ? "" : label}已保存${result.fileName ? `：${result.fileName}` : "到所选位置"}` };
+        if (result.canceled) return { error: null, notice: `已取消保存${label}。` };
+        return unsaved(label, retrySave);
+    } catch {
+        return unsaved(label, retrySave);
+    }
+}
+
 export async function saveTaskVideo(taskId: string, expectedVersionId: string | null): Promise<SaveFeedback> {
-    let error: SaveFeedback["error"] = null;
-    let notice: string | null = null;
+    if (!expectedVersionId) return unsaved("成片", "当前成片还无法核对版本，请刷新作品并等待当前版本制作完成。");
     const saver = window.electronAPI?.saveRenderedVideo;
-    try {
-        if (!expectedVersionId)
-            throw new Error("当前成片缺少时间线版本，请刷新任务并等待当前版本制作完成后再保存。");
-        if (!saver)
-            throw new Error("请在桌面客户端中使用原生保存功能。浏览器预览不会接收文件路径。");
-        const result = await saver(taskId, expectedVersionId);
-        if (result.error)
-            throw new Error(result.error);
-        if (result.saved)
-            notice = `已保存${result.fileName ? `：${result.fileName}` : "到所选位置"}`;
-        else if (result.canceled)
-            notice = "已取消保存成片。";
-    }
-    catch (cause) {
-        const details = errorDetails(cause);
-        // 保存失败必须同时给普通人三件能判断的事：没保存成、为什么、接下来怎么做。
-        // 桌面端返回的原始报错保留在 details.message 里，不被通用文案吞掉。
-        error = saver
-            ? { ...details, message: `成片没有保存到本地。${details.message}`, repairAction: "请先检查当前成片和本地服务是否可用（成片是否还在、本地服务是否已停止或返回错误），再检查保存位置是否可写（例如外接盘仍已连接、目录还有剩余空间）；问题恢复后再次点击「保存到本地」。" }
-            : { ...details, message: `成片没有保存到本地。${details.message}` };
-    }
-    return { error, notice };
+    if (!saver) return unsaved("成片", "请在桌面应用中保存成片。");
+    return saveLocally("成片", () => saver(taskId, expectedVersionId));
 }
+
 export async function saveTaskCover(taskId: string, coverId: string): Promise<SaveFeedback> {
-    let error: SaveFeedback["error"] = null;
-    let notice: string | null = null;
-    try {
-        const saver = window.electronAPI?.saveCoverImage;
-        if (!saver)
-            throw new Error("请在桌面客户端中保存封面；浏览器预览不支持本地保存。");
-        const result = await saver(taskId, coverId);
-        if (result.error)
-            throw new Error(result.error);
-        if (result.saved)
-            notice = `封面已保存${result.fileName ? `：${result.fileName}` : "到所选位置"}`;
-        else if (result.canceled)
-            notice = "已取消保存封面。";
-    }
-    catch (cause) {
-        error = errorDetails(cause);
-    }
-    return { error, notice };
+    const saver = window.electronAPI?.saveCoverImage;
+    if (!saver) return unsaved("封面", "请在桌面应用中保存封面。");
+    return saveLocally("封面", () => saver(taskId, coverId));
 }
+
 export async function saveTaskSubtitles(taskId: string, mode: "zh" | "en" | "zh-en", versionId: string | null, tracks: CreationTaskSubtitleTrack[], activeTrack: CreationTaskSubtitleTrack | null): Promise<SaveFeedback> {
-    let error: SaveFeedback["error"] = null;
-    let notice: string | null = null;
-    try {
-        const usableTrack = (language: "zh-CN" | "en-US") => [activeTrack, ...tracks].find((track) => track?.language === language && track.status === "valid" && track.cues.length > 0);
-        const chinese = usableTrack("zh-CN");
-        const english = usableTrack("en-US");
-        if (!versionId || (mode !== "en" && !chinese) || (mode !== "zh" && !english)) {
-            throw new Error("当前版本缺少所选语言的有效字幕，请先检查或生成字幕。");
-        }
-        const saver = window.electronAPI?.saveSubtitleFile;
-        if (!saver)
-            throw new Error("请在桌面客户端中保存字幕；浏览器预览不支持本地保存。");
-        const result = await saver({
-            taskId: taskId,
-            expectedVersionId: versionId,
-            mode,
-            ...(mode !== "en" ? { zhTrackId: chinese!.id } : {}),
-            ...(mode !== "zh" ? { enTrackId: english!.id } : {}),
-        });
-        if (result.error)
-            throw new Error(result.error);
-        if (result.saved)
-            notice = `字幕已保存${result.fileName ? `：${result.fileName}` : "到所选位置"}`;
-        else if (result.canceled)
-            notice = "已取消保存字幕。";
+    const usableTrack = (language: "zh-CN" | "en-US") => [activeTrack, ...tracks].find((track) =>
+        track?.language === language && track.status === "valid" && track.cues.length > 0);
+    const chinese = usableTrack("zh-CN");
+    const english = usableTrack("en-US");
+    if (!versionId || (mode !== "en" && !chinese) || (mode !== "zh" && !english)) {
+        return unsaved("字幕", "当前版本缺少所选语言的有效字幕，请先检查或生成字幕。");
     }
-    catch (cause) {
-        const details = errorDetails(cause);
-        error = { ...details, message: `字幕没有保存到本地。${details.message}`, repairAction: "当前任务与字幕草稿未修改；检查保存位置后可直接重试保存。" };
-    }
-    return { error, notice };
+    const saver = window.electronAPI?.saveSubtitleFile;
+    if (!saver) return unsaved("字幕", "请在桌面应用中保存字幕。");
+    return saveLocally("字幕", () => saver({
+        taskId,
+        expectedVersionId: versionId,
+        mode,
+        ...(mode !== "en" ? { zhTrackId: chinese!.id } : {}),
+        ...(mode !== "zh" ? { enTrackId: english!.id } : {}),
+    }));
 }
