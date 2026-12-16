@@ -153,12 +153,62 @@ class TaskAuthorizationUseCase:
         if segment is not None:
             return (segment[2] == "generated" and f"{segment[0]}:{segment[1]}" in authorization.resource_scope.get("voices", [])
                 or segment[2] == "recorded" and self._derived_reference(conn, authorization, task, segment[3], seen))
-        row = conn.execute("SELECT a.input_refs_json FROM artifact_records a JOIN job_runs j "
+        row = conn.execute("SELECT a.input_refs_json,a.kind,a.producer_job_id,j.kind AS producer_kind,"
+            "j.status AS producer_status,j.input_digest,j.output_refs_json FROM artifact_records a JOIN job_runs j "
             "ON j.workspace_id=a.workspace_id AND j.id=a.producer_job_id "
             "WHERE a.workspace_id=? AND a.task_id=? AND j.task_id=? AND a.logical_ref=?",
             (ws,task_id,task_id,reference)).fetchone()
-        return row is not None and all(self._derived_reference(conn, authorization, task, ref, seen.copy())
-                                      for ref in json.loads(row[0]))
+        if row is None:
+            return False
+        inputs = json.loads(row['input_refs_json'])
+        plans = [ref for ref in inputs if isinstance(ref, str) and ref.startswith('montage-plan://')]
+        if plans and not self._owns_render_plan_input(conn, task, reference, row, inputs, plans):
+            return False
+        return all(self._derived_reference(conn, authorization, task, ref, seen.copy())
+                   for ref in inputs if ref not in plans)
+
+    def _owns_render_plan_input(self, conn, task, reference, artifact, inputs, plans):
+        """Validate the plan metadata edge of a published render, separately from media inputs."""
+        field = {'rendered_video': 'output_path', 'subtitle_track': 'subtitle_path'}.get(artifact['kind'])
+        if (field is None or artifact['producer_kind'] != 'creation_task_montage_render'
+                or artifact['producer_status'] != 'succeeded' or not task.current_timeline_version_id
+                or len(inputs) <= len(plans)
+                or not task.montage_plan_id or plans != [f'montage-plan://{task.id}/{task.montage_plan_id}']):
+            return False
+        try:
+            version = self.repository.timeline_records.get_timeline_version(task.workspace_id,
+                task.current_timeline_version_id, connection=conn)
+            snapshot = version.snapshot
+            montage = snapshot['montage']
+            transform = self.repository.lineage_records.get_transform_run(task.workspace_id,
+                snapshot['transform_run_id'], connection=conn)
+        except KeyError:
+            return False
+        outputs = json.loads(artifact['output_refs_json'])
+        if (version.task_id != task.id or not version.parent_version_id
+                or snapshot.get('render_input_timeline_version_id') != version.parent_version_id
+                or snapshot.get('render_input_digest') != artifact['input_digest']
+                or (montage.get('workspace_id'), montage.get('task_id'), montage.get('id'), montage.get('status'), montage.get(field))
+                    != (task.workspace_id, task.id, task.montage_plan_id, 'rendered', reference)
+                or reference not in outputs or outputs != snapshot.get('output_refs')
+                or (transform.task_id, transform.job_id, transform.transform_type, transform.status, transform.input_digest)
+                    != (task.id, artifact['producer_job_id'], 'montage_render', 'succeeded', artifact['input_digest'])
+                or transform.input_refs != inputs or transform.output_refs != outputs):
+            return False
+        try:
+            base = self.repository.timeline_records.get_timeline_version(task.workspace_id,
+                version.parent_version_id, connection=conn)
+            from app.creation.render_stage_use_case import render_input_refs
+            from app.montage import creation_task_montage_plan_from_payload
+            input_plan = creation_task_montage_plan_from_payload(base.snapshot['montage'])
+        except (KeyError, ValueError):
+            return False
+        if ((base.task_id, input_plan.workspace_id, input_plan.task_id, input_plan.id)
+                != (task.id, task.workspace_id, task.id, task.montage_plan_id)
+                or render_input_refs(task, input_plan) != inputs):
+            return False
+        return conn.execute('SELECT 1 FROM creation_task_montage_plans WHERE workspace_id=? AND task_id=? AND id=?',
+            (task.workspace_id, task.id, task.montage_plan_id)).fetchone() is not None
 
     def ensure(self, task, actor, *, interactive=False):
         identity = self.identity(actor)

@@ -14,6 +14,7 @@ from app.artifact_store import ArtifactStore
 from app.canvas import canvas_size
 from app.creation.contracts import ArtifactRecord, JobRun, TimelineVersion, TransformRun
 from app.creation.output_observation_use_case import OutputObservationRejected, OutputObservationUseCase
+from app.creation.task_authorization import TaskAuthorizationUseCase
 from app.host_resource_probes import CpuRenderBudget, HostProcessProbe
 from app.local_members import LocalMemberService
 from app.models import utc_now
@@ -21,6 +22,69 @@ from app.montage import CreationTaskMontagePlan, MontageClip, creation_task_mont
 from app.production import MaterialAsset, MaterialSegment
 from app.task_audio import TASK_MEDIA_CONTEXT
 from test_task_media_grants import case
+
+
+@pytest.mark.parametrize('change', [None, 'other_task', 'other_plan', 'other_input_version',
+                                   'other_digest', 'failed_render', 'outside_source', 'plan_only', 'other_kind', 'revoked'])
+def test_composed_output_scope_verifies_the_render_plan_and_each_media_input(tmp_path, change):
+    repo, actor, *_ = case(tmp_path)
+    library = repo.video_library_path
+    library.mkdir(parents=True, exist_ok=True)
+    source = library / 'approved.mp4'
+    source.write_bytes(b'fixture source')
+    stat = source.stat()
+    asset = repo._save_asset(MaterialAsset('source', 'local', source.name, str(source), stat.st_size,
+        datetime.fromtimestamp(stat.st_mtime, timezone.utc), owner_user_id=actor.member_id))
+    source_ref = repo.workspace_media_reference_for_asset('local', asset.id)
+    with repo._connect() as conn:
+        repo._claim_workspace_media_reference(conn, workspace_id='local', reference=source_ref)
+        conn.execute("UPDATE creation_tasks SET payload=json_set(payload,'$.stage','review') WHERE workspace_id=? AND id=?",
+            ('local', 'task'))
+    video, captions = 'artifacts/task/final.mp4', 'artifacts/task/final.srt'
+    clip = MontageClip('clip', 'cue', asset.id, None, source_ref, 0, 2, 0, 2, 1, [], False)
+    montage = CreationTaskMontagePlan('montage', 'local', 'task', None, 'source', 'rendered',
+        [], [clip], 2, 0, output_path=video, subtitle_path=captions)
+    plan = creation_task_montage_plan_to_payload(montage)
+    repo.montage_plan_adoption.save_creation_task_montage_plan('local', 'task', montage.id, plan)
+    repo.timeline_records.create_timeline_version(TimelineVersion('input', 'local', 'task', None, 1,
+        {'montage': {**plan, 'status': 'ready', 'output_path': None, 'subtitle_path': None}}, None))
+    kind = 'subtitle_render' if change == 'other_kind' else 'creation_task_montage_render'
+    producer = repo.job_records.create_job_run(JobRun('inner', 'local', 'task', kind,
+        'render-key', 'sealed-input'))
+    running = repo.job_records.claim_job_run('local', producer.id)
+    plan_task = 'another-task' if change == 'other_task' else 'task'
+    plan_id = 'another-plan' if change == 'other_plan' else montage.id
+    refs = [f'montage-plan://{plan_task}/{plan_id}']
+    if change != 'plan_only':
+        refs.append(source_ref)
+    if change == 'outside_source':
+        refs.append('workspace://unapproved.mp4')
+    for artifact_id, kind, output in [('picture', 'rendered_video', video), ('captions', 'subtitle_track', captions)]:
+        repo.execution_records.create_artifact_record(ArtifactRecord(artifact_id, 'local', 'task', kind,
+            output, hashlib.sha256(output.encode()).hexdigest(), 1, producer.id, refs))
+    repo.lineage_records.create_transform_run(TransformRun('transform', 'local', 'task', producer.id,
+        'montage_render', producer.input_digest, refs, [video, captions], 'fixture', {}, 'succeeded',
+        running.started_at, utc_now()))
+    if change == 'failed_render':
+        repo.job_records.finish_job_run('local', producer.id, status='failed', output_refs=[video, captions],
+            failure_reason='fixture failure', impact='no usable output', repair_action='check the original job')
+    else:
+        repo.job_records.finish_job_run('local', producer.id, status='succeeded', output_refs=[video, captions])
+    repo.timeline_records.create_timeline_version(TimelineVersion('delivery', 'local', 'task', 'input', 2, {
+        'montage': plan, 'output_refs': [video, captions], 'transform_run_id': 'transform',
+        'render_input_timeline_version_id': 'old-version' if change == 'other_input_version' else 'input',
+        'render_input_digest': 'another-input' if change == 'other_digest' else producer.input_digest,
+    }, None))
+    task = repo.task_records.get_creation_task('local', 'task')
+    authorizations = TaskAuthorizationUseCase(repo, lambda _: 'ready')
+    granted = authorizations.ensure(task, actor, interactive=True)
+    if change == 'revoked':
+        repo.task_authorization_records.save_task_authorization(replace(granted, revision=granted.revision + 1,
+            revoked_at=utc_now()), expected_revision=granted.revision)
+
+    assert authorizations.verdict(actor, task.id, 'task_media', references=[video, captions]) == (
+        'ready' if change is None else 'unauthorized')
+    assert authorizations.verdict(actor, task.id, 'task_media', references=['montage-plan://task/montage']) == 'unauthorized'
 
 
 def test_public_actual_output_observation_and_fixed_request_replay(tmp_path, monkeypatch, granted_media):
