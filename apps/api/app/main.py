@@ -5,6 +5,7 @@ from app.assistant.media_result_binding import AssistantMediaResultBinding
 from app.assistant.execution_binding import AssistantExecutionBinding, ExecutionBindingRejected
 from app.assistant import home_plan_turn_use_case as home_plan
 from app.assistant.stream_response import AssistantStreamTransport
+from app.llm_connections import resolve_llm_connection
 from app.assistant.task_turn_routes import TaskTurnHTTPAdapter, build_task_turn_router
 from app.assistant.workspace_save_notifications import WorkspaceSaveNotifications
 from app.assistant.conversation_routes import ConversationHTTPAdapter, build_conversation_router
@@ -3510,6 +3511,9 @@ def _task_turn_http_adapter():
         clip_material=_assistant_task_clip_material_selection,
         material_snapshot=_assistant_material_selection_snapshot,
         settings_for=_workspace_settings_for,
+        connection_access=_require_llm_connection_access,
+        continuation_access=_can_continue_llm_connection,
+        selected_settings_for=lambda workspace, selection: resolve_llm_connection(workspace, selection, settings),
         read_goal_plan=_creation_plan_for_task_or_404,
         goal_shutting_down=lambda: assistant_continuation_driver is not None and assistant_continuation_driver.stop_event.is_set(),
         runtime_for=lambda: _creation_runtime(),
@@ -5257,11 +5261,41 @@ def _require_feature(feature: str) -> None:
         )
 
 
+def _can_continue_llm_connection(goal: dict) -> bool:
+    # TaskBusiness.original has already rechecked the device authorization for this exact account.
+    if auth_context.enabled:
+        return goal["workspace_id"] != LEGACY_WORKSPACE_ID
+    member = find_member(local_members_service, goal["member_id"])
+    return goal["workspace_id"] == LEGACY_WORKSPACE_ID and member is not None and member.role == "owner"
+
+
+def _require_llm_connection_access(request: Request, workspace_id: str) -> None:
+    """Shared local configuration needs its owner. Account spaces require the actual device binding."""
+    if auth_context.enabled:
+        principal = getattr(request.state, "principal", None)
+        if (not principal or principal.workspace_id != workspace_id or _local_member_token(request)
+                or workspace_id == LEGACY_WORKSPACE_ID):
+            raise HTTPException(403, "请先切换到自己的工作区。")
+        try:
+            DeviceAccountService(settings, trusted_device_credential()).require_workspace_access(principal)
+        except DeviceAccountError as exc:
+            if exc.kind == "unavailable":
+                raise HTTPException(503, "暂时无法核实设备权限，请稍后重试。") from exc
+            raise HTTPException(403, "当前账号无权使用这台电脑上的连接。") from exc
+        return
+    if workspace_id != LEGACY_WORKSPACE_ID or not _local_member_token(request):
+        raise HTTPException(403, "请先确认本机成员身份。")
+    denied = _local_member_write_guard(request)
+    if denied is not None:
+        raise HTTPException(denied.status_code, "请使用这台电脑的主账号管理和使用其他连接。")
+
+
 def _runtime_settings_http_router(route_names):
     return build_runtime_settings_router(
         workspace_for=lambda: current_workspace_id,
         settings_for=lambda: settings,
         auth_for=lambda: auth_context,
+        llm_connection_access=_require_llm_connection_access,
         workspace_settings_for=lambda: _workspace_observed_settings_for,
         complete_local_onboarding=lambda request: local_members_service.complete_onboarding(_local_member_token(request)),
         health_for=lambda: runtime_health,
@@ -5294,7 +5328,7 @@ app.include_router(_runtime_settings_http_router(("get_setup_preflight",)))
 app.include_router(_runtime_settings_http_router(("complete_onboarding",)))
 
 
-app.include_router(_runtime_settings_http_router(("get_runtime_settings",)))
+app.include_router(_runtime_settings_http_router(("get_runtime_settings", "get_llm_connections", "update_llm_connections")))
 
 
 app.include_router(_runtime_settings_http_router(("update_runtime_settings",)))

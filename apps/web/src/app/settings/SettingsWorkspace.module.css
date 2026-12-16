@@ -52,3 +52,11 @@
 .main :global(.settings-creators) a::after { content:"→"; color:var(--text-3); font-size:13px; }
 .main :global(.settings-creators) a:hover { background:var(--surface-2); border-color:var(--border-2); }
 .main :global(.settings-creators) a:hover::after { color:var(--accent); }
+
+.extraConnections { margin-top:24px; max-width:640px; }
+.extraConnections p { margin:0; }
+.connectionList { display:grid; gap:12px; padding:0; margin:0; list-style:none; }
+.connectionList li { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; padding:12px 0; border-bottom:1px solid var(--rule); }
+.connectionList li > div:first-child { display:grid; gap:4px; min-width:0; overflow-wrap:anywhere; }
+.connectionList strong { display:flex; align-items:center; gap:8px; }
+.connectionList span { color:var(--text-2); }

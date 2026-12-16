@@ -7,6 +7,9 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 
+from app.assistant.failures import AssistantUnavailable
+from app.llm_connections import LlmConnectionSelectionError
+
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 
@@ -30,7 +33,7 @@ from app.schemas import (
 
 
 class TaskTurnHTTPAdapter:
-    def __init__(self, *, conversations_for, window_case_for, workspace_for, read_task, read_task_record, read_caller, content_visible, read_member, conversation_owner, member_scope, clean_text, safe_text, validate_reference, profile_snapshot, knowledge_snapshot, access_task, read_subtitles, resolve_scope, read_timeline, timeline_for_task, clip_material, material_snapshot, settings_for, read_goal_plan, goal_shutting_down, runtime_for, local_token, request_actor, require_actor, native_handler, run_task, register_control, forget_control, stop_control, stream_for, applied_edit, storyboard, script_tool, related_media, edit_request, media_binding, completed_media, read_media, read_script, bound_execution, bind_observation, bind_execution, read_proposal, read_intent, render_edit_preview, read_event, list_events, goal_for, bind_goal_scope, wake, read_quality, read_window, read_segment, read_restore, generation_for):
+    def __init__(self, *, conversations_for, window_case_for, workspace_for, read_task, read_task_record, read_caller, content_visible, read_member, conversation_owner, member_scope, clean_text, safe_text, validate_reference, profile_snapshot, knowledge_snapshot, access_task, read_subtitles, resolve_scope, read_timeline, timeline_for_task, clip_material, material_snapshot, settings_for, connection_access, continuation_access, selected_settings_for, read_goal_plan, goal_shutting_down, runtime_for, local_token, request_actor, require_actor, native_handler, run_task, register_control, forget_control, stop_control, stream_for, applied_edit, storyboard, script_tool, related_media, edit_request, media_binding, completed_media, read_media, read_script, bound_execution, bind_observation, bind_execution, read_proposal, read_intent, render_edit_preview, read_event, list_events, goal_for, bind_goal_scope, wake, read_quality, read_window, read_segment, read_restore, generation_for):
         self._conversations_for = conversations_for
         self._window_case_for = window_case_for
         self._workspace_for = workspace_for
@@ -54,6 +57,9 @@ class TaskTurnHTTPAdapter:
         self._clip_material = clip_material
         self._material_snapshot = material_snapshot
         self._settings_for = settings_for
+        self._connection_access = connection_access
+        self._continuation_access = continuation_access
+        self._selected_settings_for = selected_settings_for
         self._read_goal_plan = read_goal_plan
         self._goal_shutting_down = goal_shutting_down
         self._runtime_for = runtime_for
@@ -208,6 +214,25 @@ class TaskTurnHTTPAdapter:
             return None
         return {key: facts[key] for key in ("version", "title", "body")}
 
+    def _goal_settings(self, goal):
+        # Follow-up inputs may change the editing target, never the authorized service.
+        original = self._conversations_for().consumed_turn_request_context(
+            goal["original_turn_id"], goal["conversation_id"], goal["workspace_id"], goal["member_id"],
+            original=True)
+        if not original:
+            raise AssistantUnavailable("无法核实原对话使用的服务，请打开作品核对后再继续。")
+        if original.get("llm_connection") is not None and not self._continuation_access(goal):
+            raise AssistantUnavailable("当前成员已无法使用原来的文字服务，请在作品中重新选择。")
+        try:
+            return self._turn_settings(goal["workspace_id"], original.get("llm_connection"))
+        except LlmConnectionSelectionError as exc:
+            raise AssistantUnavailable(exc.message) from exc
+
+    def _turn_settings(self, workspace_id, selection):
+        if selection is None:
+            return self._settings_for(workspace_id)
+        return self._selected_settings_for(workspace_id, selection)
+
     def _run(self, stage, request, on_event):
         sanitizer = self._stream_for().sanitizer(stage.workspace_id) if on_event is None else None
         def record_event(event):
@@ -231,7 +256,7 @@ class TaskTurnHTTPAdapter:
         listening = (request.app.state.workspace_save_notifications.listen(
             stage.workspace_id, stage.member_id, stage.task_id, stage.turn_id, on_event)
             if on_event is not None else nullcontext())
-        settings = self._settings_for(stage.workspace_id)
+        settings = stage.settings
         references = self.frozen_references(request, stage.conversation_id, stage.turn_id)
         inline_knowledge = self._read_inline_knowledge(request, settings, references)
         with listening:
@@ -317,7 +342,8 @@ class TaskTurnHTTPAdapter:
             host = TaskBusinessAdapter(business)
             native = NativeOperationHandler(business.native_case, stage.native_actor, None, self._runtime_for,
                 delegate=host.native_call)
-            return self._run_task(self._settings_for(goal['workspace_id']), workspace_id=goal['workspace_id'],
+            settings = self._goal_settings(goal)
+            return self._run_task(settings, workspace_id=goal['workspace_id'],
                 caller_user_id=goal['member_id'], task_id=goal['task_id'], conversation_id=goal['conversation_id'],
                 message=stage.message, stage=stage.stage, selected_refs=stage.selected_refs,
                 playhead_ms=stage.playhead_ms, on_event=stage.on_event, turn_id=stage.turn_id,
@@ -327,7 +353,12 @@ class TaskTurnHTTPAdapter:
                 material_selection=None, selected_references=stage.task_version.get('selected_references', []),
                 continuation_context=jsonable_encoder(stage.continuation_context))
         if isinstance(stage, task.ReadSettings):
-            return self._settings_for(stage.workspace_id)
+            if stage.selection is not None:
+                self._connection_access(request, stage.workspace_id)
+            try:
+                return self._turn_settings(stage.workspace_id, stage.selection)
+            except LlmConnectionSelectionError as exc:
+                raise HTTPException(exc.status_code, {"error": exc.code, "message": exc.message}) from exc
         if isinstance(stage, task.SafeText):
             return self._safe_text(stage.value, stage.workspace_id)
         if isinstance(stage, task.RequireActor):

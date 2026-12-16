@@ -26,8 +26,13 @@ from weakref import WeakValueDictionary
 
 from app.config import Settings, runtime_env_file_path
 
-# 唯一进钥匙串的两个字段。其余凭据（腾讯云、ProductHunt、Supabase）本单不动。
+# The default connection and its recovery record select only these legacy slots.
 WORKSPACE_SECRET_FIELDS = ("llm_api_key", "deepseek_api_key")
+EXTRA_LLM_SECRET_FIELDS = {
+    "deepseek": "extra_llm_deepseek_api_key",
+    "minimax": "extra_llm_minimax_api_key",
+}
+_STORED_SECRET_FIELDS = (*WORKSPACE_SECRET_FIELDS, *EXTRA_LLM_SECRET_FIELDS.values())
 
 # 快照里允许出现的非密钥字段。写入前按这张名单过滤，密钥字段永远写不进去。
 WORKSPACE_CONFIG_FIELDS = (
@@ -169,7 +174,7 @@ def _secret_write_line(workspace_id: str, field: str, value: str) -> str:
 
 def save_workspace_secret(workspace_id: str, field: str, value: str) -> None:
     """把一把密钥写进系统钥匙串。失败即抛错，调用方不得退回明文。"""
-    if field not in WORKSPACE_SECRET_FIELDS:
+    if field not in _STORED_SECRET_FIELDS:
         raise ValueError(f"不是本单范围内的文字服务密钥：{field}")
     command = _secret_write_line(workspace_id, field, value)
     result = _run_security(["-i"], command_input=command)
@@ -179,13 +184,14 @@ def save_workspace_secret(workspace_id: str, field: str, value: str) -> None:
         _secret_observations[(workspace_id, field)] = "present"
 
 
-def read_workspace_secret(workspace_id: str, field: str) -> str | None:
-    if field not in WORKSPACE_SECRET_FIELDS:
+def read_workspace_secret(workspace_id: str, field: str, *, fresh: bool = False) -> str | None:
+    if field not in _STORED_SECRET_FIELDS:
         raise ValueError(f"不是本单范围内的文字服务密钥：{field}")
-    with _lock:
-        cached = _secret_cache.get((workspace_id, field))
-    if cached is not None:
-        return cached
+    if not fresh:
+        with _lock:
+            cached = _secret_cache.get((workspace_id, field))
+        if cached is not None:
+            return cached
     value = read_workspace_secret_fresh(workspace_id, field)
     if not value:
         return None
@@ -196,7 +202,7 @@ def read_workspace_secret(workspace_id: str, field: str) -> str | None:
 
 def read_workspace_secret_fresh(workspace_id: str, field: str, *, recoverable: bool = False) -> str | None:
     """Read the owned backend without using or populating the cache."""
-    if field not in WORKSPACE_SECRET_FIELDS:
+    if field not in _STORED_SECRET_FIELDS:
         raise ValueError(f"不是本单范围内的文字服务密钥：{field}")
     try:
         result = _run_security([
@@ -219,12 +225,19 @@ def read_workspace_secret_fresh(workspace_id: str, field: str, *, recoverable: b
     return value
 
 
+def workspace_secret_observation(workspace_id: str, field: str) -> bool | None:
+    """Return process-local knowledge without resolving a credential."""
+    with _lock:
+        status = _secret_observations.get((workspace_id, field))
+    return {"present": True, "missing": False}.get(status)
+
+
 def delete_workspace_secret(workspace_id: str, field: str) -> bool:
     """删除一把密钥。返回是否真的删掉了一条；缓存同时清掉。
 
     钥匙串拒绝或锁定时抛错，不当成「没删掉」——那会让界面显示已删、实际还在。
     """
-    if field not in WORKSPACE_SECRET_FIELDS:
+    if field not in _STORED_SECRET_FIELDS:
         raise ValueError(f"不是本单范围内的文字服务密钥：{field}")
     result = _run_security([
         "delete-generic-password",
@@ -240,13 +253,15 @@ def delete_workspace_secret(workspace_id: str, field: str) -> bool:
     return not _is_item_not_found(result)
 
 
-def _workspace_config_fields(payload: object) -> dict[str, str]:
+def _workspace_config_fields(
+    payload: object, allowed_fields: tuple[str, ...] = WORKSPACE_CONFIG_FIELDS,
+) -> dict[str, str]:
     if not isinstance(payload, dict):
         return {}
     return {
         key: value
         for key, value in payload.items()
-        if key in WORKSPACE_CONFIG_FIELDS and isinstance(value, str) and value
+        if key in allowed_fields and isinstance(value, str) and value
     }
 
 
@@ -290,19 +305,22 @@ def _credential_recovery_path(workspace_id: str) -> Path:
 
 def pending_workspace_credential_recovery(workspace_id: str) -> frozenset[str]:
     """Return the credential slots covered by the durable write-ahead record."""
-    path = _credential_recovery_path(workspace_id)
+    return pending_credential_recovery(_credential_recovery_path(workspace_id), frozenset(WORKSPACE_SECRET_FIELDS))
+
+
+def pending_credential_recovery(path: Path, slots: frozenset[str]) -> frozenset[str]:
     try:
         if not stat.S_ISREG(path.lstat().st_mode):
-            return frozenset(WORKSPACE_SECRET_FIELDS)
+            return slots
         fields = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return frozenset()
     except (OSError, UnicodeError, ValueError):
-        return frozenset(WORKSPACE_SECRET_FIELDS)
+        return slots
     if (isinstance(fields, list) and fields
-            and all(isinstance(field, str) and field in WORKSPACE_SECRET_FIELDS for field in fields)):
+            and all(isinstance(field, str) and field in slots for field in fields)):
         return frozenset(fields)
-    return frozenset(WORKSPACE_SECRET_FIELDS)
+    return slots
 
 
 def _sync_workspace_directory(path: Path) -> None:
@@ -317,10 +335,14 @@ def _sync_workspace_directory(path: Path) -> None:
 
 def record_workspace_credential_recovery(workspace_id: str, fields: frozenset[str], *, verified: bool = False) -> None:
     """Durably fence the affected slots, or release them after verified persistence."""
-    path = _credential_recovery_path(workspace_id)
+    record_credential_recovery(_credential_recovery_path(workspace_id), workspace_config_path(workspace_id), fields,
+                               verified=verified)
+
+
+def record_credential_recovery(path: Path, config_path: Path, fields: frozenset[str], *, verified: bool = False) -> None:
     if verified:
         try:
-            with workspace_config_path(workspace_id).open("rb") as config:
+            with config_path.open("rb") as config:
                 os.fsync(config.fileno())
         except FileNotFoundError:
             pass
@@ -344,8 +366,14 @@ def record_workspace_credential_recovery(workspace_id: str, fields: frozenset[st
 
 def workspace_connection_revision(workspace_id: str) -> str | None:
     """Identify the workspace config generation using filesystem metadata only."""
+    return workspace_config_revision(
+        workspace_id, workspace_config_path(workspace_id), _credential_recovery_path(workspace_id),
+    )
+
+
+def workspace_config_revision(workspace_id: str, *paths: Path) -> str | None:
     identities = []
-    for path in (workspace_config_path(workspace_id), _credential_recovery_path(workspace_id)):
+    for path in paths:
         try:
             info = path.lstat()
         except FileNotFoundError:
@@ -386,16 +414,19 @@ def _stage_workspace_config(path: Path, payload: bytes, mode: int = 0o600) -> tu
 def prepare_workspace_config(workspace_id: str, fields: dict[str, str]) -> PreparedWorkspaceConfig:
     """Prepare the existing filtered merge, retaining the exact owned original."""
 
-    rejected = sorted(key for key in fields if key in WORKSPACE_SECRET_FIELDS)
+    return prepare_owned_workspace_config(workspace_config_path(workspace_id), WORKSPACE_CONFIG_FIELDS, fields)
+
+
+def prepare_owned_workspace_config(path: Path, allowed_fields: tuple[str, ...], fields: dict[str, str]) -> PreparedWorkspaceConfig:
+    rejected = sorted(key for key in fields if key in _STORED_SECRET_FIELDS)
     if rejected:
         raise WorkspaceSecretStoreError(
             f"密钥不能写进配置文件：{', '.join(rejected)}"
         )
-    path = workspace_config_path(workspace_id)
     original = _workspace_config_file_state(path)
-    merged = _workspace_config_fields(json.loads(original[-1].decode("utf-8"))) if original is not None else {}
+    merged = _workspace_config_fields(json.loads(original[-1].decode("utf-8")), allowed_fields) if original is not None else {}
     for key, value in fields.items():
-        if key in WORKSPACE_CONFIG_FIELDS and isinstance(value, str):
+        if key in allowed_fields and isinstance(value, str):
             cleaned = value.strip()
             if cleaned:
                 merged[key] = cleaned
@@ -479,7 +510,7 @@ class PreparedWorkspaceSecrets:
 
 def prepare_workspace_secret_changes(workspace_id: str, updates: dict[str, str | None]) -> PreparedWorkspaceSecrets:
     for name, value in updates.items():
-        if name not in WORKSPACE_SECRET_FIELDS:
+        if name not in _STORED_SECRET_FIELDS:
             raise ValueError(f"不是本单范围内的文字服务密钥：{name}")
         if value is not None:
             _secret_write_line(workspace_id, name, value)
@@ -624,7 +655,7 @@ def observed_workspace_settings(workspace_id: str, base: Settings | None = None)
 def cached_workspace_secrets(workspace_id: str) -> tuple[str, ...]:
     """Known values for redaction only. Never resolve a credential from storage here."""
     with _lock:
-        return tuple(value for field in WORKSPACE_SECRET_FIELDS if (value := _secret_cache.get((workspace_id, field))))
+        return tuple(value for field in _STORED_SECRET_FIELDS if (value := _secret_cache.get((workspace_id, field))))
 
 
 def workspace_pi_config_dir(workspace_id: str, parent: Path) -> Path:

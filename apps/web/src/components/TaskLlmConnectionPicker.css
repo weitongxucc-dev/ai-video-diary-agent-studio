@@ -1,0 +1,40 @@
+.task-llm-picker {
+  position: relative;
+  min-width: 0;
+}
+
+.task-llm-picker > button {
+  max-width: min(11rem, 38vw);
+}
+
+.task-llm-picker > button > span,
+.task-llm-options button > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.task-llm-options {
+  position: absolute;
+  inset-inline-start: 0;
+  bottom: calc(100% + 4px);
+  z-index: 5;
+  display: grid;
+  width: min(16rem, calc(100vw - 3rem));
+  max-height: min(15rem, 40vh);
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+}
+
+.task-llm-options > button {
+  justify-content: flex-start;
+}
+
+.task-llm-options > p {
+  padding: 4px 8px;
+  font-size: .75rem;
+}

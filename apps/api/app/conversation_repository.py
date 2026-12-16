@@ -2732,13 +2732,15 @@ class ConversationRepository:
         return {row["id"]: {item["kind"]: item for item in attachments}} if attachments else {}
 
 
-    def consumed_turn_request_context(self, turn_id, conversation_id, workspace_id, member_id):
+    def consumed_turn_request_context(self, turn_id, conversation_id, workspace_id, member_id, *, original=False):
         with self._connect() as conn:
             receipt = conn.execute("SELECT r.request_context_json,t.events_json FROM assistant_conversation_request_receipts r "
                 "JOIN assistant_conversation_turns t ON t.id=r.turn_id AND t.conversation_id=r.conversation_id "
                 "WHERE r.turn_id=? AND r.conversation_id=? AND r.workspace_id=? AND r.member_id=? AND r.outcome='consumed'",
                 (turn_id, conversation_id, workspace_id, member_id)).fetchone()
         context = json.loads(receipt['request_context_json']) if receipt else {}
+        if original:
+            return context
         active = active_input(json.loads(receipt["events_json"])) if receipt else None
         return active["request_context"] if active else context
 

@@ -20,6 +20,8 @@ import { ScriptEditor, ConfirmedScriptView } from "../creation-task/ScriptStage"
 import * as creationTaskApi from "@/lib/api/creation-tasks";
 import * as animationTemplateApi from "@/lib/video-template-api";
 import * as candidateApi from "@/lib/api/timeline-candidates";
+const listConnections = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/api/llm-connections", () => ({listLlmConnections: listConnections}));
 const previewReadRestores: (() => void)[] = [];
 vi.mock("@/lib/api/creation-tasks", async importOriginal => ({
   ...await importOriginal<typeof import("@/lib/api/creation-tasks")>(),
@@ -1341,6 +1343,31 @@ describe("CreationTaskWorkspace", () => {
     fireEvent.change(await readyInput("文案要求"), { target: { value: "写下一段" } });
     expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
     expect(sendTurn).toHaveBeenCalledTimes(canRetry ? 2 : 1);
+  });
+
+  it("sends a one-turn connection from the script workspace when default is unavailable", async () => {
+    vi.stubEnv("NEXT_PUBLIC_AUTH_MODE", "local");
+    const task = {...baseTask,stage:"script" as const,confirmed_script_id:null};
+    const initial=workspace(task);
+    const binding={connection_id:"minimax",model:"MiniMax-M3",revision:"script-choice"};
+    listConnections.mockResolvedValueOnce({items:[{...binding,provider:"minimax",base_url:"https://api.minimax.io",configured:null}]});
+    mocks.getRuntimeSettings.mockResolvedValue({status:{llm:{configured:false}}});
+    mocks.askAssistant.mockResolvedValueOnce({reply:"已核对当前文案。",provider:"minimax",model:binding.model,edit_preview:null});
+    try {
+      renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial}/>);
+      fireEvent.change(await readyInput("文案要求"),{target:{value:"核对当前文案"}});
+      fireEvent.click(await screen.findByRole("button",{name:"本轮模型：默认连接"}));
+      fireEvent.click(await screen.findByRole("button",{name:/MiniMax.*发送时核对/}));
+      fireEvent.click(screen.getByRole("button",{name:"发送"}));
+      await waitFor(() => expect(mocks.askAssistant).toHaveBeenCalledWith(task.id,expect.objectContaining({
+        context_stage:"script", message:"核对当前文案", llm_connection:binding,
+      }),expect.any(Function)));
+      expect(await screen.findByText("已核对当前文案。")).toBeVisible();
+      expect(mocks.askAssistant).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+      localStorage.clear();
+    }
   });
 
   it("shows task script dialogue and refreshes the saved draft after the assistant reply", async () => {

@@ -111,7 +111,9 @@ export async function assistantStreamRequest<T>(path: string, body: unknown, onE
         throw new CreationPlanApiError(response.status, typeof details.error === "string" ? details.error : null, typeof details.reason === "string" ? details.reason : typeof detail === "string" ? detail
             : typeof details.detail === "string" ? details.detail
                 : details.error === "creation_task_timeline_version_conflict" && typeof details.message === "string" ? details.message
-                : `请求失败：${response.status}`, typeof details.impact === "string" ? details.impact : null, typeof details.repair_action === "string" ? details.repair_action : null, typeof details.reason === "string" ? details.reason : null);
+                : `请求失败：${response.status}`, typeof details.impact === "string" ? details.impact : null, typeof details.repair_action === "string" ? details.repair_action : null, typeof details.reason === "string" ? details.reason : null,
+            details.submission_effect === "not_submitted" || details.submission_effect === "rejected" || details.submission_effect === "unknown"
+                ? details.submission_effect : null);
     }
     const reader = response.body?.getReader();
     if (!reader)
