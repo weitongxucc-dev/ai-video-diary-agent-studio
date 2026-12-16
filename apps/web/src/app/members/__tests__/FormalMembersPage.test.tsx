@@ -399,7 +399,8 @@ it.each(["lost", "already revoked"] as const)("uses only roster reads to reconci
   const confirm = await openMemberConfirmation();
   await act(async () => fireEvent.click(confirm));
   expect(await screen.findByText(/上一次移除结果尚未确认/)).toBeVisible();
-  expect(screen.getByRole("button", { name: "移除剪辑成员的设备访问" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "移除剪辑成员的设备访问" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "核查剪辑成员的设备访问" })).toBeEnabled();
   expect(localStorage.getItem(memberRevocationKey(owner))).toContain(member.revision);
 
   cleanup();
@@ -413,32 +414,45 @@ it.each(["lost", "already revoked"] as const)("uses only roster reads to reconci
   expect(localStorage.getItem(memberRevocationKey(owner))).toBeNull();
 });
 
-it("lets the owner end the wait after rechecking the same active grant without resending the removal", async () => {
+it("lets the owner end the wait without making the same grant removable and keeps separate members open for checking", async () => {
   const other = { ...member, member_id: target, name: "配音成员", revision: "other-grant" };
-  const currentRoster = [rosterOwner, member, other];
-  rosterRequest.mockImplementation(async () => rosterResponse(currentRoster))
-    .mockResolvedValueOnce(rosterResponse(currentRoster)).mockResolvedValueOnce(rosterResponse(currentRoster))
-    .mockRejectedValueOnce(new Error("fixture request never reached host"));
+  let currentRoster = [rosterOwner, member, other];
+  rosterRequest.mockImplementation(async (_path, init) => {
+    if (init?.method === "POST") throw new Error("fixture request never reached host");
+    return rosterResponse(currentRoster);
+  });
 
-  const { unmount } = render(<FormalMembersPage />);
+  render(<FormalMembersPage />);
   const confirm = await openMemberConfirmation();
   await act(async () => fireEvent.click(confirm));
   expect(await screen.findByText(/剪辑成员.*目前仍可访问此设备.*原移除操作仍有可能完成/)).toBeVisible();
   expect(screen.getByRole("button", { name: "移除配音成员的设备访问" })).toBeDisabled();
-  unmount();
-  render(<FormalMembersPage />);
   const finish = await screen.findByRole("button", { name: "结束等待，继续管理成员" });
   const beforeFinish = rosterRequest.mock.calls.length;
   fireEvent.click(finish);
-  expect(await screen.findByText(/已结束等待.*原移除操作仍有可能完成/)).toBeVisible();
+  expect(await screen.findByText(/已结束等待/)).toBeVisible();
   expect(rosterRequest.mock.calls.slice(beforeFinish).map(([url, init]) => [url, init?.method]))
     .toEqual([[rosterUrl, "GET"]]);
-  expect(localStorage.getItem(memberRevocationKey(owner))).toBeNull();
 
+  cleanup();
+  render(<FormalMembersPage />);
+  expect(await screen.findByRole("button", { name: "核查剪辑成员的设备访问" })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "移除剪辑成员的设备访问" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "移除配音成员的设备访问" }));
   expect(await screen.findByRole("alertdialog", { name: "移除「配音成员」的设备访问？" })).toBeVisible();
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "确认移除设备访问" })));
+  expect(await screen.findByRole("button", { name: "核查配音成员的设备访问" })).toBeEnabled();
   expect(rosterRequest.mock.calls.filter(([, init]) => init?.method === "POST").map(([url]) => url))
-    .toEqual([revokeUrl]);
+    .toEqual([revokeUrl, `${rosterUrl}/${other.member_id}/revoke`]);
+
+  currentRoster = [rosterOwner, { ...member, revision: "new-grant" }, other];
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "核查剪辑成员的设备访问" })));
+  expect(await screen.findByText("该成员的设备访问记录已变化，请查看当前名册。")).toBeVisible();
+  expect(screen.getByRole("button", { name: "核查配音成员的设备访问" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "移除剪辑成员的设备访问" })).toBeDisabled();
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "结束等待，继续管理成员" })));
+  expect(screen.getByRole("button", { name: "移除剪辑成员的设备访问" })).toBeEnabled();
+  expect(rosterRequest.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(2);
 });
 
 it("does not let an old window end the wait for a different grant of the same member", async () => {
@@ -454,8 +468,33 @@ it("does not let an old window end the wait for a different grant of the same me
   fireEvent.click(finish);
   expect(await screen.findByRole("alert")).toHaveTextContent("待核查的移除已变化");
   expect(localStorage.getItem(key)).toBe(JSON.stringify(replacement));
-  expect(screen.getByRole("button", { name: "移除剪辑成员的设备访问" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "移除剪辑成员的设备访问" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "核查剪辑成员的设备访问" })).toBeEnabled();
   expect(rosterRequest.mock.calls.every(([, init]) => init?.method === "GET")).toBe(true);
+});
+
+it("does not submit a stale confirmation for a grant already being checked in another window", async () => {
+  rosterRequest.mockImplementation(async () => rosterResponse());
+  render(<FormalMembersPage />);
+  const confirm = await openMemberConfirmation();
+
+  const key = memberRevocationKey(owner);
+  const outstanding = [{ member_id: member.member_id, revision: member.revision, waiting: false }];
+  localStorage.setItem(key, JSON.stringify(outstanding));
+  await act(async () => fireEvent.click(confirm));
+  expect(await screen.findByRole("button", { name: "核查剪辑成员的设备访问" })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "移除剪辑成员的设备访问" })).not.toBeInTheDocument();
+  const other = { ...owner, member_id: target, name: "成员乙", role: "member" as const };
+  mocks.read.mockResolvedValue(other);
+  await act(async () => mocks.authChange?.("SIGNED_IN", { user: { id: other.member_id } }));
+  expect(await screen.findByText("成员乙")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "核查剪辑成员的设备访问" })).not.toBeInTheDocument();
+
+  mocks.read.mockResolvedValue(owner);
+  await act(async () => mocks.authChange?.("SIGNED_IN", { user: { id: owner.member_id } }));
+  expect(await screen.findByRole("button", { name: "核查剪辑成员的设备访问" })).toBeEnabled();
+  expect(rosterRequest.mock.calls.every(([, init]) => init?.method === "GET")).toBe(true);
+  expect(localStorage.getItem(key)).toBe(JSON.stringify(outstanding));
 });
 
 it("keeps the read error distinct from an empty roster and ignores old roster responses after switching to a device member", async () => {

@@ -4,18 +4,26 @@ import type { DeviceMemberGrant } from "./device-members";
 
 export class MemberRevocationProgressError extends Error {}
 
+export type PendingMemberRevocation = DeviceMemberGrant & { waiting: boolean };
+
 export function memberRevocationKey(identity: CompanionIdentity) {
   return `yaohe:device-member-removal:v1:${JSON.stringify([identity.member_id, identity.device_id, identity.workspace_id])}`;
 }
 
-export function readMemberRevocation(identity: CompanionIdentity): DeviceMemberGrant | null {
+export function readMemberRevocations(identity: CompanionIdentity): PendingMemberRevocation[] {
   try {
     const raw = localStorage.getItem(memberRevocationKey(identity));
-    if (raw === null) return null;
-    const value = JSON.parse(raw) as Partial<DeviceMemberGrant> | null;
-    if (isUuid(value?.member_id) && typeof value?.revision === "string" && value.revision.length > 0) {
-      return { member_id: value.member_id, revision: value.revision };
-    }
+    if (raw === null) return [];
+    const stored: unknown = JSON.parse(raw);
+    const entries = Array.isArray(stored) ? stored : [stored];
+    const pending = entries.map((entry: Partial<PendingMemberRevocation> | null) => {
+      const waiting = Array.isArray(stored) ? entry?.waiting : true;
+      if (!isUuid(entry?.member_id) || typeof entry.revision !== "string" || !entry.revision || typeof waiting !== "boolean") {
+        throw new MemberRevocationProgressError();
+      }
+      return { member_id: entry.member_id, revision: entry.revision, waiting };
+    });
+    if (new Set(pending.map(entry => entry.member_id)).size === pending.length) return pending;
   } catch {
     // Missing and unreadable records have different effects on authorization actions.
   }
@@ -25,16 +33,16 @@ export function readMemberRevocation(identity: CompanionIdentity): DeviceMemberG
 export function withMemberRevocation<T>(
   identity: CompanionIdentity,
   scope: AbortSignal,
-  action: (pending: DeviceMemberGrant | null, save: (grant: DeviceMemberGrant | null) => void) => Promise<T>,
+  action: (pending: PendingMemberRevocation[], save: (pending: PendingMemberRevocation[]) => void) => Promise<T>,
 ) {
   if (!navigator.locks) throw new MemberRevocationProgressError();
   const key = memberRevocationKey(identity);
   return navigator.locks.request(key, { ifAvailable: true }, async lock => {
     scope.throwIfAborted();
     if (!lock) throw new MemberRevocationProgressError();
-    return action(readMemberRevocation(identity), grant => {
+    return action(readMemberRevocations(identity), pending => {
       try {
-        if (grant) localStorage.setItem(key, JSON.stringify({ member_id: grant.member_id, revision: grant.revision }));
+        if (pending.length) localStorage.setItem(key, JSON.stringify(pending));
         else localStorage.removeItem(key);
       } catch {
         throw new MemberRevocationProgressError();

@@ -7,12 +7,14 @@ import { readCompanionContext, type CompanionIdentity } from "@/lib/api/companio
 import { DeviceAccountRequestError } from "./device-account-request";
 import { listDeviceMembers, revokeDeviceMember, type DeviceMember, type DeviceMemberGrant } from "./device-members";
 import {
-  MemberRevocationProgressError, memberRevocationKey, readMemberRevocation, withMemberRevocation,
+  MemberRevocationProgressError, memberRevocationKey, readMemberRevocations, withMemberRevocation,
+  type PendingMemberRevocation,
 } from "./member-revocation-progress";
 import styles from "./DeviceMemberRoster.module.css";
 
 type RosterAction =
   | { kind: "remove"; member: DeviceMember }
+  | { kind: "check"; grant: DeviceMemberGrant }
   | { kind: "finish-waiting"; grant: DeviceMemberGrant };
 
 function matchesGrant(member: DeviceMemberGrant | undefined, grant: DeviceMemberGrant) {
@@ -38,7 +40,7 @@ function rosterError(cause: unknown) {
 
 export function DeviceMemberRoster({ identity, scope }: { identity: CompanionIdentity; scope: AbortSignal }) {
   const [roster, setRoster] = useState<DeviceMember[] | null>(null);
-  const [pending, setPending] = useState<DeviceMemberGrant | null>(null);
+  const [pending, setPending] = useState<PendingMemberRevocation[]>([]);
   const [progressUnavailable, setProgressUnavailable] = useState(false);
   const [selected, setSelected] = useState<DeviceMember | null>(null);
   const [busy, setBusy] = useState<"reading" | "removing" | null>("reading");
@@ -67,55 +69,64 @@ export function DeviceMemberRoster({ identity, scope }: { identity: CompanionIde
         return current;
       }
 
-      let saved: DeviceMemberGrant | null;
+      let saved: PendingMemberRevocation[];
       try {
-        saved = readMemberRevocation(context);
+        saved = readMemberRevocations(context);
       } catch (cause) {
         if (!action) await readRoster();
         throw cause;
       }
       setPending(saved);
       setProgressUnavailable(false);
-      if (!action && !saved) {
+      if (!action && !saved.length) {
         await readRoster();
         return;
       }
 
       await withMemberRevocation(context, scope, async (original, save) => {
-        function remember(value: DeviceMemberGrant | null) {
+        let outstanding = original;
+        function remember(value: PendingMemberRevocation[]) {
           save(value);
+          outstanding = value;
           setPending(value);
         }
 
-        function reconcile(grant: DeviceMemberGrant, current: DeviceMember[]) {
-          const member = current.find(item => item.member_id === grant.member_id);
-          if (matchesGrant(member, grant)) return;
-          remember(null);
-          setNotice(member
-            ? "该成员的设备访问记录已变化，请查看当前名册。"
-            : "当前名册中已无原成员的设备访问记录。");
+        function forget(grant: DeviceMemberGrant) {
+          remember(outstanding.filter(entry => !matchesGrant(entry, grant)));
+        }
+
+        function reconcile(current: DeviceMember[], grant?: DeviceMemberGrant) {
+          const expired = outstanding.filter(entry => (!grant || matchesGrant(entry, grant))
+            && !current.some(member => matchesGrant(member, entry)));
+          if (!expired.length) return;
+          remember(outstanding.filter(entry => !expired.includes(entry)));
+          if (expired.length > 1) {
+            setNotice("待核查成员的设备访问记录已变化，请查看当前名册。");
+          } else {
+            setNotice(current.some(member => member.member_id === expired[0].member_id)
+              ? "该成员的设备访问记录已变化，请查看当前名册。"
+              : "当前名册中已无原成员的设备访问记录。");
+          }
         }
 
         setPending(original);
         const current = await readRoster();
         if (action?.kind === "finish-waiting") {
-          if (!original || !matchesGrant(original, action.grant)) {
+          const waiting = outstanding.find(entry => entry.waiting && matchesGrant(entry, action.grant));
+          if (!waiting) {
             setError("待核查的移除已变化，请查看当前名册。");
             return;
           }
-          if (!current.some(member => matchesGrant(member, original))) {
-            reconcile(original, current);
+          if (!current.some(member => matchesGrant(member, waiting))) {
+            reconcile(current, waiting);
             return;
           }
-          remember(null);
-          setNotice("已结束等待。原移除操作仍有可能完成，请勿重复提交该成员的移除。");
+          remember(outstanding.map(entry => entry === waiting ? { ...entry, waiting: false } : entry));
+          setNotice("已结束等待，可以继续管理其他成员。");
           return;
         }
-        if (original) {
-          reconcile(original, current);
-          return;
-        }
-        if (!action) return;
+        reconcile(current, action?.kind === "check" ? action.grant : undefined);
+        if (action?.kind !== "remove") return;
         const target = action.member;
         const member = current.find(item => item.member_id === target.member_id);
         if (!member || member.role !== "member" || member.revision !== target.revision
@@ -124,8 +135,12 @@ export function DeviceMemberRoster({ identity, scope }: { identity: CompanionIde
           return;
         }
 
+        if (outstanding.some(entry => entry.waiting || matchesGrant(entry, member))) {
+          setError("还有移除操作待核查，请查看当前名册。");
+          return;
+        }
         const grant = { member_id: member.member_id, revision: member.revision };
-        remember(grant);
+        remember([...outstanding, { ...grant, waiting: true }]);
         setBusy("removing");
         let revoked: boolean;
         try {
@@ -133,22 +148,22 @@ export function DeviceMemberRoster({ identity, scope }: { identity: CompanionIde
         } catch (cause) {
           scope.throwIfAborted();
           if (cause instanceof DeviceAccountRequestError && cause.outcome === "rejected") {
-            remember(null);
+            forget(grant);
             if (cause.status === 401 || cause.status === 403) throw cause;
             setError("这次移除未生效。请核对当前名册。");
             await readRoster();
             return;
           }
-          reconcile(grant, await readRoster());
+          reconcile(await readRoster(), grant);
           return;
         }
         scope.throwIfAborted();
         if (revoked) {
-          remember(null);
+          forget(grant);
           setNotice(`${displayName(member)}的设备访问已移除。`);
           await readRoster();
         } else {
-          reconcile(grant, await readRoster());
+          reconcile(await readRoster(), grant);
         }
       });
     } catch (cause) {
@@ -179,18 +194,15 @@ export function DeviceMemberRoster({ identity, scope }: { identity: CompanionIde
 
   const hasOtherMembers = roster?.some(member => member.role === "member");
   const hasAmbiguousMembers = roster?.some(member => member.role === "member" && !nameIsUnambiguous(member, roster));
-  const pendingMember = pending && roster?.find(member => matchesGrant(member, pending));
-  const mayManage = Boolean(roster && !busy && !pending && !progressUnavailable);
+  const waiting = pending.find(entry => entry.waiting);
+  const waitingMember = waiting && roster?.find(member => matchesGrant(member, waiting));
+  const mayManage = Boolean(roster && !busy && !waiting && !progressUnavailable);
   return <section className={styles.roster} aria-labelledby="device-member-roster-heading">
     <h2 id="device-member-roster-heading">设备成员名册</h2>
     {notice ? <p role="status">{notice}</p> : null}
     {error ? <p role="alert">{error}</p> : null}
     {busy ? <p role="status">{busy === "removing" ? "正在移除设备访问…" : "正在核查设备成员…"}</p> : null}
-    {pending && !busy ? <p role="status">
-      上一次移除结果尚未确认。{pendingMember
-        ? `名册显示「${displayName(pendingMember)}」目前仍可访问此设备。原移除操作仍有可能完成。`
-        : "其他移除操作暂缓。"}
-    </p> : null}
+    {pending.length > 0 && !roster && !busy ? <p role="status">还有移除结果尚未确认，请重新核查成员名册。</p> : null}
     {roster ? <>
       {!hasOtherMembers ? <p>目前只有主账号拥有此设备的访问权限。</p> : null}
       {hasAmbiguousMembers ? <p>有同名成员，暂无法确认移除对象。</p> : null}
@@ -198,9 +210,15 @@ export function DeviceMemberRoster({ identity, scope }: { identity: CompanionIde
         {roster.map(member => {
           const name = displayName(member);
           const unambiguous = nameIsUnambiguous(member, roster);
+          const unresolved = pending.find(entry => matchesGrant(member, entry));
           return <li className={styles.member} key={member.member_id}>
             <span><strong>{name}</strong> · {member.role === "owner" ? "设备主账号" : "设备成员"}</span>
-            {member.role === "member" && unambiguous ? <Button type="button" variant="outline" disabled={!mayManage}
+            {unresolved ? <div>
+              <p role="status">上一次移除结果尚未确认。名册显示「{name}」目前仍可访问此设备。原移除操作仍有可能完成。</p>
+              <Button type="button" variant="outline" disabled={Boolean(busy)} aria-label={`核查${name}的设备访问`}
+                onClick={() => void run({ kind: "check", grant: unresolved })}>核查访问</Button>
+            </div> : null}
+            {member.role === "member" && unambiguous && !unresolved ? <Button type="button" variant="outline" disabled={!mayManage}
               aria-label={`移除${name}的设备访问`}
               onClick={event => { anchor.current = event.currentTarget; setSelected(member); }}>移除设备访问</Button> : null}
           </li>;
@@ -208,14 +226,15 @@ export function DeviceMemberRoster({ identity, scope }: { identity: CompanionIde
       </ul>
     </> : null}
     <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void run()}
-      aria-label={pending ? "重新核查成员名册" : "重新读取成员名册"}>
-      {pending ? "重新核查" : "重新读取"}
+      aria-label={pending.length ? "重新核查成员名册" : "重新读取成员名册"}>
+      {pending.length ? "重新核查" : "重新读取"}
     </Button>
-    {pending && pendingMember && !busy && !progressUnavailable
-      ? <Button type="button" variant="ghost" onClick={() => void run({ kind: "finish-waiting", grant: pending })}>
+    {waiting && waitingMember && !busy && !progressUnavailable
+      ? <Button type="button" variant="ghost" onClick={() => void run({ kind: "finish-waiting", grant: waiting })}>
         结束等待，继续管理成员
       </Button> : null}
-    {selected && mayManage ? <HomeCardDialog kind="confirmation" title={`移除「${displayName(selected)}」的设备访问？`}
+    {selected && mayManage && !pending.some(entry => matchesGrant(entry, selected))
+      ? <HomeCardDialog kind="confirmation" title={`移除「${displayName(selected)}」的设备访问？`}
       anchor={anchor} onClose={() => setSelected(null)}
       footer={<><Button type="button" variant="outline" data-card-cancel onClick={() => setSelected(null)}>取消</Button>
         <Button type="button" onClick={() => { setSelected(null); void run({ kind: "remove", member: selected }); }}>确认移除设备访问</Button></>}>
