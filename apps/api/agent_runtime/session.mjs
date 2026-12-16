@@ -9,7 +9,6 @@ import {readPackagedCreationSkill} from './skills/read-packaged-skill.mjs';
 export const PI_VERSION = "1.10.0";
 const resources = dirname(fileURLToPath(import.meta.url));
 const TASK_OBJECT_TOOL = "read_task_object";
-const TASK_OBJECT_REFERENCE = "读取成功。正文与同一次输入中相同范围的完整任务对象回执逐字一致。";
 
 function withUniqueTaskObjectPages(messages, taskId) {
   // Match only consecutive reads in one input. Other tools and missing receipts
@@ -32,7 +31,8 @@ function withUniqueTaskObjectPages(messages, taskId) {
 
   const pending = new Map();
   const pages = new Map();
-  const shortened = new Set();
+  const references = new Map();
+  let pageReadNumber = 0;
   let scope;
   for (const [index, message] of messages.entries()) {
     if (message.role === "assistant" && message.stopReason === "toolUse") {
@@ -66,14 +66,20 @@ function withUniqueTaskObjectPages(messages, taskId) {
     if (scope !== currentScope) pages.clear();
     scope = currentScope;
     const key = JSON.stringify(args);
-    if (pages.get(key) === body && Buffer.byteLength(body) > Buffer.byteLength(TASK_OBJECT_REFERENCE)) {
-      shortened.add(index);
-    } else {
-      pages.set(key, body);
+    const readNumber = ++pageReadNumber;
+    const anchor = pages.get(key);
+    if (anchor?.body === body) {
+      // Point to the exact earlier full receipt, even after a change on the same page.
+      const reference = `读取成功。正文与本次输入中往前数第 ${readNumber - anchor.readNumber} 条任务对象回执的完整正文逐字一致，请使用那条同参数回执。`;
+      if (Buffer.byteLength(body) > Buffer.byteLength(reference)) {
+        references.set(index, reference);
+        continue;
+      }
     }
+    pages.set(key, {body, readNumber});
   }
-  return shortened.size ? messages.map((message, index) => shortened.has(index)
-    ? {...message, content: [{type: "text", text: TASK_OBJECT_REFERENCE}]} : message) : messages;
+  return references.size ? messages.map((message, index) => references.has(index)
+    ? {...message, content: [{type: "text", text: references.get(index)}]} : message) : messages;
 }
 
 /** One SDK session owns the model loop, history, compaction and input queues.

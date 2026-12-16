@@ -488,6 +488,7 @@ test("Pi shares only identical task-object pages from the same input and keeps t
       if (reads === 6) return {ok:false,failure:{status_code:403,reason:"合成访问拒绝"}};
       if (reads === 8) return {ok:true,value:{...workspace,task:{...workspace.task,
         current_timeline_version_id:"v2",timeline_sequence:2}}};
+      if (reads >= 10) return {ok:true,value:{...workspace,task:{...workspace.task,updated_at:"2026-12-16T08:00:00Z"}}};
       return {ok:true,value:workspace};
     },
     instrumentRuntime(runtime) {
@@ -513,7 +514,7 @@ test("Pi shares only identical task-object pages from the same input and keeps t
   const wire = outgoing();
   assert.deepEqual(wire.map(row=>row.tool_call_id),["object-1","object-2","object-3"]);
   assert.deepEqual(wire.slice(0,2).map(row=>row.content),originals.slice(0,2));
-  assert.match(wire[2].content,/同一次输入中相同范围的完整任务对象回执/);
+  assert.match(wire[2].content,/往前数第 2 条任务对象回执/);
 
   current.session.dispose();
   current = await open();
@@ -532,6 +533,19 @@ test("Pi shares only identical task-object pages from the same input and keeps t
   assert.match(refused.content,/合成访问拒绝/);
   assert.equal(after.content, originals[0]);
   assert.equal(JSON.parse(changed.content).timeline_version_id, "v2");
+
+  script = [firstPage,firstPage,firstPage,firstPage];
+  await current.session.prompt("反复核对同一版本中更新过的对象页。",{source:"rpc"});
+  assert.equal(reads,12);
+  const [oldPage, newPage, newRepeat, nextRepeat] = outgoing().slice(-4);
+  const updated = saved().slice(-3);
+  assert.equal(oldPage.content,originals[0]);
+  assert.equal(newPage.content,updated[0]);
+  assert.equal(JSON.parse(newPage.content).timeline_version_id,JSON.parse(oldPage.content).timeline_version_id);
+  assert.notEqual(newPage.content,oldPage.content);
+  assert.deepEqual(updated,[newPage.content,newPage.content,newPage.content]);
+  assert.match(newRepeat.content,/往前数第 1 条任务对象回执/);
+  assert.match(nextRepeat.content,/往前数第 2 条任务对象回执/);
 });
 
 test("Pi accounts for the actual default and extra connections at the same address", {timeout: 15000}, async t => {
