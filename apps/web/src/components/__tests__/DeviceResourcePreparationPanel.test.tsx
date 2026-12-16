@@ -218,6 +218,36 @@ it('does not apply layer edits from one work to another work', async () => {
     shape: { ...payload.shape, duration_seconds: 30, overlay_count: 3 } }, scope, requestSignal);
 });
 
+it.each(['same work', 'another work', 'unknown origin'])('restores rejected layer edits after a reload only for the originating work (%s)', async target => {
+  api.preview.mockImplementation(async (taskId: string) => ({ task_id: taskId, picture_preparation: {
+    timeline_version_id: taskId, overlay_count: taskId === 'task-a' ? 2 : 3,
+  } }));
+  api.prepare.mockRejectedValueOnce(new ApiRequestError(422, '受控的明确拒绝'));
+  const original = render(<DeviceResourcePreparationPanel sourceTaskId="task-a"/>);
+  await screen.findByText('本作品需要准备 2 层图文与字幕。');
+  fireEvent.change(screen.getByRole('spinbutton', { name: '图文与字幕总层数' }), { target: { value: '5' } });
+  fireEvent.change(screen.getByRole('spinbutton', { name: '动画模板层数' }), { target: { value: '4' } });
+  fireEvent.click(screen.getByRole('button', { name: '开始准备基础媒体' }));
+  await screen.findByRole('button', { name: '调整准备设置' });
+  original.unmount();
+  if (target === 'unknown origin') {
+    const oldAttempt = JSON.parse(localStorage.getItem(key())!);
+    delete oldAttempt.sourceTaskId;
+    localStorage.setItem(key(), JSON.stringify(oldAttempt));
+  }
+
+  const sameWork = target === 'same work';
+  const otherWork = target === 'another work';
+  render(<DeviceResourcePreparationPanel sourceTaskId={otherWork ? 'task-b' : 'task-a'}/>);
+  const correct = await screen.findByRole('button', { name: '调整准备设置' });
+  expect(screen.getByRole('spinbutton', { name: '图文与字幕总层数' })).toHaveValue(5);
+  fireEvent.click(correct);
+  await screen.findByText(`本作品需要准备 ${otherWork ? 3 : 2} 层图文与字幕。`);
+  expect(screen.getByRole('spinbutton', { name: '图文与字幕总层数' })).toHaveValue(sameWork ? 5 : otherWork ? 3 : 2);
+  expect(screen.getByRole('spinbutton', { name: '动画模板层数' })).toHaveValue(sameWork ? 4 : 0);
+  expect(api.prepare).toHaveBeenCalledTimes(1);
+});
+
 it('keeps a reported but unknown original audio input visible beside the verified picture layers', async () => {
   api.preview.mockResolvedValue({ task_id: 'task-a', source_audio_input: { status: 'unknown' },
     picture_preparation: { timeline_version_id: 'version-a', overlay_count: 2 } });

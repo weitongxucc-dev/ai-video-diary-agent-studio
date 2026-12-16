@@ -361,6 +361,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
       }
       assertCurrentRun(signal);
       original = { scope: current.actor_scope, submittedAt: new Date().toISOString(),
+        ...(sourceContext ? { sourceTaskId: sourceContext.taskId } : {}),
         payload: { request_id: crypto.randomUUID(), kind: 'cpu', shape } };
       let recorded: boolean;
       try { recorded = await saveCpuPreparationAttempt(original, expected, signal); }
@@ -436,7 +437,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     if (!cleared) return;
     const shape = attempt.payload.shape;
     setMeasureMp4Cut(shape.measure_mp4_cut === true);
-    if (!sourceTaskId) {
+    if (attempt.sourceTaskId === sourceTaskId) {
       updateLayers({ overlays: String(shape.overlay_count ?? 0), templates: String(shape.template_count ?? 0) });
     }
     rememberAttempt(null);
