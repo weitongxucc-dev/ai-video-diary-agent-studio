@@ -403,6 +403,60 @@ test('anonymous Pi requests stop at a loopback server redirect', async t => {
   }
 });
 
+test("a task sends one full copy of identical evidence while Pi keeps both receipts on reopen", async t => {
+  const options = await fixture();
+  const previousTask = process.env.AI_VIDEO_DIARY_AGENT_TASK_ID;
+  process.env.AI_VIDEO_DIARY_AGENT_TASK_ID = "task-evidence";
+  let current;
+  t.after(async () => {
+    current?.session.dispose();
+    if (previousTask === undefined) delete process.env.AI_VIDEO_DIARY_AGENT_TASK_ID;
+    else process.env.AI_VIDEO_DIARY_AGENT_TASK_ID = previousTask;
+    await rm(options.cwd, {recursive:true,force:true});
+  });
+  const evidence = {asset_id:"asset-original", updated_at:"fixed-source", items:[{description:"合成原片内容。".repeat(30)}]};
+  const args = {asset_id:evidence.asset_id, expected_updated_at:evidence.updated_at};
+  const toolName = "read_material_evidence";
+  const full = JSON.stringify(evidence);
+  const requests = [];
+  const open = () => openCreationSession({...options, modelProvider:"deepseek", tools:[toolName],
+    taskContext:{task_id:"task-evidence", current_timeline_version_id:"timeline-current"},
+    customTools:[{name:toolName, label:"读取原片", description:"回读固定原片", parameters:{type:"object",
+      properties:{asset_id:{type:"string"}, expected_updated_at:{type:"string"}},
+      required:["asset_id","expected_updated_at"]},
+      execute:async (_id,input) => {
+        assert.deepEqual(input,args);
+        return {content:[{type:"text",text:full}], details:{...evidence,invocation_input_id:"original-input"}};
+      }}],
+    instrumentRuntime(runtime) {
+      const stream = runtime.streamSimple.bind(runtime);
+      runtime.streamSimple = (model, context, settings) => stream(model, context, {...settings, fetch:async (input,init) => {
+        requests.push(await new Request(input,init).json());
+        const wantsRead = requests.length < 3;
+        const delta = wantsRead ? {role:"assistant",tool_calls:[{index:0,id:`evidence-${requests.length}`,
+          type:"function",function:{name:toolName,arguments:JSON.stringify(args)}}]}
+          : {role:"assistant",content:"已读固定原片。"};
+        const chunk = {id:"synthetic",model:"synthetic",choices:[{index:0,delta,finish_reason:wantsRead?"tool_calls":"stop"}]};
+        return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,{headers:{"content-type":"text/event-stream"}});
+      }});
+    }});
+  await mkdir(options.sessionDir, {recursive:true});
+  current = await open();
+  await current.session.prompt("核对同一份固定原片，暂不编辑。",{source:"rpc"});
+  assert.equal(requests.length,3);
+  const outgoing = request => request.messages.filter(row => row.role === "tool");
+  const live = outgoing(requests[2]);
+  assert.equal(live.length,2);
+  assert.equal(live[0].content,full);
+  assert.match(live[1].content,/上一份相同参数的完整素材证据/);
+  current.session.dispose();
+  current = await open();
+  const persisted = current.session.messages.filter(row => row.role === "toolResult");
+  assert.deepEqual(persisted.map(row=>row.content[0].text),[full,full]);
+  await current.session.prompt("沿刚才的证据继续核对。",{source:"rpc"});
+  assert.deepEqual(outgoing(requests[3]),live);
+});
+
 test("Pi accounts for the actual default and extra connections at the same address", {timeout: 15000}, async t => {
   const options = await fixture();
   t.after(() => rm(options.cwd, {recursive: true, force: true}));
