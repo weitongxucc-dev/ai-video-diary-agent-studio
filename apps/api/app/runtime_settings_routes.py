@@ -10,6 +10,7 @@ from app.llm_connections import (
     list_llm_connections, update_llm_connection,
 )
 from app.auth import OnboardingStateError
+from app.device_accounts import DeviceAccountError
 from app.model_installer import ModelInstallError
 from app.repository import LEGACY_WORKSPACE_ID
 from app.runtime_settings import (
@@ -63,7 +64,7 @@ class LlmConnectionModelsResponse(BaseModel):
     revision: str
 
 
-def build_runtime_settings_router(*, workspace_for, settings_for, auth_for, complete_local_onboarding, workspace_settings_for, health_for, setup_for, storage_preflight_for, local_host_for, device_values_for, env_updates_for, settings_type_for, validate_storage_for, catalog_builder_for, installer_for, reload_lock_for, reload_allowed_for, prepare_reload_for, quiesce_for, save_for, activate_for, env_path_for, route_names, llm_connection_access=None) -> APIRouter:
+def build_runtime_settings_router(*, workspace_for, settings_for, auth_for, complete_local_onboarding, workspace_settings_for, health_for, setup_for, storage_preflight_for, local_host_for, device_values_for, env_updates_for, settings_type_for, validate_storage_for, catalog_builder_for, installer_for, reload_lock_for, reload_allowed_for, prepare_reload_for, quiesce_for, save_for, activate_for, env_path_for, route_names, llm_connection_access=None, device_accounts_for=None) -> APIRouter:
     router = APIRouter()
 
     @router.get('/api/runtime/health', response_model=RuntimeHealthResponse)
@@ -98,7 +99,15 @@ def build_runtime_settings_router(*, workspace_for, settings_for, auth_for, comp
                 raise HTTPException(status_code=401, detail=str(exc)) from exc
             return OnboardingCompletionResponse(workspace_id=LEGACY_WORKSPACE_ID, completed=True)
         try:
-            auth_for().complete_onboarding(principal.user_id, principal.workspace_id, principal.access_token or '')
+            binding = getattr(request.state, "desktop_binding", None) or getattr(request.state, "companion_identity", None)
+            if binding is not None:
+                device_accounts_for().complete_onboarding(principal)
+            else:
+                auth_for().complete_onboarding(principal.user_id, principal.workspace_id, principal.access_token or '')
+        except DeviceAccountError as exc:
+            if exc.kind == 'forbidden':
+                raise HTTPException(403, '此账号无法继续使用这台电脑。') from exc
+            raise HTTPException(503, '暂时无法确认工作区是否就绪，请重新检查。') from exc
         except OnboardingStateError as exc:
             raise HTTPException(status_code=503, detail='unable to persist onboarding state') from exc
         return OnboardingCompletionResponse(workspace_id=principal.workspace_id, completed=True)

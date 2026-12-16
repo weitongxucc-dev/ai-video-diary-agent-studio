@@ -47,7 +47,17 @@ begin
   if exists (select 1 from public.onboarding_states where workspace_id = member_space and completed_at is not null) then
     raise exception 'acceptance completed onboarding without a preflight';
   end if;
-  if public.complete_own_onboarding(member_space) is distinct from true then
+  begin
+    perform public.complete_own_onboarding(member_space);
+    raise exception 'personal setup completed a member workspace';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.device_complete_onboarding(qa_device, other_proof, member_space);
+    raise exception 'invalid native proof completed a member workspace';
+  exception when insufficient_privilege then null;
+  end;
+  if public.device_complete_onboarding(qa_device, proof, member_space) is distinct from true then
     raise exception 'completion did not update the accepted workspace';
   end if;
   if not exists (
@@ -115,7 +125,7 @@ begin
   end if;
   perform set_config('request.jwt.claim.sub', qa_member::text, true);
   begin
-    perform public.complete_own_onboarding(member_space);
+    perform public.device_complete_onboarding(qa_device, proof, member_space);
     raise exception 'revoked member could complete onboarding';
   exception when insufficient_privilege then null;
   end;

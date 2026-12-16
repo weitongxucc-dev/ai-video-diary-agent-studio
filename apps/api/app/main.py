@@ -744,7 +744,7 @@ async def auth_boundary_middleware(request: Request, call_next):
             # explicit selection. Revocation still applies to every request.
             # Do not set companion_identity here: pairing needs explicit scope.
             accounts = DeviceAccountService(settings, trusted_device_credential())
-            await run_in_threadpool(accounts.require_workspace_access, principal)
+            request.state.desktop_binding = await run_in_threadpool(accounts.require_workspace_access, principal)
         if (
             not is_onboarding_repair_path(path)
             and not await run_in_threadpool(auth_context.is_onboarding_complete,
@@ -5315,6 +5315,7 @@ def _runtime_settings_http_router(route_names):
         auth_for=lambda: auth_context,
         llm_connection_access=_require_llm_connection_access,
         workspace_settings_for=lambda: _workspace_observed_settings_for,
+        device_accounts_for=lambda: DeviceAccountService(settings, trusted_device_credential()),
         complete_local_onboarding=lambda request: local_members_service.complete_onboarding(_local_member_token(request)),
         health_for=lambda: runtime_health,
         setup_for=lambda: setup_preflight,

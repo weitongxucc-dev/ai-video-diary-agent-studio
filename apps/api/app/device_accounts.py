@@ -226,6 +226,13 @@ class DeviceAccountService:
             raise DeviceAccountError("unavailable", "invalid membership revocation response")
         return result
 
+    def complete_onboarding(self, principal: AuthPrincipal) -> None:
+        completed = self._call(principal, "device_complete_onboarding", {
+            "target_workspace_id": principal.workspace_id,
+        })
+        if completed is not True:
+            raise DeviceAccountError("unavailable", "workspace setup was not confirmed")
+
     def create_member_space(self, principal: AuthPrincipal, name: str) -> str:
         result = self._call(
             principal, "device_create_member_space", {"space_name": name}
