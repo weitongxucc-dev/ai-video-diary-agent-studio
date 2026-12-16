@@ -791,12 +791,12 @@ it("keeps a definite preview refusal and the candidate notice visible while the 
   expect(screen.getByText(turn.assistant_text)).toBeVisible();
 });
 
-function savedEditWaitingForDevice() {
+function savedEditWaitingForDevice(waitingReason = "await_render_device_preparation") {
   const saved = goalTaskConversation();
   const result = saved.turns[0].result!;
   result.kind = "task_turn";
   result.awaiting_device_for_edit = "saved-v4";
-  Object.assign(result.goal_continuation as object, {awaiting_device_for_edit: "saved-v4", waiting_reason: "await_render_device_preparation"});
+  Object.assign(result.goal_continuation as object, {awaiting_device_for_edit: "saved-v4", waiting_reason: waitingReason});
   saved.turns[0].assistant_text = "字幕已保存，可撤销。成片尚未更新。";
   return saved;
 }
@@ -832,8 +832,9 @@ it.each([
   ["task_authorization_revoked", "保存时制作授权已撤销。请联系作品负责人确认权限。"],
   ["task_authorization_expired", "保存时制作授权已过期。继续制作前，请重新授权。"],
   ["task_authorization_outside_scope", "保存时原授权未覆盖当前制作。请核对作品的制作授权。"],
-])("keeps %s visible on the same saved version even when the goal still waits for the device", async (reason, notice) => {
-  const saved = savedEditWaitingForDevice();
+  ["task_authorization_revoked", "保存时制作授权已撤销。请联系作品负责人确认权限。", "await_explicit_render_after_device_refusal"],
+])("keeps %s visible on the same saved version even when the goal still waits for the device", async (reason, notice, waitingReason?: string) => {
+  const saved = savedEditWaitingForDevice(waitingReason);
   const turn = saved.turns[0];
   turn.assistant_text = `修改已保存，可以撤销。本次制作尚未开始。 ${notice}`;
   turn.result!.timeline_action = "apply";
@@ -849,7 +850,7 @@ it.each([
 
   expect(screen.getByText("修改已保存，成片尚未更新。")).toBeVisible();
   expect(screen.getByText(notice)).toBeVisible();
-  expect(screen.queryByText(/设备准备完成后将继续制作|即将继续制作/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/设备准备完成后将继续制作|即将继续制作|再在这里发送「继续制作」/)).not.toBeInTheDocument();
   expect(screen.queryByRole("link", {name: "查看设备准备"})).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", {name: "停止后续制作"}));
   expect(await screen.findByText(/暂时无法确认后续制作是否已停止/)).toBeVisible();
@@ -868,15 +869,50 @@ it.each([
   expect(screen.queryByRole("button", {name: "停止后续制作"})).not.toBeInTheDocument();
 });
 
-it("keeps the original request lookup ahead of an uncertain device wait", () => {
-  const saved = savedEditWaitingForDevice();
+it.each(["await_render_device_preparation", "await_explicit_render_after_device_refusal"])("keeps the original request lookup ahead of %s with an unknown result", waitingReason => {
+  const saved = savedEditWaitingForDevice(waitingReason);
   saved.turns[0].result!.response = { edit_request: { task_id: "task-one", request_id: "original-request",
     phase: "apply", status: "unknown", query_url: "/api/creation-tasks/task-one/assistant/edit-requests/original-request" }};
   render(<AssistantConversationPanel state={state({conversation: saved})} input="" onInput={vi.fn()} onSend={vi.fn()}
     busy={false} configured scopeLabel="当前作品"/>);
   expect(screen.getByRole("button", {name: "先查询原请求"})).toBeVisible();
   expect(screen.queryByText("设备准备完成后将继续制作。")).not.toBeInTheDocument();
+  expect(screen.queryByText(/再在这里发送「继续制作」/)).not.toBeInTheDocument();
   expect(screen.queryByRole("link", {name: "查看设备准备"})).not.toBeInTheDocument();
+});
+
+it("requires a new user request after the saved edit's continuation was refused before production", async () => {
+  const saved = savedEditWaitingForDevice("await_explicit_render_after_device_refusal");
+  const root = saved.turns[0];
+  root.result!.timeline_action = "apply";
+  root.result!.response = {timeline_action:"apply", edit_request:{task_id:saved.scope_id, phase:"apply", status:"recorded",
+    result:{operation:{status:"applied", result_version_id:"saved-v4"},
+      execution_readiness:{status:"not_ready", reason_code:"task_authorization_unverified", device_admission:"not_checked"}}}};
+  saved.turns.push({...root, id:"refused-child", sequence:root.sequence + 1, status:"failed", user_message:"",
+    assistant_text:"电脑还没准备好，这次制作没有提交。",
+    events:[{type:"goal_continuation_started", source_kind:"business_event", original_turn_id:root.id,
+      source_turn_id:root.id, event_id:"confirmed-saved-edit"}],
+    result:{kind:"failure", settled_device_refusal:true,
+      business_failure:{task_id:saved.scope_id, stage:"execution_preflight", error:"device_profile_unprepared", submission_effect:"not_submitted"}}});
+  const onSend = vi.fn();
+  const stop = vi.fn().mockRejectedValue(new Error("stop response lost"));
+  const refresh = vi.fn().mockResolvedValue(saved);
+  render(<AssistantConversationPanel state={state({conversation:saved, stop, refresh, isCurrentConversation:() => true})}
+    input="未发送的草稿" onInput={vi.fn()} onSend={onSend} busy={false} configured scopeLabel="当前作品"/>);
+
+  expect(screen.getByText("修改已保存，成片尚未更新。")).toBeVisible();
+  expect(screen.getByText(/这次制作没有开始。请完成设备准备，再在这里发送「继续制作」/)).toBeVisible();
+  expect(screen.getByText("电脑还未准备好，制作没有提交。")).toBeVisible();
+  expect(screen.getByRole("link", {name:"查看设备准备"})).toHaveAttribute("href", "/settings?section=runtime&task_id=task-one");
+  expect(screen.queryByText(/设备准备完成后将继续制作|即将继续制作|等待后台结果|继续完成原要求/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", {name:"查询本轮结果"})).not.toBeInTheDocument();
+  expect(screen.getByRole("textbox")).toHaveValue("未发送的草稿");
+
+  fireEvent.click(screen.getByRole("button", {name:"停止后续制作"}));
+  fireEvent.click(await screen.findByRole("button", {name:"核对停止结果"}));
+  expect(await screen.findByRole("button", {name:"停止后续制作"})).toBeEnabled();
+  expect(stop).toHaveBeenCalledExactlyOnceWith(root.id);
+  expect(onSend).not.toHaveBeenCalled();
 });
 
 it("stops only the current saved edit's later production and displays its stopped readback", async () => {
@@ -914,8 +950,8 @@ it("still offers stopping a saved edit just before the ready device claims produ
   expect(screen.queryByRole("link", {name: "查看设备准备"})).not.toBeInTheDocument();
 });
 
-it("reads the stopped goal without replacing the completed edit or touching the draft", async () => {
-  const saved = savedEditWaitingForDevice();
+it.each(["await_render_device_preparation", "await_explicit_render_after_device_refusal"])("reads the stopped %s goal without replacing the completed edit or touching the draft", async waitingReason => {
+  const saved = savedEditWaitingForDevice(waitingReason);
   const stopped = structuredClone(saved);
   Object.assign(stopped.turns[0].result!.goal_continuation as object, {status: "invalidated", waiting_reason: "user_stopped"});
   api.getCurrentAssistantConversation.mockResolvedValue(saved);
