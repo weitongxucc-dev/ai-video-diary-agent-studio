@@ -277,7 +277,7 @@ def test_settings_routes_scope_reads_and_writes_to_the_request_workspace(real_ke
     configured = next(item for item in saved.settings if item.name == "LLM_API_KEY")
     assert configured.configured and configured.secret and configured.value == "已填写"
     assert all(value not in snapshot + caplog.text for value in secret_values)
-    call("ws-a", {"llm_key_action": "delete"})
+    call("ws-a", {"llm_key_action": "delete", "expected_connection_revision": saved.connection_revision})
     assert module.read_workspace_secret("ws-a", "llm_api_key") is None
 
 

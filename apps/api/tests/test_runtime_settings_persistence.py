@@ -1,12 +1,15 @@
 """Finite real storage-owner recovery with synthetic files and security backend."""
 import os
-from pathlib import Path
 import stat
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Event
 
 import pytest
 
 from app import env_files, runtime_settings as runtime, workspace_settings as workspace
+from app.config import Settings
 from workspace_secret_test_fixtures import security_command
 
 
@@ -70,6 +73,56 @@ def test_combined_post_publication_failure_restores_raw_files_absence_environmen
     assert list(config_path.parent.glob('config.json.*.tmp')) == []
 
 
+@pytest.mark.parametrize(("target", "expected_key"), [
+    ({"llm_base_url": "https://original.invalid/v1/", "llm_model": "local-model"}, "synthetic-cloud-key"),
+    ({"llm_provider": "ollama", "llm_base_url": "http://127.0.0.1:11434/v1", "llm_model": "local-model"}, None),
+])
+def test_unchanged_connection_and_anonymous_local_save_need_no_credential_read(
+        tmp_path, monkeypatch, workspace_secrets_tool_double, target, expected_key):
+    workspace.save_workspace_config(WS, {
+        "llm_provider": "minimax", "llm_api_key_provider": "minimax", "llm_base_url": "https://original.invalid/v1",
+    })
+    workspace.save_workspace_secret(WS, "llm_api_key", "synthetic-cloud-key")
+    before = dict(workspace_secrets_tool_double.items)
+    with monkeypatch.context() as no_credentials:
+        no_credentials.setattr(workspace, "_run_security", lambda *args, **kwargs: pytest.fail("unexpected credential access"))
+        payload = runtime.checked_runtime_settings_payload(WS, Settings(), target)
+        assert runtime.apply_runtime_settings_save(WS, tmp_path / "device.env", payload)
+    current = workspace.workspace_settings(WS, Settings()).settings
+    assert current.effective_llm_model == "local-model"
+    assert current.effective_llm_api_key == expected_key
+    assert workspace_secrets_tool_double.items == before
+    if expected_key is None:
+        assert current.llm_allows_anonymous_local
+
+
+def test_address_only_edit_with_new_key_binds_inferred_provider(
+        tmp_path, workspace_secrets_tool_double):
+    workspace.save_workspace_secret(WS, "deepseek_api_key", "synthetic-legacy-key")
+    base = Settings()
+    payload = runtime.checked_runtime_settings_payload(WS, base, {
+        "llm_base_url": "https://target.invalid/v1", "llm_api_key": "synthetic-target-key",
+    })
+    assert runtime.apply_runtime_settings_save(WS, tmp_path / "device.env", payload)
+    current = workspace.workspace_settings(WS, base).settings
+    assert current.effective_llm_provider == current.llm_api_key_provider == "deepseek"
+    assert current.effective_llm_api_key == "synthetic-target-key"
+    assert workspace.read_workspace_secret_fresh(WS, "deepseek_api_key") == "synthetic-legacy-key"
+
+
+def test_a_new_dedicated_key_does_not_authorize_reusing_the_old_generic_key(
+        workspace_secrets_tool_double):
+    workspace.save_workspace_config(WS, {
+        "llm_provider": "deepseek", "llm_api_key_provider": "deepseek", "llm_base_url": "https://original.invalid/v1",
+    })
+    workspace.save_workspace_secret(WS, "llm_api_key", "synthetic-generic-key")
+    with pytest.raises(runtime.LlmConnectionKeyRequired):
+        runtime.checked_runtime_settings_payload(WS, Settings(), {
+            "llm_base_url": "https://target.invalid/v1",
+            "deepseek_api_key": "synthetic-target-key",
+        })
+
+
 def test_preparation_reads_fresh_backend_without_mutating_authoritative_files_process_or_cache(
         tmp_path, monkeypatch, workspace_secrets_tool_double):
     env_path, config_path, payload = seed(tmp_path, monkeypatch)
@@ -103,6 +156,7 @@ def test_second_secret_save_failure_restores_first_new_key(tmp_path, monkeypatch
             'deepseek_api_key': 'synthetic-new-two', 'llm_provider': 'deepseek', 'video_output_path': str(tmp_path / 'output')})
     assert secret_state(workspace_secrets_tool_double) == before
     assert not env_path.exists() and not workspace.workspace_config_path(WS).exists()
+    assert not workspace.pending_workspace_credential_recovery(WS)
 
 
 def test_provider_delete_later_refusal_restores_prior_key_and_success_preserves_other_workspace(
@@ -130,6 +184,159 @@ def test_provider_delete_later_refusal_restores_prior_key_and_success_preserves_
     assert all(workspace.read_workspace_secret_fresh(WS, name) is None for name in workspace.WORKSPACE_SECRET_FIELDS)
     assert 'llm_api_key_provider' not in workspace.load_workspace_config(WS)
     assert workspace.read_workspace_secret_fresh('unrelated', 'llm_api_key') == 'synthetic-other'
+
+
+def test_delete_without_a_key_for_current_provider_preserves_the_other_key(
+        tmp_path, monkeypatch, workspace_secrets_tool_double):
+    workspace.save_workspace_config(WS, {"llm_provider": "minimax", "llm_api_key_provider": "openai"})
+    workspace.save_workspace_secret(WS, "llm_api_key", "synthetic-openai")
+    config_path = workspace.workspace_config_path(WS)
+    before = file_state(config_path), dict(workspace_secrets_tool_double.items)
+    monkeypatch.setattr(workspace, "_run_security", lambda *args, **kwargs: pytest.fail("unrelated key touched"))
+
+    assert runtime.apply_runtime_settings_save(WS, tmp_path / "device.env", {"llm_key_action": "delete"})
+    assert (file_state(config_path), workspace_secrets_tool_double.items) == before
+
+
+@pytest.mark.parametrize("secret_restore_fails", [False, True])
+def test_inferred_provider_stays_pinned_until_deleted_secret_is_restored(
+        tmp_path, monkeypatch, workspace_secrets_tool_double, secret_restore_fails):
+    address = "https://saved-deepseek.invalid/v1"
+    workspace.save_workspace_config(WS, {"llm_base_url": address, "llm_api_key_provider": "minimax"})
+    workspace.save_workspace_secret(WS, "deepseek_api_key", "synthetic-deepseek")
+    workspace.save_workspace_secret(WS, "llm_api_key", "synthetic-minimax")
+    config_path = workspace.workspace_config_path(WS)
+    before = file_state(config_path), dict(workspace_secrets_tool_double.items)
+    original_commit = runtime.commit_prepared_workspace_secrets
+    original_restore_config = runtime.restore_prepared_workspace_config
+    security = workspace._run_security
+
+    def commit_secret(plan):
+        assert workspace.load_workspace_config(WS)["llm_provider"] == "deepseek"
+        original_commit(plan)
+
+    def restore_config(plan):
+        assert workspace.read_workspace_secret_fresh(WS, "deepseek_api_key") == "synthetic-deepseek"
+        original_restore_config(plan)
+
+    def fail_later(_):
+        raise PermissionError("synthetic device settings refusal")
+
+    def refuse_deepseek_restore(arguments, *, command_input=None):
+        command = security_command(arguments, command_input)
+        if secret_restore_fails and command[0] == "add-generic-password":
+            return subprocess.CompletedProcess(arguments, 36, "", "synthetic restore refusal")
+        return security(arguments, command_input=command_input)
+
+    monkeypatch.setattr(runtime, "commit_prepared_workspace_secrets", commit_secret)
+    monkeypatch.setattr(runtime, "restore_prepared_workspace_config", restore_config)
+    monkeypatch.setattr(runtime, "commit_prepared_dotenv_values", fail_later)
+    monkeypatch.setattr(workspace, "_run_security", refuse_deepseek_restore)
+
+    failure_type = runtime.RuntimeSettingsSaveError if secret_restore_fails else PermissionError
+    with pytest.raises(failure_type):
+        runtime.apply_runtime_settings_save(WS, tmp_path / "device.env", {
+            "llm_key_action": "delete", "draft_background_music_path": "/tmp/fixture-bgm.wav",
+        })
+    if secret_restore_fails:
+        current = workspace.observed_workspace_settings(WS, Settings())
+        assert (current.effective_llm_provider, current.effective_llm_base_url) == ("deepseek", address)
+        with pytest.raises(workspace.WorkspaceCredentialRecoveryRequired):
+            workspace.workspace_settings(WS, Settings())
+        assert workspace.read_workspace_secret_fresh(WS, "llm_api_key") == "synthetic-minimax"
+    else:
+        assert (file_state(config_path), workspace_secrets_tool_double.items) == before
+        assert not workspace.pending_workspace_credential_recovery(WS)
+
+
+def test_usable_connection_read_serializes_with_deletion_without_blocking_observation(
+        tmp_path, monkeypatch, workspace_secrets_tool_double):
+    base = Settings()
+    original_url = "https://saved-deepseek.invalid/v1"
+    workspace.save_workspace_config(WS, {"llm_base_url": original_url, "llm_api_key_provider": "minimax"})
+    workspace.save_workspace_config("other", {"llm_provider": "openai"})
+    workspace.save_workspace_secret(WS, "llm_api_key", "synthetic-minimax")
+    workspace.save_workspace_secret(WS, "deepseek_api_key", "synthetic-deepseek")
+    reader_waiting = Event()
+    resume_reader = Event()
+    writer_started = Event()
+    security = workspace._run_security
+
+    def pause_first_key_read(arguments, *, command_input=None):
+        if (arguments[0] == "find-generic-password" and arguments[arguments.index("-a") + 1] == WS
+                and not reader_waiting.is_set()):
+            reader_waiting.set()
+            assert resume_reader.wait(timeout=5)
+        return security(arguments, command_input=command_input)
+
+    def delete():
+        writer_started.set()
+        return runtime.apply_runtime_settings_save(WS, tmp_path / "device.env", {"llm_key_action": "delete"})
+
+    monkeypatch.setattr(workspace, "_run_security", pause_first_key_read)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        read = pool.submit(workspace.workspace_settings, WS, base)
+        try:
+            assert reader_waiting.wait(timeout=2)
+            save = pool.submit(delete)
+            assert writer_started.wait(timeout=2)
+
+            other = pool.submit(workspace.observed_workspace_settings, "other", base).result(timeout=2)
+            assert other.effective_llm_provider == "openai"
+            observed = pool.submit(workspace.observed_workspace_settings, WS, base).result(timeout=2)
+            assert observed.effective_llm_api_key is None
+            assert observed.effective_llm_api_key_status == "unknown"
+            with pytest.raises(TimeoutError):
+                save.result(timeout=0.2)
+        finally:
+            resume_reader.set()
+
+        original = read.result(timeout=2).settings
+        assert (original.effective_llm_provider, original.effective_llm_base_url) == ("deepseek", original_url)
+        assert original.effective_llm_api_key == "synthetic-deepseek"
+        assert save.result(timeout=2)
+
+    current = workspace.workspace_settings(WS, base).settings
+    assert (current.effective_llm_provider, current.effective_llm_base_url) == ("deepseek", original_url)
+    assert current.effective_llm_api_key is None
+    assert workspace.read_workspace_secret_fresh(WS, "llm_api_key") == "synthetic-minimax"
+
+
+def test_interrupted_credential_write_requires_explicit_rebinding_for_an_unowned_key(
+        tmp_path, monkeypatch, workspace_secrets_tool_double):
+    class Interrupted(BaseException):
+        pass
+
+    base = Settings()
+    url = "https://saved.invalid/v1"
+    env_path = tmp_path / "device.env"
+    workspace.save_workspace_config(WS, {"llm_provider": "minimax", "llm_base_url": url})
+    workspace.save_workspace_secret(WS, "llm_api_key", "synthetic-unowned")
+    original_revision = workspace.workspace_connection_revision(WS)
+
+    def interrupt_after_secret_write(_):
+        assert workspace.pending_workspace_credential_recovery(WS) == {"llm_api_key"}
+        raise Interrupted
+
+    with monkeypatch.context() as interruption:
+        interruption.setattr(runtime, "commit_prepared_workspace_config", interrupt_after_secret_write)
+        with pytest.raises(Interrupted):
+            runtime.apply_runtime_settings_save(WS, env_path, {
+                "llm_provider": "minimax", "llm_base_url": "https://unverified.invalid/v1",
+                "llm_api_key": "synthetic-after-interruption",
+            })
+
+    assert workspace.workspace_connection_revision(WS) != original_revision
+    with pytest.raises(workspace.WorkspaceCredentialRecoveryRequired):
+        workspace.workspace_settings(WS, base)
+    with pytest.raises(workspace.WorkspaceCredentialRecoveryRequired):
+        runtime.apply_runtime_settings_save(WS, env_path, {"llm_key_action": "delete"})
+    assert workspace.read_workspace_secret_fresh(WS, "llm_api_key") == "synthetic-after-interruption"
+    assert runtime.apply_runtime_settings_save(WS, env_path, {
+        "llm_provider": "minimax", "llm_base_url": url, "llm_api_key": "synthetic-rebound",
+    })
+    assert not workspace.pending_workspace_credential_recovery(WS)
+    assert workspace.workspace_settings(WS, base).settings.effective_llm_api_key == "synthetic-rebound"
 
 
 def test_restore_refusal_retains_original_failure_recovers_other_owner_and_invalidates_only_affected_cache(

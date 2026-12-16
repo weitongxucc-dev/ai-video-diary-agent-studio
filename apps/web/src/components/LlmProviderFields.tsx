@@ -14,6 +14,7 @@ type LlmProviderFieldsProps = {
   apiKeyConfigured: boolean;
   apiKeyObservation?: string | null;
   providerUnresolved?: boolean;
+  recoveryRequired?: boolean;
 };
 
 export function LlmProviderFields({
@@ -24,6 +25,7 @@ export function LlmProviderFields({
   apiKeyConfigured,
   apiKeyObservation,
   providerUnresolved = false,
+  recoveryRequired = false,
 }: LlmProviderFieldsProps) {
   const fallbackProvider = LLM_PROVIDER_PRESETS.some((item) => item.id === initialProvider)
     ? initialProvider
@@ -31,6 +33,7 @@ export function LlmProviderFields({
   const [provider, setProvider] = useState(providerUnresolved ? "" : fallbackProvider);
   const [baseUrl, setBaseUrl] = useState(initialBaseUrl);
   const [model, setModel] = useState(initialModel);
+  const [hasKeyDraft, setHasKeyDraft] = useState(false);
   const [keyDeleteArmed, setKeyDeleteArmed] = useState(false);
   const keyInputId = useId();
   const keyDeleteTrigger = useRef<HTMLButtonElement>(null);
@@ -40,6 +43,8 @@ export function LlmProviderFields({
   );
 
   function selectProvider(nextProvider: string) {
+    if (nextProvider === provider) return;
+    setHasKeyDraft(false);
     if (nextProvider === "") {
       setProvider("");
       setBaseUrl(initialBaseUrl);
@@ -54,8 +59,9 @@ export function LlmProviderFields({
   }
 
   const keepingProvider = providerUnresolved && provider === "";
-  const keyConfigured = apiKeyConfigured && provider === initialProvider;
-  const keyStatusPending = (keepingProvider || provider === initialProvider)
+  const originalAddress = baseUrl === initialBaseUrl;
+  const keyConfigured = apiKeyConfigured && provider === initialProvider && originalAddress;
+  const keyStatusPending = originalAddress && (keepingProvider || provider === initialProvider)
     && (apiKeyObservation === "状态未知" || apiKeyObservation === "暂不可读取");
   const providerOptions = [
     ...(providerUnresolved ? [{ value: "", label: "保留当前服务商" }] : []),
@@ -85,9 +91,11 @@ export function LlmProviderFields({
             autoComplete="off"
             disabled={keepingProvider}
             id={keyInputId}
+            key={JSON.stringify([provider, baseUrl])}
             maxLength={512}
             name="llm_api_key"
-            placeholder={keyConfigured || keyStatusPending ? "留空保留当前密钥" : "粘贴服务商提供的密钥"}
+            onChange={event => setHasKeyDraft(event.currentTarget.value.length > 0)}
+            placeholder={recoveryRequired ? "请重新填写密钥" : keyConfigured || keyStatusPending ? "留空保留当前密钥" : "粘贴服务商提供的密钥"}
             type="password"
           />
           {keyConfigured || keyStatusPending ? (
@@ -106,7 +114,7 @@ export function LlmProviderFields({
             </span>
           ) : null}
         </div>
-        <small className="settings-field-helper">仅保存在这台电脑，不会显示完整内容。</small>
+        <small role="status" className="settings-field-helper">{hasKeyDraft ? "切换服务商会清空尚未保存的密钥，修改连接地址也会清空。" : "仅保存在这台电脑，不会显示完整内容。"}</small>
       </div>
 
       <label className="settings-field wide">
@@ -135,14 +143,17 @@ export function LlmProviderFields({
           <input
             aria-label="模型服务地址"
             name={keepingProvider && baseUrl === initialBaseUrl ? undefined : "llm_base_url"}
-            onChange={(event) => setBaseUrl(event.target.value)}
+            onChange={(event) => {
+              setHasKeyDraft(false);
+              setBaseUrl(event.target.value);
+            }}
             placeholder="https://api.example.com/v1"
             required={!keepingProvider}
             type="url"
             value={baseUrl}
           />
           <small className="settings-field-helper">
-            系统调用该地址下的 /chat/completions；自定义代理和本地服务也可接入。实际可用性在保存后单独验证。
+            请填写服务商或本机模型提供的连接地址。
           </small>
         </label>
       </details>

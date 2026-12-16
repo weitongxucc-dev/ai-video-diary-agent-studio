@@ -116,10 +116,13 @@ export type RuntimeSettingItem = {
     secret: boolean;
 };
 export type RuntimeSettings = {
+    connection_revision?: string | null;
+    connection_recovery_required?: boolean | null;
     settings: RuntimeSettingItem[];
     status: SystemStatus;
 };
 export type RuntimeSettingsUpdate = {
+    expected_connection_revision?: string;
     understanding_runtime_python_path?: string;
     native_ocr_worker_path?: string;
     asr_provider?: string;

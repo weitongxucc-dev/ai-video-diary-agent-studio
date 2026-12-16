@@ -9,6 +9,7 @@ import {
   updateVoiceProfile,
 } from "@/lib/api.server";
 import type { RuntimeSettingsUpdate, ToastKind } from "@/lib/types";
+import { ApiRequestError } from "@/lib/api/transport";
 import { validateAbsolutePath } from "@/lib/absolutePath";
 
 const DIRECTORY_FIELD_NAMES: ReadonlySet<string> = new Set([
@@ -49,11 +50,32 @@ function redirectWithToast(
   redirect(`${path}${separator}${params.toString()}`);
 }
 
-function safeErrorMessage(err: unknown, fallback: string): string {
-  if (err instanceof Error && err.message) {
-    return err.message;
+class RelativeDirectoryError extends Error {}
+
+function runtimeSaveFeedback(error: unknown, removingKey: boolean): string {
+  if (error instanceof RelativeDirectoryError) return "目录未保存。请选择完整的目录路径。";
+  const unknown = "暂时无法确认是否保存。请重新打开设置，核对后再决定是否修改。";
+  if (!(error instanceof ApiRequestError)) return unknown;
+  if (error.status === 403) return "无法保存。请在电脑上确认你有权修改此工作区的设置。";
+  if (error.status === 422) return "设置未保存。请检查填写的内容和格式。";
+  let detail: unknown;
+  try {
+    detail = JSON.parse(error.message)?.detail;
+  } catch {
+    return unknown;
   }
-  return fallback;
+  if (typeof detail === "object" && detail !== null && "error" in detail) {
+    if (detail.error === "llm_connection_recovery_required") return "连接已暂停，请核对连接地址和密钥。";
+    if (error.status !== 409) return unknown;
+    if (detail.error === "llm_connection_changed") return "连接已在别处更改。本次操作未生效，请核对最新连接。";
+    if (detail.error !== "llm_connection_key_required") return unknown;
+    if (removingKey) return "密钥未移除。请先恢复原连接，单独移除密钥后再更换连接。";
+    return "原连接已保留。请为新连接填写密钥。如需免密使用，请先在原连接移除密钥。";
+  }
+  if (error.status === 503 && detail === "配置已保存，运行重载失败；请检查运行状态。") {
+    return "设置已保存，暂未生效。请重新打开曜核并核对设置。";
+  }
+  return unknown;
 }
 
 export async function updateRuntimeSettingsAction(formData: FormData) {
@@ -99,6 +121,12 @@ export async function updateRuntimeSettingsAction(formData: FormData) {
     "temporary_root_path",
   ];
   const payload: RuntimeSettingsUpdate = {};
+  let connectionStillPaused = false;
+  if (requestedSection === "model") {
+    const revision = optionalString(formData, "expected_connection_revision");
+    if (!revision) redirectWithToast(destination, "error", "还无法核对当前连接。本次未更改，请重新打开设置。");
+    payload.expected_connection_revision = revision;
+  }
 
   try {
     for (const fieldName of textFieldNames) {
@@ -113,9 +141,7 @@ export async function updateRuntimeSettingsAction(formData: FormData) {
       if (DIRECTORY_FIELD_NAMES.has(fieldName)) {
         const validation = validateAbsolutePath(trimmed);
         if (validation.kind === "relative") {
-          throw new Error(
-            `目录字段 ${fieldName} 必须是绝对路径（POSIX 或 Windows 格式）`,
-          );
+          throw new RelativeDirectoryError();
         }
       }
       payload[fieldName] = trimmed;
@@ -135,15 +161,17 @@ export async function updateRuntimeSettingsAction(formData: FormData) {
         .filter(Boolean);
     }
 
-    await updateRuntimeSettings(payload);
+    const saved = await updateRuntimeSettings(payload);
+    connectionStillPaused = requestedSection === "model" && saved.connection_recovery_required === true;
     revalidatePath("/settings");
   } catch (err) {
     redirectWithToast(
       destination,
       "error",
-      `保存配置失败：${safeErrorMessage(err, "未知错误")}`,
+      runtimeSaveFeedback(err, payload.llm_key_action === "delete"),
     );
   }
+  if (connectionStillPaused) redirectWithToast(destination, "error", "设置已保存，连接仍暂停。请核对尚未恢复的连接。");
   redirectWithToast(destination, "success", "配置已保存");
 }
 
@@ -189,12 +217,8 @@ export async function updateProductionProfileAction(formData: FormData) {
       cloud_enhancement_enabled:
         formData.get("cloud_enhancement_enabled") === "on",
     });
-  } catch (err) {
-    redirectWithToast(
-      "/settings",
-      "error",
-      `保存生产配置失败：${safeErrorMessage(err, "未知错误")}`,
-    );
+  } catch {
+    redirectWithToast("/settings?section=production", "error", "无法确认制作设置是否保存。请重新打开制作设置核对。");
   }
   revalidatePath("/settings");
   revalidatePath("/production");
@@ -213,12 +237,8 @@ export async function createVoiceProfileAction(formData: FormData) {
       consent_confirmed: formData.get("consent_confirmed") === "on",
       is_default: formData.get("is_default") === "on",
     });
-  } catch (err) {
-    redirectWithToast(
-      "/settings",
-      "error",
-      `添加声音失败：${safeErrorMessage(err, "未知错误")}`,
-    );
+  } catch {
+    redirectWithToast("/settings?section=voices", "error", "无法确认声音是否已添加。请先在声音库里核对。");
   }
   revalidatePath("/settings");
   redirectWithToast("/settings", "success", "授权声音已加入声音库");
@@ -233,12 +253,8 @@ export async function setDefaultVoiceProfileAction(formData: FormData) {
       consent_confirmed: formData.get("consent_confirmed") === "true",
       is_default: true,
     });
-  } catch (err) {
-    redirectWithToast(
-      "/settings",
-      "error",
-      `切换默认声音失败：${safeErrorMessage(err, "未知错误")}`,
-    );
+  } catch {
+    redirectWithToast("/settings?section=voices", "error", "无法确认默认声音是否已更改。请重新打开声音库核对。");
   }
   revalidatePath("/settings");
   redirectWithToast("/settings", "success", "默认声音已切换");
