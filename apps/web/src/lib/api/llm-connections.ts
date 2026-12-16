@@ -7,6 +7,7 @@ export type LlmConnection = {
   model: string;
   revision: string;
   configured: boolean | null;
+  thinking_levels?: string[];
 };
 
 export type LlmConnectionProvider = "deepseek" | "minimax";
@@ -53,4 +54,29 @@ export function updateLlmConnection(input: LlmConnectionUpdate, signal?: AbortSi
     body: JSON.stringify(input),
     signal,
   });
+}
+
+type LlmModelDirectory = Pick<LlmConnection, "connection_id" | "revision"> & { models: string[] };
+
+export async function readLlmConnectionModels(
+  connection: Pick<LlmConnection, "connection_id" | "revision" | "model">,
+  signal?: AbortSignal,
+): Promise<LlmModelDirectory> {
+  const { connection_id, revision, model } = connection;
+  const response = await authorizedFetch(`${API_BASE}/api/settings/llm-connections/models`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ connection_id, revision, model }),
+    signal,
+  });
+  const result = await response.json().catch(() => null);
+  if (response.status === 409 && result?.detail?.error === "llm_connection_recovery_required") {
+    throw new LlmRecoveryRequired();
+  }
+  if (!response.ok) throw new ApiRequestError(response.status, "暂时无法读取模型目录。");
+  if (result?.connection_id !== connection_id || result.revision !== revision || !Array.isArray(result.models)
+      || !result.models.every((name: unknown) => typeof name === "string" && name.trim())) {
+    throw new Error("暂时无法核对模型目录。");
+  }
+  return { connection_id, revision, models: result.models };
 }
