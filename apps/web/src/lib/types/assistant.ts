@@ -241,6 +241,11 @@ export type AssistantInputReceipt = {
     created_at: string;
     updated_at: string;
 };
+export type TaskLlmConnectionBinding = {
+    connection_id: string;
+    revision: string;
+    model: string;
+};
 export type AssistantConversationTurn = {
     id: string;
     sequence: number;

@@ -2915,6 +2915,14 @@ class AssistantKnowledgeReferenceRequest(BaseModel):
     locator: str | None = Field(default=None, min_length=1, max_length=500)
 
 
+class TaskLlmConnectionSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    connection_id: Literal["deepseek", "minimax"]
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    model: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}$")
+
+
 class CreationTaskAssistantTurnRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -2927,6 +2935,7 @@ class CreationTaskAssistantTurnRequest(BaseModel):
     expected_timeline_sequence: int | None = Field(default=None, ge=0)
     protect_manual_timeline_draft: bool = False
     use_current_editor_selection: bool = False
+    llm_connection: TaskLlmConnectionSelection | None = None
     selected_profile_reference: AssistantProfileReferenceRequest | None = None
     selected_knowledge_reference: AssistantKnowledgeReferenceRequest | None = None
     context_stage: Literal["topic", "script", "narration", "montage", "review", "subtitle_cover"]

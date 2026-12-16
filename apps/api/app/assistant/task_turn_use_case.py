@@ -5,7 +5,7 @@ DTO rendering answer finite checkpoints; durable owners keep their transactions.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from functools import partial
 from uuid import UUID
 from pydantic import ValidationError
@@ -23,7 +23,7 @@ from app.assistant.trace import runtime_receipt_fields
 from app.creation.media_result_use_case import MediaResultRejected
 from app.creation.task_authorization import TaskAuthorizationDenied
 from app.assistant.turn_admission_use_case import (
-    TurnRejected, ReadWorkspace, CleanText, ResolveTurnScope, ReadTaskClipMaterial,
+    TurnRejected, ReadWorkspace, ReadConversationOwner, CleanText, ResolveTurnScope, ReadTaskClipMaterial,
     ProfileSnapshot, KnowledgeSnapshot, AccessTask, RegisterControl, ReadTimelineForTask,
     ReadMaterialSnapshot, ValidateReference,
 )
@@ -140,6 +140,7 @@ class TaskTurnCommand:
     playhead_ms: int | None
     protect_manual_timeline_draft: bool = False
     use_current_editor_selection: bool = False
+    llm_connection: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -174,6 +175,7 @@ class ReadMember:
 @dataclass(frozen=True)
 class ReadSettings:
     workspace_id: object
+    selection: dict | None = None
 
 @dataclass(frozen=True)
 class SafeText:
@@ -220,6 +222,7 @@ class RunTask:
     knowledge_reference: object
     task_version: object
     material_selection: object
+    settings: object = field(repr=False)
 
 @dataclass(frozen=True)
 class BuildTaskResponse:
@@ -534,6 +537,8 @@ class TaskAssistantTurnUseCase:
             'profile_reference': asdict(payload.selected_profile_reference) if payload.selected_profile_reference else None,
             'knowledge_reference': asdict(payload.selected_knowledge_reference) if payload.selected_knowledge_reference else None,
         }
+        if payload.llm_connection is not None:
+            request_context['llm_connection'] = payload.llm_connection
         if payload.protect_manual_timeline_draft:
             request_context['protect_manual_timeline_draft'] = True
         if payload.use_current_editor_selection:
@@ -570,11 +575,23 @@ class TaskAssistantTurnUseCase:
             if len(trusted_refs) == 1 and trusted_refs[0].startswith('clip:'):
                 target_snapshot['material_selection'] = material_selection
             request_context.update(stage=trusted_stage, selected_object_refs=sorted(trusted_refs), target_snapshot=target_snapshot)
+        # Resolve once before consuming a new draft. A replay needs no live credential.
+        selected = payload.llm_connection
+        settings = None
+        if previous_context is None and selected is not None:
+            owner_workspace, owner_member, chat = yield ReadConversationOwner(str(payload.conversation_id))
+            if (owner_workspace, owner_member, chat['scope_kind'], chat['scope_id']) != (
+                    workspace_id, member_id, 'task', task_id):
+                raise TurnRejected(409, '这条对话不属于当前作品，请切回该作品的对话后发送。')
+            settings = yield ReadSettings(workspace_id, selected)
         turn_id, created, _turn = (yield BeginTurn(
             str(payload.conversation_id), 'task', task_id, message, payload.client_request_id,
             payload.expected_draft_version, request_context, expected_reference_version=payload.expected_reference_version,
             authorize_replay=partial(self.authorize_replay, task_id)))
         if not created:
+            if selected is not None:
+                return (yield ReplayTurn(turn_id, provider=selected['connection_id'], model=selected['model'],
+                                         draft_version=payload.expected_draft_version + 1))
             replay_settings = (yield ReadSettings(workspace_id))
             return (yield ReplayTurn(turn_id, provider=replay_settings.effective_llm_provider, model=replay_settings.effective_llm_model, draft_version=payload.expected_draft_version + 1))
         frozen_context = self._conversations_for().consumed_turn_request_context(turn_id, str(payload.conversation_id), workspace_id, member_id)
@@ -588,13 +605,15 @@ class TaskAssistantTurnUseCase:
             return response
         trusted_refs = frozen_context.get('selected_object_refs', trusted_refs)
         material_selection = (frozen_context.get('target_snapshot') or {}).get('material_selection')
+        if settings is None:
+            settings = yield ReadSettings(workspace_id, selected)
         if blocker := clip_tail_blocker(message):
-            return (yield from self.finish(task_id, payload, turn_id, blocker, None, trusted_stage))
+            return (yield from self.finish(task_id, payload, turn_id, blocker, None, trusted_stage, settings=settings))
         try:
-            reply, preview = (yield RunTask(workspace_id, member_id, task_id, str(payload.conversation_id), turn_id, message, trusted_stage, trusted_refs, payload.playhead_ms, caller_user_id, local_diagnostic, profile_reference, knowledge_reference, task_version, material_selection))
+            reply, preview = (yield RunTask(workspace_id, member_id, task_id, str(payload.conversation_id), turn_id, message, trusted_stage, trusted_refs, payload.playhead_ms, caller_user_id, local_diagnostic, profile_reference, knowledge_reference, task_version, material_selection, settings))
         except AssistantStopped:
             saved = self._conversations_for().get_turn(turn_id)
-            response = (yield BuildTaskResponse({'reply': public_assistant_text(saved['assistant_text']) if saved else '', 'provider': (yield ReadSettings(workspace_id)).effective_llm_provider, 'model': (yield ReadSettings(workspace_id)).effective_llm_model, 'turn_id': turn_id, 'turn_status': 'stopped', 'draft_version': payload.expected_draft_version + 1, 'script_window_request': ((saved or {}).get('result') or {}).get('response', {}).get('script_window_request'), 'quality_continuation': ((saved or {}).get('result') or {}).get('response', {}).get('quality_continuation')}))
+            response = (yield BuildTaskResponse({'reply': public_assistant_text(saved['assistant_text']) if saved else '', 'provider': settings.effective_llm_provider, 'model': settings.effective_llm_model, 'turn_id': turn_id, 'turn_status': 'stopped', 'draft_version': payload.expected_draft_version + 1, 'script_window_request': ((saved or {}).get('result') or {}).get('response', {}).get('script_window_request'), 'quality_continuation': ((saved or {}).get('result') or {}).get('response', {}).get('quality_continuation')}))
             self._conversations_for().finish_turn(turn_id, 'stopped', result={'kind': 'task_turn', 'response': (yield SerializeView(response, 'json'))})
             return response
         except AssistantUnavailable as exc:
@@ -614,9 +633,9 @@ class TaskAssistantTurnUseCase:
         runtime_receipt = preview if isinstance(preview, dict) and preview.get('kind') == 'runtime_receipt' else None
         references = (frozen_context.get('target_snapshot') or {}).get('selected_references', [])
         referenced_shot = (has_referenced_shot(references)
-                           and (yield ReadSettings(workspace_id)).effective_llm_provider == 'lmstudio')
+                           and settings.effective_llm_provider == 'lmstudio')
         return (yield from self.finish(task_id, payload, turn_id, reply, None if runtime_receipt else preview, trusted_stage,
-            runtime_receipt=runtime_receipt, referenced_shot=referenced_shot))
+            runtime_receipt=runtime_receipt, referenced_shot=referenced_shot, settings=settings))
 
     def has_accepted_execution(self, workspace_id, task_id, member_id, conversation_id, turn_id, input_id):
         try:
@@ -668,7 +687,7 @@ class TaskAssistantTurnUseCase:
             # Only access to the saved asset/segment matters when reading old work.
             yield ReadMaterialSnapshot({**selection, 'expected_updated_at': None, 'expected_segment_updated_at': None})
 
-    def finish(self, task_id, payload, turn_id, reply, preview, trusted_stage, *, runtime_receipt=None, referenced_shot=False):
+    def finish(self, task_id, payload, turn_id, reply, preview, trusted_stage, *, runtime_receipt=None, referenced_shot=False, settings=None):
         # SDK evidence belongs to the invocation even when its business receipt
         # fails the final ownership check. Mixed business/runtime receipts carry
         # the same evidence as runtime-only replies.
@@ -692,7 +711,7 @@ class TaskAssistantTurnUseCase:
         try:
             return (yield from self._finish(task_id, payload, turn_id, reply, preview,
                                            trusted_stage, runtime_receipt=runtime, referenced_shot=referenced_shot,
-                                           reply_only=reply_only))
+                                           reply_only=reply_only, settings=settings))
         except (TurnRejected, MediaResultRejected, ValidationError) as exc:
             workspace_id = (yield ReadWorkspace())
             message = (yield SafeText(str(getattr(exc, 'detail', exc)), workspace_id))
@@ -705,7 +724,7 @@ class TaskAssistantTurnUseCase:
             raise TurnRejected(getattr(exc, 'status_code', 502), message) from exc
 
     def _finish(self, task_id, payload, turn_id, reply, preview, trusted_stage, *, runtime_receipt=None,
-                referenced_shot=False, reply_only=False):
+                referenced_shot=False, reply_only=False, settings=None):
         workspace_id = (yield ReadWorkspace())
         reply = (yield CleanText(reply, workspace_id))
         script_draft = None
@@ -908,7 +927,10 @@ class TaskAssistantTurnUseCase:
                 original = (yield SafeText(public_assistant_text(saved.get('assistant_text')), workspace_id))
                 if original:
                     reply = original
-        response = (yield BuildTaskResponse({'quality_continuation': quality_continuation, 'script_window_request': script_window_request, 'storyboard_regeneration': storyboard_regeneration, 'segment_revision': segment_revision, 'timeline_restore': timeline_restore, 'script_tool': script_tool, 'edit_request': edit_request, 'reply': reply, 'provider': (yield ReadSettings(workspace_id)).effective_llm_provider, 'model': (yield ReadSettings(workspace_id)).effective_llm_model, 'edit_preview': edit_preview, 'script_draft': script_draft, 'execution_action': execution_action, 'execution_status': execution_status, 'topic_candidates': topic_candidates, 'timeline_action': timeline_action, 'media_job': media_job, 'turn_id': turn_id, 'draft_version': payload.expected_draft_version + 1}))
+        if settings is None:
+            # Standalone receipt finalization may only carry the conversation and draft version.
+            settings = yield ReadSettings(workspace_id, getattr(payload, 'llm_connection', None))
+        response = (yield BuildTaskResponse({'quality_continuation': quality_continuation, 'script_window_request': script_window_request, 'storyboard_regeneration': storyboard_regeneration, 'segment_revision': segment_revision, 'timeline_restore': timeline_restore, 'script_tool': script_tool, 'edit_request': edit_request, 'reply': reply, 'provider': settings.effective_llm_provider, 'model': settings.effective_llm_model, 'edit_preview': edit_preview, 'script_draft': script_draft, 'execution_action': execution_action, 'execution_status': execution_status, 'topic_candidates': topic_candidates, 'timeline_action': timeline_action, 'media_job': media_job, 'turn_id': turn_id, 'draft_version': payload.expected_draft_version + 1}))
         yield ForgetControl(turn_id)
         result = {'kind': 'task_turn', 'goal_business_actions': self.action_proofs(workspace_id, task_id, turn_id, media_job=media_job, edit_preview=edit_preview, edit_request=edit_request, execution_status=execution_status), 'edit_preview': bool(edit_preview), 'script_draft': script_draft.id if script_draft else None, 'execution_action': execution_action, 'execution_status': execution_status.get('job', {}).get('status') if isinstance(execution_status, dict) and isinstance(execution_status.get('job'), dict) else None, 'topic_candidates': bool(topic_candidates), 'timeline_action': timeline_action, 'storyboard_regeneration': (yield SerializeView(storyboard_regeneration, 'json')) if storyboard_regeneration else None, 'response': (yield SerializeView(response, 'json'))}
         if completed_local_edit is not None:

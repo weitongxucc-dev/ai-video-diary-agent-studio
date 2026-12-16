@@ -1,4 +1,6 @@
 "use client";
+import { useTaskLlmConnection, type TaskLlmSendAttempt } from "./useTaskLlmConnection";
+import { TaskLlmConnectionPicker } from "./TaskLlmConnectionPicker";
 import { WorkspaceVideo } from "./workbench/WorkspaceMedia";
 import { timelineVersionVideoPath } from "@/lib/native-media-auth";
 import { InputGroup, InputGroupTextarea } from "./ui/input-group";
@@ -809,12 +811,12 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
 }
 
 export function AssistantConversationPanel({
-  state, input, onInput, onSend, onConversationChange, onTransferReply, onCreatePlanFromReply, onOpenEditProposal, onOpenCreationRequest, onOpenResultStage, transferDraftState = "none", busy, configured, scopeLabel, inputLabel = "对话要求", placeholder, compact = false, autoFocus = false, legacyHistory, composerActions, materialUsage,
+  state, input, onInput, onSend, onConversationChange, onTransferReply, onCreatePlanFromReply, onOpenEditProposal, onOpenCreationRequest, onOpenResultStage, transferDraftState = "none", busy, configured, scopeLabel, inputLabel = "对话要求", placeholder, compact = false, autoFocus = false, legacyHistory, composerActions, materialUsage, taskModel = false, taskModelAvailable = true, taskModelMember,
 }: {
   state: Conversation;
   input: string;
   onInput: (value: string) => void;
-  onSend: (text: string) => Promise<void>;
+  onSend: (text: string, model?: TaskLlmSendAttempt) => Promise<void>;
   onConversationChange?: () => void;
   onTransferReply?: (turn: AssistantConversationTurn, replace: boolean) => void;
   onCreatePlanFromReply?: (turn: AssistantConversationTurn) => void;
@@ -830,6 +832,9 @@ export function AssistantConversationPanel({
   autoFocus?: boolean;
   legacyHistory?: ReactNode;
   composerActions?: ReactNode;
+  taskModel?: boolean;
+  taskModelAvailable?: boolean;
+  taskModelMember?: string | null;
   materialUsage?: MaterialUsageContext;
 }) {
   const referenceStatus = useAssistantReferenceStatus();
@@ -870,6 +875,7 @@ export function AssistantConversationPanel({
     setMaterialScope(pane?.getAttribute("data-assistant-material-scope") === "true");
   }, []);
   const conversation = state.conversation;
+  const model = useTaskLlmConnection(conversation, taskModel, state.refresh, taskModelMember);
   const conversationId = conversation?.id;
   useLayoutEffect(() => {
     resultReadRevision.current += 1;
@@ -970,10 +976,17 @@ export function AssistantConversationPanel({
   const inputDisabled = state.loading || !conversation;
   const commandDisabled = inputDisabled || busy || currentRunning || composing;
   const sendLabel = acceptsQueuedInput && !isLocalCommand ? inputMode === "follow_up" ? "排入后续" : "追加要求" : busy && !isLocalCommand ? "正在处理" : "发送";
-  const sendDisabled = (isLocalCommand ? commandDisabled : Boolean(state.inputRecovery) || inputDisabled || composing || sendingInput || attachmentTurnRunning || (acceptsQueuedInput && selection !== null && selection.version === undefined) || (busy && !acceptsQueuedInput)) || !input.trim() || (!isLocalCommand && (referenceStatus.pending || Boolean(referenceStatus.reason) || staleTimelineReference || !configured));
+  const modelAwaitingRead = Boolean(model.original) && (!busy || !acceptsQueuedInput);
+  const canSendWithModel = acceptsQueuedInput ? configured || model.ready || Boolean(model.original)
+    : model.selected ? model.ready && taskModelAvailable : configured;
+  const sendDisabled = (isLocalCommand ? commandDisabled : Boolean(state.inputRecovery) || model.blocked || modelAwaitingRead || inputDisabled || composing || sendingInput || attachmentTurnRunning || (acceptsQueuedInput && selection !== null && selection.version === undefined) || (busy && !acceptsQueuedInput)) || !input.trim() || (!isLocalCommand && (referenceStatus.pending || Boolean(referenceStatus.reason) || staleTimelineReference || !canSendWithModel));
   const sendReason = state.currentConversationLoadFailed ? "请先重新读取当前对话"
     : state.loading || !conversation ? "正在恢复对话"
     : state.inputRecovery && !isLocalCommand ? "请先查询上一条追加要求"
+    : modelAwaitingRead && !isLocalCommand ? "请先核对上一条发送"
+    : model.blocked && !isLocalCommand ? "无法保留原发送记录，请先重新打开对话"
+    : model.connectionUnavailable && !isLocalCommand ? "请重新选择模型"
+    : model.selected && !canSendWithModel && !isLocalCommand ? "请核对本轮模型，或明确选择默认连接"
     : composing ? "中文组合输入中，请先完成输入"
     : !input.trim() ? "先填写对话要求"
       : !isLocalCommand && staleTimelineReference ? "引用来自较早的作品版本，请移除或重新引用"
@@ -983,7 +996,7 @@ export function AssistantConversationPanel({
           : isLocalCommand ? "Enter 执行本地会话操作；无效命令不会发送给模型"
             : referenceStatus.pending ? "正在保存或核验引用"
               : referenceStatus.reason ? "引用当前不可用，请重新查看或取消引用"
-                : !configured ? "请先配置对话服务"
+                : !canSendWithModel ? "请先配置对话服务"
               : "Enter 发送，Shift+Enter 换行";
   const commandHelp = useMemo(() => capabilities?.application_commands ?? [], [capabilities]);
   const commands = useMemo(() => commandHelp.map(syntax => ({ syntax, name: syntax.split(/\s/)[0], ...commandDescriptions[syntax.split(/\s/)[0]] })).filter(item => item.title), [commandHelp]);
@@ -1148,8 +1161,8 @@ export function AssistantConversationPanel({
     const namedSkill = localCommand ? skills.find(item => `/${item.name}` === text) : undefined;
     if (namedSkill) { chooseSkill(namedSkill); return; }
     if (state.loading || !conversation || sendingInput || attachmentTurnRunning || (busy && !acceptsQueuedInput)) { setError(sendReason); return; }
-    if (!localCommand && state.inputRecovery) return;
-    if (!localCommand && !configured) { setError(sendReason); return; }
+    if (!localCommand && (state.inputRecovery || modelAwaitingRead || model.blocked)) return;
+    if (!localCommand && !canSendWithModel) { setError(sendReason); return; }
     if (localCommand && (busy || currentRunning)) { setError(localCommand ? "本轮运行中，可继续编辑草稿；停止后再执行。" : sendReason); return; }
     if (localCommand) {
       const [command, ...rest] = text.split(/\s+/);
@@ -1196,6 +1209,10 @@ export function AssistantConversationPanel({
         if (result?.status === "not_submitted" && conversationId && state.isCurrentConversation(conversationId)) {
           setError(appendRejectedFeedback);
         }
+      } else if (model.selected) {
+        const attempt = model.attempt();
+        if (!attempt) { setError(sendReason); return; }
+        await onSend(text, attempt);
       } else await onSend(text);
       focus?.focus();
     } catch { setError("暂时无法确认本次发送。请先查看当前对话中的结果。"); }
@@ -1340,6 +1357,14 @@ export function AssistantConversationPanel({
         onClick={() => void leavePendingAppendInHistory()}>保留原草稿并另开对话</Button>
       <p>原草稿和待查记录留在原对话。</p>
     </div> : null}
+    {taskModel && (modelAwaitingRead || model.blocked) && !busy ? <div className="assistant-pending-inputs">
+      <p role="status">{model.blocked ? "无法读取原发送记录。请重新打开对话再核对。"
+        : model.readback === "missing" ? "还没有查到原请求的回执，发送结果仍待核对。"
+          : model.readback === "unavailable" ? "暂时无法确认原请求及其模型，请再次查询。"
+            : "上一条发送的结果待核对，模型选择已保留。"}</p>
+      {modelAwaitingRead ? <Button variant="outline" type="button" disabled={model.readback === "reading"}
+        onClick={() => void model.queryOriginal()}>{model.readback === "reading" ? "正在查询…" : "查询原发送结果"}</Button> : null}
+    </div> : null}
     {pendingInputs.length ? <section className="assistant-pending-inputs" aria-label="待处理追加要求">{pendingInputs.map(({ item }) => <InputReceipt key={item.input_id} item={item} reading={reading} onWithdraw={id => void state.withdrawInput(id).catch(() => setError("暂时无法确认这条要求是否已撤回。请查看当前对话。"))}/>)}</section> : null}
     <form ref={entryRef} className="assistant-conversation-entry" onSubmit={(event) => void submit(event)}><InputGroup data-composer aria-label="对话输入">
       {selection ? <ReferenceChips conversationId={conversationId} usage={materialUsage} items={selection.items} removalDisabled={referenceStatus.attachmentUploading} onRemove={item => { selection.remove(item); if (selection.items.length === 1) focus?.focus(); }}/> : null}
@@ -1369,8 +1394,10 @@ export function AssistantConversationPanel({
             aria-expanded={skillMenuOpen} aria-controls={skillMenuOpen ? `${diagnosticsId}-commands` : undefined}
             disabled={skillDisabled} onClick={() => { setSkillMenuOpen(!skillMenuOpen); setReferencePickerOpen(false); focus?.focus(); }}><BookOpen size={16} aria-hidden/></Button></Tooltip> : null}
           {composerActions}
+          {taskModel ? <TaskLlmConnectionPicker model={model} disabled={busy || Boolean(currentRunning) || acceptsQueuedInput || state.loading || Boolean(state.inputRecovery)}
+            allowOverride={taskModelAvailable} /> : null}
           {acceptsQueuedInput ? <label className="assistant-input-mode"><span className="assistant-visually-hidden">追加要求</span><select aria-label="追加要求处理方式" title="补充当前要求，或等本轮结束后再处理" value={inputMode} onChange={event=>setInputMode(event.target.value as "steer"|"follow_up")}><option value="steer">补充当前要求</option><option value="follow_up">完成后处理</option></select></label> : null}
-          {!configured ? <a className="assistant-input-status" href="/settings" aria-label="连接文字模型" title="在设置中连接对话服务"><CircleHelp size={14}/>对话未连接</a> : referenceStatus.pending ? <span className="assistant-input-status" role="status">正在核验引用</span> : null}
+          {!configured && !model.selected && !model.original ? <a className="assistant-input-status" href="/settings" aria-label="连接文字模型" title="在设置中连接对话服务"><CircleHelp size={14}/>对话未连接</a> : referenceStatus.pending ? <span className="assistant-input-status" role="status">正在核验引用</span> : null}
           {conversation && state.draftText !== conversation.draft_text ? <span className="assistant-input-status">草稿尚未保存</span> : null}
         </div>
         {currentRunning && lastTurnId && !lastTurnId.startsWith("pending-") ? <Button variant="ghost" className="assistant-stop" type="button" aria-label={stopping ? "正在请求停止" : "停止本轮"} disabled={stopping} title="停止本轮回复；已提交的业务动作不撤销" onClick={() => void stopCurrentTurn()}><Square aria-hidden="true" size={14}/></Button>
@@ -1378,7 +1405,7 @@ export function AssistantConversationPanel({
         {!currentRunning || input.trim() ? <Tooltip label={sendReason}><Button variant="ghost" className="assistant-send" type="submit" aria-label={sendLabel} aria-description={sendReason} disabled={sendDisabled}><ArrowUp aria-hidden="true" size={16} /></Button></Tooltip> : null}
       </div>
       <span className="assistant-visually-hidden" id={`${diagnosticsId}-input-help`}>
-        {inputDisabled ? sendReason : <>Enter 发送，Shift+Enter 换行；中文组合输入不会发送。{sendDisabled ? sendReason : "输入 / 查找命令。"}</>}
+        {inputDisabled ? sendReason : <>Enter 发送，Shift+Enter 换行；中文组合输入不会发送。{sendDisabled ? model.connectionUnavailable && !isLocalCommand ? null : sendReason : "输入 / 查找命令。"}</>}
       </span>
     </InputGroup></form>
       {capabilities && diagnosticsExpanded ? <HomeCardDialog title="对话诊断" onClose={() => setDiagnosticsExpanded(false)}><div className="assistant-capability-diagnostics" id={diagnosticsId}>

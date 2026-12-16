@@ -197,6 +197,13 @@ class AssistantStreamTransport:
                         and isinstance(exc.detail.get("message"), str)):
                     detail = exc.detail["message"]
                     failure = {"code": "creation_task_timeline_version_conflict"}
+                elif (not turn_ref["id"] and isinstance(exc.detail, dict)
+                        and exc.detail.get("error") in ("llm_connection_unavailable", "llm_device_access_unavailable")
+                        and exc.detail.get("submission_effect") == "not_submitted"):
+                    code = exc.detail["error"]
+                    detail = ("暂时无法核实设备权限，要求未发送。请稍后再试。" if code == "llm_device_access_unavailable"
+                              else "所选连接暂时不可用，请重新选择或到设置中核对。")
+                    failure = {"code": code, "submission_effect": "not_submitted"}
                 persist_failure(self._safe_text(detail, workspace_id))
                 if not disconnected.is_set():
                     terminal_event = AssistantStreamEvent(

@@ -881,6 +881,13 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
       && conversationRef.current?.id === conversationId
       && matchesScope(conversationRef.current), [scopeKey, matchesScope]);
 
+  const forgetUnconfirmedLocalTurn = useCallback((conversationId: string, localTurnId: string) => {
+    const current = conversationRef.current;
+    if (!current || !isCurrentConversation(conversationId) || !current.turns.some(turn => turn.id === localTurnId)) return;
+    localTurnRecovery.current.delete(localTurnId);
+    replace({ ...current, turns: current.turns.filter(turn => turn.id !== localTurnId) });
+  }, [isCurrentConversation, replace]);
+
   const failUnpersistedTurn = useCallback(async (conversationId: string, localTurnId: string, _message: string) => {
     const recovery = localTurnRecovery.current.get(localTurnId);
     if (recovery?.conversationId !== conversationId) return false;
@@ -1299,7 +1306,7 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
     draftText: loadedScope.current === scopeKey ? draftText : "", setDraftText, loading: loading || (!scopeReady && !currentConversationLoadFailed), error: error ?? draftError, setError,
     currentConversationLoadFailed, reloadCurrentConversation,
     inputRecovery: scopeReady && conversation && inputRecovery?.key === assistantInputStorageKey(conversation) ? inputRecovery.state : null,
-    queryPendingInput, beginTurn, bindTurnEvents, isCurrentConversation, failUnpersistedTurn, sendInput, withdrawInput,
+    queryPendingInput, beginTurn, bindTurnEvents, isCurrentConversation, failUnpersistedTurn, forgetUnconfirmedLocalTurn, sendInput, withdrawInput,
     flushDraft, refresh, scriptWindowReadErrors, refreshAfterTaskAdoption, createNew, resume, rename, stop, loadList, historyScrollPositions, historyExpandedDetails, historyFollowBottom,
     businessRefreshPaused,
   };

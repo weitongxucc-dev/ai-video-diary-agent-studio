@@ -473,3 +473,160 @@ def test_current_editor_selection_stays_on_one_task_turn(material_edit_state, mo
     assert legacy.status_code == 200, legacy.text
     assert calls[1]["selected_refs"] == []
     assert len(calls) == 2
+
+
+def test_task_uses_its_saved_connection_only_once_and_replays_without_a_live_key(
+    material_edit_state, monkeypatch, request, workspace_secrets_tool_double,
+):
+    from fastapi.testclient import TestClient
+
+    state = material_edit_state
+    isolate_assistant_turn_control(monkeypatch, request)
+    monkeypatch.setattr(main, "settings", replace(main.settings, database_path=str(state.production.database_path)))
+    repo, member = main.conversation_repo, state.member.member_id
+    workspace = state.workspace_id
+    chat = repo.create(workspace, member, "task", state.task.id)
+    text = "只核对当前画面。"
+    draft = repo.save_draft(chat["id"], workspace, member, text, 0)
+    client = TestClient(main.app, headers={"X-Local-Member-Token": state.member_token}, client=("127.0.0.1", 50000))
+    connections = "/api/settings/llm-connections"
+    endpoint = state.base_url + "/assistant/turn"
+    assert client.get(connections).status_code == 403
+    state.members.set_role(member, "owner")
+    for provider in ("minimax", "deepseek"):
+        saved = client.post(connections, json={"provider": provider, "action": "save",
+            "expected_revision": None, "api_key": "synthetic-" + provider})
+        assert saved.status_code == 200, saved.text
+    items = {entry["provider"]: entry for entry in saved.json()["items"]}
+    selected = {key: items["deepseek"][key] for key in ("connection_id", "revision", "model")}
+    payload = {"conversation_id": chat["id"], "client_request_id": str(uuid4()), "message": text,
+               "expected_draft_version": draft["draft_version"], "expected_reference_version": 0,
+               "context_stage": "montage", "llm_connection": selected}
+    calls = []
+
+    def run(settings, **kwargs):
+        calls.append((settings.effective_llm_provider, settings.effective_llm_model))
+        assert settings.effective_llm_api_key == "synthetic-deepseek"
+        assert client.post(connections, json={"provider": "deepseek", "action": "delete",
+                           "expected_revision": selected["revision"]}).status_code == 200
+        return "已核对画面。", None
+
+    monkeypatch.setattr(main, "run_task_turn", run)
+    monkeypatch.setattr(main, "_workspace_settings_for", lambda _: pytest.fail("unexpected default connection"))
+    state.members.set_role(member, "member")
+    assert client.post(endpoint, json=payload).status_code == 403
+    state.members.set_role(member, "owner")
+    other = repo.create(workspace, member, "home", "home")
+    with monkeypatch.context() as patch:
+        patch.setattr(main, "resolve_llm_connection", lambda *_: pytest.fail("wrong conversation read a key"))
+        refused = client.post(endpoint, json={**payload, "conversation_id": other["id"]})
+        assert refused.status_code == 409
+    with monkeypatch.context() as patch:
+        from app.llm_connections import LlmConnectionSelectionError
+
+        def unavailable(*_args):
+            raise LlmConnectionSelectionError(503, "llm_connection_unavailable", "文字服务暂时不可用。")
+
+        patch.setattr(main, "resolve_llm_connection", unavailable)
+        stream = client.post(endpoint, headers={"Accept": "text/event-stream"}, json=payload)
+        events = [json.loads(line[5:]) for line in stream.text.splitlines() if line.startswith("data:")]
+        assert all(event["type"] != "turn_started" for event in events)
+        assert events[-1]["failure"] == {"code": "llm_connection_unavailable", "submission_effect": "not_submitted"}
+    with monkeypatch.context() as patch:
+        from fastapi import HTTPException
+
+        def unverified(*_args):
+            raise HTTPException(503, "INTERNAL_DEVICE_LOOKUP")
+
+        patch.setattr(main, "_require_llm_connection_access", unverified)
+        patch.setattr(main, "resolve_llm_connection", lambda *_: pytest.fail("read a key before access"))
+        stream = client.post(endpoint, headers={"Accept": "text/event-stream"}, json=payload)
+        events = [json.loads(line[5:]) for line in stream.text.splitlines() if line.startswith("data:")]
+        assert all(event["type"] != "turn_started" for event in events)
+        assert events[-1]["failure"] == {"code": "llm_device_access_unavailable", "submission_effect": "not_submitted"}
+        assert "INTERNAL_DEVICE_LOOKUP" not in stream.text and not calls
+    changed = {**payload, "llm_connection": {**selected, "model": "deepseek-v4-pro"}}
+    assert client.post(endpoint, json=changed).status_code == 409
+    assert repo.get(chat["id"], workspace, member)["draft_version"] == draft["draft_version"]
+    response = client.post(endpoint, json=payload)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["provider"] == "deepseek" and result["model"] == "deepseek-flash"
+    assert "synthetic-" not in response.text
+    assert client.post(endpoint, json=payload).json() == result
+    assert client.post(endpoint, json=changed).status_code == 409
+    assert client.post(endpoint, json={**payload, "client_request_id": str(uuid4())}).status_code == 409
+    assert calls == [("deepseek", "deepseek-flash")]
+    assert client.get(connections).json()["items"] == [items["minimax"]]
+    original = repo.consumed_turn_request_context(result["turn_id"], chat["id"], workspace, member, original=True)
+    assert original["llm_connection"] == selected and "synthetic-" not in json.dumps(original)
+    goal = {"original_turn_id": result["turn_id"], "conversation_id": chat["id"],
+            "workspace_id": workspace, "member_id": member}
+    adapter = main._task_turn_http_adapter()
+    with pytest.raises(main.AssistantUnavailable, match="连接已变化"):
+        adapter._goal_settings(goal)
+    state.members.set_role(member, "member")
+    monkeypatch.setattr(main, "resolve_llm_connection", lambda *_: pytest.fail("revoked member read a key"))
+    with pytest.raises(main.AssistantUnavailable, match="当前成员"):
+        adapter._goal_settings(goal)
+
+
+def test_parallel_tasks_keep_their_own_selected_model_and_readback(
+    material_edit_state, monkeypatch, request, workspace_secrets_tool_double,
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from fastapi.testclient import TestClient
+
+    state = material_edit_state
+    isolate_assistant_turn_control(monkeypatch, request)
+    monkeypatch.setattr(main, "settings", replace(main.settings, database_path=str(state.production.database_path)))
+    member, workspace = state.member.member_id, state.workspace_id
+    state.members.set_role(member, "owner")
+    first = state.production.task_records.get_creation_task(workspace, state.task.id)
+    plan = replace(state.production.plan_records.get_creation_plan(workspace, first.plan_id),
+                   id="model-second-plan", material_matches=[])
+    second = replace(first, id="model-second-task", plan_id=plan.id, current_timeline_version_id=None,
+                     montage_plan_id=None)
+    with state.production._connect() as conn:
+        state.production.plan_records.insert_confirmed_creation_plan(conn, plan, second)
+    providers = {first.id: "deepseek", second.id: "minimax"}
+    barrier = Barrier(2, timeout=8)
+
+    def model(settings, **kwargs):
+        barrier.wait()
+        provider = providers[kwargs["task_id"]]
+        assert settings.effective_llm_provider == provider
+        assert settings.effective_llm_api_key == "synthetic-" + provider
+        return "仅核对，未开始制作。", None
+
+    monkeypatch.setattr(main, "run_task_turn", model)
+    jobs = []
+    for task_id, provider in providers.items():
+        client = TestClient(main.app, headers={"X-Local-Member-Token": state.member_token}, client=("127.0.0.1", 50000))
+        save = client.post("/api/settings/llm-connections", json={"provider": provider, "action": "save",
+            "expected_revision": None, "api_key": "synthetic-" + provider})
+        assert save.status_code == 200, save.text
+        item = next(entry for entry in save.json()["items"] if entry["provider"] == provider)
+        chat = main.conversation_repo.create(workspace, member, "task", task_id)
+        message = "只核对作品状态。"
+        draft = main.conversation_repo.save_draft(chat["id"], workspace, member, message, 0)
+        payload = {"conversation_id": chat["id"], "client_request_id": str(uuid4()), "message": message,
+                   "expected_draft_version": draft["draft_version"], "expected_reference_version": 0,
+                   "context_stage": "montage",
+                   "llm_connection": {key: item[key] for key in ("connection_id", "revision", "model")}}
+        jobs.append((client, task_id, payload))
+
+    def send(job):
+        client, task_id, payload = job
+        response = client.post(f"/api/creation-tasks/{task_id}/assistant/turn", json=payload)
+        assert response.status_code == 200, response.text
+        turn = main.conversation_repo.get_turn(response.json()["turn_id"])
+        receipt = turn["result"]["response"]
+        assert receipt["provider"] == providers[task_id]
+        assert receipt["model"] == payload["llm_connection"]["model"]
+        assert "synthetic-" not in json.dumps(turn)
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        list(workers.map(send, jobs))

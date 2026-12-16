@@ -14,6 +14,7 @@ import { SettingsCreators } from "@/components/SettingsCreators";
 import { AppShell } from "@/components/AppShell";
 import { FormErrorBanner } from "@/components/FormErrorBanner";
 import { LlmProviderFields } from "@/components/LlmProviderFields";
+import { LlmConnectionSettings } from "./LlmConnectionSettings";
 import { AsrFields, FieldRow, type FieldDef } from "@/components/SettingsFields";
 import { ModelInstallPanel } from "@/components/ModelInstallPanel";
 import { DeviceResourcePreparationPanel } from "@/components/DeviceResourcePreparationPanel";
@@ -580,7 +581,7 @@ export default async function SettingsPage({
               <input name="expected_connection_revision" type="hidden" value={runtime?.connection_revision ?? ""} />
               <div className="settings-section-header">
                 <div>
-                  <h2>对话服务</h2>
+                  <h2>默认对话连接</h2>
                   <p>仅发送相关文字，不发送原视频。</p>
                 </div>
 
@@ -623,6 +624,8 @@ export default async function SettingsPage({
               </div>
             </FormErrorBanner>
           ) : null}
+
+          {activeCategory === "model" && !offline ? <LlmConnectionSettings /> : null}
 
           {activeCategory === "voices" ? <div className="settings-product-block">
             <PeopleAndVoiceWorkspace initialView="voices" embedded />

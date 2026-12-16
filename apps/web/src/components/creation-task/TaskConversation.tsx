@@ -1,4 +1,5 @@
 "use client";
+import type { TaskLlmSendAttempt } from "../useTaskLlmConnection";
 import type { OpenAssistantResult } from "@/lib/types/assistant";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AssistantConversationPanel } from "@/components/AssistantConversationPanel";
@@ -37,7 +38,7 @@ export function TaskConversationHistory({ taskId }: { taskId: string }) {
     </details> : null;
 }
 
-export function ContextCommandBar({ localConfirmation = false, compact = false, scriptMode = false, busy, command, onCancel, onCommandChange, onConfirm, onExactPreview, onSelectionPreview, preview, assistantState, onTransferReply, onOpenResultStage, onOpenEditProposal, transferDraftState, onAssistantSend, onConversationChange, previewCommand, legacyHistory, assistantConfigured, selectedContextLabel, materialContextLabel, selectedContextPlaceholder, materialUsage }: {
+export function ContextCommandBar({ localConfirmation = false, compact = false, scriptMode = false, busy, command, onCancel, onCommandChange, onConfirm, onExactPreview, onSelectionPreview, preview, assistantState, onTransferReply, onOpenResultStage, onOpenEditProposal, transferDraftState, onAssistantSend, onConversationChange, previewCommand, legacyHistory, assistantConfigured, taskModelAvailable, taskModelMember, selectedContextLabel, materialContextLabel, selectedContextPlaceholder, materialUsage }: {
     localConfirmation?: boolean;
     compact?: boolean;
     scriptMode?: boolean;
@@ -54,11 +55,13 @@ export function ContextCommandBar({ localConfirmation = false, compact = false, 
     onOpenResultStage?: OpenAssistantResult;
     onOpenEditProposal?: (turn: AssistantConversationTurn) => void;
     transferDraftState: "none" | "draft" | "confirmed";
-    onAssistantSend: () => Promise<void>;
+    onAssistantSend: (text: string, model?: TaskLlmSendAttempt) => Promise<void>;
     onConversationChange: () => void;
     previewCommand: string;
     legacyHistory?: ReactNode;
     assistantConfigured: boolean;
+    taskModelAvailable?: boolean;
+    taskModelMember?: string | null;
     selectedContextLabel: string | null;
     materialContextLabel: string | null;
     selectedContextPlaceholder: string;
@@ -72,7 +75,7 @@ export function ContextCommandBar({ localConfirmation = false, compact = false, 
     }, [preview, compact]);
     useEffect(() => { setChosen(null); }, [preview?.proposal.id]);
     return (<section aria-label={scriptMode ? "文案对话" : "修改视频"} className={editorUi.chatCommand} ref={barRef}>
-      <AssistantConversationPanel busy={busy !== null} compact={compact} configured={assistantConfigured} onTransferReply={onTransferReply} onOpenResultStage={onOpenResultStage} onOpenEditProposal={onOpenEditProposal} transferDraftState={transferDraftState} input={assistantState.draftText} inputLabel={scriptMode ? "文案要求" : "局部修改要求"} onInput={onCommandChange} onSend={async () => onAssistantSend()} onConversationChange={onConversationChange} placeholder={selectedContextPlaceholder} scopeLabel={materialContextLabel ? `当前素材 · ${materialContextLabel}` : scriptMode ? "当前任务 · 文案" : selectedContextLabel ? `当前任务 · ${selectedContextLabel}` : "当前任务"} state={assistantState} legacyHistory={legacyHistory} materialUsage={materialUsage}/>
+      <AssistantConversationPanel busy={busy !== null} compact={compact} configured={assistantConfigured} taskModel taskModelAvailable={taskModelAvailable} taskModelMember={taskModelMember} onTransferReply={onTransferReply} onOpenResultStage={onOpenResultStage} onOpenEditProposal={onOpenEditProposal} transferDraftState={transferDraftState} input={assistantState.draftText} inputLabel={scriptMode ? "文案要求" : "局部修改要求"} onInput={onCommandChange} onSend={onAssistantSend} onConversationChange={onConversationChange} placeholder={selectedContextPlaceholder} scopeLabel={materialContextLabel ? `当前素材 · ${materialContextLabel}` : scriptMode ? "当前任务 · 文案" : selectedContextLabel ? `当前任务 · ${selectedContextLabel}` : "当前任务"} state={assistantState} legacyHistory={legacyHistory} materialUsage={materialUsage}/>
       {onExactPreview && !scriptMode ? <button className={editorUi.composerPreview} disabled={busy !== null || !command.trim()} onClick={onExactPreview} type="button">精确预览修改</button> : null}
       {preview && !localConfirmation ? <EditPreviewCard key={preview.proposal.id} preview={preview} busy={busy} compact={compact} command={previewCommand} onCancel={onCancel} onConfirm={onConfirm} kind="modal" chosen={chosen} onChosen={setChosen} onSelectionPreview={onSelectionPreview}/> : null}
     </section>);

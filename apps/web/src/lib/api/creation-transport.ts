@@ -111,7 +111,9 @@ export async function assistantStreamRequest<T>(path: string, body: unknown, onE
         throw new CreationPlanApiError(response.status, typeof details.error === "string" ? details.error : null, typeof details.reason === "string" ? details.reason : typeof detail === "string" ? detail
             : typeof details.detail === "string" ? details.detail
                 : details.error === "creation_task_timeline_version_conflict" && typeof details.message === "string" ? details.message
-                : `请求失败：${response.status}`, typeof details.impact === "string" ? details.impact : null, typeof details.repair_action === "string" ? details.repair_action : null, typeof details.reason === "string" ? details.reason : null);
+                : `请求失败：${response.status}`, typeof details.impact === "string" ? details.impact : null, typeof details.repair_action === "string" ? details.repair_action : null, typeof details.reason === "string" ? details.reason : null,
+            details.submission_effect === "not_submitted" || details.submission_effect === "rejected" || details.submission_effect === "unknown"
+                ? details.submission_effect : null);
     }
     const reader = response.body?.getReader();
     if (!reader)
@@ -134,6 +136,14 @@ export async function assistantStreamRequest<T>(path: string, body: unknown, onE
         }
         if (value.type === "error" && typeof value.status === "number") {
             const failure = value.failure && typeof value.failure === "object" ? value.failure as Record<string, unknown> : null;
+            if (failure?.code === "llm_device_access_unavailable" && failure.submission_effect === "not_submitted") {
+                throw new CreationPlanApiError(value.status, failure.code, "暂时无法核实设备权限，要求未发送。请稍后再试。",
+                    null, null, null, "not_submitted");
+            }
+            if (failure?.code === "llm_connection_unavailable" && failure.submission_effect === "not_submitted") {
+                throw new CreationPlanApiError(value.status, failure.code, "所选连接暂时不可用，请重新选择或到设置中核对。",
+                    null, null, null, "not_submitted");
+            }
             const code = failure?.code === "creation_task_timeline_version_conflict" ? failure.code : null;
             throw new CreationPlanApiError(typeof value.status === "number" ? value.status : 0, code, typeof value.message === "string" ? value.message : "对话没有完成，请检查任务状态。");
         }

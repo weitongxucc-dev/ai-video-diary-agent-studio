@@ -1,0 +1,162 @@
+from inspect import signature
+
+import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+
+from app import llm_connections as connections
+from app import workspace_settings as storage
+from app.config import Settings
+from app.runtime_settings_routes import build_runtime_settings_router
+
+
+@pytest.fixture
+def settings_client():
+    app = FastAPI()
+
+    def require_connection_access(request, workspace_id):
+        if request.headers.get("x-test-role") == "member":
+            raise HTTPException(403, "当前成员尚未获得此文字服务的使用权限。")
+
+    parameters = dict.fromkeys(signature(build_runtime_settings_router).parameters)
+    parameters.update(
+        route_names=("get_llm_connections", "update_llm_connections"),
+        workspace_for=lambda: lambda request: request.headers.get("x-test-workspace", "test-owner"),
+        local_host_for=lambda: lambda host: host == "127.0.0.1",
+        llm_connection_access=require_connection_access,
+    )
+    app.include_router(build_runtime_settings_router(**parameters))
+    return TestClient(app, client=("127.0.0.1", 50000))
+
+
+PATH = "/api/settings/llm-connections"
+
+
+def _save(client, provider, api_key, *, revision=None, **overrides):
+    return client.post(PATH, json={
+        "provider": provider, "action": "save", "api_key": api_key, "expected_revision": revision, **overrides,
+    })
+
+
+def test_saved_connections_do_not_replace_the_workspace_default_or_each_others_keys(
+    settings_client, workspace_secrets_tool_double, monkeypatch,
+):
+    workspace_id = "test-owner"
+    storage.save_workspace_config(workspace_id, {"llm_provider": "minimax", "llm_model": "existing-default"})
+    storage.save_workspace_secret(workspace_id, "llm_api_key", "synthetic-default")
+    default_revision = storage.workspace_connection_revision(workspace_id)
+    first = _save(settings_client, "deepseek", "synthetic-deepseek")
+    assert first.status_code == 200
+    deepseek, = first.json()["items"]
+    assert (deepseek["model"], deepseek["configured"]) == ("deepseek-flash", True)
+    second = _save(settings_client, "minimax", "synthetic-minimax")
+    assert second.status_code == 200
+    minimax, = [row for row in second.json()["items"] if row["connection_id"] == "minimax"]
+    assert "synthetic" not in second.text
+
+    reads = []
+    run = workspace_secrets_tool_double.run
+
+    def track(arguments, **options):
+        reads.append(arguments)
+        return run(arguments, **options)
+
+    monkeypatch.setattr(storage, "_run_security", track)
+    with storage._lock:
+        storage._secret_cache.clear()
+        storage._secret_observations.clear()
+    cold = settings_client.get(PATH)
+    assert cold.status_code == 200
+    assert all(row["configured"] is None for row in cold.json()["items"])
+    assert not reads
+    assert settings_client.get(PATH, headers={"x-test-workspace": "test-other"}).json() == {"items": []}
+    member = {"x-test-role": "member"}
+    assert settings_client.get(PATH, headers=member).status_code == 403
+    assert settings_client.post(PATH, headers=member, json={
+        "provider": "deepseek", "action": "delete", "expected_revision": deepseek["revision"],
+    }).status_code == 403
+    with pytest.raises(connections.LlmConnectionSelectionError) as other:
+        connections.resolve_llm_connection("test-other", deepseek, Settings())
+    assert other.value.code == "llm_connection_changed"
+    assert not reads
+
+    for chosen, wanted_key in ((deepseek, "synthetic-deepseek"), (minimax, "synthetic-minimax")):
+        result = connections.resolve_llm_connection(workspace_id, chosen, Settings(llm_api_key="other-base-key"))
+        assert (result.effective_llm_provider, result.effective_llm_model, result.effective_llm_api_key) == (
+            chosen["provider"], chosen["model"], wanted_key,
+        )
+    assert [request[request.index("-s") + 1] for request in reads] == [
+        storage._service_name(workspace_id, storage.EXTRA_LLM_SECRET_FIELDS[provider])
+        for provider in ("deepseek", "minimax")
+    ]
+    assert storage.workspace_connection_revision(workspace_id) == default_revision
+    assert storage.workspace_settings(workspace_id).settings.effective_llm_api_key == "synthetic-default"
+
+    removed = settings_client.post(PATH, json={
+        "provider": "deepseek", "action": "delete", "expected_revision": deepseek["revision"],
+    })
+    assert removed.status_code == 200
+    assert removed.json()["items"] == [minimax]
+    assert storage.workspace_connection_revision(workspace_id) == default_revision
+
+
+def test_requires_current_revision_and_saved_model_with_no_fallback(settings_client, workspace_secrets_tool_double):
+    first = _save(settings_client, "deepseek", "synthetic-first").json()["items"][0]
+    assert _save(settings_client, "deepseek", "synthetic-wrong").status_code == 409
+    assert _save(settings_client, "deepseek", "synthetic-wrong", revision=first["revision"],
+                 base_url="https://another-service.invalid/v1").status_code == 422
+    updated = _save(settings_client, "deepseek", None, revision=first["revision"], model="deepseek-v4-pro")
+    assert updated.status_code == 200
+    current, = updated.json()["items"]
+    assert first["revision"] != current["revision"]
+    assert current["model"] == "deepseek-v4-pro"
+    for stale in (first, {**current, "model": "deepseek-flash"}):
+        with pytest.raises(connections.LlmConnectionSelectionError) as error:
+            connections.resolve_llm_connection("test-owner", stale, Settings())
+        assert error.value.code == "llm_connection_changed"
+    assert connections.resolve_llm_connection("test-owner", current, Settings()).effective_llm_api_key == "synthetic-first"
+
+    workspace_secrets_tool_double.locked = True
+    with pytest.raises(connections.LlmConnectionSelectionError) as locked:
+        connections.resolve_llm_connection("test-owner", current, Settings())
+    assert locked.value.code == "llm_connection_unavailable"
+    assert settings_client.get(PATH).json()["items"][0]["configured"] is None
+    invalid = settings_client.post(PATH, json={"provider": "deepseek", "action": "save", "api_key": "synthetic-private"})
+    assert invalid.status_code == 422
+    assert "synthetic-private" not in invalid.text
+
+
+def test_interrupted_optional_key_recovery_is_scoped_and_requires_a_deliberate_repair(
+    settings_client, workspace_secrets_tool_double, monkeypatch,
+):
+    storage.save_workspace_config("test-owner", {"llm_provider": "minimax"})
+    storage.save_workspace_secret("test-owner", "llm_api_key", "synthetic-original-default")
+    first = _save(settings_client, "deepseek", "synthetic-original-extra").json()["items"][0]
+    minimax = _save(settings_client, "minimax", "synthetic-minimax").json()["items"][1]
+    with monkeypatch.context() as broken:
+        def cannot_publish(*_args):
+            raise OSError("fixture config publication interrupted")
+
+        def cannot_restore(*_args):
+            raise storage.WorkspaceSecretStoreError("fixture credential restoration interrupted")
+
+        broken.setattr(connections, "commit_prepared_workspace_config", cannot_publish)
+        broken.setattr(connections, "restore_prepared_workspace_secrets", cannot_restore)
+        failed = _save(settings_client, "deepseek", "synthetic-unsettled", revision=first["revision"])
+        assert failed.status_code == 503
+        assert "synthetic-unsettled" not in failed.text
+
+    pending = settings_client.get(PATH).json()["items"][0]
+    assert pending["revision"] != first["revision"]
+    assert pending["configured"] is None
+    assert not storage.pending_workspace_credential_recovery("test-owner")
+    with pytest.raises(connections.LlmConnectionSelectionError) as error:
+        connections.resolve_llm_connection("test-owner", pending, Settings())
+    assert error.value.code == "llm_connection_recovery_required"
+    assert _save(settings_client, "deepseek", None, revision=pending["revision"]).status_code == 409
+    assert connections.resolve_llm_connection("test-owner", minimax, Settings()).effective_llm_api_key == "synthetic-minimax"
+    assert storage.workspace_settings("test-owner").settings.effective_llm_api_key == "synthetic-original-default"
+
+    healed = _save(settings_client, "deepseek", "synthetic-repair", revision=pending["revision"])
+    assert healed.status_code == 200
+    assert connections.resolve_llm_connection("test-owner", healed.json()["items"][0], Settings()).effective_llm_api_key == "synthetic-repair"

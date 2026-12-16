@@ -1,5 +1,6 @@
 "use client";
 import { useAssistantSendAccess, type AssistantSendOutcome } from "@/hooks/useAssistantSendAccess";
+import { taskLlmRefusal, taskLlmRejectedBeforeTurn, type TaskLlmSendAttempt } from "./useTaskLlmConnection";
 import type { OpenAssistantResult } from "@/lib/types/assistant";
 
 import { AlertCircle, LoaderCircle, RotateCcw, Undo2 } from "lucide-react";
@@ -31,6 +32,7 @@ export type HomeCommandComposerProps = {
   onTaskUpdated?: () => void | Promise<void>;
   legacyHistory?: ReactNode;
   sendAccess?: ReturnType<typeof useAssistantSendAccess>;
+  taskModelMember?: string | null;
   pageContext?: { pathname: string };
   taskContext?: {
     stage: string;
@@ -109,7 +111,7 @@ function appliedTaskReceiptKeys(conversation: AssistantConversation, taskId: str
   });
 }
 
-export function HomeCommandComposer({ assignLocation = assignDocumentLocation, autoFocus = false, task = null, onTaskUpdated, materialContext, pageContext, taskContext, legacyHistory, sendAccess }: HomeCommandComposerProps) {
+export function HomeCommandComposer({ assignLocation = assignDocumentLocation, autoFocus = false, task = null, onTaskUpdated, materialContext, pageContext, taskContext, legacyHistory, sendAccess, taskModelMember }: HomeCommandComposerProps) {
   const selectionState = useAssistantSelection();
   const selectionSnapshot = JSON.stringify([selectionState?.version, selectionState?.items]);
   const latestSelectionSnapshot = useRef(selectionSnapshot);
@@ -221,13 +223,14 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
     setShareValue(restored?.presenter_share_target ?? 20);
     setQualityValue(restored?.lipsync_quality ?? "high");
   }, [assistant.conversation, scopeId, scopeKind, pageContext?.pathname]);
-  async function sendToAssistant(rawMessage: string) {
+  async function sendToAssistant(rawMessage: string, taskModel?: TaskLlmSendAttempt) {
     const command = rawMessage.trim();
     if (!command || pending || awaitingVersionRead) return;
     const replayIntent = task ? titleReplayIntent(command) : undefined;
     const localReplay = localReplayDraft && replayIntent === "last-title-edit";
-    const attempt = localReplay ? null : modelAccess.reserve();
-    if (!localReplay && !attempt) return;
+    if (taskModel && (!task || !taskModel.isCurrent())) return;
+    const attempt = localReplay || taskModel ? null : modelAccess.reserve();
+    if (!localReplay && !taskModel && !attempt) return;
     const referenceSnapshot = latestSelectionSnapshot.current;
     const timelineReferences = selectionState?.items.filter(item => "task_id" in item) ?? [];
     const pinned = timelineReferences.length === 1 ? timelineReferences[0] : null;
@@ -252,18 +255,28 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
     let requestLocalTurnId: string | null = null;
     let sendOutcome: AssistantSendOutcome = "not-dispatched";
     let responseReceived = false;
+    let turnStarted = false;
     try {
       if (!assistant.conversation) await assistant.createNew();
       const turn = assistant.beginTurn(command);
       requestConversationId = turn.conversationId;
       requestLocalTurnId = turn.localTurnId;
-      const onStreamEvent = assistant.bindTurnEvents(turn.conversationId, turn.localTurnId);
+      const onConversationEvent = assistant.bindTurnEvents(turn.conversationId, turn.localTurnId);
+      const onStreamEvent: typeof onConversationEvent = event => {
+        onConversationEvent(event);
+        if (event.type === "turn_started") turnStarted = true;
+      };
       const expectedDraftVersion = await turn.draftCheckpoint;
-      if (attempt?.isCurrent() === false || !assistant.isCurrentConversation(turn.conversationId) || referenceSnapshot !== latestSelectionSnapshot.current) {
+      if (attempt?.isCurrent() === false || taskModel?.isCurrent() === false || !assistant.isCurrentConversation(turn.conversationId) || referenceSnapshot !== latestSelectionSnapshot.current) {
         const message = "会话或引用已切换；本轮没有发送，原要求已保留为草稿。";
         await assistant.failUnpersistedTurn(turn.conversationId, turn.localTurnId,
           message);
         if (assistant.isCurrentConversation(turn.conversationId)) setError(message);
+        return;
+      }
+      if (taskModel && !taskModel.dispatch(turn.clientRequestId, expectedDraftVersion)) {
+        await assistant.failUnpersistedTurn(turn.conversationId, turn.localTurnId,
+          "本轮请求未发送，原要求已保留为草稿。");
         return;
       }
       sendOutcome = "dispatched";
@@ -273,6 +286,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
           message: command,
           context_stage: pinned?.kind === "shot" ? "montage" : pinned?.kind === "subtitle" ? "subtitle_cover" : taskContext?.stage ?? task.stage,
           client_request_id: turn.clientRequestId,
+          ...(taskModel ? { llm_connection: taskModel.connection } : {}),
           expected_draft_version: expectedDraftVersion,
           expected_reference_version: selectionState?.version,
           ...(taskContext?.editConfirmationBlocked ? { protect_manual_timeline_draft: true } : {}),
@@ -287,6 +301,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
           }),
         }, onStreamEvent);
         responseReceived = true;
+        taskModel?.settle("accepted");
         const fresh = assistant.isCurrentConversation(turn.conversationId) ? await assistant.refresh() : null;
         const isCurrent = () => revision === scopeRevision.current && assistant.isCurrentConversation(turn.conversationId);
         if (!isCurrent()) return;
@@ -334,8 +349,8 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
     } catch (cause) {
       const versionConflict = !responseReceived && task && cause instanceof CreationPlanApiError
         && cause.status === 409 && cause.code === "creation_task_timeline_version_conflict";
-      if (versionConflict && sendOutcome === "dispatched") sendOutcome = "rejected-before-credential";
-      const rejected = cause instanceof CreationPlanApiError
+      if (versionConflict && sendOutcome === "dispatched" && !turnStarted) sendOutcome = "rejected-before-credential";
+      const rejected = taskModel ? taskLlmRejectedBeforeTurn(cause, turnStarted) : cause instanceof CreationPlanApiError
         && (cause.submissionEffect === "not_submitted" || cause.submissionEffect === "rejected");
       const permissionDenied = cause instanceof CreationPlanApiError && (cause.status === 401 || cause.status === 403);
       const feedback = responseReceived ? "已收到回复，暂时无法重新读取这次结果。请查看当前对话。"
@@ -343,15 +358,20 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
           : permissionDenied ? "当前账号无法发送这条要求。请核对登录状态和作品权限。"
             : rejected ? "这条要求未能提交。请核对当前作品和输入。"
               : "暂时无法确认这条要求是否送达。请先查看当前对话中的结果。";
+      const refusal = taskModel && sendOutcome === "dispatched" && !responseReceived
+        ? taskLlmRefusal(cause, turnStarted) : null;
+      const needsReadback = taskModel && sendOutcome === "dispatched" && !responseReceived && !rejected;
       if (requestConversationId && requestLocalTurnId) {
-        await assistant.failUnpersistedTurn(requestConversationId, requestLocalTurnId, feedback);
+        if (needsReadback) assistant.forgetUnconfirmedLocalTurn(requestConversationId, requestLocalTurnId);
+        else await assistant.failUnpersistedTurn(requestConversationId, requestLocalTurnId, feedback);
       }
+      if (!needsReadback && !responseReceived) taskModel?.settle(refusal ?? "rejected");
       if (revision === scopeRevision.current && (!requestConversationId || assistant.isCurrentConversation(requestConversationId))) {
         if (versionConflict) {
           setTaskVersionConflict(latestTaskFacts.current);
           setError(null);
           onTaskUpdated?.();
-        } else {
+        } else if (!needsReadback && !refusal) {
           setError(feedback);
         }
       }
@@ -577,6 +597,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
         materialUsage={taskContext?.materialUsage}
         busy={pending !== null || awaitingVersionRead}
         configured={modelAccess.configured || localReplayDraft}
+        taskModel={Boolean(task)} taskModelMember={taskModelMember}
         composerActions={<>
           {taskContext?.onPreviewPinnedEdit ? <Button variant="ghost" type="button"
             disabled={pending !== null || awaitingVersionRead || !assistant.draftText.trim()}

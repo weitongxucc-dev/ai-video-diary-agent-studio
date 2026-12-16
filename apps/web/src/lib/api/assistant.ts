@@ -41,6 +41,18 @@ export function listAssistantConversations(scope: AssistantConversationScope): P
 export function getAssistantConversation(conversationId: string, signal?: AbortSignal): Promise<AssistantConversation> {
     return creationPlanRequest(`/api/assistant/conversations/${encodeURIComponent(conversationId)}`, { signal });
 }
+export function readAssistantConversationRequest(conversationId: string, requestId: string, signal?: AbortSignal) {
+    return creationPlanRequest<{
+        conversation_id: string;
+        client_request_id: string;
+        expected_draft_version: number;
+        request_context: Record<string, unknown>;
+        outcome: "consumed" | "recovered";
+        turn_id: string | null;
+    }>(`/api/assistant/conversations/${encodeURIComponent(conversationId)}/requests/${encodeURIComponent(requestId)}`, {
+        signal, cache: "no-store",
+    });
+}
 export function getAssistantTurnTrace(turnId: string, before?: number | null): Promise<AssistantTurnTrace> {
     const query = before == null ? "" : `?before=${encodeURIComponent(String(before))}`;
     return creationPlanRequest(`/api/assistant/turns/${encodeURIComponent(turnId)}/trace${query}`);

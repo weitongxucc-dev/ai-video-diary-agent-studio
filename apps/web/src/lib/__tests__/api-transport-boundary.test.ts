@@ -83,6 +83,17 @@ it('Blob media reads retain the selected source and trusted member identity', as
   });
 });
 
+it.each(['llm_connection_unavailable', 'llm_device_access_unavailable', null])('distinguishes a pre-send connection refusal from an unconfirmed outage (%s)', async code => {
+  const failure = code ? {code, submission_effect: 'not_submitted'} : null;
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('data: ' + JSON.stringify({
+    type: 'error', status: 503, failure,
+  }) + '\n\n', {headers: {'Content-Type': 'text/event-stream'}})));
+  const {assistantStreamRequest} = await import('../api/creation-transport');
+  await expect(assistantStreamRequest('/api/task', {}, vi.fn())).rejects.toMatchObject({
+    status: 503, code, submissionEffect: code ? 'not_submitted' : null,
+  });
+});
+
 it.each(['JSON', 'stream', 'SSE error'])('preserves the typed task-version conflict from the %s response', async mode => {
   const message = '当前任务版本已变化，请重新查看选中对象后发送。';
   const fetchMock = vi.fn(async () => mode === 'SSE error' ? new Response(`data: ${JSON.stringify({

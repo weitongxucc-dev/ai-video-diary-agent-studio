@@ -52,6 +52,7 @@ import { HomeCardDialog } from "@/components/HomeCardDialog";
 import { useAssistantSelection, useAssistantReferenceStatus, useAssistantKnowledgeReference, useAssistantMaterialReference, useAssistantProfileReference } from "./AssistantConversationProvider";
 import { useAssistantConversation } from "@/components/useAssistantConversation";
 import { AppShell } from "@/components/AppShell";
+import { taskLlmRefusal, taskLlmRejectedBeforeTurn, type TaskLlmSendAttempt } from "./useTaskLlmConnection";
 import { HomeCommandComposer, type HomeCommandComposerProps } from "@/components/HomeCommandComposer";
 import { getCreationTaskMediaJob, taskMediaJobMatchesContext, getCreationTaskGraphicSources, cancelCreationTaskMediaJob, resolveCreationTaskMediaResponse, TaskMediaJobError, confirmCreationTaskEdit, confirmCreationTaskScript, transferAssistantReplyToScript, confirmCreationTaskTopic, generateCreationTaskPersonRender, generateCreationTaskTopics, getCreationTaskMontageClipCandidates, getCreationTaskTopics, getCreationPlan, getCreationTaskWorkspace, getCreationTaskTimelineVersion, getCreationTaskScriptSections, getCreationTaskEditPreview, setCreationPlanVisibility, setCreationTaskVisibility, initializeCreationTaskTimeline, startCreationExecution, resumeCreationExecution, cancelCreationExecution, previewCreationTaskEdit, sendCreationTaskAssistantTurn, sendMaterialAssistantTurn, previewCompoundSelection, previewCreationTaskExactEdit, applyCreationTaskExactEdit, getCreationTaskEditRequest, selectCreationTaskNarrationVoice, listCreationTaskRecordings, adoptCreationTaskRecording, undoCreationTaskTimeline, redoCreationTaskTimeline } from "@/lib/api";
 import type { CreationTask, AssistantConversationTurn, CreationTaskQualityCheck, CreationTaskExactEditInput, CreationTaskClipMetadataInput, CreationTaskMetadataSaveInput, CreationTaskEditConfirmResponse, CreationTaskEditPreviewResponse, CreationTaskAssistantTurnResponse, CreationTaskRecording, CreationTaskTopicsResponse, CreationTaskWorkspace as WorkspaceState, CreationExecutionStatus, MontageClipCandidate } from "@/lib/types";
@@ -1375,15 +1376,16 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     }
   }
 
-  async function askAssistant() {
-    const message = editCommand.trim();
-    if (!message) return;
-    const attempt = modelAccess.reserve();
-    if (!attempt) return;
+  async function askAssistant(text = editCommand, taskModel?: TaskLlmSendAttempt) {
+    const message = text.trim();
+    if (!message || taskModel?.isCurrent() === false) return;
     const base = currentWorkspace.current;
     const referenceSnapshot = latestSelectionSnapshot.current;
     const taskReferences = selectionState?.items.filter(item => "task_id" in item) ?? [];
     const materialSnapshot = taskReferences.length ? null : selectedMaterialReference?.selection ?? null;
+    if (taskModel && materialSnapshot) return;
+    const attempt = taskModel ? null : modelAccess.reserve();
+    if (!taskModel && !attempt) return;
     const snapshotPlayhead = taskReferences.length === 1 && taskReferences[0].kind === "shot" ? taskReferences[0].start_ms ?? null : null;
     const editorSelection = selectionState?.version === 0 && selectionState.items.length === 0
       && task.current_timeline_version_id && selectedEditContext?.kind === "clip"
@@ -1400,6 +1402,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     };
     let requestConversationId: string | null = null;
     let requestLocalTurnId: string | null = null;
+    let responseReceived = false;
+    let turnStarted = false;
     let sendOutcome: AssistantSendOutcome = "not-dispatched";
     setBusy("assistant");
     setError(null);
@@ -1436,10 +1440,15 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       const expectedDraftVersion = await turn.draftCheckpoint;
       // The reference CAS and original workspace version own this request even
       // when browsing has moved the selection or playhead.
-      if (!attempt.isCurrent() || !ownsRequest() || referenceSnapshot !== latestSelectionSnapshot.current || !assistantConversation.isCurrentConversation(turn.conversationId)) {
+      if (attempt?.isCurrent() === false || taskModel?.isCurrent() === false || !ownsRequest() || referenceSnapshot !== latestSelectionSnapshot.current || !assistantConversation.isCurrentConversation(turn.conversationId)) {
         await assistantConversation.failUnpersistedTurn(turn.conversationId, turn.localTurnId,
           "编辑范围已切换；本轮没有发送，原要求已保留为草稿。");
         releaseBusy();
+        return;
+      }
+      if (taskModel && !taskModel.dispatch(turn.clientRequestId, expectedDraftVersion)) {
+        await assistantConversation.failUnpersistedTurn(turn.conversationId, turn.localTurnId,
+          "本轮请求未发送，原要求已保留为草稿。");
         return;
       }
       sendOutcome = "dispatched";
@@ -1451,6 +1460,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       const result = await sendCreationTaskAssistantTurn(task.id, {
         conversation_id: turn.conversationId,
         client_request_id: turn.clientRequestId,
+        ...(taskModel ? { llm_connection: taskModel.connection } : {}),
         ...(manualDraftEditBlock ? { protect_manual_timeline_draft: true } : {}),
         expected_draft_version: expectedDraftVersion,
         expected_reference_version: selectionState?.version,
@@ -1465,6 +1475,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       }, event => {
         if (event.type !== "workspace_saved") {
           onConversationEvent(event);
+          if (event.type === "turn_started") turnStarted = true;
           return;
         }
         if (!ownsTurn() || event.status !== "saved" || event.task_id !== task.id
@@ -1472,6 +1483,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         savedEventIds.add(event.event_id);
         void readSavedWorkspace();
       });
+      responseReceived = true;
+      taskModel?.settle("accepted");
       if (assistantConversation.isCurrentConversation(turn.conversationId)) await assistantConversation.refresh();
       if (!ownsTurn()) return;
       // Some saved effects are reported only in the final result.
@@ -1506,23 +1519,30 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         if (preview) setAssistantPreview(true);
       }
     } catch (cause) {
-      if (sendOutcome === "dispatched" && !materialSnapshot && cause instanceof CreationPlanApiError
+      if (!turnStarted && sendOutcome === "dispatched" && !materialSnapshot && cause instanceof CreationPlanApiError
         && cause.status === 409 && cause.code === "creation_task_timeline_version_conflict") {
         sendOutcome = "rejected-before-credential";
       }
-      if (requestConversationId && requestLocalTurnId && !(cause instanceof DOMException && cause.name === "AbortError") && !(cause instanceof TaskMediaJobError && ["cancelled", "stale"].includes(cause.job.status))) {
+      const refusal = taskModel && sendOutcome === "dispatched" && !responseReceived
+        ? taskLlmRefusal(cause, turnStarted) : null;
+      const needsReadback = taskModel && sendOutcome === "dispatched" && !responseReceived
+        && !taskLlmRejectedBeforeTurn(cause, turnStarted);
+      if (needsReadback && requestConversationId && requestLocalTurnId) {
+        assistantConversation.forgetUnconfirmedLocalTurn(requestConversationId, requestLocalTurnId);
+      } else if (requestConversationId && requestLocalTurnId && !(cause instanceof DOMException && cause.name === "AbortError") && !(cause instanceof TaskMediaJobError && ["cancelled", "stale"].includes(cause.job.status))) {
         const failure = errorDetails(cause);
         await assistantConversation.failUnpersistedTurn(requestConversationId, requestLocalTurnId,
           [failure.message, failure.impact, failure.repairAction].filter(Boolean).join(" "));
       }
-      if (ownsRequest() && revision === editContextRevision.current && !mediaController.current?.signal.aborted && !(cause instanceof TaskMediaJobError && ["cancelled", "stale"].includes(cause.job.status)) && (!requestConversationId || assistantConversation.isCurrentConversation(requestConversationId))) {
+      if (!needsReadback && !responseReceived) taskModel?.settle(refusal ?? "rejected");
+      if (!needsReadback && !refusal && ownsRequest() && revision === editContextRevision.current && !mediaController.current?.signal.aborted && !(cause instanceof TaskMediaJobError && ["cancelled", "stale"].includes(cause.job.status)) && (!requestConversationId || assistantConversation.isCurrentConversation(requestConversationId))) {
         setError(errorDetails(cause));
         if (activeView === "script") {
           await refresh(false, () => ownsRequest() && revision === editContextRevision.current && (!requestConversationId || assistantConversation.isCurrentConversation(requestConversationId))).catch(() => undefined);
         }
       }
     } finally {
-      attempt.finish(sendOutcome);
+      attempt?.finish(sendOutcome);
       releaseBusy();
     }
   }
@@ -2463,7 +2483,9 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   const materialUsage = workspace.montage && task.current_timeline_version_id
     ? { taskId: task.id, taskName: task.name, versionId: task.current_timeline_version_id, clips: workspace.montage.clips, selectedClipId }
     : undefined;
-  const taskAssistantProps: HomeCommandComposerProps = { task, legacyHistory, sendAccess: modelAccess, onTaskUpdated: () => refresh(true), taskContext: {
+  const taskModelMember = editorMemberTaskScope
+    ? (JSON.parse(editorMemberTaskScope) as [string, string, string])[2] : null;
+  const taskAssistantProps: HomeCommandComposerProps = { task, legacyHistory, sendAccess: modelAccess, taskModelMember, onTaskUpdated: () => refresh(true), taskContext: {
       timelinePresent: hasTimeline,
       editConfirmationBlocked: manualDraftEditBlock,
       materialUsage,
@@ -2501,6 +2523,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
           || !editPreview.proposal.operation.payload.selection_enabled)) invalidateEditPreview();
       }}
       assistantState={assistantConversation} assistantConfigured={modelAccess.configured} legacyHistory={legacyHistory}
+      taskModelAvailable={Boolean(selectionState?.items.some(item => "task_id" in item)) || !selectedMaterialReference?.selection}
+      taskModelMember={taskModelMember}
       onAssistantSend={askAssistant} onOpenEditProposal={turn => void openSavedEditProposal(turn)} onOpenResultStage={openAssistantResult}
       onTransferReply={activeView === "script" ? transferReplyToDraft : undefined}
       transferDraftState={latestScript?.selection_status === "confirmed" ? "confirmed" : latestScript?.selection_status === "draft" ? "draft" : "none"}
