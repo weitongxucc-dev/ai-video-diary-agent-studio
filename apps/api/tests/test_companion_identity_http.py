@@ -159,6 +159,23 @@ def test_session_does_not_fallback_on_unverified_binding(linked, failure, status
     assert 'local' != response.json().get('workspace_id')
 
 
+def test_revocation_also_stops_desktop_without_a_workspace_header(linked):
+    del linked.client.headers["X-Workspace-Id"]
+    linked.permit = [dict(device_id=DEVICE, workspace_id=DEFAULT_SPACE, member_id=USER, role="member")]
+    assert linked.client.get("/api/runtime/health").status_code == 200
+    assert linked.client.get("/api/companion/session").status_code == 400
+    linked.permit = False
+    conversation = f"/api/assistant/conversations/{uuid4()}"
+    for method, path in (("GET", conversation), ("PATCH", conversation),
+                         ("POST", "/api/creation-tasks/previous/assistant/turn"),
+                         ("GET", "/api/settings/runtime")):
+        assert linked.client.request(method, path).status_code == 403
+        assert linked.calls[-1][1].endswith("/device_member_context")
+        assert linked.calls[-1][2]["json"]["target_workspace_id"] == DEFAULT_SPACE
+    linked.permit = httpx.ConnectError("offline")
+    assert linked.client.get(conversation).status_code == 503
+
+
 def test_revocation_is_rechecked_on_next_request(linked):
     assert linked.client.get('/api/companion/session').status_code == 200
     linked.permit = False

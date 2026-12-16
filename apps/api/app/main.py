@@ -735,10 +735,16 @@ async def auth_boundary_middleware(request: Request, call_next):
         # Await them in the existing pool; keep request context in this coroutine.
         request.state.principal = await run_in_threadpool(auth_context.authenticate, request)
         principal = request.state.principal
-        if WORKSPACE_SELECTION_HEADER in request.headers:
+        if WORKSPACE_SELECTION_HEADER in request.headers or path.startswith("/api/companion/"):
             request.state.companion_identity = await run_in_threadpool(require_companion_identity,
                 request, DeviceAccountService(settings, trusted_device_credential()),
             )
+        elif app.state.desktop_control_token or "DEVICE_ID" in os.environ or "DEVICE_PROOF" in os.environ:
+            # The ordinary desktop resolves its default workspace without an
+            # explicit selection. Revocation still applies to every request.
+            # Do not set companion_identity here: pairing needs explicit scope.
+            accounts = DeviceAccountService(settings, trusted_device_credential())
+            request.state.desktop_binding = await run_in_threadpool(accounts.require_workspace_access, principal)
         if (
             not is_onboarding_repair_path(path)
             and not await run_in_threadpool(auth_context.is_onboarding_complete,
@@ -5282,6 +5288,8 @@ def _require_llm_connection_access(request: Request, workspace_id: str) -> None:
         if (not principal or principal.workspace_id != workspace_id or _local_member_token(request)
                 or workspace_id == LEGACY_WORKSPACE_ID):
             raise HTTPException(403, "请先切换到自己的工作区。")
+        if getattr(request.state, "desktop_binding", None) or getattr(request.state, "companion_identity", None):
+            return
         try:
             DeviceAccountService(settings, trusted_device_credential()).require_workspace_access(principal)
         except DeviceAccountError as exc:
