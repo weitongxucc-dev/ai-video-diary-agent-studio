@@ -230,15 +230,16 @@ def test_query_after_lost_render_post_keeps_read_semantics_and_edit_receipt():
 
 @pytest.mark.parametrize("mode", [
     "lost", "unprepared", "lost_then_unprepared", "unprepared_revoked", "unprepared_expired", "unprepared_outside_scope",
-    "unprepared_bind_denied",
+    "unprepared_bind_denied", "unprepared_bind_denied_after_identity_wait",
 ])
 def test_saved_edit_does_not_hide_later_execution_failure(metadata_http_state, monkeypatch, mode):
     from types import SimpleNamespace
     state = metadata_http_state
     permission = {"unprepared_revoked": "revoked", "unprepared_expired": "expired",
                   "unprepared_outside_scope": "outside_scope"}.get(mode)
-    bind_denied = mode == "unprepared_bind_denied"
-    device_refused = mode in {"unprepared", "unprepared_bind_denied"} or permission is not None
+    background_waiting_identity = mode == "unprepared_bind_denied_after_identity_wait"
+    bind_denied = mode == "unprepared_bind_denied" or background_waiting_identity
+    device_refused = mode == "unprepared" or bind_denied or permission is not None
     if permission:
         from datetime import UTC, datetime, timedelta
         from app.creation.contracts import TaskAuthorization
@@ -275,6 +276,10 @@ def test_saved_edit_does_not_hide_later_execution_failure(metadata_http_state, m
             persisted = conversations.get_task_goal(goal["original_turn_id"])
             assert persisted == goal
             initially_registered.append((goal["status"], goal["waiting_reason"]))
+            if background_waiting_identity:
+                assert conversations.update_goal_checkpoint(goal["original_turn_id"], status="waiting_identity",
+                    waiting_reason="interactive_identity_not_available", expected_goal=goal)
+                initially_registered.append(conversations.get_task_goal(goal["original_turn_id"]))
             raise TaskAuthorizationDenied("仅测试拒绝，不应显示这段内部信息")
 
         monkeypatch.setattr(main, "_bind_goal_business_scope", deny_scope)
@@ -329,10 +334,12 @@ def test_saved_edit_does_not_hide_later_execution_failure(metadata_http_state, m
         assert reopened["result"]["response"]["edit_request"] == saved["result"]["response"]["edit_request"]
         assert effect in reopened["events"]
     if bind_denied:
-        assert initially_registered == [("waiting_result", "await_render_device_preparation")]
+        assert initially_registered[0] == ("waiting_result", "await_render_device_preparation")
         assert result.edit_request.result["execution_readiness"]["reason_code"] == "task_authorization_unverified"
         cold_goal = cold.get_task_goal(turn["id"])
         assert (cold_goal["status"], cold_goal["waiting_reason"]) == ("waiting_identity", "interactive_identity_not_available")
+        if background_waiting_identity:
+            assert cold_goal == initially_registered[1]
         assert cold_goal["current_turn_id"] == turn["id"] and cold_goal["round_count"] == 0
         assert not cold_goal["handled_event_ids"] and effect in reopened["events"]
         assert reopened["assistant_text"] == reopened["result"]["response"]["reply"] == result.reply
