@@ -19,13 +19,15 @@ from app.host_resource_probes import CpuRenderBudget, HostProcessProbe
 from app.local_members import LocalMemberService
 from app.models import utc_now
 from app.montage import CreationTaskMontagePlan, MontageClip, creation_task_montage_plan_to_payload
-from app.production import MaterialAsset, MaterialSegment
+from app.production import MaterialAsset, MaterialSegment, MaterialSegmentMatch
 from app.task_audio import TASK_MEDIA_CONTEXT
 from test_task_media_grants import case
 
 
 @pytest.mark.parametrize('change', [None, 'other_task', 'other_plan', 'other_input_version',
-                                   'other_digest', 'failed_render', 'outside_source', 'plan_only', 'other_kind', 'revoked'])
+                                   'other_digest', 'failed_render', 'outside_source', 'plan_only', 'other_kind', 'revoked',
+                                   'shared_to_other_private', 'shared_to_own_private',
+                                   'unused_match_withdrawn', 'generated_workspace_input'])
 def test_composed_output_scope_verifies_the_render_plan_and_each_media_input(tmp_path, change):
     repo, actor, *_ = case(tmp_path)
     library = repo.video_library_path
@@ -33,10 +35,23 @@ def test_composed_output_scope_verifies_the_render_plan_and_each_media_input(tmp
     source = library / 'approved.mp4'
     source.write_bytes(b'fixture source')
     stat = source.stat()
+    owner = 'other-material-member' if change == 'shared_to_other_private' else actor.member_id
     asset = repo._save_asset(MaterialAsset('source', 'local', source.name, str(source), stat.st_size,
-        datetime.fromtimestamp(stat.st_mtime, timezone.utc), owner_user_id=actor.member_id))
+        datetime.fromtimestamp(stat.st_mtime, timezone.utc), owner_user_id=owner, visibility='shared'))
     source_ref = repo.workspace_media_reference_for_asset('local', asset.id)
+    if change == 'unused_match_withdrawn':
+        unused = library / 'unused.mp4'
+        unused.write_bytes(b'unused fixture source')
+        repo._save_asset(MaterialAsset('unused', 'local', unused.name, str(unused), unused.stat().st_size,
+            utc_now(), visibility='shared', owner_user_id='other-material-member'))
+    generated_ref = 'workspace://prepared-voice.wav'
     with repo._connect() as conn:
+        if change == 'unused_match_withdrawn':
+            match = MaterialSegmentMatch('asset:unused', 'segment:unused', 1, ['old library candidate'])
+            conn.execute("UPDATE creation_plans SET payload=json_set(payload,'$.material_matches',json(?)) "
+                "WHERE workspace_id=? AND id=?", (json.dumps([asdict(match)]), 'local', 'plan'))
+        if change == 'generated_workspace_input':
+            repo._claim_workspace_media_reference(conn, workspace_id='local', reference=generated_ref)
         repo._claim_workspace_media_reference(conn, workspace_id='local', reference=source_ref)
         conn.execute("UPDATE creation_tasks SET payload=json_set(payload,'$.stage','review') WHERE workspace_id=? AND id=?",
             ('local', 'task'))
@@ -44,6 +59,8 @@ def test_composed_output_scope_verifies_the_render_plan_and_each_media_input(tmp
     clip = MontageClip('clip', 'cue', asset.id, None, source_ref, 0, 2, 0, 2, 1, [], False)
     montage = CreationTaskMontagePlan('montage', 'local', 'task', None, 'source', 'rendered',
         [], [clip], 2, 0, output_path=video, subtitle_path=captions)
+    if change == 'generated_workspace_input':
+        montage = replace(montage, narration_audio_path=generated_ref)
     plan = creation_task_montage_plan_to_payload(montage)
     repo.montage_plan_adoption.save_creation_task_montage_plan('local', 'task', montage.id, plan)
     repo.timeline_records.create_timeline_version(TimelineVersion('input', 'local', 'task', None, 1,
@@ -55,6 +72,8 @@ def test_composed_output_scope_verifies_the_render_plan_and_each_media_input(tmp
     plan_task = 'another-task' if change == 'other_task' else 'task'
     plan_id = 'another-plan' if change == 'other_plan' else montage.id
     refs = [f'montage-plan://{plan_task}/{plan_id}']
+    if change == 'generated_workspace_input':
+        refs.append(generated_ref)
     if change != 'plan_only':
         refs.append(source_ref)
     if change == 'outside_source':
@@ -81,9 +100,28 @@ def test_composed_output_scope_verifies_the_render_plan_and_each_media_input(tmp
     if change == 'revoked':
         repo.task_authorization_records.save_task_authorization(replace(granted, revision=granted.revision + 1,
             revoked_at=utc_now()), expected_revision=granted.revision)
+    if change == 'unused_match_withdrawn':
+        assert 'unused' in granted.resource_scope['assets']
+        repo.set_asset_visibility('local', 'unused', 'private')
+    if change == 'generated_workspace_input':
+        scope = {**granted.resource_scope, 'references': [*granted.resource_scope['references'], generated_ref]}
+        repo.task_authorization_records.save_task_authorization(
+            replace(granted, resource_scope=scope, revision=granted.revision + 1),
+            expected_revision=granted.revision)
 
-    assert authorizations.verdict(actor, task.id, 'task_media', references=[video, captions]) == (
-        'ready' if change is None else 'unauthorized')
+    if change in {'shared_to_other_private', 'shared_to_own_private'}:
+        assert not repo.plan_records.get_creation_plan('local', task.plan_id).selected_material_asset_ids
+        assert granted.resource_scope['assets'] == [asset.id]
+        assert authorizations.verdict(actor, task.id, 'task_media', references=[video, captions]) == 'ready'
+        repo.set_asset_visibility('local', asset.id, 'private')
+        verdict = 'unauthorized' if change == 'shared_to_other_private' else 'ready'
+        for reference in (video, captions):
+            assert authorizations.verdict(actor, task.id, 'task_media',
+                references=[reference], check_scope=False) == verdict
+
+    expected = 'ready' if change in {None, 'shared_to_own_private', 'unused_match_withdrawn',
+                                     'generated_workspace_input'} else 'unauthorized'
+    assert authorizations.verdict(actor, task.id, 'task_media', references=[video, captions]) == expected
     assert authorizations.verdict(actor, task.id, 'task_media', references=['montage-plan://task/montage']) == 'unauthorized'
 
 

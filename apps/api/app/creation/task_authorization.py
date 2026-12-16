@@ -120,14 +120,26 @@ class TaskAuthorizationUseCase:
                 raise TaskAuthorizationDenied(f"原任务人物参考不可用：{exc}") from exc
         return required
 
-    def _derived_reference(self, conn, authorization, task, reference, seen):
+    def _derived_reference(self, conn, authorization, task, reference, seen, *, live_render_inputs=False):
         """Only persisted outputs of this original task inherit its authority."""
         if not isinstance(reference, str):
             return False
         if reference.startswith("asset:"):
-            return reference.removeprefix("asset:") in authorization.resource_scope.get("assets", [])
+            asset_id = reference.removeprefix("asset:")
+            if asset_id not in authorization.resource_scope.get("assets", []):
+                return False
+            return not live_render_inputs or self._render_material_readable(conn, authorization, asset_id)
         if reference in authorization.resource_scope.get("references", []):
-            return True
+            if not live_render_inputs or not reference.startswith("workspace://"):
+                return True
+            try:
+                path = self.repository.resolve_workspace_media_reference(authorization.workspace_id, reference, connection=conn)
+            except MediaAuthorityError:
+                return False
+            material = conn.execute("SELECT id FROM material_assets WHERE workspace_id=? AND file_path=?",
+                (authorization.workspace_id, str(path))).fetchone()
+            # Approved workspace references can also be generated resources outside the library.
+            return material is None or self._render_material_readable(conn, authorization, material["id"])
         if reference in seen:
             return False
         seen.add(reference)
@@ -139,7 +151,7 @@ class TaskAuthorizationUseCase:
                 value = json.loads(row[0])
                 return (value.get("task_id") == task_id and value.get("script_id") == task.confirmed_script_id
                     and (value.get("source_kind") == "recorded" and self._derived_reference(conn, authorization, task,
-                         value.get("source_artifact_ref"), seen)
+                         value.get("source_artifact_ref"), seen, live_render_inputs=live_render_inputs)
                          or value.get("voice_profile_id") in {item.split(":", 1)[0] for item in authorization.resource_scope.get("voices", [])}))
         if reference.startswith("person-render://"):
             row = conn.execute("SELECT p.person_profile_id,p.person_version,p.voice_profile_id,p.voice_version "
@@ -152,7 +164,8 @@ class TaskAuthorizationUseCase:
             (ws,task_id,task.confirmed_script_id,reference)).fetchone()
         if segment is not None:
             return (segment[2] == "generated" and f"{segment[0]}:{segment[1]}" in authorization.resource_scope.get("voices", [])
-                or segment[2] == "recorded" and self._derived_reference(conn, authorization, task, segment[3], seen))
+                or segment[2] == "recorded" and self._derived_reference(conn, authorization, task,
+                    segment[3], seen, live_render_inputs=live_render_inputs))
         row = conn.execute("SELECT a.input_refs_json,a.kind,a.producer_job_id,j.kind AS producer_kind,"
             "j.status AS producer_status,j.input_digest,j.output_refs_json FROM artifact_records a JOIN job_runs j "
             "ON j.workspace_id=a.workspace_id AND j.id=a.producer_job_id "
@@ -162,12 +175,23 @@ class TaskAuthorizationUseCase:
             return False
         inputs = json.loads(row['input_refs_json'])
         plans = [ref for ref in inputs if isinstance(ref, str) and ref.startswith('montage-plan://')]
-        if plans and not self._owns_render_plan_input(conn, task, reference, row, inputs, plans):
+        if plans and not self._owns_render_plan_input(conn, authorization, task, reference, row, inputs, plans):
             return False
-        return all(self._derived_reference(conn, authorization, task, ref, seen.copy())
-                   for ref in inputs if ref not in plans)
+        return all(self._derived_reference(conn, authorization, task, ref, seen.copy(),
+                   live_render_inputs=live_render_inputs or bool(plans)) for ref in inputs if ref not in plans)
 
-    def _owns_render_plan_input(self, conn, task, reference, artifact, inputs, plans):
+    def _render_material_readable(self, conn, authorization, asset_id):
+        if asset_id not in authorization.resource_scope.get("assets", []):
+            return False
+        try:
+            asset = self.repository.get_asset(authorization.workspace_id, asset_id, connection=conn)
+        except KeyError:
+            return False
+        reader = authorization.identity.get("user_id") or authorization.identity["member_id"]
+        return knowledge_item_readable(user_id=reader, local_diagnostic=False,
+            visibility=asset.visibility, owner_user_id=asset.owner_user_id)
+
+    def _owns_render_plan_input(self, conn, authorization, task, reference, artifact, inputs, plans):
         """Validate the plan metadata edge of a published render, separately from media inputs."""
         field = {'rendered_video': 'output_path', 'subtitle_track': 'subtitle_path'}.get(artifact['kind'])
         if (field is None or artifact['producer_kind'] != 'creation_task_montage_render'
@@ -207,6 +231,16 @@ class TaskAuthorizationUseCase:
                 != (task.id, task.workspace_id, task.id, task.montage_plan_id)
                 or render_input_refs(task, input_plan) != inputs):
             return False
+        # A clip explicitly bound to a granted library asset must still point to that asset.
+        scoped_assets = set(authorization.resource_scope.get("assets", []))
+        for asset_id, source_ref in {(clip.asset_id, clip.source_path) for clip in input_plan.clips
+                if clip.asset_id in scoped_assets and clip.source_path.startswith("workspace://")}:
+            try:
+                expected = self.repository.workspace_media_reference_for_asset(task.workspace_id, asset_id, connection=conn)
+            except (KeyError, MediaAuthorityError):
+                return False
+            if source_ref != expected or not self._render_material_readable(conn, authorization, asset_id):
+                return False
         return conn.execute('SELECT 1 FROM creation_task_montage_plans WHERE workspace_id=? AND task_id=? AND id=?',
             (task.workspace_id, task.id, task.montage_plan_id)).fetchone() is not None
 
