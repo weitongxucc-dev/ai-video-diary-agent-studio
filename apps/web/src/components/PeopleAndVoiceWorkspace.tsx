@@ -238,7 +238,6 @@ export function PeopleAndVoiceWorkspace({ initialView = "people", embedded = fal
     <ReferencePlayback object={selected} voice={view === "voices"}/>
     <details><summary>档案标识</summary><p>{selected.id} · {selected.version}</p></details>
     {!selected.runnable ? <p>当前参考不能用于生成。编辑参考可重新选择来源或检查使用限制。</p> : null}
-    {selected.runnable_reason ? <details><summary>参考诊断</summary><p>{selected.runnable_reason}</p></details> : null}
     {inResourcePane ? <p>{displayedPreview ? "已保存的固定版本预览。" : "此版本暂无已生成的预览。"}在完整管理中可编辑档案或检查生成条件。</p> : <>
       {view === "voices" && selectedVoice ? <><p>{selectedVoice.reference_text || "参考文字未填写；生成前需填写实际对应文字。"}</p>{selectedVoice.language === "zh-en" ? <div role="group" aria-label="试听语言" className={styles.previewLanguage}><span>试听语言</span>{(["zh", "en"] as const).map(language => <Button key={language} type="button" variant={previewLanguage === language ? "secondary" : "outline"} aria-pressed={previewLanguage === language} disabled={busy} onClick={() => setBilingualPreviewLanguage(language)}>{previewLanguageLabels[language]}</Button>)}</div> : <p>试听语言：{previewLanguageLabels[selectedVoice.language]}</p>}<label>短试听文字<textarea aria-label="短试听文字" value={previewText} onChange={event => setPreviewText(event.target.value)} disabled={busy}/></label></> : <label>本次预览声音<AppSelect aria-label="人物预览声音" value={selectedVoice?.id ?? ""} onValueChange={newValue => setVoice(voices.find(v => v.id===newValue) ?? null)}><AppSelectOption value="">选择独立声音</AppSelectOption>{voices.map(v => <AppSelectOption key={v.id} value={v.id}>{v.display_name}</AppSelectOption>)}</AppSelect></label>}
       {view!=="voices" ? selectedVoicePreview ? <p>口型将使用该声音版本最近成功的试听：{selectedVoicePreview.preview_text || "历史记录未保存文字，音频身份仍为已记录的同一声音版本。"}</p> : <p>先为选中的声音生成短试听，再回来制作人物口型。 <button type="button" onClick={()=>{setView("voices");setShowDetail(Boolean(selectedVoice));}}>打开声音试听</button></p> : null}
@@ -384,7 +383,7 @@ function ReferencePlayback({object,voice}:{object:PersonProfile|VoiceProfile;voi
   useEffect(() => { let active=true; setMaterial(null); setError(null); if(object.reference?.asset_id) void getReferenceMaterial(object.reference.asset_id).then(item=>{if(active)setMaterial(item);}).catch(cause=>{if(active)setError(mediaProfilesErrorMessage(cause));}); return()=>{active=false;}; }, [object.id,object.version,object.reference?.asset_id]);
   const ref=object.reference; const url=object.reference_url;
   const importedWav = voice && (!ref?.asset_id || ref.asset_id.startsWith("voice_source_"));
-  if (!url) return <p>{object.reference_issue || "参考来源失联或不可读取；保留原档案，可重新选择来源并保存新版本。"}</p>;
+  if (!url) return <p>暂时无法读取已保存的参考来源。原档案已保留。</p>;
   if (!voice && ref?.asset_id && !material) return error
     ? <p role="alert">{error}</p>
     : <p role="status">正在读取人物参考…</p>;

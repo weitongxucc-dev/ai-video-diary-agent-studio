@@ -7336,6 +7336,44 @@ async function openMediaRecoveryDetails() {
   return within(screen.getByRole("dialog", { name: "运行详情" }));
 }
 
+it("preserves the unsent draft and rereads the original proposal after an opaque service failure", async () => {
+  const initial = recoveryWorkspace();
+  const { task } = initial;
+  const preview = exactPreview(task, "UpdateSubtitleCue");
+  const id = "conversation-saved-proposal";
+  const draft = "下一条未发送要求";
+  const opaque = "QZX OPAQUE PROPOSAL TRANSPORT ERROR 8472";
+  mocks.currentAssistantConversation.set(`task:${task.id}`, id);
+  mocks.assistantConversations.set(id, {
+    id, workspace_id: task.workspace_id, scope_kind: "task", scope_id: task.id, title: "字幕修改方案",
+    draft_text: draft, draft_version: 2, created_at: task.created_at, updated_at: task.updated_at,
+    turns: [{ id: "original-proposal-turn", sequence: 1, status: "completed", user_message: "调整这段字幕",
+      assistant_text: "请查看修改方案。", events: [], created_at: task.created_at, updated_at: task.updated_at,
+      result: { kind: "task_turn", edit_preview: true, response: { edit_preview: preview } } }],
+  });
+  mocks.getWorkspace.mockResolvedValue(initial);
+  mocks.getEditPreview.mockRejectedValueOnce(new CreationPlanApiError(500, null, opaque)).mockResolvedValueOnce(preview);
+
+  const user = userEvent.setup();
+  renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+  const action = await screen.findByRole("button", { name: "查看修改方案" });
+  const input = screen.getByLabelText("局部修改要求");
+  await waitFor(() => expect(input).toHaveValue(draft));
+  await user.click(action);
+  expect(await screen.findByText(/暂时无法读取这份修改方案/)).toBeVisible();
+  expect(document.body).not.toHaveTextContent(opaque);
+  expect(input).toHaveValue(draft);
+  expect(screen.queryByRole("dialog", { name: "修改提案" })).not.toBeInTheDocument();
+
+  await user.click(action);
+  const proposal = await screen.findByRole("dialog", { name: "修改提案" });
+  expect(within(proposal).getByText(preview.proposal.summary)).toBeVisible();
+  expect(input).toHaveValue(draft);
+  expect(mocks.getEditPreview.mock.calls).toEqual([[task.id, preview.proposal.id], [task.id, preview.proposal.id]]);
+  expect(mocks.confirmEdit).not.toHaveBeenCalled();
+  expect(mocks.askAssistant).not.toHaveBeenCalled();
+});
+
 it.each(["task_turn", "failure", "api_restarted", "api_shutdown"] as const)(
   "opens the original production job from persisted %s history and rechecks access on every read", async receiptType => {
   const initial = recoveryWorkspace();

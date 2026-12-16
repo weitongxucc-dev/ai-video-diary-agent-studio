@@ -179,8 +179,30 @@ describe("independent profile consumers",()=>{
  it("a late old save updates the list without closing a newly opened editor or replacing its draft",async()=>{
   let resolveSave!:(value:unknown)=>void;api.savePersonProfile.mockReturnValue(new Promise(resolve=>{resolveSave=resolve;}));render(<PeopleAndVoiceWorkspace/>);await openProfile("人物");fireEvent.click(screen.getByRole("button",{name:"新增人物"}));fireEvent.change(screen.getByLabelText("名称"),{target:{value:"旧保存"}});await inspectSelectOptions(screen.getByLabelText("参考素材"),()=>screen.findByRole("option",{name:"合成照片.png"}));await chooseSelectValue(screen.getByLabelText("参考素材"), "visual");fireEvent.submit(screen.getByLabelText("名称").closest("form")!);await waitFor(()=>expect(api.savePersonProfile).toHaveBeenCalledTimes(1));fireEvent.click(screen.getByRole("button",{name:"关闭卡片"}));fireEvent.click(screen.getByRole("button",{name:"新增人物"}));fireEvent.change(screen.getByLabelText("名称"),{target:{value:"新的未保存输入"}});await act(async()=>{resolveSave({...person,id:"old-created",display_name:"旧保存",version:"p2"});});expect(screen.getByLabelText("名称")).toHaveValue("新的未保存输入");expect(screen.getByRole("heading",{name:"登记人物"})).toBeInTheDocument();
  });
- it("refresh rereads the selected fixed version and reports a lost reference without generating",async()=>{
-  render(<PeopleAndVoiceWorkspace initialView="voices"/>);await openProfile("独立声音");api.getVoiceProfile.mockResolvedValue({...voice,reference_url:null,runnable:false,reference_issue:"源文件失联",runnable_reason:"source_missing"});fireEvent.click(screen.getByRole("button",{name:"刷新列表"}));await screen.findByText("源文件失联");expect(api.getVoiceProfile).toHaveBeenCalledWith("voice","v1");expect(screen.getByText(/当前参考不能用于生成/)).toBeInTheDocument();expect(api.createVoicePreview).not.toHaveBeenCalled();expect(screen.getByText("source_missing").closest("details")).not.toHaveAttribute("open");
+ it("rereads the fixed voice version and lets users replace an unavailable reference without exposing the failure", async () => {
+  const sourceFailure = "QZX reference reader failed at /Volumes/qa-only/missing.wav";
+  const profileFailure = "QZX OPAQUE REFERENCE ERROR 4132";
+  const replacement = {...audio, id: "replacement-audio", file_name: "新的声音参考.wav"};
+  api.listReferenceMaterials.mockResolvedValue({assets: [audio, replacement], total_count: 2});
+  render(<PeopleAndVoiceWorkspace initialView="voices"/>);
+  await openProfile("独立声音");
+  api.getVoiceProfile.mockResolvedValue({...voice, reference_url: null, runnable: false,
+    reference_issue: sourceFailure, runnable_reason: profileFailure});
+  fireEvent.click(screen.getByRole("button", {name: "刷新列表"}));
+  expect(await screen.findByText("暂时无法读取已保存的参考来源。原档案已保留。")).toBeVisible();
+  expect(api.getVoiceProfile).toHaveBeenCalledWith("voice", "v1");
+  expect(screen.getByText(/当前参考不能用于生成/)).toBeVisible();
+  expect(screen.getByRole("button", {name: "生成短试听"})).toBeDisabled();
+  expect(screen.queryByText("参考诊断")).not.toBeInTheDocument();
+  expect(document.body).not.toHaveTextContent(/QZX/);
+
+  fireEvent.click(screen.getByRole("button", {name: "编辑参考"}));
+  const source = await screen.findByLabelText("参考素材");
+  await chooseSelectValue(source, "replacement-audio");
+  expect(source).toHaveAttribute("data-selected-value", "replacement-audio");
+  expect(screen.getByLabelText("名称")).toHaveValue("独立声音");
+  expect(api.saveVoiceProfile).not.toHaveBeenCalled();
+  expect(api.createVoicePreview).not.toHaveBeenCalled();
  });
  it("a new version retains its actual source range, historical person pairing and explicit usage limit",async()=>{
   const linked={...voice,person_profile_id:"historical-person",person_version:"p0",use_state:"not_for_automation",reference:{asset_id:"audio",start_seconds:0.5,end_seconds:1.5}};api.listVoiceProfiles.mockResolvedValue({items:[linked]});api.saveVoiceProfile.mockResolvedValue({...linked,version:"v2"});render(<PeopleAndVoiceWorkspace initialView="voices"/>);await openProfile("独立声音");fireEvent.click(screen.getByRole("button",{name:"编辑参考"}));await waitFor(()=>expect(screen.getByLabelText("参考素材")).toHaveAttribute("data-selected-value", "audio"));expect(screen.getByLabelText("参考开始秒")).toHaveValue(0.5);fireEvent.submit(screen.getByLabelText("名称").closest("form")!);await waitFor(()=>expect(api.saveVoiceProfile).toHaveBeenCalledWith(expect.objectContaining({id:"voice",person_profile_id:"historical-person",person_version:"p0",use_state:"not_for_automation",reference:{asset_id:"audio",segment_id:null,start_seconds:0.5,end_seconds:1.5}})));

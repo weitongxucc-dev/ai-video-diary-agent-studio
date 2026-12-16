@@ -1537,16 +1537,21 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     const conversationId = assistantConversation.conversation?.id;
     if (!conversationId) return;
     const revision = editContextRevision.current;
+    const ownsRead = () => currentTaskId.current === task.id && editContextRevision.current === revision
+      && assistantConversation.isCurrentConversation(conversationId);
     setBusy("edit-preview");
     setError(null);
     try {
       const latest = await getCreationTaskEditPreview(task.id, proposal.id);
-      if (currentTaskId.current !== task.id || editContextRevision.current !== revision
-          || !assistantConversation.isCurrentConversation(conversationId)) return;
+      if (!ownsRead()) return;
       setEditPreview(latest);
       setAssistantPreview(true);
     } catch (cause) {
-      if (currentTaskId.current === task.id && editContextRevision.current === revision) setError(errorDetails(cause));
+      if (!ownsRead()) return;
+      const message = cause instanceof CreationPlanApiError && cause.status === 409
+        ? "这份修改方案已处理或作品版本已变化。请查看当前作品版本。"
+        : "暂时无法读取这份修改方案。未发送的草稿已保留，可从原消息重新查看。";
+      setError(errorDetails(new Error(message)));
     } finally {
       if (currentTaskId.current === task.id) setBusy(null);
     }
