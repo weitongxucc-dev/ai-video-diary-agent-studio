@@ -115,6 +115,22 @@ export function assistantTurnGoalRefreshState(turn: AssistantConversationTurn) {
   } satisfies AssistantGoalContinuation;
 }
 
+export function assistantSavedEditDeviceState(conversation: AssistantConversation, turn: AssistantConversationTurn) {
+  const goal = assistantTurnGoalRefreshState(turn);
+  const savedGoal = turn.result?.goal_continuation;
+  const version = turn.result?.awaiting_device_for_edit;
+  if (conversation.scope_kind !== "task" || turn.status !== "completed" || turn.result?.kind !== "task_turn"
+      || !turn.user_message.trim() || !goal || typeof version !== "string" || !version
+      || !savedGoal || typeof savedGoal !== "object" || !("awaiting_device_for_edit" in savedGoal)
+      || savedGoal.awaiting_device_for_edit !== version
+      || goal.current_turn_id !== turn.id || goal.conversation_id !== conversation.id
+      || goal.workspace_id !== conversation.workspace_id || goal.task_id !== conversation.scope_id) return null;
+  if (goal.status === "waiting_result" && goal.waiting_reason === "await_render_device_preparation") return "waiting";
+  if (goal.status === "waiting_result" && goal.waiting_reason === "continue_after_real_adoption") return "ready";
+  if (goal.status === "invalidated" && goal.waiting_reason === "user_stopped") return "stopped";
+  return null;
+}
+
 export function assistantConversationGoal(conversation: AssistantConversation | null) {
   if (!conversation) return null;
   const root = [...conversation.turns].reverse().find(turn => turn.user_message.trim() !== "");
@@ -1092,10 +1108,29 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
     return updated;
   }, [replace, loadList, isCurrentConversation, scopeKind, scopeId]);
 
-  const stop = useCallback(async () => {
+  const stop = useCallback(async (savedEditTurnId?: string) => {
     const current = conversationRef.current;
+    if (savedEditTurnId && current && isCurrentConversation(current.id)) {
+      const root = assistantConversationGoal(current)?.root;
+      const deviceState = root && assistantSavedEditDeviceState(current, root);
+      if (!root || root.id !== savedEditTurnId || (deviceState !== "waiting" && deviceState !== "ready")) {
+        throw new Error("当前没有可停止的后续制作。");
+      }
+      const navigation = navigationRevision.current;
+      const ownsView = () => navigationRevision.current === navigation && isCurrentConversation(current.id);
+      const result = await stopAssistantConversationTurn(current.id, root.id);
+      if (!ownsView()) return;
+      if (result.turn_id !== root.id || result.status !== "stopped") throw new Error("停止结果尚未核实。");
+      const latest = await refresh();
+      if (!ownsView()) return;
+      const updated = latest?.turns.find(item => item.id === root.id);
+      if (!latest || !updated || assistantSavedEditDeviceState(latest, updated) !== "stopped") {
+        throw new Error("停止结果尚未核实。");
+      }
+      return;
+    }
     const running = current?.turns.at(-1);
-    if (!current || !running || running.status !== "running" || running.id.startsWith("pending-")) {
+    if (savedEditTurnId || !current || !running || running.status !== "running" || running.id.startsWith("pending-")) {
       throw new Error("助手进程尚未建立可停止的轮次连接。");
     }
     await stopAssistantConversationTurn(current.id, running.id);

@@ -791,6 +791,102 @@ it("keeps a definite preview refusal and the candidate notice visible while the 
   expect(screen.getByText(turn.assistant_text)).toBeVisible();
 });
 
+function savedEditWaitingForDevice() {
+  const saved = goalTaskConversation();
+  const result = saved.turns[0].result!;
+  result.kind = "task_turn";
+  result.awaiting_device_for_edit = "saved-v4";
+  Object.assign(result.goal_continuation as object, {awaiting_device_for_edit: "saved-v4", waiting_reason: "await_render_device_preparation"});
+  saved.turns[0].assistant_text = "字幕已保存，可撤销。成片尚未更新。";
+  return saved;
+}
+
+it("stops only the current saved edit's later production and displays its stopped readback", async () => {
+  const saved = savedEditWaitingForDevice();
+  const stopped = structuredClone(saved);
+  Object.assign(stopped.turns[0].result!.goal_continuation as object, { status: "invalidated", waiting_reason: "user_stopped" });
+  const stop = vi.fn().mockResolvedValue(undefined);
+  const panel = (current: AssistantConversation) => <AssistantConversationPanel state={state({conversation: current, stop})}
+    input="" onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="当前任务"/>;
+  const view = render(panel(saved));
+  expect(screen.getByText("设备准备完成后将继续制作。")).toBeVisible();
+  expect(screen.getByRole("link", {name: "查看设备准备"})).toHaveAttribute("href", "/settings?section=runtime&task_id=task-one");
+  const button = screen.getByRole("button", {name: "停止后续制作"});
+  fireEvent.click(button);
+  await waitFor(() => expect(stop).toHaveBeenCalledWith(saved.turns[0].id));
+  expect(screen.queryByText("后续制作已停止。已保存的修改仍保留。")).not.toBeInTheDocument();
+  view.rerender(panel(stopped));
+  expect(screen.getByText("后续制作已停止。已保存的修改仍保留。")).toBeVisible();
+  expect(screen.getByText(stopped.turns[0].assistant_text)).not.toBeVisible();
+  fireEvent.click(screen.getByText("查看停止前的回复"));
+  expect(screen.getByText(stopped.turns[0].assistant_text)).toBeVisible();
+  expect(screen.queryByRole("button", {name: "停止后续制作"})).not.toBeInTheDocument();
+  view.unmount();
+  render(panel(stopped));
+  expect(screen.getByText("后续制作已停止。已保存的修改仍保留。")).toBeVisible();
+});
+
+it("still offers stopping a saved edit just before the ready device claims production", () => {
+  const saved = savedEditWaitingForDevice();
+  Object.assign(saved.turns[0].result!.goal_continuation as object, {waiting_reason: "continue_after_real_adoption"});
+  render(<AssistantConversationPanel state={state({conversation: saved})} input="" onInput={vi.fn()} onSend={vi.fn()}
+    busy={false} configured scopeLabel="当前任务"/>);
+  expect(screen.getByText("即将继续制作。")).toBeVisible();
+  expect(screen.getByRole("button", {name: "停止后续制作"})).toBeVisible();
+  expect(screen.queryByRole("link", {name: "查看设备准备"})).not.toBeInTheDocument();
+});
+
+it("reads the stopped goal without replacing the completed edit or touching the draft", async () => {
+  const saved = savedEditWaitingForDevice();
+  const stopped = structuredClone(saved);
+  Object.assign(stopped.turns[0].result!.goal_continuation as object, {status: "invalidated", waiting_reason: "user_stopped"});
+  api.getCurrentAssistantConversation.mockResolvedValue(saved);
+  api.listAssistantConversations.mockResolvedValue({items: [saved]});
+  api.stopAssistantConversationTurn.mockResolvedValue({turn_id: saved.turns[0].id, status: "stopped"});
+  api.getAssistantConversation.mockResolvedValue(stopped);
+  const {result} = renderHook(() => useAssistantConversation({scope_kind: "task", scope_id: saved.scope_id}));
+  await waitFor(() => expect(result.current.loading).toBe(false));
+  await act(async () => { await result.current.stop(saved.turns[0].id); });
+  expect(api.stopAssistantConversationTurn).toHaveBeenCalledWith(saved.id, saved.turns[0].id);
+  expect(api.getAssistantConversation).toHaveBeenCalledWith(saved.id);
+  expect(result.current.conversation?.turns[0]).toMatchObject({status: "completed",
+    result: {awaiting_device_for_edit: "saved-v4", goal_continuation: {status: "invalidated", waiting_reason: "user_stopped"}}});
+  expect(api.updateAssistantConversation).not.toHaveBeenCalled();
+});
+
+it("keeps a failed stop unconfirmed and offers a read of the original result", async () => {
+  const saved = savedEditWaitingForDevice();
+  const stop = vi.fn().mockRejectedValue(new Error("synthetic backend failure"));
+  const refresh = vi.fn().mockResolvedValue(saved);
+  render(<AssistantConversationPanel state={state({conversation: saved, stop, refresh, isCurrentConversation: () => true})}
+    input="" onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="当前任务"/>);
+  fireEvent.click(screen.getByRole("button", {name: "停止后续制作"}));
+  expect(await screen.findByText("暂时无法确认后续制作是否已停止，请先核对结果。已保存的修改仍保留。")).toBeVisible();
+  expect(screen.queryByText("设备准备完成后将继续制作。")).not.toBeInTheDocument();
+  expect(screen.queryByText("后续制作已停止。已保存的修改仍保留。")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", {name: "核对停止结果"}));
+  await waitFor(() => expect(refresh).toHaveBeenCalled());
+  expect(stop).toHaveBeenCalledTimes(1);
+});
+
+it.each(["other task", "other conversation", "other workspace", "child turn", "unsaved edit", "different saved version", "adopted work"] as const)(
+  "does not offer stopping a saved edit's production for %s", kind => {
+    const saved = savedEditWaitingForDevice();
+    const result = saved.turns[0].result!;
+    const goal = result.goal_continuation as Record<string, unknown>;
+    if (kind === "other task") goal.task_id = "other-task";
+    if (kind === "other conversation") goal.conversation_id = "other-conversation";
+    if (kind === "other workspace") goal.workspace_id = "other-workspace";
+    if (kind === "child turn") goal.current_turn_id = "other-turn";
+    if (kind === "unsaved edit") delete result.awaiting_device_for_edit;
+    if (kind === "different saved version") goal.awaiting_device_for_edit = "saved-v5";
+    if (kind === "adopted work") result.kind = "creation_task_adopted";
+    render(<AssistantConversationPanel state={state({conversation: saved})} input="" onInput={vi.fn()} onSend={vi.fn()}
+      busy={false} configured scopeLabel="当前任务"/>);
+    expect(screen.queryByRole("button", {name: "停止后续制作"})).not.toBeInTheDocument();
+  },
+);
+
 describe("actual goal progress", () => {
   it("offers device preparation for the adopted task only while its original goal is waiting", () => {
     const saved = goalTaskConversation();
