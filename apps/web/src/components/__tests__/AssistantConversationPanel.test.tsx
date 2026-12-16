@@ -801,6 +801,44 @@ function savedEditWaitingForDevice() {
   return saved;
 }
 
+it("keeps the current device wait separate from the permission check saved with the edit", () => {
+  const saved = savedEditWaitingForDevice();
+  const turn = saved.turns[0];
+  const result = turn.result!;
+  const oldNotice = "保存时未能确认制作权限。继续制作前，请核对作品权限。";
+  turn.assistant_text = `字幕已保存。 ${oldNotice}`;
+  result.timeline_action = "apply";
+  result.response = { timeline_action: "apply", edit_request: { task_id: "task-one", phase: "apply", status: "recorded",
+    result: { execution_readiness: { status: "not_ready", reason_code: "task_authorization_unverified" } } } };
+  const panel = () => <AssistantConversationPanel state={state({conversation: saved})} input="" onInput={vi.fn()} onSend={vi.fn()}
+    busy={false} configured scopeLabel="当前作品"/>;
+  const view = render(panel());
+  expect(screen.getByText("修改已保存，成片尚未更新。")).toBeVisible();
+  expect(screen.getByText("设备准备完成后将继续制作。")).toBeVisible();
+  expect(screen.getByText(turn.assistant_text)).not.toBeVisible();
+  fireEvent.click(screen.getByText("查看保存时的回复"));
+  expect(screen.getByText(turn.assistant_text)).toBeVisible();
+
+  Object.assign(result.goal_continuation as object, {status: "waiting_identity", waiting_reason: "task_authorization_revoked"});
+  (result.response as {edit_request: {result: {execution_readiness: {reason_code: string}}}}).edit_request.result.execution_readiness.reason_code = "task_authorization_revoked";
+  turn.assistant_text = "字幕已保存。";
+  view.rerender(panel());
+  expect(screen.queryByText("设备准备完成后将继续制作。")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", {name: "停止后续制作"})).not.toBeInTheDocument();
+  expect(screen.getByText("保存时制作授权已撤销。请联系作品负责人确认权限。")).toBeVisible();
+});
+
+it("keeps the original request lookup ahead of an uncertain device wait", () => {
+  const saved = savedEditWaitingForDevice();
+  saved.turns[0].result!.response = { edit_request: { task_id: "task-one", request_id: "original-request",
+    phase: "apply", status: "unknown", query_url: "/api/creation-tasks/task-one/assistant/edit-requests/original-request" }};
+  render(<AssistantConversationPanel state={state({conversation: saved})} input="" onInput={vi.fn()} onSend={vi.fn()}
+    busy={false} configured scopeLabel="当前作品"/>);
+  expect(screen.getByRole("button", {name: "先查询原请求"})).toBeVisible();
+  expect(screen.queryByText("设备准备完成后将继续制作。")).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", {name: "查看设备准备"})).not.toBeInTheDocument();
+});
+
 it("stops only the current saved edit's later production and displays its stopped readback", async () => {
   const saved = savedEditWaitingForDevice();
   const stopped = structuredClone(saved);
@@ -2367,6 +2405,26 @@ describe("AssistantConversationPanel", () => {
     expect(onSend).toHaveBeenCalledWith("下一条要求");
     await Promise.resolve();
     expect(document.activeElement).toBe(input);
+  });
+
+  it("recovers a failed command read in place and keeps the unsent command", async () => {
+    api.getAssistantCapabilities.mockRejectedValueOnce(new Error("synthetic_debug_field"));
+    const onInput = vi.fn();
+    const onSend = vi.fn();
+    render(<AssistantConversationPanel state={state()} input="/name" onInput={onInput} onSend={onSend}
+      busy={false} configured scopeLabel="首页创作"/>);
+    const draft = screen.getByRole("textbox", {name: "对话要求"});
+    const retry = await screen.findByRole("button", {name: "重新读取可用命令"});
+    expect(screen.getByText("暂时无法读取可用命令，草稿仍保留。")).toBeVisible();
+    expect(screen.queryByText(/synthetic_debug_field/)).not.toBeInTheDocument();
+    expect(draft).toHaveValue("/name");
+    fireEvent.click(retry);
+    expect(await screen.findByRole("option", {name: /命名对话/})).toBeVisible();
+    expect(screen.queryByRole("button", {name: "重新读取可用命令"})).not.toBeInTheDocument();
+    expect(draft).toHaveValue("/name");
+    expect(draft).toHaveFocus();
+    expect(onInput).not.toHaveBeenCalled();
+    expect(onSend).not.toHaveBeenCalled();
   });
 
   it.each(["/new", "/resume conversation-two"]) ("loads the returned draft after %s instead of the previous selection", async (command) => {
