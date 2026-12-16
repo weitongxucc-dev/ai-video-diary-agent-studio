@@ -1,6 +1,6 @@
 import type { EmailOtpType } from "@supabase/supabase-js";
 import { NextResponse } from "next/server";
-import { bootstrapPersonalWorkspace } from "@/lib/auth/bootstrap";
+import { resolveLoginWorkspace } from "@/lib/auth/bootstrap";
 import { readableAuthError } from "@/lib/auth/errors";
 import { sanitizeNextPath } from "@/lib/auth/routing";
 import { createClient } from "@/lib/supabase/server";
@@ -47,7 +47,7 @@ export async function GET(request: Request) {
     const { data, error: userError } = await supabase.auth.getUser();
     if (userError || !data.user) return callbackError(url, userError);
 
-    const bootstrap = await bootstrapPersonalWorkspace(supabase, data.user.email);
+    const bootstrap = await resolveLoginWorkspace(supabase, data.user.id, data.user.email);
     if (!bootstrap.ok) return callbackError(url, new Error(bootstrap.message));
 
     if (code || rawType === "invite" || rawType === "recovery") {

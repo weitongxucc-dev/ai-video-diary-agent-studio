@@ -1,3 +1,6 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { readDefaultWorkspaceMembership, readWorkspaceOnboarding } from "../supabase/workspace-session";
+
 type BootstrapRpcResult = {
   workspace_id: string;
   onboarding_complete: boolean;
@@ -16,6 +19,9 @@ export type BootstrapResult =
 
 export const WORKSPACE_BOOTSTRAP_ERROR =
   "账号已登录，但个人工作区初始化失败。请稍后重试；问题持续时请联系内测管理员。";
+
+export const WORKSPACE_LOOKUP_ERROR =
+  "账号已登录，但暂时无法核验工作区。请稍后重试；问题持续时请联系内测管理员。";
 
 function personalWorkspaceName(account: string | undefined): string {
   const ownerName = account?.split("@")[0]?.trim() || "我的";
@@ -43,4 +49,23 @@ export async function bootstrapPersonalWorkspace(
     workspaceId: bootstrap.workspace_id,
     nextPath: bootstrap.onboarding_complete ? "/" : "/onboarding",
   };
+}
+
+export async function resolveLoginWorkspace(
+  client: Pick<SupabaseClient, "from"> & BootstrapClient,
+  verifiedUserId: string,
+  account?: string,
+): Promise<BootstrapResult> {
+  try {
+    const membership = await readDefaultWorkspaceMembership(client, verifiedUserId);
+    if (membership?.role === "owner") {
+      const workspaceId = membership.workspace_id;
+      const complete = await readWorkspaceOnboarding(client, verifiedUserId, workspaceId);
+      return { ok: true, workspaceId, nextPath: complete ? "/" : "/onboarding" };
+    }
+  } catch {
+    return { ok: false, message: WORKSPACE_LOOKUP_ERROR };
+  }
+
+  return bootstrapPersonalWorkspace(client, account);
 }

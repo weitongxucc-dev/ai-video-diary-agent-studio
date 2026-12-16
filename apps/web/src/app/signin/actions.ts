@@ -2,7 +2,7 @@
 
 import { redirect } from "next/navigation";
 import { createHash } from "node:crypto";
-import { bootstrapPersonalWorkspace } from "@/lib/auth/bootstrap";
+import { resolveLoginWorkspace } from "@/lib/auth/bootstrap";
 import { readableAuthError } from "@/lib/auth/errors";
 import { sanitizeNextPath } from "@/lib/auth/routing";
 import { createClient } from "@/lib/supabase/server";
@@ -43,7 +43,7 @@ export async function signIn(formData: FormData): Promise<never> {
       if (userError || !data.user) {
         failure = readableAuthError(userError);
       } else {
-        const bootstrap = await bootstrapPersonalWorkspace(supabase, account);
+        const bootstrap = await resolveLoginWorkspace(supabase, data.user.id, account);
         if (!bootstrap.ok) {
           failure = bootstrap.message;
         } else {
