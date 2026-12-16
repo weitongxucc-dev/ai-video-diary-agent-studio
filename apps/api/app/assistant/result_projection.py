@@ -490,8 +490,10 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
         return scope_blocker, None
     if (action_failed and action_result is None) or topic_failed:
         if preparation_blocked:
-            raise _fail(FAILURE_TOOL_FAILED, explanation="这台电脑还没准备好，本次制作请求未提交。",
-                        repair_action="请在电脑的「设置 → 高级诊断」中完成基础媒体准备后再发起制作。")
+            failure = _fail(FAILURE_TOOL_FAILED, explanation="这台电脑还没准备好，本次制作请求未提交。",
+                            repair_action="请在电脑的「设置 → 高级诊断」中完成基础媒体准备。")
+            failure.business_failure = action_failure
+            raise failure
         if render_configuration_failed:
             raise _fail(FAILURE_TOOL_FAILED, explanation="本机渲染尚未完成配置，本轮未生成新成片；当前修改已保留。",
                         repair_action="查看本轮工具诊断中的资源标定原因，请设备管理员完成运行配置后再制作。")

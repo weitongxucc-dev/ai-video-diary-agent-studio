@@ -312,3 +312,44 @@ def test_ordinary_content_529_is_not_provider_overload(field, value):
     result = {"type": "creation_session_result", "owner": "pi-coding-agent-sdk", "protocol": 1, "answer": "", "tool_results": []}
     result[field] = value
     assert _classify_output(json.dumps(result)) != FAILURE_OVERLOADED
+
+
+@pytest.mark.parametrize(("binding_status", "current_version", "owned_successor", "expected_status", "expected_fact"), [
+    ("completed", "saved", True, "confirmed", "成片尚未更新"),
+    ("completed", "render", True, "confirmed", "查看制作进度"),
+    ("completed", "other", False, "stale", "先前版本"),
+    ("stopped", "saved", True, "stopped", "本轮已停止"),
+])
+def test_saved_edit_history_describes_only_the_outcome_it_can_verify(
+    monkeypatch, binding_status, current_version, owned_successor, expected_status, expected_fact,
+):
+    from types import SimpleNamespace
+    from app.assistant_goal_continuation import GoalCandidate, GoalRequestResult, GoalResultProjection
+
+    projection = GoalResultProjection(None, None)
+    monkeypatch.setattr(projection, "edit_result_current", lambda *_: owned_successor)
+    operation = SimpleNamespace(base_version_id="base", result_version_id="saved", proposal_id="proposal", id="edit")
+    locator = {"request_id": "original", "phase": "apply", "status": "recorded"}
+    context = GoalCandidate({"task_id": "task", "event_id": "event"}, {}, {"status": binding_status},
+        None, SimpleNamespace(current_timeline_version_id=current_version), False)
+
+    result = projection.request_projection(context, GoalRequestResult(locator, applied=operation), {"edit_request": locator})
+
+    assert expected_fact in result.message
+    assert all(term not in result.message for term in ("回执", "改绑", "已出片"))
+    assert result.event["status"] == expected_status
+    assert result.event["edit_request"] == result.response_patch["edit_request"] == locator
+    assert result.event["result_version_id"] == "saved"
+
+
+def test_execution_only_device_block_retains_definitive_preflight_facts():
+    preparation = {"task_id": "task", "error": "host_budget_unavailable", "stage": "execution_preflight",
+                   "submission_effect": "not_submitted"}
+    action = event("start_creation_execution", {"kind": "execution_action_failed", "failure": preparation}, failed=True)
+
+    with pytest.raises(AssistantUnavailable) as blocked:
+        project_business_result(completion(action, answer="成片已经完成"))
+
+    assert blocked.value.business_failure == preparation
+    assert "制作请求未提交" in str(blocked.value)
+    assert "成片已经完成" not in str(blocked.value)
