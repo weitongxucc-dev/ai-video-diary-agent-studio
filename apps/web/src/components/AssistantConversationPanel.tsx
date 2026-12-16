@@ -157,7 +157,7 @@ function GoalOutputPreview({ path }: { path: string }) {
       onClick={() => setState(state === "open" ? "closed" : "open")}>
       {state === "open" ? "收起成片" : state === "failed" ? "重新读取本轮成片" : "回看本轮成片"}
     </button>
-    {state === "open" ? <WorkspaceVideo src={path + "?preview=true"} controls playsInline preload="metadata"
+    {state === "open" ? <WorkspaceVideo src={path} controls playsInline preload="metadata"
       aria-label="本轮交付的成片" onError={() => setState("failed")} /> : null}
     {state === "failed" ? <p role="alert">暂时无法播放这一版，请检查文件和查看权限后重试。</p> : null}
   </>;
@@ -167,7 +167,9 @@ function GoalOutputInspection({ checkpoint, sampleTimes, taskId }: {
   taskId?: string;
   checkpoint: NonNullable<ReturnType<typeof completedGoalOutput>>; sampleTimes: number[];
 }) {
-  const path = taskId && timelineVersionVideoPath(taskId, checkpoint.timeline_version_id);
+  const path = taskId && /^[0-9a-f]{64}$/i.test(checkpoint.sha256)
+    ? `${timelineVersionVideoPath(taskId, checkpoint.timeline_version_id)}?preview=true&expected_sha256=${checkpoint.sha256.toLowerCase()}`
+    : null;
   return <div className="assistant-goal-receipt" aria-label="实际输出检查范围">
     <p>这份检查记录对应本轮交付时的成片。</p>
     {path ? <GoalOutputPreview key={path} path={path} /> : null}

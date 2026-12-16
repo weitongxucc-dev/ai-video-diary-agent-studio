@@ -1148,12 +1148,12 @@ describe("actual goal progress", () => {
     expect(historical.getAllByRole("button")).toHaveLength(1);
     fireEvent.click(historical.getByRole("button", {name: "回看本轮成片"}));
     const delivered = historical.getByLabelText("本轮交付的成片");
-    expect(delivered).toHaveAttribute("src", "/api/creation-tasks/task-one/timeline/versions/delivery-version/artifacts/video?preview=true");
+    expect(delivered).toHaveAttribute("src", `/api/creation-tasks/task-one/timeline/versions/delivery-version/artifacts/video?preview=true&expected_sha256=${checkpoint.sha256}`);
     expect(delivered).not.toHaveAttribute("autoplay");
     fireEvent.error(delivered);
     expect(historical.getByRole("alert")).toHaveTextContent("暂时无法播放这一版");
     fireEvent.click(historical.getByRole("button", {name: "重新读取本轮成片"}));
-    expect(historical.getByLabelText("本轮交付的成片")).toHaveAttribute("src", "/api/creation-tasks/task-one/timeline/versions/delivery-version/artifacts/video?preview=true");
+    expect(historical.getByLabelText("本轮交付的成片")).toHaveAttribute("src", `/api/creation-tasks/task-one/timeline/versions/delivery-version/artifacts/video?preview=true&expected_sha256=${checkpoint.sha256}`);
     fireEvent.click(history);
     fireEvent(history.closest("details")!, new Event("toggle"));
     expect(historical.queryByLabelText("本轮交付的成片")).not.toBeInTheDocument();
