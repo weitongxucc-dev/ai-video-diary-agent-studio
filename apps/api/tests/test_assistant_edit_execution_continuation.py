@@ -228,10 +228,24 @@ def test_query_after_lost_render_post_keeps_read_semantics_and_edit_receipt():
     assert "未新增制作请求" in reply and result["status"]["video_ready"]
 
 
-@pytest.mark.parametrize("mode", ["lost", "unprepared", "lost_then_unprepared"])
+@pytest.mark.parametrize("mode", ["lost", "unprepared", "lost_then_unprepared", "unprepared_revoked"])
 def test_saved_edit_does_not_hide_later_execution_failure(metadata_http_state, monkeypatch, mode):
     from types import SimpleNamespace
     state = metadata_http_state
+    waiting_for_device = mode in {"unprepared", "unprepared_revoked"}
+    if mode == "unprepared_revoked":
+        from datetime import UTC, datetime, timedelta
+        from app.creation.contracts import TaskAuthorization
+        from app.creation_execution import CreationExecutionActor
+
+        records = state.repo.task_authorization_records
+        actor = CreationExecutionActor("ws", state.member.member_id)
+        identity = main._task_authorizations_for_goal(state.repo).identity(actor)
+        now = datetime.now(UTC)
+        grant = TaskAuthorization("revoked-grant", "ws", state.task.id, identity,
+            records.task_authorization_goal_revision("ws", state.task.id),
+            ("render",), {}, now, now, now + timedelta(hours=1), revoked_at=now)
+        records.save_task_authorization(grant, expected_revision=None)
     conversations = ConversationRepository(state.repo.database_path)
     monkeypatch.setattr(main, "conversation_repo", conversations)
     monkeypatch.setattr(main, "_goal_service", lambda: SimpleNamespace(register_turn=lambda *_: None))
@@ -258,7 +272,7 @@ def test_saved_edit_does_not_hide_later_execution_failure(metadata_http_state, m
     assert failure["submission_effect"] == "not_submitted" and failure["error"] == "host_budget_unavailable"
     assert "DEVICE_" not in str(failure)
     events = [event("apply_typed_edit", details)]
-    if mode != "unprepared":
+    if not waiting_for_device:
         events.append(event("resume_creation_execution", {"kind": "execution_action_failed", "failure": {
             "reason": "HTTP 503 / raw transport error", "submission_effect": "unknown"}}, failed=True))
     if mode != "lost":
@@ -272,10 +286,17 @@ def test_saved_edit_does_not_hide_later_execution_failure(metadata_http_state, m
     saved = conversations.get_turn(turn["id"])
     assert result.timeline_action == "apply" and result.execution_status is None
     assert result.edit_request.result["operation"]["status"] == "applied"
+    if mode == "unprepared":
+        readiness = result.edit_request.result["execution_readiness"]
+        assert readiness["reason_code"] == "task_authorization_unverified"
+        assert "核对作品权限" not in result.reply
+    if mode == "unprepared_revoked":
+        assert result.edit_request.result["execution_readiness"]["reason_code"] == "task_authorization_revoked"
+        assert "制作授权已撤销" in result.reply
     for text in (reply, result.reply, saved["assistant_text"]):
         assert "修改已保存" in text
         assert "HTTP" not in text and "DEVICE_" not in text
-        if mode == "unprepared":
+        if waiting_for_device:
             assert "制作尚未开始" in text and "基础媒体准备" in text
             assert saved["result"]["awaiting_device_for_edit"] == result.edit_request.result["operation"]["result_version_id"]
         else:
@@ -287,7 +308,7 @@ def test_saved_edit_does_not_hide_later_execution_failure(metadata_http_state, m
     assert goal is not None
     owner = state.members.resolve_member(state.token).member_id
     scope = (turn["id"], turn["conversation_id"], "ws")
-    if mode != "unprepared":
+    if not waiting_for_device:
         assert not conversations.stop_edit_device_wait(*scope, owner)
         return
     assert goal["waiting_reason"] == "await_render_device_preparation"

@@ -944,8 +944,13 @@ class TaskAssistantTurnUseCase:
             from app.assistant.result_projection import execution_readiness_message
             edit_readiness = edit_request.result.get('execution_readiness')
             readiness_message = execution_readiness_message(edit_readiness)
-            if (readiness_message and not reply.endswith(readiness_message)
-                    and not (awaiting_device_for_edit and edit_readiness.get('status') == 'authorization_ready')):
+            # The save-time snapshot is older than the verified device refusal.
+            # Keep definite permission problems, while dropping inconclusive history.
+            historical_readiness = awaiting_device_for_edit and isinstance(edit_readiness, dict) and (
+                edit_readiness.get('status') == 'authorization_ready'
+                or (edit_readiness.get('status'), edit_readiness.get('reason_code')) == (
+                    'not_ready', 'task_authorization_unverified'))
+            if readiness_message and not historical_readiness and not reply.endswith(readiness_message):
                 reply += ' ' + readiness_message
         completed_local_edit = None
         if edit_request is not None and not any((media_job, edit_preview, execution_status, script_draft,
