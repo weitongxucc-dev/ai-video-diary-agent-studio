@@ -8,6 +8,73 @@ import {readPackagedCreationSkill} from './skills/read-packaged-skill.mjs';
 
 export const PI_VERSION = "1.10.0";
 const resources = dirname(fileURLToPath(import.meta.url));
+const TASK_OBJECT_TOOL = "read_task_object";
+const TASK_OBJECT_REFERENCE = "读取成功。正文与同一次输入中相同范围的完整任务对象回执逐字一致。";
+
+function withUniqueTaskObjectPages(messages, taskId) {
+  // Match only consecutive reads in one input. Other tools and missing receipts
+  // break the chain. The SDK keeps each complete original in session history.
+  const callIds = new Set();
+  const receiptIds = new Set();
+  const ambiguous = new Set();
+  for (const message of messages) {
+    if (message.role === "assistant") {
+      for (const call of message.content) {
+        if (call.type !== "toolCall" || !call.id) continue;
+        if (callIds.has(call.id)) ambiguous.add(call.id);
+        callIds.add(call.id);
+      }
+    } else if (message.role === "toolResult" && message.toolCallId) {
+      if (receiptIds.has(message.toolCallId)) ambiguous.add(message.toolCallId);
+      receiptIds.add(message.toolCallId);
+    }
+  }
+
+  const pending = new Map();
+  const pages = new Map();
+  const shortened = new Set();
+  let scope;
+  for (const [index, message] of messages.entries()) {
+    if (message.role === "assistant" && message.stopReason === "toolUse") {
+      if (pending.size) pages.clear();
+      pending.clear();
+      const calls = message.content.filter(block => block.type === "toolCall");
+      if (calls.length && calls.every(call => call.name === TASK_OBJECT_TOOL && call.id && !ambiguous.has(call.id))) {
+        for (const call of calls) pending.set(call.id, call.arguments);
+      } else {
+        pages.clear();
+      }
+      continue;
+    }
+    const args = pending.get(message.toolCallId);
+    if (message.role !== "toolResult" || message.toolName !== TASK_OBJECT_TOOL || !args) {
+      pending.clear();
+      pages.clear();
+      continue;
+    }
+    pending.delete(message.toolCallId);
+    const {invocation_input_id: inputId, ...page} = message.details ?? {};
+    const body = message.content?.length === 1 && message.content[0].type === "text" && message.content[0].text;
+    if (message.isError !== false || typeof inputId !== "string" || !inputId
+        || page.task_id !== taskId || typeof page.timeline_version_id !== "string" || !page.timeline_version_id
+        || !Number.isSafeInteger(page.timeline_sequence)
+        || page.kind !== args.kind || !Array.isArray(page.items) || body !== JSON.stringify(page)) {
+      pages.clear();
+      continue;
+    }
+    const currentScope = JSON.stringify([inputId, page.timeline_version_id, page.timeline_sequence]);
+    if (scope !== currentScope) pages.clear();
+    scope = currentScope;
+    const key = JSON.stringify(args);
+    if (pages.get(key) === body && Buffer.byteLength(body) > Buffer.byteLength(TASK_OBJECT_REFERENCE)) {
+      shortened.add(index);
+    } else {
+      pages.set(key, body);
+    }
+  }
+  return shortened.size ? messages.map((message, index) => shortened.has(index)
+    ? {...message, content: [{type: "text", text: TASK_OBJECT_REFERENCE}]} : message) : messages;
+}
 
 /** One SDK session owns the model loop, history, compaction and input queues.
  * Product repositories retain authorization, draft CAS and operation receipts.
@@ -49,7 +116,8 @@ export async function openCreationSession({ modulePath, cwd, sessionDir, session
   const homePlanning = taskId === "" && process.env.AI_VIDEO_DIARY_AGENT_STAGE === "";
   const modelContextExtension = agent => agent.on('context', event => {
     const scoped = currentTaskContext ? withCurrentTaskContext(event.messages, currentTaskContext) : event.messages;
-    const messages = taskId || (homePlanning && !currentTaskContext) ? withUniqueMaterialEvidence(scoped) : scoped;
+    const evidence = taskId || (homePlanning && !currentTaskContext) ? withUniqueMaterialEvidence(scoped) : scoped;
+    const messages = taskId ? withUniqueTaskObjectPages(evidence, taskId) : evidence;
     if (messages !== event.messages) return {messages};
   });
   const taskDiscoveryGuidance = discoverTaskTools

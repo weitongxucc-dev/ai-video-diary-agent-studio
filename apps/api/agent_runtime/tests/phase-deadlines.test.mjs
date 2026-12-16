@@ -457,6 +457,83 @@ test("a task sends one full copy of identical evidence while Pi keeps both recei
   assert.deepEqual(outgoing(requests[3]),live);
 });
 
+test("Pi shares only identical task-object pages from the same input and keeps the full receipts on reopen", async t => {
+  const options = await fixture();
+  const taskId = "task-object";
+  const env = {AI_VIDEO_DIARY_AGENT_TASK_ID:taskId, AI_VIDEO_DIARY_AGENT_TURN_ID:"task-object-turn",
+    AI_VIDEO_DIARY_AGENT_TASK_VERSION:""};
+  const previous = Object.fromEntries(Object.keys(env).map(key=>[key,process.env[key]]));
+  Object.assign(process.env,env);
+  let current;
+  t.after(async () => {
+    current?.session.dispose();
+    for (const [key,value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(options.cwd,{recursive:true,force:true});
+  });
+  const workspace = {task:{id:taskId,workspace_id:"workspace-a",current_timeline_version_id:"v1",timeline_sequence:1},
+    montage:{clips:[{id:"clip-a",match_reasons:["合成证据。".repeat(40)]},{id:"clip-b"}]}};
+  const requests = [];
+  const firstPage = {kind:"clips",offset:0,limit:1};
+  let script = [firstPage,{...firstPage,offset:1},firstPage];
+  let reads = 0;
+  const open = () => openCreationSession({...options, modelProvider:"deepseek", tools:["read_task_object"],
+    extensionPath:fileURLToPath(new URL("../../agent_tools/diary_tools.ts",import.meta.url)),
+    businessCall:async (operation,args) => {
+      assert.equal(operation,"read_task_workspace");
+      assert.equal(args.task_id,taskId);
+      reads++;
+      if (reads === 6) return {ok:false,failure:{status_code:403,reason:"合成访问拒绝"}};
+      if (reads === 8) return {ok:true,value:{...workspace,task:{...workspace.task,
+        current_timeline_version_id:"v2",timeline_sequence:2}}};
+      return {ok:true,value:workspace};
+    },
+    instrumentRuntime(runtime) {
+      const stream = runtime.streamSimple.bind(runtime);
+      runtime.streamSimple = (model,context,settings) => stream(model,context,{...settings,fetch:async (input,init) => {
+        const args = script.shift();
+        requests.push(await new Request(input,init).json());
+        const delta = args ? {role:"assistant",tool_calls:[{index:0,id:`object-${requests.length}`,type:"function",
+          function:{name:"read_task_object",arguments:JSON.stringify(args)}}]} : {role:"assistant",content:"已完成回读。"};
+        const chunk = {id:"synthetic",model:"synthetic",choices:[{index:0,delta,finish_reason:args?"tool_calls":"stop"}]};
+        return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,{headers:{"content-type":"text/event-stream"}});
+      }});
+    }});
+  const saved = () => current.session.messages.filter(row=>row.role === "toolResult").map(row=>row.content[0].text);
+  const outgoing = () => requests.at(-1).messages.filter(row=>row.role === "tool");
+  await mkdir(options.sessionDir,{recursive:true});
+  current = await open();
+  await current.session.prompt("核对这两页，第一份再读一次。",{source:"rpc"});
+  assert.equal(reads,3);
+  const originals = saved();
+  assert.deepEqual(originals,[originals[0],originals[1],originals[0]]);
+  assert.notEqual(originals[0],originals[1]);
+  const wire = outgoing();
+  assert.deepEqual(wire.map(row=>row.tool_call_id),["object-1","object-2","object-3"]);
+  assert.deepEqual(wire.slice(0,2).map(row=>row.content),originals.slice(0,2));
+  assert.match(wire[2].content,/同一次输入中相同范围的完整任务对象回执/);
+
+  current.session.dispose();
+  current = await open();
+  assert.deepEqual(saved(),originals);
+  script = [firstPage];
+  await current.session.prompt("新要求，重新读取原页。",{source:"rpc"});
+  assert.equal(reads,4);
+  assert.deepEqual(outgoing().slice(0,3),wire);
+  assert.equal(outgoing().at(-1).content, originals[0]);
+
+  script = [firstPage,firstPage,firstPage,firstPage];
+  await current.session.prompt("核对权限拒绝以及后续作品版本。",{source:"rpc"});
+  assert.equal(reads,8);
+  const [before, refused, after, changed] = outgoing().slice(-4);
+  assert.equal(before.content, originals[0]);
+  assert.match(refused.content,/合成访问拒绝/);
+  assert.equal(after.content, originals[0]);
+  assert.equal(JSON.parse(changed.content).timeline_version_id, "v2");
+});
+
 test("Pi accounts for the actual default and extra connections at the same address", {timeout: 15000}, async t => {
   const options = await fixture();
   t.after(() => rm(options.cwd, {recursive: true, force: true}));
