@@ -34,6 +34,14 @@ _TOOLS_WITHOUT_EDIT_PROPOSALS = {
     'read_creation_skill', 'record_input_understanding',
 }
 
+# Direct product reads whose handlers cannot submit or resume work. Tool names
+# outside this list (including codemode) require separate evidence.
+_REPLY_ONLY_READ_TOOLS = {
+    'read_current_task', 'read_task_object', 'read_selected_reference',
+    'read_creation_skill', 'read_task_edit_capabilities', 'read_execution_capabilities',
+    'read_narration_segments', 'read_script_sections', 'find_knowledge',
+}
+
 
 def settled_without_tools(trace):
     """Positive evidence of a completed Pi exchange, independent of the assistant's prose."""
@@ -47,36 +55,67 @@ def settled_without_tools(trace):
             and all(event.get('status') in {None, 'running', 'completed'} for event in trace))
 
 
-def settled_after_question_classification(events, trace):
-    """Prove a same-input question with only a successful understanding receipt."""
-    understanding = next((event for event in events
-                          if event.get('type') == 'assistant_input_understanding'
-                          and 'input_id' in event and event['input_id'] is None), None)
-    kind = understanding and understanding.get('kind')
-    if kind not in ('query', 'clarification') or not isinstance(trace, list):
-        return False
-    # Pi starts a new turn to answer after the understanding tool. A missing
-    # cycle or another tool could leave an unconfirmed effect.
-    if any(
-        not isinstance(event, dict) or event.get('step') != step
-        or event.get('failure_class')
+def settled_after_read_tools(events, trace, *, referenced_shot):
+    """Verify complete Pi rounds containing only known reads and optional classification."""
+    if not isinstance(trace, list) or not trace or any(
+        not isinstance(event, dict) or event.get('step') != step or event.get('failure_class')
         for step, event in enumerate(trace, 1)
     ):
         return False
     phases = [(event.get('type'), event.get('status')) for event in trace]
-    if (phases[:2] != [('agent_start', 'running'), ('turn_start', None)]
+    if (phases[0] != ('agent_start', 'running')
             or phases[-3:] != [('turn_end', None), ('agent_end', None), ('agent_settled', None)]):
         return False
-    model = [('model_start', 'running'), ('model_end', 'completed')]
-    tool_at = 4 if phases[2:4] == model else 2
-    if (phases[tool_at:tool_at + 4] != [
-            ('tool_start', None), ('tool_end', 'succeeded'), ('turn_end', None), ('turn_start', None)]
-            or phases[tool_at + 4:-3] not in ([], model)):
-        return False
-    start, end = trace[tool_at:tool_at + 2]
-    call_id = start.get('tool_call_id')
-    return (isinstance(call_id, str) and bool(call_id) and end.get('tool_call_id') == call_id
-            and start.get('tool_name') == end.get('tool_name') == 'record_input_understanding')
+
+    understanding = next((event for event in events
+                          if event.get('type') == 'assistant_input_understanding'
+                          and 'input_id' in event and event['input_id'] is None), None)
+    classified_question = (understanding or {}).get('kind') in ('query', 'clarification')
+    classification_seen = False
+    seen_calls = set()
+    round_start, final_round_end = 1, len(trace) - 3
+    for round_end in range(1, final_round_end + 1):
+        if phases[round_end][0] != 'turn_end':
+            continue
+        if (round_start >= round_end or phases[round_start] != ('turn_start', None)
+                or phases[round_end][1] is not None):
+            return False
+        tool_start = round_start + 1
+        if phases[tool_start:tool_start + 2] == [('model_start', 'running'), ('model_end', 'completed')]:
+            tool_start += 2
+        tool_events = trace[tool_start:round_end]
+        # Pi follows tool rounds with an answer round without tool calls.
+        if bool(tool_events) != (round_end < final_round_end):
+            return False
+        pending = {}
+        for event in tool_events:
+            name, call_id = event.get('tool_name'), event.get('tool_call_id')
+            if not isinstance(call_id, str) or not call_id or not isinstance(name, str):
+                return False
+            kind, status = event.get('type'), event.get('status')
+            if kind == 'tool_start' and status is None and call_id not in seen_calls:
+                if name == 'record_input_understanding':
+                    if not classified_question or classification_seen:
+                        return False
+                    classification_seen = True
+                elif name not in _REPLY_ONLY_READ_TOOLS:
+                    return False
+                seen_calls.add(call_id)
+                pending[call_id] = event
+                continue
+            start = pending.get(call_id)
+            if (start is None or start['tool_name'] != name
+                    or (event.get('parent_event_id') is not None
+                        and event['parent_event_id'] != start.get('event_id'))):
+                return False
+            if kind == 'tool_end' and status == 'succeeded':
+                del pending[call_id]
+            elif kind != 'tool_progress' or status is not None:
+                return False
+        if pending:
+            return False
+        round_start = round_end + 1
+    return bool(seen_calls) and (classification_seen or (not referenced_shot and understanding is None))
 
 
 def reference_input_kind(events):
@@ -707,7 +746,7 @@ class TaskAssistantTurnUseCase:
                 trace = runtime.get('trace_events')
                 reply_only = (not referenced_shot and settled_without_tools(trace)) or (
                     not (turn.get('result') or {}).get('goal_business_actions')
-                    and settled_after_question_classification(events, trace))
+                    and settled_after_read_tools(events, trace, referenced_shot=referenced_shot))
         try:
             return (yield from self._finish(task_id, payload, turn_id, reply, preview,
                                            trusted_stage, runtime_receipt=runtime, referenced_shot=referenced_shot,

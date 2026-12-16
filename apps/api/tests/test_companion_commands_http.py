@@ -100,6 +100,38 @@ def understanding_runtime(*, tool_status="succeeded", write_status=None, model_b
     ]}
 
 
+def multi_read_runtime(case="complete"):
+    def tool(name, call_id, status="succeeded"):
+        identity = {"tool_name": name, "tool_call_id": call_id}
+        return {"type": "tool_start", **identity}, {"type": "tool_end", "status": status, **identity}
+
+    task, task_done = tool("read_current_task", "task")
+    objects, objects_done = tool("read_task_object", "objects")
+    extra_tools = {
+        "classified": tool("record_input_understanding", "classification"),
+        "unlisted_read": tool("read_unverified", "unverified"),
+        "unknown_write": tool("start_creation_execution", "write", "unknown"),
+        "unsafe_nested": ({"type": "nested_tool", "tool_name": "start_creation_execution",
+                           "tool_call_id": "nested-write", "status": "succeeded"},),
+    }
+    events = [
+        {"type": "agent_start", "status": "running"}, {"type": "turn_start"},
+        {"type": "model_start", "status": "running"}, {"type": "model_end", "status": "completed"},
+        task, objects, objects_done, task_done,
+        {"type": "turn_end"}, {"type": "turn_start"},
+        *tool("read_execution_capabilities", "capabilities"),
+        *extra_tools.get(case, ()), {"type": "turn_end"},
+    ]
+    if case == "wrong_tool_receipt":
+        objects_done["tool_call_id"] = "stale"
+    if case != "missing_answer_round":
+        events += [{"type": "turn_start"}, {"type": "turn_end"}]
+    events += [{"type": "agent_end"}, {"type": "agent_settled"}]
+    return {"kind": "runtime_receipt", "trace_events": [
+        {"step": i, **event} for i, event in enumerate(events, 1)
+    ]}
+
+
 def classify_original(commands, monkeypatch, payload, turn_id, kind, *, check_other_member=False):
     actors = {CreationExecutionActor.account(WORKSPACE, DEVICE, member) for member in (USER, OTHER)}
     url = f"/api/creation-tasks/{payload['task_id']}/assistant/input-understanding"
@@ -220,9 +252,39 @@ def test_companion_classified_text_reply_requires_same_input_and_no_write(
             assert "reply_only" not in record
 
 
+@pytest.mark.parametrize("case, marked", [
+    ("complete", True), ("classified", True),
+    ("unknown_write", False), ("unlisted_read", False), ("unsafe_nested", False),
+    ("wrong_tool_receipt", False), ("missing_answer_round", False),
+])
+def test_multi_read_reply_only_requires_all_tool_rounds_to_settle(commands, monkeypatch, case, marked):
+    task = register_task(commands)
+    payload = submission(context(commands, task.id), "这件作品现在有什么内容？")
+    answer = "我已开始剪辑。"
+
+    def model(_settings, **arguments):
+        if case == "classified":
+            classify_original(commands, monkeypatch, payload, arguments["turn_id"], "query")
+        return answer, multi_read_runtime(case)
+
+    monkeypatch.setattr(main, "run_task_turn", model)
+    response = commands.client.post(COMMANDS, json=payload)
+    assert response.status_code == 200, response.text
+    posted = response.json()
+    history, = commands.client.get(HISTORY, params={"task_id": task.id}).json()["turns"]
+    assert commands.client.get(read_url(payload)).json() == posted
+    assert history["turn_id"] == posted["turn_id"]
+    for record in (posted, history):
+        assert record["reply"] == answer
+        if marked:
+            assert record["reply_only"] is True
+        else:
+            assert "reply_only" not in record
+
+
 @pytest.mark.parametrize("late", [False, True])
 @pytest.mark.parametrize("locator_only", [False, True])
-@pytest.mark.parametrize("classification", [None, "query"])
+@pytest.mark.parametrize("classification", [None, "query", "read-only"])
 def test_execution_recorded_around_completion_supersedes_text_only(
         commands, monkeypatch, late, locator_only, classification):
     task = register_task(commands)
@@ -254,6 +316,8 @@ def test_execution_recorded_around_completion_supersedes_text_only(
         return finish(turn_id, status, assistant_text, result, **kw)
 
     def model(_settings, **arguments):
+        if classification == "read-only":
+            return REPLY, multi_read_runtime()
         if classification:
             classify_original(commands, monkeypatch, payload, arguments["turn_id"], classification)
             return REPLY, understanding_runtime()
