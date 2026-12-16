@@ -72,13 +72,14 @@ async function main() {
   });
   let dialogAction = async () => ({ canceled: true });
   let dialogCalls = 0;
+  let suggestedPath;
   let beforeFetch = null;
   let afterDownload = null;
   let shortTimeout = null;
   let apiState = 'ready';
   const media = createNativeMedia({
     getWindow: () => current, webOrigin,
-    showSaveDialog: async () => { dialogCalls += 1; return dialogAction(); },
+    showSaveDialog: async ({defaultPath}) => { suggestedPath = defaultPath; dialogCalls += 1; return dialogAction(); },
     getMediaDirectory: () => root,
     // Deliberately not the loopback server port: saves must use the Web origin.
     getApiEndpoint: () => ({ port: 1, state: apiState }), recordLifecycle: () => {},
@@ -127,6 +128,10 @@ async function main() {
       response = { status: 200, type: `${type}; charset=utf-8`, body };
       assert.deepEqual(await invoke(channel, args, file), { saved: true, fileName: file });
       assert.equal(fs.readFileSync(path.join(root, file), 'utf8'), body);
+      assert.equal(path.dirname(suggestedPath), root);
+      assert.equal(path.extname(suggestedPath), path.extname(file));
+      assert.doesNotMatch(path.basename(suggestedPath), /task_export|version_2|cover_fixture|subtitle_zh|subtitle_en/);
+      assert.match(path.basename(suggestedPath), /成片|封面|双语字幕/);
       assert.equal(calls.at(-1).accept, type);
       assert.deepEqual(await invoke(channel, args, '', async () => ({ canceled: true })), { saved: false, canceled: true });
     }

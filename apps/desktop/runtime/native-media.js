@@ -39,6 +39,13 @@ function createNativeMedia({ showSaveDialog, getWindow, webOrigin, getMediaDirec
     return '请返回作品检查所选内容是否可用，再选择保存位置重试。';
   }
 
+  function suggestedFile(directory, label, extension) {
+    const now = new Date();
+    const stamp = [now.getFullYear(), now.getMonth() + 1, now.getDate(), now.getHours(), now.getMinutes(), now.getSeconds()]
+      .map(value => String(value).padStart(2, '0'));
+    return path.join(getMediaDirectory(directory), `${label} ${stamp.slice(0, 3).join('-')} ${stamp.slice(3).join('-')}.${extension}`);
+  }
+
   async function saveRenderedVideo(taskId, expectedVersionId) {
     if (typeof taskId !== 'string' || !/^task_[a-zA-Z0-9_-]{1,80}$/.test(taskId)) {
       return { saved: false, error: '创作任务标识无效。' };
@@ -50,8 +57,8 @@ function createNativeMedia({ showSaveDialog, getWindow, webOrigin, getMediaDirec
     if (!context) return { saved: false, error: saveSourceError };
     try {
       const result = await showSaveDialog({
-        title: '保存初版成片',
-        defaultPath: path.join(getMediaDirectory('videos'), `${taskId}.mp4`),
+        title: '保存成片',
+        defaultPath: suggestedFile('videos', '成片', 'mp4'),
         filters: [{ name: 'MP4 视频', extensions: ['mp4'] }],
       });
       if (result.canceled || !result.filePath) return { saved: false, canceled: true };
@@ -84,7 +91,7 @@ function createNativeMedia({ showSaveDialog, getWindow, webOrigin, getMediaDirec
     try {
       const result = await showSaveDialog({
         title: '保存封面',
-        defaultPath: path.join(getMediaDirectory('pictures'), `${taskId}-cover.png`),
+        defaultPath: suggestedFile('pictures', '封面', 'png'),
         filters: [{ name: 'PNG 图片', extensions: ['png'] }],
       });
       if (result.canceled || !result.filePath) return { saved: false, canceled: true };
@@ -117,13 +124,13 @@ function createNativeMedia({ showSaveDialog, getWindow, webOrigin, getMediaDirec
         || (selection.mode === 'en' && selection.zhTrackId)) {
       return { saved: false, error: '字幕保存选择无效，请重新选择语言和当前字幕轨。' };
     }
-    const suffix = { zh: 'zh', en: 'en', 'zh-en': 'zh-en' }[selection.mode];
+    const subtitleLabel = { zh: '中文字幕', en: '英文字幕', 'zh-en': '双语字幕' }[selection.mode];
     const context = captureSaveContext();
     if (!context) return { saved: false, error: saveSourceError };
     try {
       const result = await showSaveDialog({
         title: '保存字幕',
-        defaultPath: path.join(getMediaDirectory('videos'), `${selection.taskId}-${suffix}.srt`),
+        defaultPath: suggestedFile('videos', subtitleLabel, 'srt'),
         filters: [{ name: 'SRT 字幕', extensions: ['srt'] }],
       });
       if (result.canceled || !result.filePath) return { saved: false, canceled: true };
