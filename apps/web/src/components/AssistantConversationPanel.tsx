@@ -203,12 +203,14 @@ function HistoricalGoalOutput({ conversation, root, reading }: {
   </ReadingDetails>;
 }
 
-function SavedEditDeviceProgress({ status, taskId, stop, read }: {
-  status: "waiting" | "ready" | "stopped"; taskId: string; stop: () => Promise<void>; read: () => Promise<boolean | undefined>;
+function SavedEditDeviceProgress({ status, taskId, authorizationBlocked, stop, read }: {
+  status: "waiting" | "ready" | "stopped"; taskId: string; authorizationBlocked: boolean;
+  stop: () => Promise<void>; read: () => Promise<boolean | undefined>;
 }) {
   const [feedback, setFeedback] = useState<"stopping" | "unconfirmed" | null>(null);
   const submitting = useRef(false);
   if (status === "stopped") return <p role="status">后续制作已停止。已保存的修改仍保留。</p>;
+  const showDeviceProgress = !authorizationBlocked && feedback === null;
 
   async function checkStop() {
     if (await read()) setFeedback(null);
@@ -224,9 +226,9 @@ function SavedEditDeviceProgress({ status, taskId, stop, read }: {
   }
 
   return <div className="assistant-goal-progress">
-    {feedback === null ? <p>{status === "ready" ? "即将继续制作。" : "设备准备完成后将继续制作。"}</p> : null}
+    {showDeviceProgress ? <p>{status === "ready" ? "即将继续制作。" : "设备准备完成后将继续制作。"}</p> : null}
     <div className="assistant-result-actions">
-      {status === "waiting" && feedback === null ? <Link className="assistant-text-action" href={`/settings?section=runtime&task_id=${encodeURIComponent(taskId)}`}>查看设备准备</Link> : null}
+      {status === "waiting" && showDeviceProgress ? <Link className="assistant-text-action" href={`/settings?section=runtime&task_id=${encodeURIComponent(taskId)}`}>查看设备准备</Link> : null}
       {feedback === "unconfirmed"
         ? <Button variant="ghost" type="button" onClick={() => void checkStop()}>核对停止结果</Button>
         : <Button variant="ghost" type="button" disabled={feedback === "stopping"} onClick={() => void requestStop()}>
@@ -626,7 +628,7 @@ function InputReceipt({ item, reading, onWithdraw }: { item: AssistantInputRecei
   </div>;
 }
 
-function TurnView({ latest = false, turn, conversationId, reading, onTransferReply, onCreatePlanFromReply, onOpenEditProposal, onOpenCreationRequest, onOpenResultStage, transferDraftState, onContinue, continueReason, proposalReadBlocked, onReadResult, readingResult, refreshPaused, windowReadError, taskScopeId, taskConversation, outputRecovered = false, productionRecovered = false, inputReceipts = [], goalReceipt }: { goalReceipt?: ReactNode; conversationId?: string; inputReceipts?: AssistantInputReceipt[]; turn: AssistantConversationTurn; latest?: boolean; reading?: ReadingState; onTransferReply?: (turn: AssistantConversationTurn, replace: boolean) => void; onCreatePlanFromReply?: (turn: AssistantConversationTurn) => void; onOpenEditProposal?: (turn: AssistantConversationTurn) => void; onOpenCreationRequest?: (turn: AssistantConversationTurn) => void; onOpenResultStage?: OpenAssistantResult; transferDraftState: "none" | "draft" | "confirmed"; onContinue: (message: string) => void; continueReason: string | null; proposalReadBlocked: boolean; onReadResult: (turn: AssistantConversationTurn, openProposal?: boolean) => void; readingResult: boolean; refreshPaused: boolean; windowReadError?: string; taskScopeId?: string;
+function TurnView({ latest = false, turn, conversationId, reading, onTransferReply, onCreatePlanFromReply, onOpenEditProposal, onOpenCreationRequest, onOpenResultStage, transferDraftState, onContinue, continueReason, proposalReadBlocked, onReadResult, readingResult, refreshPaused, windowReadError, taskScopeId, taskConversation, outputRecovered = false, productionRecovered = false, inputReceipts = [], renderGoalReceipt }: { renderGoalReceipt?: (authorizationBlocked: boolean) => ReactNode; conversationId?: string; inputReceipts?: AssistantInputReceipt[]; turn: AssistantConversationTurn; latest?: boolean; reading?: ReadingState; onTransferReply?: (turn: AssistantConversationTurn, replace: boolean) => void; onCreatePlanFromReply?: (turn: AssistantConversationTurn) => void; onOpenEditProposal?: (turn: AssistantConversationTurn) => void; onOpenCreationRequest?: (turn: AssistantConversationTurn) => void; onOpenResultStage?: OpenAssistantResult; transferDraftState: "none" | "draft" | "confirmed"; onContinue: (message: string) => void; continueReason: string | null; proposalReadBlocked: boolean; onReadResult: (turn: AssistantConversationTurn, openProposal?: boolean) => void; readingResult: boolean; refreshPaused: boolean; windowReadError?: string; taskScopeId?: string;
   taskConversation?: AssistantConversation; outputRecovered?: boolean; productionRecovered?: boolean }) {
   const businessContinuation = turn.events.some((event: unknown) => typeof event === "object" && event !== null
     && "type" in event && event.type === "goal_continuation_started"
@@ -654,9 +656,18 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
   const unknownRequest = assistantTurnHasUnknownRequest(turn, taskScopeId);
   const editDeviceState = taskConversation && assistantSavedEditDeviceState(taskConversation, turn);
   const earlierDeviceReply = Boolean(editDeviceState && (!unknownRequest || editDeviceState === "stopped"));
-  const savedReadiness = restore?.receipt?.status === 'applied'
-    ? restore.receipt.execution_readiness : appliedEdit && 'execution_readiness' in appliedEdit ? appliedEdit.execution_readiness : null;
+  const editReadiness = appliedEdit && "execution_readiness" in appliedEdit ? appliedEdit.execution_readiness : null;
+  const savedReadiness = restore?.receipt?.status === 'applied' ? restore.receipt.execution_readiness : editReadiness;
   const savedReadinessMessage = editExecutionReadinessMessage(savedReadiness);
+  const editOperation = appliedEdit && "operation" in appliedEdit ? appliedEdit.operation : null;
+  // A device wait can supersede an inconclusive save-time check. It doesn't clear
+  // a restriction recorded for this same saved version.
+  const deviceWaitAuthorization = earlierDeviceReply && editDeviceState !== "stopped" && request?.task_id === taskScopeId
+    && editOperation && typeof editOperation === "object" && "result_version_id" in editOperation
+    && editOperation.result_version_id === result?.awaiting_device_for_edit
+    && editReadiness && typeof editReadiness === "object" && "status" in editReadiness && editReadiness.status === "not_ready"
+    && (!("reason_code" in editReadiness) || editReadiness.reason_code !== "task_authorization_unverified")
+    ? editExecutionReadinessMessage(editReadiness) : null;
   const readinessMessage = earlierDeviceReply ? null : savedReadinessMessage;
   const readinessBlocked = Boolean(!earlierDeviceReply && savedReadiness && typeof savedReadiness === "object"
     && "status" in savedReadiness && savedReadiness.status === "not_ready");
@@ -817,8 +828,9 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
     </div>
     {locationNotice && (resultStage || originalJob) ? <p className="assistant-stream-status" role="status">{locationNotice}</p> : null}
     {onOpenCreationRequest && turn.status !== "running" && result?.kind === "creation_request" && typeof result.creation_request_id === "string" ? <Button variant="ghost" className="assistant-text-action" type="button" disabled={Boolean(continueReason)} onClick={() => onOpenCreationRequest(turn)}>查看这次创作目标</Button> : null}
-    {earlierDeviceReply && editDeviceState === "waiting" ? <p>修改已保存，成片尚未更新。</p> : null}
-    {goalReceipt}
+    {earlierDeviceReply && (editDeviceState === "waiting" || deviceWaitAuthorization) ? <p>修改已保存，成片尚未更新。</p> : null}
+    {deviceWaitAuthorization ? <p role="status">{deviceWaitAuthorization}</p> : null}
+    {renderGoalReceipt?.(Boolean(deviceWaitAuthorization))}
     {earlierDeviceReply && savedReply ? <ReadingDetails reading={reading} readingKey={`${turn.id}:before-stopping`}>
       <summary>{editDeviceState === "stopped" ? "查看停止前的回复" : editDeviceState === "ready" ? "查看设备准备前的回复" : "查看保存时的回复"}</summary>
       <div className="assistant-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{savedReply}</ReactMarkdown></div>
@@ -1387,7 +1399,7 @@ export function AssistantConversationPanel({
           const showSavedEdit = savedEdit === "stopped" || Boolean(savedEdit && goalProgress?.root.id === turn.id
             && !assistantTurnHasUnknownRequest(turn, conversation?.scope_id));
           return <TurnView conversationId={conversationId} latest={turn.id === latestReplyId} key={`${conversation?.id}:${turn.id}`} inputReceipts={[...inputs.values()].filter(({ item, owner }) => owner === turn.id && item.status !== "accepted" && item.status !== "consumed").map(({ item }) => item)} reading={reading} onTransferReply={onTransferReply} onCreatePlanFromReply={onCreatePlanFromReply} onOpenEditProposal={onOpenEditProposal} onOpenCreationRequest={onOpenCreationRequest} onOpenResultStage={onOpenResultStage} transferDraftState={transferDraftState} turn={turn} onContinue={message => { onInput(message); focus?.focus(); }} proposalReadBlocked={busy || Boolean(currentRunning)} continueReason={busy || currentRunning ? "本轮运行中。" : input !== "" ? "当前已有草稿，请先处理当前草稿。" : null} onReadResult={readTurnResult} readingResult={readingResultTurn === turn.id} taskScopeId={conversation?.scope_kind === "task" ? conversation.scope_id : undefined} taskConversation={conversation ?? undefined} refreshPaused={state.businessRefreshPaused} windowReadError={conversation ? state.scriptWindowReadErrors?.[assistantScriptWindowReadKey(conversation.id, turn)] : undefined}
-          goalReceipt={showSavedEdit && conversation && savedEdit ? <SavedEditDeviceProgress status={savedEdit} taskId={conversation.scope_id}
+          renderGoalReceipt={authorizationBlocked => showSavedEdit && conversation && savedEdit ? <SavedEditDeviceProgress status={savedEdit} taskId={conversation.scope_id} authorizationBlocked={authorizationBlocked}
             stop={() => state.stop(turn.id)} read={() => readTurnResult(turn)}/>
             : goalProgress?.root.id === turn.id ? <GoalProgress value={goalProgress} reading={reading} refreshPaused={state.businessRefreshPaused}
             taskScopeId={conversation?.scope_kind === "task" ? conversation.scope_id : undefined}

@@ -828,6 +828,46 @@ it("keeps the current device wait separate from the permission check saved with 
   expect(screen.getByText("保存时制作授权已撤销。请联系作品负责人确认权限。")).toBeVisible();
 });
 
+it.each([
+  ["task_authorization_revoked", "保存时制作授权已撤销。请联系作品负责人确认权限。"],
+  ["task_authorization_expired", "保存时制作授权已过期。继续制作前，请重新授权。"],
+  ["task_authorization_outside_scope", "保存时原授权未覆盖当前制作。请核对作品的制作授权。"],
+])("keeps %s visible on the same saved version even when the goal still waits for the device", async (reason, notice) => {
+  const saved = savedEditWaitingForDevice();
+  const turn = saved.turns[0];
+  turn.assistant_text = `修改已保存，可以撤销。本次制作尚未开始。 ${notice}`;
+  turn.result!.timeline_action = "apply";
+  turn.result!.response = {timeline_action: "apply", edit_request: {task_id: saved.scope_id, phase: "apply", status: "recorded",
+    result: {operation: {status: "applied", result_version_id: "saved-v4"},
+      execution_readiness: {status: "not_ready", reason_code: reason, device_admission: "not_checked"}}}};
+  const stop = vi.fn().mockRejectedValue(new Error("stop response lost"));
+  const refresh = vi.fn().mockResolvedValue(saved);
+  const panel = (conversation: AssistantConversation) => <AssistantConversationPanel
+    state={state({conversation, stop, refresh, isCurrentConversation: () => true})}
+    input="" onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="当前作品"/>;
+  const view = render(panel(saved));
+
+  expect(screen.getByText("修改已保存，成片尚未更新。")).toBeVisible();
+  expect(screen.getByText(notice)).toBeVisible();
+  expect(screen.queryByText(/设备准备完成后将继续制作|即将继续制作/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", {name: "查看设备准备"})).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", {name: "停止后续制作"}));
+  expect(await screen.findByText(/暂时无法确认后续制作是否已停止/)).toBeVisible();
+  expect(screen.getByText(notice)).toBeVisible();
+
+  fireEvent.click(screen.getByRole("button", {name: "核对停止结果"}));
+  expect(await screen.findByRole("button", {name: "停止后续制作"})).toBeEnabled();
+  expect(stop).toHaveBeenCalledExactlyOnceWith(turn.id);
+  expect(screen.queryByRole("link", {name: "查看设备准备"})).not.toBeInTheDocument();
+
+  const stopped = structuredClone(saved);
+  Object.assign(stopped.turns[0].result!.goal_continuation as object, {status: "invalidated", waiting_reason: "user_stopped"});
+  view.rerender(panel(stopped));
+  expect(screen.getByText("后续制作已停止。已保存的修改仍保留。")).toBeVisible();
+  expect(screen.queryByText(notice)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", {name: "停止后续制作"})).not.toBeInTheDocument();
+});
+
 it("keeps the original request lookup ahead of an uncertain device wait", () => {
   const saved = savedEditWaitingForDevice();
   saved.turns[0].result!.response = { edit_request: { task_id: "task-one", request_id: "original-request",
