@@ -162,7 +162,12 @@ def entry(monkeypatch, tmp_path):
     settings = _auth_enabled_settings(tmp_path)
     ctx = SupabaseAuthContext(settings)
     ctx._jwks_client = lambda: _fake_jwks_client(public_pem)
-    ctx.resolve_workspace_id = lambda user_id, access_token: None
+
+    def no_membership(user_id, access_token, *, desktop_device_id):
+        assert desktop_device_id == os.environ["DEVICE_ID"]
+        return None
+
+    ctx.resolve_workspace_id = no_membership
     ctx.is_onboarding_complete = lambda user_id, workspace_id, access_token: True
     monkeypatch.setattr(main_module, "auth_context", ctx)
     monkeypatch.setattr(main_module, "settings", settings)
