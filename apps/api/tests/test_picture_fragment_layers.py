@@ -1,11 +1,15 @@
 import hashlib
+import os
 import subprocess
 import sys
 from types import SimpleNamespace
 
+from PIL import Image
+import pytest
+
 from app.creation.assembly_manifest import iter_picture_windows
 from app.creation.picture_fragment_layers import picture_window_layers
-from app.montage import _subtitle_frame_boundary, render_granted_picture_window
+from app.montage import _subtitle_frame_boundary, _write_frame_subtitle_input, render_granted_picture_window
 from app.subtitle_schedule import TimedCaption
 from test_picture_assembly import clip
 
@@ -64,10 +68,35 @@ def test_native_window_burnin_matches_full_picture_graphic_and_overlapping_capti
     assert len(actual) == 30 and actual == expected
 
 
+def test_full_canvas_caption_is_not_rewritten_but_pixels_are_still_validated(tmp_path):
+    image = tmp_path / 'layer.png'
+    Image.new('RGBA', (64, 64), (37, 64, 180, 112)).save(image)
+    original = image.read_bytes()
+    os.utime(image, ns=(1_000_000_000, 1_000_000_000))
+    original_mtime = image.stat().st_mtime_ns
+
+    manifest, position = _write_frame_subtitle_input(
+        [(1, 3)], [image], tmp_path, size=(64, 64), frame_count=4, crop_to_content=False)
+
+    assert position == (0, 0)
+    assert 'file layer.png' in manifest.read_text()
+    assert image.read_bytes() == original
+    assert image.stat().st_mtime_ns == original_mtime
+
+    # The PNG still has a readable header, but cannot be fully decoded.
+    idat = original.index(b'IDAT')
+    size = int.from_bytes(original[idat - 4:idat], 'big')
+    image.write_bytes(original[:idat + 4 + size // 2])
+    manifest.unlink()
+    with pytest.raises(OSError):
+        _write_frame_subtitle_input(
+            [(1, 3)], [image], tmp_path, size=(64, 64), frame_count=4, crop_to_content=False)
+    assert not manifest.exists()
+
+
 def test_production_render_recipe_and_fragment_bind_actual_burnin_contract(tmp_path, monkeypatch):
     from dataclasses import replace
     from datetime import datetime, timezone
-    import pytest
     import app.creation.render_stage_use_case as render_stage
     from app.creation.picture_fragment_layers import picture_fragment_recipe, PICTURE_LAYER_CONTRACT
     from app.montage import CreationTaskMontagePlan, render_granted_picture_fragment

@@ -1652,7 +1652,7 @@ def _write_frame_subtitle_input(spans, images, output_dir, *, size, frame_count,
         with Image.open(path) as layer:
             # Alpha content is always retained. A zero-opacity colored panel
             # also stores RGB with A=0; retain those bytes for exact RGBA recovery.
-            visible = layer.getbbox(alpha_only=False)
+            visible = layer.getbbox(alpha_only=False) if crop_to_content else None
         if visible is not None:
             bounds = visible if bounds is None else (
                 min(bounds[0], visible[0]), min(bounds[1], visible[1]),
@@ -1670,6 +1670,12 @@ def _write_frame_subtitle_input(spans, images, output_dir, *, size, frame_count,
         if check is not None:
             check()
         with Image.open(path) as layer:
+            # Picture windows already generate full-canvas RGBA layers. Decode
+            # the PNG under the current checks, without rewriting the same pixels.
+            if (not crop_to_content and layer.format == "PNG" and layer.mode == "RGBA"
+                    and layer.size == cropped_size and not layer.info):
+                layer.load()
+                continue
             cropped = layer.crop(crop)
         cropped.save(path)
     boundaries = sorted({0, frame_count, *(frame for span in spans for frame in span)})
