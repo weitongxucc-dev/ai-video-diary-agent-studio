@@ -4385,7 +4385,7 @@ def test_segment_revision_http_adapter_checks_trusted_source_before_atomic_effec
     checks,effects = [],[]
     current_origin = dict(origin)
     def current(conn,turn_id,ws,member_id,task_id):
-        assert conn.in_transaction and (turn_id,ws,member_id,task_id)==('turn_revision','local',case.actor.member_id,case.task_id)
+        assert conn.in_transaction and (turn_id,ws,member_id,task_id)==('turn_revision','local','conversation_member',case.task_id)
         checks.append(('source',id(conn)))
         return current_origin
     verify = case.segments.verify_revision
@@ -4395,6 +4395,7 @@ def test_segment_revision_http_adapter_checks_trusted_source_before_atomic_effec
             checks.append(('version',id(kwargs['connection'])))
         return result
     def effect(*args,connection,**kwargs):
+        assert args[:3] == ('turn_revision', 'local', 'conversation_member')
         assert checks[-2:]==[('source',id(connection)),('version',id(connection))]
         assert connection.in_transaction
         effects.append(kwargs['request_id'])
@@ -4403,7 +4404,7 @@ def test_segment_revision_http_adapter_checks_trusted_source_before_atomic_effec
     monkeypatch.setattr(main_module,'current_workspace_id',lambda _request:'local')
     monkeypatch.setattr(main_module,'_require_automation_task_open',lambda *_args:None)
     monkeypatch.setattr(main_module,'_require_permit_actor',lambda *_args:case.actor)
-    monkeypatch.setattr(main_module,'_assistant_creation_adoption_scope',lambda *_args,**_kwargs:origin)
+    monkeypatch.setattr(main_module,'_assistant_origin_with_member',lambda *_args,**_kwargs:(origin,'conversation_member'))
     monkeypatch.setattr(main_module,'_segment_production_use_case',lambda:case.segments)
     monkeypatch.setattr(main_module,'_creation_runtime',lambda:runtime)
     monkeypatch.setattr(case.segments,'verify_revision',verified)
