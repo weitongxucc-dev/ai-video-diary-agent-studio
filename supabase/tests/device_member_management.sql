@@ -44,6 +44,15 @@ begin
   perform public.device_accept_invite(qa_device, proof, invite.invite_token);
   perform public.device_accept_invite(other_device_id, other_proof, other_invite.invite_token);
   perform public.device_member_context(qa_device, proof, member_space);
+  if exists (select 1 from public.onboarding_states where workspace_id = member_space and completed_at is not null) then
+    raise exception 'acceptance completed onboarding without a preflight';
+  end if;
+  if not public.complete_own_onboarding(member_space) or not exists (
+      select 1 from public.onboarding_states where workspace_id = member_space
+        and user_id = qa_member and completed_at is not null
+  ) then
+    raise exception 'member could not complete onboarding for their accepted workspace';
+  end if;
 
   begin
     perform public.device_list_members(qa_device, proof);
@@ -102,6 +111,11 @@ begin
     raise exception 'revocation did not isolate device-specific creation permits';
   end if;
   perform set_config('request.jwt.claim.sub', qa_member::text, true);
+  begin
+    perform public.complete_own_onboarding(member_space);
+    raise exception 'revoked member could complete onboarding';
+  exception when insufficient_privilege then null;
+  end;
   begin
     perform public.device_member_context(qa_device, proof, member_space);
     raise exception 'the revoked member passed existing companion authorization';

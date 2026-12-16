@@ -67,3 +67,55 @@ revoke all on function public.device_list_members(uuid, text) from public, anon,
 revoke all on function public.device_revoke_member_access(uuid, text, uuid, timestamptz) from public, anon, authenticated;
 grant execute on function public.device_list_members(uuid, text) to authenticated;
 grant execute on function public.device_revoke_member_access(uuid, text, uuid, timestamptz) to authenticated;
+
+create or replace function public.complete_own_onboarding(target_workspace_id uuid)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  caller_id uuid := auth.uid();
+begin
+  if caller_id is null then
+    raise exception 'authentication required' using errcode = '42501';
+  end if;
+
+  if not exists (
+    select 1
+    from public.workspace_members as member
+    join public.workspaces as workspace on workspace.id = member.workspace_id
+    where member.workspace_id = target_workspace_id
+      and member.user_id = caller_id
+      and workspace.provisioning_state = 'ready'
+      and (workspace.kind <> 'member_private' or exists (
+        select 1 from public.device_members as binding
+        where binding.device_id = workspace.provisioned_device_id
+          and binding.user_id = caller_id and binding.status = 'active'
+      ))
+  ) then
+    raise exception 'ready workspace membership required' using errcode = '42501';
+  end if;
+
+  -- Invite acceptance transfers a reserved, empty workspace. It does not
+  -- run personal workspace bootstrap and must not itself finish onboarding.
+  -- Seed only the caller's own accepted space on explicit completion.
+  insert into public.onboarding_states (workspace_id, user_id, identity_complete)
+    select space.id, caller_id, true
+    from public.workspaces as space
+    where space.id = target_workspace_id and space.kind = 'member_private'
+      and space.owner_id = caller_id and space.provisioning_state = 'ready'
+  on conflict on constraint onboarding_states_pkey do nothing;
+
+  update public.onboarding_states as state
+  set local_paths_complete = true,
+      ai_connection_complete = true,
+      health_check_complete = true,
+      first_episode_complete = true,
+      completed_at = now()
+  where state.workspace_id = target_workspace_id
+    and state.user_id = caller_id;
+
+  return found;
+end;
+$$;
