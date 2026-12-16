@@ -1262,17 +1262,17 @@ describe('persisted section and restore receipts',()=>{
       } else response.timeline_restore={kind:'timeline_restore_request',action:'query',request_id:'original',
         receipt:{status:'applied',execution_readiness:readiness}};
       view.rerender(panel());
-      if(status==='not_ready') expect(screen.getByText('本次保存时后台执行授权未就绪（原授权已过期）；修改已保留。')).toBeVisible();
-      else expect(screen.queryByText(/后台执行授权未就绪/)).not.toBeInTheDocument();
+      if(status==='not_ready') expect(screen.getByText('保存时制作授权已过期。继续制作前，请重新授权。')).toBeVisible();
+      else expect(screen.queryByText(/保存时制作授权已过期/)).not.toBeInTheDocument();
       if(status==='authorization_ready') {
-        const readinessMessage = screen.getByText('本次保存时后台执行授权已核验；设备准入尚未检查。');
+        const readinessMessage = screen.getByText('保存时已确认制作权限，尚未检查电脑是否能开始制作。');
         expect(readinessMessage).not.toBeVisible();
         const result = readinessMessage.closest("details")!;
         fireEvent.click(result.querySelector("summary")!);
         expect(readinessMessage).toBeVisible();
         fireEvent.click(result.querySelector("summary")!);
       }
-      else expect(screen.queryByText(/后台执行授权已核验/)).not.toBeInTheDocument();
+      else expect(screen.queryByText(/保存时已确认制作权限/)).not.toBeInTheDocument();
     }
   });
   it('shows an invalidated section as history and offers original request readback for unknown restoration',()=>{
@@ -3881,7 +3881,7 @@ it("keeps the concrete saved gain reply and folds supplementary admission facts"
 
   applied.execution_readiness = { status: "not_ready" };
   view.rerender(panel());
-  expect(screen.getByText(/本次保存时后台执行授权未就绪/)).toBeVisible();
+  expect(screen.getByText(/保存时未能确认制作权限。继续制作前，请核对作品权限。/)).toBeVisible();
   expect(screen.queryByText("修改已保存，可撤销；成片尚未重新生成")).not.toBeInTheDocument();
 });
 

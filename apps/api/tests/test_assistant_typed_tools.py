@@ -38,11 +38,12 @@ def test_edit_and_restore_projection_keep_the_saved_authorization_receipt(status
     restored = timeline_restore_message({'receipt': {'status': 'applied', 'execution_readiness': readiness}})
     for message in (answer, restored):
         assert '保存' in message
-        assert '本次保存时' in message if status else '后台执行授权' not in message
+        assert ('保存时' in message) is bool(status)
+        assert '后台执行授权' not in message and '设备准入' not in message
         if status == 'not_ready':
-            assert '未就绪' in message and '原授权已过期' in message
+            assert '制作授权已过期' in message and '请重新授权' in message
         if status == 'authorization_ready':
-            assert '设备准入尚未检查' in message
+            assert '已确认制作权限' in message and '尚未检查电脑' in message
         assert '成片已经完成' not in message
 
 
