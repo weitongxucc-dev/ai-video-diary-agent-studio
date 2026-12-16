@@ -301,3 +301,18 @@ it("keeps a new draft separate from the open task and returns to the original ed
   expect(screen.getByLabelText("预览 /tasks/a")).toBe(player);
   expect(player.currentTime).toBe(9);
 });
+
+it("shows the animation target chooser on a direct visit and updates the selected version", async () => {
+  navigation.path = "/production";
+  const chooser = (version: string) => {
+    navigation.search = `view=choose-animation-work&visual_template_id=graphic&visual_template_version=${version}`;
+    return fixture(<WorkspaceRoute label="选择作品"><AppShell>
+      <a href={`/tasks/a?visual_template_id=graphic&visual_template_version=${version}`}>打开目标作品</a>
+    </AppShell></WorkspaceRoute>);
+  };
+  const view = render(chooser("1"));
+  expect(await screen.findByRole("link", { name: "打开目标作品" })).toHaveAttribute("href", "/tasks/a?visual_template_id=graphic&visual_template_version=1");
+  view.rerender(chooser("2"));
+  await waitFor(() => expect(screen.getByRole("link", { name: "打开目标作品" })).toHaveAttribute("href", "/tasks/a?visual_template_id=graphic&visual_template_version=2"));
+  expect(screen.getAllByRole("tab", { name: "选择作品" })).toHaveLength(1);
+});
