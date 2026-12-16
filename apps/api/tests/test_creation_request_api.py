@@ -591,7 +591,8 @@ def test_discussion_task_input_can_save_draft_but_cannot_adopt_production(client
     turn, _ = c.conversations.create_turn_idempotent(chat["id"], "request-test", c.member.member_id, message,
         str(uuid4()), 1, {"kind": "task", "task_id": "bound-task", "stage": "script"})
     request = Request({"type": "http", "headers": [(key.lower().encode(), value.encode()) for key, value in c.alice.items()]})
-    main._assistant_creation_adoption_scope("bound-task", request, turn["id"], draft_only=True)
+    origin = main._assistant_creation_adoption_scope("bound-task", request, turn["id"], draft_only=True)
+    assert origin["conversation_id"] == chat["id"] and origin["raw_command"] == message
     with pytest.raises(main.HTTPException) as failure:
         main._assistant_creation_adoption_scope("bound-task", request, turn["id"])
     assert failure.value.status_code == 409 and "讨论" in str(failure.value.detail)

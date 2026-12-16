@@ -3318,7 +3318,12 @@ app.include_router(build_task_material_scope_router(access=_exact_edit_access,
 
 
 def _assistant_creation_adoption_scope(task_id: str, request: Request, turn_id: str, *, draft_only: bool = False):
-    """Return the checked input origin and its content member separately."""
+    origin, _ = _assistant_origin_with_member(task_id, request, turn_id, draft_only=draft_only)
+    return origin
+
+
+def _assistant_origin_with_member(task_id: str, request: Request, turn_id: str, *, draft_only: bool):
+    """Conversation writes use the verified content member, not the device permit identity."""
     from app.creation.intent_use_case import CreationIntentUseCase
     workspace_id = current_workspace_id(request)
     owner = _content_identity_http_adapter().reader(request, workspace_id)[0]
@@ -3711,8 +3716,7 @@ app.include_router(_task_script_http_router(('get_creation_task_scripts',)))
 def _script_window_http_adapter():
     return ScriptWindowHttpAdapter(
         exact_edit_access=lambda task_id, request, **values: _exact_edit_access(task_id, request, **values),
-        adoption_scope=lambda task_id, request, turn_id, **values: _assistant_creation_adoption_scope(
-            task_id, request, turn_id, **values)[0],
+        adoption_scope=lambda task_id, request, turn_id, **values: _assistant_creation_adoption_scope(task_id, request, turn_id, **values),
         draft_use_case=lambda workspace_id, **values: _script_draft_use_case(workspace_id, **values),
         current_script_inputs=lambda request, ws, plan, refs: _require_current_script_inputs(request, ws, plan, refs),
         content_reader=lambda request, ws: _content_identity_http_adapter().reader(request, ws),
@@ -4069,7 +4073,7 @@ def _local_revision_origin(task_id,request,payload):
     turn_id = payload.get('assistant_turn_id')
     if not isinstance(turn_id,str) or not turn_id:
         raise HTTPException(status_code=409,detail='修改判断必须绑定正在运行的可信助手回合')
-    origin, conversation_member_id = _assistant_creation_adoption_scope(task_id,request,turn_id,draft_only=True)
+    origin, conversation_member_id = _assistant_origin_with_member(task_id,request,turn_id,draft_only=True)
     input_id = origin.get('input_id') or turn_id
     if payload.get('input_id') != input_id:
         raise HTTPException(status_code=409,detail='修改判断没有绑定当前原输入')
