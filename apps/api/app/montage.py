@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -14,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import replace, asdict, dataclass, field
 from datetime import datetime
 from decimal import Decimal, ROUND_CEILING
+from io import BytesIO
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -1639,7 +1641,21 @@ def _write_timed_subtitle_input(schedule, images: list[Path], output_dir: Path, 
     return _write_frame_subtitle_input(spans, images, output_dir, size=size, frame_count=frame_count)
 
 
-def _write_frame_subtitle_input(spans, images, output_dir, *, size, frame_count, crop_to_content=True, check=None):
+def _matches_generated_subtitle_png(path: Path, size: int, digest: bytes) -> bool:
+    with path.open("rb") as stream:
+        opened = os.fstat(stream.fileno())
+        if not stat.S_ISREG(opened.st_mode) or opened.st_size != size:
+            return False
+        if hashlib.sha256(stream.read(size + 1)).digest() != digest:
+            return False
+        current = path.lstat()
+        return os.path.samestat(opened, current) and (
+            opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns
+        ) == (current.st_size, current.st_mtime_ns, current.st_ctime_ns)
+
+
+def _write_frame_subtitle_input(spans, images, output_dir, *, size, frame_count, crop_to_content=True, check=None,
+                                generated_pngs: dict[Path, tuple[tuple[int, int], int, bytes]] | None = None):
     """Rasterize the existing subtitle layers on an explicit integer frame clock."""
     if (len(spans) != len(images) or type(frame_count) is not int or frame_count <= 0
             or any(type(first) is not int or type(last) is not int or not 0 <= first <= last <= frame_count
@@ -1652,7 +1668,7 @@ def _write_frame_subtitle_input(spans, images, output_dir, *, size, frame_count,
         with Image.open(path) as layer:
             # Alpha content is always retained. A zero-opacity colored panel
             # also stores RGB with A=0; retain those bytes for exact RGBA recovery.
-            visible = layer.getbbox(alpha_only=False)
+            visible = layer.getbbox(alpha_only=False) if crop_to_content else None
         if visible is not None:
             bounds = visible if bounds is None else (
                 min(bounds[0], visible[0]), min(bounds[1], visible[1]),
@@ -1669,6 +1685,13 @@ def _write_frame_subtitle_input(spans, images, output_dir, *, size, frame_count,
     for path in dict.fromkeys(images):
         if check is not None:
             check()
+        generated = generated_pngs.get(path) if generated_pngs and not crop_to_content else None
+        # Only reuse bytes emitted by the current caption writer. Pillow can
+        # accept malformed PNGs that FFmpeg rejects without this normalization.
+        if generated is not None:
+            generated_size, byte_count, digest = generated
+            if generated_size == cropped_size and _matches_generated_subtitle_png(path, byte_count, digest):
+                continue
         with Image.open(path) as layer:
             cropped = layer.crop(crop)
         cropped.save(path)
@@ -1712,7 +1735,8 @@ def _write_frame_subtitle_input(spans, images, output_dir, *, size, frame_count,
     return manifest, (crop[0], crop[1])
 
 
-def _write_subtitle_image(cue, path: Path, *, size=(1080,1920)):
+def _write_subtitle_image(cue, path: Path, *, size=(1080,1920),
+                          capture_png: bool = False) -> tuple[tuple[int, int], int, bytes] | None:
     width,height = size
     margin_y = round(height * 250 / 1920)
     overlay = Image.new("RGBA", size, (0, 0, 0, 0))
@@ -1780,7 +1804,15 @@ def _write_subtitle_image(cue, path: Path, *, size=(1080,1920)):
             stroke_color=_subtitle_color(cue.subtitle_style.get("stroke_color"), fallback=(0, 0, 0, 230)),
         )
         cursor_y += line_height + spacing
-    overlay.save(path)
+    if not capture_png:
+        overlay.save(path)
+        return None
+    with BytesIO() as encoded:
+        overlay.save(encoded, format="PNG")
+        with encoded.getbuffer() as data:
+            proof = size, len(data), hashlib.sha256(data).digest()
+            path.write_bytes(data)
+    return proof
 
 
 
