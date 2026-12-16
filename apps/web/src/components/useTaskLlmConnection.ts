@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listLlmConnections, type LlmConnection } from "@/lib/api/llm-connections";
 import { readAssistantConversationRequest } from "@/lib/api/assistant";
 import { CreationPlanApiError } from "@/lib/api/creation-transport";
@@ -145,7 +145,9 @@ export function useTaskLlmConnection(conversation: AssistantConversation | null,
     return Boolean(member && memberRef.current === member && scopeRef.current === expected);
   }
 
-  useEffect(() => {
+  // Finish clearing the old member's state before the new picker can be clicked.
+  // A passive cleanup could abort the new member's first catalog request.
+  useLayoutEffect(() => {
     setChoice(null);
     setOpenScope(null);
     setCatalog(null);
