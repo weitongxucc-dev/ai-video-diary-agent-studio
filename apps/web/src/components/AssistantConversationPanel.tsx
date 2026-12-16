@@ -1,4 +1,6 @@
 "use client";
+import { WorkspaceVideo } from "./workbench/WorkspaceMedia";
+import { timelineVersionVideoPath } from "@/lib/native-media-auth";
 import { InputGroup, InputGroupTextarea } from "./ui/input-group";
 import { Button } from "./ui/button";
 import { Tooltip } from "./ui/tooltip";
@@ -139,11 +141,36 @@ function goalOutputSampleTimes(turns: AssistantConversationTurn[], taskId: strin
   return [];
 }
 
-function GoalOutputInspection({ checkpoint, sampleTimes }: {
+function GoalOutputPreview({ path }: { path: string }) {
+  const [state, setState] = useState<"closed" | "open" | "failed">("closed");
+  const control = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (state !== "open") return;
+    // Collapsing a reading detail only hides its contents. Release the player too.
+    const details = control.current?.closest("details");
+    const close = () => { if (!details?.open) setState("closed"); };
+    details?.addEventListener("toggle", close);
+    return () => details?.removeEventListener("toggle", close);
+  }, [state]);
+  return <>
+    <button type="button" className="assistant-text-action" ref={control} aria-expanded={state === "open"}
+      onClick={() => setState(state === "open" ? "closed" : "open")}>
+      {state === "open" ? "收起成片" : state === "failed" ? "重新读取本轮成片" : "回看本轮成片"}
+    </button>
+    {state === "open" ? <WorkspaceVideo src={path + "?preview=true"} controls playsInline preload="metadata"
+      aria-label="本轮交付的成片" onError={() => setState("failed")} /> : null}
+    {state === "failed" ? <p role="alert">暂时无法播放这一版，请检查文件和查看权限后重试。</p> : null}
+  </>;
+}
+
+function GoalOutputInspection({ checkpoint, sampleTimes, taskId }: {
+  taskId?: string;
   checkpoint: NonNullable<ReturnType<typeof completedGoalOutput>>; sampleTimes: number[];
 }) {
+  const path = taskId && timelineVersionVideoPath(taskId, checkpoint.timeline_version_id);
   return <div className="assistant-goal-receipt" aria-label="实际输出检查范围">
     <p>这份检查记录对应本轮交付时的成片。</p>
+    {path ? <GoalOutputPreview key={path} path={path} /> : null}
     <p>{checkpoint.measurement_scope === "actual_output_bounded_frames"
       ? "检查范围：实际成片的有限抽帧与媒体参数，未逐帧检查。" : "实际观察已返回；具体检查范围尚不能在这里核实。"}</p>
     {sampleTimes.length ? <p>实际抽帧时间 {sampleTimes.map(time =>
@@ -167,7 +194,7 @@ function HistoricalGoalOutput({ conversation, root, reading }: {
   return <ReadingDetails reading={reading} readingKey={`goal:${root.id}`} className="assistant-goal-progress">
     <summary>历史成片抽查</summary>
     <div className="assistant-goal-body">
-      <GoalOutputInspection checkpoint={checkpoint} sampleTimes={goalOutputSampleTimes(turns, goal.task_id, checkpoint)}/>
+      <GoalOutputInspection taskId={goal.task_id} checkpoint={checkpoint} sampleTimes={goalOutputSampleTimes(turns, goal.task_id, checkpoint)}/>
     </div>
   </ReadingDetails>;
 }
@@ -202,7 +229,7 @@ function GoalProgress({ value, taskScopeId, reading, refreshPaused, onRead, read
     <summary aria-label="本次目标执行状态"><span>{completed ? "成片已生成，助手抽查已完成" : goalStateLabels[goal.status] ?? "状态待核实"}</span>
       {active && currentStep && currentStep !== reason ? <small>{currentStep}</small> : null}</summary>
     <div className="assistant-goal-body">
-      {completed ? <GoalOutputInspection checkpoint={completed} sampleTimes={sampleTimes}/> : null}
+      {completed ? <GoalOutputInspection taskId={taskScopeId === goal.task_id ? taskScopeId : undefined} checkpoint={completed} sampleTimes={sampleTimes}/> : null}
       {reason ? <p>{reason}</p> : null}
       {goal.status === "production_completed" && !completed ? <p>自动质检结果请在作品的「成片检查」中查看。画面和声音请以成片回放为准。</p> : null}
       {goal.production_result && !execution ? <div className="assistant-goal-receipt" aria-label="实际制作结果"><p>{goal.production_result.status === "succeeded" && goal.production_result.video_ready ? "本轮记录显示成片已生成。" : "制作未完成，请查看原任务的实际原因。"}</p></div> : null}

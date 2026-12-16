@@ -4,6 +4,7 @@ import { AlertCircle, LoaderCircle } from "lucide-react";
 import styles from "./TimelineVersionHistory.module.css";
 import editorUi from "./VideoEditor.module.css";
 import { Button } from './ui/button';
+import { timelineVersionVideoPath } from "@/lib/native-media-auth";
 import { WorkspaceVideo } from "./workbench/WorkspaceMedia";
 import { MediaVisibility } from "./ui/media-visibility";
 import {
@@ -160,7 +161,7 @@ export function TimelineVersionHistory({ taskId, open, currentVersionId, restore
   }, [taskId]);
 
   const videoPath = detail && detail.task_id === taskId
-    ? `/api/creation-tasks/${encodeURIComponent(taskId)}/timeline/versions/${encodeURIComponent(detail.version.id)}/artifacts/video`
+    ? timelineVersionVideoPath(taskId, detail.version.id)
     : null;
   const isHistorical = detail && !detail.version.is_current && detail.version.id !== currentVersionId;
 

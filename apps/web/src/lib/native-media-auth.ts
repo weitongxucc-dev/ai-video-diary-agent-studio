@@ -21,6 +21,10 @@ export function localMemberTokenCookieAssignment(
   return `${name}=${encodeURIComponent(token)}; Path=/api; SameSite=Strict${secure}`;
 }
 
+export function timelineVersionVideoPath(taskId: string, versionId: string): string {
+  return `/api/creation-tasks/${encodeURIComponent(taskId)}/timeline/versions/${encodeURIComponent(versionId)}/artifacts/video`;
+}
+
 const NATIVE_MEDIA_PATHS = [
   /^\/api\/production\/materials\/discovery\/[^/]+\/candidates\/[^/]+\/preview$/,
   /^\/api\/media\/(?:person-profiles|voice-profiles)\/[^/]+\/reference$/,
