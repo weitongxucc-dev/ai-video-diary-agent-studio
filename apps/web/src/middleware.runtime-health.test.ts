@@ -118,6 +118,28 @@ it('keeps the original work URL on an unavailable workspace read and opens it af
   expect(recovered.headers.get('x-middleware-rewrite')).toBeNull();
 });
 
+it('renders the rewritten recovery page without rewriting it to itself', async () => {
+  mocks.refreshSession.mockResolvedValueOnce({ userId: 'verified-user', accessToken: 'verified-token',
+    onboardingComplete: false, onboardingReadFailed: true, response: refreshed });
+  const response = await middleware(new NextRequest('http://localhost:3000/onboarding/check-workspace'));
+  expect(response).toBe(refreshed);
+  expect(response.headers.get('x-middleware-rewrite')).toBeNull();
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it('blocks protected page actions while workspace readiness is unknown', async () => {
+  mocks.refreshSession.mockResolvedValue({ userId: 'verified-user', accessToken: 'verified-token',
+    onboardingComplete: false, onboardingReadFailed: true, response: refreshed });
+  for (const path of ['/tasks/original', '/onboarding/check-workspace']) {
+    const response = await middleware(new NextRequest('http://localhost:3000' + path, { method: 'POST' }));
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ error: 'auth_dependency_unavailable' });
+    expect(response.headers.get('x-middleware-rewrite')).toBeNull();
+  }
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
 it('blocks product requests while workspace readiness is unknown without reporting first use', async () => {
   mocks.refreshSession.mockResolvedValueOnce({ userId: 'verified-user', accessToken: 'verified-token',
     onboardingComplete: false, onboardingReadFailed: true, response: refreshed });

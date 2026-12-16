@@ -168,9 +168,22 @@ export async function middleware(request: NextRequest) {
   }
 
   if (session.onboardingReadFailed) {
-    // Keep the original URL so a document reload returns to the same work.
-    const recovery = NextResponse.rewrite(new URL("/onboarding/check-workspace", request.nextUrl));
-    const response = copyRefreshedSession(recovery, session.response);
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return copyRefreshedSession(NextResponse.json(
+        { error: "auth_dependency_unavailable", detail: "暂时无法核验工作区，请稍后重新读取。" },
+        { status: 503, headers: { "Cache-Control": "no-store" } },
+      ), session.response);
+    }
+
+    const recoveryPath = "/onboarding/check-workspace";
+    // A desktop server bound to 127.0.0.1 can receive the localhost rewrite
+    // as a new request. Only the recovery page may render during that read.
+    const response = pathname === recoveryPath
+      ? session.response
+      : copyRefreshedSession(
+        NextResponse.rewrite(new URL(recoveryPath, request.nextUrl)),
+        session.response,
+      );
     response.headers.set("Cache-Control", "no-store");
     return response;
   }

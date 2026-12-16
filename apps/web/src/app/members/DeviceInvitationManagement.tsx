@@ -52,7 +52,7 @@ export function DeviceInvitationManagement({ identity, scope }: { identity: Comp
   const [journalUnavailable, setJournalUnavailable] = useState(false);
   const [qr, setQr] = useState<{ receipt: DeviceInvite; image?: string } | null>(null);
   const [expiredId, setExpiredId] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState(false);
+  const [confirmInviteId, setConfirmInviteId] = useState<string | null>(null);
   const [busy, setBusy] = useState<Action | null>(null);
   const [error, setError] = useState<string | null>(null);
   const running = useRef<Action | null>(null);
@@ -64,14 +64,17 @@ export function DeviceInvitationManagement({ identity, scope }: { identity: Comp
     function read() {
       if (scope.aborted) return;
       try {
-        setProgress(readInvitationProgress(identity));
+        const current = readInvitationProgress(identity);
+        setProgress(current);
+        setConfirmInviteId(id => current?.step === "issued" && current.id === id && !canStartAnother(current) ? id : null);
         setJournalUnavailable(false);
       } catch {
+        setConfirmInviteId(null);
         setJournalUnavailable(true);
       }
     }
     function onStorage(event: StorageEvent) {
-      if (event.key === invitationProgressKey(identity) && !running.current) read();
+      if ((event.key === null || event.key === invitationProgressKey(identity)) && !running.current) read();
     }
     read();
     window.addEventListener("storage", onStorage);
@@ -106,10 +109,10 @@ export function DeviceInvitationManagement({ identity, scope }: { identity: Comp
   const expired = issuedId != null && expiredId === issuedId;
   const complete = issued?.revocation === "revoked" || issued?.revocation === "used" || (expired && !issued?.revocation);
 
-  async function perform(action: Action) {
+  async function perform(...[action, expectedId]: ["issue"] | [Exclude<Action, "issue">, string]) {
     if (scope.aborted || running.current || journalUnavailable) return;
     if (action === "issue" && (!canIssue || (progress === null && !name.trim()))) return;
-    if (action !== "issue" && !issued) return;
+    if (action !== "issue" && issued?.id !== expectedId) return;
 
     running.current = action;
     setBusy(action);
@@ -140,8 +143,10 @@ export function DeviceInvitationManagement({ identity, scope }: { identity: Comp
         }
 
         if (action === "issue") {
-          if (current && current.step !== "reserved") {
+          const expectedTarget = progress?.step === "reserved" ? progress.target : undefined;
+          if ((current && current.step !== "reserved") || current?.target !== expectedTarget) {
             setProgress(current);
+            setError("邀请记录已变化，请核对当前记录后再操作。");
             return;
           }
           const currentName = current?.name ?? name.trim();
@@ -176,7 +181,7 @@ export function DeviceInvitationManagement({ identity, scope }: { identity: Comp
           return receipt;
         }
 
-        if (current?.step !== "issued" || current.id !== issued?.id) {
+        if (current?.step !== "issued" || current.id !== expectedId) {
           setProgress(current);
           setError("邀请记录已变化，请核对当前记录。");
           return;
@@ -284,15 +289,16 @@ export function DeviceInvitationManagement({ identity, scope }: { identity: Comp
         <p>邀请有效至 <time dateTime={issued.expiresAt}>{new Date(issued.expiresAt).toLocaleString("zh-CN")}</time>。
           {activeQr ? "请让新成员在同一网络用曜核手机版扫描。" : "此页已保留原邀请记录，重开后无法找回二维码。"}
         </p>
-        {activeQr && !activeQr.image && host === "ready" ? <Button type="button" disabled={Boolean(busy)} onClick={() => void perform("show")}>重新读取邀请二维码</Button> : null}
+        {activeQr && !activeQr.image && host === "ready" ? <Button type="button" disabled={Boolean(busy)} onClick={() => void perform("show", issued.id)}>重新读取邀请二维码</Button> : null}
       </> : null}
       {!complete ? <Button ref={revokeButton} type="button" variant="outline" disabled={Boolean(busy || journalUnavailable)}
-        onClick={() => setConfirm(true)}>{issued.revocation ? "重新撤销原邀请" : "撤销邀请"}</Button> : null}
-      {complete ? <Button type="button" variant="outline" disabled={Boolean(busy || journalUnavailable)} onClick={() => void perform("next")}>邀请另一位成员</Button> : null}
+        onClick={() => setConfirmInviteId(issued.id)}>{issued.revocation ? "重新撤销原邀请" : "撤销邀请"}</Button> : null}
+      {complete ? <Button type="button" variant="outline" disabled={Boolean(busy || journalUnavailable)} onClick={() => void perform("next", issued.id)}>邀请另一位成员</Button> : null}
     </> : null}
-    {confirm ? <HomeCardDialog kind="confirmation" title="撤销这份邀请？" anchor={revokeButton} onClose={() => setConfirm(false)}
-      footer={<><Button type="button" variant="outline" data-card-cancel onClick={() => setConfirm(false)}>取消</Button>
-        <Button type="button" onClick={() => { setConfirm(false); void perform("revoke"); }}>确认撤销邀请</Button></>}>
+    {confirmInviteId && confirmInviteId === issued?.id && !complete && !journalUnavailable ? <HomeCardDialog
+      kind="confirmation" title={`撤销「${issued.name}」的邀请？`} anchor={revokeButton} onClose={() => setConfirmInviteId(null)}
+      footer={<><Button type="button" variant="outline" data-card-cancel onClick={() => setConfirmInviteId(null)}>取消</Button>
+        <Button type="button" onClick={() => { setConfirmInviteId(null); void perform("revoke", confirmInviteId); }}>确认撤销邀请</Button></>}>
       <p>撤销后，这份邀请将无法用于加入设备。已加入的成员仍保有原权限。</p>
     </HomeCardDialog> : null}
   </section>;

@@ -21,7 +21,7 @@ vi.mock("@/lib/supabase/client", () => ({
 }));
 
 import { FormalMembersPage } from "../FormalMembersPage";
-import { invitationProgressKey } from "../invitation-progress";
+import { invitationProgressKey, type InvitationProgress } from "../invitation-progress";
 
 const owner: CompanionContext = {
   member_id: "owner-a", device_id: "device-a", workspace_id: "owner-space-a",
@@ -29,6 +29,7 @@ const owner: CompanionContext = {
 };
 const target = "2bda8c96-7805-43ee-bdb9-294c235a2594";
 const inviteId = "487d01e1-10b9-4043-9dbc-727afbb46a29";
+const newerInviteId = "19e96891-a2da-44b8-b415-32fd6d41961b";
 const token = "a".repeat(64);
 const endpoint = "https://192.0.2.1:12345";
 const inviteUrl = "/api/device-invites";
@@ -39,6 +40,17 @@ const nativeCode = vi.fn<(input: InvitationInput) => Promise<CompanionInvitation
 
 function receipt() {
   return { id: inviteId, token, expires_at: new Date(Date.now() + 3_600_000).toISOString(), target_workspace_id: target };
+}
+
+function swapWindowInvitation(progress: InvitationProgress, notify = true) {
+  const key = invitationProgressKey(owner);
+  const newValue = JSON.stringify(progress);
+  localStorage.setItem(key, newValue);
+  if (notify) window.dispatchEvent(new StorageEvent("storage", { key, newValue, storageArea: localStorage }));
+}
+
+function issuedInvitation(id = inviteId, name = "剪辑伙伴", expiresAt = receipt().expires_at): InvitationProgress {
+  return { step: "issued", name, id, expiresAt };
 }
 
 let restoreLocks: () => void;
@@ -254,4 +266,68 @@ it("does not send a reservation if the local guard cannot be stored", async () =
   await submitInvitation();
   expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法核对本机邀请记录");
   expect(fetchRequest).not.toHaveBeenCalled();
+});
+
+it.each([true, false])("never revokes a replacement invitation from the original confirmation (storage event: %s)", async notify => {
+  swapWindowInvitation(issuedInvitation(), false);
+  render(<FormalMembersPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "撤销邀请" }));
+  expect(await screen.findByRole("alertdialog", { name: "撤销「剪辑伙伴」的邀请？" })).toBeVisible();
+  const confirm = screen.getByRole("button", { name: "确认撤销邀请" });
+
+  await act(async () => swapWindowInvitation(issuedInvitation(newerInviteId, "新成员"), notify));
+  if (!notify) {
+    await act(async () => fireEvent.click(confirm));
+    expect(await screen.findByRole("alert")).toHaveTextContent("邀请记录已变化");
+  }
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "新成员" })).toBeVisible();
+  expect(fetchRequest).not.toHaveBeenCalled();
+  expect(screen.queryByText("邀请已撤销。")).not.toBeInTheDocument();
+
+  fetchRequest.mockResolvedValueOnce(Response.json({ id: newerInviteId, revoked: true }));
+  await confirmRevocation();
+  expect(await screen.findByText("邀请已撤销。")).toBeVisible();
+  expect(fetchRequest).toHaveBeenCalledExactlyOnceWith(`${inviteUrl}/${newerInviteId}`, expect.objectContaining({ method: "DELETE" }));
+});
+
+it("does not clear a replacement invite while moving past an expired one", async () => {
+  swapWindowInvitation(issuedInvitation(inviteId, "旧邀请", new Date(Date.now() - 1000).toISOString()), false);
+  render(<FormalMembersPage />);
+  const next = await screen.findByRole("button", { name: "邀请另一位成员" });
+  let releaseIdentity!: () => void;
+  mocks.read.mockImplementationOnce(() => new Promise(resolve => { releaseIdentity = () => resolve(owner); }));
+  fireEvent.click(next);
+  expect(releaseIdentity).toBeTypeOf("function");
+  const replacement = issuedInvitation(newerInviteId, "新成员");
+  swapWindowInvitation(replacement, false);
+  await act(async () => releaseIdentity());
+
+  expect(await screen.findByRole("alert")).toHaveTextContent("邀请记录已变化");
+  expect(screen.getByRole("heading", { name: "新成员" })).toBeVisible();
+  expect(JSON.parse(localStorage.getItem(invitationProgressKey(owner))!)).toEqual(replacement);
+  expect(screen.queryByRole("textbox", { name: "成员空间名称" })).not.toBeInTheDocument();
+  expect(fetchRequest).not.toHaveBeenCalled();
+});
+
+it("does not send an invitation automatically after expiration or issue one with another window's reserved space", async () => {
+  swapWindowInvitation(issuedInvitation(inviteId, "旧邀请", new Date(Date.now() - 1000).toISOString()), false);
+  render(<FormalMembersPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "邀请另一位成员" }));
+  fireEvent.change(await screen.findByRole("textbox", { name: "成员空间名称" }), { target: { value: "另一位成员" } });
+  expect(fetchRequest).not.toHaveBeenCalled();
+
+  const replacement = { step: "reserved", name: "已预留的新成员", target } as const;
+  swapWindowInvitation(replacement, false);
+  fireEvent.click(screen.getByRole("button", { name: "生成设备邀请" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("邀请记录已变化");
+  expect(screen.getByRole("textbox")).toHaveValue(replacement.name);
+  expect(fetchRequest).not.toHaveBeenCalled();
+
+  fetchRequest.mockResolvedValueOnce(Response.json({ ...receipt(), id: newerInviteId }, { status: 201 }));
+  fireEvent.click(screen.getByRole("button", { name: "为此空间生成邀请" }));
+  expect(await screen.findByRole("img")).toBeVisible();
+  expect(fetchRequest).toHaveBeenCalledExactlyOnceWith(inviteUrl, expect.objectContaining({
+    method: "POST", body: JSON.stringify({ target_workspace_id: target }),
+  }));
 });
