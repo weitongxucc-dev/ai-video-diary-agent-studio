@@ -359,6 +359,8 @@ class _TaskResultSheetState extends State<TaskResultSheet>
     bool isCurrent() => _current && _operation == operation;
     setState(() {
       _operation = operation;
+      // The download rechecks access. Fence off earlier details answers.
+      _details = null;
       error = null;
     });
     File? file;
