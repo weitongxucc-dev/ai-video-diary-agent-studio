@@ -1,0 +1,20 @@
+.panel,
+.form {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+  max-inline-size: 44rem;
+}
+
+.form {
+  inline-size: 100%;
+}
+
+.form input {
+  inline-size: min(100%, 28rem);
+}
+
+.code {
+  max-inline-size: 100%;
+  block-size: auto;
+}

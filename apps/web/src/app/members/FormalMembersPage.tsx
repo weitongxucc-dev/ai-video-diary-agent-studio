@@ -5,10 +5,11 @@ import { AppShell } from "@/components/AppShell";
 import { Button } from "@/components/ui/button";
 import { readCompanionContext, type CompanionIdentity } from "@/lib/api/companion";
 import { createClient } from "@/lib/supabase/client";
+import { DeviceInvitationManagement } from "./DeviceInvitationManagement";
 
 type IdentityState =
   | { status: "loading" | "unavailable" | "signed_out" }
-  | { status: "ready"; identity: Pick<CompanionIdentity, "name" | "role"> };
+  | { status: "ready"; identity: CompanionIdentity; scope: AbortSignal };
 
 export function FormalMembersPage() {
   const [state, setState] = useState<IdentityState>({ status: "loading" });
@@ -17,14 +18,17 @@ export function FormalMembersPage() {
   useEffect(() => {
     let revision = 0;
     let currentMember: string | null = null;
+    let scope: AbortController | undefined;
     let unsubscribe: (() => void) | undefined;
     function readIdentity() {
+      scope?.abort();
       const request = ++revision;
       setState({ status: "loading" });
-      void readCompanionContext().then(({ member_id, name, role }) => {
+      void readCompanionContext().then(({ member_id, device_id, workspace_id, name, role }) => {
         if (request !== revision) return;
         currentMember = member_id;
-        setState({ status: "ready", identity: { name, role } });
+        scope = new AbortController();
+        setState({ status: "ready", identity: { member_id, device_id, workspace_id, name, role }, scope: scope.signal });
       }, () => {
         if (request === revision) setState({ status: "unavailable" });
       });
@@ -35,10 +39,12 @@ export function FormalMembersPage() {
         if (event === "INITIAL_SESSION") return;
         if (event === "SIGNED_OUT") {
           ++revision;
+          scope?.abort();
           currentMember = null;
           setState({ status: "signed_out" });
         } else if (session && session.user.id !== currentMember) {
           const request = ++revision;
+          scope?.abort();
           currentMember = null;
           setState({ status: "loading" });
           queueMicrotask(() => { if (request === revision) readIdentity(); });
@@ -49,12 +55,12 @@ export function FormalMembersPage() {
     } catch {
       setState({ status: "unavailable" });
     }
-    return () => { ++revision; unsubscribe?.(); };
+    return () => { ++revision; scope?.abort(); unsubscribe?.(); };
   }, [retry]);
 
   return (
     <AppShell>
-      <section className="workspace-page" aria-labelledby="formal-members-title">
+      <section className="workspace-main" aria-labelledby="formal-members-title">
         <h1 id="formal-members-title">成员与空间</h1>
         {state.status === "loading" ? <p role="status">正在确认当前成员身份…</p> : null}
         {state.status === "unavailable" ? <>
@@ -64,7 +70,8 @@ export function FormalMembersPage() {
         {state.status === "signed_out" ? <p><a href="/signin">重新登录</a>后可查看成员身份。</p> : null}
         {state.status === "ready" ? <>
           <p>当前身份：<strong>{state.identity.name ?? "已确认账号"}</strong> · {state.identity.role === "owner" ? "设备主账号" : "设备成员"}</p>
-          <p>此页面暂不提供正式成员名册和邀请管理。</p>
+          <p>完整成员名册及已加入成员的移除暂不可用。</p>
+          {state.identity.role === "owner" ? <DeviceInvitationManagement identity={state.identity} scope={state.scope} /> : null}
         </> : null}
       </section>
     </AppShell>
