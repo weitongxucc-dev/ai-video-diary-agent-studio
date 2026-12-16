@@ -7,7 +7,7 @@
 | 领域 | 唯一权威 | 读取触发条件 |
 | --- | --- | --- |
 | Agent 工作纪律、渐进加载和任务分级 | [`../AGENTS.md`](../AGENTS.md) | 每个 Agent 任务自动生效 |
-| 产品定位、用户结果、能力边界和端到端验收 | [`product-requirements.md`](product-requirements.md) | 产品范围或完成判断发生变化 |
+| 产品定位、用户结果、能力边界、模型费用保护和端到端验收 | [`product-requirements.md`](product-requirements.md) | 产品范围或完成判断发生变化 |
 | 业务名词、对象关系、状态机和转换语义 | [`domain-model.md`](domain-model.md) | 数据结构、API 契约或工作流状态发生变化 |
 | 数据分层、字段分类、证据、质量、索引和生命周期 | [`data-governance.md`](data-governance.md) | 数据字典、素材理解、知识治理、检索或长期维护规则发生变化 |
 | 模块责任、跨进程数据流、模型与平台适配 | [`system-architecture.md`](system-architecture.md) | 变更跨越两个以上运行模块或外部服务 |
@@ -19,7 +19,7 @@
 
 ## 有效文档与隔离区
 
-当前事实按用途查询：产品规则看上表；当前写入范围看活动合同；需求覆盖看开发台账；交付状态看 GitHub 对应 Issue、Git/PR 与同提交 CI。Linear 仅供历史追溯，新工作按[工作追踪](../.project-control/0.11-development-plan.md#5-工作追踪)进入 GitHub Issues。README 不复制动态状态，活动合同直接改写现行规则，不用末尾追加文字覆盖前面的旧命令。
+当前事实按用途查询：产品规则看上表；当前写入范围看[活动合同](../.project-control/active-contract.md)与当次派工；需求覆盖看开发台账；交付状态看 GitHub 对应 Issue、Git/PR 与同提交 CI。Linear 仅供历史追溯，新工作按[工作追踪](../.project-control/0.11-development-plan.md#5-工作追踪)进入 GitHub Issues。README 不复制动态状态，活动合同直接改写现行规则，不用末尾追加文字覆盖前面的旧命令。
 
 `work/`、`output/`、设计原型、旧交接和未跟踪记录均不是默认启动输入。仅按当前任务给出的精确路径读取；不得把其中的历史基线、临时HOLD或旧授权重新激活。
 

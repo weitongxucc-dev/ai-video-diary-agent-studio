@@ -1,8 +1,19 @@
 # 当前执行范围与接续入口
 
-以 [桌面连续创作 #117](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/117) 为回归基线，当前优先解决 [已授权制作接续 #120](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/120) 和 [手机与电脑协同 #138](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/138)。从手机传片、发送一次要求，到电脑执行、手机原对话查看同版成片，断线和冷开均查原请求。电脑负责制作和复杂编辑。并行优化长片质检、桌面工作台和手机体验，排期与证据只在对应工单维护。
+以 [桌面连续创作 #117](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/117) 为回归样本，先保障电脑独立完成自动剪辑。产品与验收按[交付边界](../docs/product-requirements.md#11-版本交付边界)和[设计规范](../DESIGN.md)。优先级、实测和待验项以 GitHub 对应工单为准。
 
-本轮从主线 `016b4565` 起步。手机线程负责 Flutter 对话和进度，接续线程负责目标准入和原事件，性能线程负责质检，桌面交互线程负责剪辑工作台。主控负责手机选片的主机准入与采用校验、接收目录与磁盘策略、主机组装、等待原因的对话投影、共享契约和集成。产品范围与交付条件见[产品验收](../docs/product-requirements.md#14-产品验收)，专项规则按[文档入口](../docs/README.md)定位。
+本轮从 `a871d8dc` 接手。主控独占共享文档、跨端契约、工作台共用错误处理、费用详情和最终集成。按当次派工在以下范围内分配互斥文件及直属测试。
+
+| 负责人 | 交付与边界 |
+| --- | --- |
+| 主控 | [复审整改 #495](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/495) 与[模型费用保护 #494](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/494)。按原业务结果核验，不用资源限额替代模型消费 |
+| 自动剪辑 | [#120](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/120) 负责后端目标接续和修改结果。设备恢复只继续同一已授权版本，停止或新要求不可误启动 |
+| 桌面对话 | [#130](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/130) 负责对话面板。核对当前等待原因、停止与命令读取失败恢复，保留输入 |
+| 长片性能 | [#292](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/292) 负责画面分片，测量逐镜头准备和编码耗时。保留设备保护、源身份与输出核验 |
+| 模型用量 | [#276](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/276) 负责 Pi 请求上下文与重复内容。保留原始历史、指令和证据，与 [#191](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/191) 的计量分开验证 |
+| 手机 | [#452](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/452) 负责 Flutter 作品详情与恢复，沿 [#138](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/138) 原对话核对进度和播放，不另发制作 |
+
+本轮先用受控输入和原有证据。已有授权范围内需要真实文字服务时仅使用 DeepSeek Flash，不自动切到 Pro。不得为测量而重复制作、重复外发或新开付费连接。新界面结构和费用交互先按[设计研究与样板](../DESIGN.md#13-原组件与开源研究)确认。
 
 ## 交付目标
 

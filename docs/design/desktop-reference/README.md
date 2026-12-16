@@ -21,6 +21,20 @@
 
 **维护方式。** 更新相关行时写清场景、来源版本或日期、可查文件或地址、观察所得、采用范围、反例与限制。由负责该界面的设计维护者在任务评审中确认。涉及第三方资料时保留许可和来源，未获分发许可只记链接和观察。过期项从推荐路径移除，必要时沿 Git 查历史。没有当前样例时明确缺口。
 
+## 创作、交付和模型选择的对照
+
+2026-12-16 查阅以下官方公开资料。只支持所列设计判断，未亲测竞品，也不代表曜核已有同等能力或样板已获确认。
+
+| 任务与渠道 | 可借鉴的机制和落点 | 不照搬的部分 |
+| --- | --- | --- |
+| [Descript Underlord 发布记录，2026-02-10](https://feedback.descript.com/changelog/release-roundupfebruary-10th-2026) | 在相应回复附近撤回修改和查看媒体。曜核按实际已采用版本提供撤销 | 不给普通讨论或未采用提案放撤销按钮。旧版与当前冲突时保留核查 |
+| [Adobe Premiere 桌面文本剪辑，2026-12-02](https://helpx.adobe.com/premiere/desktop/edit-projects/edit-video-using-text-based-editing/overview-of-text-based-editing.html) | 文本与时间码联动，定位时核对镜头和画面 | 字幕修改不能默认剪掉原片。定位、编辑、出片分别核实 |
+| [Final Cut Pro for Mac 分享状态指南](https://support.apple.com/en-gb/guide/final-cut-pro/ver1632ec4a/mac) | 编辑不中断，后台进度和历史交付分开查，完成后可找文件 | 不让普通用户先打开技术任务列表才能播放成片 |
+| [VS Code 桌面模型管理说明](https://code.visualstudio.com/docs/agent-customization/language-models) | 输入区就近选模型，管理页整理可选连接。仅作模型选择的补充参考 | 不从列出的模型推定账号权限、价格、可用性或自动切换授权 |
+| [Base UI Dialog](https://base-ui.com/react/components/dialog) · [MIT](https://github.com/mui/base-ui/blob/master/packages/react/README.md) | [Web 依赖](../../../apps/web/package.json)中的 `@base-ui/react` 1.9.0 已由[共享浮层](../../../apps/web/src/components/ui/overlay.tsx)使用。核对键盘、关闭和焦点归还 | 支持多层弹窗不等于需要嵌套，日常制作详情不挤占画面 |
+
+这些记录提供单项依据。新一轮核心改造仍按[设计研究](../../../DESIGN.md#13-原组件与开源研究)围绕同一任务补足比较与样板。
+
 ## 五个高频反例
 
 | 看到的现象 | 应如何改变 | 怎样复核 |
