@@ -426,6 +426,7 @@ export type CreationTaskQualityContinuation = {
     release_check: "on_submit";
 };
 export type CreationTaskQualityCheck = {
+    start_request_matches?: boolean | null;
     continuation: CreationTaskQualityContinuation | null;
     check_state: "none" | "checking" | "failed" | "done";
     result_status: "clean" | "issues_found" | "unavailable" | null;

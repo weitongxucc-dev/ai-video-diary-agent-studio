@@ -2178,6 +2178,7 @@ class QualityContinuationReadResponse(BaseModel):
 
 
 class CreationTaskQualityCheckResponse(BaseModel):
+    start_request_matches: bool | None = None
     check_state: Literal["none", "checking", "failed", "done"]
     result_status: Literal["clean", "issues_found", "unavailable"] | None
     stale: bool
@@ -2196,6 +2197,7 @@ class CreationTaskQualityCheckResponse(BaseModel):
 
 
 class CreationTaskQualityCheckRequest(BaseModel):
+    start_request_id: UUID | None = None
     model_config = ConfigDict(extra="forbid")
 
 

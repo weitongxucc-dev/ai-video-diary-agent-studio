@@ -1,3 +1,4 @@
+import { webcrypto } from "node:crypto";
 import { Children, isValidElement, useState, type ReactElement } from "react";
 import userEvent from "@testing-library/user-event";
 import { chooseSelectValue, inspectSelectOptions } from "./select-interaction";
@@ -28,6 +29,8 @@ vi.mock("@/lib/api/creation-tasks", async importOriginal => ({
   ...await importOriginal<typeof import("@/lib/api/creation-tasks")>(),
   getCreationTaskNarrationVoiceSelection: (...args: unknown[]) => mocks.getVoiceSelection(...args),
 }));
+
+type AuthChangeListener = (event: string, session: { user: { id: string } } | null) => void;
 
 const mocks = vi.hoisted(() => {
   class MockCreationPlanApiError extends Error {
@@ -72,7 +75,7 @@ const mocks = vi.hoisted(() => {
     exactEdit: vi.fn(),
     readEditRequest: vi.fn(),
     memberId: "member-1",
-    authChange: null as null | ((event: string, session: { user: { id: string } } | null) => void),
+    authChanges: new Set<AuthChangeListener>(),
     exactPreview: vi.fn(),
     createMontage: vi.fn(),
     generateNarration: vi.fn(),
@@ -145,7 +148,22 @@ vi.mock("next/navigation", () => {
   const router = { push: vi.fn(), back: vi.fn(), replace: navigationSearch.replace };
   return { usePathname: () => "/tasks/task-1", useRouter: () => router, useSearchParams: () => new URLSearchParams(navigationSearch.value) };
 });
-vi.mock("@/lib/supabase/client", () => ({ createClient: () => ({ auth: { getUser: async () => ({ data: { user: { id: mocks.memberId } }, error: null }), getSession: async () => ({ data: { session: { user: { id: mocks.memberId } } }, error: null }), onAuthStateChange: (callback: typeof mocks.authChange) => { mocks.authChange = callback; return {data:{subscription:{unsubscribe:vi.fn()}}}; } } }) }));
+vi.mock("@/lib/supabase/client", () => ({
+  createClient: () => ({
+    auth: {
+      getUser: async () => ({ data: { user: { id: mocks.memberId } }, error: null }),
+      getSession: async () => ({ data: { session: { user: { id: mocks.memberId } } }, error: null }),
+      onAuthStateChange: (listener: AuthChangeListener) => {
+        mocks.authChanges.add(listener);
+        return { data: { subscription: { unsubscribe: () => { mocks.authChanges.delete(listener); } } } };
+      },
+    },
+  }),
+}));
+
+function emitAuthChange(...args: Parameters<AuthChangeListener>) {
+  for (const listener of [...mocks.authChanges]) listener(...args);
+}
 vi.mock("@/lib/local-member-auth", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/local-member-auth")>(),
   ensureLocalMemberIdentity: async () => ({ member_id: mocks.memberId, role: "owner", member_token: "fixture-token" }),
 }));
@@ -345,6 +363,7 @@ function getWorkspaceViewControl(name: string | RegExp) {
   return control;
 }
 describe("persisted final video quality checks", () => {
+  beforeEach(() => vi.stubGlobal("crypto", webcrypto));
   const completed = { check_state: "done", result_status: "issues_found", stale: false,
     timeline_version_id: "timeline-version-6", check_id: "check-1", render_ref: "hash",
     checked_at: null, error: null, validation_scope: "deterministic_media_errors_only",
@@ -380,7 +399,9 @@ describe("persisted final video quality checks", () => {
     mocks.getQualityCheck.mockRejectedValueOnce(new Error("身份服务不可用"));
     render(<FinalVideoQualityCheck taskId="task-1" versionId="timeline-version-6"
       outputUrl={null} onLocate={vi.fn()} />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("身份服务不可用");
+    expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法读取成片检查结果，请重新查询。");
+    expect(screen.queryByText("身份服务不可用")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "查询原检查状态" })).toBeEnabled();
     expect(screen.getByRole("status", { name: "成片质量检查状态" })).toHaveTextContent("检查结果读取失败");
     expect(screen.queryByText("当前成片尚未检查")).not.toBeInTheDocument();
     expect(screen.queryByText("未发现确定性媒体问题")).not.toBeInTheDocument();
@@ -441,7 +462,7 @@ describe("persisted final video quality checks", () => {
     pause.mockRestore();
   });
 
-  it("posts only task identity, polls checking to done and reloads persisted result after remount", async () => {
+  it("posts task identity and a single request ID, polls checking to done and reloads persisted result after remount", async () => {
     mocks.getQualityCheck.mockResolvedValueOnce({ ...completed, check_state: "none", result_status: null,
       findings: [], unavailable: [] }).mockResolvedValue(completed);
     mocks.checkQuality.mockResolvedValue({ ...completed, check_state: "checking", result_status: null,
@@ -451,7 +472,9 @@ describe("persisted final video quality checks", () => {
     expect(await screen.findByText("当前成片尚未检查")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "重新检查成片" }));
     expect(await screen.findByText("成片检查中")).toBeInTheDocument();
-    expect(mocks.checkQuality).toHaveBeenCalledWith("task-1");
+    expect(mocks.checkQuality).toHaveBeenCalledExactlyOnceWith(
+      "task-1", expect.stringMatching(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i),
+    );
     expect(await screen.findByText("成片发现问题", {}, { timeout: 2000 })).toBeInTheDocument();
     view.unmount();
     render(<FinalVideoQualityCheck {...props} />);
@@ -463,6 +486,7 @@ describe("persisted final video quality checks", () => {
     mocks.getQualityCheck.mockReturnValueOnce(new Promise(done => { resolve = done; }))
       .mockResolvedValue({ ...completed, stale: true, timeline_version_id: "v7", findings: [], unavailable: [] });
     const view = render(<FinalVideoQualityCheck taskId="task-1" versionId="timeline-version-6" outputUrl="/video" onLocate={vi.fn()} />);
+    await waitFor(() => expect(mocks.getQualityCheck).toHaveBeenCalledWith("task-1"));
     view.rerender(<FinalVideoQualityCheck taskId="task-1" versionId="v7" outputUrl={null} onLocate={vi.fn()} />);
     expect(await screen.findByText("旧检查已失效，请检查当前成片")).toBeInTheDocument();
     await act(async () => resolve({ ...completed, result_status: "clean", findings: [], unavailable: [] }));
@@ -712,9 +736,9 @@ it("opens source cutting below the existing timeline without a modal or a write"
   expect(secondAgain.getByRole("spinbutton", { name: "原片终点（秒）" })).toHaveValue(11.5);
   expect(secondAgain.getByRole("combobox", { name: "截取准备" })).toHaveValue(receiptB);
   expect(secondAgain.getByRole("button", { name: "截取并保存" })).toBeDisabled();
-  expect(mocks.authChange).not.toBeNull();
+  expect(mocks.authChanges.size).toBeGreaterThan(0);
   mocks.memberId = "another-member";
-  await act(async () => { mocks.authChange!("SIGNED_IN", { user: { id: "another-member" } }); });
+  await act(async () => { emitAuthChange("SIGNED_IN", { user: { id: "another-member" } }); });
   expect(screen.queryByRole("region", { name: "截取并保存" })).not.toBeInTheDocument();
   await clickAndSettle(within(screen.getByLabelText("镜头 02 快速编辑")).getByRole("button", { name: "截取并保存" }));
   const anotherMember = within(screen.getByRole("region", { name: "截取并保存" }));
@@ -1071,7 +1095,7 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   mocks.memberId = "member-1";
-  mocks.authChange = null;
+  mocks.authChanges.clear();
   mocks.readEditRequest.mockReset().mockImplementation(async (taskId: string, requestId: string) => ({
     task_id: taskId, request_id: requestId, phase: "apply", input_digest: "fixture-digest", status: "recorded",
     submitted_input: mocks.exactEdit.mock.calls.find(([, input]) => input.request_id === requestId)?.[1],
@@ -3142,7 +3166,7 @@ describe("CreationTaskWorkspace", () => {
   it("preserves feedback on identity refresh but clears it across logout and a new login", async () => {
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={workspaceWithCover()} />);
     await act(async () => {});
-    expect(mocks.authChange).not.toBeNull();
+    expect(mocks.authChanges.size).toBeGreaterThan(0);
     const showFeedback = async () => {
       fireEvent.click(getWorkspaceViewControl("字幕与封面：已完成"));
       fireEvent.click(screen.getByRole("tab", { name: "封面" }));
@@ -3150,12 +3174,12 @@ describe("CreationTaskWorkspace", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent("请在桌面应用中保存封面");
     };
     await showFeedback();
-    await act(async () => { mocks.authChange!("TOKEN_REFRESHED", { user: { id: "member-1" } }); });
+    await act(async () => { emitAuthChange("TOKEN_REFRESHED", { user: { id: "member-1" } }); });
     expect(screen.getByRole("alert")).toHaveTextContent("请在桌面应用中保存封面");
-    await act(async () => { mocks.authChange!("SIGNED_OUT", null); });
+    await act(async () => { emitAuthChange("SIGNED_OUT", null); });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     await showFeedback();
-    await act(async () => { mocks.authChange!("SIGNED_IN", { user: { id: "member-other" } }); });
+    await act(async () => { emitAuthChange("SIGNED_IN", { user: { id: "member-other" } }); });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(mocks.exactEdit).not.toHaveBeenCalled();
     expect(mocks.readEditRequest).not.toHaveBeenCalled();
@@ -3535,6 +3559,7 @@ describe("CreationTaskWorkspace", () => {
   });
 
   it("shows saved duration provenance only for the current review timeline", async () => {
+    vi.stubGlobal("crypto", webcrypto);
     const initial = workspaceWithCover();
     initial.plan.duration_target_seconds = 162.733333;
     initial.montage!.duration_seconds = 162.733333;
@@ -3547,6 +3572,7 @@ describe("CreationTaskWorkspace", () => {
     const measuredCheck = {
       check_state: "done", result_status: "clean", stale: false,
       timeline_version_id: initial.task.current_timeline_version_id, video_duration_seconds: 162.72,
+      check_id: "quality-check-duration", render_ref: "current-output",
       findings: [], unavailable: [],
     };
     mocks.getQualityCheck.mockResolvedValue(measuredCheck);
@@ -3570,7 +3596,9 @@ describe("CreationTaskWorkspace", () => {
 
     mocks.checkQuality.mockRejectedValueOnce(new Error("回执读取失败"));
     fireEvent.click(review.getByRole("button", { name: "重新检查成片" }));
-    expect(await review.findByText("回执读取失败")).toBeVisible();
+    expect(await review.findByText("暂时无法确认成片检查是否已开始，请查询原检查状态。")).toBeVisible();
+    expect(review.queryByText("回执读取失败")).not.toBeInTheDocument();
+    expect(review.getByRole("button", { name: "查询原检查状态" })).toBeEnabled();
     expect(review.getByText(/成片视频时长未测量/)).toBeVisible();
 
     const newer = { ...initial, task: { ...initial.task, current_timeline_version_id: "timeline-version-7", timeline_sequence: 7 } };

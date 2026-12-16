@@ -37,15 +37,34 @@ class QualityApplication:
             raise KeyError(job_id)
         return job
 
-    def read(self, workspace_id, task_id, reader_id, *, actor=None):
+    def read(self, workspace_id, task_id, reader_id, *, actor=None, start_request_id=None):
         self._task(workspace_id, task_id, reader_id)
         _, registration = self._registration()
         service = registration.owner.service if registration is not None else self.offline_reader()
         result = service.projection(workspace_id, task_id)
+        if start_request_id is not None:
+            result['start_request_matches'] = self._matches_start(
+                workspace_id, task_id, actor, result, start_request_id, service)
         if result['check_state'] == 'failed':
             result['continuation'] = service.continuation_projection(workspace_id, task_id,
                 actor, runtime_available=registration is not None)
         return result
+
+    def _matches_start(self, workspace_id, task_id, actor, result, start_request_id, service):
+        # A newer check on the same output may have been submitted by somebody else.
+        check_id = result["check_id"]
+        if actor is None or not check_id or result["stale"]:
+            return False
+        job_id = f"job_quality_{check_id}"
+        try:
+            event = self.production.execution_records.get_task_event(workspace_id, f"event_{job_id}_start")
+        except KeyError:
+            return False  # Local preflight failures and legacy checks may have no job.
+        return (event.task_id == task_id and event.job_id == job_id
+                and event.event_type == "quality_check_submitted"
+                and event.payload.get("check_id") == check_id
+                and event.payload.get("start_request_id") == str(start_request_id)
+                and service.same_actor(workspace_id, event.payload, actor))
 
     def read_continuation(self, workspace_id, task_id, job_id, failed_request_id, actor):
         self._job(workspace_id, task_id, job_id, actor)

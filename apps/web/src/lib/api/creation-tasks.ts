@@ -236,15 +236,18 @@ export function previewCreationTaskExactEdit(taskId: string, input: CreationTask
 export function getCreationTaskMontageClipCandidates(taskId: string, clipId: string, atPlayhead = false): Promise<MontageClipCandidate[]> {
     return creationPlanRequest<MontageClipCandidate[]>(`/api/creation-tasks/${encodeURIComponent(taskId)}/montage/clips/${encodeURIComponent(clipId)}/candidates${atPlayhead ? "?at_playhead=true" : ""}`);
 }
-export async function getCreationTaskQualityCheck(taskId: string): Promise<import("../types").CreationTaskQualityCheck> {
+export async function getCreationTaskQualityCheck(taskId: string, startRequestId?: string): Promise<import("../types").CreationTaskQualityCheck> {
     // Quality reads require a trusted identity, unlike anonymous task reads.
     // In local mode, AppShell's first-browser identity initialization may still be pending.
     if (typeof window !== "undefined" && isLocalAuthMode() && !readLocalMemberToken())
         await ensureLocalMemberIdentity();
-    return creationPlanRequest(`/api/creation-tasks/${encodeURIComponent(taskId)}/quality-check`);
+    const query = startRequestId ? `?start_request_id=${encodeURIComponent(startRequestId)}` : "";
+    return creationPlanRequest(`/api/creation-tasks/${encodeURIComponent(taskId)}/quality-check${query}`);
 }
-export function checkCreationTaskQuality(taskId: string): Promise<import("../types").CreationTaskQualityCheck> {
-    return creationPlanRequest(`/api/creation-tasks/${encodeURIComponent(taskId)}/quality-check`, { method: "POST", body: JSON.stringify({}) });
+export function checkCreationTaskQuality(taskId: string, startRequestId?: string): Promise<import("../types").CreationTaskQualityCheck> {
+    return creationPlanRequest(`/api/creation-tasks/${encodeURIComponent(taskId)}/quality-check`, {
+        method: "POST", body: JSON.stringify({ start_request_id: startRequestId }),
+    });
 }
 export function continueCreationTaskQuality(taskId: string, input: { job_id: string; failed_request_id: string }): Promise<{ check_id: string; job_id: string; request_id: string }> {
     return creationPlanRequest(`/api/creation-tasks/${encodeURIComponent(taskId)}/quality-check/continue`, { method: "POST", body: JSON.stringify(input) });
