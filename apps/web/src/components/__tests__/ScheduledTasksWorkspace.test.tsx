@@ -23,7 +23,7 @@ it("shows the last day's real schedule even when the month spans six calendar ro
     const calendar = within(screen.getByRole("region", { name: "排期日历" }));
     fireEvent.click(calendar.getByRole("button", { name: "月" }));
     expect(calendar.getByText("2026年5月")).toBeVisible();
-    const event = await calendar.findByRole("button", { name: "月底安排，2026年5月31日，23:05", exact: true });
+    const event = await calendar.findByRole("button", { name: "月底安排，2026年5月31日，23:05" });
     expect(event).toHaveTextContent(/^月底安排$/);
     fireEvent.click(event);
     expect(screen.getByRole("dialog", { name: "定时任务详情" })).toBeVisible();
@@ -51,7 +51,7 @@ it("keeps a date-only arrangement in its month cell without assigning it a time"
     expect(calendar.queryByRole("button", { name: /日期已定/ })).not.toBeInTheDocument();
     fireEvent.click(calendar.getByRole("button", { name: "月" }));
     expect(calendar.queryByRole("button", { name: /没有后续触发/ })).not.toBeInTheDocument();
-    fireEvent.click(calendar.getByRole("button", { name: "日期已定，2026年5月19日，时间待定", exact: true }));
+    fireEvent.click(calendar.getByRole("button", { name: "日期已定，2026年5月19日，时间待定" }));
     const detail = within(screen.getByRole("dialog", { name: "定时任务详情" }));
     expect(detail.getByRole("heading", { name: "日期已定" })).toBeVisible();
     expect(api.listAutomationRuns).toHaveBeenCalledWith("date-only");
