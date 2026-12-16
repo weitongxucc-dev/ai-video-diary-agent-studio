@@ -35,15 +35,16 @@ export async function signIn(formData: FormData): Promise<never> {
   let failure: string | null = null;
   try {
     const supabase = await createClient();
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    const { data: signedIn, error } = await supabase.auth.signInWithPassword({ email, password });
     if (error) {
       failure = readableAuthError(error);
     } else {
-      const { data, error: userError } = await supabase.auth.getUser();
+      const accessToken = signedIn.session?.access_token ?? null;
+      const { data, error: userError } = await supabase.auth.getUser(accessToken ?? undefined);
       if (userError || !data.user) {
         failure = readableAuthError(userError);
       } else {
-        const bootstrap = await resolveLoginWorkspace(supabase, data.user.id, account);
+        const bootstrap = await resolveLoginWorkspace(supabase, data.user.id, accessToken, account);
         if (!bootstrap.ok) {
           failure = bootstrap.message;
         } else {

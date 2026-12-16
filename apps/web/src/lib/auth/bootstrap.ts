@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { readDefaultWorkspaceMembership, readWorkspaceOnboarding } from "../supabase/workspace-session";
+import { readWorkspaceMembership, readWorkspaceOnboarding } from "../supabase/workspace-session";
 
 type BootstrapRpcResult = {
   workspace_id: string;
@@ -54,11 +54,12 @@ export async function bootstrapPersonalWorkspace(
 export async function resolveLoginWorkspace(
   client: Pick<SupabaseClient, "from"> & BootstrapClient,
   verifiedUserId: string,
+  accessToken: string | null,
   account?: string,
 ): Promise<BootstrapResult> {
   try {
-    const membership = await readDefaultWorkspaceMembership(client, verifiedUserId);
-    if (membership?.role === "owner") {
+    const { membership, selectedByDevice } = await readWorkspaceMembership(client, verifiedUserId, accessToken);
+    if (membership && (selectedByDevice || membership.role === "owner")) {
       const workspaceId = membership.workspace_id;
       const complete = await readWorkspaceOnboarding(client, verifiedUserId, workspaceId);
       return { ok: true, workspaceId, nextPath: complete ? "/" : "/onboarding" };

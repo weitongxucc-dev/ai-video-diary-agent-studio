@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ createClient: vi.fn() }));
 vi.mock('@/lib/supabase/server', () => ({ createClient: mocks.createClient }));
 import { readVerifiedWorkspaceSession } from '../supabase/workspace-session';
@@ -43,10 +43,17 @@ function fixture({
     },
     from: vi.fn((table: string) => table === 'workspace_members' ? membershipQuery : onboardingQuery),
   };
-  return { client: client as unknown as SupabaseClient, membershipQuery, onboardingQuery, from: client.from };
+  return { client: client as unknown as SupabaseClient, auth: client.auth, membershipQuery, onboardingQuery, from: client.from };
 }
 
-beforeEach(() => { vi.clearAllMocks(); });
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.stubEnv('API_PORT', undefined);
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
 
 it('selects the oldest owner membership and reads only that workspace onboarding row for the verified subject', async () => {
   const current = fixture({
@@ -78,6 +85,59 @@ it('does not use another workspace completion when the selected workspace has no
   expect(await readVerifiedWorkspaceSession(current.client)).toMatchObject({
     workspaceId: invited, onboardingComplete: false, onboardingReadFailed: false,
   });
+});
+
+it.each([
+  { port: '49151', workspaceId: invited, complete: true },
+  { port: '49152', workspaceId: personal, complete: false },
+])('reads only the workspace selected by device $port for the same account', async ({ port, workspaceId, complete }) => {
+  vi.stubEnv('API_PORT', port);
+  const selectDevice = vi.fn().mockResolvedValue(Response.json({ workspace_id: workspaceId }));
+  vi.stubGlobal('fetch', selectDevice);
+  const current = fixture({
+    memberships: [selfOwner(invited), selfOwner(personal)],
+    onboarding: [{ workspace_id: invited, completed_at: '2026-10-18' }],
+  });
+
+  expect(await readVerifiedWorkspaceSession(current.client)).toMatchObject({
+    userId, workspaceId, onboardingComplete: complete, onboardingReadFailed: false,
+  });
+  expect(current.auth.getClaims).toHaveBeenCalledExactlyOnceWith('server-only-token');
+  expect(current.onboardingQuery.eq.mock.calls).toEqual([['user_id', userId], ['workspace_id', workspaceId]]);
+  expect(selectDevice).toHaveBeenCalledExactlyOnceWith(`http://127.0.0.1:${port}/api/device-workspace`, {
+    method: 'GET',
+    headers: { Authorization: 'Bearer server-only-token' },
+    cache: 'no-store',
+    redirect: 'error',
+    signal: expect.any(AbortSignal),
+  });
+});
+
+it('uses the sole membership without querying the desktop endpoint', async () => {
+  vi.stubEnv('API_PORT', '49151');
+  const selectDevice = vi.fn();
+  vi.stubGlobal('fetch', selectDevice);
+  expect(await readVerifiedWorkspaceSession(fixture().client)).toMatchObject({
+    workspaceId: invited, onboardingComplete: true, onboardingReadFailed: false,
+  });
+  expect(selectDevice).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['unknown workspace', () => Response.json({ workspace_id: 'not-this-accounts-workspace' })],
+  ['denied', () => new Response(null, { status: 403 })],
+  ['redirected', () => Response.redirect('http://example.invalid/')],
+  ['unreadable response', () => new Response('unreadable')],
+  ['unreachable', () => { throw new Error('private transport detail'); }],
+])('keeps device selection unavailable without using account defaults when %s', async (_name, response) => {
+  vi.stubEnv('API_PORT', '49151');
+  vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => response()));
+  const current = fixture({ memberships: [selfOwner(invited), selfOwner(personal)] });
+
+  expect(await readVerifiedWorkspaceSession(current.client)).toMatchObject({
+    userId, workspaceId: null, onboardingComplete: false, onboardingReadFailed: true,
+  });
+  expect(current.onboardingQuery.maybeSingle).not.toHaveBeenCalled();
 });
 
 it('returns a scoped ready snapshot without exposing credentials to the client', async () => {

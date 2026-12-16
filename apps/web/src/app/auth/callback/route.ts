@@ -30,24 +30,29 @@ export async function GET(request: Request) {
   try {
     const supabase = await createClient();
     let error: { message: string } | null = null;
+    let accessToken: string | null = null;
 
     if (code) {
-      ({ error } = await supabase.auth.exchangeCodeForSession(code));
+      const exchanged = await supabase.auth.exchangeCodeForSession(code);
+      error = exchanged.error;
+      accessToken = exchanged.data.session?.access_token ?? null;
     } else if (tokenHash && rawType && OTP_TYPES.has(rawType as EmailOtpType)) {
-      ({ error } = await supabase.auth.verifyOtp({
+      const verified = await supabase.auth.verifyOtp({
         token_hash: tokenHash,
         type: rawType as EmailOtpType,
-      }));
+      });
+      error = verified.error;
+      accessToken = verified.data.session?.access_token ?? null;
     } else {
       return callbackError(url, new Error("Token has expired or is invalid"));
     }
 
     if (error) return callbackError(url, error);
 
-    const { data, error: userError } = await supabase.auth.getUser();
+    const { data, error: userError } = await supabase.auth.getUser(accessToken ?? undefined);
     if (userError || !data.user) return callbackError(url, userError);
 
-    const bootstrap = await resolveLoginWorkspace(supabase, data.user.id, data.user.email);
+    const bootstrap = await resolveLoginWorkspace(supabase, data.user.id, accessToken, data.user.email);
     if (!bootstrap.ok) return callbackError(url, new Error(bootstrap.message));
 
     if (code || rawType === "invite" || rawType === "recovery") {
