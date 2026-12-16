@@ -394,3 +394,125 @@ def test_execution_only_device_block_retains_definitive_preflight_facts():
     assert blocked.value.business_failure == preparation
     assert "制作请求未提交" in str(blocked.value)
     assert "成片已经完成" not in str(blocked.value)
+
+
+def _device_refusal_result(task_id, scenario):
+    failure = {"task_id": task_id, "error": "host_budget_unavailable", "stage": "execution_preflight",
+               "submission_effect": "not_submitted"}
+    refused = event("start_creation_execution", {"kind": "execution_action_failed", "failure": failure}, failed=True)
+    refused["toolCallId"] = "render"
+    result = {**completion(refused, answer=""),
+              "type": "creation_session_result", "protocol": 1, "owner": "pi-coding-agent-sdk"}
+    trace = [{"type": "tool_start", "tool_call_id": "render", "tool_name": "start_creation_execution"},
+             {"type": "tool_end", "tool_call_id": "render", "tool_name": "start_creation_execution"}]
+    if scenario == "incomplete_call":
+        trace.append({"type": "tool_start", "tool_call_id": "write", "tool_name": "observe_task_output"})
+    if scenario == "unknown":
+        unknown = event("observe_task_output", {"failure": {"submission_effect": "unknown"}}, failed=True)
+        unknown["toolCallId"] = "write"
+        result["tool_results"].append(unknown)
+        trace.extend({"type": kind, "tool_call_id": "write", "tool_name": "observe_task_output"}
+                     for kind in ("tool_start", "tool_end"))
+    if scenario == "model_disconnected":
+        result["failure"] = "provider response stopped before completion"
+    result["trace_events"] = [*trace, {"type": "agent_settled"}]
+    with pytest.raises(AssistantUnavailable) as caught:
+        read_sdk_result(json.dumps(result))
+    return caught.value
+
+
+@pytest.mark.parametrize("scenario", ["incomplete_call", "unknown", "model_disconnected"])
+def test_device_refusal_does_not_certify_a_round_with_other_unsettled_work(scenario):
+    refusal = _device_refusal_result("task", scenario)
+    assert refusal.business_failure["submission_effect"] == "not_submitted"
+    assert not refusal.settled_device_refusal
+
+
+@pytest.mark.parametrize("boundary", [
+    "confirmed_refusal", "accepted", "revoked", "new_input", "stopped", "later_version", "different_request",
+])
+def test_settlement_only_waits_for_the_current_saved_edit_with_no_admitted_render(
+    metadata_http_state, monkeypatch, boundary,
+):
+    from types import SimpleNamespace
+    from app.assistant.execution_binding import execution_locator_id
+    from app.creation.contracts import JobRun, TaskEvent
+
+    state = metadata_http_state
+    authorization_still_valid = True
+    conversations = ConversationRepository(state.repo.database_path,
+        task_goal_input_authorized=lambda _goal, *, connection: authorization_still_valid)
+    monkeypatch.setattr(main, "conversation_repo", conversations)
+    monkeypatch.setattr(main, "_goal_service", lambda: SimpleNamespace(register_turn=lambda *_: None))
+    monkeypatch.setattr(main, "_wake_assistant_continuations", lambda: None)
+    turn = source_turn(state, conversations)
+    request_id = str(uuid4())
+    response = state.client.post(state.url + "/edits/exact", json={
+        "operation_type": "UpdateSubtitleCue", "cue_id": "cue", "text": "已保存的字幕",
+        "request_id": request_id, "assistant_turn_id": turn["id"],
+        "expected_timeline_version_id": state.base.id, "expected_timeline_sequence": state.base.sequence})
+    assert response.status_code == 200, response.text
+    details = {"kind": "edit_applied", "task_id": state.task.id, "request_id": request_id, "phase": "apply",
+               "query_url": state.url + f"/assistant/edit-requests/{request_id}?phase=apply"}
+    request = Request({"type": "http", "headers": [(b"x-local-member-token", state.token.encode())]})
+    payload = main.CreationTaskAssistantTurnRequest(conversation_id=turn["conversation_id"],
+        message="修改字幕并更新成片", client_request_id=uuid4(), expected_draft_version=1, context_stage="montage")
+    root_response = main._task_turn_http_adapter().finish(state.task.id, request, payload, turn["id"],
+        "修改已保存，本次制作尚未开始。", {**details, "awaiting_device_for_edit": True}, "montage")
+    edit = root_response.edit_request.result["operation"]
+    timeline = state.repo.timeline_records.get_timeline_version("ws", edit["result_version_id"])
+    root_goal = conversations.register_task_goal(turn["id"])
+    assert root_goal["awaiting_device_for_edit"] == timeline.id
+    confirmed = {"type": "business_result", "event_id": str(uuid4()), "task_id": state.task.id,
+                 "phase": "apply", "status": "confirmed", "operation_id": edit["id"],
+                 "proposal_id": edit["proposal_id"], "base_version_id": edit["base_version_id"],
+                 "result_version_id": timeline.id}
+    if boundary == "different_request":
+        confirmed["request_id"] = str(uuid4())
+    member = state.members.resolve_member(state.token).member_id
+    scope = (turn["id"], turn["conversation_id"], "ws")
+    assert conversations.project_business_result(turn["id"], "ws", member, confirmed, response_patch={}, message="")
+    candidate = conversations.goal_event_candidates()[0]
+    version = {"timeline_version_id": timeline.id, "timeline_sequence": timeline.sequence}
+    claim = conversations.claim_goal_event(candidate, version, max_rounds=3)
+    assert claim is not None
+    refusal = _device_refusal_result(state.task.id, boundary)
+    assert refusal.settled_device_refusal
+    child_result = {"kind": "failure", "business_failure": refusal.business_failure, "settled_device_refusal": True}
+    if boundary == "accepted":
+        job = state.repo.job_records.create_job_run(JobRun("already-accepted-job", "ws", state.task.id,
+            "creation_execution", "accepted-request", "a" * 64))
+        state.repo.execution_records.append_task_event(TaskEvent(execution_locator_id(claim["turn_id"]),
+            "ws", state.task.id, job.id, "assistant_execution_located", {}))
+    if boundary == "revoked":
+        authorization_still_valid = False
+    if boundary == "later_version":
+        state.repo.timeline_records.create_timeline_version(replace(timeline, id="newer-version",
+            parent_version_id=timeline.id, sequence=timeline.sequence + 1))
+    conversations.finish_turn(claim["turn_id"], "stopped" if boundary == "stopped" else "failed",
+        result=child_result)
+    if boundary == "new_input":
+        chat = conversations.get(turn["conversation_id"], "ws", member)
+        draft = conversations.save_draft(chat["id"], "ws", member, "只查看字幕", chat["draft_version"])
+        conversations.create_turn_idempotent(chat["id"], "ws", member, draft["draft_text"],
+            str(uuid4()), draft["draft_version"], {"kind": "task", "task_id": state.task.id,
+                                                  "stage": "montage", "target_snapshot": version})
+    settled = conversations.settle_goal_round(claim)
+    original = conversations.get_turn(turn["id"])
+    assert original["result"]["response"]["edit_request"]["request_id"] == request_id
+    assert [e for e in original["events"] if e["type"] == "business_result"] == [confirmed]
+    assert conversations.get_turn(claim["turn_id"])["result"] == child_result
+    if boundary != "confirmed_refusal":
+        assert settled is None or settled["waiting_reason"] != "await_explicit_render_after_device_refusal"
+        return
+
+    cold = ConversationRepository(conversations.database_path)
+    assert settled == cold.get_task_goal(turn["id"])
+    assert settled["waiting_reason"] == "await_explicit_render_after_device_refusal"
+    assert settled["current_turn_id"] == turn["id"]
+    assert settled["round_count"] == 1 and settled["handled_event_ids"] == [confirmed["event_id"]]
+    assert cold.goal_event_candidates() == [] and cold.claim_goal_event(candidate, version, max_rounds=3) is None
+    assert not cold.stop_edit_device_wait(*scope, "different-member")
+    assert cold.stop_edit_device_wait(*scope, member)
+    assert cold.get_task_goal(turn["id"])["waiting_reason"] == "user_stopped"
+    assert cold.settle_goal_round(claim) is None

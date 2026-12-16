@@ -544,6 +544,8 @@ class TaskAssistantTurnUseCase:
                 self._conversations_for().finish_turn(turn_id, 'failed', failure_message, result={
                     'kind': 'failure', 'message': failure_message,
                     'business_failure': _safe_business_failure(getattr(exc, 'business_failure', None)),
+                    **({'settled_device_refusal': True}
+                       if getattr(exc, 'settled_device_refusal', False) and not stopped.is_set() else {}),
                     **exc.runtime_receipt,
                 })
                 return
