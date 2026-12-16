@@ -9,7 +9,7 @@ import pytest
 
 from app.creation.assembly_manifest import iter_picture_windows
 from app.creation.picture_fragment_layers import picture_window_layers
-from app.montage import _subtitle_frame_boundary, _write_frame_subtitle_input, render_granted_picture_window
+from app.montage import _subtitle_frame_boundary, _write_frame_subtitle_input, _write_subtitle_image, render_granted_picture_window
 from app.subtitle_schedule import TimedCaption
 from test_picture_assembly import clip
 
@@ -68,15 +68,19 @@ def test_native_window_burnin_matches_full_picture_graphic_and_overlapping_capti
     assert len(actual) == 30 and actual == expected
 
 
-def test_full_canvas_caption_is_not_rewritten_but_pixels_are_still_validated(tmp_path):
+def test_full_canvas_caption_is_reused_only_with_a_matching_generation_receipt(tmp_path):
+    size = (320, 180)
     image = tmp_path / 'layer.png'
-    Image.new('RGBA', (64, 64), (37, 64, 180, 112)).save(image)
+    caption = TimedCaption(0, .1, 'Test', {'font_size': 24})
+    proof = _write_subtitle_image(caption, image, size=size, capture_png=True)
+    assert proof is not None
     original = image.read_bytes()
     os.utime(image, ns=(1_000_000_000, 1_000_000_000))
     original_mtime = image.stat().st_mtime_ns
 
     manifest, position = _write_frame_subtitle_input(
-        [(1, 3)], [image], tmp_path, size=(64, 64), frame_count=4, crop_to_content=False)
+        [(1, 3)], [image], tmp_path, size=size, frame_count=4, crop_to_content=False,
+        generated_pngs={image: proof})
 
     assert position == (0, 0)
     assert 'file layer.png' in manifest.read_text()
@@ -85,13 +89,40 @@ def test_full_canvas_caption_is_not_rewritten_but_pixels_are_still_validated(tmp
 
     # The PNG still has a readable header, but cannot be fully decoded.
     idat = original.index(b'IDAT')
-    size = int.from_bytes(original[idat - 4:idat], 'big')
-    image.write_bytes(original[:idat + 4 + size // 2])
+    idat_size = int.from_bytes(original[idat - 4:idat], 'big')
+    image.write_bytes(original[:idat + 4 + idat_size // 2])
     manifest.unlink()
     with pytest.raises(OSError):
         _write_frame_subtitle_input(
-            [(1, 3)], [image], tmp_path, size=(64, 64), frame_count=4, crop_to_content=False)
+            [(1, 3)], [image], tmp_path, size=size, frame_count=4, crop_to_content=False,
+            generated_pngs={image: proof})
     assert not manifest.exists()
+
+
+@pytest.mark.parametrize('has_old_proof', [False, True])
+def test_extra_png_header_is_normalized_even_when_pillow_accepts_it(tmp_path, has_old_proof):
+    size = (320, 180)
+    image = tmp_path / 'layer.png'
+    proof = _write_subtitle_image(TimedCaption(0, .1, 'Test', {'font_size': 24}),
+                                  image, size=size, capture_png=True)
+    assert proof is not None
+    original = image.read_bytes()
+    iend = original.rindex(b'IEND') - 4
+    malformed = original[:iend] + original[8:33] + original[iend:]
+    image.write_bytes(malformed)
+    with Image.open(image) as opened:
+        opened.load()
+        assert opened.mode == 'RGBA' and opened.size == size and not opened.info
+    decode = ['ffmpeg', '-v', 'error', '-nostdin', '-xerror', '-i', str(image), '-frames:v', '1', '-f', 'null', '-']
+    failed = subprocess.run(decode, capture_output=True)
+    assert failed.returncode != 0 and b'IHDR after IDAT' in failed.stderr
+
+    _write_frame_subtitle_input(
+        [(1, 3)], [image], tmp_path, size=size, frame_count=4, crop_to_content=False,
+        generated_pngs={image: proof} if has_old_proof else None)
+
+    assert image.read_bytes() == original
+    subprocess.run(decode, check=True, capture_output=True)
 
 
 def test_production_render_recipe_and_fragment_bind_actual_burnin_contract(tmp_path, monkeypatch):

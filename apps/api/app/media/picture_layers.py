@@ -15,6 +15,7 @@ def picture_window_layer_arguments(window, output, context, layers, filters, siz
     graph = [f'[0:v]{filters}[windowbase]']
     label = '[windowbase]'
     captions, caption_paths = [], []
+    generated_caption_pngs = {}
     input_index = 1
     for index, layer in enumerate(layers):
         check_layers()
@@ -22,7 +23,9 @@ def picture_window_layer_arguments(window, output, context, layers, filters, siz
             raise ValueError('烧录图层不属于当前完整画面帧窗口')
         path = directory / f'layer-{index}.png'
         if layer.kind == 'subtitle':
-            _write_subtitle_image(layer.value, path, size=size)
+            proof = _write_subtitle_image(layer.value, path, size=size, capture_png=True)
+            if proof is not None:
+                generated_caption_pngs[path] = proof
             captions.append((layer.first_frame, layer.last_frame))
             caption_paths.append(path)
         elif layer.kind == 'graphic':
@@ -48,7 +51,8 @@ def picture_window_layer_arguments(window, output, context, layers, filters, siz
             raise ValueError('画面窗口图层类型无效')
     if captions:
         manifest, position = _write_frame_subtitle_input(captions, caption_paths, directory,
-            size=size, frame_count=window.frame_count, crop_to_content=False, check=check_layers)
+            size=size, frame_count=window.frame_count, crop_to_content=False, check=check_layers,
+            generated_pngs=generated_caption_pngs)
         arguments.extend(['-f', 'concat', '-safe', '0', '-protocol_whitelist', 'file',
             '-threads', str(context.threads), '-i', str(manifest)])
         graph.append(f'[{input_index}:v]setpts=PTS-STARTPTS,format=rgba[subtitleclock]')
