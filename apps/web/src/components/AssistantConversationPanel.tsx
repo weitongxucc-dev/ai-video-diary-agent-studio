@@ -29,7 +29,7 @@ import Link from "next/link";
 import { getAssistantCapabilities, taskMediaJobLabel, taskMediaResourceCheckLabel } from "@/lib/api";
 import type { AssistantConversation, AssistantConversationTurn, AssistantScriptToolReceipt, ResourceAdmissionReceipt } from "@/lib/types";
 import type { AssistantGoalContinuation, AssistantInputReceipt, AssistantStoryboardRegeneration, AssistantScriptWindowRequest, AssistantResultStage, OpenAssistantResult } from "@/lib/types/assistant";
-import { originalProductionJob, savedAssistantResultLocation, timelineEditTargetLabel } from "./creation-task/assistant-result-location";
+import { completedSubtitleReplyMatchesReceipt, originalProductionJob, savedAssistantResultLocation, timelineEditTargetLabel } from "./creation-task/assistant-result-location";
 import { completedAudioReplyMatchesReceipt } from "./creation-task/assistant-result-audio";
 import type { useAssistantConversation } from "@/components/useAssistantConversation";
 import { assistantTaskTurnResult, assistantTurnNeedsResultRefresh, assistantTurnHasUnknownRequest, assistantConversationGoal, assistantTurnScriptWindowRequest, assistantScriptWindowReadKey, assistantTurnGoalRefreshState } from "./useAssistantConversation";
@@ -695,7 +695,8 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
     || job?.resource_wait?.context === "pending_request")
     || ["failed", "interrupted", "rejected"].includes(outcomeStatus ?? "");
   const resultNeedsAttention = otherResultNeedsAttention || readinessBlocked;
-  const completedAudioReply = !otherResultNeedsAttention && !businessSummary && completedAudioReplyMatchesReceipt(turn);
+  const completedEditReply = !otherResultNeedsAttention && !businessSummary
+    && (completedAudioReplyMatchesReceipt(turn) || (taskScopeId && completedSubtitleReplyMatchesReceipt(turn, taskScopeId)));
   const resultSummaryRepeated = Boolean(resultSummary && turn.assistant_text.includes(resultSummary));
   const repeatedTimelineSave = continuation?.status === "confirmed" && Boolean(continuation.result_version_id)
     && /(?:已保存|已落到当前时间线)/.test(turn.assistant_text) && !resultNeedsAttention;
@@ -743,7 +744,7 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
         <div className="assistant-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{savedReply}</ReactMarkdown></div>
       </ReadingDetails> : null}
     </> : null}
-    {resultSummary && !completedAudioReply && !(unknownRequest && recoveryToolId !== undefined) ? <TurnResult
+    {resultSummary && !completedEditReply && !(unknownRequest && recoveryToolId !== undefined) ? <TurnResult
       summary={showResultSummary ? resultSummary : null} reading={reading} readingKey={`${turn.id}:result`}
       showDetails={(otherResultNeedsAttention || readinessBlocked && !readinessAlreadyVisible) && recoveryToolId === undefined}>
       {toolSummary && toolSummary !== resultSummary ? <p>{toolSummary}</p> : null}
@@ -765,8 +766,8 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
       {job?.resource_wait ? <ResourceWaitReceipt receipt={job.resource_wait} reading={reading} readingKey={`${turn.id}:resource:${job.resource_wait.observation_id}:${job.resource_wait.context}`}/> : null}
       {refreshPaused && pendingResult ? <p>自动查询已暂停；后台状态仍以实际结果为准，可以手动查询。</p> : null}
     </TurnResult> : null}
-    {completedAudioReply && readinessMessage && readinessBlocked ? <p role="status">{readinessMessage}</p> : null}
-    {completedAudioReply && readinessMessage && !readinessBlocked ? <ReadingDetails reading={reading} readingKey={`${turn.id}:readiness`} className="assistant-turn-result">
+    {completedEditReply && readinessMessage && readinessBlocked ? <p role="status">{readinessMessage}</p> : null}
+    {completedEditReply && readinessMessage && !readinessBlocked ? <ReadingDetails reading={reading} readingKey={`${turn.id}:readiness`} className="assistant-turn-result">
       <summary>制作条件</summary><div className="assistant-result-details"><p>{readinessMessage}</p></div>
     </ReadingDetails> : null}
     <div className={onOpenEditProposal && canOpenTurnProposal(turn) ? "assistant-result-actions assistant-confirmation" : "assistant-result-actions"}>

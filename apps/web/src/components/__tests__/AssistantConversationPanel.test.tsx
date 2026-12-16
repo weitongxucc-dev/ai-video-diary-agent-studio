@@ -3824,6 +3824,34 @@ describe("conversation panel width changes", () => {
   });
 });
 
+it("shows one concrete saved subtitle reply only when it matches the applied edit", () => {
+  const saved = conversation("task");
+  const turn = saved.turns[0];
+  const summary = "字幕已保存，可以撤销。成片尚未更新。";
+  turn.assistant_text = summary;
+  turn.status = "completed";
+  const operation = { id: "subtitle-1", task_id: "task-one", workspace_id: saved.workspace_id, status: "applied",
+    operation_type: "UpdateSubtitleCue", base_version_id: "before", result_version_id: "after",
+    payload: { cue_id: "cue", text: "新的一句" } };
+  const completion = { scope: "single_subtitle_text_edit", task_id: operation.task_id, request_id: "request-1",
+    operation_id: operation.id, base_version_id: "before", result_version_id: "after", target_id: "cue",
+    text_after: operation.payload.text, summary };
+  turn.result = { kind: "task_turn", timeline_action: "apply", completed_local_edit: completion,
+    response: { timeline_action: "apply", edit_request: { task_id: "task-one", request_id: completion.request_id,
+      phase: "apply", status: "recorded", result: { operation } } } };
+  const open = vi.fn();
+  const panel = () => <AssistantConversationPanel state={state({conversation:saved})} input="" onInput={vi.fn()}
+    onSend={vi.fn()} onOpenResultStage={open} busy={false} configured scopeLabel="当前作品"/>;
+  const view = render(panel());
+  expect(screen.getAllByText(summary)).toHaveLength(1);
+  expect(screen.queryByText("修改已保存，可撤销；成片尚未重新生成")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", {name: "定位修改的字幕"}));
+  expect(open).toHaveBeenCalledExactlyOnceWith("montage", turn);
+  completion.result_version_id = "unrelated";
+  view.rerender(panel());
+  expect(screen.getByText("修改已保存，可撤销；成片尚未重新生成")).toBeVisible();
+});
+
 it("keeps the concrete saved gain reply and folds supplementary admission facts", () => {
   const saved = conversation("task");
   const turn = saved.turns[0];
