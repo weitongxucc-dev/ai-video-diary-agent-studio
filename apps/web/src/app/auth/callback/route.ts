@@ -14,10 +14,14 @@ const OTP_TYPES = new Set<EmailOtpType>([
   "signup",
 ]);
 
-function callbackError(requestUrl: URL, error: unknown): NextResponse {
+function redirectWithSignInMessage(requestUrl: URL, message: string): NextResponse {
   const target = new URL("/signin", requestUrl);
-  target.searchParams.set("error", readableAuthError(error));
+  target.searchParams.set("error", message);
   return NextResponse.redirect(target);
+}
+
+function callbackError(requestUrl: URL, error: unknown): NextResponse {
+  return redirectWithSignInMessage(requestUrl, readableAuthError(error));
 }
 
 export async function GET(request: Request) {
@@ -53,7 +57,7 @@ export async function GET(request: Request) {
     if (userError || !data.user) return callbackError(url, userError);
 
     const bootstrap = await resolveLoginWorkspace(supabase, data.user.id, accessToken, data.user.email);
-    if (!bootstrap.ok) return callbackError(url, new Error(bootstrap.message));
+    if (!bootstrap.ok) return redirectWithSignInMessage(url, bootstrap.message);
 
     if (code || rawType === "invite" || rawType === "recovery") {
       const passwordUrl = new URL("/auth/update-password", url);

@@ -3,6 +3,8 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 type WorkspaceMembership = { workspace_id: string; role: 'owner' | 'member' };
 type WorkspaceReadClient = Pick<SupabaseClient, 'from'>;
 
+export class WorkspaceAccessDeniedError extends Error {}
+
 function isWorkspaceMembership(value: unknown): value is WorkspaceMembership {
   if (!value || typeof value !== 'object') return false;
   const { workspace_id, role } = value as Partial<WorkspaceMembership>;
@@ -22,7 +24,7 @@ export async function readWorkspaceMembership(
     throw new Error('Unable to read the verified account memberships');
   }
   const port = process.env.API_PORT;
-  if (data.length <= 1 || !port) {
+  if (data.length === 0 || !port) {
     return { membership: data.find(row => row.role === 'owner') ?? data[0] ?? null, selectedByDevice: false };
   }
 
@@ -36,6 +38,7 @@ export async function readWorkspaceMembership(
     redirect: 'error',
     signal: AbortSignal.timeout(10_000),
   });
+  if (response.status === 403) throw new WorkspaceAccessDeniedError();
   if (!response.ok) throw new Error('Unable to confirm the current device workspace');
   const selection: { workspace_id?: unknown } | null = await response.json();
   const membership = data.find(row => row.workspace_id === selection?.workspace_id);
@@ -67,15 +70,18 @@ export async function readVerifiedWorkspaceSession(supabase: SupabaseClient) {
   const accessToken = sessionData.session?.access_token;
   const { data, error } = accessToken ? await supabase.auth.getClaims(accessToken) : { data: null, error: null };
   if (!accessToken || error || !data?.claims?.sub) {
-    return { userId: null, accessToken: null, workspaceId: null, onboardingComplete: false, onboardingReadFailed: false };
+    return { userId: null, accessToken: null, workspaceId: null, onboardingComplete: false,
+      onboardingReadFailed: false, workspaceAccessDenied: false };
   }
   const account = { userId: data.claims.sub, accessToken };
   try {
     const { membership } = await readWorkspaceMembership(supabase, account.userId, account.accessToken);
     const workspaceId = membership?.workspace_id ?? null;
     const onboardingComplete = workspaceId === null ? false : await readWorkspaceOnboarding(supabase, account.userId, workspaceId);
-    return { ...account, workspaceId, onboardingComplete, onboardingReadFailed: false };
-  } catch {
-    return { ...account, workspaceId: null, onboardingComplete: false, onboardingReadFailed: true };
+    return { ...account, workspaceId, onboardingComplete, onboardingReadFailed: false, workspaceAccessDenied: false };
+  } catch (cause) {
+    const workspaceAccessDenied = cause instanceof WorkspaceAccessDeniedError;
+    return { ...account, workspaceId: null, onboardingComplete: false,
+      onboardingReadFailed: !workspaceAccessDenied, workspaceAccessDenied };
   }
 }

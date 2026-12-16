@@ -1,11 +1,16 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GET as authCallback } from "@/app/auth/callback/route";
 import {
   bootstrapPersonalWorkspace,
   resolveLoginWorkspace,
+  WORKSPACE_ACCESS_DENIED,
   WORKSPACE_BOOTSTRAP_ERROR,
   WORKSPACE_LOOKUP_ERROR,
 } from "../bootstrap";
+
+const mocks = vi.hoisted(() => ({ createClient: vi.fn() }));
+vi.mock("@/lib/supabase/server", () => ({ createClient: mocks.createClient }));
 
 describe("workspace bootstrap", () => {
   it("creates or restores onboarding state through one idempotent RPC", async () => {
@@ -138,6 +143,42 @@ describe("default workspace on authenticated login", () => {
       ok: false, message: WORKSPACE_LOOKUP_ERROR,
     });
     expect(onboarding.maybeSingle).not.toHaveBeenCalled();
+    expect(client.rpc).not.toHaveBeenCalled();
+  });
+
+  it("keeps the existing bootstrap when a desktop account has no memberships", async () => {
+    vi.stubEnv("API_PORT", "49152");
+    const selectDevice = vi.fn();
+    vi.stubGlobal("fetch", selectDevice);
+    const { client } = fixture([], null);
+    await expect(resolveLoginWorkspace(client, "verified-user", "session-token")).resolves.toMatchObject({
+      ok: true, workspaceId: "personal-space",
+    });
+    expect(selectDevice).not.toHaveBeenCalled();
+    expect(client.rpc).toHaveBeenCalledOnce();
+  });
+
+  it("returns an actionable denial for an existing account whose only workspace is on another computer", async () => {
+    vi.stubEnv("API_PORT", "49152");
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => new Response(null, { status: 403 })));
+    const { client, onboarding } = fixture([{ workspace_id: "invited-space", role: "owner" }], "2026-12-16");
+
+    await expect(resolveLoginWorkspace(client, "verified-user", "session-token")).resolves.toEqual({
+      ok: false, message: WORKSPACE_ACCESS_DENIED,
+    });
+    expect(onboarding.maybeSingle).not.toHaveBeenCalled();
+    expect(client.rpc).not.toHaveBeenCalled();
+    mocks.createClient.mockResolvedValueOnce({
+      ...client,
+      auth: {
+        exchangeCodeForSession: vi.fn().mockResolvedValue({ data: { session: { access_token: "session-token" } }, error: null }),
+        getUser: vi.fn().mockResolvedValue({ data: { user: { id: "verified-user" } }, error: null }),
+      },
+    });
+    const response = await authCallback(new Request("http://localhost/auth/callback?code=synthetic"));
+    const location = new URL(response.headers.get("location")!);
+    expect(location.pathname).toBe("/signin");
+    expect(location.searchParams.get("error")).toBe(WORKSPACE_ACCESS_DENIED);
     expect(client.rpc).not.toHaveBeenCalled();
   });
 });

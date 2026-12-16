@@ -83,10 +83,11 @@ function FormalWorkspaceSession({ children, pathname }: { children: ReactNode; p
 
   const ready = phase !== 'auth' && snapshot?.status === 'ready';
   const message = snapshot?.status === 'onboarding' ? '完成首次设置后即可使用创作助手。'
+    : snapshot?.status === 'denied' ? '当前账号无权使用这台电脑，请更换账号或联系主账号。'
     : snapshot?.status === 'signed_out' ? '登录后即可使用创作助手。'
     : snapshot?.status === 'unavailable' ? '暂时无法确认账号与工作区，请重新核验。'
     : '正在确认账号与工作区…';
-  const href = snapshot?.status === 'onboarding' ? '/onboarding' : snapshot?.status === 'signed_out' ? '/signin' : undefined;
+  const href = snapshot?.status === 'onboarding' ? '/onboarding' : (snapshot?.status === 'signed_out' || snapshot?.status === 'denied') ? '/signin' : undefined;
   return <WorkspaceBootContext.Provider value={{ blocked: !ready, message, href, retry: snapshot?.status === 'unavailable' ? () => void refresh() : undefined }}>
     {ready ? <ReadyWorkbench key={`${snapshot.userId}:${snapshot.workspaceId}`}>{children}</ReadyWorkbench> : children}
   </WorkspaceBootContext.Provider>;

@@ -181,6 +181,15 @@ def test_implicit_desktop_workspace_follows_the_current_invitation_before_onboar
     assert linked.client.get("/api/device-workspace").status_code == 503
 
 
+def test_device_workspace_never_returns_an_unbound_default(linked, monkeypatch):
+    del linked.client.headers["X-Workspace-Id"]
+    monkeypatch.delenv("DEVICE_ID")
+    monkeypatch.delenv("DEVICE_PROOF")
+    result = linked.client.get("/api/device-workspace")
+    assert result.status_code == 503
+    assert DEFAULT_SPACE not in result.text
+
+
 def test_revocation_also_stops_desktop_without_a_workspace_header(linked):
     del linked.client.headers["X-Workspace-Id"]
     linked.permit = [dict(device_id=DEVICE, workspace_id=DEFAULT_SPACE, member_id=USER, role="member")]

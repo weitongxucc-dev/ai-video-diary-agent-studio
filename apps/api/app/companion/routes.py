@@ -108,9 +108,10 @@ def build_companion_router(
             principal = require_account_principal(request)
         except (DeviceAccountError, UnauthorizedError) as exc:
             raise companion_http_error(exc) from exc
-        if not principal.workspace_id or getattr(request.state, "companion_identity", None) is not None:
-            raise HTTPException(status_code=403, detail="请重新核对当前工作区。")
-        return {"workspace_id": principal.workspace_id}
+        binding = getattr(request.state, "desktop_binding", None)
+        if binding is None or binding.workspace_id != principal.workspace_id:
+            raise HTTPException(status_code=503, detail="暂时无法确认这台电脑的工作区，请重新核对。")
+        return {"workspace_id": binding.workspace_id}
 
     @router.get("/api/companion/session", response_model=CompanionSessionResponse)
     def session(request: Request):

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
+import { WORKSPACE_ACCESS_DENIED } from "@/lib/auth/bootstrap";
 import { needsInitialVideoDraft } from "@/lib/preflight-draft-url";
 import {
   isDeviceInviteAcceptApiPath,
@@ -24,6 +25,22 @@ import {
 } from "@/lib/native-media-auth";
 
 const API_PORT = process.env.API_PORT ?? "8000";
+
+function blockedWorkspaceResponse(denied: boolean, session: NextResponse, request: NextRequest) {
+  if (request.method === "POST" && /^\/api\/creation-tasks\/[^/]+\/assistant\/turn$/.test(request.nextUrl.pathname)) {
+    return copyRefreshedSession(NextResponse.json({ detail: {
+      error: denied ? "forbidden" : "llm_device_access_unavailable",
+      reason: denied ? WORKSPACE_ACCESS_DENIED : "暂时无法核实设备权限，要求未发送。请稍后再试。",
+      submission_effect: "not_submitted",
+    } }, { status: denied ? 403 : 503, headers: { "Cache-Control": "no-store" } }), session);
+  }
+  return copyRefreshedSession(NextResponse.json(
+    denied
+      ? { error: "forbidden", detail: WORKSPACE_ACCESS_DENIED }
+      : { error: "auth_dependency_unavailable", detail: "暂时无法核验工作区，请稍后重新读取。" },
+    { status: denied ? 403 : 503, headers: { "Cache-Control": "no-store" } },
+  ), session);
+}
 
 async function proxyApiRequest(
   request: NextRequest,
@@ -130,11 +147,9 @@ export async function middleware(request: NextRequest) {
         session.response,
       );
     }
-    if (session.onboardingReadFailed && !isDeviceInviteAcceptApiPath(request.method, pathname)) {
-      return copyRefreshedSession(NextResponse.json(
-        { error: "auth_dependency_unavailable", detail: "暂时无法核验工作区，请稍后重新读取。" },
-        { status: 503, headers: { "Cache-Control": "no-store" } },
-      ), session.response);
+    if ((session.workspaceAccessDenied || session.onboardingReadFailed)
+        && !isDeviceInviteAcceptApiPath(request.method, pathname)) {
+      return blockedWorkspaceResponse(Boolean(session.workspaceAccessDenied), session.response, request);
     }
     if (
       shouldBlockOnboarding(
@@ -167,12 +182,14 @@ export async function middleware(request: NextRequest) {
     );
   }
 
-  if (session.onboardingReadFailed) {
+  if (session.workspaceAccessDenied || session.onboardingReadFailed) {
     if (request.method !== "GET" && request.method !== "HEAD") {
-      return copyRefreshedSession(NextResponse.json(
-        { error: "auth_dependency_unavailable", detail: "暂时无法核验工作区，请稍后重新读取。" },
-        { status: 503, headers: { "Cache-Control": "no-store" } },
-      ), session.response);
+      return blockedWorkspaceResponse(Boolean(session.workspaceAccessDenied), session.response, request);
+    }
+    if (session.workspaceAccessDenied) {
+      const target = new URL("/signin", request.nextUrl);
+      target.searchParams.set("error", WORKSPACE_ACCESS_DENIED);
+      return redirectWithRefreshedCookies(target, session.response);
     }
 
     const recoveryPath = "/onboarding/check-workspace";

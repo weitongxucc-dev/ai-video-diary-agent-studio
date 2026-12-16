@@ -113,19 +113,31 @@ it.each([
   });
 });
 
-it('uses the sole membership without querying the desktop endpoint', async () => {
+it('checks the sole membership on this computer before reading its completed onboarding', async () => {
   vi.stubEnv('API_PORT', '49151');
-  const selectDevice = vi.fn();
+  const selectDevice = vi.fn().mockResolvedValue(Response.json({ workspace_id: invited }));
   vi.stubGlobal('fetch', selectDevice);
   expect(await readVerifiedWorkspaceSession(fixture().client)).toMatchObject({
-    workspaceId: invited, onboardingComplete: true, onboardingReadFailed: false,
+    workspaceId: invited, onboardingComplete: true, onboardingReadFailed: false, workspaceAccessDenied: false,
   });
-  expect(selectDevice).not.toHaveBeenCalled();
+  expect(selectDevice).toHaveBeenCalledOnce();
+});
+
+it('preserves the verified identity when the only workspace belongs to another computer', async () => {
+  vi.stubEnv('API_PORT', '49151');
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 403 })));
+  const current = fixture();
+
+  expect(await readVerifiedWorkspaceSession(current.client)).toEqual({
+    userId, accessToken: 'server-only-token', workspaceId: null,
+    onboardingComplete: false, onboardingReadFailed: false, workspaceAccessDenied: true,
+  });
+  expect(current.onboardingQuery.maybeSingle).not.toHaveBeenCalled();
 });
 
 it.each([
   ['unknown workspace', () => Response.json({ workspace_id: 'not-this-accounts-workspace' })],
-  ['denied', () => new Response(null, { status: 403 })],
+  ['unavailable', () => new Response(null, { status: 503 })],
   ['redirected', () => Response.redirect('http://example.invalid/')],
   ['unreadable response', () => new Response('unreadable')],
   ['unreachable', () => { throw new Error('private transport detail'); }],
@@ -135,7 +147,7 @@ it.each([
   const current = fixture({ memberships: [selfOwner(invited), selfOwner(personal)] });
 
   expect(await readVerifiedWorkspaceSession(current.client)).toMatchObject({
-    userId, workspaceId: null, onboardingComplete: false, onboardingReadFailed: true,
+    userId, workspaceId: null, onboardingComplete: false, onboardingReadFailed: true, workspaceAccessDenied: false,
   });
   expect(current.onboardingQuery.maybeSingle).not.toHaveBeenCalled();
 });
