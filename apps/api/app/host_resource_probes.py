@@ -122,6 +122,9 @@ class CpuRenderBudget:
         if self.serial_picture_format not in {None, Y4M_SERIAL_PICTURE_FORMAT}:
             raise ValueError("未知的串行画面中间格式")
 
+    def allows_template_count(self, count):
+        return type(count) is int and 0 <= count <= self.max_template_count
+
     def exceeds_picture_limits(self, resources, picture_timeout, *, preview=False):
         """Use the same calibrated picture bounds for path selection and admission."""
         return (resources["duration_seconds"] > self.max_duration_seconds
@@ -1536,8 +1539,7 @@ class HostResourceProbe:
                     and resources.get("preparation_scope_digest") != render.preparation_scope_digest):
                 return decision(False, "clip_preview_preparation_scope_changed")
             checks["render_budget"] = {"limits": asdict(render)}
-            if (type(resources.get('template_count', 0)) is not int
-                    or not 0 <= resources.get('template_count', 0) <= render.max_template_count):
+            if not render.allows_template_count(resources.get('template_count', 0)):
                 return decision(False, 'template_render_preparation_required')
             if "dynamic_clip_count_limit" in resources or "dynamic_overlay_count_limit" in resources:
                 for name, actual, cap in (("dynamic_clip_count_limit", "clip_count", render.max_clip_count),

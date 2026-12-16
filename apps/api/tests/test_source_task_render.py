@@ -37,7 +37,7 @@ from test_host_resource_probes import _render_budget
 @pytest.mark.parametrize('edit,preserve_audio', [
     ('', True), ('ripple', True), ('', False), ('replace', True), ('subtitle', True), ('subtitle', False),
     ('evidence', True), ('evidence_both', True), ('published_retry', True), ('missing_audio_budget', True),
-    ('full_silent', False), ('fragment_silent', False),
+    ('full_silent', False), ('fragment_silent', False), ('queued_legacy', False),
 ])
 def test_source_video_renders_requested_sound_without_script_or_narration(tmp_path, monkeypatch, edit, preserve_audio):
     if edit == 'subtitle':
@@ -148,7 +148,7 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
         512*1024**2, 16, .05, 1024**3, 1_000_000)
     if edit in {'full_silent', 'fragment_silent'}:
         owner.audio_assembly, owner.narration_audio_budget = audio, cap
-    elif not preserve_audio or edit == 'missing_audio_budget':
+    elif (not preserve_audio and edit != 'queued_legacy') or edit == 'missing_audio_budget':
         cap = None
         owner.audio_assembly = audio
     owner.audio_mix_facts = lambda ws, task, montage, *, actor, connection=None: audio.mix_facts(ws, task,
@@ -261,6 +261,15 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
             request_id = request['id']
         else:
             job = execution.start('local', task_id, None, snapshot.input_digest, actor=actor)
+            if edit == 'queued_legacy':
+                # Seed the pre-upgrade planning decision, retaining real queue and mix facts.
+                with monkeypatch.context() as old:
+                    old.setattr('app.creation_execution.is_silent_source_render', lambda *_: False)
+                    original = submit_creation_stage(execution, scheduler, job, actor)
+                assert 'audio_mix' in scheduler._get(original).resources
+                assert submit_creation_stage(execution, scheduler, job, actor) == original
+                assert len(repo.job_records.active_creation_request_ids('local', job.id)) == 1
+                return
             if edit == 'missing_audio_budget':
                 with pytest.raises(ValueError, match='音频组装缺少已标定CPU音频预算'):
                     submit_creation_stage(execution, scheduler, job, actor)
@@ -280,6 +289,7 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
             return
         if edit == 'full_silent':
             assert scheduler._get(request_id).resources.get('video_only') is True
+            assert submit_creation_stage(execution, scheduler, job, actor) == request_id
         deadline = time.monotonic()+scheduler.resources.io_window_seconds+2
         grant = scheduler.pick_and_grant()
         while grant is None and time.monotonic() < deadline:

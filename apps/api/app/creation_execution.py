@@ -1160,23 +1160,37 @@ class CreationJobOwnerVerifier:
             resources = {**resources, **render_generation_fields(generation)}
         return key, resources
 
+    @staticmethod
+    def _queued_render_resources(conn, job):
+        rows = conn.execute(
+            "SELECT resources_json FROM device_work_requests WHERE workspace_id=? "
+            "AND owner_type=? AND owner_id=? AND input_digest=? AND unit_key LIKE 'render:%' "
+            "AND state IN ('waiting','blocked','granted','yield_requested') LIMIT 2",
+            (job.workspace_id, DEVICE_OWNER_TYPE, job.id, job.input_digest)).fetchall()
+        if len(rows) > 1:
+            raise RecoveryBlocked('原制作进度待核对，请先查看当前作品。')
+        return json.loads(rows[0][0]) if rows else None
+
     def _render_facts(self, conn, task, plan, *, request=None, actor=None, job=None, prepare_assembly=False,
                       retry_from=None):
         if self.packet_copy_assembly is not None and job is None and request is not None:
             job = self.repository.job_records.get_job_run(task.workspace_id, request.owner_id, connection=conn)
-        if request is not None and request.resources.get('video_only') is True:
+        silent_source_candidate = (request is None and retry_from is None and plan.source_media is not None
+            and plan.source_media.get('preserve_audio') is False
+            and not plan.presenter_share_target)
+        # Replanning after restart must not mint another key for a queued pre-upgrade render.
+        queued = self._queued_render_resources(conn, job) if silent_source_candidate and job is not None else None
+        stored = request.resources if request is not None else queued
+        if stored is not None and stored.get('video_only') is True:
             if self.cpu_render_limits is None:
                 raise ValueError('CPU 成片资源预算尚未配置')
             return cpu_render_facts(self.repository, conn, task, plan, self.cpu_render_limits, request=request,
                 actor=actor, graphic_source_facts=self.graphic_source_facts, video_only=True)
         picture_fragments_enabled = self.picture_fragments is not None and job is not None and not plan.presenter_share_target
-        silent_source_candidate = (request is None and retry_from is None and plan.source_media is not None
-            and plan.source_media.get('preserve_audio') is False
-            and not plan.presenter_share_target)
-        if picture_fragments_enabled or silent_source_candidate:
+        if picture_fragments_enabled or (silent_source_candidate and queued is None):
             montage = creation_task_montage_plan_from_payload(
                 self.repository.get_creation_task_montage_plan(task.workspace_id, task.id, connection=conn))
-            if silent_source_candidate and is_silent_source_render(montage, plan.source_media):
+            if silent_source_candidate and queued is None and is_silent_source_render(montage, plan.source_media):
                 # A new plain CPU render may omit audio. An existing split
                 # render keeps its sealed plan and the original continuation.
                 sealed_picture = job is not None and (
@@ -1192,7 +1206,8 @@ class CreationJobOwnerVerifier:
                     # Keep large timelines on their bounded fragment path. Selecting a
                     # single pass here never grants permission to run the encoder.
                     budget = self.picture_fragments.budget if picture_fragments_enabled else None
-                    if budget is None or not budget.exceeds_picture_limits(resources, resources["timeout_seconds"]):
+                    if budget is None or (budget.allows_template_count(resources.get("template_count", 0))
+                            and not budget.exceeds_picture_limits(resources, resources["timeout_seconds"])):
                         return key, resources
         if picture_fragments_enabled:
             if any(clip.transition_in_seconds for clip in montage.clips):
