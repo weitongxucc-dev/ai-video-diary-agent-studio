@@ -228,12 +228,16 @@ def test_query_after_lost_render_post_keeps_read_semantics_and_edit_receipt():
     assert "未新增制作请求" in reply and result["status"]["video_ready"]
 
 
-@pytest.mark.parametrize("mode", ["lost", "unprepared", "lost_then_unprepared", "unprepared_revoked"])
+@pytest.mark.parametrize("mode", [
+    "lost", "unprepared", "lost_then_unprepared", "unprepared_revoked", "unprepared_expired",
+])
 def test_saved_edit_does_not_hide_later_execution_failure(metadata_http_state, monkeypatch, mode):
     from types import SimpleNamespace
     state = metadata_http_state
-    waiting_for_device = mode in {"unprepared", "unprepared_revoked"}
-    if mode == "unprepared_revoked":
+    device_refused = mode in {"unprepared", "unprepared_revoked", "unprepared_expired"}
+    revoked = mode == "unprepared_revoked"
+    expired = mode == "unprepared_expired"
+    if revoked or expired:
         from datetime import UTC, datetime, timedelta
         from app.creation.contracts import TaskAuthorization
         from app.creation_execution import CreationExecutionActor
@@ -242,9 +246,11 @@ def test_saved_edit_does_not_hide_later_execution_failure(metadata_http_state, m
         actor = CreationExecutionActor("ws", state.member.member_id)
         identity = main._task_authorizations_for_goal(state.repo).identity(actor)
         now = datetime.now(UTC)
-        grant = TaskAuthorization("revoked-grant", "ws", state.task.id, identity,
+        expires_at = now - timedelta(hours=1) if expired else now + timedelta(hours=1)
+        grant = TaskAuthorization("prior-grant", "ws", state.task.id, identity,
             records.task_authorization_goal_revision("ws", state.task.id),
-            ("render",), {}, now, now, now + timedelta(hours=1), revoked_at=now)
+            ("render",), {}, now - timedelta(hours=2), now - timedelta(hours=2),
+            expires_at, revoked_at=now if revoked else None)
         records.save_task_authorization(grant, expected_revision=None)
     conversations = ConversationRepository(state.repo.database_path)
     monkeypatch.setattr(main, "conversation_repo", conversations)
@@ -272,7 +278,7 @@ def test_saved_edit_does_not_hide_later_execution_failure(metadata_http_state, m
     assert failure["submission_effect"] == "not_submitted" and failure["error"] == "host_budget_unavailable"
     assert "DEVICE_" not in str(failure)
     events = [event("apply_typed_edit", details)]
-    if not waiting_for_device:
+    if not device_refused:
         events.append(event("resume_creation_execution", {"kind": "execution_action_failed", "failure": {
             "reason": "HTTP 503 / raw transport error", "submission_effect": "unknown"}}, failed=True))
     if mode != "lost":
@@ -290,25 +296,39 @@ def test_saved_edit_does_not_hide_later_execution_failure(metadata_http_state, m
         readiness = result.edit_request.result["execution_readiness"]
         assert readiness["reason_code"] == "task_authorization_unverified"
         assert "核对作品权限" not in result.reply
-    if mode == "unprepared_revoked":
-        assert result.edit_request.result["execution_readiness"]["reason_code"] == "task_authorization_revoked"
-        assert "制作授权已撤销" in result.reply
-    for text in (reply, result.reply, saved["assistant_text"]):
-        assert "修改已保存" in text
-        assert "HTTP" not in text and "DEVICE_" not in text
-        if waiting_for_device:
-            assert "制作尚未开始" in text and "基础媒体准备" in text
-            assert saved["result"]["awaiting_device_for_edit"] == result.edit_request.result["operation"]["result_version_id"]
+    if revoked or expired:
+        status = "revoked" if revoked else "expired"
+        readiness = result.edit_request.result["execution_readiness"]
+        assert readiness["reason_code"] == f"task_authorization_{status}"
+        assert main._task_authorizations_for_goal(state.repo).status("ws", state.task.id) == status
+        assert ("制作授权已撤销" if revoked else "制作授权已过期") in result.reply
+    assert ("awaiting_device_for_edit" in saved["result"]) == (device_refused and not revoked)
+    for message in (reply, result.reply, saved["assistant_text"]):
+        assert "修改已保存" in message
+        assert "HTTP" not in message and "DEVICE_" not in message
+        if device_refused:
+            assert "制作尚未开始" in message
         else:
-            assert "无法确认" in text and "避免重复提交" in text
-            assert "awaiting_device_for_edit" not in saved["result"]
-        assert "成片已经完成" not in text
+            assert "无法确认" in message and "避免重复提交" in message
+        assert "成片已经完成" not in message
 
     goal = conversations.register_task_goal(turn["id"])
     assert goal is not None
     owner = state.members.resolve_member(state.token).member_id
     scope = (turn["id"], turn["conversation_id"], "ws")
-    if not waiting_for_device:
+    if revoked or expired:
+        readiness = main._goal_readiness_use_case()
+        monkeypatch.setattr(readiness, "host_preparation_required",
+            lambda: pytest.fail("没有当前制作授权时不应检查设备"))
+        assert readiness.verify(goal, {"phase": "apply", "status": "confirmed",
+            "result_version_id": result.edit_request.result["operation"]["result_version_id"]})["status"] == "waiting_identity"
+    if revoked:
+        assert "基础媒体准备" not in saved["assistant_text"]
+        assert "awaiting_device_for_edit" not in goal
+    elif device_refused:
+        assert "基础媒体准备" in saved["assistant_text"]
+        assert saved["result"]["awaiting_device_for_edit"] == result.edit_request.result["operation"]["result_version_id"]
+    if not device_refused or revoked:
         assert not conversations.stop_edit_device_wait(*scope, owner)
         return
     assert goal["waiting_reason"] == "await_render_device_preparation"

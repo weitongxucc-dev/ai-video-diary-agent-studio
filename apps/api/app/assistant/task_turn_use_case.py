@@ -940,10 +940,17 @@ class TaskAssistantTurnUseCase:
         else:
             edit_preview = None
         edit_readiness = None
+        saved_with_revoked_authorization = False
         if edit_request is not None and isinstance(edit_request.result, dict):
             from app.assistant.result_projection import execution_readiness_message
             edit_readiness = edit_request.result.get('execution_readiness')
             readiness_message = execution_readiness_message(edit_readiness)
+            if awaiting_device_for_edit and isinstance(edit_readiness, dict):
+                saved_with_revoked_authorization = (
+                    edit_readiness.get('status'), edit_readiness.get('reason_code')
+                ) == ('not_ready', 'task_authorization_revoked')
+                if saved_with_revoked_authorization:
+                    reply = '修改已保存，可以撤销。本次制作尚未开始。'
             # The save-time snapshot is older than the verified device refusal.
             # Keep definite permission problems, while dropping inconclusive history.
             historical_readiness = awaiting_device_for_edit and isinstance(edit_readiness, dict) and (
@@ -983,7 +990,7 @@ class TaskAssistantTurnUseCase:
         result = {'kind': 'task_turn', 'goal_business_actions': self.action_proofs(workspace_id, task_id, turn_id, media_job=media_job, edit_preview=edit_preview, edit_request=edit_request, execution_status=execution_status), 'edit_preview': bool(edit_preview), 'script_draft': script_draft.id if script_draft else None, 'execution_action': execution_action, 'execution_status': execution_status.get('job', {}).get('status') if isinstance(execution_status, dict) and isinstance(execution_status.get('job'), dict) else None, 'topic_candidates': bool(topic_candidates), 'timeline_action': timeline_action, 'storyboard_regeneration': (yield SerializeView(storyboard_regeneration, 'json')) if storyboard_regeneration else None, 'response': (yield SerializeView(response, 'json'))}
         if completed_local_edit is not None:
             result['completed_local_edit'] = completed_local_edit
-        if awaiting_device_for_edit and edit_request.status == 'recorded':
+        if awaiting_device_for_edit and not saved_with_revoked_authorization and edit_request.status == 'recorded':
             result['awaiting_device_for_edit'] = edit_request.result['operation']['result_version_id']
         if reference_outcome is not None:
             result['reference_edit_outcome'] = reference_outcome
