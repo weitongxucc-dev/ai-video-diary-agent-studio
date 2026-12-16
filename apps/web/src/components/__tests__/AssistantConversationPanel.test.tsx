@@ -4111,12 +4111,20 @@ it("keeps a persisted confirmation waiting after reopening the settled turn", ()
   expect(screen.queryByText("未收到结果")).not.toBeInTheDocument();
 });
 
-it("reads the confirmed timeline save once while keeping the version action and source receipt", () => {
+it.each([false, true])("reads the confirmed timeline save once and keeps the action and original receipt (old permission notice %s)", oldNotice => {
   const saved = projectedTaskConversation("confirmed");
   const turn = saved.turns[0];
   const reply = "修改已保存到可撤销的时间线版本；本次尚未重新生成视频。";
   const repeated = "修改已应用并保存到草稿，可撤销；成片尚未重新生成。";
-  turn.assistant_text = `${reply}\n\n${repeated}`;
+  const previous = "本次保存时后台执行授权未就绪（原授权已过期）；修改已保留。";
+  if (oldNotice) {
+    const response = turn.result!.response as Record<string,unknown>;
+    response.timeline_action = "apply";
+    response.edit_request = {phase: "apply", status: "recorded", result: {
+      execution_readiness: {status: "not_ready", reason_code: "task_authorization_expired"}}};
+  }
+  const raw = `${reply}${oldNotice ? previous : ""}\n\n${repeated}`;
+  turn.assistant_text = raw;
   const event = {type:"business_result" as const,event_id:"confirmed-save",status:"confirmed",phase:"apply",
     task_id:"task-one",actionable:false,result_version_id:"v2",waiting_reason:"当前草稿已保存；这次修改尚未反映到成片。"};
   turn.events = [event];
@@ -4124,7 +4132,9 @@ it("reads the confirmed timeline save once while keeping the version action and 
   const open = vi.fn();
   render(<AssistantConversationPanel state={state({conversation:saved})} input="" onInput={vi.fn()} onSend={vi.fn()}
     onOpenResultStage={open} busy={false} configured scopeLabel="当前作品"/>);
-  expect(screen.getByText(reply)).toBeVisible();
+  expect(screen.queryByText(/后台执行授权/)).not.toBeInTheDocument();
+  expect(screen.getByText(oldNotice ? reply + "保存时制作授权已过期。继续制作前，请重新授权。" : reply)).toBeVisible();
+  expect(turn.assistant_text).toBe(raw);
   expect(screen.queryByText(repeated)).not.toBeInTheDocument();
   const details = screen.getByText("处理详情").closest("details")!;
   expect(details).not.toHaveAttribute("open");

@@ -621,8 +621,6 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
   const readiness = restore?.receipt?.status === 'applied'
     ? restore.receipt.execution_readiness : appliedEdit && 'execution_readiness' in appliedEdit ? appliedEdit.execution_readiness : null;
   const readinessMessage = editExecutionReadinessMessage(readiness);
-  const savedReply = displaySavedReadiness(readableAssistantReply(turn), readiness, readinessMessage);
-  const readinessAlreadyVisible = Boolean(readinessMessage && savedReply.includes(readinessMessage));
   const readinessBlocked = Boolean(readiness && typeof readiness === "object" && "status" in readiness && readiness.status === "not_ready");
   const restoreSummary=restore?.receipt?.status==='applied'?'原修改的撤销或重做已保存为新版本'
     : restore?.receipt?.status==='refused' || restore?.failure?.submission_effect==='rejected'?'原撤销或重做已被拒绝'
@@ -709,13 +707,16 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
   const resultTarget = location?.stage === "montage" ? location.target : undefined;
   // The saved reply can include both the host's timeline receipt and its
   // standardized closing paragraph. Keep the former in the reading flow.
+  const rawReply = readableAssistantReply(turn);
   const closingReceipt = businessSummary ? `\n\n${businessSummary}` : null;
   const duplicateClosingReceipt = continuation?.phase === "apply" && continuation.status === "confirmed"
     && Boolean(continuation.result_version_id) && !unknownRequest && closingReceipt
-    && savedReply.endsWith(closingReceipt)
-    && savedReply.slice(0, -closingReceipt.length).includes("修改已保存到可撤销的时间线版本；本次尚未重新生成视频。");
-  const readingTurn = duplicateClosingReceipt && closingReceipt
-    ? {...turn, assistant_text: savedReply.slice(0, -closingReceipt.length)} : {...turn, assistant_text: savedReply};
+    && rawReply.endsWith(closingReceipt)
+    && rawReply.slice(0, -closingReceipt.length).includes("修改已保存到可撤销的时间线版本；本次尚未重新生成视频。");
+  const replyBody = duplicateClosingReceipt && closingReceipt ? rawReply.slice(0, -closingReceipt.length) : rawReply;
+  const savedReply = displaySavedReadiness(replyBody, readiness, readinessMessage);
+  const readinessAlreadyVisible = Boolean(readinessMessage && savedReply.includes(readinessMessage));
+  const readingTurn = {...turn, assistant_text: savedReply};
   const blocks = publicConversationBlocks(readingTurn, continuation?.event_id).filter(block => !noCandidate || block.kind !== "text");
   const tools = blocks.flatMap(block => block.kind === "tools" ? block.tools : []);
   const unknownTool = tools.find(tool => tool.failure?.submission_effect === "unknown" || tool.state === "unreturned");
