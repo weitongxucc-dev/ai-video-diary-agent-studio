@@ -234,6 +234,7 @@ def test_public_turn_binds_real_preflight_before_process_and_preserves_selected_
         assert kwargs["env"]["AI_VIDEO_DIARY_AGENT_TASK_READ_READY"] == "1"
         assert json.loads(kwargs["env"]["AI_VIDEO_DIARY_AGENT_EDIT_CAPABILITIES"])["schema"] == {"type": "object", "properties": {}}
         assert str(extension) == json.loads(kwargs["message"])["extensionPath"]
+        assert json.loads(kwargs["message"])["modelConnectionOrigin"] == "extra"
         assert "synthetic-private-key" not in " ".join(command)
         assert "synthetic-profile" not in kwargs["message"]
         assert "creator_preferences" in kwargs["message"] and "plain" in kwargs["message"]
@@ -244,7 +245,7 @@ def test_public_turn_binds_real_preflight_before_process_and_preserves_selected_
 
     monkeypatch.setattr(host, "_run_pi_streaming", controlled_runner)
     events = []
-    answer, preview = host.run_task_turn(Settings(), workspace_id="workspace", task_id="task_fixture",
+    answer, preview = host.run_task_turn(Settings(llm_connection_origin="extra"), workspace_id="workspace", task_id="task_fixture",
         conversation_id="conversation", message="original instruction", stage="montage", selected_refs=[], playhead_ms=None,
         local_member_token="synthetic-member", caller_user_id="member", on_event=events.append,
         task_version={"timeline_version_id": None, "timeline_sequence": 0})

@@ -514,7 +514,13 @@ class _TurnView extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                 ),
                 subtitle: ConversationJobStatus(
-                  key: ValueKey(taskId),
+                  // A new version or changed playback availability needs a
+                  // fresh progress read even if the old request is in flight.
+                  key: ValueKey((
+                    taskId,
+                    task['current_timeline_version_id'],
+                    playable,
+                  )),
                   store: commands.store,
                   taskId: taskId,
                   turnId: turn.turnId,

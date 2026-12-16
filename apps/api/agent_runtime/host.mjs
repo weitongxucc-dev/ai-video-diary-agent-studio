@@ -128,7 +128,7 @@ if (input.factMode) {
   } finally { lines.close(); }
 } else {
 const result = createSessionResult(input.sessionId, input.modelProvider, input.modelId,
-  attempt => emit({type:"diary_model_attempt", attempt}));
+  attempt => emit({type:"diary_model_attempt", attempt}), input.modelConnectionOrigin);
 let rebindTools;
 const inputExtension = creationInputExtension({
   ask, getSession: () => session, rebind: async environment => {

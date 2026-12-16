@@ -50,3 +50,67 @@ export function withCurrentTaskContext(messages, taskContext) {
     {role:'user',timestamp:Date.now(),content:[{type:'text',text:TASK_CONTEXT_PREFIX + snapshot}]});
   return projected;
 }
+
+const MATERIAL_EVIDENCE = 'read_material_evidence';
+const MATERIAL_EVIDENCE_REFERENCE = '读取成功。正文与同一次输入中上一份相同参数的完整素材证据逐字一致，请使用那份完整回执。';
+
+function rememberToolEntry(entries, id, entry) {
+  // Ambiguous IDs cannot prove a call and result are paired.
+  entries.set(id, entries.has(id) ? null : entry);
+}
+
+export function withUniqueMaterialEvidence(messages) {
+  const calls = new Map();
+  const results = new Map();
+  let section = 0;
+  let assistantIndex = -1;
+  for (const [index,message] of messages.entries()) {
+    if (message.role === 'user' || message.role === 'compactionSummary' || message.role === 'branchSummary') {
+      section++;
+      assistantIndex = -1;
+    } else if (message.role === 'assistant') {
+      assistantIndex = index;
+      for (const call of message.content ?? []) {
+        if (call.type === 'toolCall' && call.id) {
+          rememberToolEntry(calls, call.id, {call,index,stopReason:message.stopReason});
+        }
+      }
+    } else if (message.role === 'toolResult' && message.toolCallId) {
+      rememberToolEntry(results, message.toolCallId, {message,index,section,assistantIndex});
+    }
+  }
+
+  const complete = new Map();
+  const references = new Set();
+  for (const [id,result] of results) {
+    const entry = calls.get(id);
+    if (!entry || !result || entry.index !== result.assistantIndex
+      || entry.stopReason !== 'toolUse' || entry.call.name !== MATERIAL_EVIDENCE) continue;
+
+    const {toolName,isError,details,content} = result.message;
+    if (toolName !== MATERIAL_EVIDENCE || isError !== false || !details
+      || content?.length !== 1 || content[0].type !== 'text') continue;
+
+    const {invocation_input_id: inputId,...evidence} = details;
+    const args = entry.call.arguments;
+    const body = content[0].text;
+    // The product tool adds the verified input ID to details, not to the body.
+    // An earlier shortened result or an unversioned read cannot anchor a reference.
+    if (typeof inputId !== 'string' || !inputId
+      || typeof args?.expected_updated_at !== 'string' || !args.expected_updated_at
+      || typeof args.asset_id !== 'string' || !args.asset_id || args.asset_id !== evidence.asset_id
+      || args.expected_updated_at !== evidence.updated_at || !Array.isArray(evidence.items)
+      || body !== JSON.stringify(evidence)) continue;
+
+    const key = JSON.stringify([result.section,JSON.stringify(args,Object.keys(args).sort())]);
+    const previous = complete.get(key);
+    if (previous?.inputId === inputId && previous.body === body
+      && Buffer.byteLength(body) > Buffer.byteLength(MATERIAL_EVIDENCE_REFERENCE)) {
+      references.add(result.index);
+    } else {
+      complete.set(key,{inputId,body});
+    }
+  }
+  return references.size ? messages.map((message,index) => references.has(index)
+    ? {...message,content:[{type:'text',text:MATERIAL_EVIDENCE_REFERENCE}]} : message) : messages;
+}

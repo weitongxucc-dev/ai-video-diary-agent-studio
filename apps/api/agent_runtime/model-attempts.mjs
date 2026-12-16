@@ -39,13 +39,15 @@ function streamingTokens(api, chunk, previous) {
 
 // Instrument only this invocation's ModelRuntime. Each logical stream owns its
 // transport retries and final receipt, including parallel SDK summary calls.
-export function modelAttempts(invocationId, provider, publish = () => {}) {
+export function modelAttempts(invocationId, provider, publish = () => {}, connectionOrigin) {
+  const hasConnectionOrigin = provider && (connectionOrigin === "default" || connectionOrigin === "extra");
   const rows = [];
   function instrument(runtime) {
     const streamSimple = runtime.streamSimple.bind(runtime);
     runtime.streamSimple = (model, context, options = {}) => {
       const target = new URL(model.baseUrl);
-      const connection = createHash("sha256").update(target.origin + target.pathname.replace(/\/+$/, "")).digest("hex").slice(0, 20);
+      const addressDigest = createHash("sha256").update(target.origin + target.pathname.replace(/\/+$/, "")).digest("hex").slice(0, 20);
+      const connection = hasConnectionOrigin ? `${connectionOrigin}:${provider}:${addressDigest}` : addressDigest;
       const transport = options.fetch ?? globalThis.fetch;
       let current;
       let retryAllowed = false;

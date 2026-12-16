@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 import {mkdtemp, writeFile, readFile, mkdir, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {dirname, join} from "node:path";
@@ -399,6 +400,75 @@ test('anonymous Pi requests stop at a loopback server redirect', async t => {
     assert.equal(redirectedCalls, 0);
   } finally {
     current.session.dispose();
+  }
+});
+
+test("Pi accounts for the actual default and extra connections at the same address", {timeout: 15000}, async t => {
+  const options = await fixture();
+  t.after(() => rm(options.cwd, {recursive: true, force: true}));
+  const requests = [];
+  const provider = createServer(async (request, response) => {
+    let raw = "";
+    for await (const chunk of request) raw += chunk;
+    requests.push({body: JSON.parse(raw), headers: request.headers, path: request.url});
+    if (requests.length === 2) {
+      response.writeHead(429, {"retry-after": "0"}).end("synthetic rate limit");
+      return;
+    }
+    const tokens = requests.length === 1 ? 11 : 23;
+    const chunk = {id: "synthetic", model: options.modelId, choices: [{
+      index: 0, delta: {role: "assistant", content: "已完成回环验证"}, finish_reason: "stop",
+    }], usage: {prompt_tokens: tokens - 1, completion_tokens: 1, total_tokens: tokens}};
+    response.writeHead(200, {"content-type": "text/event-stream"});
+    response.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
+  });
+  provider.listen(0, "127.0.0.1");
+  await once(provider, "listening");
+  t.after(() => { provider.closeAllConnections(); provider.close(); });
+  const baseUrl = `http://127.0.0.1:${provider.address().port}/v1`;
+  const digest = createHash("sha256").update(baseUrl).digest("hex").slice(0, 20);
+  await writeFile(join(options.cwd, "models.json"), JSON.stringify({providers: {"ai-video-diary": {
+    baseUrl, api: "openai-completions", apiKey: "synthetic-unused", models: [{id: options.modelId}],
+  }}}));
+
+  async function run(modelConnectionOrigin) {
+    const child = spawn(process.execPath, [hostPath], {stdio: ["pipe", "pipe", "pipe"]});
+    t.after(() => { if (child.exitCode === null) child.kill(); });
+    let stdout = "", stderr = "";
+    child.stdout.setEncoding("utf8").on("data", value => { stdout += value; });
+    child.stderr.setEncoding("utf8").on("data", value => { stderr += value; });
+    const complete = once(child, "close");
+    child.stdin.end(JSON.stringify({...options, modelProvider: "deepseek", modelConnectionOrigin,
+      tools: [], message: "只做本地用量验证"}) + "\n");
+    const [code] = await complete;
+    assert.equal(code, 0, stderr || stdout);
+    const events = stdout.trim().split("\n").map(line => JSON.parse(line));
+    const final = events.find(row => row.type === "creation_session_result");
+    const immediate = events.filter(row => row.type === "diary_model_attempt").map(row => row.attempt);
+    assert.equal(final.status, "settled");
+    const lastUpdates = new Map(immediate.map(row => [row.id, row]));
+    assert.deepEqual([...lastUpdates.values()], final.model_attempts);
+    assert.ok(immediate.some(row => row.status === "unknown"));
+    return final.model_attempts;
+  }
+
+  const [defaultAttempt] = await run("default");
+  const [refused, retry] = await run("extra");
+  const [unattributed] = await run(undefined);
+  assert.equal(defaultAttempt.connection, `default:deepseek:${digest}`);
+  assert.equal(defaultAttempt.provider_usage.totalTokens, 11);
+  assert.equal(refused.connection, `extra:deepseek:${digest}`);
+  assert.equal(refused.http_status, 429);
+  assert.equal(refused.provider_usage, null);
+  assert.equal(retry.connection, refused.connection);
+  assert.equal(retry.retry_of, refused.id);
+  assert.equal(retry.provider_usage.totalTokens, 23);
+  assert.equal(unattributed.connection, digest);
+  assert.equal(requests.length, 4);
+  for (const request of requests) {
+    assert.equal(request.body.model, options.modelId);
+    assert.equal(request.path, "/v1/chat/completions");
+    assert.doesNotMatch(JSON.stringify(request), /modelConnectionOrigin|default:deepseek:|extra:deepseek:/);
   }
 });
 

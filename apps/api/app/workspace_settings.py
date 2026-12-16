@@ -601,7 +601,8 @@ def workspace_settings(
             field: value for field in WORKSPACE_SECRET_FIELDS
             if (value := read_workspace_secret(workspace_id, field))
         }
-    return WorkspaceSettings(workspace_id=workspace_id, settings=replace(settings, **secrets))
+    return WorkspaceSettings(workspace_id=workspace_id,
+                             settings=replace(settings, llm_connection_origin="default", **secrets))
 
 
 def _workspace_connection_settings(workspace_id: str, base: Settings | None) -> Settings:

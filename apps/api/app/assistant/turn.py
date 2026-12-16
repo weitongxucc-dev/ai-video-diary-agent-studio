@@ -214,6 +214,7 @@ def run_turn(
             "modulePath": env["AI_VIDEO_DIARY_AGENT_PI_MODULE"], "cwd": str(runtime_root),
             "sessionDir": str(root / "sessions"), "sessionId": str(session_id),
             "modelId": model, "modelProvider": settings.effective_llm_provider,
+            "modelConnectionOrigin": settings.llm_connection_origin,
             **({"thinkingLevel": settings.llm_thinking_level} if settings.llm_thinking_level is not None else {}),
             "taskContext": task_context, "systemPrompt": prompt, "extensionPath": str(extension),
             "tools": tool_names.split(","), "message": model_message, "inputEnabled": input_handler is not None,

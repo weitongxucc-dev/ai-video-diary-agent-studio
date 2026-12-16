@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {createNativeTaskTools} from './native-tools.mjs';
-import {configureContextCompaction, withCurrentTaskContext} from './context-policy.mjs';
+import {configureContextCompaction, withCurrentTaskContext, withUniqueMaterialEvidence} from './context-policy.mjs';
 import {loadSkillManifests} from './skills/manifest.mjs';
 import {readPackagedCreationSkill} from './skills/read-packaged-skill.mjs';
 
@@ -45,9 +45,14 @@ export async function openCreationSession({ modulePath, cwd, sessionDir, session
     retry: { enabled: false, provider: { maxRetries: 1 } },
   });
   let currentTaskContext = taskContext;
-  const taskContextExtension = agent => agent.on('context', event => {
-    if (!currentTaskContext) return;
-    return {messages: withCurrentTaskContext(event.messages, currentTaskContext)};
+  const homePlanning = process.env.AI_VIDEO_DIARY_AGENT_TASK_ID === ""
+    && process.env.AI_VIDEO_DIARY_AGENT_STAGE === "";
+  const modelContextExtension = agent => agent.on('context', event => {
+    if (currentTaskContext) return {messages: withCurrentTaskContext(event.messages, currentTaskContext)};
+    if (homePlanning) {
+      const messages = withUniqueMaterialEvidence(event.messages);
+      if (messages !== event.messages) return {messages};
+    }
   });
   const taskDiscoveryGuidance = discoverTaskTools
     ? "Codemode 按本轮授权列出工具。先找名称，只返回名称列表："
@@ -74,7 +79,7 @@ export async function openCreationSession({ modulePath, cwd, sessionDir, session
     additionalSkillPaths: [join(resources, "skills")],
     additionalPromptTemplatePaths: [join(resources, "prompts")],
     extensionFactories: [...(productExtension ? [productExtension.extension] : []),
-      ...compactCodemode, ...extensionFactories, ...cloudPrompt, taskContextExtension],
+      ...compactCodemode, ...extensionFactories, ...cloudPrompt, modelContextExtension],
     systemPrompt: `${systemPrompt}
 创作方法按需用 read_creation_skill 读取：原声口播 source-speech、旁白配素材 narration-materials、局部修改 local-edit、动画模板与程序化制作 visual-template、受控粗剪适配 cut-as-code-video-cut、参考视频复刻适配 openfilm-replicate。
 ${await readFile(join(resources,"prompts/action-selection.md"),"utf8")}

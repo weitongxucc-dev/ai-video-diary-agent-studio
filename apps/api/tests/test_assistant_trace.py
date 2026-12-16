@@ -382,6 +382,53 @@ def test_stopped_turn_preserves_scoped_attempt_through_late_receipt(tmp_path):
         receipt['id'], 'interrupted', 200, None)
 
 
+def test_usage_route_reads_connection_attribution_after_reopen(tmp_path):
+    from uuid import uuid4
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.assistant.conversation_routes import ConversationHTTPAdapter, build_conversation_router
+    from app.conversation_repository import ConversationRepository
+
+    repo, _ = _usage_repositories(tmp_path)
+    workspace, member = "workspace", "member"
+    conversation_id = repo.create(workspace, member, "task", "task")["id"]
+    digest = "0123456789abcdef0123"
+    default, extra = f"default:deepseek:{digest}", f"extra:deepseek:{digest}"
+    for connection, tokens in ((default, 11), (extra, 23), (digest, 7)):
+        chat = repo.get(conversation_id, workspace, member)
+        draft = repo.save_draft(conversation_id, workspace, member, "read current task", chat["draft_version"])
+        turn, _ = repo.create_turn_idempotent(conversation_id, workspace, member, "read current task",
+                                             str(uuid4()), draft["draft_version"])
+        attempt = {"id": f"{uuid4()}:1", "model": "same-model", "provider": "deepseek",
+                   "connection": connection, "status": "unknown"}
+        repo.record_model_attempt(workspace, member, conversation_id, turn["id"], attempt)
+        complete = {**attempt, "status": "succeeded", "provider_usage": {"totalTokens": tokens}}
+        repo.finish_turn(turn["id"], "completed", result={"model_attempts": [complete]})
+
+    def cold_repo():
+        return ConversationRepository(repo.database_path, initialize=False)
+
+    adapter = ConversationHTTPAdapter(conversations_for=cold_repo, workspace_for=lambda _: workspace,
+        member_for=lambda _request, _workspace: member, validate_scope=lambda *_: None,
+        **{key: None for key in ("owned_conversation", "clean_text", "validate_reference", "recover_request",
+            "require_actor", "segment_for", "restore_for", "input_context", "preflight", "render_plan")})
+    app = FastAPI()
+    app.include_router(build_conversation_router(lambda: adapter))
+    day = turn["created_at"][:10]
+    params = {"start": day, "end": day, "group_by": "connection"}
+    with TestClient(app) as client:
+        response = client.get("/api/assistant/usage", params=params)
+        assert response.status_code == 200
+        assert {group["key"]: (group["attempts"], group["tokens"]["totalTokens"])
+                for group in response.json()["groups"]} == {default: (1, 11), extra: (1, 23), digest: (1, 7)}
+        selected = client.get("/api/assistant/usage", params={**params, "selected": extra})
+        assert selected.status_code == 200
+        assert [(row["connection"], row["provider_usage"]["totalTokens"])
+                for row in selected.json()["details"]] == [(extra, 23)]
+
+
 def test_usage_diagnostics_filters_persisted_reasons_without_counting_them_as_model_failures(tmp_path):
     from app.assistant.model_usage import report_usage
 

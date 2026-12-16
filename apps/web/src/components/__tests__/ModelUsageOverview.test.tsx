@@ -1,9 +1,10 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { CreationPlanApiError } from "@/lib/api/creation-transport";
 import { ModelUsageOverview } from "../ModelUsageOverview";
 
 const read = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/api/creation-transport", () => ({ creationPlanRequest: read }));
+vi.mock("@/lib/api/creation-transport", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/api/creation-transport")>(), creationPlanRequest: read }));
 afterEach(cleanup);
 
 it("finds text-only replies across saved turns without treating the model call as failed", async () => {
@@ -42,8 +43,57 @@ it("shows the original delivery version after an interruption without claiming a
   render(<ModelUsageOverview/>);
   fireEvent.change(screen.getByLabelText("诊断筛选"), {target: {value: "production_recovered"}});
   fireEvent.click(await screen.findByText(/第 4 轮/,{selector: "summary"}));
-  expect(screen.getByText(/原制作作业 job-original.*恢复后交付第 2 版/)).toBeVisible();
+  expect(screen.getByText("恢复后交付第 2 版")).toBeVisible();
+  expect(screen.getByText("原制作作业 job-original")).not.toBeVisible();
+  fireEvent.click(screen.getByText("查看技术诊断"));
+  expect(screen.getByText("原制作作业 job-original")).toBeVisible();
   expect(screen.getByText(/回合未完成.*尚无完整的助手抽查结论/)).toBeVisible();
   expect(screen.getByRole("link", {name: "打开原作品的第 4 轮"})).toHaveAttribute("href",
     "/tasks/work?diagnostic_conversation=chat&diagnostic_turn=turn");
+});
+
+it("distinguishes same-address connections, leaves older usage unattributed and retries the same filter safely", async () => {
+  const digest = "0123456789abcdef0123";
+  const keys = [`default:deepseek:${digest}`, `extra:deepseek:${digest}`, digest];
+  const totals = [11, 23, 7];
+  const selected: string[] = [];
+  read.mockImplementation(async (url: string) => {
+    const params = new URL(url, "http://localhost").searchParams;
+    if (params.get("group_by") !== "connection") return {groups: [], details: [], count: 0};
+    const key = params.get("selected");
+    if (key) {
+      selected.push(key);
+      if (selected.length === 1) throw new Error("HTTP 503 qa_private_field");
+    }
+    const groups = keys.map((k, i) => ({key:k, attempts:1, measured:1, succeeded:1, latency_samples:0,
+      tokens:{totalTokens:totals[i]}}));
+    const details = groups.filter(g => g.key === key).map(g => ({id:"attempt", sequence:1, model:"Flash",
+      status:"succeeded", provider:"deepseek", connection:g.key, provider_usage:g.tokens}));
+    return {groups, details, count:details.length};
+  });
+  render(<ModelUsageOverview/>);
+  fireEvent.change(screen.getByLabelText("汇总方式"), {target:{value:"connection"}});
+  expect(await screen.findByRole("button", {name:"默认连接 · DeepSeek"})).toBeVisible();
+  expect(screen.getByRole("button", {name:"未区分连接"})).toBeVisible();
+  fireEvent.click(screen.getByRole("button", {name:"额外连接 · DeepSeek"}));
+  expect(await screen.findByRole("alert")).not.toHaveTextContent(/503|qa_private_field/);
+  fireEvent.click(screen.getByRole("button", {name:"重新读取"}));
+  fireEvent.click(await screen.findByText(/模型请求成功.*23 Token/));
+  expect(screen.getByText("连接 额外连接 · DeepSeek")).toBeVisible();
+  expect(selected).toEqual([keys[1], keys[1]]);
+  expect(document.body).not.toHaveTextContent(digest);
+  fireEvent.click(screen.getByRole("button", {name:"未区分连接"}));
+  expect(await screen.findByText(/模型请求成功.*7 Token/)).toBeVisible();
+  expect(selected.at(-1)).toBe(digest);
+});
+
+it("withdraws previous usage and links to workspace settings when access is denied", async () => {
+  read.mockResolvedValueOnce({groups:[{key:"2026-12-16",attempts:1,measured:1,succeeded:1,
+    latency_samples:0,tokens:{totalTokens:11}}],details:[],count:0})
+    .mockRejectedValueOnce(new CreationPlanApiError(403,null,"qa_private_field"));
+  render(<ModelUsageOverview/>);
+  fireEvent.click(await screen.findByRole("button", {name:"2026-12-16"}));
+  expect(await screen.findByRole("link", {name:"核对账号与工作区"})).toHaveAttribute("href", "/settings?section=creators");
+  expect(screen.getByRole("alert")).not.toHaveTextContent(/403|qa_private_field/);
+  expect(screen.queryByText(/已知总 Token 11/)).toBeNull();
 });

@@ -57,6 +57,7 @@ MobileStore host(
   FutureOr<List<Map<String, dynamic>>> Function(String?)? history,
   String Function()? currentConversation,
   FutureOr<Map<String, dynamic>?> Function(String?)? currentJob,
+  List<Map<String, dynamic>> Function()? currentTasks,
   bool Function()? online,
   String Function()? member,
   int Function(String?)? historyStatus,
@@ -76,7 +77,7 @@ MobileStore host(
       }
       if (request.url.path == '/api/creation-tasks') {
         return json({
-          'items': [task],
+          'items': currentTasks?.call() ?? [task],
         });
       }
       if (request.url.path == '/api/creation-tasks/task-a/job-runs') {
@@ -968,6 +969,77 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     },
   );
+
+  testWidgets('an open work ignores progress read before a new version', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final old = Completer<void>(), oldStarted = Completer<void>();
+    var holdOld = false, version = 1, writes = 0;
+    List<Map<String, dynamic>> tasks() => [
+      {
+        ...task,
+        'current_timeline_version_id': 'v$version',
+        'timeline_sequence': version,
+        'output_ready': true,
+      },
+    ];
+    final store = host(
+      (request) async {
+        if (request.method == 'POST') writes++;
+        return http.Response('', 500);
+      },
+      history: (target) => [
+        if (target == 'task-a') turn('调整这部作品', '电脑已收到要求。', taskId: target),
+      ],
+      currentTasks: tasks,
+      currentJob: (_) async {
+        final observed = version;
+        if (observed == 1 && holdOld) {
+          oldStarted.complete();
+          await old.future;
+        }
+        return {
+          'id': 'job-$observed',
+          'assistant_turn_id': turnId,
+          'status': observed == 1 ? 'running' : 'succeeded',
+          if (observed == 1) 'progress': 24,
+        };
+      },
+    )..tasks = tasks();
+    addTearDown(store.dispose);
+    final commands = CommandController(store);
+    addTearDown(commands.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ConversationPage(commands: commands, onConnect: () {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    commands.select('task-a');
+    await tester.pumpAndSettle();
+    final previous = find.text('这条请求 · 正在处理 24%');
+    final completed = find.text('这条请求 · 这一步已完成');
+    expect(previous, findsOneWidget);
+    await tester.enterText(find.byType(TextField), '尚未发送的追问');
+
+    holdOld = true;
+    await tester.pump(const Duration(seconds: 4));
+    expect(oldStarted.isCompleted, isTrue);
+    version = 2;
+    await store.refresh();
+    await tester.pumpAndSettle();
+    expect(find.text('作品当前第 2 版可播放'), findsOneWidget);
+    final settledBeforeOldRead = completed.evaluate().isNotEmpty;
+
+    old.complete();
+    await tester.pumpAndSettle();
+    expect(previous, findsNothing);
+    expect(settledBeforeOldRead, isTrue);
+    expect(completed, findsOneWidget);
+    expect(find.text('尚未发送的追问'), findsOneWidget);
+    expect(writes, 0);
+  });
 
   testWidgets(
     'foreground progress ignores the previous version read still in flight',

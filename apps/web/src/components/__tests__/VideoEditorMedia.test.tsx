@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createRef, type ComponentProps } from "react";
 import { WorkspacePageContext, type WorkspacePageSlot } from "../workbench/context";
+import { MediaVisibility } from "../ui/media-visibility";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CreationTaskMontageClip, CreationTaskWorkspace } from "@/lib/types";
 import { ASSISTANT_LOCATE_REFERENCE_EVENT } from "@/lib/assistant-reference";
@@ -447,6 +448,78 @@ describe("source and output playback identity", () => {
     fireEvent.loadedMetadata(ref.current!);
     expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
     expect(play).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops bounded replay between media updates and cancels the frame check on a version change", () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+    let checkEnd: FrameRequestCallback | undefined;
+    const request = vi.spyOn(window, "requestAnimationFrame").mockImplementation(callback => {
+      checkEnd = callback;
+      return 41;
+    });
+    const cancel = vi.spyOn(window, "cancelAnimationFrame");
+    const ref = createRef<HTMLVideoElement>();
+    const range = { startSeconds: .5, endSeconds: 2.7, mediaReady: true };
+    const view = render(stage(workspace(clip, "/output.mp4"), ref, range));
+    const player = ref.current!;
+    fireEvent.canPlay(player);
+    fireEvent.click(screen.getByRole("button", { name: "回放刚才的修改" }));
+    fireEvent.play(player);
+
+    expect(request).toHaveBeenCalledOnce();
+    const pauses = vi.mocked(player.pause).mock.calls.length;
+    player.currentTime = 2.65;
+    act(() => checkEnd!(0));
+    expect(player.pause).toHaveBeenCalledTimes(pauses);
+    expect(request).toHaveBeenCalledTimes(2);
+    player.currentTime = 2.71;
+    act(() => checkEnd!(16));
+    expect(player.currentTime).toBe(2.7);
+    expect(player.pause).toHaveBeenCalledTimes(pauses + 1);
+    expect(request).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "回放刚才的修改" }));
+    fireEvent.play(player);
+    view.rerender(stage(workspace(clip, "/output.mp4", "timeline-2"), ref));
+    expect(cancel).toHaveBeenCalledWith(41);
+    fireEvent.loadedMetadata(ref.current!);
+    expect(play).toHaveBeenCalledTimes(2);
+  });
+
+  it("ends replay when comparison hides the kept-mounted editor and restores only its position", () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+    let checkEnd: FrameRequestCallback | undefined;
+    const request = vi.spyOn(window, "requestAnimationFrame").mockImplementation(callback => {
+      checkEnd = callback;
+      return 47;
+    });
+    const cancel = vi.spyOn(window, "cancelAnimationFrame");
+    const ref = createRef<HTMLVideoElement>();
+    const data = workspace(clip, "/output.mp4");
+    const range = { startSeconds: .5, endSeconds: 2.7, mediaReady: true };
+    const viewFor = (visible: boolean) => <MediaVisibility visible={visible}>{stage(data, ref, range)}</MediaVisibility>;
+    const view = render(viewFor(true));
+    const player = ref.current!;
+    fireEvent.canPlay(player);
+    fireEvent.click(screen.getByRole("button", { name: "回放刚才的修改" }));
+    fireEvent.play(player);
+    player.currentTime = 1.2;
+    fireEvent.timeUpdate(player);
+
+    view.rerender(viewFor(false));
+    expect(ref.current).toBe(player);
+    expect(player).not.toHaveAttribute("src");
+    fireEvent.pause(player);
+    expect(cancel).toHaveBeenCalledWith(47);
+    act(() => checkEnd!(16));
+    expect(request).toHaveBeenCalledOnce();
+
+    view.rerender(viewFor(true));
+    fireEvent.loadedMetadata(player);
+    fireEvent.canPlay(player);
+    expect(player.currentTime).toBe(1.2);
+    expect(play).toHaveBeenCalledOnce();
+    expect(screen.getByRole("button", { name: "回放刚才的修改" })).toBeEnabled();
   });
 
   it("consumes a replay input once and keeps manual replay when the browser requires a click", async () => {

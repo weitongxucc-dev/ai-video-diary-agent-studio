@@ -86,6 +86,7 @@ def test_saved_connections_do_not_replace_the_workspace_default_or_each_others_k
 
     for chosen, wanted_key in ((deepseek, "synthetic-deepseek"), (minimax, "synthetic-minimax")):
         result = connections.resolve_llm_connection(workspace_id, chosen, Settings(llm_api_key="other-base-key"))
+        assert result.llm_connection_origin == "extra"
         assert (result.effective_llm_provider, result.effective_llm_model, result.effective_llm_api_key) == (
             chosen["provider"], chosen["model"], wanted_key,
         )
@@ -94,7 +95,10 @@ def test_saved_connections_do_not_replace_the_workspace_default_or_each_others_k
         for provider in ("deepseek", "minimax")
     ]
     assert storage.workspace_connection_revision(workspace_id) == default_revision
-    assert storage.workspace_settings(workspace_id).settings.effective_llm_api_key == "synthetic-default"
+    default_settings = storage.workspace_settings(workspace_id).settings
+    assert default_settings.effective_llm_api_key == "synthetic-default"
+    assert default_settings.llm_connection_origin == "default"
+    assert Settings().llm_connection_origin is None
 
     removed = settings_client.post(PATH, json={
         "provider": "deepseek", "action": "delete", "expected_revision": deepseek["revision"],

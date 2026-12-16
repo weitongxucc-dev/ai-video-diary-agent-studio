@@ -5,13 +5,13 @@ import { measuredTokens, modelAttempts } from "./model-attempts.mjs";
 const QUEUE_STATUSES = new Set(["queued", "dequeued", "consumed", "cancelled", "pending", "running", "completed"]);
 
 /** This invocation's results only; restoring SDK history never replays receipts. */
-export function createSessionResult(sessionId, provider = null, model = null, publishAttempt) {
+export function createSessionResult(sessionId, provider = null, model = null, publishAttempt, connectionOrigin) {
   const result = {type:"creation_session_result", protocol:1, owner:"pi-coding-agent-sdk",
     session_id:sessionId, provider, model, status:"failed", answer:"", tool_results:[],
     provider_usage:null, usage_status:"unknown", trace_events:[]};
   const usageSeen = new WeakSet();
   const invocationId = randomUUID();
-  const attempts = modelAttempts(invocationId, provider, publishAttempt);
+  const attempts = modelAttempts(invocationId, provider, publishAttempt, connectionOrigin);
   const eventIds = new Map();
   let traceStep = 0;
   let messageStarted = null;
