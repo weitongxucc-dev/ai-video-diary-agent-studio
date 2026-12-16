@@ -1,7 +1,9 @@
+import { webcrypto } from "node:crypto";
 import { chooseSelectValue } from "./select-interaction";
 import { useState } from "react";
 import * as api from "@/lib/api";
 import * as taskMediaApi from "@/lib/api/task-media";
+import { storeLocalMemberToken } from "@/lib/local-member-auth";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CreationTaskWorkspace } from "../CreationTaskWorkspace";
@@ -216,10 +218,14 @@ vi.mock("../DesktopVoiceRecorder", () => ({
 }));
 
 vi.mock("@/lib/auth/routing", () => ({ isLocalAuthMode: () => true }));
-vi.mock("@/lib/local-member-auth", async importOriginal => ({
-  ...await importOriginal<typeof import("@/lib/local-member-auth")>(),
-  ensureLocalMemberIdentity: async () => ({ member_id: "member-1", role: "owner", member_token: "fixture-token" }),
-}));
+vi.mock("@/lib/local-member-auth", async importOriginal => {
+  const member = { member_id: "member-1", role: "owner", member_token: "fixture-token" };
+  return {
+    ...await importOriginal<typeof import("@/lib/local-member-auth")>(),
+    ensureLocalMemberIdentity: async () => member,
+    fetchLocalMemberIdentity: async () => member,
+  };
+});
 vi.mock("@/hooks/useLocalMemberIdentity", () => ({ useLocalMemberIdentity: () => ({ role: "owner", token: "fixture-token", ready: true }) }));
 vi.mock("@/lib/api", () => ({
   getCurrentAssistantConversation: vi.fn(async (scope: { scope_kind: string; scope_id: string }) => ({ id: `conversation-${scope.scope_kind}-${scope.scope_id}`, workspace_id: "local", ...scope, title: "新对话", draft_text: "", draft_version: 0, created_at: "2026-10-09T00:00:00Z", updated_at: "2026-10-09T00:00:00Z", turns: [] })),
@@ -250,6 +256,7 @@ vi.mock("@/lib/api", () => ({
   getCreationTaskTopics: vi.fn(),
   getCreationTaskWorkspace: mocks.getWorkspace,
   listCreationTaskRecordings: vi.fn().mockResolvedValue({ items: [] }),
+  getProductionFoundation: vi.fn().mockResolvedValue({ profile: { workspace_id: "local" } }),
   getCreationTaskQualityCheck: mocks.getQualityCheck,
   checkCreationTaskQuality: mocks.checkQuality,
   initializeCreationTaskTimeline: vi.fn(),
@@ -369,6 +376,9 @@ function useElectronSave(saveRenderedVideo: ReturnType<typeof vi.fn>) {
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
+  // Match the local member marked ready by the desktop fixture.
+  storeLocalMemberToken("fixture-token");
+  vi.stubGlobal("crypto", webcrypto);
   vi.spyOn(taskMediaApi, "readCreationTaskNativeOperations").mockImplementation(async taskId => ({ task_id: taskId, items: [], total_count: 0, truncated: false, offset: 0 }));
   mocks.getWorkspace.mockResolvedValue(reviewWorkspace());
   const qualityCheck: CreationTaskQualityCheck = {
@@ -382,6 +392,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.mocked(taskMediaApi.readCreationTaskNativeOperations).mockRestore();
   vi.clearAllMocks();
   mocks.previewExecution.mockResolvedValue(null);
@@ -476,6 +487,8 @@ describe("CreationTaskWorkspace 输出页原生保存反馈", () => {
 
     await waitFor(() => expect(saveRenderedVideo).toHaveBeenCalledWith("task-1", "timeline-version-1"));
     await waitFor(() => expect(screen.getByRole("button", { name: "保存到本地" })).toBeEnabled());
+    expect(await screen.findByText("当前成片尚未检查")).toBeVisible();
+    expect(mocks.checkQuality).not.toHaveBeenCalled();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.queryByText(/^已保存(?:：|到所选位置)/)).not.toBeInTheDocument();
     // 打开「任务详情」也不该出现错误：取消是「什么都没发生」，不是「出了错但藏起来」。
