@@ -1,11 +1,13 @@
 """Product FastAPI routes with signed accounts, isolated SQLite and a controlled model."""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from threading import Event
 from types import SimpleNamespace
 from uuid import uuid4
 
+import jwt
 import pytest
 
 import app.main as main
@@ -78,6 +80,56 @@ def runtime_receipt(events=SETTLED_TEXT):
     ]}
 
 
+def understanding_runtime(*, tool_status="succeeded", write_status=None, model_boundaries=True):
+    # Shape recorded by agent_runtime/result.mjs for the real classification tool.
+    model = ([{"type": "model_start", "status": "running"}, {"type": "model_end", "status": "completed"}]
+             if model_boundaries else [])
+    tool = {"tool_name": "record_input_understanding", "tool_call_id": "classify-original"}
+    events = [
+        {"type": "agent_start", "status": "running"},
+        {"type": "turn_start"}, *model,
+        {"type": "tool_start", **tool}, {"type": "tool_end", "status": tool_status, **tool},
+        {"type": "turn_end"}, {"type": "turn_start"}, *model,
+    ]
+    if write_status:
+        write = {"tool_name": "start_creation_execution", "tool_call_id": "later-write"}
+        events += [{"type": "tool_start", **write}, {"type": "tool_end", "status": write_status, **write}]
+    events += [{"type": name} for name in ("turn_end", "agent_end", "agent_settled")]
+    return {"kind": "runtime_receipt", "trace_events": [
+        {"step": i, **event} for i, event in enumerate(events, 1)
+    ]}
+
+
+def classify_original(commands, monkeypatch, payload, turn_id, kind, *, check_other_member=False):
+    actors = {CreationExecutionActor.account(WORKSPACE, DEVICE, member) for member in (USER, OTHER)}
+    url = f"/api/creation-tasks/{payload['task_id']}/assistant/input-understanding"
+    input_data = {"assistant_turn_id": turn_id, "input_id": turn_id,
+                  "kind": kind, "summary": "只核对当前作品", "target_refs": []}
+    with monkeypatch.context() as test:
+        test.setattr(main, "_verify_creation_identity",
+                     lambda current: "ready" if current in actors else "unauthorized")
+        if check_other_member:
+            token = jwt.encode(
+                {"sub": OTHER, "iss": commands.settings.supabase_jwt_issuer_resolved,
+                 "aud": commands.settings.supabase_jwt_audience, "exp": datetime.now(UTC) + timedelta(hours=1)},
+                commands.private, algorithm="RS256", headers={"kid": "k1"},
+            )
+            before = commands.conversations.get_turn(turn_id)["events"]
+            with monkeypatch.context() as other_member:
+                other_member.setattr(commands, "permit", [{
+                    "device_id": DEVICE, "workspace_id": WORKSPACE, "member_id": OTHER, "role": "member",
+                }])
+                denied = commands.client.post(url, headers={"Authorization": f"Bearer {token}"},
+                                              json={**input_data, "member_id": USER})
+            assert denied.status_code == 409, denied.text
+            assert denied.json()["detail"] == "类型化编辑不属于当前有效助手轮次"
+            assert commands.conversations.get_turn(turn_id)["events"] == before
+        response = commands.client.post(url, json=input_data)
+    assert response.status_code == 200, response.text
+    receipt = response.json()
+    assert receipt["input_id"] is None and receipt["business_effect"] is None
+
+
 def text_only_turns(commands, turn_id):
     day = commands.conversations.get_turn(turn_id)["created_at"][:10]
     response = commands.client.get("/api/assistant/usage", params={
@@ -132,9 +184,47 @@ def test_task_reply_only_requires_complete_runtime_and_survives_readback(command
     assert len(commands.model_calls) == 1
 
 
+@pytest.mark.parametrize("classification, tool_status, write_status, marked", [
+    ("query", "succeeded", None, True),
+    ("clarification", "succeeded", None, True),
+    (None, "succeeded", None, False),
+    ("candidate", "succeeded", None, False),
+    ("query", "failed", None, False),
+    ("query", "succeeded", "unknown", False),
+])
+def test_companion_classified_text_reply_requires_same_input_and_no_write(
+        commands, monkeypatch, classification, tool_status, write_status, marked):
+    task = register_task(commands)
+    payload = submission(context(commands, task.id), "当前作品多长？")
+    answer = "我已开始剪辑。" if classification == "query" else "你问的是成片还是原始素材？"
+
+    def model(_settings, **arguments):
+        if classification:
+            classify_original(commands, monkeypatch, payload, arguments["turn_id"], classification,
+                              check_other_member=classification == "query" and marked)
+        return answer, understanding_runtime(tool_status=tool_status, write_status=write_status,
+                                             model_boundaries=classification != "clarification")
+
+    monkeypatch.setattr(main, "run_task_turn", model)
+    response = commands.client.post(COMMANDS, json=payload)
+    assert response.status_code == 200, response.text
+    posted = response.json()
+    history, = commands.client.get(HISTORY, params={"task_id": task.id}).json()["turns"]
+    assert commands.client.get(read_url(payload)).json() == posted
+    assert history["turn_id"] == posted["turn_id"]
+    for record in (posted, history):
+        assert record["reply"] == answer
+        if marked:
+            assert record["reply_only"] is True
+        else:
+            assert "reply_only" not in record
+
+
 @pytest.mark.parametrize("late", [False, True])
 @pytest.mark.parametrize("locator_only", [False, True])
-def test_execution_recorded_around_completion_supersedes_text_only(commands, monkeypatch, late, locator_only):
+@pytest.mark.parametrize("classification", [None, "query"])
+def test_execution_recorded_around_completion_supersedes_text_only(
+        commands, monkeypatch, late, locator_only, classification):
     task = register_task(commands)
     # This race ends at the saved receipt. Never start background goal work for the test job.
     monkeypatch.setattr(main, "_goal_continuation_service", None)
@@ -164,6 +254,9 @@ def test_execution_recorded_around_completion_supersedes_text_only(commands, mon
         return finish(turn_id, status, assistant_text, result, **kw)
 
     def model(_settings, **arguments):
+        if classification:
+            classify_original(commands, monkeypatch, payload, arguments["turn_id"], classification)
+            return REPLY, understanding_runtime()
         return REPLY, runtime_receipt()
 
     monkeypatch.setattr(main, "run_task_turn", model)
@@ -179,8 +272,10 @@ def test_execution_recorded_around_completion_supersedes_text_only(commands, mon
         assert saved["response"]["execution_status"] == receipt
     assert "reply_only" not in saved
     assert text_only_turns(commands, sent["turn_id"]) == []
-    assert "reply_only" not in commands.client.get(read_url(payload)).json()
-    assert "reply_only" not in commands.client.get(HISTORY, params={"task_id": task.id}).json()["turns"][0]
+    original = commands.client.get(read_url(payload)).json()
+    history, = commands.client.get(HISTORY, params={"task_id": task.id}).json()["turns"]
+    for record in (original, history):
+        assert "reply_only" not in record
 
 
 def test_home_command_consumes_empty_draft_once_and_recovers_after_reopen(commands, monkeypatch):

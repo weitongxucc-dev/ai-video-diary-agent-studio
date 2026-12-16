@@ -181,6 +181,7 @@ void main() {
     final answer = find.text('六秒。');
     final disclosure = find.text('查看文字回复');
     expect(answer, findsNothing);
+    expect(find.text('本轮仅回复文字，未启动制作。'), findsOneWidget);
     await tester.tap(disclosure);
     await tester.pumpAndSettle();
     expect(answer, findsOneWidget);
@@ -757,8 +758,8 @@ void main() {
     'reply-only belongs to the confirmed turn, independent of the current job',
     (tester) async {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      const message = '开始剪辑视频';
-      const reply = '正在为您进行视频剪辑。';
+      const message = '当前作品多长？';
+      const reply = '我已开始剪辑。';
       final history = <Map<String, dynamic>>[];
       late String requestId;
       Map<String, dynamic> currentJob = {

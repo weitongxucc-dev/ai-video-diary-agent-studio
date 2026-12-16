@@ -3318,6 +3318,12 @@ app.include_router(build_task_material_scope_router(access=_exact_edit_access,
 
 
 def _assistant_creation_adoption_scope(task_id: str, request: Request, turn_id: str, *, draft_only: bool = False):
+    origin, _ = _assistant_origin_with_member(task_id, request, turn_id, draft_only=draft_only)
+    return origin
+
+
+def _assistant_origin_with_member(task_id: str, request: Request, turn_id: str, *, draft_only: bool):
+    """Conversation writes use the verified content member, not the device permit identity."""
     from app.creation.intent_use_case import CreationIntentUseCase
     workspace_id = current_workspace_id(request)
     owner = _content_identity_http_adapter().reader(request, workspace_id)[0]
@@ -3331,7 +3337,7 @@ def _assistant_creation_adoption_scope(task_id: str, request: Request, turn_id: 
                 raise ValueError("本轮未授权采用或替换，原稿保持不变；请明确采用修订后再替换。")
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return origin
+    return origin, owner
 
 
 
@@ -4067,11 +4073,11 @@ def _local_revision_origin(task_id,request,payload):
     turn_id = payload.get('assistant_turn_id')
     if not isinstance(turn_id,str) or not turn_id:
         raise HTTPException(status_code=409,detail='修改判断必须绑定正在运行的可信助手回合')
-    origin = _assistant_creation_adoption_scope(task_id,request,turn_id,draft_only=True)
+    origin, conversation_member_id = _assistant_origin_with_member(task_id,request,turn_id,draft_only=True)
     input_id = origin.get('input_id') or turn_id
     if payload.get('input_id') != input_id:
         raise HTTPException(status_code=409,detail='修改判断没有绑定当前原输入')
-    return actor,{**origin,'assistant_turn_id':turn_id,'input_id':input_id}
+    return actor, {**origin, 'assistant_turn_id': turn_id, 'input_id': input_id}, conversation_member_id
 
 
 

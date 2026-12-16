@@ -43,7 +43,7 @@ def build_task_segment_router(*, workspace_for, case_for, actor_for, http_error_
         ws = workspace_for()(request)
         automation_guard_for()(request, ws, task_id)
         try:
-            actor, origin = origin_for()(task_id, request, payload)
+            actor, origin, conversation_member_id = origin_for()(task_id, request, payload)
             command = NarrationRevisionRequest.model_validate({key: value for key, value in payload.items() if key != 'assistant_turn_id'})
             if command.section_id != section_id:
                 raise ValueError('路由与稳定段落ID不一致')
@@ -54,11 +54,11 @@ def build_task_segment_router(*, workspace_for, case_for, actor_for, http_error_
             case = case_for()()
 
             def commit_guard(conn):
-                current = conversations_for()._task_turn_source(conn, origin['assistant_turn_id'], ws, actor.member_id, task_id)
+                current = conversations_for()._task_turn_source(conn, origin['assistant_turn_id'], ws, conversation_member_id, task_id)
                 if (current['conversation_id'], current.get('input_id') or origin['assistant_turn_id']) != (origin['conversation_id'], origin['input_id']):
                     raise ValueError('提交时原输入已变化，未登记旧修改影响')
                 case.verify_revision(ws, task_id, actor, command, connection=conn)
-                conversations_for().record_input_business_effect(origin['assistant_turn_id'], ws, actor.member_id, input_id=command.input_id, request_id=command.request_id, status='queued', adoption_mode=command.adoption_mode, connection=conn)
+                conversations_for().record_input_business_effect(origin['assistant_turn_id'], ws, conversation_member_id, input_id=command.input_id, request_id=command.request_id, status='queued', adoption_mode=command.adoption_mode, connection=conn)
             return case.submit_revision(ws, task_id, actor, command, runtime=runtime_for()(), write_guard=commit_guard)
         except PermissionError as exc:
             raise http_error_for()(status_code=403, detail=str(exc)) from exc

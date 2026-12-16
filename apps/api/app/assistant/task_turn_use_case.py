@@ -47,6 +47,38 @@ def settled_without_tools(trace):
             and all(event.get('status') in {None, 'running', 'completed'} for event in trace))
 
 
+def settled_after_question_classification(events, trace):
+    """Prove a same-input question with only a successful understanding receipt."""
+    understanding = next((event for event in events
+                          if event.get('type') == 'assistant_input_understanding'
+                          and 'input_id' in event and event['input_id'] is None), None)
+    kind = understanding and understanding.get('kind')
+    if kind not in ('query', 'clarification') or not isinstance(trace, list):
+        return False
+    # Pi starts a new turn to answer after the understanding tool. A missing
+    # cycle or another tool could leave an unconfirmed effect.
+    if any(
+        not isinstance(event, dict) or event.get('step') != step
+        or event.get('failure_class')
+        for step, event in enumerate(trace, 1)
+    ):
+        return False
+    phases = [(event.get('type'), event.get('status')) for event in trace]
+    if (phases[:2] != [('agent_start', 'running'), ('turn_start', None)]
+            or phases[-3:] != [('turn_end', None), ('agent_end', None), ('agent_settled', None)]):
+        return False
+    model = [('model_start', 'running'), ('model_end', 'completed')]
+    tool_at = 4 if phases[2:4] == model else 2
+    if (phases[tool_at:tool_at + 4] != [
+            ('tool_start', None), ('tool_end', 'succeeded'), ('turn_end', None), ('turn_start', None)]
+            or phases[tool_at + 4:-3] not in ([], model)):
+        return False
+    start, end = trace[tool_at:tool_at + 2]
+    call_id = start.get('tool_call_id')
+    return (isinstance(call_id, str) and bool(call_id) and end.get('tool_call_id') == call_id
+            and start.get('tool_name') == end.get('tool_name') == 'record_input_understanding')
+
+
 def reference_input_kind(events):
     return next((event.get('kind') for event in events if event.get('type') == 'assistant_input_understanding'), None)
 
@@ -646,13 +678,17 @@ class TaskAssistantTurnUseCase:
             # A steering input can become active after the model was started.
             # A reply without a business receipt cannot report an unsupported save.
             turn = self._conversations_for().get_turn(turn_id)
-            current = latest_consumed_input((turn or {}).get('events', []))
+            events = (turn or {}).get('events', [])
+            current = latest_consumed_input(events)
             if current and (blocker := clip_tail_blocker(current['message'])):
                 reply = blocker
             # Public pre-send reads are not Pi tool calls. The write transaction
             # checks this candidate against admitted work for the original input.
-            reply_only = bool(turn and turn.get('user_message') and not current and not referenced_shot
-                              and settled_without_tools(runtime.get('trace_events')))
+            if turn and turn.get('user_message') and not current:
+                trace = runtime.get('trace_events')
+                reply_only = (not referenced_shot and settled_without_tools(trace)) or (
+                    not (turn.get('result') or {}).get('goal_business_actions')
+                    and settled_after_question_classification(events, trace))
         try:
             return (yield from self._finish(task_id, payload, turn_id, reply, preview,
                                            trusted_stage, runtime_receipt=runtime, referenced_shot=referenced_shot,
