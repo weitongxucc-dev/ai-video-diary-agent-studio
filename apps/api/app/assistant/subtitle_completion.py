@@ -146,8 +146,37 @@ def single_subtitle_text_delta(connection, base, result, track_id, cue_id, befor
     track_metadata = {'id', 'timeline_version_id', 'artifact_ref', 'transform_id', 'created_at', 'updated_at'}
     subtitle_tracks = [omit(json.loads(track['payload_json']), track_metadata) for track in (before_track, after_track)]
     montage = [omit(item.pop('montage', {}), {'updated_at', 'message'}) for item in snapshots]
+    # Saving a subtitle invalidates previous output. Prove that the references
+    # removed are exactly those from the base, with no replacement delivery.
+    before, saved = montage
+    outputs = [before[key] for key in ('output_path', 'subtitle_path') if before.get(key)]
+    if snapshots[1].get('invalidated_refs') != outputs or snapshots[1].get('edit_operation_id') != result['created_by_operation_id']:
+        return False
+    if outputs:
+        if before.get('status') != 'rendered' or before.get('low_confidence_clip_count') != 0:
+            return False
+        before.update(output_path=None, subtitle_path=None, status='ready')
+    if saved.get('output_path') or saved.get('subtitle_path'):
+        return False
+    covers = [item.pop('cover_asset_id', None) for item in snapshots]
+    if any(covers):
+        # A carried cover receives a fresh ID. Its source, frame, layout,
+        # artifact and transform must all remain identical.
+        if not all(covers):
+            return False
+        payloads = []
+        for version, cover_id in zip((base, result), covers, strict=True):
+            row = connection.execute(
+                'SELECT payload_json FROM cover_assets WHERE workspace_id=? AND task_id=? AND timeline_version_id=? AND id=?',
+                (version['workspace_id'], version['task_id'], version['id'], cover_id)).fetchone()
+            if row is None:
+                return False
+            cover = json.loads(row['payload_json'])
+            if (cover.get('id'), cover.get('timeline_version_id')) != (cover_id, version['id']):
+                return False
+            payloads.append(omit(cover, {'id', 'timeline_version_id', 'created_at', 'updated_at'}))
+        if payloads[0] != payloads[1]:
+            return False
     snapshot_metadata = {'edit_operation_id', 'invalidated_refs'}
-    return (not any(item.get('cover_asset_id') for item in snapshots)
-            and omit({**snapshots[0], 'cover_asset_id': None}, snapshot_metadata)
-                == omit({**snapshots[1], 'cover_asset_id': None}, snapshot_metadata)
+    return (omit(snapshots[0], snapshot_metadata) == omit(snapshots[1], snapshot_metadata)
             and only_text_changed(*subtitle_tracks) and only_text_changed(*montage))

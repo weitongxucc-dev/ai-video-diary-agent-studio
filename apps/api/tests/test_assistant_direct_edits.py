@@ -146,7 +146,18 @@ def test_real_sdk_subtitle_rounds_canvas_replay_restore_and_undo(metadata_http_s
     state.base=replace(state.base,id="confirmed-input",parent_version_id=state.base.id,sequence=2,
         snapshot={**state.base.snapshot,"subtitle_track_ids":["confirmed-zh"],
                   "narration_segments":[json.loads(json.dumps(asdict(segment),default=str))]})
+    if quoted:
+        # Exercise a previous delivery without actually rendering or decoding it.
+        from app.creation.contracts import CoverAsset
+        montage = dict(state.base.snapshot['montage'], status='rendered',
+            output_path='artifacts/task/old.mp4', subtitle_path='artifacts/task/old.srt')
+        state.repo.montage_plan_adoption.save_creation_task_montage_plan(workspace_id, task.id, montage['id'], montage)
+        cover = CoverAsset("before-cover", workspace_id, task.id, state.base.id, montage['output_path'], 0,
+            "旧版封面", {}, {}, "video_frame", "test-engine", "artifacts/task/old.jpg", "fixture-transform", "valid")
+        state.base = replace(state.base, snapshot={**state.base.snapshot, 'montage': montage, 'cover_asset_id': cover.id})
     state.repo.timeline_records.create_timeline_version(state.base)
+    if quoted:
+        state.repo.cover_records.create_cover_asset(cover)
     state.repo.subtitle_records.create_subtitle_track(replace(state.track,id="confirmed-zh",timeline_version_id=state.base.id))
     conversations = ConversationRepository(state.repo.database_path)
     monkeypatch.setattr(main, "conversation_repo", conversations)
