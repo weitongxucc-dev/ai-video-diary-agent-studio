@@ -15,7 +15,7 @@ const resources = dirname(fileURLToPath(import.meta.url));
  * definitions are installed only with task-bound host operations, never local defaults.
  */
 export async function openCreationSession({ modulePath, cwd, sessionDir, sessionId,
-  modelId, modelProvider, taskContext, systemPrompt, extensionPath, tools, customTools = [], extensionFactories = [], businessCall, nativeCall, instrumentRuntime, nativeEnabled=false }) {
+  modelId, modelProvider, thinkingLevel, taskContext, systemPrompt, extensionPath, tools, customTools = [], extensionFactories = [], businessCall, nativeCall, instrumentRuntime, nativeEnabled=false }) {
   const packageRoot = dirname(dirname(modulePath));
   const installed = JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8"));
   if (installed.version !== PI_VERSION) {
@@ -110,6 +110,15 @@ ${taskDiscoveryGuidance}${nativeEnabled?'原生工具通过当前任务宿主执
     model = {...model,contextWindow:configured.contextWindow ?? known.contextWindow,
       reasoning:configured.reasoning ?? known.reasoning};
   }
+  if (thinkingLevel !== undefined) {
+    // The saved connection has already checked the model's supported levels.
+    // Pi otherwise clamps max to high for a custom OpenAI-compatible model.
+    if (modelProvider !== "deepseek" || endpoint !== "https://api.deepseek.com"
+        || model.api !== "openai-completions") {
+      throw new Error("当前连接不支持所选的思考强度，请重新选择。");
+    }
+    model = {...model, reasoning: true, thinkingLevelMap: {...model.thinkingLevelMap, max: "max"}};
+  }
   if (process.env.AI_VIDEO_DIARY_LLM_ANONYMOUS_LOCAL === "1") {
     model = { ...model, headers: { ...model.headers, Authorization: null } };
     const stream = modelRuntime.streamSimple.bind(modelRuntime);
@@ -137,6 +146,9 @@ ${taskDiscoveryGuidance}${nativeEnabled?'原生工具通过当前任务宿主执
   };
   const result = await sdk.createAgentSession({
     cwd, agentDir: cwd, modelRuntime, model, settingsManager, sessionManager,
+    // Start from Pi 1.10's fresh-session default even on resume. Pi clamps it
+    // to the selected model. Never restore a previous turn's explicit level.
+    thinkingLevel: thinkingLevel ?? "medium",
     resourceLoader, noTools: "builtin", tools: [...tools, skillReader.name,...nativeTools.map(tool=>tool.name)],
     customTools: [...customTools, skillReader,...nativeTools],
   });
