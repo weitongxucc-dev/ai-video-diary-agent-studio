@@ -413,6 +413,51 @@ it.each(["lost", "already revoked"] as const)("uses only roster reads to reconci
   expect(localStorage.getItem(memberRevocationKey(owner))).toBeNull();
 });
 
+it("lets the owner end the wait after rechecking the same active grant without resending the removal", async () => {
+  const other = { ...member, member_id: target, name: "配音成员", revision: "other-grant" };
+  const currentRoster = [rosterOwner, member, other];
+  rosterRequest.mockImplementation(async () => rosterResponse(currentRoster))
+    .mockResolvedValueOnce(rosterResponse(currentRoster)).mockResolvedValueOnce(rosterResponse(currentRoster))
+    .mockRejectedValueOnce(new Error("fixture request never reached host"));
+
+  const { unmount } = render(<FormalMembersPage />);
+  const confirm = await openMemberConfirmation();
+  await act(async () => fireEvent.click(confirm));
+  expect(await screen.findByText(/剪辑成员.*目前仍可访问此设备.*原移除操作仍有可能完成/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "移除配音成员的设备访问" })).toBeDisabled();
+  unmount();
+  render(<FormalMembersPage />);
+  const finish = await screen.findByRole("button", { name: "结束等待，继续管理成员" });
+  const beforeFinish = rosterRequest.mock.calls.length;
+  fireEvent.click(finish);
+  expect(await screen.findByText(/已结束等待.*原移除操作仍有可能完成/)).toBeVisible();
+  expect(rosterRequest.mock.calls.slice(beforeFinish).map(([url, init]) => [url, init?.method]))
+    .toEqual([[rosterUrl, "GET"]]);
+  expect(localStorage.getItem(memberRevocationKey(owner))).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "移除配音成员的设备访问" }));
+  expect(await screen.findByRole("alertdialog", { name: "移除「配音成员」的设备访问？" })).toBeVisible();
+  expect(rosterRequest.mock.calls.filter(([, init]) => init?.method === "POST").map(([url]) => url))
+    .toEqual([revokeUrl]);
+});
+
+it("does not let an old window end the wait for a different grant of the same member", async () => {
+  const key = memberRevocationKey(owner);
+  localStorage.setItem(key, JSON.stringify({ member_id: member.member_id, revision: member.revision }));
+  rosterRequest.mockImplementation(async () => rosterResponse());
+  render(<FormalMembersPage />);
+  const finish = await screen.findByRole("button", { name: "结束等待，继续管理成员" });
+
+  const replacement = { member_id: member.member_id, revision: "replacement-grant" };
+  localStorage.setItem(key, JSON.stringify(replacement));
+  rosterRequest.mockResolvedValueOnce(rosterResponse([rosterOwner, { ...member, ...replacement }]));
+  fireEvent.click(finish);
+  expect(await screen.findByRole("alert")).toHaveTextContent("待核查的移除已变化");
+  expect(localStorage.getItem(key)).toBe(JSON.stringify(replacement));
+  expect(screen.getByRole("button", { name: "移除剪辑成员的设备访问" })).toBeDisabled();
+  expect(rosterRequest.mock.calls.every(([, init]) => init?.method === "GET")).toBe(true);
+});
+
 it("keeps the read error distinct from an empty roster and ignores old roster responses after switching to a device member", async () => {
   let returnOld!: (response: Response) => void;
   rosterRequest.mockResolvedValueOnce(Response.json({ detail: "private diagnostic" }, { status: 403 }))
