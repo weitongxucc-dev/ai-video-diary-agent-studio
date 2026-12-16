@@ -455,6 +455,21 @@ it("lets the owner end the wait without making the same grant removable and keep
   expect(rosterRequest.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(2);
 });
 
+it("reconciles a different finished removal when checking one pending member against the full roster", async () => {
+  const waiting = { ...member, member_id: target, name: "配音成员", revision: "waiting" };
+  const active = { ...member, member_id: inviteId, name: "拍摄成员", revision: "active" };
+  const key = memberRevocationKey(owner);
+  localStorage.setItem(key, JSON.stringify([{ ...member, waiting: false }, { ...waiting, waiting: true }]));
+  rosterRequest.mockImplementation(async () => rosterResponse([rosterOwner, member, waiting, active]));
+  render(<FormalMembersPage />);
+  expect(await screen.findByRole("button", { name: "移除拍摄成员的设备访问" })).toBeDisabled();
+  rosterRequest.mockResolvedValueOnce(rosterResponse([rosterOwner, member, active]));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "核查剪辑成员的设备访问" })));
+  expect(screen.getByRole("button", { name: "移除拍摄成员的设备访问" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "核查剪辑成员的设备访问" })).toBeEnabled();
+  expect(rosterRequest.mock.calls.every(([, init]) => init?.method === "GET")).toBe(true);
+});
+
 it("does not let an old window end the wait for a different grant of the same member", async () => {
   const key = memberRevocationKey(owner);
   localStorage.setItem(key, JSON.stringify({ member_id: member.member_id, revision: member.revision }));

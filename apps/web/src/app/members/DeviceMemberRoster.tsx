@@ -95,12 +95,11 @@ export function DeviceMemberRoster({ identity, scope }: { identity: CompanionIde
           remember(outstanding.filter(entry => !matchesGrant(entry, grant)));
         }
 
-        function reconcile(current: DeviceMember[], grant?: DeviceMemberGrant) {
-          const expired = outstanding.filter(entry => (!grant || matchesGrant(entry, grant))
-            && !current.some(member => matchesGrant(member, entry)));
+        function reconcile(current: DeviceMember[], focus?: DeviceMemberGrant) {
+          const expired = outstanding.filter(entry => !current.some(member => matchesGrant(member, entry)));
           if (!expired.length) return;
           remember(outstanding.filter(entry => !expired.includes(entry)));
-          if (expired.length > 1) {
+          if (expired.length > 1 || (focus && !matchesGrant(expired[0], focus))) {
             setNotice("待核查成员的设备访问记录已变化，请查看当前名册。");
           } else {
             setNotice(current.some(member => member.member_id === expired[0].member_id)
