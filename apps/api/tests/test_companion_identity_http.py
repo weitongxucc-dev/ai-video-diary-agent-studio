@@ -88,7 +88,11 @@ def linked(tmp_path, monkeypatch, request):
             return httpx.Response(200, json=result)
         if state.rpc_error:
             return httpx.Response(403, json={'code': state.rpc_error, 'message': 'device owner required'})
-        if url.endswith('/device_create_member_space'):
+        if url.endswith('/device_list_members'):
+            result = state.members
+        elif url.endswith('/device_revoke_member_access'):
+            result = state.revoked
+        elif url.endswith('/device_create_member_space'):
             result = WORKSPACE
         elif url.endswith('/device_create_invite'):
             result = [{'invite_id': INVITE, 'invite_token': 'cd' * 32, 'expires_at': '2026-10-18T12:00:00Z'}]
@@ -296,3 +300,36 @@ def test_current_member_can_read_own_private_or_explicitly_shared_task(linked, t
     monkeypatch.setattr(main, 'production_repo', repository)
     response = linked.client.get('/api/creation-tasks/readable/job-runs')
     assert response.status_code == 200 and response.json()['task_id'] == task.id
+
+
+def test_owner_only_device_roster_and_original_membership_revocation(linked):
+    path = "/api/device-members"
+    revoke = f"{path}/{OTHER}/revoke"
+    revision = "2026-12-16T03:00:00.123456+00:00"
+    body = {"revision": revision}
+    # JWT metadata says owner. The verified device binding says member.
+    assert linked.client.get(path).status_code == 403
+    assert linked.client.post(revoke, json=body).status_code == 403
+    assert not any(url.endswith(("/device_list_members", "/device_revoke_member_access"))
+                   for _, url, _ in linked.calls)
+    linked.role = "owner"
+    linked.members = [
+        dict(member_id=USER, role="owner", name=None, status="active", joined_at=revision),
+        dict(member_id=OTHER, role="member", name="成员甲", status="active", joined_at=revision, private_note=PROOF),
+    ]
+    response = linked.client.get(path)
+    assert response.status_code == 200 and PROOF not in response.text
+    assert response.json()["items"][1] == dict(member_id=OTHER, name="成员甲", role="member", revision=revision)
+    for result in (True, False):
+        linked.revoked = result
+        assert linked.client.post(revoke, json=body).json() == {"member_id": OTHER, "revoked": result}
+        assert linked.calls[-1][2]["json"] == dict(target_device_id=DEVICE, device_proof=PROOF,
+                                                  target_member_id=OTHER, expected_joined_at=revision)
+    linked.members.pop(0)
+    assert linked.client.get(path).status_code == 503
+    assert linked.client.post(revoke, json={**body, "target_device_id": DEVICE}).status_code == 422
+    linked.rpc_error = "23514"
+    stale = linked.client.post(revoke, json=body)
+    assert stale.status_code == 409 and "device owner required" not in stale.text
+    linked.permit = False
+    assert linked.client.get(path).status_code == 403
