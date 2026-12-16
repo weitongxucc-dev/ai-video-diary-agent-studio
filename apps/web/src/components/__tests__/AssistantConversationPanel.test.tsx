@@ -2540,13 +2540,27 @@ describe("AssistantConversationPanel", () => {
   });
 
   it("keeps an invalid application command visible and does not send it to Pi", async () => {
+    const capabilities = await api.getAssistantCapabilities();
+    let finishRead!: (value: typeof capabilities) => void;
+    api.getAssistantCapabilities.mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }));
     const onSend = vi.fn();
     const createNew = vi.fn();
     const current = state({ createNew });
     render(<AssistantConversationPanel state={current} input="/new unexpected" onInput={vi.fn()} onSend={onSend}
       busy={false} configured scopeLabel="首页创作" />);
-    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    const send = screen.getByRole("button", { name: "发送" });
+    expect(send).toBeDisabled();
+    expect(send).toHaveAccessibleDescription("正在读取可用命令");
+    fireEvent.click(send);
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "对话要求" }), { key: "Enter" });
+    expect(createNew).not.toHaveBeenCalled();
+    expect(onSend).not.toHaveBeenCalled();
+
+    await act(async () => { finishRead(capabilities); });
+    expect(send).toBeEnabled();
+    fireEvent.click(send);
     expect(await screen.findByRole("alert")).toHaveTextContent("此命令格式不正确");
+    expect(screen.getByRole("textbox", {name: "对话要求"})).toHaveValue("/new unexpected");
     expect(createNew).not.toHaveBeenCalled();
     expect(onSend).not.toHaveBeenCalled();
   });
