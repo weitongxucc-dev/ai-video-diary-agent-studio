@@ -449,6 +449,7 @@ describe("HomeCommandComposer", () => {
 
   it.each([
     {status:403, code:null, effect:null},
+    {status:503, code:"llm_device_access_unavailable", effect:"not_submitted" as const},
     {status:409, code:"llm_connection_unavailable", effect:"not_submitted" as const},
     {status:503, code:"llm_connection_unavailable", effect:"not_submitted" as const},
     {status:503, code:"llm_connection_unavailable", effect:"unknown" as const},
@@ -483,6 +484,13 @@ describe("HomeCommandComposer", () => {
       const chosen=await screen.findByRole("button",{name:"本轮模型：deepseek-v4-flash"});
       await waitFor(() => expect(chosen).toBeEnabled());
       expect(screen.queryByRole("button",{name:"查询原发送结果"})).not.toBeInTheDocument();
+      if (code === "llm_device_access_unavailable") {
+        expect(await screen.findByText(/暂时无法核实设备权限，要求未发送/)).toBeVisible();
+        expect(screen.queryByText(/内部服务信息|请重新核对本轮模型/)).not.toBeInTheDocument();
+        expect(screen.getByRole("button",{name:"发送"})).toBeEnabled();
+        expect(mocks.sendTaskTurn).toHaveBeenCalledTimes(1);
+        return;
+      }
       if (effect === "not_submitted") {
         expect(screen.getAllByText(/本次所选连接不可用，要求未发送/)).toHaveLength(1);
         expect(screen.getByRole("link",{name:"到设置核对连接"})).toHaveAttribute("href","/settings");
@@ -498,6 +506,7 @@ describe("HomeCommandComposer", () => {
       expect(screen.queryByText(/本次所选连接不可用/)).not.toBeInTheDocument();
       expect(mocks.sendTaskTurn).toHaveBeenCalledTimes(1);
     } finally {
+      listConnections.mockReset();
       identity.mockRestore();
       vi.unstubAllEnvs();
       localStorage.clear();

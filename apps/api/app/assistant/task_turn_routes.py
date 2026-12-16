@@ -354,7 +354,15 @@ class TaskTurnHTTPAdapter:
                 continuation_context=jsonable_encoder(stage.continuation_context))
         if isinstance(stage, task.ReadSettings):
             if stage.selection is not None:
-                self._connection_access(request, stage.workspace_id)
+                try:
+                    self._connection_access(request, stage.workspace_id)
+                except HTTPException as exc:
+                    if exc.status_code != 503:
+                        raise
+                    raise HTTPException(503, {
+                        "error": "llm_device_access_unavailable", "submission_effect": "not_submitted",
+                        "message": "暂时无法核实设备权限，要求未发送。请稍后再试。",
+                    }) from exc
             try:
                 return self._turn_settings(stage.workspace_id, stage.selection)
             except LlmConnectionSelectionError as exc:

@@ -532,6 +532,19 @@ def test_task_uses_its_saved_connection_only_once_and_replays_without_a_live_key
         events = [json.loads(line[5:]) for line in stream.text.splitlines() if line.startswith("data:")]
         assert all(event["type"] != "turn_started" for event in events)
         assert events[-1]["failure"] == {"code": "llm_connection_unavailable", "submission_effect": "not_submitted"}
+    with monkeypatch.context() as patch:
+        from fastapi import HTTPException
+
+        def unverified(*_args):
+            raise HTTPException(503, "INTERNAL_DEVICE_LOOKUP")
+
+        patch.setattr(main, "_require_llm_connection_access", unverified)
+        patch.setattr(main, "resolve_llm_connection", lambda *_: pytest.fail("read a key before access"))
+        stream = client.post(endpoint, headers={"Accept": "text/event-stream"}, json=payload)
+        events = [json.loads(line[5:]) for line in stream.text.splitlines() if line.startswith("data:")]
+        assert all(event["type"] != "turn_started" for event in events)
+        assert events[-1]["failure"] == {"code": "llm_device_access_unavailable", "submission_effect": "not_submitted"}
+        assert "INTERNAL_DEVICE_LOOKUP" not in stream.text and not calls
     changed = {**payload, "llm_connection": {**selected, "model": "deepseek-v4-pro"}}
     assert client.post(endpoint, json=changed).status_code == 409
     assert repo.get(chat["id"], workspace, member)["draft_version"] == draft["draft_version"]

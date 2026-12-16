@@ -1405,7 +1405,7 @@ export function AssistantConversationPanel({
         {!currentRunning || input.trim() ? <Tooltip label={sendReason}><Button variant="ghost" className="assistant-send" type="submit" aria-label={sendLabel} aria-description={sendReason} disabled={sendDisabled}><ArrowUp aria-hidden="true" size={16} /></Button></Tooltip> : null}
       </div>
       <span className="assistant-visually-hidden" id={`${diagnosticsId}-input-help`}>
-        {inputDisabled ? sendReason : <>Enter 发送，Shift+Enter 换行；中文组合输入不会发送。{sendDisabled ? sendReason : "输入 / 查找命令。"}</>}
+        {inputDisabled ? sendReason : <>Enter 发送，Shift+Enter 换行；中文组合输入不会发送。{sendDisabled ? model.connectionUnavailable && !isLocalCommand ? null : sendReason : "输入 / 查找命令。"}</>}
       </span>
     </InputGroup></form>
       {capabilities && diagnosticsExpanded ? <HomeCardDialog title="对话诊断" onClose={() => setDiagnosticsExpanded(false)}><div className="assistant-capability-diagnostics" id={diagnosticsId}>

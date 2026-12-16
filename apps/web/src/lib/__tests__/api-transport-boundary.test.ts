@@ -83,14 +83,14 @@ it('Blob media reads retain the selected source and trusted member identity', as
   });
 });
 
-it.each([true, false])('distinguishes a pre-send connection refusal from an unconfirmed outage (%s)', async confirmed => {
-  const failure = confirmed ? {code: 'llm_connection_unavailable', submission_effect: 'not_submitted'} : null;
+it.each(['llm_connection_unavailable', 'llm_device_access_unavailable', null])('distinguishes a pre-send connection refusal from an unconfirmed outage (%s)', async code => {
+  const failure = code ? {code, submission_effect: 'not_submitted'} : null;
   vi.stubGlobal('fetch', vi.fn(async () => new Response('data: ' + JSON.stringify({
     type: 'error', status: 503, failure,
   }) + '\n\n', {headers: {'Content-Type': 'text/event-stream'}})));
   const {assistantStreamRequest} = await import('../api/creation-transport');
   await expect(assistantStreamRequest('/api/task', {}, vi.fn())).rejects.toMatchObject({
-    status: 503, code: confirmed ? 'llm_connection_unavailable' : null, submissionEffect: confirmed ? 'not_submitted' : null,
+    status: 503, code, submissionEffect: code ? 'not_submitted' : null,
   });
 });
 

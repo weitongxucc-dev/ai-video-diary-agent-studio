@@ -46,6 +46,9 @@ export function TaskLlmConnectionPicker({ model, disabled, allowOverride }: {
     </div> : null}
     {model.selected && !model.original && model.ready && allowOverride && selectedConnection?.configured === null
       ? <span className="assistant-input-status">发送时核对</span> : null}
+    {model.deviceUnavailable && !model.original ? <span className="assistant-input-status" role="status">
+      暂时无法核实设备权限，要求未发送。请稍后再试。
+    </span> : null}
     {model.connectionUnavailable && !model.original ? <span className="assistant-input-status" role="status">
       本次所选连接不可用，要求未发送。请重新选择模型或<a href="/settings">到设置核对连接</a>。
     </span> : null}

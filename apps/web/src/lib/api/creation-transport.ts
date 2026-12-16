@@ -136,6 +136,10 @@ export async function assistantStreamRequest<T>(path: string, body: unknown, onE
         }
         if (value.type === "error" && typeof value.status === "number") {
             const failure = value.failure && typeof value.failure === "object" ? value.failure as Record<string, unknown> : null;
+            if (failure?.code === "llm_device_access_unavailable" && failure.submission_effect === "not_submitted") {
+                throw new CreationPlanApiError(value.status, failure.code, "暂时无法核实设备权限，要求未发送。请稍后再试。",
+                    null, null, null, "not_submitted");
+            }
             if (failure?.code === "llm_connection_unavailable" && failure.submission_effect === "not_submitted") {
                 throw new CreationPlanApiError(value.status, failure.code, "所选连接暂时不可用，请重新选择或到设置中核对。",
                     null, null, null, "not_submitted");
