@@ -204,11 +204,15 @@ function HistoricalGoalOutput({ conversation, root, reading }: {
 }
 
 function SavedEditDeviceProgress({ status, taskId, stop, read }: {
-  status: "waiting" | "ready" | "stopped"; taskId: string; stop: () => Promise<void>; read: () => Promise<void>;
+  status: "waiting" | "ready" | "stopped"; taskId: string; stop: () => Promise<void>; read: () => Promise<boolean | undefined>;
 }) {
   const [feedback, setFeedback] = useState<"stopping" | "unconfirmed" | null>(null);
   const submitting = useRef(false);
   if (status === "stopped") return <p role="status">后续制作已停止。已保存的修改仍保留。</p>;
+
+  async function checkStop() {
+    if (await read()) setFeedback(null);
+  }
 
   async function requestStop() {
     if (submitting.current) return;
@@ -224,7 +228,7 @@ function SavedEditDeviceProgress({ status, taskId, stop, read }: {
     <div className="assistant-result-actions">
       {status === "waiting" && feedback === null ? <Link className="assistant-text-action" href={`/settings?section=runtime&task_id=${encodeURIComponent(taskId)}`}>查看设备准备</Link> : null}
       {feedback === "unconfirmed"
-        ? <Button variant="ghost" type="button" onClick={() => void read()}>核对停止结果</Button>
+        ? <Button variant="ghost" type="button" onClick={() => void checkStop()}>核对停止结果</Button>
         : <Button variant="ghost" type="button" disabled={feedback === "stopping"} onClick={() => void requestStop()}>
           {feedback === "stopping" ? "正在核对停止结果…" : "停止后续制作"}</Button>}
     </div>
@@ -935,6 +939,10 @@ export function AssistantConversationPanel({
       if (!fresh || fresh.id !== id || read !== resultReadRevision.current || !state.isCurrentConversation(id)) return;
       const updated = fresh.turns.find(item => item.id === turn.id);
       if (openProposal && updated && canOpenTurnProposal(updated)) onOpenEditProposal?.(updated);
+      if (!updated || fresh.workspace_id !== conversation.workspace_id || fresh.scope_id !== conversation.scope_id
+          || updated.result?.awaiting_device_for_edit !== turn.result?.awaiting_device_for_edit) return;
+      const device = assistantSavedEditDeviceState(fresh, updated);
+      return device === "waiting" || device === "ready";
     } catch {
       if (read === resultReadRevision.current && state.isCurrentConversation(id)) setError("暂时无法查询本轮结果。请重新查询原请求。");
     } finally { if (read === resultReadRevision.current) setReadingResultTurn(null); }

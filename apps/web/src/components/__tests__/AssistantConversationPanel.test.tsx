@@ -857,7 +857,7 @@ it("reads the stopped goal without replacing the completed edit or touching the 
 it("keeps a failed stop unconfirmed and offers a read of the original result", async () => {
   const saved = savedEditWaitingForDevice();
   const stop = vi.fn().mockRejectedValue(new Error("synthetic backend failure"));
-  const refresh = vi.fn().mockResolvedValue(saved);
+  const refresh = vi.fn().mockResolvedValueOnce(null).mockResolvedValue(saved);
   render(<AssistantConversationPanel state={state({conversation: saved, stop, refresh, isCurrentConversation: () => true})}
     input="" onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="当前任务"/>);
   fireEvent.click(screen.getByRole("button", {name: "停止后续制作"}));
@@ -866,6 +866,11 @@ it("keeps a failed stop unconfirmed and offers a read of the original result", a
   expect(screen.queryByText("后续制作已停止。已保存的修改仍保留。")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", {name: "核对停止结果"}));
   await waitFor(() => expect(refresh).toHaveBeenCalled());
+  expect(screen.queryByRole("button", {name: "停止后续制作"})).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", {name: "核对停止结果"}));
+  expect(await screen.findByRole("button", {name: "停止后续制作"})).toBeEnabled();
+  expect(screen.getByRole("link", {name: "查看设备准备"})).toBeVisible();
+  expect(screen.queryByRole("button", {name: "核对停止结果"})).not.toBeInTheDocument();
   expect(stop).toHaveBeenCalledTimes(1);
 });
 
