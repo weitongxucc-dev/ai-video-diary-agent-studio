@@ -174,6 +174,50 @@ it('prefills verified picture layers and rechecks the current version before sta
   expect(count).toHaveValue(3);
 });
 
+it('uses the current work layer count after reloading a finalized preparation', async () => {
+  localStorage.setItem(key(), JSON.stringify({ scope, payload, workId: queued.id, finalized: true }));
+  api.read.mockResolvedValue(done);
+  api.preview.mockResolvedValue({ task_id: 'task-a', picture_preparation: { timeline_version_id: 'version-a', overlay_count: 2 } });
+  render(<DeviceResourcePreparationPanel sourceTaskId="task-a"/>);
+  await screen.findByText('本作品需要准备 2 层图文与字幕。');
+  expect(screen.getByRole('spinbutton', { name: '图文与字幕总层数' })).toHaveValue(2);
+  expect(api.prepare).not.toHaveBeenCalled();
+
+  const nextId = '3df004ea-d5c9-4ef8-ab73-c1c5e0507eb3';
+  vi.mocked(crypto.randomUUID).mockReturnValueOnce(nextId);
+  fireEvent.click(screen.getByRole('button', { name: '重新准备基础媒体' }));
+  await screen.findByText('已排队，等待设备');
+  expect(api.prepare).toHaveBeenCalledExactlyOnceWith({ ...payload, request_id: nextId,
+    shape: { ...payload.shape, overlay_count: 2 } }, scope, requestSignal);
+});
+
+it('does not apply layer edits from one work to another work', async () => {
+  api.preview.mockImplementation(async (taskId: string) => ({ task_id: taskId, picture_preparation: {
+    timeline_version_id: taskId, overlay_count: taskId === 'task-a' ? 2 : 3,
+  } }));
+  const view = render(<DeviceResourcePreparationPanel sourceTaskId="task-a"/>);
+  await screen.findByText('本作品需要准备 2 层图文与字幕。');
+  const layers = screen.getByRole('spinbutton', { name: '图文与字幕总层数' });
+  const templates = screen.getByRole('spinbutton', { name: '动画模板层数' });
+  fireEvent.change(layers, { target: { value: '5' } });
+  fireEvent.change(templates, { target: { value: '4' } });
+  expect(layers).toHaveValue(5);
+  fireEvent.click(screen.getByRole('button', { name: '重新读取状态' }));
+  await screen.findByText('本作品需要准备 2 层图文与字幕。');
+  expect(layers).toHaveValue(5);
+  expect(templates).toHaveValue(4);
+
+  view.rerender(<DeviceResourcePreparationPanel sourceTaskId="task-b"/>);
+  await screen.findByText('本作品需要准备 3 层图文与字幕。');
+  expect(layers).toHaveValue(3);
+  expect(templates).toHaveValue(0);
+  expect(api.prepare).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '开始准备基础媒体' }));
+  await screen.findByText('已排队，等待设备');
+  expect(api.prepare).toHaveBeenCalledExactlyOnceWith({ ...payload,
+    shape: { ...payload.shape, duration_seconds: 30, overlay_count: 3 } }, scope, requestSignal);
+});
+
 it('keeps a reported but unknown original audio input visible beside the verified picture layers', async () => {
   api.preview.mockResolvedValue({ task_id: 'task-a', source_audio_input: { status: 'unknown' },
     picture_preparation: { timeline_version_id: 'version-a', overlay_count: 2 } });
@@ -353,10 +397,14 @@ it('does not create a UUID or send a request when a same-page member change over
 });
 
 it('retries a stored source-bound preparation with its frozen bytes after opening another work', async () => {
-  const frozen = { ...payload, shape: { ...payload.shape, source_bytes: sourceBytes } };
+  const frozen = { ...payload, shape: { ...payload.shape, source_bytes: sourceBytes, overlay_count: 5, template_count: 4 } };
   localStorage.setItem(key(), JSON.stringify({ scope, payload: frozen }));
   render(<DeviceResourcePreparationPanel sourceTaskId="task-other"/>);
   await screen.findByRole('button', { name: '继续这次准备' });
+  const layers = screen.getByRole('spinbutton', { name: '图文与字幕总层数' });
+  expect(layers).toHaveValue(5);
+  expect(layers).toBeDisabled();
+  expect(screen.getByRole('spinbutton', { name: '动画模板层数' })).toHaveValue(4);
   expect(api.prepare).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: '继续这次准备' }));
   await screen.findByText('已排队，等待设备');

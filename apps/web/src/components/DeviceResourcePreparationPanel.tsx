@@ -22,6 +22,12 @@ import {
 } from './cpu-preparation-attempt';
 
 type SourceContext = { taskId: string; actorScope: string };
+type LayerDraft = {
+  taskId: string | undefined;
+  actorScope: string | undefined;
+  overlays?: string;
+  templates?: string;
+};
 const terminal = new Set(['done', 'failed', 'cancelled']);
 const active = new Set(['waiting', 'blocked', 'granted', 'yield_requested']);
 const defaultSpec = { ratio: '9:16', resolution: '1080', fps: '30', duration: '30', clips: '6', audioInputs: '2' };
@@ -77,8 +83,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
   const [duration, setDuration] = useState(defaultSpec.duration);
   const [clips, setClips] = useState(defaultSpec.clips);
   const [audioInputsOverride, setAudioInputs] = useState<string | null>(null);
-  const [overlaysOverride, setOverlays] = useState<string | null>(null);
-  const [templates,setTemplates]=useState('0');
+  const [layerDraft, setLayerDraft] = useState<LayerDraft | null>(null);
   const [nativeCommand,setNativeCommand]=useState(false);
   const [measureMp4Cut, setMeasureMp4Cut] = useState(false);
   const [sourcePreview, setSourcePreview] = useState<{ context: SourceContext; input: WorkPreparation | null } | null>(null);
@@ -97,10 +102,21 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
   const displayedSource = sourcePreview?.context === sourceContext ? sourcePreview : null;
   const sourceInput = displayedSource?.input?.audio;
   const pictureInput = displayedSource?.input?.picture;
-  const overlays = hasOpenAttempt ? String(attempt?.payload.shape.overlay_count ?? 0)
-    : overlaysOverride ?? String(pictureInput?.layers ?? 0);
+  const currentLayerDraft = layerDraft?.taskId === sourceTaskId && layerDraft?.actorScope === actorScope ? layerDraft : null;
+  const savedLayerShape = attempt && (hasOpenAttempt || !sourceTaskId) ? attempt.payload.shape : null;
+  const overlays = hasOpenAttempt ? String(savedLayerShape?.overlay_count ?? 0)
+    : currentLayerDraft?.overlays ?? String(pictureInput?.layers ?? savedLayerShape?.overlay_count ?? 0);
+  const templates = hasOpenAttempt ? String(savedLayerShape?.template_count ?? 0)
+    : currentLayerDraft?.templates ?? String(savedLayerShape?.template_count ?? 0);
   const audioInputs = audioInputsOverride ?? defaultSpec.audioInputs;
   const sourceLoading = Boolean(sourceContext && !displayedSource);
+
+  function updateLayers(values: Pick<LayerDraft, 'overlays' | 'templates'>) {
+    setLayerDraft(current => ({
+      ...(current?.taskId === sourceTaskId && current?.actorScope === actorScope ? current : null),
+      taskId: sourceTaskId, actorScope, ...values,
+    }));
+  }
 
   useLayoutEffect(() => {
     activeSourceContext.current = sourceContext;
@@ -128,11 +144,11 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     setError('');
     setBusy(false);
     setMeasureMp4Cut(false);
-    setOverlays(null);
+    setLayerDraft(null);
     if (hadSavedSpecs) {
       setRatio(defaultSpec.ratio); setResolution(defaultSpec.resolution); setFps(defaultSpec.fps);
       setDuration(defaultSpec.duration); setClips(defaultSpec.clips); setAudioInputs(null);
-      setTemplates('0'); setNativeCommand(false);
+      setNativeCommand(false);
     }
   }, [rememberAttempt]);
 
@@ -174,8 +190,6 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
         setResolution(String(Math.min(shape.width_px, shape.height_px)));
         setFps(String(shape.frame_rate)); setDuration(String(shape.duration_seconds));
         setClips(String(shape.clip_count)); setAudioInputs(String(shape.audio_input_count));
-        setOverlays(String(shape.overlay_count??0));
-        setTemplates(String(shape.template_count??0));
         setNativeCommand(shape.native_command??false);
       }
     }
@@ -420,7 +434,11 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     assertCurrentRun(signal);
     requireStoredAttempt(attempt.scope, null);
     if (!cleared) return;
-    setMeasureMp4Cut(attempt.payload.shape.measure_mp4_cut === true);
+    const shape = attempt.payload.shape;
+    setMeasureMp4Cut(shape.measure_mp4_cut === true);
+    if (!sourceTaskId) {
+      updateLayers({ overlays: String(shape.overlay_count ?? 0), templates: String(shape.template_count ?? 0) });
+    }
     rememberAttempt(null);
     setReceipt(null);
   });
@@ -469,8 +487,8 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
       <fieldset className={styles.fields} disabled={locked}><legend>按作品的实际复杂度准备</legend>
       <label><span>镜头数量</span><input aria-label="镜头数量" type="number" min="1" step="1" value={clips} onChange={event => setClips(event.target.value)}/></label>
       <label><span>同时使用的声音</span><input aria-label="同时使用的声音" type="number" min="1" step="1" value={audioInputs} onChange={event => setAudioInputs(event.target.value)}/></label>
-      <label><span>图文与字幕总层数</span><input aria-label="图文与字幕总层数" type="number" min="0" step="1" value={overlays} onChange={e=>setOverlays(e.target.value)}/></label>
-      <label><span>其中的动画模板层数</span><input aria-label="动画模板层数" type="number" min="0" step="1" value={templates} onChange={e=>setTemplates(e.target.value)}/></label>
+      <label><span>图文与字幕总层数</span><input aria-label="图文与字幕总层数" type="number" min="0" step="1" value={overlays} onChange={e => updateLayers({ overlays: e.target.value })}/></label>
+      <label><span>其中的动画模板层数</span><input aria-label="动画模板层数" type="number" min="0" step="1" value={templates} onChange={e => updateLayers({ templates: e.target.value })}/></label>
       <label className={styles.nativeChoice}><input type="checkbox" checked={nativeCommand} onChange={e=>setNativeCommand(e.target.checked)}/>同时准备程序化制作</label>
       </fieldset>
     </details>
