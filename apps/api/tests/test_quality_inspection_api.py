@@ -221,6 +221,27 @@ def test_unreadable_or_unregistered_render_is_failed_not_clean(system, registere
     assert result["error"]
 
 
+def test_only_original_check_start_matches_after_lost_response(system):
+    from uuid import uuid4
+
+    client, repo, _, checks, headers, _, _ = system
+    seed_render(system)
+    url = "/api/creation-tasks/task/quality-check"
+    original, other = str(uuid4()), str(uuid4())
+    assert client.post(url, headers=headers, json={"start_request_id": original}).status_code == 200
+    check = checks.get("local", "task")["check_id"]
+    assert client.post(url, headers=headers, json={"start_request_id": other}).json()["check_id"] == check
+    for request_id in (other, original):
+        read = client.get(url, headers=headers, params={"start_request_id": request_id})
+        assert read.status_code == 200
+        assert read.json()["start_request_matches"] is (request_id == original)
+        assert original not in read.text and other not in read.text
+    assert client.get(url, headers=headers).json()["start_request_matches"] is None
+    assert checks.get("local", "task")["check_id"] == check
+    with repo._connect() as conn:
+        assert conn.execute("SELECT count(*) FROM creation_task_quality_history").fetchone()[0] == 1
+
+
 def test_polling_and_retry_reuse_active_check(system, monkeypatch):
     client, _, _, checks, headers, _, _ = system
     seed_render(system)

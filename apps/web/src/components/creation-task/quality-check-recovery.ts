@@ -8,7 +8,7 @@ export type QualityCheckBaseline = {
     previousRenderRef: string | null;
 };
 export type QualityCheckRecovery = { key: string; scope: DraftScope };
-type PendingCheck = QualityCheckBaseline & { key: string; id: string; startedAt: number };
+export type PendingQualityCheck = QualityCheckBaseline & { key: string; id: string; startedAt: number };
 const fields = ["id", "key", "previousCheckId", "previousCheckKnown", "previousRenderRef", "startedAt"];
 const locator = (value: unknown) => value === null || typeof value === "string" && value.length > 0 && value.length <= 128;
 
@@ -28,7 +28,7 @@ export async function qualityCheckRecovery(scope: DraftScope, taskId: string, ve
 }
 
 // Callers verify the current member and task access before touching storage.
-export function readPendingQualityCheck(storage: Storage, recovery: QualityCheckRecovery): PendingCheck | null {
+export function readPendingQualityCheck(storage: Storage, recovery: QualityCheckRecovery): PendingQualityCheck | null {
     const raw = storage.getItem(recovery.key);
     if (raw === null) return null;
     const value = raw.length <= 1024 ? JSON.parse(raw) : null;
@@ -39,7 +39,7 @@ export function readPendingQualityCheck(storage: Storage, recovery: QualityCheck
     return value;
 }
 
-export function rememberQualityCheck(storage: Storage, recovery: QualityCheckRecovery, baseline: QualityCheckBaseline): PendingCheck | null {
+export function rememberQualityCheck(storage: Storage, recovery: QualityCheckRecovery, baseline: QualityCheckBaseline): PendingQualityCheck | null {
     if (readPendingQualityCheck(storage, recovery)) return null;
     const pending = { ...baseline, key: recovery.key, id: crypto.randomUUID(), startedAt: Date.now() };
     storage.setItem(recovery.key, JSON.stringify(pending));

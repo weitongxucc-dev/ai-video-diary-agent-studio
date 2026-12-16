@@ -4728,8 +4728,9 @@ def _creation_task_quality_check_response(workspace_id: str, task_id: str) -> Cr
 
 
 def _start_creation_task_quality_check(workspace_id: str, task_id: str, *,
-                                     actor: CreationExecutionActor, force: bool = False) -> None:
-    _quality_inspection_use_case().start(device_runtime, actor, workspace_id, task_id, force=force)
+                                     actor: CreationExecutionActor, force: bool = False, start_request_id=None) -> str:
+    return _quality_inspection_use_case().start(device_runtime, actor, workspace_id, task_id, force=force,
+                                                start_request_id=start_request_id)
 
 
 

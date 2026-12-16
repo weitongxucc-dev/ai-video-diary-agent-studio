@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CreationTaskQualityCheck } from "@/lib/types";
 import { CreationPlanApiError } from "@/lib/api";
+import { checkCreationTaskQuality, getCreationTaskQualityCheck } from "@/lib/api/creation-tasks";
 import { FinalVideoQualityCheck } from "../creation-task/FinalVideoQualityCheck";
 import { InlineEditingDetails } from "../creation-task/EditingStatusTray";
 
@@ -35,7 +36,7 @@ it("only rereads a failed status until the original check is known, then allows 
     const rawSaved = "TRACE_QUALITY_SAVED_FAILURE";
     api.read.mockRejectedValueOnce(new Error(rawRead)).mockRejectedValueOnce(new Error(rawRetry))
         .mockResolvedValue({ ...failed(), error: rawSaved });
-    api.fresh.mockResolvedValue({ ...failed(), check_state:"checking", continuation:null });
+    api.fresh.mockResolvedValue({ ...failed(), check_id:"new-check", check_state:"checking", continuation:null, start_request_matches:true });
     render(<FinalVideoQualityCheck {...props}/>);
 
     expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法读取成片检查结果，请重新查询。");
@@ -53,41 +54,103 @@ it("only rereads a failed status until the original check is known, then allows 
     expect(api.fresh).not.toHaveBeenCalled();
     expect(api.resume).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name:"重新检查成片" }));
-    await waitFor(()=>expect(api.fresh).toHaveBeenCalledExactlyOnceWith("task"));
+    await waitFor(()=>expect(api.fresh).toHaveBeenCalledExactlyOnceWith("task", expect.any(String)));
 });
 
-it("keeps a lost start unresolved until a different check is verified for the same output", async () => {
+it("shows another member's current record without settling the lost start and only accepts its own request", async () => {
     const before = { ...failed(), check_state:"done", result_status:"clean", continuation:null } as const;
-    const newCheck = { ...before, check_id:"check-new" };
-    api.read.mockResolvedValueOnce(before)
-        .mockResolvedValueOnce(before)
-        .mockRejectedValueOnce(new Error("STATUS_READ_LOST"))
-        .mockResolvedValueOnce({ ...newCheck, timeline_version_id:"other-version" })
-        .mockResolvedValueOnce({ ...newCheck, render_ref:"other-output" })
-        .mockResolvedValueOnce({ ...newCheck, check_id:null, render_ref:null })
-        .mockResolvedValueOnce(newCheck);
+    const otherMember = { ...failed(), check_id:"check-other-member", start_request_matches:false };
+    const own = { ...before, check_id:"check-own", start_request_matches:true };
+    let currentRecord: CreationTaskQualityCheck = before;
+    let matchingReadFails = false;
+    api.read.mockImplementation(async (_taskId, startRequestId) => {
+        if (startRequestId && matchingReadFails) throw new Error("STATUS_READ_LOST");
+        return currentRecord;
+    });
     api.fresh.mockRejectedValueOnce(new Error("START_REPLY_LOST"));
     render(<FinalVideoQualityCheck {...props}/>);
     await screen.findByText("未发现确定性媒体问题");
+
+    // Another member finished the same output between our first read and submission.
+    currentRecord = otherMember;
     fireEvent.click(screen.getByRole("button", { name:"重新检查成片" }));
     await screen.findByText(/暂时无法确认成片检查是否已开始/);
-
-    fireEvent.click(screen.getByRole("button", { name:"查询原检查状态" }));
-    expect(await screen.findByText(/只查到启动前的检查记录/)).toBeVisible();
-    expect(screen.queryByText("未发现确定性媒体问题")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name:"重新检查成片" })).not.toBeInTheDocument();
-    for (const expectedReads of [3, 4, 5, 6]) {
-        fireEvent.click(screen.getByRole("button", { name:"查询原检查状态" }));
-        await waitFor(()=>expect(api.read).toHaveBeenCalledTimes(expectedReads));
-        await waitFor(()=>expect(screen.getByRole("button", { name:"查询原检查状态" })).toBeEnabled());
+    const recordKey = sessionStorage.key(0)!;
+    const { id } = JSON.parse(sessionStorage.getItem(recordKey)!);
+    expect(api.fresh).toHaveBeenCalledExactlyOnceWith("task", id);
+    const reread = async () => {
+        const button = screen.getByRole("button", { name:"查询原检查状态" });
+        const reads = api.read.mock.calls.length;
+        fireEvent.click(button);
+        await waitFor(() => expect(api.read).toHaveBeenCalledTimes(reads + 2));
+        await waitFor(() => expect(button).toBeEnabled());
+        expect(api.read).toHaveBeenLastCalledWith("task", id);
+        expect(screen.getByRole("status", { name:"成片质量检查状态" })).toHaveTextContent("检查是否开始待核对");
         expect(screen.queryByRole("button", { name:"重新检查成片" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name:"续检原失败阶段" })).not.toBeInTheDocument();
+        expect(JSON.parse(sessionStorage.getItem(recordKey)!).id).toBe(id);
+    };
+
+    await reread();
+    expect(screen.getByText("当前成片的检查记录：成片检查失败。")).toBeVisible();
+    expect(screen.queryByText(id)).not.toBeInTheDocument();
+    matchingReadFails = true;
+    await reread();
+    matchingReadFails = false;
+    expect(screen.queryByText("STATUS_READ_LOST")).not.toBeInTheDocument();
+
+    for (const record of [
+        { ...own, start_request_matches:undefined },
+        { ...own, start_request_matches:null },
+        { ...own, timeline_version_id:"other-version" },
+        { ...own, render_ref:"other-output" },
+        { ...own, stale:true },
+        { ...own, check_id:null, render_ref:null },
+        { ...own, check_id:before.check_id },
+    ]) {
+        currentRecord = record;
+        await reread();
     }
-    expect(api.fresh).toHaveBeenCalledExactlyOnceWith("task");
-    expect(api.resume).not.toHaveBeenCalled();
+    expect(screen.getByText(/只查到启动前的检查记录/)).toBeVisible();
+
+    currentRecord = own;
     fireEvent.click(screen.getByRole("button", { name:"查询原检查状态" }));
     expect(await screen.findByText("未发现确定性媒体问题")).toBeVisible();
     expect(screen.getByRole("button", { name:"重新检查成片" })).toBeEnabled();
+    expect(sessionStorage.getItem(recordKey)).toBeNull();
     expect(api.fresh).toHaveBeenCalledTimes(1);
+    expect(api.resume).not.toHaveBeenCalled();
+});
+
+it("sends the stored request ID in the start body and only in the verified recovery query", async () => {
+    vi.stubEnv("NEXT_PUBLIC_AUTH_MODE", "supabase");
+    try {
+        const fetch = vi.fn().mockImplementation(async (_url, init) => {
+            if (init.method === "POST") throw new Error("START_REPLY_LOST");
+            return new Response(JSON.stringify(failed()), { status:200 });
+        });
+        vi.stubGlobal("fetch", fetch);
+        api.read.mockImplementation(getCreationTaskQualityCheck);
+        api.fresh.mockImplementation(checkCreationTaskQuality);
+        render(<FinalVideoQualityCheck {...props}/>);
+
+        fireEvent.click(await screen.findByRole("button", { name:"重新检查成片" }));
+        await screen.findByText(/暂时无法确认成片检查是否已开始/);
+        const { id } = JSON.parse(sessionStorage.getItem(sessionStorage.key(0)!)!);
+        const endpoint = "/api/creation-tasks/task/quality-check";
+        expect(fetch).toHaveBeenNthCalledWith(2, endpoint, expect.objectContaining({
+            method:"POST", body:JSON.stringify({ start_request_id:id }),
+        }));
+
+        fireEvent.click(screen.getByRole("button", { name:"查询原检查状态" }));
+        await screen.findByText(/只查到启动前的检查记录/);
+        expect(fetch.mock.calls.map(([url, init]) => [url, init.method ?? "GET"])).toEqual([
+            [endpoint, "GET"], [endpoint, "POST"], [endpoint, "GET"], [`${endpoint}?start_request_id=${id}`, "GET"],
+        ]);
+        expect(screen.queryByRole("button", { name:"重新检查成片" })).not.toBeInTheDocument();
+    } finally {
+        vi.unstubAllEnvs();
+    }
 });
 
 it("keeps the lost start scoped to its output when the view switches away and back", async () => {
@@ -106,7 +169,7 @@ it("keeps the lost start scoped to its output when the view switches away and ba
     view.rerender(<FinalVideoQualityCheck {...props}/>);
     expect(await screen.findByText(/只查到启动前的检查记录/)).toBeVisible();
     expect(screen.queryByRole("button", { name:"重新检查成片" })).not.toBeInTheDocument();
-    expect(api.fresh).toHaveBeenCalledExactlyOnceWith("task");
+    expect(api.fresh).toHaveBeenCalledExactlyOnceWith("task", expect.any(String));
 });
 
 it("restores only the matching pending check after remount and releases it after a verified new record", async () => {
@@ -118,20 +181,24 @@ it("restores only the matching pending check after remount and releases it after
     const key = sessionStorage.key(0)!;
     expect(sessionStorage.length).toBe(1);
     expect(key).toMatch(/^quality-check-start:v1:[a-f0-9]{64}$/);
-    expect(sessionStorage.getItem(key)).not.toContain(props.outputUrl);
+    const serialized = sessionStorage.getItem(key)!;
+    expect(serialized).not.toContain(props.outputUrl);
+    const { id } = JSON.parse(serialized);
     first.unmount();
 
+    const readsBeforeRemount = api.read.mock.calls.length;
     const second = render(<FinalVideoQualityCheck {...props}/>);
     await screen.findByText(/只查到启动前的检查记录/);
+    expect(api.read.mock.calls.slice(readsBeforeRemount)).toEqual([["task"], ["task", id]]);
     expect(screen.queryByRole("button", { name:"重新检查成片" })).not.toBeInTheDocument();
-    api.read.mockResolvedValue({ ...failed(), check_id:"new-check" });
+    api.read.mockResolvedValue({ ...failed(), check_id:"new-check", start_request_matches:true });
     fireEvent.click(screen.getByRole("button", { name:"查询原检查状态" }));
     await waitFor(()=>expect(screen.getByRole("button", { name:"重新检查成片" })).toBeEnabled());
     expect(sessionStorage.getItem(key)).toBeNull();
     second.unmount();
     render(<FinalVideoQualityCheck {...props}/>);
     expect(await screen.findByRole("button", { name:"续检原失败阶段" })).toBeEnabled();
-    expect(api.fresh).toHaveBeenCalledExactlyOnceWith("task");
+    expect(api.fresh).toHaveBeenCalledExactlyOnceWith("task", expect.any(String));
 });
 
 it("does not open a stored check when task access fails or another member or workspace opens the same output", async () => {
@@ -167,7 +234,7 @@ it("does not open a stored check when task access fails or another member or wor
         next.unmount();
     }
     expect(sessionStorage.getItem(key)).not.toBeNull();
-    expect(api.fresh).toHaveBeenCalledExactlyOnceWith("task");
+    expect(api.fresh).toHaveBeenCalledExactlyOnceWith("task", expect.any(String));
 });
 
 it("does not submit a new check if the pending locator cannot be saved", async () => {
@@ -190,7 +257,7 @@ it("does not replace a newer recovery record when a late start response arrives"
     const key = sessionStorage.key(0)!;
     const newer = JSON.stringify({ ...JSON.parse(sessionStorage.getItem(key)!), id:webcrypto.randomUUID() });
     sessionStorage.setItem(key,newer);
-    await act(async()=>{finish({ ...failed(), check_id:"late-check" });});
+    await act(async()=>{finish({ ...failed(), check_id:"late-check", start_request_matches:true });});
     expect(sessionStorage.getItem(key)).toBe(newer);
     expect(screen.queryByRole("button", { name:"重新检查成片" })).not.toBeInTheDocument();
 });
@@ -261,13 +328,13 @@ it("ignores a late continuation receipt after the timeline identity changes", as
 
 it('clears the old continuation receipt only when the user deliberately starts a separate fresh check',async()=>{
     api.resume.mockResolvedValue({check_id:'check-original',job_id:'job-original',request_id:'known-successor'});
-    api.fresh.mockResolvedValue({...failed(),check_id:'new-check',check_state:'checking',continuation:null});
+    api.fresh.mockResolvedValue({...failed(),check_id:'new-check',check_state:'checking',continuation:null,start_request_matches:true});
     render(<FinalVideoQualityCheck {...props}/>);
     fireEvent.click(await screen.findByRole('button',{name:'续检原失败阶段'}));
     await screen.findByText("已收到续检确认，进度以原检查为准。");
     await waitFor(()=>expect(screen.getByRole('button',{name:'重新检查成片'})).toBeEnabled());
     fireEvent.click(screen.getByRole('button',{name:'重新检查成片'}));
-    await waitFor(()=>expect(api.fresh).toHaveBeenCalledWith('task'));
+    await waitFor(()=>expect(api.fresh).toHaveBeenCalledWith('task', expect.any(String)));
     expect(screen.queryByText(/已收到续检确认/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button',{name:'续检原失败阶段'})).not.toBeInTheDocument();
 });

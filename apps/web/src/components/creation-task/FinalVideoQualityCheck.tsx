@@ -12,7 +12,7 @@ import { HomeCardDialog } from "../HomeCardDialog";
 import { Button } from "../ui/button";
 import {
     forgetQualityCheck, qualityCheckRecovery, readPendingQualityCheck, rememberQualityCheck,
-    verifiedQualityCheckScope, type QualityCheckRecovery,
+    verifiedQualityCheckScope, type PendingQualityCheck, type QualityCheckRecovery,
 } from "./quality-check-recovery";
 const findingLabels: Record<CreationTaskQualityCheck["findings"][number]["kind"], string> = {
     black_frame: "黑帧", truncation: "尾部截断", clipping: "音频削波",
@@ -42,7 +42,7 @@ export function FinalVideoQualityCheck({ taskId, versionId, outputUrl, onLocate,
     const [reading, setReading] = useState<{ sourceKey: string; result: CreationTaskQualityCheck } | null>(null);
     const result = reading?.sourceKey === sourceKey ? reading.result : null;
     const setResult = useCallback((result: CreationTaskQualityCheck) => setReading({ sourceKey, result }), [sourceKey]);
-    const [error, setError] = useState<"read" | "start" | "start-old" | "recovery" | null>(null);
+    const [error, setError] = useState<"read" | "start" | "start-old" | "start-unmatched" | "recovery" | null>(null);
     const [submitting, setSubmitting] = useState(false);
     const [continuing, setContinuing] = useState(false);
     const [pendingContinuation, setPendingContinuation] = useState<PendingContinuation | null>(null);
@@ -69,6 +69,30 @@ export function FinalVideoQualityCheck({ taskId, versionId, outputUrl, onLocate,
             // A recovery read still verifies the scope before touching storage.
         }
     }, []);
+    const resolveStart = useCallback((next: CreationTaskQualityCheck, recovery: QualityCheckRecovery, pending: PendingQualityCheck) => {
+        if (readPendingQualityCheck(sessionStorage, recovery)?.id !== pending.id) {
+            setError("start");
+            return false;
+        }
+        const sameOutput = next.timeline_version_id === versionId && !next.stale && next.render_ref
+            && (!pending.previousRenderRef || pending.previousRenderRef === next.render_ref);
+        if (!sameOutput || !next.check_id || next.check_state === "none") {
+            setError("start");
+            return false;
+        }
+        if (pending.previousCheckKnown && next.check_id === pending.previousCheckId) {
+            setError("start-old");
+            return false;
+        }
+        if (next.start_request_matches !== true) {
+            setResult(next);
+            setError("start-unmatched");
+            return false;
+        }
+        if (forgetQualityCheck(sessionStorage, recovery, pending.id)) return true;
+        setError("start");
+        return false;
+    }, [setResult, versionId]);
     const readCheck = useCallback(async (current: number, polling = false) => {
         let recovery: QualityCheckRecovery | null = null;
         if (!polling && versionId && outputUrl) {
@@ -81,16 +105,16 @@ export function FinalVideoQualityCheck({ taskId, versionId, outputUrl, onLocate,
                 return;
             }
         }
-        const readStartedAt = Date.now();
         let next: CreationTaskQualityCheck;
         try {
             next = await getCreationTaskQualityCheck(taskId);
         } catch {
-            if (current === revision.current) setError(previous => previous === "start" || previous === "start-old" ? "start" : "read");
+            if (current === revision.current) setError(previous => previous === "start" || previous === "start-old" || previous === "start-unmatched" ? "start" : "read");
             return;
         }
         if (current !== revision.current) return;
         if (recovery) {
+            let checkingStart = false;
             try {
                 const scope = await verifiedQualityCheckScope();
                 if (current !== revision.current) return;
@@ -98,28 +122,23 @@ export function FinalVideoQualityCheck({ taskId, versionId, outputUrl, onLocate,
                 const pending = readPendingQualityCheck(sessionStorage, recovery);
                 recoveryAccess.current = recovery;
                 if (pending) {
-                    // A read begun before a later submission cannot settle it.
-                    const sameOutput = next.timeline_version_id === versionId && !next.stale && next.render_ref
-                        && (!pending.previousRenderRef || pending.previousRenderRef === next.render_ref);
-                    if (pending.startedAt >= readStartedAt || !sameOutput || !next.check_id || next.check_state === "none"
-                        || !pending.previousCheckKnown || next.check_id === pending.previousCheckId) {
-                        setError(sameOutput && next.check_id && next.check_id === pending.previousCheckId ? "start-old" : "start");
-                        return;
-                    }
-                    if (!forgetQualityCheck(sessionStorage, recovery, pending.id)) {
-                        setError("start");
-                        return;
-                    }
+                    checkingStart = true;
+                    next = await getCreationTaskQualityCheck(taskId, pending.id);
+                    if (current !== revision.current) return;
+                    const receivedScope = await verifiedQualityCheckScope();
+                    if (current !== revision.current) return;
+                    if (!sameDraftScope(receivedScope, recovery.scope)) throw new Error("当前身份或工作区已变化");
+                    if (!resolveStart(next, recovery, pending)) return;
                 }
             } catch {
-                if (current === revision.current) setError("recovery");
+                if (current === revision.current) setError(checkingStart ? "start" : "recovery");
                 return;
             }
         }
         setResult(next);
         setError(null);
         return next;
-    }, [taskId, setResult, versionId, outputUrl]);
+    }, [taskId, setResult, versionId, outputUrl, resolveStart]);
     useEffect(() => {
         const current = ++revision.current;
         recoveryAccess.current = null;
@@ -165,11 +184,18 @@ export function FinalVideoQualityCheck({ taskId, versionId, outputUrl, onLocate,
                 return;
             }
             dispatched = true;
-            const next = await checkCreationTaskQuality(taskId);
+            const next = await checkCreationTaskQuality(taskId, attempt.id);
             if (current !== revision.current) return;
             const receivedScope = await verifiedQualityCheckScope();
             if (current !== revision.current) return;
-            if (!sameDraftScope(receivedScope, recovery.scope) || !forgetQualityCheck(sessionStorage, recovery, attempt.id)) {
+            if (!sameDraftScope(receivedScope, recovery.scope)) {
+                setError("start");
+                return;
+            }
+            // A direct response acknowledges the reserved check (including a stale
+            // or unavailable output). A later GET needs explicit request matching.
+            if (!next.check_id || next.check_state === "none" ||
+                !forgetQualityCheck(sessionStorage, recovery, attempt.id)) {
                 setError("start");
                 return;
             }
@@ -203,7 +229,7 @@ export function FinalVideoQualityCheck({ taskId, versionId, outputUrl, onLocate,
     }
     async function continuePhase() {
         const source = current?.continuation;
-        if (!source?.can_request || !source.failed_request_id || !current?.check_id) return;
+        if (error || !source?.can_request || !source.failed_request_id || !current?.check_id) return;
         const currentRevision = revision.current;
         const original = { check_id: current.check_id, job_id: source.job_id, failed_request_id: source.failed_request_id };
         setContinuing(true);
@@ -230,19 +256,20 @@ export function FinalVideoQualityCheck({ taskId, versionId, outputUrl, onLocate,
     }
     const stale = result && (result.stale || result.timeline_version_id !== versionId
         || (result.check_state === "done" && !outputUrl));
-    const current = !error && !stale ? result : null;
+    const current = (!error || error === "start-unmatched") && !stale ? result : null;
     const seconds = current?.video_duration_seconds;
     const verifiedDuration = versionId && outputUrl && current?.check_state === "done"
         && !submitting && !continuing && !continuationError
         && typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0
         ? { taskId, versionId, outputUrl, seconds } : null;
-    const label = error === "read" ? "检查结果读取失败" : error === "recovery" ? "原检查记录待核对" : error ? "检查是否开始待核对"
-        : stale ? "旧检查已失效，请检查当前成片"
+    const resultLabel = stale ? "旧检查已失效，请检查当前成片"
         : !current ? "正在读取检查结果" : current.check_state === "checking" ? "成片检查中"
             : current.check_state === "failed" ? "成片检查失败"
                 : current.result_status === "issues_found" ? "成片发现问题"
                     : current.result_status === "unavailable" ? "部分检测不可用"
                         : current.result_status === "clean" ? "未发现确定性媒体问题" : "当前成片尚未检查";
+    const label = error === "read" ? "检查结果读取失败" : error === "recovery" ? "原检查记录待核对"
+        : error ? "检查是否开始待核对" : resultLabel;
     const renderContent = (close?: () => void) => <section className={styles.qualityCheck} aria-label="成片质量检查">
     <div className={styles.qualityHeading}><strong role="status" aria-label="成片质量检查状态">{label}</strong>
       {error ? <Button variant="outline" disabled={continuing || submitting} onClick={() => void readOriginalCheck()}>
@@ -251,10 +278,11 @@ export function FinalVideoQualityCheck({ taskId, versionId, outputUrl, onLocate,
     <p>检查黑帧、尾部截断、音频削波、起点时间戳错位和交付时长偏差；内容质量仍需人工确认。</p>
     {error === "read" ? <p role="alert">暂时无法读取成片检查结果，请重新查询。</p> : null}
     {error === "recovery" ? <p role="alert">暂时无法核对原检查记录，请重新查询。</p> : null}
-    {error === "start" ? <p role="alert">暂时无法确认成片检查是否已开始，请查询原检查状态。</p> : null}
+    {error === "start" || error === "start-unmatched" ? <p role="alert">暂时无法确认成片检查是否已开始，请查询原检查状态。</p> : null}
     {error === "start-old" ? <p role="alert">只查到启动前的检查记录。这次检查是否已开始仍待核对。</p> : null}
+    {error === "start-unmatched" && current ? <p>当前成片的检查记录：{resultLabel}。</p> : null}
     {current?.error && current.check_state !== "failed" ? <p role="alert">部分检查信息暂时无法读取。</p> : null}
-    {current?.continuation ? <section aria-label="原失败阶段续检">
+    {!error && current?.continuation ? <section aria-label="原失败阶段续检">
       <h3>原失败阶段续检</h3>
       <p>失败阶段：{phaseLabels[current.continuation.phase] ?? current.continuation.phase}。已完成阶段：{current.continuation.completed_phases.map(phase => phaseLabels[phase] ?? phase).join("、") || "无"}。</p>
       <p>续检会保留已完成的阶段。重新检查会开始一次新的检查。</p>

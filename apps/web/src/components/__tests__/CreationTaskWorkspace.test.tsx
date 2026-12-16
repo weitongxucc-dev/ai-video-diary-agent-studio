@@ -1,3 +1,4 @@
+import { webcrypto } from "node:crypto";
 import { Children, isValidElement, useState, type ReactElement } from "react";
 import userEvent from "@testing-library/user-event";
 import { chooseSelectValue, inspectSelectOptions } from "./select-interaction";
@@ -345,6 +346,7 @@ function getWorkspaceViewControl(name: string | RegExp) {
   return control;
 }
 describe("persisted final video quality checks", () => {
+  beforeEach(() => vi.stubGlobal("crypto", webcrypto));
   const completed = { check_state: "done", result_status: "issues_found", stale: false,
     timeline_version_id: "timeline-version-6", check_id: "check-1", render_ref: "hash",
     checked_at: null, error: null, validation_scope: "deterministic_media_errors_only",
@@ -443,7 +445,7 @@ describe("persisted final video quality checks", () => {
     pause.mockRestore();
   });
 
-  it("posts only task identity, polls checking to done and reloads persisted result after remount", async () => {
+  it("posts task identity and a single request ID, polls checking to done and reloads persisted result after remount", async () => {
     mocks.getQualityCheck.mockResolvedValueOnce({ ...completed, check_state: "none", result_status: null,
       findings: [], unavailable: [] }).mockResolvedValue(completed);
     mocks.checkQuality.mockResolvedValue({ ...completed, check_state: "checking", result_status: null,
@@ -453,7 +455,9 @@ describe("persisted final video quality checks", () => {
     expect(await screen.findByText("当前成片尚未检查")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "重新检查成片" }));
     expect(await screen.findByText("成片检查中")).toBeInTheDocument();
-    expect(mocks.checkQuality).toHaveBeenCalledWith("task-1");
+    expect(mocks.checkQuality).toHaveBeenCalledExactlyOnceWith(
+      "task-1", expect.stringMatching(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i),
+    );
     expect(await screen.findByText("成片发现问题", {}, { timeout: 2000 })).toBeInTheDocument();
     view.unmount();
     render(<FinalVideoQualityCheck {...props} />);
@@ -465,6 +469,7 @@ describe("persisted final video quality checks", () => {
     mocks.getQualityCheck.mockReturnValueOnce(new Promise(done => { resolve = done; }))
       .mockResolvedValue({ ...completed, stale: true, timeline_version_id: "v7", findings: [], unavailable: [] });
     const view = render(<FinalVideoQualityCheck taskId="task-1" versionId="timeline-version-6" outputUrl="/video" onLocate={vi.fn()} />);
+    await waitFor(() => expect(mocks.getQualityCheck).toHaveBeenCalledWith("task-1"));
     view.rerender(<FinalVideoQualityCheck taskId="task-1" versionId="v7" outputUrl={null} onLocate={vi.fn()} />);
     expect(await screen.findByText("旧检查已失效，请检查当前成片")).toBeInTheDocument();
     await act(async () => resolve({ ...completed, result_status: "clean", findings: [], unavailable: [] }));
@@ -3537,6 +3542,7 @@ describe("CreationTaskWorkspace", () => {
   });
 
   it("shows saved duration provenance only for the current review timeline", async () => {
+    vi.stubGlobal("crypto", webcrypto);
     const initial = workspaceWithCover();
     initial.plan.duration_target_seconds = 162.733333;
     initial.montage!.duration_seconds = 162.733333;
@@ -3549,6 +3555,7 @@ describe("CreationTaskWorkspace", () => {
     const measuredCheck = {
       check_state: "done", result_status: "clean", stale: false,
       timeline_version_id: initial.task.current_timeline_version_id, video_duration_seconds: 162.72,
+      check_id: "quality-check-duration", render_ref: "current-output",
       findings: [], unavailable: [],
     };
     mocks.getQualityCheck.mockResolvedValue(measuredCheck);

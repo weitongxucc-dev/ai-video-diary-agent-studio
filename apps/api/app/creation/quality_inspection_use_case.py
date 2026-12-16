@@ -397,10 +397,10 @@ class QualityInspectionUseCase:
         if str(path) != source["path"] or file_identity(path) != source["file_identity"]:
             raise ValueError("检查期间成片内容已变化，请重新检查当前成片。")
 
-    def start(self, runtime, actor, workspace_id, task_id, *, force=False):
+    def start(self, runtime, actor, workspace_id, task_id, *, force=False, start_request_id=None):
         if self.task_authorizations is not None:
             self.task_authorizations.ensure(self.production.task_records.get_creation_task(workspace_id, task_id), actor)
-        check_id, job = self._reserve(actor, workspace_id, task_id, force=force)
+        check_id, job = self._reserve(actor, workspace_id, task_id, force=force, start_request_id=start_request_id)
         if job is None:
             return check_id
         try:
@@ -419,7 +419,7 @@ class QualityInspectionUseCase:
         # idempotently, covering the reservation-to-queue crash gap.
         return check_id
 
-    def _reserve(self, actor, workspace_id, task_id, *, force):
+    def _reserve(self, actor, workspace_id, task_id, *, force, start_request_id=None):
         task = self.require_actor(workspace_id, task_id, actor)
         try:
             task, plan, source = self.source_metadata(workspace_id, task_id)
@@ -462,7 +462,8 @@ class QualityInspectionUseCase:
             self.checks.seal_request(workspace_id, task_id, check_id, request, connection=conn)
             self.production.execution_records.append_task_event(TaskEvent(id=f"event_{job.id}_start", workspace_id=workspace_id,
                 task_id=task_id, job_id=job.id, event_type="quality_check_submitted",
-                payload={"check_id": check_id, "input_digest": digest, **actor.identity_payload()}), connection=conn)
+                payload={"check_id": check_id, "input_digest": digest, **actor.identity_payload(),
+                         **({"start_request_id": str(start_request_id)} if start_request_id else {})}), connection=conn)
         return check_id, job
 
     def validate_result(self, request, result):
