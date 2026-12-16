@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from typing import Literal
 from uuid import UUID, uuid4
 import hashlib
 import json
@@ -17,6 +18,7 @@ import logging
 import time
 
 import httpx
+from pydantic import AwareDatetime, BaseModel, TypeAdapter, ValidationError
 
 from app.auth import AuthPrincipal
 from app.config import Settings
@@ -90,6 +92,17 @@ class DeviceMemberContext:
     workspace_id: str
     member_id: str
     role: str
+
+
+class _ActiveMember(BaseModel):
+    member_id: UUID
+    name: str | None
+    role: Literal["owner", "member"]
+    status: Literal["active"]
+    joined_at: AwareDatetime
+
+
+_member_rows = TypeAdapter(list[_ActiveMember])
 
 
 class DeviceAccountService:
@@ -192,6 +205,26 @@ class DeviceAccountService:
             return response.json()
         except ValueError as exc:
             raise DeviceAccountError("unavailable", "invalid device account response") from exc
+
+    def list_members(self, principal: AuthPrincipal) -> list[dict]:
+        result = self._call(principal, "device_list_members", {})
+        try:
+            members = _member_rows.validate_python(result)
+        except ValidationError as exc:
+            raise DeviceAccountError("unavailable", "invalid member directory") from exc
+        if ([str(row.member_id) for row in members if row.role == "owner"] != [principal.user_id]
+                or len({row.member_id for row in members}) != len(members)):
+            raise DeviceAccountError("unavailable", "inconsistent member directory")
+        return [{"member_id": row.member_id, "role": row.role, "name": row.name,
+                 "revision": row.joined_at.isoformat()} for row in members]
+
+    def revoke_member_access(self, principal: AuthPrincipal, member_id: UUID, revision: datetime) -> bool:
+        result = self._call(principal, "device_revoke_member_access", {
+            "target_member_id": str(member_id), "expected_joined_at": revision.isoformat(),
+        })
+        if not isinstance(result, bool):
+            raise DeviceAccountError("unavailable", "invalid membership revocation response")
+        return result
 
     def create_member_space(self, principal: AuthPrincipal, name: str) -> str:
         result = self._call(

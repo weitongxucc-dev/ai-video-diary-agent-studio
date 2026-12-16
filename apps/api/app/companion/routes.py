@@ -6,7 +6,7 @@ from uuid import UUID
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from app.auth import UnauthorizedError
 from app.companion.identity import CompanionIdentity, require_account_principal
@@ -29,6 +29,27 @@ class MemberSpaceCreateRequest(BaseModel):
 
 class MemberSpaceResponse(BaseModel):
     workspace_id: UUID
+
+
+class DeviceMemberResponse(BaseModel):
+    member_id: UUID
+    name: str | None
+    role: Literal["owner", "member"]
+    revision: str
+
+
+class DeviceMembersResponse(BaseModel):
+    items: list[DeviceMemberResponse]
+
+
+class DeviceMemberRevocation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: AwareDatetime
+
+
+class DeviceMemberRevocationResponse(BaseModel):
+    member_id: UUID
+    revoked: bool
 
 
 class DeviceInviteCreateRequest(BaseModel):
@@ -116,6 +137,32 @@ def build_companion_router(
             return {"workspace_id": workspace_id}
         except (DeviceAccountError, UnauthorizedError) as exc:
             raise companion_http_error(exc) from exc
+
+    def device_owner(request: Request):
+        # The request identity is bound to the explicitly selected workspace.
+        # Each RPC also checks the actual device owner and native proof.
+        if identity_for(request).role != "owner":
+            raise HTTPException(status_code=403, detail="当前账号不能管理这台电脑的成员。")
+        return require_account_principal(request)
+
+    @router.get("/api/device-members", response_model=DeviceMembersResponse)
+    def members(request: Request):
+        try:
+            principal = device_owner(request)
+            return {"items": accounts_for().list_members(principal)}
+        except (DeviceAccountError, UnauthorizedError) as exc:
+            raise HTTPException(status_code=companion_http_error(exc).status_code,
+                                detail="暂时无法读取成员，请重新核对。") from exc
+
+    @router.post("/api/device-members/{member_id}/revoke", response_model=DeviceMemberRevocationResponse)
+    def revoke_member(request: Request, member_id: UUID, payload: DeviceMemberRevocation):
+        try:
+            principal = device_owner(request)
+            revoked = accounts_for().revoke_member_access(principal, member_id, payload.revision)
+            return {"member_id": member_id, "revoked": revoked}
+        except (DeviceAccountError, UnauthorizedError) as exc:
+            raise HTTPException(status_code=companion_http_error(exc).status_code,
+                                detail="请重新读取成员，核对此人的访问权限。") from exc
 
     @router.post("/api/device-invites", response_model=DeviceInviteResponse, status_code=201)
     def create_invite(request: Request, payload: DeviceInviteCreateRequest):
