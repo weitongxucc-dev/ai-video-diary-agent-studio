@@ -494,7 +494,7 @@ def test_streaming_worker_drains_with_bounded_output_and_cleans_up(monkeypatch, 
         assert context.processing[0]['stderr_bytes'] == 200 > context.budget.max_stderr_bytes
 
 
-@pytest.mark.parametrize("case", ["normal", "clipped", "black", "vfr"])
+@pytest.mark.parametrize("case", ["normal", "clipped", "black", "vfr", "vfr-delayed-audio"])
 def test_streaming_native_compact_frames_and_pcm_agree_on_tiny_media(tmp_path, granted_media, case):
     """One short synthetic clip through an actual grant, not device calibration."""
     import shutil
@@ -529,11 +529,13 @@ import hashlib
 request=json.loads(Path(sys.argv[1]).read_text())
 context=QualityWorkerContext(QualityBudget(**request['budget']), time.monotonic()+15)
 reports=[]
-for name, amplitude in [('normal', .5), ('clipped', 3), ('black', .5), ('vfr', .5)]:
+for name, amplitude in [('normal', .5), ('clipped', 3), ('black', .5), ('vfr', .5), ('vfr-delayed-audio', .5)]:
     if name != request['case']: continue
-    if name=='vfr':
-        target=Path(request['root'])/'vfr.mp4'
-        media=['testsrc2=size=96x64:rate=30:duration=1.2','-f','lavfi','-i','sine=frequency=440:duration=1',
+    is_vfr = name.startswith('vfr')
+    if is_vfr:
+        target=Path(request['root'])/(name+'.mp4')
+        audio_offset=['-itsoffset','0.25'] if name=='vfr-delayed-audio' else []
+        media=['testsrc2=size=96x64:rate=30:duration=1.2',*audio_offset,'-f','lavfi','-i','sine=frequency=440:duration=1',
             '-vf',"drawbox=color=black:t=fill:enable='between(t,0.2,0.4)',select='if(lt(t,0.6),1,not(mod(n,2)))'",
             '-fps_mode','vfr','-c:v','libx264','-bf','3','-threads:v','1','-c:a','aac']
     else:
@@ -546,9 +548,9 @@ for name, amplitude in [('normal', .5), ('clipped', 3), ('black', .5), ('vfr', .
     report=quality_report_evidence(inspect_media_quality(target,context=context))
     # Only a high full-scale duty warrants locating runs on a second pass.
     pcm=[step for step in context.processing if step['pcm_s16le_mono']]
-    if name!='vfr':
+    if not is_vfr:
         assert [step['stdout_bytes'] for step in pcm]==([28800,28800] if name=='clipped' else [28800])
-    if name in {'normal', 'black','vfr'}:
+    if is_vfr or name in {'normal', 'black'}:
         with target.open('rb') as source_file:
             sha = hashlib.file_digest(source_file, 'sha256').hexdigest()
         source=dict(workspace_id='fixture', task_id='fixture', timeline_version_id='v1', source_ref=target.name,
@@ -568,7 +570,10 @@ for name, amplitude in [('normal', .5), ('clipped', 3), ('black', .5), ('vfr', .
                 checkpoints[phase]=response['data']
                 if 'measurement' in response:
                     checkpoints[phase]['_measurement']=response['measurement']
-                if phase=='truncation' and name=='vfr':
+                if phase=='metadata' and name=='vfr-delayed-audio':
+                    assert response['data']['streams'][0]['start_pts']==0
+                    assert response['data']['streams'][1]['start_pts']>0
+                if phase=='truncation' and is_vfr:
                     expected=_decoded_stream_facts(target,'video',context=context)
                     actual=response['data']['decoded_streams']['video']
                     if checkpoints['metadata']['program_version']['version'].startswith(('7.', '8.')):
@@ -591,7 +596,7 @@ for name, amplitude in [('normal', .5), ('clipped', 3), ('black', .5), ('vfr', .
                 if phase=='truncation':
                     assert response['data']['decoded_streams']['audio']['sample_count']==14400
                     assert response['data']['decoded_streams']['video']['frame_count']==3
-                if phase=='clipping' and name!='vfr':
+                if phase=='clipping' and not is_vfr:
                     assert response['data']['decoded_pcm']['frame_sample_mapping_matches'] is True
                     assert [p['sample_count'] for p in response['data']['decoded_pcm']['passes']]==[14400]
     reports.append({key:report[key] for key in ('status','unavailable','clipping_summary','black_frame_summary')})
@@ -606,7 +611,7 @@ print(json.dumps(reports))
     report, = json.loads(result.stdout)
     if case == "normal":
         assert report['status'] == 'clean'
-    elif case == "vfr":
+    elif case.startswith("vfr"):
         assert report['black_frame_summary']['event_count'] == 1
     elif case == "clipped":
         assert report['unavailable'] == []
@@ -669,8 +674,10 @@ def test_black_scan_requires_complete_same_clock_video_and_keeps_black_diagnosti
     audio = dict(codec_type='audio', start_pts=0)
     metadata = {'streams': [video, audio], 'format': {'format_name': 'mov,mp4', 'start_time': '0'}}
     assert _video_clock(metadata) == (30, 2)
+    assert _video_clock({**metadata, 'streams': [video, {**audio, 'start_pts': 1024}]}) == (30, 2)
     for streams in ([video, video, audio], [video, {**audio, 'start_pts': -1}],
-                    [{**video, 'nb_frames': 'N/A'}, audio]):
+                    [video, {**audio, 'start_pts': 'N/A'}],
+                    [{**video, 'start_pts': 1}, audio], [{**video, 'nb_frames': 'N/A'}, audio]):
         assert _video_clock({**metadata, 'streams': streams}) is None
 
     prefix = b'[Parsed_showinfo_1 @ 0x1] '
