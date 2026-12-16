@@ -974,6 +974,8 @@ describe("fixed animation handoff to a work", () => {
       target_operation_id: "animation-operation", expected_timeline_version_id: "timeline-version-7",
     })));
     expect(await within(panel).findByText(/已撤销本次动画采用/)).toBeVisible();
+    // The child reports the undo before the parent releases its close guard.
+    await waitFor(() => expect(within(panel).queryByText("正在处理本次修改，完成后可以关闭。")).not.toBeInTheDocument());
     fireEvent.click(within(panel).getByRole("button", { name: "关闭卡片" }));
     expect(navigationSearch.replace).toHaveBeenLastCalledWith("/tasks/task-1?view=review", {scroll: false});
     expect(screen.queryByRole("dialog", { name: "在此作品中添加动画" })).not.toBeInTheDocument();
