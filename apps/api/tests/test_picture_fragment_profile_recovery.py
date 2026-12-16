@@ -1,5 +1,6 @@
 from contextlib import closing, contextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -8,14 +9,18 @@ from app.creation.picture_fragment_assembly import PictureFragmentAssembly
 from app.creation_execution import CreationExecutionActor, CreationJobOwnerVerifier
 from app.device_scheduler import SchedulePolicy, SubmissionIntent
 from app.host_resource_probes import HostBudget, HostResourceProbe
+from app.montage import MontageClip
 from test_device_scheduler import Owners, Resources, _complete, _scheduler
 from test_host_resource_probes import _render_budget, render_metadata_host  # noqa: F401
 
 
-@pytest.mark.parametrize('profile_change', ['larger', 'output', 'temporary', 'deadline', 'threads'])
-def test_queued_picture_uses_sealed_limits_under_current_profile(
-        tmp_path, monkeypatch, profile_change, render_metadata_host):
+@pytest.mark.usefixtures('render_metadata_host')
+@pytest.mark.parametrize('profile_change', [
+    'larger', 'output', 'temporary', 'deadline', 'threads', 'proven_threads_up', 'proven_threads_down',
+])
+def test_queued_picture_uses_sealed_limits_under_current_profile(tmp_path, monkeypatch, profile_change):
     from app import creation_execution
+    from app.creation import picture_fragment_assembly
 
     actor = CreationExecutionActor('local', 'member-a')
     job = SimpleNamespace(id='job', kind='creation_task_execution', status='queued',
@@ -30,13 +35,27 @@ def test_queued_picture_uses_sealed_limits_under_current_profile(
     }
     manifest = {'units': [unit], 'picture_recipe': 'picture', 'digest': 'manifest'}
     original_budget = replace(_render_budget(), max_width_px=1920, max_height_px=1080,
-                              max_pixel_seconds=1920*1080)
+                              max_pixel_seconds=1920*1080,
+                              max_threads=2 if profile_change == 'proven_threads_down' else 1)
+    has_thread_proof = profile_change in {'proven_threads_up', 'proven_threads_down'}
+    if has_thread_proof:
+        unit['window']['clip_json'] = json.dumps(asdict(MontageClip(
+            'clip', None, 'source', None, 'workspace://source.mp4', 0, .2, 0, .2, 1, [], False)))
+        unit['source'] = {'file_identity': 'original'}
+        unit['reuse_basis'] = {'recipe': unit['recipe'], 'threads': original_budget.max_threads,
+                               'backend_identity': 'original-backend'}
+
+        def local_basis(_window, _layers, recipe, _asset, *, threads, backend_identity):
+            return {'recipe': recipe, 'threads': threads, 'backend_identity': backend_identity}
+
+        monkeypatch.setattr(picture_fragment_assembly, 'picture_basis', local_basis)
 
     def absent(*args, **kwargs):
         raise KeyError('no published fragment')
 
     picture = PictureFragmentAssembly(None, None, tmp_path, metadata=None, picture_renderer=None,
-        render_budget=original_budget, packet_copy_assembly=SimpleNamespace(_parent=absent))
+        render_budget=original_budget, packet_copy_assembly=SimpleNamespace(
+            _parent=absent, budget=SimpleNamespace(backend_identity='original-backend')))
     snapshot = SimpleNamespace(task=object(), plan=object(), script_header=None, input_digest='unchanged')
     owner = SimpleNamespace(picture_fragments=picture, repository=None, source_verifier=None,
         _snapshot_facts=lambda *_: (job, snapshot, actor.identity_payload()),
@@ -75,7 +94,8 @@ def test_queued_picture_uses_sealed_limits_under_current_profile(
             conn.execute('BEGIN')
             yield conn
 
-    owner.repository = SimpleNamespace(execution_inputs=SimpleNamespace(creation_execution_read=execution_read))
+    owner.repository = SimpleNamespace(execution_inputs=SimpleNamespace(creation_execution_read=execution_read),
+                                       get_asset=lambda *a, **kw: object())
     old = scheduler.submit(SubmissionIntent('local', 'creation_job', job.id, job.input_digest,
                                             key, SchedulePolicy()), actor.member_id)
     with execution_read() as conn:
@@ -87,6 +107,8 @@ def test_queued_picture_uses_sealed_limits_under_current_profile(
         'temporary': {'additional_disk_bytes': original_budget.additional_disk_bytes - 1},
         'deadline': {'max_timeout_seconds': original_budget.max_timeout_seconds - 1},
         'threads': {'max_threads': original_budget.max_threads + 1},
+        'proven_threads_up': {'max_threads': original_budget.max_threads + 1},
+        'proven_threads_down': {'max_threads': original_budget.max_threads - 1},
     }
     picture.budget = replace(original_budget, **changes[profile_change])
     probe = HostResourceProbe(scheduler.database_path, disk_paths=(tmp_path,), budget=HostBudget(
@@ -96,14 +118,15 @@ def test_queued_picture_uses_sealed_limits_under_current_profile(
         result = scheduler.pick_and_grant()
         observed = scheduler._get(old.id)
         assert observed.resources == sealed
-        if profile_change == 'larger':
+        if profile_change in {'larger', 'proven_threads_up'}:
             assert result is not None and result.request_id == old.id
             assert admissions[0].verdict is True
             assert picture._next_from_manifest(job, manifest, request=observed, connection=None) == (key, sealed)
             with execution_read() as conn:
                 for changed in ({'picture_video_output_bytes': sealed['picture_video_output_bytes'] + 1},
                                 {'picture_generated_bytes_limit': sealed['picture_generated_bytes_limit'] + 1},
-                                {'picture_fragment_recipe': {'digest': 'other-recipe'}}):
+                                {'picture_fragment_recipe': {'digest': 'other-recipe'}},
+                                {'threads': sealed['threads'] + 1}):
                     assert owner.check_current(replace(observed, resources={**sealed, **changed}), conn) == 'stale'
                 with monkeypatch.context() as revoked:
                     revoked.setattr(owner, 'authorization_verdict', lambda *a, **kw: 'unauthorized')
@@ -118,9 +141,20 @@ def test_queued_picture_uses_sealed_limits_under_current_profile(
             monkeypatch.setattr(picture, 'repository', owner.repository)
             monkeypatch.setattr(picture, 'manifest', lambda *a, **kw: manifest)
             monkeypatch.setattr(picture, '_layout', stop_at_output)
+            context = SimpleNamespace(scheduler=scheduler, grant=result, threads=sealed['threads'])
+            if has_thread_proof:
+                assert picture._next_from_manifest(job, manifest, connection=None)[1]['threads'] == sealed['threads']
+                reused = {**unit, 'reuse': {'artifact_id': 'old-leaf'}}
+                with execution_read() as conn:
+                    facts = []
+                    picture._reused(job, reused, lambda *args: facts.append(args), connection=conn)
+                    assert facts == [(reused['reuse'], unit['reuse_basis'], unit['source'])]
+                with monkeypatch.context() as changed_backend:
+                    changed_backend.setattr(picture.packet.budget, 'backend_identity', 'changed-backend')
+                    with pytest.raises(ValueError, match='原执行后端'):
+                        picture.execute(job, actor=actor, context=context, publication_guard=None)
             with pytest.raises(BeforeOutput):
-                picture.execute(job, actor=actor, context=SimpleNamespace(scheduler=scheduler, grant=result),
-                                publication_guard=None)
+                picture.execute(job, actor=actor, context=context, publication_guard=None)
             _complete(scheduler, result)
         elif profile_change == 'threads':
             assert result is None and observed.wait_reason == 'input_stale'

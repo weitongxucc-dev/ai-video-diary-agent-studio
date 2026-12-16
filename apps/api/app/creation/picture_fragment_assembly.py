@@ -25,6 +25,13 @@ from app.task_audio import media_digest
 from app.creation.render_generation import current_render_generation, latest_adopted_render, render_namespace, render_generation_fields, stored_render_scope
 
 
+def _sealed_threads(basis):
+    threads = basis.get('threads') if isinstance(basis, dict) else None
+    if type(threads) is not int or threads <= 0:
+        raise ValueError('原画面窗口的封存线程数无效')
+    return threads
+
+
 def _require_current_files(manifest):
     # A SQLite transaction cannot freeze files while completed fragments are read.
     for source in manifest['sources'].values():
@@ -222,7 +229,7 @@ class PictureFragmentAssembly:
             pass  # Missing or incompatible old proof is not a reusable input.
         return None
 
-    def _basis(self, job, window, layers, recipe, *, connection, source=None):
+    def _basis(self, job, window, layers, recipe, *, connection, source=None, threads=None):
         clip = window.clip
         # Only optional evidence for registered library media. Presenter and
         # derived sources keep their own production/authorization paths.
@@ -232,7 +239,8 @@ class PictureFragmentAssembly:
             asset = self.repository.get_asset(job.workspace_id, clip.asset_id, connection=connection)
         except KeyError:
             return None
-        basis = picture_basis(window, layers, recipe, asset, threads=self.budget.max_threads,
+        basis = picture_basis(window, layers, recipe, asset,
+            threads=self.budget.max_threads if threads is None else threads,
             backend_identity=self.packet.budget.backend_identity if self.packet.budget is not None else None)
         if basis is not None and source is not None and 'manual_window' in source:
             basis['manual_window'] = source['manual_window']
@@ -320,6 +328,10 @@ class PictureFragmentAssembly:
             window = PictureAssemblyWindow(**unit['window'])
             width, height = canvas_size(window.aspect_ratio)
             key = f'render:picture-fragment:v1:{unit["id"]}'
+            # Only the digested manifest can independently prove the encoder's
+            # original thread count. Admission checks it against today's cap.
+            basis = unit.get('reuse_basis')
+            threads = self.budget.max_threads if basis is None else _sealed_threads(basis)
             output_limit = self.budget.max_output_bytes
             temporary_limit = self.budget.additional_disk_bytes
             timeout = self.budget.max_timeout_seconds
@@ -346,7 +358,7 @@ class PictureFragmentAssembly:
                 'duration_seconds': unit['decode_seconds'], 'width_px': width, 'height_px': height,
                 'input_bytes': unit['input_bytes'], 'clip_count': 1, 'overlay_count': unit['overlay_count'],
                 'template_count': unit.get('template_count', 0),
-                'max_output_bytes': output_limit, 'threads': self.budget.max_threads,
+                'max_output_bytes': output_limit, 'threads': threads,
                 'timeout_seconds': timeout,
                 'picture_fragment_manifest_digest': manifest['digest'],
                 'picture_temporary_limit_bytes': temporary_limit,
@@ -361,8 +373,10 @@ class PictureFragmentAssembly:
     def _reused(self, job, unit, read_leaf, *, connection):
         window, layers = self._window_and_layers(unit)
         source = unit['source']
-        basis = self._basis(job, window, layers, unit['recipe'], source=source, connection=connection)
-        if (basis != unit['reuse_basis'] or ('manual_window' in source
+        sealed_basis = unit['reuse_basis']
+        basis = self._basis(job, window, layers, unit['recipe'], source=source,
+            threads=_sealed_threads(sealed_basis), connection=connection)
+        if (basis != sealed_basis or ('manual_window' in source
                 and unit['reuse']['source_sha256'] != source['manual_window']['sha256'])):
             raise ValueError('已封存复用叶片的当前源版本或渲染条件已变化')
         read_leaf(unit['reuse'], basis, source)
@@ -523,7 +537,7 @@ class PictureFragmentAssembly:
             unit = next(item for item in manifest['units'] if item['id'] == request.resources['picture_fragment_unit'])
             window, layers = self._window_and_layers(unit)
             if unit.get('reuse_basis') is not None and self._basis(job, window, layers, unit['recipe'],
-                    source=unit['source'], connection=conn) != unit['reuse_basis']:
+                    source=unit['source'], threads=context.threads, connection=conn) != unit['reuse_basis']:
                 raise ValueError('叶片原执行后端、字体或素材版本已变化')
             logical, directory, publication_file = self._layout(job, unit)
             subtitle_logical = logical.removesuffix('.mp4') + '.srt'
@@ -641,7 +655,7 @@ class PictureFragmentAssembly:
                 publication_guard(conn)
                 self.manifest(job, actor=actor, connection=conn)
                 if unit.get('reuse_basis') is not None and self._basis(job, window, layers,
-                        unit['recipe'], source=unit['source'], connection=conn) != unit['reuse_basis']:
+                        unit['recipe'], source=unit['source'], threads=context.threads, connection=conn) != unit['reuse_basis']:
                     raise ValueError('叶片生产期间原后端、字体或素材版本已变化')
                 if staged is not None and staged.measured_bytes(published) is None:
                     raise OSError('无法核实画面分段发布文件与原暂存身份')
