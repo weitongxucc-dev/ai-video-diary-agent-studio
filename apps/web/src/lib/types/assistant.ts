@@ -241,10 +241,12 @@ export type AssistantInputReceipt = {
     created_at: string;
     updated_at: string;
 };
+export type TaskLlmThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 export type TaskLlmConnectionBinding = {
     connection_id: string;
     revision: string;
     model: string;
+    thinking_level?: TaskLlmThinkingLevel;
 };
 export type AssistantConversationTurn = {
     id: string;

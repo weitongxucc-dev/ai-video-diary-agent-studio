@@ -3,8 +3,13 @@
 import { Cloud, Settings2 } from "lucide-react";
 import { useId, useRef } from "react";
 import { Button } from "./ui/button";
+import type { TaskLlmThinkingLevel } from "@/lib/types/assistant";
 import type { useTaskLlmConnection } from "./useTaskLlmConnection";
 import "./TaskLlmConnectionPicker.css";
+
+const thinkingLevelLabel: Record<TaskLlmThinkingLevel, string> = {
+  off: "关闭", minimal: "极低", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高",
+};
 
 export function TaskLlmConnectionPicker({ model, disabled, allowOverride }: {
   model: ReturnType<typeof useTaskLlmConnection>;
@@ -15,6 +20,9 @@ export function TaskLlmConnectionPicker({ model, disabled, allowOverride }: {
   const trigger = useRef<HTMLButtonElement>(null);
   const selected = model.original?.connection ?? model.selected;
   const label = selected?.model ?? "默认连接";
+  const thinking = selected?.thinking_level;
+  const thinkingOutdated = thinking !== undefined && !model.thinkingLevels.includes(thinking);
+  const showThinkingPicker = allowOverride && model.thinkingLevels.length > 0 && !model.original;
   const open = model.open && !disabled && !model.original && !model.blocked;
   const selectedConnection = model.catalog?.items.find(item =>
     item.connection_id === model.selected?.connection_id && item.revision === model.selected.revision
@@ -30,6 +38,16 @@ export function TaskLlmConnectionPicker({ model, disabled, allowOverride }: {
       disabled={disabled || Boolean(model.original) || model.blocked} onClick={model.toggle}>
       <Settings2 size={14} aria-hidden="true"/><span>{label}</span>
     </Button>
+    {showThinkingPicker ? <label className="assistant-input-mode task-llm-picker__thinking">
+      <span>思考强度</span>
+      <select aria-label="本轮思考强度" value={thinking ?? ""}
+        disabled={disabled || model.blocked || model.connectionUnavailable || selectedConnection?.configured === false}
+        onChange={event => model.pickThinkingLevel(event.target.value)}>
+        <option value="">不指定</option>
+        {thinkingOutdated ? <option value={thinking} disabled>{thinkingLevelLabel[thinking]}（需重选）</option> : null}
+        {model.thinkingLevels.map(level => <option value={level} key={level}>{thinkingLevelLabel[level]}</option>)}
+      </select>
+    </label> : thinking !== undefined ? <span className="assistant-input-status">思考强度：{thinkingLevelLabel[thinking]}</span> : null}
     {open ? <div id={id} className="task-llm-options" role="group" aria-label="选择本轮模型">
       <Button variant="ghost" type="button" aria-pressed={!selected} onClick={() => { model.pick(); trigger.current?.focus(); }}>默认连接</Button>
       {model.catalog?.items.map(item => <Button key={item.connection_id} variant="ghost" type="button"

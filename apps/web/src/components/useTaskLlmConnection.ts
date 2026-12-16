@@ -7,7 +7,7 @@ import { CreationPlanApiError } from "@/lib/api/creation-transport";
 import { isLocalAuthMode } from "@/lib/auth/routing";
 import { ensureLocalMemberIdentity, subscribeLocalMemberTokenChanges } from "@/lib/local-member-auth";
 import { createClient } from "@/lib/supabase/client";
-import type { AssistantConversation, TaskLlmConnectionBinding } from "@/lib/types/assistant";
+import type { AssistantConversation, TaskLlmConnectionBinding, TaskLlmThinkingLevel } from "@/lib/types/assistant";
 
 type PendingTurn = { member: string; requestId: string; draftVersion: number; connection: TaskLlmConnectionBinding };
 type Catalog = { scope: string; status: "loading" | "ready" | "unavailable"; items: LlmConnection[] };
@@ -37,6 +37,18 @@ export function taskLlmRefusal(error: unknown, started: boolean): ConnectionRefu
     ? "connection-unavailable" : null;
 }
 
+const standardThinkingLevels: readonly TaskLlmThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+function supportedThinkingLevels(item: LlmConnection | undefined) {
+  const advertised = item && "thinking_levels" in item ? item.thinking_levels : undefined;
+  return Array.isArray(advertised) ? standardThinkingLevels.filter(level => advertised.includes(level)) : [];
+}
+
+function sameTurnBinding(item: unknown, binding: TaskLlmConnectionBinding) {
+  return sameConnection(item, binding)
+    && ((item as Partial<TaskLlmConnectionBinding>).thinking_level ?? undefined) === binding.thinking_level;
+}
+
 function sameConnection(item: unknown, binding: TaskLlmConnectionBinding) {
   if (!item || typeof item !== "object") return false;
   const candidate = item as Partial<TaskLlmConnectionBinding>;
@@ -49,7 +61,8 @@ function readPending(scope: string): PendingTurn | null {
   if (pending === null) return null;
   if (typeof pending.member !== "string" || typeof pending.requestId !== "string" || !Number.isSafeInteger(pending.draftVersion)
     || typeof pending.connection?.connection_id !== "string" || typeof pending.connection.revision !== "string"
-    || typeof pending.connection.model !== "string") throw new Error("无法读取原发送记录。");
+    || typeof pending.connection.model !== "string" || (pending.connection.thinking_level !== undefined
+      && !standardThinkingLevels.includes(pending.connection.thinking_level))) throw new Error("无法读取原发送记录。");
   return pending;
 }
 
@@ -172,8 +185,11 @@ export function useTaskLlmConnection(conversation: AssistantConversation | null,
   const blocked = waitingForOwner || Boolean(scope && storageError === scope);
   const connectionUnavailable = refusal?.scope === scope && refusal?.kind === "connection-unavailable";
   const deviceUnavailable = refusal?.scope === scope && refusal?.kind === "device-unavailable";
-  const ready = Boolean(selected && !connectionUnavailable && current?.status === "ready" && current.items.some(
-    item => item.configured !== false && sameConnection(item, selected)));
+  const selectedConnection = selected && current?.status === "ready"
+    ? current.items.find(item => sameConnection(item, selected)) : undefined;
+  const thinkingLevels = supportedThinkingLevels(selectedConnection);
+  const ready = Boolean(selectedConnection && selectedConnection.configured !== false && !connectionUnavailable
+    && (selected?.thinking_level === undefined || thinkingLevels.includes(selected.thinking_level)));
 
   function load() {
     if (!scope || !isCurrent(scope) || original || blocked) return;
@@ -202,6 +218,16 @@ export function useTaskLlmConnection(conversation: AssistantConversation | null,
     setChoice(item ? { scope, binding: { connection_id: item.connection_id, revision: item.revision, model: item.model } } : null);
     setRefusal(null);
     setOpenScope(null);
+  }
+
+  function pickThinkingLevel(level: string) {
+    if (!scope || !selected || !selectedConnection || selectedConnection.configured === false
+      || !isCurrent(scope) || original || blocked || connectionUnavailable) return;
+    const thinking = thinkingLevels.find(item => item === level);
+    if (level !== "" && thinking === undefined) return;
+    const { connection_id, revision, model } = selected;
+    setChoice({ scope, binding: { connection_id, revision, model,
+      ...(thinking === undefined ? {} : { thinking_level: thinking }) } });
   }
 
   function attempt(): TaskLlmSendAttempt | undefined {
@@ -259,7 +285,7 @@ export function useTaskLlmConnection(conversation: AssistantConversation | null,
       if (receipt.conversation_id !== task.id || receipt.client_request_id !== original.requestId
         || receipt.expected_draft_version !== original.draftVersion
         || (receipt.outcome === "consumed" ? !receipt.turn_id || context.kind !== "task"
-          || context.task_id !== task.scope_id || !sameConnection(context.llm_connection, original.connection)
+          || context.task_id !== task.scope_id || !sameTurnBinding(context.llm_connection, original.connection)
           : receipt.outcome !== "recovered" || receipt.turn_id !== null)) {
         setReadback({ scope, status: "unavailable" });
         return;
@@ -287,5 +313,5 @@ export function useTaskLlmConnection(conversation: AssistantConversation | null,
   }
 
   return { scope, catalog: current, open: Boolean(scope && openScope === scope), toggle, pick, load, original, selected,
-    blocked, ready, connectionUnavailable, deviceUnavailable, attempt, queryOriginal, readback: scope && readback?.scope === scope ? readback.status : null };
+    blocked, ready, thinkingLevels, pickThinkingLevel, connectionUnavailable, deviceUnavailable, attempt, queryOriginal, readback: scope && readback?.scope === scope ? readback.status : null };
 }
