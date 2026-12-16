@@ -1410,10 +1410,10 @@ void main() {
         turnId,
       );
       void checkExecution(String label) {
-        expect(find.textContaining('$label · 执行中'), findsOneWidget);
-        expect(find.textContaining('作业 $executionJob'), findsOneWidget);
+        expect(find.text('$label · 正在处理'), findsOneWidget);
+        expect(find.textContaining(executionJob), findsNothing);
         expect(find.text('进度：42%'), findsOneWidget);
-        expect(find.text('阶段：render'), findsOneWidget);
+        expect(find.text('阶段：render'), findsNothing);
         expect(find.textContaining('这版成片不一定对应这条请求'), findsOneWidget);
       }
 
@@ -1433,34 +1433,34 @@ void main() {
       }
       await tester.tap(find.text('问题详情'));
       await tester.pumpAndSettle();
-      checkExecution('本轮发起的作业');
+      checkExecution('这条请求');
       expect(find.textContaining('第 2 版'), findsOneWidget);
 
       // A desktop edit (v3) was rendered as v4 using the original job.
       version = 4;
       await refresh();
-      expect(find.textContaining('本轮发起的作业 · 执行已完成'), findsOneWidget);
-      expect(find.textContaining('作业 job-a'), findsOneWidget);
+      expect(find.text('这条请求 · 这一步已完成'), findsOneWidget);
+      expect(find.textContaining('job-a'), findsNothing);
       expect(find.textContaining('作品当前第 4 版'), findsOneWidget);
       expect(find.textContaining('这版成片不一定对应这条请求'), findsOneWidget);
 
       executionJob = 'job-b';
       await refresh();
-      checkExecution('作业发起回合未确认');
-      expect(find.textContaining('回合 $turnId'), findsNothing);
+      checkExecution('作品进度');
+      expect(find.textContaining(turnId), findsNothing);
 
       progressJob = executionJob;
       owner = conversation;
       await refresh();
-      checkExecution('其他回合发起的作业');
+      checkExecution('另一条请求');
 
       owner = null;
       await refresh();
-      checkExecution('作业发起回合未确认');
+      checkExecution('作品进度');
 
       unavailable = true;
       await refresh();
-      checkExecution('作业发起回合未确认');
+      checkExecution('作品进度');
 
       // The next edit has no output. Keep request ownership visible without
       // exposing the identifiers or offering playback of the previous cut.
@@ -1504,12 +1504,12 @@ void main() {
       expect(find.textContaining('这版成片不一定对应这条请求'), findsOneWidget);
       await tester.tap(find.text('问题详情'));
       await tester.pumpAndSettle();
-      expect(find.text('本轮发起的作业 · 执行中'), findsOneWidget);
+      expect(find.text('这条请求 · 正在处理'), findsOneWidget);
 
       unavailable = true;
       await refresh();
-      expect(find.text('作业发起回合未确认 · 执行状态未知'), findsOneWidget);
-      expect(find.textContaining('本轮发起的作业'), findsNothing);
+      expect(find.text('作品进度 · 进度暂时无法确认'), findsOneWidget);
+      expect(find.textContaining('这条请求 ·'), findsNothing);
       await tester.pumpWidget(const SizedBox());
     },
   );

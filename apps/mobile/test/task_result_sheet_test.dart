@@ -131,6 +131,297 @@ void main() {
     expect(find.text('下载并播放'), findsNothing);
   });
 
+  testWidgets('slow problem details leave progress and refresh usable', (
+    tester,
+  ) async {
+    const turn = '98dafadf-1c88-4009-a4c9-c09ed2bf57d3';
+    final pending = Completer<http.Response>();
+    var details = pending.future;
+    var diagnosticReads = 0;
+    var status = 'queued';
+    var member = 'member-a';
+    http.Response json(Object value) =>
+        http.Response.bytes(utf8.encode(jsonEncode(value)), 200);
+    final api = HostApi(
+      client: MockClient((request) async {
+        expectSync(request.method, 'GET');
+        switch (request.url.path) {
+          case '/api/companion/session':
+            return json(identityFixture(member: member));
+          case '/api/creation-tasks/task-a':
+            return json({
+              'task': {
+                'id': 'task-a',
+                'workspace_id': 'workspace-a',
+                'name': '河畔日记',
+                'status': 'created',
+                'stage': 'render',
+                'timeline_sequence': 1,
+                'current_timeline_version_id': 'v1',
+                'output_ready': false,
+              },
+            });
+          case '/api/creation-tasks/task-a/execution':
+            return json({
+              'task_id': 'task-a',
+              'job': {
+                'id': 'job-a',
+                'status': status,
+                'assistant_turn_id': turn,
+              },
+            });
+          case '/api/assistant/turns/$turn/trace':
+            diagnosticReads++;
+            return details;
+          default:
+            fail('unexpected route ${request.url.path}');
+        }
+      }),
+    );
+    final store = MobileStore(api: api)
+      ..session = sessionFixture()
+      ..ready = true
+      ..connected = true;
+    addTearDown(store.dispose);
+    final page = MaterialApp(
+      home: Scaffold(
+        body: TaskResultSheet(store: store, taskId: 'task-a'),
+      ),
+    );
+    await tester.pumpWidget(page);
+    await tester.pump();
+    expect(find.text('排队中'), findsOneWidget);
+    expect(diagnosticReads, 0);
+
+    await tester.tap(find.text('问题详情'));
+    await tester.pumpAndSettle();
+    expect(diagnosticReads, 1);
+    expect(find.text('正在读取处理详情。'), findsOneWidget);
+    final refresh = find.widgetWithText(FilledButton, '刷新作品状态');
+    expect(tester.widget<FilledButton>(refresh).onPressed, isNotNull);
+
+    await tester.tap(find.text('问题详情'));
+    status = 'running';
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    pending.complete(http.Response('', 403));
+    await tester.pumpAndSettle();
+    expect(find.text('正在处理'), findsOneWidget);
+    expect(diagnosticReads, 1);
+    expect(find.textContaining('处理详情暂时无法查看'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(page);
+    await tester.pumpAndSettle();
+    expect(find.text('正在处理'), findsOneWidget);
+    expect(diagnosticReads, 1);
+
+    Future<void> toggle() async {
+      await tester.tap(find.text('问题详情'));
+      await tester.pumpAndSettle();
+    }
+
+    details = Future.value(json({'turn_id': 'mismatched', 'event_count': 99}));
+    await toggle();
+    expect(find.text('处理详情暂时无法查看。'), findsOneWidget);
+    expect(find.textContaining('记录 99 条'), findsNothing);
+    await toggle();
+
+    details = Future.value(http.Response('private_denial_reason', 403));
+    await toggle();
+    expect(find.text('处理详情暂时无法查看。'), findsOneWidget);
+    expect(find.text('正在处理'), findsOneWidget);
+    expect(find.textContaining('private_denial_reason'), findsNothing);
+    await toggle();
+
+    details = Future.value(
+      json({
+        'turn_id': turn,
+        'status': 'completed',
+        'event_count': 3,
+        'usage_status': 'estimated',
+        'failure_class': 'private_payload',
+      }),
+    );
+    await toggle();
+    expect(find.textContaining('处理记录已结束 · 记录 3 条 · 用量为估算'), findsOneWidget);
+    for (final internal in [
+      turn,
+      'job-a',
+      'completed',
+      'estimated',
+      'private_payload',
+      'Trace',
+    ]) {
+      expect(find.textContaining(internal), findsNothing);
+    }
+    await toggle();
+
+    member = 'member-b';
+    await toggle();
+    expect(diagnosticReads, 4);
+    expect(find.textContaining('无法访问这部作品'), findsOneWidget);
+    expect(find.textContaining('记录 3 条'), findsNothing);
+    expect(find.text('正在处理'), findsNothing);
+  });
+
+  testWidgets('a late details denial cannot undo a newer download', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    const turn = '98dafadf-1c88-4009-a4c9-c09ed2bf57d3';
+    final directory = Directory.systemTemp.createTempSync(
+      'result-details-test-',
+    );
+    addTearDown(() => directory.deleteSync(recursive: true));
+    final players = <_Player>[];
+    Completer<http.Response>? nextSession, nextOutput;
+    var sessionReads = 0, traceReads = 0, outputReads = 0;
+    var denySession = false;
+    http.Response json(Object value) =>
+        http.Response.bytes(utf8.encode(jsonEncode(value)), 200);
+    http.Response versionOutput() => http.Response.bytes(
+      utf8.encode('v1'),
+      200,
+      headers: {
+        'content-type': 'video/mp4',
+        'x-timeline-version-id': 'v1',
+        'x-timeline-sequence': '1',
+      },
+    );
+    final api = HostApi(
+      client: MockClient((request) async {
+        expectSync(request.method, 'GET');
+        switch (request.url.path) {
+          case '/api/companion/session':
+            sessionReads++;
+            final held = nextSession;
+            nextSession = null;
+            if (held != null) return held.future;
+            return denySession
+                ? http.Response('', 403)
+                : json(identityFixture());
+          case '/api/creation-tasks/task-a':
+            return json({
+              'task': {
+                'id': 'task-a',
+                'workspace_id': 'workspace-a',
+                'name': '河畔日记',
+                'status': 'completed',
+                'stage': 'review',
+                'timeline_sequence': 1,
+                'current_timeline_version_id': 'v1',
+                'output_ready': true,
+              },
+            });
+          case '/api/creation-tasks/task-a/execution':
+            return json({
+              'task_id': 'task-a',
+              'job': {
+                'id': 'job-a',
+                'status': 'succeeded',
+                'assistant_turn_id': turn,
+              },
+            });
+          case '/api/creation-tasks/task-a/output':
+            expectSync(
+              request.url.queryParameters['expected_version_id'],
+              'v1',
+            );
+            outputReads++;
+            final held = nextOutput;
+            nextOutput = null;
+            if (held != null) return held.future;
+            return versionOutput();
+          case '/api/assistant/turns/$turn/trace':
+            traceReads++;
+            return json({
+              'turn_id': turn,
+              'status': 'completed',
+              'event_count': traceReads,
+            });
+          default:
+            fail('unexpected request ${request.url.path}');
+        }
+      }),
+    );
+    final store = MobileStore(api: api)
+      ..session = sessionFixture()
+      ..ready = true
+      ..connected = true;
+    addTearDown(store.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: TaskResultSheet(
+            store: store,
+            taskId: 'task-a',
+            playbackDirectory: () async => directory,
+            createPlayer: (file) {
+              final player = _Player(file);
+              players.add(player);
+              return player;
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    Future<void> waitForPlayback(int count) async {
+      for (var attempt = 0; attempt < 200; attempt++) {
+        if (players.length == count && players.last.value.isPlaying) break;
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await tester.pumpAndSettle();
+      expect(players, hasLength(count));
+      expect(players.last.value.isPlaying, isTrue);
+    }
+
+    final old = nextSession = Completer<http.Response>();
+    await tester.tap(find.text('问题详情'));
+    await tester.pumpAndSettle();
+    expect(sessionReads, 2);
+    expect(traceReads, 0);
+    await tester.tap(find.text('下载并播放'));
+    await waitForPlayback(1);
+    old.complete(http.Response('', 403));
+    await tester.pumpAndSettle();
+    expect(players.single.released, isFalse);
+    expect(find.text('暂停'), findsOneWidget);
+    expect(find.text('作品当前第 1 版'), findsOneWidget);
+    expect(traceReads, 1);
+
+    await tester.tap(find.text('问题详情'));
+    await tester.pumpAndSettle();
+    final oldWhileClosing = nextSession = Completer<http.Response>();
+    await tester.tap(find.text('问题详情'));
+    await tester.pumpAndSettle();
+    final output = nextOutput = Completer<http.Response>();
+    await tester.tap(find.text('重新读取成片'));
+    await tester.pump();
+    expect(outputReads, 2);
+    await tester.tap(find.text('问题详情'));
+    await tester.pump();
+    oldWhileClosing.complete(http.Response('', 403));
+    output.complete(versionOutput());
+    await waitForPlayback(2);
+    expect(players.first.released, isTrue);
+    expect(players.last.released, isFalse);
+    expect(traceReads, 1);
+
+    denySession = true;
+    await tester.tap(find.text('问题详情'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('当前账号未获授权'), findsOneWidget);
+    expect(find.byType(VideoPlayer), findsNothing);
+    expect(players.last.released, isTrue);
+    expect(traceReads, 1);
+  });
+
   testWidgets(
     'fallback preview and quality progress stay separate from production and output',
     (tester) async {
@@ -214,7 +505,7 @@ void main() {
         expect(find.text('$name已完成'), findsOneWidget);
         expect(find.text('进度：100%'), findsOneWidget);
         expect(find.text('制作状态未确认'), findsOneWidget);
-        expect(find.textContaining('执行已完成'), findsNothing);
+        expect(find.textContaining('这一步已完成'), findsNothing);
         expect(find.textContaining('阶段：$kind'), findsNothing);
       }
 
@@ -233,7 +524,8 @@ void main() {
       await tester.tap(find.text('问题详情'));
       await tester.pumpAndSettle();
       checkActivity('质检');
-      expect(find.textContaining('Trace'), findsOneWidget);
+      expect(find.text('没有可核实的相关处理记录。'), findsOneWidget);
+      expect(find.textContaining('Trace'), findsNothing);
       expect(
         tester
             .widget<FilledButton>(find.widgetWithText(FilledButton, '下载并播放'))
@@ -243,15 +535,15 @@ void main() {
 
       kind = 'creation_task_execution';
       await refresh();
-      expect(find.text('执行已完成'), findsOneWidget);
-      expect(find.textContaining('作业 …xecution'), findsOneWidget);
+      expect(find.text('这一步已完成'), findsOneWidget);
+      expect(find.textContaining('作业 …xecution'), findsNothing);
       expect(find.text('制作状态未确认'), findsNothing);
 
       recovered = true;
       await refresh();
-      expect(find.text('执行已完成'), findsOneWidget);
-      expect(find.text('阶段：render'), findsOneWidget);
-      expect(find.textContaining('作业 delivery'), findsOneWidget);
+      expect(find.text('这一步已完成'), findsOneWidget);
+      expect(find.text('阶段：render'), findsNothing);
+      expect(find.textContaining('作业 delivery'), findsNothing);
       expect(find.text('制作状态未确认'), findsNothing);
       expect(find.textContaining('质检'), findsNothing);
     },
@@ -484,7 +776,8 @@ void main() {
           expect(find.textContaining('作业 job-b'), findsNothing);
           await tester.tap(find.text('问题详情'));
           await tester.pumpAndSettle();
-          expect(find.textContaining('作业 job-b'), findsOneWidget);
+          expect(find.textContaining('作业 job-b'), findsNothing);
+          expect(find.text('没有可核实的相关处理记录。'), findsOneWidget);
           old.complete();
           await tester.pumpAndSettle();
           expect(find.text('作品当前第 2 版'), findsOneWidget);

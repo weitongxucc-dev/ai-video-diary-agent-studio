@@ -34,7 +34,8 @@ class _TaskResultSheetState extends State<TaskResultSheet>
     with WidgetsBindingObserver {
   Map<String, dynamic>? task, _taskAtSyncStart;
   ({TaskExecutionSnapshot snapshot, String? activity})? execution;
-  AgentTraceSnapshot? trace;
+  bool _detailsOpen = false;
+  Future<AgentTraceSnapshot?>? _details;
   String? verifiedJobTurn;
   ({VideoPlayerController controller, File file})? playback;
   VideoPlayerController? get player => playback?.controller;
@@ -146,6 +147,7 @@ class _TaskResultSheetState extends State<TaskResultSheet>
     // player paused until the fresh snapshot confirms it.
     setState(() {
       _operation = null;
+      _details = null;
       downloaded = 0;
       total = null;
     });
@@ -157,18 +159,19 @@ class _TaskResultSheetState extends State<TaskResultSheet>
       next['timeline_sequence'] == task?['timeline_sequence'];
 
   // A player holds the file accepted for this task snapshot. Drop it before
-  // waiting on any slower execution or trace reads for a different version.
+  // waiting on any slower execution reads for a different version.
   Future<void> _replaceTask(Map<String, dynamic>? next) async {
     final keep =
         next != null && playableSequence(next) != null && _sameVersion(next);
     final stale = keep ? null : playback;
     setState(() {
       task = next;
+      if (next == null) _detailsOpen = false;
       if (!keep) {
         playback = null;
         execution = null;
         verifiedJobTurn = null;
-        trace = null;
+        _details = null;
       }
     });
     if (stale != null) {
@@ -216,6 +219,7 @@ class _TaskResultSheetState extends State<TaskResultSheet>
     bool isCurrent() => _current && _operation == operation;
     setState(() {
       _operation = operation;
+      _details = null;
       verifiedJobTurn = null;
       error = null;
     });
@@ -270,25 +274,8 @@ class _TaskResultSheetState extends State<TaskResultSheet>
             }
           }
         }
-        if (!isCurrent()) return null;
-        AgentTraceSnapshot? observedTrace;
-        final turnId = runtime.assistantTurnId;
-        if (turnId != null) {
-          try {
-            observedTrace = await widget.store.api.assistantTurnTrace(
-              session,
-              turnId,
-            );
-          } on AppFailure catch (failure) {
-            observedTrace = AgentTraceSnapshot.unknown(
-              turnId,
-              reason: failure.message,
-            );
-          }
-        }
         return (
           execution: (snapshot: runtime, activity: activity),
-          trace: observedTrace,
           jobTurn: jobTurn,
         );
       });
@@ -296,7 +283,6 @@ class _TaskResultSheetState extends State<TaskResultSheet>
         setState(() {
           execution = loaded.execution;
           verifiedJobTurn = loaded.jobTurn;
-          trace = loaded.trace;
         });
       }
     } on AppFailure catch (failure) {
@@ -308,8 +294,63 @@ class _TaskResultSheetState extends State<TaskResultSheet>
     } on Exception {
       if (isCurrent()) setState(() => error = '无法读取作品，请检查电脑连接后重试。');
     } finally {
-      if (isCurrent()) setState(() => _operation = null);
+      if (isCurrent()) {
+        setState(() => _operation = null);
+        _loadDetails();
+      }
     }
+  }
+
+  String? get _detailsTurn {
+    final snapshot = execution?.snapshot;
+    if (snapshot == null || snapshot.jobId == null) return null;
+    return widget.origin == null ? snapshot.assistantTurnId : verifiedJobTurn;
+  }
+
+  void _toggleDetails(bool open) {
+    setState(() {
+      _detailsOpen = open;
+      _details = null;
+    });
+    if (open) _loadDetails();
+  }
+
+  void _loadDetails() {
+    final turn = _detailsTurn;
+    if (!_current ||
+        !_detailsOpen ||
+        loading ||
+        _details != null ||
+        turn == null) {
+      return;
+    }
+    late final Future<AgentTraceSnapshot?> read;
+    bool isCurrent() => _current && _details == read;
+    read = (() async {
+      try {
+        return await widget.store.withSession((session) async {
+          if (!isCurrent() || commandScope(session) != binding) {
+            return null;
+          }
+          try {
+            return await widget.store.api.assistantTurnTrace(session, turn);
+          } on AppFailure {
+            // The original conversation can deny details for a visible work.
+            return null;
+          }
+        });
+      } on Exception catch (failure) {
+        if (isCurrent() &&
+            (failure is AppFailure && failure.accessUnavailable ||
+                failure is AuthenticationFailure && !failure.retryable)) {
+          _dropResult(_failureHint(failure));
+        }
+        return null;
+      }
+    })();
+    setState(() {
+      _details = read;
+    });
   }
 
   Future<void> _download() async {
@@ -318,6 +359,8 @@ class _TaskResultSheetState extends State<TaskResultSheet>
     bool isCurrent() => _current && _operation == operation;
     setState(() {
       _operation = operation;
+      // The download rechecks access. Fence off earlier details answers.
+      _details = null;
       error = null;
     });
     File? file;
@@ -392,6 +435,7 @@ class _TaskResultSheetState extends State<TaskResultSheet>
           downloaded = 0;
           total = null;
         });
+        _loadDetails();
       }
     }
   }
@@ -572,7 +616,10 @@ class _TaskResultSheetState extends State<TaskResultSheet>
                         execution: execution!,
                         origin: widget.origin,
                         verifiedJobTurn: verifiedJobTurn,
-                        trace: trace,
+                        detailsOpen: _detailsOpen,
+                        onDetailsChanged: _toggleDetails,
+                        details: _details,
+                        hasDetailsTurn: _detailsTurn != null,
                         ready: ready,
                         taskStatus: task?['status'] as String?,
                       ),
@@ -628,21 +675,19 @@ class _ExecutionStatusView extends StatelessWidget {
     required this.execution,
     required this.origin,
     required this.verifiedJobTurn,
-    required this.trace,
+    required this.detailsOpen,
+    required this.onDetailsChanged,
+    required this.details,
+    required this.hasDetailsTurn,
     required this.ready,
     required this.taskStatus,
   });
   final String? verifiedJobTurn;
-  final AgentTraceSnapshot? trace;
-  final bool ready;
+  final Future<AgentTraceSnapshot?>? details;
+  final ValueChanged<bool> onDetailsChanged;
+  final bool ready, detailsOpen, hasDetailsTurn;
   final String? taskStatus;
   final ConversationTurn? origin;
-
-  String get _jobOwner {
-    if (origin == null) return '';
-    if (verifiedJobTurn == null) return '作业发起回合未确认 · ';
-    return verifiedJobTurn == origin!.turnId ? '本轮发起的作业 · ' : '其他回合发起的作业 · ';
-  }
 
   final ({TaskExecutionSnapshot snapshot, String? activity}) execution;
 
@@ -652,13 +697,12 @@ class _ExecutionStatusView extends StatelessWidget {
     final activity = execution.activity;
     final status = current.status;
     final showConfirmation = needsDesktopConfirmation(taskStatus, status);
-    final label = switch (status) {
-      TaskRuntimeStatus.running when current.rawStatus == 'queued' => '排队中',
-      TaskRuntimeStatus.running => '执行中',
-      TaskRuntimeStatus.completed => activity == null ? '执行已完成' : '已完成',
-      TaskRuntimeStatus.failed => '执行失败',
-      TaskRuntimeStatus.unknown => '执行状态未知',
-    };
+    final label = workProgressText(
+      current,
+      activity: activity,
+      requestTurn: origin?.turnId,
+      owner: verifiedJobTurn,
+    );
     final color = switch (status) {
       TaskRuntimeStatus.running => const Color(0xff315f9b),
       TaskRuntimeStatus.completed => const Color(0xff28754d),
@@ -666,13 +710,6 @@ class _ExecutionStatusView extends StatelessWidget {
       TaskRuntimeStatus.unknown => const Color(0xff6d6672),
     };
 
-    final turnId = current.assistantTurnId ?? verifiedJobTurn;
-    final associations = <String>[
-      '任务 ${_identifier(current.taskId)}',
-      if (current.jobId != null) '作业 ${_identifier(current.jobId!)}',
-      if (current.requestId != null) '请求 ${_identifier(current.requestId!)}',
-      if (turnId != null) '回合 ${_identifier(turnId)}',
-    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -680,12 +717,7 @@ class _ExecutionStatusView extends StatelessWidget {
           const Text('请在电脑打开作品，确认下一步。')
         else if (!ready) ...[
           Text(
-            workProgressText(
-              current,
-              activity: activity,
-              requestTurn: origin?.turnId,
-              owner: verifiedJobTurn,
-            ),
+            label,
             style: TextStyle(color: color, fontWeight: FontWeight.w600),
           ),
           if (current.progress != null) Text('进度：${current.progress}%'),
@@ -698,80 +730,67 @@ class _ExecutionStatusView extends StatelessWidget {
             const Text('请刷新查看最新制作状态。'),
         ],
         ExpansionTile(
+          initiallyExpanded: detailsOpen,
+          onExpansionChanged: onDetailsChanged,
           tilePadding: EdgeInsets.zero,
           expandedAlignment: Alignment.centerLeft,
           expandedCrossAxisAlignment: CrossAxisAlignment.start,
           title: const Text('问题详情', style: TextStyle(fontSize: 14)),
           children: [
-            if (ready || showConfirmation || origin != null)
-              Text(
-                '$_jobOwner${activity ?? ''}$label',
-                style: TextStyle(color: color),
-              ),
+            if (ready || showConfirmation)
+              Text(label, style: TextStyle(color: color)),
             if ((ready || showConfirmation) && current.progress != null)
               Text('进度：${current.progress}%'),
             if ((ready || showConfirmation) && activity != null)
               const Text('制作状态未确认'),
-            if (activity == null &&
-                const {
-                  'render',
-                  'topic',
-                  'montage',
-                  'review',
-                  'script',
-                  'subtitle',
-                  'narration',
-                  'publish',
-                }.contains(current.stage))
-              Text('阶段：${current.stage}'),
-            Text(
-              associations.join(' · '),
-              style: const TextStyle(fontSize: 12),
-            ),
-            _TraceStatusView(trace: trace, assistantTurnId: turnId),
+            if (detailsOpen)
+              _ProblemDetailView(details: details, hasTurn: hasDetailsTurn),
           ],
         ),
       ],
     );
   }
-
-  String _identifier(String id) {
-    if (!RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(id)) return '已隐藏';
-    return id.length > 8 ? '…${id.substring(id.length - 8)}' : id;
-  }
 }
 
-class _TraceStatusView extends StatelessWidget {
-  const _TraceStatusView({required this.trace, required this.assistantTurnId});
-  final AgentTraceSnapshot? trace;
-  final String? assistantTurnId;
+class _ProblemDetailView extends StatelessWidget {
+  const _ProblemDetailView({required this.details, required this.hasTurn});
+  final Future<AgentTraceSnapshot?>? details;
+  final bool hasTurn;
 
   @override
   Widget build(BuildContext context) {
-    if (assistantTurnId == null) {
-      return const Text('当前回执未提供助手回合 ID，Trace 状态未知。');
-    }
-    final current = trace;
-    if (current == null) return const SizedBox.shrink();
-    final summary = <String>[
-      if (current.eventCount != null) '事件 ${current.eventCount}',
-      if (current.durationMs != null) '耗时 ${current.durationMs}ms',
-      if (const {
-        'known',
-        'unknown',
-        'reported',
-        'estimated',
-      }.contains(current.usageStatus))
-        '用量 ${current.usageStatus}',
-    ];
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Text(
-        current.reason == null
-            ? 'Trace：${const {'running', 'completed', 'failed', 'stopped'}.contains(current.status) ? current.status : '未知'}${summary.isEmpty ? '' : ' · ${summary.join(' · ')}'}'
-            : 'Trace：暂不可用',
-        style: const TextStyle(fontSize: 12),
-      ),
+    if (!hasTurn) return const Text('没有可核实的相关处理记录。');
+    return FutureBuilder<AgentTraceSnapshot?>(
+      future: details,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const Text('正在读取处理详情。');
+        }
+        final current = snapshot.data;
+        if (current == null) return const Text('处理详情暂时无法查看。');
+        final status = switch (current.status) {
+          'running' => '处理仍在进行',
+          'completed' => '处理记录已结束',
+          'failed' => '处理未完成',
+          'stopped' => '处理已停止',
+          _ => '处理状态暂时无法确认',
+        };
+        final usage = switch (current.usageStatus) {
+          'known' || 'reported' => '用量已记录',
+          'estimated' => '用量为估算',
+          'unknown' => '用量暂未核实',
+          _ => null,
+        };
+        return Text(
+          [
+            status,
+            if ((current.eventCount ?? -1) >= 0) '记录 ${current.eventCount} 条',
+            if ((current.durationMs ?? -1) >= 0)
+              '处理耗时 ${current.durationMs} 毫秒',
+            ?usage,
+          ].join(' · '),
+        );
+      },
     );
   }
 }
