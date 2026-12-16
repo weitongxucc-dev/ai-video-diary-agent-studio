@@ -174,6 +174,10 @@ def test_revocation_also_stops_desktop_without_a_workspace_header(linked):
         assert linked.calls[-1][2]["json"]["target_workspace_id"] == DEFAULT_SPACE
     linked.permit = httpx.ConnectError("offline")
     assert linked.client.get(conversation).status_code == 503
+    refused = linked.client.post("/api/creation-tasks/previous/assistant/turn", headers={"Accept": "text/event-stream"})
+    assert refused.status_code == 503
+    assert refused.json()["detail"]["submission_effect"] == "not_submitted"
+    assert refused.json()["detail"]["error"] == "llm_device_access_unavailable"
 
 
 def test_revocation_is_rechecked_on_next_request(linked):
@@ -350,3 +354,24 @@ def test_owner_only_device_roster_and_original_membership_revocation(linked):
     assert stale.status_code == 409 and "device owner required" not in stale.text
     linked.permit = False
     assert linked.client.get(path).status_code == 403
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_delayed_directory_rechecks_formal_device_after_provider_response(linked, monkeypatch, explicit):
+    from app import runtime_settings_routes
+
+    if not explicit:
+        del linked.client.headers["X-Workspace-Id"]
+        linked.permit = [dict(device_id=DEVICE, workspace_id=DEFAULT_SPACE, member_id=USER, role="member")]
+
+    def directory(workspace, selection):
+        assert workspace == (WORKSPACE if explicit else DEFAULT_SPACE)
+        linked.permit = False
+        return {**selection, "models": ["private-model"]}
+
+    monkeypatch.setattr(runtime_settings_routes, "read_connection_model_directory", directory)
+    response = linked.client.post("/api/settings/llm-connections/models", json={
+        "connection_id": "deepseek", "revision": "a" * 64, "model": "deepseek-flash",
+    })
+    assert response.status_code == 403 and "private-model" not in response.text
+    assert linked.permit is False
