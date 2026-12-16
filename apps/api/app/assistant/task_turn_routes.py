@@ -109,6 +109,9 @@ class TaskTurnHTTPAdapter:
     @staticmethod
     def command(task_id, payload):
         values = payload.model_dump(mode="python")
+        if payload.llm_connection is not None:
+            # An omitted override must keep the original request identity across upgrades.
+            values["llm_connection"] = payload.llm_connection.model_dump(exclude_none=True)
         if values["selected_profile_reference"] is not None:
             values["selected_profile_reference"] = task.ProfileReference(**values["selected_profile_reference"])
         if values["selected_knowledge_reference"] is not None:
