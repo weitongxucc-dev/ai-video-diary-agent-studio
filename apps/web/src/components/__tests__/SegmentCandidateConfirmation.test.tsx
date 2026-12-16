@@ -40,8 +40,8 @@ function segments(id: string): CreationTaskSegments {
 }
 
 async function openReceipt() {
-  fireEvent.click(await screen.findByRole("button", { name: "查看修改回执" }));
-  await screen.findByText("本段产物已登记，尚未采用");
+  fireEvent.click(await screen.findByRole("button", { name: "查看修改详情" }));
+  await screen.findByText("本段修改已完成，尚未采用");
 }
 
 describe("section candidate adoption from the original revision receipt", () => {
@@ -63,15 +63,34 @@ describe("section candidate adoption from the original revision receipt", () => 
     vi.resetAllMocks();
   });
 
+  it("keeps identifiers private and queries the original modification after an unknown read", async () => {
+    const source = segments(taskId);
+    const unknown = {...revision, status:"future_backend_status", waiting_reason:"private_failure: job_original"};
+    source.revision_requests.items = [unknown];
+    api.readCreationTaskSegments.mockResolvedValue(source);
+    api.readCreationTaskSegmentRevision.mockRejectedValueOnce(new Error("HTTP 503: private_failure"))
+      .mockResolvedValue({...unknown, adoption: {...revision.adoption, status:"not_produced"}, result:null});
+    const {container} = render(<SegmentProductionPanel taskId={taskId}/>);
+    expect(await screen.findByText(/本段修改 1 · 状态待核对/)).toBeVisible();
+    const inspect = screen.getByRole("button", {name:"查看修改详情"});
+    fireEvent.click(inspect);
+    expect(await screen.findByText(/暂时无法查看这次修改/)).toBeVisible();
+    fireEvent.click(inspect);
+    expect(await screen.findByText("本段修改状态待核对")).toBeVisible();
+    expect(api.readCreationTaskSegmentRevision.mock.calls).toEqual([[taskId,revision.request_id],[taskId,revision.request_id]]);
+    expect(api.resumeCreationTaskSegmentRevision).not.toHaveBeenCalled();
+    expect(container.innerHTML).not.toMatch(/future_backend_status|private_failure|job_original|revision_request|review_original|HTTP 503|Pi 语义/);
+  });
+
   it("offers the existing desktop entry only for a produced candidate with a proposal", async () => {
     vi.stubGlobal("electronAPI", undefined);
     render(<SegmentProductionPanel taskId={taskId}/>);
     await openReceipt();
-    expect(screen.getByText("采用此候选需在曜核桌面应用中进行原生确认。")).toBeVisible();
+    expect(screen.getByText("请在曜核桌面应用中确认采用此候选。")).toBeVisible();
     expect(screen.queryByRole("button", { name: "采用此候选" })).not.toBeInTheDocument();
     api.readCreationTaskSegmentRevision.mockResolvedValue({ ...revision, result: {} });
     fireEvent.click(screen.getByRole("button", { name: "查询原修改结果" }));
-    await waitFor(() => expect(screen.queryByText(/需在曜核桌面应用中/)).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText(/请在曜核桌面应用中/)).not.toBeInTheDocument());
   });
 
   it("passes only the task and proposal, keeps cancellation local and checks uncertain outcomes before retrying", async () => {
@@ -118,6 +137,6 @@ describe("section candidate adoption from the original revision receipt", () => 
     await act(async () => finish({ status: "applied", operationId: "operation", resultVersionId: "timeline_after" }));
     expect(onAdopted).not.toHaveBeenCalled();
     expect(api.readCreationTaskSegmentRevision).toHaveBeenCalledTimes(1);
-    expect(screen.queryByLabelText("修改回执详情")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("修改详情")).not.toBeInTheDocument();
   });
 });

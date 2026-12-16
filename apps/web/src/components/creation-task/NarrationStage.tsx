@@ -105,11 +105,21 @@ type WindowWithSectionCandidate = Window & { electronAPI?: {
     querySectionCandidateConfirmation?: SectionCandidateAction;
 } };
 
+function segmentWaitMessage(reason: string | null) {
+    switch (reason) {
+        case "resource_busy": return "电脑正忙，请稍后查看进度。";
+        case "device_profile_unprepared": return "请先在电脑上完成制作准备。";
+        case "queue_submission_pending": return "正在确认是否已排队，请稍后再查看。";
+        default: return null;
+    }
+}
+
 export function SegmentProductionPanel({ taskId, onAdopted }: { taskId: string; onAdopted?: () => Promise<void> }) {
     const [segments,setSegments]=useState<CreationTaskSegments|null>(null);
     const [budget,setBudget]=useState<CreationTaskBudget|null>(null);
     const [preview,setPreview]=useState<CreationTaskSegment|null>(null);
     const [error,setError]=useState<string|null>(null);
+    const [segmentReadError,setSegmentReadError]=useState(false);
     const [budgetError,setBudgetError]=useState<string|null>(null);
     const [reading,setReading]=useState(false);
     const [revision,setRevision]=useState(0);
@@ -128,6 +138,7 @@ export function SegmentProductionPanel({ taskId, onAdopted }: { taskId: string; 
     async function inspectReceipt(requestId:string, recover=false) {
         const scope=receiptScope.current,sequence=++scope.sequence;
         const owns=()=>receiptScope.current===scope && scope.sequence===sequence;
+        if (receipt?.request_id !== requestId) setReceipt(null);
         setReadingReceipt(true);
         try {
             let value=await readCreationTaskSegmentRevision(taskId,requestId);
@@ -140,7 +151,12 @@ export function SegmentProductionPanel({ taskId, onAdopted }: { taskId: string; 
                     throw new Error('恢复回执未保留原请求和作业，请先查询原结果');
             }
             if (owns()) {setReceipt(value);setReceiptUnknown(false);setError(null);refresh();}
-        } catch(cause) {if (owns()) {setReceiptUnknown(true);setError(cause instanceof Error?cause.message:'修改回执读取失败');}}
+        } catch {
+            if (owns()) {
+                setReceiptUnknown(true);
+                setError(receipt?.request_id === requestId ? null : "暂时无法查看这次修改，请重新打开修改详情。");
+            }
+        }
         finally {if (owns()) setReadingReceipt(false);}
     }
     const proposalId=!receiptUnknown && receipt?.task_id===taskId && receipt.status==='succeeded' && receipt.adoption?.status==='candidate'
@@ -188,8 +204,9 @@ export function SegmentProductionPanel({ taskId, onAdopted }: { taskId: string; 
             readingNow=true; setReading(true);
             const [media,usage]=await Promise.allSettled([readCreationTaskSegments(taskId,offset),readCreationTaskBudget(taskId)]);
             if (!active) return;
-            if (media.status==='fulfilled' && media.value.task_id===taskId) {setSegments(media.value);setError(null);}
-            else setError(media.status==='rejected' && media.reason instanceof Error?media.reason.message:'段落回执身份不一致');
+            const validSegments = media.status === 'fulfilled' && media.value.task_id === taskId;
+            setSegmentReadError(!validSegments);
+            if (validSegments) setSegments(media.value);
             if (usage.status==='fulfilled' && usage.value.task_id===taskId) {setBudget(usage.value);setBudgetError(null);}
             else {setBudget(null);setBudgetError('暂时无法查看用量和费用，请刷新状态。');}
             readingNow=false;setReading(false);
@@ -207,8 +224,9 @@ export function SegmentProductionPanel({ taskId, onAdopted }: { taskId: string; 
     const actualKnown=paid?.amount!==null && paid?.amount!==undefined && paid.supplier_usage_refs.length>0 && paid.pricing_or_invoice_refs.length>0;
     const statuses:Record<string,string>={queued:'等待执行',running:'正在制作',succeeded:'制作完成',failed:'制作失败',cancelled:'已取消',interrupted:'已中断',blocked:'等待恢复'};
     return <section className={styles.workSection} aria-label="分段预览与修改">
-        <div className={styles.sectionHeading}><div><h2>分段预览</h2><p>{current?`${current.available_video_count} / ${current.segments.length} 段有声视频可播放${current.total_count>current.segments.length?`（本页，共 ${current.total_count} 段）`:""}`:'正在读取段落产物'}</p></div><Button variant="outline" onClick={refresh} disabled={reading}>刷新状态</Button></div>
+        <div className={styles.sectionHeading}><div><h2>分段预览</h2><p>{current?`${current.available_video_count} / ${current.segments.length} 段有声视频可播放${current.total_count>current.segments.length?`（本页，共 ${current.total_count} 段）`:""}`:segmentReadError?'暂时无法查看分段':'正在读取分段'}</p></div><Button variant="outline" onClick={refresh} disabled={reading}>刷新状态</Button></div>
         {error?<p role="alert">{error}</p>:null}
+        {segmentReadError ? <p role="alert">分段信息未更新，请刷新状态。</p> : null}
         {selected?.video?<div className={styles.segmentVideoPreview}>
             <WorkspaceVideo key={selected.video.url} controls preload="metadata" src={apiUrl(selected.video.url)} aria-label={`第 ${selected.ordinal} 段有声预览`}/>
             <p>第 {selected.ordinal} 段 · {selected.video.duration_seconds.toFixed(1)} 秒 · {currentSelected?.adopted && currentSelected.segment_version===selected.segment_version?'当前采用的段版本':'历史或候选段版本'}</p>
@@ -216,22 +234,24 @@ export function SegmentProductionPanel({ taskId, onAdopted }: { taskId: string; 
         </div>:null}
         <div className={styles.segmentProductionList}>
             {current?.segments.map(segment=><article key={segment.section_id}>
-                <div><strong>第 {segment.ordinal} 段 · {segment.title}</strong><span>{segment.video?(segment.adopted?'段视频已采用':'历史或候选段视频'):segment.audio?.status==='failed'?'配音失败':segment.audio?.status==='generating'?'正在配音':'等待段产物'}</span></div>
+                <div><strong>第 {segment.ordinal} 段 · {segment.title}</strong><span>{segment.video?(segment.adopted?'段视频已采用':'历史或候选段视频'):segment.audio?.status==='failed'?'配音失败':segment.audio?.status==='generating'?'正在配音':'等待生成片段'}</span></div>
                 <p>{segment.text}</p>
                 {segment.video?<Button variant="outline" aria-pressed={selected?.section_id===segment.section_id && selected.segment_version===segment.segment_version} onClick={()=>setPreview(segment)}>播放本段</Button>:null}
                 {!segment.video && segment.historical_video?<Button variant="outline" onClick={()=>setPreview({...segment,video:segment.historical_video!})}>查看历史段视频</Button>:null}
-                {current.revision_requests.items.filter(request=>request.section_id===segment.section_id).map(request=><div className={styles.segmentRevisionReceipt} key={request.request_id}>
-                    <strong>本段修改 · {statuses[request.status]??request.status}</strong>
-                    {request.waiting_reason?<p>{request.waiting_reason}</p>:null}
-                    <Button variant="outline" disabled={readingReceipt || adopting} onClick={()=>void inspectReceipt(request.request_id)}>查看修改回执</Button>
-                    <small>请求 {request.request_id} · 作业 {request.job_id}</small>
+                {current.revision_requests.items.filter(request=>request.section_id===segment.section_id).map((request, index)=><div className={styles.segmentRevisionReceipt} key={request.request_id}>
+                    <strong>本段修改 {index + 1} · {Object.hasOwn(statuses, request.status) ? statuses[request.status] : '状态待核对'}</strong>
+                    {segmentWaitMessage(request.waiting_reason) && <p>{segmentWaitMessage(request.waiting_reason)}</p>}
+                    <Button variant="outline" disabled={readingReceipt || adopting} onClick={()=>void inspectReceipt(request.request_id)}>查看修改详情</Button>
                 </div>)}
             </article>)}
         </div>
         {current && (current.offset>0 || current.truncated)?<div><Button variant="outline" disabled={reading || offset===0} onClick={()=>setOffset(Math.max(0,offset-30))}>上一页</Button><Button variant="outline" disabled={reading || !current.truncated} onClick={()=>setOffset(offset+30)}>下一页</Button></div>:null}
-        {current?.revision_requests.truncated?<p>当前显示 {current.revision_requests.items.length} / {current.revision_requests.total_count} 条修改回执。</p>:null}
-        {receipt?.task_id===taskId?<div className={styles.segmentRevisionReceipt} aria-label="修改回执详情"><strong>{segmentRevisionStatus(receipt)}</strong><p>规则检查：{receipt.rules_check.status==='passed'?'通过':'未通过'} · Pi 语义对照已记录</p><small>语义复核记录 {receipt.semantic_review_ref}</small>{receipt.waiting_reason?<p>{receipt.waiting_reason}</p>:null}{receipt.adoption?.reason?<p>{segmentAdoptionReason(receipt.adoption.reason)}</p>:null}
-            {receiptUnknown?<p role="status">原结果尚未核实，请先查询修改回执。</p>:null}
+        {current?.revision_requests.truncated?<p>当前显示 {current.revision_requests.items.length} / {current.revision_requests.total_count} 条修改记录。</p>:null}
+        {receipt?.task_id===taskId?<div className={styles.segmentRevisionReceipt} aria-label="修改详情"><strong>{segmentRevisionStatus(receipt)}</strong>
+            <p>内容检查：{receipt.rules_check.status==='passed'?'通过':receipt.rules_check.status==='failed'?'未通过':'待核对'}{receipt.semantic_review_ref ? ' · 已记录修改前后的对照' : ''}</p>
+            {segmentWaitMessage(receipt.waiting_reason) && <p>{segmentWaitMessage(receipt.waiting_reason)}</p>}
+            {receipt.adoption?.reason?<p>{segmentAdoptionReason(receipt.adoption.reason)}</p>:null}
+            {receiptUnknown?<p role="status">暂时无法确认修改结果，请查询原修改结果。</p>:null}
             <Button variant="outline" disabled={readingReceipt || adopting} onClick={()=>void inspectReceipt(receipt.request_id)}>查询原修改结果</Button>
             {receipt.recovery?.action==='resume_original' && !receiptUnknown?<Button variant="outline" disabled={readingReceipt || adopting} onClick={()=>void inspectReceipt(receipt.request_id,true)}>恢复原段修改</Button>:null}
             {proposalId && adoptionResult?.status!=='applied' ? bridge?.confirmSectionCandidate && bridge.querySectionCandidateConfirmation
@@ -239,11 +259,12 @@ export function SegmentProductionPanel({ taskId, onAdopted }: { taskId: string; 
                     onClick={()=>void adoptCandidate(adoptionResult?.status==='unknown')}>
                     {adoptionResult?.status==='unknown'?'查询原确认结果':adoptionResult?.status==='proposed'?'重新确认同一候选':'采用此候选'}
                 </Button>
-                : <p>采用此候选需在曜核桌面应用中进行原生确认。</p> : null}
+                : <p>请在曜核桌面应用中确认采用此候选。</p> : null}
             <p role="status">{adoptionResult?.status==='applied' && receipt.adoption?.status==='candidate'
-                ? readingReceipt?'采用已保存，正在回读原修改结果。':'采用已保存，可查询原修改结果。'
-                : adoptionResult?.status==='proposed' ? '原请求尚未返回采用回执。可重新确认同一候选。'
-                : adoptionResult?.status==='unknown' || adoptionResult?.status==='rejected' ? adoptionResult.error : ''}</p>
+                ? readingReceipt?'已采用，正在核对修改结果。':'采用已保存，可查询原修改结果。'
+                : adoptionResult?.status==='proposed' ? '尚未采用，可重新确认同一候选。'
+                : adoptionResult?.status==='unknown' ? '暂时无法确认是否已采用，请查询原确认结果。'
+                : adoptionResult?.status==='rejected' ? '未能采用此候选，请先核对原修改结果。' : ''}</p>
         </div>:null}
         <details className={styles.segmentUsage}><summary>费用与资源记录</summary>
             {budgetError ? <p role="status">{budgetError}</p> : usage ? <>
