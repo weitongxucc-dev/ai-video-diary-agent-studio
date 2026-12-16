@@ -304,15 +304,32 @@ it("keeps first-use sending and credential explanations while folding repeated s
   expect(detail).not.toBeVisible();
   expect(detail.closest("details")).not.toHaveAttribute("open");
 });
-it("folds optional model installation diagnostics without changing actual file values", async () => {
+it("describes storage locations and saving without claiming that files were moved or verified", async () => {
   const runtime = runtimeWithServiceState("已填写，未验证");
   runtime.settings.push({ name: "DATABASE_PATH", value: "/fixture/current.sqlite3", secret: false, configured: true });
+  runtime.status.video.inbox_exists = true;
+  runtime.status.video.output_exists = false;
   api.getRuntimeSettings.mockResolvedValue(runtime);
   render(await SettingsPage({ searchParams: Promise.resolve({ section: "paths" }) }));
-  expect(screen.getByLabelText("数据库文件")).toHaveValue("/fixture/current.sqlite3");
+
+  const database = screen.getByLabelText("数据库文件");
+  const inbox = screen.getByLabelText("视频待处理目录");
+  expect(database).toHaveValue("/fixture/current.sqlite3");
+  expect(database).toHaveAttribute("title", expect.stringContaining("文件的完整路径"));
+  expect(inbox).toHaveAttribute("title", expect.stringContaining("文件夹的完整路径"));
   expect(screen.getByText(/保存只更改使用位置，不会搬迁现有数据/)).toBeVisible();
-  expect(screen.getByText("本地模型安装与诊断").closest("details")).not.toHaveAttribute("open");
-  expect(screen.getByRole("button", { name: "保存配置" })).toBeEnabled();
+
+  const save = screen.getByRole("button", { name: "保存配置" });
+  const form = save.closest("form")!;
+  expect(save).toBeEnabled();
+  expect(within(form).getByText("更改保存后，本地服务会使用新位置。")).toBeVisible();
+  expect(within(form).getByText("本地模型安装与诊断").closest("details")).not.toHaveAttribute("open");
+  expect(form).not.toHaveTextContent(/SQLite|Vault 根目录|10\.7 检测|subtitle \/ cover \/ video|自动扫描|密钥留空/);
+
+  const storageStatus = within(screen.getByRole("complementary", { name: "设置状态" }));
+  expect(storageStatus.getByText("已找到目录")).toBeVisible();
+  expect(storageStatus.getByText("未找到目录")).toBeVisible();
+  expect(within(screen.getByRole("complementary", { name: "当前设置说明" })).queryByText("目录可用")).toBeNull();
 });
 
 it("keeps failed settings reads distinct from missing programs or databases", async () => {

@@ -69,7 +69,7 @@ const SECTIONS: SectionDef[] = [
     id: "paths",
     title: "保存位置",
     description:
-      "Obsidian、视频、剪映、数据库与本地模型都使用绝对路径；大模型建议放在空间充足的移动硬盘。",
+      "这些位置供本机读取和保存文件。请填写完整路径，或直接选择文件和文件夹。大模型可以放在空间充足的移动硬盘上。",
     tone: "green",
   },
   {
@@ -239,15 +239,15 @@ function buildFields(
       {
         name: "obsidian_vault_path",
         label: "本地资料目录",
-        helper: "存放选题素材与每日日记的 Vault 根目录。",
+        helper: "选择保存选题资料和日记的 Obsidian 文件夹。",
         kind: "directory",
         defaultValue: valueOf("OBSIDIAN_VAULT_PATH"),
-        placeholder: "/Users/you/Documents/ObsidianVault",
+        placeholder: "/Users/you/Documents/Notes",
       },
       {
         name: "video_inbox_path",
         label: "视频待处理目录",
-        helper: "新视频落到这里，会被自动扫描。",
+        helper: "素材库从这个文件夹读取视频。添加或查看素材请前往素材库。",
         kind: "directory",
         defaultValue: valueOf("VIDEO_INBOX_PATH"),
         placeholder: "/Users/you/Movies/AI-Video-Inbox",
@@ -255,23 +255,23 @@ function buildFields(
       {
         name: "video_output_path",
         label: "视频输出目录",
-        helper: "剪完的成片和重录报告写到这里。",
+        helper: "保存处理完成的视频和重录报告。",
         kind: "directory",
         defaultValue: valueOf("VIDEO_OUTPUT_PATH"),
         placeholder: "/Users/you/Movies/AI-Video-Output",
       },
       {
         name: "draft_output_path",
-        label: "剪映草稿目录",
-        helper: "剪映草稿素材包 (subtitle / cover / video) 输出位置。",
+        label: "剪映草稿素材包目录",
+        helper: "存放供剪映使用的素材包，其中包含字幕、封面和视频。",
         kind: "directory",
         defaultValue: valueOf("DRAFT_OUTPUT_PATH"),
         placeholder: "/Users/you/Movies/JianyingDrafts",
       },
       {
         name: "jianying_draft_root_path",
-        label: "剪映根目录（自动导入检测）",
-        helper: "10.7 检测会扫描这里，确认草稿可编辑。",
+        label: "剪映草稿位置",
+        helper: "用于查找剪映已有的草稿。新作品请从作品页面保存成片。",
         kind: "directory",
         defaultValue: valueOf("JIANYING_DRAFT_ROOT_PATH"),
         placeholder: "/Users/you/Library/.../JianyingPro",
@@ -279,7 +279,7 @@ function buildFields(
       {
         name: "database_path",
         label: "数据库文件",
-        helper: "选择已有的 SQLite 数据库文件，保存只更改使用位置，不会搬迁现有数据。",
+        helper: "选择已有的数据库文件。保存只更改使用位置，不会搬迁现有数据。",
         kind: "file",
         defaultValue: valueOf("DATABASE_PATH"),
         placeholder: "/Users/you/.ai-video-diary/studio.db",
@@ -297,7 +297,7 @@ function buildFields(
         name: "temporary_root_path",
         label: "临时处理目录",
         helper:
-          "抽帧、ASR、配音和草稿中间文件写到这里；应与模型一起放在移动硬盘。",
+          "存放抽帧、听写、配音和草稿生成时的临时文件。可以与模型放在同一块移动硬盘上。",
         kind: "directory",
         defaultValue: valueOf("TEMPORARY_ROOT_PATH"),
         placeholder: "/Volumes/External/AI视频日记/temporary",
@@ -472,7 +472,7 @@ export default async function SettingsPage({
       case "voices":
         return { impact: "影响新任务的配音；授权和模型不可用时不会静默替换。", actionHref: "/profiles?mode=manage&view=voices", actionLabel: "管理人物与声音" };
       case "paths":
-        return { status: status ? status.video.inbox_exists && status.video.output_exists ? "目录可用" : "目录待准备" : "暂时无法读取", impact: "影响素材接收、处理中间文件和成片输出。", actionHref: "/health", actionLabel: "检查运行情况" };
+        return { impact: "这些位置用于读取素材和保存处理结果。", actionHref: "/health", actionLabel: "检查运行情况" };
       case "asr":
         return { status: status ? status.asr.local_whisper_configured || status.asr.configured ? "已配置·待验证" : "尚未配置" : "暂时无法读取", impact: "影响听写、字幕和配音前的文字准备；外部服务可能产生费用。", actionHref: "/health", actionLabel: "检查本机能力" };
       case "sources":
@@ -516,11 +516,11 @@ export default async function SettingsPage({
             </div>
             <div>
               <dt>素材接收目录</dt>
-              <dd>{!status ? "暂时无法读取配置" : status.video.inbox_exists ? "可用" : "未准备"}</dd>
+              <dd>{!status ? "暂时无法读取配置" : status.video.inbox_exists ? "已找到目录" : "未找到目录"}</dd>
             </div>
             <div>
               <dt>输出目录</dt>
-              <dd>{!status ? "暂时无法读取配置" : status.video.output_exists ? "可用" : "未准备"}</dd>
+              <dd>{!status ? "暂时无法读取配置" : status.video.output_exists ? "已找到目录" : "未找到目录"}</dd>
             </div>
           </dl>
           <p>密钥只显示是否已填写，不会返回原文。</p>
@@ -842,7 +842,11 @@ export default async function SettingsPage({
                 >
                   保存配置
                 </button>
-                <span>保存后会重载本地服务；密钥留空时保持原值。</span>
+                <span>
+                  {activeCategory === "paths"
+                    ? "更改保存后，本地服务会使用新位置。"
+                    : "更改保存后，本地服务会重新读取设置。密钥留空时保留原值。"}
+                </span>
               </div>
             </FormErrorBanner>
           ) : null}
