@@ -324,6 +324,37 @@ test("mixed receipts in one turn only sum fields known for every accepted attemp
 });
 
 
+test("a retryable 500 without usage leaves the turn total unknown after a measured success", async () => {
+  const result = createSessionResult("retry-unknown", "deepseek", "requested");
+  const model = {id:"requested", api:"openai-completions", baseUrl:"https://example.test"};
+  const runtime = {
+    streamSimple(_model, _context, options) {
+      const done = (async () => {
+        await options.fetch(model.baseUrl);
+        await options.fetch(model.baseUrl);
+        await options.onProviderStreamEvent({usage:{prompt_tokens:10, completion_tokens:4, total_tokens:14}}, model);
+        return {stopReason:"stop"};
+      })();
+      return {result:() => done};
+    },
+  };
+  result.instrumentRuntime(runtime);
+  let requests = 0;
+  await runtime.streamSimple(model, {}, {fetch:async () => ++requests === 1
+    ? new Response(null, {status:500, headers:{"x-should-retry":"true"}})
+    : new Response(null, {status:200})}).result();
+  const settled = result.value();
+  const [failed, success] = settled.model_attempts;
+  assert.equal(requests, 2);
+  assert.equal(failed.http_status, 500);
+  assert.equal(failed.provider_usage, null);
+  assert.equal(success.retry_of, failed.id);
+  assert.equal(success.status, "succeeded");
+  assert.equal(success.provider_usage.totalTokens, 14);
+  assert.equal(settled.usage_status, "unknown");
+  assert.equal(settled.provider_usage, null);
+});
+
 test("an unacknowledged model request cannot send a second paid request", async () => {
   const result = createSessionResult("unknown", "deepseek", "requested");
   let request, calls = 0;

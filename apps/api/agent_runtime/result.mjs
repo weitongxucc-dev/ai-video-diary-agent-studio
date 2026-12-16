@@ -5,11 +5,10 @@ import { measuredTokens, modelAttempts } from "./model-attempts.mjs";
 const QUEUE_STATUSES = new Set(["queued", "dequeued", "consumed", "cancelled", "pending", "running", "completed"]);
 
 function aggregateAttemptUsage(rows) {
-  // An explicit refusal can precede a permitted retry without being a
-  // measured request. Any receipt on that attempt still counts.
-  const retried = new Set(rows.map(row => row.retry_of));
+  // A retry does not prove the first request was unbilled. Skip only a
+  // rate-limit refusal with no reported usage.
   const [first, ...following] = rows
-    .filter(row => row.provider_usage || row.status !== "failed" || !(row.http_status === 429 || retried.has(row.id)))
+    .filter(row => row.provider_usage || row.status !== "failed" || row.http_status !== 429)
     .map(row => row.provider_usage);
   if (!first || following.some(usage => !usage)) return null;
   const totals = Object.fromEntries(Object.entries(first)
