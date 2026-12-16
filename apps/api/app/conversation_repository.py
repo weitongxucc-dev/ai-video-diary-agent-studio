@@ -2118,6 +2118,33 @@ class ConversationRepository:
             self._write_goal(conn, root, goal)
         return True
 
+    def record_edit_goal_scope_denial(self, turn_id: str, *, expected_goal: dict,
+                                      expected_reply: str, reply: str) -> bool:
+        """Replace the still-current device wait when its original scope could not be bound."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            root = self._goal_root(conn, turn_id)
+            if (root is None or root["id"] != turn_id or root["status"] != "completed"
+                    or root["assistant_text"] != expected_reply or root["goal"] != expected_goal
+                    or not self._goal_origin_current(conn, root)):
+                return False
+            goal = root["goal"]
+            if (goal["current_turn_id"] != turn_id or goal["status"] != "waiting_result"
+                    or goal.get("waiting_reason") != "await_render_device_preparation"
+                    or not goal.get("awaiting_device_for_edit")):
+                return False
+            result = json.loads(root["result_json"])
+            response = result.get("response") or {}
+            if (result.get("awaiting_device_for_edit") != goal["awaiting_device_for_edit"]
+                    or response.get("reply") != expected_reply):
+                return False
+            result["goal_continuation"] = {**goal, "status": "waiting_identity",
+                                           "waiting_reason": "interactive_identity_not_available"}
+            result["response"] = {**response, "reply": reply}
+            conn.execute("UPDATE assistant_conversation_turns SET result_json=?,assistant_text=?,updated_at=? WHERE id=?",
+                (json.dumps(result, ensure_ascii=False), reply, _now(), turn_id))
+        return True
+
     def stop_edit_device_wait(self, turn_id: str, conversation_id: str, workspace_id: str, member_id: str) -> bool:
         """Compete with the event claim in its transaction, never cancel a later job."""
         with self._connect() as conn:

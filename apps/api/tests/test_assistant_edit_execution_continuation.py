@@ -230,13 +230,15 @@ def test_query_after_lost_render_post_keeps_read_semantics_and_edit_receipt():
 
 @pytest.mark.parametrize("mode", [
     "lost", "unprepared", "lost_then_unprepared", "unprepared_revoked", "unprepared_expired", "unprepared_outside_scope",
+    "unprepared_bind_denied",
 ])
 def test_saved_edit_does_not_hide_later_execution_failure(metadata_http_state, monkeypatch, mode):
     from types import SimpleNamespace
     state = metadata_http_state
     permission = {"unprepared_revoked": "revoked", "unprepared_expired": "expired",
                   "unprepared_outside_scope": "outside_scope"}.get(mode)
-    device_refused = mode == "unprepared" or permission is not None
+    bind_denied = mode == "unprepared_bind_denied"
+    device_refused = mode in {"unprepared", "unprepared_bind_denied"} or permission is not None
     if permission:
         from datetime import UTC, datetime, timedelta
         from app.creation.contracts import TaskAuthorization
@@ -256,8 +258,26 @@ def test_saved_edit_does_not_hide_later_execution_failure(metadata_http_state, m
     conversations = ConversationRepository(state.repo.database_path)
     monkeypatch.setattr(main, "conversation_repo", conversations)
     registrations = []
-    monkeypatch.setattr(main, "_goal_service", lambda: SimpleNamespace(register_turn=registrations.append))
+    initially_registered = []
+
+    def register_turn(turn_id):
+        registrations.append(turn_id)
+        if bind_denied:
+            return conversations.register_task_goal(turn_id)
+        return None
+
+    monkeypatch.setattr(main, "_goal_service", lambda: SimpleNamespace(register_turn=register_turn))
     monkeypatch.setattr(main, "_wake_assistant_continuations", lambda: None)
+    if bind_denied:
+        from app.creation.task_authorization import TaskAuthorizationDenied
+
+        def deny_scope(_request, goal):
+            persisted = conversations.get_task_goal(goal["original_turn_id"])
+            assert persisted == goal
+            initially_registered.append((goal["status"], goal["waiting_reason"]))
+            raise TaskAuthorizationDenied("仅测试拒绝，不应显示这段内部信息")
+
+        monkeypatch.setattr(main, "_bind_goal_business_scope", deny_scope)
     turn = source_turn(state, conversations)
     request_id = str(uuid4())
     response = state.client.post(state.url + "/edits/exact", json={
@@ -308,6 +328,17 @@ def test_saved_edit_does_not_hide_later_execution_failure(metadata_http_state, m
         assert reopened["result"]["response"]["reply"] == saved["result"]["response"]["reply"]
         assert reopened["result"]["response"]["edit_request"] == saved["result"]["response"]["edit_request"]
         assert effect in reopened["events"]
+    if bind_denied:
+        assert initially_registered == [("waiting_result", "await_render_device_preparation")]
+        assert result.edit_request.result["execution_readiness"]["reason_code"] == "task_authorization_unverified"
+        cold_goal = cold.get_task_goal(turn["id"])
+        assert (cold_goal["status"], cold_goal["waiting_reason"]) == ("waiting_identity", "interactive_identity_not_available")
+        assert cold_goal["current_turn_id"] == turn["id"] and cold_goal["round_count"] == 0
+        assert not cold_goal["handled_event_ids"] and effect in reopened["events"]
+        assert reopened["assistant_text"] == reopened["result"]["response"]["reply"] == result.reply
+        assert "修改已保存" in result.reply and "核对作品权限" in result.reply
+        assert "基础媒体准备" not in result.reply and "仅测试拒绝" not in result.reply
+        return
     if mode == "unprepared":
         readiness = result.edit_request.result["execution_readiness"]
         assert readiness["reason_code"] == "task_authorization_unverified"

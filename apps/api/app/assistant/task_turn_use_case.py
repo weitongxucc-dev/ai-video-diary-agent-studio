@@ -1011,10 +1011,15 @@ class TaskAssistantTurnUseCase:
             try:
                 yield BindGoalScope(registered_goal)
             except TaskAuthorizationDenied:
-                # The saved edit remains valid. Its original receipt already
-                # explains why background execution cannot continue.
+                # The saved edit remains valid even though its continuation
+                # could not obtain the original production scope.
                 if timeline_action != 'apply' or not edit_readiness or edit_readiness.get('status') != 'not_ready':
                     raise
+                if awaiting_device_for_edit and edit_readiness.get('reason_code') == 'task_authorization_unverified':
+                    scope_reply = '修改已保存，可以撤销。本次制作尚未开始。继续制作前，请先核对作品权限。'
+                    if self._conversations_for().record_edit_goal_scope_denial(turn_id, expected_goal=registered_goal,
+                            expected_reply=reply, reply=scope_reply):
+                        return response.model_copy(update={'reply': scope_reply})
                 return response
         yield WakeContinuations()
         return response
