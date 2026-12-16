@@ -12,7 +12,7 @@ const memberRefusals = new Map([
     ["成员不存在", "这位成员已不在列表中，请刷新成员列表。"],
 ]);
 
-export function membersErrorMessage(cause: unknown, operation: "join" | "invite" | "change" = "change"): string {
+export function membersErrorMessage(cause: unknown, operation: "join" | "change" = "change"): string {
     if (cause instanceof ApiRequestError && (cause.status === 401 || cause.status === 403)) {
         return "当前无法操作，请核对身份和空间权限。";
     }
@@ -27,7 +27,6 @@ export function membersErrorMessage(cause: unknown, operation: "join" | "invite"
         return "成员操作被拒绝，请刷新列表并核对空间权限。";
     }
     if (operation === "join") return "还不能确认是否已加入，请先联系邀请人核对成员列表。";
-    if (operation === "invite") return "还不能确认是否已生成新邀请码，请先与受邀人核对加入情况。";
     return "还不能确认更改是否生效，请先刷新成员列表。";
 }
 export function listLocalMembers(): Promise<LocalMemberListResponse> {

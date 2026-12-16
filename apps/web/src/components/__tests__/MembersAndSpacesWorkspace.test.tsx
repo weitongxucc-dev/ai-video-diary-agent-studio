@@ -91,6 +91,21 @@ describe("MembersAndSpacesWorkspace", () => {
     expect(await screen.findByText("CODE-123")).toBeInTheDocument();
   });
 
+  it("does not offer a second invite when the first response is lost, including after a list refresh", async () => {
+    api.listLocalMembers.mockResolvedValue({ members: [owner] });
+    api.createLocalInviteCode.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    render(<MembersAndSpacesWorkspace role="owner" />);
+    fireEvent.click(await screen.findByRole("button", { name: "生成邀请码" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("重启电脑端曜核");
+    for (const refresh of [false, true]) {
+      if (refresh) fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("无法确认是否已生成");
+      expect(screen.queryByRole("button", { name: /生成邀请码|重新生成/ })).not.toBeInTheDocument();
+      expect(document.body).not.toHaveTextContent(/还没有邀请码|Failed to fetch/);
+      expect(api.createLocalInviteCode).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it("joins the space with an invite code and name", async () => {
     api.listLocalMembers.mockResolvedValue({ members: [owner] });
     render(<MembersAndSpacesWorkspace />);

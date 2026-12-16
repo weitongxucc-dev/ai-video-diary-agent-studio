@@ -10,6 +10,7 @@ import {
   addLocalMember, createLocalInviteCode, joinLocalMember, listLocalMembers,
   membersErrorMessage, removeLocalMember, setLocalMemberRole, type LocalMember,
 } from "@/lib/api";
+import { ApiRequestError } from "@/lib/api/transport";
 import { storeLocalMemberToken } from "@/lib/local-member-auth";
 import { requestLocalMemberIdentityRefresh } from "@/hooks/useLocalMemberIdentity";
 import styles from "./MembersAndSpacesWorkspace.module.css";
@@ -23,6 +24,7 @@ export function MembersAndSpacesWorkspace({ role = "owner" }: { role?: Role }) {
   const [readFailed, setReadFailed] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [inviteUnknown, setInviteUnknown] = useState(false);
   const [inviteCode, setInviteCode] = useState<string | null>(null);
   const [addName, setAddName] = useState("");
   const [joinCode, setJoinCode] = useState("");
@@ -80,9 +82,16 @@ export function MembersAndSpacesWorkspace({ role = "owner" }: { role?: Role }) {
   }
 
   async function generateInviteCode() {
+    if (busy || inviteUnknown) return;
     setBusy(true); setNotice(null); setActionError(null);
     try { const response = await createLocalInviteCode(); setInviteCode(response.invite_code); setNotice("已生成本地邀请码，分享给要加入的成员。"); }
-    catch (cause) { setActionError(membersErrorMessage(cause, "invite")); }
+    catch (cause) {
+      if (cause instanceof ApiRequestError && [401, 403].includes(cause.status)) {
+        setActionError(membersErrorMessage(cause));
+      } else {
+        setInviteUnknown(true);
+      }
+    }
     finally { setBusy(false); }
   }
 
@@ -157,8 +166,10 @@ export function MembersAndSpacesWorkspace({ role = "owner" }: { role?: Role }) {
                   {addError ? <p className={styles.formError} role="alert">{addError}</p> : null}
                 </form>
                 <div className={styles.inviteRow}>
-                  {inviteCode ? <div className={styles.inviteCode}><span>邀请码</span><code>{inviteCode}</code><small>一次性；被使用或重启后失效。</small></div> : <p className={styles.hint}>还没有邀请码。</p>}
-                  <button className={styles.secondaryButton} disabled={busy} onClick={() => void generateInviteCode()} type="button"><KeyRound size={15}/>{inviteCode ? "重新生成" : "生成邀请码"}</button>
+                  {inviteCode ? <div className={styles.inviteCode}><span>邀请码</span><code>{inviteCode}</code><small>仅可使用一次，重启应用后失效。</small></div> : !inviteUnknown && <p className={styles.hint}>还没有邀请码。</p>}
+                  {inviteUnknown ? (
+                    <p className={styles.fieldError} role="alert">暂时无法确认是否已生成新邀请码。请先保存工作并重启电脑端曜核，让旧邀请码失效。</p>
+                  ) : <button className={styles.secondaryButton} disabled={busy} onClick={() => void generateInviteCode()} type="button"><KeyRound size={15}/>{inviteCode ? "重新生成" : "生成邀请码"}</button>}
                 </div>
               </section>
             ) : null}
