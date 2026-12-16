@@ -45,14 +45,12 @@ export async function openCreationSession({ modulePath, cwd, sessionDir, session
     retry: { enabled: false, provider: { maxRetries: 1 } },
   });
   let currentTaskContext = taskContext;
-  const homePlanning = process.env.AI_VIDEO_DIARY_AGENT_TASK_ID === ""
-    && process.env.AI_VIDEO_DIARY_AGENT_STAGE === "";
+  const taskId = process.env.AI_VIDEO_DIARY_AGENT_TASK_ID;
+  const homePlanning = taskId === "" && process.env.AI_VIDEO_DIARY_AGENT_STAGE === "";
   const modelContextExtension = agent => agent.on('context', event => {
-    if (currentTaskContext) return {messages: withCurrentTaskContext(event.messages, currentTaskContext)};
-    if (homePlanning) {
-      const messages = withUniqueMaterialEvidence(event.messages);
-      if (messages !== event.messages) return {messages};
-    }
+    const scoped = currentTaskContext ? withCurrentTaskContext(event.messages, currentTaskContext) : event.messages;
+    const messages = taskId || (homePlanning && !currentTaskContext) ? withUniqueMaterialEvidence(scoped) : scoped;
+    if (messages !== event.messages) return {messages};
   });
   const taskDiscoveryGuidance = discoverTaskTools
     ? "Codemode 按本轮授权列出工具。先找名称，只返回名称列表："
