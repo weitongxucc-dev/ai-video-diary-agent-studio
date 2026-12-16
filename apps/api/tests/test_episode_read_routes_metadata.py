@@ -129,16 +129,17 @@ def test_episode_metadata_reads_canonical_history_and_refusals_preserve_state(mo
     for path in ("/api/episodes/missing", "/api/episodes/foreign",
                  "/api/episodes/older/retake-report", "/api/retake-reports/latest"):
         assert client.get(path).status_code == 404
-    # Original /episodes/{episode_id} precedes /history; do not claim URL coverage.
-    router = main._episode_read_http_router(("list_episode_history",))
-    history_for = next(route.endpoint for route in router.routes if route.name == "list_episode_history")
-    history = history_for(limit=1, offset=0, status="published")
-    assert (history.total_count, history.filtered_count) == (2, 1)
-    assert history.items[0].id == "newer" and history.items[0].title == topic.title
-    assert history.items[0].script_title == "开头"
-    fallback = history_for(limit=1, offset=1, status="not-a-real-status")
-    assert (fallback.total_count, fallback.filtered_count) == (2, 2)
-    assert fallback.items[0].id == "older" and fallback.items[0].title == "第1期 2026-10-28"
-    assert fallback.items[0].script_title is None
+    history = client.get("/api/episodes/history", params={"limit": 1, "offset": 0, "status": "published"})
+    assert history.status_code == 200
+    page = history.json()
+    assert (page["total_count"], page["filtered_count"]) == (2, 1)
+    assert page["items"][0]["id"] == "newer" and page["items"][0]["title"] == topic.title
+    assert page["items"][0]["script_title"] == "开头"
+    fallback = client.get("/api/episodes/history", params={"limit": 1, "offset": 1, "status": "not-a-real-status"})
+    assert fallback.status_code == 200
+    page = fallback.json()
+    assert (page["total_count"], page["filtered_count"]) == (2, 2)
+    assert page["items"][0]["id"] == "older" and page["items"][0]["title"] == "第1期 2026-10-28"
+    assert page["items"][0]["script_title"] is None
     assert execution_calls == []
     assert repository._episodes == before
