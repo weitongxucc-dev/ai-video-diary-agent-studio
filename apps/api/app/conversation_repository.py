@@ -1951,6 +1951,7 @@ class ConversationRepository:
                 and not authorization and not previous and not response.get("media_job")
                 and any(item["kind"] == "edit_request" for item in proofs)):
             goal["awaiting_device_for_edit"] = result["awaiting_device_for_edit"]
+            goal["waiting_reason"] = "await_render_device_preparation"
         self._write_goal(conn,{"id":root_id},goal)
         return goal
 
@@ -2111,6 +2112,23 @@ class ConversationRepository:
                 goal["unfinished_steps"] = [next_checkpoint, "complete_original_instruction"]
             self._write_goal(conn, root, goal)
         return True
+
+    def stop_edit_device_wait(self, turn_id: str, conversation_id: str, workspace_id: str, member_id: str) -> bool:
+        """Compete with the event claim in its transaction, never cancel a later job."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            root = self._goal_root(conn, turn_id)
+            if not root or (root["id"], root["conversation_id"], root["workspace_id"], root["member_id"]) != (
+                    turn_id, conversation_id, workspace_id, member_id):
+                return False
+            goal = root["goal"]
+            if (root["status"] != "completed" or goal["current_turn_id"] != turn_id
+                    or goal["status"] != "waiting_result" or not goal.get("awaiting_device_for_edit")
+                    or goal.get("waiting_reason") != "await_render_device_preparation"):
+                return False
+            self._write_goal(conn, root, {**goal, "status": "invalidated", "waiting_reason": "user_stopped",
+                "unfinished_steps": [], "revision": goal["revision"] + 1})
+            return True
 
     def invalidate_task_goal(self, turn_id: str, reason: str, *, expected_goal: dict | None = None) -> bool:
         with self._connect() as conn:

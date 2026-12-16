@@ -283,6 +283,25 @@ def test_saved_edit_does_not_hide_later_execution_failure(metadata_http_state, m
             assert "awaiting_device_for_edit" not in saved["result"]
         assert "成片已经完成" not in text
 
+    goal = conversations.register_task_goal(turn["id"])
+    assert goal is not None
+    owner = state.members.resolve_member(state.token).member_id
+    scope = (turn["id"], turn["conversation_id"], "ws")
+    if mode != "unprepared":
+        assert not conversations.stop_edit_device_wait(*scope, owner)
+        return
+    assert goal["waiting_reason"] == "await_render_device_preparation"
+    assert not conversations.stop_edit_device_wait(*scope, "other-member")
+    assert not conversations.stop_edit_device_wait(turn["id"], "another-chat", "ws", owner)
+    assert conversations.stop_edit_device_wait(*scope, owner)
+    assert not conversations.update_goal_checkpoint(turn["id"], status="waiting_result",
+        waiting_reason="await_render_device_preparation", expected_goal=goal)
+    assert not conversations.claim_goal_event({"root": {"id": turn["id"], "goal": goal}, "event": {}},
+        {}, max_rounds=1)
+    cold = ConversationRepository(state.repo.database_path)
+    assert cold.get_task_goal(turn["id"])["waiting_reason"] == "user_stopped"
+    assert cold.get_turn(turn["id"])["result"]["response"]["edit_request"] == saved["result"]["response"]["edit_request"]
+
 
 @pytest.mark.parametrize("field,value", [("answer", "字幕529"), ("tool_results", [{"type": "tool_execution_end", "result": {"details": {"duration": 529}}}])])
 def test_ordinary_content_529_is_not_provider_overload(field, value):

@@ -96,13 +96,6 @@ class GoalReadinessUseCase:
         pending = self.projection_for().pending_preview(goal, task.current_timeline_version_id)
         if pending is not None:
             return {**pending, "completed_source_slots": completed_sources}
-        # Keep the original edit event pending. A failed preflight has no
-        # production job to observe, and the save alone cannot finish this goal.
-        if (event.get("phase") == "apply" and event.get("status") == "confirmed"
-                and goal.get("awaiting_device_for_edit")
-                and event.get("result_version_id") == goal["awaiting_device_for_edit"]
-                and self.host_preparation_required is not None and self.host_preparation_required()):
-            return {"status": "waiting_result", "reason": "await_render_device_preparation"}
         # Keep the adoption event unclaimed until a direct render can start.
         # A later tick rechecks authority and version before the usual
         # claim and guarded submission. Existing jobs still use receipt recovery.
@@ -161,6 +154,13 @@ class GoalReadinessUseCase:
         deferred = owner.deferred_edit_execution(goal, event)
         if deferred is not None:
             return deferred
+        # Keep the original edit event pending. A failed preflight has no
+        # production job to observe, and the save alone cannot finish this goal.
+        if (event.get("phase") == "apply" and event.get("status") == "confirmed"
+                and goal.get("awaiting_device_for_edit")
+                and event.get("result_version_id") == goal["awaiting_device_for_edit"]
+                and self.host_preparation_required is not None and self.host_preparation_required()):
+            return {"status": "waiting_result", "reason": "await_render_device_preparation"}
         facts["observations"] = self.observations(task,goal["member_id"])
         context = goal["request_context"]
         for key in ('profile_reference','knowledge_reference'):
