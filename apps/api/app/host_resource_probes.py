@@ -1165,12 +1165,14 @@ class HostResourceProbe:
         self.budget = budget
         self.memory_monitor = memory_monitor or HostMemoryMonitor(budget.memory_policy)
         # Measurement history only; permissions and readiness are always fresh.
-        # A32.1: bounded initial narration observation, not hardware calibration.
+        # Bounded startup burst per grant, not hardware calibration.
         self.io_window_seconds = 3.0
         self._admission_io = deque()
         self._running_io = deque()
         self._running_io_key = None
         self._running_io_unavailable: str | None = None
+        self._diagnostic_lock = threading.Lock()
+        self._diagnostic_io = None
         self._running_cpu_key = None
         self._running_cpu = None
         self._cut_disk_progress = {}
@@ -1774,7 +1776,8 @@ class HostResourceProbe:
         duration = None
         try:
             observation_only_io = self.budget.max_disk_io_bytes_per_second is None
-            sustained = not observation_only_io and (kind in DELIVERY_KINDS or kind in {"creation_narration", "creation_person_render", "media_script", "native_command", "quality_check", "cover_generation", "material_visual_query", "creation_packet_copy"})
+            diagnostic_runtime = scheduled_runtime and observation_only_io
+            sustained = not observation_only_io and (running_render or kind in DELIVERY_KINDS or kind in {"creation_narration", "creation_person_render", "media_script", "native_command", "quality_check", "cover_generation", "material_visual_query", "creation_packet_copy"})
             def io_counters():
                 try:
                     return psutil.disk_io_counters(perdisk=True) if sustained else psutil.disk_io_counters()
@@ -1782,8 +1785,10 @@ class HostResourceProbe:
                     if not observation_only_io:
                         raise
                     return None
-            with self._io_lock:
-                history = self._running_io if running_io else self._admission_io
+            # Only the OS-scheduled, unbounded-IO path has no interval-based gate.
+            # Observe successive endpoints without queuing behind the base sampler.
+            with self._diagnostic_lock if diagnostic_runtime else self._io_lock:
+                history = self._running_io if running_io or running_render else self._admission_io
                 before = io_counters()
                 if not observation_only_io and (before is None or (sustained and not before)):
                     if sustained:
@@ -1791,7 +1796,8 @@ class HostResourceProbe:
                     return decision(None, "disk_io_before_unavailable")
                 start = time.monotonic()
                 if scheduled_runtime:
-                    time.sleep(self.budget.sample_seconds)  # Preserve the measured IO interval.
+                    if not observation_only_io:
+                        time.sleep(self.budget.sample_seconds)
                     checks["cpu_observation"] = self._runtime_cpu_observation(cpu_grant)
                     cpu_passed = True  # The broker verifies the OS scheduling policy before exec.
                 else:
@@ -1801,14 +1807,24 @@ class HostResourceProbe:
                     checks["cpu_percent"] = {"actual": cpu, "maximum": self.budget.max_cpu_percent,
                                              "passed": cpu_passed}
                 sampling = "disk_io_after"
-                after = io_counters()
-                end = time.monotonic()
-                duration = end - start
+                if diagnostic_runtime:
+                    previous = self._diagnostic_io
+                    after, end = before, start
+                    key = (cpu_grant.request_id, cpu_grant.generation) if cpu_grant else None
+                    self._diagnostic_io = (key, after, end) if key and after is not None else None
+                    before = None
+                    if previous and previous[0] == key and 0 < end - previous[2] <= self.io_window_seconds:
+                        before, start = previous[1:]
+                        duration = end - start
+                else:
+                    after = io_counters()
+                    end = time.monotonic()
+                    duration = end - start
                 if not observation_only_io and (after is None or (sustained and not after)):
                     if sustained:
                         history.clear()
                     return decision(None, "disk_io_after_unavailable", duration)
-                if duration <= 0:
+                if duration is not None and duration <= 0:
                     if sustained:
                         history.clear()
                     return decision(None, "sample_interval_nonpositive", duration)
@@ -1912,7 +1928,7 @@ class HostResourceProbe:
         passed = (cpu_passed
                         and disk_passed
                         and checks["disk_io_bytes_per_second"]["passed"])
-        if sustained and passed and not running_io and not evidence["window_complete"]:
+        if sustained and passed and not (running_io or running_render) and not evidence["window_complete"]:
             return decision(None, "io_window_incomplete", duration)
         return decision(passed, interval=duration)
 
@@ -2073,13 +2089,16 @@ class HostResourceProbe:
 
     def continue_unit(self, grant: Grant) -> bool | None:
         resources = self._grant_resources(grant)
-        if (resources is not None and (resources.get("kind") in DELIVERY_KINDS or resources.get("kind") in {"creation_narration", "creation_person_render", "quality_check", "cover_generation", "material_visual_query", "creation_packet_copy"})
+        render = resources is not None and resources.get("kind") in {
+            "creation_render", "creation_presenter_render", "task_clip_preview", "task_video_cut"}
+        tracked = (resources is not None and (resources.get("kind") in DELIVERY_KINDS or resources.get("kind") in {"creation_narration", "creation_person_render", "quality_check", "cover_generation", "material_visual_query", "creation_packet_copy"})
                 and (getattr(self.budget, DELIVERY_KINDS[resources["kind"]][0]) if resources["kind"] in DELIVERY_KINDS else
                      self.budget.packet_copy if resources["kind"] == "creation_packet_copy" else
                      self.budget.material_visual_query if resources["kind"] == "material_visual_query" else
                      self.budget.cover if resources["kind"] == "cover_generation" else
                      self.budget.quality if resources["kind"] == "quality_check" else
-                     self.budget.presenter if resources["kind"] == "creation_person_render" else self.budget.narration) is not None):
+                     self.budget.presenter if resources["kind"] == "creation_person_render" else self.budget.narration) is not None)
+        if (render or tracked) and self.budget.max_disk_io_bytes_per_second is not None:
             with self._io_lock:
                 key = (grant.request_id, grant.generation)
                 if key != self._running_io_key:
@@ -2089,12 +2108,11 @@ class HostResourceProbe:
                 if self._running_io_unavailable is not None:
                     decision = HostResourceDecision(None, resources, {}, self._running_io_unavailable)
                 else:
-                    decision = self._sample(resources, running_io=True, cpu_grant=grant)
+                    decision = self._sample(resources, running_io=tracked, running_render=render, cpu_grant=grant)
                     if decision.reason == "io_observation_gap":
                         self._running_io_unavailable = decision.reason
-        elif resources is not None and resources.get("kind") in {
-                "creation_render", "creation_presenter_render", "task_clip_preview", "task_video_cut"}:
-            decision = self._sample(resources, running_render=True, cpu_grant=grant)
+        elif render or tracked:
+            decision = self._sample(resources, running_io=tracked, running_render=render, cpu_grant=grant)
         else:
             decision = (self._sample(resources, running=True) if resources is not None else
                     HostResourceDecision(None, {}, {}, "granted_resources_unreadable"))
