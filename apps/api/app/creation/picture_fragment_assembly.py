@@ -3,6 +3,7 @@ from dataclasses import asdict, replace
 from fractions import Fraction
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import stat
@@ -318,6 +319,25 @@ class PictureFragmentAssembly:
                     continue
             window = PictureAssemblyWindow(**unit['window'])
             width, height = canvas_size(window.aspect_ratio)
+            key = f'render:picture-fragment:v1:{unit["id"]}'
+            output_limit = self.budget.max_output_bytes
+            temporary_limit = self.budget.additional_disk_bytes
+            timeout = self.budget.max_timeout_seconds
+            if (request is not None and request.unit_key == key
+                    and request.resources.get('picture_fragment_unit') == unit['id']):
+                # The queue owns the original ceilings. Admission still checks them
+                # against today's profile; rebuild everything that identifies the input.
+                output_limit = request.resources.get('max_output_bytes')
+                temporary_limit = request.resources.get('picture_temporary_limit_bytes')
+                timeout = request.resources.get('timeout_seconds')
+                if (type(output_limit) is not int or output_limit <= unit.get('subtitle_bytes', 0)
+                        or type(temporary_limit) is not int or temporary_limit <= 0
+                        or type(timeout) not in {int, float} or timeout <= 0 or not math.isfinite(timeout)):
+                    raise ValueError('原画面窗口的输出、暂存或时限额度无效')
+                if (type(request.resources.get('threads')) is not int
+                        or type(request.resources.get('picture_generated_bytes_limit')) is not int
+                        or ('subtitle_bytes' in unit and type(request.resources.get('picture_video_output_bytes')) is not int)):
+                    raise ValueError('原画面窗口的线程或派生额度无效')
             resources = {'kind': 'creation_render', 'execution_mode': 'cpu_ffmpeg', 'picture_fragment_unit': unit['id'],
                 **(stored_render_scope(manifest) or {}),
                 'picture_recipe_digest': manifest['picture_recipe'], 'picture_fragment_recipe': unit['recipe'],
@@ -326,16 +346,16 @@ class PictureFragmentAssembly:
                 'duration_seconds': unit['decode_seconds'], 'width_px': width, 'height_px': height,
                 'input_bytes': unit['input_bytes'], 'clip_count': 1, 'overlay_count': unit['overlay_count'],
                 'template_count': unit.get('template_count', 0),
-                'max_output_bytes': self.budget.max_output_bytes, 'threads': self.budget.max_threads,
-                'timeout_seconds': self.budget.max_timeout_seconds,
+                'max_output_bytes': output_limit, 'threads': self.budget.max_threads,
+                'timeout_seconds': timeout,
                 'picture_fragment_manifest_digest': manifest['digest'],
-                'picture_temporary_limit_bytes': self.budget.additional_disk_bytes,
-                'picture_generated_bytes_limit': 2*self.budget.max_output_bytes+self.budget.additional_disk_bytes}
+                'picture_temporary_limit_bytes': temporary_limit,
+                'picture_generated_bytes_limit': 2*output_limit+temporary_limit}
             if 'subtitle_bytes' in unit:
                 resources['subtitle_sidecar_bytes'] = unit['subtitle_bytes']
                 resources['subtitle_sidecar_sha256'] = unit['subtitle_sha256']
-                resources['picture_video_output_bytes'] = self.budget.max_output_bytes - unit['subtitle_bytes']
-            return f'render:picture-fragment:v1:{unit["id"]}', resources
+                resources['picture_video_output_bytes'] = output_limit - unit['subtitle_bytes']
+            return key, resources
         return None
 
     def _reused(self, job, unit, read_leaf, *, connection):
