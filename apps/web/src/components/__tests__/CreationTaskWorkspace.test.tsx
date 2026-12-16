@@ -380,7 +380,9 @@ describe("persisted final video quality checks", () => {
     mocks.getQualityCheck.mockRejectedValueOnce(new Error("身份服务不可用"));
     render(<FinalVideoQualityCheck taskId="task-1" versionId="timeline-version-6"
       outputUrl={null} onLocate={vi.fn()} />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("身份服务不可用");
+    expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法读取成片检查结果，请重新查询。");
+    expect(screen.queryByText("身份服务不可用")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "查询原检查状态" })).toBeEnabled();
     expect(screen.getByRole("status", { name: "成片质量检查状态" })).toHaveTextContent("检查结果读取失败");
     expect(screen.queryByText("当前成片尚未检查")).not.toBeInTheDocument();
     expect(screen.queryByText("未发现确定性媒体问题")).not.toBeInTheDocument();
@@ -3570,7 +3572,9 @@ describe("CreationTaskWorkspace", () => {
 
     mocks.checkQuality.mockRejectedValueOnce(new Error("回执读取失败"));
     fireEvent.click(review.getByRole("button", { name: "重新检查成片" }));
-    expect(await review.findByText("回执读取失败")).toBeVisible();
+    expect(await review.findByText("暂时无法确认成片检查是否已开始，请查询原检查状态。")).toBeVisible();
+    expect(review.queryByText("回执读取失败")).not.toBeInTheDocument();
+    expect(review.getByRole("button", { name: "查询原检查状态" })).toBeEnabled();
     expect(review.getByText(/成片视频时长未测量/)).toBeVisible();
 
     const newer = { ...initial, task: { ...initial.task, current_timeline_version_id: "timeline-version-7", timeline_sequence: 7 } };
