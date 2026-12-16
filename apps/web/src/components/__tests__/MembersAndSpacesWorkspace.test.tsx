@@ -1,3 +1,4 @@
+import { ApiRequestError } from "@/lib/api/transport";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,11 +10,11 @@ const api = vi.hoisted(() => ({
   setLocalMemberRole: vi.fn(),
   createLocalInviteCode: vi.fn(),
   joinLocalMember: vi.fn(),
-  membersErrorMessage: vi.fn((cause: unknown) => (cause instanceof Error ? cause.message : "成员操作失败")),
 }));
 
 vi.mock("@/components/AppShell", () => ({ AppShell: ({ children }: { children: ReactNode }) => <>{children}</> }));
-vi.mock("@/lib/api", () => api);
+vi.mock("@/lib/api", async () => ({ ...api, membersErrorMessage: (await import("@/lib/api/members")).membersErrorMessage }));
+const refusal = (detail: string, status = 409) => new ApiRequestError(status, JSON.stringify({detail}));
 const identity = vi.hoisted(() => ({ store: vi.fn(), refresh: vi.fn() }));
 vi.mock("@/lib/local-member-auth", () => ({ storeLocalMemberToken: identity.store }));
 vi.mock("@/hooks/useLocalMemberIdentity", () => ({ requestLocalMemberIdentityRefresh: identity.refresh }));
@@ -158,7 +159,7 @@ describe("MembersAndSpacesWorkspace", () => {
 
   it("keeps member data and input when adding is rejected, then allows correction", async () => {
     api.listLocalMembers.mockResolvedValue({ members: [owner] });
-    api.addLocalMember.mockRejectedValueOnce(new Error("成员名已存在"));
+    api.addLocalMember.mockRejectedValueOnce(refusal("成员名已存在"));
     render(<MembersAndSpacesWorkspace />);
     await screen.findByText("本机创作者");
     fireEvent.change(screen.getByLabelText("成员名称"), { target: { value: "重复名字" } });
@@ -174,7 +175,7 @@ describe("MembersAndSpacesWorkspace", () => {
 
   it.each(["邀请码无效或已使用", "使用名额已满"])("keeps join input and shows service rejection locally: %s", async message => {
     api.listLocalMembers.mockResolvedValue({ members: [owner] });
-    api.joinLocalMember.mockRejectedValueOnce(new Error(message));
+    api.joinLocalMember.mockRejectedValueOnce(refusal(message === "使用名额已满" ? "使用名额已满：包含主账号在内上限五人" : message, message === "使用名额已满" ? 409 : 400));
     render(<MembersAndSpacesWorkspace />);
     await screen.findByText("本机创作者");
     fireEvent.change(screen.getByLabelText("邀请码"), { target: { value: "CODE-123" } });
@@ -195,7 +196,7 @@ describe("MembersAndSpacesWorkspace", () => {
     fireEvent.change(screen.getByLabelText("邀请码"), { target: { value: "CODE-123" } });
     fireEvent.change(screen.getByLabelText("你的名称"), { target: { value: "小王" } });
     fireEvent.click(screen.getByRole("button", { name: "加入" }));
-    expect(await within(screen.getByRole("form", { name: "加入空间" })).findByRole("alert")).toHaveTextContent("没有返回成员令牌");
+    expect(await within(screen.getByRole("form", { name: "加入空间" })).findByRole("alert")).toHaveTextContent("未能切换到新身份");
     expect(identity.store).not.toHaveBeenCalled();
     expect(identity.refresh).not.toHaveBeenCalled();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
@@ -218,14 +219,14 @@ describe("MembersAndSpacesWorkspace", () => {
   it("keeps both owners' actions available but honors a fresh service rejection", async () => {
     const secondOwner = { ...member, role: "owner" as const };
     api.listLocalMembers.mockResolvedValue({ members: [owner, secondOwner] });
-    api.setLocalMemberRole.mockRejectedValueOnce(new Error("至少保留一个 owner"));
+    api.setLocalMemberRole.mockRejectedValueOnce(refusal("至少保留一个 owner"));
     render(<MembersAndSpacesWorkspace />);
     await screen.findByText("小王");
     fireEvent.click(screen.getByRole("button", { name: "管理成员 本机创作者" }));
     const action = screen.getByRole("button", { name: "设为成员" });
     expect(action).toBeEnabled();
     fireEvent.click(action);
-    expect(await screen.findByRole("alert")).toHaveTextContent("至少保留一个 owner");
+    expect(await screen.findByRole("alert")).toHaveTextContent("至少保留一位空间所有者");
     expect(screen.getByText("本机创作者")).toBeInTheDocument();
     expect(screen.getByText("小王")).toBeInTheDocument();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
@@ -268,7 +269,7 @@ describe("MembersAndSpacesWorkspace", () => {
 
   it("retains the removal target and truthful error after service rejection", async () => {
     api.listLocalMembers.mockResolvedValue({ members: [owner, member] });
-    api.removeLocalMember.mockRejectedValueOnce(new Error("成员操作被拒绝"));
+    api.removeLocalMember.mockRejectedValueOnce(refusal("E_INTERNAL synthetic", 409));
     render(<MembersAndSpacesWorkspace />);
     await screen.findByText("小王");
     fireEvent.click(screen.getByRole("button", { name: "管理成员 小王" }));
@@ -289,8 +290,28 @@ describe("MembersAndSpacesWorkspace", () => {
   });
 
   it("shows an honest error when members cannot be read", async () => {
-    api.listLocalMembers.mockRejectedValue(new Error("本地服务未接通"));
+    api.listLocalMembers.mockRejectedValueOnce(refusal("E_INTERNAL 503", 503)).mockResolvedValueOnce({ members: [owner] });
     render(<MembersAndSpacesWorkspace />);
-    expect(await screen.findByText("本地服务未接通")).toBeInTheDocument();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("成员列表暂不可读取");
+    expect(document.body).not.toHaveTextContent(/E_INTERNAL|503|还没有成员/);
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+    fireEvent.click(within(alert).getByRole("button", {name: "重新读取"}));
+    expect(await screen.findByText("本机创作者")).toBeVisible();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("retains an unconfirmed add and never echoes the provider error or submits again", async () => {
+    api.listLocalMembers.mockResolvedValue({members: [owner]});
+    api.addLocalMember.mockRejectedValueOnce(refusal("E_INTERNAL synthetic", 503));
+    render(<MembersAndSpacesWorkspace />);
+    const form = within(await screen.findByRole("form", {name: "添加成员"}));
+    const input = form.getByLabelText("成员名称");
+    fireEvent.change(input, {target: {value: "新成员"}});
+    fireEvent.click(form.getByRole("button", {name: "添加成员"}));
+    expect(await form.findByRole("alert")).toHaveTextContent("还不能确认更改是否生效");
+    expect(document.body).not.toHaveTextContent(/E_INTERNAL|503/);
+    expect(input).toHaveValue("新成员");
+    expect(api.addLocalMember).toHaveBeenCalledTimes(1);
   });
 });

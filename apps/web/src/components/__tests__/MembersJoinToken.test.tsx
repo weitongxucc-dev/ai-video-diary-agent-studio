@@ -46,7 +46,8 @@ describe("join persists the member token", () => {
     api.joinLocalMember.mockResolvedValue({ member_id: "m-2", name: "小王", role: "member" });
     await submitJoin();
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("没有返回成员令牌");
+    expect(alert).toHaveTextContent("未能切换到新身份");
+    expect(alert).not.toHaveTextContent(/令牌|匿名|所有者/);
     // 关键：没有令牌就不许写 storage、也不许出现成功提示（role=status）
     expect(readLocalMemberToken()).toBeNull();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();

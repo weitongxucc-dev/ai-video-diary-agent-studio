@@ -4,7 +4,7 @@ import Link from "next/link";
 import { isLocalAuthMode } from "@/lib/auth/routing";
 import { CompanionConnection } from "./CompanionConnection";
 import { useEffect, useState } from "react";
-import { listLocalMembers, membersErrorMessage, type LocalMember } from "@/lib/api";
+import { listLocalMembers, type LocalMember } from "@/lib/api";
 import { fetchLocalMemberIdentity, type LocalMemberIdentity } from "@/lib/local-member-auth";
 import { useLocalMemberIdentity } from "@/hooks/useLocalMemberIdentity";
 
@@ -18,17 +18,17 @@ function LocalSettingsCreators({ selectedMemberId }: { selectedMemberId?: string
   const [identity, setIdentity] = useState<LocalMemberIdentity | null>(null);
   const [members, setMembers] = useState<LocalMember[]>([]);
   const [retry, setRetry] = useState(0);
-  const [error, setError] = useState<string | null>(null);
+  const [readFailed, setReadFailed] = useState(false);
   useEffect(() => {
-    let active = true; setIdentity(null); setMembers([]); setError(null);
+    let active = true; setIdentity(null); setMembers([]); setReadFailed(false);
     if (!identityState.ready || identityState.error) return;
     void Promise.all([fetchLocalMemberIdentity(), listLocalMembers()]).then(([current, list]) => {
       if (active) { setIdentity(current);setMembers(list.members); }
-    }).catch(cause => { if (active) setError(membersErrorMessage(cause)); });
+    }).catch(() => { if (active) setReadFailed(true); });
     return () => { active = false; };
   }, [identityState.ready, identityState.error, identityState.token, retry]);
   if (!identityState.ready) return <p role="status">正在确认当前身份…</p>;
-  if (identityState.error || error) return <div><p role="alert">暂时无法读取创作者资料。</p><Button variant="outline" type="button" onClick={() => { setRetry(value => value + 1); identityState.refresh(); }}>重新确认身份</Button><details><summary>读取详情</summary><p>{identityState.error ?? error}</p></details></div>;
+  if (identityState.error || readFailed) return <div><p role="alert">暂时无法读取创作者资料。</p><Button variant="outline" type="button" onClick={() => { setRetry(value => value + 1); identityState.refresh(); }}>重新确认身份</Button></div>;
   if (!identity) return <p role="status">正在读取创作者资料…</p>;
   const selected = selectedMemberId ? members.find(item => item.member_id === selectedMemberId) : null;
   return <section aria-label="创作者资料" className="settings-creators">

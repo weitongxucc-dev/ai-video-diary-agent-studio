@@ -20,7 +20,7 @@ const roleLabel: Record<Role, string> = { owner: "所有者", member: "成员" }
 export function MembersAndSpacesWorkspace({ role = "owner" }: { role?: Role }) {
   const [members, setMembers] = useState<LocalMember[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [readFailed, setReadFailed] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [inviteCode, setInviteCode] = useState<string | null>(null);
@@ -40,9 +40,9 @@ export function MembersAndSpacesWorkspace({ role = "owner" }: { role?: Role }) {
   const lastOwner = activeMember?.role === "owner" && ownerCount === 1;
 
   async function refresh() {
-    setLoading(true); setError(null);
+    setLoading(true); setReadFailed(false);
     try { setMembers((await listLocalMembers()).members); }
-    catch (cause) { setError(membersErrorMessage(cause)); }
+    catch { setReadFailed(true); }
     finally { setLoading(false); }
   }
 
@@ -82,7 +82,7 @@ export function MembersAndSpacesWorkspace({ role = "owner" }: { role?: Role }) {
   async function generateInviteCode() {
     setBusy(true); setNotice(null); setActionError(null);
     try { const response = await createLocalInviteCode(); setInviteCode(response.invite_code); setNotice("已生成本地邀请码，分享给要加入的成员。"); }
-    catch (cause) { setActionError(membersErrorMessage(cause)); }
+    catch (cause) { setActionError(membersErrorMessage(cause, "invite")); }
     finally { setBusy(false); }
   }
 
@@ -103,7 +103,7 @@ export function MembersAndSpacesWorkspace({ role = "owner" }: { role?: Role }) {
       const token = typeof joined.member_token === "string" ? joined.member_token.trim() : "";
       if (!token) {
         // 后端已建成员却没回 token：不能假装成功，如实报出来。当前仍是匿名(owner)。
-        setJoinErrors({ submit: "已加入空间，但本地服务没有返回成员令牌，当前仍以匿名(所有者)身份访问。请重启本机服务后重试。" });
+        setJoinErrors({ submit: "已加入空间，但未能切换到新身份。请先联系邀请人核对成员信息，不要重复加入。" });
         return;
       }
       storeLocalMemberToken(token);
@@ -111,25 +111,24 @@ export function MembersAndSpacesWorkspace({ role = "owner" }: { role?: Role }) {
       setNotice(`${joined.name} 已加入空间。`);
       form.reset(); setJoinCode(""); setJoinName(""); await refresh();
     }
-    catch (cause) { setJoinErrors({ submit: membersErrorMessage(cause) }); }
+    catch (cause) { setJoinErrors({ submit: membersErrorMessage(cause, "join") }); }
     finally { setBusy(false); }
   }
 
   return (
     <AppShell>
       <div className={styles.page}>
-        {error ? <section className={styles.error} role="alert"><AlertCircle size={18}/><div><strong>{error}</strong><p>请检查本机服务后重试。</p></div><button onClick={() => void refresh()} type="button">重试</button></section> : null}
         {notice ? <p className={styles.notice} role="status">{notice}</p> : null}
         {actionError && !removeTarget ? <p className={styles.fieldError} role="alert">{actionError}</p> : null}
 
-        <div className={styles.viewBar}>
+        {!readFailed && <div className={styles.viewBar}>
           <button className={styles.secondaryButton} disabled={loading || busy} onClick={() => void refresh()} type="button"><RefreshCw size={15}/>刷新</button>
-        </div>
+        </div>}
 
         {loading ? <div className={styles.loading}><LoaderCircle className={styles.spinning} size={20}/>正在读取成员…</div> : null}
-        {!loading && error ? <section className={styles.serviceEmpty}><AlertCircle size={22}/><div><strong>成员列表暂不可读取</strong><p>服务恢复后可继续查看和管理成员。</p></div><button onClick={() => void refresh()} type="button">重新读取</button></section> : null}
+        {!loading && readFailed ? <section className={styles.serviceEmpty} role="alert"><AlertCircle size={22}/><div><strong>成员列表暂不可读取</strong><p>请重新读取后再查看和管理成员。</p></div><button onClick={() => void refresh()} type="button">重新读取</button></section> : null}
 
-        {!loading && !error ? (
+        {!loading && !readFailed ? (
           <>
             <section className={styles.panel} aria-label="空间成员">
               <header className={styles.sectionHeader}>
