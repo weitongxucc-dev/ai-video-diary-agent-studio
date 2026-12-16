@@ -197,6 +197,11 @@ class AssistantStreamTransport:
                         and isinstance(exc.detail.get("message"), str)):
                     detail = exc.detail["message"]
                     failure = {"code": "creation_task_timeline_version_conflict"}
+                elif (not turn_ref["id"] and isinstance(exc.detail, dict)
+                        and exc.detail.get("error") == "llm_connection_unavailable"
+                        and exc.detail.get("submission_effect") == "not_submitted"):
+                    detail = "所选连接暂时不可用，请重新选择或到设置中核对。"
+                    failure = {"code": "llm_connection_unavailable", "submission_effect": "not_submitted"}
                 persist_failure(self._safe_text(detail, workspace_id))
                 if not disconnected.is_set():
                     terminal_event = AssistantStreamEvent(

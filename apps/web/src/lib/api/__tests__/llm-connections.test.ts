@@ -29,3 +29,11 @@ it("preserves rejection status without passing server text to settings or task c
   request.mockResolvedValueOnce(new Response("internal credential-service diagnostic", { status: 403 }));
   await expect(listLlmConnections()).rejects.toMatchObject({ status: 403, message: "暂时无法核对额外连接。" });
 });
+
+it("offers credential repair only for a confirmed recovery requirement", async () => {
+  request.mockResolvedValueOnce(Response.json({ detail: {
+    error: "llm_connection_recovery_required", message: "private diagnostic",
+  } }, { status: 409 }));
+  await expect(updateLlmConnection({action: "save", provider: "minimax", expected_revision: "rev"}))
+    .rejects.toMatchObject({status: 409, message: expect.stringMatching(/重新填写密钥.*移除/)});
+});

@@ -12,7 +12,8 @@ const fixture = vi.hoisted(() => ({
   onMemberChange: null as (() => void) | null,
 }));
 
-vi.mock("@/lib/api/llm-connections", () => ({
+vi.mock("@/lib/api/llm-connections", async importOriginal => ({
+  ...await importOriginal<typeof import("@/lib/api/llm-connections")>(),
   listLlmConnections: fixture.list,
   updateLlmConnection: fixture.update,
 }));

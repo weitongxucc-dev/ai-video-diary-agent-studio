@@ -358,7 +358,10 @@ class TaskTurnHTTPAdapter:
             try:
                 return self._turn_settings(stage.workspace_id, stage.selection)
             except LlmConnectionSelectionError as exc:
-                raise HTTPException(exc.status_code, {"error": exc.code, "message": exc.message}) from exc
+                raise HTTPException(exc.status_code, {
+                    "error": "llm_connection_unavailable", "message": exc.message,
+                    "submission_effect": "not_submitted",
+                }) from exc
         if isinstance(stage, task.SafeText):
             return self._safe_text(stage.value, stage.workspace_id)
         if isinstance(stage, task.RequireActor):

@@ -985,6 +985,7 @@ export function AssistantConversationPanel({
     : state.inputRecovery && !isLocalCommand ? "请先查询上一条追加要求"
     : modelAwaitingRead && !isLocalCommand ? "请先核对上一条发送"
     : model.blocked && !isLocalCommand ? "无法保留原发送记录，请先重新打开对话"
+    : model.connectionUnavailable && !isLocalCommand ? "请重新选择模型"
     : model.selected && !canSendWithModel && !isLocalCommand ? "请核对本轮模型，或明确选择默认连接"
     : composing ? "中文组合输入中，请先完成输入"
     : !input.trim() ? "先填写对话要求"

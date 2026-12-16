@@ -7,7 +7,7 @@ import { HomeCardDialog } from "@/components/HomeCardDialog";
 import { Button } from "@/components/ui/button";
 import { useWorkspaceBoot } from "@/components/WorkspaceBootContext";
 import {
-  listLlmConnections,
+  LlmRecoveryRequired, listLlmConnections,
   updateLlmConnection,
   type LlmConnection,
   type LlmConnectionProvider,
@@ -154,6 +154,10 @@ export function LlmConnectionSettings() {
     } catch (error) {
       if (controller.signal.aborted || (local && readLocalMemberToken() !== token)) return;
       const status = error instanceof ApiRequestError ? error.status : 0;
+      if (error instanceof LlmRecoveryRequired) {
+        setList(previous => ({ ...previous, issue: error.message }));
+        return;
+      }
       const forbidden = [401, 403].includes(status);
       if (forbidden) setDenied(true);
       setList(previous => ({
@@ -184,7 +188,7 @@ export function LlmConnectionSettings() {
   </Button>;
   return <section className={`${styles.auxiliary} ${styles.extraConnections}`} aria-label="额外对话连接">
     <h2>额外对话连接</h2>
-    <p>在作品中选择时使用。保存后可在作品中选择，实际调用可能产生费用。</p>
+    <p>保存后可在作品中选择。使用时可能产生费用。</p>
     {notice ? <p role="status">{notice}</p> : null}
     {!editor && list.issue ? <p role="alert">{list.issue}</p> : null}
     {!editor && list.issue && !denied ? retryButton : null}
@@ -242,7 +246,7 @@ export function LlmConnectionSettings() {
             </label>
           </>}
         {list.issue ? <p role="alert">{list.issue}</p> : null}
-        {list.issue && !denied ? retryButton : null}
+        {list.issue && !list.fresh && !denied ? retryButton : null}
         {!list.issue && !editorIsCurrent ? <p role="status">连接设置已变化。请关闭此窗口，查看最新设置。</p> : null}
       </form>
     </HomeCardDialog> : null}

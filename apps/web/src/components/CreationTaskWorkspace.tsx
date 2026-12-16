@@ -52,7 +52,7 @@ import { HomeCardDialog } from "@/components/HomeCardDialog";
 import { useAssistantSelection, useAssistantReferenceStatus, useAssistantKnowledgeReference, useAssistantMaterialReference, useAssistantProfileReference } from "./AssistantConversationProvider";
 import { useAssistantConversation } from "@/components/useAssistantConversation";
 import { AppShell } from "@/components/AppShell";
-import { taskLlmRejectedBeforeTurn, type TaskLlmSendAttempt } from "./useTaskLlmConnection";
+import { taskLlmConnectionUnavailable, taskLlmRejectedBeforeTurn, type TaskLlmSendAttempt } from "./useTaskLlmConnection";
 import { HomeCommandComposer, type HomeCommandComposerProps } from "@/components/HomeCommandComposer";
 import { getCreationTaskMediaJob, taskMediaJobMatchesContext, getCreationTaskGraphicSources, cancelCreationTaskMediaJob, resolveCreationTaskMediaResponse, TaskMediaJobError, confirmCreationTaskEdit, confirmCreationTaskScript, transferAssistantReplyToScript, confirmCreationTaskTopic, generateCreationTaskPersonRender, generateCreationTaskTopics, getCreationTaskMontageClipCandidates, getCreationTaskTopics, getCreationPlan, getCreationTaskWorkspace, getCreationTaskTimelineVersion, getCreationTaskScriptSections, getCreationTaskEditPreview, setCreationPlanVisibility, setCreationTaskVisibility, initializeCreationTaskTimeline, startCreationExecution, resumeCreationExecution, cancelCreationExecution, previewCreationTaskEdit, sendCreationTaskAssistantTurn, sendMaterialAssistantTurn, previewCompoundSelection, previewCreationTaskExactEdit, applyCreationTaskExactEdit, getCreationTaskEditRequest, selectCreationTaskNarrationVoice, listCreationTaskRecordings, adoptCreationTaskRecording, undoCreationTaskTimeline, redoCreationTaskTimeline } from "@/lib/api";
 import type { CreationTask, AssistantConversationTurn, CreationTaskQualityCheck, CreationTaskExactEditInput, CreationTaskClipMetadataInput, CreationTaskMetadataSaveInput, CreationTaskEditConfirmResponse, CreationTaskEditPreviewResponse, CreationTaskAssistantTurnResponse, CreationTaskRecording, CreationTaskTopicsResponse, CreationTaskWorkspace as WorkspaceState, CreationExecutionStatus, MontageClipCandidate } from "@/lib/types";
@@ -1523,6 +1523,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         && cause.status === 409 && cause.code === "creation_task_timeline_version_conflict") {
         sendOutcome = "rejected-before-credential";
       }
+      const connectionUnavailable = taskModel && sendOutcome === "dispatched" && !responseReceived
+        && taskLlmConnectionUnavailable(cause, turnStarted);
       const needsReadback = taskModel && sendOutcome === "dispatched" && !responseReceived
         && !taskLlmRejectedBeforeTurn(cause, turnStarted);
       if (needsReadback && requestConversationId && requestLocalTurnId) {
@@ -1532,8 +1534,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         await assistantConversation.failUnpersistedTurn(requestConversationId, requestLocalTurnId,
           [failure.message, failure.impact, failure.repairAction].filter(Boolean).join(" "));
       }
-      if (!needsReadback && !responseReceived) taskModel?.settle("rejected");
-      if (!needsReadback && ownsRequest() && revision === editContextRevision.current && !mediaController.current?.signal.aborted && !(cause instanceof TaskMediaJobError && ["cancelled", "stale"].includes(cause.job.status)) && (!requestConversationId || assistantConversation.isCurrentConversation(requestConversationId))) {
+      if (!needsReadback && !responseReceived) taskModel?.settle(connectionUnavailable ? "connection-unavailable" : "rejected");
+      if (!needsReadback && !connectionUnavailable && ownsRequest() && revision === editContextRevision.current && !mediaController.current?.signal.aborted && !(cause instanceof TaskMediaJobError && ["cancelled", "stale"].includes(cause.job.status)) && (!requestConversationId || assistantConversation.isCurrentConversation(requestConversationId))) {
         setError(errorDetails(cause));
         if (activeView === "script") {
           await refresh(false, () => ownsRequest() && revision === editContextRevision.current && (!requestConversationId || assistantConversation.isCurrentConversation(requestConversationId))).catch(() => undefined);

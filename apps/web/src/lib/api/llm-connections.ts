@@ -22,8 +22,18 @@ export type LlmConnectionUpdate =
   }
   | { action: "delete"; provider: LlmConnectionProvider; expected_revision: string };
 
+export class LlmRecoveryRequired extends ApiRequestError {
+  constructor() {
+    super(409, "上次保存未能确认。请重新填写密钥并保存，或移除这项连接。");
+  }
+}
+
 async function requestConnections(init: RequestInit): Promise<{ items: LlmConnection[] }> {
   const response = await authorizedFetch(`${API_BASE}/api/settings/llm-connections`, init);
+  if (response.status === 409) {
+    const payload = await response.json().catch(() => null);
+    if (payload?.detail?.error === "llm_connection_recovery_required") throw new LlmRecoveryRequired();
+  }
   if (!response.ok) {
     throw new ApiRequestError(response.status, "暂时无法核对额外连接。");
   }

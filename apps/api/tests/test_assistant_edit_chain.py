@@ -521,6 +521,17 @@ def test_task_uses_its_saved_connection_only_once_and_replays_without_a_live_key
         patch.setattr(main, "resolve_llm_connection", lambda *_: pytest.fail("wrong conversation read a key"))
         refused = client.post(endpoint, json={**payload, "conversation_id": other["id"]})
         assert refused.status_code == 409
+    with monkeypatch.context() as patch:
+        from app.llm_connections import LlmConnectionSelectionError
+
+        def unavailable(*_args):
+            raise LlmConnectionSelectionError(503, "llm_connection_unavailable", "文字服务暂时不可用。")
+
+        patch.setattr(main, "resolve_llm_connection", unavailable)
+        stream = client.post(endpoint, headers={"Accept": "text/event-stream"}, json=payload)
+        events = [json.loads(line[5:]) for line in stream.text.splitlines() if line.startswith("data:")]
+        assert all(event["type"] != "turn_started" for event in events)
+        assert events[-1]["failure"] == {"code": "llm_connection_unavailable", "submission_effect": "not_submitted"}
     changed = {**payload, "llm_connection": {**selected, "model": "deepseek-v4-pro"}}
     assert client.post(endpoint, json=changed).status_code == 409
     assert repo.get(chat["id"], workspace, member)["draft_version"] == draft["draft_version"]

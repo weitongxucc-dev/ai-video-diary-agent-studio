@@ -46,7 +46,10 @@ export function TaskLlmConnectionPicker({ model, disabled, allowOverride }: {
     </div> : null}
     {model.selected && !model.original && model.ready && allowOverride && selectedConnection?.configured === null
       ? <span className="assistant-input-status">发送时核对</span> : null}
-    {model.selected && !model.original && (!model.ready || !allowOverride) && !open ? <span className="assistant-input-status" role="status">
+    {model.connectionUnavailable && !model.original ? <span className="assistant-input-status" role="status">
+      本次所选连接不可用，要求未发送。请重新选择模型或<a href="/settings">到设置核对连接</a>。
+    </span> : null}
+    {model.selected && !model.original && !model.connectionUnavailable && (!model.ready || !allowOverride) && !open ? <span className="assistant-input-status" role="status">
       {!allowOverride ? "素材对话只使用默认连接" : "请重新核对本轮模型"}
     </span> : null}
   </div>;

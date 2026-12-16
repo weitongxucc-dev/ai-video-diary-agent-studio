@@ -447,7 +447,12 @@ describe("HomeCommandComposer", () => {
     }
   });
 
-  it.each([403, 409])("keeps the draft and releases a rejected model selection after %s", async status => {
+  it.each([
+    {status:403, code:null, effect:null},
+    {status:409, code:"llm_connection_unavailable", effect:"not_submitted" as const},
+    {status:503, code:"llm_connection_unavailable", effect:"not_submitted" as const},
+    {status:503, code:"llm_connection_unavailable", effect:"unknown" as const},
+  ])("handles a rejected model selection with $status and $effect", async ({status,code,effect}) => {
     configuredModel();
     vi.stubEnv("NEXT_PUBLIC_AUTH_MODE", "local");
     const identity = vi.spyOn(localMemberAuth, "ensureLocalMemberIdentity").mockResolvedValue({
@@ -457,7 +462,7 @@ describe("HomeCommandComposer", () => {
     const binding = {connection_id:"deepseek", revision:"obsolete", model:"deepseek-v4-flash"};
     listConnections.mockResolvedValueOnce({items:[{...binding,provider:"deepseek",base_url:"https://api.deepseek.com",configured:null}]})
       .mockResolvedValueOnce({items:[]});
-    mocks.sendTaskTurn.mockRejectedValueOnce(new CreationPlanApiError(status,null,"已明确拒绝"));
+    mocks.sendTaskTurn.mockRejectedValueOnce(new CreationPlanApiError(status,code,"内部服务信息",null,null,null,effect));
     try {
       render(<HomeCommandComposer task={task}/>);
       const input=await readyInput("任务对话要求");
@@ -465,15 +470,32 @@ describe("HomeCommandComposer", () => {
       fireEvent.click(await screen.findByRole("button",{name:"本轮模型：默认连接"}));
       fireEvent.click(await screen.findByRole("button",{name:/DeepSeek.*发送时核对/}));
       fireEvent.click(screen.getByRole("button",{name:"发送"}));
+      if (effect === "unknown") {
+        expect(await screen.findByRole("button",{name:"查询原发送结果"})).toBeVisible();
+        expect(screen.queryByText(/本次所选连接不可用/)).not.toBeInTheDocument();
+        expect(mocks.restoreDraft).not.toHaveBeenCalled();
+        fireEvent.change(input,{target:{value:"先保留另一条草稿"}});
+        expect(screen.getByRole("button",{name:"发送"})).toBeDisabled();
+        expect(mocks.sendTaskTurn).toHaveBeenCalledTimes(1);
+        return;
+      }
       await waitFor(() => expect(input).toHaveValue("保留这个要求"));
       const chosen=await screen.findByRole("button",{name:"本轮模型：deepseek-v4-flash"});
       await waitFor(() => expect(chosen).toBeEnabled());
       expect(screen.queryByRole("button",{name:"查询原发送结果"})).not.toBeInTheDocument();
+      if (effect === "not_submitted") {
+        expect(screen.getAllByText(/本次所选连接不可用，要求未发送/)).toHaveLength(1);
+        expect(screen.getByRole("link",{name:"到设置核对连接"})).toHaveAttribute("href","/settings");
+        expect(screen.queryByText(/核对当前作品和输入|请重新核对本轮模型|内部服务信息/)).not.toBeInTheDocument();
+      } else {
+        expect(screen.queryByText(/本次所选连接不可用/)).not.toBeInTheDocument();
+      }
       expect(screen.getByRole("button",{name:"发送"})).toBeDisabled();
       expect(mocks.sendTaskTurn).toHaveBeenCalledTimes(1);
       fireEvent.click(chosen);
       fireEvent.click(await screen.findByRole("button",{name:"默认连接"}));
       expect(screen.getByRole("button",{name:"发送"})).toBeEnabled();
+      expect(screen.queryByText(/本次所选连接不可用/)).not.toBeInTheDocument();
       expect(mocks.sendTaskTurn).toHaveBeenCalledTimes(1);
     } finally {
       identity.mockRestore();

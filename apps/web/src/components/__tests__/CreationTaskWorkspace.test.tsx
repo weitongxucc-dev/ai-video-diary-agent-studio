@@ -6,6 +6,7 @@ import { beforeEach, afterEach, describe, expect, it, onTestFinished, vi } from 
 import { CreationTaskWorkspace as ActualCreationTaskWorkspace, FinalVideoQualityCheck, PreviewVideo } from "../CreationTaskWorkspace";
 import type { CreationExecutionPreview, CreationExecutionStatus, CreationTask, CreationTaskTopicsResponse, CreationTaskWorkspace as WorkspaceState } from "@/lib/types";
 import { CreationPlanApiError, sendCreationTaskAssistantTurn, getCreationTaskScriptGenerationRequest, stopAssistantConversationTurn, confirmCreationTaskTopic, generateCreationTaskTopics, generateCreationTaskScript, setCreationTaskVisibility, getCreationTaskGraphicSources, getAssistantConversation } from "@/lib/api";
+import { CreationPlanApiError as TransportError } from "@/lib/api/creation-transport";
 import { ApiRequestError } from "@/lib/api/transport";
 import { AssistantConversationProvider } from "../AssistantConversationProvider";
 import { referenceAssistantMaterial } from "@/lib/assistant-reference";
@@ -1345,25 +1346,40 @@ describe("CreationTaskWorkspace", () => {
     expect(sendTurn).toHaveBeenCalledTimes(canRetry ? 2 : 1);
   });
 
-  it("sends a one-turn connection from the script workspace when default is unavailable", async () => {
+  it.each([null, 503])("handles a one-turn connection from the script workspace (%s)", async status => {
     vi.stubEnv("NEXT_PUBLIC_AUTH_MODE", "local");
     const task = {...baseTask,stage:"script" as const,confirmed_script_id:null};
     const initial=workspace(task);
     const binding={connection_id:"minimax",model:"MiniMax-M3",revision:"script-choice"};
     listConnections.mockResolvedValueOnce({items:[{...binding,provider:"minimax",base_url:"https://api.minimax.io",configured:null}]});
     mocks.getRuntimeSettings.mockResolvedValue({status:{llm:{configured:false}}});
-    mocks.askAssistant.mockResolvedValueOnce({reply:"已核对当前文案。",provider:"minimax",model:binding.model,edit_preview:null});
+    const sendTurn=vi.mocked(sendCreationTaskAssistantTurn);
+    if (status) sendTurn.mockRejectedValueOnce(new TransportError(status,"llm_connection_unavailable",
+      "内部服务信息",null,null,null,"not_submitted"));
+    else mocks.askAssistant.mockResolvedValueOnce({reply:"已核对当前文案。",provider:"minimax",model:binding.model,edit_preview:null});
     try {
       renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial}/>);
-      fireEvent.change(await readyInput("文案要求"),{target:{value:"核对当前文案"}});
+      const input=await readyInput("文案要求");
+      fireEvent.change(input,{target:{value:"核对当前文案"}});
       fireEvent.click(await screen.findByRole("button",{name:"本轮模型：默认连接"}));
       fireEvent.click(await screen.findByRole("button",{name:/MiniMax.*发送时核对/}));
       fireEvent.click(screen.getByRole("button",{name:"发送"}));
-      await waitFor(() => expect(mocks.askAssistant).toHaveBeenCalledWith(task.id,expect.objectContaining({
+      await waitFor(() => expect(sendTurn).toHaveBeenCalledWith(task.id,expect.objectContaining({
         context_stage:"script", message:"核对当前文案", llm_connection:binding,
       }),expect.any(Function)));
-      expect(await screen.findByText("已核对当前文案。")).toBeVisible();
-      expect(mocks.askAssistant).toHaveBeenCalledTimes(1);
+      if (status) {
+        expect(await screen.findByText(/本次所选连接不可用，要求未发送/)).toBeVisible();
+        expect(screen.getAllByText(/本次所选连接不可用，要求未发送/)).toHaveLength(1);
+        expect(screen.getByRole("link",{name:"到设置核对连接"})).toHaveAttribute("href","/settings");
+        expect(input).toHaveValue("核对当前文案");
+        expect(screen.getByRole("button",{name:"发送"})).toBeDisabled();
+        expect(screen.queryByText(/内部服务信息|请重新核对本轮模型/)).not.toBeInTheDocument();
+        expect(mocks.askAssistant).not.toHaveBeenCalled();
+      } else {
+        expect(await screen.findByText("已核对当前文案。")).toBeVisible();
+        expect(mocks.askAssistant).toHaveBeenCalledTimes(1);
+      }
+      expect(sendTurn).toHaveBeenCalledTimes(1);
     } finally {
       vi.unstubAllEnvs();
       localStorage.clear();

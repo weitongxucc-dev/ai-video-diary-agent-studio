@@ -136,6 +136,10 @@ export async function assistantStreamRequest<T>(path: string, body: unknown, onE
         }
         if (value.type === "error" && typeof value.status === "number") {
             const failure = value.failure && typeof value.failure === "object" ? value.failure as Record<string, unknown> : null;
+            if (failure?.code === "llm_connection_unavailable" && failure.submission_effect === "not_submitted") {
+                throw new CreationPlanApiError(value.status, failure.code, "所选连接暂时不可用，请重新选择或到设置中核对。",
+                    null, null, null, "not_submitted");
+            }
             const code = failure?.code === "creation_task_timeline_version_conflict" ? failure.code : null;
             throw new CreationPlanApiError(typeof value.status === "number" ? value.status : 0, code, typeof value.message === "string" ? value.message : "对话没有完成，请检查任务状态。");
         }

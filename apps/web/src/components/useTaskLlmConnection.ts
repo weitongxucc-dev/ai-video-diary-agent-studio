@@ -17,7 +17,7 @@ export type TaskLlmSendAttempt = {
   connection: TaskLlmConnectionBinding;
   isCurrent: () => boolean;
   dispatch: (requestId: string, draftVersion: number) => boolean;
-  settle: (outcome: "accepted" | "rejected") => void;
+  settle: (outcome: "accepted" | "rejected" | "connection-unavailable") => void;
 };
 
 export function taskLlmRejectedBeforeTurn(error: unknown, started: boolean) {
@@ -26,6 +26,11 @@ export function taskLlmRejectedBeforeTurn(error: unknown, started: boolean) {
   return !started && error instanceof CreationPlanApiError
     && (error.status === 401 || error.status === 403 || error.status === 409
       || error.submissionEffect === "not_submitted" || error.submissionEffect === "rejected");
+}
+
+export function taskLlmConnectionUnavailable(error: unknown, started: boolean) {
+  return !started && error instanceof CreationPlanApiError && (error.status === 409 || error.status === 503)
+    && error.code === "llm_connection_unavailable" && error.submissionEffect === "not_submitted";
 }
 
 function sameConnection(item: unknown, binding: TaskLlmConnectionBinding) {
@@ -61,6 +66,7 @@ export function useTaskLlmConnection(conversation: AssistantConversation | null,
   const [pending, setPending] = useState<{ scope: string; turn: PendingTurn } | null>(null);
   const [readback, setReadback] = useState<{ scope: string; status: Readback } | null>(null);
   const [storageError, setStorageError] = useState<string | null>(null);
+  const [unavailableScope, setUnavailableScope] = useState<string | null>(null);
   const listing = useRef<AbortController | null>(null);
   const checking = useRef<AbortController | null>(null);
 
@@ -128,6 +134,7 @@ export function useTaskLlmConnection(conversation: AssistantConversation | null,
     setCatalog(null);
     setReadback(null);
     setStorageError(null);
+    setUnavailableScope(null);
     function restore() {
       try {
         const saved = storageKey && scope ? readPending(storageKey) : null;
@@ -159,7 +166,8 @@ export function useTaskLlmConnection(conversation: AssistantConversation | null,
     catch { /* Reserve fails closed if a user selects an extra connection. */ }
   }
   const blocked = waitingForOwner || Boolean(scope && storageError === scope);
-  const ready = Boolean(selected && current?.status === "ready" && current.items.some(
+  const connectionUnavailable = Boolean(scope && unavailableScope === scope);
+  const ready = Boolean(selected && !connectionUnavailable && current?.status === "ready" && current.items.some(
     item => item.configured !== false && sameConnection(item, selected)));
 
   function load() {
@@ -187,6 +195,7 @@ export function useTaskLlmConnection(conversation: AssistantConversation | null,
     if (!scope || !isCurrent(scope) || original || blocked) return;
     if (item && (current?.status !== "ready" || item.configured === false)) return;
     setChoice(item ? { scope, binding: { connection_id: item.connection_id, revision: item.revision, model: item.model } } : null);
+    setUnavailableScope(null);
     setOpenScope(null);
   }
 
@@ -225,6 +234,7 @@ export function useTaskLlmConnection(conversation: AssistantConversation | null,
           value?.scope === scope && value.turn.requestId === requestId ? null : value);
         if (!ownsAttempt()) return;
         if (outcome === "accepted") setChoice(null);
+        else if (outcome === "connection-unavailable") setUnavailableScope(scope);
         else setCatalog(value => value?.scope === scope ? { ...value, status: "unavailable" } : value);
       },
     };
@@ -271,5 +281,5 @@ export function useTaskLlmConnection(conversation: AssistantConversation | null,
   }
 
   return { scope, catalog: current, open: Boolean(scope && openScope === scope), toggle, pick, load, original, selected,
-    blocked, ready, attempt, queryOriginal, readback: scope && readback?.scope === scope ? readback.status : null };
+    blocked, ready, connectionUnavailable, attempt, queryOriginal, readback: scope && readback?.scope === scope ? readback.status : null };
 }

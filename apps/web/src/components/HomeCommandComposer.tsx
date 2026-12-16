@@ -1,6 +1,6 @@
 "use client";
 import { useAssistantSendAccess, type AssistantSendOutcome } from "@/hooks/useAssistantSendAccess";
-import { taskLlmRejectedBeforeTurn, type TaskLlmSendAttempt } from "./useTaskLlmConnection";
+import { taskLlmConnectionUnavailable, taskLlmRejectedBeforeTurn, type TaskLlmSendAttempt } from "./useTaskLlmConnection";
 import type { OpenAssistantResult } from "@/lib/types/assistant";
 
 import { AlertCircle, LoaderCircle, RotateCcw, Undo2 } from "lucide-react";
@@ -358,18 +358,20 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
           : permissionDenied ? "当前账号无法发送这条要求。请核对登录状态和作品权限。"
             : rejected ? "这条要求未能提交。请核对当前作品和输入。"
               : "暂时无法确认这条要求是否送达。请先查看当前对话中的结果。";
+      const connectionUnavailable = taskModel && sendOutcome === "dispatched" && !responseReceived
+        && taskLlmConnectionUnavailable(cause, turnStarted);
       const needsReadback = taskModel && sendOutcome === "dispatched" && !responseReceived && !rejected;
       if (requestConversationId && requestLocalTurnId) {
         if (needsReadback) assistant.forgetUnconfirmedLocalTurn(requestConversationId, requestLocalTurnId);
         else await assistant.failUnpersistedTurn(requestConversationId, requestLocalTurnId, feedback);
       }
-      if (!needsReadback && !responseReceived) taskModel?.settle("rejected");
+      if (!needsReadback && !responseReceived) taskModel?.settle(connectionUnavailable ? "connection-unavailable" : "rejected");
       if (revision === scopeRevision.current && (!requestConversationId || assistant.isCurrentConversation(requestConversationId))) {
         if (versionConflict) {
           setTaskVersionConflict(latestTaskFacts.current);
           setError(null);
           onTaskUpdated?.();
-        } else if (!needsReadback) {
+        } else if (!needsReadback && !connectionUnavailable) {
           setError(feedback);
         }
       }
