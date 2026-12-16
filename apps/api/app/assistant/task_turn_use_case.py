@@ -544,6 +544,8 @@ class TaskAssistantTurnUseCase:
                 self._conversations_for().finish_turn(turn_id, 'failed', failure_message, result={
                     'kind': 'failure', 'message': failure_message,
                     'business_failure': _safe_business_failure(getattr(exc, 'business_failure', None)),
+                    **({'settled_device_refusal': True}
+                       if getattr(exc, 'settled_device_refusal', False) and not stopped.is_set() else {}),
                     **exc.runtime_receipt,
                 })
                 return
@@ -940,12 +942,26 @@ class TaskAssistantTurnUseCase:
         else:
             edit_preview = None
         edit_readiness = None
+        saved_with_authorization_block = False
         if edit_request is not None and isinstance(edit_request.result, dict):
             from app.assistant.result_projection import execution_readiness_message
             edit_readiness = edit_request.result.get('execution_readiness')
             readiness_message = execution_readiness_message(edit_readiness)
-            if (readiness_message and not reply.endswith(readiness_message)
-                    and not (awaiting_device_for_edit and edit_readiness.get('status') == 'authorization_ready')):
+            if awaiting_device_for_edit and isinstance(edit_readiness, dict):
+                saved_with_authorization_block = (
+                    edit_readiness.get('status') == 'not_ready' and edit_readiness.get('reason_code') in {
+                        'task_authorization_revoked', 'task_authorization_expired', 'task_authorization_outside_scope',
+                    }
+                )
+                if saved_with_authorization_block:
+                    reply = '修改已保存，可以撤销。本次制作尚未开始。'
+            # The save-time snapshot is older than the verified device refusal.
+            # Keep definite permission problems, while dropping inconclusive history.
+            historical_readiness = awaiting_device_for_edit and isinstance(edit_readiness, dict) and (
+                edit_readiness.get('status') == 'authorization_ready'
+                or (edit_readiness.get('status'), edit_readiness.get('reason_code')) == (
+                    'not_ready', 'task_authorization_unverified'))
+            if readiness_message and not historical_readiness and not reply.endswith(readiness_message):
                 reply += ' ' + readiness_message
         completed_local_edit = None
         if edit_request is not None and not any((media_job, edit_preview, execution_status, script_draft,
@@ -979,24 +995,31 @@ class TaskAssistantTurnUseCase:
         if completed_local_edit is not None:
             result['completed_local_edit'] = completed_local_edit
         if awaiting_device_for_edit and edit_request.status == 'recorded':
-            result['awaiting_device_for_edit'] = edit_request.result['operation']['result_version_id']
+            result['reported_edit_request_id'] = str(edit_request.request_id)
+            if not saved_with_authorization_block:
+                result['awaiting_device_for_edit'] = edit_request.result['operation']['result_version_id']
         if reference_outcome is not None:
             result['reference_edit_outcome'] = reference_outcome
         if reply_only and reply.strip() and not result['goal_business_actions']:
             result['reply_only'] = True
         result.update(runtime_receipt_fields(runtime_receipt))
         self._conversations_for().finish_turn(turn_id, 'completed', reply, result)
-        if media_authorization_refused:
+        if media_authorization_refused or saved_with_authorization_block:
             return response
         registered_goal = (yield RegisterGoal(turn_id))
         if registered_goal is not None:
             try:
                 yield BindGoalScope(registered_goal)
             except TaskAuthorizationDenied:
-                # The saved edit remains valid. Its original receipt already
-                # explains why background execution cannot continue.
+                # The saved edit remains valid even though its continuation
+                # could not obtain the original production scope.
                 if timeline_action != 'apply' or not edit_readiness or edit_readiness.get('status') != 'not_ready':
                     raise
+                if awaiting_device_for_edit and edit_readiness.get('reason_code') == 'task_authorization_unverified':
+                    scope_reply = '修改已保存，可以撤销。本次制作尚未开始。继续制作前，请先核对作品权限。'
+                    if self._conversations_for().record_edit_goal_scope_denial(turn_id, expected_goal=registered_goal,
+                            expected_reply=reply, reply=scope_reply):
+                        return response.model_copy(update={'reply': scope_reply})
                 return response
         yield WakeContinuations()
         return response

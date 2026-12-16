@@ -1265,9 +1265,9 @@ class GoalResultProjection:
         elif status == "confirmed" and operation is not None:
             event["operation_id"] = operation.id
             event["waiting_reason"] = ("当前草稿已保存；这次修改尚未反映到成片。" if current_version == result_version
-                                       else "修改已保存，后续制作沿同一输入的回执核验。")
+                                       else "修改已保存，请在作品中查看后续制作进度。")
             message = ("修改已应用并保存到草稿，可撤销；成片尚未重新生成。" if current_version == result_version
-                       else "修改已保存，可撤销；后续制作已有独立回执。")
+                       else "修改已保存，可以撤销。请在作品中查看后续制作进度。")
         elif status == "rejected":
             event["waiting_reason"] = "修改方案已放弃；等待新的明确要求。"
             message = "修改方案已放弃，当前草稿保持不变。"
@@ -1280,8 +1280,12 @@ class GoalResultProjection:
             event["waiting_reason"] = "真实登记输出的本机观察已完成；按原目标回读事实后继续。"
             message = "输出观察已完成，已保存实际画面取样和技术事实；尚未检查的范围会明确标明。"
         elif status in {"stale", "stopped"}:
-            event["waiting_reason"] = "仅保留原目标的历史结果，不沿旧选择继续。"
-            message = "原修改结果已保留为历史；当前目标或对话已变化，没有继续应用。"
+            if status == "stopped":
+                event["waiting_reason"] = "本轮已停止。"
+                message = "本轮已停止，之前保存的结果仍可查看。"
+            else:
+                event["waiting_reason"] = "这次修改属于先前的创作要求。"
+                message = "这次修改的结果已保留，可在历史记录中查看。"
         else:
             event["waiting_reason"] = "媒体处理未完成；查看作业原因后再决定下一步。"
             message = "媒体处理未完成，当前草稿保持不变；请查看作业原因。"
@@ -1385,18 +1389,34 @@ class GoalResultProjection:
                 "base_version_id":operation.base_version_id,"result_version_id":operation.result_version_id,
                 "proposal_id":operation.proposal_id,"operation_id":operation.id,
                 "status":status,"edit_request":result.locator,"actionable":False,
-                "waiting_reason":"原直接编辑回执已核验；后续版本变化不改绑原请求。"}
-            return GoalProjection(event,patch,("原直接编辑已保存并回读，可整项撤销；尚未重新生成视频。" if direct_current
-                else "原编辑已保存，可撤销；对应成片制作结果请查看当前回执。") if current
-                else "原直接编辑的保存结果已回读；当前已有后续版本，保留为历史回执。")
+                "waiting_reason":"本轮已停止，已保存的修改仍保留。" if status == "stopped"
+                    else "修改已保存。" if current else "这次修改已保存到先前版本。"}
+            message = {
+                "stopped": "本轮已停止，已保存的修改仍保留。",
+                "stale": "这次修改已保存到先前版本，可在历史记录中查看。",
+            }.get(status)
+            if message is None:
+                message = "修改已保存，可以撤销。成片尚未更新。" if direct_current else "修改已保存，可以撤销。请在作品中查看制作进度。"
+            return GoalProjection(event, patch, message)
         status = result.locator["status"] if context.task.current_timeline_version_id == source["expected_timeline_version_id"] else "stale"
+        if binding["status"] == "stopped":
+            status = "stopped"
+        actionable = bool(patch.get("edit_preview")) and self.can_continue(binding, source["assistant_turn_id"])
+        message = {
+            "stopped": "本轮已停止，之前保存的结果仍可查看。",
+            "stale": "这次修改属于先前版本，可在历史记录中查看处理情况。",
+            "rejected": "这次修改未能完成，请在作品中查看原因。",
+            "not_submitted": "这次修改尚未开始，可以检查后再试。",
+        }.get(status)
+        if message is None:
+            message = ("修改方案可以查看，确认后才会应用。" if actionable else
+                       "请在作品中查看这次修改的处理情况。")
         event = {"type": "business_result", "event_id": context.candidate["event_id"], "phase": "request",
             "task_id": context.candidate["task_id"], "request_id": result.locator["request_id"],
             "base_version_id": source["expected_timeline_version_id"],
-            "status": "stopped" if binding["status"] == "stopped" else status, "edit_request": result.locator,
-            "actionable": bool(patch.get("edit_preview")) and self.can_continue(binding, source["assistant_turn_id"]),
-            "waiting_reason": "只回读原请求；排队不是完成，尚未确认的修改不会自动应用。"}
-        return GoalProjection(event, patch, "原编辑请求的实际结果已回读，没有重复提交或改绑版本。")
+            "status": status, "edit_request": result.locator, "actionable": actionable,
+            "waiting_reason": message}
+        return GoalProjection(event, patch, message)
 
     def script_tool_candidate(self, candidate):
         from app.creation_execution import CreationExecutionActor

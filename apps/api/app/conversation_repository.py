@@ -16,6 +16,7 @@ from app.assistant.goal_inputs import input_goal_authorization
 
 GOAL_TERMINAL_STATUSES = {"invalidated", "no_progress", "limit_reached",
                           "production_completed", "production_failed", "output_checked"}
+_EXPLICIT_RENDER_WAIT = "await_explicit_render_after_device_refusal"
 
 
 def _now() -> str:
@@ -2037,13 +2038,15 @@ class ConversationRepository:
         with self._connect() as conn:
             active = ("SELECT id,created_at FROM assistant_conversation_turns WHERE "
                       "json_extract(result_json,'$.goal_continuation.status') IN "
-                      "('running','waiting_result','waiting_adoption','waiting_identity','waiting_unknown') ")
+                      "('running','waiting_result','waiting_adoption','waiting_identity','waiting_unknown') "
+                      "AND json_extract(result_json,'$.goal_continuation.waiting_reason') IS NOT ? ")
             cursor = self._goal_candidate_cursor
             roots = conn.execute(active + ("AND (created_at,id) > (?,?) " if cursor else "")
-                + "ORDER BY created_at,id LIMIT ?", (*cursor, limit) if cursor else (limit,)).fetchall()
+                + "ORDER BY created_at,id LIMIT ?", (_EXPLICIT_RENDER_WAIT, *cursor, limit)
+                if cursor else (_EXPLICIT_RENDER_WAIT, limit)).fetchall()
             if cursor and len(roots) < limit:
                 roots += conn.execute(active + "AND (created_at,id) <= (?,?) ORDER BY created_at,id LIMIT ?",
-                                      (*cursor, limit - len(roots))).fetchall()
+                                      (_EXPLICIT_RENDER_WAIT, *cursor, limit - len(roots))).fetchall()
             self._goal_candidate_cursor = (roots[-1]["created_at"], roots[-1]["id"]) if roots else None
             for root_row in roots:
                 root = self._goal_root(conn, root_row["id"])
@@ -2099,6 +2102,8 @@ class ConversationRepository:
             root = self._goal_root(conn, root_id)
             if not self._goal_revision_matches(root, expected_goal) or root["goal"]["status"] in GOAL_TERMINAL_STATUSES:
                 return False
+            if root["goal"].get("waiting_reason") == _EXPLICIT_RENDER_WAIT:
+                return False
             goal = {**root["goal"], "status": status, "waiting_reason": waiting_reason}
             if task_version is not None:
                 goal["target_snapshot"] = {**goal["target_snapshot"], **task_version}
@@ -2111,6 +2116,33 @@ class ConversationRepository:
                 goal["next_checkpoint"] = next_checkpoint
                 goal["unfinished_steps"] = [next_checkpoint, "complete_original_instruction"]
             self._write_goal(conn, root, goal)
+        return True
+
+    def record_edit_goal_scope_denial(self, turn_id: str, *, expected_goal: dict,
+                                      expected_reply: str, reply: str) -> bool:
+        """Correct the device reply after its original authorization could not be bound."""
+        version = expected_goal.get("awaiting_device_for_edit")
+        if (expected_goal["current_turn_id"] != turn_id or expected_goal["status"] != "waiting_result"
+                or expected_goal.get("waiting_reason") != "await_render_device_preparation" or not version):
+            return False
+        permission_wait = {**expected_goal, "status": "waiting_identity",
+                           "waiting_reason": "interactive_identity_not_available"}
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            root = self._goal_root(conn, turn_id)
+            if (root is None or root["id"] != turn_id or root["status"] != "completed"
+                    or root["assistant_text"] != expected_reply or root["goal"] not in (expected_goal, permission_wait)
+                    or not self._goal_origin_current(conn, root)):
+                return False
+            result = json.loads(root["result_json"])
+            response = result.get("response") or {}
+            if result.get("awaiting_device_for_edit") != version or response.get("reply") != expected_reply:
+                return False
+            if root["goal"] == expected_goal:
+                result["goal_continuation"] = permission_wait
+            result["response"] = {**response, "reply": reply}
+            conn.execute("UPDATE assistant_conversation_turns SET result_json=?,assistant_text=?,updated_at=? WHERE id=?",
+                (json.dumps(result, ensure_ascii=False), reply, _now(), turn_id))
         return True
 
     def stop_edit_device_wait(self, turn_id: str, conversation_id: str, workspace_id: str, member_id: str) -> bool:
@@ -2126,7 +2158,8 @@ class ConversationRepository:
                     or goal["status"] != "waiting_result" or not goal.get("awaiting_device_for_edit")
                     # The ready checkpoint precedes the atomic claim. The
                     # original turn still owns this wait until the claim wins.
-                    or goal.get("waiting_reason") not in {"await_render_device_preparation", "continue_after_real_adoption"}):
+                    or goal.get("waiting_reason") not in {"await_render_device_preparation", "continue_after_real_adoption",
+                                                          _EXPLICIT_RENDER_WAIT}):
                 return False
             self._write_goal(conn, root, {**goal, "status": "invalidated", "waiting_reason": "user_stopped",
                 "unfinished_steps": [], "revision": goal["revision"] + 1})
@@ -2155,6 +2188,8 @@ class ConversationRepository:
             if root is None or root["goal"]["status"] not in {"running", "waiting_result", "waiting_adoption", "waiting_identity", "waiting_unknown"}:
                 return None
             goal = root["goal"]
+            if goal.get("waiting_reason") == _EXPLICIT_RENDER_WAIT:
+                return None
             expected=candidate["root"]["goal"]
             if ((goal.get("revision",0),goal.get("source_input_id")) != (expected.get("revision",0),expected.get("source_input_id"))
                     or event.get("input_id") != goal.get("source_input_id") and not any(
@@ -2216,6 +2251,77 @@ class ConversationRepository:
         return {"turn_id": turn_id, "conversation_id": root["conversation_id"], "goal": goal,
                 "request_context": context, "event": event, "source_turn_id": candidate["source_turn_id"]}
 
+    def _should_wait_for_explicit_render(self, conn, root, claim, turn, result) -> bool:
+        failure = result.get("business_failure") or {}
+        goal, event = root["goal"], claim["event"]
+        version = goal.get("awaiting_device_for_edit")
+        if (turn["status"] != "failed" or result.get("settled_device_refusal") is not True
+                or result.get("kind") != "failure" or result.get("goal_business_actions") or result.get("response")
+                or failure.get("task_id") != goal["task_id"] or failure.get("job_id")
+                or failure.get("stage") != "execution_preflight" or failure.get("submission_effect") != "not_submitted"
+                or failure.get("error") not in {"host_budget_unavailable", "device_profile_unprepared"}
+                or not version or root["status"] != "completed" or claim["source_turn_id"] != root["id"]
+                or event.get("phase") != "apply" or event.get("status") != "confirmed"
+                or event.get("task_id") != goal["task_id"] or event.get("input_id") != goal.get("source_input_id")
+                or event.get("result_version_id") != version or event.get("event_id") not in goal["handled_event_ids"]):
+            return False
+
+        root_result = json.loads(root["result_json"] or "{}")
+        edit = (root_result.get("response") or {}).get("edit_request") or {}
+        operation = (edit.get("result") or {}).get("operation") or {}
+        request_id = edit.get("request_id")
+        if (root_result.get("awaiting_device_for_edit") != version
+                or not request_id or event.get("request_id", request_id) != request_id
+                or edit.get("task_id") != goal["task_id"] or edit.get("phase") != "apply" or edit.get("status") != "recorded"
+                or not any(proof.get("kind") == "edit_request" and proof.get("id") == request_id
+                           and proof.get("input_id") == goal.get("source_input_id")
+                           for proof in root_result.get("goal_business_actions", []))
+                or not event.get("operation_id") or operation.get("id") != event["operation_id"]
+                or operation.get("proposal_id") != event.get("proposal_id")
+                or operation.get("base_version_id") != event.get("base_version_id")
+                or operation.get("status") != "applied" or operation.get("result_version_id") != version
+                or event not in json.loads(root["events_json"]) or not self._goal_origin_current(conn, root)):
+            return False
+
+        events = json.loads(turn["events_json"])
+        if (latest_consumed_input(events) is not None
+                or any(item.get("type") == "business_result" for item in events)):
+            return False
+        receipt = conn.execute(
+            "SELECT request_context_json FROM assistant_conversation_request_receipts "
+            "WHERE turn_id=? AND conversation_id=? AND workspace_id=? AND member_id=? "
+            "AND scope_kind='task' AND scope_id=? AND outcome='consumed'",
+            (claim["turn_id"], root["conversation_id"], root["workspace_id"], root["member_id"], goal["task_id"]),
+        ).fetchone()
+        context = json.loads(receipt[0]) if receipt else {}
+        if (context.get("source_kind") != "business_event" or context.get("original_turn_id") != root["id"]
+                or context.get("source_turn_id") != root["id"] or context.get("business_event_id") != event["event_id"]
+                or context.get("goal_revision") != goal["revision"]
+                or context.get("source_input_id") != goal.get("source_input_id")
+                or context.get("expected_timeline_version_id") != version
+                or goal["target_snapshot"].get("timeline_version_id") != version):
+            return False
+
+        from app.assistant.execution_binding import execution_locator_id
+        from app.creation.task_records import TaskRecordStore
+
+        # A job locator can commit before its response reaches the conversation.
+        if conn.execute("SELECT 1 FROM task_events WHERE id IN (?, ?) AND event_type='assistant_execution_located'",
+                tuple(execution_locator_id(turn_id, goal.get("source_input_id"))
+                      for turn_id in (root["id"], claim["turn_id"]))).fetchone():
+            return False
+        workspace_id = root["workspace_id"]
+        try:
+            task = TaskRecordStore(self._connect).get_creation_task(workspace_id, goal["task_id"], connection=conn)
+        except KeyError:
+            return False
+        current = conn.execute("SELECT sequence FROM timeline_versions WHERE workspace_id=? AND task_id=? "
+                               "AND id=? AND candidate_id IS NULL", (workspace_id, goal["task_id"], version)).fetchone()
+        return (task.current_timeline_version_id == version and current is not None
+                and current["sequence"] == context.get("expected_timeline_sequence") == goal["target_snapshot"].get("timeline_sequence")
+                and self.task_goal_input_authorized is not None
+                and self.task_goal_input_authorized(goal, connection=conn))
+
     def settle_goal_round(self, claim: dict) -> dict | None:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -2232,6 +2338,14 @@ class ConversationRepository:
             if turn["status"] == "running":
                 raise ValueError("接续回合尚未持久结束")
             result = json.loads(turn["result_json"] or "{}")
+            if self._should_wait_for_explicit_render(conn, root, claim, turn, result):
+                # Keep the consumed edit and child refusal. Only a new explicit
+                # request can start production; a device readiness poll cannot.
+                goal = {**root["goal"], "status": "waiting_result", "current_turn_id": root["id"],
+                        "waiting_reason": _EXPLICIT_RENDER_WAIT, "next_checkpoint": "await_explicit_render_request",
+                        "unfinished_steps": ["await_explicit_render_request"]}
+                self._write_goal(conn, root, goal)
+                return goal
             response = result.get("response", {})
             source = conn.execute("SELECT result_json FROM assistant_conversation_turns WHERE id=?",
                                   (claim["source_turn_id"],)).fetchone()
@@ -2414,6 +2528,28 @@ class ConversationRepository:
         return (event.get("task_id"), event.get("input_id"), event["phase"], identity,
                 status, event.get("base_version_id"), event.get("result_version_id"))
 
+    @staticmethod
+    def _edit_save_reported(result: dict, text: str, event: dict, input_id: str | None) -> bool:
+        completed = result.get("completed_local_edit") or {}
+        receipt = (result.get("response") or {}).get("edit_request") or {}
+        request_id = receipt.get("request_id")
+        operation = (receipt.get("result") or {}).get("operation") or {}
+        version = operation.get("result_version_id")
+        # Older completed turns recorded the notification only through the
+        # device wait. The notification and the ability to continue are separate.
+        same_report = request_id and (
+            result.get("reported_edit_request_id") == request_id
+            or (version and result.get("awaiting_device_for_edit") == version))
+        reported = completed if completed.get("summary") == text else {}
+        if (same_report and event.get("request_id", request_id) == request_id and receipt.get("phase") == "apply"
+                and receipt.get("status") == "recorded" and receipt.get("result_status_code") == 200
+                and operation.get("status") == "applied"
+                and any(proof.get("kind") == "edit_request" and proof.get("id") == request_id
+                        and proof.get("input_id") == input_id for proof in result.get("goal_business_actions", []))):
+            reported = {**operation, "operation_id": operation.get("id")}
+        return all(event.get(key) and event[key] == reported.get(key)
+                   for key in ("task_id", "operation_id", "base_version_id", "result_version_id"))
+
     def project_business_result(self, turn_id: str, workspace_id: str, member_id: str,
                                 event: dict, *, response_patch: dict, message: str) -> bool:
         """Project one real business receipt into its existing settled turn.
@@ -2442,17 +2578,9 @@ class ConversationRepository:
             active = latest_consumed_input(events)
             current_input_id = active["input_id"] if active else json.loads(row["request_context_json"]).get("source_input_id")
             current_input = event.get("input_id") == current_input_id
-            completed_edit = result.get("completed_local_edit") or {}
-            # The initial answer already reports this exact save. Keep the
-            # event for continuation without appending a second success notice.
-            reported_edit = completed_edit if completed_edit.get("summary") == row["assistant_text"] else {}
-            if result.get("awaiting_device_for_edit") == event.get("result_version_id") and event.get("result_version_id"):
-                applied = result["response"]["edit_request"]["result"]["operation"]
-                reported_edit = {**applied, "operation_id": applied["id"]}
             already_reported = (current_input and row["status"] == "completed"
                 and event.get("phase") == "apply" and event.get("status") == "confirmed"
-                and all(event.get(key) and event[key] == reported_edit.get(key)
-                        for key in ("task_id", "operation_id", "base_version_id", "result_version_id")))
+                and self._edit_save_reported(result, row["assistant_text"], event, current_input_id))
             if current_input and not duplicate and not already_reported:
                 result["continuation"] = event
             text = row["assistant_text"]

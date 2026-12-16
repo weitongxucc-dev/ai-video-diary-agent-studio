@@ -490,8 +490,10 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
         return scope_blocker, None
     if (action_failed and action_result is None) or topic_failed:
         if preparation_blocked:
-            raise _fail(FAILURE_TOOL_FAILED, explanation="这台电脑还没准备好，本次制作请求未提交。",
-                        repair_action="请在电脑的「设置 → 高级诊断」中完成基础媒体准备后再发起制作。")
+            failure = _fail(FAILURE_TOOL_FAILED, explanation="这台电脑还没准备好，本次制作请求未提交。",
+                            repair_action="请在电脑的「设置 → 高级诊断」中完成基础媒体准备。")
+            failure.business_failure = action_failure
+            raise failure
         if render_configuration_failed:
             raise _fail(FAILURE_TOOL_FAILED, explanation="本机渲染尚未完成配置，本轮未生成新成片；当前修改已保留。",
                         repair_action="查看本轮工具诊断中的资源标定原因，请设备管理员完成运行配置后再制作。")
@@ -688,6 +690,51 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
     return answer, preview
 
 
+
+def _settled_device_refusal(result: dict, failure: dict) -> bool:
+    # An accepted or unfinished second write must keep the whole round uncertain.
+    if (result["status"] != "settled" or result.get("failure")
+            or failure.get("submission_effect") != "not_submitted" or failure.get("job_id")):
+        return False
+    attempts = result.get("model_attempts") or []
+    if attempts and attempts[-1].get("status") != "succeeded":
+        return False
+    trace = result.get("trace_events") or []
+    if not trace or trace[-1].get("type") != "agent_settled":
+        return False
+    starts, ends = {}, {}
+    for event in trace:
+        event_type = event.get("type")
+        if event_type == "nested_tool":
+            return False
+        if event_type not in {"tool_start", "tool_end"}:
+            continue
+        calls = starts if event_type == "tool_start" else ends
+        call_id, name = event.get("tool_call_id"), event.get("tool_name")
+        if not call_id or call_id in calls or (event_type == "tool_end" and starts.get(call_id) != name):
+            return False
+        calls[call_id] = name
+    if starts != ends or len(ends) != len(result["tool_results"]):
+        return False
+    action_tools = {"start_creation_execution", "resume_creation_execution"}
+    reads = {"read_current_task", "read_creation_execution", "read_execution_capabilities", "read_task_edit_capabilities"}
+    actions = []
+    for event in result["tool_results"]:
+        name = event.get("toolName")
+        if ends.pop(event.get("toolCallId"), None) != name:
+            return False
+        if name in action_tools:
+            actions.append(event)
+        elif name not in reads or event.get("isError"):
+            return False
+    if ends or len(actions) != 1:
+        return False
+    action = actions[0]
+    details = (action.get("result") or {}).get("details") or {}
+    return (action.get("isError") is True and details.get("kind") == "execution_action_failed"
+            and _safe_business_failure(details.get("failure")) == failure)
+
+
 def read_sdk_result(output: str, kind: str = "edit_preview") -> tuple[str, dict | None]:
     result = None
     for line in output.splitlines():
@@ -726,6 +773,8 @@ def read_sdk_result(output: str, kind: str = "edit_preview") -> tuple[str, dict 
         answer, preview = project_business_result(result, kind)
     except AssistantUnavailable as exc:
         exc.runtime_receipt = runtime
+        if (failure := getattr(exc, "business_failure", None)):
+            exc.settled_device_refusal = _settled_device_refusal(result, failure)
         raise
     if runtime:
         preview = {**(preview or {"kind": "runtime_receipt"}), **runtime}
