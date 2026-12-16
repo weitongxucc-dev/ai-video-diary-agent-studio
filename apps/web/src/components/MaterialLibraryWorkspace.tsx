@@ -40,7 +40,7 @@ import { ASSISTANT_LOCATE_REFERENCE_EVENT, readAssistantLocateReference, referen
 import { useWorkspaceSearchParams as useSearchParams } from "./workbench/context";
 import type { AssistantReferenceItem } from "@/lib/types/assistant";
 import { MaterialBusinessObjects } from "@/components/MaterialBusinessObjects";
-import { analyzeProductionMaterial, createMaterialCollection, getMaterialLibraryInsights, getProductionMaterials, reviewProductionMaterial, retryMaterialIntake, scanMaterialIntake, updateProductionMaterialSegment, updateMaterialUseState, updateMaterialAssetTags } from "@/lib/api";
+import { analyzeProductionMaterial, createMaterialCollection, getMaterialCollections, getMaterialLibraryInsights, getProductionMaterials, reviewProductionMaterial, retryMaterialIntake, scanMaterialIntake, updateProductionMaterialSegment, updateMaterialUseState, updateMaterialAssetTags } from "@/lib/api";
 
 import type { MaterialAsset, MaterialCollections, MaterialLibrary, MaterialLibraryInsights, MaterialSegment, MaterialAssistantResult, MaterialAssistantSelection } from "@/lib/types";
 import type { Filter, MediaTypeFilter, SegmentEditAnchor, Busy } from './material-library/material-state';
@@ -70,8 +70,8 @@ export function MaterialLibraryWorkspace({
   initialResource,
 }: {
   initialLibrary: MaterialLibrary | null;
-  initialInsights: MaterialLibraryInsights;
-  initialCollections: MaterialCollections;
+  initialInsights: MaterialLibraryInsights | null;
+  initialCollections: MaterialCollections | null;
   // 来自 /library?tag= 的精确标签筛选；URL 是唯一来源，清除后由页面重挂载恢复
   initialTag?: string;
   initialMode?: string;
@@ -97,9 +97,11 @@ export function MaterialLibraryWorkspace({
   assetsRef.current = assets;
   const [totalCount, setTotalCount] = useState(initialLibrary?.total_count ?? 0);
   const [hasMore, setHasMore] = useState(initialLibrary?.has_more ?? false);
+  const [readingStats, setReadingStats] = useState(false);
+  const [readingCollections, setReadingCollections] = useState(false);
   const [insights, setInsights] = useState(initialInsights);
   const [collections, setCollections] = useState(
-    initialCollections.collections,
+    initialCollections?.collections ?? null,
   );
   const [selectedId, setSelectedId] = useWorkspaceViewState("library.selectedId",
     initialAsset?.id ?? "",
@@ -802,7 +804,7 @@ export function MaterialLibraryWorkspace({
           review_status: selectedSegment.review_status,
           usage_role: usageRoleDraft,
           user_tags: selectedSegment.user_tags,
-          collection_ids: collectionDraft ? [collectionDraft] : [],
+          collection_ids: collections === null ? selectedSegment.collection_ids : collectionDraft ? [collectionDraft] : [],
         },
       );
       replaceAsset(updated);
@@ -870,6 +872,18 @@ export function MaterialLibraryWorkspace({
     void saveTags([...selectedSegment.user_tags, tag], value === tagDraft);
   }
 
+  async function retryCollections() {
+    setReadingCollections(true);
+    try {
+      const result = await getMaterialCollections();
+      setCollections(result.collections);
+    } catch {
+      setCollections(null);
+    } finally {
+      setReadingCollections(false);
+    }
+  }
+
   async function addCollection() {
     const name = newCollectionName.trim();
     if (!name) return;
@@ -878,7 +892,7 @@ export function MaterialLibraryWorkspace({
     setDetailError("");
     try {
       const created = await createMaterialCollection({ name });
-      setCollections((current) => [...current, created]);
+      setCollections((current) => current && [...current, created]);
       if (revision === selectionRevision.current) {
         setCollectionDraft(created.id);
         setNewCollectionName("");
@@ -988,8 +1002,13 @@ export function MaterialLibraryWorkspace({
         <MaterialSegmentEditor segment={selectedSegment} speechAnalysis={selected.speech_analysis} descriptionDraft={descriptionDraft} transcriptDraft={transcriptDraft} usageRoleDraft={usageRoleDraft} disabled={busy !== null} saving={busy === "segment"}
           onDescriptionChange={value => { markSegmentDraftChanged(); setDescriptionDraft(value); }} onTranscriptChange={value => { markSegmentDraftChanged(); setTranscriptDraft(value); }} onUsageRoleChange={value => { markSegmentDraftChanged(); setUsageRoleDraft(value); }} onSeekSpeech={seconds => { if (sourceVideo.current) sourceVideo.current.currentTime = seconds; }} onSave={() => void saveSegmentOrganization()}
           usageEvidence={<MaterialUsageEvidence usageRecords={usageRecords} usageRead={usageRead} retryUsageRead={retryUsageRead} />}
-          tagsEditor={<MaterialSegmentTags segment={selectedSegment} commonTags={insights.tags} tagDraft={tagDraft} tagError={tagError} disabled={busy !== null} onDraftChange={value => setTagDrafts(current => ({ ...current, [tagScope]: value }))} onAdd={addTag} onRemove={tag => void saveTags(selectedSegment.user_tags.filter(entry => entry !== tag))} />}
-          collectionPicker={<MaterialCollectionPicker query={collectionQuery} onQueryChange={setCollectionQuery} collections={collections} collectionDraft={collectionDraft} newCollectionName={newCollectionName} disabled={busy !== null} onChoose={id => { markSegmentDraftChanged(); setCollectionDraft(id); }} onNameChange={setNewCollectionName} onCreate={() => void addCollection()} />} />
+          tagsEditor={<MaterialSegmentTags segment={selectedSegment} commonTags={insights?.tags ?? []} tagDraft={tagDraft} tagError={tagError} disabled={busy !== null} onDraftChange={value => setTagDrafts(current => ({ ...current, [tagScope]: value }))} onAdd={addTag} onRemove={tag => void saveTags(selectedSegment.user_tags.filter(entry => entry !== tag))} />}
+          collectionPicker={collections === null ? <div>
+            <p role="status">暂时无法读取标签夹，原有归类会保留。</p>
+            <button type="button" disabled={readingCollections} onClick={() => void retryCollections()}>
+              {readingCollections ? "正在读取标签夹…" : "重新读取标签夹"}
+            </button>
+          </div> : <MaterialCollectionPicker query={collectionQuery} onQueryChange={setCollectionQuery} collections={collections} collectionDraft={collectionDraft} newCollectionName={newCollectionName} disabled={busy !== null} onChoose={id => { markSegmentDraftChanged(); setCollectionDraft(id); }} onNameChange={setNewCollectionName} onCreate={() => void addCollection()} />} />
         </details>
       ) : null}
     </div>
@@ -1143,7 +1162,14 @@ export function MaterialLibraryWorkspace({
         </Tabs>
       </HomeCardDialog> : null}
         {statisticsOpen ? <HomeCardDialog kind="detail" title="素材统计" onClose={() => setStatisticsOpen(false)}>
-        <section className={styles.statistics} aria-label="素材覆盖"><p>{insights.asset_count} 个可见文件 · {insights.segment_count} 个片段</p><div className={styles.statTags}>{insights.tags.filter(entry => entry.asset_count > 0).map(entry => <Link key={entry.tag} href={"/library?tag=" + encodeURIComponent(entry.tag)}>{tagLabel(entry.tag)}<small>{entry.asset_count} 份素材</small></Link>)}</div><p>此处统计已有内容；具体缺口会在制作任务检查素材时显示。</p></section>        </HomeCardDialog> : null}
+        <section className={styles.statistics} aria-label="素材覆盖">
+          {insights === null ? <>
+            <p role="status">暂时无法读取素材统计。</p>
+            <button type="button" disabled={readingStats} onClick={async () => {
+              setReadingStats(true);
+              try { await refreshInsights(); } finally { setReadingStats(false); }
+            }}>{readingStats ? "正在读取统计…" : "重新读取统计"}</button>
+          </> : <><p>{insights.asset_count} 个可见文件 · {insights.segment_count} 个片段</p><div className={styles.statTags}>{insights.tags.filter(entry => entry.asset_count > 0).map(entry => <Link key={entry.tag} href={"/library?tag=" + encodeURIComponent(entry.tag)}>{tagLabel(entry.tag)}<small>{entry.asset_count} 份素材</small></Link>)}</div><p>此处统计已有内容；具体缺口会在制作任务检查素材时显示。</p></>}</section>        </HomeCardDialog> : null}
     </AppShell>
   );
 }

@@ -1239,6 +1239,16 @@ it("does not invent target-specific shortages from taxonomy counts", async () =>
   expect(await screen.findByRole("dialog", { name: "素材统计" })).toHaveTextContent("具体缺口会在制作任务检查素材时显示");
 });
 
+it("distinguishes unavailable material statistics from a confirmed empty count", async () => {
+  vi.mocked(getMaterialLibraryInsights).mockResolvedValue({ ...insights, asset_count: 0 });
+  render(<MaterialLibraryWorkspace initialLibrary={library} initialInsights={null} initialCollections={null} />);
+  fireEvent.click(screen.getByRole("button", { name: "查看素材统计" }));
+  const stats = await screen.findByLabelText("素材覆盖");
+  expect(stats).not.toHaveTextContent("0 个可见文件");
+  fireEvent.click(within(stats).getByRole("button", { name: "重新读取统计" }));
+  await waitFor(() => expect(stats).toHaveTextContent("0 个可见文件"));
+});
+
 it("leaves the coverage suggestion out when every taxonomy tag already has material", async () => {
   render(<MaterialLibraryWorkspace initialLibrary={library} initialInsights={insights} initialCollections={{collections:[],total_count:0}} />);
 

@@ -5,10 +5,6 @@ import {
   getMaterialLibraryInsights,
   getProductionMaterials,
 } from "@/lib/api.server";
-import type {
-  MaterialCollections,
-  MaterialLibraryInsights,
-} from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -19,8 +15,8 @@ export default async function LibraryPage({ searchParams }: { searchParams?: Pro
   const tag = params.tag || undefined;
   const [library, insights, collections] = await Promise.all([
     getProductionMaterials({ tag }).catch(() => null),
-    getMaterialLibraryInsights().catch((): MaterialLibraryInsights => ({ asset_count: 0, segment_count: 0, tags: [], recommended_gaps: [] })),
-    getMaterialCollections().catch((): MaterialCollections => ({ collections: [], total_count: 0 })),
+    getMaterialLibraryInsights().catch(() => null),
+    getMaterialCollections().catch(() => null),
   ]);
   return <WorkspaceRoute label="素材库"><MaterialLibraryWorkspace initialLibrary={library} initialInsights={insights} initialCollections={collections} initialTag={tag} initialMode={params.mode} initialResource={params.resource} /></WorkspaceRoute>;
 }
