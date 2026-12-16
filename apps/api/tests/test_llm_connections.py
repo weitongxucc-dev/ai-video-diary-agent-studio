@@ -1,5 +1,7 @@
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from inspect import signature
+from threading import Event
 
 import httpx
 import pytest
@@ -100,6 +102,40 @@ def test_saved_connections_do_not_replace_the_workspace_default_or_each_others_k
     assert removed.status_code == 200
     assert removed.json()["items"] == [minimax]
     assert storage.workspace_connection_revision(workspace_id) == default_revision
+
+
+def test_list_does_not_pair_an_old_revision_with_a_concurrent_new_model(
+    settings_client, workspace_secrets_tool_double, monkeypatch,
+):
+    before, = _save(settings_client, "deepseek", "synthetic-key").json()["items"]
+    read_revision = Event()
+    save_finished = Event()
+    revision = connections.workspace_config_revision
+
+    def pause_after_revision(*args):
+        value = revision(*args)
+        if not read_revision.is_set():
+            read_revision.set()
+            assert save_finished.wait(timeout=5)
+        return value
+
+    monkeypatch.setattr(connections, "workspace_config_revision", pause_after_revision)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with storage.workspace_connection_lock("test-owner"):
+            reading = pool.submit(settings_client.get, PATH)
+            try:
+                assert read_revision.wait(timeout=5)
+                saved, = connections.update_llm_connection(
+                    "test-owner", "deepseek", model="replacement-model", base_url=None,
+                    api_key=None, expected_revision=before["revision"], action="save",
+                )
+            finally:
+                save_finished.set()
+        response = reading.result(timeout=5)
+
+    assert response.status_code == 503
+    assert saved["revision"] != before["revision"]
+    assert settings_client.get(PATH).json()["items"] == [saved]
 
 
 def test_requires_current_revision_and_saved_model_with_no_fallback(settings_client, workspace_secrets_tool_double):
