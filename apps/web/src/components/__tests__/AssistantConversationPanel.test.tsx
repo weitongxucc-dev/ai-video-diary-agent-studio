@@ -939,12 +939,19 @@ it("keeps the original result query when a child refuses production after a job 
   root.assistant_text = savedReply;
   Object.assign(root.result!.goal_continuation as object, {status:"waiting_unknown", current_turn_id:child.id,
     waiting_reason:"waiting_unknown", unfinished_steps:["read_original_request_result"]});
+  const failure = {stage:"execution_preflight", submission_effect:"not_submitted" as const,
+    reason:"这台电脑还没准备好制作视频，本次制作请求未提交。"};
+  child.events.push({type:"tool_start", tool_id:1, label:"提交连续制作"},
+    {type:"tool_end", tool_id:1, label:"提交连续制作", ok:false, summary:failure.reason, failure});
   const refresh = vi.fn().mockResolvedValue(saved);
   const stop = vi.fn(), onSend = vi.fn(), onInput = vi.fn();
   render(<AssistantConversationPanel state={state({conversation:saved, stop, refresh, isCurrentConversation:() => true})}
     input="未发送的草稿" onInput={onInput} onSend={onSend} busy={false} configured scopeLabel="当前作品"/>);
 
   expect(screen.getByLabelText("本次目标执行状态")).toHaveTextContent("请求结果待核实");
+  const attempt = screen.getByRole("group", {name:"本轮操作"});
+  expect(within(attempt).getByText("本次尝试未提交。")).toBeVisible();
+  expect(within(attempt).queryByText(/这次要求没有执行/)).not.toBeInTheDocument();
   expect(screen.getByText("修改已保存。")).toBeVisible();
   expect(screen.getByText(savedReply)).not.toBeVisible();
   expect(screen.queryByText(/制作没有提交|再在这里发送「继续制作」|设备准备完成后将继续制作/)).not.toBeInTheDocument();
@@ -958,6 +965,24 @@ it("keeps the original result query when a child refuses production after a job 
   expect(onInput).not.toHaveBeenCalled();
   expect(onSend).not.toHaveBeenCalled();
   expect(stop).not.toHaveBeenCalled();
+});
+
+it("keeps an unknown production preflight result in a continuation unconfirmed", () => {
+  const saved = savedEditWithDeviceRefusal();
+  const [root, child] = saved.turns;
+  const failure = {stage:"execution_preflight", submission_effect:"unknown" as const, reason:"本次制作结果暂未核实。"};
+  child.result = {kind:"failure", business_failure:failure};
+  child.events.push({type:"tool_start", tool_id:1, label:"提交连续制作"},
+    {type:"tool_end", tool_id:1, label:"提交连续制作", ok:false, summary:failure.reason, failure});
+  Object.assign(root.result!.goal_continuation as object, {status:"waiting_unknown",
+    current_turn_id:child.id, waiting_reason:"waiting_unknown"});
+  render(<AssistantConversationPanel state={state({conversation:saved})} input="" onInput={vi.fn()}
+    onSend={vi.fn()} busy={false} configured scopeLabel="当前作品"/>);
+
+  const attempt = screen.getByRole("group", {name:"本轮操作"});
+  expect(within(attempt).getByText("这次操作的结果仍待核实。")).toBeVisible();
+  expect(within(attempt).queryByText(/未提交|没有执行/)).not.toBeInTheDocument();
+  expect(screen.getByRole("button", {name:"查询本轮结果"})).toBeVisible();
 });
 
 it("stops only the current saved edit's later production and displays its stopped readback", async () => {

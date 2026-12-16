@@ -357,13 +357,15 @@ function readableAssistantReply(turn: AssistantConversationTurn) {
   return reply;
 }
 
-function publicConversationBlocks(turn: AssistantConversationTurn, resultEventId?: string): ReturnType<typeof turnBlocks> {
+function publicConversationBlocks(turn: AssistantConversationTurn, resultEventId?: string, businessContinuation = false): ReturnType<typeof turnBlocks> {
   return turnBlocks(turn, resultEventId).map(block => block.kind !== "tools" ? block : {
     ...block,
     tools: block.tools.map(tool => {
       if (tool.state !== "failed") return tool;
-      const submission = tool.failure?.submission_effect;
-      const reason = submission === "not_submitted" ? "这次要求没有执行。"
+      const failure = tool.failure;
+      const submission = failure?.submission_effect;
+      const productionAttempt = businessContinuation && failure && "stage" in failure && failure.stage === "execution_preflight";
+      const reason = submission === "not_submitted" ? productionAttempt ? "本次尝试未提交。" : "这次要求没有执行。"
         : submission === "rejected" ? "这次操作已被拒绝。"
           : submission === "unknown" ? "这次操作的结果仍待核实。"
             : "这次操作未完成。";
@@ -789,7 +791,7 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
   const savedReply = displaySavedReadiness(replyBody, savedReadiness, savedReadinessMessage);
   const readinessAlreadyVisible = Boolean(readinessMessage && savedReply.includes(readinessMessage));
   const readingTurn = {...turn, assistant_text: savedReply};
-  const blocks = publicConversationBlocks(readingTurn, continuation?.event_id)
+  const blocks = publicConversationBlocks(readingTurn, continuation?.event_id, businessContinuation)
     .filter(block => !(noCandidate || showDeviceReplyAsHistory || unconfirmedDeviceReply) || block.kind !== "text");
   const tools = blocks.flatMap(block => block.kind === "tools" ? block.tools : []);
   const unknownTool = tools.find(tool => tool.failure?.submission_effect === "unknown" || tool.state === "unreturned");
