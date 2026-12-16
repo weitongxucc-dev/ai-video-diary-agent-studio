@@ -5,6 +5,10 @@ import json
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
+from time import monotonic
+from typing import TypeGuard
+
+import httpx
 
 from app.assistant.provider_catalog import provider_spec
 from app.config import Settings
@@ -26,6 +30,18 @@ from app.workspace_settings import (
     workspace_connection_lock,
     workspace_secret_observation,
 )
+
+
+# These are documented OpenAI-compatible, read-only endpoints for the preset origins.
+_MODEL_DIRECTORY_URLS = {
+    "deepseek": "https://api.deepseek.com/models",
+    "minimax": "https://api.minimax.cn/v1/models",
+}
+_MAX_MODEL_DIRECTORY_BYTES = 256 * 1024
+_MODEL_DIRECTORY_TIMEOUT_SECONDS = 8
+_THINKING_LEVELS = {
+    ("deepseek", "https://api.deepseek.com", "deepseek-flash"): ("off", "low", "high", "max"),
+}
 
 
 class LlmConnectionSelectionError(RuntimeError):
@@ -50,7 +66,7 @@ def _recovery_required() -> LlmConnectionSelectionError:
     )
 
 
-def _model_id(value: object) -> bool:
+def _model_id(value: object) -> TypeGuard[str]:
     return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}", value) is not None
 
 
@@ -105,6 +121,7 @@ class _ConnectionSlot:
             "base_url": provider_spec(self.provider).base_url,
             "model": model,
             "revision": revision,
+            "thinking_levels": list(_THINKING_LEVELS.get((self.provider, provider_spec(self.provider).base_url, model), ())),
             "configured": workspace_secret_observation(self.workspace_id, self.key_field)
                 if observe_credential and not self.pending_recovery() else None,
         }
@@ -189,27 +206,102 @@ def _save_slot(slot: _ConnectionSlot, model: str, api_key: str | None, *, write_
         raise _unavailable() from exc
 
 
-def resolve_llm_connection(workspace_id: str, selection: dict, base: Settings) -> Settings:
-    """Resolve only the exact connection and model selected by the caller."""
+def _selected_slot(workspace_id: str, selection: dict) -> _ConnectionSlot:
     provider = selection.get("connection_id")
     if not isinstance(provider, str) or provider not in EXTRA_LLM_SECRET_FIELDS:
         raise _changed()
-    slot = _ConnectionSlot(workspace_id, provider)
+    return _ConnectionSlot(workspace_id, provider)
+
+
+def _selected_connection(slot: _ConnectionSlot, selection: dict) -> dict:
+    connection = slot.read()
+    if (not connection or selection.get("revision") != connection["revision"]
+            or selection.get("model") != connection["model"]):
+        raise _changed()
+    if slot.pending_recovery():
+        raise _recovery_required()
+    return connection
+
+
+def _selected_credential(slot: _ConnectionSlot) -> str:
+    try:
+        secret = read_workspace_secret(slot.workspace_id, slot.key_field, fresh=True)
+    except WorkspaceSecretStoreError as exc:
+        raise _unavailable() from exc
+    if not secret:
+        raise LlmConnectionSelectionError(
+            409, "llm_connection_key_required", "这项文字服务尚未保存密钥，请先在设置中补充。",
+        )
+    return secret
+
+
+def resolve_llm_connection(workspace_id: str, selection: dict, base: Settings) -> Settings:
+    """Resolve only the exact connection and model selected by the caller."""
+    slot = _selected_slot(workspace_id, selection)
     with workspace_connection_lock(workspace_id):
-        connection = slot.read()
-        if (not connection or selection.get("revision") != connection["revision"]
-                or selection.get("model") != connection["model"]):
-            raise _changed()
-        if slot.pending_recovery():
-            raise _recovery_required()
-        try:
-            secret = read_workspace_secret(workspace_id, slot.key_field, fresh=True)
-        except WorkspaceSecretStoreError as exc:
-            raise _unavailable() from exc
-        if not secret:
+        connection = _selected_connection(slot, selection)
+        thinking_level = selection.get("thinking_level")
+        if thinking_level is not None and thinking_level not in connection["thinking_levels"]:
             raise LlmConnectionSelectionError(
-                409, "llm_connection_key_required", "这项文字服务尚未保存密钥，请先在设置中补充。",
+                409, "llm_connection_thinking_unsupported", "该模型不支持所选的思考强度，请重新选择。",
             )
-        return replace(base, llm_provider=provider, llm_base_url=connection["base_url"], llm_model=connection["model"],
-                       llm_api_key=secret, llm_api_key_provider=provider, llm_api_key_observation="present",
-                       deepseek_api_key=None, deepseek_api_key_observation=None, workspace_llm_service_observation=None)
+        secret = _selected_credential(slot)
+        return replace(base, llm_provider=slot.provider, llm_base_url=connection["base_url"], llm_model=connection["model"],
+                       llm_api_key=secret, llm_api_key_provider=slot.provider, llm_api_key_observation="present",
+                       deepseek_api_key=None, deepseek_api_key_observation=None, workspace_llm_service_observation=None,
+                       llm_thinking_level=thinking_level)
+
+
+def list_llm_connection_models(workspace_id: str, selection: dict) -> dict:
+    slot = _selected_slot(workspace_id, selection)
+    lock = workspace_connection_lock(workspace_id)
+    with lock:
+        connection = _selected_connection(slot, selection)
+        url = _MODEL_DIRECTORY_URLS.get(slot.provider)
+        if url != f"{connection['base_url']}/models":
+            raise LlmConnectionSelectionError(
+                422, "llm_model_directory_unsupported", "此文字服务没有支持的模型目录，请保留当前设置。",
+            )
+        secret = _selected_credential(slot)
+    # Network I/O must not hold the workspace lock or block a connection change.
+    models = _fetch_model_directory(url, secret)
+    with lock:
+        _selected_connection(slot, selection)
+    return {"models": models, "connection_id": slot.provider, "revision": connection["revision"]}
+
+
+def _directory_unavailable() -> LlmConnectionSelectionError:
+    return LlmConnectionSelectionError(502, "llm_model_directory_unavailable", "暂时无法读取模型目录，现有设置已保留。")
+
+
+def _fetch_model_directory(url: str, secret: str, *, transport: httpx.BaseTransport | None = None) -> list[str]:
+    deadline = monotonic() + _MODEL_DIRECTORY_TIMEOUT_SECONDS
+    try:
+        with httpx.Client(
+            transport=transport, follow_redirects=False, trust_env=False, timeout=httpx.Timeout(5.0, connect=4.0),
+        ) as client, client.stream("GET", url, headers={
+            "Authorization": f"Bearer {secret}", "Accept": "application/json", "Accept-Encoding": "identity",
+        }) as response:
+            if response.status_code in (401, 403):
+                raise LlmConnectionSelectionError(
+                    502, "llm_model_directory_key_rejected", "服务商拒绝读取模型目录，请核对这项连接的密钥和权限。",
+                )
+            if response.status_code != 200 or response.headers.get("Content-Encoding", "identity").lower() != "identity":
+                raise _directory_unavailable()
+            body = bytearray()
+            for chunk in response.iter_bytes():
+                if len(body) + len(chunk) > _MAX_MODEL_DIRECTORY_BYTES or monotonic() >= deadline:
+                    raise _directory_unavailable()
+                body.extend(chunk)
+        result = json.loads(body)
+    except (httpx.HTTPError, ValueError) as exc:
+        raise _directory_unavailable() from exc
+    if not isinstance(result, dict) or result.get("object") != "list" or not isinstance(result.get("data"), list):
+        raise _directory_unavailable()
+    models = []
+    for entry in result["data"]:
+        model = entry.get("id") if isinstance(entry, dict) else None
+        if not _model_id(model) or secret in model:
+            raise _directory_unavailable()
+        models.append(model)
+    return list(dict.fromkeys(models))
