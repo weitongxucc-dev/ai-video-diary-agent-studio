@@ -573,6 +573,9 @@ class CommandController extends ChangeNotifier {
           await _repository.save(scope, next);
           if (generation != _generation) return null;
           if (draft != previous) continue;
+          // A receipt can restore the rejected original when no follow-up
+          // was typed. Otherwise the focused composer already holds this text.
+          if (next.message != previous.followUp) _inputRevision++;
           draft = next;
           _failedDraftSave = null;
           break;
