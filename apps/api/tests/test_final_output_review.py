@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 
 from app.assistant.final_output_review import bind_review_observation, review_facts
+from app.assistant.goal_readiness_use_case import GoalReadinessUseCase
 from app.creation.contracts import JobRun, TaskEvent
 from app.models import utc_now
 from app.task_audio import TASK_MEDIA_KIND
@@ -71,6 +72,59 @@ def test_only_original_final_file_evidence_authorizes_review_or_reports_samples(
     append("event_actual-observation_result", "task_media_result", "actual-observation", {"result": result})
     assert review()["state"] == "sampled"
     assert review()["receipts"][0]["result"] == result
+
+
+@pytest.mark.parametrize("difference", [None, "other execution", "other digest", "other version", "preview", "unproved inner job"])
+def test_review_follows_the_published_inner_render_from_the_original_execution(difference):
+    task = SimpleNamespace(id="task", workspace_id="local", current_timeline_version_id="delivery")
+    actor = SimpleNamespace(member_id="owner")
+    output = {"artifact_id": "mp4", "producer_job_id": "render", "sha256": "actual-sha",
+              "logical_ref": "artifacts/preview.mp4", "mtime_ns": 1, "ctime_ns": 2}
+    version = SimpleNamespace(id="delivery", sequence=2, task_id=task.id, workspace_id=task.workspace_id,
+        parent_version_id="edit", snapshot={"creation_render_request_id": "request",
+            "render_input_timeline_version_id": "edit", "render_input_digest": "inputs",
+            "output_refs": [output["logical_ref"]], "transform_run_id": "transform",
+            "montage": {"status": "rendered", "output_path": output["logical_ref"]}})
+    artifact = SimpleNamespace(task_id=task.id, kind="rendered_video", logical_ref=output["logical_ref"],
+        sha256=output["sha256"], producer_job_id="render")
+    transform = SimpleNamespace(task_id=task.id, job_id="render", transform_type="montage_render",
+        status="succeeded", input_digest="inputs", output_refs=[artifact.logical_ref])
+    job = SimpleNamespace(id="render", task_id=task.id, kind="creation_task_montage_render",
+        status="succeeded", input_digest="inputs", output_refs=[artifact.logical_ref])
+    records = SimpleNamespace(get_artifact_record=lambda _, key: {"mp4": artifact}[key],
+        final_observation_request_rows=lambda *_: ([], []))
+    repo = SimpleNamespace(execution_records=records,
+        goal_render_request_row=lambda _, key: {"request": {"state": "done", "owner_id": "execution"}}[key],
+        lineage_records=SimpleNamespace(get_transform_run=lambda _, key: {"transform": transform}[key]),
+        job_records=SimpleNamespace(get_job_run=lambda _, key: {"render": job}[key]))
+    binding = {"kind": "composed_output"}
+    producer = "execution"
+    if difference == "other execution":
+        producer = "other"
+    elif difference == "other digest":
+        output["sha256"] = "another-file"
+    elif difference == "other version":
+        task.current_timeline_version_id = "newer-delivery"
+    elif difference == "preview":
+        binding = {"kind": "composed_preview"}
+    elif difference == "unproved inner job":
+        transform.job_id = "other-render"
+    readiness = GoalReadinessUseCase(
+        projection_for=lambda: SimpleNamespace(production=repo), business_for=None, read_timeline=None,
+        read_script=None, completed_sources=None, read_request=None, read_media=None, read_execution=None,
+        verify_resume=None, observations=None, registered_output=lambda *_: (None, output, binding),
+        read_plan=None, read_subtitles=None, safe_text=None)
+    goal = {"member_id": actor.member_id}
+
+    review = readiness.final_output_review(goal, task, version, actor, producer, execution_event=True)
+
+    if difference is None:
+        assert review["state"] == "no_receipt"
+        assert review["target"] == {"task_id": "task", "timeline_version_id": "delivery", "timeline_sequence": 2,
+            "producer_job_id": "render", "artifact_id": "mp4", "sha256": "actual-sha"}
+        assert readiness.final_output_review(goal, task, version, actor, producer)["state"] == "unknown"
+    else:
+        assert review == {"state": "unknown"}
 
 
 @pytest.mark.parametrize("state", ["no_receipt", "read_original", "unknown", "sampled"])

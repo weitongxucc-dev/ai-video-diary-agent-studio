@@ -48,3 +48,33 @@ def rendered_version_provenance(repository, version):
     except (KeyError, TypeError):
         return None  # Incomplete/old adoption metadata cannot establish this ownership.
     return {'job_id': job.id, 'request_id': saved['request_id'], 'base_version_id': version.parent_version_id}
+
+
+def render_owns_observation_file(repository, task, version, execution_job_id, output):
+    """Bind a single-pass render's inner artifact to its original device job."""
+    if (version.workspace_id, version.task_id, version.id) != (
+            task.workspace_id, task.id, task.current_timeline_version_id):
+        return False
+    snapshot = version.snapshot
+    montage = snapshot.get('montage') or {}
+    refs = snapshot.get('output_refs')
+    ref = output.get('logical_ref')
+    if (snapshot.get('audio_delivery') or not ref or not isinstance(refs, list) or ref not in refs
+            or montage.get('status') != 'rendered' or montage.get('output_path') != ref):
+        return False
+    provenance = rendered_version_provenance(repository, version)
+    if provenance is None or provenance['job_id'] != execution_job_id:
+        return False
+    try:
+        record = repository.execution_records.get_artifact_record(task.workspace_id, output['artifact_id'])
+        transform = repository.lineage_records.get_transform_run(task.workspace_id, snapshot['transform_run_id'])
+        job = repository.job_records.get_job_run(task.workspace_id, record.producer_job_id)
+    except KeyError:
+        return False
+    return ((record.task_id, record.kind, record.logical_ref, record.sha256, record.producer_job_id)
+            == (task.id, 'rendered_video', ref, output.get('sha256'), output.get('producer_job_id'))
+            and (transform.task_id, transform.job_id, transform.transform_type, transform.status)
+            == (task.id, job.id, 'montage_render', 'succeeded')
+            and (job.task_id, job.kind, job.status) == (task.id, 'creation_task_montage_render', 'succeeded')
+            and snapshot.get('render_input_digest') == transform.input_digest == job.input_digest
+            and transform.output_refs == job.output_refs == refs)

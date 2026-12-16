@@ -8,6 +8,7 @@ from app.assistant.final_output_review import review_facts
 from app.assistant.references import (AssistantReferenceConflict, normalize_selection,
     validate_timeline_reference, timeline_object_refs)
 from app.creation.duration_requirement import DurationRequirement
+from app.creation.render_result_provenance import render_owns_observation_file
 from app.montage import creation_task_montage_plan_from_payload
 
 
@@ -177,7 +178,8 @@ class GoalReadinessUseCase:
             if observed.get("output_role") == "composed_output" and observed.get("target", {}).get("kind") == "final":
                 producer = observed.get("output", {}).get("producer_job_id")
         if version is not None and producer is not None:
-            review = self.final_output_review(goal, task, version, actor, producer)
+            review = self.final_output_review(goal, task, version, actor, producer,
+                execution_event=event.get("phase") == "execution")
             facts["final_output_review"] = review
             if review["state"] == "sampled":
                 # The public projection is capped and can omit the verified row.
@@ -197,14 +199,18 @@ class GoalReadinessUseCase:
         fresh["task_version"].update(reference_snapshot)
         return {**fresh, "selection_context": selection_context, "business": business}
 
-    def final_output_review(self, goal, task, version, actor, producer_job_id):
+    def final_output_review(self, goal, task, version, actor, producer_job_id, *, execution_event=False):
         try:
             _path, output, binding = self.registered_output(task.workspace_id, task.id, actor)
         except (KeyError, OSError, ValueError, PermissionError, GoalEvidenceUnavailable):
             return {"state": "unknown"}
-        if binding["kind"] != "composed_output" or output["producer_job_id"] != producer_job_id:
+        if binding["kind"] != "composed_output":
             return {"state": "unknown"}
-        return review_facts(self.projection_for(), goal, task, version, output, actor)
+        owner = self.projection_for()
+        if output["producer_job_id"] != producer_job_id and (not execution_event or not render_owns_observation_file(
+                owner.production, task, version, producer_job_id, output)):
+            return {"state": "unknown"}
+        return review_facts(owner, goal, task, version, output, actor)
 
     def output_checkpoint(self, goal, event, facts, task, version, actor, business):
         owner = self.projection_for()
