@@ -1205,7 +1205,13 @@ class TaskMediaJobs:
             )
         return relocated["request_id"], False
 
-    def authorization_verdict(self, job, event, actor, *, connection=None, check_scope=True):
+    @staticmethod
+    def _is_final_observation(event):
+        return (event["operation"] == "output_observation"
+                and event["arguments"].get("payload", {}).get("target", {}).get("kind") == "final")
+
+    def authorization_verdict(self, job, event, actor, *, connection=None, check_scope=True,
+                              check_final_observation=False):
         relocated = self._portable_restore_binding(job, event, connection)
         if relocated is not None:
             from app.workspace_restore_activation import released_before_foreign_observation
@@ -1242,6 +1248,14 @@ class TaskMediaJobs:
             # Waveform decoding reads only the sealed audio source. The full
             # montage remains a freshness check, including for saved requests.
             collect(facts["files"] if event["operation"] == "audio_waveform" and "files" in facts else facts)
+        elif check_final_observation and self._is_final_observation(event):
+            facts = event["input_facts"]
+            output = facts.get("output", {})
+            reference = output.get("logical_ref")
+            if (facts.get("target", {}).get("kind") != "final" or output.get("artifact_kind") != "rendered_video"
+                    or not isinstance(reference, str) or not reference):
+                return "stale"
+            references.add(reference)
         return self.task_authorizations.verdict(actor, job.task_id, "task_media", references=references, connection=connection, check_scope=check_scope)
 
     def read(self, workspace_id, job_id, conn=None):
@@ -1287,7 +1301,8 @@ class TaskMediaJobs:
             return "stale"
         if actor != self.actor_for_media(job, event, connection):
             return "unauthorized"
-        identity = self.authorization_verdict(job, event, actor, check_scope=check_scope, connection=connection)
+        identity = self.authorization_verdict(job, event, actor, check_scope=check_scope, connection=connection,
+                                              check_final_observation=not check_scope)
         if identity != "ready":
             return identity
         try:
@@ -1582,7 +1597,15 @@ class TaskMediaJobs:
                     return "stale"
         if event["operation"] == CANDIDATE_CLIP_PREVIEW:
             return self.check(job, event, actor, check_scope=False, connection=conn)
-        return self.check(job, event, actor, check_scope=False)
+        verdict = self.check(job, event, actor, check_scope=False)
+        if (verdict == "unauthorized" and request.state in {"granted", "yield_requested"}
+                and self._is_final_observation(event)
+                and self.authorization_verdict(job, event, actor, connection=conn, check_scope=False) == "ready"):
+            # A revoked render source invalidates the held input, even while the
+            # original member still has access. Release it through the existing
+            # stale-grant path so the same request can be checked again.
+            return "stale"
+        return verdict
 
     def capture_local(self, request, conn):
         try:
@@ -1608,6 +1631,7 @@ class TaskMediaJobs:
         artifacts, assets, narrations = set(), set(), set()
         pending = list(references)
         visited = set()
+        final_observation = self._is_final_observation(event)
         while pending:
             reference = pending.pop()
             if reference in visited:
@@ -1628,6 +1652,8 @@ class TaskMediaJobs:
                         job.workspace_id, reference, require_registered=True, connection=conn))
                 except (KeyError, ValueError, OSError):
                     return lambda current: "stale"
+            if final_observation and reference.startswith("asset:"):
+                reference = reference.removeprefix("asset:")
             rows = conn.execute(
                 "SELECT id FROM material_assets WHERE workspace_id=? AND (id=? OR file_path=?)",
                 (job.workspace_id, reference, reference),
