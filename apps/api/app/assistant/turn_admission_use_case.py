@@ -397,6 +397,9 @@ class TurnAdmissionUseCase:
         if turn is None or turn["conversation_id"] != conversation_id:
             raise TurnRejected(404, "对话轮次不存在。")
         if turn["status"] != "running":
+            if (turn["status"] == "completed" and (turn.get("result") or {}).get("awaiting_device_for_edit")
+                    and self._conversations_for().stop_edit_device_wait(turn_id, conversation_id, workspace_id, member_id)):
+                return {"turn_id": turn_id, "status": "stopped"}
             raise TurnRejected(409, "这一轮已经结束，未重复执行停止。")
         context = self._conversations_for().consumed_turn_request_context(turn_id, conversation_id, workspace_id, member_id)
         if not context:

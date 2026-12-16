@@ -1947,6 +1947,11 @@ class ConversationRepository:
             "revision":max((previous or {}).get("revision",0)+1,authorization["input_sequence"]) if authorization else 0,
             **({"creation_adoption":adoption} if adoption else {}),
             **({key:value for key,value in authorization.items() if key not in {"input_sequence","original_instruction","request_context"}} if authorization else {})}
+        if (result.get("awaiting_device_for_edit") and not running_execution and not submitted_execution
+                and not authorization and not previous and not response.get("media_job")
+                and any(item["kind"] == "edit_request" for item in proofs)):
+            goal["awaiting_device_for_edit"] = result["awaiting_device_for_edit"]
+            goal["waiting_reason"] = "await_render_device_preparation"
         self._write_goal(conn,{"id":root_id},goal)
         return goal
 
@@ -2107,6 +2112,25 @@ class ConversationRepository:
                 goal["unfinished_steps"] = [next_checkpoint, "complete_original_instruction"]
             self._write_goal(conn, root, goal)
         return True
+
+    def stop_edit_device_wait(self, turn_id: str, conversation_id: str, workspace_id: str, member_id: str) -> bool:
+        """Compete with the event claim in its transaction, never cancel a later job."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            root = self._goal_root(conn, turn_id)
+            if not root or (root["id"], root["conversation_id"], root["workspace_id"], root["member_id"]) != (
+                    turn_id, conversation_id, workspace_id, member_id):
+                return False
+            goal = root["goal"]
+            if (root["status"] != "completed" or goal["current_turn_id"] != turn_id
+                    or goal["status"] != "waiting_result" or not goal.get("awaiting_device_for_edit")
+                    # The ready checkpoint precedes the atomic claim. The
+                    # original turn still owns this wait until the claim wins.
+                    or goal.get("waiting_reason") not in {"await_render_device_preparation", "continue_after_real_adoption"}):
+                return False
+            self._write_goal(conn, root, {**goal, "status": "invalidated", "waiting_reason": "user_stopped",
+                "unfinished_steps": [], "revision": goal["revision"] + 1})
+            return True
 
     def invalidate_task_goal(self, turn_id: str, reason: str, *, expected_goal: dict | None = None) -> bool:
         with self._connect() as conn:
@@ -2419,10 +2443,15 @@ class ConversationRepository:
             current_input_id = active["input_id"] if active else json.loads(row["request_context_json"]).get("source_input_id")
             current_input = event.get("input_id") == current_input_id
             completed_edit = result.get("completed_local_edit") or {}
+            # The initial answer already reports this exact save. Keep the
+            # event for continuation without appending a second success notice.
+            reported_edit = completed_edit if completed_edit.get("summary") == row["assistant_text"] else {}
+            if result.get("awaiting_device_for_edit") == event.get("result_version_id") and event.get("result_version_id"):
+                applied = result["response"]["edit_request"]["result"]["operation"]
+                reported_edit = {**applied, "operation_id": applied["id"]}
             already_reported = (current_input and row["status"] == "completed"
                 and event.get("phase") == "apply" and event.get("status") == "confirmed"
-                and completed_edit.get("summary") == row["assistant_text"]
-                and all(event.get(key) and event[key] == completed_edit.get(key)
+                and all(event.get(key) and event[key] == reported_edit.get(key)
                         for key in ("task_id", "operation_id", "base_version_id", "result_version_id")))
             if current_input and not duplicate and not already_reported:
                 result["continuation"] = event

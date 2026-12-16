@@ -199,10 +199,50 @@ test("SDK transport retries, interrupted 200 streams and unknown billing remain 
   assert.equal(rows[1].status,"interrupted");
   assert.equal(rows[1].response_model,"declared");
   assert.equal(rows[1].provider_usage.totalTokens,7);
+  assert.deepEqual(result.value().provider_usage, rows[1].provider_usage);
   assert.deepEqual(result.value().model_attempts,rows);
   assert.doesNotMatch(JSON.stringify(rows), /private response|example.test/);
 });
 
+
+for (const stopReason of ["stop", "aborted"]) {
+  test(`split OpenAI-compatible counters survive Pi terminal usage on ${stopReason}`, async () => {
+    const receipts = [];
+    const result = createSessionResult("split", "deepseek", "requested", row => receipts.push(structuredClone(row)));
+    const model = {id:"requested", api:"openai-completions", baseUrl:"https://example.test"};
+    let request, finish;
+    const done = new Promise(resolve => {finish = resolve;});
+    const runtime = {streamSimple(_model, _context, options) {request = options; return {result:() => done};}};
+    result.instrumentRuntime(runtime);
+    runtime.streamSimple(model, {}, {fetch:async () => new Response(null, {status:200})});
+    await request.fetch(model.baseUrl);
+    await request.onProviderStreamEvent({usage:{prompt_tokens:10}}, model);
+    assert.deepEqual(receipts.at(-1).provider_usage, {input:10});
+    const caches = {cached_tokens:3, cache_write_tokens:2};
+    await request.onProviderStreamEvent({usage:{prompt_tokens_details:caches}}, model);
+    const partial = {input:5, cacheRead:3, cacheWrite:2};
+    assert.deepEqual(receipts.at(-1).provider_usage, partial);
+    const previousCount = receipts.length;
+    await request.onProviderStreamEvent({usage:{prompt_tokens:-1, prompt_tokens_details:caches}}, model);
+    assert.equal(receipts.length, previousCount);
+
+    const succeeded = stopReason === "stop";
+    const expected = succeeded ? {...partial, output:4, totalTokens:14} : partial;
+    if (succeeded) await request.onProviderStreamEvent({usage:{completion_tokens:4, total_tokens:14}}, model);
+    const terminal = {role:"assistant", stopReason, content:[],
+      usage:{input:0, output:succeeded ? 4 : 0, cacheRead:3, cacheWrite:2, totalTokens:succeeded ? 9 : 5}};
+    result.observe({type:"message_end", message:terminal});
+    finish(terminal);
+    await done;
+    const settled = result.value();
+    assert.equal(settled.model_attempts.length, 1);
+    assert.equal(settled.model_attempts[0].status, succeeded ? "succeeded" : "interrupted");
+    assert.deepEqual(settled.model_attempts[0].provider_usage, expected);
+    assert.deepEqual(settled.provider_usage, expected);
+    assert.equal(settled.usage_status, succeeded ? "known" : "unknown");
+    assert.equal(settled.usage_details.output_tokens, succeeded ? 4 : null);
+  });
+}
 
 test("Anthropic stream keeps input and cumulative output receipts before settlement", async () => {
   const receipts = [];
@@ -223,8 +263,97 @@ test("Anthropic stream keeps input and cumulative output receipts before settlem
   await done;
   assert.equal(receipts.at(-1).status, "interrupted");
   assert.deepEqual(receipts.at(-1).provider_usage, {input:9,output:5,cacheRead:3});
+  assert.deepEqual(result.value().provider_usage, {input:9,output:5,cacheRead:3});
+  assert.equal(result.value().usage_status, "unknown");
 });
 
+test("a native Anthropic stop restores totals only when every component was reported", async () => {
+  for (const cacheWrite of [0, undefined]) {
+    const result = createSessionResult("anthropic-stop", "anthropic", "requested");
+    const model = {id:"requested", api:"anthropic-messages", baseUrl:"https://example.test"};
+    const runtime = {
+      streamSimple(_model, _context, options) {
+        const done = (async () => {
+          await options.fetch(model.baseUrl);
+          await options.onProviderStreamEvent({type:"message_start", message:{usage:{
+            input_tokens:9, output_tokens:0, cache_read_input_tokens:3, cache_creation_input_tokens:cacheWrite,
+          }}}, model);
+          await options.onProviderStreamEvent({type:"message_delta", usage:{output_tokens:5}}, model);
+          await options.onProviderStreamEvent({type:"message_stop"}, model);
+          return {stopReason:"stop", usage:{input:9, output:5, cacheRead:3, cacheWrite:0, totalTokens:17}};
+        })();
+        return {result:() => done};
+      },
+    };
+    result.instrumentRuntime(runtime);
+    await runtime.streamSimple(model, {}, {fetch:async () => new Response(null, {status:200})}).result();
+    const expected = {input:9, output:5, cacheRead:3,
+      ...(cacheWrite === undefined ? {} : {cacheWrite, totalTokens:17})};
+    const settled = result.value();
+    assert.deepEqual(settled.model_attempts[0].provider_usage, expected);
+    assert.deepEqual(settled.provider_usage, expected);
+    assert.equal(settled.usage_status, cacheWrite === undefined ? "unknown" : "known");
+  }
+});
+
+test("mixed receipts in one turn only sum fields known for every accepted attempt", async () => {
+  const result = createSessionResult("mixed-usage", "deepseek", "requested");
+  const model = {id:"requested", api:"openai-completions", baseUrl:"https://example.test"};
+  const runtime = {
+    streamSimple(_model, _context, options) {
+      const done = (async () => {
+        await options.fetch(model.baseUrl);
+        await options.onProviderStreamEvent({usage:options.receipt}, model);
+        return {stopReason:"stop"};
+      })();
+      return {result:() => done};
+    },
+  };
+  result.instrumentRuntime(runtime);
+  const fetch = async () => new Response(null, {status:200});
+  const full = {prompt_tokens:10, completion_tokens:4, total_tokens:14, prompt_cache_hit_tokens:3};
+  await runtime.streamSimple(model, {}, {fetch, receipt:full}).result();
+  await runtime.streamSimple(model, {}, {fetch, receipt:{prompt_tokens:6, prompt_cache_hit_tokens:2}}).result();
+  const settled = result.value();
+  assert.deepEqual(settled.model_attempts.map(row => row.provider_usage), [
+    {input:7, output:4, cacheRead:3, totalTokens:14}, {input:4, cacheRead:2},
+  ]);
+  assert.deepEqual(settled.provider_usage, {input:11, cacheRead:5});
+  assert.equal(settled.usage_status, "unknown");
+  assert.equal(settled.usage_details.output_tokens, null);
+});
+
+
+test("a retryable 500 without usage leaves the turn total unknown after a measured success", async () => {
+  const result = createSessionResult("retry-unknown", "deepseek", "requested");
+  const model = {id:"requested", api:"openai-completions", baseUrl:"https://example.test"};
+  const runtime = {
+    streamSimple(_model, _context, options) {
+      const done = (async () => {
+        await options.fetch(model.baseUrl);
+        await options.fetch(model.baseUrl);
+        await options.onProviderStreamEvent({usage:{prompt_tokens:10, completion_tokens:4, total_tokens:14}}, model);
+        return {stopReason:"stop"};
+      })();
+      return {result:() => done};
+    },
+  };
+  result.instrumentRuntime(runtime);
+  let requests = 0;
+  await runtime.streamSimple(model, {}, {fetch:async () => ++requests === 1
+    ? new Response(null, {status:500, headers:{"x-should-retry":"true"}})
+    : new Response(null, {status:200})}).result();
+  const settled = result.value();
+  const [failed, success] = settled.model_attempts;
+  assert.equal(requests, 2);
+  assert.equal(failed.http_status, 500);
+  assert.equal(failed.provider_usage, null);
+  assert.equal(success.retry_of, failed.id);
+  assert.equal(success.status, "succeeded");
+  assert.equal(success.provider_usage.totalTokens, 14);
+  assert.equal(settled.usage_status, "unknown");
+  assert.equal(settled.provider_usage, null);
+});
 
 test("an unacknowledged model request cannot send a second paid request", async () => {
   const result = createSessionResult("unknown", "deepseek", "requested");

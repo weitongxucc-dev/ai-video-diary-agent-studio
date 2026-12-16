@@ -17,6 +17,7 @@ from app.assistant.material_reads import MATERIAL_READ_OPERATIONS, read_goal_mat
 from app.assistant.visual_templates import VISUAL_TEMPLATE_OPERATIONS, visual_template_operation
 from app.assistant.goal_versions import effective_goal_version, owned_version_transition
 from app.creation.output_observation_use_case import read_original_observation_request
+from app.device_resource_status import execution_runtime_before_submit
 from app.creation_execution import CreationExecutionActor, ExecutionStartRequest
 from app.schemas import CreationTaskScriptDraftRequest, CreationTaskScriptConfirmRequest, CreationTaskTopicConfirmRequest
 
@@ -976,7 +977,7 @@ class TaskBusiness:
             if (delivery_intent == 'pending_edits'
                     and task.current_timeline_version_id == source_receipt['timeline_version_id']):
                 raise TaskBusinessRejected('原委托还有内容修改，须等修改实际保存后再出片。', kind='conflict')
-        runtime=self.runtime()
+        runtime=execution_runtime_before_submit(self.runtime)
         if args.get('assistant_turn_id') not in {None,goal.get('current_turn_id')}:
             raise ValueError('制作请求不能绑定其他助手回合')
         source={"workspace_id":ws,"task_id":task_id,"member_id":goal['member_id'],

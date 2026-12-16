@@ -6745,10 +6745,18 @@ def _render_preparation_required(execution, task, actor) -> bool:
     return execution.source_audio_needs_preparation(task, actor, capacity)
 
 
+def _host_preparation_required():
+    try:
+        _device_host_budget()
+    except HostBudgetUncalibrated:
+        return True
+    return False
+
+
 def _goal_readiness_use_case():
     # Keep each reader lazy: bootstrap/reload must never retain an old repository or transport.
     return GoalReadinessUseCase(projection_for=_goal_projection, business_for=_task_business,
-        render_preparation_required=_render_preparation_required,
+        render_preparation_required=_render_preparation_required, host_preparation_required=_host_preparation_required,
         read_timeline=_goal_readiness_timeline, read_script=_goal_readiness_script,
         completed_sources=_goal_readiness_completed_sources, read_request=_goal_request_metadata,
         read_media=_goal_readiness_media, read_execution=_goal_readiness_execution,

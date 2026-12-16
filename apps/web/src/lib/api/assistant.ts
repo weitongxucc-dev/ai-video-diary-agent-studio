@@ -87,7 +87,7 @@ export function restoreUnpersistedAssistantTurnDraft(conversationId: string, inp
 }
 export function stopAssistantConversationTurn(conversationId: string, turnId: string): Promise<{
     turn_id: string;
-    status: "stopping";
+    status: "stopping" | "stopped";
 }> {
     return creationPlanRequest(`/api/assistant/conversations/${encodeURIComponent(conversationId)}/stop`, {
         method: "POST", body: JSON.stringify({ turn_id: turnId }),

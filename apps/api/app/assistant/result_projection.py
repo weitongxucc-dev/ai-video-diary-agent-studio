@@ -176,6 +176,8 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
     comparison_report = None
     action_result = None
     action_failed = False
+    action_count = 0
+    preparation_blocked = False
     action_failure = {}
     topic_result = None
     script_result = None
@@ -306,7 +308,8 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
             if status_details.get("kind") == "edit_request_status":
                 edit_request_status = status_details
             elif status_details.get("kind") == "edit_applied" and not event.get("isError"):
-                edit_applied = status_details
+                edit_applied = {k: v for k, v in status_details.items() if k != "awaiting_device_for_edit"}
+                preparation_blocked = False
                 edit_request_status = None
         if event.get("type") == "tool_execution_end" and event.get("toolName") in {"save_media_script_tool", "update_media_script_tool", "revoke_media_script_tool", "read_media_script_tool_creation"}:
             tool_details = (event.get("result") or {}).get("details") or {}
@@ -386,8 +389,17 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
                 result_text = json.dumps(event.get("result") or {}, ensure_ascii=False)
                 render_configuration_failed = "DEVICE_CPU_RENDER_" in result_text
             if event.get("toolName") in action_tools:
+                action_count += 1
                 action_failed = bool(event.get("isError"))
                 action_failure = _safe_business_failure(((event.get("result") or {}).get("details") or {}).get("failure")) if action_failed else {}
+                preparation_blocked = (
+                    action_count == 1 and event["toolName"] != "cancel_creation_execution"
+                    and action_failure.get("stage") == "execution_preflight"
+                    and action_failure.get("submission_effect") == "not_submitted"
+                    and action_failure.get("error") in {"host_budget_unavailable", "device_profile_unprepared"}
+                    and (edit_applied is None or (action_failure.get("task_id")
+                         and action_failure["task_id"] == edit_applied.get("task_id")))
+                )
                 if not action_failed:
                     details = (event.get("result") or {}).get("details") or {}
                     if details.get("kind") == "execution_action":
@@ -469,12 +481,17 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
             return ("修改已保存，后续制作已有实际回执；完成状态以当前作业为准。" if action else
                     "修改已保存；已读取原制作作业，本轮未新增制作请求。") + readiness_message, {
                 **action_result, "kind": "execution_action" if action else "execution_result", "applied_edit": edit_applied}
-        failure_message = f" 原因：{action_failure['reason']}" if action_failure.get('reason') else ''
-        return ("修改已保存，可撤销；后续制作没有取得成功提交回执。" + failure_message if action_failed else
+        if preparation_blocked:
+            return ("修改已保存，本次制作尚未开始。请在电脑的「设置 → 高级诊断」中完成基础媒体准备。",
+                    {**edit_applied, "awaiting_device_for_edit": True})
+        return ("修改已保存，暂时无法确认后续制作进度。请先在作品中查看制作情况，避免重复提交。" if action_failed else
                 "修改已保存到可撤销的时间线版本；本次尚未重新生成视频。") + readiness_message, edit_applied
     if scope_blocker and not any((preview, media_job, action_result, segment_result, edit_control_result)):
         return scope_blocker, None
     if (action_failed and action_result is None) or topic_failed:
+        if preparation_blocked:
+            raise _fail(FAILURE_TOOL_FAILED, explanation="这台电脑还没准备好，本次制作请求未提交。",
+                        repair_action="请在电脑的「设置 → 高级诊断」中完成基础媒体准备后再发起制作。")
         if render_configuration_failed:
             raise _fail(FAILURE_TOOL_FAILED, explanation="本机渲染尚未完成配置，本轮未生成新成片；当前修改已保留。",
                         repair_action="查看本轮工具诊断中的资源标定原因，请设备管理员完成运行配置后再制作。")

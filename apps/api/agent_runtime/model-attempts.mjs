@@ -1,40 +1,48 @@
 import { createHash } from "node:crypto";
 
-const tokenFields = ["input", "output", "cacheRead", "cacheWrite", "totalTokens"];
+const tokenComponents = ["input", "output", "cacheRead", "cacheWrite"];
+const tokenFields = [...tokenComponents, "totalTokens"];
+const isTokenCount = value => Number.isSafeInteger(value) && value >= 0;
+
 export function measuredTokens(usage) {
-  const pairs = tokenFields.filter(key => Number.isSafeInteger(usage?.[key]) && usage[key] >= 0)
+  const pairs = tokenFields.filter(key => isTokenCount(usage?.[key]))
     .map(key => [key, usage[key]]);
   return pairs.some(([, value]) => value > 0) ? Object.fromEntries(pairs) : null;
 }
 
-// Provider chunks can arrive before Pi settles the stream. Keep only the
-// reported counters so a host interruption cannot erase the last receipt.
-function streamingTokens(api, chunk, previous) {
+// Provider usage chunks update cumulative counters. Keep the inclusive prompt
+// count until the cache split arrives, so later chunks can revise the input.
+function providerCounters(api, chunk) {
   if (api === "anthropic-messages") {
     const usage = chunk.message?.usage ?? chunk.usage;
-    if (!usage) return null;
-    return measuredTokens({...previous,
-      input: usage.input_tokens ?? previous?.input,
-      output: usage.output_tokens ?? previous?.output,
-      cacheRead: usage.cache_read_input_tokens ?? previous?.cacheRead,
-      cacheWrite: usage.cache_creation_input_tokens ?? previous?.cacheWrite,
-    });
+    if (usage) return {
+      input: usage.input_tokens,
+      output: usage.output_tokens,
+      cacheRead: usage.cache_read_input_tokens,
+      cacheWrite: usage.cache_creation_input_tokens,
+    };
   }
-  if (api !== "openai-completions") return null;
-  const usage = chunk.usage ?? chunk.choices?.[0]?.usage;
-  if (!usage) return null;
-  const cacheRead = usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? usage.cached_tokens;
-  const cacheWrite = usage.prompt_tokens_details?.cache_write_tokens;
-  // OpenAI-compatible prompt totals include cache hits and cache writes.
-  const read = cacheRead ?? previous?.cacheRead;
-  const write = cacheWrite ?? previous?.cacheWrite;
-  return measuredTokens({
-    input: Number.isSafeInteger(usage.prompt_tokens)
-      ? usage.prompt_tokens - (read ?? 0) - (write ?? 0) : previous?.input,
-    output: usage.completion_tokens ?? previous?.output,
-    cacheRead: read, cacheWrite: write,
-    totalTokens: usage.total_tokens ?? previous?.totalTokens,
-  });
+  if (api === "openai-completions") {
+    const usage = chunk.usage ?? chunk.choices?.[0]?.usage;
+    if (usage) return {
+      prompt: usage.prompt_tokens,
+      output: usage.completion_tokens,
+      cacheRead: usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? usage.cached_tokens,
+      cacheWrite: usage.prompt_tokens_details?.cache_write_tokens,
+      totalTokens: usage.total_tokens,
+    };
+  }
+  return null;
+}
+
+function normalizeProviderCounters(counters, completedAnthropic = false) {
+  const {prompt, ...usage} = counters;
+  if (prompt !== undefined) usage.input = prompt - (usage.cacheRead ?? 0) - (usage.cacheWrite ?? 0);
+  // Native Anthropic has no total field. Derive it only when the complete
+  // stream reported every component, including explicit zeroes.
+  if (completedAnthropic && tokenComponents.every(key => isTokenCount(usage[key])))
+    usage.totalTokens = tokenComponents.reduce((sum, key) => sum + usage[key], 0);
+  return measuredTokens(usage);
 }
 
 // Instrument only this invocation's ModelRuntime. Each logical stream owns its
@@ -50,6 +58,8 @@ export function modelAttempts(invocationId, provider, publish = () => {}, connec
       const connection = hasConnectionOrigin ? `${connectionOrigin}:${provider}:${addressDigest}` : addressDigest;
       const transport = options.fetch ?? globalThis.fetch;
       let current;
+      let counters;
+      let anthropicStopped = false;
       let retryAllowed = false;
       const stream = streamSimple(model, context, {...options,
         fetch: async (request, init) => {
@@ -59,6 +69,8 @@ export function modelAttempts(invocationId, provider, publish = () => {}, connec
           retryAllowed = false;
           const now = Date.now();
           const previous = current;
+          counters = null;
+          anthropicStopped = false;
           current = {id: `${invocationId}:${rows.length + 1}`, provider, model: model.id,
             connection, started_at_ms: now, retry_of: previous?.id ?? null, status: "unknown",
             response_model: null, latency_ms: null, first_text_ms: null, provider_usage: null,
@@ -85,14 +97,19 @@ export function modelAttempts(invocationId, provider, publish = () => {}, connec
         },
         onProviderStreamEvent: async (chunk, actualModel) => {
           if (current && chunk && typeof chunk === "object") {
+            if (model.api === "anthropic-messages" && chunk.type === "message_stop") anthropicStopped = true;
             const declared = model.api === "openai-completions" ? chunk.model : chunk.message?.model;
             const firstModel = current.response_model === null && typeof declared === "string";
             if (firstModel) current.response_model = declared;
             const delta = model.api === "openai-completions" ? chunk.choices?.[0]?.delta?.content : chunk.delta?.text;
             const firstText = current.first_text_ms === null && typeof delta === "string" && delta.length > 0;
             if (firstText) current.first_text_ms = Date.now() - current.started_at_ms;
-            const tokens = streamingTokens(model.api, chunk, current.provider_usage);
-            const usageChanged = tokens && tokenFields.some(key => tokens[key] !== current.provider_usage?.[key]);
+            const reported = providerCounters(model.api, chunk);
+            if (reported) for (const [key, value] of Object.entries(reported)) {
+              if (isTokenCount(value)) (counters ??= {})[key] = value;
+            }
+            const tokens = counters ? normalizeProviderCounters(counters) : null;
+            const usageChanged = tokenFields.some(key => tokens?.[key] !== current.provider_usage?.[key]);
             if (usageChanged) current.provider_usage = tokens;
             if (firstModel || firstText || usageChanged) publish(current);
           }
@@ -102,19 +119,19 @@ export function modelAttempts(invocationId, provider, publish = () => {}, connec
       void stream.result().then(message => {
         if (!current) return;
         const reason = message.stopReason;
+        const succeeded = ["stop","toolUse","length"].includes(reason);
         current.latency_ms ??= Date.now() - current.started_at_ms;
         current.response_model ??= message.responseModel ?? null;
-        // A stream callback may interrupt after the provider sent its latest
-        // usage, before Pi applied that chunk to the terminal message.
-        const finalUsage = measuredTokens(message.usage);
-        if (reason !== "aborted" && reason !== "error") current.provider_usage = finalUsage ?? current.provider_usage;
-        else current.provider_usage ??= finalUsage;
+        // Pi's terminal usage may describe only the last chunk and contain
+        // defaults for missing counters. It is a fallback when no raw usage arrived.
+        if (!counters) current.provider_usage = measuredTokens(message.usage);
+        else if (succeeded && anthropicStopped) current.provider_usage = normalizeProviderCounters(counters, true);
         const cost = message.usage?.cost;
         if (Number.isFinite(cost?.total) && cost.total > 0 && cost.totalFromProvider !== true)
           current.estimated_usd = cost.total;
         if (reason === "aborted") current.status = "interrupted";
         else if (reason === "error") current.status = current.http_status >= 200 && current.http_status < 300 ? "interrupted" : "failed";
-        else if (["stop","toolUse","length"].includes(reason)) current.status = "succeeded";
+        else if (succeeded) current.status = "succeeded";
         publish(current);
       }, () => {
         if (current && current.status === "unknown") {

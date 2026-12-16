@@ -761,6 +761,12 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       const message = '当前作品多长？';
       const reply = '我已开始剪辑。';
+      const output = {
+        ...task,
+        'current_timeline_version_id': 'v2',
+        'timeline_sequence': 2,
+        'output_ready': true,
+      };
       final history = <Map<String, dynamic>>[];
       late String requestId;
       Map<String, dynamic> currentJob = {
@@ -771,6 +777,17 @@ void main() {
       };
       final store = host(
         (request) async {
+          if (request.url.path == '/api/creation-tasks/task-a') {
+            expectSync(request.method, 'GET');
+            return json({'task': output});
+          }
+          if (request.url.path == '/api/creation-tasks/task-a/execution') {
+            expectSync(request.method, 'GET');
+            return json({
+              'task_id': 'task-a',
+              'job': {'id': currentJob['id'], 'status': currentJob['status']},
+            });
+          }
           if (request.url.path.endsWith('/command-context')) {
             return json({...contextData, 'task_id': 'task-a'});
           }
@@ -787,8 +804,12 @@ void main() {
           });
         },
         history: (_) => history,
-        currentJob: (_) => currentJob,
-      );
+        currentTasks: () => [output],
+        currentJob: (jobId) {
+          expectSync(jobId, isNull, reason: 'discussion has no job origin');
+          return currentJob;
+        },
+      )..tasks = [output];
       addTearDown(store.dispose);
       final commands = CommandController(store);
       addTearDown(commands.dispose);
@@ -822,6 +843,28 @@ void main() {
       await tester.pumpAndSettle();
       expect(original, findsNothing);
       expect(find.textContaining('媒体预览与处理已完成'), findsOneWidget);
+
+      currentJob = {
+        'id': 'job-earlier',
+        'kind': 'creation_task_run',
+        'status': 'succeeded',
+        'assistant_turn_id': conversation,
+      };
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(find.text('作品进度 · 这一步已完成'), findsOneWidget);
+      expect(find.textContaining('这条请求 ·'), findsNothing);
+      expect(find.textContaining('另一条请求 ·'), findsNothing);
+      await tester.tap(find.text('作品当前第 2 版可播放'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TaskResultSheet>(find.byType(TaskResultSheet)).origin,
+        isNull,
+      );
+      expect(find.text('作品当前第 2 版'), findsOneWidget);
+      expect(find.text('下载并播放'), findsOneWidget);
+      await tester.tap(find.byTooltip('关闭作品'));
+      await tester.pumpAndSettle();
 
       final row = turn(message, reply, request: requestId, taskId: 'task-a');
       for (final fields in <Map<String, Object?>>[
@@ -1239,6 +1282,7 @@ void main() {
   testWidgets(
     'result sheet keeps the opening turn distinct from current jobs and output',
     (tester) async {
+      const questionTurn = '035556c1-f0f4-4e33-a054-e35b63760608';
       var version = 2;
       var executionJob = 'job-a';
       var progressJob = executionJob;
@@ -1305,6 +1349,10 @@ void main() {
             ...turn('', '已自动检查成片。', taskId: 'task-a', id: conversation),
             'message': null,
           },
+          {
+            ...turn('现在有多长？', '六秒。', taskId: 'task-a', id: questionTurn),
+            'reply_only': true,
+          },
         ],
         currentJob: (jobId) {
           if (fallback) {
@@ -1350,9 +1398,17 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('已自动检查成片。'), findsOneWidget);
+      expect(find.text('本轮仅回复文字，未启动制作。'), findsOneWidget);
       expect(find.textContaining('查看进度和结果'), findsOneWidget);
       await tester.tap(find.textContaining('查看进度和结果'));
       await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<TaskResultSheet>(find.byType(TaskResultSheet))
+            .origin
+            ?.turnId,
+        turnId,
+      );
       void checkExecution(String label) {
         expect(find.textContaining('$label · 执行中'), findsOneWidget);
         expect(find.textContaining('作业 $executionJob'), findsOneWidget);

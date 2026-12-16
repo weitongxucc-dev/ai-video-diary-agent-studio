@@ -152,12 +152,13 @@ class _ConversationJobStatusState extends State<ConversationJobStatus>
           ? '请刷新查看当前版本'
           : '作品${taskStatusLabel(widget.taskStatus)}';
     }
-    final label = workProgressText(
+    final progressText = workProgressText(
       job,
       activity: workActivityName(job.stage),
       requestTurn: widget.turnId,
       owner: job.assistantTurnId,
     );
+    final label = widget.turnId == null ? '作品进度 · $progressText' : progressText;
     final progress = job.progress;
     if (job.rawStatus == 'running' &&
         progress != null &&

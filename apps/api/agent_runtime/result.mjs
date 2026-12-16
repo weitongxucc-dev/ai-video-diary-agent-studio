@@ -4,11 +4,24 @@ import { measuredTokens, modelAttempts } from "./model-attempts.mjs";
 
 const QUEUE_STATUSES = new Set(["queued", "dequeued", "consumed", "cancelled", "pending", "running", "completed"]);
 
+function aggregateAttemptUsage(rows) {
+  // A retry does not prove the first request was unbilled. Skip only a
+  // rate-limit refusal with no reported usage.
+  const [first, ...following] = rows
+    .filter(row => row.provider_usage || row.status !== "failed" || row.http_status !== 429)
+    .map(row => row.provider_usage);
+  if (!first || following.some(usage => !usage)) return null;
+  const totals = Object.fromEntries(Object.entries(first)
+    .filter(([key]) => following.every(usage => Object.hasOwn(usage, key)))
+    .map(([key, value]) => [key, following.reduce((sum, usage) => sum + usage[key], value)]));
+  return Object.keys(totals).length ? totals : null;
+}
+
 /** This invocation's results only; restoring SDK history never replays receipts. */
 export function createSessionResult(sessionId, provider = null, model = null, publishAttempt, connectionOrigin) {
   const result = {type:"creation_session_result", protocol:1, owner:"pi-coding-agent-sdk",
     session_id:sessionId, provider, model, status:"failed", answer:"", tool_results:[],
-    provider_usage:null, usage_status:"unknown", trace_events:[]};
+    provider_usage:null, trace_events:[]};
   const usageSeen = new WeakSet();
   const invocationId = randomUUID();
   const attempts = modelAttempts(invocationId, provider, publishAttempt, connectionOrigin);
@@ -42,16 +55,13 @@ export function createSessionResult(sessionId, provider = null, model = null, pu
     }
     return refs;
   }
-  function recordUsage(usage) {
-    const values = measuredTokens(usage);
-    if (!values) return;
-    result.provider_usage ??= {};
-    for (const [key, value] of Object.entries(values)) result.provider_usage[key] =
-      (result.provider_usage[key] ?? 0) + value;
-    result.usage_status = "known";
+  function addUsage(totals, values) {
+    if (!values) return totals;
+    totals ??= {};
+    for (const [key, value] of Object.entries(values)) totals[key] = (totals[key] ?? 0) + value;
+    return totals;
   }
-  function usageDetails() {
-    const usage = result.provider_usage;
+  function usageDetails(usage) {
     const details = {provider: result.provider || null, model: result.model || null,
       input_tokens: Number.isInteger(usage?.input) ? usage.input : null,
       output_tokens: Number.isInteger(usage?.output) ? usage.output : null,
@@ -122,7 +132,7 @@ export function createSessionResult(sessionId, provider = null, model = null, pu
       if (event.type === "message_end" && event.message.role === "assistant") {
         if (!usageSeen.has(event.message)) {
           usageSeen.add(event.message);
-          recordUsage(event.message.usage);
+          result.provider_usage = addUsage(result.provider_usage, measuredTokens(event.message.usage));
           messageCount += 1;
           if (messageStarted !== null) {
             latency += Math.max(0, Math.round(eventTime(event) - messageStarted));
@@ -146,6 +156,14 @@ export function createSessionResult(sessionId, provider = null, model = null, pu
       }
       if (event.type === "agent_settled") result.status = "settled";
     },
-    value:()=>{ const {_cost, ...publicResult} = result; return {...publicResult, model_attempts: attempts.rows, usage_details:usageDetails()}; },
+    value() {
+      const {_cost, ...publicResult} = result;
+      // The attempt ledger includes partial streams and retries exactly once.
+      // SDK message totals remain the fallback when no transport was observed.
+      const usage = attempts.rows.length ? aggregateAttemptUsage(attempts.rows) : publicResult.provider_usage;
+      const known = attempts.rows.length ? Number.isSafeInteger(usage?.totalTokens) : Boolean(usage);
+      return {...publicResult, provider_usage: usage, usage_status: known ? "known" : "unknown",
+        model_attempts: attempts.rows, usage_details: usageDetails(usage)};
+    },
   };
 }

@@ -775,6 +775,7 @@ class TaskAssistantTurnUseCase:
         quality_continuation = None
         timeline_action = None
         media_authorization_refused = False
+        awaiting_device_for_edit = False
         media_job, edit_request, script_tool, segment_revision, timeline_restore = (None, None, None, None, None)
         if isinstance(preview, dict) and preview.get('kind') in {'execution_action', 'execution_result'} and (preview.get('applied_edit') is not None):
             edit_request = (yield ReadAppliedEdit(task_id, turn_id, preview['applied_edit']))
@@ -824,6 +825,7 @@ class TaskAssistantTurnUseCase:
             edit_request = (yield ReadAppliedEdit(task_id, turn_id, preview))
             timeline_action = 'apply'
             edit_preview = None
+            awaiting_device_for_edit = preview.get('awaiting_device_for_edit') is True
             # The projection already distinguishes a committed edit from a
             # failed subsequent render. Do not erase that outcome here.
             reply = reply.strip() or '修改已保存，可撤销；本次尚未重新生成视频。'
@@ -942,13 +944,15 @@ class TaskAssistantTurnUseCase:
             from app.assistant.result_projection import execution_readiness_message
             edit_readiness = edit_request.result.get('execution_readiness')
             readiness_message = execution_readiness_message(edit_readiness)
-            if readiness_message and not reply.endswith(readiness_message):
+            if (readiness_message and not reply.endswith(readiness_message)
+                    and not (awaiting_device_for_edit and edit_readiness.get('status') == 'authorization_ready')):
                 reply += ' ' + readiness_message
         completed_local_edit = None
         if edit_request is not None and not any((media_job, edit_preview, execution_status, script_draft,
                 timeline_restore, quality_continuation, script_window_request, segment_revision,
                 storyboard_regeneration, script_tool, topic_candidates)):
-            completed_local_edit = self._conversations_for().completed_local_edit(turn_id, edit_request.model_dump(mode='json'))
+            if not awaiting_device_for_edit:
+                completed_local_edit = self._conversations_for().completed_local_edit(turn_id, edit_request.model_dump(mode='json'))
             if completed_local_edit is not None:
                 reply = (yield SafeText(completed_local_edit['summary'], workspace_id))
         reference_outcome = None
@@ -974,6 +978,8 @@ class TaskAssistantTurnUseCase:
         result = {'kind': 'task_turn', 'goal_business_actions': self.action_proofs(workspace_id, task_id, turn_id, media_job=media_job, edit_preview=edit_preview, edit_request=edit_request, execution_status=execution_status), 'edit_preview': bool(edit_preview), 'script_draft': script_draft.id if script_draft else None, 'execution_action': execution_action, 'execution_status': execution_status.get('job', {}).get('status') if isinstance(execution_status, dict) and isinstance(execution_status.get('job'), dict) else None, 'topic_candidates': bool(topic_candidates), 'timeline_action': timeline_action, 'storyboard_regeneration': (yield SerializeView(storyboard_regeneration, 'json')) if storyboard_regeneration else None, 'response': (yield SerializeView(response, 'json'))}
         if completed_local_edit is not None:
             result['completed_local_edit'] = completed_local_edit
+        if awaiting_device_for_edit and edit_request.status == 'recorded':
+            result['awaiting_device_for_edit'] = edit_request.result['operation']['result_version_id']
         if reference_outcome is not None:
             result['reference_edit_outcome'] = reference_outcome
         if reply_only and reply.strip() and not result['goal_business_actions']:
