@@ -315,6 +315,86 @@ def test_render_running_memory_is_host_headroom_with_explicit_own_process_limits
     assert probe.continue_unit(grant) is True
 
 
+def test_render_io_limits_total_bytes_per_grant_not_single_peak(tmp_path, monkeypatch, render_metadata_host):
+    import app.host_resource_probes as probes
+    probe = HostResourceProbe(tmp_path/"db", disk_paths=(tmp_path,), budget=HostBudget(
+        100, 100, None, 100, 100, 1024, sample_seconds=.1, cpu_render=_render_budget()))
+    grant = Grant("request", "workspace", "creation_job", "job", "render:digest",
+                  "a"*64, 1, 1, "token", probe.database_path)
+    monkeypatch.setattr(probe, "_grant_resources", lambda _: _render_resources())
+    clock = [0.]
+    monkeypatch.setattr(probes, "time", SimpleNamespace(monotonic=lambda: clock[0],
+        sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds)))
+    totals = iter([0, 150, 150, 150, 290, 310, 310, 460])
+    monkeypatch.setattr(psutil, "disk_io_counters", lambda *, perdisk:
+        {"disk0": SimpleNamespace(read_bytes=next(totals), write_bytes=0)})
+    monkeypatch.setattr(psutil, "disk_partitions", lambda **_: [])
+    assert probe.continue_unit(grant)  # 1500 B/s burst, 150 B of the 300 B allowance.
+    clock[0] = 1.
+    assert probe.continue_unit(grant)
+    clock[0] = 2.
+    with pytest.raises(HostResourceRefusal) as error:
+        probe.continue_unit(grant)
+    io = error.value.decision.checks["disk_io_bytes_per_second"]
+    assert not io["passed"] and io["delta_bytes"] == 310
+    assert probe.continue_unit(replace(grant, generation=2))
+    monkeypatch.setattr(psutil, "disk_io_counters", lambda **_: None)
+    with pytest.raises(HostResourceRefusal) as missing:
+        probe.continue_unit(replace(grant, generation=2))
+    assert missing.value.decision.reason == "disk_io_before_unavailable"
+
+
+def test_render_cannot_miss_background_overrun_after_window_rolls(tmp_path, monkeypatch, render_metadata_host):
+    import app.host_resource_probes as probes
+    probe = HostResourceProbe(tmp_path/"db", disk_paths=(tmp_path,), budget=HostBudget(
+        100, 100, None, 100, 100, 1024, sample_seconds=.1, cpu_render=_render_budget()))
+    grant = Grant("request", "workspace", "creation_job", "job", "render:digest",
+                  "a"*64, 1, 1, "token", probe.database_path)
+    monkeypatch.setattr(probe, "_grant_resources", lambda _: _render_resources())
+    clock = [0.]
+    monkeypatch.setattr(probes, "time", SimpleNamespace(monotonic=lambda: clock[0],
+        sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds)))
+    monkeypatch.setattr(psutil, "disk_partitions", lambda **_: [])
+    total = [0]
+    monkeypatch.setattr(psutil, "disk_io_counters", lambda *, perdisk:
+        {"disk0": SimpleNamespace(read_bytes=total[0], write_bytes=0)})
+    assert probe.continue_unit(grant)
+    total[0] = 320
+    for second in range(1, 6):
+        clock[0] = float(second)
+        probe._observe_base()
+    with pytest.raises(HostResourceRefusal) as error:
+        probe.continue_unit(grant)
+    assert error.value.recoverable_pressure
+    assert error.value.decision.checks["disk_io_bytes_per_second"]["delta_bytes"] == 320
+    assert probe.continue_unit(replace(grant, generation=2))
+
+
+def test_scheduled_render_diagnostics_do_not_delay_or_bypass_checks(tmp_path, monkeypatch, render_metadata_host):
+    import app.host_resource_probes as probes
+    probe = HostResourceProbe(tmp_path/"db", disk_paths=(tmp_path,), budget=HostBudget(
+        100, 100, None, 100, None, 1024, sample_seconds=.1, cpu_render=_render_budget()))
+    grant = Grant("request", "workspace", "creation_job", "job", "render:digest",
+                  "a"*64, 1, 1, "token", probe.database_path)
+    monkeypatch.setattr(probe, "_grant_resources", lambda _: _render_resources())
+    monkeypatch.setattr(probes.time, "sleep", lambda _: pytest.fail("diagnostic blocked execution"))
+    totals = iter([0, 100, 150, 200])
+    monkeypatch.setattr(psutil, "disk_io_counters", lambda: SimpleNamespace(read_bytes=next(totals), write_bytes=0))
+
+    def sample(g):
+        decision = probe._sample(_render_resources(), running_render=True, cpu_grant=g)
+        assert decision.verdict and decision.checks["cpu_observation"]["diagnostic_only"]
+        return decision.checks["disk_io_bytes_per_second"]
+
+    assert sample(grant)["actual"] is None
+    assert sample(grant)["delta_bytes"] == 100
+    assert sample(replace(grant, generation=2))["state"] == "unknown"
+    monkeypatch.setattr(psutil, "disk_usage", lambda _: SimpleNamespace(free=0))
+    with pytest.raises(HostResourceRefusal) as full:
+        probe.continue_unit(replace(grant, generation=2))
+    assert full.value.decision.verdict is False
+
+
 @pytest.mark.parametrize("failure", ["headroom","memory_unknown","scope_unknown"])
 def test_render_runtime_keeps_other_host_and_unknown_gates(tmp_path, monkeypatch, failure, render_metadata_host):
     render = replace(_render_budget(),additional_memory_bytes=2*1024**3)

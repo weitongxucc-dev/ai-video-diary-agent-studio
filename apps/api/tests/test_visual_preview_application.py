@@ -41,7 +41,9 @@ def visual_application(permitted_media_state, monkeypatch):
     # native RSS/thread/deadline/PGID gates remain.
     monkeypatch.setattr(psutil, 'swap_memory', lambda: original_swap()._replace(used=0))
     state.fixture_disk_io_baseline = psutil.disk_io_counters()
-    monkeypatch.setattr(psutil, 'disk_io_counters', lambda **kwargs: state.fixture_disk_io_baseline)
+    per_disk_baseline = psutil.disk_io_counters(perdisk=True)
+    monkeypatch.setattr(psutil, 'disk_io_counters', lambda **kwargs:
+                        per_disk_baseline if kwargs.get('perdisk') else state.fixture_disk_io_baseline)
     monkeypatch.setattr(psutil, 'cpu_percent', lambda *args, **kwargs: 0.0)
     state.runtime = state.preview_runtime
     # The macOS CI encode of the full 1080×1920 overlay and subtitle preview
