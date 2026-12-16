@@ -66,8 +66,19 @@ function readStoredPreparation(scope: string): StoredPreparation | null {
 }
 
 export function readCpuPreparationAttempt(scope: string): CpuPreparationAttempt | null {
-  const value = readStoredPreparation(scope);
+  return currentAttempt(readStoredPreparation(scope));
+}
+
+function currentAttempt(value: StoredPreparation | null): CpuPreparationAttempt | null {
   return value && 'payload' in value ? value : null;
+}
+
+export function isSameCpuPreparationAttempt(current: CpuPreparationAttempt | null, expected: CpuPreparationAttempt | null): boolean {
+  return current?.scope === expected?.scope
+    && current?.payload.request_id === expected?.payload.request_id
+    && current?.workId === expected?.workId
+    && Boolean(current?.finalized) === Boolean(expected?.finalized)
+    && Boolean(current?.inputRejected) === Boolean(expected?.inputRejected);
 }
 
 function cutFromAttempt(attempt: CpuPreparationAttempt): CutPreparation | null {
@@ -77,29 +88,46 @@ function cutFromAttempt(attempt: CpuPreparationAttempt): CutPreparation | null {
 }
 
 export function readCpuCutPreparations(scope: string) {
-  const saved = readStoredPreparation(scope);
-  const latest = saved && 'payload' in saved ? cutFromAttempt(saved) : null;
+  return cutPreparations(readStoredPreparation(scope));
+}
+
+function cutPreparations(saved: StoredPreparation | null) {
+  const attempt = currentAttempt(saved);
+  const latest = attempt ? cutFromAttempt(attempt) : null;
   const earlier = saved?.earlierCuts ?? [];
   return latest ? [latest, ...earlier.filter(cut => cut.workId !== latest.workId)] : earlier;
 }
 
-export function saveCpuPreparationAttempt(attempt: CpuPreparationAttempt) {
-  // Persist before submitting so a lost response retains the original UUID.
-  const saved = readStoredPreparation(attempt.scope);
-  const earlier = saved?.earlierCuts ?? [];
-  const retiring = saved && 'payload' in saved && saved.payload.request_id !== attempt.payload.request_id
-    ? cutFromAttempt(saved) : null;
-  const earlierCuts = retiring ? [retiring, ...earlier.filter(cut => cut.workId !== retiring.workId)] : earlier;
-  const submittedAt = saved && 'payload' in saved && saved.payload.request_id === attempt.payload.request_id
-    ? saved.submittedAt ?? attempt.submittedAt : attempt.submittedAt;
-  const next = { scope: attempt.scope, payload: attempt.payload, submittedAt, workId: attempt.workId,
-    finalized: attempt.finalized, inputRejected: attempt.inputRejected, ...(earlierCuts.length ? { earlierCuts } : {}) };
-  localStorage.setItem(cpuPreparationAttemptKey(attempt.scope), JSON.stringify(next));
+async function updateAttempt(scope: string, expected: CpuPreparationAttempt | null, signal: AbortSignal | undefined,
+  update: (saved: StoredPreparation | null, key: string) => void): Promise<boolean> {
+  const key = cpuPreparationAttemptKey(scope);
+  const compareAndWrite = () => {
+    signal?.throwIfAborted();
+    const saved = readStoredPreparation(scope);
+    if (!isSameCpuPreparationAttempt(currentAttempt(saved), expected)) return false;
+    update(saved, key);
+    return true;
+  };
+  return navigator.locks ? navigator.locks.request(key, { signal }, compareAndWrite) : compareAndWrite();
+}
+
+export function saveCpuPreparationAttempt(attempt: CpuPreparationAttempt, expected: CpuPreparationAttempt | null, signal?: AbortSignal) {
+  return updateAttempt(attempt.scope, expected, signal, (saved, key) => {
+    const current = currentAttempt(saved);
+    const sameRequest = current?.payload.request_id === attempt.payload.request_id;
+    const earlierCuts = sameRequest ? saved?.earlierCuts ?? [] : cutPreparations(saved);
+    const submittedAt = (sameRequest ? current?.submittedAt : undefined) ?? attempt.submittedAt;
+    const { scope, payload, workId, finalized, inputRejected } = attempt;
+    const next = { scope, payload, submittedAt, workId, finalized, inputRejected, ...(earlierCuts.length ? { earlierCuts } : {}) };
+    localStorage.setItem(key, JSON.stringify(next));
+  });
 }
 
 /** Correcting a rejected request discards only the current draft. */
-export function clearCpuPreparationAttempt(scope: string) {
-  const earlierCuts = readCpuCutPreparations(scope);
-  if (earlierCuts.length) localStorage.setItem(cpuPreparationAttemptKey(scope), JSON.stringify({ scope, cleared: true, earlierCuts }));
-  else localStorage.removeItem(cpuPreparationAttemptKey(scope));
+export function clearCpuPreparationAttempt(expected: CpuPreparationAttempt, signal?: AbortSignal) {
+  return updateAttempt(expected.scope, expected, signal, (saved, key) => {
+    const earlierCuts = cutPreparations(saved);
+    if (earlierCuts.length) localStorage.setItem(key, JSON.stringify({ scope: expected.scope, cleared: true, earlierCuts }));
+    else localStorage.removeItem(key);
+  });
 }

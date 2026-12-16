@@ -21,6 +21,7 @@ vi.mock("@/lib/supabase/client", () => ({
 }));
 
 import { FormalMembersPage } from "../FormalMembersPage";
+import { invitationProgressKey } from "../invitation-progress";
 
 const owner: CompanionContext = {
   member_id: "owner-a", device_id: "device-a", workspace_id: "owner-space-a",
@@ -40,7 +41,23 @@ function receipt() {
   return { id: inviteId, token, expires_at: new Date(Date.now() + 3_600_000).toISOString(), target_workspace_id: target };
 }
 
+let restoreLocks: () => void;
 beforeEach(() => {
+  window.localStorage.clear();
+  const locks = new Set<string>();
+  const locksDescriptor = Object.getOwnPropertyDescriptor(navigator, "locks");
+  Object.defineProperty(navigator, "locks", { configurable: true, value: {
+    request: vi.fn(async (key: string, _options: LockOptions, callback: (lock: Lock | null) => unknown) => {
+      if (locks.has(key)) return callback(null);
+      locks.add(key);
+      try { return await callback({ name: key, mode: "exclusive" }); }
+      finally { locks.delete(key); }
+    }),
+  } });
+  restoreLocks = () => {
+    if (locksDescriptor) Object.defineProperty(navigator, "locks", locksDescriptor);
+    else Reflect.deleteProperty(navigator, "locks");
+  };
   mocks.authChange = null;
   mocks.read.mockReset().mockResolvedValue(owner);
   fetchRequest.mockReset();
@@ -60,6 +77,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  restoreLocks();
+  vi.restoreAllMocks();
 });
 
 async function submitInvitation() {
@@ -91,6 +110,10 @@ it("uses the reserved space in the actual invite QR and revokes the same unused 
     method: "POST", body: JSON.stringify({ target_workspace_id: target }),
   }));
   expect(document.body).not.toHaveTextContent(token);
+  const stored = localStorage.getItem(invitationProgressKey(owner));
+  expect(stored).toBeTruthy();
+  expect(stored).not.toMatch(/fixture|test-bearer|data:image|token/);
+  expect(stored).not.toContain(token);
   await confirmRevocation();
   expect(await screen.findByText("邀请已撤销。")).toBeVisible();
   expect(screen.queryByRole("img")).not.toBeInTheDocument();
@@ -103,10 +126,10 @@ it("retains the reserved space after a definite issue failure and never retries 
     .mockRejectedValueOnce(new Error("private network error"));
   await submitInvitation();
   expect(await screen.findByRole("alert")).toHaveTextContent("可以在已预留的空间中重试");
-  expect(screen.getByRole("textbox")).toHaveValue(" 剪辑伙伴 ");
+  expect(screen.getByRole("textbox")).toHaveValue("剪辑伙伴");
   fireEvent.click(screen.getByRole("button", { name: "为此空间生成邀请" }));
   await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("无法确认邀请是否已签发"));
-  expect(screen.getByRole("button", { name: "为此空间生成邀请" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: /生成.*邀请/ })).not.toBeInTheDocument();
   expect(fetchRequest.mock.calls.map(([url]) => url)).toEqual([spaceUrl, inviteUrl, inviteUrl]);
   expect(fetchRequest.mock.calls[2][1]?.body).toBe(JSON.stringify({ target_workspace_id: target }));
   expect(screen.getByRole("alert")).not.toHaveTextContent(/private/);
@@ -161,4 +184,74 @@ it("discards an old invite response after switching accounts and never exposes m
   expect(nativeCode).not.toHaveBeenCalled();
   expect(screen.queryByRole("heading", { name: "设备邀请" })).not.toBeInTheDocument();
   expect(screen.queryByRole("img")).not.toBeInTheDocument();
+});
+
+it("records the original reservation before sending and blocks re-entry while its response is still outstanding", async () => {
+  let loseResponse!: (error: Error) => void;
+  fetchRequest.mockImplementationOnce(() => {
+    expect(JSON.parse(localStorage.getItem(invitationProgressKey(owner))!)).toMatchObject({ step: "reserving" });
+    return new Promise((_resolve, reject) => { loseResponse = reject; });
+  });
+  await submitInvitation();
+  await waitFor(() => expect(fetchRequest).toHaveBeenCalledTimes(1));
+  cleanup();
+  render(<FormalMembersPage />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("无法确认成员空间是否已预留");
+  await act(async () => loseResponse(new Error("connection dropped after sending")));
+  expect(screen.queryByRole("button", { name: "生成设备邀请" })).not.toBeInTheDocument();
+  expect(fetchRequest).toHaveBeenCalledTimes(1);
+});
+
+it("retains the guard for the first owner across a switch and re-entry after an unknown issue", async () => {
+  fetchRequest.mockResolvedValueOnce(Response.json({ workspace_id: target }, { status: 201 }));
+  fetchRequest.mockImplementationOnce(async () => {
+    expect(JSON.parse(localStorage.getItem(invitationProgressKey(owner))!)).toMatchObject({ step: "issuing", target });
+    throw new Error("connection dropped after sending");
+  });
+  await submitInvitation();
+  expect(await screen.findByRole("alert")).toHaveTextContent("无法确认邀请是否已签发");
+  const other = { ...owner, member_id: "owner-b", name: "主账号乙" };
+  mocks.read.mockResolvedValue(other);
+  await act(async () => mocks.authChange?.("SIGNED_IN", { user: { id: other.member_id } }));
+  expect(await screen.findByRole("textbox", { name: "成员空间名称" })).toHaveValue("");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  mocks.read.mockResolvedValue(owner);
+  await act(async () => mocks.authChange?.("SIGNED_IN", { user: { id: owner.member_id } }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("无法确认邀请是否已签发");
+  cleanup();
+  render(<FormalMembersPage />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("无法确认邀请是否已签发");
+  expect(screen.queryByRole("button", { name: /生成.*邀请/ })).not.toBeInTheDocument();
+  expect(fetchRequest.mock.calls.map(([url]) => url)).toEqual([spaceUrl, inviteUrl]);
+});
+
+it("on re-entry recovers the confirmed reservation after a rejected issue without reserving again", async () => {
+  fetchRequest.mockResolvedValueOnce(Response.json({ workspace_id: target }, { status: 201 }))
+    .mockResolvedValueOnce(Response.json({ detail: "fixture" }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json(receipt(), { status: 201 }));
+  await submitInvitation();
+  expect(await screen.findByRole("alert")).toHaveTextContent("可以在已预留的空间中重试");
+  cleanup();
+  render(<FormalMembersPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "为此空间生成邀请" }));
+  expect(await screen.findByRole("img")).toBeVisible();
+  expect(fetchRequest.mock.calls.map(([url]) => url)).toEqual([spaceUrl, inviteUrl, inviteUrl]);
+  expect(fetchRequest.mock.calls[2][1]?.body).toBe(JSON.stringify({ target_workspace_id: target }));
+  cleanup();
+  render(<FormalMembersPage />);
+  expect(await screen.findByText(/重开后无法找回二维码/)).toBeVisible();
+  expect(screen.queryByRole("img")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /生成.*邀请/ })).not.toBeInTheDocument();
+  expect(fetchRequest).toHaveBeenCalledTimes(3);
+});
+
+it("does not send a reservation if the local guard cannot be stored", async () => {
+  const store = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+    if (key === invitationProgressKey(owner)) throw new DOMException("storage full", "QuotaExceededError");
+    store.call(this, key, value);
+  });
+  await submitInvitation();
+  expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法核对本机邀请记录");
+  expect(fetchRequest).not.toHaveBeenCalled();
 });

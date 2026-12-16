@@ -9,7 +9,7 @@ import { DeviceInvitationManagement } from "./DeviceInvitationManagement";
 
 type IdentityState =
   | { status: "loading" | "unavailable" | "signed_out" }
-  | { status: "ready"; identity: CompanionIdentity; scope: AbortSignal };
+  | { status: "ready"; identity: CompanionIdentity; scope: AbortSignal; revision: number };
 
 export function FormalMembersPage() {
   const [state, setState] = useState<IdentityState>({ status: "loading" });
@@ -28,7 +28,7 @@ export function FormalMembersPage() {
         if (request !== revision) return;
         currentMember = member_id;
         scope = new AbortController();
-        setState({ status: "ready", identity: { member_id, device_id, workspace_id, name, role }, scope: scope.signal });
+        setState({ status: "ready", identity: { member_id, device_id, workspace_id, name, role }, scope: scope.signal, revision: request });
       }, () => {
         if (request === revision) setState({ status: "unavailable" });
       });
@@ -70,8 +70,8 @@ export function FormalMembersPage() {
         {state.status === "signed_out" ? <p><a href="/signin">重新登录</a>后可查看成员身份。</p> : null}
         {state.status === "ready" ? <>
           <p>当前身份：<strong>{state.identity.name ?? "已确认账号"}</strong> · {state.identity.role === "owner" ? "设备主账号" : "设备成员"}</p>
-          <p>完整成员名册及已加入成员的移除暂不可用。</p>
-          {state.identity.role === "owner" ? <DeviceInvitationManagement identity={state.identity} scope={state.scope} /> : null}
+          <p>此页暂不提供正式成员名册，也无法移除已加入的成员。</p>
+          {state.identity.role === "owner" ? <DeviceInvitationManagement key={state.revision} identity={state.identity} scope={state.scope} /> : null}
         </> : null}
       </section>
     </AppShell>

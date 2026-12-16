@@ -49,7 +49,7 @@ function mockRequests(media: (path: string, init?: RequestInit) => Promise<Respo
 }
 
 async function verifyPreparation() {
-  if (!localStorage.getItem(savedPreparationKey)) saveCpuPreparationAttempt(savedPreparation);
+  if (!localStorage.getItem(savedPreparationKey)) await saveCpuPreparationAttempt(savedPreparation, null);
   await waitFor(() => expect(screen.getByRole("button", { name: "核对截取准备" })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: "核对截取准备" }));
 }
@@ -111,9 +111,11 @@ it("checks the latest cut preparation on demand before allowing an explicit save
 
 it("recovers an older cut preparation after a newer receipt cannot be used", async () => {
   const newerId = "c".repeat(32);
-  saveCpuPreparationAttempt({ ...savedPreparation, submittedAt: new Date(2026, 11, 15, 12).toISOString() });
-  saveCpuPreparationAttempt({ ...savedPreparation, workId: newerId, submittedAt: new Date(2026, 11, 16, 12).toISOString(), payload: { ...savedPreparation.payload,
-    request_id: "d5f4c852-b615-485e-91f4-005ac9b74e23" } });
+  const earlier = { ...savedPreparation, submittedAt: new Date(2026, 11, 15, 12).toISOString() };
+  const newer = { ...savedPreparation, workId: newerId, submittedAt: new Date(2026, 11, 16, 12).toISOString(), payload: { ...savedPreparation.payload,
+    request_id: "d5f4c852-b615-485e-91f4-005ac9b74e23" } };
+  await saveCpuPreparationAttempt(earlier, null);
+  await saveCpuPreparationAttempt(newer, earlier);
   const media = vi.fn((path: string) => {
     if (path === `${preparationPath}/${newerId}`) return json({ detail: "unknown /private/fixture" }, 404);
     throw new Error(`Unexpected request ${path}`);
@@ -139,9 +141,10 @@ it("recovers an older cut preparation after a newer receipt cannot be used", asy
   view.unmount();
 
   // Correcting a rejected settings draft preserves both earlier lookups in the same record.
-  saveCpuPreparationAttempt({ ...savedPreparation, workId: undefined, inputRejected: true, payload: { ...savedPreparation.payload,
-    request_id: "80a58c49-24ae-4b63-b0ba-d88be5085006" } });
-  clearCpuPreparationAttempt(actorScope);
+  const rejected = { ...savedPreparation, workId: undefined, inputRejected: true, payload: { ...savedPreparation.payload,
+    request_id: "80a58c49-24ae-4b63-b0ba-d88be5085006" } };
+  await saveCpuPreparationAttempt(rejected, newer);
+  await clearCpuPreparationAttempt(rejected);
   renderCut();
   const history = await screen.findByRole("combobox", { name: "截取准备" });
   expect(history.querySelector(`option[value="${preparationId}"]`)).toBeInTheDocument();

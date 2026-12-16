@@ -16,7 +16,8 @@ import { ApiRequestError } from '@/lib/api/transport';
 import { readLocalMemberToken, subscribeLocalMemberTokenChanges } from '@/lib/local-member-auth';
 
 import {
-  clearCpuPreparationAttempt, cpuPreparationAttemptKey, formatCpuPreparationTime, isPreparationSourceBytes, readCpuPreparationAttempt, saveCpuPreparationAttempt,
+  clearCpuPreparationAttempt, cpuPreparationAttemptKey, formatCpuPreparationTime, isPreparationSourceBytes,
+  isSameCpuPreparationAttempt, readCpuPreparationAttempt, saveCpuPreparationAttempt,
   type CpuPreparationAttempt,
 } from './cpu-preparation-attempt';
 
@@ -140,34 +141,43 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     if (!isCurrentRun(signal)) throw new PreparationNotice('成员或页面已变化，这次准备的记录会保留。');
   }, [isCurrentRun]);
 
-  const adoptStatus = useCallback((current: DeviceResourceStatus) => {
-    setStatus(current);
-    if (scope.current !== current.actor_scope) {
-      scope.current = current.actor_scope;
+  const readCurrentAttempt = useCallback((actorScope: string) => {
+    const saved = readCpuPreparationAttempt(actorScope);
+    setStorageError(false);
+    if (!isSameCpuPreparationAttempt(saved, attemptRef.current)) {
+      rememberAttempt(saved);
       setReceipt(null);
       setMeasureMp4Cut(false);
-      setStorageError(false);
-      try {
-        const saved = readCpuPreparationAttempt(current.actor_scope);
-        rememberAttempt(saved);
-        if (saved) {
-          const shape = saved.payload.shape;
-          setRatio(shape.width_px === shape.height_px ? '1:1' : shape.width_px < shape.height_px ? '9:16' : '16:9');
-          setResolution(String(Math.min(shape.width_px, shape.height_px)));
-          setFps(String(shape.frame_rate)); setDuration(String(shape.duration_seconds));
-          setClips(String(shape.clip_count)); setAudioInputs(String(shape.audio_input_count));
-          setOverlays(String(shape.overlay_count??0));
-          setTemplates(String(shape.template_count??0));
-          setNativeCommand(shape.native_command??false);
-        }
-      }
-      catch {
-        rememberAttempt(null);
-        setStorageError(true);
-        setError('暂时无法读取原准备。请重新打开此页核对，避免重复开始。');
+      if (saved) {
+        const shape = saved.payload.shape;
+        setRatio(shape.width_px === shape.height_px ? '1:1' : shape.width_px < shape.height_px ? '9:16' : '16:9');
+        setResolution(String(Math.min(shape.width_px, shape.height_px)));
+        setFps(String(shape.frame_rate)); setDuration(String(shape.duration_seconds));
+        setClips(String(shape.clip_count)); setAudioInputs(String(shape.audio_input_count));
+        setOverlays(String(shape.overlay_count??0));
+        setTemplates(String(shape.template_count??0));
+        setNativeCommand(shape.native_command??false);
       }
     }
+    return saved;
   }, [rememberAttempt]);
+
+  const protectStoredAttempt = useCallback((actorScope: string) => {
+    try {
+      return readCurrentAttempt(actorScope);
+    } catch {
+      rememberAttempt(null);
+      setReceipt(null);
+      setStorageError(true);
+      throw new PreparationNotice('暂时无法读取原准备。请重新打开此页核对，避免重复开始。');
+    }
+  }, [readCurrentAttempt, rememberAttempt]);
+
+  const requireStoredAttempt = useCallback((actorScope: string, expected: CpuPreparationAttempt | null) => {
+    if (!isSameCpuPreparationAttempt(protectStoredAttempt(actorScope), expected)) {
+      throw new PreparationNotice('另一窗口已更新准备记录。请重新读取状态，核对当前准备。');
+    }
+  }, [protectStoredAttempt]);
 
   const run = useCallback(async (action: (signal: AbortSignal) => Promise<void>) => {
     syncMember();
@@ -198,12 +208,18 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
       throw cause;
     });
     assertCurrentRun(signal);
-    adoptStatus(current);
+    setStatus(current);
+    if (scope.current !== current.actor_scope) {
+      scope.current = current.actor_scope;
+      setReceipt(null);
+      setMeasureMp4Cut(false);
+    }
+    protectStoredAttempt(current.actor_scope);
     if (expected && current.actor_scope !== expected) {
       throw new PreparationNotice('当前账号、工作区或主机已变化；没有继续另一身份的准备。');
     }
     return current;
-  }, [adoptStatus, assertCurrentRun]);
+  }, [assertCurrentRun, protectStoredAttempt]);
 
   const refresh = useCallback(() => run(async signal => {
     await currentStatus(signal);
@@ -211,9 +227,11 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     const saved = attemptRef.current;
     if (saved?.workId) {
       const result = await getDevicePreparation(saved.workId, saved.scope);
-      if (isCurrentRun(signal) && scope.current === saved.scope) setReceipt(result);
+      assertCurrentRun(signal);
+      requireStoredAttempt(saved.scope, saved);
+      setReceipt(result);
     }
-  }), [assertCurrentRun, currentStatus, isCurrentRun, run]);
+  }), [assertCurrentRun, currentStatus, requireStoredAttempt, run]);
 
   useEffect(() => {
     mounted.current = true;
@@ -243,10 +261,12 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
   }, [receipt, busy, error, refresh]);
 
   const submit = () => run(async signal => {
+    const expected = attemptRef.current;
     const current = await currentStatus(signal, status?.actor_scope);
     assertCurrentRun(signal);
-    if (!current.cpu_preparation_supported || !current.preparation_configured || storageError) return;
-    let original = attemptRef.current;
+    if (!current.cpu_preparation_supported || !current.preparation_configured) return;
+    requireStoredAttempt(current.actor_scope, expected);
+    let original = expected;
     if (!original || original.finalized) {
       const verifyPreparationContext = () => {
         assertCurrentRun(signal);
@@ -292,17 +312,26 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
       assertCurrentRun(signal);
       original = { scope: current.actor_scope, submittedAt: new Date().toISOString(),
         payload: { request_id: crypto.randomUUID(), kind: 'cpu', shape } };
-      try { saveCpuPreparationAttempt(original); }
+      let recorded: boolean;
+      try { recorded = await saveCpuPreparationAttempt(original, expected, signal); }
       catch { throw new PreparationNotice('无法保存准备记录，尚未开始。请检查磁盘空间和写入权限后重试。'); }
+      assertCurrentRun(signal);
+      if (!recorded) {
+        requireStoredAttempt(original.scope, original);
+        return;
+      }
       rememberAttempt(original);
       setMeasureMp4Cut(false);
       setReceipt(null);
     }
     assertCurrentRun(signal);
+    requireStoredAttempt(original.scope, original);
     // A known queue identity is always observed, never submitted again.
     if (original.workId) {
       const result = await getDevicePreparation(original.workId, original.scope);
-      if (isCurrentRun(signal) && scope.current === original.scope) setReceipt(result);
+      assertCurrentRun(signal);
+      requireStoredAttempt(original.scope, original);
+      setReceipt(result);
       return;
     }
     let result: DevicePreparationReceipt;
@@ -312,23 +341,26 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
       // Other failures can follow submission and must retain the fixed input.
       if (isCurrentRun(signal) && cause instanceof ApiRequestError && cause.status === 422) {
         const rejected = { ...original, inputRejected: true };
-        saveCpuPreparationAttempt(rejected);
-        rememberAttempt(rejected);
+        await saveCpuPreparationAttempt(rejected, original, signal);
+        assertCurrentRun(signal);
+        requireStoredAttempt(original.scope, rejected);
         throw new PreparationNotice('所填条件未被接受。请调整准备设置后再试。');
       }
       throw cause;
     }
     assertCurrentRun(signal);
     const saved = { ...original, workId: result.id };
-    rememberAttempt(saved);
+    await saveCpuPreparationAttempt(saved, original, signal);
+    assertCurrentRun(signal);
+    requireStoredAttempt(original.scope, saved);
     setReceipt(result);
-    saveCpuPreparationAttempt(saved);
   });
 
   const finalize = () => run(async signal => {
     if (!attempt?.workId) return;
     await currentStatus(signal, attempt.scope);
     assertCurrentRun(signal);
+    requireStoredAttempt(attempt.scope, attempt);
     const result = await finalizeDevicePreparation(attempt.workId, attempt.scope, signal);
     assertCurrentRun(signal);
     if (result.id !== attempt.workId || result.normal_work_started !== false || !terminal.has(result.state)
@@ -336,8 +368,9 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
       throw new PreparationNotice('暂时无法确认是否启用。请重新读取准备状态。');
     }
     const saved = { ...attempt, finalized: true };
-    saveCpuPreparationAttempt(saved);
-    rememberAttempt(saved);
+    await saveCpuPreparationAttempt(saved, attempt, signal);
+    assertCurrentRun(signal);
+    requireStoredAttempt(attempt.scope, saved);
     setReceipt(result);
     await currentStatus(signal, attempt.scope);
   });
@@ -346,7 +379,11 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     if (!attempt?.inputRejected || attempt.workId) return;
     await currentStatus(signal, attempt.scope);
     assertCurrentRun(signal);
-    clearCpuPreparationAttempt(attempt.scope);
+    requireStoredAttempt(attempt.scope, attempt);
+    const cleared = await clearCpuPreparationAttempt(attempt, signal);
+    assertCurrentRun(signal);
+    requireStoredAttempt(attempt.scope, null);
+    if (!cleared) return;
     setMeasureMp4Cut(attempt.payload.shape.measure_mp4_cut === true);
     rememberAttempt(null);
     setReceipt(null);
