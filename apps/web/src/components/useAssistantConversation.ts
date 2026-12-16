@@ -28,6 +28,7 @@ import {
   awaitsDraftWrite, forgetDraftWrite, readDraftWriteReceipt, rememberDraftWrite, type DraftWriteReceipt,
 } from "@/lib/assistant-draft-recovery";
 import type { AssistantScriptWindowRequest } from "@/lib/types/assistant";
+import { subscribeLocalMemberTokenChanges } from "@/lib/local-member-auth";
 
 export function assistantTaskTurnResult(turn: AssistantConversationTurn) {
   return turn.result?.kind === "task_turn" ? turn.result as AssistantTaskTurnResult : null;
@@ -214,7 +215,13 @@ function advanceDraftRevision(revisions: Map<string, number>, conversationId: st
   return next;
 }
 
-type PendingDraft = { conversation: AssistantConversation; version: number; text: string };
+type PendingDraft = {
+  conversation: AssistantConversation;
+  version: number;
+  text: string;
+  memberEpoch: number;
+  append: PendingAssistantInput | null;
+};
 
 type PendingAssistantInput = { requestId: string; turnId: string; expectedDraftVersion?: number };
 
@@ -274,6 +281,8 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
   const readRevision = useRef(0);
   const listRevision = useRef(0);
   const loadEpoch = useRef(0);
+  const memberEpoch = useRef(0);
+  useEffect(() => subscribeLocalMemberTokenChanges(() => { memberEpoch.current += 1; }), []);
   const activeReads = useRef({ epoch: 0, count: 0 });
   const [businessRefreshPaused, setBusinessRefreshPaused] = useState(false);
   const [businessRefreshWake, setBusinessRefreshWake] = useState(0);
@@ -355,7 +364,9 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
 
   const reportDraftError = useCallback((id: string, text: string, cause: unknown) => {
     if (conversationRef.current?.id === id && activeScopeKey.current === scopeKey && draftValue.current === text) {
-      setDraftError(cause instanceof Error ? cause.message : "未发送草稿没有保存。");
+      const conflict = cause instanceof CreationPlanApiError && cause.code === "assistant_draft_conflict";
+      setDraftError(conflict ? "草稿未保存，当前文字仍在输入框。请核对对话中的草稿后再试。"
+        : cause instanceof Error ? cause.message : "未发送草稿没有保存。");
     }
   }, [scopeKey]);
 
@@ -372,18 +383,44 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
   }, [persistDraftValue, reportDraftError]);
 
   const saveEditedDraft = useCallback((id: string, text: string, leaving = false) => {
-    const save = () => {
+    const save = async () => {
       const pending = pendingDrafts.current.get(id);
       const writing = draftWrites.current.get(id);
-      if (pending?.text !== text || (writing?.draft.text === text && !writing.unknown)) return;
-      return persistDraftValue(id, text, pending);
+      if (pending?.text !== text || pending.memberEpoch !== memberEpoch.current
+          || (writing?.draft.text === text && !writing.unknown)) return;
+      const epoch = loadEpoch.current;
+      const sameConversation = (conversation: AssistantConversation | null) =>
+        conversation?.id === id && conversation.workspace_id === pending.conversation.workspace_id
+        && conversation.scope_kind === pending.conversation.scope_kind && conversation.scope_id === pending.conversation.scope_id;
+      const ownsDraft = () => loadEpoch.current === epoch && activeScopeKey.current === scopeKey
+        && memberEpoch.current === pending.memberEpoch && sameConversation(conversationRef.current)
+        && pendingDrafts.current.get(id) === pending && draftValue.current === text;
+      try {
+        return await persistDraftValue(id, text, pending);
+      } catch (cause) {
+        if (!(cause instanceof CreationPlanApiError) || cause.status !== 409 || cause.code !== "assistant_draft_conflict") throw cause;
+        const append = pending.append;
+        if (!ownsDraft()) return;
+        if (!append || append.expectedDraftVersion !== pending.version) throw cause;
+        const fresh = await getAssistantConversation(id).catch(() => null);
+        if (!ownsDraft()) return;
+        // The original append owns exactly one draft version. Anything newer
+        // may be another edit, even if the server's latest draft is empty.
+        if (!fresh || !sameConversation(fresh) || fresh.draft_text !== "" || fresh.draft_version !== pending.version + 1
+            || (draftVersionByConversation.current.get(id) ?? 0) > fresh.draft_version
+            || !fresh.turns.find(turn => turn.id === append.turnId)?.events.some(event =>
+              event.type === "assistant_input" && event.input_id === append.requestId && event.target_turn_id === append.turnId)) {
+          throw cause;
+        }
+        return persistDraftValue(id, text, pending, fresh.draft_version);
+      }
     };
     // Start the final PATCH while this page still owns the input and session.
     // An older outstanding save can win only through its exact CAS receipt.
     const operation = leaving ? Promise.resolve(save()) : draftQueue.current.catch(() => undefined).then(save);
     draftQueue.current = leaving ? Promise.allSettled([draftQueue.current, operation]) : operation;
     void operation.catch(cause => reportDraftError(id, text, cause));
-  }, [persistDraftValue, reportDraftError]);
+  }, [persistDraftValue, reportDraftError, scopeKey]);
 
   const recoverDraft = useCallback(async (current: AssistantConversation, ownsView: () => boolean) => {
     const receipt = readDraftWriteReceipt(current);
@@ -783,7 +820,10 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
     if (!changed) return;
     setDraftError(null);
     const version = pendingDrafts.current.get(id)?.version ?? draftVersionByConversation.current.get(id) ?? current.draft_version;
-    pendingDrafts.current.set(id, { conversation: current, version, text });
+    pendingDrafts.current.set(id, {
+      conversation: current, version, text, memberEpoch: memberEpoch.current,
+      append: readPendingAssistantInput(assistantInputStorageKey(current)),
+    });
     if (draftTimer.current) clearTimeout(draftTimer.current);
     draftTimer.current = setTimeout(() => {
       if (currentRevision !== revision.current) return;

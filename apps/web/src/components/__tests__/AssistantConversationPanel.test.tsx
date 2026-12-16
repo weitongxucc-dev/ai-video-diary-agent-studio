@@ -10,6 +10,7 @@ import { referenceAssistantKnowledge, referenceAssistantMaterial, referenceAssis
 import { AssistantConversationProvider } from "../AssistantConversationProvider";
 import { useAssistantConversation, assistantTaskTurnResult, assistantTurnHasUnknownRequest, assistantTurnNeedsResultRefresh } from "../useAssistantConversation";
 import { CreationPlanApiError } from "@/lib/api";
+import { storeLocalMemberToken } from "@/lib/local-member-auth";
 import type { AssistantInputReceipt, AssistantScriptWindowRequest } from "@/lib/types/assistant";
 import type { AssistantConversation, AssistantConversationTurn, AssistantStreamEvent, ResourceAdmissionReceipt } from "@/lib/types";
 import type { AssistantStoryboardRegeneration } from "@/lib/types/assistant";
@@ -3273,6 +3274,95 @@ it("queries an accepted append by its original receipt after remount, without re
   expect(api.updateAssistantConversation).toHaveBeenCalledTimes(1);
   expect(send).not.toHaveBeenCalled();
 });
+
+it.each(["original receipt", "newer remote draft", "newer empty draft", "different receipt", "member changed"] as const)(
+  "saves only a newer local draft after an append response is lost (%s)",
+  async scenario => {
+    storeLocalMemberToken("fixture-member-a");
+    let saved = { ...conversation("task"), draft_version: 3 };
+    saved.turns[0].status = "running";
+    api.getCurrentAssistantConversation.mockResolvedValueOnce(saved);
+    api.listAssistantConversations.mockResolvedValue({items: []});
+    api.updateAssistantConversation.mockImplementation(async (_id, update) => {
+      if (update.expected_draft_version !== saved.draft_version) {
+        throw new CreationPlanApiError(409, "assistant_draft_conflict", "草稿已在其他位置更新");
+      }
+      saved = { ...saved, draft_version: saved.draft_version + 1, draft_text: update.draft_text };
+      return saved;
+    });
+    api.enqueueAssistantInput.mockImplementationOnce(async (_id, input) => {
+      const receipt: AssistantInputReceipt = {
+        type: "assistant_input",
+        input_id: scenario === "different receipt" ? "another-input" : input.client_request_id,
+        target_turn_id: input.target_turn_id,
+        message: input.message, mode: input.mode, status: "accepted", reason: "waiting_agent",
+        created_at: saved.created_at, updated_at: saved.updated_at,
+      };
+      saved = {
+        ...saved, draft_version: input.expected_draft_version + 1, draft_text: "",
+        turns: [{...saved.turns[0], events: [...saved.turns[0].events, receipt]}],
+      };
+      throw new TypeError("追加已受理，连接在收到回执前断开");
+    });
+
+    const readConversation = vi.fn();
+    let resolveRead: () => void = () => {};
+    const canReturn = new Promise<void>(resolve => { resolveRead = resolve; });
+    api.getAssistantConversation.mockImplementationOnce(async () => {
+      readConversation();
+      const snapshot = saved;
+      await canReturn;
+      return snapshot;
+    });
+    const scope = {scope_kind: "task", scope_id: "task-one"} as const;
+    const first = renderHook(() => useAssistantConversation(scope));
+    await waitFor(() => expect(first.result.current.loading).toBe(false));
+    act(() => first.result.current.setDraftText("字幕缩短"));
+    await act(async () => { await first.result.current.sendInput("字幕缩短", "steer", 2); });
+    const original = api.enqueueAssistantInput.mock.calls[0][1];
+    expect(original.expected_draft_version).toBe(4);
+    expect(first.result.current.inputRecovery).toBe("pending");
+
+    const newDraft = "这是一条未发送的新草稿。";
+    if (scenario === "newer remote draft") saved = {...saved, draft_text: "另一个窗口的草稿"};
+    if (scenario === "newer empty draft") saved = {...saved, draft_version: 6};
+    act(() => first.result.current.setDraftText(newDraft));
+    await waitFor(() => expect(readConversation).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      if (scenario === "member changed") storeLocalMemberToken("fixture-member-b");
+      resolveRead();
+    });
+    expect(first.result.current.draftText).toBe(newDraft);
+    expect(Object.values(localStorage).join(" ")).not.toContain(newDraft);
+
+    const attemptedVersions = () => api.updateAssistantConversation.mock.calls.map(([, update]) => update.expected_draft_version);
+    if (scenario !== "original receipt") {
+      expect(attemptedVersions()).toEqual([3, 4]);
+      expect(saved.draft_text).toBe(scenario === "newer remote draft" ? "另一个窗口的草稿" : "");
+      expect(api.enqueueAssistantInput).toHaveBeenCalledTimes(1);
+      await act(async () => { first.unmount(); });
+      return;
+    }
+
+    await waitFor(() => expect(saved.draft_text).toBe(newDraft));
+    expect(attemptedVersions()).toEqual([3, 4, 5]);
+    first.unmount();
+    api.getCurrentAssistantConversation.mockResolvedValueOnce(saved);
+    api.getAssistantConversation.mockResolvedValueOnce(saved);
+    const second = renderHook(() => useAssistantConversation(scope));
+    await waitFor(() => expect(second.result.current.loading).toBe(false));
+    expect(second.result.current.draftText).toBe(newDraft);
+    expect(second.result.current.inputRecovery).toBe("pending");
+    await act(async () => { await second.result.current.queryPendingInput(); });
+    expect(second.result.current.inputRecovery).toBeNull();
+    expect(second.result.current.draftText).toBe(newDraft);
+    expect(saved.turns[0].events.filter(event => event.type === "assistant_input")).toEqual([
+      expect.objectContaining({input_id: original.client_request_id, target_turn_id: original.target_turn_id}),
+    ]);
+    expect(api.enqueueAssistantInput).toHaveBeenCalledTimes(1);
+    expect(attemptedVersions()).toEqual([3, 4, 5]);
+  },
+);
 
 it("reports a rejected 409 append as unsent and keeps the draft available to check its reference", async () => {
   const running = conversation();
