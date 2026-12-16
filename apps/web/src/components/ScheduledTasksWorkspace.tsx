@@ -60,6 +60,10 @@ function formatGmtOffset() {
   return `GMT${offsetHours >= 0 ? "+" : ""}${offsetHours}`;
 }
 
+function formatCalendarClock(date: Date) {
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
 function ScopeChoices({ label, choices, selected, onToggle, href, action }: {
   label: string; choices: readonly { id: string; label: string }[]; selected: string[]; onToggle: (id: string) => void;
   href: string; action: string;
@@ -116,17 +120,18 @@ function ScheduleCalendar({ items, onSelect }: { items: Automation[]; onSelect: 
   const minHour = CALENDAR_HOURS[0];
   const maxHour = CALENDAR_HOURS[CALENDAR_HOURS.length - 1] + 1;
   const nowPercent = nowHour >= minHour && nowHour <= maxHour ? ((nowHour - minHour) / (maxHour - minHour)) * 100 : null;
-  const nowLabel = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  const nowLabel = formatCalendarClock(now);
 
   const eventsByDay = useMemo(() => {
-    const map = new Map<string, { item: Automation; due: Date }[]>();
+    const map = new Map<string, { item: Automation; due: Date; clock: string | null }[]>();
     for (const item of items) {
       if (!item.next_due_at) continue;
-      const due = new Date(item.next_due_at);
+      const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(item.next_due_at);
+      const due = new Date(dateOnly ? `${item.next_due_at}T00:00:00` : item.next_due_at);
       if (Number.isNaN(due.getTime())) continue;
       const key = `${due.getFullYear()}-${due.getMonth()}-${due.getDate()}`;
       const list = map.get(key) ?? [];
-      list.push({ item, due });
+      list.push({ item, due, clock: dateOnly ? null : formatCalendarClock(due) });
       map.set(key, list);
     }
     return map;
@@ -155,9 +160,14 @@ function ScheduleCalendar({ items, onSelect }: { items: Automation[]; onSelect: 
         const events = eventsByDay.get(dayKey(d)) ?? [];
         const isToday = sameDay(d, now);
         const outside = d.getMonth() !== anchor.getMonth();
+        const date = `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
         return <div key={dayKey(d)} className={styles.monthCell} data-today={isToday || undefined} data-outside={outside || undefined}>
           <span className={styles.monthDate}>{d.getDate()}</span>
-          {events.map(({ item }) => <button key={item.id} type="button" className={styles.calendarEvent} onClick={() => onSelect(item.id)}>{item.name}</button>)}
+          {events.map(({ item, clock }) => (
+            <button key={item.id} type="button" className={styles.calendarEvent}
+              aria-label={`${item.name}，${date}，${clock ?? "时间待定"}`}
+              onClick={() => onSelect(item.id)}>{item.name}</button>
+          ))}
         </div>;
       })}
     </div> : <div className={styles.timeGridWrap}>
@@ -182,12 +192,13 @@ function ScheduleCalendar({ items, onSelect }: { items: Automation[]; onSelect: 
           return <div key={dayKey(d)} className={styles.dayColumn} data-today={isToday || undefined}>
             {CALENDAR_HOURS.map(hour => <div key={hour} className={styles.hourSlot} />)}
             {isToday && nowPercent !== null ? <div className={styles.nowLine} style={{ top: `${nowPercent}%` }} aria-hidden /> : null}
-            {events.map(({ item, due }) => {
+            {events.map(({ item, due, clock }) => {
+              if (clock === null) return null;
               const h = Math.max(minHour, Math.min(maxHour - 0.5, due.getHours() + due.getMinutes() / 60));
               const top = ((h - minHour) / (maxHour - minHour)) * 100;
               return <button key={item.id} type="button" className={styles.timeEvent} style={{ top: `${top}%` }} onClick={() => onSelect(item.id)}>
                 <strong>{item.name}</strong>
-                <span>{String(due.getHours()).padStart(2, "0")}:{String(due.getMinutes()).padStart(2, "0")}</span>
+                <span>{clock}</span>
               </button>;
             })}
           </div>;

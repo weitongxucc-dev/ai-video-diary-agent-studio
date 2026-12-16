@@ -16,16 +16,45 @@ it("shows the last day's real schedule even when the month spans six calendar ro
   vi.setSystemTime(new Date(2026, 4, 1, 12));
   try {
     vi.mocked(api.listAutomations).mockResolvedValue({
-      items: [automation({ name: "月底安排", next_due_at: new Date(2026, 4, 31, 12).toISOString() })],
+      items: [automation({ name: "月底安排", next_due_at: new Date(2026, 4, 31, 23, 5).toISOString() })],
       total_count: 1,
     });
     render(<ScheduledTasksWorkspace />);
     const calendar = within(screen.getByRole("region", { name: "排期日历" }));
     fireEvent.click(calendar.getByRole("button", { name: "月" }));
     expect(calendar.getByText("2026年5月")).toBeVisible();
-    fireEvent.click(await calendar.findByRole("button", { name: "月底安排" }));
+    const event = await calendar.findByRole("button", { name: "月底安排，2026年5月31日，23:05", exact: true });
+    expect(event).toHaveTextContent(/^月底安排$/);
+    fireEvent.click(event);
     expect(screen.getByRole("dialog", { name: "定时任务详情" })).toBeVisible();
+    expect(api.listAutomationRuns).toHaveBeenCalledWith("a");
     expect(screen.getByText(/暂停后不建立新运行/)).toBeVisible();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps a date-only arrangement in its month cell without assigning it a time", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 4, 19, 12));
+  try {
+    vi.mocked(api.listAutomations).mockResolvedValue({
+      items: [
+        automation({ id: "date-only", name: "日期已定", next_due_at: "2026-05-19" }),
+        automation({ id: "unknown-date", name: "没有后续触发", next_due_at: null }),
+      ],
+      total_count: 2,
+    });
+    render(<ScheduledTasksWorkspace />);
+    await screen.findByText("共 2 项安排");
+    const calendar = within(screen.getByRole("region", { name: "排期日历" }));
+    expect(calendar.queryByRole("button", { name: /日期已定/ })).not.toBeInTheDocument();
+    fireEvent.click(calendar.getByRole("button", { name: "月" }));
+    expect(calendar.queryByRole("button", { name: /没有后续触发/ })).not.toBeInTheDocument();
+    fireEvent.click(calendar.getByRole("button", { name: "日期已定，2026年5月19日，时间待定", exact: true }));
+    const detail = within(screen.getByRole("dialog", { name: "定时任务详情" }));
+    expect(detail.getByRole("heading", { name: "日期已定" })).toBeVisible();
+    expect(api.listAutomationRuns).toHaveBeenCalledWith("date-only");
   } finally {
     vi.useRealTimers();
   }
