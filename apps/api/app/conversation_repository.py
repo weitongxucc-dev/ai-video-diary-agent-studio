@@ -2124,7 +2124,9 @@ class ConversationRepository:
             goal = root["goal"]
             if (root["status"] != "completed" or goal["current_turn_id"] != turn_id
                     or goal["status"] != "waiting_result" or not goal.get("awaiting_device_for_edit")
-                    or goal.get("waiting_reason") != "await_render_device_preparation"):
+                    # The ready checkpoint precedes the atomic claim. The
+                    # original turn still owns this wait until the claim wins.
+                    or goal.get("waiting_reason") not in {"await_render_device_preparation", "continue_after_real_adoption"}):
                 return False
             self._write_goal(conn, root, {**goal, "status": "invalidated", "waiting_reason": "user_stopped",
                 "unfinished_steps": [], "revision": goal["revision"] + 1})
@@ -2441,10 +2443,15 @@ class ConversationRepository:
             current_input_id = active["input_id"] if active else json.loads(row["request_context_json"]).get("source_input_id")
             current_input = event.get("input_id") == current_input_id
             completed_edit = result.get("completed_local_edit") or {}
+            # The initial answer already reports this exact save. Keep the
+            # event for continuation without appending a second success notice.
+            reported_edit = completed_edit if completed_edit.get("summary") == row["assistant_text"] else {}
+            if result.get("awaiting_device_for_edit") == event.get("result_version_id") and event.get("result_version_id"):
+                applied = result["response"]["edit_request"]["result"]["operation"]
+                reported_edit = {**applied, "operation_id": applied["id"]}
             already_reported = (current_input and row["status"] == "completed"
                 and event.get("phase") == "apply" and event.get("status") == "confirmed"
-                and completed_edit.get("summary") == row["assistant_text"]
-                and all(event.get(key) and event[key] == completed_edit.get(key)
+                and all(event.get(key) and event[key] == reported_edit.get(key)
                         for key in ("task_id", "operation_id", "base_version_id", "result_version_id")))
             if current_input and not duplicate and not already_reported:
                 result["continuation"] = event

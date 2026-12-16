@@ -293,6 +293,9 @@ def test_saved_edit_does_not_hide_later_execution_failure(metadata_http_state, m
     assert goal["waiting_reason"] == "await_render_device_preparation"
     assert not conversations.stop_edit_device_wait(*scope, "other-member")
     assert not conversations.stop_edit_device_wait(turn["id"], "another-chat", "ws", owner)
+    # Ready, but not yet claimed. Stopping still wins over a late claim.
+    assert conversations.update_goal_checkpoint(turn["id"], status="waiting_result",
+        waiting_reason="continue_after_real_adoption", expected_goal=goal)
     assert conversations.stop_edit_device_wait(*scope, owner)
     assert not conversations.update_goal_checkpoint(turn["id"], status="waiting_result",
         waiting_reason="await_render_device_preparation", expected_goal=goal)
