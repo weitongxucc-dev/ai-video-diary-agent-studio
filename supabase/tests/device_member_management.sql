@@ -47,7 +47,10 @@ begin
   if exists (select 1 from public.onboarding_states where workspace_id = member_space and completed_at is not null) then
     raise exception 'acceptance completed onboarding without a preflight';
   end if;
-  if not public.complete_own_onboarding(member_space) or not exists (
+  if public.complete_own_onboarding(member_space) is distinct from true then
+    raise exception 'completion did not update the accepted workspace';
+  end if;
+  if not exists (
       select 1 from public.onboarding_states where workspace_id = member_space
         and user_id = qa_member and completed_at is not null
   ) then
