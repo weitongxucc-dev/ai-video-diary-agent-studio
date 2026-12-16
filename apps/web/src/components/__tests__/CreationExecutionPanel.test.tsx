@@ -157,7 +157,7 @@ it.each(renderProfileCases)("shows production canvas facts for saved profile %j"
   } else {
     expect(dialog.queryByText(/已核对的画幅上限/)).not.toBeInTheDocument();
   }
-  expect(dialog.getByRole("link", { name: "查看设备准备" })).toHaveAttribute("href", "/settings?section=runtime");
+  expect(dialog.getByRole("link", { name: "查看设备准备" })).toHaveAttribute("href", "/settings?section=runtime&task_id=task-1");
   expect(dialog.getByRole("button", { name: "确认以上文案和要求，开始制作" })).toBeEnabled();
   expect(fetch).not.toHaveBeenCalled();
   expect(onStart).not.toHaveBeenCalled();
@@ -231,6 +231,26 @@ it.each(sourceInputCases)("shows the original audio input in production details 
   expect(dialogue.getByRole("link", { name: "查看设备准备" })).toHaveAttribute("href", "/settings?section=runtime&task_id=source-task");
   expect(dialogue.getByRole("button", { name: "生成当前剪辑成片" })).toBeEnabled();
   expect(onStart).not.toHaveBeenCalled();
+});
+
+it("opens device preparation for the original work even when it has no original audio", async () => {
+  const preview: CreationExecutionPreview = {
+    task_id: "silent-work", script_id: null, script_title: "", script_updated_at: null,
+    script_sections_total_count: 0, script_sections_loaded: false, plan_id: "source-plan",
+    narration_source: null, input_digest: "source-digest",
+    render_specification: { width_px: 1080, height_px: 1920, profile: { status: "unknown" } },
+    requirements: { aspect_ratio: "9:16", duration_target_seconds: 6, presenter_share_target: 0,
+      lipsync_quality: "fast", selected_voice: null, can_continue: true, continuation_blocker: null, template_settings: {} },
+  };
+  render(<CreationExecutionPanel taskStage="montage" taskReason={null} sourceMedia={{
+      asset_id: "source", asset_updated_at: "2026-11-09", source_ref: "workspace://source.mp4",
+      source_start_seconds: 0, source_end_seconds: 6, aspect_ratio: "9:16", preserve_audio: false,
+      file_signature: { size_bytes: "100", mtime_ns: "1", ctime_ns: "1", inode: "1" },
+    }} voice={null} availableVoices={[]} preview={preview} execution={null} busy={false} compact
+    onStart={vi.fn()} onResume={vi.fn()} onCancel={vi.fn()} onOpenMontage={vi.fn()} />);
+  await userEvent.click(screen.getByRole("button", { name: "核对制作要求" }));
+  const dialog = within(screen.getByRole("dialog", { name: "原片制作要求" }));
+  expect(dialog.getByRole("link", { name: "查看设备准备" })).toHaveAttribute("href", "/settings?section=runtime&task_id=silent-work");
 });
 
 it("keeps the next action for a verified production limit without showing its internal fields", () => {

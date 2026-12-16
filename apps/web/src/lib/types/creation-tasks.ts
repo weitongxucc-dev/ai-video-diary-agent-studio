@@ -543,6 +543,7 @@ export type CreationExecutionPreview = {
             | { status: "verified"; max_width_px: number; max_height_px: number }
             | { status: "missing" | "stale" | "unknown" };
     };
+    picture_preparation?: { timeline_version_id: string; overlay_count: number };
     source_audio_input?:
         | { status: "verified"; source_bytes: number; input_count: number; peak_batch_bytes?: number; max_input_bytes: number; max_input_count: number }
         | { status: "unknown"; source_bytes?: number; input_count?: number };

@@ -2258,6 +2258,29 @@ class CreationStagePreparationRequired(ValueError):
         self.stage = stage
 
 
+class PictureLayerPreparationRequired(CreationStagePreparationRequired):
+    def __init__(self, timeline_version_id, overlay_count):
+        super().__init__("render", f"当前作品需要准备 {overlay_count} 层图文与字幕，准备好后可继续制作。")
+        self.requirement = {"timeline_version_id": timeline_version_id, "overlay_count": overlay_count}
+
+
+def picture_layer_preparation_wait(conn, job, timeline_version_id):
+    if job.status != 'interrupted' or not timeline_version_id:
+        return None
+    row = conn.execute("SELECT payload_json FROM task_events WHERE workspace_id=? AND task_id=? AND job_id=? "
+        "AND event_type='creation_execution_stage' AND json_type(payload_json,'$.picture_preparation')='object' "
+        "ORDER BY rowid DESC LIMIT 1", (job.workspace_id, job.task_id, job.id)).fetchone()
+    if row is None:
+        return None
+    payload = json.loads(row['payload_json'])
+    requirement = payload['picture_preparation']
+    if (payload.get('reason') != job.failure_reason or payload.get('input_digest') != job.input_digest
+            or requirement.get('timeline_version_id') != timeline_version_id
+            or type(requirement.get('overlay_count')) is not int or requirement['overlay_count'] <= 0):
+        return None
+    return requirement
+
+
 class NarrationDurationReviewRequired(CreationStagePreparationRequired):
     def __init__(self, timing, files_digest):
         super().__init__("narration", "完整配音已保存，按帧排入时间线需要更长的交付时长。请确认新的目标。")
@@ -2267,12 +2290,22 @@ class NarrationDurationReviewRequired(CreationStagePreparationRequired):
 
 def _wait_for_creation_preparation(repository, job, pending, *, connection):
     current = repository.job_records.get_job_run(job.workspace_id, job.id, connection=connection)
+    picture_preparation = pending.requirement if isinstance(pending, PictureLayerPreparationRequired) else None
+    if picture_preparation is not None:
+        task = repository.task_records.get_creation_task(job.workspace_id, job.task_id, connection=connection)
+        if (task.current_timeline_version_id != picture_preparation['timeline_version_id']
+                or current.input_digest != job.input_digest):
+            raise PermissionError('作品版本已变化，请重新查看当前作品需要的设备准备。')
     if current.status == 'interrupted' and current.failure_reason == str(pending):
-        return
+        if picture_preparation is None or not picture_preparation['timeline_version_id'] or picture_layer_preparation_wait(
+                connection, current, picture_preparation['timeline_version_id']) == picture_preparation:
+            return
     from app.creation.narration_duration import duration_wait_event_id
     reviewing_duration = isinstance(pending, NarrationDurationReviewRequired)
     event_id = duration_wait_event_id(job) if reviewing_duration else f"event_{job.id}_prepare_{pending.stage}_{uuid4().hex}"
     payload = {"stage": pending.stage, "status": "pending", "reason": str(pending)}
+    if picture_preparation is not None:
+        payload.update(picture_preparation=picture_preparation, input_digest=current.input_digest)
     if reviewing_duration:
         payload.update(timing=pending.timing, files_digest=pending.files_digest)
     repair = ("在配音页确认新的交付时长，然后继续原作业。" if reviewing_duration

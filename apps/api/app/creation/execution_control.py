@@ -12,9 +12,9 @@ import time
 from uuid import uuid4
 
 from app.creation_execution import (CreationExecutionActor, CreationJobUnitExecutor,
-    NARRATION_EDIT_KIND, narration_edit_digest, PERSON_EDIT_KIND, person_edit_digest,
+    KIND, NARRATION_EDIT_KIND, narration_edit_digest, PERSON_EDIT_KIND, person_edit_digest,
     CreationInputRejected, creation_input_rejection, revision_digest, submit_creation_stage, montage_waiting_for_confirmation,
-    migrate_creation_narration_request, resume_original_narration)
+    migrate_creation_narration_request, picture_layer_preparation_wait, resume_original_narration)
 from app.creation.render_stage_use_case import RenderRejected
 from app.creation.duration_requirement import DurationRequirement
 from app.creation.render_specification import original_audio_load, render_target, source_audio_bytes
@@ -203,7 +203,8 @@ class CreationExecutionControl:
         self.segments = segments
         self.render_capacity = render_capacity
 
-    def _preview_facts(self, workspace_id: str, task_id: str, *, actor: CreationExecutionActor | None = None):
+    def _preview_facts(self, workspace_id: str, task_id: str, *, actor: CreationExecutionActor | None = None,
+                       include_picture_preparation=False):
         from app.creation.execution_input import validate_execution_relationships
         reader = self.repository.execution_inputs
         with reader.creation_execution_read() as connection:
@@ -226,11 +227,25 @@ class CreationExecutionControl:
                     for binding in original_inputs]
                 if all(value is not None for value in sizes):
                     inputs = sizes
-        return snapshot, dimensions, operation, has_original, original_unknown, inputs
+            picture_preparation = None
+            if include_picture_preparation and operation == "cpu_render" and task.current_timeline_version_id:
+                row = connection.execute("SELECT * FROM job_runs WHERE workspace_id=? AND task_id=? AND kind=? "
+                    "ORDER BY created_at DESC,id DESC LIMIT 1", (workspace_id, task_id, KIND)).fetchone()
+                if row is not None:
+                    latest = self.repository.job_records.job_run_from_row(row)
+                    picture_preparation = picture_layer_preparation_wait(connection, latest, task.current_timeline_version_id)
+                    if picture_preparation is not None and actor is not None:
+                        start = self.repository.execution_records.get_task_event(
+                            workspace_id, f"event_{latest.id}_start", connection=connection)
+                        if (actor.workspace_id != workspace_id or task.owner_user_id != (actor.user_id or actor.member_id)
+                                or start.task_id != task_id or start.job_id != latest.id
+                                or actor != CreationExecutionActor.from_event(workspace_id, start.payload)):
+                            picture_preparation = None
+        return snapshot, dimensions, operation, has_original, original_unknown, inputs, picture_preparation
 
     def source_audio_needs_preparation(self, task, actor, capacity):
         """Check only verified original inputs. Actual sealing still verifies every source and limit."""
-        _, _, _, _, _, inputs = self._preview_facts(task.workspace_id, task.id, actor=actor)
+        _, _, _, _, _, inputs, _ = self._preview_facts(task.workspace_id, task.id, actor=actor)
         if inputs is None:
             return False
         limit = capacity()
@@ -241,21 +256,23 @@ class CreationExecutionControl:
                 load.get("peak_batch_bytes", load["source_bytes"]) > limit["max_input_bytes"])
 
     def preview(self, workspace_id: str, task_id: str, *, actor_for=None) -> dict[str, object]:
+        actor = None
         try:
-            facts = self._preview_facts(workspace_id, task_id)
-            _, _, operation, has_original, _, _ = facts
-            if has_original and operation == "cpu_render" and actor_for is not None and self.render_stage is not None:
+            facts = self._preview_facts(workspace_id, task_id, include_picture_preparation=True)
+            _, _, operation, has_original, _, _, picture_preparation = facts
+            needs_source_check = has_original and operation == "cpu_render" and self.render_stage is not None
+            if actor_for is not None and (needs_source_check or picture_preparation is not None):
                 # The actor lookup can read the same database on another connection.
                 # Resolve it after releasing the first snapshot, then re-read all
                 # preview facts together before checking the source.
                 actor = actor_for()
                 if actor is not None:
-                    facts = self._preview_facts(workspace_id, task_id, actor=actor)
+                    facts = self._preview_facts(workspace_id, task_id, actor=actor, include_picture_preparation=True)
         except KeyError as exc:
             raise ExecutionControlRejected(status_code=404, detail="创作任务或确认对象不存在") from exc
         except ValueError as exc:
             raise ExecutionControlRejected(status_code=409, detail=str(exc)) from exc
-        snapshot, (width, height), operation, has_original, original_unknown, inputs = facts
+        snapshot, (width, height), operation, has_original, original_unknown, inputs, picture_preparation = facts
         task, plan, script = snapshot.task, snapshot.plan, snapshot.script_header
         narration_artifact = (
             self.repository.narration_artifacts.get_narration_artifact(workspace_id, task.narration_cache_key)
@@ -309,6 +326,7 @@ class CreationExecutionControl:
                 "profile": self.render_capacity(operation) if operation and self.render_capacity else {"status": "unknown"},
             },
             **({"source_audio_input": source_audio_input} if source_audio_input is not None else {}),
+            **({"picture_preparation": picture_preparation} if actor is not None and picture_preparation is not None else {}),
             "narration_source": ({
                 "source_kind": narration_artifact.source_kind,
                 "source_artifact_ref": narration_artifact.source_artifact_ref,

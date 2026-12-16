@@ -148,6 +148,31 @@ it('does not clear a newer preparation when the old correction checks device sta
   expect(api.prepare).not.toHaveBeenCalled();
 });
 
+it('prefills verified picture layers and rechecks the current version before starting preparation', async () => {
+  const preview = (version: string, layers: number) => ({ task_id: 'task-a',
+    picture_preparation: { timeline_version_id: version, overlay_count: layers } });
+  api.preview.mockResolvedValueOnce(preview('version-a', 2)).mockResolvedValue(preview('version-b', 3));
+  render(<DeviceResourcePreparationPanel sourceTaskId="task-a"/>);
+  await screen.findByText('本作品需要准备 2 层图文与字幕。');
+  const count = screen.getByRole('spinbutton', { name: '图文与字幕总层数' });
+  expect(count).toHaveValue(2);
+  const start = screen.getByRole('button', { name: '开始准备基础媒体' });
+  fireEvent.click(start);
+  await screen.findByRole('alert');
+  expect(count).toHaveValue(3);
+  expect(api.prepare).not.toHaveBeenCalled();
+  fireEvent.change(count, { target: { value: '2' } });
+  fireEvent.click(start);
+  await screen.findByText(/本作品至少需要 3 层图文与字幕/);
+  expect(api.prepare).not.toHaveBeenCalled();
+  fireEvent.change(count, { target: { value: '3' } });
+  fireEvent.click(start);
+  await screen.findByText('已排队，等待设备');
+  expect(api.prepare).toHaveBeenCalledExactlyOnceWith({ ...payload,
+    shape: { ...payload.shape, duration_seconds: 30, overlay_count: 3 } }, scope, requestSignal);
+  expect(count).toHaveValue(3);
+});
+
 it('rechecks original audio count even when the byte total stays unchanged', async () => {
   const preview = (count: number) => ({ task_id: 'task-a',
     source_audio_input: { status: 'unknown', source_bytes: sourceBytes, input_count: count } });
