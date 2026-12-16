@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.creation.contracts import CreationTask, JobRun, TaskEvent
 from app.creation.execution_control import CreationExecutionControl, ExecutionControlRejected
+from app.device_resource_status import execution_runtime_before_submit
 from app.creation_execution import ExecutionStartRequest
 from app.creation.execution_submission_receipts import (
     ExecutionRequestReplay, ExecutionSubmission,
@@ -242,7 +243,7 @@ def build_creation_execution_router(
         source, replay = assistant_source(task_id, request, assistant_turn_id, "start", payload.input_digest)
         if replay is not None:
             return replay
-        runtime = runtime_for_execution()
+        runtime = execution_runtime_before_submit(runtime_for_execution)
         actor = require_actor(request, workspace_id)
         try:
             # Only the creation transaction can distinguish a first start from
@@ -273,7 +274,7 @@ def build_creation_execution_router(
         source, replay = assistant_source(task_id, request, assistant_turn_id, "resume", None)
         if replay is not None:
             return replay
-        runtime = runtime_for_execution()
+        runtime = execution_runtime_before_submit(runtime_for_execution)
         actor = require_actor(request, workspace_id)
         try:
             result = control_for().resume(workspace_id, task_id, actor, runtime, verify_media=current_runtime() is None)

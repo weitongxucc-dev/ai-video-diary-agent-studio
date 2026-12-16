@@ -44,6 +44,25 @@ def saved_resource_profile_summary(settings, environment) -> dict[str, str | int
     return {'status': 'saved', 'revision': profile.revision}
 
 
+def execution_runtime_before_submit(runtime_for):
+    """Only a typed setup failure before start/resume proves no submission."""
+    from fastapi import HTTPException
+    from app.member_permits import HostBudgetUncalibrated
+
+    try:
+        return runtime_for()
+    except HTTPException as exc:
+        if exc.status_code != 503 or not isinstance(exc.__cause__, HostBudgetUncalibrated):
+            raise
+        profile = isinstance(exc.__cause__.__cause__, DeviceProfileUnavailable)
+        raise HTTPException(status_code=503, detail={
+            'error': 'device_profile_unprepared' if profile else 'host_budget_unavailable',
+            'stage': 'execution_preflight', 'submission_effect': 'not_submitted',
+            'reason': '这台电脑还没准备好制作视频，本次制作请求未提交。',
+            'repair_action': '请在电脑的「设置 → 高级诊断」中检查并完成基础媒体准备。',
+        }) from exc
+
+
 def preparation_error_detail(error: object) -> dict[str, object] | None:
     """Project a device-profile blocker into an actionable public HTTP detail.
 

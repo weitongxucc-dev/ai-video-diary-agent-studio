@@ -228,7 +228,8 @@ def test_query_after_lost_render_post_keeps_read_semantics_and_edit_receipt():
     assert "未新增制作请求" in reply and result["status"]["video_ready"]
 
 
-def test_saved_edit_does_not_hide_later_execution_failure(metadata_http_state, monkeypatch):
+@pytest.mark.parametrize("mode", ["lost", "unprepared", "lost_then_unprepared"])
+def test_saved_edit_does_not_hide_later_execution_failure(metadata_http_state, monkeypatch, mode):
     from types import SimpleNamespace
     state = metadata_http_state
     conversations = ConversationRepository(state.repo.database_path)
@@ -244,11 +245,26 @@ def test_saved_edit_does_not_hide_later_execution_failure(metadata_http_state, m
     assert response.status_code == 200, response.text
     details = {"kind": "edit_applied", "task_id": state.task.id, "request_id": request_id,
                "phase": "apply", "query_url": state.url + "/assistant/edit-requests/" + request_id + "?phase=apply"}
-    failure = "整机制作许可已停止，须核查许可后才能继续"
-    reply, preview = project_business_result(completion(
-        event("apply_typed_edit", details),
-        event("resume_creation_execution", {"kind": "execution_action_failed", "failure": {"reason": failure}}, failed=True),
-        answer="成片已经完成"))
+    from app.device_resource_status import execution_runtime_before_submit
+    from app.member_permits import HostBudgetUncalibrated
+
+    def unavailable():
+        raise main.HTTPException(503, "DEVICE_HOST_MAX_CPU_PERCENT") from HostBudgetUncalibrated("not ready")
+
+    with pytest.raises(main.HTTPException) as blocked:
+        execution_runtime_before_submit(unavailable)
+    assert blocked.value.status_code == 503
+    failure = blocked.value.detail
+    assert failure["submission_effect"] == "not_submitted" and failure["error"] == "host_budget_unavailable"
+    assert "DEVICE_" not in str(failure)
+    events = [event("apply_typed_edit", details)]
+    if mode != "unprepared":
+        events.append(event("resume_creation_execution", {"kind": "execution_action_failed", "failure": {
+            "reason": "HTTP 503 / raw transport error", "submission_effect": "unknown"}}, failed=True))
+    if mode != "lost":
+        events.append(event("start_creation_execution", {"kind": "execution_action_failed",
+            "failure": {**failure, "task_id": state.task.id}}, failed=True))
+    reply, preview = project_business_result(completion(*events, answer="成片已经完成"))
     request = Request({"type": "http", "headers": [(b"x-local-member-token", state.token.encode())]})
     payload = main.CreationTaskAssistantTurnRequest(conversation_id=turn["conversation_id"],
         message="修改字幕并更新成片", client_request_id=uuid4(), expected_draft_version=1, context_stage="montage")
@@ -257,7 +273,14 @@ def test_saved_edit_does_not_hide_later_execution_failure(metadata_http_state, m
     assert result.timeline_action == "apply" and result.execution_status is None
     assert result.edit_request.result["operation"]["status"] == "applied"
     for text in (reply, result.reply, saved["assistant_text"]):
-        assert failure in text and "没有取得成功提交回执" in text
+        assert "修改已保存" in text
+        assert "HTTP" not in text and "DEVICE_" not in text
+        if mode == "unprepared":
+            assert "制作尚未开始" in text and "基础媒体准备" in text
+            assert saved["result"]["awaiting_device_for_edit"] == result.edit_request.result["operation"]["result_version_id"]
+        else:
+            assert "无法确认" in text and "避免重复提交" in text
+            assert "awaiting_device_for_edit" not in saved["result"]
         assert "成片已经完成" not in text
 
 

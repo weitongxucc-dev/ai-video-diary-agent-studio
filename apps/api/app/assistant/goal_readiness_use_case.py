@@ -28,7 +28,7 @@ class GoalReadinessUseCase:
     def __init__(self, *, projection_for, business_for, read_timeline, read_script,
                  completed_sources, read_request, read_media, read_execution,
                  verify_resume, observations, registered_output, read_plan,
-                 read_subtitles, safe_text, render_preparation_required=None):
+                 read_subtitles, safe_text, render_preparation_required=None, host_preparation_required=None):
         self.projection_for, self.business_for = projection_for, business_for
         self.read_timeline, self.read_script = read_timeline, read_script
         self.completed_sources, self.read_request = completed_sources, read_request
@@ -37,6 +37,7 @@ class GoalReadinessUseCase:
         self.registered_output, self.read_plan = registered_output, read_plan
         self.read_subtitles, self.safe_text = read_subtitles, safe_text
         self.render_preparation_required = render_preparation_required
+        self.host_preparation_required = host_preparation_required
 
     def selection_context(self, goal, task, version, scope, removed_refs):
         """Rebuild only derived continuation references over this goal's proved chain."""
@@ -95,6 +96,13 @@ class GoalReadinessUseCase:
         pending = self.projection_for().pending_preview(goal, task.current_timeline_version_id)
         if pending is not None:
             return {**pending, "completed_source_slots": completed_sources}
+        # Keep the original edit event pending. A failed preflight has no
+        # production job to observe, and the save alone cannot finish this goal.
+        if (event.get("phase") == "apply" and event.get("status") == "confirmed"
+                and goal.get("awaiting_device_for_edit")
+                and event.get("result_version_id") == goal["awaiting_device_for_edit"]
+                and self.host_preparation_required is not None and self.host_preparation_required()):
+            return {"status": "waiting_result", "reason": "await_render_device_preparation"}
         # Keep the adoption event unclaimed until a direct render can start.
         # A later tick rechecks authority and version before the usual
         # claim and guarded submission. Existing jobs still use receipt recovery.

@@ -1947,6 +1947,10 @@ class ConversationRepository:
             "revision":max((previous or {}).get("revision",0)+1,authorization["input_sequence"]) if authorization else 0,
             **({"creation_adoption":adoption} if adoption else {}),
             **({key:value for key,value in authorization.items() if key not in {"input_sequence","original_instruction","request_context"}} if authorization else {})}
+        if (result.get("awaiting_device_for_edit") and not running_execution and not submitted_execution
+                and not authorization and not previous and not response.get("media_job")
+                and any(item["kind"] == "edit_request" for item in proofs)):
+            goal["awaiting_device_for_edit"] = result["awaiting_device_for_edit"]
         self._write_goal(conn,{"id":root_id},goal)
         return goal
 
