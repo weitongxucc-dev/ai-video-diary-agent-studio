@@ -2501,6 +2501,28 @@ class ConversationRepository:
         return (event.get("task_id"), event.get("input_id"), event["phase"], identity,
                 status, event.get("base_version_id"), event.get("result_version_id"))
 
+    @staticmethod
+    def _edit_save_reported(result: dict, text: str, event: dict, input_id: str | None) -> bool:
+        completed = result.get("completed_local_edit") or {}
+        receipt = (result.get("response") or {}).get("edit_request") or {}
+        request_id = receipt.get("request_id")
+        operation = (receipt.get("result") or {}).get("operation") or {}
+        version = operation.get("result_version_id")
+        # Older completed turns recorded the notification only through the
+        # device wait. The notification and the ability to continue are separate.
+        same_report = request_id and (
+            result.get("reported_edit_request_id") == request_id
+            or (version and result.get("awaiting_device_for_edit") == version))
+        reported = completed if completed.get("summary") == text else {}
+        if (same_report and event.get("request_id", request_id) == request_id and receipt.get("phase") == "apply"
+                and receipt.get("status") == "recorded" and receipt.get("result_status_code") == 200
+                and operation.get("status") == "applied"
+                and any(proof.get("kind") == "edit_request" and proof.get("id") == request_id
+                        and proof.get("input_id") == input_id for proof in result.get("goal_business_actions", []))):
+            reported = {**operation, "operation_id": operation.get("id")}
+        return all(event.get(key) and event[key] == reported.get(key)
+                   for key in ("task_id", "operation_id", "base_version_id", "result_version_id"))
+
     def project_business_result(self, turn_id: str, workspace_id: str, member_id: str,
                                 event: dict, *, response_patch: dict, message: str) -> bool:
         """Project one real business receipt into its existing settled turn.
@@ -2529,17 +2551,9 @@ class ConversationRepository:
             active = latest_consumed_input(events)
             current_input_id = active["input_id"] if active else json.loads(row["request_context_json"]).get("source_input_id")
             current_input = event.get("input_id") == current_input_id
-            completed_edit = result.get("completed_local_edit") or {}
-            # The initial answer already reports this exact save. Keep the
-            # event for continuation without appending a second success notice.
-            reported_edit = completed_edit if completed_edit.get("summary") == row["assistant_text"] else {}
-            if result.get("awaiting_device_for_edit") == event.get("result_version_id") and event.get("result_version_id"):
-                applied = result["response"]["edit_request"]["result"]["operation"]
-                reported_edit = {**applied, "operation_id": applied["id"]}
             already_reported = (current_input and row["status"] == "completed"
                 and event.get("phase") == "apply" and event.get("status") == "confirmed"
-                and all(event.get(key) and event[key] == reported_edit.get(key)
-                        for key in ("task_id", "operation_id", "base_version_id", "result_version_id")))
+                and self._edit_save_reported(result, row["assistant_text"], event, current_input_id))
             if current_input and not duplicate and not already_reported:
                 result["continuation"] = event
             text = row["assistant_text"]

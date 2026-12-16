@@ -229,15 +229,15 @@ def test_query_after_lost_render_post_keeps_read_semantics_and_edit_receipt():
 
 
 @pytest.mark.parametrize("mode", [
-    "lost", "unprepared", "lost_then_unprepared", "unprepared_revoked", "unprepared_expired",
+    "lost", "unprepared", "lost_then_unprepared", "unprepared_revoked", "unprepared_expired", "unprepared_outside_scope",
 ])
 def test_saved_edit_does_not_hide_later_execution_failure(metadata_http_state, monkeypatch, mode):
     from types import SimpleNamespace
     state = metadata_http_state
-    device_refused = mode in {"unprepared", "unprepared_revoked", "unprepared_expired"}
-    revoked = mode == "unprepared_revoked"
-    expired = mode == "unprepared_expired"
-    if revoked or expired:
+    permission = {"unprepared_revoked": "revoked", "unprepared_expired": "expired",
+                  "unprepared_outside_scope": "outside_scope"}.get(mode)
+    device_refused = mode == "unprepared" or permission is not None
+    if permission:
         from datetime import UTC, datetime, timedelta
         from app.creation.contracts import TaskAuthorization
         from app.creation_execution import CreationExecutionActor
@@ -246,15 +246,17 @@ def test_saved_edit_does_not_hide_later_execution_failure(metadata_http_state, m
         actor = CreationExecutionActor("ws", state.member.member_id)
         identity = main._task_authorizations_for_goal(state.repo).identity(actor)
         now = datetime.now(UTC)
-        expires_at = now - timedelta(hours=1) if expired else now + timedelta(hours=1)
+        expires_at = now - timedelta(hours=1) if permission == "expired" else now + timedelta(hours=1)
+        operations = ("cover",) if permission == "outside_scope" else ("render",)
         grant = TaskAuthorization("prior-grant", "ws", state.task.id, identity,
-            records.task_authorization_goal_revision("ws", state.task.id),
-            ("render",), {}, now - timedelta(hours=2), now - timedelta(hours=2),
-            expires_at, revoked_at=now if revoked else None)
+            records.task_authorization_goal_revision("ws", state.task.id), operations, {},
+            now - timedelta(hours=2), now - timedelta(hours=2), expires_at,
+            revoked_at=now if permission == "revoked" else None)
         records.save_task_authorization(grant, expected_revision=None)
     conversations = ConversationRepository(state.repo.database_path)
     monkeypatch.setattr(main, "conversation_repo", conversations)
-    monkeypatch.setattr(main, "_goal_service", lambda: SimpleNamespace(register_turn=lambda *_: None))
+    registrations = []
+    monkeypatch.setattr(main, "_goal_service", lambda: SimpleNamespace(register_turn=registrations.append))
     monkeypatch.setattr(main, "_wake_assistant_continuations", lambda: None)
     turn = source_turn(state, conversations)
     request_id = str(uuid4())
@@ -292,17 +294,35 @@ def test_saved_edit_does_not_hide_later_execution_failure(metadata_http_state, m
     saved = conversations.get_turn(turn["id"])
     assert result.timeline_action == "apply" and result.execution_status is None
     assert result.edit_request.result["operation"]["status"] == "applied"
+    if device_refused:
+        operation = result.edit_request.result["operation"]
+        effect = {"type": "business_result", "event_id": str(uuid4()), "task_id": state.task.id,
+                  "phase": "apply", "status": "confirmed", "operation_id": operation["id"],
+                  "base_version_id": operation["base_version_id"], "result_version_id": operation["result_version_id"]}
+        owner = state.members.resolve_member(state.token).member_id
+        assert conversations.project_business_result(turn["id"], "ws", owner, effect,
+            response_patch={"timeline_action": "apply"}, message="修改已保存，可以撤销。成片尚未更新。")
+        cold = ConversationRepository(state.repo.database_path)
+        reopened = cold.get_turn(turn["id"])
+        assert reopened["assistant_text"] == saved["assistant_text"]
+        assert reopened["result"]["response"]["reply"] == saved["result"]["response"]["reply"]
+        assert reopened["result"]["response"]["edit_request"] == saved["result"]["response"]["edit_request"]
+        assert effect in reopened["events"]
     if mode == "unprepared":
         readiness = result.edit_request.result["execution_readiness"]
         assert readiness["reason_code"] == "task_authorization_unverified"
         assert "核对作品权限" not in result.reply
-    if revoked or expired:
-        status = "revoked" if revoked else "expired"
+    if permission:
         readiness = result.edit_request.result["execution_readiness"]
-        assert readiness["reason_code"] == f"task_authorization_{status}"
-        assert main._task_authorizations_for_goal(state.repo).status("ws", state.task.id) == status
-        assert ("制作授权已撤销" if revoked else "制作授权已过期") in result.reply
-    assert ("awaiting_device_for_edit" in saved["result"]) == (device_refused and not revoked)
+        assert readiness["reason_code"] == f"task_authorization_{permission}"
+        assert main._task_authorizations_for_goal(state.repo).status("ws", state.task.id, operation="render") == permission
+        expected = {"revoked": "制作授权已撤销", "expired": "制作授权已过期", "outside_scope": "原授权未覆盖当前制作"}
+        assert expected[permission] in result.reply
+        assert "基础媒体准备" not in result.reply
+        assert registrations == [] and conversations.get_task_goal(turn["id"]) is None
+    else:
+        assert registrations == [turn["id"]]
+    assert ("awaiting_device_for_edit" in saved["result"]) == (device_refused and not permission)
     for message in (reply, result.reply, saved["assistant_text"]):
         assert "修改已保存" in message
         assert "HTTP" not in message and "DEVICE_" not in message
@@ -316,19 +336,17 @@ def test_saved_edit_does_not_hide_later_execution_failure(metadata_http_state, m
     assert goal is not None
     owner = state.members.resolve_member(state.token).member_id
     scope = (turn["id"], turn["conversation_id"], "ws")
-    if revoked or expired:
+    if permission:
         readiness = main._goal_readiness_use_case()
         monkeypatch.setattr(readiness, "host_preparation_required",
             lambda: pytest.fail("没有当前制作授权时不应检查设备"))
         assert readiness.verify(goal, {"phase": "apply", "status": "confirmed",
             "result_version_id": result.edit_request.result["operation"]["result_version_id"]})["status"] == "waiting_identity"
-    if revoked:
-        assert "基础媒体准备" not in saved["assistant_text"]
         assert "awaiting_device_for_edit" not in goal
     elif device_refused:
         assert "基础媒体准备" in saved["assistant_text"]
         assert saved["result"]["awaiting_device_for_edit"] == result.edit_request.result["operation"]["result_version_id"]
-    if not device_refused or revoked:
+    if not device_refused or permission:
         assert not conversations.stop_edit_device_wait(*scope, owner)
         return
     assert goal["waiting_reason"] == "await_render_device_preparation"
@@ -345,6 +363,40 @@ def test_saved_edit_does_not_hide_later_execution_failure(metadata_http_state, m
     cold = ConversationRepository(state.repo.database_path)
     assert cold.get_task_goal(turn["id"])["waiting_reason"] == "user_stopped"
     assert cold.get_turn(turn["id"])["result"]["response"]["edit_request"] == saved["result"]["response"]["edit_request"]
+
+
+def test_verified_edit_readback_still_reports_a_save_the_assistant_has_not_announced(metadata_http_state, monkeypatch):
+    state = metadata_http_state
+    conversations = ConversationRepository(state.repo.database_path)
+    monkeypatch.setattr(main, "conversation_repo", conversations)
+    turn = source_turn(state, conversations)
+    request_id = str(uuid4())
+    saved = state.client.post(state.url + "/edits/exact", json={
+        "operation_type": "UpdateSubtitleCue", "cue_id": "cue", "text": "刚保存的字幕",
+        "request_id": request_id, "assistant_turn_id": turn["id"],
+        "expected_timeline_version_id": state.base.id, "expected_timeline_sequence": state.base.sequence})
+    assert saved.status_code == 200, saved.text
+    receipt = state.client.get(state.url + f"/assistant/edit-requests/{request_id}?phase=apply")
+    assert receipt.status_code == 200, receipt.text
+    original = receipt.json()
+    operation = original["result"]["operation"]
+    conversations.finish_turn(turn["id"], "completed", "这次还没报告保存结果。", result={
+        "kind": "task_turn", "response": {"edit_request": original},
+        "goal_business_actions": [{"kind": "edit_request", "id": request_id}],
+    })
+    owner = state.members.resolve_member(state.token).member_id
+    effect = {"type": "business_result", "event_id": str(uuid4()), "task_id": state.task.id,
+              "phase": "apply", "status": "confirmed", "request_id": request_id, "operation_id": operation["id"],
+              "base_version_id": operation["base_version_id"], "result_version_id": operation["result_version_id"]}
+    notice = "修改已保存，可以撤销。"
+    for event_id in (effect["event_id"], str(uuid4())):
+        assert conversations.project_business_result(turn["id"], "ws", owner, {**effect, "event_id": event_id},
+            response_patch={"timeline_action": "apply"}, message=notice)
+    turn = ConversationRepository(state.repo.database_path).get_turn(turn["id"])
+    assert turn["assistant_text"].count(notice) == 1
+    assert turn["result"]["response"]["edit_request"] == original
+    assert turn["result"]["response"]["timeline_action"] == "apply"
+    assert [item for item in turn["events"] if item["type"] == "business_result"] == [effect]
 
 
 @pytest.mark.parametrize("field,value", [("answer", "字幕529"), ("tool_results", [{"type": "tool_execution_end", "result": {"details": {"duration": 529}}}])])
