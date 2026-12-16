@@ -9,10 +9,10 @@
 | 要了解什么 | 入口 |
 | --- | --- |
 | 产品范围、工作空间、共享与验收 | [产品需求](docs/product-requirements.md) |
-| 本轮目标、阻塞与交付证据 | [桌面连续创作 #117](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/117) |
+| 桌面连续创作回归样本 | [桌面连续创作 #117](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/117) |
 | 对话回放与场景索引 | [验收场景](.project-control/1.5.2-execution-board.md) |
 | Windows、手机和安装交付 | [产品交付边界](docs/product-requirements.md#11-版本交付边界) 与对应 GitHub Issue/PR |
-| 接手、分工与写入边界 | [活动合同](.project-control/active-contract.md) |
+| 本轮任务、接手与写入边界 | [活动合同](.project-control/active-contract.md)及所列工单 |
 | 需求覆盖、验收样本与未决事项 | [版本开发清单](.project-control/0.11-development-plan.md) |
 | 界面布局、中文命名和已认可原型 | [设计规范](DESIGN.md) |
 | 实施跟踪、审查与自动检查 | [GitHub Issues](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues)、[PR](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/pulls)、[CI](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/actions) |
