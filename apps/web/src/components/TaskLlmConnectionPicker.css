@@ -38,3 +38,12 @@
   padding: 4px 8px;
   font-size: .75rem;
 }
+
+.task-llm-picker > .assistant-input-status[role="status"] {
+  display: block;
+  text-decoration: none;
+}
+
+.task-llm-picker > .assistant-input-status a {
+  white-space: nowrap;
+}
