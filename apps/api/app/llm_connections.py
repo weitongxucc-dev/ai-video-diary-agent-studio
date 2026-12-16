@@ -254,7 +254,7 @@ def resolve_llm_connection(workspace_id: str, selection: dict, base: Settings) -
         return replace(base, llm_provider=slot.provider, llm_base_url=connection["base_url"], llm_model=connection["model"],
                        llm_api_key=secret, llm_api_key_provider=slot.provider, llm_api_key_observation="present",
                        deepseek_api_key=None, deepseek_api_key_observation=None, workspace_llm_service_observation=None,
-                       llm_thinking_level=thinking_level)
+                       llm_thinking_level=thinking_level, llm_connection_origin="extra")
 
 
 def list_llm_connection_models(workspace_id: str, selection: dict) -> dict:

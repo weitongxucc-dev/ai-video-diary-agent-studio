@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {withCurrentTaskContext} from '../context-policy.mjs';
+import {withCurrentTaskContext, withUniqueMaterialEvidence} from '../context-policy.mjs';
 
 const text = value => ({type:'text',text:value});
 const user = value => ({role:'user',content:[text(value)]});
@@ -64,4 +64,96 @@ test('preserves all tool bodies when a task read is missing, changed, failed, co
     [current,call,result,secondCall,{...secondResult,isError:true}],
     [current,call,result,secondCall,toolResult('read-b','read_current_task','{"execution":{"status":"running"}}')],
   ]) assert.deepEqual(project(messages), messages);
+});
+
+const materialTool = 'read_material_evidence';
+const materialArgs = {
+  asset_id:'asset-a',expected_updated_at:'2026-12-16T08:00:00+00:00',
+  kind:'segments',start_seconds:0,end_seconds:5,limit:1,
+};
+const materialEvidence = {
+  asset_id:materialArgs.asset_id,updated_at:materialArgs.expected_updated_at,kind:'segments',
+  range_seconds:[0,5],items:[{id:'a-1',description:'这段是固定来源的原片证据。'.repeat(30)}],
+  page:{limit:1,offset:0,total_count:1,has_more:false},
+};
+
+function materialRead(id, args = materialArgs, facts = materialEvidence, inputId = 'input-a') {
+  const call = toolCall(id, materialTool);
+  call.content[0].arguments = args;
+  const result = toolResult(id, materialTool, JSON.stringify(facts));
+  result.details = {...facts,invocation_input_id:inputId};
+  return [call,result];
+}
+
+test('references only duplicate successful reads of the same source, version, window and input', () => {
+  const earlier = materialRead('material-a');
+  const later = materialRead('material-b', Object.fromEntries(Object.entries(materialArgs).reverse()));
+  const following = materialRead('material-c');
+  const messages = [user('读甲素材的原片证据'),...earlier,...later,...following,user('继续合剪甲乙素材')];
+  const projected = withUniqueMaterialEvidence(messages);
+
+  assert.equal(projected.length, messages.length);
+  for (const index of [0,1,2,3,5,7]) assert.equal(projected[index],messages[index]);
+  for (const index of [4,6]) {
+    assert.match(projected[index].content[0].text,/上一份相同参数的完整素材证据/);
+    assert.equal(projected[index].toolCallId,messages[index].toolCallId);
+    assert.equal(projected[index].toolName,materialTool);
+    assert.equal(projected[index].details,messages[index].details);
+    assert.equal(messages[index].content[0].text,earlier[1].content[0].text);
+  }
+  // A repeat remains visible with a complete earlier receipt in every outgoing context.
+  assert.deepEqual(withUniqueMaterialEvidence(messages.slice(0,5))[4],projected[4]);
+});
+
+test('keeps the original material body without a complete, successful, unambiguous match', () => {
+  const [firstCall,firstResult] = materialRead('material-a');
+  const [lastCall,lastResult] = materialRead('material-b');
+  const coldSummary = {role:'compactionSummary',summary:'旧素材核查的摘要。'};
+  for (const messages of [
+    [coldSummary,lastCall,lastResult],
+    [firstResult,lastCall,lastResult],
+    [firstCall,lastCall,lastResult],
+    [firstCall,{...firstResult,content:[text('旧回执正文已压缩')]},lastCall,lastResult],
+    [firstCall,{...firstResult,content:[text(firstResult.content[0].text.slice(0,60))]},lastCall,lastResult],
+    [firstCall,{...firstResult,content:[text(firstResult.content[0].text),text('另有附件')]},lastCall,lastResult],
+    [firstCall,{...firstResult,isError:true},lastCall,lastResult],
+    [firstCall,firstResult,lastCall,{...lastResult,isError:true}],
+    [firstCall,firstResult,lastCall,{...lastResult,details:undefined}],
+    [firstCall,firstResult,lastCall,{...lastResult,details:{...lastResult.details,invocation_input_id:null}}],
+    [firstCall,firstResult,...materialRead('material-b',materialArgs,materialEvidence,'input-b')],
+    [firstCall,firstResult,coldSummary,lastCall,lastResult],
+    [firstCall,firstResult,user('另一条用户输入'),lastCall,lastResult],
+    [firstCall,firstResult,...materialRead('material-b',{...materialArgs,end_seconds:9})],
+    [firstCall,firstResult,...materialRead('material-b',{...materialArgs,expected_updated_at:undefined})],
+    [firstCall,firstResult,...materialRead('material-b',{...materialArgs,expected_updated_at:'older'})],
+    [firstCall,firstResult,...materialRead('material-b',{...materialArgs,asset_id:'asset-b'})],
+    [firstCall,firstResult,...materialRead('material-b',materialArgs,{...materialEvidence,page:{has_more:true}})],
+    [firstCall,firstResult,{...lastCall,stopReason:'aborted'},lastResult],
+    [firstCall,firstResult,toolCall('material-b','read_task_object'),lastResult],
+    [firstCall,firstResult,lastCall,{...lastResult,toolName:'read_task_object'}],
+    [firstCall,firstResult,firstCall,lastCall,lastResult],
+    [firstCall,firstResult,firstResult,lastCall,lastResult],
+    [firstCall,firstResult,lastResult,lastCall],
+    [firstCall,{role:'assistant',stopReason:'stop',content:[text('较早一轮结束。')]},
+      firstResult,lastCall,lastResult],
+    [firstCall,firstResult,...materialRead('material-middle',materialArgs,materialEvidence,'input-b'),lastCall,lastResult],
+    [firstCall,firstResult,...materialRead('material-middle',materialArgs,{...materialEvidence,page:{has_more:true}}),
+      lastCall,lastResult],
+    [firstCall,user('追加已在处理'),firstResult,lastCall,lastResult],
+  ]) {
+    const input = [user('读当时素材'),...messages];
+    assert.equal(withUniqueMaterialEvidence(input),input);
+  }
+});
+
+test('retains a new complete anchor when the earliest receipt was compacted', () => {
+  const [oldCall,oldResult] = materialRead('material-old');
+  const firstAvailable = materialRead('material-a');
+  const repeat = materialRead('material-b');
+  const messages = [user('同一轮的素材核对'),oldCall,{...oldResult,content:[text('更早正文已压缩')]},
+    ...firstAvailable,...repeat];
+  const projected = withUniqueMaterialEvidence(messages);
+  assert.equal(projected[2],messages[2]);
+  assert.equal(projected[4],firstAvailable[1]);
+  assert.match(projected[6].content[0].text,/上一份相同参数的完整素材证据/);
 });

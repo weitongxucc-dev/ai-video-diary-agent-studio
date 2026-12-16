@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field as dataclass_field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from app.env_files import (
     SETTINGS_OWNED_ENV_KEYS as SETTINGS_OWNED_ENV_KEYS,
@@ -381,6 +381,7 @@ class Settings:
     llm_base_url: str | None = None
     llm_model: str | None = None
     llm_thinking_level: str | None = None
+    llm_connection_origin: Literal["default", "extra"] | None = dataclass_field(default=None, kw_only=True)
     deepseek_api_key: str | None = None
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-flash"

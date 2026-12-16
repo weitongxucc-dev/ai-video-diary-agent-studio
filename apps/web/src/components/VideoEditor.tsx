@@ -10,6 +10,7 @@ import { VideoTrackEditor } from "./VideoTrackEditor";
 import { TimelineViewport } from "./TimelineViewport";
 import { OverlayTimeline } from "./creation-task/OverlayTimeline";
 import { WorkspaceVideo, WorkspaceAudio } from "./workbench/WorkspaceMedia";
+import { MediaVisibilityContext } from "./ui/media-visibility";
 import { SOURCE_RANGE_OPENER, useWorkspaceViewState, useWorkspacePage } from "./workbench/context";
 
 import { AppSelect, AppSelectOption } from "@/components/AppSelect";
@@ -246,12 +247,15 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
   initialTime: number; renderAction: ReactNode; timelineActions?: ReactNode; audioTracks?: (subtitleTrack: ReactNode) => ReactNode; busy?: boolean; onDraftChange?:()=>void; onPreview?: (input:CreationTaskExactEditInput)=>Promise<boolean>;
 }) {
   const viewActive = useWorkspacePage()?.active ?? true;
+  const mediaVisible = useContext(MediaVisibilityContext);
+  const mediaActive = viewActive && mediaVisible;
   const toolbarHost = useActiveEditorDock("tools");
   const auxiliaryRef = useEditorDockHost("auxiliary");
   const panel = useContext(WorkspacePanelContext);
   const [time, setTime] = useWorkspaceViewState("video.time", initialTime);
   const positionRef = useRef(time);
   const boundedReplay = useRef<{ identity: string; endSeconds: number } | null>(null);
+  const replayFrame = useRef<number | null>(null);
   const interactionRevision = useRef(0);
   const scrubbing = useRef<ScrubControl | null>(null);
   const sourcePlaying = useRef(false);
@@ -271,6 +275,10 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
   const continuePlayback = useRef(false);
   const [muted, setMuted] = useWorkspaceViewState("video.muted", false);
   const outputIdentity = JSON.stringify([taskId, versionId, montage.output_url]);
+  useLayoutEffect(() => () => {
+    if (replayFrame.current !== null) cancelAnimationFrame(replayFrame.current);
+    replayFrame.current = null;
+  }, [outputIdentity, mediaActive]);
   useLayoutEffect(() => {
     if (!scrubbing.current) return;
     // Removing the monitor slider can leave its drag without a pointerup.
@@ -286,13 +294,14 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
   const [outputRetry, setOutputRetry] = useState(0);
   const storyboardId = useId();
   const [storyboardOpen, setStoryboardOpen] = useWorkspaceViewState("video.storyboard-open", false);
-  useEffect(() => {
-    if (!viewActive || !montage.output_url) {
+  useLayoutEffect(() => {
+    if (!mediaActive || !montage.output_url) {
+      // Hidden media drops its source and can suppress the native pause event.
       boundedReplay.current = null;
       continuePlayback.current = false;
       setPlaying(false);
     }
-  }, [viewActive, montage.output_url]);
+  }, [mediaActive, montage.output_url]);
   useEffect(() => {
     let fullscreenVideo: HTMLVideoElement | null = null;
     const syncFullscreen = () => {
@@ -317,17 +326,17 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
     }
   }, [viewActive, videoRef]);
   useLayoutEffect(() => {
-    if (!viewActive) {
+    if (!mediaActive) {
       interactionRevision.current += 1;
       scrubbing.current = null;
     }
-  }, [viewActive]);
+  }, [mediaActive]);
   useImperativeHandle(replayPermissionRef, () => () => {
-    if (!viewActive || scrubbing.current || sourcePlaying.current || continuePlayback.current || videoRef.current?.paused === false) return;
+    if (!mediaActive || scrubbing.current || sourcePlaying.current || continuePlayback.current || videoRef.current?.paused === false) return;
     const revision = interactionRevision.current;
     return () => revision === interactionRevision.current && !scrubbing.current && !sourcePlaying.current
       && !continuePlayback.current && videoRef.current?.paused !== false;
-  }, [viewActive, videoRef]);
+  }, [mediaActive, videoRef]);
   const aspectRatio = montage.aspect_ratio ?? planAspectRatio;
   const currentCanvasFit = montage.clips.length > 0 && montage.clips.every(clip => clip.fit_mode === "fit")
     ? "fit" : montage.clips.length > 0 && montage.clips.every(clip => clip.fit_mode === "fill") ? "fill" : "";
@@ -388,7 +397,7 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
     timelineCue.start_seconds >= clip.timeline_start_seconds && timelineCue.start_seconds < clip.timeline_end_seconds) : undefined);
   useLayoutEffect(() => {
     sourcePlaying.current = false;
-  }, [sourceClip?.id, montage.output_url, viewActive]);
+  }, [sourceClip?.id, montage.output_url, mediaActive]);
   useEffect(() => {
     if (!viewActive) return;
     const viewport = playerViewport.current;
@@ -452,28 +461,45 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
       scrubbing.current = null;
     }
   }
+  function stopReplayAtEnd(video: HTMLVideoElement, endSeconds: number) {
+    if (video.currentTime < endSeconds) return false;
+    boundedReplay.current = null;
+    continuePlayback.current = false;
+    video.pause();
+    video.currentTime = endSeconds;
+    return true;
+  }
   function replayTitleEdit(turnId?: string) {
     const video = videoRef.current;
-    if (!video || !titleReplay || !titleMediaReady || playbackState !== "ready" || !viewActive) return;
+    if (!video || !titleReplay || !titleMediaReady || playbackState !== "ready" || !mediaActive) return;
     const previous = video.currentTime;
     setBlockedReplay(null);
     seek(titleReplay.startSeconds);
     const revision = interactionRevision.current;
-    boundedReplay.current = { identity: outputIdentity, endSeconds: titleReplay.endSeconds };
+    const replay = { identity: outputIdentity, endSeconds: titleReplay.endSeconds };
+    boundedReplay.current = replay;
     startPlayback(video, turnId ? () => {
       if (revision === interactionRevision.current) seek(previous);
       setBlockedReplay(turnId);
     } : undefined);
+    // Media timeupdate can arrive several frames after the replay boundary.
+    const checkEnd = () => {
+      replayFrame.current = null;
+      if (video !== videoRef.current || boundedReplay.current !== replay) return;
+      if (!stopReplayAtEnd(video, replay.endSeconds)) replayFrame.current = requestAnimationFrame(checkEnd);
+    };
+    if (replayFrame.current !== null) cancelAnimationFrame(replayFrame.current);
+    replayFrame.current = requestAnimationFrame(checkEnd);
   }
   const playRequestedReplay = useRef(replayTitleEdit);
   playRequestedReplay.current = replayTitleEdit;
   useEffect(() => {
     if (!replayRequest || attemptedReplay.current.has(replayRequest.turnId)) return;
-    const canPlay = viewActive && versionId === replayRequest.versionId && titleMediaReady && replayRequest.isCurrent();
+    const canPlay = mediaActive && versionId === replayRequest.versionId && titleMediaReady && replayRequest.isCurrent();
     if (canPlay && playbackState === "loading") return;
     attemptedReplay.current.add(replayRequest.turnId);
     if (canPlay && playbackState === "ready") playRequestedReplay.current(replayRequest.turnId);
-  }, [playbackState, replayRequest, titleMediaReady, versionId, viewActive]);
+  }, [playbackState, replayRequest, titleMediaReady, versionId, mediaActive]);
   const subtitleTrack = <SubtitleTimelineTrack track={timelineSubtitleTrack} montage={montage} selectedCueId={timelineCue?.id ?? null}
     onSelect={(id, time) => {
       if (!timelineSubtitleTrack) return;
@@ -518,12 +544,7 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
           const video = event.currentTarget;
           if (video !== videoRef.current) return;
           const replay = boundedReplay.current;
-          if (replay?.identity === outputIdentity && video.currentTime >= replay.endSeconds) {
-            boundedReplay.current = null;
-            continuePlayback.current = false;
-            video.currentTime = replay.endSeconds;
-            video.pause();
-          }
+          if (replay?.identity === outputIdentity) stopReplayAtEnd(video, replay.endSeconds);
           if (!scrubbing.current) position(video.currentTime);
         }}
         onSeeked={event => {
