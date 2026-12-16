@@ -20,6 +20,18 @@ from app.creation.audio_source_limits import validate_audio_source_specs
 from app.creation.clip_preview import CANDIDATE_CLIP_PREVIEW, CandidateClipPreviewCommand, ClipPreviewCommand
 
 
+def has_empty_render_audio(montage):
+    """An explicit source-only timeline with no audio inputs to process."""
+    return (montage.script_id is None and not montage.narration_audio_path
+            and montage.audio_timeline is not None
+            and all(not track.clips for track in montage.audio_timeline.tracks))
+
+
+def is_silent_source_render(montage, source_media):
+    return (source_media is not None and source_media.get('preserve_audio') is False
+            and has_empty_render_audio(montage))
+
+
 def audio_mix_resources(inputs, timelines, duration_seconds, *, normalize_voice_sources, budget, apply_master=True,
                         output_sample_count=None):
     if budget is None:

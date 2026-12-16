@@ -31,6 +31,7 @@ from app.creation.source_task_use_case import MANUAL_SCENE_PROOF, resolve_adopte
 from app.media.picture_preview import PicturePreviewRejected
 from app.models import utc_now
 from app.montage import CreationTaskMontagePlan, creation_task_montage_plan_from_payload, creation_task_montage_plan_to_payload, _validate_rendered_media
+from app.task_audio import is_silent_source_render
 from app.materials.contracts import MediaAuthorityError
 from app.creation.contracts import CreationTask
 from app.task_runtime import JobFailure, JobResult
@@ -992,10 +993,17 @@ class RenderStageUseCase:
                  "deadline_monotonic": render_context.command_deadline_monotonic}
                 if render_context is not None else {}
             )
+            audio_expected = True
+            if is_silent_source_render(input_plan, creation_plan.source_media):
+                # Legacy deliveries may include a silent AAC stream. New video-only
+                # grants must validate the absence of audio on every media check.
+                resources = (render_context.scheduler.resources._grant_resources(render_context.grant)
+                             if render_context is not None else None)
+                audio_expected = False if resources and resources.get("video_only") is True else None
             _validate_rendered_media(path, expected_size=canvas_size(str(plan["aspect_ratio"])),
                                      expected_duration_seconds=float(plan["duration_seconds"]),
-                                     duration_requirement=DurationRequirement.for_output(
-                                         self.repository.plan_records.get_creation_plan(workspace_id, task.plan_id), input_plan),
+                                     audio_expected=audio_expected,
+                                     duration_requirement=DurationRequirement.for_output(creation_plan, input_plan),
                                      **media_options)
             return True
         except (KeyError, FileNotFoundError, ValueError, OSError):

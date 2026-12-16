@@ -664,7 +664,7 @@ class TaskAssistantTurnUseCase:
             active = latest_consumed_input(saved['events']) if saved else None
             input_id = active['input_id'] if active else frozen_context.get('source_input_id')
             accepted = self.has_accepted_execution(workspace_id, task_id, member_id, conversation_id, turn_id, input_id)
-            message = ('模型回复中断，制作请求已受理。请在作品中查看原作业状态。'
+            message = ('制作请求已受理。请在作品中查看本次制作进度，无需重复提交。'
                        if accepted else (yield SafeText(str(exc), workspace_id)))
             self._conversations_for().finish_turn(turn_id, 'failed', assistant_text=message if accepted else None,
                 result={'kind': 'failure', 'message': message, **exc.runtime_receipt, "failure_cause": exc.cause})

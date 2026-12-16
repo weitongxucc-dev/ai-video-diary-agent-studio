@@ -161,6 +161,7 @@ def test_exact_edit_only_marks_a_verified_file_with_an_outdated_binding(recovery
 @pytest.mark.parametrize("revision_delta", [0, 1])
 def test_evidence_recovery_requires_original_analysis_bytes_and_unblocks_fragment_render(recovery_http, revision_delta):
     from app.creation.source_task_use_case import EvidenceCut, EvidenceSourceTaskCommand
+    from app.creation.contracts import JobRun
     from app.creation_execution import CreationJobOwnerVerifier
     from app.materials.contracts import MaterialSegment
     import os
@@ -194,11 +195,15 @@ def test_evidence_recovery_requires_original_analysis_bytes_and_unblocks_fragmen
     route = f"/api/creation-tasks/{task.id}/source-revision-recoveries"
 
     def fragment_facts():
-        owner = SimpleNamespace(repository=repo, packet_copy_assembly=None, audio_delivery=None,
-            picture_fragments=SimpleNamespace(next_unit=lambda *_a, **_kw: "validated-fragment"))
+        # Exercise recovery for an already sealed fragment plan. New silent
+        # projects can otherwise select a single video-only render.
+        job = JobRun("job-fragments", "local", task.id, "creation_task_execution", "fragments", "input")
+        owner = CreationJobOwnerVerifier(repo, picture_fragments=SimpleNamespace(
+            manifest=lambda *_a, **_kw: {"job_id": job.id},
+            next_unit=lambda *_a, **_kw: "validated-fragment"))
         with repo.execution_inputs.creation_execution_read() as conn:
             plan = repo.plan_records.read_creation_plan(conn, "local", task.plan_id)
-            return CreationJobOwnerVerifier._render_facts(owner, conn, task, plan, actor=case.actor, job=object())
+            return owner._render_facts(conn, task, plan, actor=case.actor, job=job)
 
     with pytest.raises(ValueError, match="修订"):
         fragment_facts()

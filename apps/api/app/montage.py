@@ -863,7 +863,7 @@ class MontageRenderer:
     def render(
         self,
         plan: MontagePlan | CreationTaskMontagePlan,
-        audio_path: str | Path,
+        audio_path: str | Path | None,
         *,
         job_staging_path: str | Path | None = None,
         subtitle_tracks=None,
@@ -898,15 +898,24 @@ class MontageRenderer:
                 plan.status = "failed"
                 plan.message = f"CPU 成片资源准入未通过：{exc}"
                 raise
-        narration_path = self._validated_audio_path(audio_path)
+        resources = None
         if isinstance(plan, CreationTaskMontagePlan):
-            narration_duration = self.audio_duration(narration_path, scheduler=scheduler, grant=grant,
-                                                     cancel_event=cancel_event,
-                                                     deadline_monotonic=deadline_monotonic)
-            # Allow encoder padding, but reject a changed voice before bounding the picture output.
-            expected_voice = plan.duration_seconds if plan.audio_timeline is not None else sum(cue.duration_seconds for cue in plan.cues)
-            if abs(narration_duration - expected_voice) > 0.25:
-                raise ValueError("配音与剪辑时长不一致，请按当前配音重新生成故事板后渲染。")
+            resources = scheduler.resources._grant_resources(grant)
+            if resources is None or resources.get("kind") not in {"creation_render", "creation_presenter_render"}:
+                raise PermissionError("成片临时文件缺少同一许可的资源事实")
+        video_only = (resources is not None and resources.get('kind') == 'creation_render'
+                      and resources.get('video_only') is True and 'audio_mix' not in resources)
+        if (audio_path is None) != video_only:
+            raise ValueError('成片音轨与本次许可的输出要求不一致')
+        narration_path = self._validated_audio_path(audio_path) if audio_path is not None else None
+        if isinstance(plan, CreationTaskMontagePlan):
+            if narration_path is not None:
+                narration_duration = self.audio_duration(narration_path, scheduler=scheduler, grant=grant,
+                    cancel_event=cancel_event, deadline_monotonic=deadline_monotonic)
+                # Allow encoder padding, but reject a changed voice before bounding the picture output.
+                expected_voice = plan.duration_seconds if plan.audio_timeline is not None else sum(cue.duration_seconds for cue in plan.cues)
+                if abs(narration_duration - expected_voice) > 0.25:
+                    raise ValueError("配音与剪辑时长不一致，请按当前配音重新生成故事板后渲染。")
             if job_staging_path is None:
                 raise ValueError("CreationTask 渲染必须提供 job-scoped 暂存目录")
             render_root = Path(job_staging_path).expanduser().resolve()
@@ -936,10 +945,7 @@ class MontageRenderer:
 
         temporary_disk_bytes = None
         serial_picture_format = None
-        if isinstance(plan, CreationTaskMontagePlan):
-            resources = scheduler.resources._grant_resources(grant)
-            if resources is None or resources.get("kind") not in {"creation_render", "creation_presenter_render"}:
-                raise PermissionError("成片临时文件缺少同一许可的资源事实")
+        if resources is not None:
             budget = (scheduler.resources.budget.presenter_cpu_render if resources["kind"] == "creation_presenter_render"
                 else scheduler.resources.budget.cpu_render)
             if budget is None:
@@ -948,7 +954,7 @@ class MontageRenderer:
             if resources["kind"] == "creation_presenter_render":
                 serial_picture_format = budget.serial_picture_format
         plan.status = "rendering"
-        plan.narration_audio_path = str(narration_path)
+        plan.narration_audio_path = str(narration_path) if narration_path is not None else None
         try:
             with TemporaryDirectory(
                 prefix=".subtitle-overlays-",
@@ -1024,6 +1030,7 @@ class MontageRenderer:
                 raise OSError("成片超出本次受许可输出上限")
             _validate_rendered_media(output_path, expected_size=canvas_size(plan.aspect_ratio) if isinstance(plan, CreationTaskMontagePlan) else (1080,1920),
                                      expected_duration_seconds=plan.duration_seconds,
+                                     audio_expected=not video_only,
                                      duration_requirement=(DurationRequirement(**plan.duration_requirement)
                                          if isinstance(plan, CreationTaskMontagePlan) and plan.duration_requirement
                                          and plan.delivery_window is None else None),
@@ -1107,7 +1114,7 @@ class MontageRenderer:
     def build_command(
         self,
         plan: MontagePlan | CreationTaskMontagePlan,
-        audio_path: Path,
+        audio_path: Path | None,
         output_path: Path,
         subtitle_overlays: list[Path],
         subtitle_intervals: list[tuple[float,float]] | None = None,
@@ -1125,8 +1132,7 @@ class MontageRenderer:
             command.extend(["-f", "concat", "-safe", "1", "-protocol_whitelist", "file,pipe", "-i", str(picture_sequence)])
             filters.append("[0:v]setpts=PTS-STARTPTS[vbase]")
             output_label = "[vbase]"
-            audio_index = 1
-            command.extend(["-i", str(audio_path)])
+            picture_inputs = 1
         else:
             extended, transitions = extend_visible_dissolve_sources(plan, spans)
             if spans is None:
@@ -1154,8 +1160,7 @@ class MontageRenderer:
                 filters.append(f"[{index}:v]{recipe}[v{index}]")
                 labels.append(f"[v{index}]")
 
-            audio_index = len(render_clips)
-            command.extend(["-i", str(audio_path)])
+            picture_inputs = len(render_clips)
             output_label = "[v0]"
             if any(transitions):
                 output_label = "[vbase]"
@@ -1163,6 +1168,10 @@ class MontageRenderer:
             elif len(labels) > 1:
                 output_label = "[vbase]"
                 filters.append(f"{''.join(labels)}concat=n={len(labels)}:v=1:a=0[vbase]")
+        overlay_start = picture_inputs
+        if audio_path is not None:
+            command.extend(["-i", str(audio_path)])
+            overlay_start += 1
         for overlay_path in subtitle_overlays:
             if overlay_path.suffix == '.ffconcat':
                 command.extend(['-f', 'concat', '-safe', '0', '-protocol_whitelist', 'file', '-i', str(overlay_path)])
@@ -1171,7 +1180,7 @@ class MontageRenderer:
         intervals=subtitle_intervals if subtitle_intervals is not None else [(clip.timeline_start_seconds,clip.timeline_end_seconds) for clip in plan.clips]
         positions = overlay_positions if overlay_positions is not None else [(0, 0)] * len(subtitle_overlays)
         for index, ((start,end), overlay_path, (left,top)) in enumerate(zip(intervals,subtitle_overlays,positions,strict=True)):
-            overlay_input = audio_index + 1 + index
+            overlay_input = overlay_start + index
             next_label = f"[vsub{index}]"
             if overlay_path.suffix == '.ffconcat':
                 # Template frames already encode visibility with alpha on the picture clock.
@@ -1184,7 +1193,7 @@ class MontageRenderer:
             output_label = next_label
         if subtitle_sequence is not None:
             subtitle_manifest, (subtitle_x, subtitle_y) = subtitle_sequence
-            subtitle_input = audio_index + 1 + len(subtitle_overlays)
+            subtitle_input = overlay_start + len(subtitle_overlays)
             # Only our job-local manifest is consumed. Its image options require
             # safe=0; the file-only protocol and generated relative names remain fixed.
             command.extend(["-f", "concat", "-safe", "0", "-protocol_whitelist", "file",
@@ -1201,28 +1210,27 @@ class MontageRenderer:
             round(clip.timeline_end_seconds * 30) - round(clip.timeline_start_seconds * 30)
             for clip in plan.clips
         )) / 30
-        command.extend(
-            [
-                "-filter_complex",
-                ";".join(filters),
+        command.extend(["-filter_complex", ";".join(filters), "-map", output_label])
+        if audio_path is None:
+            command.append("-an")
+        else:
+            command.extend([
                 "-map",
-                output_label,
-                "-map",
-                f"{audio_index}:a:0",
+                f"{picture_inputs}:a:0",
                 "-af", ",".join([
                     *([] if isinstance(plan, CreationTaskMontagePlan) and plan.audio_timeline is not None else ["loudnorm", FINITE_LOUDNESS_FILTER]),
                     f"apad=whole_dur={picture_end_seconds:.10f}",
                 ]),
+                "-c:a", "aac", "-ar", "48000",
+            ])
+        command.extend(
+            [
                 "-c:v",
                 "libx264",
                 "-preset",
                 "veryfast",
                 "-crf",
                 "20",
-                "-c:a",
-                "aac",
-                "-ar",
-                "48000",
                 *(["-t", f"{picture_end_seconds:.10f}"] if isinstance(plan, CreationTaskMontagePlan) else ["-shortest"]),
                 "-movflags",
                 "+faststart",
@@ -2084,6 +2092,7 @@ def _probe_duration(path: Path, *, scheduler: DeviceScheduler | None = None,
 
 def _validate_rendered_media(output_path: Path, *, expected_size=(1080,1920),
                              expected_duration_seconds: float | None = None,
+                             audio_expected: bool | None = True,
                              scheduler: DeviceScheduler | None = None, grant: Grant | None = None,
                              cancel_event: threading.Event | None = None,
                              deadline_monotonic: float | None = None, duration_requirement=None) -> None:
@@ -2133,7 +2142,10 @@ def _validate_rendered_media(output_path: Path, *, expected_size=(1080,1920),
     )
     if video_stream is None or video_stream.get("codec_name") != "h264":
         raise OSError("渲染输出缺少 H.264 视频轨")
-    if audio_stream is None or audio_stream.get("codec_name") != "aac":
+    if audio_expected is False and audio_stream is not None:
+        raise OSError("无声成片包含未采用的音轨")
+    if (audio_expected is True and audio_stream is None
+            or audio_stream is not None and audio_stream.get("codec_name") != "aac"):
         raise OSError("渲染输出缺少 AAC 音频轨")
     if (video_stream.get("width"), video_stream.get("height")) != expected_size:
         raise OSError(f"渲染输出画幅不符合 {expected_size[0]}×{expected_size[1]}")
@@ -2142,7 +2154,7 @@ def _validate_rendered_media(output_path: Path, *, expected_size=(1080,1920),
     if expected_duration_seconds is not None:
         if not math.isfinite(expected_duration_seconds) or expected_duration_seconds <= 0:
             raise ValueError("成片计划时长无效")
-        for stream in (video_stream, audio_stream):
+        for stream in (video_stream,) if audio_stream is None else (video_stream, audio_stream):
             try:
                 duration = float(stream["duration"])
             except (KeyError, TypeError, ValueError) as exc:

@@ -122,6 +122,23 @@ class CpuRenderBudget:
         if self.serial_picture_format not in {None, Y4M_SERIAL_PICTURE_FORMAT}:
             raise ValueError("未知的串行画面中间格式")
 
+    def allows_template_count(self, count):
+        return type(count) is int and 0 <= count <= self.max_template_count
+
+    def exceeds_picture_limits(self, resources, picture_timeout, *, preview=False):
+        """Use the same calibrated picture bounds for path selection and admission."""
+        return (resources["duration_seconds"] > self.max_duration_seconds
+                or resources["width_px"] > self.max_width_px
+                or resources["height_px"] > self.max_height_px
+                or (resources["width_px"] * resources["height_px"]
+                    * resources["duration_seconds"] * (2 if preview else 1) > self.max_pixel_seconds)
+                or resources["input_bytes"] > self.max_input_bytes
+                or resources["clip_count"] > self.max_clip_count
+                or resources["overlay_count"] > self.max_overlay_count
+                or resources["max_output_bytes"] > self.max_output_bytes
+                or resources["threads"] > self.max_threads
+                or picture_timeout > self.max_timeout_seconds)
+
 
 @dataclass(frozen=True)
 class ClipPreviewBudget(CpuRenderBudget):
@@ -1522,8 +1539,7 @@ class HostResourceProbe:
                     and resources.get("preparation_scope_digest") != render.preparation_scope_digest):
                 return decision(False, "clip_preview_preparation_scope_changed")
             checks["render_budget"] = {"limits": asdict(render)}
-            if (type(resources.get('template_count', 0)) is not int
-                    or not 0 <= resources.get('template_count', 0) <= render.max_template_count):
+            if not render.allows_template_count(resources.get('template_count', 0)):
                 return decision(False, 'template_render_preparation_required')
             if "dynamic_clip_count_limit" in resources or "dynamic_overlay_count_limit" in resources:
                 for name, actual, cap in (("dynamic_clip_count_limit", "clip_count", render.max_clip_count),
@@ -1542,17 +1558,7 @@ class HostResourceProbe:
                         or picture_timeout >= resources["timeout_seconds"]
                         or resources["timeout_seconds"] != presenter_render_total_timeout(picture_timeout, audio_timeout)):
                     return decision(False, "render_phase_timeout_contract_invalid")
-            if (resources["duration_seconds"] > render.max_duration_seconds
-                    or resources["width_px"] > render.max_width_px
-                    or resources["height_px"] > render.max_height_px
-                    or (resources["width_px"] * resources["height_px"]
-                        * resources["duration_seconds"] * (2 if kind == "task_clip_preview" else 1) > render.max_pixel_seconds)
-                    or resources["input_bytes"] > render.max_input_bytes
-                    or resources["clip_count"] > render.max_clip_count
-                    or resources["overlay_count"] > render.max_overlay_count
-                    or resources["max_output_bytes"] > render.max_output_bytes
-                    or resources["threads"] > render.max_threads
-                    or picture_timeout > render.max_timeout_seconds):
+            if render.exceeds_picture_limits(resources, picture_timeout, preview=kind == "task_clip_preview"):
                 return decision(False, "declared_resources_exceed_budget")
             required_memory = self.budget.min_available_memory_bytes + (0 if running_render else render.additional_memory_bytes)
             required_disk = (self.budget.min_free_disk_bytes + render.additional_disk_bytes
