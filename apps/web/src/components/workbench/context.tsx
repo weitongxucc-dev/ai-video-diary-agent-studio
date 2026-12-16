@@ -21,6 +21,8 @@ export const WorkbenchRegistry = createContext<{ register: (page: Omit<Workspace
 export const WorkspacePageContext = createContext<WorkspacePageSlot | null>(null);
 export const WorkbenchAssistantTargetContext = createContext<AppShellProps["assistantContext"]>(undefined);
 
+export const SOURCE_RANGE_OPENER = "video.source-range-opener";
+
 export const HOME_OVERVIEW_HREF = "/?mode=panel";
 export const FULL_HOME_HREF = "/?mode=manage";
 export const DEVICE_STATUS_PATH = "/device-status";

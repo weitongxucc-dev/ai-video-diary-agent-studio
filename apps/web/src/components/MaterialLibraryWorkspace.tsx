@@ -90,6 +90,7 @@ export function MaterialLibraryWorkspace({
   const [assets, setAssets] = useState(initialLibrary?.assets ?? []);
   const [locatedAsset, setLocatedAsset] = useState<MaterialAsset | null>(null);
   const [locatedWindow, setLocatedWindow] = useState<{ assetId: string; start: number; end: number } | null>(null);
+  const [sourceInspectorRequest, setSourceInspectorRequest] = useState<{ query: string; revision: number } | null>(null);
   const locatedAssetRef = useRef(locatedAsset);
   locatedAssetRef.current = locatedAsset;
   const assetsRef = useRef(assets);
@@ -259,6 +260,7 @@ export function MaterialLibraryWorkspace({
   const materialAssistantLabel = persistentReference?.reference?.label ?? null;
 
   useEffect(() => {
+    if (!viewActive) return;
     let active = true;
     let locateRevision = 0;
     const locate = async (event: Event) => {
@@ -282,6 +284,7 @@ export function MaterialLibraryWorkspace({
           : null;
         // Locating an existing capsule must not silently freeze a newer version.
         setLocatedWindow(range);
+        setSourceInspectorRequest(range && resourceMode ? { query: locateQuery, revision: selectionAtRequest } : null);
         const knownAsset = assetsRef.current.find(item => item.id === asset.id) ?? locatedAssetRef.current;
         setLocatedAsset(withKnownSourceAvailability(asset, knownAsset));
         setAssets(current => current.map(item => item.id === asset.id ? withKnownSourceAvailability(asset, item) : item));
@@ -307,7 +310,7 @@ export function MaterialLibraryWorkspace({
       setError(visibleError(cause, "引用定位格式不可用。"));
     }
     return () => { active = false; window.removeEventListener(ASSISTANT_LOCATE_REFERENCE_EVENT, locate); };
-  }, [locateQuery]);
+  }, [locateQuery, resourceMode, viewActive]);
 
   useEffect(() => {
     if (!viewActive || !intake?.bound_to_current_workspace || busy !== null) return;
@@ -1079,6 +1082,8 @@ export function MaterialLibraryWorkspace({
     <AppShell
       inspector={inspector}
       inspectorTitle="素材详情"
+      inspectorOpenKey={viewActive && resourceMode && sourceInspectorRequest && sourceInspectorRequest.query === locateQuery ? String(sourceInspectorRequest.revision) : undefined}
+      onResourceInspectorClose={() => setSourceInspectorRequest(null)}
       assistantContext={{ materialContext: { selection: materialAssistantSelection, label: materialAssistantLabel, onResult: applyMaterialAssistantResult } }}
       conversation={<HomeCommandComposer materialContext={{
         selection: materialAssistantSelection,

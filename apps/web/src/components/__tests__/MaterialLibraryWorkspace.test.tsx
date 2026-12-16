@@ -5,7 +5,7 @@ import type { MaterialAsset, MaterialIntakeStatus, MaterialSegment } from "@/lib
 import * as authRouting from "@/lib/auth/routing";
 import * as localMemberAuth from "@/lib/local-member-auth";
 import type { DesktopVoiceRecorderProps } from "@/components/DesktopVoiceRecorder";
-const navigation = vi.hoisted(() => ({ query: "", push: vi.fn() }));
+const navigation = vi.hoisted(() => ({ query: "", push: vi.fn(), dockInspector: false }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: navigation.push }), useSearchParams: () => new URLSearchParams(navigation.query) }));
 vi.mock("@/components/material-library/MaterialDiscoveryPanel", () => ({ MaterialDiscoveryPanel: () => <span>候选扫描独立组件</span> }));
 vi.mock("@/lib/api/materials", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/api/materials")>(), getProductionMaterial: vi.fn() }));
@@ -21,7 +21,7 @@ vi.mock("@/components/DesktopVoiceRecorder", () => ({ DesktopVoiceRecorder: (pro
   return <span>录音组件测试替身</span>;
 } }));
 vi.mock("@/hooks/useLocalMemberIdentity", () => ({ useLocalMemberIdentity: () => ({ token:"test-member", role:"owner", ready:true, error:null, refresh:vi.fn() }) }));
-vi.mock("@/components/AppShell", () => ({ AppShell: ({ children, inspector, conversation }: { children: React.ReactNode; inspector: React.ReactNode; conversation: React.ReactNode }) => <>{children}{inspector}{conversation}</> }));
+vi.mock("@/components/AppShell", () => ({ AppShell: ({ children, inspector, conversation, inspectorOpenKey }: import("../AppShell").AppShellProps) => <>{children}{!navigation.dockInspector || inspectorOpenKey ? inspector : null}{conversation}</> }));
 vi.mock("@/lib/api", () => ({
   getProductionMaterials: vi.fn(), getMaterialLibraryInsights: vi.fn(), getMaterialIntakeStatus: vi.fn(), getRuntimeSettings: vi.fn(), sendMaterialAssistantTurn: vi.fn(), bindMaterialIntake: vi.fn(), confirmMaterialCopyComplete: vi.fn(), scanMaterialIntake: vi.fn(), retryMaterialIntake: vi.fn(), updateMaterialUseState: vi.fn(), updateMaterialAssetTags: vi.fn(), updateProductionMaterialSegment: vi.fn(), updateMaterialNotes: vi.fn(), transcribeMaterialVoiceNote: vi.fn(), getMaterialBusinessObjects: vi.fn(), createMaterialBusinessObject: vi.fn(), getAssetBusinessObjects: vi.fn(), saveAssetBusinessObjects: vi.fn(), getAssetSegmentUsageRecords: vi.fn(),
   getCurrentAssistantConversation: vi.fn(async (scope: { scope_kind: "home" | "task" | "material"; scope_id: string }) => {
@@ -99,6 +99,7 @@ const intakeReady: MaterialIntakeStatus = {
   file_counts: { observing: 0, running: 0, ready: 0, failed: 0, blocked_disk: 0 },
 };
 beforeEach(() => {
+  navigation.dockInspector = false;
   vi.mocked(hasMaterialImporter).mockReturnValue(true);
   vi.clearAllMocks();
   navigation.query = "";
@@ -2308,7 +2309,8 @@ it("plays two fixed asset windows independently and restores whole-asset playbac
     selection: { scope: "asset", asset_id: taggedAsset.id, expected_updated_at: taggedAsset.updated_at },
     source_window: { start_ms, end_ms, preserve_audio: true },
   });
-  navigation.query = new URLSearchParams({ locate_ref: JSON.stringify(reference(1500, 2000)) }).toString();
+  navigation.dockInspector = true;
+  navigation.query = new URLSearchParams({ mode: "panel", locate_ref: JSON.stringify(reference(1500, 2000)) }).toString();
   render(<MaterialLibraryWorkspace initialLibrary={taggedLibrary} initialInsights={insights} initialCollections={{collections:[],total_count:0}} />);
   const media = await screen.findByLabelText<HTMLVideoElement>("原素材预览");
   await waitFor(() => expect(getProductionMaterial).toHaveBeenCalledWith(taggedAsset.id));

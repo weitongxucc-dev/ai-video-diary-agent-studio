@@ -6,7 +6,7 @@ import { Workbench } from "../workbench/Workbench";
 import DeviceStatusPage from "@/app/device-status/page";
 import { WorkbenchTargetProvider } from "../workbench/WorkbenchTarget";
 import { WorkspaceVideo } from "../workbench/WorkspaceMedia";
-import { useWorkspacePage, useWorkspaceViewState, WorkspacePanelContext } from "../workbench/context";
+import { SOURCE_RANGE_OPENER, useWorkspacePage, useWorkspaceViewState, WorkspacePanelContext } from "../workbench/context";
 import { WorkspaceRoute } from "../workbench/WorkspaceRoute";
 import { AppShell, type AppShellProps } from "../AppShell";
 import type { HomeCommandComposerProps } from "../HomeCommandComposer";
@@ -39,9 +39,10 @@ vi.mock("../HomeCommandComposer", () => ({ HomeCommandComposer: ({ task }: HomeC
 function Inspector() { return createPortal(<><output aria-label="检查器页面">{useWorkspacePage()?.id}</output><WorkspaceVideo aria-label="检查器预览" src="/inspector.mp4" /></>, document.body); }
 
 function Page({ id }: { id: string }) {
+  const page = useWorkspacePage();
   const [draft, setDraft] = useWorkspaceViewState("test.draft", "");
   const task = id.startsWith("/tasks/") ? { id: id.split("/").at(-1), name: `作品 ${id.at(-1)}` } as CreationTask : null;
-  return <AppShell inspector={<Inspector />} assistantContext={task ? { task } : undefined}><input aria-label={`页面草稿 ${id}`} value={draft} onChange={event => setDraft(event.target.value)} /><WorkspaceVideo aria-label={`预览 ${id}`} src={`${id}/preview.mp4`} />{!task ? <button data-open-details>查看资源详情</button> : null}</AppShell>;
+  return <AppShell inspector={<Inspector />} assistantContext={task ? { task } : undefined}><input aria-label={`页面草稿 ${id}`} value={draft} onChange={event => setDraft(event.target.value)} /><WorkspaceVideo aria-label={`预览 ${id}`} src={`${id}/preview.mp4`} />{task ? <button data-source-range-trigger="clip:source" onClick={() => page?.viewState.set(SOURCE_RANGE_OPENER, "clip:source")}>查看镜头原片</button> : <button data-open-details>查看资源详情</button>}</AppShell>;
 }
 const resourceLabels: Record<string, string> = { "/library": "素材库", "/knowledge": "知识库", "/profiles": "人物与声音", "/templates": "视频模板", "/history": "发布与数据" };
 function route() {
@@ -112,6 +113,28 @@ it("shows resource routes in the left panel without remounting the active work o
   navigation.search = "";
   view.rerender(fixture(route()));
   expect(workDraft).toBeVisible();
+});
+
+it("restores the original source button when closing the docked material pane", async () => {
+  const view = render(fixture(route()));
+  const opener = await screen.findByRole("button", { name: "查看镜头原片" });
+  const player = screen.getByLabelText<HTMLVideoElement>("预览 /tasks/a");
+  player.currentTime = 12;
+  fireEvent.click(opener);
+
+  navigation.path = "/library";
+  navigation.search = "mode=panel";
+  view.rerender(fixture(route()));
+  const back = await screen.findByRole("button", { name: "返回作品" });
+  back.focus();
+  fireEvent.click(back);
+  expect(navigation.push).toHaveBeenLastCalledWith("/tasks/a");
+
+  navigation.path = "/tasks/a";
+  navigation.search = "";
+  view.rerender(fixture(route()));
+  await waitFor(() => expect(opener).toHaveFocus());
+  expect(player.currentTime).toBe(12);
 });
 
 it("opens the home overview beside the same work and retains the work when opening the full home", async () => {

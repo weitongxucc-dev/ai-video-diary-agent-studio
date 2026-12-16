@@ -13,7 +13,7 @@ import { Button } from "../ui/button";
 import { ConversationTarget } from "./ConversationTarget";
 import { MediaVisibility } from "../ui/media-visibility";
 import { ScrollArea } from "../ui/scroll-area";
-import { DEVICE_STATUS_PATH, HOME_OVERVIEW_HREF, WorkbenchAssistantTargetContext, WorkbenchRegistry, WorkspacePanelContext, WorkspacePageContext, workspacePageId, workspaceResourcePageIds, workspaceResourceManageHref, isCreationDraftPage, isWorkbenchManagedPath, isWorkResourcePanel, shouldDockWorkspaceResource, type WorkspacePage } from "./context";
+import { DEVICE_STATUS_PATH, HOME_OVERVIEW_HREF, SOURCE_RANGE_OPENER, WorkbenchAssistantTargetContext, WorkbenchRegistry, WorkspacePanelContext, WorkspacePageContext, workspacePageId, workspaceResourcePageIds, workspaceResourceManageHref, isCreationDraftPage, isWorkbenchManagedPath, isWorkResourcePanel, shouldDockWorkspaceResource, type WorkspacePage } from "./context";
 import { EditorDockProvider } from "./EditorDock";
 import { EditorResourcePane } from "./EditorResourcePane";
 import styles from "./Workbench.module.css";
@@ -104,6 +104,23 @@ function MemberWorkbench({ children }: { children: ReactNode }) {
   const dockedTask = shouldDockWorkspaceResource(pathname, params) && targetId ? pages.find(page => page.id === targetId && page.open) : undefined;
   const dockedHref = dockedTask?.href;
   const leftResourceOpen = Boolean(dockedTask && isWorkResourcePanel(pathname, params));
+  const sourceRangeTask = leftResourceOpen && pathname === "/library" ? dockedTask?.id : undefined;
+  const previousSourceRangeTask = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    const previous = previousSourceRangeTask.current;
+    previousSourceRangeTask.current = sourceRangeTask;
+    if (!previous || previous === sourceRangeTask) return;
+    const viewState = viewStates.current.get(previous);
+    const trigger = viewState?.get(SOURCE_RANGE_OPENER);
+    viewState?.delete(SOURCE_RANGE_OPENER);
+    if (typeof trigger !== "string" || activeId !== previous) return;
+    const frame = requestAnimationFrame(() => {
+      const button = Array.from(document.querySelectorAll<HTMLButtonElement>("button[data-source-range-trigger]"))
+        .find(element => element.dataset.sourceRangeTrigger === trigger && !element.closest("[hidden]"));
+      button?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [activeId, sourceRangeTask]);
   const releaseResourcePane = useCallback(() => { if (dockedHref) router.push(dockedHref); }, [dockedHref, router]);
   const shell = shells[dockedTask?.id ?? activeId] ?? {};
   const resourceShell = shells[activeId] ?? {};

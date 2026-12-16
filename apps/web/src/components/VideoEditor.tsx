@@ -10,7 +10,7 @@ import { VideoTrackEditor } from "./VideoTrackEditor";
 import { TimelineViewport } from "./TimelineViewport";
 import { OverlayTimeline } from "./creation-task/OverlayTimeline";
 import { WorkspaceVideo, WorkspaceAudio } from "./workbench/WorkspaceMedia";
-import { useWorkspaceViewState, useWorkspacePage } from "./workbench/context";
+import { SOURCE_RANGE_OPENER, useWorkspaceViewState, useWorkspacePage } from "./workbench/context";
 
 import { AppSelect, AppSelectOption } from "@/components/AppSelect";
 import { GraphicOverlayEditor } from "./GraphicOverlayEditor";
@@ -802,7 +802,8 @@ export function VideoClipInspector({ activeRangeDraft, onRangeDraft, canStartIns
   candidates: MontageClipCandidate[]; replacing: boolean; onAddSegment?: (atPlayhead?: boolean) => void; inserting?: boolean; onPerson: (command: string) => void; onAddOriginal?: () => void;
   onVisualSave?: (input: import("@/lib/types").VisualEditInput) => void; onVisualPreview?: (input: CreationTaskExactEditInput) => void;
 }) {
-  const [tab, setTab] = useState("properties");
+  const page = useWorkspacePage();
+  const [tab, setTab] = useWorkspaceViewState("video.inspector-tab", "properties");
   const [start, setStart] = useWorkspaceViewState(`clip:${clip.id}:${versionId}`+".start", initialDraft?.start ?? clip.source_start_seconds);
   const [transitionSeconds,setTransitionSeconds]=useWorkspaceViewState(`clip:${clip.id}:${versionId}`+".transitionSeconds", clip.transition_in_seconds ?? 0);
   const [linkedRate, setLinkedRate] = useWorkspaceViewState(`clip:${clip.id}:${versionId}`+".linkedRate", 1);
@@ -870,8 +871,11 @@ export function VideoClipInspector({ activeRangeDraft, onRangeDraft, canStartIns
   const canLocateSource = !clip.person_render_id && Boolean(clip.asset_id)
     && Number.isSafeInteger(sourceStartMs) && Number.isSafeInteger(sourceEndMs)
     && sourceStartMs >= 0 && sourceEndMs > sourceStartMs;
-  function openSourceRange() {
+  const sourceDetailsTrigger = `${clip.id}:source`;
+  const sourceAudioTrigger = `${clip.id}:audio`;
+  function openSourceRange(trigger: string) {
     if (!canLocateSource) return;
+    page?.viewState.set(SOURCE_RANGE_OPENER, trigger);
     locateAssistantReference({
       kind: "material", label: sourceLabel, selection: { scope: "asset", asset_id: clip.asset_id },
       source_window: { start_ms: sourceStartMs, end_ms: sourceEndMs, preserve_audio: true },
@@ -879,7 +883,7 @@ export function VideoClipInspector({ activeRangeDraft, onRangeDraft, canStartIns
   }
   return <div className={ui.inspector} aria-label="已选镜头详情">
     <nav className={ui.inspectorTabs} aria-label="镜头详情视图"><button aria-pressed={tab === "properties"} onClick={() => setTab("properties")} type="button">属性</button><button aria-pressed={tab === "source"} onClick={() => setTab("source")} type="button">来源</button></nav>
-    {tab === "source" ? <div className={ui.source} data-timeline-version={versionId ?? "uninitialized"}><ClipMedia key={clipMediaKey(clip, taskId)} clip={clip} taskId={taskId} preview bounded className={ui.inspectorImage} /><strong>{clip.person_render_id ? "当前人物口型" : sourceLabel}</strong><dl className={ui.properties}><div><dt>原片起点</dt><dd>{editorTime(clip.source_start_seconds)}</dd></div><div><dt>原片终点</dt><dd>{editorTime(clip.source_end_seconds)}</dd></div><div><dt>成片区间</dt><dd>{editorTime(clip.timeline_start_seconds)} – {editorTime(clip.timeline_end_seconds)}</dd></div>{getPlayhead ? <div><dt>当前播放头</dt><dd>{currentPlayhead === null ? "未定位" : editorTime(currentPlayhead)}</dd></div> : null}</dl>{clip.person_render_id ? <span>根据当前任务配音制作</span> : canLocateSource ? <button className={ui.button} type="button" onClick={openSourceRange}>查看素材</button> : null}{sourceCutControl ? <button className={ui.button} type="button" disabled={busy} {...sourceCutControl}>截取并保存</button> : null}<h3>选片依据</h3><ul>{clip.match_reasons?.map(reason => <li key={reason}>{reason}</li>)}</ul><span>匹配程度 {clip.match_score.toFixed(2)}</span></div> : <>
+    {tab === "source" ? <div className={ui.source} data-timeline-version={versionId ?? "uninitialized"}><ClipMedia key={clipMediaKey(clip, taskId)} clip={clip} taskId={taskId} preview bounded className={ui.inspectorImage} /><strong>{clip.person_render_id ? "当前人物口型" : sourceLabel}</strong><dl className={ui.properties}><div><dt>原片起点</dt><dd>{editorTime(clip.source_start_seconds)}</dd></div><div><dt>原片终点</dt><dd>{editorTime(clip.source_end_seconds)}</dd></div><div><dt>成片区间</dt><dd>{editorTime(clip.timeline_start_seconds)} – {editorTime(clip.timeline_end_seconds)}</dd></div>{getPlayhead ? <div><dt>当前播放头</dt><dd>{currentPlayhead === null ? "未定位" : editorTime(currentPlayhead)}</dd></div> : null}</dl>{clip.person_render_id ? <span>根据当前任务配音制作</span> : canLocateSource ? <button className={ui.button} type="button" data-source-range-trigger={sourceDetailsTrigger} onClick={() => openSourceRange(sourceDetailsTrigger)}>查看素材</button> : null}{sourceCutControl ? <button className={ui.button} type="button" disabled={busy} {...sourceCutControl}>截取并保存</button> : null}<h3>选片依据</h3><ul>{clip.match_reasons?.map(reason => <li key={reason}>{reason}</li>)}</ul><span>匹配程度 {clip.match_score.toFixed(2)}</span></div> : <>
       <dl className={ui.properties}><div><dt>画面用途</dt><dd>{clip.person_render_id ? "人物口型" : clip.role === "a_roll" ? "人物主镜头" : "补充画面"}</dd></div><div><dt>成片位置</dt><dd>{editorTime(clip.timeline_start_seconds)} – {editorTime(clip.timeline_end_seconds)}</dd></div></dl>
       <section className={ui.propertySection}><h3>裁剪</h3><div className={ui.twoFields}><label>起点（秒）<input aria-label={`镜头 ${index + 1} 裁剪起点`} type="number" min={0} step={.1} value={Number.isFinite(start) ? start : ""} disabled={busy || clip.locked} onChange={event => { const value = event.target.value === "" ? Number.NaN : Number(event.target.value); onDraftChange(value !== clip.source_start_seconds || framingChanged); setStart(value); onDraftStateChange?.({ start: value, mode, x, y }); }} onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); applyTrim(); } }} /></label><label>终点（秒）<output>{Number.isFinite(start) ? (start + clip.source_end_seconds - clip.source_start_seconds).toFixed(1) : "—"}</output></label></div>
         {trimChanged ? <button className={ui.button} type="button" disabled={!canTrim} onClick={applyTrim}>应用裁剪</button> : null}
@@ -921,7 +925,7 @@ export function VideoClipInspector({ activeRangeDraft, onRangeDraft, canStartIns
         versionId={versionId} busy={busy} onSave={onVisualSave} onDraftChange={() => onDraftChange(true)}
         onPreview={onVisualPreview ? ({clip_ids, effects}) => onVisualPreview({operation_type:"AdjustVisualEffects",clip_ids,effects}) : undefined} /> : null}
       {onAddOriginal && !clip.person_render_id ? <button className={ui.button} type="button" disabled={busy || clip.locked || audioTimingDirty} title={audioTimingDirty ? "请先确认裁切或变速修改" : undefined} onClick={onAddOriginal}>添加镜头原声</button> : null}
-      <section className={ui.propertySection}><h3>这段声音</h3>{canLocateSource ? <button className={ui.button} type="button" onClick={openSourceRange}>打开原片试听</button> : null}{captions.length ? <p>{captions.map(cue => cue.text).join(" ")}</p> : null}<ClipTimelineAudioPreview key={`${versionId}:${clip.id}`} taskId={taskId} versionId={versionId} start={clip.timeline_start_seconds} end={clip.timeline_end_seconds} busy={busy} /></section>
+      <section className={ui.propertySection}><h3>这段声音</h3>{canLocateSource ? <button className={ui.button} type="button" data-source-range-trigger={sourceAudioTrigger} onClick={() => openSourceRange(sourceAudioTrigger)}>打开原片试听</button> : null}{captions.length ? <p>{captions.map(cue => cue.text).join(" ")}</p> : null}<ClipTimelineAudioPreview key={`${versionId}:${clip.id}`} taskId={taskId} versionId={versionId} start={clip.timeline_start_seconds} end={clip.timeline_end_seconds} busy={busy} /></section>
       <details className={ui.propertySection}><summary>人物口型</summary>{personRender ? <dl className={ui.properties}><div><dt>人物版本</dt><dd>{personRender.person_profile_id} · {personRender.person_version}</dd></div><div><dt>声音版本</dt><dd>{personRender.voice_profile_id} · {personRender.voice_version}</dd></div><div><dt>当前模型</dt><dd>{personRender.model_id}</dd></div></dl> : null}{!personRenderCapability.available ? <p aria-label="人物口型不可用原因">{personRenderCapability.message} {personRenderCapability.repair_action}</p> : null}<button className={ui.button} disabled={busy || clip.locked || !personRenderCapability.available} onClick={() => onPerson(clip.person_render_id ? "这里只重做口型，其他都不要动" : "这一段换成当前人物出镜")} type="button">{clip.person_render_id ? "重新对口型" : "换成当前人物出镜"}</button></details>
     </>}
   </div>;
