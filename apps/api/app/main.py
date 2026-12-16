@@ -5768,6 +5768,8 @@ app.include_router(build_video_intake_router(
 
 
 
+# Register the fixed history path before the dynamic episode ID.
+app.include_router(_episode_read_http_router(("list_episode_history",)))
 app.include_router(_episode_read_http_router(("get_episode",)))
 
 
@@ -5854,8 +5856,6 @@ app.include_router(_episode_read_http_router(("get_episode_source_file_states",)
 
 app.include_router(_episode_read_http_router(("list_episodes",)))
 
-
-app.include_router(_episode_read_http_router(("list_episode_history",)))
 
 
 app.include_router(_source_item_http_router(("retry_source_sync",)))
