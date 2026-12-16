@@ -133,7 +133,7 @@ function RenderSpecification({ taskId, specification, sourceAudioInput }: {
                 : "目标画幅在已保存的设备档上限内。"}制作仍需核对其他资源与执行条件。</p>
         </> : <p>{profileMessage[profile.status]}</p>}
         {sourceAudioInput && <SourceAudioInput input={sourceAudioInput} />}
-        <p><Link href={sourceAudioInput ? `/settings?section=runtime&task_id=${encodeURIComponent(taskId)}` : "/settings?section=runtime"}>查看设备准备</Link></p>
+        <p><Link href={`/settings?section=runtime&task_id=${encodeURIComponent(taskId)}`}>查看设备准备</Link></p>
     </>;
 }
 

@@ -4,6 +4,7 @@ export type CpuPreparationAttempt = {
   scope: string;
   payload: CpuPreparationRequest;
   submittedAt?: string;
+  sourceTaskId?: string;
   workId?: string;
   finalized?: boolean;
   inputRejected?: boolean;
@@ -57,6 +58,7 @@ function readStoredPreparation(scope: string): StoredPreparation | null {
           || key !== 'duration_seconds' && !Number.isInteger(item);
       })
       || value.payload.shape.width_px % 2 !== 0 || value.payload.shape.height_px % 2 !== 0
+      || value.sourceTaskId !== undefined && (typeof value.sourceTaskId !== 'string' || !value.sourceTaskId.trim())
       || value.workId !== undefined && (typeof value.workId !== 'string' || !value.workId)
       || value.finalized !== undefined && typeof value.finalized !== 'boolean'
       || value.inputRejected !== undefined && (typeof value.inputRejected !== 'boolean' || Boolean(value.workId))) {
@@ -77,6 +79,7 @@ export function isSameCpuPreparationAttempt(current: CpuPreparationAttempt | nul
   return current?.scope === expected?.scope
     && current?.payload.request_id === expected?.payload.request_id
     && current?.workId === expected?.workId
+    && current?.sourceTaskId === expected?.sourceTaskId
     && Boolean(current?.finalized) === Boolean(expected?.finalized)
     && Boolean(current?.inputRejected) === Boolean(expected?.inputRejected);
 }
@@ -117,8 +120,9 @@ export function saveCpuPreparationAttempt(attempt: CpuPreparationAttempt, expect
     const sameRequest = current?.payload.request_id === attempt.payload.request_id;
     const earlierCuts = sameRequest ? saved?.earlierCuts ?? [] : cutPreparations(saved);
     const submittedAt = (sameRequest ? current?.submittedAt : undefined) ?? attempt.submittedAt;
-    const { scope, payload, workId, finalized, inputRejected } = attempt;
-    const next = { scope, payload, submittedAt, workId, finalized, inputRejected, ...(earlierCuts.length ? { earlierCuts } : {}) };
+    const { scope, payload, sourceTaskId, workId, finalized, inputRejected } = attempt;
+    const next = { scope, payload, submittedAt, sourceTaskId, workId, finalized, inputRejected,
+      ...(earlierCuts.length ? { earlierCuts } : {}) };
     localStorage.setItem(key, JSON.stringify(next));
   });
 }

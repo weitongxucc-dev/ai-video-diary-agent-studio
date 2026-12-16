@@ -322,12 +322,104 @@ def test_execution_preview_compares_the_complete_authorized_original_audio_sourc
     assert {file.relative_to(tmp_path): file.read_bytes() for file in tmp_path.rglob("*.json")} == archives_before
 
 
+def test_fragment_subtitle_preparation_keeps_the_original_job(source_case, tmp_path, monkeypatch):
+    from app.creation.contracts import SubtitleCue, SubtitleTrack, TimelineVersion
+    from app.creation.editing.metadata_use_case import default_subtitle_style
+    from app.creation.packet_copy_assembly import PacketCopyAssembly
+    from app.creation.picture_fragment_assembly import PictureFragmentAssembly
+    from app.creation_execution import CreationExecution, CreationJobOwnerVerifier, revision_digest, submit_creation_stage
+    from app.device_scheduler import DeviceScheduler
+    from app.host_resource_probes import CpuRenderBudget, HostProcessProbe
+    from app.packet_copy_policy import PacketCopyBudget
+
+    case = source_case
+    case.command = replace(case.command, source_end_seconds=2)
+    task, plan = prepared_source(case)
+    version_id = task.current_timeline_version_id
+    def forbidden(*args, **kwargs):
+        pytest.fail('preparation must stop before starting a device worker or rendering media')
+
+    store = ArtifactStore(tmp_path/'artifacts')
+    monkeypatch.setattr(main, 'artifact_store', store)
+    monkeypatch.setattr(main, 'settings', replace(main.settings, video_output_path=str(tmp_path/'output'),
+        temporary_root_path=str(tmp_path/'work')))
+    _, metadata, renderer = main._picture_preview_components(case.repo)
+    subtitle_ref, transform_id = metadata.publish_subtitle_text(workspace_id='local', task_id=task.id,
+        proposal_id='synthetic-manual-subtitles', kind='manual_subtitles', input_refs=[version_id],
+        content='1\n00:00:00,000 --> 00:00:01,000\n第一句\n\n2\n00:00:01,000 --> 00:00:02,000\n第二句\n',
+        engine='manual', parameters={})
+    case.repo.subtitle_records.create_subtitle_track(SubtitleTrack(
+        id='current-subtitles', workspace_id='local', task_id=task.id, timeline_version_id=version_id,
+        language='zh-CN', source_language=None, style=default_subtitle_style(),
+        cues=[SubtitleCue('caption-1', None, '第一句', 0, 1), SubtitleCue('caption-2', None, '第二句', 1, 2)],
+        generation_method='timeline', model_id=None, artifact_ref=subtitle_ref, transform_id=transform_id, status='valid'))
+    budget = CpuRenderBudget(2, 1920*1080*2, 1920, 1920, 32*1024**2, 1, 0, 32*1024**2,
+        1, 30, 1024**3, 128*1024**2, 32)
+    packet = PacketCopyAssembly(case.repo, store, tmp_path/'work',
+        budget=PacketCopyBudget('a'*64, 1024**3, 1024**3, 32, 1, .1, 65536, 262144, 65536, 30), reserve_bytes=1024)
+    fragments = PictureFragmentAssembly(case.repo, store, tmp_path/'work', metadata=metadata,
+        picture_renderer=renderer, render_budget=budget, packet_copy_assembly=packet)
+    owner = CreationJobOwnerVerifier(case.repo, cpu_render_limits=budget,
+        verify_identity=lambda actor: 'ready' if actor == case.actor else 'unauthorized',
+        picture_fragments=fragments, packet_copy_assembly=packet)
+    execution = CreationExecution(case.repo, run_montage_plan=forbidden, run_render=forbidden, render_is_valid=lambda *_: False)
+    job = execution.start('local', task.id, None, revision_digest(None, plan), actor=case.actor)
+    control = execution_control.CreationExecutionControl(case.repo, execution, None, case.verify)
+    monkeypatch.setattr(main, 'production_repo', case.repo)
+    monkeypatch.setattr(main, 'local_members_service', case.members)
+    monkeypatch.setattr(main, 'auth_context', SimpleNamespace(enabled=False))
+    monkeypatch.setattr(main, '_creation_execution_control', lambda: control)
+    with case.repo._connect() as conn:
+        token, = conn.execute('SELECT token FROM local_members WHERE member_id=?', (case.actor.member_id,)).fetchone()
+    client = TestClient(main.app, headers={'X-Local-Member-Token': token})
+    route = f'/api/creation-tasks/{task.id}/execution/preview'
+    empty = client.get(route)
+    assert empty.status_code == 200, empty.text
+    assert 'picture_preparation' not in empty.json()
+
+    scheduler = DeviceScheduler(case.repo.database_path, tmp_path/'isolated.lock', owners=owner,
+        resources=SimpleNamespace(admit=forbidden), processes=HostProcessProbe())
+    try:
+        assert submit_creation_stage(execution, scheduler, job, case.actor) is None
+        waiting = execution.latest('local', task.id)
+        assert (waiting.id, waiting.status) == (job.id, 'interrupted')
+        assert submit_creation_stage(execution, scheduler, waiting, case.actor) is None
+        assert case.repo.job_records.active_creation_request_ids('local', job.id) == []
+        assert fragments.manifest(job, actor=case.actor) is None
+        assert len([event for event in case.repo.execution_records.list_task_events('local', task.id)
+                    if event.payload.get('picture_preparation')]) == 1
+        preview = client.get(route)
+        assert preview.status_code == 200, preview.text
+        assert preview.json()['picture_preparation'] == {'timeline_version_id': version_id, 'overlay_count': 2}
+        other = case.members.add_member('other reader')
+        other_actor = replace(case.actor, member_id=other.member_id)
+        assert 'picture_preparation' not in control.preview('local', task.id, actor_for=lambda: other_actor)
+
+        fragments.budget = replace(budget, max_overlay_count=2)
+        request_id = submit_creation_stage(execution, scheduler, waiting, case.actor)
+        request = scheduler._get(request_id)
+        assert (request.owner_id, request.state, request.resources['overlay_count']) == (job.id, 'waiting', 2)
+        assert [item.id for item in execution.jobs('local', task.id)] == [job.id]
+        assert case.repo.task_records.get_creation_task('local', task.id).current_timeline_version_id == version_id
+
+        version = case.repo.timeline_records.get_timeline_version('local', version_id)
+        case.repo.timeline_records.create_timeline_version(TimelineVersion(
+            id='different-head', workspace_id='local', task_id=task.id, parent_version_id=version_id,
+            sequence=version.sequence+1, created_by_operation_id=None, snapshot=version.snapshot),
+            expected_current_version_id=version_id)
+        after_edit = client.get(route)
+        assert after_edit.status_code == 200, after_edit.text
+        assert 'picture_preparation' not in after_edit.json()
+    finally:
+        scheduler.close()
+
+
 def test_preflight_uses_largest_actual_original_mix_batch(monkeypatch):
     unit = 1024 * 1024
     task = SimpleNamespace(workspace_id="local", id="three-originals")
     control = execution_control.CreationExecutionControl(None, None, None, None)
     sizes = [8 * unit] * 3
-    monkeypatch.setattr(control, "_preview_facts", lambda *a, **kw: (None, None, None, True, False, sizes))
+    monkeypatch.setattr(control, "_preview_facts", lambda *a, **kw: (None, None, None, True, False, sizes, None))
     capacity = {"status": "verified", "max_input_count": 2, "max_input_bytes": 20 * unit}
     assert not control.source_audio_needs_preparation(task, None, lambda: capacity)
     assert execution_control.original_audio_load(sizes, capacity)["peak_batch_bytes"] == 16 * unit

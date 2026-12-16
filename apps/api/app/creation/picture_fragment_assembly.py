@@ -122,6 +122,7 @@ class PictureFragmentAssembly:
         if max_frames <= 0:
             raise ValueError('当前CPU编码档不能容纳一帧目标画幅')
         units = []
+        required_overlay_count = 0
         previous = self._previous(job, connection=connection) if independent_sidecar and scope else None
         read_leaf = picture_leaf_reader(self.repository, self.store, job, connection=connection)
         previous_units = {unit['recipe']['digest']: unit for unit in previous[1]['units']} if previous else {}
@@ -146,9 +147,7 @@ class PictureFragmentAssembly:
             if width > self.budget.max_width_px or height > self.budget.max_height_px:
                 raise ValueError(f'当前设备准备覆盖 {self.budget.max_width_px}×{self.budget.max_height_px}，'
                     f'成片需要 {width}×{height}；请在设备设置按目标画幅重新准备 1080p 成片。')
-            if overlay_count > self.budget.max_overlay_count:
-                raise ValueError(f'当前设备准备覆盖 {self.budget.max_overlay_count} 个合成图层，'
-                    f'本单元需要 {overlay_count} 个；请按实际图层数重新准备基础媒体能力。')
+            required_overlay_count = max(required_overlay_count, overlay_count)
             if (decode_seconds > max_seconds
                     or input_bytes > self.budget.max_input_bytes
                     or self.budget.max_clip_count < 1):
@@ -179,6 +178,11 @@ class PictureFragmentAssembly:
             units.append(unit)
         if not units:
             raise ValueError('画面窗口没有完整输出单元')
+        if required_overlay_count > self.budget.max_overlay_count:
+            from app.creation_execution import PictureLayerPreparationRequired
+
+            write_guard(connection)
+            raise PictureLayerPreparationRequired(task.current_timeline_version_id, required_overlay_count)
         sidecar_bytes = len(subtitle_text.encode('utf-8'))
         if sidecar_bytes >= self.budget.max_output_bytes:
             raise ValueError('原字幕sidecar单元超过本次总发布分配，不能抬高作品或单元上限')

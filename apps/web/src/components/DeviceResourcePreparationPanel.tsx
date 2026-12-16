@@ -22,21 +22,42 @@ import {
 } from './cpu-preparation-attempt';
 
 type SourceContext = { taskId: string; actorScope: string };
+type LayerDraft = {
+  taskId: string | undefined;
+  actorScope: string | undefined;
+  overlays?: string;
+  templates?: string;
+};
 const terminal = new Set(['done', 'failed', 'cancelled']);
 const active = new Set(['waiting', 'blocked', 'granted', 'yield_requested']);
 const defaultSpec = { ratio: '9:16', resolution: '1080', fps: '30', duration: '30', clips: '6', audioInputs: '2' };
 
 type SourceInput = { bytes: number; count: number };
+type WorkPreparation = {
+  audio: SourceInput | null;
+  hasAudioInput: boolean;
+  picture: { version: string; layers: number } | null;
+  pictureUnreadable: boolean;
+};
 
-async function readSourceInput(taskId: string): Promise<SourceInput | null> {
+async function readWorkPreparation(taskId: string): Promise<WorkPreparation | null> {
   try {
     const preview = await previewCreationExecution(taskId);
+    if (preview.task_id !== taskId) return null;
     const input = preview.source_audio_input;
-    return preview.task_id === taskId && input?.source_bytes != null && isPreparationSourceBytes(input.source_bytes)
-      && input.input_count != null && Number.isSafeInteger(input.input_count) && input.input_count > 0
-      ? { bytes: input.source_bytes, count: input.input_count } : null;
+    const picture = preview.picture_preparation;
+    const pictureInput = typeof picture?.timeline_version_id === 'string' && picture.timeline_version_id.trim()
+      && Number.isSafeInteger(picture.overlay_count) && picture.overlay_count > 0
+      ? { version: picture.timeline_version_id, layers: picture.overlay_count } : null;
+    return {
+      audio: input?.source_bytes != null && isPreparationSourceBytes(input.source_bytes)
+        && input.input_count != null && Number.isSafeInteger(input.input_count) && input.input_count > 0
+        ? { bytes: input.source_bytes, count: input.input_count } : null,
+      hasAudioInput: input !== undefined,
+      picture: pictureInput,
+      pictureUnreadable: picture !== undefined && pictureInput === null,
+    };
   } catch {
-    // Preparation without a verified source can still use manual specifications.
     return null;
   }
 }
@@ -62,10 +83,10 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
   const [duration, setDuration] = useState(defaultSpec.duration);
   const [clips, setClips] = useState(defaultSpec.clips);
   const [audioInputsOverride, setAudioInputs] = useState<string | null>(null);
-  const [overlays,setOverlays]=useState('0'),[templates,setTemplates]=useState('0');
+  const [layerDraft, setLayerDraft] = useState<LayerDraft | null>(null);
   const [nativeCommand,setNativeCommand]=useState(false);
   const [measureMp4Cut, setMeasureMp4Cut] = useState(false);
-  const [sourcePreview, setSourcePreview] = useState<{ context: SourceContext; input: SourceInput | null } | null>(null);
+  const [sourcePreview, setSourcePreview] = useState<{ context: SourceContext; input: WorkPreparation | null } | null>(null);
   const [sourceRefresh, setSourceRefresh] = useState(0);
   const cutDescriptionId = useId();
   const activeRun = useRef<AbortController | null>(null);
@@ -79,9 +100,23 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     ? { taskId: sourceTaskId, actorScope } : null, [sourceTaskId, actorScope, hasOpenAttempt]);
   const activeSourceContext = useRef(sourceContext);
   const displayedSource = sourcePreview?.context === sourceContext ? sourcePreview : null;
-  const sourceInput = displayedSource?.input;
+  const sourceInput = displayedSource?.input?.audio;
+  const pictureInput = displayedSource?.input?.picture;
+  const currentLayerDraft = layerDraft?.taskId === sourceTaskId && layerDraft?.actorScope === actorScope ? layerDraft : null;
+  const savedLayerShape = attempt && (hasOpenAttempt || !sourceTaskId) ? attempt.payload.shape : null;
+  const overlays = hasOpenAttempt ? String(savedLayerShape?.overlay_count ?? 0)
+    : currentLayerDraft?.overlays ?? String(pictureInput?.layers ?? savedLayerShape?.overlay_count ?? 0);
+  const templates = hasOpenAttempt ? String(savedLayerShape?.template_count ?? 0)
+    : currentLayerDraft?.templates ?? String(savedLayerShape?.template_count ?? 0);
   const audioInputs = audioInputsOverride ?? defaultSpec.audioInputs;
   const sourceLoading = Boolean(sourceContext && !displayedSource);
+
+  function updateLayers(values: Pick<LayerDraft, 'overlays' | 'templates'>) {
+    setLayerDraft(current => ({
+      ...(current?.taskId === sourceTaskId && current?.actorScope === actorScope ? current : null),
+      taskId: sourceTaskId, actorScope, ...values,
+    }));
+  }
 
   useLayoutEffect(() => {
     activeSourceContext.current = sourceContext;
@@ -109,10 +144,11 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     setError('');
     setBusy(false);
     setMeasureMp4Cut(false);
+    setLayerDraft(null);
     if (hadSavedSpecs) {
       setRatio(defaultSpec.ratio); setResolution(defaultSpec.resolution); setFps(defaultSpec.fps);
       setDuration(defaultSpec.duration); setClips(defaultSpec.clips); setAudioInputs(null);
-      setOverlays('0'); setTemplates('0'); setNativeCommand(false);
+      setNativeCommand(false);
     }
   }, [rememberAttempt]);
 
@@ -121,7 +157,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     syncMember();
     if (activeSourceContext.current !== sourceContext || scope.current !== sourceContext.actorScope) return;
     let active = true;
-    void readSourceInput(sourceContext.taskId).then(input => {
+    void readWorkPreparation(sourceContext.taskId).then(input => {
       if (!active) return;
       syncMember();
       if (activeSourceContext.current === sourceContext && scope.current === sourceContext.actorScope) {
@@ -154,8 +190,6 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
         setResolution(String(Math.min(shape.width_px, shape.height_px)));
         setFps(String(shape.frame_rate)); setDuration(String(shape.duration_seconds));
         setClips(String(shape.clip_count)); setAudioInputs(String(shape.audio_input_count));
-        setOverlays(String(shape.overlay_count??0));
-        setTemplates(String(shape.template_count??0));
         setNativeCommand(shape.native_command??false);
       }
     }
@@ -295,22 +329,39 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
         shape.measure_mp4_cut = true;
       }
       if (sourceContext) {
-        const input = await readSourceInput(sourceContext.taskId);
+        const input = await readWorkPreparation(sourceContext.taskId);
         verifyPreparationContext();
-        if (input?.bytes !== displayedSource?.input?.bytes || input?.count !== displayedSource?.input?.count) {
+        if (!input || input.pictureUnreadable || (pictureInput && !input.picture)) {
+          setSourcePreview({ context: sourceContext, input });
+          throw new PreparationNotice('暂时无法核对本作品的准备要求，本次准备尚未开始。请重新读取状态后再试。');
+        }
+        if (input.picture?.version !== pictureInput?.version || input.picture?.layers !== pictureInput?.layers) {
+          setSourcePreview({ context: sourceContext, input });
+          throw new PreparationNotice(pictureInput ? '作品版本或所需的图文与字幕层数有变化，请核对后再开始。'
+            : '已核对本作品需要的图文与字幕层数，请确认后再开始。');
+        }
+        if (input.picture && layerCount < input.picture.layers) {
+          throw new PreparationNotice(`本作品至少需要 ${input.picture.layers} 层图文与字幕，请调整层数后再开始。`);
+        }
+        if (sourceInput && !input.audio) {
+          setSourcePreview({ context: sourceContext, input });
+          throw new PreparationNotice('暂时无法核对本作品的原声输入，本次准备尚未开始。请重新读取状态后再试。');
+        }
+        if (input.audio?.bytes !== sourceInput?.bytes || input.audio?.count !== sourceInput?.count) {
           setSourcePreview({ context: sourceContext, input });
           throw new PreparationNotice('本作品的原声输入已变化，请检查准备设置后再开始。');
         }
-        if (input) {
-          const required = Math.min(2, input.count);
+        if (input.audio) {
+          const required = Math.min(2, input.audio.count);
           if (shape.audio_input_count < required) {
             throw new PreparationNotice(`本作品至少需要 ${required} 路原声，请在「镜头、声音与图层」中调整声音路数。`);
           }
-          shape.source_bytes = input.bytes;
+          shape.source_bytes = input.audio.bytes;
         }
       }
       assertCurrentRun(signal);
       original = { scope: current.actor_scope, submittedAt: new Date().toISOString(),
+        ...(sourceContext ? { sourceTaskId: sourceContext.taskId } : {}),
         payload: { request_id: crypto.randomUUID(), kind: 'cpu', shape } };
       let recorded: boolean;
       try { recorded = await saveCpuPreparationAttempt(original, expected, signal); }
@@ -384,7 +435,11 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     assertCurrentRun(signal);
     requireStoredAttempt(attempt.scope, null);
     if (!cleared) return;
-    setMeasureMp4Cut(attempt.payload.shape.measure_mp4_cut === true);
+    const shape = attempt.payload.shape;
+    setMeasureMp4Cut(shape.measure_mp4_cut === true);
+    if (attempt.sourceTaskId === sourceTaskId) {
+      updateLayers({ overlays: String(shape.overlay_count ?? 0), templates: String(shape.template_count ?? 0) });
+    }
     rememberAttempt(null);
     setReceipt(null);
   });
@@ -433,8 +488,8 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
       <fieldset className={styles.fields} disabled={locked}><legend>按作品的实际复杂度准备</legend>
       <label><span>镜头数量</span><input aria-label="镜头数量" type="number" min="1" step="1" value={clips} onChange={event => setClips(event.target.value)}/></label>
       <label><span>同时使用的声音</span><input aria-label="同时使用的声音" type="number" min="1" step="1" value={audioInputs} onChange={event => setAudioInputs(event.target.value)}/></label>
-      <label><span>图文与字幕总层数</span><input aria-label="图文与字幕总层数" type="number" min="0" step="1" value={overlays} onChange={e=>setOverlays(e.target.value)}/></label>
-      <label><span>其中的动画模板层数</span><input aria-label="动画模板层数" type="number" min="0" step="1" value={templates} onChange={e=>setTemplates(e.target.value)}/></label>
+      <label><span>图文与字幕总层数</span><input aria-label="图文与字幕总层数" type="number" min="0" step="1" value={overlays} onChange={e => updateLayers({ overlays: e.target.value })}/></label>
+      <label><span>其中的动画模板层数</span><input aria-label="动画模板层数" type="number" min="0" step="1" value={templates} onChange={e => updateLayers({ templates: e.target.value })}/></label>
       <label className={styles.nativeChoice}><input type="checkbox" checked={nativeCommand} onChange={e=>setNativeCommand(e.target.checked)}/>同时准备程序化制作</label>
       </fieldset>
     </details>
@@ -449,9 +504,13 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     </div>
     <p className={styles.secondary}>音频使用 48 kHz 立体声。本次准备覆盖上述画面和声音条件。</p>
     {sourceContext ? <p className={styles.secondary} role="status">
-      {sourceLoading ? '正在核实本作品的原声输入大小。' : !sourceInput
-        ? '暂未核实本作品的原声输入大小，可使用你填写的条件准备。'
-        : `本作品已核实的原声输入 ${sourceInput.bytes.toLocaleString('zh-CN')} 字节，共 ${sourceInput.count} 路。${sourceInput.count > 2 ? '至少准备 2 路，可分批混音。' : ''}`}
+      {sourceLoading ? '正在核对本作品的准备要求。'
+        : sourceInput ? `本作品已核实的原声输入 ${sourceInput.bytes.toLocaleString('zh-CN')} 字节，共 ${sourceInput.count} 路。${sourceInput.count > 2 ? '至少准备 2 路，可分批混音。' : ''}`
+        : !displayedSource?.input ? '暂未核实本作品的原声输入大小和准备要求，请重新读取状态。'
+        : displayedSource.input.hasAudioInput || (!pictureInput && !displayedSource.input.pictureUnreadable)
+          ? '暂未核实本作品的原声输入大小，可使用你填写的条件准备。' : null}
+      {pictureInput ? <span> 本作品需要准备 {pictureInput.layers} 层图文与字幕。</span> : null}
+      {displayedSource?.input?.pictureUnreadable ? <span> 暂时无法核对本作品的图文与字幕层数，请重新读取状态。</span> : null}
     </p> : null}
     {attempt && !closed ? <p role="status">{attempt.inputRejected ? '准备还未开始。请调整准备设置后再试。' : receipt ? receiptLabel(receipt) : '暂时无法确认设备是否已开始。继续时会沿用这次准备的设置。'}</p> : null}
     {closed ? <p role="status">{receipt?.state === 'done' ? '设备准备已启用。请回到作品查看制作进度。' : '这次准备已结束。需要时可以重新准备。'}</p> : null}
