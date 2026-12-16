@@ -630,10 +630,12 @@ def test_assistant_stream_response_sends_safe_events_then_authoritative_result(m
 
 def test_background_goal_turn_persists_the_same_finite_compaction_diagnostic(monkeypatch,tmp_path):
     repo=ConversationRepository(tmp_path/'background.sqlite')
-    chat=repo.current_or_create('local','member','home','home')
+    chat=repo.current_or_create('local','member','task','task')
     raw='保留原委托，未知动作先查原请求。'
     draft=repo.save_draft(chat['id'],'local','member',raw,0)
-    turn,_=repo.create_turn_idempotent(chat['id'],'local','member',raw,'request',draft['draft_version'])
+    turn,_=repo.create_turn_idempotent(
+        chat['id'],'local','member',raw,'request',draft['draft_version'],
+        request_context={'kind':'task','task_id':'task','context_stage':'montage'})
     monkeypatch.setattr(main_module,'conversation_repo',repo)
     monkeypatch.setattr(main_module,'assistant_continuation_driver',None)
     monkeypatch.setattr(main_module,'_workspace_settings_for',lambda _:SimpleNamespace(effective_llm_api_key='fixture-secret-123'))
