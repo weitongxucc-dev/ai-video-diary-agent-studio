@@ -22,10 +22,10 @@ vi.mock("@/hooks/useLocalMemberIdentity", () => ({ useLocalMemberIdentity: () =>
 vi.mock("../AssistantConversationProvider", () => ({ useAssistantSelection: () => null }));
 vi.mock("../AppShell", async importOriginal => {
   const original = await importOriginal<typeof import("../AppShell")>();
-  return { ...original, AppShellFrame: ({ children, conversation, workspaceTabs, inspector, resourcePanel }: AppShellProps) => {
+  return { ...original, AppShellFrame: ({ children, conversation, workspaceTabs, inspector, resourcePanel, sourceRangeReturnTrigger }: AppShellProps) => {
     const [resourceInspectorOpen, setResourceInspectorOpen] = useState(false);
     return <WorkspacePanelContext.Provider value={{ resourceInspectorOpen, openResourceInspector: () => setResourceInspectorOpen(true), inspectorOpen: false, resourceOpen: Boolean(resourcePanel), conversationFocused: false, revealTaskPanel: () => {} }}>
-      {workspaceTabs}{resourcePanel ? <aside aria-label="作品资源">{resourcePanel.content}{resourceInspectorOpen ? <p>已打开资源详情</p> : null}</aside> : null}{conversation}<main onClick={event => {
+      {workspaceTabs}<output aria-label="返回镜头入口">{sourceRangeReturnTrigger}</output>{resourcePanel ? <aside aria-label="作品资源">{resourcePanel.content}{resourceInspectorOpen ? <p>已打开资源详情</p> : null}</aside> : null}{conversation}<main onClick={event => {
         if (event.target instanceof Element && event.target.closest("[data-open-details]")) workDetailsOpened();
       }}>{children}</main>{inspector}
     </WorkspacePanelContext.Provider>;
@@ -42,7 +42,7 @@ function Page({ id }: { id: string }) {
   const page = useWorkspacePage();
   const [draft, setDraft] = useWorkspaceViewState("test.draft", "");
   const task = id.startsWith("/tasks/") ? { id: id.split("/").at(-1), name: `作品 ${id.at(-1)}` } as CreationTask : null;
-  return <AppShell inspector={<Inspector />} assistantContext={task ? { task } : undefined}><input aria-label={`页面草稿 ${id}`} value={draft} onChange={event => setDraft(event.target.value)} /><WorkspaceVideo aria-label={`预览 ${id}`} src={`${id}/preview.mp4`} />{task ? <button data-source-range-trigger="clip:source" onClick={() => page?.viewState.set(SOURCE_RANGE_OPENER, "clip:source")}>查看镜头原片</button> : <button data-open-details>查看资源详情</button>}</AppShell>;
+  return <AppShell inspector={<Inspector />} assistantContext={task ? { task, taskContext: { stage: "montage", selectedObjectRefs: ["clip:clip"], getPlayheadMs: () => null } } : undefined}><input aria-label={`页面草稿 ${id}`} value={draft} onChange={event => setDraft(event.target.value)} /><WorkspaceVideo aria-label={`预览 ${id}`} src={`${id}/preview.mp4`} />{task ? <button data-source-range-trigger="clip:source" onClick={() => page?.viewState.set(SOURCE_RANGE_OPENER, "clip:source")}>查看镜头原片</button> : <button data-open-details>查看资源详情</button>}</AppShell>;
 }
 const resourceLabels: Record<string, string> = { "/library": "素材库", "/knowledge": "知识库", "/profiles": "人物与声音", "/templates": "视频模板", "/history": "发布与数据" };
 function route() {
@@ -115,7 +115,7 @@ it("shows resource routes in the left panel without remounting the active work o
   expect(workDraft).toBeVisible();
 });
 
-it("restores the original source button when closing the docked material pane", async () => {
+it("passes the original source button back to the same work after closing the docked material pane", async () => {
   const view = render(fixture(route()));
   const opener = await screen.findByRole("button", { name: "查看镜头原片" });
   const player = screen.getByLabelText<HTMLVideoElement>("预览 /tasks/a");
@@ -123,7 +123,7 @@ it("restores the original source button when closing the docked material pane", 
   fireEvent.click(opener);
 
   navigation.path = "/library";
-  navigation.search = "mode=panel";
+  navigation.search = new URLSearchParams({ mode: "panel", locate_ref: JSON.stringify({ kind: "material", label: "镜头原片", selection: { scope: "asset", asset_id: "asset" }, source_window: { start_ms: 0, end_ms: 2500, preserve_audio: true } }) }).toString();
   view.rerender(fixture(route()));
   const back = await screen.findByRole("button", { name: "返回作品" });
   back.focus();
@@ -133,8 +133,12 @@ it("restores the original source button when closing the docked material pane", 
   navigation.path = "/tasks/a";
   navigation.search = "";
   view.rerender(fixture(route()));
-  await waitFor(() => expect(opener).toHaveFocus());
+  await waitFor(() => expect(screen.getByLabelText("返回镜头入口")).toHaveTextContent("clip:source"));
   expect(player.currentTime).toBe(12);
+
+  navigation.path = "/tasks/b";
+  view.rerender(fixture(route()));
+  expect(screen.getByLabelText("返回镜头入口")).toBeEmptyDOMElement();
 });
 
 it("opens the home overview beside the same work and retains the work when opening the full home", async () => {

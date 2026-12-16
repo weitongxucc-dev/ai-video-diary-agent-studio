@@ -104,23 +104,25 @@ function MemberWorkbench({ children }: { children: ReactNode }) {
   const dockedTask = shouldDockWorkspaceResource(pathname, params) && targetId ? pages.find(page => page.id === targetId && page.open) : undefined;
   const dockedHref = dockedTask?.href;
   const leftResourceOpen = Boolean(dockedTask && isWorkResourcePanel(pathname, params));
-  const sourceRangeTask = leftResourceOpen && pathname === "/library" ? dockedTask?.id : undefined;
+  const sourceRangeTask = leftResourceOpen && pathname === "/library" && params?.has("locate_ref") ? dockedTask?.id : undefined;
   const previousSourceRangeTask = useRef<string | undefined>(undefined);
+  const selectedRef = shells[activeId]?.assistantContext?.taskContext?.selectedObjectRefs[0];
+  const selectedSourceClip = selectedRef?.startsWith("clip:") ? selectedRef.slice("clip:".length) : undefined;
+  const [sourceRangeReturn, setSourceRangeReturn] = useState<{ taskId: string; trigger: string } | null>(null);
   useLayoutEffect(() => {
     const previous = previousSourceRangeTask.current;
     previousSourceRangeTask.current = sourceRangeTask;
-    if (!previous || previous === sourceRangeTask) return;
+    if (!previous || previous === sourceRangeTask) {
+      setSourceRangeReturn(null);
+      return;
+    }
     const viewState = viewStates.current.get(previous);
     const trigger = viewState?.get(SOURCE_RANGE_OPENER);
     viewState?.delete(SOURCE_RANGE_OPENER);
-    if (typeof trigger !== "string" || activeId !== previous) return;
-    const frame = requestAnimationFrame(() => {
-      const button = Array.from(document.querySelectorAll<HTMLButtonElement>("button[data-source-range-trigger]"))
-        .find(element => element.dataset.sourceRangeTrigger === trigger && !element.closest("[hidden]"));
-      button?.focus({ preventScroll: true });
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [activeId, sourceRangeTask]);
+    const sameClip = typeof trigger === "string" && selectedSourceClip
+      && (trigger === `${selectedSourceClip}:source` || trigger === `${selectedSourceClip}:audio`);
+    setSourceRangeReturn(sameClip && activeId === previous ? { taskId: previous, trigger } : null);
+  }, [activeId, selectedSourceClip, sourceRangeTask]);
   const releaseResourcePane = useCallback(() => { if (dockedHref) router.push(dockedHref); }, [dockedHref, router]);
   const shell = shells[dockedTask?.id ?? activeId] ?? {};
   const resourceShell = shells[activeId] ?? {};
@@ -196,6 +198,7 @@ function MemberWorkbench({ children }: { children: ReactNode }) {
           } : undefined}
           onReleaseResourcePane={releaseResourcePane}
           inspectorDismissKey={leftResourceOpen ? dockedTask?.id : activeId}
+          sourceRangeReturnTrigger={sourceRangeReturn?.taskId === activeId ? sourceRangeReturn.trigger : undefined}
           inspector={dockedTask && !leftResourceOpen ? dockedInspector : scopedShell.inspector}
           inspectorTitle={dockedTask && !leftResourceOpen ? resourceShell.inspectorTitle : scopedShell.inspectorTitle}
           workspaceTabs={tabstrip}
