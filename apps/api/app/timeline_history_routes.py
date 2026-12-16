@@ -1,8 +1,12 @@
 """Read-only historical timeline HTTP and projections; persistence, shared access and artifact ownership remain host-owned."""
+import re
 from typing import Literal
+
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import FileResponse
+
 from app.creation.contracts import CreationTask, TimelineVersion
+from app.creation.picture_leaf_reuse import _verified_content
 from app.schemas import TimelineVersionSummaryResponse, TimelineVersionArtifactResponse, TimelineVersionListResponse, TimelineVersionDetailResponse
 
 def build_timeline_history_router(*, production_for, summary_type_for, history_error_for, http_error_for, cover_for, store_for, quote_for, artifact_type_for, not_generated_for, missing_for, workspace_for, task_for, list_type_for, version_for, shot_type_for, segment_type_for, detail_type_for, subtitle_type_for, asdict_for, cover_type_for, readable_for, media_types_for, file_response_for, route_names):
@@ -84,12 +88,25 @@ def build_timeline_history_router(*, production_for, summary_type_for, history_e
         workspace_id = workspace_for()(request)
         readable_for()(request, task_id)
         version = version_for()(workspace_id, task_id, version_id)
+        expected_sha256 = None
+        if preview and (digests := request.query_params.getlist('expected_sha256')):
+            if len(digests) != 1 or not re.fullmatch(r'[0-9a-fA-F]{64}', digests[0]):
+                raise http_error_for()(status_code=400, detail='无法核对本轮交付的成片，请从原消息重新打开。')
+            expected_sha256 = digests[0].lower()
         logical_ref = _history_artifact_refs(version, workspace_id, task_id)[kind]
         if logical_ref is None:
             raise http_error_for()(status_code=404, detail=not_generated_for()[kind])
         if _history_artifact_state(logical_ref) == 'missing':
             raise http_error_for()(status_code=404, detail=missing_for()[kind])
         path = store_for().resolve_file(logical_ref)
+        if expected_sha256 is not None:
+            # The cache binds the content check to the actual file revision, not the URL or the caller.
+            try:
+                matches = _verified_content(path)['sha256'] == expected_sha256
+            except (OSError, ValueError):
+                matches = False
+            if not matches:
+                raise http_error_for()(status_code=409, detail='这一版的文件与当时交付的成片不符，暂时无法回看。')
         if kind == 'cover':
             media_type = 'image/jpeg' if path.suffix.lower() in {'.jpg', '.jpeg'} else 'image/png'
         else:
