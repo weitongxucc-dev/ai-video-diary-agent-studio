@@ -1,3 +1,4 @@
+import { deviceWaitMessage } from '../creation-task-status';
 import type { ResourceAdmissionCheck, TaskMediaJob, TaskMediaResultMap, TaskMediaJobPage } from '../types/task-edits';
 import type { AudioEditInput, CreationTaskRecording } from '../types/timeline';
 import type { CreationTaskNarration } from '../types/creation-tasks';
@@ -213,23 +214,7 @@ export function getCreationTaskAudioWaveform(taskId: string, clipId: string, sig
 }
 export function taskMediaJobLabel(job: TaskMediaJob): string {
     if (job.status === "queued") {
-        // Reuse the ordinary device-wait wording projected by creation execution.
-        const waitingText: Record<string, string> = {
-            dependency: "请等待上一步完成或设备就绪。",
-            owner_unknown: "当前成员或任务归属暂不能核实。",
-            authorization_lost: "当前任务授权已变化，请核对权限。",
-            input_stale: "文案或制作要求已变化，请重新确认。",
-            scheduled_time: "等待指定开始时间。",
-            outside_window: "当前不在选择的执行时段内。",
-            activity_unknown: "暂不能确认设备是否空闲。",
-            device_active: "设备有人正在播放、录音或编辑。",
-            resource_unknown: "暂不能确认设备资源是否足够。",
-            resource_busy: "本机资源检查尚未通过，正在等待满足制作条件。",
-            resource_pressure: "本机资源暂时不足，等待恢复。",
-            retry_not_before: "等待下次可重试时间。",
-            recovered: "设备恢复后等待重新核验。",
-        };
-        const reason = waitingText[job.waiting_reason ?? ""];
+        const reason = deviceWaitMessage(job.waiting_reason);
         return reason ? `等待处理：${reason}` : "已安排，等待设备空闲";
     }
     if (job.status === "running")

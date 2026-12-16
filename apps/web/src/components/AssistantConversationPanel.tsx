@@ -203,12 +203,14 @@ function HistoricalGoalOutput({ conversation, root, reading }: {
   </ReadingDetails>;
 }
 
-function SavedEditDeviceProgress({ status, taskId, stop, read }: {
-  status: "waiting" | "ready" | "stopped"; taskId: string; stop: () => Promise<void>; read: () => Promise<boolean | undefined>;
+function SavedEditDeviceProgress({ status, taskId, authorizationBlocked, stop, read }: {
+  status: NonNullable<ReturnType<typeof assistantSavedEditDeviceState>>; taskId: string; authorizationBlocked: boolean;
+  stop: () => Promise<void>; read: () => Promise<boolean | undefined>;
 }) {
   const [feedback, setFeedback] = useState<"stopping" | "unconfirmed" | null>(null);
   const submitting = useRef(false);
   if (status === "stopped") return <p role="status">后续制作已停止。已保存的修改仍保留。</p>;
+  const showDeviceProgress = !authorizationBlocked && feedback === null;
 
   async function checkStop() {
     if (await read()) setFeedback(null);
@@ -224,9 +226,11 @@ function SavedEditDeviceProgress({ status, taskId, stop, read }: {
   }
 
   return <div className="assistant-goal-progress">
-    {feedback === null ? <p>{status === "ready" ? "即将继续制作。" : "设备准备完成后将继续制作。"}</p> : null}
+    {showDeviceProgress && (status === "explicit"
+      ? <p role="status">这次制作没有开始。请完成设备准备，再在这里发送「继续制作」。</p>
+      : <p>{status === "ready" ? "即将继续制作。" : "设备准备完成后将继续制作。"}</p>)}
     <div className="assistant-result-actions">
-      {status === "waiting" && feedback === null ? <Link className="assistant-text-action" href={`/settings?section=runtime&task_id=${encodeURIComponent(taskId)}`}>查看设备准备</Link> : null}
+      {status !== "ready" && showDeviceProgress ? <Link className="assistant-text-action" href={`/settings?section=runtime&task_id=${encodeURIComponent(taskId)}`}>查看设备准备</Link> : null}
       {feedback === "unconfirmed"
         ? <Button variant="ghost" type="button" onClick={() => void checkStop()}>核对停止结果</Button>
         : <Button variant="ghost" type="button" disabled={feedback === "stopping"} onClick={() => void requestStop()}>
@@ -353,13 +357,15 @@ function readableAssistantReply(turn: AssistantConversationTurn) {
   return reply;
 }
 
-function publicConversationBlocks(turn: AssistantConversationTurn, resultEventId?: string): ReturnType<typeof turnBlocks> {
+function publicConversationBlocks(turn: AssistantConversationTurn, resultEventId?: string, businessContinuation = false): ReturnType<typeof turnBlocks> {
   return turnBlocks(turn, resultEventId).map(block => block.kind !== "tools" ? block : {
     ...block,
     tools: block.tools.map(tool => {
       if (tool.state !== "failed") return tool;
-      const submission = tool.failure?.submission_effect;
-      const reason = submission === "not_submitted" ? "这次要求没有执行。"
+      const failure = tool.failure;
+      const submission = failure?.submission_effect;
+      const productionAttempt = businessContinuation && failure && "stage" in failure && failure.stage === "execution_preflight";
+      const reason = submission === "not_submitted" ? productionAttempt ? "本次尝试未提交。" : "这次要求没有执行。"
         : submission === "rejected" ? "这次操作已被拒绝。"
           : submission === "unknown" ? "这次操作的结果仍待核实。"
             : "这次操作未完成。";
@@ -626,13 +632,29 @@ function InputReceipt({ item, reading, onWithdraw }: { item: AssistantInputRecei
   </div>;
 }
 
-function TurnView({ latest = false, turn, conversationId, reading, onTransferReply, onCreatePlanFromReply, onOpenEditProposal, onOpenCreationRequest, onOpenResultStage, transferDraftState, onContinue, continueReason, proposalReadBlocked, onReadResult, readingResult, refreshPaused, windowReadError, taskScopeId, taskConversation, outputRecovered = false, productionRecovered = false, inputReceipts = [], goalReceipt }: { goalReceipt?: ReactNode; conversationId?: string; inputReceipts?: AssistantInputReceipt[]; turn: AssistantConversationTurn; latest?: boolean; reading?: ReadingState; onTransferReply?: (turn: AssistantConversationTurn, replace: boolean) => void; onCreatePlanFromReply?: (turn: AssistantConversationTurn) => void; onOpenEditProposal?: (turn: AssistantConversationTurn) => void; onOpenCreationRequest?: (turn: AssistantConversationTurn) => void; onOpenResultStage?: OpenAssistantResult; transferDraftState: "none" | "draft" | "confirmed"; onContinue: (message: string) => void; continueReason: string | null; proposalReadBlocked: boolean; onReadResult: (turn: AssistantConversationTurn, openProposal?: boolean) => void; readingResult: boolean; refreshPaused: boolean; windowReadError?: string; taskScopeId?: string;
+function settledDeviceRefusalOrigin(turn: AssistantConversationTurn, taskScopeId: string | undefined) {
+  const failure = turn.result?.business_failure;
+  if (turn.status !== "failed" || turn.result?.settled_device_refusal !== true
+      || !failure || typeof failure !== "object" || !("task_id" in failure) || failure.task_id !== taskScopeId
+      || !("submission_effect" in failure) || failure.submission_effect !== "not_submitted") return undefined;
+  const origin = turn.events.find(event => event?.type === "goal_continuation_started" && event.source_kind === "business_event");
+  return origin?.type === "goal_continuation_started" ? origin.original_turn_id : undefined;
+}
+
+function TurnView({ latest = false, turn, conversationId, reading, onTransferReply, onCreatePlanFromReply, onOpenEditProposal, onOpenCreationRequest, onOpenResultStage, transferDraftState, onContinue, continueReason, proposalReadBlocked, onReadResult, readingResult, refreshPaused, windowReadError, taskScopeId, taskConversation, outputRecovered = false, productionRecovered = false, inputReceipts = [], renderGoalReceipt }: { renderGoalReceipt?: (authorizationBlocked: boolean) => ReactNode; conversationId?: string; inputReceipts?: AssistantInputReceipt[]; turn: AssistantConversationTurn; latest?: boolean; reading?: ReadingState; onTransferReply?: (turn: AssistantConversationTurn, replace: boolean) => void; onCreatePlanFromReply?: (turn: AssistantConversationTurn) => void; onOpenEditProposal?: (turn: AssistantConversationTurn) => void; onOpenCreationRequest?: (turn: AssistantConversationTurn) => void; onOpenResultStage?: OpenAssistantResult; transferDraftState: "none" | "draft" | "confirmed"; onContinue: (message: string) => void; continueReason: string | null; proposalReadBlocked: boolean; onReadResult: (turn: AssistantConversationTurn, openProposal?: boolean) => void; readingResult: boolean; refreshPaused: boolean; windowReadError?: string; taskScopeId?: string;
   taskConversation?: AssistantConversation; outputRecovered?: boolean; productionRecovered?: boolean }) {
-  const businessContinuation = turn.events.some((event: unknown) => typeof event === "object" && event !== null
-    && "type" in event && event.type === "goal_continuation_started"
-    && "source_kind" in event && event.source_kind === "business_event");
+  const businessContinuation = turn.events.some(event =>
+    event?.type === "goal_continuation_started" && event.source_kind === "business_event");
   const result = turn.result;
   const taskResult = assistantTaskTurnResult(turn);
+  const refusalOrigin = settledDeviceRefusalOrigin(turn, taskScopeId);
+  const refusalRoot = refusalOrigin ? taskConversation?.turns.find(candidate => candidate.id === refusalOrigin) : undefined;
+  // A child refusal only describes that attempt. The original goal owns the
+  // combined result and may still need to check a previously accepted job.
+  const confirmedDeviceRefusal = refusalRoot && taskConversation
+    && assistantSavedEditDeviceState(taskConversation, refusalRoot) === "explicit"
+    && !assistantTurnHasUnknownRequest(refusalRoot, taskScopeId);
+  const unconfirmedDeviceReply = Boolean(refusalOrigin && !confirmedDeviceRefusal);
   const [locationNotice, setLocationNotice] = useState<string | null>(null);
   const continuation = taskResult?.continuation;
   const job = taskResult?.response?.media_job;
@@ -651,12 +673,30 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
   const restore=taskResult?.response?.timeline_restore;
   const appliedEdit = taskResult?.response?.timeline_action === 'apply' && request?.phase === 'apply'
     && request.status === 'recorded' ? request.result : null;
+  const unknownRequest = assistantTurnHasUnknownRequest(turn, taskScopeId);
   const editDeviceState = taskConversation && assistantSavedEditDeviceState(taskConversation, turn);
-  const earlierDeviceReply = editDeviceState === "stopped" || editDeviceState === "ready";
-  const readiness = earlierDeviceReply ? null : restore?.receipt?.status === 'applied'
-    ? restore.receipt.execution_readiness : appliedEdit && 'execution_readiness' in appliedEdit ? appliedEdit.execution_readiness : null;
-  const readinessMessage = editExecutionReadinessMessage(readiness);
-  const readinessBlocked = Boolean(readiness && typeof readiness === "object" && "status" in readiness && readiness.status === "not_ready");
+  const earlierDeviceReply = Boolean(editDeviceState && (!unknownRequest || editDeviceState === "stopped"));
+  const originalGoal = result?.awaiting_device_for_edit ? assistantTurnGoalRefreshState(turn) : null;
+  const checkingDeviceRefusal = originalGoal?.status === "waiting_unknown" && taskConversation
+    && originalGoal.conversation_id === taskConversation.id && originalGoal.workspace_id === taskConversation.workspace_id
+    && originalGoal.task_id === taskScopeId && taskConversation.turns.some(child =>
+      child.id === originalGoal.current_turn_id && settledDeviceRefusalOrigin(child, taskScopeId) === turn.id);
+  const showDeviceReplyAsHistory = earlierDeviceReply || checkingDeviceRefusal;
+  const editReadiness = appliedEdit && "execution_readiness" in appliedEdit ? appliedEdit.execution_readiness : null;
+  const savedReadiness = restore?.receipt?.status === 'applied' ? restore.receipt.execution_readiness : editReadiness;
+  const savedReadinessMessage = editExecutionReadinessMessage(savedReadiness);
+  const editOperation = appliedEdit && "operation" in appliedEdit ? appliedEdit.operation : null;
+  // A device wait can supersede an inconclusive save-time check. It doesn't clear
+  // a restriction recorded for this same saved version.
+  const deviceWaitAuthorization = earlierDeviceReply && editDeviceState !== "stopped" && request?.task_id === taskScopeId
+    && editOperation && typeof editOperation === "object" && "result_version_id" in editOperation
+    && editOperation.result_version_id === result?.awaiting_device_for_edit
+    && editReadiness && typeof editReadiness === "object" && "status" in editReadiness && editReadiness.status === "not_ready"
+    && (!("reason_code" in editReadiness) || editReadiness.reason_code !== "task_authorization_unverified")
+    ? editExecutionReadinessMessage(editReadiness) : null;
+  const readinessMessage = earlierDeviceReply ? null : savedReadinessMessage;
+  const readinessBlocked = Boolean(!earlierDeviceReply && savedReadiness && typeof savedReadiness === "object"
+    && "status" in savedReadiness && savedReadiness.status === "not_ready");
   const restoreSummary=restore?.receipt?.status==='applied'?'原修改的撤销或重做已保存为新版本'
     : restore?.receipt?.status==='refused' || restore?.failure?.submission_effect==='rejected'?'原撤销或重做已被拒绝'
       : restore?.failure?.submission_effect==='not_submitted'?'撤销或重做未提交'
@@ -666,7 +706,6 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
   const outcomeStatus = continuation?.status ?? job?.status;
   const mediaJobLabel = job && job.status === "queued"
     ? taskMediaJobLabel(job) : null;
-  const unknownRequest = assistantTurnHasUnknownRequest(turn, taskScopeId);
   const pendingResult = assistantTurnNeedsResultRefresh(turn, taskScopeId);
   const waitingForOriginal = pendingResult || ["queued", "running", "interrupted"].includes(outcomeStatus ?? "");
   const previewRefused = request?.phase === "preview" && request.task_id === taskScopeId
@@ -716,12 +755,12 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
             && !continuation && !job && !taskResult.response?.execution_action
             ? "本轮仅回复文字，未启动制作。" : null,
           result.topic_candidates === true ? "已生成选题候选" : null,
-          result.timeline_action === "apply" && !editDeviceState ? "修改已保存，可撤销；成片尚未重新生成" : result.timeline_action === "undo" ? "已整体撤销上一步编辑" : result.timeline_action === "redo" ? "已重做上一步编辑" : result.timeline_action === "reject" ? "已取消待确认修改" : null,
+          result.timeline_action === "apply" && !showDeviceReplyAsHistory ? "修改已保存，可撤销；成片尚未重新生成" : result.timeline_action === "undo" ? "已整体撤销上一步编辑" : result.timeline_action === "redo" ? "已重做上一步编辑" : result.timeline_action === "reject" ? "已取消待确认修改" : null,
           typeof result.script_draft === "string" ? "文案草稿已保存" : null,
           typeof result.execution_action === "string" ? `已提交${result.execution_action === "start" ? "开始制作" : result.execution_action === "resume" ? "继续制作" : "取消制作"}${typeof result.execution_status === "string" ? `（作业${executionStatusLabels[result.execution_status] ?? "状态待核实"}）` : ""}` : null,
           result.edit_preview === true ? "已生成待确认修改提案" : noRegisteredCandidate ? "本轮可确认的修改候选有 0 个。" : null].filter(Boolean).join("；") || null
-        : result?.kind === "failure"
-          ? productionRecovered || outputRecovered ? null : "这轮回复未能完成。可在本轮查看已完成的操作。"
+        : result?.kind === "failure" && !productionRecovered && !outputRecovered
+          ? confirmedDeviceRefusal ? "电脑还未准备好，制作没有提交。" : "这轮回复未能完成。可在本轮查看已完成的操作。"
           : null);
   const otherResultNeedsAttention = pendingResult || unknownRequest || Boolean(windowReadError
     || segment?.failure || segment?.revision?.adoption?.reason || restore?.failure || restore?.receipt?.failure || storyboardFailure
@@ -742,17 +781,18 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
   const resultTarget = location?.stage === "montage" ? location.target : undefined;
   // The saved reply can include both the host's timeline receipt and its
   // standardized closing paragraph. Keep the former in the reading flow.
-  const rawReply = readableAssistantReply(turn);
+  const rawReply = unconfirmedDeviceReply ? "" : readableAssistantReply(turn);
   const closingReceipt = businessSummary ? `\n\n${businessSummary}` : null;
   const duplicateClosingReceipt = continuation?.phase === "apply" && continuation.status === "confirmed"
     && Boolean(continuation.result_version_id) && !unknownRequest && closingReceipt
     && rawReply.endsWith(closingReceipt)
     && rawReply.slice(0, -closingReceipt.length).includes("修改已保存到可撤销的时间线版本；本次尚未重新生成视频。");
   const replyBody = duplicateClosingReceipt && closingReceipt ? rawReply.slice(0, -closingReceipt.length) : rawReply;
-  const savedReply = displaySavedReadiness(replyBody, readiness, readinessMessage);
+  const savedReply = displaySavedReadiness(replyBody, savedReadiness, savedReadinessMessage);
   const readinessAlreadyVisible = Boolean(readinessMessage && savedReply.includes(readinessMessage));
   const readingTurn = {...turn, assistant_text: savedReply};
-  const blocks = publicConversationBlocks(readingTurn, continuation?.event_id).filter(block => !(noCandidate || earlierDeviceReply) || block.kind !== "text");
+  const blocks = publicConversationBlocks(readingTurn, continuation?.event_id, businessContinuation)
+    .filter(block => !(noCandidate || showDeviceReplyAsHistory || unconfirmedDeviceReply) || block.kind !== "text");
   const tools = blocks.flatMap(block => block.kind === "tools" ? block.tools : []);
   const unknownTool = tools.find(tool => tool.failure?.submission_effect === "unknown" || tool.state === "unreturned");
   const lastTool = tools.at(-1);
@@ -815,9 +855,12 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
     </div>
     {locationNotice && (resultStage || originalJob) ? <p className="assistant-stream-status" role="status">{locationNotice}</p> : null}
     {onOpenCreationRequest && turn.status !== "running" && result?.kind === "creation_request" && typeof result.creation_request_id === "string" ? <Button variant="ghost" className="assistant-text-action" type="button" disabled={Boolean(continueReason)} onClick={() => onOpenCreationRequest(turn)}>查看这次创作目标</Button> : null}
-    {goalReceipt}
-    {earlierDeviceReply && savedReply ? <ReadingDetails reading={reading} readingKey={`${turn.id}:before-stopping`}>
-      <summary>{editDeviceState === "stopped" ? "查看停止前的回复" : "查看设备准备前的回复"}</summary>
+    {earlierDeviceReply && (editDeviceState === "waiting" || editDeviceState === "explicit" || deviceWaitAuthorization) ? <p>修改已保存，成片尚未更新。</p> : null}
+    {checkingDeviceRefusal ? <p>修改已保存。</p> : null}
+    {deviceWaitAuthorization ? <p role="status">{deviceWaitAuthorization}</p> : null}
+    {renderGoalReceipt?.(Boolean(deviceWaitAuthorization))}
+    {showDeviceReplyAsHistory && savedReply ? <ReadingDetails reading={reading} readingKey={`${turn.id}:before-stopping`}>
+      <summary>{editDeviceState === "stopped" ? "查看停止前的回复" : editDeviceState === "ready" ? "查看设备准备前的回复" : "查看保存时的回复"}</summary>
       <div className="assistant-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{savedReply}</ReactMarkdown></div>
     </ReadingDetails> : null}
   </>;
@@ -833,7 +876,7 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
         {skill.label} · {displaySkillVersion(skill.version)} · {skill.status === "read" ? "已读取方法" : skill.status === "pending" ? "等待读取" : "本轮未读取"}
       </li>)}
     </ul> : null}
-    {businessContinuation && turn.status !== "running" ? <p className="assistant-stream-status">继续完成原要求</p> : null}
+    {businessContinuation && !refusalOrigin && turn.status !== "running" ? <p className="assistant-stream-status">继续完成原要求</p> : null}
     {inputReceipts.length ? <div className="assistant-turn-inputs" aria-label="本轮补充要求">{inputReceipts.map(item => <InputReceipt key={item.input_id} item={item} reading={reading}/>)}</div> : null}
     <TurnContent turn={turn} blocks={blocks} reading={reading} latest={latest} continuation={businessContinuation}
       visibleResultNotes={visibleResultNotes} recoveryToolId={recoveryToolId} recovery={recovery} receipt={receipt}/>
@@ -885,7 +928,11 @@ export function AssistantConversationPanel({
     "task_id" in item && item.task_id === materialUsage.taskId && item.version !== materialUsage.versionId);
   const [inputMode,setInputMode]=useState<"steer"|"follow_up">("steer");
   const [sendingInput,setSendingInput]=useState(false);
-  const [capabilities, setCapabilities] = useState<Awaited<ReturnType<typeof getAssistantCapabilities>> | null>(null);
+  const [capabilityRead, setCapabilityRead] = useState<{
+    status: "loading" | "unavailable";
+  } | { status: "ready"; capabilities: Awaited<ReturnType<typeof getAssistantCapabilities>> }>({status: "loading"});
+  const [capabilityAttempt, setCapabilityAttempt] = useState(0);
+  const capabilities = capabilityRead.status === "ready" ? capabilityRead.capabilities : null;
   const [error, setError] = useState<string | null>(null);
   const [composing, setComposing] = useState(false);
   const [diagnosticsExpanded, setDiagnosticsExpanded] = useState(false);
@@ -942,7 +989,7 @@ export function AssistantConversationPanel({
       if (!updated || fresh.workspace_id !== conversation.workspace_id || fresh.scope_id !== conversation.scope_id
           || updated.result?.awaiting_device_for_edit !== turn.result?.awaiting_device_for_edit) return;
       const device = assistantSavedEditDeviceState(fresh, updated);
-      return device === "waiting" || device === "ready";
+      return device !== null && device !== "stopped";
     } catch {
       if (read === resultReadRevision.current && state.isCurrentConversation(id)) setError("暂时无法查询本轮结果。请重新查询原请求。");
     } finally { if (read === resultReadRevision.current) setReadingResultTurn(null); }
@@ -1019,7 +1066,7 @@ export function AssistantConversationPanel({
   latestHistoryContent.current = historyContent;
   const isLocalCommand = input.trim().startsWith("/");
   const inputDisabled = state.loading || !conversation;
-  const commandDisabled = inputDisabled || busy || currentRunning || composing;
+  const commandDisabled = inputDisabled || busy || currentRunning || composing || !capabilities;
   const sendLabel = acceptsQueuedInput && !isLocalCommand ? inputMode === "follow_up" ? "排入后续" : "追加要求" : busy && !isLocalCommand ? "正在处理" : "发送";
   const modelAwaitingRead = Boolean(model.original) && (!busy || !acceptsQueuedInput);
   const canSendWithModel = acceptsQueuedInput ? configured || model.ready || Boolean(model.original)
@@ -1038,7 +1085,8 @@ export function AssistantConversationPanel({
       : attachmentTurnRunning ? "含本地附件的首轮结束后，可另发要求"
       : acceptsQueuedInput ? "要求将持久保存，等待 Agent 处理；已提交动作不会追改"
         : busy ? "本轮正在处理，请稍后再发送"
-          : isLocalCommand ? "Enter 执行本地会话操作；无效命令不会发送给模型"
+          : isLocalCommand ? capabilityRead.status === "unavailable" ? "请重新读取可用命令"
+            : !capabilities ? "正在读取可用命令" : "Enter 执行本地会话操作；无效命令不会发送给模型"
             : referenceStatus.pending ? "正在保存或核验引用"
               : referenceStatus.reason ? "引用当前不可用，请重新查看或取消引用"
                 : !canSendWithModel ? "请先配置对话服务"
@@ -1047,7 +1095,7 @@ export function AssistantConversationPanel({
   const commands = useMemo(() => commandHelp.map(syntax => ({ syntax, name: syntax.split(/\s/)[0], ...commandDescriptions[syntax.split(/\s/)[0]] })).filter(item => item.title), [commandHelp]);
   const commandToken = /^\s*\/[^\s]*$/.test(input);
   const commandQuery = input.trim().slice(1).toLowerCase();
-  const menuOpen = !state.loading && (skillMenuOpen || (commandToken && menuClosedFor !== input));
+  const menuOpen = !state.loading && (skillMenuOpen || ((commandToken || isLocalCommand && !capabilities) && menuClosedFor !== input));
   const { choices: skills, error: skillCatalogError, loading: skillsLoading } = useAssistantSkillChoices(menuOpen && Boolean(selection));
   const skillDisabled = !selection || state.loading || !conversation || composing || referenceStatus.attachmentUploading;
   const filteredCommands = skillMenuOpen ? [] : commands.filter(item => `${item.name} ${item.title} ${item.description} ${item.syntax}`.toLowerCase().includes(commandQuery));
@@ -1175,7 +1223,21 @@ export function AssistantConversationPanel({
     focus?.focus();
   }
 
-  useEffect(() => { void getAssistantCapabilities().then(setCapabilities).catch(() => undefined); }, []);
+  useEffect(() => {
+    let active = true;
+    void getAssistantCapabilities().then(capabilities => {
+      if (active) setCapabilityRead({status: "ready", capabilities});
+    }, () => {
+      if (active) setCapabilityRead({status: "unavailable"});
+    });
+    return () => { active = false; };
+  }, [capabilityAttempt]);
+
+  function retryCommandRead() {
+    setCapabilityRead({status: "loading"});
+    setCapabilityAttempt(attempt => attempt + 1);
+    focus?.focus();
+  }
   useLayoutEffect(() => {
     if (!focus) return;
     const resize = () => {
@@ -1205,6 +1267,7 @@ export function AssistantConversationPanel({
     const localCommand = text.startsWith("/");
     const namedSkill = localCommand ? skills.find(item => `/${item.name}` === text) : undefined;
     if (namedSkill) { chooseSkill(namedSkill); return; }
+    if (localCommand && !capabilities) { setMenuClosedFor(null); return; }
     if (state.loading || !conversation || sendingInput || attachmentTurnRunning || (busy && !acceptsQueuedInput)) { setError(sendReason); return; }
     if (!localCommand && (state.inputRecovery || modelAwaitingRead || model.blocked)) return;
     if (!localCommand && !canSendWithModel) { setError(sendReason); return; }
@@ -1361,9 +1424,10 @@ export function AssistantConversationPanel({
         </ReadingDetails>)}
         {turns.map((turn) => {
           const savedEdit = conversation && assistantSavedEditDeviceState(conversation, turn);
-          const showSavedEdit = savedEdit === "stopped" || Boolean(savedEdit && goalProgress?.root.id === turn.id);
+          const showSavedEdit = savedEdit === "stopped" || Boolean(savedEdit && goalProgress?.root.id === turn.id
+            && !assistantTurnHasUnknownRequest(turn, conversation?.scope_id));
           return <TurnView conversationId={conversationId} latest={turn.id === latestReplyId} key={`${conversation?.id}:${turn.id}`} inputReceipts={[...inputs.values()].filter(({ item, owner }) => owner === turn.id && item.status !== "accepted" && item.status !== "consumed").map(({ item }) => item)} reading={reading} onTransferReply={onTransferReply} onCreatePlanFromReply={onCreatePlanFromReply} onOpenEditProposal={onOpenEditProposal} onOpenCreationRequest={onOpenCreationRequest} onOpenResultStage={onOpenResultStage} transferDraftState={transferDraftState} turn={turn} onContinue={message => { onInput(message); focus?.focus(); }} proposalReadBlocked={busy || Boolean(currentRunning)} continueReason={busy || currentRunning ? "本轮运行中。" : input !== "" ? "当前已有草稿，请先处理当前草稿。" : null} onReadResult={readTurnResult} readingResult={readingResultTurn === turn.id} taskScopeId={conversation?.scope_kind === "task" ? conversation.scope_id : undefined} taskConversation={conversation ?? undefined} refreshPaused={state.businessRefreshPaused} windowReadError={conversation ? state.scriptWindowReadErrors?.[assistantScriptWindowReadKey(conversation.id, turn)] : undefined}
-          goalReceipt={showSavedEdit && conversation && savedEdit ? <SavedEditDeviceProgress status={savedEdit} taskId={conversation.scope_id}
+          renderGoalReceipt={authorizationBlocked => showSavedEdit && conversation && savedEdit ? <SavedEditDeviceProgress status={savedEdit} taskId={conversation.scope_id} authorizationBlocked={authorizationBlocked}
             stop={() => state.stop(turn.id)} read={() => readTurnResult(turn)}/>
             : goalProgress?.root.id === turn.id ? <GoalProgress value={goalProgress} reading={reading} refreshPaused={state.businessRefreshPaused}
             taskScopeId={conversation?.scope_kind === "task" ? conversation.scope_id : undefined}
@@ -1419,21 +1483,26 @@ export function AssistantConversationPanel({
     {pendingInputs.length ? <section className="assistant-pending-inputs" aria-label="待处理追加要求">{pendingInputs.map(({ item }) => <InputReceipt key={item.input_id} item={item} reading={reading} onWithdraw={id => void state.withdrawInput(id).catch(() => setError("暂时无法确认这条要求是否已撤回。请查看当前对话。"))}/>)}</section> : null}
     <form ref={entryRef} className="assistant-conversation-entry" onSubmit={(event) => void submit(event)}><InputGroup data-composer aria-label="对话输入">
       {selection ? <ReferenceChips conversationId={conversationId} usage={materialUsage} items={selection.items} removalDisabled={referenceStatus.attachmentUploading} onRemove={item => { selection.remove(item); if (selection.items.length === 1) focus?.focus(); }}/> : null}
-      {menuOpen ? <div className="assistant-slash-menu" role="listbox" aria-label={skillMenuOpen ? "制作技能" : "对话命令"} id={`${diagnosticsId}-commands`} style={{ maxHeight: menuMaxHeight }}>
-        {choices.map((choice, index) => {
-          const Icon = choice.type === "command" ? choice.item.icon : BookOpen;
-          const disabled = choice.type === "command" ? commandDisabled : Boolean(skillDisabled || choice.item.reason);
-          const label = choice.type === "command" ? choice.item.title : choice.item.label;
-          const description = choice.type === "command" ? choice.item.description : choice.item.reason ? "暂时无法引用此技能"
-            : `制作技能 · 附入草稿 · ${displaySkillVersion(choice.item.version ?? "")}`;
-          return <Button variant="ghost" role="option" id={`${diagnosticsId}-choice-${index}`} aria-selected={activeCommand === index}
-            key={`${choice.type}:${choice.item.name}`} type="button" onPointerDown={event => event.preventDefault()}
-            onClick={() => chooseEntry(index)} aria-disabled={disabled} disabled={disabled}>
-            <Icon size={16}/><span><strong>{label}</strong><small>{description}</small></span><code>{choice.type === "command" ? choice.item.syntax : `/${choice.item.name}`}</code>
-          </Button>;
-        })}
-        {!choices.length ? <p>{skillsLoading ? "正在读取制作技能…" : skillMenuOpen && skillCatalogError ? "技能目录暂不可用，关闭后可重试。" : capabilities
-          ? (selection ? "没有匹配的已接通命令或技能" : "没有匹配的已接通命令") : "正在读取可用命令…"}</p> : null}
+      {menuOpen ? <div className="assistant-slash-menu" style={{ maxHeight: menuMaxHeight }}>
+        <div role="listbox" aria-label={skillMenuOpen ? "制作技能" : "对话命令"} id={`${diagnosticsId}-commands`}>
+          {choices.map((choice, index) => {
+            const Icon = choice.type === "command" ? choice.item.icon : BookOpen;
+            const disabled = choice.type === "command" ? commandDisabled : Boolean(skillDisabled || choice.item.reason);
+            const label = choice.type === "command" ? choice.item.title : choice.item.label;
+            const description = choice.type === "command" ? choice.item.description : choice.item.reason ? "暂时无法引用此技能"
+              : `制作技能 · 附入草稿 · ${displaySkillVersion(choice.item.version ?? "")}`;
+            return <Button variant="ghost" role="option" id={`${diagnosticsId}-choice-${index}`} aria-selected={activeCommand === index}
+              key={`${choice.type}:${choice.item.name}`} type="button" onPointerDown={event => event.preventDefault()}
+              onClick={() => chooseEntry(index)} aria-disabled={disabled} disabled={disabled}>
+              <Icon size={16}/><span><strong>{label}</strong><small>{description}</small></span><code>{choice.type === "command" ? choice.item.syntax : `/${choice.item.name}`}</code>
+            </Button>;
+          })}
+        </div>
+        {!skillMenuOpen && capabilityRead.status === "unavailable" ? <>
+          <p role="status">暂时无法读取可用命令，草稿仍保留。</p>
+          <Button variant="ghost" type="button" onClick={retryCommandRead}>重新读取可用命令</Button>
+        </> : !choices.length ? <p>{skillsLoading ? "正在读取制作技能…" : skillMenuOpen && skillCatalogError ? "技能目录暂不可用，关闭后可重试。"
+          : skillMenuOpen || capabilities ? (selection ? "没有匹配的已接通命令或技能" : "没有匹配的已接通命令") : "正在读取可用命令…"}</p> : null}
         {skillCatalogError && !skillMenuOpen ? <p>技能目录暂不可用，关闭后可重试。</p> : null}
         {!skillMenuOpen && (busy || currentRunning) ? <p>本轮运行中，可以编辑草稿，暂不能执行命令。</p> : null}
       </div> : null}

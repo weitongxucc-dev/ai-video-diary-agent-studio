@@ -115,6 +115,8 @@ export function assistantTurnGoalRefreshState(turn: AssistantConversationTurn) {
   } satisfies AssistantGoalContinuation;
 }
 
+const explicitRenderWait = "await_explicit_render_after_device_refusal";
+
 export function assistantSavedEditDeviceState(conversation: AssistantConversation, turn: AssistantConversationTurn) {
   const goal = assistantTurnGoalRefreshState(turn);
   const savedGoal = turn.result?.goal_continuation;
@@ -127,6 +129,7 @@ export function assistantSavedEditDeviceState(conversation: AssistantConversatio
       || goal.workspace_id !== conversation.workspace_id || goal.task_id !== conversation.scope_id) return null;
   if (goal.status === "waiting_result" && goal.waiting_reason === "await_render_device_preparation") return "waiting";
   if (goal.status === "waiting_result" && goal.waiting_reason === "continue_after_real_adoption") return "ready";
+  if (goal.status === "waiting_result" && goal.waiting_reason === explicitRenderWait) return "explicit";
   if (goal.status === "invalidated" && goal.waiting_reason === "user_stopped") return "stopped";
   return null;
 }
@@ -174,7 +177,7 @@ export function assistantTurnNeedsResultRefresh(turn: AssistantConversationTurn,
   if (assistantTurnHasUnknownRequest(turn, taskId) || original?.segment_revision?.revision
       && ['queued','running','interrupted'].includes(original.segment_revision.revision.status)) return true;
   const goal = assistantTurnGoalRefreshState(turn);
-  if (goal) return activeGoalStatuses.has(goal.status);
+  if (goal) return activeGoalStatuses.has(goal.status) && goal.waiting_reason !== explicitRenderWait;
   if (turn.status === "running") return true;
   const result = assistantTaskTurnResult(turn);
   if (!result) return false;
@@ -1113,7 +1116,7 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
     if (savedEditTurnId && current && isCurrentConversation(current.id)) {
       const root = assistantConversationGoal(current)?.root;
       const deviceState = root && assistantSavedEditDeviceState(current, root);
-      if (!root || root.id !== savedEditTurnId || (deviceState !== "waiting" && deviceState !== "ready")) {
+      if (!root || root.id !== savedEditTurnId || !deviceState || deviceState === "stopped") {
         throw new Error("当前没有可停止的后续制作。");
       }
       const navigation = navigationRevision.current;

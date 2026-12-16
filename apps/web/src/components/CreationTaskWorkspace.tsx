@@ -1042,7 +1042,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         }
         throw cause;
       }
-    });
+    }, operation === executionController.recheckRequirements);
     if (currentTaskId.current === task.id) setBusy(null);
   }
 
@@ -3056,7 +3056,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
           setCanvasOpenTask(null);
           setHistoryTask(null);
           hideSourceCut();
-        }} actionLabel={workspaceIssue || executionError ? "查看原因" : localConfirmation ? "查看修改" : execution?.job?.status === "running" || execution?.job?.status === "queued" ? "查看进度" : task.output_ready ? "检查成片" : "制作与检查"} revealReason={detailsRevealReason} compact={hasTimeline && isEditor} attention={Boolean(workspaceIssue || executionError || task.stage_status === "failed" || task.stage_status === "waiting_for_user" || localConfirmation || pendingMetadataSave || pendingTimelineRestore)} status={taskFailure || executionError ? "制作未完成" : workspaceIssue ? metadataErrorTitle ?? "修改未完成" : (pendingMetadataSave || pendingTimelineRestore ? "操作结果待核对" : execution?.job?.status === "running" ? "后台制作中" : execution?.job?.status === "queued" ? "制作已排队" : localConfirmation ? "修改方案待确认" : task.stage_status === "failed" ? task.stage_reason ?? "制作未完成" : creationTaskShortStatus(task.stage_status, task.stage))}>
+        }} actionLabel={workspaceIssue || executionError ? "查看原因" : localConfirmation ? "查看修改" : execution?.job?.status === "running" || execution?.job?.status === "queued" ? "查看进度" : task.output_ready ? "检查成片" : "制作与检查"} revealReason={detailsRevealReason} compact={hasTimeline && isEditor} attention={Boolean(workspaceIssue || executionError || task.stage_status === "failed" || task.stage_status === "waiting_for_user" || localConfirmation || pendingMetadataSave || pendingTimelineRestore)} status={executionError?.readIssue && !taskFailure ? "制作信息待核对" : taskFailure || executionError ? "制作未完成" : workspaceIssue ? metadataErrorTitle ?? "修改未完成" : (pendingMetadataSave || pendingTimelineRestore ? "操作结果待核对" : execution?.job?.status === "running" ? "后台制作中" : execution?.job?.status === "queued" ? "制作已排队" : localConfirmation ? "修改方案待确认" : task.stage_status === "failed" ? task.stage_reason ?? "制作未完成" : creationTaskShortStatus(task.stage_status, task.stage))}>
         <MediaVisibility visible={!auxiliaryHidden}><TabsContent value={activeView} hidden={auxiliaryHidden} ref={setStageScrollNode}
           onWheelCapture={() => pendingStageScroll.current?.()}
           onPointerDownCapture={event => {
@@ -3107,7 +3107,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
           && error.clipPreviewPreparation.task_id === task.id
           && error.clipPreviewPreparation.base_version_id === task.current_timeline_version_id
           ? <ClipPreviewPreparationPanel key={JSON.stringify(error.clipPreviewPreparation)} shape={error.clipPreviewPreparation} /> : null}
-        {executionError ? <TaskIssue stage={task.stage} reason={executionError.code === "device_budget_unavailable" ? "这台电脑尚未完成制作准备，请先检查运行情况。" : executionError.message} impact={executionError.impact} repair={executionError.repairAction} code={executionError.code}>{executionError.code === "device_budget_unavailable" ? <Link href="/health">检查运行情况</Link> : null}{task.confirmed_script_id || workspace.plan.source_media ? <button className={styles.secondaryButton} disabled={busy !== null} onClick={() => void changeExecution(executionController.recheckRequirements)} type="button">{workspace.plan.source_media ? "重新核对原片制作要求" : "重新核对文案和制作要求"}</button> : null}</TaskIssue> : null}
+        {executionError ? <TaskIssue stage={task.stage} reason={executionError.code === "device_budget_unavailable" ? "这台电脑尚未完成制作准备，请先检查运行情况。" : executionError.readIssue ?? executionError.message} impact={executionError.readIssue ? null : executionError.impact} repair={executionError.readIssue ? null : executionError.repairAction} code={executionError.code}>{executionError.code === "device_budget_unavailable" ? <Link href="/health">检查运行情况</Link> : null}{task.confirmed_script_id || workspace.plan.source_media ? <button className={styles.secondaryButton} disabled={busy !== null} onClick={() => void changeExecution(executionController.recheckRequirements)} type="button">{workspace.plan.source_media ? "重新核对原片制作要求" : "重新核对文案和制作要求"}</button> : null}</TaskIssue> : null}
         {topicFailure ? <TaskIssue stage="topic" label="选题失败" reason={topicFailure.message} impact={topicFailure.impact}
           repair={topicFailure.repairAction} code={topicFailure.code} showRecovery={activeView === "topic"}>
           {activeView === "topic" ? <p>确认选题后才能编写文案。</p>

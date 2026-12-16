@@ -738,6 +738,27 @@ it("opens the first subtitle editor for a silent source without a narration or a
   expect(mocks.startExecution).not.toHaveBeenCalled();
 });
 
+it("keeps an unavailable source preview separate from a failed production and rechecks without resubmitting", async () => {
+  const initial = originalMediaWorkspace();
+  mocks.getWorkspace.mockResolvedValue(initial);
+  mocks.getExecution.mockResolvedValue(queueStatus(null));
+  mocks.previewExecution.mockRejectedValueOnce(new Error("Not Found"))
+    .mockRejectedValueOnce(new mocks.MockCreationPlanApiError(503, "unfamiliar_error", "private backend detail", "payload", "debug"))
+    .mockResolvedValue({ ...queuePreview(), script_id: null, script_updated_at: null });
+  renderTaskSubject(<CreationTaskWorkspace initialWorkspace={initial} initialTopics={null} initialTasks={[initial.task]} />);
+  expect(await screen.findByText("暂时无法读取制作要求，请重新核对。")).toBeVisible();
+  const retry = () => fireEvent.click(screen.getByRole("button", { name: "重新核对原片制作要求" }));
+  retry();
+  expect(await screen.findByText("暂时无法核对制作要求和进度，请稍后重新核对。")).toBeVisible();
+  expect(document.body.textContent).not.toMatch(/Not Found|private backend detail|payload|unfamiliar_error|制作未完成/);
+  expect(mocks.previewExecution).toHaveBeenCalledTimes(2);
+  retry();
+  await waitFor(() => expect(screen.queryByText(/暂时无法核对制作要求/)).not.toBeInTheDocument());
+  expect(mocks.previewExecution).toHaveBeenCalledTimes(3);
+  expect(mocks.startExecution).not.toHaveBeenCalled();
+  expect(mocks.resumeExecution).not.toHaveBeenCalled();
+});
+
 it("opens and renders an original-media task without inventing script, narration or analyzed segment", async () => {
   const initial = originalMediaWorkspace();
   const task = initial.task;
@@ -8064,10 +8085,10 @@ it('shows an unbound budget scope without inventing task coverage or budget acti
   segmentApi.read.mockResolvedValue(emptySegments() as never);
   segmentApi.budget.mockResolvedValue(scopeBudget() as never);
   render(<SegmentProductionPanel taskId="task"/>);
-  await screen.findByText('当前任务未绑定累计授权范围。');
+  await screen.findByText('这部作品还没有配音额度记录。');
   const details=screen.getByText('费用与资源记录').closest('details')!;
   fireEvent.click(screen.getByText('费用与资源记录'));
-  expect(within(details).getByText(/不代表整个任务已计量/)).toBeInTheDocument();
+  expect(within(details).getByText(/不含整部作品的全部用量/)).toBeInTheDocument();
   expect(within(details).getByText('实际费用：待核对供应商用量或账单')).toBeInTheDocument();
   expect(within(details).queryByText(/剩余额度：/)).not.toBeInTheDocument();
   expect(within(details).queryByRole('button')).not.toBeInTheDocument();
@@ -8078,26 +8099,32 @@ it('distinguishes uncapped local scope values from finite scope limits and remai
   const local=budgetScope(),finite=budgetScope('scope-finite');
   finite.authorization={...finite.authorization,policy_kind:'explicit_total',limits:{execution_seconds:10,generated_bytes:1024}};
   finite.remaining={execution_seconds:5,generated_bytes:640};
+  finite.authorization.target_task_ids=['task','other-private-task'];
   segmentApi.read.mockResolvedValue(emptySegments() as never);
   segmentApi.budget.mockResolvedValue(scopeBudget([local,finite]) as never);
   render(<SegmentProductionPanel taskId="task"/>);
-  await screen.findByText(/累计授权仅覆盖 TTS\/PCM/);
+  await screen.findByText(/额度只计算配音和音频处理/);
   fireEvent.click(screen.getByText('费用与资源记录'));
-  const localView=within(screen.getByRole('region',{name:'累计授权 scope-local'}));
+  const localView=within(screen.getByRole('region',{name:'配音额度 1'}));
   expect(localView.getByText('累计上限：执行 未设置 · 生成 未设置')).toBeInTheDocument();
   expect(localView.getByText('剩余额度：执行 未提供数值（未设置累计上限） · 生成 未提供数值（未设置累计上限）')).toBeInTheDocument();
-  const finiteView=within(screen.getByRole('region',{name:'累计授权 scope-finite'}));
+  const finiteView=within(screen.getByRole('region',{name:'配音额度 2'}));
   expect(finiteView.getByText('累计上限：执行 10 秒 · 生成 1,024 字节')).toBeInTheDocument();
   expect(finiteView.getByText('本范围已结算：执行 2 秒 · 生成 128 字节')).toBeInTheDocument();
   expect(finiteView.getByText('本范围预留：执行 3 秒 · 生成 256 字节')).toBeInTheDocument();
   expect(finiteView.getByText('剩余额度：执行 5 秒 · 生成 640 字节')).toBeInTheDocument();
   fireEvent.click(finiteView.getByText('授权来源与目标'));
-  expect(finiteView.getByText('来源：approval:local')).toBeInTheDocument();
-  expect(finiteView.getByText('目标任务：task')).toBeInTheDocument();
+  expect(finiteView.getByText('来源：指定总额度的授权')).toBeVisible();
+  expect(finiteView.getByText('适用范围：含当前作品，共 2 部作品')).toBeVisible();
+  fireEvent.click(localView.getByText('授权来源与目标'));
+  expect(localView.getByText('来源：本机制作授权')).toBeVisible();
+  expect(localView.getByText('适用范围：仅当前作品')).toBeVisible();
+  const details=screen.getByText('费用与资源记录').closest('details')!;
+  expect(details.outerHTML).not.toMatch(/scope-local|scope-finite|other-private-task|approval:local|TTS|PCM|render\/native/);
 });
 
 it.each([
-  ['usage_unknown','状态：用量未知，须核对原回执；预留未释放'],
+  ['usage_unknown','状态：用量待核对，仍保留预留额度'],
   ['exhausted','状态：累计额度已用尽'],
   ['revoked','状态：授权已撤销'],
 ] as const)('shows scope status %s without offering budget recovery or releasing unknown reservations',async(status,label)=>{
@@ -8115,8 +8142,8 @@ it.each([
   const details=screen.getByText('费用与资源记录').closest('details')!;
   expect(within(details).getByText('本范围预留：执行 3 秒 · 生成 256 字节')).toBeInTheDocument();
   if(status==='usage_unknown') {
-    expect(within(details).getByText('剩余额度：待核对原回执，当前不能确定')).toBeInTheDocument();
-    expect(within(details).getByText('有 1 个执行单元用量待核对。')).toBeInTheDocument();
+    expect(within(details).getByText('剩余额度：用量核对后可查看')).toBeInTheDocument();
+    expect(within(details).getByText('还有 1 项用量未确认。')).toBeInTheDocument();
     expect(within(details).queryByText(/剩余额度：执行 0/)).not.toBeInTheDocument();
   } else expect(within(details).getByText(/剩余额度：执行 0 秒/)).toBeInTheDocument();
   expect(within(details).queryByRole('button')).not.toBeInTheDocument();
@@ -8126,14 +8153,38 @@ it('ignores a late budget-scope response after the task changes',async()=>{
   const {SegmentProductionPanel}=await import('../creation-task/NarrationStage');
   let finishA!:(value:import('@/lib/types/creation-tasks').CreationTaskBudget)=>void;
   segmentApi.read.mockResolvedValueOnce(emptySegments('task-a')).mockResolvedValueOnce(emptySegments('task-b'));
+  const first=budgetScope('scope-a'), second=budgetScope('scope-b');
+  first.authorization.target_task_ids=['task-a'];
+  second.authorization.target_task_ids=['task-b'];
+  second.usage.execution_seconds=17;
   segmentApi.budget.mockReturnValueOnce(new Promise(resolve=>{finishA=resolve;}) as never)
-    .mockResolvedValueOnce(scopeBudget([budgetScope('scope-b')],'task-b') as never);
+    .mockResolvedValueOnce(scopeBudget([second],'task-b') as never);
   const view=render(<SegmentProductionPanel taskId="task-a"/>);
   view.rerender(<SegmentProductionPanel taskId="task-b"/>);
-  await screen.findByText('累计授权范围 scope-b');
-  await act(async()=>{finishA(scopeBudget([budgetScope('scope-a')],'task-a'));});
-  expect(screen.queryByText('累计授权范围 scope-a')).not.toBeInTheDocument();
-  expect(screen.getByText('累计授权范围 scope-b')).toBeInTheDocument();
+  fireEvent.click(screen.getByText('费用与资源记录'));
+  await screen.findByText(/本范围已结算：执行 17 秒/);
+  expect(segmentApi.budget).toHaveBeenCalledWith('task-a');
+  expect(segmentApi.budget).toHaveBeenLastCalledWith('task-b');
+  await act(async()=>{finishA(scopeBudget([first],'task-a'));});
+  expect(screen.queryByText(/本范围已结算：执行 2 秒/)).not.toBeInTheDocument();
+  expect(screen.getByText(/本范围已结算：执行 17 秒/)).toBeVisible();
+});
+
+it('replaces stale usage with one recoverable message when a budget refresh fails',async()=>{
+  const {SegmentProductionPanel}=await import('../creation-task/NarrationStage');
+  segmentApi.read.mockResolvedValue(emptySegments() as never);
+  segmentApi.budget.mockResolvedValue(scopeBudget([budgetScope()]) as never)
+    .mockResolvedValueOnce(scopeBudget([budgetScope()]) as never)
+    .mockRejectedValueOnce(new Error('Not Found: approval:local'));
+  render(<SegmentProductionPanel taskId="task"/>);
+  fireEvent.click(screen.getByText('费用与资源记录'));
+  await screen.findByText('状态：额度可用');
+  fireEvent.click(screen.getByRole('button',{name:'刷新状态'}));
+  expect(await screen.findByText('暂时无法查看用量和费用，请刷新状态。')).toBeVisible();
+  expect(screen.queryByText('状态：额度可用')).not.toBeInTheDocument();
+  expect(screen.queryByText(/Not Found|approval:local|实际费用/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button',{name:'刷新状态'}));
+  expect(await screen.findByText('状态：额度可用')).toBeVisible();
 });
 
 function stubLoadedScriptWindows(scripts:import('@/lib/types').CreationTaskScript[]) {
@@ -8212,18 +8263,18 @@ it.each(['authorization_scope_mixed','unit_budget_blocked'])('keeps mixed scope 
   segmentApi.read.mockResolvedValue(emptySegments() as never);
   segmentApi.budget.mockResolvedValue(budget as never);
   render(<SegmentProductionPanel taskId="task"/>);
-  await screen.findByText('累计授权范围 new-scope');
+  await screen.findByText('配音额度 2');
   fireEvent.click(screen.getByText('费用与资源记录'));
   const details=screen.getByText('费用与资源记录').closest('details')!;
-  expect(within(screen.getByRole('region',{name:'累计授权 old-scope'})).getByText('状态：累计额度已用尽')).toBeInTheDocument();
-  expect(within(screen.getByRole('region',{name:'累计授权 new-scope'})).getByText('状态：当前范围未显示预算阻断')).toBeInTheDocument();
+  expect(within(screen.getByRole('region',{name:'配音额度 1'})).getByText('状态：累计额度已用尽')).toBeInTheDocument();
+  expect(within(screen.getByRole('region',{name:'配音额度 2'})).getByText('状态：额度可用')).toBeInTheDocument();
   const summary=within(details).getByRole('status');
   if(status==='authorization_scope_mixed') {
-    expect(summary).toHaveTextContent('各累计授权范围的状态不一致，请逐项查看');
-    expect(summary).toHaveTextContent('不代表当前作业可以切换授权范围继续');
+    expect(summary).toHaveTextContent('各项配音额度状态不同，请逐项查看');
+    expect(summary).toHaveTextContent('本次制作仍需核对原额度');
   } else {
-    expect(summary).toHaveTextContent('单次请求的资源声明超出预算');
-    expect(within(details).queryByText(/各累计授权范围的状态不一致/)).not.toBeInTheDocument();
+    expect(summary).toHaveTextContent('这一步需要的资源超过单次限额');
+    expect(within(details).queryByText(/各项配音额度状态不同/)).not.toBeInTheDocument();
   }
   expect(within(details).queryByRole('button')).not.toBeInTheDocument();
 });
