@@ -16,7 +16,7 @@ import { ApiRequestError } from '@/lib/api/transport';
 import { readLocalMemberToken, subscribeLocalMemberTokenChanges } from '@/lib/local-member-auth';
 
 import {
-  clearCpuPreparationAttempt, cpuPreparationAttemptKey, isPreparationSourceBytes, readCpuPreparationAttempt, saveCpuPreparationAttempt,
+  clearCpuPreparationAttempt, cpuPreparationAttemptKey, formatCpuPreparationTime, isPreparationSourceBytes, readCpuPreparationAttempt, saveCpuPreparationAttempt,
   type CpuPreparationAttempt,
 } from './cpu-preparation-attempt';
 
@@ -290,7 +290,8 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
         }
       }
       assertCurrentRun(signal);
-      original = { scope: current.actor_scope, payload: { request_id: crypto.randomUUID(), kind: 'cpu', shape } };
+      original = { scope: current.actor_scope, submittedAt: new Date().toISOString(),
+        payload: { request_id: crypto.randomUUID(), kind: 'cpu', shape } };
       try { saveCpuPreparationAttempt(original); }
       catch { throw new PreparationNotice('无法保存准备记录，尚未开始。请检查磁盘空间和写入权限后重试。'); }
       rememberAttempt(original);
@@ -418,7 +419,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     {attempt && !closed ? <p role="status">{attempt.inputRejected ? '准备还未开始。请调整准备设置后再试。' : receipt ? receiptLabel(receipt) : '暂时无法确认设备是否已开始。继续时会沿用这次准备的设置。'}</p> : null}
     {closed ? <p role="status">{receipt?.state === 'done' ? '设备准备已启用。请回到作品查看制作进度。' : '这次准备已结束。需要时可以重新准备。'}</p> : null}
     {cutMeasurementMessage ? <p role="status">{cutMeasurementMessage}</p> : null}
-    {cutMeasurementRecorded ? <p className={styles.secondary}>回到原片截取，核对最近一次截取准备。提交时会重新检查素材、区间和设备条件。</p> : null}
+    {cutMeasurementRecorded ? <p className={styles.secondary}>回到原片截取，按发起时间选择准备记录。保存时会复核素材、区间和设备条件。</p> : null}
     {receipt?.state === 'failed' && !closed ? <div role="alert">
       <p className={styles.error}>{receipt.failure_code === 'device_preparation_sampling_incomplete'
         ? '本次未完成所需测量，未启用新的准备结果。' : '本次准备未完成。'}</p>
@@ -432,9 +433,10 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     </div>
     {error ? <p role="alert" className={styles.error}>{error}</p> : null}
     {attempt ? <details className={styles.details}><summary>本次准备记录</summary>
+      <p>{formatCpuPreparationTime(attempt.submittedAt)} · 设置中的基础媒体准备</p>
       <p>本次设置：{attempt.payload.shape.width_px} × {attempt.payload.shape.height_px} · {attempt.payload.shape.frame_rate} 帧/秒 · {attempt.payload.shape.duration_seconds} 秒 · {attempt.payload.shape.clip_count} 个镜头 · {attempt.payload.shape.audio_input_count} 路声音</p>
       {attempt.payload.shape.source_bytes !== undefined ? <p>原声输入下限 {attempt.payload.shape.source_bytes.toLocaleString('zh-CN')} 字节。</p> : null}
-      {cutRequested ? <p>本次包含 MP4 截取测量。</p> : null}
+      {cutRequested ? <p>MP4 截取使用合成样片测量。上方为填写的准备设置，保存时还会核对实测范围。</p> : null}
     </details> : null}
   </section>;
 }

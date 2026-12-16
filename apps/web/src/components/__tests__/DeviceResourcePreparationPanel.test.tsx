@@ -273,8 +273,12 @@ it('starts cutoff measurement only on explicit submit and reopens the same recor
   expect(screen.getByRole('button', { name: '开始准备基础媒体' })).toBeDisabled();
   expect(api.prepare).not.toHaveBeenCalled();
   fireEvent.change(screen.getByRole('spinbutton', { name: '处理时长（秒）' }), { target: { value: '17' } });
+  const beforeSubmit = Date.now();
   fireEvent.click(screen.getByRole('button', { name: '开始准备基础媒体' }));
   await screen.findByText('本次包含 MP4 截取测量，请等待设备完成。');
+  const submittedAt = JSON.parse(localStorage.getItem(key())!).submittedAt;
+  expect(Date.parse(submittedAt)).toBeGreaterThanOrEqual(beforeSubmit);
+  expect(Date.parse(submittedAt)).toBeLessThanOrEqual(Date.now());
   expect(api.prepare).toHaveBeenCalledWith(cutPayload, scope, requestSignal);
   expect(checkbox).toBeChecked();
   expect(checkbox).toBeDisabled();
@@ -284,7 +288,7 @@ it('starts cutoff measurement only on explicit submit and reopens the same recor
   render(<DeviceResourcePreparationPanel/>);
   await screen.findByText('MP4 截取测量已记录。');
   expect(screen.queryByText(cutId)).not.toBeInTheDocument();
-  expect(screen.getByText(/回到原片截取，核对最近一次截取准备/)).toBeVisible();
+  expect(screen.getByText(/回到原片截取，按发起时间选择准备记录/)).toBeVisible();
   expect(api.read).toHaveBeenCalledWith(cutId, scope);
   fireEvent.click(screen.getByRole('button', { name: '核验并启用' }));
   await screen.findByText(/设备准备已启用/);
@@ -293,6 +297,8 @@ it('starts cutoff measurement only on explicit submit and reopens the same recor
   expect(screen.getByRole('checkbox', { name: '同时测量 MP4 截取' })).not.toBeChecked();
   expect(screen.queryByRole('button', { name: '复制截取准备回执编号' })).not.toBeInTheDocument();
   fireEvent.click(screen.getByText('本次准备记录'));
+  expect(screen.getByText(/发起于 .*设置中的基础媒体准备/)).toBeVisible();
+  expect(JSON.parse(localStorage.getItem(key())!).submittedAt).toBe(submittedAt);
   expect(screen.queryByText(payload.request_id, { exact: false })).not.toBeInTheDocument();
   expect(screen.queryByText(cutId)).not.toBeInTheDocument();
 });
@@ -307,7 +313,7 @@ it.each([
   api.read.mockResolvedValue(result);
   render(<DeviceResourcePreparationPanel/>);
   expect(await screen.findByText(label)).toBeVisible();
-  expect(screen.queryByText(/核对最近一次截取准备/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/回到原片截取，按发起时间选择准备记录/)).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '复制截取准备回执编号' })).not.toBeInTheDocument();
   expect(api.prepare).not.toHaveBeenCalled();
 });
