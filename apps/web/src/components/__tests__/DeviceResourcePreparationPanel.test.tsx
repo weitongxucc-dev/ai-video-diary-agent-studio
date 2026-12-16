@@ -154,6 +154,7 @@ it('prefills verified picture layers and rechecks the current version before sta
   api.preview.mockResolvedValueOnce(preview('version-a', 2)).mockResolvedValue(preview('version-b', 3));
   render(<DeviceResourcePreparationPanel sourceTaskId="task-a"/>);
   await screen.findByText('本作品需要准备 2 层图文与字幕。');
+  expect(screen.queryByText(/暂未核实本作品的原声输入大小/)).not.toBeInTheDocument();
   const count = screen.getByRole('spinbutton', { name: '图文与字幕总层数' });
   expect(count).toHaveValue(2);
   const start = screen.getByRole('button', { name: '开始准备基础媒体' });
@@ -172,6 +173,42 @@ it('prefills verified picture layers and rechecks the current version before sta
     shape: { ...payload.shape, duration_seconds: 30, overlay_count: 3 } }, scope, requestSignal);
   expect(count).toHaveValue(3);
 });
+
+it('keeps a reported but unknown original audio input visible beside the verified picture layers', async () => {
+  api.preview.mockResolvedValue({ task_id: 'task-a', source_audio_input: { status: 'unknown' },
+    picture_preparation: { timeline_version_id: 'version-a', overlay_count: 2 } });
+  render(<DeviceResourcePreparationPanel sourceTaskId="task-a"/>);
+  expect(await screen.findByText('本作品需要准备 2 层图文与字幕。')).toBeVisible();
+  expect(screen.getByText(/暂未核实本作品的原声输入大小/)).toBeVisible();
+});
+
+it.each(['unavailable', 'missing version', 'missing layer count', 'missing requirement'])(
+  'reports an unverified picture requirement as a read problem before submission (%s)', async failure => {
+    const preview = { task_id: 'task-a', picture_preparation: { timeline_version_id: 'version-a', overlay_count: 2 } };
+    api.preview.mockResolvedValueOnce(preview);
+    if (failure === 'unavailable') {
+      api.preview.mockRejectedValueOnce(new ApiRequestError(503, 'private fixture error'));
+    } else {
+      const requirement = failure === 'missing version' ? { overlay_count: 2 }
+        : failure === 'missing layer count' ? { timeline_version_id: 'version-a' } : undefined;
+      api.preview.mockResolvedValueOnce({ task_id: 'task-a', picture_preparation: requirement });
+    }
+    api.preview.mockResolvedValue(preview);
+    render(<DeviceResourcePreparationPanel sourceTaskId="task-a"/>);
+    await screen.findByText('本作品需要准备 2 层图文与字幕。');
+    fireEvent.click(screen.getByRole('button', { name: '开始准备基础媒体' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('暂时无法核对本作品的准备要求，本次准备尚未开始。');
+    expect(screen.queryByText(/有变化|private fixture error/)).not.toBeInTheDocument();
+    expect(localStorage.getItem(key())).toBeNull();
+    expect(api.prepare).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '重新读取状态' }));
+    await screen.findByText('本作品需要准备 2 层图文与字幕。');
+    fireEvent.click(screen.getByRole('button', { name: '开始准备基础媒体' }));
+    await screen.findByText('已排队，等待设备');
+    expect(api.prepare).toHaveBeenCalledExactlyOnceWith({ ...payload,
+      shape: { ...payload.shape, duration_seconds: 30, overlay_count: 2 } }, scope, requestSignal);
+  });
 
 it('rechecks original audio count even when the byte total stays unchanged', async () => {
   const preview = (count: number) => ({ task_id: 'task-a',

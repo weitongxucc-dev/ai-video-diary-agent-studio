@@ -29,7 +29,9 @@ const defaultSpec = { ratio: '9:16', resolution: '1080', fps: '30', duration: '3
 type SourceInput = { bytes: number; count: number };
 type WorkPreparation = {
   audio: SourceInput | null;
+  hasAudioInput: boolean;
   picture: { version: string; layers: number } | null;
+  pictureUnreadable: boolean;
 };
 
 async function readWorkPreparation(taskId: string): Promise<WorkPreparation | null> {
@@ -38,15 +40,18 @@ async function readWorkPreparation(taskId: string): Promise<WorkPreparation | nu
     if (preview.task_id !== taskId) return null;
     const input = preview.source_audio_input;
     const picture = preview.picture_preparation;
+    const pictureInput = typeof picture?.timeline_version_id === 'string' && picture.timeline_version_id.trim()
+      && Number.isSafeInteger(picture.overlay_count) && picture.overlay_count > 0
+      ? { version: picture.timeline_version_id, layers: picture.overlay_count } : null;
     return {
       audio: input?.source_bytes != null && isPreparationSourceBytes(input.source_bytes)
         && input.input_count != null && Number.isSafeInteger(input.input_count) && input.input_count > 0
         ? { bytes: input.source_bytes, count: input.input_count } : null,
-      picture: picture?.timeline_version_id && Number.isSafeInteger(picture.overlay_count) && picture.overlay_count > 0
-        ? { version: picture.timeline_version_id, layers: picture.overlay_count } : null,
+      hasAudioInput: input !== undefined,
+      picture: pictureInput,
+      pictureUnreadable: picture !== undefined && pictureInput === null,
     };
   } catch {
-    // Preparation without a verified source can still use manual specifications.
     return null;
   }
 }
@@ -312,18 +317,27 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
       if (sourceContext) {
         const input = await readWorkPreparation(sourceContext.taskId);
         verifyPreparationContext();
-        if (input?.picture?.version !== pictureInput?.version || input?.picture?.layers !== pictureInput?.layers) {
+        if (!input || input.pictureUnreadable || (pictureInput && !input.picture)) {
           setSourcePreview({ context: sourceContext, input });
-          throw new PreparationNotice('本作品需要的图文与字幕层数有变化，请核对后再开始。');
+          throw new PreparationNotice('暂时无法核对本作品的准备要求，本次准备尚未开始。请重新读取状态后再试。');
         }
-        if (input?.picture && layerCount < input.picture.layers) {
+        if (input.picture?.version !== pictureInput?.version || input.picture?.layers !== pictureInput?.layers) {
+          setSourcePreview({ context: sourceContext, input });
+          throw new PreparationNotice(pictureInput ? '作品版本或所需的图文与字幕层数有变化，请核对后再开始。'
+            : '已核对本作品需要的图文与字幕层数，请确认后再开始。');
+        }
+        if (input.picture && layerCount < input.picture.layers) {
           throw new PreparationNotice(`本作品至少需要 ${input.picture.layers} 层图文与字幕，请调整层数后再开始。`);
         }
-        if (input?.audio?.bytes !== sourceInput?.bytes || input?.audio?.count !== sourceInput?.count) {
+        if (sourceInput && !input.audio) {
+          setSourcePreview({ context: sourceContext, input });
+          throw new PreparationNotice('暂时无法核对本作品的原声输入，本次准备尚未开始。请重新读取状态后再试。');
+        }
+        if (input.audio?.bytes !== sourceInput?.bytes || input.audio?.count !== sourceInput?.count) {
           setSourcePreview({ context: sourceContext, input });
           throw new PreparationNotice('本作品的原声输入已变化，请检查准备设置后再开始。');
         }
-        if (input?.audio) {
+        if (input.audio) {
           const required = Math.min(2, input.audio.count);
           if (shape.audio_input_count < required) {
             throw new PreparationNotice(`本作品至少需要 ${required} 路原声，请在「镜头、声音与图层」中调整声音路数。`);
@@ -471,10 +485,13 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     </div>
     <p className={styles.secondary}>音频使用 48 kHz 立体声。本次准备覆盖上述画面和声音条件。</p>
     {sourceContext ? <p className={styles.secondary} role="status">
-      {sourceLoading ? '正在核实本作品的原声输入大小。' : !sourceInput
-        ? '暂未核实本作品的原声输入大小，可使用你填写的条件准备。'
-        : `本作品已核实的原声输入 ${sourceInput.bytes.toLocaleString('zh-CN')} 字节，共 ${sourceInput.count} 路。${sourceInput.count > 2 ? '至少准备 2 路，可分批混音。' : ''}`}
+      {sourceLoading ? '正在核对本作品的准备要求。'
+        : sourceInput ? `本作品已核实的原声输入 ${sourceInput.bytes.toLocaleString('zh-CN')} 字节，共 ${sourceInput.count} 路。${sourceInput.count > 2 ? '至少准备 2 路，可分批混音。' : ''}`
+        : !displayedSource?.input ? '暂未核实本作品的原声输入大小和准备要求，请重新读取状态。'
+        : displayedSource.input.hasAudioInput || (!pictureInput && !displayedSource.input.pictureUnreadable)
+          ? '暂未核实本作品的原声输入大小，可使用你填写的条件准备。' : null}
       {pictureInput ? <span> 本作品需要准备 {pictureInput.layers} 层图文与字幕。</span> : null}
+      {displayedSource?.input?.pictureUnreadable ? <span> 暂时无法核对本作品的图文与字幕层数，请重新读取状态。</span> : null}
     </p> : null}
     {attempt && !closed ? <p role="status">{attempt.inputRejected ? '准备还未开始。请调整准备设置后再试。' : receipt ? receiptLabel(receipt) : '暂时无法确认设备是否已开始。继续时会沿用这次准备的设置。'}</p> : null}
     {closed ? <p role="status">{receipt?.state === 'done' ? '设备准备已启用。请回到作品查看制作进度。' : '这次准备已结束。需要时可以重新准备。'}</p> : null}
