@@ -321,6 +321,92 @@ describe("source and output playback identity", () => {
     expect(play).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps a manual drag and focus when a new playable version arrives during playback", () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+    const ref = createRef<HTMLVideoElement>();
+    const view = render(stage(workspace(clip, "/output.mp4"), ref));
+    const ruler = screen.getByRole("slider", { name: "时间线播放位置" });
+    vi.spyOn(ruler, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 24));
+    ruler.setPointerCapture = vi.fn();
+    const move = (type: string, clientX: number) =>
+      fireEvent(ruler, new MouseEvent(type, { bubbles: true, clientX }));
+
+    fireEvent.click(screen.getByRole("button", { name: "播放成片" }));
+    fireEvent.play(ref.current!);
+    act(() => ruler.focus());
+    move("pointerdown", 150);
+    move("pointermove", 200);
+    ref.current!.currentTime = 2.15;
+    fireEvent.timeUpdate(ref.current!);
+    expect(ruler).toHaveAttribute("aria-valuenow", "2");
+
+    view.rerender(stage(workspace(clip, "/output.mp4", "timeline-2"), ref));
+    move("pointermove", 240);
+    fireEvent.pointerUp(ruler);
+    fireEvent.loadedMetadata(ref.current!);
+    fireEvent.canPlay(ref.current!);
+
+    expect(ruler).toHaveFocus();
+    expect(ruler).toHaveAttribute("aria-valuetext", "00:02.4");
+    expect(ref.current!.currentTime).toBeCloseTo(2.4);
+    expect(play).toHaveBeenCalledOnce();
+  });
+
+  it("releases a removed preview slider so the playhead follows the next manual playback", () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+    const ref = createRef<HTMLVideoElement>();
+    const view = render(stage(workspace(clip, "/output.mp4"), ref));
+    const slider = screen.getByRole("slider", { name: "成片播放位置" });
+    fireEvent.pointerDown(slider);
+    fireEvent.change(slider, { target: { value: 1.2 } });
+
+    view.rerender(stage(workspace(clip, null, "timeline-2"), ref));
+    expect(slider).not.toBeInTheDocument();
+    view.rerender(stage(workspace(clip, "/output.mp4", "timeline-3"), ref));
+    const player = ref.current!;
+    fireEvent.loadedMetadata(player);
+    expect(player.currentTime).toBe(1.2);
+    expect(play).not.toHaveBeenCalled();
+
+    fireEvent.canPlay(player);
+    fireEvent.click(screen.getByRole("button", { name: "播放成片" }));
+    fireEvent.play(player);
+    player.currentTime = 1.8;
+    fireEvent.timeUpdate(player);
+
+    expect(play).toHaveBeenCalledOnce();
+    expect(screen.getByRole("slider", { name: "时间线播放位置" })).toHaveAttribute("aria-valuetext", "00:01.8");
+    expect(screen.getByRole("slider", { name: "成片播放位置" })).toHaveValue("1.8");
+  });
+
+  it("preserves a timeline ruler drag through a draft with no preview slider", () => {
+    const ref = createRef<HTMLVideoElement>();
+    const view = render(stage(workspace(clip, "/output.mp4"), ref));
+    const ruler = screen.getByRole("slider", { name: "时间线播放位置" });
+    vi.spyOn(ruler, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 24));
+    ruler.setPointerCapture = vi.fn();
+    const move = (type: string, clientX: number) =>
+      fireEvent(ruler, new MouseEvent(type, { bubbles: true, clientX }));
+
+    act(() => ruler.focus());
+    move("pointerdown", 150);
+    view.rerender(stage(workspace(clip, null, "timeline-2"), ref));
+    move("pointermove", 200);
+    view.rerender(stage(workspace(clip, "/output.mp4", "timeline-3"), ref));
+    const player = ref.current!;
+    fireEvent.loadedMetadata(player);
+    expect(player.currentTime).toBe(2);
+    player.currentTime = 2.15;
+    fireEvent.timeUpdate(player);
+    expect(ruler).toHaveAttribute("aria-valuenow", "2");
+
+    move("pointermove", 240);
+    fireEvent.pointerUp(ruler);
+    expect(ruler).toHaveFocus();
+    expect(player.currentTime).toBeCloseTo(2.4);
+    expect(ruler).toHaveAttribute("aria-valuetext", "00:02.4");
+  });
+
   it("replays a saved title range only on request and from the current ready version", () => {
     const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
     const ref = createRef<HTMLVideoElement>();
