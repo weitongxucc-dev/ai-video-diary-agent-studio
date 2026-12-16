@@ -1,5 +1,5 @@
 import type { CompanionIdentity } from "@/lib/api/companion";
-import { isUuid } from "./device-invitations";
+import { isUuid } from "./device-account-request";
 
 export type IssuedInvitation = {
   step: "issued";

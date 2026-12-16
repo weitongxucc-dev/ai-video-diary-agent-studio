@@ -22,9 +22,11 @@ vi.mock("@/lib/supabase/client", () => ({
 
 import { FormalMembersPage } from "../FormalMembersPage";
 import { invitationProgressKey, type InvitationProgress } from "../invitation-progress";
+import type { DeviceMember } from "../device-members";
+import { memberRevocationKey } from "../member-revocation-progress";
 
 const owner: CompanionContext = {
-  member_id: "owner-a", device_id: "device-a", workspace_id: "owner-space-a",
+  member_id: "9aeb34b5-3afd-415f-8841-be7fb21c1c55", device_id: "device-a", workspace_id: "owner-space-a",
   name: "主账号甲", role: "owner", accessToken: "test-bearer",
 };
 const target = "2bda8c96-7805-43ee-bdb9-294c235a2594";
@@ -34,6 +36,15 @@ const token = "a".repeat(64);
 const endpoint = "https://192.0.2.1:12345";
 const inviteUrl = "/api/device-invites";
 const spaceUrl = "/api/device-member-spaces";
+const rosterUrl = "/api/device-members";
+const rosterRequest = vi.fn<typeof fetch>();
+const rosterOwner = { member_id: owner.member_id, name: "当前设备主账号", role: "owner", revision: "owner-revision" } as const;
+const member = { member_id: "7948c04a-6c6a-4cc3-a6be-2408b797251e", name: "剪辑成员", role: "member", revision: "member-revision" } as const;
+const revokeUrl = `${rosterUrl}/${member.member_id}/revoke`;
+
+function rosterResponse(items: DeviceMember[] = [rosterOwner, member]) {
+  return Response.json({ items });
+}
 const fetchRequest = vi.fn<typeof fetch>();
 type InvitationInput = Pick<CompanionInvitationResult["payload"], "purpose" | "token" | "expires_at" | "workspace_id">;
 const nativeCode = vi.fn<(input: InvitationInput) => Promise<CompanionInvitationResult>>();
@@ -73,7 +84,10 @@ beforeEach(() => {
   mocks.authChange = null;
   mocks.read.mockReset().mockResolvedValue(owner);
   fetchRequest.mockReset();
-  vi.stubGlobal("fetch", fetchRequest);
+  rosterRequest.mockReset().mockImplementation(async () => rosterResponse([rosterOwner]));
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => (
+    input.toString().startsWith(rosterUrl) ? rosterRequest(input, init) : fetchRequest(input, init)
+  ));
   nativeCode.mockReset().mockImplementation(async input => ({
     payload: {
       ...input, type: "yaohe-companion", version: 1, device_id: owner.device_id, endpoint,
@@ -222,7 +236,11 @@ it("retains the guard for the first owner across a switch and re-entry after an 
   });
   await submitInvitation();
   expect(await screen.findByRole("alert")).toHaveTextContent("无法确认邀请是否已签发");
-  const other = { ...owner, member_id: "owner-b", name: "主账号乙" };
+  const other = { ...owner, member_id: "f30bf832-dc88-4a98-9d9b-2740af6108e4", name: "主账号乙", accessToken: "other-fixture" };
+  rosterRequest.mockImplementation(async (_input, init) => rosterResponse([{
+    ...rosterOwner,
+    ...(new Headers(init?.headers).get("Authorization") === "Bearer other-fixture" ? { member_id: other.member_id, name: "另一设备主账号" } : {}),
+  }]));
   mocks.read.mockResolvedValue(other);
   await act(async () => mocks.authChange?.("SIGNED_IN", { user: { id: other.member_id } }));
   expect(await screen.findByRole("textbox", { name: "成员空间名称" })).toHaveValue("");
@@ -330,4 +348,99 @@ it("does not send an invitation automatically after expiration or issue one with
   expect(fetchRequest).toHaveBeenCalledExactlyOnceWith(inviteUrl, expect.objectContaining({
     method: "POST", body: JSON.stringify({ target_workspace_id: target }),
   }));
+});
+
+async function openMemberConfirmation() {
+  fireEvent.click(await screen.findByRole("button", { name: "移除剪辑成员的设备访问" }));
+  return screen.findByRole("button", { name: "确认移除设备访问" });
+}
+
+it("confirms the exact joined member and sends only that member's current grant revision", async () => {
+  rosterRequest.mockResolvedValueOnce(rosterResponse()).mockResolvedValueOnce(rosterResponse())
+    .mockResolvedValueOnce(Response.json({ member_id: member.member_id, revoked: true }))
+    .mockResolvedValueOnce(rosterResponse([rosterOwner]));
+  render(<FormalMembersPage />);
+  const confirm = await openMemberConfirmation();
+  expect(await screen.findByRole("alertdialog", { name: "移除「剪辑成员」的设备访问？" })).toHaveTextContent(
+    "该账号将不能继续使用此设备。已保存的内容会保留。该账号目前无法自行重新加入",
+  );
+  expect(screen.queryByText(member.member_id)).not.toBeInTheDocument();
+  await act(async () => fireEvent.click(confirm));
+  expect(await screen.findByText("剪辑成员的设备访问已移除。")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "移除剪辑成员的设备访问" })).not.toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "设备邀请" })).toBeVisible();
+  expect(rosterRequest).toHaveBeenNthCalledWith(3, revokeUrl, expect.objectContaining({
+    method: "POST", body: JSON.stringify({ revision: member.revision }),
+    headers: expect.objectContaining({ "X-Workspace-Id": owner.workspace_id, Authorization: "Bearer test-bearer" }),
+  }));
+  expect(rosterRequest.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+    [rosterUrl, "GET"], [rosterUrl, "GET"], [revokeUrl, "POST"], [rosterUrl, "GET"],
+  ]);
+});
+
+it("closes the old confirmation without submitting when the member's grant has changed", async () => {
+  rosterRequest.mockResolvedValueOnce(rosterResponse())
+    .mockResolvedValueOnce(rosterResponse([rosterOwner, { ...member, revision: "new-grant" }]));
+  render(<FormalMembersPage />);
+  const confirm = await openMemberConfirmation();
+  await act(async () => fireEvent.click(confirm));
+  expect(await screen.findByRole("alert")).toHaveTextContent("成员信息已变化");
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  expect(rosterRequest.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "GET"]);
+});
+
+it.each(["lost", "already revoked"] as const)("uses only roster reads to reconcile %s and never attributes success without a receipt", async outcome => {
+  rosterRequest.mockResolvedValueOnce(rosterResponse()).mockResolvedValueOnce(rosterResponse());
+  if (outcome === "lost") rosterRequest.mockRejectedValueOnce(new Error("fixture stream interrupted"));
+  else rosterRequest.mockResolvedValueOnce(Response.json({ member_id: member.member_id, revoked: false }));
+  rosterRequest.mockImplementation(async () => rosterResponse());
+
+  render(<FormalMembersPage />);
+  const confirm = await openMemberConfirmation();
+  await act(async () => fireEvent.click(confirm));
+  expect(await screen.findByText(/上一次移除结果尚未确认/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "移除剪辑成员的设备访问" })).toBeDisabled();
+  expect(localStorage.getItem(memberRevocationKey(owner))).toContain(member.revision);
+
+  cleanup();
+  render(<FormalMembersPage />);
+  expect(await screen.findByText(/上一次移除结果尚未确认/)).toBeVisible();
+  rosterRequest.mockResolvedValueOnce(rosterResponse([rosterOwner]));
+  fireEvent.click(await screen.findByRole("button", { name: "重新核查成员名册" }));
+  expect(await screen.findByText("当前名册中已无原成员的设备访问记录。")).toBeVisible();
+  expect(screen.queryByText("剪辑成员的设备访问已移除。")).not.toBeInTheDocument();
+  expect(rosterRequest.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+  expect(localStorage.getItem(memberRevocationKey(owner))).toBeNull();
+});
+
+it("keeps the read error distinct from an empty roster and ignores old roster responses after switching to a device member", async () => {
+  let returnOld!: (response: Response) => void;
+  rosterRequest.mockResolvedValueOnce(Response.json({ detail: "private diagnostic" }, { status: 403 }))
+    .mockReturnValueOnce(new Promise(resolve => { returnOld = resolve; }));
+  render(<FormalMembersPage />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("当前账号无法查看此设备的成员名册");
+  expect(screen.queryByText(/目前只有主账号/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "重新读取成员名册" }));
+  await waitFor(() => expect(rosterRequest).toHaveBeenCalledTimes(2));
+  const other = { ...owner, member_id: member.member_id, name: "成员乙", role: "member" as const };
+  mocks.read.mockResolvedValue(other);
+  await act(async () => mocks.authChange?.("SIGNED_IN", { user: { id: other.member_id } }));
+  await act(async () => returnOld(rosterResponse()));
+  expect(await screen.findByText("成员乙")).toBeVisible();
+  expect(screen.queryByRole("heading", { name: "设备成员名册" })).not.toBeInTheDocument();
+  expect(screen.queryByText("剪辑成员")).not.toBeInTheDocument();
+  expect(rosterRequest).toHaveBeenCalledTimes(2);
+});
+
+it("shows same-name members but withholds ambiguous removals", async () => {
+  rosterRequest.mockResolvedValueOnce(rosterResponse([
+    rosterOwner,
+    member,
+    { ...member, member_id: "febbef14-6217-4525-acc7-4747f8795cd5", revision: "another-grant" },
+  ]));
+  render(<FormalMembersPage />);
+  expect(await screen.findAllByText("剪辑成员")).toHaveLength(2);
+  expect(screen.queryByRole("button", { name: "移除剪辑成员的设备访问" })).not.toBeInTheDocument();
+  expect(screen.getByText("有同名成员，暂无法确认移除对象。")).toBeVisible();
+  expect(rosterRequest.mock.calls.map(([, init]) => init?.method)).toEqual(["GET"]);
 });
