@@ -12,6 +12,11 @@ typedef _ConversationRow = ({
   List<ConversationTurn> steps,
 });
 
+bool _isTextOnlyTurn(ConversationTurn turn) =>
+    turn.status == CommandStatus.completed &&
+    turn.replyOnly &&
+    !turn.awaitingRenderDevice;
+
 // Only fold a verified block in its original position. Never move a reply
 // across another command, or use the playable version as proof of success.
 List<_ConversationRow> _conversationRows(
@@ -107,14 +112,17 @@ class _ConversationPageState extends State<ConversationPage>
       final store = commands.store;
       final session = store.session;
       final turns = commands.turns;
-      // Keep one card per work. An assistant-only continuation must not
-      // displace the latest user command or become the origin of its job.
+      // Keep one card per work. A confirmed discussion or an assistant-only
+      // continuation must not displace the latest possible user command.
       final taskCards = <String, ConversationTurn>{};
       for (final turn in turns.reversed) {
         final taskId = turn.taskId;
         if (taskId == null) continue;
         final selected = taskCards[taskId];
-        if (selected == null || (!selected.hasUserInput && turn.hasUserInput)) {
+        if (selected == null ||
+            (turn.hasUserInput &&
+                (!selected.hasUserInput ||
+                    (_isTextOnlyTurn(selected) && !_isTextOnlyTurn(turn))))) {
           taskCards[taskId] = turn;
         }
       }
@@ -424,12 +432,9 @@ class _TurnView extends StatelessWidget {
               .firstOrNull;
     final playable = commands.store.connected ? playableSequence(task) : null;
     final reply = turn.reply;
-    final onlyText =
-        turn.status == CommandStatus.completed &&
-        turn.replyOnly &&
-        !turn.awaitingRenderDevice &&
-        reply != null &&
-        reply.trim().isNotEmpty;
+    final textOnlyTurn = _isTextOnlyTurn(turn);
+    final onlyText = textOnlyTurn && reply != null && reply.trim().isNotEmpty;
+    final workOrigin = textOnlyTurn ? null : turn;
     final needsDevice =
         turn.awaitingRenderDevice &&
         turn.status == CommandStatus.completed &&
@@ -523,7 +528,7 @@ class _TurnView extends StatelessWidget {
                   )),
                   store: commands.store,
                   taskId: taskId,
-                  turnId: turn.turnId,
+                  turnId: workOrigin?.turnId,
                   taskStatus: task['status'] as String?,
                   playableVersion: playable,
                 ),
@@ -535,7 +540,7 @@ class _TurnView extends StatelessWidget {
                   builder: (_) => TaskResultSheet(
                     store: commands.store,
                     taskId: taskId,
-                    origin: turn,
+                    origin: workOrigin,
                   ),
                 ),
               ),
