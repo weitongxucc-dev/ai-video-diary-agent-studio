@@ -1,6 +1,6 @@
 """One real registered output journey on original grants and isolated stores."""
 from dataclasses import asdict, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from types import SimpleNamespace
@@ -14,13 +14,200 @@ from app.artifact_store import ArtifactStore
 from app.canvas import canvas_size
 from app.creation.contracts import ArtifactRecord, JobRun, TimelineVersion, TransformRun
 from app.creation.output_observation_use_case import OutputObservationRejected, OutputObservationUseCase
+from app.creation.task_authorization import TaskAuthorizationUseCase
 from app.host_resource_probes import CpuRenderBudget, HostProcessProbe
 from app.local_members import LocalMemberService
 from app.models import utc_now
 from app.montage import CreationTaskMontagePlan, MontageClip, creation_task_montage_plan_to_payload
-from app.production import MaterialAsset, MaterialSegment
+from app.production import MaterialAsset, MaterialSegment, MaterialSegmentMatch
 from app.task_audio import TASK_MEDIA_CONTEXT
 from test_task_media_grants import case
+
+
+def composed_output_case(tmp_path, change=None):
+    repo, actor, _, _, build, media = case(tmp_path)
+    library = repo.video_library_path
+    library.mkdir(parents=True, exist_ok=True)
+    source = library / 'approved.mp4'
+    source.write_bytes(b'fixture source')
+    stat = source.stat()
+    owner = 'other-material-member' if change == 'shared_to_other_private' else actor.member_id
+    asset = repo._save_asset(MaterialAsset('source', 'local', source.name, str(source), stat.st_size,
+        datetime.fromtimestamp(stat.st_mtime, timezone.utc), owner_user_id=owner, visibility='shared'))
+    source_ref = repo.workspace_media_reference_for_asset('local', asset.id)
+    if change == 'unused_match_withdrawn':
+        unused = library / 'unused.mp4'
+        unused.write_bytes(b'unused fixture source')
+        repo._save_asset(MaterialAsset('unused', 'local', unused.name, str(unused), unused.stat().st_size,
+            utc_now(), visibility='shared', owner_user_id='other-material-member'))
+    generated_ref = 'workspace://prepared-voice.wav'
+    with repo._connect() as conn:
+        if change == 'unused_match_withdrawn':
+            match = MaterialSegmentMatch('asset:unused', 'segment:unused', 1, ['old library candidate'])
+            conn.execute("UPDATE creation_plans SET payload=json_set(payload,'$.material_matches',json(?)) "
+                "WHERE workspace_id=? AND id=?", (json.dumps([asdict(match)]), 'local', 'plan'))
+        if change == 'generated_workspace_input':
+            repo._claim_workspace_media_reference(conn, workspace_id='local', reference=generated_ref)
+        repo._claim_workspace_media_reference(conn, workspace_id='local', reference=source_ref)
+        conn.execute("UPDATE creation_tasks SET payload=json_set(payload,'$.stage','review') WHERE workspace_id=? AND id=?",
+            ('local', 'task'))
+    video, captions = 'artifacts/task/final.mp4', 'artifacts/task/final.srt'
+    clip = MontageClip('clip', 'cue', asset.id, None, source_ref, 0, 2, 0, 2, 1, [], False)
+    montage = CreationTaskMontagePlan('montage', 'local', 'task', None, 'source', 'rendered',
+        [], [clip], 2, 0, output_path=video, subtitle_path=captions)
+    if change == 'generated_workspace_input':
+        montage = replace(montage, narration_audio_path=generated_ref)
+    plan = creation_task_montage_plan_to_payload(montage)
+    repo.montage_plan_adoption.save_creation_task_montage_plan('local', 'task', montage.id, plan)
+    repo.timeline_records.create_timeline_version(TimelineVersion('input', 'local', 'task', None, 1,
+        {'montage': {**plan, 'status': 'ready', 'output_path': None, 'subtitle_path': None}}, None))
+    kind = 'subtitle_render' if change == 'other_kind' else 'creation_task_montage_render'
+    producer = repo.job_records.create_job_run(JobRun('inner', 'local', 'task', kind,
+        'render-key', 'sealed-input'))
+    running = repo.job_records.claim_job_run('local', producer.id)
+    plan_task = 'another-task' if change == 'other_task' else 'task'
+    plan_id = 'another-plan' if change == 'other_plan' else montage.id
+    refs = [f'montage-plan://{plan_task}/{plan_id}']
+    if change == 'generated_workspace_input':
+        refs.append(generated_ref)
+    if change != 'plan_only':
+        refs.append(source_ref)
+    if change == 'outside_source':
+        refs.append('workspace://unapproved.mp4')
+    for artifact_id, kind, output in [('picture', 'rendered_video', video), ('captions', 'subtitle_track', captions)]:
+        repo.execution_records.create_artifact_record(ArtifactRecord(artifact_id, 'local', 'task', kind,
+            output, hashlib.sha256(output.encode()).hexdigest(), 1, producer.id, refs))
+    repo.lineage_records.create_transform_run(TransformRun('transform', 'local', 'task', producer.id,
+        'montage_render', producer.input_digest, refs, [video, captions], 'fixture', {}, 'succeeded',
+        running.started_at, utc_now()))
+    if change == 'failed_render':
+        repo.job_records.finish_job_run('local', producer.id, status='failed', output_refs=[video, captions],
+            failure_reason='fixture failure', impact='no usable output', repair_action='check the original job')
+    else:
+        repo.job_records.finish_job_run('local', producer.id, status='succeeded', output_refs=[video, captions])
+    repo.timeline_records.create_timeline_version(TimelineVersion('delivery', 'local', 'task', 'input', 2, {
+        'montage': plan, 'output_refs': [video, captions], 'transform_run_id': 'transform',
+        'render_input_timeline_version_id': 'old-version' if change == 'other_input_version' else 'input',
+        'render_input_digest': 'another-input' if change == 'other_digest' else producer.input_digest,
+    }, None))
+    task = repo.task_records.get_creation_task('local', 'task')
+    authorizations = TaskAuthorizationUseCase(repo, lambda _: 'ready')
+    granted = authorizations.ensure(task, actor, interactive=True)
+    if change == 'revoked':
+        repo.task_authorization_records.save_task_authorization(replace(granted, revision=granted.revision + 1,
+            revoked_at=utc_now()), expected_revision=granted.revision)
+    if change == 'unused_match_withdrawn':
+        assert 'unused' in granted.resource_scope['assets']
+        repo.set_asset_visibility('local', 'unused', 'private')
+    if change == 'generated_workspace_input':
+        scope = {**granted.resource_scope, 'references': [*granted.resource_scope['references'], generated_ref]}
+        repo.task_authorization_records.save_task_authorization(
+            replace(granted, resource_scope=scope, revision=granted.revision + 1),
+            expected_revision=granted.revision)
+
+    return repo, actor, build, media, authorizations, granted, task, asset, video, captions
+
+
+@pytest.mark.parametrize('change', [None, 'other_task', 'other_plan', 'other_input_version',
+                                   'other_digest', 'failed_render', 'outside_source', 'plan_only', 'other_kind', 'revoked',
+                                   'shared_to_other_private', 'shared_to_own_private',
+                                   'unused_match_withdrawn', 'generated_workspace_input'])
+def test_composed_output_scope_verifies_the_render_plan_and_each_media_input(tmp_path, change):
+    repo, actor, _, _, authorizations, granted, task, asset, video, captions = composed_output_case(tmp_path, change)
+    if change in {'shared_to_other_private', 'shared_to_own_private'}:
+        assert not repo.plan_records.get_creation_plan('local', task.plan_id).selected_material_asset_ids
+        assert granted.resource_scope['assets'] == [asset.id]
+        assert authorizations.verdict(actor, task.id, 'task_media', references=[video, captions]) == 'ready'
+        repo.set_asset_visibility('local', asset.id, 'private')
+        verdict = 'unauthorized' if change == 'shared_to_other_private' else 'ready'
+        for reference in (video, captions):
+            assert authorizations.verdict(actor, task.id, 'task_media',
+                references=[reference], check_scope=False) == verdict
+
+    expected = 'ready' if change in {None, 'shared_to_own_private', 'unused_match_withdrawn',
+                                     'generated_workspace_input'} else 'unauthorized'
+    assert authorizations.verdict(actor, task.id, 'task_media', references=[video, captions]) == expected
+    assert authorizations.verdict(actor, task.id, 'task_media', references=['montage-plan://task/montage']) == 'unauthorized'
+
+
+@pytest.mark.parametrize('withdraw_at', ['queued', 'admission', 'granted', 'executor'])
+def test_final_observation_rechecks_original_inputs_before_sampling_and_can_resume(tmp_path, monkeypatch, withdraw_at):
+    repo, actor, build, media, authorizations, _, task, asset, video, _ = composed_output_case(
+        tmp_path, 'shared_to_other_private')
+    media.task_authorizations = authorizations
+    runtime = build(media)
+    artifact = repo.execution_records.get_artifact_record('local', 'picture')
+    target = {'kind': 'final'}
+    facts = {'base_version_id': task.current_timeline_version_id, 'target': target,
+        'output': {'logical_ref': video, 'artifact_kind': artifact.kind, 'artifact_id': artifact.id,
+                   'sha256': artifact.sha256, 'producer_job_id': artifact.producer_job_id}}
+    resources = media.facts(None, None, None, None, None)[1]
+    media.facts = lambda *_: (facts, resources)
+    sampled = []
+
+    def sample(job, event, who, context):
+        assert who == actor and context.grant.owner_id == job.id
+        context.check()
+        sampled.append((job.id, event['input_facts']['output']['logical_ref']))
+        return {'fixture_sample': True}
+
+    media.output_observation = SimpleNamespace(execute=sample, validate_result=lambda *_: [])
+    try:
+        job = media.submit(runtime, actor, task.id, 'output_observation', {'payload': {'target': target}}, 'observation')
+        with repo._connect() as conn:
+            original, = conn.execute("SELECT id,state FROM device_work_requests WHERE owner_id=?", (job.id,))
+            assert original['state'] == 'waiting'
+        if withdraw_at == 'queued':
+            repo.set_asset_visibility('local', asset.id, 'private')
+            assert not runtime.run_once()
+        elif withdraw_at == 'admission':
+            admit = runtime.scheduler.resources.admit
+            with monkeypatch.context() as patch:
+                def revoke_during_admission(request):
+                    repo.set_asset_visibility('local', asset.id, 'private')
+                    return admit(request)
+                patch.setattr(runtime.scheduler.resources, 'admit', revoke_during_admission)
+                assert not runtime.run_once()
+        elif withdraw_at == 'granted':
+            pick = runtime.scheduler.pick_and_grant
+            with monkeypatch.context() as patch:
+                def revoke_after_grant():
+                    grant = pick()
+                    assert grant is not None and grant.request_id == original['id']
+                    repo.set_asset_visibility('local', asset.id, 'private')
+                    return grant
+                patch.setattr(runtime.scheduler, 'pick_and_grant', revoke_after_grant)
+                assert runtime.run_once()
+        else:
+            executor = runtime.registrations['creation_job'].executor
+            start = executor.execute
+            with monkeypatch.context() as patch:
+                def revoke_as_executor_starts(grant, scheduler):
+                    repo.set_asset_visibility('local', asset.id, 'private')
+                    return start(grant, scheduler)
+                patch.setattr(executor, 'execute', revoke_as_executor_starts)
+                assert runtime.run_once()
+        assert not sampled
+        with repo._connect() as conn:
+            refused, = conn.execute("SELECT id,state,wait_reason FROM device_work_requests WHERE owner_id=?", (job.id,))
+            assert refused['id'] == original['id'] and refused['state'] in ('waiting', 'blocked')
+            assert refused['wait_reason'] == {'queued': 'authorization_lost', 'admission': 'input_stale',
+                'granted': 'input_stale', 'executor': 'worker_interrupted'}[withdraw_at]
+            assert conn.execute("SELECT state FROM device_permit").fetchone()[0] == 'free'
+        with pytest.raises(KeyError):
+            repo.execution_records.get_task_event('local', f'event_{job.id}_result')
+
+        repo.set_asset_visibility('local', asset.id, 'shared')
+        if withdraw_at == 'executor':
+            monkeypatch.setattr(runtime.scheduler, 'clock', lambda: utc_now() + timedelta(minutes=2))
+        assert runtime.run_once()
+        assert sampled == [(job.id, video)]
+        assert repo.job_records.get_job_run('local', job.id).status == 'succeeded'
+        with repo._connect() as conn:
+            done, = conn.execute("SELECT id,state FROM device_work_requests WHERE owner_id=?", (job.id,))
+            assert (done['id'], done['state']) == (original['id'], 'done')
+    finally:
+        runtime.stop(1)
 
 
 def test_public_actual_output_observation_and_fixed_request_replay(tmp_path, monkeypatch, granted_media):
