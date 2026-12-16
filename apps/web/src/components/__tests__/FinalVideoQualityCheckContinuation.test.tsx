@@ -1,14 +1,16 @@
 import { useState } from "react";
+import { webcrypto } from "node:crypto";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CreationTaskQualityCheck } from "@/lib/types";
 import { CreationPlanApiError } from "@/lib/api";
 import { FinalVideoQualityCheck } from "../creation-task/FinalVideoQualityCheck";
 import { InlineEditingDetails } from "../creation-task/EditingStatusTray";
 
-const api = vi.hoisted(() => ({ read: vi.fn(), fresh: vi.fn(), resume: vi.fn() }));
+const api = vi.hoisted(() => ({ read: vi.fn(), fresh: vi.fn(), resume: vi.fn(), scope: vi.fn() }));
 vi.mock("@/lib/api", async original => ({ ...await original<typeof import("@/lib/api")>(), getCreationTaskQualityCheck: api.read, checkCreationTaskQuality: api.fresh }));
 vi.mock("@/lib/api/creation-tasks", async original => ({ ...await original<typeof import("@/lib/api/creation-tasks")>(), continueCreationTaskQuality: api.resume }));
+vi.mock("@/lib/preflight-draft", async original => ({ ...await original<typeof import("@/lib/preflight-draft")>(), readPreflightDraftScope: api.scope }));
 function failed(): CreationTaskQualityCheck {
     return { check_state: "failed", result_status: null, stale: false, check_id: "check-original", timeline_version_id: "version",
         render_ref: "render", checked_at: null, error: null, findings: [], unavailable: [], clipping_summary: null, black_frame_summary: null,
@@ -16,7 +18,16 @@ function failed(): CreationTaskQualityCheck {
             phase: "black_frames", completed_phases: ["metadata"], can_request: true, reason_code: null, release_check: "on_submit" } };
 }
 const props = { taskId: "task", versionId: "version", outputUrl: "/video", onLocate: vi.fn() };
-beforeEach(() => { api.read.mockReset().mockResolvedValue(failed()); api.fresh.mockReset(); api.resume.mockReset(); });
+const scope = { memberId: "local:member-a", workspaceId: "workspace-a" };
+beforeEach(() => {
+    vi.stubGlobal("crypto", webcrypto);
+    sessionStorage.clear();
+    api.scope.mockReset().mockResolvedValue(scope);
+    api.read.mockReset().mockResolvedValue(failed());
+    api.fresh.mockReset();
+    api.resume.mockReset();
+});
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); sessionStorage.clear(); });
 
 it("only rereads a failed status until the original check is known, then allows an explicit fresh check", async () => {
     const rawRead = "TRACE_QUALITY_READ_PRIVATE";
@@ -42,7 +53,7 @@ it("only rereads a failed status until the original check is known, then allows 
     expect(api.fresh).not.toHaveBeenCalled();
     expect(api.resume).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name:"重新检查成片" }));
-    expect(api.fresh).toHaveBeenCalledExactlyOnceWith("task");
+    await waitFor(()=>expect(api.fresh).toHaveBeenCalledExactlyOnceWith("task"));
 });
 
 it("keeps a lost start unresolved until a different check is verified for the same output", async () => {
@@ -96,6 +107,92 @@ it("keeps the lost start scoped to its output when the view switches away and ba
     expect(await screen.findByText(/只查到启动前的检查记录/)).toBeVisible();
     expect(screen.queryByRole("button", { name:"重新检查成片" })).not.toBeInTheDocument();
     expect(api.fresh).toHaveBeenCalledExactlyOnceWith("task");
+});
+
+it("restores only the matching pending check after remount and releases it after a verified new record", async () => {
+    api.fresh.mockRejectedValueOnce(new Error("START_REPLY_LOST"));
+    const first = render(<FinalVideoQualityCheck {...props}/>);
+    await screen.findByText("成片检查失败");
+    fireEvent.click(screen.getByRole("button", { name:"重新检查成片" }));
+    await screen.findByText(/暂时无法确认成片检查是否已开始/);
+    const key = sessionStorage.key(0)!;
+    expect(sessionStorage.length).toBe(1);
+    expect(key).toMatch(/^quality-check-start:v1:[a-f0-9]{64}$/);
+    expect(sessionStorage.getItem(key)).not.toContain(props.outputUrl);
+    first.unmount();
+
+    const second = render(<FinalVideoQualityCheck {...props}/>);
+    await screen.findByText(/只查到启动前的检查记录/);
+    expect(screen.queryByRole("button", { name:"重新检查成片" })).not.toBeInTheDocument();
+    api.read.mockResolvedValue({ ...failed(), check_id:"new-check" });
+    fireEvent.click(screen.getByRole("button", { name:"查询原检查状态" }));
+    await waitFor(()=>expect(screen.getByRole("button", { name:"重新检查成片" })).toBeEnabled());
+    expect(sessionStorage.getItem(key)).toBeNull();
+    second.unmount();
+    render(<FinalVideoQualityCheck {...props}/>);
+    expect(await screen.findByRole("button", { name:"续检原失败阶段" })).toBeEnabled();
+    expect(api.fresh).toHaveBeenCalledExactlyOnceWith("task");
+});
+
+it("does not open a stored check when task access fails or another member or workspace opens the same output", async () => {
+    api.fresh.mockRejectedValueOnce(new Error("START_REPLY_LOST"));
+    const first = render(<FinalVideoQualityCheck {...props}/>);
+    await screen.findByText("成片检查失败");
+    fireEvent.click(screen.getByRole("button", { name:"重新检查成片" }));
+    await screen.findByText(/暂时无法确认成片检查是否已开始/);
+    const key = sessionStorage.key(0)!;
+    first.unmount();
+    const get = vi.spyOn(Storage.prototype, "getItem");
+
+    api.read.mockRejectedValueOnce(new CreationPlanApiError(403,null,"PRIVATE_TASK"));
+    const forbidden = render(<FinalVideoQualityCheck {...props}/>);
+    await screen.findByText(/暂时无法读取成片检查结果/);
+    expect(get).not.toHaveBeenCalledWith(key);
+    expect(screen.queryByText("PRIVATE_TASK")).not.toBeInTheDocument();
+    forbidden.unmount();
+
+    api.scope.mockRejectedValueOnce(new Error("UNVERIFIED_MEMBER"));
+    const unverified = render(<FinalVideoQualityCheck {...props}/>);
+    await screen.findByText(/暂时无法核对原检查记录/);
+    expect(get).not.toHaveBeenCalledWith(key);
+    expect(screen.queryByRole("button", { name:"重新检查成片" })).not.toBeInTheDocument();
+    unverified.unmount();
+
+    for (const other of [{ ...scope, memberId:"local:member-b" }, { ...scope, workspaceId:"workspace-b" }]) {
+        api.scope.mockResolvedValue(other);
+        const next = render(<FinalVideoQualityCheck {...props}/>);
+        expect(await screen.findByRole("button", { name:"续检原失败阶段" })).toBeEnabled();
+        expect(get).not.toHaveBeenCalledWith(key);
+        expect(screen.queryByText(/只查到启动前的检查记录/)).not.toBeInTheDocument();
+        next.unmount();
+    }
+    expect(sessionStorage.getItem(key)).not.toBeNull();
+    expect(api.fresh).toHaveBeenCalledExactlyOnceWith("task");
+});
+
+it("does not submit a new check if the pending locator cannot be saved", async () => {
+    render(<FinalVideoQualityCheck {...props}/>);
+    await screen.findByText("成片检查失败");
+    vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(()=>{ throw new Error("STORAGE_DENIED"); });
+    fireEvent.click(screen.getByRole("button", { name:"重新检查成片" }));
+    await screen.findByText(/暂时无法核对原检查记录/);
+    expect(api.fresh).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name:"重新检查成片" })).not.toBeInTheDocument();
+});
+
+it("does not replace a newer recovery record when a late start response arrives", async () => {
+    let finish!: (result: CreationTaskQualityCheck) => void;
+    api.fresh.mockReturnValue(new Promise(resolve=>{ finish=resolve; }));
+    render(<FinalVideoQualityCheck {...props}/>);
+    await screen.findByText("成片检查失败");
+    fireEvent.click(screen.getByRole("button", { name:"重新检查成片" }));
+    await waitFor(()=>expect(api.fresh).toHaveBeenCalledOnce());
+    const key = sessionStorage.key(0)!;
+    const newer = JSON.stringify({ ...JSON.parse(sessionStorage.getItem(key)!), id:webcrypto.randomUUID() });
+    sessionStorage.setItem(key,newer);
+    await act(async()=>{finish({ ...failed(), check_id:"late-check" });});
+    expect(sessionStorage.getItem(key)).toBe(newer);
+    expect(screen.queryByRole("button", { name:"重新检查成片" })).not.toBeInTheDocument();
 });
 
 it("continues only the original failed phase, preserves its completed prefix and reads actual progress rather than claiming admission", async () => {

@@ -3,20 +3,23 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { checkCreationTaskQuality, getCreationTaskQualityCheck, CreationPlanApiError } from "@/lib/api";
 import { continueCreationTaskQuality } from "@/lib/api/creation-tasks";
 import type { CreationTaskQualityCheck } from "@/lib/types";
+import { isLocalAuthMode } from "@/lib/auth/routing";
+import { subscribeLocalMemberTokenChanges } from "@/lib/local-member-auth";
+import { sameDraftScope } from "@/lib/preflight-draft";
+import { createClient } from "@/lib/supabase/client";
 import styles from "../CreationTaskWorkspace.module.css";
 import { HomeCardDialog } from "../HomeCardDialog";
 import { Button } from "../ui/button";
+import {
+    forgetQualityCheck, qualityCheckRecovery, readPendingQualityCheck, rememberQualityCheck,
+    verifiedQualityCheckScope, type QualityCheckRecovery,
+} from "./quality-check-recovery";
 const findingLabels: Record<CreationTaskQualityCheck["findings"][number]["kind"], string> = {
     black_frame: "黑帧", truncation: "尾部截断", clipping: "音频削波",
     timestamp_offset: "起点时间戳错位", delivery_duration: "交付时长偏差",
 };
 type Continuation = NonNullable<CreationTaskQualityCheck["continuation"]>;
 type PendingContinuation = { check_id: string; job_id: string; failed_request_id: string };
-type PendingCheckStart = {
-    previousCheckId: string | null;
-    previousCheckKnown: boolean;
-    previousRenderRef: string | null;
-};
 type VerifiedVideoDuration = { taskId: string; versionId: string; outputUrl: string; seconds: number };
 const phaseLabels: Record<string, string> = { metadata: "媒体信息", black_frames: "黑帧检查", truncation: "尾部截断检查", clipping: "音频削波检查", finalize: "结果汇总" };
 const continuationReasons: Record<NonNullable<Continuation["reason_code"]>, string> = {
@@ -39,41 +42,87 @@ export function FinalVideoQualityCheck({ taskId, versionId, outputUrl, onLocate,
     const [reading, setReading] = useState<{ sourceKey: string; result: CreationTaskQualityCheck } | null>(null);
     const result = reading?.sourceKey === sourceKey ? reading.result : null;
     const setResult = useCallback((result: CreationTaskQualityCheck) => setReading({ sourceKey, result }), [sourceKey]);
-    const [error, setError] = useState<"read" | "start" | "start-old" | null>(null);
+    const [error, setError] = useState<"read" | "start" | "start-old" | "recovery" | null>(null);
     const [submitting, setSubmitting] = useState(false);
     const [continuing, setContinuing] = useState(false);
     const [pendingContinuation, setPendingContinuation] = useState<PendingContinuation | null>(null);
     const [continuedFrom, setContinuedFrom] = useState<string | null>(null);
     const [continuationNotice, setContinuationNotice] = useState<string | null>(null);
     const [continuationError, setContinuationError] = useState<string | null>(null);
+    const [identityRevision, setIdentityRevision] = useState(0);
     const revision = useRef(0);
-    const pendingStarts = useRef(new Map<string, PendingCheckStart>());
-    const readCheck = useCallback(async (current: number) => {
+    const recoveryAccess = useRef<QualityCheckRecovery | null>(null);
+    useEffect(() => {
+        const changed = () => {
+            revision.current += 1;
+            recoveryAccess.current = null;
+            setReading(null);
+            setIdentityRevision(value => value + 1);
+        };
+        if (isLocalAuthMode()) return subscribeLocalMemberTokenChanges(changed);
         try {
-            const next = await getCreationTaskQualityCheck(taskId);
-            if (current !== revision.current) return;
-            const pending = pendingStarts.current.get(sourceKey);
-            if (pending) {
-                // The latest read can still return the previous check. Only a
-                // different check for the current output can settle the view.
-                const sameOutput = versionId && next.timeline_version_id === versionId && !next.stale && next.render_ref
-                    && (!pending.previousRenderRef || pending.previousRenderRef === next.render_ref);
-                if (!sameOutput || !next.check_id || next.check_state === "none" || !pending.previousCheckKnown
-                    || next.check_id === pending.previousCheckId) {
-                    setError(sameOutput && next.check_id && next.check_id === pending.previousCheckId ? "start-old" : "start");
-                    return;
-                }
-                pendingStarts.current.delete(sourceKey);
-            }
-            setResult(next);
-            setError(null);
-            return next;
+            const { data } = createClient().auth.onAuthStateChange(event => {
+                if (event === "SIGNED_IN" || event === "SIGNED_OUT" || event === "USER_UPDATED") changed();
+            });
+            return () => data.subscription.unsubscribe();
         } catch {
-            if (current === revision.current) setError(pendingStarts.current.has(sourceKey) ? "start" : "read");
+            // A recovery read still verifies the scope before touching storage.
         }
-    }, [taskId, setResult, sourceKey, versionId]);
+    }, []);
+    const readCheck = useCallback(async (current: number, polling = false) => {
+        let recovery: QualityCheckRecovery | null = null;
+        if (!polling && versionId && outputUrl) {
+            try {
+                const scope = await verifiedQualityCheckScope();
+                recovery = await qualityCheckRecovery(scope, taskId, versionId, outputUrl);
+                if (current !== revision.current) return;
+            } catch {
+                if (current === revision.current) setError("recovery");
+                return;
+            }
+        }
+        const readStartedAt = Date.now();
+        let next: CreationTaskQualityCheck;
+        try {
+            next = await getCreationTaskQualityCheck(taskId);
+        } catch {
+            if (current === revision.current) setError(previous => previous === "start" || previous === "start-old" ? "start" : "read");
+            return;
+        }
+        if (current !== revision.current) return;
+        if (recovery) {
+            try {
+                const scope = await verifiedQualityCheckScope();
+                if (current !== revision.current) return;
+                if (!sameDraftScope(scope, recovery.scope)) throw new Error("当前身份或工作区已变化");
+                const pending = readPendingQualityCheck(sessionStorage, recovery);
+                recoveryAccess.current = recovery;
+                if (pending) {
+                    // A read begun before a later submission cannot settle it.
+                    const sameOutput = next.timeline_version_id === versionId && !next.stale && next.render_ref
+                        && (!pending.previousRenderRef || pending.previousRenderRef === next.render_ref);
+                    if (pending.startedAt >= readStartedAt || !sameOutput || !next.check_id || next.check_state === "none"
+                        || !pending.previousCheckKnown || next.check_id === pending.previousCheckId) {
+                        setError(sameOutput && next.check_id && next.check_id === pending.previousCheckId ? "start-old" : "start");
+                        return;
+                    }
+                    if (!forgetQualityCheck(sessionStorage, recovery, pending.id)) {
+                        setError("start");
+                        return;
+                    }
+                }
+            } catch {
+                if (current === revision.current) setError("recovery");
+                return;
+            }
+        }
+        setResult(next);
+        setError(null);
+        return next;
+    }, [taskId, setResult, versionId, outputUrl]);
     useEffect(() => {
         const current = ++revision.current;
+        recoveryAccess.current = null;
         setReading(null);
         setError(null);
         setSubmitting(false);
@@ -84,37 +133,51 @@ export function FinalVideoQualityCheck({ taskId, versionId, outputUrl, onLocate,
         setContinuationError(null);
         void readCheck(current);
         return () => { revision.current += 1; };
-    }, [readCheck]);
+    }, [readCheck, identityRevision]);
     useEffect(() => {
         if (error || submitting || continuing || result?.check_state !== "checking" || result.stale) return;
         const current = revision.current;
-        const timer = window.setTimeout(() => void readCheck(current), 1000);
+        const timer = window.setTimeout(() => void readCheck(current, true), 1000);
         return () => window.clearTimeout(timer);
     }, [result, readCheck, error, submitting, continuing]);
     async function check() {
         if (!result || error || submitting || pendingContinuation || continuing) return;
-        if (pendingStarts.current.has(sourceKey)) return;
+        const recovery = recoveryAccess.current;
+        if (!recovery) return;
         const current = revision.current;
-        const attempt: PendingCheckStart = {
-            previousCheckId: result.check_id,
-            previousCheckKnown: Boolean(result.check_id) || result.check_state === "none",
-            previousRenderRef: result.timeline_version_id === versionId && !result.stale ? result.render_ref : null,
-        };
-        pendingStarts.current.set(sourceKey, attempt);
+        let dispatched = false;
         setSubmitting(true);
         setError(null);
         setContinuedFrom(null);
         setContinuationNotice(null);
         setContinuationError(null);
         try {
+            const scope = await verifiedQualityCheckScope();
+            if (current !== revision.current) return;
+            if (!sameDraftScope(scope, recovery.scope)) throw new Error("当前身份或工作区已变化");
+            const attempt = rememberQualityCheck(sessionStorage, recovery, {
+                previousCheckId: result.check_id,
+                previousCheckKnown: Boolean(result.check_id) || result.check_state === "none",
+                previousRenderRef: result.timeline_version_id === versionId && !result.stale ? result.render_ref : null,
+            });
+            if (!attempt) {
+                setError("start");
+                return;
+            }
+            dispatched = true;
             const next = await checkCreationTaskQuality(taskId);
-            if (pendingStarts.current.get(sourceKey) === attempt) pendingStarts.current.delete(sourceKey);
-            if (current === revision.current)
-                setResult(next);
+            if (current !== revision.current) return;
+            const receivedScope = await verifiedQualityCheckScope();
+            if (current !== revision.current) return;
+            if (!sameDraftScope(receivedScope, recovery.scope) || !forgetQualityCheck(sessionStorage, recovery, attempt.id)) {
+                setError("start");
+                return;
+            }
+            setResult(next);
         }
         catch {
             if (current === revision.current)
-                setError("start");
+                setError(dispatched ? "start" : "recovery");
         }
         finally {
             if (current === revision.current)
@@ -173,7 +236,7 @@ export function FinalVideoQualityCheck({ taskId, versionId, outputUrl, onLocate,
         && !submitting && !continuing && !continuationError
         && typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0
         ? { taskId, versionId, outputUrl, seconds } : null;
-    const label = error === "read" ? "检查结果读取失败" : error ? "检查是否开始待核对"
+    const label = error === "read" ? "检查结果读取失败" : error === "recovery" ? "原检查记录待核对" : error ? "检查是否开始待核对"
         : stale ? "旧检查已失效，请检查当前成片"
         : !current ? "正在读取检查结果" : current.check_state === "checking" ? "成片检查中"
             : current.check_state === "failed" ? "成片检查失败"
@@ -187,6 +250,7 @@ export function FinalVideoQualityCheck({ taskId, versionId, outputUrl, onLocate,
         : <button className={styles.secondaryButton} type="button" disabled={!result || !outputUrl || submitting || continuing || pendingContinuation !== null || current?.check_state === "checking"} onClick={() => void check()}>重新检查成片</button>}</div>
     <p>检查黑帧、尾部截断、音频削波、起点时间戳错位和交付时长偏差；内容质量仍需人工确认。</p>
     {error === "read" ? <p role="alert">暂时无法读取成片检查结果，请重新查询。</p> : null}
+    {error === "recovery" ? <p role="alert">暂时无法核对原检查记录，请重新查询。</p> : null}
     {error === "start" ? <p role="alert">暂时无法确认成片检查是否已开始，请查询原检查状态。</p> : null}
     {error === "start-old" ? <p role="alert">只查到启动前的检查记录。这次检查是否已开始仍待核对。</p> : null}
     {current?.error && current.check_state !== "failed" ? <p role="alert">部分检查信息暂时无法读取。</p> : null}
