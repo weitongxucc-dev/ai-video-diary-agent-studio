@@ -661,6 +661,14 @@ class AgentRunProjection:
             return False
         return run.created_by in {viewer_user_id, "assistant", "system"}
 
+    @staticmethod
+    def _event_visible(event, *, local_diagnostic: bool) -> bool:
+        """Keep diagnostic events behind the explicitly trusted local reader."""
+
+        return event.visibility in _EVENT_VISIBILITIES or (
+            local_diagnostic and event.visibility == "diagnostic"
+        )
+
     def _resource_wait(
         self,
         workspace_id: str,
@@ -949,17 +957,20 @@ class AgentRunProjection:
                 {step.id: step for step in self.records.list_agent_steps(workspace_id, attempt.id)}
             )
         all_events = self.records.list_events(workspace_id, run.id, after_sequence=0)
+        visible_all_events = [
+            event for event in all_events
+            if self._event_visible(event, local_diagnostic=local_diagnostic)
+        ]
         tool_receipt_ids = {
             event.step_id: receipt_id
-            for event in all_events
-            if event.visibility in _EVENT_VISIBILITIES
-            and event.step_id
+            for event in visible_all_events
+            if event.step_id
             and (receipt_id := _safe_ref(event.refs.get("tool_receipt_id")))
         }
         visible_events = [
             event
-            for event in all_events
-            if event.visibility in _EVENT_VISIBILITIES and event.sequence > after_sequence
+            for event in visible_all_events
+            if event.sequence > after_sequence
         ]
         if search:
             needle = search.lower()
@@ -1047,18 +1058,18 @@ class AgentRunProjection:
         output_refs = list(dict.fromkeys(output_refs))
         evaluations = [
             self._event_projection(event)
-            for event in all_events
-            if event.event_type == "evaluation.recorded" and event.visibility in _EVENT_VISIBILITIES
+            for event in visible_all_events
+            if event.event_type == "evaluation.recorded"
         ]
         diagnostics = self._diagnostics(
             run,
             attempts,
             all_steps,
-            all_events,
+            visible_all_events,
             jobs_by_id,
             timelines_by_id,
         )
-        last_sequence = all_events[-1].sequence if all_events else 0
+        last_sequence = visible_all_events[-1].sequence if visible_all_events else 0
         if run.state == "unknown":
             consistency = TrajectoryConsistency(
                 status="unknown", label="结果未知", reason="运行结果还没有足够事实可以确认。",

@@ -3,9 +3,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from app.agent_runs.contracts import DecisionRequest
+from app.agent_runs.contracts import AgentRunEvent, DecisionRequest
 from app.agent_runs.projection import AgentRunProjection
 from app.agent_runs.runtime import AgentRunRuntimeBridge
+from app.models import utc_now
 from app.production import ProductionRepository
 
 
@@ -395,3 +396,37 @@ def test_projection_enforces_run_creator_visibility_and_workspace_boundary(tmp_p
     except Exception as exc:  # the list is empty for another workspace, not a data leak
         raise AssertionError(f"workspace read should remain an empty projection: {exc}") from exc
     assert all(not cards for cards in projection.home("workspace-b", viewer_user_id="member-a").groups.values())
+
+
+def test_trajectory_keeps_diagnostic_events_out_of_public_projection(tmp_path: Path) -> None:
+    repository = _repository(tmp_path)
+    run = _completed_run(repository, turn_id="turn-diagnostic-visibility")
+    existing = repository.agent_run_records.list_events("workspace-a", run.id)
+    now = utc_now()
+    repository.agent_run_records.append_event(
+        AgentRunEvent(
+            event_id="event-diagnostic-only",
+            workspace_id="workspace-a",
+            run_id=run.id,
+            sequence=len(existing) + 1,
+            event_type="run.failed",
+            schema_version=1,
+            occurred_at=now,
+            source="diagnostic-test",
+            payload_schema="agent.run.failed.v1",
+            payload={"failure": {"reason": "内部诊断内容不应出现在普通轨迹"}},
+            status="failed",
+            visibility="diagnostic",
+            idempotency_key="diagnostic-only-1",
+            producer_version="test",
+        )
+    )
+    projection = AgentRunProjection(repository.agent_run_records, production=repository)
+
+    public = projection.trajectory("workspace-a", run.id, viewer_user_id="member-a")
+    assert all(item.event_id != "event-diagnostic-only" for item in public.events)
+    assert "内部诊断内容不应出现在普通轨迹" not in str(public.diagnostics.failure_reasons)
+
+    diagnostic = projection.trajectory("workspace-a", run.id, local_diagnostic=True)
+    assert any(item.event_id == "event-diagnostic-only" for item in diagnostic.events)
+    assert "内部诊断内容不应出现在普通轨迹" in diagnostic.diagnostics.failure_reasons
