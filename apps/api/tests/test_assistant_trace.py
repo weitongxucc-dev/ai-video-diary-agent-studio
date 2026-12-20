@@ -1,3 +1,5 @@
+import json
+
 from app.assistant.trace import project_turn_trace, project_usage_ledger
 from app.conversation_repository import ConversationRepository
 
@@ -353,6 +355,37 @@ def test_usage_report_scopes_replay_historical_and_partial_usage(tmp_path):
     assert (group['attempts'],group['succeeded'],group['measured'],group['latency_samples'])==(1,0,1,1)
     assert group['tokens']['totalTokens']==6 and group['historical_tokens']['totalTokens']==22
     assert report['count']==2 and len(report['details'])==1 and 'private message' not in str(report)
+
+
+def test_usage_report_keeps_attempt_request_and_unknown_usage_attribution():
+    from app.assistant.model_usage import report_usage
+
+    rows = [{
+        'turn_id': 'turn-attempts', 'sequence': 1, 'created_at': '2026-12-20T00:00:00Z',
+        'scope_kind': 'home', 'scope_id': 'home', 'adopted_task': None,
+        'conversation_id': 'conversation-1', 'attempts': json.dumps([
+            {'id': 'e3a3e884-638c-43ec-bb48-582076b64495:1', 'request_id': 'req-first',
+             'provider': 'deepseek', 'model': 'V4', 'status': 'failed',
+             'usage_status': 'unknown', 'retry_of': None},
+            {'id': 'e3a3e884-638c-43ec-bb48-582076b64495:2', 'request_id': 'req-second',
+             'provider': 'deepseek', 'model': 'V4', 'status': 'succeeded',
+             'usage_status': 'known', 'retry_of': 'e3a3e884-638c-43ec-bb48-582076b64495:1',
+             'provider_usage': {'input': 4, 'output': 2}},
+        ]),
+        'production_interruption': None,
+        'provider_usage': None, 'usage_status': 'unknown',
+    }]
+
+    report = report_usage(rows, lambda _kind, _scope: True, 'model', None, 0, 10)
+    group, = report['groups']
+    assert (group['attempts'], group['succeeded'], group['failed'], group['unknown']) == (2, 1, 1, 0)
+    assert group['retry_count'] == 1
+    assert group['usage_status_counts'] == {'known': 1, 'estimated': 0, 'unknown': 1}
+    details = {row['request_id']: row for row in report['details']}
+    assert details['req-first']['attempt_number'] == 1
+    assert details['req-first']['usage_status'] == 'unknown'
+    assert details['req-second']['attempt_number'] == 2
+    assert details['req-second']['retry_of'] == 'e3a3e884-638c-43ec-bb48-582076b64495:1'
 
 
 def test_stopped_turn_preserves_scoped_attempt_through_late_receipt(tmp_path):

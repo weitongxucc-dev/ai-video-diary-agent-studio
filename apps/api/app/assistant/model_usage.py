@@ -6,6 +6,7 @@ from typing import Literal
 
 TOKEN_FIELDS = ('input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens')
 STATUSES = ('succeeded', 'failed', 'interrupted', 'unknown')
+USAGE_STATUSES = ('known', 'estimated', 'unknown')
 DiagnosticReason = Literal['tool_rejected', 'tool_failed', 'provider_error', 'timeout',
                            'production_failed', 'failure_unknown', 'output_not_checked', 'production_interrupted', 'production_recovered',
                            'reply_only']
@@ -54,6 +55,10 @@ def _attempt_id(value):
     return value if isinstance(value, str) and re.fullmatch(r'[0-9a-f-]{36}:[1-9][0-9]*', value) else None
 
 
+def _request_id(value):
+    return value if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}', value) else None
+
+
 def measured_tokens(value):
     if isinstance(value, dict):
         counts = {key: value[key] for key in TOKEN_FIELDS if _natural(value.get(key)) is not None}
@@ -67,13 +72,24 @@ def public_attempts(raw):
     for item in raw if isinstance(raw, list) else []:
         if not isinstance(item, dict) or not (identity := _attempt_id(item.get('id'))):
             continue
+        usage = measured_tokens(item.get('provider_usage'))
         cost = item.get('estimated_usd')
         status = item.get('http_status')
+        usage_status = item.get('usage_status') if item.get('usage_status') in USAGE_STATUSES else (
+            'known' if usage is not None else 'unknown'
+        )
+        try:
+            attempt_number = int(identity.rsplit(':', 1)[1])
+        except (TypeError, ValueError):
+            attempt_number = None
         rows[identity] = {'id': identity, 'retry_of': _attempt_id(item.get('retry_of')),
+            'attempt_number': attempt_number,
+            'request_id': _request_id(item.get('request_id') or item.get('provider_request_id')),
             'connection': _model(item.get('connection')), 'provider': _model(item.get('provider')), 'model': _model(item.get('model')),
             'response_model': _model(item.get('response_model')),
             'status': item.get('status') if item.get('status') in STATUSES else 'unknown',
-            'provider_usage': measured_tokens(item.get('provider_usage')),
+            'usage_status': usage_status,
+            'provider_usage': usage,
             'estimated_usd': cost if type(cost) in (int, float) and math.isfinite(cost) and cost > 0 else None,
             'http_status': status if type(status) is int and 100 <= status <= 599 else None,
             **{key: _natural(item.get(key)) for key in ('started_at_ms', 'first_text_ms', 'latency_ms')}}
@@ -106,6 +122,8 @@ def report_usage(turns, scope_visible, group_by, selected, offset, limit, failur
         if not rows and (turn['attempts'] is None or failure_reason):
             historical = measured_tokens(json.loads(turn['provider_usage'] or 'null')) if turn['usage_status'] == 'known' else None
             rows = [{'id': None, 'provider': _model(turn['provider']), 'model': _model(turn['model']),
+                     'request_id': None, 'attempt_number': None,
+                     'usage_status': turn.get('usage_status') if turn.get('usage_status') in USAGE_STATUSES else 'unknown',
                      'provider_usage': historical, 'diagnostic_only': historical is None}]
         for row in reversed(rows):
             identity = row['id']
@@ -115,11 +133,17 @@ def report_usage(turns, scope_visible, group_by, selected, offset, limit, failur
                 seen.add(identity)
             key = {**dimensions, 'provider': row['provider'], 'model': row['model'], 'connection': row.get('connection')}[group_by]
             group = groups.setdefault(key, {'key': key, 'attempts': 0, 'measured': 0, 'succeeded': 0,
+                'failed': 0, 'unknown': 0, 'retry_count': 0,
+                'usage_status_counts': {status: 0 for status in USAGE_STATUSES},
                 'latency_samples': 0, 'latency_sum_ms': 0, 'historical_turns': 0, 'tokens': {}, 'historical_tokens': {}})
             if identity:
                 group['attempts'] += 1
                 group['measured'] += int(row['provider_usage'] is not None)
                 group['succeeded'] += int(row['status'] == 'succeeded')
+                group['failed'] += int(row['status'] == 'failed')
+                group['unknown'] += int(row['status'] in {'unknown', 'interrupted'})
+                group['retry_count'] += int(row.get('retry_of') is not None)
+                group['usage_status_counts'][row['usage_status']] += 1
                 if row['latency_ms'] is not None:
                     group['latency_samples'] += 1
                     group['latency_sum_ms'] += row['latency_ms']
