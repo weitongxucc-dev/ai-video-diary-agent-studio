@@ -560,6 +560,8 @@ Conversation / AutomationRun
 
 轨迹和首页都是只读投影：`TrajectoryProjection` 读取运行事件和业务引用，`HomeRunProjection` 读取运行摘要、待处理决定、作业、版本和输出。二者不能成为新的可写状态库。
 
+迁移与旧数据边界见[AgentRun 迁移说明](agent-run-migration.md)。历史局部日志不自动拼接为新的 AgentRun，既有业务对象继续保留各自事实源。
+
 ## 8. 变换与依赖
 
 ### 8.1 TransformRun

@@ -17,6 +17,7 @@ from app.creation.script_contracts import _validated_assistant_reply_reference a
 from app.creation.request_records import CreationRequestRecordStore
 from app.creation.request_adoption_use_case import CreationRequestAdoptionUseCase
 from app.creation.job_records import JobRunRecordStore
+from app.agent_runs.records import AgentRunRecordStore
 from app.creation.segment_unit_transactions import SegmentUnitTransactions
 from app.creation.segment_revision_transactions import SegmentRevisionTransactions
 from app.creation.execution_job_transactions import CreationExecutionJobTransactions
@@ -522,6 +523,7 @@ class ProductionRepository:
         self.job_records = JobRunRecordStore(lambda: self._connect(),
             require_task=require_creation_task, decode_reference_list=_string_list_from_text,
             revision_token=_revision_value, registered_job_output_refs=ExecutionRecordStore.registered_job_output_refs)
+        self.agent_run_records = AgentRunRecordStore(self._connect)
         self.execution_records = ExecutionRecordStore(self._connect,
             require_task=require_creation_task, job_belongs=self.job_records.job_belongs,
             decode_reference_list=_string_list_from_text, decode_payload_object=_json_object_from_text)

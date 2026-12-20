@@ -4,7 +4,7 @@ import sqlite3
 from app.materials.discovery_store import DISCOVERY_SCHEMA
 
 
-PRODUCTION_SCHEMA_VERSION = 34
+PRODUCTION_SCHEMA_VERSION = 35
 
 
 # The local_members schema is also self-provisioned by app.local_members so a
@@ -1167,6 +1167,210 @@ _MIGRATIONS: tuple[tuple[int, str], ...] = (
                 ORDER BY w.epoch DESC LIMIT 1
             );
         END;
+    """),
+    (35, """
+        CREATE TABLE IF NOT EXISTS agent_runs (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('conversation','creation','edit','material_analysis','publish','automation','recovery')),
+            source TEXT NOT NULL CHECK (source IN ('desktop','mobile','conversation','scheduled_task','automation','system')),
+            title TEXT NOT NULL,
+            goal_summary TEXT NOT NULL,
+            state TEXT NOT NULL CHECK (state IN ('created','planning','running','waiting_user','waiting_resource','interrupted','unknown','succeeded','failed','cancelled')),
+            stage TEXT NOT NULL,
+            progress INTEGER NOT NULL CHECK (progress BETWEEN 0 AND 100),
+            needs_user_action INTEGER NOT NULL CHECK (needs_user_action IN (0,1)),
+            waiting_reason TEXT,
+            conversation_id TEXT,
+            automation_id TEXT,
+            automation_run_id TEXT,
+            creation_request_id TEXT,
+            creation_task_id TEXT,
+            parent_run_id TEXT,
+            idempotency_key TEXT NOT NULL,
+            authorization_ref TEXT,
+            current_attempt_id TEXT,
+            current_step_id TEXT,
+            current_job_id TEXT,
+            current_timeline_version_id TEXT,
+            decision_request_id TEXT,
+            input_refs_json TEXT NOT NULL,
+            output_refs_json TEXT NOT NULL,
+            failure_json TEXT,
+            unknown_result_json TEXT,
+            trace_group_id TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            started_at TEXT,
+            finished_at TEXT,
+            updated_at TEXT NOT NULL,
+            revision INTEGER NOT NULL CHECK (revision >= 1),
+            UNIQUE (workspace_id, idempotency_key),
+            UNIQUE (workspace_id, trace_group_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_runs_workspace_updated
+            ON agent_runs(workspace_id, updated_at DESC, id);
+        CREATE INDEX IF NOT EXISTS idx_agent_runs_workspace_state
+            ON agent_runs(workspace_id, state, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS agent_run_attempts (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            attempt_number INTEGER NOT NULL CHECK (attempt_number >= 1),
+            parent_attempt_id TEXT,
+            trace_id TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('created','running','waiting','succeeded','failed','cancelled','interrupted','unknown')),
+            executor_kind TEXT NOT NULL,
+            runtime_version TEXT NOT NULL,
+            input_digest TEXT NOT NULL,
+            output_digest TEXT,
+            resume_from_event_id TEXT,
+            checkpoint_ref TEXT,
+            current_step_id TEXT,
+            last_heartbeat_at TEXT,
+            usage_json TEXT,
+            failure_json TEXT,
+            created_at TEXT NOT NULL,
+            started_at TEXT,
+            finished_at TEXT,
+            updated_at TEXT NOT NULL,
+            revision INTEGER NOT NULL CHECK (revision >= 1),
+            UNIQUE (workspace_id, run_id, attempt_number)
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_run_attempts_run
+            ON agent_run_attempts(workspace_id, run_id, attempt_number);
+
+        CREATE TABLE IF NOT EXISTS agent_steps (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            attempt_id TEXT NOT NULL,
+            parent_step_id TEXT,
+            sequence INTEGER NOT NULL CHECK (sequence >= 1),
+            kind TEXT NOT NULL CHECK (kind IN ('understand','plan','retrieve','material_analysis','model_call','tool_call','job_run','decision','timeline_edit','render','observe_output','evaluate')),
+            title TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('pending','running','waiting','succeeded','failed','skipped','unknown')),
+            progress INTEGER NOT NULL CHECK (progress BETWEEN 0 AND 100),
+            summary_json TEXT NOT NULL,
+            input_refs_json TEXT NOT NULL,
+            output_refs_json TEXT NOT NULL,
+            tool_receipt_id TEXT,
+            job_id TEXT,
+            decision_request_id TEXT,
+            creation_task_id TEXT,
+            timeline_version_id TEXT,
+            retry_of_step_id TEXT,
+            child_count INTEGER NOT NULL CHECK (child_count >= 0),
+            error_json TEXT,
+            started_at TEXT,
+            finished_at TEXT,
+            duration_ms INTEGER CHECK (duration_ms IS NULL OR duration_ms >= 0),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            revision INTEGER NOT NULL CHECK (revision >= 1),
+            UNIQUE (workspace_id, attempt_id, sequence)
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_steps_attempt
+            ON agent_steps(workspace_id, attempt_id, sequence, id);
+        CREATE INDEX IF NOT EXISTS idx_agent_steps_run
+            ON agent_steps(workspace_id, run_id, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS agent_tool_receipts (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            attempt_id TEXT NOT NULL,
+            step_id TEXT NOT NULL,
+            invocation_id TEXT NOT NULL,
+            tool_name TEXT NOT NULL,
+            tool_version TEXT NOT NULL,
+            capability_id TEXT NOT NULL,
+            request_digest TEXT NOT NULL,
+            input_summary_json TEXT NOT NULL,
+            input_refs_json TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('requested','started','succeeded','failed','cancelled','unknown')),
+            effect TEXT NOT NULL CHECK (effect IN ('none','read','created','modified','published','scheduled')),
+            output_summary_json TEXT NOT NULL,
+            output_refs_json TEXT NOT NULL,
+            business_refs_json TEXT NOT NULL,
+            started_at TEXT,
+            finished_at TEXT,
+            duration_ms INTEGER CHECK (duration_ms IS NULL OR duration_ms >= 0),
+            retry_count INTEGER NOT NULL CHECK (retry_count >= 0),
+            failure_reason TEXT,
+            impact TEXT,
+            repair_action TEXT,
+            permission_scope_json TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            revision INTEGER NOT NULL CHECK (revision >= 1),
+            UNIQUE (workspace_id, idempotency_key),
+            UNIQUE (workspace_id, invocation_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_tool_receipts_step
+            ON agent_tool_receipts(workspace_id, step_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS agent_decision_requests (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            attempt_id TEXT NOT NULL,
+            step_id TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('approval','input','selection','permission','repair','publish_confirmation')),
+            title TEXT NOT NULL,
+            question TEXT NOT NULL,
+            context_summary_json TEXT NOT NULL,
+            target_refs_json TEXT NOT NULL,
+            impact_summary_json TEXT NOT NULL,
+            options_json TEXT NOT NULL,
+            default_option_id TEXT,
+            status TEXT NOT NULL CHECK (status IN ('open','answered','expired','cancelled')),
+            response_json TEXT,
+            requested_by TEXT NOT NULL,
+            required_authority TEXT NOT NULL,
+            blocking INTEGER NOT NULL CHECK (blocking IN (0,1)),
+            expires_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            revision INTEGER NOT NULL CHECK (revision >= 1)
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_decision_requests_run
+            ON agent_decision_requests(workspace_id, run_id, status, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS agent_run_events (
+            event_id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            attempt_id TEXT,
+            step_id TEXT,
+            parent_step_id TEXT,
+            sequence INTEGER NOT NULL CHECK (sequence >= 1),
+            event_type TEXT NOT NULL,
+            schema_version INTEGER NOT NULL CHECK (schema_version >= 1),
+            occurred_at TEXT NOT NULL,
+            recorded_at TEXT NOT NULL,
+            source TEXT NOT NULL,
+            actor_json TEXT NOT NULL,
+            causation_id TEXT,
+            correlation_id TEXT,
+            idempotency_key TEXT NOT NULL,
+            trace_id TEXT,
+            span_id TEXT,
+            refs_json TEXT NOT NULL,
+            status TEXT,
+            visibility TEXT NOT NULL CHECK (visibility IN ('user','workspace','diagnostic')),
+            redaction_json TEXT NOT NULL,
+            payload_schema TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            producer_version TEXT NOT NULL,
+            UNIQUE (workspace_id, run_id, sequence),
+            UNIQUE (workspace_id, idempotency_key)
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_run_events_run_sequence
+            ON agent_run_events(workspace_id, run_id, sequence);
+        CREATE INDEX IF NOT EXISTS idx_agent_run_events_trace
+            ON agent_run_events(workspace_id, trace_id, occurred_at);
     """),
 )
 

@@ -8,7 +8,7 @@
 
 AgentRun、RunAttempt、AgentStep、ToolReceipt、DecisionRequest 和统一事件信封的权威定义已写入[领域模型 §7.7](../docs/domain-model.md#77-agentrun执行尝试步骤与统一事件)、[系统架构 §3.13.1](../docs/system-architecture.md#3131-agentrun事件流与运行投影)、[产品需求 §4.4–4.5](../docs/product-requirements.md#44-agentrun运行回执与轨迹)和[设计规范 §4.4.1](../DESIGN.md#441-agentrun-运行详情)。对应的开发基线是[#511](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/511)，当前拆分为 #512–#515，并复用 #130 作为轨迹与运行诊断消费层。
 
-本次只更新契约和 Issue 组织，未授权实现代码。实施时遵循以下边界：#512 独占领域契约、仓储和迁移；#513 独占 assistant、JobRun、CreationTask、AutomationRun 的事件接线；#514 独占只读投影与 API；#515 独占 Telemetry 关联与脱敏；#130 独占轨迹和运行诊断 UI。#120、#276、#494、#441、#138、#452、#191 继续作为独立消费者，不重新定义 AgentRun 状态。
+本轮已按用户授权开始实现 #512，先落地领域契约、仓储、迁移和契约测试。实施时遵循以下边界：#512 独占领域契约、仓储和迁移；#513 独占 assistant、JobRun、CreationTask、AutomationRun 的事件接线；#514 独占只读投影与 API；#515 独占 Telemetry 关联与脱敏；#130 独占轨迹和运行诊断 UI。#120、#276、#494、#441、#138、#452、#191 继续作为独立消费者，不重新定义 AgentRun 状态。
 
 | 负责人 | 交付与边界 |
 | --- | --- |
