@@ -2,7 +2,7 @@
 
 ## 迁移版本
 
-生产数据库迁移版本由 34 升到 35。迁移只新增 AgentRun 领域表和索引，不修改已有 Conversation、AutomationRun、CreationTask、JobRun、TimelineVersion 或 TaskEvent 表，也不删除历史数据。重复执行迁移不会重复创建表或索引。
+生产数据库迁移版本由 35 升到 36。迁移在 AgentRun 上增加当前设备请求引用，不修改已有 Conversation、AutomationRun、CreationTask、JobRun、TimelineVersion 或 TaskEvent 表，也不删除历史数据。重复执行迁移不会重复创建表或索引。
 
 ## 旧数据映射
 
@@ -16,6 +16,7 @@
 | Automation / AutomationRun | `automation_id`、`automation_run_id` | 触发规则和自动任务快照仍由自动化对象负责 |
 | CreationRequest / CreationTask | `creation_request_id`、`creation_task_id` | 制作目标和任务事实仍由创作对象负责 |
 | JobRun | `current_job_id`、AgentStep `job_id`、事件 `refs` | 后台作业状态和输出仍由 JobRun 负责 |
+| DeviceWorkRequest | `current_device_request_id`、等待事件 `refs` | 设备队列状态和准入回执仍由设备调度器负责，AgentRun 只保存已存在请求的稳定引用 |
 | TimelineVersion | `current_timeline_version_id`、AgentStep `timeline_version_id`、事件 `refs` | 时间线版本不变性和采用关系仍由 TimelineVersion 负责 |
 | TaskEvent / 其他业务回执 | 统一事件信封的 `refs`、`causation_id` | 原有事件和回执继续保留，不能被 AgentRun 事件覆盖 |
 
@@ -25,6 +26,7 @@
 
 - 对话与作品助手入口以 `assistant-turn:{turn_id}` 作为幂等键。Pi 的工具开始、进度、结束、等待确认、模型结果和输出观察映射为 AgentRun 事件，并把工具结果写入 AgentStep 与 ToolReceipt。
 - `JobRun` 和当前 `TimelineVersion` 只在业务结果已经持久化后绑定到 AgentRun。后台作业排队、执行中、失败或完成不会由助手事件直接伪造。
+- 运行等待设备资源时，运行桥只写入设备调度器已经创建的 `DeviceWorkRequest.id`。主对话和自动任务入口按作业、工作区和活动状态稳定选择请求，不能凭 JobRun 状态猜测请求，也不能由 AgentRun 创建或修改设备请求。
 - 每个 `AutomationRun` 以 `automation-run:{automation_run_id}` 作为独立幂等键，关联 `automation_id`、`automation_run_id` 和已创建的 `CreationTask`。等待审核映射为 `waiting_user`，等待后台作业映射为 `waiting_resource`，恢复沿同一 AgentRun 继续。
 - 重复回放和进程重启复用原幂等键与 `current_attempt_id`。只有明确重试或执行器切换才创建新的 RunAttempt。
 
@@ -38,7 +40,7 @@ AgentRun 事实已经提供两条只读投影入口。它们不写入 AgentRun�
 
 | 入口 | 用途 | 主要返回 |
 | --- | --- | --- |
-| `GET /api/agent-runs/{run_id}/trajectory` | 运行详情的轨迹页 | `run`、`attempts`、可折叠的 `steps` 树、`ToolReceipt`、`DecisionRequest`、`JobRun`、`TimelineVersion`、输出引用、评估事件和一致性状态 |
+| `GET /api/agent-runs/{run_id}/trajectory` | 运行详情的轨迹页 | `run`、`attempts`、可折叠的 `steps` 树、`ToolReceipt`、`DecisionRequest`、`JobRun`、资源等待投影、`TimelineVersion`、输出引用、评估事件和一致性状态 |
 | `GET /api/agent-runs/home` | 首页运行卡片 | `needs_user_decision`、`pending`、`running`、`recent_completed`、`automation_results`、`failed_unknown` 六组卡片，分组计数和游标 |
 
 轨迹事件使用 `after_sequence` 与 `limit` 做追加式分页，`search` 只筛选可见事件和步骤摘要。首页使用 `updated_at + run_id` 的不透明游标，支持按分组、状态、运行类型、关键词和更新时间筛选。响应中的引用只保留可跳转的稳定 ID，不返回原始文件路径、完整工具参数、私有 prompt 或诊断事件。
