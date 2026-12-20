@@ -202,6 +202,48 @@ class TrajectoryAttemptProjection(BaseModel):
     steps: list[TrajectoryStepProjection] = Field(default_factory=list)
 
 
+class TrajectoryAttemptDiagnostics(BaseModel):
+    """Safe, read-only facts for comparing attempts of one AgentRun."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    attempt_id: str
+    attempt_number: int
+    parent_attempt_id: str | None = None
+    trace_id: str
+    status: str
+    model: str | None = None
+    resumed_from_event_id: str | None = None
+    duration_ms: int | None = None
+    step_count: int = Field(ge=0)
+    failed_step_count: int = Field(ge=0)
+    unknown_step_count: int = Field(ge=0)
+    failure_reason: str | None = None
+
+
+class TrajectoryDiagnostics(BaseModel):
+    """Cross-attempt diagnostic summary derived from durable AgentRun facts."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str
+    status: Literal["complete", "partial", "unknown"]
+    attempt_count: int = Field(ge=0)
+    recovery_count: int = Field(ge=0)
+    current_attempt_id: str | None = None
+    current_attempt_number: int | None = Field(default=None, ge=1)
+    model_names: list[str] = Field(default_factory=list)
+    tool_call_count: int = Field(ge=0)
+    tool_failure_count: int = Field(ge=0)
+    job_count: int = Field(ge=0)
+    job_succeeded_count: int = Field(ge=0)
+    job_failed_or_unknown_count: int = Field(ge=0)
+    output_observed_count: int = Field(ge=0)
+    timeline_version_count: int = Field(ge=0)
+    failure_reasons: list[str] = Field(default_factory=list)
+    attempts: list[TrajectoryAttemptDiagnostics] = Field(default_factory=list)
+
+
 class TrajectoryConsistency(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -237,6 +279,7 @@ class TrajectoryProjectionResponse(BaseModel):
     outputs: list[str]
     evaluations: list[TrajectoryEventProjection]
     consistency: TrajectoryConsistency
+    diagnostics: TrajectoryDiagnostics
     page: TrajectoryPage
 
 
@@ -267,6 +310,7 @@ class HomeRunCard(BaseModel):
     current_job_id: str | None = None
     current_timeline_version_id: str | None = None
     attempt_count: int = Field(ge=0)
+    recovery_count: int = Field(ge=0)
     output_count: int = Field(ge=0)
     failure_summary: dict[str, object] | None = None
     references: list[ProjectionReference] = Field(default_factory=list)
@@ -344,6 +388,23 @@ def _references(*items: tuple[str, object, str | None]) -> list[ProjectionRefere
     return result
 
 
+def _duration_ms(started_at: datetime | None, finished_at: datetime | None) -> int | None:
+    if started_at is None or finished_at is None:
+        return None
+    return max(0, int((finished_at - started_at).total_seconds() * 1000))
+
+
+def _reason_from_object(value: object) -> str | None:
+    """Return a user-safe reason without exposing provider codes or payloads."""
+    if not isinstance(value, dict):
+        return None
+    for key in ("reason", "cause", "message", "failure_reason"):
+        candidate = value.get(key)
+        if isinstance(candidate, str) and candidate.strip():
+            return _safe_text(candidate)
+    return None
+
+
 def _display_state(state: str) -> str:
     return {
         "created": "等待开始",
@@ -381,6 +442,118 @@ class AgentRunProjection:
     def __init__(self, records, *, production=None):
         self.records = records
         self.production = production
+
+    @staticmethod
+    def _attempt_diagnostics(
+        attempt: RunAttempt,
+        steps: list[AgentStep],
+    ) -> TrajectoryAttemptDiagnostics:
+        failed_steps = [step for step in steps if step.status == "failed"]
+        unknown_steps = [step for step in steps if step.status == "unknown"]
+        reason = _reason_from_object(attempt.failure)
+        if reason is None:
+            for step in failed_steps + unknown_steps:
+                reason = _reason_from_object(step.error)
+                if reason is not None:
+                    break
+        model = None
+        if isinstance(attempt.usage, dict) and isinstance(attempt.usage.get("model"), str):
+            model = _safe_text(attempt.usage["model"], limit=120)
+        return TrajectoryAttemptDiagnostics(
+            attempt_id=attempt.id,
+            attempt_number=attempt.attempt_number,
+            parent_attempt_id=_safe_ref(attempt.parent_attempt_id),
+            trace_id=_safe_text(attempt.trace_id, limit=256),
+            status=attempt.status,
+            model=model,
+            resumed_from_event_id=_safe_ref(attempt.resume_from_event_id),
+            duration_ms=_duration_ms(attempt.started_at, attempt.finished_at),
+            step_count=len(steps),
+            failed_step_count=len(failed_steps),
+            unknown_step_count=len(unknown_steps),
+            failure_reason=reason,
+        )
+
+    @classmethod
+    def _diagnostics(
+        cls,
+        run: AgentRun,
+        attempts: list[RunAttempt],
+        all_steps: dict[str, AgentStep],
+        all_events: list,
+        jobs: dict[str, TrajectoryJobProjection],
+        timelines: dict[str, TrajectoryTimelineProjection],
+    ) -> TrajectoryDiagnostics:
+        attempt_steps = {
+            attempt.id: [step for step in all_steps.values() if step.attempt_id == attempt.id]
+            for attempt in attempts
+        }
+        attempt_diagnostics = [
+            cls._attempt_diagnostics(attempt, attempt_steps[attempt.id])
+            for attempt in attempts
+        ]
+        model_names = list(
+            dict.fromkeys(
+                item.model for item in attempt_diagnostics if item.model is not None
+            )
+        )
+        tool_steps = [
+            step for step in all_steps.values()
+            if step.kind == "tool_call" or step.tool_receipt_id
+        ]
+        failure_reasons: list[str] = []
+        for candidate in (
+            _reason_from_object(run.failure),
+            _reason_from_object(run.unknown_result),
+            *(item.failure_reason for item in attempt_diagnostics),
+            *(job.failure_reason for job in jobs.values()),
+            *(
+                _reason_from_object(payload)
+                for event in all_events
+                if event.event_type == "run.failed"
+                for payload in (
+                    event.payload.get("failure"),
+                    event.payload.get("unknown"),
+                )
+            ),
+        ):
+            if candidate and candidate not in failure_reasons:
+                failure_reasons.append(candidate)
+        status = "partial"
+        if run.state == "unknown":
+            status = "unknown"
+        elif run.state in _TERMINAL_RUN_STATES and run.finished_at is not None:
+            status = "complete"
+        current_attempt = next(
+            (item for item in attempts if item.id == run.current_attempt_id),
+            None,
+        )
+        job_failed_or_unknown = sum(
+            1 for job in jobs.values() if job.status in {"failed", "unknown", "interrupted"}
+        )
+        return TrajectoryDiagnostics(
+            run_id=run.id,
+            status=status,
+            attempt_count=len(attempts),
+            recovery_count=max(0, len(attempts) - 1),
+            current_attempt_id=_safe_ref(current_attempt.id) if current_attempt else None,
+            current_attempt_number=current_attempt.attempt_number if current_attempt else None,
+            model_names=model_names,
+            tool_call_count=len(tool_steps),
+            tool_failure_count=sum(1 for step in tool_steps if step.status == "failed"),
+            job_count=len(jobs),
+            job_succeeded_count=sum(1 for job in jobs.values() if job.status == "succeeded"),
+            job_failed_or_unknown_count=job_failed_or_unknown,
+            output_observed_count=sum(
+                1
+                for event in all_events
+                if event.event_type == "output.observed"
+                and event.visibility in _EVENT_VISIBILITIES
+            ),
+            timeline_version_count=len(timelines),
+            failure_reasons=failure_reasons,
+            attempts=attempt_diagnostics,
+        )
 
     @staticmethod
     def can_view(run: AgentRun, *, viewer_user_id: str | None, local_diagnostic: bool) -> bool:
@@ -734,6 +907,14 @@ class AgentRunProjection:
             for event in all_events
             if event.event_type == "evaluation.recorded" and event.visibility in _EVENT_VISIBILITIES
         ]
+        diagnostics = self._diagnostics(
+            run,
+            attempts,
+            all_steps,
+            all_events,
+            jobs_by_id,
+            timelines_by_id,
+        )
         last_sequence = all_events[-1].sequence if all_events else 0
         if run.state == "unknown":
             consistency = TrajectoryConsistency(
@@ -799,6 +980,7 @@ class AgentRunProjection:
             outputs=output_refs,
             evaluations=evaluations,
             consistency=consistency,
+            diagnostics=diagnostics,
             page=TrajectoryPage(
                 after_sequence=after_sequence,
                 next_after=next_after,
@@ -841,6 +1023,7 @@ class AgentRunProjection:
             current_job_id=_safe_ref(run.current_job_id),
             current_timeline_version_id=_safe_ref(run.current_timeline_version_id),
             attempt_count=len(attempts),
+            recovery_count=max(0, len(attempts) - 1),
             output_count=len(outputs),
             failure_summary=_safe_summary(run.failure) if run.failure else _safe_summary(run.unknown_result) if run.unknown_result else None,
             references=_references(

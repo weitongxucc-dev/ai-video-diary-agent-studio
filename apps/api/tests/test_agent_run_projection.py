@@ -157,6 +157,56 @@ def test_trajectory_and_home_project_open_decision_requests(tmp_path: Path) -> N
     assert home.groups["needs_user_decision"][0].run_id == run.id
 
 
+def test_trajectory_diagnostics_summarizes_recovery_without_replaying_facts(tmp_path: Path) -> None:
+    repository = _repository(tmp_path)
+    first = AgentRunRuntimeBridge(
+        repository.agent_run_records,
+        workspace_id="workspace-a",
+        turn_id="turn-diagnostics",
+        message="生成视频",
+        kind="creation",
+        caller_user_id="member-a",
+    )
+    first.ensure_started()
+    first.finish("unknown", unknown_result={"reason": "处理过程被中断"})
+
+    recovered = AgentRunRuntimeBridge(
+        repository.agent_run_records,
+        workspace_id="workspace-a",
+        turn_id="turn-diagnostics",
+        message="生成视频",
+        kind="creation",
+        caller_user_id="member-a",
+    )
+    recovered.ensure_started()
+    run = recovered.finish("succeeded", usage={"model": "local-4B"})
+    projection = AgentRunProjection(repository.agent_run_records, production=repository)
+
+    response = projection.trajectory(
+        "workspace-a",
+        run.id,
+        viewer_user_id="member-a",
+    )
+
+    assert response.diagnostics.status == "complete"
+    assert response.diagnostics.attempt_count == 2
+    assert response.diagnostics.recovery_count == 1
+    assert response.diagnostics.current_attempt_id == run.current_attempt_id
+    assert response.diagnostics.current_attempt_number == 2
+    assert response.diagnostics.model_names == ["local-4B"]
+    assert response.diagnostics.attempts[0].status == "unknown"
+    assert response.diagnostics.failure_reasons == ["处理过程被中断"]
+    assert response.diagnostics.attempts[1].parent_attempt_id == response.diagnostics.attempts[0].attempt_id
+
+    home = projection.home("workspace-a", viewer_user_id="member-a")
+    card = home.groups["recent_completed"][0]
+    assert card.recovery_count == 1
+
+    again = projection.trajectory("workspace-a", run.id, viewer_user_id="member-a")
+    assert again.diagnostics.attempt_count == 2
+    assert len(repository.agent_run_records.list_run_attempts("workspace-a", run.id)) == 2
+
+
 def test_projection_enforces_run_creator_visibility_and_workspace_boundary(tmp_path: Path) -> None:
     repository = _repository(tmp_path)
     run = _completed_run(repository, turn_id="turn-private")
