@@ -52,6 +52,34 @@ def test_telemetry_allowlist_removes_private_payloads_and_paths() -> None:
     }
 
 
+def test_telemetry_normalizes_names_and_binds_event_references() -> None:
+    telemetry = AgentTelemetry()
+    span = telemetry.start_span(
+        run_id="run-1",
+        attempt_id="attempt-1",
+        trace_id="trace-1",
+        step_id="step-1",
+        name="用户输入：请改这个视频\n/Users/member/private.mov",
+    )
+    span.add_event("用户的完整提示词", attributes={"agent.status": "running"})
+    telemetry.record_metric("自定义指标：/Users/member/private.mov", 1, run_id="run-1")
+    telemetry.record_log("info", "agent.runtime.ready", run_id="run-1")
+
+    record = span.finish()
+    assert record is not None
+    assert record.name == "agent.span"
+    assert record.events[0].name == "agent.event"
+    assert record.events[0].refs == {
+        "run_id": "run-1",
+        "attempt_id": "attempt-1",
+        "step_id": "step-1",
+    }
+    snapshot = telemetry.snapshot("run-1")
+    assert snapshot.metrics[0].name == "agent.metric"
+    assert snapshot.metrics[0].refs["run_id"] == "run-1"
+    assert snapshot.logs[0].refs["run_id"] == "run-1"
+
+
 def test_telemetry_records_hierarchy_metrics_and_fail_open_exporter(tmp_path: Path) -> None:
     exported: list[object] = []
 

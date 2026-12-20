@@ -34,6 +34,7 @@ TelemetryStatus = str
 
 _SAFE_KEY = re.compile(r"^[a-z][a-z0-9_.-]{0,95}$")
 _SAFE_CODE = re.compile(r"^[a-z][a-z0-9_.-]{0,79}$")
+_SAFE_NAME = re.compile(r"^[a-z][a-z0-9_.-]{0,119}$")
 _PATH = re.compile(r"^[/\\]|(?:^|[/\\])(?:Users|private|var|tmp|home|Volumes|Applications)(?:[/\\]|$)|^[A-Za-z]:[/\\]|^~[/\\]")
 _SAFE_KEYS = frozenset(
     {
@@ -92,6 +93,16 @@ def _digest(value: str, *, length: int = 20) -> str:
 
 def _iso(value: datetime) -> str:
     return value.isoformat()
+
+
+def _safe_name(value: object, fallback: str) -> str:
+    """Keep span, event, and metric names machine-readable and low-cardinality."""
+
+    if isinstance(value, str):
+        candidate = value.strip()
+        if _SAFE_NAME.fullmatch(candidate):
+            return candidate
+    return fallback
 
 
 def _safe_scalar(value: object) -> str | int | float | bool | None:
@@ -394,13 +405,14 @@ class AgentTelemetry:
         parent_id = parent.span_id if parent is not None else None
         sampled = self.sampler.should_sample(run_id, force=force_sample)
         with self._lock:
-            span_id = self._next_span_id(run_id, name)
+            safe_name = _safe_name(name, "agent.span")
+            span_id = self._next_span_id(run_id, safe_name)
             mutable = _MutableSpan(
                 span_id=span_id,
                 trace_id=trace_id,
                 run_id=run_id,
                 attempt_id=attempt_id,
-                name=name,
+                name=safe_name,
                 kind=kind,
                 parent_span_id=parent_id,
                 step_id=step_id,
@@ -426,7 +438,7 @@ class AgentTelemetry:
                     )
                     otel_kind = _OtelSpanKind.INTERNAL if _OtelSpanKind is not None else None
                     mutable.otel_span = self._tracer.start_span(
-                        name,
+                        safe_name,
                         context=otel_parent,
                         kind=otel_kind,
                         attributes=otel_attributes,
@@ -470,17 +482,23 @@ class AgentTelemetry:
         refs: Mapping[str, object] | None = None,
         occurred_at: datetime | None = None,
     ) -> None:
-        event = TelemetryEventRecord(
-            name=str(name)[:120],
-            occurred_at=occurred_at or utc_now(),
-            attributes=sanitize_attributes(attributes),
-            refs=sanitize_refs(refs),
-        )
         with self._lock:
             span = self._find_span(span_id) if span_id else None
             destination = span.run_id if span is not None else run_id
             if not destination:
                 return
+            event_refs = sanitize_refs(refs)
+            event_refs.setdefault("run_id", destination)
+            if span is not None:
+                event_refs.setdefault("attempt_id", span.attempt_id)
+                if span.step_id:
+                    event_refs.setdefault("step_id", span.step_id)
+            event = TelemetryEventRecord(
+                name=_safe_name(name, "agent.event"),
+                occurred_at=occurred_at or utc_now(),
+                attributes=sanitize_attributes(attributes),
+                refs=event_refs,
+            )
             self._touch_run(destination)
             if span is not None:
                 if len(span.events) < self.max_records_per_run:
@@ -509,12 +527,12 @@ class AgentTelemetry:
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
             return
         metric = TelemetryMetricRecord(
-            name=str(name)[:120],
+            name=_safe_name(name, "agent.metric"),
             value=float(value),
             unit=str(unit)[:32],
             occurred_at=occurred_at or utc_now(),
             attributes=sanitize_attributes(attributes),
-            refs=sanitize_refs(refs),
+            refs={"run_id": run_id, **sanitize_refs(refs)},
         )
         if run_id is None:
             return
@@ -543,7 +561,7 @@ class AgentTelemetry:
             code=safe_code,
             occurred_at=occurred_at or utc_now(),
             attributes=sanitize_attributes(attributes),
-            refs=sanitize_refs(refs),
+            refs={"run_id": run_id, **sanitize_refs(refs)},
         )
         with self._lock:
             self._touch_run(run_id)
