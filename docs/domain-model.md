@@ -460,7 +460,7 @@ unknown → running | succeeded | failed
 
 #### 7.7.2 RunAttempt
 
-一个 AgentRun 可以拥有多个 RunAttempt。每次恢复、重试或执行器切换都创建新的 attempt，原 attempt 保留历史。
+一个 AgentRun 可以拥有多个 RunAttempt。每次恢复、重试或执行器切换都创建新的 attempt，原 attempt 保留历史。自动接续产生新的 AgentRun 时，必须通过 `parent_run_id` 指向原目标运行。子运行使用自己的幂等键和 `trace_group_id`，不能把新的模型回合伪装成父运行的同一 attempt。轨迹与首页沿父运行引用回查接续链。
 
 - `id`、`run_id`、`workspace_id`、`attempt_number`、`parent_attempt_id`；
 - `trace_id`、`status`、`executor_kind`、`runtime_version`；

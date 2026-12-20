@@ -206,3 +206,44 @@ def test_unknown_recovery_creates_a_new_attempt_on_the_same_run(tmp_path: Path) 
     assert attempt.parent_attempt_id == attempts[0].id
     assert events[-1].event_type == "run.resumed"
     assert events[-1].attempt_id == attempt.id
+
+
+def test_continuation_run_can_link_to_parent_run_without_changing_runner_contract(tmp_path: Path) -> None:
+    repository = _repository(tmp_path)
+    parent_bridge = AgentRunRuntimeBridge(
+        repository.agent_run_records,
+        workspace_id="workspace-a",
+        turn_id="turn-parent",
+        message="生成视频",
+        kind="creation",
+    )
+    parent = parent_bridge.finish("succeeded")
+    observed: list[dict[str, object]] = []
+
+    def runner(*, workspace_id, turn_id, message, on_event):
+        assert (workspace_id, turn_id, message) == ("workspace-a", "turn-child", "检查结果")
+        on_event({"type": "text_end"})
+        return "已检查", None
+
+    result = run_with_agent_run(
+        runner,
+        store=repository.agent_run_records,
+        kind="creation",
+        runner_args=(),
+        runner_kwargs={
+            "workspace_id": "workspace-a",
+            "turn_id": "turn-child",
+            "message": "检查结果",
+            "on_event": observed.append,
+            "_agent_parent_run_id": parent.id,
+        },
+    )
+
+    assert result == ("已检查", None)
+    child = repository.agent_run_records.find_agent_run_by_idempotency_key(
+        "assistant-turn:turn-child"
+    )
+    assert child is not None
+    assert child.parent_run_id == parent.id
+    assert child.trace_group_id != parent.trace_group_id
+    assert observed == [{"type": "text_end"}]

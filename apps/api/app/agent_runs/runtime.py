@@ -82,6 +82,7 @@ class AgentRunRuntimeBridge:
         creation_request_id: str | None = None,
         caller_user_id: str | None = None,
         identity_key: str | None = None,
+        parent_run_id: str | None = None,
         telemetry: AgentTelemetry | None = None,
     ) -> None:
         self.store = store
@@ -97,6 +98,7 @@ class AgentRunRuntimeBridge:
         self.creation_request_id = creation_request_id
         self.caller_user_id = caller_user_id
         self.identity_key = identity_key or f"assistant-turn:{turn_id}"
+        self.parent_run_id = parent_run_id
         self.telemetry = telemetry or get_default_telemetry()
         self.run: AgentRun | None = None
         self.attempt: RunAttempt | None = None
@@ -482,6 +484,7 @@ class AgentRunRuntimeBridge:
                     automation_run_id=self.automation_run_id,
                     creation_task_id=self.creation_task_id,
                     creation_request_id=self.creation_request_id,
+                    parent_run_id=self.parent_run_id,
                     idempotency_key=self.run_key,
                     trace_group_id=self.trace_group_id,
                     created_by=self.caller_user_id or "assistant",
@@ -1247,6 +1250,7 @@ def run_with_agent_run(
     turn_id = runner_kwargs.get("turn_id")
     if not isinstance(turn_id, str) or not turn_id:
         return runner(*runner_args, **runner_kwargs)
+    parent_run_id = runner_kwargs.get("_agent_parent_run_id")
     message = str(runner_kwargs.get("message") or "")
     bridge = AgentRunRuntimeBridge(
         store,
@@ -1257,6 +1261,7 @@ def run_with_agent_run(
         conversation_id=str(runner_kwargs["conversation_id"]) if runner_kwargs.get("conversation_id") else None,
         creation_task_id=str(runner_kwargs["task_id"]) if runner_kwargs.get("task_id") else None,
         caller_user_id=str(runner_kwargs["caller_user_id"]) if runner_kwargs.get("caller_user_id") else None,
+        parent_run_id=str(parent_run_id) if parent_run_id else None,
     )
     bridge.ensure_started()
     original = runner_kwargs.get("on_event")
@@ -1267,6 +1272,7 @@ def run_with_agent_run(
             original(event)
 
     values = dict(runner_kwargs)
+    values.pop("_agent_parent_run_id", None)
     values["on_event"] = on_event
     try:
         result = runner(*runner_args, **values)

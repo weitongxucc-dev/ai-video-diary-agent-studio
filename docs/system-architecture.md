@@ -349,7 +349,7 @@ Worker 只处理 invalidated 节点。输入摘要未变的 valid 产物可以�
 
 AgentRun 是产品级运行身份，负责把一次 Conversation、AutomationRun 或系统触发的目标关联到实际的 Pi attempt、AgentStep、ToolReceipt、DecisionRequest、JobRun、CreationTask、TimelineVersion 和输出。它不取代这些对象的事实源，也不把 Pi session 变成产品状态。
 
-每次运行创建一个 AgentRun。恢复、重试或执行器切换创建新的 RunAttempt，原 attempt 保留。每个 attempt 由有序的 AgentStep 树组成，工具、检索、媒体作业、版本采用和输出观察各占一个可回查步骤。工具执行完成后写入 ToolReceipt，用户介入写入 DecisionRequest，业务对象继续由所属用例提交。
+每次运行创建一个 AgentRun。恢复、重试或执行器切换创建新的 RunAttempt，原 attempt 保留。每个 attempt 由有序的 AgentStep 树组成，工具、检索、媒体作业、版本采用和输出观察各占一个可回查步骤。工具执行完成后写入 ToolReceipt，用户介入写入 DecisionRequest，业务对象继续由所属用例提交。后台自动接续属于新的 AgentRun 时，通过 `parent_run_id` 关联原目标，保留各自幂等键、attempt 和 trace，读取端按父子关系展示连续链，不能把接续回合覆盖成原运行的同一事实。
 
 AgentRun 的主状态使用 `created`、`planning`、`running`、`waiting_user`、`waiting_resource`、`interrupted`、`unknown`、`succeeded`、`failed`、`cancelled`。未知结果只能通过原请求核查或外部回执确认，不能更换幂等身份盲目重放。JobRun 继续使用自己的作业状态，TimelineVersion 继续使用不可变版本关系。
 

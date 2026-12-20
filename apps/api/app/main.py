@@ -3525,6 +3525,15 @@ def _assistant_agent_run_kind(values: dict[str, object], *, planning: bool = Fal
 
 
 def _agent_run_task_turn(*args, **values):
+    continuation = values.get("continuation_context")
+    if isinstance(continuation, dict):
+        original_turn_id = continuation.get("original_turn_id")
+        if isinstance(original_turn_id, str) and original_turn_id:
+            parent = production_repo.agent_run_records.find_agent_run_by_idempotency_key(
+                f"assistant-turn:{original_turn_id}"
+            )
+            if parent is not None:
+                values["_agent_parent_run_id"] = parent.id
     return run_with_agent_run(
         run_task_turn,
         store=production_repo.agent_run_records,
