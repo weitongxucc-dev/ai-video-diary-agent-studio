@@ -4,11 +4,17 @@
 
 本轮从 `a871d8dc` 接手。主控独占共享文档、跨端契约、工作台共用错误处理、费用详情和最终集成。按当次派工在以下范围内分配互斥文件及直属测试。
 
+## 2026-12-20 AgentRun 统一契约接续
+
+AgentRun、RunAttempt、AgentStep、ToolReceipt、DecisionRequest 和统一事件信封的权威定义已写入[领域模型 §7.7](../docs/domain-model.md#77-agentrun执行尝试步骤与统一事件)、[系统架构 §3.13.1](../docs/system-architecture.md#3131-agentrun事件流与运行投影)、[产品需求 §4.4–4.5](../docs/product-requirements.md#44-agentrun运行回执与轨迹)和[设计规范 §4.4.1](../DESIGN.md#441-agentrun-运行详情)。对应的开发基线是[#511](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/511)，当前拆分为 #512–#515，并复用 #130 作为轨迹与运行诊断消费层。
+
+本次只更新契约和 Issue 组织，未授权实现代码。实施时遵循以下边界：#512 独占领域契约、仓储和迁移；#513 独占 assistant、JobRun、CreationTask、AutomationRun 的事件接线；#514 独占只读投影与 API；#515 独占 Telemetry 关联与脱敏；#130 独占轨迹和运行诊断 UI。#120、#276、#494、#441、#138、#452、#191 继续作为独立消费者，不重新定义 AgentRun 状态。
+
 | 负责人 | 交付与边界 |
 | --- | --- |
 | 主控 | [复审整改 #495](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/495) 与[模型费用保护 #494](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/494)。按原业务结果核验，不用资源限额替代模型消费 |
 | 自动剪辑 | [#120](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/120) 负责后端目标接续和修改结果。设备恢复只继续同一已授权版本，停止或新要求不可误启动 |
-| 桌面对话 | [#130](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/130) 负责对话面板。核对当前等待原因、停止与命令读取失败恢复，保留输入 |
+| 桌面对话与轨迹 | [#130](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/130) 负责轨迹、运行详情和诊断入口。消费 #514/#515 的安全投影，不重新定义 AgentRun 状态 |
 | 长片性能 | [#292](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/292) 负责画面分片，测量逐镜头准备和编码耗时。保留设备保护、源身份与输出核验 |
 | 模型用量 | [#276](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/276) 负责 Pi 请求上下文与重复内容。保留原始历史、指令和证据，与 [#191](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/191) 的计量分开验证 |
 | 手机 | [#452](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/452) 负责 Flutter 作品详情与恢复，沿 [#138](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/138) 原对话核对进度和播放，不另发制作 |

@@ -12,6 +12,7 @@
 | 助手活动与结果 | [OpenFilm 规格](../../reference/openfilm-chat/SPEC.md)、[参考帧](../../reference/openfilm-chat/frames/)、[回放](../../reference/openfilm-chat/replay-fixture.json) | 查看过程折叠、活动顺序和恢复 | 将录屏观察、设计决定与产品实装混为一谈 |
 | 素材导入 | [结构原则](../../../DESIGN.md#52-素材与知识库)及下方样例 | 比较常用入口、来源切换、退回位置 | 用原型未展示为由省去原有功能 |
 | 服务与模型 | [设置交互](../../../DESIGN.md#56-设置首启与独立入口)与当前版本服务能力 | 从配置走到日常选择，复查失败如何恢复 | 要求所有人抄写能直接列出的模型名，或用保存成功暗示连接成功 |
+| Agent 输入器与运行控制 | [Affect UI Chat Composer](https://www.affectui.com/components/chat-composer)、[AI Chat UI Components](https://www.affectui.com/guides/ai-chat-ui-components)、[Model Picker UI](https://www.affectui.com/guides/model-picker-ui) | 研究多行输入、附件/语音、模型选择、连接器、审批动作，以及工具调用的可展开反馈 | 只借鉴交互机制，不复制其皮肤、商业组件依赖或未核实的能力；曜核的审批、范围与连接器必须绑定真实 AgentRun 和授权 |
 
 **导入样例。** 2026-12-15，桌面离线原型第二版，单文件 SHA-256 `e2da06ef2478dcb69ebfbec4e69c3592d5d586e771772de43a18f84117da36ec`。该原型由设计交付方保留，凭摘要核对。即使没有原文件，也可按以下情景复验。
 

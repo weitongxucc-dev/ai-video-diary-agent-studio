@@ -427,6 +427,139 @@ GUI、Pi、CLI、MCP和平台消息共用既有任务、输入与操作事实。
 
 传输结束、消息回复失败与制作取消分别处理。平台回复有自身送达记录，重发回复不再次制作；导出产物和访问许可独立，不能把永久本地路径发给无权限远端。外部来源可关联持续会话，但每条命令仍绑定自己的作品，晚回包不写入新目标。
 
+### 7.7 AgentRun、执行尝试、步骤与统一事件
+
+`AgentRun` 是一次完整用户目标或自动任务目标的持久运行对象。它连接 Conversation、AutomationRun、CreationTask、JobRun、TimelineVersion、输出与用户决策，但不替代这些对象的事实源。Pi Agent session 只保存推理上下文，不能作为产品运行状态。
+
+#### 7.7.1 AgentRun
+
+AgentRun 至少保存以下字段：
+
+- `id`、`workspace_id`、`kind`、`source`、`title`、`goal_summary`；
+- `state`、`stage`、`progress`、`needs_user_action`、`waiting_reason`；
+- `conversation_id`、`automation_id`、`automation_run_id`、`creation_request_id`、`creation_task_id`、`parent_run_id`；
+- `idempotency_key`、`authorization_ref`、`current_attempt_id`、`current_step_id`、`current_job_id`、`current_timeline_version_id`、`decision_request_id`；
+- `input_refs`、`output_refs`、`failure`、`unknown_result`、`trace_group_id`、`created_by`；
+- `created_at`、`started_at`、`finished_at`、`updated_at`、`revision`。
+
+`kind` 使用 `conversation`、`creation`、`edit`、`material_analysis`、`publish`、`automation`、`recovery`。`source` 使用 `desktop`、`mobile`、`conversation`、`scheduled_task`、`automation`、`system`。
+
+AgentRun 的 `state` 为：
+
+```text
+created → planning → running
+running → waiting_user | waiting_resource | interrupted | unknown
+running → succeeded | failed | cancelled
+waiting_user → running | cancelled
+waiting_resource → running | failed | cancelled
+interrupted → running | cancelled
+unknown → running | succeeded | failed
+```
+
+`unknown` 只能由结果核查事件转换为已确认结果。结果未知时不能换用新的幂等身份盲目重放。`succeeded`、`failed` 和 `cancelled` 是最终状态。`stage` 表示当前业务阶段，不等于固定的用户流程顺序。
+
+#### 7.7.2 RunAttempt
+
+一个 AgentRun 可以拥有多个 RunAttempt。每次恢复、重试或执行器切换都创建新的 attempt，原 attempt 保留历史。
+
+- `id`、`run_id`、`workspace_id`、`attempt_number`、`parent_attempt_id`；
+- `trace_id`、`status`、`executor_kind`、`runtime_version`；
+- `input_digest`、`output_digest`、`resume_from_event_id`、`checkpoint_ref`；
+- `current_step_id`、`last_heartbeat_at`、`usage`、`failure`；
+- `started_at`、`finished_at`、`created_at`、`updated_at`、`revision`。
+
+`trace_id` 只标识本次执行尝试的遥测链。跨 attempt 的查看使用 AgentRun 的 `trace_group_id` 和业务事件关联，不能依赖单个 trace 是否被采样。
+
+#### 7.7.3 AgentStep
+
+AgentStep 是 AgentRun 内部可展开的步骤树。每个步骤必须归属于一个 attempt，并保存父步骤和顺序。
+
+- `id`、`run_id`、`attempt_id`、`parent_step_id`、`sequence`；
+- `kind`、`title`、`status`、`progress`、`summary`；
+- `input_refs`、`output_refs`、`tool_receipt_id`、`job_id`、`decision_request_id`；
+- `creation_task_id`、`timeline_version_id`、`retry_of_step_id`、`child_count`；
+- `error`、`started_at`、`finished_at`、`duration_ms`；
+- `created_at`、`updated_at`、`revision`。
+
+`kind` 使用 `understand`、`plan`、`retrieve`、`material_analysis`、`model_call`、`tool_call`、`job_run`、`decision`、`timeline_edit`、`render`、`observe_output`、`evaluate`。`status` 使用 `pending`、`running`、`waiting`、`succeeded`、`failed`、`skipped`、`unknown`。
+
+AgentStep 记录执行事实和业务摘要，不保存或展示模型私有推理过程。
+
+#### 7.7.4 ToolReceipt
+
+ToolReceipt 是工具调用的持久结果。工具调用过程由 AgentStep 表达，回执负责记录实际效果。
+
+- `id`、`run_id`、`attempt_id`、`step_id`、`invocation_id`；
+- `tool_name`、`tool_version`、`capability_id`、`request_digest`；
+- `input_summary`、`input_refs`、`status`、`effect`；
+- `output_summary`、`output_refs`、`business_refs`；
+- `started_at`、`finished_at`、`duration_ms`、`retry_count`；
+- `failure_reason`、`impact`、`repair_action`、`permission_scope`；
+- `idempotency_key`、`created_at`、`revision`。
+
+`status` 使用 `requested`、`started`、`succeeded`、`failed`、`cancelled`、`unknown`。`effect` 使用 `none`、`read`、`created`、`modified`、`published`、`scheduled`。
+
+工具回执必须能回答实际调用、实际效果、可信结果、业务影响和修复动作。工具返回成功不代表 CreationTask、TimelineVersion 或发布已经完成，后续对象仍需各自回执。
+
+#### 7.7.5 DecisionRequest
+
+DecisionRequest 统一表达用户确认、补充输入、版本选择、授权和修复选择。
+
+- `id`、`workspace_id`、`run_id`、`attempt_id`、`step_id`；
+- `kind`、`title`、`question`、`context_summary`；
+- `target_refs`、`impact_summary`、`options`、`default_option_id`；
+- `status`、`response`、`requested_by`、`required_authority`、`blocking`；
+- `expires_at`、`created_at`、`updated_at`、`revision`。
+
+`kind` 使用 `approval`、`input`、`selection`、`permission`、`repair`、`publish_confirmation`。`status` 使用 `open`、`answered`、`expired`、`cancelled`。回答必须形成不可变响应记录，不能只修改页面上的当前选择。
+
+#### 7.7.6 统一事件信封
+
+所有 AgentRun、RunAttempt、AgentStep、ToolReceipt、DecisionRequest、JobRun、CreationTask 和 TimelineVersion 的运行变化，通过统一事件信封进入追加式事件流：
+
+- `event_id`、`workspace_id`、`run_id`、`attempt_id`、`step_id`、`parent_step_id`；
+- `sequence`、`event_type`、`schema_version`、`occurred_at`、`recorded_at`；
+- `source`、`actor`、`causation_id`、`correlation_id`、`idempotency_key`；
+- `trace_id`、`span_id`、`refs`、`status`、`visibility`、`redaction`；
+- `payload_schema`、`payload`、`producer_version`。
+
+事件必须幂等、可排序、可重投影。`payload` 按事件类型的 schema 校验，不能成为任意 JSON 的第二事实源。普通界面只读取 `user` 或 `workspace` 可见事件，诊断界面按权限读取脱敏后的 `diagnostic` 事件。
+
+标准事件类型包括：
+
+```text
+run.created, run.started, planning.started, planning.completed,
+model.requested, model.completed, retrieval.started, retrieval.completed,
+tool.requested, tool.started, tool.progress, tool.completed, tool.failed,
+decision.requested, decision.responded, decision.expired,
+job.created, job.started, job.progress, job.completed, job.failed, job.unknown,
+timeline.proposed, timeline.committed, output.observed, evaluation.recorded,
+run.waiting, run.resumed, run.succeeded, run.failed, run.cancelled
+```
+
+事件来源对象继续拥有自己的事实。JobRun 负责作业状态，TimelineVersion 负责版本事实，AutomationRun 负责触发和来源快照，AgentRun 负责统一运行归属和可查询链路。
+
+#### 7.7.7 对象关系
+
+```text
+Conversation / AutomationRun
+              │
+              ▼
+           AgentRun
+              │
+              ├──< RunAttempt
+              │       └──< AgentStep
+              │                ├── ToolReceipt
+              │                ├── DecisionRequest
+              │                ├── JobRun ──> CreationTask
+              │                │                    └──> TimelineVersion
+              │                └── RunEvaluation
+              │
+              └──> Output / Notification
+```
+
+轨迹和首页都是只读投影：`TrajectoryProjection` 读取运行事件和业务引用，`HomeRunProjection` 读取运行摘要、待处理决定、作业、版本和输出。二者不能成为新的可写状态库。
+
 ## 8. 变换与依赖
 
 ### 8.1 TransformRun

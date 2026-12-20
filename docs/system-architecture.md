@@ -345,6 +345,22 @@ Worker 只处理 invalidated 节点。输入摘要未变的 valid 产物可以�
 
 用户界面只投影目标、可读方案、真实进度、必要决定、可播放结果和具体修复动作；首次引导建立这一循环所需的最小上下文与实际能力，按所选制作方式补齐条件，不要求一次配置所有模型、人物或内部技术字段。
 
+### 3.13.1 AgentRun、事件流与运行投影
+
+AgentRun 是产品级运行身份，负责把一次 Conversation、AutomationRun 或系统触发的目标关联到实际的 Pi attempt、AgentStep、ToolReceipt、DecisionRequest、JobRun、CreationTask、TimelineVersion 和输出。它不取代这些对象的事实源，也不把 Pi session 变成产品状态。
+
+每次运行创建一个 AgentRun。恢复、重试或执行器切换创建新的 RunAttempt，原 attempt 保留。每个 attempt 由有序的 AgentStep 树组成，工具、检索、媒体作业、版本采用和输出观察各占一个可回查步骤。工具执行完成后写入 ToolReceipt，用户介入写入 DecisionRequest，业务对象继续由所属用例提交。
+
+AgentRun 的主状态使用 `created`、`planning`、`running`、`waiting_user`、`waiting_resource`、`interrupted`、`unknown`、`succeeded`、`failed`、`cancelled`。未知结果只能通过原请求核查或外部回执确认，不能更换幂等身份盲目重放。JobRun 继续使用自己的作业状态，TimelineVersion 继续使用不可变版本关系。
+
+所有运行变化写入统一事件信封。事件至少包含 `event_id`、`run_id`、`attempt_id`、`step_id`、`parent_step_id`、`sequence`、`event_type`、`occurred_at`、`causation_id`、`correlation_id`、`idempotency_key`、业务引用、可见性和脱敏信息。事件追加必须幂等，迟到或重复投递不能生成重复作业、版本或通知。事件 payload 按事件类型 schema 校验，不允许适配器自创第二套状态。
+
+产品事件和遥测信号分层。AgentRun、AgentStep、ToolReceipt、DecisionRequest、JobRun、TimelineVersion 和业务回执是持久事实。OpenTelemetry trace、span、event 和 metric 负责耗时、调用链、模型用量、工具调用和性能分析。`TrajectoryProjection` 从持久事件和业务引用生成可查询轨迹，不能只依赖被采样的遥测数据；`HomeRunProjection` 只投影用户需要处理的运行摘要。
+
+span 采用 `invoke_agent`、`agent_step`、`chat`、`retrieval`、`execute_tool`、`job_run`、`timeline_edit`、`observe_output`、`evaluate` 的层级。具有持续时间的操作用 span，时间点状态变化用 event。用户等待期间结束当前 attempt，恢复时创建新的 span，并通过同一 AgentRun 和 trace link 关联。prompt、原始素材路径、完整工具参数和工具返回默认不进入普通遥测或普通界面。
+
+工作台可在运行详情中提供“对话、轨迹、统计”三种视图。普通对话展示目标、阶段、业务结果和必要决定。轨迹视图展示可折叠的步骤树、工具回执、JobRun、TimelineVersion、输出观察和失败恢复。统计视图展示已测量、估算和未知分开的耗时、用量和成本。资源库、知识库、模板、定时任务和数据管理页不因此固定占据中间 Agent 栏，可通过底部入口呼出同一 AgentRun 上下文。
+
 ### 3.14 业务用例、执行契约与组装
 
 HTTP、Pi、CLI、MCP、平台消息适配器与后台作业消费相同的具体业务用例；路由只解析可信输入、调用用例并映射响应。业务/执行不构造HTTP请求、不反射或重入路由函数，不从HTTP响应推定持久结果。
