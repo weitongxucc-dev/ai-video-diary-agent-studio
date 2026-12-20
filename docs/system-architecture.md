@@ -361,7 +361,30 @@ span 采用 `invoke_agent`、`agent_step`、`chat`、`retrieval`、`execute_tool
 
 工作台可在运行详情中提供“对话、轨迹、统计”三种视图。普通对话展示目标、阶段、业务结果和必要决定。轨迹视图展示可折叠的步骤树、工具回执、JobRun、TimelineVersion、输出观察和失败恢复。统计视图展示已测量、估算和未知分开的耗时、用量和成本。资源库、知识库、模板、定时任务和数据管理页不因此固定占据中间 Agent 栏，可通过底部入口呼出同一 AgentRun 上下文。
 
-P0 的只读投影已经按这一边界落在 `/api/agent-runs/home` 与 `/api/agent-runs/{run_id}/trajectory`。投影服务只读 AgentRunRecordStore，并通过既有仓储读取 JobRun 和 TimelineVersion。轨迹步骤保持 attempt 内的父子树，事件用序号游标分页，首页用更新时间游标分页。普通读取过滤 `user`、`workspace` 事件，诊断事件不会进入普通响应。Telemetry 仍是后续独立能力，不能成为轨迹页面的唯一数据源。
+P0 的只读投影已经按这一边界落在 `/api/agent-runs/home` 与 `/api/agent-runs/{run_id}/trajectory`。投影服务只读 AgentRunRecordStore，并通过既有仓储读取 JobRun 和 TimelineVersion。轨迹步骤保持 attempt 内的父子树，事件用序号游标分页，首页用更新时间游标分页。普通读取过滤 `user`、`workspace` 事件，诊断事件不会进入普通响应。Telemetry 通过 `app.agent_runs.telemetry.AgentTelemetry` 作为诊断适配层接入运行桥，不能成为轨迹页面或业务成功判定的唯一数据源。
+
+### 3.13.2 AgentRun Telemetry 约定
+
+Telemetry 记录的是可观测性事实，不重新定义 AgentRun 状态和事件。当前最小实现保留一份进程内的安全 trace projection，并在运行环境安装 OpenTelemetry API/SDK 时镜像为 OpenTelemetry span。它同时记录结构化 event、metric 和无自由文本的诊断 log code。没有 SDK、Collector 或导出端时，运行仍然可以完成；导出失败只增加诊断计数，不能伪造成功，也不能阻断主事务。
+
+一次 attempt 的最小 span 层级如下：
+
+```text
+invoke_agent
+└── agent_attempt
+    ├── chat
+    ├── execute_tool
+    ├── job_run
+    └── timeline_edit
+```
+
+`invoke_agent`、`agent_attempt`、`chat`、`execute_tool`、`job_run` 和 `timeline_edit` 是低基数名称。每个 span 都带有 `run_id`、`attempt_id`、`trace_id` 的关联引用，AgentRun 事件的 `span_id` 回指当前 attempt 或工具 span。跨 attempt 的恢复通过同一 AgentRun、`trace_group_id` 和事件序列关联，每个 attempt 保留自己的 `trace_id`。
+
+当前指标包括运行耗时、等待耗时、模型耗时、输入和输出 token、模型成本、工具耗时、工具成功情况、运行重试次数、作业队列延迟和输出观察/核验状态。队列延迟只有在 JobRun 提供排队与开始时间时才写入，缺少时间不会填充估计值。模型用量只从数值字段提取，`provider_usage` 和 `usage_details` 原文不会写入遥测。
+
+脱敏边界是 allowlist 优先。提示词、用户内容、完整素材路径、密钥、授权头、工具参数、工具返回和私有推理不会进入 span 属性、事件属性或指标标签。工具结果只保留安全状态和摘要 digest，业务对象通过稳定引用关联。诊断快照可包含 span 名、关联 ID 和脱敏属性，但普通界面仍只读取业务投影。
+
+采样采用按运行 ID 的确定性 head sampling，失败、取消、等待和未知结果可强制保留。采样只影响遥测导出，不影响 AgentRun 事件、轨迹投影或运行结果。当前进程内快照按最近 256 个运行做有界保留，供本机诊断和测试使用。持久化的 OTel Collector、跨重启保留策略和统计页面继续由后续 Issue 负责。
 
 ### 3.14 业务用例、执行契约与组装
 

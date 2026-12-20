@@ -3588,7 +3588,13 @@ def _finalize_agent_run_for_turn(turn_id: str):
         if job is not None:
             job_status = job.status
             job_failure = job.failure_reason
-            bridge.bind_business_facts(job_id=job.id, job_status=job.status, job_failure=job.failure_reason)
+            bridge.bind_business_facts(
+                job_id=job.id,
+                job_status=job.status,
+                job_failure=job.failure_reason,
+                job_queued_at=job.created_at,
+                job_started_at=job.started_at,
+            )
     timeline_version_id = None
     if run.creation_task_id:
         try:

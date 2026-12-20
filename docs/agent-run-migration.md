@@ -28,7 +28,9 @@
 - 每个 `AutomationRun` 以 `automation-run:{automation_run_id}` 作为独立幂等键，关联 `automation_id`、`automation_run_id` 和已创建的 `CreationTask`。等待审核映射为 `waiting_user`，等待后台作业映射为 `waiting_resource`，恢复沿同一 AgentRun 继续。
 - 重复回放和进程重启复用原幂等键与 `current_attempt_id`。只有明确重试或执行器切换才创建新的 RunAttempt。
 
-这批接线只负责运行事实适配，不改变首页、轨迹或统计投影，也不把遥测采样当作业务成功证据。未接入的历史对话、历史自动任务和旧局部日志继续按下文的不可迁移边界处理。
+这批接线只负责运行事实适配，不改变首页、轨迹或统计投影，也不把遥测采样当作业务成功证据。#515 增加了 `AgentTelemetry` 诊断适配层。它从同一条运行桥读取 attempt、step、工具、模型、等待、JobRun 和时间线事实，生成脱敏的 span、event 和 metric 快照，并在可用时镜像到 OpenTelemetry。Telemetry 故障不会阻断运行，当前快照是本机进程内诊断数据，尚未承诺跨重启持久化或完整监控后台。未接入的历史对话、历史自动任务和旧局部日志继续按下文的不可迁移边界处理。
+
+Telemetry 只允许记录低基数名称和安全摘要。原始 prompt、用户内容、素材路径、凭据、工具参数、工具返回与私有推理不进入遥测，也不进入普通轨迹响应。`trace_id`、`span_id` 只在受控诊断上下文使用，首页和普通轨迹仍以 AgentRun 事件与业务引用为事实来源。
 
 ## 只读运行投影
 

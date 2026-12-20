@@ -564,6 +564,14 @@ Conversation / AutomationRun
 
 当前运行适配以业务入口的稳定幂等键接线。对话入口使用 `assistant-turn:{turn_id}`，自动任务发生使用 `automation-run:{automation_run_id}`。Pi 回调只负责补充工具和模型执行事实，`JobRun`、`CreationTask`、`TimelineVersion` 和 `AutomationRun` 的状态仍须先由原业务用例落盘，再由适配器写入引用和事件。适配器可在重启后复用同一运行和 attempt，不能以重复回调创建第二个工具步骤或把排队作业写成完成。
 
+#### 7.7.8 Telemetry 诊断投影
+
+Telemetry 是 AgentRun 的旁路诊断投影。`AgentTelemetry` 使用同一组 `run_id`、`attempt_id`、`step_id`、`trace_id` 和业务引用生成 span 层级、时间点 event 与指标，不创建第二套运行状态。当前 span 名称为 `invoke_agent`、`agent_attempt`、`chat`、`execute_tool`、`job_run` 和 `timeline_edit`。等待、失败、取消、未知结果和恢复尝试都保留可关联的诊断事实。
+
+Telemetry 的安全字段分为四类：span 属性只保留低基数状态、模型与工具名称及数值用量，事件只保留状态变化与稳定引用，指标标签只保留可聚合维度，log 只保留受控 code。原始 prompt、用户内容、素材路径、凭据、工具参数、工具返回和私有推理一律剔除。摘要如果必须关联，只保存 digest，不保存原文。
+
+Telemetry 采样采用按运行 ID 的确定性 head sampling。错误、取消、等待和未知结果可以强制保留。采样或导出端故障不影响 AgentRun 事件、业务事务或轨迹投影。队列延迟只有在 `JobRun` 同时提供排队和开始时间时才记录，缺失数据保持未知，不以估计值填充。普通投影仍只读取持久 AgentRun 事实，受控本机诊断才可以读取脱敏快照。
+
 迁移与旧数据边界见[AgentRun 迁移说明](agent-run-migration.md)。历史局部日志不自动拼接为新的 AgentRun，既有业务对象继续保留各自事实源。
 
 ## 8. 变换与依赖

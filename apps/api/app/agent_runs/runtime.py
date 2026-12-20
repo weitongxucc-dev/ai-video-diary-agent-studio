@@ -20,6 +20,12 @@ from app.agent_runs.contracts import (
     RunAttempt,
     ToolReceipt,
 )
+from app.agent_runs.telemetry import (
+    AgentTelemetry,
+    TelemetrySpanHandle,
+    get_default_telemetry,
+    record_usage as record_telemetry_usage,
+)
 from app.models import utc_now
 
 
@@ -76,6 +82,7 @@ class AgentRunRuntimeBridge:
         creation_request_id: str | None = None,
         caller_user_id: str | None = None,
         identity_key: str | None = None,
+        telemetry: AgentTelemetry | None = None,
     ) -> None:
         self.store = store
         self.workspace_id = workspace_id
@@ -90,8 +97,17 @@ class AgentRunRuntimeBridge:
         self.creation_request_id = creation_request_id
         self.caller_user_id = caller_user_id
         self.identity_key = identity_key or f"assistant-turn:{turn_id}"
+        self.telemetry = telemetry or get_default_telemetry()
         self.run: AgentRun | None = None
         self.attempt: RunAttempt | None = None
+        self._telemetry_root: TelemetrySpanHandle | None = None
+        self._telemetry_attempt: TelemetrySpanHandle | None = None
+        self._telemetry_attempt_id: str | None = None
+        self._telemetry_tools: dict[str, TelemetrySpanHandle] = {}
+        self._telemetry_models: dict[str, TelemetrySpanHandle] = {}
+        self._telemetry_jobs: dict[str, TelemetrySpanHandle] = {}
+        self._telemetry_timelines: dict[str, TelemetrySpanHandle] = {}
+        self._telemetry_wait_started_at: datetime | None = None
 
     @property
     def run_id(self) -> str:
@@ -110,6 +126,338 @@ class AgentRunRuntimeBridge:
 
     def _trace_id(self, number: int) -> str:
         return f"agent_trace_{_digest(f'{self.run_id}:attempt:{number}')}"
+
+    @staticmethod
+    def _telemetry_status(status: str | None) -> str:
+        return {
+            "succeeded": "ok",
+            "running": "unknown",
+            "created": "unknown",
+            "failed": "error",
+            "cancelled": "cancelled",
+            "interrupted": "unknown",
+            "unknown": "unknown",
+            "waiting": "waiting",
+        }.get(status or "unknown", "unknown")
+
+    def _telemetry_start_for(self, run: AgentRun, attempt: RunAttempt) -> None:
+        """Create the diagnostic root and attempt spans without changing facts."""
+        if run.state in _TERMINAL_RUN_STATES:
+            return
+        try:
+            if self._telemetry_attempt_id is not None and self._telemetry_attempt_id != attempt.id:
+                previous_status = self._telemetry_status(self.attempt.status if self.attempt else "unknown")
+                if self._telemetry_attempt is not None:
+                    self._telemetry_attempt.finish(previous_status)
+                    self._telemetry_attempt = None
+                if self._telemetry_root is not None:
+                    self._telemetry_root.finish(previous_status)
+                    self._telemetry_root = None
+            if self._telemetry_root is None:
+                self._telemetry_root = self.telemetry.start_span(
+                    run_id=run.id,
+                    attempt_id=attempt.id,
+                    trace_id=attempt.trace_id,
+                    name="invoke_agent",
+                    kind="agent",
+                    attributes={
+                        "agent.kind": run.kind,
+                        "agent.source": run.source,
+                        "agent.stage": run.stage,
+                    },
+                    refs={
+                        "run_id": run.id,
+                        "attempt_id": attempt.id,
+                        "trace_group_id": run.trace_group_id,
+                    },
+                    started_at=run.started_at or run.created_at,
+                )
+            else:
+                self._telemetry_root.set_attributes({"agent.stage": run.stage})
+            if self._telemetry_attempt_id != attempt.id:
+                if self._telemetry_attempt is not None:
+                    self._telemetry_attempt.finish(
+                        self._telemetry_status(self.attempt.status if self.attempt else "unknown")
+                    )
+                self._telemetry_attempt = self.telemetry.start_span(
+                    run_id=run.id,
+                    attempt_id=attempt.id,
+                    trace_id=attempt.trace_id,
+                    name="agent_attempt",
+                    kind="attempt",
+                    parent=self._telemetry_root,
+                    attributes={
+                        "agent.attempt_number": attempt.attempt_number,
+                        "agent.status": attempt.status,
+                        "retry.count": max(0, attempt.attempt_number - 1),
+                    },
+                    refs={"run_id": run.id, "attempt_id": attempt.id},
+                    started_at=attempt.created_at,
+                )
+                self._telemetry_attempt_id = attempt.id
+        except Exception:
+            # Telemetry is diagnostic.  A provider or exporter failure cannot
+            # change the AgentRun transaction.
+            return
+
+    def _telemetry_ensure_started(self) -> None:
+        if self.run is not None and self.attempt is not None:
+            self._telemetry_start_for(self.run, self.attempt)
+
+    def _telemetry_refs(
+        self,
+        *,
+        step: AgentStep | None = None,
+        receipt: ToolReceipt | None = None,
+        extra: dict[str, object] | None = None,
+    ) -> dict[str, object]:
+        refs: dict[str, object] = {"run_id": self.run_id}
+        if self.attempt is not None:
+            refs["attempt_id"] = self.attempt.id
+        if step is not None:
+            refs["step_id"] = step.id
+        if receipt is not None:
+            refs["tool_receipt_id"] = receipt.id
+        if extra:
+            refs.update(extra)
+        return refs
+
+    def _telemetry_event(
+        self,
+        name: str,
+        *,
+        span: TelemetrySpanHandle | None = None,
+        attributes: dict[str, object] | None = None,
+        refs: dict[str, object] | None = None,
+        occurred_at: datetime | None = None,
+    ) -> None:
+        try:
+            if span is not None:
+                span.add_event(name, attributes=attributes, refs=refs, occurred_at=occurred_at)
+            elif self.run is not None:
+                self.telemetry.record_event(
+                    name,
+                    run_id=self.run.id,
+                    attributes=attributes,
+                    refs=refs,
+                    occurred_at=occurred_at,
+                )
+        except Exception:
+            return
+
+    def _telemetry_tool_start(
+        self,
+        event: dict[str, object],
+        *,
+        step: AgentStep,
+        receipt: ToolReceipt,
+        occurred_at: datetime,
+    ) -> TelemetrySpanHandle | None:
+        try:
+            span = self._telemetry_tools.get(receipt.id)
+            if span is None and self.attempt is not None:
+                span = self.telemetry.start_span(
+                    run_id=self.run_id,
+                    attempt_id=self.attempt.id,
+                    trace_id=self.attempt.trace_id,
+                    name="execute_tool",
+                    kind="tool",
+                    parent=self._telemetry_attempt,
+                    step_id=step.id,
+                    attributes={
+                        "tool.name": receipt.tool_name,
+                        "tool.type": "assistant_pi",
+                        "tool.status": "started",
+                    },
+                    refs=self._telemetry_refs(step=step, receipt=receipt),
+                    started_at=occurred_at,
+                )
+                self._telemetry_tools[receipt.id] = span
+            if span is not None:
+                self._telemetry_event(
+                    "agent.tool.requested",
+                    span=span,
+                    attributes={"tool.status": "requested"},
+                    refs=self._telemetry_refs(step=step, receipt=receipt),
+                    occurred_at=occurred_at,
+                )
+            return span
+        except Exception:
+            return None
+
+    def _telemetry_tool_end(
+        self,
+        event: dict[str, object],
+        *,
+        step: AgentStep,
+        receipt: ToolReceipt,
+        status: str,
+        occurred_at: datetime,
+    ) -> None:
+        span = self._telemetry_tools.get(receipt.id)
+        if span is None:
+            span = self._telemetry_tool_start(event, step=step, receipt=receipt, occurred_at=receipt.started_at or occurred_at)
+        if span is None:
+            return
+        summary = event.get("summary")
+        attrs: dict[str, object] = {
+            "tool.status": status,
+            "tool.result_status": status,
+        }
+        if isinstance(summary, str) and summary.strip():
+            attrs["tool.result_digest"] = _digest(summary.strip())
+        span.finish(
+            self._telemetry_status(status),
+            attributes=attrs,
+            ended_at=occurred_at,
+        )
+        if receipt.started_at is not None:
+            duration_ms = max(0, int((occurred_at - receipt.started_at).total_seconds() * 1000))
+            self.telemetry.record_metric(
+                "agent.tool.duration",
+                duration_ms,
+                unit="ms",
+                run_id=self.run_id,
+                attributes={"tool.name": receipt.tool_name, "tool.status": status},
+                refs=self._telemetry_refs(step=step, receipt=receipt),
+                occurred_at=occurred_at,
+            )
+        self.telemetry.record_metric(
+            "agent.tool.success",
+            1 if status == "succeeded" else 0,
+            run_id=self.run_id,
+            attributes={"tool.name": receipt.tool_name, "tool.status": status},
+            refs=self._telemetry_refs(step=step, receipt=receipt),
+            occurred_at=occurred_at,
+        )
+
+    def _telemetry_model_key(self, event: dict[str, object]) -> str:
+        value = event.get("at") or event.get("timestamp") or "runtime"
+        return str(value)[:120]
+
+    def _telemetry_model_start(self, event: dict[str, object], *, occurred_at: datetime) -> None:
+        key = self._telemetry_model_key(event)
+        if key in self._telemetry_models or self.attempt is None:
+            return
+        try:
+            span = self.telemetry.start_span(
+                run_id=self.run_id,
+                attempt_id=self.attempt.id,
+                trace_id=self.attempt.trace_id,
+                name="chat",
+                kind="model",
+                parent=self._telemetry_attempt,
+                attributes={
+                    "gen_ai.operation.name": "chat",
+                    "gen_ai.provider.name": event.get("provider"),
+                    "gen_ai.request.model": event.get("model"),
+                },
+                refs=self._telemetry_refs(),
+                started_at=occurred_at,
+            )
+            self._telemetry_models[key] = span
+        except Exception:
+            return
+
+    def _telemetry_model_end(self, event: dict[str, object], *, occurred_at: datetime) -> None:
+        key = self._telemetry_model_key(event)
+        span = self._telemetry_models.pop(key, None)
+        if span is None and len(self._telemetry_models) == 1:
+            fallback_key, span = next(iter(self._telemetry_models.items()))
+            self._telemetry_models.pop(fallback_key, None)
+        if span is not None:
+            record = span.finish("ok", ended_at=occurred_at)
+            if record is not None and record.duration_ms is not None:
+                self.telemetry.record_metric(
+                    "agent.model.duration",
+                    record.duration_ms,
+                    unit="ms",
+                    run_id=self.run_id,
+                    attributes={"gen_ai.operation.name": "chat", "agent.status": "completed"},
+                    refs=self._telemetry_refs(),
+                    occurred_at=occurred_at,
+                )
+
+    def _telemetry_wait_start(self, occurred_at: datetime) -> None:
+        if self._telemetry_wait_started_at is None:
+            self._telemetry_wait_started_at = occurred_at
+
+    def _telemetry_wait_end(self, occurred_at: datetime) -> None:
+        started_at = self._telemetry_wait_started_at
+        if started_at is None:
+            return
+        duration_ms = max(0, int((occurred_at - started_at).total_seconds() * 1000))
+        self.telemetry.record_metric(
+            "agent.run.wait_duration",
+            duration_ms,
+            unit="ms",
+            run_id=self.run_id,
+            attributes={"agent.status": "resumed"},
+            refs=self._telemetry_refs(),
+            occurred_at=occurred_at,
+        )
+        self._telemetry_wait_started_at = None
+
+    def _telemetry_finish(self, status: str, *, ended_at: datetime | None = None) -> None:
+        terminal = self._telemetry_status(status)
+        at = ended_at or utc_now()
+        try:
+            self._telemetry_wait_end(at)
+            for span in list(self._telemetry_tools.values()):
+                span.finish(terminal, ended_at=at)
+            self._telemetry_tools.clear()
+            for span in list(self._telemetry_models.values()):
+                span.finish(terminal, ended_at=at)
+            self._telemetry_models.clear()
+            for span in list(self._telemetry_jobs.values()):
+                span.finish(terminal, ended_at=at)
+            self._telemetry_jobs.clear()
+            for span in list(self._telemetry_timelines.values()):
+                span.finish(terminal, ended_at=at)
+            self._telemetry_timelines.clear()
+            if self._telemetry_attempt is not None:
+                self._telemetry_attempt.finish(
+                    terminal,
+                    attributes={"agent.status": status},
+                    ended_at=at,
+                )
+                self._telemetry_attempt = None
+            if self._telemetry_root is not None:
+                self._telemetry_root.finish(
+                    terminal,
+                    attributes={"agent.outcome": status},
+                    ended_at=at,
+                )
+                self._telemetry_root = None
+            if self.run is not None:
+                duration_ms = max(0, int((at - self.run.created_at).total_seconds() * 1000))
+                self.telemetry.record_metric(
+                    "agent.run.duration",
+                    duration_ms,
+                    unit="ms",
+                    run_id=self.run.id,
+                    attributes={"agent.outcome": status, "agent.kind": self.run.kind},
+                    refs=self._telemetry_refs(),
+                    occurred_at=at,
+                )
+                self.telemetry.record_metric(
+                    "agent.run.outcome",
+                    1,
+                    run_id=self.run.id,
+                    attributes={"agent.outcome": status, "agent.kind": self.run.kind},
+                    refs=self._telemetry_refs(),
+                    occurred_at=at,
+                )
+                self.telemetry.record_metric(
+                    "agent.run.retry_count",
+                    max(0, (self.attempt.attempt_number if self.attempt else 1) - 1),
+                    run_id=self.run.id,
+                    attributes={"agent.outcome": status},
+                    refs=self._telemetry_refs(),
+                    occurred_at=at,
+                )
+        except Exception:
+            return
 
     def ensure_started(self) -> tuple[AgentRun, RunAttempt]:
         if self.run is not None and self.attempt is not None:
@@ -238,6 +586,7 @@ class AgentRunRuntimeBridge:
                 )
             self.run = self.store.get_agent_run(self.workspace_id, run.id, connection=connection)
             self.attempt = self.store.get_run_attempt(self.workspace_id, attempt.id, connection=connection)
+            self._telemetry_ensure_started()
         return self.run, self.attempt
 
     def _event_id(self, key: str) -> str:
@@ -267,6 +616,13 @@ class AgentRunRuntimeBridge:
         )
         if existing is not None:
             return existing
+        if attempt is not None:
+            self._telemetry_start_for(run, attempt)
+        telemetry_span_id = self._telemetry_attempt.span_id if self._telemetry_attempt is not None else None
+        if refs and isinstance(refs.get("tool_receipt_id"), str):
+            tool_span = self._telemetry_tools.get(refs["tool_receipt_id"])
+            if tool_span is not None:
+                telemetry_span_id = tool_span.span_id
         sequence = len(self.store.list_events(self.workspace_id, run.id, connection=connection)) + 1
         now = occurred_at or utc_now()
         event = AgentRunEvent(
@@ -285,6 +641,7 @@ class AgentRunRuntimeBridge:
             correlation_id=self.trace_group_id,
             idempotency_key=f"{self.run_key}:{key}",
             trace_id=attempt.trace_id if attempt else None,
+            span_id=telemetry_span_id,
             refs={
                 "conversation_id": self.conversation_id,
                 "creation_task_id": self.creation_task_id,
@@ -359,6 +716,7 @@ class AgentRunRuntimeBridge:
         with self.store.transaction() as connection:
             if kind == "tool_start":
                 step, receipt = self._tool_objects(connection, event)
+                self._telemetry_tool_start(event, step=step, receipt=receipt, occurred_at=occurred_at)
                 payload = {"label": _safe_text(event.get("label"), limit=120), "tool_id": _safe_text(event.get("tool_id"), limit=80)}
                 self._append_in_tx(connection, "tool.requested", f"tool.requested:{step.id}", attempt=attempt, step=step, payload=payload, refs={"tool_receipt_id": receipt.id}, status="requested", occurred_at=occurred_at)
                 self._append_in_tx(connection, "tool.started", f"tool.started:{step.id}", attempt=attempt, step=step, payload=payload, refs={"tool_receipt_id": receipt.id}, status="started", occurred_at=occurred_at)
@@ -366,12 +724,22 @@ class AgentRunRuntimeBridge:
                 return
             if kind == "tool_progress":
                 step, receipt = self._tool_objects(connection, event)
+                self._telemetry_tool_start(event, step=step, receipt=receipt, occurred_at=receipt.started_at or occurred_at)
                 progress = event.get("progress")
                 value = int(progress * 100) if isinstance(progress, (int, float)) and 0 <= progress <= 1 else None
                 self._append_in_tx(connection, "tool.progress", f"tool.progress:{step.id}:{value}", attempt=attempt, step=step, payload={"progress": value}, refs={"tool_receipt_id": receipt.id}, status="running", occurred_at=occurred_at)
+                self._telemetry_event(
+                    "agent.tool.progress",
+                    span=self._telemetry_tools.get(receipt.id),
+                    attributes={"tool.status": "running", "telemetry.progress_percent": value},
+                    refs=self._telemetry_refs(step=step, receipt=receipt),
+                    occurred_at=occurred_at,
+                )
                 return
             if kind == "confirmation_wait":
                 step, receipt = self._tool_objects(connection, event)
+                self._telemetry_tool_start(event, step=step, receipt=receipt, occurred_at=receipt.started_at or occurred_at)
+                self._telemetry_wait_start(occurred_at)
                 current_run = self.store.get_agent_run(self.workspace_id, run.id, connection=connection)
                 current_attempt = self.store.get_run_attempt(self.workspace_id, attempt.id, connection=connection)
                 if current_run.state == "running":
@@ -381,9 +749,17 @@ class AgentRunRuntimeBridge:
                 if step.status not in _TERMINAL_STEP_STATES and step.status != "waiting":
                     self.store.transition_agent_step(self.workspace_id, step.id, "waiting", now=occurred_at, connection=connection)
                 self._append_in_tx(connection, "run.waiting", f"run.waiting:{step.id}", attempt=attempt, step=step, payload={"reason": "confirmation_required"}, refs={"tool_receipt_id": receipt.id}, status="waiting", occurred_at=occurred_at)
+                self._telemetry_event(
+                    "agent.decision.waiting",
+                    span=self._telemetry_tools.get(receipt.id),
+                    attributes={"tool.status": "waiting", "agent.stage": "confirmation_required"},
+                    refs=self._telemetry_refs(step=step, receipt=receipt),
+                    occurred_at=occurred_at,
+                )
                 return
             if kind == "tool_end":
                 step, receipt = self._tool_objects(connection, event)
+                self._telemetry_tool_start(event, step=step, receipt=receipt, occurred_at=receipt.started_at or occurred_at)
                 current_run = self.store.get_agent_run(self.workspace_id, run.id, connection=connection)
                 current_attempt = self.store.get_run_attempt(self.workspace_id, attempt.id, connection=connection)
                 if current_run.state == "waiting_user":
@@ -391,6 +767,7 @@ class AgentRunRuntimeBridge:
                     if current_attempt.status == "waiting":
                         current_attempt = self.store.transition_run_attempt(self.workspace_id, attempt.id, "running", now=occurred_at, connection=connection)
                     self._append_in_tx(connection, "run.resumed", f"run.resumed:{step.id}", attempt=current_attempt, step=step, payload={"reason": "decision_received"}, status="started", occurred_at=occurred_at)
+                    self._telemetry_wait_end(occurred_at)
                 ok = event.get("ok") is True
                 receipt_status = "succeeded" if ok else "failed" if event.get("ok") is False else "unknown"
                 step_status = "succeeded" if ok else "failed" if event.get("ok") is False else "unknown"
@@ -402,20 +779,56 @@ class AgentRunRuntimeBridge:
                     self.store.transition_agent_step(self.workspace_id, step.id, step_status, progress=100 if ok else None, summary={"label": current_step.title, **({"summary": summary} if summary else {})}, error={"summary": summary or "工具回执未成功"} if step_status == "failed" else None, now=occurred_at, duration_ms=max(0, int((occurred_at - current_step.started_at).total_seconds() * 1000)) if current_step.started_at else None, connection=connection)
                 event_type = "tool.completed" if ok else "tool.failed"
                 self._append_in_tx(connection, event_type, f"tool.end:{step.id}", attempt=attempt, step=step, payload={"ok": ok, **({"summary": summary} if summary else {})}, refs={"tool_receipt_id": receipt.id}, status=receipt_status, occurred_at=occurred_at)
+                self._telemetry_tool_end(
+                    event,
+                    step=step,
+                    receipt=receipt,
+                    status=receipt_status,
+                    occurred_at=occurred_at,
+                )
                 return
             if kind in {"turn_start", "model_start", "agent_start"}:
+                self._telemetry_model_start(event, occurred_at=occurred_at)
                 key = f"model.requested:{_safe_text(event.get('at') or event.get('timestamp') or 'first', limit=80)}"
                 self._append_in_tx(connection, "model.requested", key, attempt=attempt, payload={"stage": "model"}, status="requested", occurred_at=occurred_at)
                 return
             if kind in {"turn_end", "model_end", "agent_end"}:
                 key = f"model.completed:{_safe_text(event.get('at') or event.get('timestamp') or 'runtime', limit=80)}"
                 self._append_in_tx(connection, "model.completed", key, attempt=attempt, payload={"status": "completed"}, status="completed", occurred_at=occurred_at)
+                self._telemetry_model_end(event, occurred_at=occurred_at)
                 return
             if kind == "text_end":
                 self._append_in_tx(connection, "output.observed", "output.observed:text_end", attempt=attempt, payload={"kind": "assistant_text"}, status="observed", occurred_at=occurred_at)
+                self._telemetry_event(
+                    "agent.output.observed",
+                    attributes={"verification.status": "observed"},
+                    refs=self._telemetry_refs(),
+                    occurred_at=occurred_at,
+                )
+                self.telemetry.record_output_verification(
+                    run_id=self.run_id,
+                    status="observed",
+                    reason_code="assistant_text_observed",
+                    refs=self._telemetry_refs(),
+                    occurred_at=occurred_at,
+                )
                 return
             if kind in {"unknown", "error", "context_compaction"}:
                 self._append_in_tx(connection, "evaluation.recorded", f"evaluation:{kind}:{_safe_text(event.get('at') or event.get('timestamp') or 'runtime', limit=80)}", attempt=attempt, payload={"kind": kind, "status": "observed"}, status="observed", occurred_at=occurred_at)
+                self._telemetry_event(
+                    "agent.runtime.observed",
+                    attributes={"agent.status": "unknown" if kind == "unknown" else "error"},
+                    refs=self._telemetry_refs(),
+                    occurred_at=occurred_at,
+                )
+                self.telemetry.record_log(
+                    "error" if kind == "error" else "warn",
+                    "agent.runtime.error" if kind == "error" else "agent.runtime.unknown",
+                    run_id=self.run_id,
+                    attributes={"agent.status": "unknown" if kind == "unknown" else "error"},
+                    refs=self._telemetry_refs(),
+                    occurred_at=occurred_at,
+                )
 
     def record_runtime_result(self, result: object) -> None:
         run, attempt = self.ensure_started()
@@ -429,6 +842,34 @@ class AgentRunRuntimeBridge:
                 self.store.transition_run_attempt(self.workspace_id, attempt.id, "running", usage=usage, now=utc_now(), connection=connection)
             self._append_in_tx(connection, "model.completed", "model.completed:runtime-result", attempt=attempt, payload={"status": "returned", "usage_recorded": bool(usage)}, status="completed")
             self._append_in_tx(connection, "output.observed", "output.observed:runtime-result", attempt=attempt, payload={"kind": "assistant_result"}, status="observed")
+        if usage:
+            record_telemetry_usage(
+                self.telemetry,
+                run_id=run.id,
+                attempt_id=attempt.id,
+                usage=usage,
+            )
+        for key, span in list(self._telemetry_models.items()):
+            record = span.finish("ok")
+            if record is not None and record.duration_ms is not None:
+                self.telemetry.record_metric(
+                    "agent.model.duration",
+                    record.duration_ms,
+                    unit="ms",
+                    run_id=run.id,
+                    attributes={"gen_ai.operation.name": "chat", "agent.status": "completed"},
+                    refs=self._telemetry_refs(),
+                )
+            self._telemetry_models.pop(key, None)
+        self._telemetry_event(
+            "agent.model.completed",
+            attributes={
+                "agent.status": "completed",
+                "gen_ai.provider.name": usage.get("provider") if usage else None,
+                "gen_ai.response.model": usage.get("model") if usage else None,
+            },
+            refs=self._telemetry_refs(),
+        )
 
     def resume(self, *, reason: str = "execution_resumed") -> AgentRun:
         run, attempt = self.ensure_started()
@@ -464,6 +905,13 @@ class AgentRunRuntimeBridge:
                 status="started",
             )
             self.run, self.attempt = current, current_attempt
+            self._telemetry_wait_end(current.updated_at)
+            self._telemetry_ensure_started()
+            self._telemetry_event(
+                "agent.run.resumed",
+                attributes={"agent.status": "running"},
+                refs=self._telemetry_refs(),
+            )
             return current
 
     def wait_for_user(self, *, reason: str, decision_request_id: str | None = None) -> AgentRun:
@@ -472,6 +920,8 @@ class AgentRunRuntimeBridge:
             current = self.store.get_agent_run(self.workspace_id, run.id, connection=connection)
             if current.state in _TERMINAL_RUN_STATES:
                 self.run = current
+                self.attempt = self.store.get_run_attempt(self.workspace_id, attempt.id, connection=connection)
+                self._telemetry_finish(current.state, ended_at=current.finished_at)
                 return current
             if current.state == "running":
                 current = self.store.transition_agent_run(
@@ -509,6 +959,13 @@ class AgentRunRuntimeBridge:
                 status="waiting",
             )
             self.run, self.attempt = current, current_attempt
+            self._telemetry_ensure_started()
+            self._telemetry_wait_start(current.updated_at)
+            self._telemetry_event(
+                "agent.decision.waiting",
+                attributes={"agent.status": "waiting", "agent.stage": "waiting_user"},
+                refs=self._telemetry_refs(extra={"decision_request_id": decision_request_id} if decision_request_id else None),
+            )
             return current
 
     def wait_for_resource(self, *, reason: str, job_id: str | None = None) -> AgentRun:
@@ -547,6 +1004,13 @@ class AgentRunRuntimeBridge:
             )
             self.run = current
             self.attempt = current_attempt
+            self._telemetry_ensure_started()
+            self._telemetry_wait_start(current.updated_at)
+            self._telemetry_event(
+                "agent.resource.waiting",
+                attributes={"agent.status": "waiting", "agent.stage": "waiting_resource"},
+                refs=self._telemetry_refs(extra={"job_id": job_id} if job_id else None),
+            )
             return current
 
     def bind_business_facts(
@@ -555,6 +1019,8 @@ class AgentRunRuntimeBridge:
         job_id: str | None = None,
         job_status: str | None = None,
         job_failure: str | None = None,
+        job_queued_at: datetime | None = None,
+        job_started_at: datetime | None = None,
         timeline_version_id: str | None = None,
     ) -> None:
         """Attach already-verified JobRun/TimelineVersion facts to the run."""
@@ -603,12 +1069,52 @@ class AgentRunRuntimeBridge:
                             now=utc_now(),
                             connection=connection,
                         )
+                if job_id not in self._telemetry_jobs and self.attempt is not None:
+                    try:
+                        self._telemetry_jobs[job_id] = self.telemetry.start_span(
+                            run_id=self.run_id,
+                            attempt_id=self.attempt.id,
+                            trace_id=self.attempt.trace_id,
+                            name="job_run",
+                            kind="job",
+                            parent=self._telemetry_attempt,
+                            step_id=step.id,
+                            attributes={"job.kind": "creation", "job.status": job_status or "waiting"},
+                            refs=self._telemetry_refs(step=step, extra={"job_id": job_id}),
+                            started_at=step.started_at or utc_now(),
+                        )
+                    except Exception:
+                        self._telemetry_jobs.pop(job_id, None)
                 event_status = job_status or "unknown"
                 self._append_in_tx(connection, "job.created", f"job.created:{job_id}", attempt=attempt, step=step, payload={"job_id": job_id}, refs={"job_id": job_id}, status="created")
                 event_type = {"succeeded": "job.completed", "failed": "job.failed", "interrupted": "job.unknown", "cancelled": "job.failed"}.get(job_status, "job.progress")
                 self._append_in_tx(connection, event_type, f"job.state:{job_id}:{event_status}", attempt=attempt, step=step, payload={"job_id": job_id, "status": event_status, **({"failure": job_failure} if job_failure else {})}, refs={"job_id": job_id}, status=event_status)
                 if current.current_job_id != job_id:
                     current = self.store.update_agent_run_links(self.workspace_id, run.id, current_job_id=job_id, connection=connection)
+                job_span = self._telemetry_jobs.get(job_id)
+                if job_queued_at is not None and job_started_at is not None:
+                    try:
+                        self.telemetry.record_job_queue_delay(
+                            run_id=self.run_id,
+                            job_id=job_id,
+                            queued_at=job_queued_at,
+                            started_at=job_started_at,
+                        )
+                    except Exception:
+                        pass
+                if job_span is not None and job_status in {"succeeded", "failed", "cancelled", "interrupted", "unknown"}:
+                    job_span.finish(
+                        self._telemetry_status(job_status),
+                        attributes={"job.status": job_status},
+                    )
+                    self._telemetry_jobs.pop(job_id, None)
+                elif job_span is not None:
+                    self._telemetry_event(
+                        "agent.job.state",
+                        span=job_span,
+                        attributes={"job.status": job_status or "waiting"},
+                        refs=self._telemetry_refs(step=step, extra={"job_id": job_id}),
+                    )
             if timeline_version_id:
                 step_id = f"agent_step_timeline_{_digest(f'{run.id}:{timeline_version_id}')}"
                 try:
@@ -633,10 +1139,31 @@ class AgentRunRuntimeBridge:
                         updated_at=utc_now(),
                     )
                     self.store.create_agent_step(step, connection=connection)
+                if timeline_version_id not in self._telemetry_timelines and self.attempt is not None:
+                    try:
+                        self._telemetry_timelines[timeline_version_id] = self.telemetry.start_span(
+                            run_id=self.run_id,
+                            attempt_id=self.attempt.id,
+                            trace_id=self.attempt.trace_id,
+                            name="timeline_edit",
+                            kind="timeline",
+                            parent=self._telemetry_attempt,
+                            step_id=step.id,
+                            attributes={"agent.stage": "timeline_commit"},
+                            refs=self._telemetry_refs(step=step, extra={"timeline_version_id": timeline_version_id}),
+                            started_at=step.started_at or utc_now(),
+                        )
+                    except Exception:
+                        self._telemetry_timelines.pop(timeline_version_id, None)
                 self._append_in_tx(connection, "timeline.committed", f"timeline.committed:{timeline_version_id}", attempt=attempt, step=step, payload={"timeline_version_id": timeline_version_id}, refs={"timeline_version_id": timeline_version_id}, status="committed")
+                timeline_span = self._telemetry_timelines.pop(timeline_version_id, None)
+                if timeline_span is not None:
+                    timeline_span.finish("ok", attributes={"agent.status": "committed"})
                 if current.current_timeline_version_id != timeline_version_id:
                     current = self.store.update_agent_run_links(self.workspace_id, run.id, current_timeline_version_id=timeline_version_id, connection=connection)
             self.run = current
+            self.attempt = self.store.get_run_attempt(self.workspace_id, attempt.id, connection=connection)
+            self._telemetry_ensure_started()
 
     def finish(self, status: str, *, failure: dict[str, object] | None = None, unknown_result: dict[str, object] | None = None, usage: dict[str, object] | None = None, job_id: str | None = None, timeline_version_id: str | None = None) -> AgentRun:
         run, attempt = self.ensure_started()
@@ -681,6 +1208,30 @@ class AgentRunRuntimeBridge:
             self._append_in_tx(connection, event_type, f"run.terminal:{target}", attempt=current_attempt, payload={"state": target, **({"failure": failure} if failure else {}), **({"unknown": unknown_result} if unknown_result else {})}, status=target)
             self.run = current
             self.attempt = current_attempt
+            if usage is not None:
+                record_telemetry_usage(
+                    self.telemetry,
+                    run_id=current.id,
+                    attempt_id=current_attempt.id,
+                    usage=usage,
+                    occurred_at=current.finished_at,
+                )
+            self._telemetry_event(
+                "agent.run.terminal",
+                attributes={"agent.outcome": target, "agent.status": target},
+                refs=self._telemetry_refs(),
+                occurred_at=current.finished_at,
+            )
+            if target in {"failed", "cancelled", "unknown"}:
+                self.telemetry.record_log(
+                    "error" if target == "failed" else "warn",
+                    f"agent.run.{target}",
+                    run_id=current.id,
+                    attributes={"agent.outcome": target},
+                    refs=self._telemetry_refs(),
+                    occurred_at=current.finished_at,
+                )
+            self._telemetry_finish(target, ended_at=current.finished_at)
             return current
 
 
