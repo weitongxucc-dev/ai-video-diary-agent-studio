@@ -1465,5 +1465,15 @@ def run_with_agent_run(
             bridge.finish("unknown", unknown_result={"reason": "runtime_exception", "exception": name})
         raise
     bridge.record_runtime_result(result)
+    # Assistant task/home runners return ``(reply, preview)``. Keep the
+    # business preview shape intact while carrying the runtime identity in
+    # the existing receipt path. Leave a missing preview untouched so the
+    # legacy runner contract remains unchanged.
+    if isinstance(result, tuple) and len(result) == 2:
+        answer, preview = result
+        if not isinstance(preview, dict):
+            return result
+        preview = {**preview, "agent_run_id": bridge.run_id}
+        return answer, preview
     return result
 

@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from app.agent_runs.runtime import AgentRunRuntimeBridge, run_with_agent_run
+from app.assistant.trace import runtime_receipt_fields
 from app.automation_runtime import AutomationRuntime
 from app.creation.contracts import JobRun
 from app.production import ProductionRepository
@@ -102,7 +103,7 @@ def test_runtime_bridge_replays_tool_facts_and_usage_without_duplicates(tmp_path
     assert len(reopened.list_run_attempts("workspace-a", run.id)) == 1
 
 
-def test_run_with_agent_run_preserves_legacy_callback_and_result(tmp_path: Path) -> None:
+def test_run_with_agent_run_links_runtime_receipt_and_replays_same_run(tmp_path: Path) -> None:
     repository = _repository(tmp_path)
     observed: list[dict[str, object]] = []
 
@@ -110,7 +111,7 @@ def test_run_with_agent_run_preserves_legacy_callback_and_result(tmp_path: Path)
         assert (workspace_id, turn_id, message) == ("workspace-a", "turn-2", "生成视频")
         on_event({"type": "turn_start"})
         on_event({"type": "text_end"})
-        return "reply", {"usage_status": "unknown"}
+        return "reply", {"kind": "runtime_receipt", "usage_status": "unknown"}
 
     result = run_with_agent_run(
         runner,
@@ -125,10 +126,15 @@ def test_run_with_agent_run_preserves_legacy_callback_and_result(tmp_path: Path)
         },
     )
 
-    assert result == ("reply", {"usage_status": "unknown"})
+    assert result[0] == "reply"
+    assert result[1]["kind"] == "runtime_receipt"
+    assert result[1]["usage_status"] == "unknown"
+    run_id = result[1]["agent_run_id"]
+    assert runtime_receipt_fields(result[1])["agent_run_id"] == run_id
     assert [event["type"] for event in observed] == ["turn_start", "text_end"]
     runs = repository.agent_run_records.list_agent_runs("workspace-a")
     assert len(runs) == 1
+    assert run_id == runs[0].id
     assert runs[0].kind == "creation"
     assert runs[0].state == "running"
     assert [event.event_type for event in repository.agent_run_records.list_events("workspace-a", runs[0].id)] == [
@@ -141,6 +147,21 @@ def test_run_with_agent_run_preserves_legacy_callback_and_result(tmp_path: Path)
         "model.completed",
         "output.observed",
     ]
+
+    replay = run_with_agent_run(
+        runner,
+        store=repository.agent_run_records,
+        kind="creation",
+        runner_args=(),
+        runner_kwargs={
+            "workspace_id": "workspace-a",
+            "turn_id": "turn-2",
+            "message": "生成视频",
+            "on_event": lambda _event: None,
+        },
+    )
+    assert replay[1]["agent_run_id"] == run_id
+    assert len(repository.agent_run_records.list_agent_runs("workspace-a")) == 1
 
 
 def test_wait_for_resource_binds_the_exact_device_request(tmp_path: Path) -> None:

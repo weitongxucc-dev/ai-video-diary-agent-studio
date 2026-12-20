@@ -10,7 +10,7 @@ from typing import Literal, TypedDict
 
 
 REVIEWER_KINDS = ('evidence_scout', 'script_reviewer', 'visual_reviewer', 'audio_reviewer')
-RUNTIME_RECEIPT_FIELDS = ('session_id', 'provider', 'model', 'provider_usage', 'usage_status', 'usage_details', 'trace_events')
+RUNTIME_RECEIPT_FIELDS = ('session_id', 'provider', 'model', 'provider_usage', 'usage_status', 'usage_details', 'trace_events', 'agent_run_id')
 _RUNTIME_EVENT_TYPES = {
     'agent_start', 'agent_end', 'agent_settled', 'turn_start', 'turn_end',
     'tool_start', 'tool_progress', 'tool_end', 'nested_tool', 'compaction_start', 'compaction_end', 'retry',
