@@ -738,7 +738,7 @@ async function assertNativeRenderedVideoSaveBoundary() {
     const missing = await handler(event, 'task_missing', 'version_fixture');
     assert.deepEqual(missing, {
       saved: false,
-      error: '本地服务没有返回可保存的 MP4（HTTP 404）。',
+      error: '暂时无法读取所选内容，请返回作品核对后重试。',
     });
     assert.equal(fs.existsSync(missingDestination), false, 'a failed download must not create the destination');
     assert.deepEqual(
