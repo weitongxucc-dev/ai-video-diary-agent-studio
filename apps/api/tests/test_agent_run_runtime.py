@@ -131,7 +131,8 @@ def test_run_with_agent_run_links_runtime_receipt_and_replays_same_run(tmp_path:
     assert result[1]["usage_status"] == "unknown"
     run_id = result[1]["agent_run_id"]
     assert runtime_receipt_fields(result[1])["agent_run_id"] == run_id
-    assert [event["type"] for event in observed] == ["turn_start", "text_end"]
+    assert [event["type"] for event in observed] == ["agent_run_attached", "turn_start", "text_end"]
+    assert observed[0] == {"type": "agent_run_attached", "turn_id": "turn-2", "agent_run_id": run_id}
     runs = repository.agent_run_records.list_agent_runs("workspace-a")
     assert len(runs) == 1
     assert run_id == runs[0].id
@@ -343,4 +344,5 @@ def test_continuation_run_can_link_to_parent_run_without_changing_runner_contrac
     assert child is not None
     assert child.parent_run_id == parent.id
     assert child.trace_group_id != parent.trace_group_id
-    assert observed == [{"type": "text_end"}]
+    assert observed[0]["type"] == "agent_run_attached"
+    assert observed[1:] == [{"type": "text_end"}]

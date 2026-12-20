@@ -158,6 +158,8 @@ class AssistantStreamTransport:
                 turn_ref["id"] = str(raw_event["turn_id"])
             elif event_type == "turn_status":
                 event = {key: raw_event[key] for key in ("type", "turn_id", "turn_state") if key in raw_event}
+            elif event_type == "agent_run_attached":
+                event = {key: raw_event[key] for key in ("type", "turn_id", "agent_run_id") if key in raw_event}
             else:
                 return
             validated = AssistantStreamEvent.model_validate(event)

@@ -3548,11 +3548,12 @@ class AssistantStreamEvent(BaseModel):
     """UI-safe projection of Pi text/tool events and the existing final response."""
 
     type: Literal[
-        "turn_started", "turn_status", "agent_start", "agent_end",
+        "turn_started", "turn_status", "agent_run_attached", "agent_start", "agent_end",
         "text_delta", "assistant_text", "tool_start", "tool_progress", "tool_end",
         "confirmation_wait", "unknown", "workspace_saved", "result", "error"
     ]
     turn_id: UUID | None = None
+    agent_run_id: str | None = Field(default=None, min_length=1, max_length=256)
     turn_state: Literal["running", "completed", "failed", "stopped"] | None = None
     draft_version: int | None = Field(default=None, ge=0)
     delta: str | None = None

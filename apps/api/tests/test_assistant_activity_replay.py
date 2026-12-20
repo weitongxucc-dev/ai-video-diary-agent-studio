@@ -45,6 +45,7 @@ def test_activity_stream_and_reopened_turn_share_safe_events(tmp_path):
         def execute(publish):
             projector = _PiStreamProjector()
             credentials.append(secret)  # Model execution loaded the key after the SSE response opened.
+            publish({"type": "agent_run_attached", "turn_id": turn["id"], "agent_run_id": "agent_run_fixture"})
             raw = [
                 ("agent_start", {}),
                 ("message_update", {"assistantMessageEvent": {"type": "thinking_delta", "delta": "PRIVATE_THOUGHT"}}),
@@ -83,29 +84,31 @@ def test_activity_stream_and_reopened_turn_share_safe_events(tmp_path):
     response = TestClient(api).get("/")
     events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
     activity = events[1:-2]
-    assert [event["type"] for event in activity if event["type"] != "text_delta"] == [
+    assert activity[0] == {"type": "agent_run_attached", "turn_id": turn["id"], "agent_run_id": "agent_run_fixture"}
+    persisted_activity = activity[1:]
+    assert [event["type"] for event in persisted_activity if event["type"] != "text_delta"] == [
         "agent_start", "tool_start", "tool_start", "tool_progress", "tool_progress", "confirmation_wait",
         "tool_end", "unknown", "error", "assistant_text", "agent_end",
     ]
-    assert "".join(event["delta"] for event in activity if event["type"] == "text_delta") == "先检查 [已隐藏凭据]"
-    assert all(event["type"] == "text_delta" for event in activity[1:3])
-    progress, unmeasured = [event for event in activity if event["type"] == "tool_progress"]
+    assert "".join(event["delta"] for event in persisted_activity if event["type"] == "text_delta") == "先检查 [已隐藏凭据]"
+    assert all(event["type"] == "text_delta" for event in persisted_activity[1:3])
+    progress, unmeasured = [event for event in persisted_activity if event["type"] == "tool_progress"]
     assert (progress["tool_id"], progress["progress"], progress["at"]) == (2, 0.4, "1970-01-01T00:00:01.700Z")
     assert "progress" not in unmeasured and "summary" not in unmeasured
-    waiting = next(event for event in activity if event["type"] == "confirmation_wait")
+    waiting = next(event for event in persisted_activity if event["type"] == "confirmation_wait")
     assert waiting["tool_id"] == 1 and waiting["message"] == "等待确认后继续。"
-    unknown = next(event for event in activity if event["type"] == "tool_end")
+    unknown = next(event for event in persisted_activity if event["type"] == "tool_end")
     assert unknown["tool_id"] == 2 and unknown["ok"] is False and "activity_label" not in unknown
     assert unknown["failure"] == {
         "submission_effect": "unknown", "request_id": "original-1", "query_tool": "read_typed_edit_request",
     }
-    assert activity[-2]["text"] == "已回读。"
-    assert "turn_state" not in activity[-1]
-    assert "status" not in next(event for event in activity if event["type"] == "error")
+    assert persisted_activity[-2]["text"] == "已回读。"
+    assert "turn_state" not in persisted_activity[-1]
+    assert "status" not in next(event for event in persisted_activity if event["type"] == "error")
     assert "provider-spoof" not in response.text
     assert [event["type"] for event in events[-2:]] == ["turn_status", "result"]
     reopened = ConversationRepository(path).get_turn(turn["id"])
-    assert public_history_turn(reopened, redact)["events"] == activity
+    assert public_history_turn(reopened, redact)["events"] == persisted_activity
     for value in (secret, private, "PRIVATE_THOUGHT", "PRIVATE_FINAL", "RAW_PROVIDER_EXCEPTION", "sdk-a", "sdk-b"):
         assert value not in response.text
         assert value not in json.dumps(reopened, ensure_ascii=False)

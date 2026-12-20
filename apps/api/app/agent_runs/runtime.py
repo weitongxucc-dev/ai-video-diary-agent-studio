@@ -1444,6 +1444,12 @@ def run_with_agent_run(
     )
     bridge.ensure_started()
     original = runner_kwargs.get("on_event")
+    if callable(original):
+        original({
+            "type": "agent_run_attached",
+            "turn_id": turn_id,
+            "agent_run_id": bridge.run_id,
+        })
 
     def on_event(event: dict[str, object]) -> None:
         bridge.observe(event)
