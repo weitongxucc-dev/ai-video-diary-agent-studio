@@ -177,6 +177,19 @@ it("keeps the existing conversation unchanged when no AgentRun receipt is presen
   expect(api.getAgentRunTrajectory).not.toHaveBeenCalled();
 });
 
+it("keeps the existing conversation unchanged when AgentRun loading fails", async () => {
+  api.getAgentRunTrajectory.mockRejectedValue(new Error("trajectory unavailable"));
+  const saved = conversation();
+  saved.turns = [{ ...saved.turns[0], result: { kind: "task_turn", agent_run_id: "run-failed" } }];
+  render(<AssistantConversationPanel state={state({ conversation: saved })} input="" onInput={vi.fn()}
+    onSend={vi.fn()} busy={false} configured scopeLabel="当前任务" />);
+
+  await waitFor(() => expect(api.getAgentRunTrajectory).toHaveBeenCalledWith("run-failed"));
+  expect(screen.getByText("请先读当前方案")).toBeVisible();
+  expect(screen.getByText("真实方案")).toBeVisible();
+  expect(screen.queryByText("需要核对")).not.toBeInTheDocument();
+});
+
 it("shows a completed referenced turn without claiming the promised candidate exists", () => {
   const saved = conversation("task");
   saved.turns = [{ ...saved.turns[0], assistant_text: "候选已生成。",
