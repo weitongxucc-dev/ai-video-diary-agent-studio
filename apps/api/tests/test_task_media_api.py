@@ -360,6 +360,10 @@ def test_resource_wait_get_list_missing_cancel_stale_and_actor_scope(tmp_path, m
         assert pending.resource_wait.context == 'pending_request'
         assert pending.resource_wait.job_id == job.id and pending.resource_wait.input_digest == job.input_digest
         assert pending.resource_wait.last_grant_generation is None
+        request_view = runtime.scheduler.view_for(pending.device_request_id, actor)
+        assert request_view['resource_wait']['context'] == 'pending_request'
+        assert request_view['resource_wait']['device_request_id'] == pending.device_request_id
+        assert request_view['resource_wait']['checks'] == pending.resource_wait.model_dump(mode='json')['checks']
         page = client.get('/api/creation-tasks/task/media-jobs').json()
         assert page['items'][0]['resource_wait']['observation_id'] == pending.resource_wait.observation_id
         assert 'PRIVATE' not in client.get(url).text and str(tmp_path) not in client.get(url).text
@@ -367,6 +371,8 @@ def test_resource_wait_get_list_missing_cancel_stale_and_actor_scope(tmp_path, m
             summary.setattr(runtime.scheduler.owners, 'can_view_detail', lambda *args:False)
             summary.setattr(runtime.scheduler.owners, 'can_view_device_summary', lambda *args:True)
             assert runtime.scheduler.task_media_result_request('local', job.id, job.input_digest, actor) == (None, {})
+            summary_view = runtime.scheduler.view_for(pending.device_request_id, actor)
+            assert 'resource_wait' not in summary_view
             summary_receipt = client.get(url).json()
             assert summary_receipt['device_request_id'] is None and summary_receipt['resource_wait'] is None
             assert pending.device_request_id not in str(summary_receipt)
@@ -416,6 +422,9 @@ def test_resource_wait_get_list_missing_cancel_stale_and_actor_scope(tmp_path, m
         assert cancelled['status'] == 'cancelled' and cancelled['failure_reason'] == 'user_cancelled'
         assert cancelled['resource_wait']['context'] == 'history'
         assert cancelled['resource_wait']['checked_at'] == pending.resource_wait.checked_at.isoformat().replace('+00:00','Z')
+        history_view = runtime.scheduler.view_for(pending.device_request_id, actor)
+        assert history_view['resource_wait']['context'] == 'history'
+        assert history_view['resource_wait']['observation_id'] == pending.resource_wait.observation_id
         stored = repo.job_records.get_job_run('local', job.id)
         assert stored.status == 'cancelled' and stored.failure_reason == 'user_cancelled'
         with repo._connect() as conn:

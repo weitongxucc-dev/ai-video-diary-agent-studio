@@ -470,18 +470,87 @@ class DeviceRequestReadAccess:
             last_grant_generation=row["last_grant_generation"],
         )
 
+    @staticmethod
+    def _resource_wait_receipt(conn: sqlite3.Connection, request: WorkRequest) -> dict[str, object] | None:
+        """Read the immutable admission receipt for this exact request.
+
+        The queue row remains the source of current state.  This helper only
+        reads the existing task event written by the admission recorder and
+        never samples the host or infers a reason from another request.  The
+        receipt is returned only after the workspace, job, task, member,
+        request, input and unit bindings have all matched.
+        """
+        if request.owner_type != "creation_job":
+            return None
+        rows = conn.execute(
+            "SELECT workspace_id, task_id, job_id, payload_json FROM task_events "
+            "WHERE workspace_id=? AND job_id=? AND event_type='task_media_resource_admission' "
+            "AND json_extract(payload_json, '$.device_request_id')=? "
+            "ORDER BY created_at DESC, rowid DESC",
+            (request.workspace_id, request.owner_id, request.id),
+        ).fetchall()
+        if not rows:
+            return None
+        pending = request.state in {"waiting", "blocked"} and request.wait_reason in {
+            "resource_busy", "resource_unknown"
+        }
+        from app.schemas import ResourceAdmissionReceipt
+        for row in rows:
+            try:
+                payload = json.loads(row["payload_json"])
+            except (TypeError, ValueError):
+                continue
+            # These are the ownership facts outside the typed receipt itself.
+            # Do not let a task event from another job or member explain this
+            # queue row, even when its JSON happens to contain the same id.
+            if (row["workspace_id"] != request.workspace_id
+                    or row["job_id"] != request.owner_id
+                    or row["task_id"] != payload.get("task_id")
+                    or payload.get("workspace_id") != request.workspace_id
+                    or payload.get("job_id") != request.owner_id
+                    or payload.get("device_request_id") != request.id
+                    or payload.get("member_id") != request.member_id
+                    or payload.get("input_digest") != request.input_digest
+                    or payload.get("unit_key") != request.unit_key):
+                continue
+            if pending and (payload.get("attempt_number") != request.attempt_number
+                            or payload.get("last_grant_generation") != request.last_grant_generation):
+                # A pending request may only show the observation made for its
+                # current attempt and permit generation. Older observations
+                # remain available after the request becomes terminal.
+                continue
+            values = {key: value for key, value in payload.items()
+                      if key in ResourceAdmissionReceipt.model_fields}
+            values["context"] = "pending_request" if pending else "history"
+            try:
+                return ResourceAdmissionReceipt.model_validate(values).model_dump(mode="json")
+            except (TypeError, ValueError):
+                # An incomplete or malformed event is not safe to project as a
+                # reason. The existing state remains visible without invented
+                # measurements or recovery instructions.
+                continue
+        return None
+
     def view_for(self, request_id: str, actor: object) -> dict[str, object]:
         """Never expose the internal WorkRequest through an HTTP response."""
-        request = self._get(request_id)
-        if self.owners.can_view_detail(request, actor):
-            return {
-                "id": request.id, "state": request.state, "wait_reason": request.wait_reason,
-                "workspace_id": request.workspace_id, "owner_type": request.owner_type,
-                "owner_id": request.owner_id, "unit_key": request.unit_key,
-                "first_ready_at": _stamp(request.first_ready_at_utc),
-                "attempt_number": request.attempt_number,
-                "retry_not_before_at": _stamp(request.retry_not_before_utc) if request.retry_not_before_utc else None,
-            }
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM device_work_requests WHERE id=?", (request_id,)).fetchone()
+            if row is None:
+                raise KeyError(request_id)
+            request = self._request(row)
+            if self.owners.can_view_detail(request, actor):
+                view = {
+                    "id": request.id, "state": request.state, "wait_reason": request.wait_reason,
+                    "workspace_id": request.workspace_id, "owner_type": request.owner_type,
+                    "owner_id": request.owner_id, "unit_key": request.unit_key,
+                    "first_ready_at": _stamp(request.first_ready_at_utc),
+                    "attempt_number": request.attempt_number,
+                    "retry_not_before_at": _stamp(request.retry_not_before_utc) if request.retry_not_before_utc else None,
+                }
+                resource_wait = self._resource_wait_receipt(conn, request)
+                if resource_wait is not None:
+                    view["resource_wait"] = resource_wait
+                return view
         if self.owners.can_view_device_summary(actor):
             return {"state": request.state, "wait_reason": request.wait_reason,
                     "device_busy": request.state in {"granted", "yield_requested"}}
