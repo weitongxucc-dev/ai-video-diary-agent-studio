@@ -1,8 +1,11 @@
 """Persisted receipt replay; no provider, scheduler or user media is used."""
 import json
 
+from app.agent_runs.runtime import run_with_agent_run
+from app.assistant.projection import public_history_turn
 from app.conversation_repository import ConversationRepository
 from app.assistant.trace import project_turn_trace, project_usage_ledger
+from app.production import ProductionRepository
 
 
 def test_cross_job_receipts_survive_restart_pagination_and_duplicate_delivery(tmp_path):
@@ -54,3 +57,48 @@ def test_unknown_job_result_does_not_invent_token_usage():
         'events': [{'type': 'business_result', 'event_id': 'e', 'status': 'unknown', 'job_id': 'j'}]})
     assert trace['events'][0]['status'] == 'unknown'
     assert trace['usage_status'] == 'unknown' and trace['provider_usage'] is None
+
+
+def test_agent_run_receipt_survives_turn_restart_and_history_projection(tmp_path):
+    conversation_repo = ConversationRepository(tmp_path / 'conversation.sqlite3')
+    chat = conversation_repo.create('w', 'm', 'home', 'home')
+    draft = conversation_repo.save_draft(chat['id'], 'w', 'm', 'fixture instruction', 0)
+    turn, created = conversation_repo.create_turn_idempotent(
+        chat['id'], 'w', 'm', 'fixture instruction', 'send-1', draft['draft_version']
+    )
+    assert created
+
+    runtime_repo = ProductionRepository(
+        database_path=tmp_path / 'runtime.sqlite3',
+        video_library_path=tmp_path / 'library',
+    )
+
+    def runner(*, workspace_id, turn_id, message, on_event, **_kwargs):
+        assert (workspace_id, turn_id, message) == ('w', turn['id'], 'fixture instruction')
+        on_event({'type': 'turn_start'})
+        return 'fixture answer', {'kind': 'runtime_receipt', 'usage_status': 'unknown'}
+
+    answer, receipt = run_with_agent_run(
+        runner,
+        store=runtime_repo.agent_run_records,
+        kind='conversation',
+        runner_args=(),
+        runner_kwargs={
+            'workspace_id': 'w',
+            'conversation_id': chat['id'],
+            'turn_id': turn['id'],
+            'message': 'fixture instruction',
+            'on_event': lambda _event: None,
+        },
+    )
+    run = runtime_repo.agent_run_records.find_agent_run_by_idempotency_key(
+        f'assistant-turn:{turn["id"]}'
+    )
+    assert run is not None
+    assert receipt['agent_run_id'] == run.id
+
+    conversation_repo.finish_turn(turn['id'], 'completed', answer, result=receipt)
+    restarted = ConversationRepository(tmp_path / 'conversation.sqlite3')
+    projected = public_history_turn(restarted.get_turn(turn['id']), lambda value: value)
+    assert projected['result']['agent_run_id'] == run.id
+    assert projected['result']['kind'] == 'runtime_receipt'
