@@ -361,6 +361,8 @@ span 采用 `invoke_agent`、`agent_step`、`chat`、`retrieval`、`execute_tool
 
 工作台可在运行详情中提供“对话、轨迹、统计”三种视图。普通对话展示目标、阶段、业务结果和必要决定。轨迹视图展示可折叠的步骤树、工具回执、JobRun、TimelineVersion、输出观察和失败恢复。统计视图展示已测量、估算和未知分开的耗时、用量和成本。资源库、知识库、模板、定时任务和数据管理页不因此固定占据中间 Agent 栏，可通过底部入口呼出同一 AgentRun 上下文。
 
+P0 的只读投影已经按这一边界落在 `/api/agent-runs/home` 与 `/api/agent-runs/{run_id}/trajectory`。投影服务只读 AgentRunRecordStore，并通过既有仓储读取 JobRun 和 TimelineVersion。轨迹步骤保持 attempt 内的父子树，事件用序号游标分页，首页用更新时间游标分页。普通读取过滤 `user`、`workspace` 事件，诊断事件不会进入普通响应。Telemetry 仍是后续独立能力，不能成为轨迹页面的唯一数据源。
+
 ### 3.14 业务用例、执行契约与组装
 
 HTTP、Pi、CLI、MCP、平台消息适配器与后台作业消费相同的具体业务用例；路由只解析可信输入、调用用例并映射响应。业务/执行不构造HTTP请求、不反射或重入路由函数，不从HTTP响应推定持久结果。

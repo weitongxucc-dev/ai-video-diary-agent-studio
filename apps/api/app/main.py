@@ -82,6 +82,8 @@ from app.assistant_pi import (
     stop_all_assistant_turns,
 )
 from app.assistant.projection import _safe_compaction_event, public_tool_event
+from app.agent_runs.projection import AgentRunProjection
+from app.agent_runs.routes import build_agent_run_projection_router
 from app.agent_runs.runtime import AgentRunRuntimeBridge, run_with_agent_run
 from app.assistant_goal_continuation import GoalContinuationService, GoalResultProjection, GoalProjectionRejected
 
@@ -5030,6 +5032,16 @@ app.include_router(build_home_router(
     production_for=lambda: production_repo,
     sources_for=lambda: source_repository,
     private_for=lambda: _content_identity_http_adapter().include_private,
+))
+
+
+app.include_router(build_agent_run_projection_router(
+    projection_for=lambda: AgentRunProjection(
+        production_repo.agent_run_records,
+        production=production_repo,
+    ),
+    workspace_for=lambda: current_workspace_id,
+    reader_for=lambda: _content_identity_http_adapter().reader,
 ))
 
 

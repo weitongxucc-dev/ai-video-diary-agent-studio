@@ -1,0 +1,176 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from app.agent_runs.contracts import DecisionRequest
+from app.agent_runs.projection import AgentRunProjection
+from app.agent_runs.runtime import AgentRunRuntimeBridge
+from app.production import ProductionRepository
+
+
+def _repository(tmp_path: Path) -> ProductionRepository:
+    return ProductionRepository(
+        database_path=tmp_path / "agent-run-projection.sqlite3",
+        video_library_path=tmp_path / "library",
+    )
+
+
+def _completed_run(repository: ProductionRepository, *, turn_id: str, message: str = "整理素材"):
+    bridge = AgentRunRuntimeBridge(
+        repository.agent_run_records,
+        workspace_id="workspace-a",
+        turn_id=turn_id,
+        message=message,
+        kind="conversation",
+        caller_user_id="member-a",
+    )
+    bridge.ensure_started()
+    bridge.observe({"type": "tool_start", "tool_id": 1, "label": "读取素材"})
+    bridge.observe(
+        {
+            "type": "tool_end",
+            "tool_id": 1,
+            "label": "读取素材",
+            "ok": True,
+            "summary": "已读取 2 个片段",
+        }
+    )
+    return bridge.finish("succeeded")
+
+
+def test_trajectory_projection_contains_attempt_tree_tool_receipt_and_event_page(tmp_path: Path) -> None:
+    repository = _repository(tmp_path)
+    run = _completed_run(repository, turn_id="turn-trajectory")
+    projection = AgentRunProjection(repository.agent_run_records, production=repository)
+
+    response = projection.trajectory(
+        "workspace-a",
+        run.id,
+        viewer_user_id="member-a",
+        limit=3,
+    )
+
+    assert response.run.state == "succeeded"
+    assert response.run.goal_summary == "整理素材"
+    assert len(response.attempts) == 1
+    assert len(response.attempts[0].steps) == 1
+    step = response.attempts[0].steps[0]
+    assert step.kind == "tool_call"
+    assert step.status == "succeeded"
+    assert step.tool is not None
+    assert step.tool.status == "succeeded"
+    assert step.tool.output_summary == {"summary": "已读取 2 个片段"}
+    assert response.page.returned == 3
+    assert response.page.has_more is True
+    assert response.page.next_after == response.events[-1].sequence
+    assert all("payload" not in event.model_dump() for event in response.events)
+    assert response.consistency.status == "ready"
+
+    next_page = projection.trajectory(
+        "workspace-a",
+        run.id,
+        viewer_user_id="member-a",
+        after_sequence=response.page.next_after or 0,
+        limit=20,
+    )
+    assert next_page.page.after_sequence == response.page.next_after
+    assert next_page.events
+    assert next_page.events[0].sequence > response.events[-1].sequence
+
+
+def test_home_projection_groups_runs_and_cursor_is_read_only(tmp_path: Path) -> None:
+    repository = _repository(tmp_path)
+    first = _completed_run(repository, turn_id="turn-home-1", message="第一条素材")
+    second = _completed_run(repository, turn_id="turn-home-2", message="第二条素材")
+    projection = AgentRunProjection(repository.agent_run_records, production=repository)
+
+    first_page = projection.home("workspace-a", viewer_user_id="member-a", limit=1)
+    assert first_page.has_more is True
+    assert first_page.next_cursor
+    assert first_page.counts["recent_completed"] == 2
+    first_ids = [card.run_id for card in first_page.groups["recent_completed"]]
+    assert len(first_ids) == 1
+
+    second_page = projection.home(
+        "workspace-a",
+        viewer_user_id="member-a",
+        limit=1,
+        cursor=first_page.next_cursor,
+    )
+    second_ids = [card.run_id for card in second_page.groups["recent_completed"]]
+    assert second_ids
+    assert set(first_ids + second_ids) == {first.id, second.id}
+    assert first_page.groups["recent_completed"][0].goal_summary in {"第一条素材", "第二条素材"}
+
+
+def test_trajectory_and_home_project_open_decision_requests(tmp_path: Path) -> None:
+    repository = _repository(tmp_path)
+    bridge = AgentRunRuntimeBridge(
+        repository.agent_run_records,
+        workspace_id="workspace-a",
+        turn_id="turn-decision",
+        message="发布视频",
+        kind="publish",
+        caller_user_id="member-a",
+    )
+    run, attempt = bridge.ensure_started()
+    step = repository.agent_run_records.list_agent_steps("workspace-a", attempt.id)
+    # The runtime creates the first tool step lazily. A decision can still
+    # reference a stable planning step created by the caller's use case.
+    from app.agent_runs.contracts import AgentStep
+
+    decision_step = AgentStep(
+        id="step-decision",
+        run_id=run.id,
+        attempt_id=attempt.id,
+        parent_step_id=None,
+        sequence=len(step) + 1,
+        kind="decision",
+        title="确认发布",
+    )
+    repository.agent_run_records.create_agent_step(decision_step)
+    decision = DecisionRequest(
+        id="decision-publish",
+        workspace_id="workspace-a",
+        run_id=run.id,
+        attempt_id=attempt.id,
+        step_id=decision_step.id,
+        kind="publish_confirmation",
+        title="确认发布",
+        question="是否发布当前版本？",
+        target_refs=["timeline_version_1"],
+        options=[{"id": "publish", "label": "发布"}, {"id": "cancel", "label": "暂不发布"}],
+        default_option_id="publish",
+        requested_by="assistant",
+        required_authority="member",
+    )
+    repository.agent_run_records.create_decision_request(decision)
+    bridge.wait_for_user(reason="等待发布确认", decision_request_id=decision.id)
+    projection = AgentRunProjection(repository.agent_run_records, production=repository)
+
+    trajectory = projection.trajectory("workspace-a", run.id, viewer_user_id="member-a")
+    home = projection.home("workspace-a", viewer_user_id="member-a")
+
+    assert len(trajectory.decisions) == 1
+    assert trajectory.decisions[0].status == "open"
+    assert trajectory.decisions[0].blocking is True
+    assert home.groups["needs_user_decision"][0].run_id == run.id
+
+
+def test_projection_enforces_run_creator_visibility_and_workspace_boundary(tmp_path: Path) -> None:
+    repository = _repository(tmp_path)
+    run = _completed_run(repository, turn_id="turn-private")
+    projection = AgentRunProjection(repository.agent_run_records, production=repository)
+
+    try:
+        projection.trajectory("workspace-a", run.id, viewer_user_id="member-b")
+    except KeyError:
+        pass
+    else:
+        raise AssertionError("a different member must not read a private run projection")
+
+    try:
+        projection.home("workspace-b", viewer_user_id="member-a")
+    except Exception as exc:  # the list is empty for another workspace, not a data leak
+        raise AssertionError(f"workspace read should remain an empty projection: {exc}") from exc
+    assert all(not cards for cards in projection.home("workspace-b", viewer_user_id="member-a").groups.values())

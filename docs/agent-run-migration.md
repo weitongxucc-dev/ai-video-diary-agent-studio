@@ -30,6 +30,21 @@
 
 这批接线只负责运行事实适配，不改变首页、轨迹或统计投影，也不把遥测采样当作业务成功证据。未接入的历史对话、历史自动任务和旧局部日志继续按下文的不可迁移边界处理。
 
+## 只读运行投影
+
+AgentRun 事实已经提供两条只读投影入口。它们不写入 AgentRun、事件流或任何业务对象，也不替换旧的 Conversation trace 接口。
+
+| 入口 | 用途 | 主要返回 |
+| --- | --- | --- |
+| `GET /api/agent-runs/{run_id}/trajectory` | 运行详情的轨迹页 | `run`、`attempts`、可折叠的 `steps` 树、`ToolReceipt`、`DecisionRequest`、`JobRun`、`TimelineVersion`、输出引用、评估事件和一致性状态 |
+| `GET /api/agent-runs/home` | 首页运行卡片 | `needs_user_decision`、`pending`、`running`、`recent_completed`、`automation_results`、`failed_unknown` 六组卡片，分组计数和游标 |
+
+轨迹事件使用 `after_sequence` 与 `limit` 做追加式分页，`search` 只筛选可见事件和步骤摘要。首页使用 `updated_at + run_id` 的不透明游标，支持按分组、状态、运行类型、关键词和更新时间筛选。响应中的引用只保留可跳转的稳定 ID，不返回原始文件路径、完整工具参数、私有 prompt 或诊断事件。
+
+可见性沿现有工作区身份读取规则处理。本地单机且没有认证身份时只允许受控 local diagnostic 读取，已认证成员默认只能看到自己创建的运行以及 `assistant`、`system` 创建的运行。跨工作区查询始终为空或返回未找到，不能用运行 ID 绕过工作区边界。
+
+工具关系优先读取 `AgentStep.tool_receipt_id`。为兼容当前运行适配器尚未给每个步骤回填该列的事实，投影在 `user` 或 `workspace` 可见事件的 `refs.tool_receipt_id` 中补齐关系。这个兼容读取不产生新的事实，也不把事件 payload 当成工具结果事实。首页卡片只读取 AgentRun 摘要和引用，用户需要详情时再打开轨迹投影。
+
 历史 Pi session、助手轨迹和现有 `task_events` 不转换成新的 AgentRun 事件。只有新用例在确定事实发生后，才写入 AgentRun、统一事件信封和相应的业务对象回执。
 
 ## 不可迁移数据

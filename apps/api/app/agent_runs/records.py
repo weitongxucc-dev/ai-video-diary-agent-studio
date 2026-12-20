@@ -931,6 +931,28 @@ class AgentRunRecordStore:
             raise KeyError(request_id)
         return self.decision_request_from_row(row)
 
+    def list_decision_requests(
+        self,
+        workspace_id: str,
+        run_id: str,
+        *,
+        status: str | None = None,
+        connection: sqlite3.Connection | None = None,
+    ) -> list[DecisionRequest]:
+        """Read decision requests for one run in creation order."""
+        with self._connection(connection) as conn:
+            query = (
+                "SELECT * FROM agent_decision_requests "
+                "WHERE workspace_id=? AND run_id=?"
+            )
+            params: list[object] = [workspace_id, run_id]
+            if status is not None:
+                query += " AND status=?"
+                params.append(status)
+            query += " ORDER BY created_at ASC, id ASC"
+            rows = conn.execute(query, params).fetchall()
+        return [self.decision_request_from_row(row) for row in rows]
+
     # ------------------------------------------------------------------
     # Unified event envelope
     # ------------------------------------------------------------------

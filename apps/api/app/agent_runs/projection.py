@@ -1,0 +1,932 @@
+"""Read-only projections for AgentRun trajectories and the home run feed.
+
+The projection layer reads AgentRun facts and references to existing business
+records. It never changes a run, creates a second status store, or treats a
+sampled trace as proof of business completion.
+"""
+from __future__ import annotations
+
+import base64
+from datetime import datetime
+import re
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from .contracts import AgentRun, AgentStep, DecisionRequest, RunAttempt, ToolReceipt
+from app.models import utc_now
+
+
+_SAFE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}$")
+_SAFE_PATH = re.compile(r"^(?:/|[A-Za-z]:[\\/])")
+_EVENT_VISIBILITIES = {"user", "workspace"}
+_TERMINAL_RUN_STATES = {"succeeded", "failed", "cancelled"}
+_ACTIVE_RUN_STATES = {"created", "planning", "running", "interrupted", "waiting_resource"}
+_HOME_GROUPS = (
+    "needs_user_decision",
+    "pending",
+    "running",
+    "recent_completed",
+    "automation_results",
+    "failed_unknown",
+)
+
+
+class ProjectionReference(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str
+    id: str
+    label: str | None = None
+
+
+class TrajectoryRunSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str
+    kind: str
+    source: str
+    title: str
+    goal_summary: str
+    state: str
+    stage: str
+    progress: int = Field(ge=0, le=100)
+    needs_user_action: bool
+    waiting_reason: str | None = None
+    conversation_id: str | None = None
+    automation_id: str | None = None
+    automation_run_id: str | None = None
+    creation_request_id: str | None = None
+    creation_task_id: str | None = None
+    current_attempt_id: str | None = None
+    current_step_id: str | None = None
+    current_job_id: str | None = None
+    current_timeline_version_id: str | None = None
+    decision_request_id: str | None = None
+    input_refs: list[str] = Field(default_factory=list)
+    output_refs: list[str] = Field(default_factory=list)
+    created_at: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    updated_at: datetime
+    revision: int
+
+
+class TrajectoryToolProjection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    receipt_id: str
+    invocation_id: str
+    tool_name: str
+    status: str
+    effect: str
+    output_summary: dict[str, object] = Field(default_factory=dict)
+    output_refs: list[str] = Field(default_factory=list)
+    business_refs: list[str] = Field(default_factory=list)
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    duration_ms: int | None = None
+    failure_reason: str | None = None
+    impact: str | None = None
+    repair_action: str | None = None
+    references: list[ProjectionReference] = Field(default_factory=list)
+
+
+class TrajectoryJobProjection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    job_id: str
+    task_id: str | None = None
+    kind: str | None = None
+    status: str
+    progress: int | None = Field(default=None, ge=0, le=100)
+    output_refs: list[str] = Field(default_factory=list)
+    failure_reason: str | None = None
+    impact: str | None = None
+    repair_action: str | None = None
+    created_at: datetime | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    updated_at: datetime | None = None
+    references: list[ProjectionReference] = Field(default_factory=list)
+
+
+class TrajectoryTimelineProjection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    timeline_version_id: str
+    task_id: str | None = None
+    sequence: int | None = Field(default=None, ge=1)
+    parent_version_id: str | None = None
+    created_by_operation_id: str | None = None
+    created_at: datetime | None = None
+    references: list[ProjectionReference] = Field(default_factory=list)
+
+
+class TrajectoryDecisionProjection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: str
+    kind: str
+    title: str
+    question: str
+    status: str
+    blocking: bool
+    required_authority: str
+    target_refs: list[str] = Field(default_factory=list)
+    options: list[dict[str, object]] = Field(default_factory=list)
+    default_option_id: str | None = None
+    response: dict[str, object] | None = None
+    expires_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+    references: list[ProjectionReference] = Field(default_factory=list)
+
+
+class TrajectoryEventProjection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: str
+    sequence: int
+    event_type: str
+    occurred_at: datetime
+    attempt_id: str | None = None
+    step_id: str | None = None
+    status: str | None = None
+    summary: dict[str, object] = Field(default_factory=dict)
+    references: list[ProjectionReference] = Field(default_factory=list)
+
+
+class TrajectoryStepProjection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    step_id: str
+    attempt_id: str
+    parent_step_id: str | None = None
+    sequence: int
+    kind: str
+    title: str
+    status: str
+    progress: int = Field(ge=0, le=100)
+    summary: dict[str, object] = Field(default_factory=dict)
+    output_refs: list[str] = Field(default_factory=list)
+    error: dict[str, object] | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    duration_ms: int | None = None
+    references: list[ProjectionReference] = Field(default_factory=list)
+    tool: TrajectoryToolProjection | None = None
+    job: TrajectoryJobProjection | None = None
+    timeline: TrajectoryTimelineProjection | None = None
+    children: list["TrajectoryStepProjection"] = Field(default_factory=list)
+
+
+class TrajectoryAttemptProjection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    attempt_id: str
+    attempt_number: int
+    parent_attempt_id: str | None = None
+    trace_id: str
+    status: str
+    executor_kind: str
+    runtime_version: str
+    output_digest: str | None = None
+    current_step_id: str | None = None
+    usage: dict[str, object] | None = None
+    failure: dict[str, object] | None = None
+    created_at: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    updated_at: datetime
+    steps: list[TrajectoryStepProjection] = Field(default_factory=list)
+
+
+class TrajectoryConsistency(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["ready", "reconciling", "waiting", "unknown"]
+    label: str
+    reason: str | None = None
+    last_event_sequence: int
+    run_revision: int
+
+
+class TrajectoryPage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    after_sequence: int = Field(ge=0)
+    next_after: int | None = Field(default=None, ge=1)
+    has_more: bool
+    limit: int = Field(ge=1)
+    returned: int = Field(ge=0)
+    total_matching: int = Field(ge=0)
+    search: str | None = None
+
+
+class TrajectoryProjectionResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    projection_version: int = 1
+    run: TrajectoryRunSummary
+    attempts: list[TrajectoryAttemptProjection]
+    events: list[TrajectoryEventProjection]
+    jobs: list[TrajectoryJobProjection]
+    decisions: list[TrajectoryDecisionProjection]
+    timelines: list[TrajectoryTimelineProjection]
+    outputs: list[str]
+    evaluations: list[TrajectoryEventProjection]
+    consistency: TrajectoryConsistency
+    page: TrajectoryPage
+
+
+class HomeRunCard(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str
+    kind: str
+    source: str
+    title: str
+    goal_summary: str
+    state: str
+    display_state: str
+    stage: str
+    progress: int = Field(ge=0, le=100)
+    needs_user_action: bool
+    waiting_reason: str | None = None
+    created_at: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    updated_at: datetime
+    conversation_id: str | None = None
+    automation_id: str | None = None
+    automation_run_id: str | None = None
+    creation_task_id: str | None = None
+    current_attempt_id: str | None = None
+    current_step_id: str | None = None
+    current_job_id: str | None = None
+    current_timeline_version_id: str | None = None
+    attempt_count: int = Field(ge=0)
+    output_count: int = Field(ge=0)
+    failure_summary: dict[str, object] | None = None
+    references: list[ProjectionReference] = Field(default_factory=list)
+
+
+class HomeRunProjectionResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    projection_version: int = 1
+    as_of: datetime
+    groups: dict[str, list[HomeRunCard]]
+    counts: dict[str, int]
+    next_cursor: str | None = None
+    has_more: bool
+    limit: int = Field(ge=1)
+    search: str | None = None
+    state: str | None = None
+    kind: str | None = None
+    updated_after: datetime | None = None
+
+
+TrajectoryStepProjection.model_rebuild()
+
+
+def _safe_text(value: object, *, limit: int = 240) -> str:
+    text = str(value or "").replace("\x00", " ").replace("\n", " ").strip()
+    return text[:limit]
+
+
+def _safe_ref(value: object) -> str | None:
+    if not isinstance(value, str) or not value or len(value) > 256 or _SAFE_PATH.match(value):
+        return None
+    return value if _SAFE_REF.fullmatch(value) else None
+
+
+def _safe_refs(values: object) -> list[str]:
+    if not isinstance(values, list):
+        return []
+    return list(dict.fromkeys(ref for value in values if (ref := _safe_ref(value))))
+
+
+def _safe_object(value: object, *, depth: int = 0) -> object:
+    if depth > 2:
+        return "…"
+    if isinstance(value, str):
+        return _safe_text(value)
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, list):
+        return [_safe_object(item, depth=depth + 1) for item in value[:16]]
+    if isinstance(value, dict):
+        return {
+            _safe_text(key, limit=48): _safe_object(item, depth=depth + 1)
+            for key, item in list(value.items())[:24]
+            if isinstance(key, str)
+        }
+    return _safe_text(value)
+
+
+def _safe_summary(value: object) -> dict[str, object]:
+    if not isinstance(value, dict):
+        return {}
+    return _safe_object(value)  # type: ignore[return-value]
+
+
+def _references(*items: tuple[str, object, str | None]) -> list[ProjectionReference]:
+    result: list[ProjectionReference] = []
+    seen: set[tuple[str, str]] = set()
+    for kind, value, label in items:
+        ref = _safe_ref(value)
+        if ref is None or (kind, ref) in seen:
+            continue
+        seen.add((kind, ref))
+        result.append(ProjectionReference(kind=kind, id=ref, label=label))
+    return result
+
+
+def _display_state(state: str) -> str:
+    return {
+        "created": "等待开始",
+        "planning": "正在准备",
+        "running": "进行中",
+        "waiting_user": "等待你的决定",
+        "waiting_resource": "等待处理",
+        "interrupted": "等待恢复",
+        "unknown": "结果未知",
+        "succeeded": "已完成",
+        "failed": "未完成",
+        "cancelled": "已停止",
+    }.get(state, "正在核对")
+
+
+def _cursor_encode(value: tuple[datetime, str]) -> str:
+    raw = f"{value[0].isoformat()}|{value[1]}".encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _cursor_decode(value: str | None) -> tuple[datetime, str] | None:
+    if not value:
+        return None
+    try:
+        raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)).decode("utf-8")
+        timestamp, run_id = raw.split("|", 1)
+        return datetime.fromisoformat(timestamp), run_id
+    except (ValueError, TypeError):
+        raise ValueError("分页游标无效")
+
+
+class AgentRunProjection:
+    """Projection reader backed by AgentRunRecordStore and optional production records."""
+
+    def __init__(self, records, *, production=None):
+        self.records = records
+        self.production = production
+
+    @staticmethod
+    def can_view(run: AgentRun, *, viewer_user_id: str | None, local_diagnostic: bool) -> bool:
+        if local_diagnostic:
+            return True
+        if viewer_user_id is None:
+            return False
+        return run.created_by in {viewer_user_id, "assistant", "system"}
+
+    def _run_or_none(self, workspace_id: str, run_id: str) -> AgentRun | None:
+        try:
+            return self.records.get_agent_run(workspace_id, run_id)
+        except KeyError:
+            return None
+
+    def _job(self, workspace_id: str, job_id: str) -> TrajectoryJobProjection:
+        job = None
+        if self.production is not None:
+            try:
+                job = self.production.job_records.get_job_run(workspace_id, job_id)
+            except (KeyError, ValueError):
+                job = None
+        if job is None:
+            return TrajectoryJobProjection(
+                job_id=job_id,
+                status="unknown",
+                references=_references(("job", job_id, "作业")),
+            )
+        return TrajectoryJobProjection(
+            job_id=job.id,
+            task_id=job.task_id,
+            kind=job.kind,
+            status=job.status,
+            progress=job.progress,
+            output_refs=_safe_refs(job.output_refs),
+            failure_reason=_safe_text(job.failure_reason) if job.failure_reason else None,
+            impact=_safe_text(job.impact) if job.impact else None,
+            repair_action=_safe_text(job.repair_action) if job.repair_action else None,
+            created_at=job.created_at,
+            started_at=job.started_at,
+            finished_at=job.finished_at,
+            updated_at=job.updated_at,
+            references=_references(
+                ("job", job.id, "作业"),
+                ("task", job.task_id, "作品"),
+            ),
+        )
+
+    def _timeline(self, workspace_id: str, timeline_version_id: str) -> TrajectoryTimelineProjection:
+        version = None
+        if self.production is not None:
+            try:
+                version = self.production.timeline_records.get_timeline_version(
+                    workspace_id, timeline_version_id
+                )
+            except (KeyError, ValueError):
+                version = None
+        if version is None:
+            return TrajectoryTimelineProjection(
+                timeline_version_id=timeline_version_id,
+                references=_references(("timeline", timeline_version_id, "时间线版本")),
+            )
+        return TrajectoryTimelineProjection(
+            timeline_version_id=version.id,
+            task_id=version.task_id,
+            sequence=version.sequence,
+            parent_version_id=version.parent_version_id,
+            created_by_operation_id=version.created_by_operation_id,
+            created_at=version.created_at,
+            references=_references(
+                ("timeline", version.id, "时间线版本"),
+                ("task", version.task_id, "作品"),
+            ),
+        )
+
+    def _tool(
+        self,
+        workspace_id: str,
+        step: AgentStep,
+        receipt_id: str | None = None,
+    ) -> TrajectoryToolProjection | None:
+        receipt_id = step.tool_receipt_id or receipt_id
+        if not receipt_id:
+            return None
+        try:
+            receipt = self.records.get_tool_receipt(workspace_id, receipt_id)
+        except KeyError:
+            return None
+        return TrajectoryToolProjection(
+            receipt_id=receipt.id,
+            invocation_id=_safe_text(receipt.invocation_id, limit=256),
+            tool_name=_safe_text(receipt.tool_name, limit=120),
+            status=receipt.status,
+            effect=receipt.effect,
+            output_summary=_safe_summary(receipt.output_summary),
+            output_refs=_safe_refs(receipt.output_refs),
+            business_refs=_safe_refs(receipt.business_refs),
+            started_at=receipt.started_at,
+            finished_at=receipt.finished_at,
+            duration_ms=receipt.duration_ms,
+            failure_reason=_safe_text(receipt.failure_reason) if receipt.failure_reason else None,
+            impact=_safe_text(receipt.impact) if receipt.impact else None,
+            repair_action=_safe_text(receipt.repair_action) if receipt.repair_action else None,
+            references=_references(
+                ("tool_receipt", receipt.id, "工具结果"),
+                ("tool_call", receipt.invocation_id, "工具调用"),
+                *[("output", item, "输出") for item in _safe_refs(receipt.output_refs)],
+                *[("business", item, "业务回执") for item in _safe_refs(receipt.business_refs)],
+            ),
+        )
+
+    def _decision(self, decision: DecisionRequest) -> TrajectoryDecisionProjection:
+        return TrajectoryDecisionProjection(
+            request_id=decision.id,
+            kind=decision.kind,
+            title=_safe_text(decision.title, limit=120),
+            question=_safe_text(decision.question, limit=500),
+            status=decision.status,
+            blocking=decision.blocking,
+            required_authority=_safe_text(decision.required_authority, limit=120),
+            target_refs=_safe_refs(decision.target_refs),
+            options=[_safe_summary(option) for option in decision.options if isinstance(option, dict)],
+            default_option_id=_safe_ref(decision.default_option_id),
+            response=_safe_summary(decision.response) if decision.response else None,
+            expires_at=decision.expires_at,
+            created_at=decision.created_at,
+            updated_at=decision.updated_at,
+            references=_references(
+                ("decision", decision.id, "待处理决定"),
+                *[("reference", item, "目标") for item in _safe_refs(decision.target_refs)],
+            ),
+        )
+
+    def _step_projection(
+        self,
+        workspace_id: str,
+        step: AgentStep,
+        all_steps: dict[str, AgentStep],
+        *,
+        search: str | None,
+        tool_receipt_ids: dict[str, str],
+    ) -> tuple[TrajectoryStepProjection | None, bool]:
+        children: list[TrajectoryStepProjection] = []
+        child_matches = False
+        for child in sorted(
+            (item for item in all_steps.values() if item.parent_step_id == step.id),
+            key=lambda item: (item.sequence, item.id),
+        ):
+            projected, matched = self._step_projection(
+                workspace_id,
+                child,
+                all_steps,
+                search=search,
+                tool_receipt_ids=tool_receipt_ids,
+            )
+            child_matches = child_matches or matched
+            if projected is not None:
+                children.append(projected)
+        haystack = " ".join(
+            [step.id, step.kind, step.title, str(step.summary), str(step.error or "")]
+        ).lower()
+        own_match = not search or search.lower() in haystack
+        if search and not own_match and not child_matches:
+            return None, False
+        tool = self._tool(workspace_id, step, tool_receipt_ids.get(step.id))
+        job = self._job(workspace_id, step.job_id) if step.job_id else None
+        timeline = (
+            self._timeline(workspace_id, step.timeline_version_id)
+            if step.timeline_version_id
+            else None
+        )
+        references = _references(
+            ("step", step.id, "步骤"),
+            ("attempt", step.attempt_id, "执行尝试"),
+            ("tool_receipt", step.tool_receipt_id, "工具结果"),
+            ("job", step.job_id, "作业"),
+            ("timeline", step.timeline_version_id, "时间线版本"),
+            *[("output", item, "输出") for item in _safe_refs(step.output_refs)],
+        )
+        return (
+            TrajectoryStepProjection(
+                step_id=step.id,
+                attempt_id=step.attempt_id,
+                parent_step_id=step.parent_step_id,
+                sequence=step.sequence,
+                kind=step.kind,
+                title=_safe_text(step.title, limit=160),
+                status=step.status,
+                progress=step.progress,
+                summary=_safe_summary(step.summary),
+                output_refs=_safe_refs(step.output_refs),
+                error=_safe_summary(step.error) if step.error else None,
+                started_at=step.started_at,
+                finished_at=step.finished_at,
+                duration_ms=step.duration_ms,
+                references=references,
+                tool=tool,
+                job=job,
+                timeline=timeline,
+                children=children,
+            ),
+            own_match or child_matches,
+        )
+
+    def _event_projection(self, event) -> TrajectoryEventProjection:
+        refs = [
+            ProjectionReference(kind=_safe_text(key, limit=48), id=ref, label=None)
+            for key, value in event.refs.items()
+            if (ref := _safe_ref(value))
+        ]
+        summary_keys = {
+            "kind", "stage", "status", "reason", "summary", "progress", "ok",
+            "failure", "unknown", "state", "usage_recorded", "attempt_number",
+        }
+        summary = {
+            key: _safe_object(value)
+            for key, value in event.payload.items()
+            if key in summary_keys
+        }
+        return TrajectoryEventProjection(
+            event_id=event.event_id,
+            sequence=event.sequence,
+            event_type=event.event_type,
+            occurred_at=event.occurred_at,
+            attempt_id=event.attempt_id,
+            step_id=event.step_id,
+            status=event.status,
+            summary=summary,
+            references=refs,
+        )
+
+    def trajectory(
+        self,
+        workspace_id: str,
+        run_id: str,
+        *,
+        viewer_user_id: str | None = None,
+        local_diagnostic: bool = False,
+        after_sequence: int = 0,
+        limit: int = 200,
+        search: str | None = None,
+    ) -> TrajectoryProjectionResponse:
+        if after_sequence < 0 or limit < 1 or limit > 500:
+            raise ValueError("轨迹分页参数无效")
+        run = self._run_or_none(workspace_id, run_id)
+        if run is None or not self.can_view(
+            run, viewer_user_id=viewer_user_id, local_diagnostic=local_diagnostic
+        ):
+            raise KeyError(run_id)
+        attempts = self.records.list_run_attempts(workspace_id, run.id)
+        all_steps: dict[str, AgentStep] = {}
+        for attempt in attempts:
+            all_steps.update(
+                {step.id: step for step in self.records.list_agent_steps(workspace_id, attempt.id)}
+            )
+        all_events = self.records.list_events(workspace_id, run.id, after_sequence=0)
+        tool_receipt_ids = {
+            event.step_id: receipt_id
+            for event in all_events
+            if event.visibility in _EVENT_VISIBILITIES
+            and event.step_id
+            and (receipt_id := _safe_ref(event.refs.get("tool_receipt_id")))
+        }
+        visible_events = [
+            event
+            for event in all_events
+            if event.visibility in _EVENT_VISIBILITIES and event.sequence > after_sequence
+        ]
+        if search:
+            needle = search.lower()
+            visible_events = [
+                event
+                for event in visible_events
+                if needle in " ".join(
+                    [event.event_type, str(event.payload), str(event.refs), event.status or ""]
+                ).lower()
+            ]
+        total_matching = len(visible_events)
+        page_events = visible_events[:limit]
+        next_after = page_events[-1].sequence if len(visible_events) > limit else None
+        decisions = [
+            self._decision(item)
+            for item in self.records.list_decision_requests(workspace_id, run.id)
+        ]
+        jobs_by_id: dict[str, TrajectoryJobProjection] = {}
+        timelines_by_id: dict[str, TrajectoryTimelineProjection] = {}
+        attempt_projections: list[TrajectoryAttemptProjection] = []
+        for attempt in attempts:
+            roots: list[TrajectoryStepProjection] = []
+            attempt_steps = {
+                step.id: step for step in all_steps.values() if step.attempt_id == attempt.id
+            }
+            for step in sorted(
+                (item for item in attempt_steps.values() if item.parent_step_id is None),
+                key=lambda item: (item.sequence, item.id),
+            ):
+                projected, _matched = self._step_projection(
+                    workspace_id,
+                    step,
+                    attempt_steps,
+                    search=search,
+                    tool_receipt_ids=tool_receipt_ids,
+                )
+                if projected is not None:
+                    roots.append(projected)
+            for step in attempt_steps.values():
+                if step.job_id:
+                    jobs_by_id[step.job_id] = self._job(workspace_id, step.job_id)
+                if step.timeline_version_id:
+                    timelines_by_id[step.timeline_version_id] = self._timeline(
+                        workspace_id, step.timeline_version_id
+                    )
+            attempt_projections.append(
+                TrajectoryAttemptProjection(
+                    attempt_id=attempt.id,
+                    attempt_number=attempt.attempt_number,
+                    parent_attempt_id=attempt.parent_attempt_id,
+                    trace_id=attempt.trace_id,
+                    status=attempt.status,
+                    executor_kind=attempt.executor_kind,
+                    runtime_version=attempt.runtime_version,
+                    output_digest=attempt.output_digest,
+                    current_step_id=attempt.current_step_id,
+                    usage=_safe_summary(attempt.usage) if attempt.usage else None,
+                    failure=_safe_summary(attempt.failure) if attempt.failure else None,
+                    created_at=attempt.created_at,
+                    started_at=attempt.started_at,
+                    finished_at=attempt.finished_at,
+                    updated_at=attempt.updated_at,
+                    steps=roots,
+                )
+            )
+        if run.current_job_id:
+            jobs_by_id[run.current_job_id] = self._job(workspace_id, run.current_job_id)
+        if run.current_timeline_version_id:
+            timelines_by_id[run.current_timeline_version_id] = self._timeline(
+                workspace_id, run.current_timeline_version_id
+            )
+        output_refs = _safe_refs(run.output_refs)
+        for step in all_steps.values():
+            output_refs.extend(_safe_refs(step.output_refs))
+            if step.tool_receipt_id:
+                tool = self._tool(workspace_id, step, tool_receipt_ids.get(step.id))
+                if tool:
+                    output_refs.extend(tool.output_refs)
+        for job in jobs_by_id.values():
+            output_refs.extend(job.output_refs)
+        output_refs = list(dict.fromkeys(output_refs))
+        evaluations = [
+            self._event_projection(event)
+            for event in all_events
+            if event.event_type == "evaluation.recorded" and event.visibility in _EVENT_VISIBILITIES
+        ]
+        last_sequence = all_events[-1].sequence if all_events else 0
+        if run.state == "unknown":
+            consistency = TrajectoryConsistency(
+                status="unknown", label="结果未知", reason="运行结果还没有足够事实可以确认。",
+                last_event_sequence=last_sequence, run_revision=run.revision,
+            )
+        elif run.state in {"waiting_user", "waiting_resource"}:
+            consistency = TrajectoryConsistency(
+                status="waiting", label="等待处理", reason=run.waiting_reason,
+                last_event_sequence=last_sequence, run_revision=run.revision,
+            )
+        elif run.state in _TERMINAL_RUN_STATES and not any(
+            event.event_type.startswith("run.") and event.event_type in {
+                "run.succeeded", "run.failed", "run.cancelled"
+            }
+            for event in all_events
+        ):
+            consistency = TrajectoryConsistency(
+                status="reconciling", label="正在核对", reason="运行已保存，但最后结果事件尚未补齐。",
+                last_event_sequence=last_sequence, run_revision=run.revision,
+            )
+        else:
+            consistency = TrajectoryConsistency(
+                status="ready", label=_display_state(run.state),
+                last_event_sequence=last_sequence, run_revision=run.revision,
+            )
+        summary = TrajectoryRunSummary(
+            run_id=run.id,
+            kind=run.kind,
+            source=run.source,
+            title=_safe_text(run.title, limit=160),
+            goal_summary=_safe_text(run.goal_summary, limit=500),
+            state=run.state,
+            stage=run.stage,
+            progress=run.progress,
+            needs_user_action=run.needs_user_action,
+            waiting_reason=_safe_text(run.waiting_reason) if run.waiting_reason else None,
+            conversation_id=_safe_ref(run.conversation_id),
+            automation_id=_safe_ref(run.automation_id),
+            automation_run_id=_safe_ref(run.automation_run_id),
+            creation_request_id=_safe_ref(run.creation_request_id),
+            creation_task_id=_safe_ref(run.creation_task_id),
+            current_attempt_id=_safe_ref(run.current_attempt_id),
+            current_step_id=_safe_ref(run.current_step_id),
+            current_job_id=_safe_ref(run.current_job_id),
+            current_timeline_version_id=_safe_ref(run.current_timeline_version_id),
+            decision_request_id=_safe_ref(run.decision_request_id),
+            input_refs=_safe_refs(run.input_refs),
+            output_refs=output_refs,
+            created_at=run.created_at,
+            started_at=run.started_at,
+            finished_at=run.finished_at,
+            updated_at=run.updated_at,
+            revision=run.revision,
+        )
+        return TrajectoryProjectionResponse(
+            run=summary,
+            attempts=attempt_projections,
+            events=[self._event_projection(event) for event in page_events],
+            jobs=list(jobs_by_id.values()),
+            decisions=decisions,
+            timelines=list(timelines_by_id.values()),
+            outputs=output_refs,
+            evaluations=evaluations,
+            consistency=consistency,
+            page=TrajectoryPage(
+                after_sequence=after_sequence,
+                next_after=next_after,
+                has_more=next_after is not None,
+                limit=limit,
+                returned=len(page_events),
+                total_matching=total_matching,
+                search=search,
+            ),
+        )
+
+    def _home_card(self, run: AgentRun) -> HomeRunCard:
+        attempts = self.records.list_run_attempts(run.workspace_id, run.id)
+        outputs = _safe_refs(run.output_refs)
+        if run.current_job_id:
+            outputs.extend(self._job(run.workspace_id, run.current_job_id).output_refs)
+        outputs = list(dict.fromkeys(outputs))
+        return HomeRunCard(
+            run_id=run.id,
+            kind=run.kind,
+            source=run.source,
+            title=_safe_text(run.title, limit=160),
+            goal_summary=_safe_text(run.goal_summary, limit=500),
+            state=run.state,
+            display_state=_display_state(run.state),
+            stage=run.stage,
+            progress=run.progress,
+            needs_user_action=run.needs_user_action,
+            waiting_reason=_safe_text(run.waiting_reason) if run.waiting_reason else None,
+            created_at=run.created_at,
+            started_at=run.started_at,
+            finished_at=run.finished_at,
+            updated_at=run.updated_at,
+            conversation_id=_safe_ref(run.conversation_id),
+            automation_id=_safe_ref(run.automation_id),
+            automation_run_id=_safe_ref(run.automation_run_id),
+            creation_task_id=_safe_ref(run.creation_task_id),
+            current_attempt_id=_safe_ref(run.current_attempt_id),
+            current_step_id=_safe_ref(run.current_step_id),
+            current_job_id=_safe_ref(run.current_job_id),
+            current_timeline_version_id=_safe_ref(run.current_timeline_version_id),
+            attempt_count=len(attempts),
+            output_count=len(outputs),
+            failure_summary=_safe_summary(run.failure) if run.failure else _safe_summary(run.unknown_result) if run.unknown_result else None,
+            references=_references(
+                ("run", run.id, "运行"),
+                ("conversation", run.conversation_id, "对话"),
+                ("task", run.creation_task_id, "作品"),
+                ("job", run.current_job_id, "作业"),
+                ("timeline", run.current_timeline_version_id, "时间线版本"),
+                ("automation", run.automation_run_id or run.automation_id, "自动任务"),
+            ),
+        )
+
+    @staticmethod
+    def _home_group(run: AgentRun) -> str:
+        if run.state == "waiting_user" or run.needs_user_action:
+            return "needs_user_decision"
+        if run.state in {"failed", "unknown", "cancelled"}:
+            return "failed_unknown"
+        if run.kind == "automation" and run.state in _TERMINAL_RUN_STATES:
+            return "automation_results"
+        if run.state in {"created", "planning", "waiting_resource", "interrupted"}:
+            return "pending"
+        if run.state == "running":
+            return "running"
+        return "recent_completed"
+
+    def home(
+        self,
+        workspace_id: str,
+        *,
+        viewer_user_id: str | None = None,
+        local_diagnostic: bool = False,
+        limit: int = 20,
+        cursor: str | None = None,
+        group: str | None = None,
+        state: str | None = None,
+        kind: str | None = None,
+        search: str | None = None,
+        updated_after: datetime | None = None,
+    ) -> HomeRunProjectionResponse:
+        if limit < 1 or limit > 100 or group not in {None, *_HOME_GROUPS}:
+            raise ValueError("首页运行查询参数无效")
+        decoded_cursor = _cursor_decode(cursor)
+        runs = [
+            run
+            for run in self.records.list_agent_runs(workspace_id)
+            if self.can_view(run, viewer_user_id=viewer_user_id, local_diagnostic=local_diagnostic)
+            and (state is None or run.state == state)
+            and (kind is None or run.kind == kind)
+            and (updated_after is None or run.updated_at > updated_after)
+            and (
+                not search
+                or search.lower() in " ".join([run.title, run.goal_summary, run.kind, run.state]).lower()
+            )
+        ]
+        if decoded_cursor:
+            cursor_time, cursor_id = decoded_cursor
+            runs = [
+                run
+                for run in runs
+                if (run.updated_at, run.id) < (cursor_time, cursor_id)
+            ]
+        cards = [(self._home_group(run), self._home_card(run), run) for run in runs]
+        counts = {name: 0 for name in _HOME_GROUPS}
+        for group_name, _card, _run in cards:
+            counts[group_name] += 1
+        if group:
+            cards = [item for item in cards if item[0] == group]
+        page_cards = cards[:limit]
+        next_cursor = (
+            _cursor_encode((page_cards[-1][2].updated_at, page_cards[-1][2].id))
+            if len(cards) > limit and page_cards
+            else None
+        )
+        groups = {name: [] for name in _HOME_GROUPS}
+        for group_name, card, _run in page_cards:
+            groups[group_name].append(card)
+        return HomeRunProjectionResponse(
+            as_of=utc_now(),
+            groups=groups,
+            counts=counts,
+            next_cursor=next_cursor,
+            has_more=next_cursor is not None,
+            limit=limit,
+            search=search,
+            state=state,
+            kind=kind,
+            updated_after=updated_after,
+        )
