@@ -4,7 +4,7 @@ from app.schemas import WorkspaceAssistantPlanTurnRequest, WorkspaceAssistantPla
 
 class HomePlanTurnHTTPAdapter:
 
-    def __init__(self, *, creation_plan_preview_response_type_for, creation_request_response_type_for, http_exception_type_for, material_assistant_result_response_type_for, workspace_assistant_plan_turn_response_type_for, assistant_creation_request_for_turn_for, assistant_knowledge_snapshot_for, assistant_profile_snapshot_for, assistant_stream_safe_text_for, assistant_text_without_credentials_for, content_reader_for, creation_request_or_404_for, creation_request_response_for, home_plan_turn_use_case_for, local_member_token_for, register_adopted_creation_goals_for, task_turn_http_adapter_for, workspace_settings_for_for, current_workspace_id_for, forget_turn_control_for, home_plan_for, run_plan_turn_for):
+    def __init__(self, *, creation_plan_preview_response_type_for, creation_request_response_type_for, http_exception_type_for, material_assistant_result_response_type_for, workspace_assistant_plan_turn_response_type_for, assistant_creation_request_for_turn_for, assistant_knowledge_snapshot_for, assistant_profile_snapshot_for, assistant_stream_safe_text_for, assistant_text_without_credentials_for, content_reader_for, creation_request_or_404_for, creation_request_response_for, home_plan_turn_use_case_for, local_member_token_for, register_adopted_creation_goals_for, task_turn_http_adapter_for, workspace_settings_for_for, current_workspace_id_for, forget_turn_control_for, home_plan_for, run_plan_turn_for, agent_run_finalize_for=None):
         """Store lookups only; construction does not read or execute host state."""
         self.creation_plan_preview_response_type_for = creation_plan_preview_response_type_for
         self.creation_request_response_type_for = creation_request_response_type_for
@@ -28,6 +28,7 @@ class HomePlanTurnHTTPAdapter:
         self.forget_turn_control_for = forget_turn_control_for
         self.home_plan_for = home_plan_for
         self.run_plan_turn_for = run_plan_turn_for
+        self.agent_run_finalize_for = agent_run_finalize_for
 
     def _planning_references(self, request, conversation_id, turn_id, turn):
         references = self.task_turn_http_adapter_for()().frozen_references(request, conversation_id, turn_id)
@@ -105,9 +106,13 @@ class HomePlanTurnHTTPAdapter:
                         break
         except self.home_plan_for().HomePlanTurnRejected as exc:
             self.register_adopted_creation_goals_for()(request, turn_id, None)
+            if self.agent_run_finalize_for is not None:
+                self.agent_run_finalize_for()(turn_id)
             failure = self.http_exception_type_for()(status_code=exc.status_code, detail=exc.detail)
             raise failure from exc.__cause__ or exc
         response = result.rendered.response
         if result.completed:
             self.register_adopted_creation_goals_for()(request, turn_id, response.creation_request)
+        if self.agent_run_finalize_for is not None:
+            self.agent_run_finalize_for()(turn_id)
         return response

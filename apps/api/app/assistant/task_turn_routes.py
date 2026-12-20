@@ -40,7 +40,7 @@ def task_access_unavailable_detail():
 
 
 class TaskTurnHTTPAdapter:
-    def __init__(self, *, conversations_for, window_case_for, workspace_for, read_task, read_task_record, read_caller, content_visible, read_member, conversation_owner, member_scope, clean_text, safe_text, validate_reference, profile_snapshot, knowledge_snapshot, access_task, read_subtitles, resolve_scope, read_timeline, timeline_for_task, clip_material, material_snapshot, settings_for, connection_access, continuation_access, selected_settings_for, read_goal_plan, goal_shutting_down, runtime_for, local_token, request_actor, require_actor, native_handler, run_task, register_control, forget_control, stop_control, stream_for, applied_edit, storyboard, script_tool, related_media, edit_request, media_binding, completed_media, read_media, read_script, bound_execution, bind_observation, bind_execution, read_proposal, read_intent, render_edit_preview, read_event, list_events, goal_for, bind_goal_scope, wake, read_quality, read_window, read_segment, read_restore, generation_for):
+    def __init__(self, *, conversations_for, window_case_for, workspace_for, read_task, read_task_record, read_caller, content_visible, read_member, conversation_owner, member_scope, clean_text, safe_text, validate_reference, profile_snapshot, knowledge_snapshot, access_task, read_subtitles, resolve_scope, read_timeline, timeline_for_task, clip_material, material_snapshot, settings_for, connection_access, continuation_access, selected_settings_for, read_goal_plan, goal_shutting_down, runtime_for, local_token, request_actor, require_actor, native_handler, run_task, register_control, forget_control, stop_control, stream_for, applied_edit, storyboard, script_tool, related_media, edit_request, media_binding, completed_media, read_media, read_script, bound_execution, bind_observation, bind_execution, read_proposal, read_intent, render_edit_preview, read_event, list_events, goal_for, bind_goal_scope, wake, read_quality, read_window, read_segment, read_restore, generation_for, agent_run_finalize=None):
         self._conversations_for = conversations_for
         self._window_case_for = window_case_for
         self._workspace_for = workspace_for
@@ -104,6 +104,7 @@ class TaskTurnHTTPAdapter:
         self._read_segment = read_segment
         self._read_restore = read_restore
         self._generation_for = generation_for
+        self._agent_run_finalize = agent_run_finalize
 
     def case(self):
         return task.TaskAssistantTurnUseCase(conversations_for=self._conversations_for,
@@ -198,7 +199,11 @@ class TaskTurnHTTPAdapter:
                 else:
                     stage = operation.send(result)
         except StopIteration as done:
-            return done.value
+            value = done.value
+            turn_id = getattr(value, "turn_id", None)
+            if self._agent_run_finalize is not None and isinstance(turn_id, str):
+                self._agent_run_finalize(turn_id)
+            return value
         except admission.TurnRejected as exc:
             raise HTTPException(exc.status_code, exc.detail) from exc
 

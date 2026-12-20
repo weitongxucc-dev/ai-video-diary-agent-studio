@@ -1,0 +1,733 @@
+"""Runtime adapters that project assistant execution facts into AgentRun.
+
+This module is intentionally an adapter. Conversation history and business
+stores remain the owners of their facts. The adapter only records the durable
+run identity, execution attempt, safe step/receipt facts and the unified event
+envelope described by ``docs/domain-model.md``.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import datetime
+import hashlib
+import re
+from typing import Callable
+
+from app.agent_runs.contracts import (
+    AgentRun,
+    AgentRunEvent,
+    AgentStep,
+    RunAttempt,
+    ToolReceipt,
+)
+from app.models import utc_now
+
+
+_TERMINAL_RUN_STATES = {"succeeded", "failed", "cancelled"}
+_TERMINAL_ATTEMPT_STATES = {"succeeded", "failed", "cancelled", "interrupted", "unknown"}
+_TERMINAL_STEP_STATES = {"succeeded", "failed", "skipped", "unknown"}
+_SAFE_LABEL = re.compile(r"[^\w\-\u4e00-\u9fff .()/·]+", re.UNICODE)
+
+
+def _digest(value: str, *, length: int = 28) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:length]
+
+
+def _safe_text(value: object, *, limit: int = 240) -> str:
+    text = str(value or "").strip()
+    text = _SAFE_LABEL.sub("", text).replace("\n", " ")
+    return text[:limit]
+
+
+def _event_time(event: dict[str, object]) -> datetime:
+    value = event.get("at") or event.get("timestamp")
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            pass
+    return utc_now()
+
+
+def _runtime_usage(value: object) -> dict[str, object] | None:
+    if not isinstance(value, dict):
+        return None
+    allowed = {"provider", "model", "usage_status", "provider_usage", "usage_details", "model_attempts"}
+    usage = {key: value[key] for key in allowed if key in value}
+    return usage or None
+
+
+class AgentRunRuntimeBridge:
+    """Idempotent bridge for one assistant turn and its current attempt."""
+
+    def __init__(
+        self,
+        store,
+        *,
+        workspace_id: str,
+        turn_id: str,
+        message: str,
+        kind: str,
+        source: str = "conversation",
+        conversation_id: str | None = None,
+        automation_id: str | None = None,
+        automation_run_id: str | None = None,
+        creation_task_id: str | None = None,
+        creation_request_id: str | None = None,
+        caller_user_id: str | None = None,
+        identity_key: str | None = None,
+    ) -> None:
+        self.store = store
+        self.workspace_id = workspace_id
+        self.turn_id = turn_id
+        self.message = message
+        self.kind = kind
+        self.source = source
+        self.conversation_id = conversation_id
+        self.automation_id = automation_id
+        self.automation_run_id = automation_run_id
+        self.creation_task_id = creation_task_id
+        self.creation_request_id = creation_request_id
+        self.caller_user_id = caller_user_id
+        self.identity_key = identity_key or f"assistant-turn:{turn_id}"
+        self.run: AgentRun | None = None
+        self.attempt: RunAttempt | None = None
+
+    @property
+    def run_id(self) -> str:
+        return f"agent_run_{_digest(f'{self.workspace_id}:{self.run_key}')}"
+
+    @property
+    def run_key(self) -> str:
+        return self.identity_key
+
+    @property
+    def trace_group_id(self) -> str:
+        return f"agent_trace_group_{_digest(f'{self.workspace_id}:{self.run_key}')}"
+
+    def _attempt_id(self, number: int) -> str:
+        return f"agent_attempt_{_digest(f'{self.run_id}:{number}')}"
+
+    def _trace_id(self, number: int) -> str:
+        return f"agent_trace_{_digest(f'{self.run_id}:attempt:{number}')}"
+
+    def ensure_started(self) -> tuple[AgentRun, RunAttempt]:
+        if self.run is not None and self.attempt is not None:
+            return self.run, self.attempt
+        with self.store.transaction() as connection:
+            run = self.store.get_agent_run_by_idempotency_key(
+                self.workspace_id, self.run_key, connection=connection
+            )
+            resumed = False
+            if run is None:
+                attempt_id = self._attempt_id(1)
+                now = utc_now()
+                run = AgentRun(
+                    id=self.run_id,
+                    workspace_id=self.workspace_id,
+                    kind=self.kind,
+                    source=self.source,
+                    title=_safe_text(self.message, limit=120) or "助手运行",
+                    goal_summary=_safe_text(self.message, limit=500) or "助手运行",
+                    conversation_id=self.conversation_id,
+                    automation_id=self.automation_id,
+                    automation_run_id=self.automation_run_id,
+                    creation_task_id=self.creation_task_id,
+                    creation_request_id=self.creation_request_id,
+                    idempotency_key=self.run_key,
+                    trace_group_id=self.trace_group_id,
+                    created_by=self.caller_user_id or "assistant",
+                    current_attempt_id=attempt_id,
+                    created_at=now,
+                    updated_at=now,
+                )
+                self.store.create_agent_run(run, connection=connection)
+                attempt = RunAttempt(
+                    id=attempt_id,
+                    workspace_id=self.workspace_id,
+                    run_id=run.id,
+                    attempt_number=1,
+                    trace_id=self._trace_id(1),
+                    status="created",
+                    executor_kind="assistant_pi",
+                    runtime_version="assistant_pi",
+                    input_digest=_digest(self.message),
+                    created_at=now,
+                    updated_at=now,
+                )
+                self.store.create_run_attempt(attempt, connection=connection)
+                self._append_in_tx(connection, "run.created", "run.created", attempt=attempt,
+                                   payload={"kind": run.kind, "source": run.source}, status="created")
+                run = self.store.transition_agent_run(
+                    self.workspace_id, run.id, "planning", stage="planning", now=now,
+                    connection=connection,
+                )
+                self._append_in_tx(connection, "planning.started", "planning.started", attempt=attempt,
+                                   payload={"stage": "planning"}, status="started")
+                self._append_in_tx(connection, "planning.completed", "planning.completed", attempt=attempt,
+                                   payload={"stage": "planning"}, status="completed")
+                run = self.store.transition_agent_run(
+                    self.workspace_id, run.id, "running", stage="running", progress=1, now=now,
+                    connection=connection,
+                )
+                self.store.transition_run_attempt(
+                    self.workspace_id, attempt.id, "running", now=now, connection=connection,
+                )
+                self._append_in_tx(connection, "run.started", "run.started", attempt=attempt,
+                                   payload={"stage": "running"}, status="started")
+            else:
+                attempts = self.store.list_run_attempts(self.workspace_id, run.id, connection=connection)
+                attempt = next((item for item in attempts if item.id == run.current_attempt_id), None)
+                if attempt is None and attempts:
+                    attempt = attempts[-1]
+                if run.state in _TERMINAL_RUN_STATES and attempt is not None:
+                    self.run = run
+                    self.attempt = attempt
+                    return self.run, self.attempt
+                if attempt is None or attempt.status in _TERMINAL_ATTEMPT_STATES:
+                    resumed = True
+                    number = (attempts[-1].attempt_number + 1) if attempts else 1
+                    now = utc_now()
+                    attempt = RunAttempt(
+                        id=self._attempt_id(number),
+                        workspace_id=self.workspace_id,
+                        run_id=run.id,
+                        attempt_number=number,
+                        parent_attempt_id=attempts[-1].id if attempts else None,
+                        trace_id=self._trace_id(number),
+                        status="created",
+                        executor_kind="assistant_pi",
+                        runtime_version="assistant_pi",
+                        input_digest=_digest(self.message),
+                        resume_from_event_id=(
+                            self.store.list_events(self.workspace_id, run.id, connection=connection)[-1].event_id
+                            if self.store.list_events(self.workspace_id, run.id, connection=connection)
+                            else None
+                        ),
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    self.store.create_run_attempt(attempt, connection=connection)
+                    self.store.update_agent_run_links(
+                        self.workspace_id, run.id, current_attempt_id=attempt.id,
+                        connection=connection,
+                    )
+                    run = self.store.get_agent_run(self.workspace_id, run.id, connection=connection)
+                if run.state in {"created", "planning", "interrupted", "unknown"}:
+                    now = utc_now()
+                    if run.state == "created":
+                        run = self.store.transition_agent_run(self.workspace_id, run.id, "planning", now=now, connection=connection)
+                    if run.state == "planning":
+                        run = self.store.transition_agent_run(self.workspace_id, run.id, "running", stage="running", progress=1, now=now, connection=connection)
+                    elif run.state in {"interrupted", "unknown"}:
+                        resumed = True
+                        run = self.store.transition_agent_run(self.workspace_id, run.id, "running", stage="running", now=now, connection=connection)
+                    if attempt.status != "running":
+                        attempt = self.store.transition_run_attempt(self.workspace_id, attempt.id, "running", now=now, connection=connection)
+                elif attempt.status == "created":
+                    attempt = self.store.transition_run_attempt(self.workspace_id, attempt.id, "running", connection=connection)
+            if resumed:
+                attempt = self.store.get_run_attempt(self.workspace_id, attempt.id, connection=connection)
+                self._append_in_tx(
+                    connection,
+                    "run.resumed",
+                    f"run.resumed:attempt:{attempt.id}",
+                    attempt=attempt,
+                    payload={"attempt_number": attempt.attempt_number},
+                    status="started",
+                )
+            self.run = self.store.get_agent_run(self.workspace_id, run.id, connection=connection)
+            self.attempt = self.store.get_run_attempt(self.workspace_id, attempt.id, connection=connection)
+        return self.run, self.attempt
+
+    def _event_id(self, key: str) -> str:
+        return f"agent_event_{_digest(f'{self.run_id}:{key}')}"
+
+    def _append_in_tx(
+        self,
+        connection,
+        event_type: str,
+        key: str,
+        *,
+        attempt: RunAttempt | None = None,
+        step: AgentStep | None = None,
+        payload: dict[str, object] | None = None,
+        refs: dict[str, object] | None = None,
+        status: str | None = None,
+        occurred_at: datetime | None = None,
+    ) -> AgentRunEvent:
+        run = self.store.get_agent_run(self.workspace_id, self.run_id, connection=connection)
+        existing = next(
+            (
+                item
+                for item in self.store.list_events(self.workspace_id, run.id, connection=connection)
+                if item.idempotency_key == f"{self.run_key}:{key}"
+            ),
+            None,
+        )
+        if existing is not None:
+            return existing
+        sequence = len(self.store.list_events(self.workspace_id, run.id, connection=connection)) + 1
+        now = occurred_at or utc_now()
+        event = AgentRunEvent(
+            event_id=self._event_id(key),
+            workspace_id=self.workspace_id,
+            run_id=run.id,
+            attempt_id=attempt.id if attempt else None,
+            step_id=step.id if step else None,
+            sequence=sequence,
+            event_type=event_type,
+            schema_version=1,
+            occurred_at=now,
+            source=self.source,
+            actor={"kind": "member", "id": self.caller_user_id} if self.caller_user_id else {"kind": "system"},
+            causation_id=f"legacy:{self.turn_id}:{key}",
+            correlation_id=self.trace_group_id,
+            idempotency_key=f"{self.run_key}:{key}",
+            trace_id=attempt.trace_id if attempt else None,
+            refs={
+                "conversation_id": self.conversation_id,
+                "creation_task_id": self.creation_task_id,
+                **(refs or {}),
+            },
+            status=status,
+            visibility="workspace",
+            redaction={"payload": "safe_projection"},
+            payload_schema=f"agent-run/{event_type}/v1",
+            payload=payload or {},
+            producer_version="assistant-agent-run-bridge/1",
+        )
+        return self.store.append_event(event, connection=connection)
+
+    def _tool_objects(self, connection, event: dict[str, object]) -> tuple[AgentStep, ToolReceipt]:
+        _, attempt = self.ensure_started()
+        tool_id = _safe_text(event.get("tool_id"), limit=80) or "unknown"
+        label = _safe_text(event.get("label"), limit=120) or "助手操作"
+        identity = f"{attempt.id}:{tool_id}:{label}"
+        step_id = f"agent_step_{_digest(identity)}"
+        receipt_id = f"agent_receipt_{_digest(identity)}"
+        try:
+            step = self.store.get_agent_step(self.workspace_id, step_id, connection=connection)
+        except KeyError:
+            steps = self.store.list_agent_steps(self.workspace_id, attempt.id, connection=connection)
+            step = AgentStep(
+                id=step_id,
+                run_id=self.run_id,
+                attempt_id=attempt.id,
+                parent_step_id=None,
+                sequence=len(steps) + 1,
+                kind="tool_call",
+                title=label,
+                status="running",
+                progress=0,
+                summary={"label": label},
+                started_at=_event_time(event),
+                created_at=utc_now(),
+                updated_at=utc_now(),
+            )
+            self.store.create_agent_step(step, connection=connection)
+        try:
+            receipt = self.store.get_tool_receipt(self.workspace_id, receipt_id, connection=connection)
+        except KeyError:
+            receipt = ToolReceipt(
+                id=receipt_id,
+                run_id=self.run_id,
+                attempt_id=attempt.id,
+                step_id=step.id,
+                invocation_id=f"{self.turn_id}:tool:{tool_id}",
+                tool_name=label,
+                tool_version="assistant_pi",
+                capability_id=f"assistant:{_digest(label, length=16)}",
+                request_digest=_digest(identity),
+                status="started",
+                permission_scope={"scope": "workspace"},
+                idempotency_key=f"{self.run_key}:tool:{tool_id}:{label}",
+                started_at=_event_time(event),
+                created_at=utc_now(),
+            )
+            self.store.create_tool_receipt(receipt, connection=connection)
+        return step, receipt
+
+    def observe(self, event: dict[str, object]) -> None:
+        if not isinstance(event, dict):
+            return
+        run, attempt = self.ensure_started()
+        kind = event.get("type")
+        if not isinstance(kind, str):
+            return
+        occurred_at = _event_time(event)
+        with self.store.transaction() as connection:
+            if kind == "tool_start":
+                step, receipt = self._tool_objects(connection, event)
+                payload = {"label": _safe_text(event.get("label"), limit=120), "tool_id": _safe_text(event.get("tool_id"), limit=80)}
+                self._append_in_tx(connection, "tool.requested", f"tool.requested:{step.id}", attempt=attempt, step=step, payload=payload, refs={"tool_receipt_id": receipt.id}, status="requested", occurred_at=occurred_at)
+                self._append_in_tx(connection, "tool.started", f"tool.started:{step.id}", attempt=attempt, step=step, payload=payload, refs={"tool_receipt_id": receipt.id}, status="started", occurred_at=occurred_at)
+                self.store.update_agent_run_links(self.workspace_id, run.id, current_step_id=step.id, connection=connection)
+                return
+            if kind == "tool_progress":
+                step, receipt = self._tool_objects(connection, event)
+                progress = event.get("progress")
+                value = int(progress * 100) if isinstance(progress, (int, float)) and 0 <= progress <= 1 else None
+                self._append_in_tx(connection, "tool.progress", f"tool.progress:{step.id}:{value}", attempt=attempt, step=step, payload={"progress": value}, refs={"tool_receipt_id": receipt.id}, status="running", occurred_at=occurred_at)
+                return
+            if kind == "confirmation_wait":
+                step, receipt = self._tool_objects(connection, event)
+                current_run = self.store.get_agent_run(self.workspace_id, run.id, connection=connection)
+                current_attempt = self.store.get_run_attempt(self.workspace_id, attempt.id, connection=connection)
+                if current_run.state == "running":
+                    current_run = self.store.transition_agent_run(self.workspace_id, run.id, "waiting_user", stage="waiting", waiting_reason="confirmation_required", now=occurred_at, connection=connection)
+                if current_attempt.status == "running":
+                    self.store.transition_run_attempt(self.workspace_id, attempt.id, "waiting", current_step_id=step.id, now=occurred_at, connection=connection)
+                if step.status not in _TERMINAL_STEP_STATES and step.status != "waiting":
+                    self.store.transition_agent_step(self.workspace_id, step.id, "waiting", now=occurred_at, connection=connection)
+                self._append_in_tx(connection, "run.waiting", f"run.waiting:{step.id}", attempt=attempt, step=step, payload={"reason": "confirmation_required"}, refs={"tool_receipt_id": receipt.id}, status="waiting", occurred_at=occurred_at)
+                return
+            if kind == "tool_end":
+                step, receipt = self._tool_objects(connection, event)
+                current_run = self.store.get_agent_run(self.workspace_id, run.id, connection=connection)
+                current_attempt = self.store.get_run_attempt(self.workspace_id, attempt.id, connection=connection)
+                if current_run.state == "waiting_user":
+                    current_run = self.store.transition_agent_run(self.workspace_id, run.id, "running", stage="running", now=occurred_at, connection=connection)
+                    if current_attempt.status == "waiting":
+                        current_attempt = self.store.transition_run_attempt(self.workspace_id, attempt.id, "running", now=occurred_at, connection=connection)
+                    self._append_in_tx(connection, "run.resumed", f"run.resumed:{step.id}", attempt=current_attempt, step=step, payload={"reason": "decision_received"}, status="started", occurred_at=occurred_at)
+                ok = event.get("ok") is True
+                receipt_status = "succeeded" if ok else "failed" if event.get("ok") is False else "unknown"
+                step_status = "succeeded" if ok else "failed" if event.get("ok") is False else "unknown"
+                summary = _safe_text(event.get("summary"), limit=240)
+                if receipt.status not in _TERMINAL_ATTEMPT_STATES:
+                    self.store.update_tool_receipt(self.workspace_id, receipt.id, status=receipt_status, output_summary={"summary": summary} if summary else {"status": receipt_status}, finished_at=occurred_at, duration_ms=max(0, int((occurred_at - receipt.started_at).total_seconds() * 1000)) if receipt.started_at else None, failure_reason=(summary or "工具回执未成功") if receipt_status == "failed" else None, connection=connection)
+                current_step = self.store.get_agent_step(self.workspace_id, step.id, connection=connection)
+                if current_step.status not in _TERMINAL_STEP_STATES:
+                    self.store.transition_agent_step(self.workspace_id, step.id, step_status, progress=100 if ok else None, summary={"label": current_step.title, **({"summary": summary} if summary else {})}, error={"summary": summary or "工具回执未成功"} if step_status == "failed" else None, now=occurred_at, duration_ms=max(0, int((occurred_at - current_step.started_at).total_seconds() * 1000)) if current_step.started_at else None, connection=connection)
+                event_type = "tool.completed" if ok else "tool.failed"
+                self._append_in_tx(connection, event_type, f"tool.end:{step.id}", attempt=attempt, step=step, payload={"ok": ok, **({"summary": summary} if summary else {})}, refs={"tool_receipt_id": receipt.id}, status=receipt_status, occurred_at=occurred_at)
+                return
+            if kind in {"turn_start", "model_start", "agent_start"}:
+                key = f"model.requested:{_safe_text(event.get('at') or event.get('timestamp') or 'first', limit=80)}"
+                self._append_in_tx(connection, "model.requested", key, attempt=attempt, payload={"stage": "model"}, status="requested", occurred_at=occurred_at)
+                return
+            if kind in {"turn_end", "model_end", "agent_end"}:
+                key = f"model.completed:{_safe_text(event.get('at') or event.get('timestamp') or 'runtime', limit=80)}"
+                self._append_in_tx(connection, "model.completed", key, attempt=attempt, payload={"status": "completed"}, status="completed", occurred_at=occurred_at)
+                return
+            if kind == "text_end":
+                self._append_in_tx(connection, "output.observed", "output.observed:text_end", attempt=attempt, payload={"kind": "assistant_text"}, status="observed", occurred_at=occurred_at)
+                return
+            if kind in {"unknown", "error", "context_compaction"}:
+                self._append_in_tx(connection, "evaluation.recorded", f"evaluation:{kind}:{_safe_text(event.get('at') or event.get('timestamp') or 'runtime', limit=80)}", attempt=attempt, payload={"kind": kind, "status": "observed"}, status="observed", occurred_at=occurred_at)
+
+    def record_runtime_result(self, result: object) -> None:
+        run, attempt = self.ensure_started()
+        preview = result[1] if isinstance(result, tuple) and len(result) > 1 else None
+        usage = _runtime_usage(preview)
+        with self.store.transaction() as connection:
+            current = self.store.get_run_attempt(self.workspace_id, attempt.id, connection=connection)
+            if current.status not in _TERMINAL_ATTEMPT_STATES and usage:
+                # Usage belongs to the current attempt even when its state is
+                # unchanged. The store advances the revision for this fact.
+                self.store.transition_run_attempt(self.workspace_id, attempt.id, "running", usage=usage, now=utc_now(), connection=connection)
+            self._append_in_tx(connection, "model.completed", "model.completed:runtime-result", attempt=attempt, payload={"status": "returned", "usage_recorded": bool(usage)}, status="completed")
+            self._append_in_tx(connection, "output.observed", "output.observed:runtime-result", attempt=attempt, payload={"kind": "assistant_result"}, status="observed")
+
+    def resume(self, *, reason: str = "execution_resumed") -> AgentRun:
+        run, attempt = self.ensure_started()
+        with self.store.transaction() as connection:
+            current = self.store.get_agent_run(self.workspace_id, run.id, connection=connection)
+            current_attempt = self.store.get_run_attempt(self.workspace_id, attempt.id, connection=connection)
+            if current.state in _TERMINAL_RUN_STATES:
+                self.run, self.attempt = current, current_attempt
+                return current
+            if current.state in {"waiting_user", "waiting_resource", "interrupted", "unknown"}:
+                current = self.store.transition_agent_run(
+                    self.workspace_id,
+                    run.id,
+                    "running",
+                    stage="running",
+                    now=utc_now(),
+                    connection=connection,
+                )
+            if current_attempt.status in {"waiting", "interrupted", "unknown"}:
+                current_attempt = self.store.transition_run_attempt(
+                    self.workspace_id,
+                    attempt.id,
+                    "running",
+                    now=utc_now(),
+                    connection=connection,
+                )
+            self._append_in_tx(
+                connection,
+                "run.resumed",
+                f"run.resumed:{reason}",
+                attempt=current_attempt,
+                payload={"reason": reason},
+                status="started",
+            )
+            self.run, self.attempt = current, current_attempt
+            return current
+
+    def wait_for_user(self, *, reason: str, decision_request_id: str | None = None) -> AgentRun:
+        run, attempt = self.ensure_started()
+        with self.store.transaction() as connection:
+            current = self.store.get_agent_run(self.workspace_id, run.id, connection=connection)
+            if current.state in _TERMINAL_RUN_STATES:
+                self.run = current
+                return current
+            if current.state == "running":
+                current = self.store.transition_agent_run(
+                    self.workspace_id,
+                    run.id,
+                    "waiting_user",
+                    stage="waiting",
+                    waiting_reason=reason,
+                    now=utc_now(),
+                    connection=connection,
+                )
+            current_attempt = self.store.get_run_attempt(self.workspace_id, attempt.id, connection=connection)
+            if current_attempt.status == "running":
+                current_attempt = self.store.transition_run_attempt(
+                    self.workspace_id,
+                    attempt.id,
+                    "waiting",
+                    now=utc_now(),
+                    connection=connection,
+                )
+            if decision_request_id:
+                current = self.store.update_agent_run_links(
+                    self.workspace_id,
+                    run.id,
+                    decision_request_id=decision_request_id,
+                    connection=connection,
+                )
+            self._append_in_tx(
+                connection,
+                "run.waiting",
+                f"run.waiting:user:{decision_request_id or reason}",
+                attempt=current_attempt,
+                payload={"reason": reason},
+                refs={"decision_request_id": decision_request_id} if decision_request_id else None,
+                status="waiting",
+            )
+            self.run, self.attempt = current, current_attempt
+            return current
+
+    def wait_for_resource(self, *, reason: str, job_id: str | None = None) -> AgentRun:
+        run, attempt = self.ensure_started()
+        with self.store.transaction() as connection:
+            current = self.store.get_agent_run(self.workspace_id, run.id, connection=connection)
+            if current.state in _TERMINAL_RUN_STATES:
+                return current
+            if current.state == "running":
+                current = self.store.transition_agent_run(
+                    self.workspace_id,
+                    run.id,
+                    "waiting_resource",
+                    stage="waiting_resource",
+                    waiting_reason=reason,
+                    now=utc_now(),
+                    connection=connection,
+                )
+            current_attempt = self.store.get_run_attempt(self.workspace_id, attempt.id, connection=connection)
+            if current_attempt.status == "running":
+                current_attempt = self.store.transition_run_attempt(
+                    self.workspace_id, attempt.id, "waiting", now=utc_now(), connection=connection
+                )
+            if job_id:
+                current = self.store.update_agent_run_links(
+                    self.workspace_id, run.id, current_job_id=job_id, connection=connection
+                )
+            self._append_in_tx(
+                connection,
+                "run.waiting",
+                f"run.waiting:resource:{job_id or reason}",
+                attempt=current_attempt,
+                payload={"reason": reason},
+                refs={"job_id": job_id} if job_id else None,
+                status="waiting",
+            )
+            self.run = current
+            self.attempt = current_attempt
+            return current
+
+    def bind_business_facts(
+        self,
+        *,
+        job_id: str | None = None,
+        job_status: str | None = None,
+        job_failure: str | None = None,
+        timeline_version_id: str | None = None,
+    ) -> None:
+        """Attach already-verified JobRun/TimelineVersion facts to the run."""
+        run, attempt = self.ensure_started()
+        if not job_id and not timeline_version_id:
+            return
+        with self.store.transaction() as connection:
+            current = self.store.get_agent_run(self.workspace_id, run.id, connection=connection)
+            if job_id:
+                step_id = f"agent_step_job_{_digest(f'{run.id}:{job_id}')}"
+                try:
+                    step = self.store.get_agent_step(self.workspace_id, step_id, connection=connection)
+                except KeyError:
+                    steps = self.store.list_agent_steps(self.workspace_id, attempt.id, connection=connection)
+                    job_step_status = "succeeded" if job_status == "succeeded" else "failed" if job_status in {"failed", "cancelled"} else "unknown" if job_status == "interrupted" else "waiting"
+                    step = AgentStep(
+                        id=step_id,
+                        run_id=run.id,
+                        attempt_id=attempt.id,
+                        parent_step_id=None,
+                        sequence=len(steps) + 1,
+                        kind="job_run",
+                        title="后台制作作业",
+                        status=job_step_status,
+                        progress=100 if job_status == "succeeded" else 0,
+                        summary={"job_id": job_id, "status": job_status or "unknown"},
+                        job_id=job_id,
+                        error={"reason": job_failure or "后台作业未完成"} if job_step_status in {"failed", "unknown"} else None,
+                        started_at=utc_now(),
+                        finished_at=utc_now() if job_step_status in _TERMINAL_STEP_STATES else None,
+                        created_at=utc_now(),
+                        updated_at=utc_now(),
+                    )
+                    self.store.create_agent_step(step, connection=connection)
+                else:
+                    job_step_status = "succeeded" if job_status == "succeeded" else "failed" if job_status in {"failed", "cancelled"} else "unknown" if job_status == "interrupted" else "waiting"
+                    if step.status != job_step_status and step.status not in _TERMINAL_STEP_STATES:
+                        step = self.store.transition_agent_step(
+                            self.workspace_id,
+                            step.id,
+                            job_step_status,
+                            progress=100 if job_step_status == "succeeded" else 0,
+                            summary={"job_id": job_id, "status": job_status or "unknown"},
+                            error={"reason": job_failure or "后台作业未完成"}
+                            if job_step_status in {"failed", "unknown"} else None,
+                            now=utc_now(),
+                            connection=connection,
+                        )
+                event_status = job_status or "unknown"
+                self._append_in_tx(connection, "job.created", f"job.created:{job_id}", attempt=attempt, step=step, payload={"job_id": job_id}, refs={"job_id": job_id}, status="created")
+                event_type = {"succeeded": "job.completed", "failed": "job.failed", "interrupted": "job.unknown", "cancelled": "job.failed"}.get(job_status, "job.progress")
+                self._append_in_tx(connection, event_type, f"job.state:{job_id}:{event_status}", attempt=attempt, step=step, payload={"job_id": job_id, "status": event_status, **({"failure": job_failure} if job_failure else {})}, refs={"job_id": job_id}, status=event_status)
+                if current.current_job_id != job_id:
+                    current = self.store.update_agent_run_links(self.workspace_id, run.id, current_job_id=job_id, connection=connection)
+            if timeline_version_id:
+                step_id = f"agent_step_timeline_{_digest(f'{run.id}:{timeline_version_id}')}"
+                try:
+                    step = self.store.get_agent_step(self.workspace_id, step_id, connection=connection)
+                except KeyError:
+                    steps = self.store.list_agent_steps(self.workspace_id, attempt.id, connection=connection)
+                    step = AgentStep(
+                        id=step_id,
+                        run_id=run.id,
+                        attempt_id=attempt.id,
+                        parent_step_id=None,
+                        sequence=len(steps) + 1,
+                        kind="timeline_edit",
+                        title="提交时间线版本",
+                        status="succeeded",
+                        progress=100,
+                        summary={"timeline_version_id": timeline_version_id},
+                        timeline_version_id=timeline_version_id,
+                        started_at=utc_now(),
+                        finished_at=utc_now(),
+                        created_at=utc_now(),
+                        updated_at=utc_now(),
+                    )
+                    self.store.create_agent_step(step, connection=connection)
+                self._append_in_tx(connection, "timeline.committed", f"timeline.committed:{timeline_version_id}", attempt=attempt, step=step, payload={"timeline_version_id": timeline_version_id}, refs={"timeline_version_id": timeline_version_id}, status="committed")
+                if current.current_timeline_version_id != timeline_version_id:
+                    current = self.store.update_agent_run_links(self.workspace_id, run.id, current_timeline_version_id=timeline_version_id, connection=connection)
+            self.run = current
+
+    def finish(self, status: str, *, failure: dict[str, object] | None = None, unknown_result: dict[str, object] | None = None, usage: dict[str, object] | None = None, job_id: str | None = None, timeline_version_id: str | None = None) -> AgentRun:
+        run, attempt = self.ensure_started()
+        target = {"succeeded": "succeeded", "failed": "failed", "cancelled": "cancelled", "unknown": "unknown"}.get(status)
+        if target is None:
+            raise ValueError(f"未知 AgentRun 结束状态 {status}")
+        with self.store.transaction() as connection:
+            current = self.store.get_agent_run(self.workspace_id, run.id, connection=connection)
+            if current.state in _TERMINAL_RUN_STATES:
+                self.run = current
+                return current
+            current_attempt = self.store.get_run_attempt(self.workspace_id, attempt.id, connection=connection)
+            if current.state in {"waiting_user", "waiting_resource"} and target != "cancelled":
+                current = self.store.transition_agent_run(self.workspace_id, run.id, "running", stage="running", now=utc_now(), connection=connection)
+            if current_attempt.status == "waiting" and target != "cancelled":
+                current_attempt = self.store.transition_run_attempt(self.workspace_id, attempt.id, "running", now=utc_now(), connection=connection)
+            attempt_updates = {"failure": failure} if failure is not None else {}
+            if usage is not None:
+                attempt_updates["usage"] = usage
+            current_attempt = self.store.transition_run_attempt(
+                self.workspace_id,
+                attempt.id,
+                target,
+                **attempt_updates,
+                now=utc_now(),
+                connection=connection,
+            ) if current_attempt.status != target else current_attempt
+            current = self.store.transition_agent_run(self.workspace_id, run.id, target, stage=target, progress=100 if target == "succeeded" else current.progress, failure=failure, unknown_result=unknown_result, now=utc_now(), connection=connection)
+            if job_id or timeline_version_id:
+                link_updates = {}
+                if job_id:
+                    link_updates["current_job_id"] = job_id
+                if timeline_version_id:
+                    link_updates["current_timeline_version_id"] = timeline_version_id
+                current = self.store.update_agent_run_links(
+                    self.workspace_id,
+                    run.id,
+                    **link_updates,
+                    connection=connection,
+                )
+            event_type = {"succeeded": "run.succeeded", "failed": "run.failed", "cancelled": "run.cancelled", "unknown": "run.failed"}[target]
+            self._append_in_tx(connection, event_type, f"run.terminal:{target}", attempt=current_attempt, payload={"state": target, **({"failure": failure} if failure else {}), **({"unknown": unknown_result} if unknown_result else {})}, status=target)
+            self.run = current
+            self.attempt = current_attempt
+            return current
+
+
+def run_with_agent_run(
+    runner: Callable[..., object],
+    *,
+    store,
+    kind: str,
+    runner_args: tuple[object, ...],
+    runner_kwargs: dict[str, object],
+) -> object:
+    """Run an assistant entry point while preserving its legacy callback."""
+    turn_id = runner_kwargs.get("turn_id")
+    if not isinstance(turn_id, str) or not turn_id:
+        return runner(*runner_args, **runner_kwargs)
+    message = str(runner_kwargs.get("message") or "")
+    bridge = AgentRunRuntimeBridge(
+        store,
+        workspace_id=str(runner_kwargs["workspace_id"]),
+        turn_id=turn_id,
+        message=message,
+        kind=kind,
+        conversation_id=str(runner_kwargs["conversation_id"]) if runner_kwargs.get("conversation_id") else None,
+        creation_task_id=str(runner_kwargs["task_id"]) if runner_kwargs.get("task_id") else None,
+        caller_user_id=str(runner_kwargs["caller_user_id"]) if runner_kwargs.get("caller_user_id") else None,
+    )
+    bridge.ensure_started()
+    original = runner_kwargs.get("on_event")
+
+    def on_event(event: dict[str, object]) -> None:
+        bridge.observe(event)
+        if callable(original):
+            original(event)
+
+    values = dict(runner_kwargs)
+    values["on_event"] = on_event
+    try:
+        result = runner(*runner_args, **values)
+    except Exception as exc:
+        name = type(exc).__name__
+        if name == "AssistantStopped":
+            bridge.finish("cancelled")
+        elif name == "AssistantUnavailable":
+            bridge.finish("failed", failure={"cause": str(getattr(exc, "cause", "unknown"))})
+        else:
+            bridge.finish("unknown", unknown_result={"reason": "runtime_exception", "exception": name})
+        raise
+    bridge.record_runtime_result(result)
+    return result
+

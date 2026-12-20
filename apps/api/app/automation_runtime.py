@@ -20,6 +20,7 @@ from app.creation.topic_contracts import TopicCandidate, TopicEvidenceReference,
 from app.creation_execution import CreationJobOwnerVerifier
 from app.platform_publish.queue import PlatformPublishOwnerVerifier
 from app.creation.contracts import CreationTask
+from app.agent_runs.runtime import AgentRunRuntimeBridge
 from app.schemas import CreationPlanPreviewRequest
 from app.topics import CreationTaskTopicGenerationError, CreationTaskTopicInput, OpenAICompatibleCreationTaskTopicGenerator
 from fastapi import HTTPException
@@ -361,6 +362,83 @@ class AutomationRuntime:
         projection.update(confirmation=confirmation,execution={**run["execution"], "job_ids":[job.id for job in jobs],"device_request_ids":requests,"output_refs":[ref for job in jobs for ref in job.output_refs]})
         return projection
 
+    def _agent_run_bridge(self, run):
+        definition = run["definition"]
+        return AgentRunRuntimeBridge(
+            self.production.agent_run_records,
+            workspace_id=run["workspace_id"],
+            turn_id=run["id"],
+            message=definition.get("goal") or definition.get("name") or "自动任务",
+            kind="automation",
+            source="scheduled_task",
+            creation_task_id=run.get("task_id"),
+            automation_id=run.get("automation_id"),
+            automation_run_id=run["id"],
+            caller_user_id=run.get("member_id"),
+            identity_key=f"automation-run:{run['id']}",
+        )
+
+    def _sync_agent_run(self, run) -> None:
+        bridge = self._agent_run_bridge(run)
+        bridge.ensure_started()
+
+        job = None
+        timeline_version_id = None
+        task_id = run.get("task_id")
+        if task_id:
+            jobs = self.production.job_records.list_job_runs(run["workspace_id"], task_id)
+            if run.get("job_id"):
+                job = next((item for item in jobs if item.id == run["job_id"]), None)
+            if job is None and jobs:
+                job = jobs[-1]
+            try:
+                task = self.production.task_records.get_creation_task(run["workspace_id"], task_id)
+            except KeyError:
+                task = None
+            if task is not None:
+                timeline_version_id = task.current_timeline_version_id
+
+        bridge.bind_business_facts(
+            job_id=job.id if job is not None else None,
+            job_status=job.status if job is not None else None,
+            job_failure=job.failure_reason if job is not None else None,
+            timeline_version_id=timeline_version_id,
+        )
+
+        state = run["state"]
+        if state == "completed":
+            bridge.finish(
+                "succeeded",
+                job_id=job.id if job is not None else None,
+                timeline_version_id=timeline_version_id,
+            )
+        elif state == "cancelled":
+            bridge.finish(
+                "cancelled",
+                job_id=job.id if job is not None else None,
+                timeline_version_id=timeline_version_id,
+            )
+        elif state == "failed":
+            bridge.finish(
+                "failed",
+                failure={"cause": run.get("reason") or run.get("reason_code") or "automation_failed"},
+                job_id=job.id if job is not None else None,
+                timeline_version_id=timeline_version_id,
+            )
+        elif state in {"blocked", "waiting_review"}:
+            bridge.wait_for_user(reason=run.get("reason_code") or "review_required")
+        elif state == "running":
+            if job is not None and job.status in {"queued", "running", "interrupted"}:
+                bridge.wait_for_resource(reason="job_pending", job_id=job.id)
+            else:
+                bridge.resume(reason=f"automation:{run.get('stage') or 'running'}")
+
+    def sync_agent_runs(self) -> None:
+        with self.service.connect() as conn:
+            rows = conn.execute("SELECT * FROM automation_runs ORDER BY updated_at ASC, id ASC").fetchall()
+        for row in rows:
+            self._sync_agent_run(self.service.run(row))
+
     def project_state(self, actor, run):
         task = self.production.task_records.get_creation_task(actor.workspace_id,run["task_id"])
         if task.owner_user_id != self.reader(actor):
@@ -423,6 +501,7 @@ class AutomationRuntime:
                 with self._tick_lock:
                     if not self.stop_event.is_set() and not self._paused.is_set():
                         self.service.tick()
+                        self.sync_agent_runs()
                         self.driver_error = None
             except (ValueError,KeyError,OSError,sqlite3.Error) as exc:
                 self.driver_error = str(exc)

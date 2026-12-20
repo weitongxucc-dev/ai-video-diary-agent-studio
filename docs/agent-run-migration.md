@@ -19,6 +19,17 @@
 | TimelineVersion | `current_timeline_version_id`、AgentStep `timeline_version_id`、事件 `refs` | 时间线版本不变性和采用关系仍由 TimelineVersion 负责 |
 | TaskEvent / 其他业务回执 | 统一事件信封的 `refs`、`causation_id` | 原有事件和回执继续保留，不能被 AgentRun 事件覆盖 |
 
+## 当前运行接线
+
+运行适配器已从以下边界开始写入统一事实，旧对象仍是各自的事实源：
+
+- 对话与作品助手入口以 `assistant-turn:{turn_id}` 作为幂等键。Pi 的工具开始、进度、结束、等待确认、模型结果和输出观察映射为 AgentRun 事件，并把工具结果写入 AgentStep 与 ToolReceipt。
+- `JobRun` 和当前 `TimelineVersion` 只在业务结果已经持久化后绑定到 AgentRun。后台作业排队、执行中、失败或完成不会由助手事件直接伪造。
+- 每个 `AutomationRun` 以 `automation-run:{automation_run_id}` 作为独立幂等键，关联 `automation_id`、`automation_run_id` 和已创建的 `CreationTask`。等待审核映射为 `waiting_user`，等待后台作业映射为 `waiting_resource`，恢复沿同一 AgentRun 继续。
+- 重复回放和进程重启复用原幂等键与 `current_attempt_id`。只有明确重试或执行器切换才创建新的 RunAttempt。
+
+这批接线只负责运行事实适配，不改变首页、轨迹或统计投影，也不把遥测采样当作业务成功证据。未接入的历史对话、历史自动任务和旧局部日志继续按下文的不可迁移边界处理。
+
 历史 Pi session、助手轨迹和现有 `task_events` 不转换成新的 AgentRun 事件。只有新用例在确定事实发生后，才写入 AgentRun、统一事件信封和相应的业务对象回执。
 
 ## 不可迁移数据

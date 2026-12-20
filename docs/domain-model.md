@@ -560,6 +560,8 @@ Conversation / AutomationRun
 
 轨迹和首页都是只读投影：`TrajectoryProjection` 读取运行事件和业务引用，`HomeRunProjection` 读取运行摘要、待处理决定、作业、版本和输出。二者不能成为新的可写状态库。
 
+当前运行适配以业务入口的稳定幂等键接线。对话入口使用 `assistant-turn:{turn_id}`，自动任务发生使用 `automation-run:{automation_run_id}`。Pi 回调只负责补充工具和模型执行事实，`JobRun`、`CreationTask`、`TimelineVersion` 和 `AutomationRun` 的状态仍须先由原业务用例落盘，再由适配器写入引用和事件。适配器可在重启后复用同一运行和 attempt，不能以重复回调创建第二个工具步骤或把排队作业写成完成。
+
 迁移与旧数据边界见[AgentRun 迁移说明](agent-run-migration.md)。历史局部日志不自动拼接为新的 AgentRun，既有业务对象继续保留各自事实源。
 
 ## 8. 变换与依赖

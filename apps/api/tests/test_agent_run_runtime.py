@@ -1,0 +1,208 @@
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+
+from app.agent_runs.runtime import AgentRunRuntimeBridge, run_with_agent_run
+from app.automation_runtime import AutomationRuntime
+from app.production import ProductionRepository
+
+
+def _repository(tmp_path: Path) -> ProductionRepository:
+    return ProductionRepository(
+        database_path=tmp_path / "agent-run-runtime.sqlite3",
+        video_library_path=tmp_path / "library",
+    )
+
+
+def test_runtime_bridge_replays_tool_facts_and_usage_without_duplicates(tmp_path: Path) -> None:
+    repository = _repository(tmp_path)
+    bridge = AgentRunRuntimeBridge(
+        repository.agent_run_records,
+        workspace_id="workspace-a",
+        turn_id="turn-1",
+        message="读取并整理素材",
+        kind="conversation",
+    )
+    bridge.ensure_started()
+
+    start = {"type": "tool_start", "tool_id": 1, "label": "读取素材"}
+    end = {
+        "type": "tool_end",
+        "tool_id": 1,
+        "label": "读取素材",
+        "ok": True,
+        "summary": "已读取 2 个片段",
+    }
+    bridge.observe(start)
+    bridge.observe(start)
+    bridge.observe({**start, "type": "tool_progress", "progress": 0.5})
+    bridge.observe(end)
+    bridge.observe(end)
+    bridge.record_runtime_result(
+        (
+            "已完成",
+            {
+                "provider": "local",
+                "model": "4B",
+                "usage_status": "known",
+                "provider_usage": {"input": 12, "output": 8},
+            },
+        )
+    )
+    finished = bridge.finish("succeeded")
+
+    reopened = _repository(tmp_path).agent_run_records
+    run = reopened.get_agent_run("workspace-a", finished.id)
+    attempts = reopened.list_run_attempts("workspace-a", run.id)
+    steps = reopened.list_agent_steps("workspace-a", attempts[0].id)
+    receipt_id = "agent_receipt_" + hashlib.sha256(
+        f"{attempts[0].id}:1:读取素材".encode()
+    ).hexdigest()[:28]
+    receipt = reopened.get_tool_receipt("workspace-a", receipt_id)
+    events = reopened.list_events("workspace-a", run.id)
+
+    assert run.state == "succeeded"
+    assert len(attempts) == 1
+    assert attempts[0].usage == {
+        "provider": "local",
+        "model": "4B",
+        "usage_status": "known",
+        "provider_usage": {"input": 12, "output": 8},
+    }
+    assert len(steps) == 1
+    assert steps[0].status == "succeeded"
+    assert receipt.status == "succeeded"
+    assert receipt.output_summary == {"summary": "已读取 2 个片段"}
+    assert [event.event_type for event in events] == [
+        "run.created",
+        "planning.started",
+        "planning.completed",
+        "run.started",
+        "tool.requested",
+        "tool.started",
+        "tool.progress",
+        "tool.completed",
+        "model.completed",
+        "output.observed",
+        "run.succeeded",
+    ]
+
+    replay = AgentRunRuntimeBridge(
+        reopened,
+        workspace_id="workspace-a",
+        turn_id="turn-1",
+        message="读取并整理素材",
+        kind="conversation",
+    )
+    _, replay_attempt = replay.ensure_started()
+    assert replay_attempt.id == attempts[0].id
+    assert len(reopened.list_run_attempts("workspace-a", run.id)) == 1
+
+
+def test_run_with_agent_run_preserves_legacy_callback_and_result(tmp_path: Path) -> None:
+    repository = _repository(tmp_path)
+    observed: list[dict[str, object]] = []
+
+    def runner(*, workspace_id, turn_id, message, on_event):
+        assert (workspace_id, turn_id, message) == ("workspace-a", "turn-2", "生成视频")
+        on_event({"type": "turn_start"})
+        on_event({"type": "text_end"})
+        return "reply", {"usage_status": "unknown"}
+
+    result = run_with_agent_run(
+        runner,
+        store=repository.agent_run_records,
+        kind="creation",
+        runner_args=(),
+        runner_kwargs={
+            "workspace_id": "workspace-a",
+            "turn_id": "turn-2",
+            "message": "生成视频",
+            "on_event": observed.append,
+        },
+    )
+
+    assert result == ("reply", {"usage_status": "unknown"})
+    assert [event["type"] for event in observed] == ["turn_start", "text_end"]
+    runs = repository.agent_run_records.list_agent_runs("workspace-a")
+    assert len(runs) == 1
+    assert runs[0].kind == "creation"
+    assert runs[0].state == "running"
+    assert [event.event_type for event in repository.agent_run_records.list_events("workspace-a", runs[0].id)] == [
+        "run.created",
+        "planning.started",
+        "planning.completed",
+        "run.started",
+        "model.requested",
+        "output.observed",
+        "model.completed",
+        "output.observed",
+    ]
+
+
+def test_automation_occurrence_uses_the_same_agent_run_facts(tmp_path: Path) -> None:
+    repository = _repository(tmp_path)
+    runtime = object.__new__(AutomationRuntime)
+    runtime.production = repository
+
+    run = {
+        "id": "automation_run_1",
+        "automation_id": "automation_1",
+        "automation_run_id": "automation_run_1",
+        "workspace_id": "workspace-a",
+        "member_id": "member-1",
+        "task_id": None,
+        "job_id": None,
+        "state": "waiting_review",
+        "stage": "plan",
+        "reason_code": "plan_confirmation_required",
+        "reason": "等待审核",
+        "definition": {"name": "每日选题", "goal": "每天生成一条选题"},
+    }
+    runtime._sync_agent_run(run)
+
+    store = repository.agent_run_records
+    runs = store.list_agent_runs("workspace-a")
+    assert len(runs) == 1
+    assert runs[0].kind == "automation"
+    assert runs[0].source == "scheduled_task"
+    assert runs[0].automation_id == "automation_1"
+    assert runs[0].automation_run_id == "automation_run_1"
+    assert runs[0].state == "waiting_user"
+
+    runtime._sync_agent_run({**run, "state": "completed", "reason": "已完成"})
+    finished = store.get_agent_run("workspace-a", runs[0].id)
+    assert finished.state == "succeeded"
+    assert [event.event_type for event in store.list_events("workspace-a", finished.id)][-1] == "run.succeeded"
+
+
+def test_unknown_recovery_creates_a_new_attempt_on_the_same_run(tmp_path: Path) -> None:
+    repository = _repository(tmp_path)
+    first = AgentRunRuntimeBridge(
+        repository.agent_run_records,
+        workspace_id="workspace-a",
+        turn_id="turn-recovery",
+        message="生成视频",
+        kind="creation",
+    )
+    first.ensure_started()
+    first.finish("unknown", unknown_result={"reason": "executor_restarted"})
+
+    recovered = AgentRunRuntimeBridge(
+        repository.agent_run_records,
+        workspace_id="workspace-a",
+        turn_id="turn-recovery",
+        message="生成视频",
+        kind="creation",
+    )
+    run, attempt = recovered.ensure_started()
+    attempts = repository.agent_run_records.list_run_attempts("workspace-a", run.id)
+    events = repository.agent_run_records.list_events("workspace-a", run.id)
+
+    assert run.state == "running"
+    assert len(attempts) == 2
+    assert attempt.attempt_number == 2
+    assert attempt.parent_attempt_id == attempts[0].id
+    assert events[-1].event_type == "run.resumed"
+    assert events[-1].attempt_id == attempt.id

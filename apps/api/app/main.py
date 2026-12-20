@@ -82,6 +82,7 @@ from app.assistant_pi import (
     stop_all_assistant_turns,
 )
 from app.assistant.projection import _safe_compaction_event, public_tool_event
+from app.agent_runs.runtime import AgentRunRuntimeBridge, run_with_agent_run
 from app.assistant_goal_continuation import GoalContinuationService, GoalResultProjection, GoalProjectionRejected
 
 from app.compound_edits import compile_compound_edit as compile_compound_edit
@@ -2985,7 +2986,8 @@ def _home_plan_http_adapter():
         current_workspace_id_for=lambda: current_workspace_id,
         forget_turn_control_for=lambda: forget_turn_control,
         home_plan_for=lambda: home_plan,
-        run_plan_turn_for=lambda: run_plan_turn,
+        run_plan_turn_for=lambda: _agent_run_plan_turn,
+        agent_run_finalize_for=lambda: _finalize_agent_run_for_turn,
     )
 
 
@@ -3508,6 +3510,108 @@ def _assistant_stream_transport():
     )
 
 
+def _assistant_agent_run_kind(values: dict[str, object], *, planning: bool = False) -> str:
+    task_id = values.get("task_id")
+    if task_id:
+        return "edit" if values.get("stage") in {"montage", "review"} else "creation"
+    if values.get("material_selection") or any(
+        isinstance(item, dict) and item.get("kind") == "material"
+        for item in (values.get("selected_references") or [])
+    ):
+        return "material_analysis"
+    return "creation" if values.get("creation_request") else "conversation"
+
+
+def _agent_run_task_turn(*args, **values):
+    return run_with_agent_run(
+        run_task_turn,
+        store=production_repo.agent_run_records,
+        kind=_assistant_agent_run_kind(values),
+        runner_args=args,
+        runner_kwargs=values,
+    )
+
+
+def _agent_run_plan_turn(*args, **values):
+    return run_with_agent_run(
+        run_plan_turn,
+        store=production_repo.agent_run_records,
+        kind=_assistant_agent_run_kind(values, planning=True),
+        runner_args=args,
+        runner_kwargs=values,
+    )
+
+
+def _finalize_agent_run_for_turn(turn_id: str):
+    store = production_repo.agent_run_records
+    run = store.find_agent_run_by_idempotency_key(f"assistant-turn:{turn_id}")
+    if run is None:
+        return None
+    turn = conversation_repo.get_turn(turn_id)
+    if not turn:
+        return None
+    bridge = AgentRunRuntimeBridge(
+        store,
+        workspace_id=run.workspace_id,
+        turn_id=turn_id,
+        message=str(turn.get("user_message") or run.goal_summary),
+        kind=run.kind,
+        source=run.source,
+        conversation_id=run.conversation_id,
+        creation_task_id=run.creation_task_id,
+        creation_request_id=run.creation_request_id,
+        caller_user_id=run.created_by,
+    )
+    bridge.ensure_started()
+    result = turn.get("result") or {}
+    actions = result.get("goal_business_actions") if isinstance(result, dict) else []
+    actions = actions if isinstance(actions, list) else []
+    job_id = next(
+        (
+            str(item.get("id"))
+            for item in actions
+            if isinstance(item, dict)
+            and item.get("kind") in {"media_job", "execution_status"}
+            and item.get("id")
+        ),
+        None,
+    )
+    job_status = None
+    job_failure = None
+    if job_id and run.creation_task_id:
+        try:
+            job = production_repo.job_records.get_job_run(run.workspace_id, job_id)
+        except KeyError:
+            job = None
+        if job is not None:
+            job_status = job.status
+            job_failure = job.failure_reason
+            bridge.bind_business_facts(job_id=job.id, job_status=job.status, job_failure=job.failure_reason)
+    timeline_version_id = None
+    if run.creation_task_id:
+        try:
+            task = production_repo.task_records.get_creation_task(run.workspace_id, run.creation_task_id)
+        except KeyError:
+            task = None
+        if task is not None and task.current_timeline_version_id:
+            timeline_version_id = task.current_timeline_version_id
+            bridge.bind_business_facts(timeline_version_id=timeline_version_id)
+    if turn["status"] == "stopped":
+        return bridge.finish("cancelled", job_id=job_id, timeline_version_id=timeline_version_id)
+    if turn["status"] == "failed":
+        failure = {"cause": result.get("failure_cause") or result.get("reason") or "assistant_turn_failed"}
+        return bridge.finish("failed", failure=failure, job_id=job_id, timeline_version_id=timeline_version_id)
+    if turn["status"] == "running":
+        return run
+    if job_status in {"queued", "running", "interrupted"}:
+        return bridge.wait_for_resource(reason="job_pending", job_id=job_id)
+    if job_status == "failed":
+        return bridge.finish("failed", failure={"cause": job_failure or "job_failed"}, job_id=job_id, timeline_version_id=timeline_version_id)
+    if job_status == "cancelled":
+        return bridge.finish("cancelled", job_id=job_id, timeline_version_id=timeline_version_id)
+    return bridge.finish("succeeded", job_id=job_id, timeline_version_id=timeline_version_id)
+
+
 def _task_turn_http_adapter():
     return TaskTurnHTTPAdapter(
         conversations_for=lambda: conversation_repo,
@@ -3544,7 +3648,8 @@ def _task_turn_http_adapter():
         request_actor=_request_permit_actor,
         require_actor=_require_permit_actor,
         native_handler=_ordinary_native_handler,
-        run_task=lambda *args, **values: run_task_turn(*args, **values),
+        run_task=lambda *args, **values: _agent_run_task_turn(*args, **values),
+        agent_run_finalize=lambda turn_id: _finalize_agent_run_for_turn(turn_id),
         register_control=lambda turn_id: register_turn_control(turn_id),
         forget_control=lambda turn_id: forget_turn_control(turn_id),
         stop_control=lambda turn_id: request_stop_turn(turn_id),
