@@ -141,12 +141,12 @@ class AgentRunRecordStore:
                     progress, needs_user_action, waiting_reason, conversation_id,
                     automation_id, automation_run_id, creation_request_id, creation_task_id,
                     parent_run_id, idempotency_key, authorization_ref, current_attempt_id,
-                    current_step_id, current_job_id, current_timeline_version_id,
+                    current_step_id, current_job_id, current_device_request_id, current_timeline_version_id,
                     decision_request_id, input_refs_json, output_refs_json, failure_json,
                     unknown_result_json, trace_group_id, created_by, created_at, started_at,
                     finished_at, updated_at, revision
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 self._agent_run_values(run),
             )
@@ -302,6 +302,7 @@ class AgentRunRecordStore:
         current_attempt_id: str | None | object = _UNSET,
         current_step_id: str | None | object = _UNSET,
         current_job_id: str | None | object = _UNSET,
+        current_device_request_id: str | None | object = _UNSET,
         current_timeline_version_id: str | None | object = _UNSET,
         decision_request_id: str | None | object = _UNSET,
         input_refs: list[str] | object = _UNSET,
@@ -318,6 +319,7 @@ class AgentRunRecordStore:
                     current_attempt_id=current_attempt_id,
                     current_step_id=current_step_id,
                     current_job_id=current_job_id,
+                    current_device_request_id=current_device_request_id,
                     current_timeline_version_id=current_timeline_version_id,
                     decision_request_id=decision_request_id,
                     input_refs=input_refs,
@@ -333,6 +335,11 @@ class AgentRunRecordStore:
             "current_attempt_id": current.current_attempt_id if current_attempt_id is _UNSET else current_attempt_id,
             "current_step_id": current.current_step_id if current_step_id is _UNSET else current_step_id,
             "current_job_id": current.current_job_id if current_job_id is _UNSET else current_job_id,
+            "current_device_request_id": (
+                current.current_device_request_id
+                if current_device_request_id is _UNSET
+                else current_device_request_id
+            ),
             "current_timeline_version_id": (
                 current.current_timeline_version_id
                 if current_timeline_version_id is _UNSET
@@ -347,7 +354,7 @@ class AgentRunRecordStore:
         changed = connection.execute(
             """
             UPDATE agent_runs SET current_attempt_id=?, current_step_id=?, current_job_id=?,
-                current_timeline_version_id=?, decision_request_id=?, input_refs_json=?,
+                current_device_request_id=?, current_timeline_version_id=?, decision_request_id=?, input_refs_json=?,
                 output_refs_json=?, updated_at=?, revision=?
             WHERE workspace_id=? AND id=? AND revision=?
             """,
@@ -355,6 +362,7 @@ class AgentRunRecordStore:
                 next_run.current_attempt_id,
                 next_run.current_step_id,
                 next_run.current_job_id,
+                next_run.current_device_request_id,
                 next_run.current_timeline_version_id,
                 next_run.decision_request_id,
                 _json_object(next_run.input_refs),
@@ -1082,7 +1090,7 @@ class AgentRunRecordStore:
             automation_run_id=row["automation_run_id"], creation_request_id=row["creation_request_id"],
             creation_task_id=row["creation_task_id"], parent_run_id=row["parent_run_id"],
             idempotency_key=str(row["idempotency_key"]), authorization_ref=row["authorization_ref"],
-            current_attempt_id=row["current_attempt_id"], current_step_id=row["current_step_id"], current_job_id=row["current_job_id"],
+            current_attempt_id=row["current_attempt_id"], current_step_id=row["current_step_id"], current_job_id=row["current_job_id"], current_device_request_id=row["current_device_request_id"],
             current_timeline_version_id=row["current_timeline_version_id"], decision_request_id=row["decision_request_id"],
             input_refs=_decode_string_list(row["input_refs_json"]), output_refs=_decode_string_list(row["output_refs_json"]),
             failure=_decode_object(row["failure_json"]), unknown_result=_decode_object(row["unknown_result_json"]),
@@ -1166,7 +1174,7 @@ class AgentRunRecordStore:
             run.id, run.workspace_id, run.kind, run.source, run.title, run.goal_summary, run.state, run.stage, run.progress,
             int(run.needs_user_action), run.waiting_reason, run.conversation_id, run.automation_id, run.automation_run_id,
             run.creation_request_id, run.creation_task_id, run.parent_run_id, run.idempotency_key, run.authorization_ref,
-            run.current_attempt_id, run.current_step_id, run.current_job_id, run.current_timeline_version_id, run.decision_request_id,
+            run.current_attempt_id, run.current_step_id, run.current_job_id, run.current_device_request_id, run.current_timeline_version_id, run.decision_request_id,
             _json_object(run.input_refs), _json_object(run.output_refs), _encode_optional_object(run.failure),
             _encode_optional_object(run.unknown_result), run.trace_group_id, run.created_by, run.created_at.isoformat(),
             _encode_optional_dt(run.started_at), _encode_optional_dt(run.finished_at), run.updated_at.isoformat(), run.revision,

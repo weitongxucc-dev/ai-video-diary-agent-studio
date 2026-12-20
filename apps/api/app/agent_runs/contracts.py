@@ -271,6 +271,7 @@ class AgentRun:
     current_attempt_id: str | None = None
     current_step_id: str | None = None
     current_job_id: str | None = None
+    current_device_request_id: str | None = None
     current_timeline_version_id: str | None = None
     decision_request_id: str | None = None
     input_refs: list[str] = field(default_factory=list)
@@ -385,6 +386,7 @@ def validate_agent_run(run: AgentRun) -> None:
         "current_attempt_id",
         "current_step_id",
         "current_job_id",
+        "current_device_request_id",
         "current_timeline_version_id",
         "decision_request_id",
     ):

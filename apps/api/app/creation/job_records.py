@@ -437,6 +437,18 @@ class JobRunRecordStore:
                 "WHERE workspace_id=? AND owner_id=? AND owner_type='creation_job' ORDER BY created_at,id", (workspace_id, job_id)).fetchall()
         return request_rows
 
+    def current_creation_job_request_id(self, workspace_id: str, job_id: str) -> str | None:
+        """Return the deterministic active device request for one creation job."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id FROM device_work_requests "
+                "WHERE workspace_id=? AND owner_type='creation_job' AND owner_id=? "
+                "AND state IN ('waiting','blocked','granted','yield_requested') "
+                "ORDER BY created_at ASC, id ASC LIMIT 1",
+                (workspace_id, job_id),
+            ).fetchone()
+        return str(row["id"]) if row is not None else None
+
     def list_cancelled_creation_execution_requests(self):
         with self._connect() as conn:
             cancelled_requests = conn.execute(

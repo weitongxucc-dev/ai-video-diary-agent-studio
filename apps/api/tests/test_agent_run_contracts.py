@@ -414,7 +414,12 @@ def test_agent_run_migration_and_repository_wiring_are_present(tmp_path: Path) -
         version = connection.execute(
             "SELECT max(version) FROM production_schema_migrations"
         ).fetchone()[0]
-        assert version == PRODUCTION_SCHEMA_VERSION == 35
+        assert version == PRODUCTION_SCHEMA_VERSION == 36
+        columns = {
+            row[1]
+            for row in connection.execute("PRAGMA table_info(agent_runs)")
+        }
+        assert "current_device_request_id" in columns
         tables = {
             row[0]
             for row in connection.execute(

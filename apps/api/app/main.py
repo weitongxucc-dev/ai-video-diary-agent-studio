@@ -3621,7 +3621,15 @@ def _finalize_agent_run_for_turn(turn_id: str):
     if turn["status"] == "running":
         return run
     if job_status in {"queued", "running", "interrupted"}:
-        return bridge.wait_for_resource(reason="job_pending", job_id=job_id)
+        device_request_id = (
+            production_repo.job_records.current_creation_job_request_id(run.workspace_id, job_id)
+            if job_id else None
+        )
+        return bridge.wait_for_resource(
+            reason="job_pending",
+            job_id=job_id,
+            device_request_id=device_request_id,
+        )
     if job_status == "failed":
         return bridge.finish("failed", failure={"cause": job_failure or "job_failed"}, job_id=job_id, timeline_version_id=timeline_version_id)
     if job_status == "cancelled":

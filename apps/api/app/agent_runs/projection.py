@@ -63,6 +63,7 @@ class TrajectoryRunSummary(BaseModel):
     current_attempt_id: str | None = None
     current_step_id: str | None = None
     current_job_id: str | None = None
+    current_device_request_id: str | None = None
     current_timeline_version_id: str | None = None
     decision_request_id: str | None = None
     input_refs: list[str] = Field(default_factory=list)
@@ -99,6 +100,8 @@ class TrajectoryJobProjection(BaseModel):
 
     job_id: str
     task_id: str | None = None
+    device_request_id: str | None = None
+    resource_wait: "TrajectoryResourceWaitProjection | None" = None
     kind: str | None = None
     status: str
     progress: int | None = Field(default=None, ge=0, le=100)
@@ -111,6 +114,15 @@ class TrajectoryJobProjection(BaseModel):
     finished_at: datetime | None = None
     updated_at: datetime | None = None
     references: list[ProjectionReference] = Field(default_factory=list)
+
+
+class TrajectoryResourceWaitProjection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: str
+    state: str
+    wait_reason: str | None = None
+    resource_wait: dict[str, object] | None = None
 
 
 class TrajectoryTimelineProjection(BaseModel):
@@ -238,6 +250,7 @@ class TrajectoryDiagnostics(BaseModel):
     recovery_count: int = Field(ge=0)
     current_attempt_id: str | None = None
     current_attempt_number: int | None = Field(default=None, ge=1)
+    resource_wait: TrajectoryResourceWaitProjection | None = None
     usage_status_counts: dict[str, int] = Field(default_factory=dict)
     model_request_count: int = Field(ge=0)
     model_retry_count: int = Field(ge=0)
@@ -318,6 +331,7 @@ class HomeRunCard(BaseModel):
     current_attempt_id: str | None = None
     current_step_id: str | None = None
     current_job_id: str | None = None
+    current_device_request_id: str | None = None
     current_timeline_version_id: str | None = None
     attempt_count: int = Field(ge=0)
     recovery_count: int = Field(ge=0)
@@ -342,6 +356,7 @@ class HomeRunProjectionResponse(BaseModel):
     updated_after: datetime | None = None
 
 
+TrajectoryJobProjection.model_rebuild()
 TrajectoryStepProjection.model_rebuild()
 
 
@@ -613,6 +628,11 @@ class AgentRunProjection:
             recovery_count=max(0, len(attempts) - 1),
             current_attempt_id=_safe_ref(current_attempt.id) if current_attempt else None,
             current_attempt_number=current_attempt.attempt_number if current_attempt else None,
+            resource_wait=(
+                jobs.get(run.current_job_id).resource_wait
+                if run.current_job_id and jobs.get(run.current_job_id) is not None
+                else None
+            ),
             usage_status_counts=usage_status_counts,
             model_request_count=model_request_count,
             model_retry_count=model_retry_count,
@@ -641,13 +661,45 @@ class AgentRunProjection:
             return False
         return run.created_by in {viewer_user_id, "assistant", "system"}
 
+    def _resource_wait(
+        self,
+        workspace_id: str,
+        task_id: str | None,
+        job_id: str | None,
+        request_id: str | None,
+    ) -> TrajectoryResourceWaitProjection | None:
+        if self.production is None or not task_id or not job_id or not request_id:
+            return None
+        from app.device_scheduler import DeviceRequestReadAccess
+
+        raw = DeviceRequestReadAccess(
+            self.production.database_path,
+            owners=None,
+        ).resource_wait_for_creation_job(workspace_id, task_id, job_id, request_id)
+        if raw is None:
+            return None
+        return TrajectoryResourceWaitProjection(
+            request_id=_safe_text(raw["request_id"], limit=256),
+            state=_safe_text(raw["state"], limit=64),
+            wait_reason=_safe_text(raw["wait_reason"], limit=240)
+            if raw.get("wait_reason") else None,
+            resource_wait=_safe_summary(raw["resource_wait"])
+            if isinstance(raw.get("resource_wait"), dict) else None,
+        )
+
     def _run_or_none(self, workspace_id: str, run_id: str) -> AgentRun | None:
         try:
             return self.records.get_agent_run(workspace_id, run_id)
         except KeyError:
             return None
 
-    def _job(self, workspace_id: str, job_id: str) -> TrajectoryJobProjection:
+    def _job(
+        self,
+        workspace_id: str,
+        job_id: str,
+        *,
+        device_request_id: str | None = None,
+    ) -> TrajectoryJobProjection:
         job = None
         if self.production is not None:
             try:
@@ -658,11 +710,20 @@ class AgentRunProjection:
             return TrajectoryJobProjection(
                 job_id=job_id,
                 status="unknown",
+                device_request_id=_safe_ref(device_request_id),
                 references=_references(("job", job_id, "作业")),
             )
+        resource_wait = self._resource_wait(
+            workspace_id,
+            job.task_id,
+            job.id,
+            device_request_id,
+        )
         return TrajectoryJobProjection(
             job_id=job.id,
             task_id=job.task_id,
+            device_request_id=_safe_ref(device_request_id),
+            resource_wait=resource_wait,
             kind=job.kind,
             status=job.status,
             progress=job.progress,
@@ -965,7 +1026,11 @@ class AgentRunProjection:
                 )
             )
         if run.current_job_id:
-            jobs_by_id[run.current_job_id] = self._job(workspace_id, run.current_job_id)
+            jobs_by_id[run.current_job_id] = self._job(
+                workspace_id,
+                run.current_job_id,
+                device_request_id=run.current_device_request_id,
+            )
         if run.current_timeline_version_id:
             timelines_by_id[run.current_timeline_version_id] = self._timeline(
                 workspace_id, run.current_timeline_version_id
@@ -1039,6 +1104,7 @@ class AgentRunProjection:
             current_attempt_id=_safe_ref(run.current_attempt_id),
             current_step_id=_safe_ref(run.current_step_id),
             current_job_id=_safe_ref(run.current_job_id),
+            current_device_request_id=_safe_ref(run.current_device_request_id),
             current_timeline_version_id=_safe_ref(run.current_timeline_version_id),
             decision_request_id=_safe_ref(run.decision_request_id),
             input_refs=_safe_refs(run.input_refs),
@@ -1101,6 +1167,7 @@ class AgentRunProjection:
             current_attempt_id=_safe_ref(run.current_attempt_id),
             current_step_id=_safe_ref(run.current_step_id),
             current_job_id=_safe_ref(run.current_job_id),
+            current_device_request_id=_safe_ref(run.current_device_request_id),
             current_timeline_version_id=_safe_ref(run.current_timeline_version_id),
             attempt_count=len(attempts),
             recovery_count=max(0, len(attempts) - 1),
@@ -1111,6 +1178,7 @@ class AgentRunProjection:
                 ("conversation", run.conversation_id, "对话"),
                 ("task", run.creation_task_id, "作品"),
                 ("job", run.current_job_id, "作业"),
+                ("device_request", run.current_device_request_id, "资源请求"),
                 ("timeline", run.current_timeline_version_id, "时间线版本"),
                 ("automation", run.automation_run_id or run.automation_id, "自动任务"),
             ),

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from app.agent_runs.contracts import DecisionRequest
@@ -244,6 +245,104 @@ def test_trajectory_diagnostics_summarizes_recovery_without_replaying_facts(tmp_
     again = projection.trajectory("workspace-a", run.id, viewer_user_id="member-a")
     assert again.diagnostics.attempt_count == 2
     assert len(repository.agent_run_records.list_run_attempts("workspace-a", run.id)) == 2
+
+
+def test_trajectory_projects_bound_resource_wait_for_current_job(tmp_path: Path) -> None:
+    repository = _repository(tmp_path)
+    timestamp = "2026-01-01T12:00:00+00:00"
+    with repository._connect() as connection:
+        connection.execute(
+            """
+            INSERT INTO job_runs (
+                id, workspace_id, task_id, kind, idempotency_key, input_digest,
+                status, progress, attempt, output_refs_json, failure_reason,
+                impact, repair_action, created_at, started_at, finished_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "job-resource",
+                "workspace-a",
+                "task-resource",
+                "creation_task_execution",
+                "job-resource-key",
+                "digest-resource",
+                "queued",
+                0,
+                0,
+                "[]",
+                None,
+                None,
+                None,
+                timestamp,
+                None,
+                None,
+                timestamp,
+            ),
+        )
+        connection.execute(
+            """
+            INSERT INTO device_work_requests (
+                id, workspace_id, member_id, owner_type, owner_id, input_digest,
+                unit_key, source_refs_json, work_class, policy, not_before_utc,
+                window_json, first_ready_at_utc, eligible_since_utc,
+                eligible_wait_seconds, state, wait_reason, checkpoint_ref,
+                resources_json, created_at, updated_at, attempt_number,
+                retry_not_before_utc, last_failure_reason, last_grant_generation
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "request-resource",
+                "workspace-a",
+                "member-a",
+                "creation_job",
+                "job-resource",
+                "digest-resource",
+                "task_media:digest-resource",
+                json.dumps([]),
+                "normal_make",
+                "asap",
+                None,
+                None,
+                timestamp,
+                None,
+                0,
+                "waiting",
+                "resource_busy",
+                None,
+                json.dumps({"cpu": 1}),
+                timestamp,
+                timestamp,
+                1,
+                None,
+                None,
+                None,
+            ),
+        )
+    bridge = AgentRunRuntimeBridge(
+        repository.agent_run_records,
+        workspace_id="workspace-a",
+        turn_id="turn-resource-projection",
+        message="生成视频",
+        kind="creation",
+        creation_task_id="task-resource",
+        caller_user_id="member-a",
+    )
+    run = bridge.wait_for_resource(
+        reason="job_pending",
+        job_id="job-resource",
+        device_request_id="request-resource",
+    )
+    response = AgentRunProjection(
+        repository.agent_run_records,
+        production=repository,
+    ).trajectory("workspace-a", run.id, viewer_user_id="member-a")
+
+    assert response.run.current_device_request_id == "request-resource"
+    assert response.diagnostics.resource_wait is not None
+    assert response.diagnostics.resource_wait.state == "waiting"
+    assert response.diagnostics.resource_wait.wait_reason == "resource_busy"
+    assert response.jobs[0].resource_wait is not None
+    assert response.jobs[0].resource_wait.request_id == "request-resource"
 
 
 def test_projection_exposes_parent_run_for_automatic_continuation(tmp_path: Path) -> None:

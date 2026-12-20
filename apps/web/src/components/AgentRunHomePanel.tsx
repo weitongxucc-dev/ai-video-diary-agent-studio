@@ -16,6 +16,16 @@ const groupLabels: Array<[AgentRunHomeGroup, string]> = [
   ["failed_unknown", "需要核对"],
 ];
 
+function resourceWaitLabel(state: string) {
+  return {
+    waiting: "等待设备资源",
+    blocked: "等待设备资源",
+    granted: "已安排执行",
+    yield_requested: "等待设备释放",
+    done: "资源已释放",
+  }[state] ?? "正在核对资源状态";
+}
+
 function compactCount(value: number, label: string) {
   return value > 0 ? `${value} ${label}` : null;
 }
@@ -101,6 +111,7 @@ export function AgentRunHomePanel({ enabled = true }: { enabled?: boolean }) {
             <div><dt>时间线版本</dt><dd>{diagnostics.timeline_version_count}</dd></div>
           </dl>
           {diagnostics.failure_reasons.length ? <div className={styles.notice}><strong>需要核对</strong><p>{diagnostics.failure_reasons.join("；")}</p></div> : null}
+          {diagnostics.resource_wait ? <div className={styles.notice}><strong>{resourceWaitLabel(diagnostics.resource_wait.state)}</strong><p>{diagnostics.resource_wait.wait_reason ?? "这次运行正在等待本机资源满足制作条件。"}</p></div> : null}
           {diagnostics.model_request_count ? <p className={styles.subtle}>用量记录：已确认 {diagnostics.usage_status_counts.known ?? 0} 次，估算 {diagnostics.usage_status_counts.estimated ?? 0} 次，待核对 {diagnostics.usage_status_counts.unknown ?? 0} 次。</p> : null}
           {diagnostics.model_names.length ? <p className={styles.subtle}>使用的模型：{diagnostics.model_names.join("、")}</p> : null}
           {selected.parent_run_id ? <p className={styles.subtle}>这是上一轮运行完成后的自动接续。</p> : null}

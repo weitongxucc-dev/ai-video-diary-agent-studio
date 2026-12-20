@@ -347,9 +347,9 @@ Worker 只处理 invalidated 节点。输入摘要未变的 valid 产物可以�
 
 ### 3.13.1 AgentRun、事件流与运行投影
 
-AgentRun 是产品级运行身份，负责把一次 Conversation、AutomationRun 或系统触发的目标关联到实际的 Pi attempt、AgentStep、ToolReceipt、DecisionRequest、JobRun、CreationTask、TimelineVersion 和输出。它不取代这些对象的事实源，也不把 Pi session 变成产品状态。
+AgentRun 是产品级运行身份，负责把一次 Conversation、AutomationRun 或系统触发的目标关联到实际的 Pi attempt、AgentStep、ToolReceipt、DecisionRequest、JobRun、CreationTask、DeviceWorkRequest、TimelineVersion 和输出。它不取代这些对象的事实源，也不把 Pi session 变成产品状态。
 
-每次运行创建一个 AgentRun。恢复、重试或执行器切换创建新的 RunAttempt，原 attempt 保留。每个 attempt 由有序的 AgentStep 树组成，工具、检索、媒体作业、版本采用和输出观察各占一个可回查步骤。工具执行完成后写入 ToolReceipt，用户介入写入 DecisionRequest，业务对象继续由所属用例提交。后台自动接续属于新的 AgentRun 时，通过 `parent_run_id` 关联原目标，保留各自幂等键、attempt 和 trace，读取端按父子关系展示连续链，不能把接续回合覆盖成原运行的同一事实。
+每次运行创建一个 AgentRun。恢复、重试或执行器切换创建新的 RunAttempt，原 attempt 保留。每个 attempt 由有序的 AgentStep 树组成，工具、检索、媒体作业、版本采用和输出观察各占一个可回查步骤。工具执行完成后写入 ToolReceipt，用户介入写入 DecisionRequest，业务对象继续由所属用例提交。运行等待设备资源时，运行桥把已存在的 `DeviceWorkRequest.id` 写入 `current_device_request_id` 和等待事件引用，不能仅凭 JobRun 状态猜测请求。后台自动接续属于新的 AgentRun 时，通过 `parent_run_id` 关联原目标，保留各自幂等键、attempt 和 trace，读取端按父子关系展示连续链，不能把接续回合覆盖成原运行的同一事实。
 
 AgentRun 的主状态使用 `created`、`planning`、`running`、`waiting_user`、`waiting_resource`、`interrupted`、`unknown`、`succeeded`、`failed`、`cancelled`。未知结果只能通过原请求核查或外部回执确认，不能更换幂等身份盲目重放。JobRun 继续使用自己的作业状态，TimelineVersion 继续使用不可变版本关系。
 
@@ -361,7 +361,7 @@ span 采用 `invoke_agent`、`agent_step`、`chat`、`retrieval`、`execute_tool
 
 工作台可在运行详情中提供“对话、轨迹、统计”三种视图。普通对话展示目标、阶段、业务结果和必要决定。轨迹视图展示可折叠的步骤树、工具回执、JobRun、TimelineVersion、输出观察和失败恢复。统计视图展示已测量、估算和未知分开的耗时、用量和成本，并区分模型请求与重试。资源库、知识库、模板、定时任务和数据管理页不因此固定占据中间 Agent 栏，可通过底部入口呼出同一 AgentRun 上下文。
 
-P0 的只读投影已经按这一边界落在 `/api/agent-runs/home` 与 `/api/agent-runs/{run_id}/trajectory`。投影服务只读 AgentRunRecordStore，并通过既有仓储读取 JobRun 和 TimelineVersion。轨迹步骤保持 attempt 内的父子树，事件用序号游标分页，首页用更新时间游标分页。普通读取过滤 `user`、`workspace` 事件，诊断事件不会进入普通响应。轨迹响应中的 `diagnostics` 由当前运行、所有 attempt、步骤、事件、JobRun 和 TimelineVersion 即时派生，供跨回合异常定位和恢复链展示。Telemetry 通过 `app.agent_runs.telemetry.AgentTelemetry` 作为诊断适配层接入运行桥，不能成为轨迹页面或业务成功判定的唯一数据源。
+P0 的只读投影已经按这一边界落在 `/api/agent-runs/home` 与 `/api/agent-runs/{run_id}/trajectory`。投影服务只读 AgentRunRecordStore，并通过既有仓储读取 JobRun、DeviceWorkRequest 和 TimelineVersion。轨迹步骤保持 attempt 内的父子树，事件用序号游标分页，首页用更新时间游标分页。普通读取过滤 `user`、`workspace` 事件，诊断事件不会进入普通响应。轨迹响应中的 `diagnostics` 由当前运行、所有 attempt、步骤、事件、JobRun、资源请求和 TimelineVersion 即时派生，供跨回合异常定位和恢复链展示。Telemetry 通过 `app.agent_runs.telemetry.AgentTelemetry` 作为诊断适配层接入运行桥，不能成为轨迹页面或业务成功判定的唯一数据源。
 
 ### 3.13.2 AgentRun Telemetry 约定
 

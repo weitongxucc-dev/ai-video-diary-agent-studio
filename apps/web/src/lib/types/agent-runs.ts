@@ -30,11 +30,19 @@ export type AgentRunHomeCard = {
   current_attempt_id: string | null;
   current_step_id: string | null;
   current_job_id: string | null;
+  current_device_request_id: string | null;
   current_timeline_version_id: string | null;
   attempt_count: number;
   recovery_count: number;
   output_count: number;
   failure_summary: Record<string, unknown> | null;
+};
+
+export type AgentRunResourceWait = {
+  request_id: string;
+  state: string;
+  wait_reason: string | null;
+  resource_wait: Record<string, unknown> | null;
 };
 
 export type AgentRunHomeProjection = {
@@ -77,6 +85,7 @@ export type AgentRunDiagnostics = {
   recovery_count: number;
   current_attempt_id: string | null;
   current_attempt_number: number | null;
+  resource_wait: AgentRunResourceWait | null;
   usage_status_counts: Record<string, number>;
   model_request_count: number;
   model_retry_count: number;

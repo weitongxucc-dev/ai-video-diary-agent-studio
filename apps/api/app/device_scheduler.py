@@ -531,6 +531,38 @@ class DeviceRequestReadAccess:
                 continue
         return None
 
+    def resource_wait_for_creation_job(
+        self,
+        workspace_id: str,
+        task_id: str,
+        job_id: str,
+        request_id: str,
+    ) -> dict[str, object] | None:
+        """Project one exact creation-job request for an authorized run view.
+
+        The caller must have already passed its AgentRun visibility check. The
+        SQL binding still requires workspace, task, job and request ownership
+        before any admission receipt is returned.
+        """
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT r.* FROM device_work_requests r "
+                "JOIN job_runs j ON j.workspace_id=r.workspace_id AND j.id=r.owner_id "
+                "WHERE r.workspace_id=? AND j.task_id=? AND j.id=? "
+                "AND r.id=? AND r.owner_type='creation_job' AND r.owner_id=?",
+                (workspace_id, task_id, job_id, request_id, job_id),
+            ).fetchone()
+            if row is None:
+                return None
+            request = self._request(row)
+            resource_wait = self._resource_wait_receipt(conn, request)
+            return {
+                "request_id": request.id,
+                "state": request.state,
+                "wait_reason": request.wait_reason,
+                "resource_wait": resource_wait,
+            }
+
     def view_for(self, request_id: str, actor: object) -> dict[str, object]:
         """Never expose the internal WorkRequest through an HTTP response."""
         with self._connect() as conn:

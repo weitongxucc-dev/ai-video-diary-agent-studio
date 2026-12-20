@@ -4,7 +4,7 @@ import sqlite3
 from app.materials.discovery_store import DISCOVERY_SCHEMA
 
 
-PRODUCTION_SCHEMA_VERSION = 35
+PRODUCTION_SCHEMA_VERSION = 36
 
 
 # The local_members schema is also self-provisioned by app.local_members so a
@@ -1371,6 +1371,9 @@ _MIGRATIONS: tuple[tuple[int, str], ...] = (
             ON agent_run_events(workspace_id, run_id, sequence);
         CREATE INDEX IF NOT EXISTS idx_agent_run_events_trace
             ON agent_run_events(workspace_id, trace_id, occurred_at);
+    """),
+    (36, """
+        ALTER TABLE agent_runs ADD COLUMN current_device_request_id TEXT;
     """),
 )
 

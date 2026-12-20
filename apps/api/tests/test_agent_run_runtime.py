@@ -141,6 +141,34 @@ def test_run_with_agent_run_preserves_legacy_callback_and_result(tmp_path: Path)
     ]
 
 
+def test_wait_for_resource_binds_the_exact_device_request(tmp_path: Path) -> None:
+    repository = _repository(tmp_path)
+    bridge = AgentRunRuntimeBridge(
+        repository.agent_run_records,
+        workspace_id="workspace-a",
+        turn_id="turn-resource-link",
+        message="生成视频",
+        kind="creation",
+        caller_user_id="member-a",
+    )
+    run = bridge.wait_for_resource(
+        reason="job_pending",
+        job_id="job-1",
+        device_request_id="request-1",
+    )
+
+    saved = repository.agent_run_records.get_agent_run("workspace-a", run.id)
+    waiting = next(
+        event
+        for event in repository.agent_run_records.list_events("workspace-a", run.id)
+        if event.event_type == "run.waiting"
+    )
+    assert saved.current_job_id == "job-1"
+    assert saved.current_device_request_id == "request-1"
+    assert waiting.refs["device_request_id"] == "request-1"
+    assert waiting.payload["device_request_id"] == "request-1"
+
+
 def test_automation_occurrence_uses_the_same_agent_run_facts(tmp_path: Path) -> None:
     repository = _repository(tmp_path)
     runtime = object.__new__(AutomationRuntime)

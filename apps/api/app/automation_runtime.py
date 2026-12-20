@@ -429,7 +429,13 @@ class AutomationRuntime:
             bridge.wait_for_user(reason=run.get("reason_code") or "review_required")
         elif state == "running":
             if job is not None and job.status in {"queued", "running", "interrupted"}:
-                bridge.wait_for_resource(reason="job_pending", job_id=job.id)
+                bridge.wait_for_resource(
+                    reason="job_pending",
+                    job_id=job.id,
+                    device_request_id=self.production.job_records.current_creation_job_request_id(
+                        run["workspace_id"], job.id
+                    ),
+                )
             else:
                 bridge.resume(reason=f"automation:{run.get('stage') or 'running'}")
 

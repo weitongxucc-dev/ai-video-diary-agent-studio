@@ -22,4 +22,4 @@ export { saveScriptLibraryEntry, listScriptLibraryEntries, getScriptLibrarySourc
 
 export { readCompanionContext, createCompanionPairing, CompanionError, type CompanionContext, type CompanionIdentity, type CompanionPairingTicket } from './api/companion';
 export { readCreationTaskTimelineRestore } from './api/creation-tasks';
-export type { AgentRunHomeGroup, AgentRunHomeCard, AgentRunHomeProjection, AgentRunAttemptDiagnostics, AgentRunDiagnostics, AgentRunTrajectory } from './types/agent-runs';
+export type { AgentRunHomeGroup, AgentRunHomeCard, AgentRunHomeProjection, AgentRunAttemptDiagnostics, AgentRunDiagnostics, AgentRunTrajectory, AgentRunResourceWait } from './types/agent-runs';

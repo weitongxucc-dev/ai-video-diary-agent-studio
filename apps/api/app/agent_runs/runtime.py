@@ -971,7 +971,19 @@ class AgentRunRuntimeBridge:
             )
             return current
 
-    def wait_for_resource(self, *, reason: str, job_id: str | None = None) -> AgentRun:
+    def wait_for_resource(
+        self,
+        *,
+        reason: str,
+        job_id: str | None = None,
+        device_request_id: str | None = None,
+    ) -> AgentRun:
+        """Pause the run and bind the exact device request when known.
+
+        The request ID is an existing device scheduler fact. It is copied into
+        the AgentRun link and event references for read-only projection. The
+        bridge never creates or mutates a scheduler request.
+        """
         run, attempt = self.ensure_started()
         with self.store.transaction() as connection:
             current = self.store.get_agent_run(self.workspace_id, run.id, connection=connection)
@@ -992,17 +1004,29 @@ class AgentRunRuntimeBridge:
                 current_attempt = self.store.transition_run_attempt(
                     self.workspace_id, attempt.id, "waiting", now=utc_now(), connection=connection
                 )
-            if job_id:
+            if job_id or device_request_id:
                 current = self.store.update_agent_run_links(
-                    self.workspace_id, run.id, current_job_id=job_id, connection=connection
+                    self.workspace_id,
+                    run.id,
+                    **({"current_job_id": job_id} if job_id else {}),
+                    **({"current_device_request_id": device_request_id} if device_request_id else {}),
+                    connection=connection,
                 )
+            wait_payload = {"reason": reason}
+            wait_refs = {}
+            if job_id:
+                wait_payload["job_id"] = job_id
+                wait_refs["job_id"] = job_id
+            if device_request_id:
+                wait_payload["device_request_id"] = device_request_id
+                wait_refs["device_request_id"] = device_request_id
             self._append_in_tx(
                 connection,
                 "run.waiting",
-                f"run.waiting:resource:{job_id or reason}",
+                f"run.waiting:resource:{device_request_id or job_id or reason}",
                 attempt=current_attempt,
-                payload={"reason": reason},
-                refs={"job_id": job_id} if job_id else None,
+                payload=wait_payload,
+                refs=wait_refs or None,
                 status="waiting",
             )
             self.run = current
