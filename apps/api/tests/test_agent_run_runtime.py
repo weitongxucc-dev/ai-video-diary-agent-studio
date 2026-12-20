@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
+from types import SimpleNamespace
 
 from app.agent_runs.runtime import AgentRunRuntimeBridge, run_with_agent_run
 from app.automation_runtime import AutomationRuntime
+from app.creation.contracts import JobRun
 from app.production import ProductionRepository
 
 
@@ -203,6 +205,52 @@ def test_automation_occurrence_uses_the_same_agent_run_facts(tmp_path: Path) -> 
     finished = store.get_agent_run("workspace-a", runs[0].id)
     assert finished.state == "succeeded"
     assert [event.event_type for event in store.list_events("workspace-a", finished.id)][-1] == "run.succeeded"
+
+
+def test_automation_occurrence_binds_the_real_job_run_to_agent_run(tmp_path: Path) -> None:
+    repository = _repository(tmp_path)
+    job = JobRun(
+        id="automation-job-1",
+        workspace_id="workspace-a",
+        task_id="task-1",
+        kind="creation_task_execution",
+        idempotency_key="automation-job-1",
+        input_digest="digest-1",
+        status="succeeded",
+        progress=100,
+    )
+    runtime = object.__new__(AutomationRuntime)
+    runtime.production = SimpleNamespace(
+        agent_run_records=repository.agent_run_records,
+        job_records=SimpleNamespace(list_job_runs=lambda _workspace, _task: [job]),
+        task_records=SimpleNamespace(
+            get_creation_task=lambda _workspace, _task: SimpleNamespace(current_timeline_version_id="timeline-1")
+        ),
+    )
+
+    run = {
+        "id": "automation_run_with_job",
+        "automation_id": "automation_2",
+        "automation_run_id": "automation_run_with_job",
+        "workspace_id": "workspace-a",
+        "member_id": "member-1",
+        "task_id": "task-1",
+        "job_id": job.id,
+        "state": "completed",
+        "stage": "make",
+        "reason_code": None,
+        "reason": "已完成",
+        "definition": {"name": "每日成片", "goal": "每天生成一条成片"},
+    }
+
+    runtime._sync_agent_run(run)
+
+    saved = repository.agent_run_records.list_agent_runs("workspace-a")[0]
+    events = repository.agent_run_records.list_events("workspace-a", saved.id)
+    assert saved.current_job_id == job.id
+    assert saved.current_timeline_version_id == "timeline-1"
+    assert saved.state == "succeeded"
+    assert any(event.event_type == "job.completed" and event.refs["job_id"] == job.id for event in events)
 
 
 def test_unknown_recovery_creates_a_new_attempt_on_the_same_run(tmp_path: Path) -> None:
