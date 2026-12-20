@@ -26,13 +26,15 @@ import ReactMarkdown from "react-markdown";
 import { createPortal } from "react-dom";
 import remarkGfm from "remark-gfm";
 import Link from "next/link";
-import { getAssistantCapabilities, taskMediaJobLabel, taskMediaResourceCheckLabel } from "@/lib/api";
+import { getAgentRunTrajectory, getAssistantCapabilities, taskMediaJobLabel, taskMediaResourceCheckLabel } from "@/lib/api";
 import type { AssistantConversation, AssistantConversationTurn, AssistantScriptToolReceipt, ResourceAdmissionReceipt } from "@/lib/types";
+import type { AgentRunTrajectory } from "@/lib/types/agent-runs";
 import type { AssistantGoalContinuation, AssistantInputReceipt, AssistantStoryboardRegeneration, AssistantScriptWindowRequest, AssistantResultStage, OpenAssistantResult } from "@/lib/types/assistant";
 import { completedSubtitleReplyMatchesReceipt, originalProductionJob, savedAssistantResultLocation, timelineEditTargetLabel } from "./creation-task/assistant-result-location";
 import { completedAudioReplyMatchesReceipt } from "./creation-task/assistant-result-audio";
 import type { useAssistantConversation } from "@/components/useAssistantConversation";
 import { assistantTaskTurnResult, assistantTurnNeedsResultRefresh, assistantTurnHasUnknownRequest, assistantConversationGoal, assistantTurnScriptWindowRequest, assistantScriptWindowReadKey, assistantTurnGoalRefreshState, assistantSavedEditDeviceState } from "./useAssistantConversation";
+import { AssistantAgentRunStatusSlot } from "./AssistantAgentRunStatusSlot";
 
 const commandDescriptions: Record<string, { title: string; description: string; icon: typeof Plus }> = {
   "/new": { title: "新对话", description: "保留历史，开始新一段对话", icon: Plus },
@@ -53,6 +55,11 @@ const conversationActionFeedback = {
 type ReadingState = TurnReadingState;
 const historyAnchoringRestoreLimitMs = 120;
 const isNearBottom = (node: HTMLDivElement) => node.scrollHeight - node.clientHeight - node.scrollTop <= 48;
+
+function assistantTurnAgentRunId(turn: AssistantConversationTurn | null | undefined): string | null {
+  const value = turn?.result?.agent_run_id;
+  return typeof value === "string" && value.trim() ? value : null;
+}
 
 function ReadingDetails({ reading, readingKey, defaultOpen = false, className, children }: {
   reading?: ReadingState; readingKey: string; defaultOpen?: boolean; className?: string; children: ReactNode;
@@ -965,6 +972,23 @@ export function AssistantConversationPanel({
   const conversation = state.conversation;
   const model = useTaskLlmConnection(conversation, taskModel, state.refresh, taskModelMember);
   const conversationId = conversation?.id;
+  const latestTurn = conversation?.turns.at(-1);
+  const agentRunId = assistantTurnAgentRunId(latestTurn);
+  const [agentRunTrajectory, setAgentRunTrajectory] = useState<AgentRunTrajectory | null>(null);
+  useEffect(() => {
+    if (!conversationId || !agentRunId) {
+      setAgentRunTrajectory(null);
+      return;
+    }
+    let active = true;
+    setAgentRunTrajectory(null);
+    void getAgentRunTrajectory(agentRunId).then(value => {
+      if (active) setAgentRunTrajectory(value);
+    }).catch(() => {
+      if (active) setAgentRunTrajectory(null);
+    });
+    return () => { active = false; };
+  }, [conversationId, agentRunId, latestTurn?.updated_at]);
   useLayoutEffect(() => {
     resultReadRevision.current += 1;
     setReadingResultTurn(null);
@@ -1448,6 +1472,7 @@ export function AssistantConversationPanel({
     </div>
     {showJumpToLatest && turns.length ? <Button variant="ghost" className="assistant-jump-latest" type="button" aria-label="回到最新回复" title="回到最新回复" onClick={() => { const node = historyRef.current; if (!node || !conversation) return; node.scrollTop = Math.max(0, node.scrollHeight - node.clientHeight); followBottom.current = true; state.historyFollowBottom?.current.set(conversation.id, true); state.historyScrollPositions?.current.set(conversation.id, node.scrollTop); setShowJumpToLatest(false); node.focus({preventScroll:true}); }}><ArrowDown size={16} aria-hidden="true"/></Button> : null}
     </div>
+    <AssistantAgentRunStatusSlot trajectory={agentRunTrajectory}/>
     {referenceStatus.reason ? <div role="alert">
       {referenceCount > 1
         ? <p>引用核验未通过。请打开下方的本轮引用列表，逐项重新选择或移除。</p>

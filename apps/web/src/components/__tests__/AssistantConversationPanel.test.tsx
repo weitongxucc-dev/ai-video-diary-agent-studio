@@ -33,6 +33,7 @@ const api = vi.hoisted(() => ({
   stopAssistantConversationTurn: vi.fn(),
   getAssistantConversationReference: vi.fn(),
   saveAssistantConversationReference: vi.fn(),
+  getAgentRunTrajectory: vi.fn(),
   referenceSaved:new Map<string, import("@/lib/types").AssistantConversationReferenceState>(),
 }));
 vi.mock("@/lib/api", async importOriginal => ({
@@ -49,6 +50,7 @@ vi.mock("@/lib/api", async importOriginal => ({
     prompt_templates: { available: true, names: ["review-result"], reason: "按需回读" },
     business_tools: { home: ["read_workspace_context"] },
   }),
+  getAgentRunTrajectory: api.getAgentRunTrajectory,
 }));
 
 vi.mock("@/lib/api/assistant", async importOriginal => ({
@@ -72,6 +74,7 @@ vi.mock("@/lib/api/creation-tasks", async original => ({
 
 beforeEach(() => {
   localStorage.clear();
+  api.getAgentRunTrajectory.mockReset();
   api.readWindow.mockReset();
   api.getTaskJobTiming.mockReset();
   api.referenceSaved.clear();
@@ -139,6 +142,39 @@ it("distinguishes a settled text reply from production without guessing from old
   view.rerender(panel(false));
   expect(screen.getByText(answer)).toBeVisible();
   expect(screen.queryByText("本轮仅回复文字，未启动制作。")).not.toBeInTheDocument();
+});
+
+it("reads an attached AgentRun from the persisted turn receipt", async () => {
+  api.getAgentRunTrajectory.mockResolvedValue({
+    run: { state: "succeeded", stage: "internal-stage", progress: 100, waiting_reason: null },
+    attempts: [], events: [], jobs: [], consistency: { status: "ready", label: "已核对", reason: null },
+    diagnostics: {
+      run_id: "run-1", status: "complete", attempt_count: 1, recovery_count: 0,
+      current_attempt_id: null, current_attempt_number: 1, resource_wait: null,
+      usage_status_counts: {}, model_request_count: 0, model_retry_count: 0, model_names: [],
+      tool_call_count: 0, tool_failure_count: 0, job_count: 0, job_succeeded_count: 0,
+      job_failed_or_unknown_count: 0, output_observed_count: 0, timeline_version_count: 0,
+      failure_reasons: [], attempts: [],
+    },
+  });
+  const saved = conversation();
+  saved.turns = [{ ...saved.turns[0], result: { kind: "task_turn", agent_run_id: "run-1" } }];
+  render(<AssistantConversationPanel state={state({ conversation: saved })} input="" onInput={vi.fn()}
+    onSend={vi.fn()} busy={false} configured scopeLabel="当前任务" />);
+
+  expect(await screen.findByRole("status")).toHaveTextContent("已完成");
+  expect(api.getAgentRunTrajectory).toHaveBeenCalledWith("run-1");
+});
+
+it("keeps the existing conversation unchanged when no AgentRun receipt is present", () => {
+  const saved = conversation();
+  render(<AssistantConversationPanel state={state({ conversation: saved })} input="" onInput={vi.fn()}
+    onSend={vi.fn()} busy={false} configured scopeLabel="当前任务" />);
+
+  expect(screen.getByText("请先读当前方案")).toBeVisible();
+  expect(screen.getByText("真实方案")).toBeVisible();
+  expect(screen.queryByText("正在处理")).not.toBeInTheDocument();
+  expect(api.getAgentRunTrajectory).not.toHaveBeenCalled();
 });
 
 it("shows a completed referenced turn without claiming the promised candidate exists", () => {
