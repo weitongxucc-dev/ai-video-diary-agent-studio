@@ -35,6 +35,7 @@ TelemetryStatus = str
 _SAFE_KEY = re.compile(r"^[a-z][a-z0-9_.-]{0,95}$")
 _SAFE_CODE = re.compile(r"^[a-z][a-z0-9_.-]{0,79}$")
 _SAFE_NAME = re.compile(r"^[a-z][a-z0-9_.-]{0,119}$")
+_SAFE_REF_VALUE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,179}$")
 _PATH = re.compile(r"^[/\\]|(?:^|[/\\])(?:Users|private|var|tmp|home|Volumes|Applications)(?:[/\\]|$)|^[A-Za-z]:[/\\]|^~[/\\]")
 _SAFE_KEYS = frozenset(
     {
@@ -158,7 +159,13 @@ def sanitize_refs(refs: Mapping[str, object] | None) -> dict[str, str]:
         if key not in _SAFE_REF_KEYS or not isinstance(raw_value, str):
             continue
         value = raw_value.strip()
-        if not value or len(value) > 180 or _PATH.search(value) or "\n" in value:
+        if (
+            not value
+            or len(value) > 180
+            or _PATH.search(value)
+            or "\n" in value
+            or not _SAFE_REF_VALUE.fullmatch(value)
+        ):
             continue
         safe[key] = value
     return safe

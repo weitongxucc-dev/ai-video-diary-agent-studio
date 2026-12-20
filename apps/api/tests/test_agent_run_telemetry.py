@@ -52,6 +52,22 @@ def test_telemetry_allowlist_removes_private_payloads_and_paths() -> None:
     }
 
 
+def test_telemetry_refs_accept_opaque_ids_only() -> None:
+    refs = sanitize_refs(
+        {
+            "run_id": "agent_run_1",
+            "step_id": "用户要求先导出全部素材",
+            "job_id": "job 1 with private details",
+            "tool_receipt_id": "receipt:01HXYZ-2",
+        }
+    )
+
+    assert refs == {
+        "run_id": "agent_run_1",
+        "tool_receipt_id": "receipt:01HXYZ-2",
+    }
+
+
 def test_telemetry_normalizes_names_and_binds_event_references() -> None:
     telemetry = AgentTelemetry()
     span = telemetry.start_span(
