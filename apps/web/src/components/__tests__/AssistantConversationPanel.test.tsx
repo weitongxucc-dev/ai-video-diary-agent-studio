@@ -219,6 +219,40 @@ it("waits for a persisted AgentRun receipt before loading trajectory details", a
   expect(api.getAgentRunTrajectory).toHaveBeenCalledWith("run-after-refresh");
 });
 
+it("attaches a live AgentRun event to the current turn and loads its trajectory", async () => {
+  const initial = conversation();
+  initial.turns = [{ ...initial.turns[0], status: "running", result: null }];
+  api.getCurrentAssistantConversation.mockResolvedValue(initial);
+  api.listAssistantConversations.mockResolvedValue({ items: [initial] });
+  api.getAgentRunTrajectory.mockResolvedValue({
+    run: { state: "running", stage: "internal-stage", progress: 42, waiting_reason: null },
+    attempts: [], events: [], jobs: [], consistency: { status: "ready", label: "已核对", reason: null },
+    diagnostics: {
+      run_id: "run-live", status: "partial", attempt_count: 1, recovery_count: 0,
+      current_attempt_id: null, current_attempt_number: 1, resource_wait: null,
+      usage_status_counts: {}, model_request_count: 0, model_retry_count: 0, model_names: [],
+      tool_call_count: 0, tool_failure_count: 0, job_count: 0, job_succeeded_count: 0,
+      job_failed_or_unknown_count: 0, output_observed_count: 0, timeline_version_count: 0,
+      failure_reasons: [], attempts: [],
+    },
+  });
+  let controller!: ReturnType<typeof useAssistantConversation>;
+  function Harness() {
+    controller = useAssistantConversation({ scope_kind: "home", scope_id: "home" });
+    return <AssistantConversationPanel state={controller} input="" onInput={vi.fn()} onSend={vi.fn()}
+      busy={false} configured scopeLabel="首页创作" />;
+  }
+  render(<Harness />);
+  await waitFor(() => expect(controller.loading).toBe(false));
+  const stream = controller.bindTurnEvents(initial.id, initial.turns[0].id);
+
+  act(() => stream({ type: "agent_run_attached", turn_id: initial.turns[0].id, agent_run_id: "run-live" }));
+
+  expect(controller.conversation?.turns[0].result).toMatchObject({ agent_run_id: "run-live" });
+  await waitFor(() => expect(api.getAgentRunTrajectory).toHaveBeenCalledWith("run-live"));
+  expect(await screen.findByText("42%")).toBeVisible();
+});
+
 it("shows a completed referenced turn without claiming the promised candidate exists", () => {
   const saved = conversation("task");
   saved.turns = [{ ...saved.turns[0], assistant_text: "候选已生成。",

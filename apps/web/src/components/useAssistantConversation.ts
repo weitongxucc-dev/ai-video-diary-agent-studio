@@ -1013,13 +1013,17 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
         }
         const recovery = localTurnRecovery.current.get(localTurnId);
         if (recovery?.conversationId === conversationId) recovery.persistedTurnId = event.turn_id;
+      } else if (event.type === "agent_run_attached") {
+        persistedTurnId = event.turn_id;
       }
       if (activeScopeKey.current !== scopeKey || navigationRevision.current !== navigation) return;
       const current = conversationRef.current;
       if (!current || current.id !== conversationId) return;
       const turns = [...current.turns];
       const index = turns.findIndex((turn) =>
-        turn.id === persistedTurnId || (event.type === "turn_started" && (turn.id === localTurnId || turn.id === event.turn_id)));
+        turn.id === persistedTurnId
+          || ((event.type === "turn_started" || event.type === "agent_run_attached")
+            && (turn.id === localTurnId || turn.id === event.turn_id)));
       if (index < 0) return;
       const turn = turns[index];
       if (event.type === "turn_started") {
@@ -1030,6 +1034,15 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
           draft_write_id: nextVersion > current.draft_version ? null : current.draft_write_id, turns });
         streamRevision.current += 1;
         if (event.turn_state === "failed" || event.turn_state === "stopped") void restoreSubmittedDraft(conversationId, event.turn_id);
+        return;
+      } else if (event.type === "agent_run_attached") {
+        turns[index] = {
+          ...turn,
+          result: { ...(turn.result ?? {}), agent_run_id: event.agent_run_id },
+          updated_at: new Date().toISOString(),
+        };
+        streamRevision.current += 1;
+        replace({ ...current, turns });
         return;
       } else if (event.type === "turn_status") {
         turns[index] = { ...turn, status: event.turn_state, updated_at: new Date().toISOString() };

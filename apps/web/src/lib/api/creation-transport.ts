@@ -155,6 +155,10 @@ export async function assistantStreamRequest<T>(path: string, body: unknown, onE
             onEvent({ type: "turn_started", turn_id: value.turn_id, turn_state: turnState,
                 ...(draftVersion === undefined ? {} : { draft_version: draftVersion }) });
         }
+        else if (value.type === "agent_run_attached" && typeof value.turn_id === "string"
+            && typeof value.agent_run_id === "string" && value.agent_run_id.length > 0) {
+            onEvent({ type: "agent_run_attached", turn_id: value.turn_id, agent_run_id: value.agent_run_id });
+        }
         else if (value.type === "turn_status" && typeof value.turn_id === "string"
             && (value.turn_state === "completed" || value.turn_state === "failed" || value.turn_state === "stopped")) {
             onEvent({ type: "turn_status", turn_id: value.turn_id, turn_state: value.turn_state });

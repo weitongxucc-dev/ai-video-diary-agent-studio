@@ -171,6 +171,7 @@ it('delivers public activity and a committed workspace receipt before the final 
   const at = '2026-11-20T10:10:00.000Z';
   const tool = { tool_id: 1, label: '读取素材', display_target: '素材库', at };
   const events = [
+    { type: 'agent_run_attached', turn_id: 'turn-1', agent_run_id: 'run-1' },
     { type: 'agent_start', at }, { type: 'text_delta', delta: '我先看素材。', at },
     { type: 'tool_start', ...tool }, { type: 'tool_progress', ...tool, progress: 0.5 },
     { type: 'tool_end', ...tool, ok: false, summary: '结果待核实', failure: { reason: '连接中断', submission_effect: 'unknown' } },

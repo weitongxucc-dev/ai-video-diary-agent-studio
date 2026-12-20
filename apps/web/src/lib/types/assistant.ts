@@ -191,6 +191,10 @@ export type AssistantStreamEvent = AssistantActivityEvent | {
     task_id: string;
     event_id: string;
 } | {
+    type: "agent_run_attached";
+    turn_id: string;
+    agent_run_id: string;
+} | {
     type: "turn_started";
     turn_id: string;
     turn_state: "running" | "completed" | "failed" | "stopped";
