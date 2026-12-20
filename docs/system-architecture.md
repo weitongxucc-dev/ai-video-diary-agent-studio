@@ -382,6 +382,8 @@ invoke_agent
 
 当前指标包括运行耗时、等待耗时、模型耗时、输入和输出 token、模型成本、工具耗时、工具成功情况、运行重试次数、作业队列延迟和输出观察/核验状态。队列延迟只有在 JobRun 提供排队与开始时间时才写入，缺少时间不会填充估计值。模型用量只从数值字段提取，`provider_usage` 和 `usage_details` 原文不会写入遥测。
 
+同一 `RunAttempt` 内的每次模型调用都是独立的模型请求诊断单元。模型 span 和模型事件必须携带脱敏的 `model_request_id`、attempt 内单调递增的 `gen_ai.request.sequence` 与 `gen_ai.request.kind`。`request.kind` 使用 `initial`、`tool_followup`、`continuation`、`retry`、`recovery` 或 `unspecified`。工具后续调用、连续规划、重试和恢复必须由运行适配器显式标注，不能根据时间戳推断为重试。存在因果关系时通过 `model_parent_request_id` 关联父请求，通过 `model_retry_of` 指向被重试请求。缺少上游请求身份时可以生成本次 attempt 内的诊断 ID，但必须保留 `unspecified`，不能伪造调用类型。轨迹可以据此区分模型连续调用、工具后续调用和重试，而不会把同一 AgentRun 内的多次模型请求误报为重复运行。
+
 脱敏边界是 allowlist 优先。提示词、用户内容、完整素材路径、密钥、授权头、工具参数、工具返回和私有推理不会进入 span 属性、事件属性或指标标签。工具结果只保留安全状态和摘要 digest，业务对象通过稳定引用关联。诊断快照可包含 span 名、关联 ID 和脱敏属性，但普通界面仍只读取业务投影。
 
 Telemetry 的 span、event 和 metric 名称必须是受控的小写标识符；不符合标识格式的调用名统一降级为通用名称，不能把用户输入或自由文本带入聚合维度。挂在 span 上的 event 自动继承 `run_id`、`attempt_id` 以及可用的 `step_id`，脱离 span 的 event、metric 和 log 也必须补齐 `run_id`，避免出现无法回溯到 AgentRun 的孤立诊断记录。

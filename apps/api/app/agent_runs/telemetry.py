@@ -47,6 +47,9 @@ _SAFE_KEYS = frozenset(
         "gen_ai.operation.name",
         "gen_ai.provider.name",
         "gen_ai.request.model",
+        "gen_ai.request.kind",
+        "gen_ai.request.sequence",
+        "gen_ai.request.status",
         "gen_ai.response.model",
         "gen_ai.usage.input_tokens",
         "gen_ai.usage.output_tokens",
@@ -82,6 +85,9 @@ _SAFE_REF_KEYS = frozenset(
         "conversation_id",
         "creation_task_id",
         "trace_group_id",
+        "model_request_id",
+        "model_parent_request_id",
+        "model_retry_of",
     }
 )
 _TERMINAL_STATUSES = frozenset({"ok", "error", "cancelled", "unknown", "waiting"})

@@ -33,6 +33,10 @@ _TERMINAL_RUN_STATES = {"succeeded", "failed", "cancelled"}
 _TERMINAL_ATTEMPT_STATES = {"succeeded", "failed", "cancelled", "interrupted", "unknown"}
 _TERMINAL_STEP_STATES = {"succeeded", "failed", "skipped", "unknown"}
 _SAFE_LABEL = re.compile(r"[^\w\-\u4e00-\u9fff .()/·]+", re.UNICODE)
+_SAFE_REQUEST_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,180}$")
+_MODEL_REQUEST_KINDS = frozenset(
+    {"initial", "tool_followup", "continuation", "retry", "recovery", "unspecified"}
+)
 
 
 def _digest(value: str, *, length: int = 28) -> str:
@@ -107,6 +111,9 @@ class AgentRunRuntimeBridge:
         self._telemetry_attempt_id: str | None = None
         self._telemetry_tools: dict[str, TelemetrySpanHandle] = {}
         self._telemetry_models: dict[str, TelemetrySpanHandle] = {}
+        self._telemetry_model_meta: dict[str, dict[str, object]] = {}
+        self._telemetry_model_sequence = 0
+        self._model_completed_event_count = 0
         self._telemetry_jobs: dict[str, TelemetrySpanHandle] = {}
         self._telemetry_timelines: dict[str, TelemetrySpanHandle] = {}
         self._telemetry_wait_started_at: datetime | None = None
@@ -333,15 +340,71 @@ class AgentRunRuntimeBridge:
             occurred_at=occurred_at,
         )
 
-    def _telemetry_model_key(self, event: dict[str, object]) -> str:
-        value = event.get("at") or event.get("timestamp") or "runtime"
-        return str(value)[:120]
+    @staticmethod
+    def _safe_model_request_id(value: object, *, fallback: str) -> str:
+        candidate = str(value or "").strip()
+        if not _SAFE_REQUEST_ID.fullmatch(candidate):
+            return fallback
+        return candidate
 
-    def _telemetry_model_start(self, event: dict[str, object], *, occurred_at: datetime) -> None:
+    def _telemetry_model_key(self, event: dict[str, object]) -> str:
+        value = event.get("request_id") or event.get("model_request_id")
+        if value:
+            return f"request:{self._safe_model_request_id(value, fallback='runtime')}"
+        value = event.get("at") or event.get("timestamp") or "runtime"
+        return f"time:{str(value)[:120]}"
+
+    def _telemetry_model_refs(self, meta: dict[str, object]) -> dict[str, object]:
+        extra: dict[str, object] = {"model_request_id": meta["request_id"]}
+        if meta.get("parent_request_id"):
+            extra["model_parent_request_id"] = meta["parent_request_id"]
+        if meta.get("retry_of"):
+            extra["model_retry_of"] = meta["retry_of"]
+        return self._telemetry_refs(extra=extra)
+
+    def _telemetry_model_attributes(self, meta: dict[str, object], *, status: str) -> dict[str, object]:
+        return {
+            "gen_ai.operation.name": "chat",
+            "gen_ai.request.kind": meta["request_kind"],
+            "gen_ai.request.sequence": meta["sequence"],
+            "gen_ai.request.status": status,
+            "gen_ai.provider.name": meta.get("provider"),
+            "gen_ai.request.model": meta.get("model"),
+        }
+
+    def _telemetry_model_start(
+        self,
+        event: dict[str, object],
+        *,
+        occurred_at: datetime,
+    ) -> dict[str, object] | None:
         key = self._telemetry_model_key(event)
         if key in self._telemetry_models or self.attempt is None:
-            return
+            return self._telemetry_model_meta.get(key)
         try:
+            self._telemetry_model_sequence += 1
+            fallback = f"agent_model_request_{_digest(f'{self.run_id}:{self.attempt.id}:{self._telemetry_model_sequence}')}"
+            request_id = self._safe_model_request_id(
+                event.get("request_id") or event.get("model_request_id"),
+                fallback=fallback,
+            )
+            request_kind = str(event.get("request_kind") or event.get("model_request_kind") or "unspecified").strip()
+            if request_kind not in _MODEL_REQUEST_KINDS:
+                request_kind = "unspecified"
+            parent_request_id = self._safe_model_request_id(
+                event.get("parent_request_id") or event.get("model_parent_request_id"),
+                fallback="",
+            )
+            retry_of = self._safe_model_request_id(event.get("retry_of"), fallback="")
+            meta: dict[str, object] = {
+                "request_id": request_id,
+                "request_kind": request_kind,
+                "sequence": self._telemetry_model_sequence,
+                "parent_request_id": parent_request_id or None,
+                "retry_of": retry_of or None,
+                "provider": event.get("provider"),
+                "model": event.get("model"),
+            }
             span = self.telemetry.start_span(
                 run_id=self.run_id,
                 attempt_id=self.attempt.id,
@@ -349,26 +412,53 @@ class AgentRunRuntimeBridge:
                 name="chat",
                 kind="model",
                 parent=self._telemetry_attempt,
-                attributes={
-                    "gen_ai.operation.name": "chat",
-                    "gen_ai.provider.name": event.get("provider"),
-                    "gen_ai.request.model": event.get("model"),
-                },
-                refs=self._telemetry_refs(),
+                attributes=self._telemetry_model_attributes(meta, status="requested"),
+                refs=self._telemetry_model_refs(meta),
                 started_at=occurred_at,
             )
             self._telemetry_models[key] = span
+            self._telemetry_model_meta[key] = meta
+            self._telemetry_event(
+                "agent.model.requested",
+                span=span,
+                attributes=self._telemetry_model_attributes(meta, status="requested"),
+                refs=self._telemetry_model_refs(meta),
+                occurred_at=occurred_at,
+            )
+            return meta
         except Exception:
-            return
+            return None
 
-    def _telemetry_model_end(self, event: dict[str, object], *, occurred_at: datetime) -> None:
+    def _telemetry_model_end(
+        self,
+        event: dict[str, object],
+        *,
+        occurred_at: datetime,
+    ) -> dict[str, object] | None:
         key = self._telemetry_model_key(event)
         span = self._telemetry_models.pop(key, None)
+        meta = self._telemetry_model_meta.pop(key, None)
         if span is None and len(self._telemetry_models) == 1:
             fallback_key, span = next(iter(self._telemetry_models.items()))
             self._telemetry_models.pop(fallback_key, None)
+            meta = self._telemetry_model_meta.pop(fallback_key, None)
         if span is not None:
-            record = span.finish("ok", ended_at=occurred_at)
+            meta = meta or {
+                "request_id": "runtime",
+                "request_kind": "unspecified",
+                "sequence": 0,
+                "parent_request_id": None,
+                "retry_of": None,
+            }
+            status = "failed" if event.get("ok") is False or event.get("status") == "failed" else "completed"
+            self._telemetry_event(
+                "agent.model.completed",
+                span=span,
+                attributes=self._telemetry_model_attributes(meta, status=status),
+                refs=self._telemetry_model_refs(meta),
+                occurred_at=occurred_at,
+            )
+            record = span.finish("error" if status == "failed" else "ok", ended_at=occurred_at)
             if record is not None and record.duration_ms is not None:
                 self.telemetry.record_metric(
                     "agent.model.duration",
@@ -376,9 +466,11 @@ class AgentRunRuntimeBridge:
                     unit="ms",
                     run_id=self.run_id,
                     attributes={"gen_ai.operation.name": "chat", "agent.status": "completed"},
-                    refs=self._telemetry_refs(),
+                    refs=self._telemetry_model_refs(meta),
                     occurred_at=occurred_at,
                 )
+            return meta
+        return None
 
     def _telemetry_wait_start(self, occurred_at: datetime) -> None:
         if self._telemetry_wait_started_at is None:
@@ -411,6 +503,7 @@ class AgentRunRuntimeBridge:
             for span in list(self._telemetry_models.values()):
                 span.finish(terminal, ended_at=at)
             self._telemetry_models.clear()
+            self._telemetry_model_meta.clear()
             for span in list(self._telemetry_jobs.values()):
                 span.finish(terminal, ended_at=at)
             self._telemetry_jobs.clear()
@@ -791,14 +884,68 @@ class AgentRunRuntimeBridge:
                 )
                 return
             if kind in {"turn_start", "model_start", "agent_start"}:
-                self._telemetry_model_start(event, occurred_at=occurred_at)
-                key = f"model.requested:{_safe_text(event.get('at') or event.get('timestamp') or 'first', limit=80)}"
-                self._append_in_tx(connection, "model.requested", key, attempt=attempt, payload={"stage": "model"}, status="requested", occurred_at=occurred_at)
+                model_meta = self._telemetry_model_start(event, occurred_at=occurred_at)
+                request_key = (
+                    str(model_meta.get("request_id"))
+                    if model_meta
+                    else _safe_text(event.get("at") or event.get("timestamp") or "runtime", limit=80)
+                )
+                payload = {"stage": "model"}
+                refs = None
+                if model_meta:
+                    payload.update(
+                        {
+                            "request_kind": model_meta["request_kind"],
+                            "sequence": model_meta["sequence"],
+                        }
+                    )
+                    refs = self._telemetry_model_refs(model_meta)
+                self._append_in_tx(
+                    connection,
+                    "model.requested",
+                    f"model.requested:{request_key}",
+                    attempt=attempt,
+                    payload=payload,
+                    refs=refs,
+                    status="requested",
+                    occurred_at=occurred_at,
+                )
                 return
             if kind in {"turn_end", "model_end", "agent_end"}:
-                key = f"model.completed:{_safe_text(event.get('at') or event.get('timestamp') or 'runtime', limit=80)}"
-                self._append_in_tx(connection, "model.completed", key, attempt=attempt, payload={"status": "completed"}, status="completed", occurred_at=occurred_at)
-                self._telemetry_model_end(event, occurred_at=occurred_at)
+                model_meta = self._telemetry_model_end(event, occurred_at=occurred_at)
+                request_key = (
+                    str(model_meta.get("request_id"))
+                    if model_meta
+                    else _safe_text(
+                        event.get("request_id")
+                        or event.get("model_request_id")
+                        or event.get("at")
+                        or event.get("timestamp")
+                        or "runtime",
+                        limit=80,
+                    )
+                )
+                payload = {"status": "completed"}
+                refs = None
+                if model_meta:
+                    payload.update(
+                        {
+                            "request_kind": model_meta["request_kind"],
+                            "sequence": model_meta["sequence"],
+                        }
+                    )
+                    refs = self._telemetry_model_refs(model_meta)
+                self._append_in_tx(
+                    connection,
+                    "model.completed",
+                    f"model.completed:{request_key}",
+                    attempt=attempt,
+                    payload=payload,
+                    refs=refs,
+                    status="completed",
+                    occurred_at=occurred_at,
+                )
+                self._model_completed_event_count += 1
                 return
             if kind == "text_end":
                 self._append_in_tx(connection, "output.observed", "output.observed:text_end", attempt=attempt, payload={"kind": "assistant_text"}, status="observed", occurred_at=occurred_at)
@@ -843,7 +990,15 @@ class AgentRunRuntimeBridge:
                 # Usage belongs to the current attempt even when its state is
                 # unchanged. The store advances the revision for this fact.
                 self.store.transition_run_attempt(self.workspace_id, attempt.id, "running", usage=usage, now=utc_now(), connection=connection)
-            self._append_in_tx(connection, "model.completed", "model.completed:runtime-result", attempt=attempt, payload={"status": "returned", "usage_recorded": bool(usage)}, status="completed")
+            if self._model_completed_event_count == 0:
+                self._append_in_tx(
+                    connection,
+                    "model.completed",
+                    "model.completed:runtime-result",
+                    attempt=attempt,
+                    payload={"status": "returned", "usage_recorded": bool(usage)},
+                    status="completed",
+                )
             self._append_in_tx(connection, "output.observed", "output.observed:runtime-result", attempt=attempt, payload={"kind": "assistant_result"}, status="observed")
         if usage:
             record_telemetry_usage(

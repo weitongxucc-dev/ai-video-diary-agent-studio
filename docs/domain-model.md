@@ -573,6 +573,8 @@ Telemetry 的安全字段分为四类：span 属性只保留低基数状态、�
 
 span、event 和 metric 名称使用受控的小写标识符。挂在 span 上的事件自动继承 `run_id`、`attempt_id` 和可用的 `step_id`，独立事件、指标与日志至少带有 `run_id`。这保证诊断信号可以回到 AgentRun，同时阻止自由文本进入遥测名称和聚合维度。
 
+同一 `RunAttempt` 内的模型请求还必须保留脱敏的 `model_request_id`、`gen_ai.request.sequence` 和 `gen_ai.request.kind`。`request.kind` 只能是 `initial`、`tool_followup`、`continuation`、`retry`、`recovery` 或 `unspecified`。工具后续调用、连续规划、重试和恢复由运行适配器显式标注，不能用时间戳或模型名称推断。`model_parent_request_id` 表示因果父请求，`model_retry_of` 表示被重试的请求。请求身份缺失时生成的诊断 ID 只用于关联，调用类型必须保持 `unspecified`。这组字段只用于 Telemetry 与轨迹诊断，不改变 AgentRun、RunAttempt 或业务事件的事实状态。
+
 Telemetry 采样采用按运行 ID 的确定性 head sampling。错误、取消、等待和未知结果可以强制保留。采样或导出端故障不影响 AgentRun 事件、业务事务或轨迹投影。队列延迟只有在 `JobRun` 同时提供排队和开始时间时才记录，缺失数据保持未知，不以估计值填充。普通投影仍只读取持久 AgentRun 事实，受控本机诊断才可以读取脱敏快照。
 
 迁移与旧数据边界见[AgentRun 迁移说明](agent-run-migration.md)。历史局部日志不自动拼接为新的 AgentRun，既有业务对象继续保留各自事实源。

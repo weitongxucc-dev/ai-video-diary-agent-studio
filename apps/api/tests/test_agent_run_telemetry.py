@@ -171,6 +171,63 @@ def test_telemetry_records_model_wait_and_job_queue_metrics(tmp_path: Path) -> N
     assert "agent.job.queue_delay" in names
 
 
+def test_model_requests_keep_kind_sequence_and_parent_correlation(tmp_path: Path) -> None:
+    telemetry = AgentTelemetry()
+    repository = _repository(tmp_path)
+    bridge = AgentRunRuntimeBridge(
+        repository.agent_run_records,
+        workspace_id="workspace-a",
+        turn_id="telemetry-model-correlation",
+        message="读取素材并总结",
+        kind="conversation",
+        telemetry=telemetry,
+    )
+    bridge.ensure_started()
+    bridge.observe(
+        {
+            "type": "model_start",
+            "request_id": "model-request-1",
+            "request_kind": "initial",
+            "provider": "local",
+            "model": "4B",
+        }
+    )
+    bridge.observe({"type": "model_end", "request_id": "model-request-1"})
+    bridge.observe(
+        {
+            "type": "model_start",
+            "request_id": "model-request-2",
+            "request_kind": "tool_followup",
+            "parent_request_id": "model-request-1",
+            "provider": "local",
+            "model": "4B",
+        }
+    )
+    bridge.observe({"type": "model_end", "request_id": "model-request-2"})
+    bridge.finish("succeeded")
+
+    snapshot = telemetry.snapshot(bridge.run_id)
+    model_spans = [span for span in snapshot.spans if span.name == "chat"]
+    assert len(model_spans) == 2
+    assert [span.refs["model_request_id"] for span in model_spans] == [
+        "model-request-1",
+        "model-request-2",
+    ]
+    assert [span.attributes["gen_ai.request.kind"] for span in model_spans] == [
+        "initial",
+        "tool_followup",
+    ]
+    assert [span.attributes["gen_ai.request.sequence"] for span in model_spans] == [1, 2]
+    assert model_spans[1].refs["model_parent_request_id"] == "model-request-1"
+    assert [event.name for event in model_spans[1].events] == [
+        "agent.model.requested",
+        "agent.model.completed",
+    ]
+    business_events = repository.agent_run_records.list_events("workspace-a", bridge.run_id)
+    assert [event.event_type for event in business_events].count("model.requested") == 2
+    assert [event.event_type for event in business_events].count("model.completed") == 2
+
+
 def test_structured_log_keeps_code_and_drops_free_text() -> None:
     telemetry = AgentTelemetry()
     telemetry.record_log(
