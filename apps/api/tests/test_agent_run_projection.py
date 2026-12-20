@@ -207,6 +207,39 @@ def test_trajectory_diagnostics_summarizes_recovery_without_replaying_facts(tmp_
     assert len(repository.agent_run_records.list_run_attempts("workspace-a", run.id)) == 2
 
 
+def test_projection_exposes_parent_run_for_automatic_continuation(tmp_path: Path) -> None:
+    repository = _repository(tmp_path)
+    parent_bridge = AgentRunRuntimeBridge(
+        repository.agent_run_records,
+        workspace_id="workspace-a",
+        turn_id="turn-original",
+        message="制作原片",
+        kind="creation",
+        caller_user_id="member-a",
+    )
+    parent = parent_bridge.finish("succeeded")
+    child_bridge = AgentRunRuntimeBridge(
+        repository.agent_run_records,
+        workspace_id="workspace-a",
+        turn_id="turn-continuation",
+        message="检查原片结果",
+        kind="creation",
+        caller_user_id="member-a",
+        parent_run_id=parent.id,
+    )
+    child = child_bridge.finish("succeeded")
+    projection = AgentRunProjection(repository.agent_run_records, production=repository)
+
+    trajectory = projection.trajectory("workspace-a", child.id, viewer_user_id="member-a")
+    home = projection.home("workspace-a", viewer_user_id="member-a")
+    card = next(
+        item for group in home.groups.values() for item in group if item.run_id == child.id
+    )
+
+    assert trajectory.run.parent_run_id == parent.id
+    assert card.parent_run_id == parent.id
+
+
 def test_projection_enforces_run_creator_visibility_and_workspace_boundary(tmp_path: Path) -> None:
     repository = _repository(tmp_path)
     run = _completed_run(repository, turn_id="turn-private")

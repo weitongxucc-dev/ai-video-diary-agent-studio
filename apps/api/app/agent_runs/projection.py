@@ -58,6 +58,7 @@ class TrajectoryRunSummary(BaseModel):
     automation_run_id: str | None = None
     creation_request_id: str | None = None
     creation_task_id: str | None = None
+    parent_run_id: str | None = None
     current_attempt_id: str | None = None
     current_step_id: str | None = None
     current_job_id: str | None = None
@@ -305,6 +306,7 @@ class HomeRunCard(BaseModel):
     automation_id: str | None = None
     automation_run_id: str | None = None
     creation_task_id: str | None = None
+    parent_run_id: str | None = None
     current_attempt_id: str | None = None
     current_step_id: str | None = None
     current_job_id: str | None = None
@@ -957,6 +959,7 @@ class AgentRunProjection:
             automation_run_id=_safe_ref(run.automation_run_id),
             creation_request_id=_safe_ref(run.creation_request_id),
             creation_task_id=_safe_ref(run.creation_task_id),
+            parent_run_id=_safe_ref(run.parent_run_id),
             current_attempt_id=_safe_ref(run.current_attempt_id),
             current_step_id=_safe_ref(run.current_step_id),
             current_job_id=_safe_ref(run.current_job_id),
@@ -1018,6 +1021,7 @@ class AgentRunProjection:
             automation_id=_safe_ref(run.automation_id),
             automation_run_id=_safe_ref(run.automation_run_id),
             creation_task_id=_safe_ref(run.creation_task_id),
+            parent_run_id=_safe_ref(run.parent_run_id),
             current_attempt_id=_safe_ref(run.current_attempt_id),
             current_step_id=_safe_ref(run.current_step_id),
             current_job_id=_safe_ref(run.current_job_id),
