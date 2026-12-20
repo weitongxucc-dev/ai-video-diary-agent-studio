@@ -9,6 +9,7 @@ import { AppSelect, AppSelectOption } from "@/components/AppSelect";
 import { AlertCircle, ArrowRight, ChevronRight, Columns3, Cpu, Film, FolderPlus, Globe, Info, List, LoaderCircle, Mic, Plus, Search, Volume2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { HomeCardDialog } from "@/components/HomeCardDialog";
+import { AgentRunHomePanel } from "@/components/AgentRunHomePanel";
 import { creationTaskFailureReason, creationTaskRepairAction, creationTaskShortStatus, creationTaskStatusPresentation } from "@/lib/creation-task-status";
 import { CreationTaskStageIcon } from "@/components/CreationTaskStageIcon";
 import { getHomeDashboard, getMaterialLibraryInsights, getProductionFoundation, getProductionMaterials, listCreationTasks } from "@/lib/api";
@@ -229,6 +230,7 @@ export function HomeWorkspace({ tasks, foundation, insights, live, recentAssets 
 
   return <div className={styles.home}>
     <div className={styles.content}>
+      <AgentRunHomePanel enabled={Boolean(live)} />
       <section aria-label="创作任务看板" className={styles.section}>
         <div className={styles.sectionHeading}>
           <div className={styles.headingTitle}>

@@ -11,6 +11,7 @@ export { setVideoTemplateVisibility, getContentTemplates, listVideoTemplates, sa
 export { updateProductionProfile, getVoiceProfiles, createVoiceProfile, updateVoiceProfile } from './api/profiles';
 export { getCurrentAssistantConversation, createAssistantConversation, listAssistantConversations, getAssistantConversation, getAssistantTurnTrace, resumeAssistantConversation, updateAssistantConversation, restoreUnpersistedAssistantTurnDraft, stopAssistantConversationTurn, getAssistantCapabilities, getAssistantConversationReference, saveAssistantConversationReference, sendWorkspaceAssistantPlanTurn, sendMaterialAssistantTurn } from './api/assistant';
 export { getHomeDashboard } from './api/home';
+export { getAgentRunHome, getAgentRunTrajectory } from './api/agent-runs';
 export { listPublishingPlatforms, listPublishingAccounts, connectPublishingAccount, verifyPublishingAccount, listPlatformPublishJobs, createPlatformPublishJob } from './api/publishing';
 export { getSourceItems, getSourcesStatus, syncSourceItems, retrySourceSync, ingestManualLink } from './api/sources';
 export { getFeedbackSummary, getPreferences, getPreferenceCards, getPreferenceEvidence, disablePreferenceCard, restorePreferenceCard } from './api/preferences';
@@ -21,3 +22,4 @@ export { saveScriptLibraryEntry, listScriptLibraryEntries, getScriptLibrarySourc
 
 export { readCompanionContext, createCompanionPairing, CompanionError, type CompanionContext, type CompanionIdentity, type CompanionPairingTicket } from './api/companion';
 export { readCreationTaskTimelineRestore } from './api/creation-tasks';
+export type { AgentRunHomeGroup, AgentRunHomeCard, AgentRunHomeProjection, AgentRunAttemptDiagnostics, AgentRunDiagnostics, AgentRunTrajectory } from './types/agent-runs';
