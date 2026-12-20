@@ -20,6 +20,7 @@ from app.models import utc_now
 _SAFE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}$")
 _SAFE_PATH = re.compile(r"^(?:/|[A-Za-z]:[\\/])")
 _EVENT_VISIBILITIES = {"user", "workspace"}
+_USAGE_STATUSES = {"known", "estimated", "unknown"}
 _TERMINAL_RUN_STATES = {"succeeded", "failed", "cancelled"}
 _ACTIVE_RUN_STATES = {"created", "planning", "running", "interrupted", "waiting_resource"}
 _HOME_GROUPS = (
@@ -213,7 +214,11 @@ class TrajectoryAttemptDiagnostics(BaseModel):
     parent_attempt_id: str | None = None
     trace_id: str
     status: str
+    provider: str | None = None
     model: str | None = None
+    usage_status: Literal["known", "estimated", "unknown", "mixed"] = "unknown"
+    model_request_count: int = Field(ge=0)
+    model_retry_count: int = Field(ge=0)
     resumed_from_event_id: str | None = None
     duration_ms: int | None = None
     step_count: int = Field(ge=0)
@@ -233,6 +238,9 @@ class TrajectoryDiagnostics(BaseModel):
     recovery_count: int = Field(ge=0)
     current_attempt_id: str | None = None
     current_attempt_number: int | None = Field(default=None, ge=1)
+    usage_status_counts: dict[str, int] = Field(default_factory=dict)
+    model_request_count: int = Field(ge=0)
+    model_retry_count: int = Field(ge=0)
     model_names: list[str] = Field(default_factory=list)
     tool_call_count: int = Field(ge=0)
     tool_failure_count: int = Field(ge=0)
@@ -378,6 +386,56 @@ def _safe_summary(value: object) -> dict[str, object]:
     return _safe_object(value)  # type: ignore[return-value]
 
 
+def _usage_status(value: object, *, provider_usage: object = None) -> str:
+    if value in _USAGE_STATUSES:
+        return str(value)
+    return "known" if isinstance(provider_usage, dict) else "unknown"
+
+
+def _attempt_usage_facts(
+    usage: object,
+) -> tuple[str | None, str | None, str, int, int, dict[str, int]]:
+    """Return safe model-request facts from the durable attempt usage receipt.
+
+    The projection intentionally keeps counts and status only. Request IDs are
+    used for attribution and deduplication in the accounting layer, but are not
+    returned to the ordinary home surface.
+    """
+    if not isinstance(usage, dict):
+        return None, None, "unknown", 0, 0, {status: 0 for status in _USAGE_STATUSES}
+
+    provider = _safe_text(usage.get("provider"), limit=120) if isinstance(usage.get("provider"), str) else None
+    model = _safe_text(usage.get("model"), limit=120) if isinstance(usage.get("model"), str) else None
+    rows = usage.get("model_attempts")
+    statuses: list[str] = []
+    request_count = 0
+    retry_count = 0
+    counts = {status: 0 for status in _USAGE_STATUSES}
+    if isinstance(rows, list):
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            request_count += 1
+            status = _usage_status(row.get("usage_status"), provider_usage=row.get("provider_usage"))
+            statuses.append(status)
+            counts[status] += 1
+            if _safe_ref(row.get("retry_of")):
+                retry_count += 1
+            if provider is None and isinstance(row.get("provider"), str):
+                provider = _safe_text(row["provider"], limit=120)
+            if model is None and isinstance(row.get("model"), str):
+                model = _safe_text(row["model"], limit=120)
+    if not statuses:
+        status = _usage_status(usage.get("usage_status"), provider_usage=usage.get("provider_usage"))
+        statuses = [status]
+        counts[status] += 1
+    elif len(set(statuses)) == 1:
+        status = statuses[0]
+    else:
+        status = "mixed"
+    return provider, model, status, request_count, retry_count, counts
+
+
 def _references(*items: tuple[str, object, str | None]) -> list[ProjectionReference]:
     result: list[ProjectionReference] = []
     seen: set[tuple[str, str]] = set()
@@ -458,16 +516,20 @@ class AgentRunProjection:
                 reason = _reason_from_object(step.error)
                 if reason is not None:
                     break
-        model = None
-        if isinstance(attempt.usage, dict) and isinstance(attempt.usage.get("model"), str):
-            model = _safe_text(attempt.usage["model"], limit=120)
+        provider, model, usage_status, request_count, retry_count, _status_counts = _attempt_usage_facts(
+            attempt.usage
+        )
         return TrajectoryAttemptDiagnostics(
             attempt_id=attempt.id,
             attempt_number=attempt.attempt_number,
             parent_attempt_id=_safe_ref(attempt.parent_attempt_id),
             trace_id=_safe_text(attempt.trace_id, limit=256),
             status=attempt.status,
+            provider=provider,
             model=model,
+            usage_status=usage_status,
+            model_request_count=request_count,
+            model_retry_count=retry_count,
             resumed_from_event_id=_safe_ref(attempt.resume_from_event_id),
             duration_ms=_duration_ms(attempt.started_at, attempt.finished_at),
             step_count=len(steps),
@@ -499,6 +561,17 @@ class AgentRunProjection:
                 item.model for item in attempt_diagnostics if item.model is not None
             )
         )
+        usage_status_counts = {status: 0 for status in _USAGE_STATUSES}
+        model_request_count = 0
+        model_retry_count = 0
+        for attempt in attempts:
+            _provider, _model, _status, request_count, retry_count, status_counts = _attempt_usage_facts(
+                attempt.usage
+            )
+            model_request_count += request_count
+            model_retry_count += retry_count
+            for status, count in status_counts.items():
+                usage_status_counts[status] += count
         tool_steps = [
             step for step in all_steps.values()
             if step.kind == "tool_call" or step.tool_receipt_id
@@ -540,6 +613,9 @@ class AgentRunProjection:
             recovery_count=max(0, len(attempts) - 1),
             current_attempt_id=_safe_ref(current_attempt.id) if current_attempt else None,
             current_attempt_number=current_attempt.attempt_number if current_attempt else None,
+            usage_status_counts=usage_status_counts,
+            model_request_count=model_request_count,
+            model_retry_count=model_retry_count,
             model_names=model_names,
             tool_call_count=len(tool_steps),
             tool_failure_count=sum(1 for step in tool_steps if step.status == "failed"),

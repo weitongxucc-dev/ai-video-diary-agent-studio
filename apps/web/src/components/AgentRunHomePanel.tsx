@@ -93,12 +93,15 @@ export function AgentRunHomePanel({ enabled = true }: { enabled?: boolean }) {
           <dl className={styles.facts}>
             <div><dt>执行轮次</dt><dd>{diagnostics.attempt_count}</dd></div>
             <div><dt>恢复次数</dt><dd>{diagnostics.recovery_count}</dd></div>
+            <div><dt>模型请求</dt><dd>{diagnostics.model_request_count}</dd></div>
+            <div><dt>模型重试</dt><dd>{diagnostics.model_retry_count}</dd></div>
             <div><dt>工具调用</dt><dd>{diagnostics.tool_call_count}</dd></div>
             <div><dt>后台作业</dt><dd>{diagnostics.job_count}</dd></div>
             <div><dt>已观察输出</dt><dd>{diagnostics.output_observed_count}</dd></div>
             <div><dt>时间线版本</dt><dd>{diagnostics.timeline_version_count}</dd></div>
           </dl>
           {diagnostics.failure_reasons.length ? <div className={styles.notice}><strong>需要核对</strong><p>{diagnostics.failure_reasons.join("；")}</p></div> : null}
+          {diagnostics.model_request_count ? <p className={styles.subtle}>用量记录：已确认 {diagnostics.usage_status_counts.known ?? 0} 次，估算 {diagnostics.usage_status_counts.estimated ?? 0} 次，待核对 {diagnostics.usage_status_counts.unknown ?? 0} 次。</p> : null}
           {diagnostics.model_names.length ? <p className={styles.subtle}>使用的模型：{diagnostics.model_names.join("、")}</p> : null}
           {selected.parent_run_id ? <p className={styles.subtle}>这是上一轮运行完成后的自动接续。</p> : null}
         </> : <p role="status">暂时无法读取这次运行的详情，请稍后重试。</p>}

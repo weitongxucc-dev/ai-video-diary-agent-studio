@@ -560,7 +560,7 @@ Conversation / AutomationRun
 
 轨迹和首页都是只读投影：`TrajectoryProjection` 读取运行事件和业务引用，`HomeRunProjection` 读取运行摘要、待处理决定、作业、版本和输出。二者不能成为新的可写状态库。
 
-当前 HTTP 读取契约为 `GET /api/agent-runs/{run_id}/trajectory` 和 `GET /api/agent-runs/home`。轨迹响应包含 `attempts[].steps` 的递归树、事件追加游标、工具回执、决定请求、作业、时间线版本、输出引用、`consistency` 和 `diagnostics`。`diagnostics` 是从同一批持久事实派生的跨回合摘要，至少说明 attempt 数量、恢复次数、当前 attempt、模型名称、工具调用与失败、作业成功与失败/未知、输出观察、时间线版本和脱敏失败原因。它不读取或创建第二套状态，也不把 Telemetry 采样缺口当成业务事实。首页响应以 `needs_user_decision`、`pending`、`running`、`recent_completed`、`automation_results`、`failed_unknown` 分组，卡片只包含用户下一步所需的运行摘要、业务引用和恢复次数。两条入口均按工作区和可信读取身份过滤，不能从投影响应反向写入事实表。
+当前 HTTP 读取契约为 `GET /api/agent-runs/{run_id}/trajectory` 和 `GET /api/agent-runs/home`。轨迹响应包含 `attempts[].steps` 的递归树、事件追加游标、工具回执、决定请求、作业、时间线版本、输出引用、`consistency` 和 `diagnostics`。`diagnostics` 是从同一批持久事实派生的跨回合摘要，至少说明 attempt 数量、恢复次数、当前 attempt、模型名称、工具调用与失败、作业成功与失败/未知、输出观察、时间线版本和脱敏失败原因。模型用量诊断另外按 `known`、`estimated`、`unknown` 统计模型请求与重试，单个 attempt 可标识提供方、模型请求数、重试数和混合可信度。它不读取或创建第二套状态，也不把 Telemetry 采样缺口当成业务事实。首页响应以 `needs_user_decision`、`pending`、`running`、`recent_completed`、`automation_results`、`failed_unknown` 分组，卡片只包含用户下一步所需的运行摘要、业务引用和恢复次数。两条入口均按工作区和可信读取身份过滤，不能从投影响应反向写入事实表。
 
 当前运行适配以业务入口的稳定幂等键接线。对话入口使用 `assistant-turn:{turn_id}`，自动任务发生使用 `automation-run:{automation_run_id}`。Pi 回调只负责补充工具和模型执行事实，`JobRun`、`CreationTask`、`TimelineVersion` 和 `AutomationRun` 的状态仍须先由原业务用例落盘，再由适配器写入引用和事件。适配器可在重启后复用同一运行和 attempt，不能以重复回调创建第二个工具步骤或把排队作业写成完成。
 

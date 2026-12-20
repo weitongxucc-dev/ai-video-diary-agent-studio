@@ -179,7 +179,34 @@ def test_trajectory_diagnostics_summarizes_recovery_without_replaying_facts(tmp_
         caller_user_id="member-a",
     )
     recovered.ensure_started()
-    run = recovered.finish("succeeded", usage={"model": "local-4B"})
+    run = recovered.finish(
+        "succeeded",
+        usage={
+            "provider": "deepseek",
+            "model": "local-4B",
+            "usage_status": "known",
+            "model_attempts": [
+                {
+                    "id": "request-a:1",
+                    "request_id": "request-a",
+                    "provider": "deepseek",
+                    "model": "local-4B",
+                    "status": "succeeded",
+                    "usage_status": "known",
+                    "provider_usage": {"input": 12, "output": 8},
+                },
+                {
+                    "id": "request-b:1",
+                    "request_id": "request-b",
+                    "retry_of": "request-a:1",
+                    "provider": "deepseek",
+                    "model": "local-4B",
+                    "status": "failed",
+                    "usage_status": "unknown",
+                },
+            ],
+        },
+    )
     projection = AgentRunProjection(repository.agent_run_records, production=repository)
 
     response = projection.trajectory(
@@ -194,7 +221,19 @@ def test_trajectory_diagnostics_summarizes_recovery_without_replaying_facts(tmp_
     assert response.diagnostics.current_attempt_id == run.current_attempt_id
     assert response.diagnostics.current_attempt_number == 2
     assert response.diagnostics.model_names == ["local-4B"]
+    assert response.diagnostics.usage_status_counts == {
+        "known": 1,
+        "estimated": 0,
+        "unknown": 1,
+    }
+    assert response.diagnostics.model_request_count == 2
+    assert response.diagnostics.model_retry_count == 1
     assert response.diagnostics.attempts[0].status == "unknown"
+    assert response.diagnostics.attempts[0].usage_status == "unknown"
+    assert response.diagnostics.attempts[1].provider == "deepseek"
+    assert response.diagnostics.attempts[1].usage_status == "mixed"
+    assert response.diagnostics.attempts[1].model_request_count == 2
+    assert response.diagnostics.attempts[1].model_retry_count == 1
     assert response.diagnostics.failure_reasons == ["处理过程被中断"]
     assert response.diagnostics.attempts[1].parent_attempt_id == response.diagnostics.attempts[0].attempt_id
 

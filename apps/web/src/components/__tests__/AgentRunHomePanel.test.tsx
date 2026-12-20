@@ -27,7 +27,8 @@ beforeEach(() => {
   getAgentRunHome.mockResolvedValue({ groups: { needs_user_decision: [], pending: [], running: [card], recent_completed: [], automation_results: [], failed_unknown: [] } });
   getAgentRunTrajectory.mockResolvedValue({ diagnostics: {
     run_id: "run-1", status: "partial", attempt_count: 1, recovery_count: 0, current_attempt_id: "attempt-1",
-    current_attempt_number: 1, model_names: ["local-4B"], tool_call_count: 2, tool_failure_count: 0,
+    current_attempt_number: 1, usage_status_counts: { known: 1, estimated: 0, unknown: 0 }, model_request_count: 1, model_retry_count: 0,
+    model_names: ["local-4B"], tool_call_count: 2, tool_failure_count: 0,
     job_count: 1, job_succeeded_count: 0, job_failed_or_unknown_count: 0, output_observed_count: 0,
     timeline_version_count: 0, failure_reasons: [], attempts: [],
   } });

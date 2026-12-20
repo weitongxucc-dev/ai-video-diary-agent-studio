@@ -57,7 +57,11 @@ export type AgentRunAttemptDiagnostics = {
   parent_attempt_id: string | null;
   trace_id: string;
   status: string;
+  provider: string | null;
   model: string | null;
+  usage_status: "known" | "estimated" | "unknown" | "mixed";
+  model_request_count: number;
+  model_retry_count: number;
   resumed_from_event_id: string | null;
   duration_ms: number | null;
   step_count: number;
@@ -73,6 +77,9 @@ export type AgentRunDiagnostics = {
   recovery_count: number;
   current_attempt_id: string | null;
   current_attempt_number: number | null;
+  usage_status_counts: Record<string, number>;
+  model_request_count: number;
+  model_retry_count: number;
   model_names: string[];
   tool_call_count: number;
   tool_failure_count: number;

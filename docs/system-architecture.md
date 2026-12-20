@@ -359,7 +359,7 @@ AgentRun 的主状态使用 `created`、`planning`、`running`、`waiting_user`�
 
 span 采用 `invoke_agent`、`agent_step`、`chat`、`retrieval`、`execute_tool`、`job_run`、`timeline_edit`、`observe_output`、`evaluate` 的层级。具有持续时间的操作用 span，时间点状态变化用 event。用户等待期间结束当前 attempt，恢复时创建新的 span，并通过同一 AgentRun 和 trace link 关联。prompt、原始素材路径、完整工具参数和工具返回默认不进入普通遥测或普通界面。
 
-工作台可在运行详情中提供“对话、轨迹、统计”三种视图。普通对话展示目标、阶段、业务结果和必要决定。轨迹视图展示可折叠的步骤树、工具回执、JobRun、TimelineVersion、输出观察和失败恢复。统计视图展示已测量、估算和未知分开的耗时、用量和成本。资源库、知识库、模板、定时任务和数据管理页不因此固定占据中间 Agent 栏，可通过底部入口呼出同一 AgentRun 上下文。
+工作台可在运行详情中提供“对话、轨迹、统计”三种视图。普通对话展示目标、阶段、业务结果和必要决定。轨迹视图展示可折叠的步骤树、工具回执、JobRun、TimelineVersion、输出观察和失败恢复。统计视图展示已测量、估算和未知分开的耗时、用量和成本，并区分模型请求与重试。资源库、知识库、模板、定时任务和数据管理页不因此固定占据中间 Agent 栏，可通过底部入口呼出同一 AgentRun 上下文。
 
 P0 的只读投影已经按这一边界落在 `/api/agent-runs/home` 与 `/api/agent-runs/{run_id}/trajectory`。投影服务只读 AgentRunRecordStore，并通过既有仓储读取 JobRun 和 TimelineVersion。轨迹步骤保持 attempt 内的父子树，事件用序号游标分页，首页用更新时间游标分页。普通读取过滤 `user`、`workspace` 事件，诊断事件不会进入普通响应。轨迹响应中的 `diagnostics` 由当前运行、所有 attempt、步骤、事件、JobRun 和 TimelineVersion 即时派生，供跨回合异常定位和恢复链展示。Telemetry 通过 `app.agent_runs.telemetry.AgentTelemetry` 作为诊断适配层接入运行桥，不能成为轨迹页面或业务成功判定的唯一数据源。
 
