@@ -45,6 +45,66 @@ export type AgentRunResourceWait = {
   resource_wait: Record<string, unknown> | null;
 };
 
+export type AgentRunReference = {
+  kind: string;
+  id: string;
+  label: string | null;
+};
+
+export type AgentRunEvent = {
+  event_id: string;
+  sequence: number;
+  event_type: string;
+  occurred_at: string;
+  attempt_id: string | null;
+  step_id: string | null;
+  status: string | null;
+  summary: Record<string, unknown>;
+  references: AgentRunReference[];
+};
+
+export type AgentRunStep = {
+  step_id: string;
+  attempt_id: string;
+  parent_step_id: string | null;
+  sequence: number;
+  kind: string;
+  title: string;
+  status: string;
+  progress: number;
+  summary: Record<string, unknown>;
+  output_refs: string[];
+  error: Record<string, unknown> | null;
+  started_at: string | null;
+  finished_at: string | null;
+  duration_ms: number | null;
+  references: AgentRunReference[];
+  tool: {
+    tool_name: string;
+    status: string;
+    effect: string;
+    duration_ms: number | null;
+    failure_reason: string | null;
+  } | null;
+  children: AgentRunStep[];
+};
+
+export type AgentRunAttempt = {
+  attempt_id: string;
+  attempt_number: number;
+  parent_attempt_id: string | null;
+  status: string;
+  steps: AgentRunStep[];
+};
+
+export type AgentRunJob = {
+  job_id: string;
+  task_id: string | null;
+  status: string;
+  progress: number | null;
+  resource_wait: AgentRunResourceWait | null;
+};
+
 export type AgentRunHomeProjection = {
   projection_version: number;
   as_of: string;
@@ -102,5 +162,19 @@ export type AgentRunDiagnostics = {
 };
 
 export type AgentRunTrajectory = {
+  run: {
+    state: string;
+    stage: string;
+    progress: number;
+    waiting_reason: string | null;
+  };
+  attempts: AgentRunAttempt[];
+  events: AgentRunEvent[];
+  jobs: AgentRunJob[];
+  consistency: {
+    status: string;
+    label: string;
+    reason: string | null;
+  };
   diagnostics: AgentRunDiagnostics;
 };

@@ -33,4 +33,25 @@
 .notice strong { font-weight:600; }
 .notice p { margin:5px 0 0; line-height:1.5; }
 .subtle { margin:0; color:var(--text-2); font-size:12px; }
+.detailTabs { display:flex; gap:4px; padding-bottom:2px; border-bottom:1px solid var(--rule); }
+.detailTabs button { min-height:28px; padding:0 10px; border:0; border-radius:6px; background:transparent; color:var(--text-3); font-size:12px; cursor:pointer; }
+.detailTabs button[aria-selected="true"] { background:var(--surface-2); color:var(--text-1); font-weight:600; }
+.trajectory { display:grid; gap:16px; }
+.trajectory section { display:grid; gap:8px; }
+.trajectory h3 { margin:0; color:var(--text-2); font-size:12px; font-weight:600; }
+.eventList, .attemptList, .jobList { display:grid; gap:6px; }
+.eventRow { display:grid; grid-template-columns:42px 8px minmax(0,1fr); align-items:center; gap:8px; min-height:30px; }
+.eventRow time { color:var(--text-3); font-size:11px; font-variant-numeric:tabular-nums; }
+.eventDot, .stepDot { width:7px; height:7px; border-radius:50%; background:var(--border-2); }
+.eventRow > div, .stepBody { display:flex; align-items:center; justify-content:space-between; gap:8px; min-width:0; }
+.eventRow strong, .stepHeading strong, .jobRow strong { min-width:0; overflow:hidden; color:var(--text-1); font-size:12px; font-weight:500; text-overflow:ellipsis; white-space:nowrap; }
+.eventRow span:not(.eventDot), .stepHeading span, .jobRow span { color:var(--text-3); font-size:11px; white-space:nowrap; }
+.attempt { display:grid; gap:7px; padding:9px 10px; border:1px solid var(--border-1); border-radius:8px; background:var(--surface-2); }
+.stepRow { display:grid; grid-template-columns:8px minmax(0,1fr); gap:8px; align-items:start; padding-top:5px; }
+.stepChildren { grid-column:1 / -1; display:grid; gap:2px; }
+.stepBody { display:grid; gap:3px; }
+.stepBody p { margin:0; color:var(--text-2); font-size:11px; }
+.stepBody small { color:var(--text-3); font-size:10px; }
+.jobRow { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 10px; border:1px solid var(--border-1); border-radius:8px; background:var(--surface-2); }
+.emptyDetail { margin:0; color:var(--text-3); font-size:12px; }
 @media (max-width: 700px) { .groups { grid-template-columns:1fr; } .title span { display:none; } }

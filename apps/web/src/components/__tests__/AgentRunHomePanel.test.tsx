@@ -25,13 +25,23 @@ const card = {
 beforeEach(() => {
   vi.clearAllMocks();
   getAgentRunHome.mockResolvedValue({ groups: { needs_user_decision: [], pending: [], running: [card], recent_completed: [], automation_results: [], failed_unknown: [] } });
-  getAgentRunTrajectory.mockResolvedValue({ diagnostics: {
+  getAgentRunTrajectory.mockResolvedValue({
+    run: { state: "running", stage: "running", progress: 42, waiting_reason: null },
+    attempts: [],
+    events: [
+      { event_id: "event-1", sequence: 1, event_type: "model.requested", occurred_at: "2026-12-20T00:00:01Z", attempt_id: "attempt-1", step_id: null, status: "requested", summary: {}, references: [] },
+      { event_id: "event-2", sequence: 2, event_type: "tool.completed", occurred_at: "2026-12-20T00:00:02Z", attempt_id: "attempt-1", step_id: "step-1", status: "succeeded", summary: {}, references: [] },
+    ],
+    jobs: [],
+    consistency: { status: "ready", label: "进行中", reason: null },
+    diagnostics: {
     run_id: "run-1", status: "partial", attempt_count: 1, recovery_count: 0, current_attempt_id: "attempt-1",
     current_attempt_number: 1, resource_wait: null, usage_status_counts: { known: 1, estimated: 0, unknown: 0 }, model_request_count: 1, model_retry_count: 0,
     model_names: ["local-4B"], tool_call_count: 2, tool_failure_count: 0,
     job_count: 1, job_succeeded_count: 0, job_failed_or_unknown_count: 0, output_observed_count: 0,
     timeline_version_count: 0, failure_reasons: [], attempts: [],
-  } });
+    },
+  });
 });
 
 describe("AgentRunHomePanel", () => {
@@ -45,6 +55,17 @@ describe("AgentRunHomePanel", () => {
     await waitFor(() => expect(within(dialog).getByText("使用的模型：local-4B")).toBeVisible());
     expect(within(dialog).getByText("工具调用").parentElement).toHaveTextContent("2");
     expect(getAgentRunTrajectory).toHaveBeenCalledWith("run-1");
+  });
+
+  it("shows the persisted execution trajectory without exposing internal identifiers", async () => {
+    render(<AgentRunHomePanel />);
+    fireEvent.click(await screen.findByRole("button", { name: /整理访谈片段/ }));
+    const dialog = await screen.findByRole("dialog", { name: "整理访谈片段" });
+    await screen.findByRole("tab", { name: "轨迹" });
+    fireEvent.click(within(dialog).getByRole("tab", { name: "轨迹" }));
+    expect(within(dialog).getByText("开始理解目标")).toBeVisible();
+    expect(within(dialog).getByText("完成一次处理")).toBeVisible();
+    expect(within(dialog).queryByText("event-1")).not.toBeInTheDocument();
   });
 
   it("does not render before the authenticated home data container is enabled", () => {

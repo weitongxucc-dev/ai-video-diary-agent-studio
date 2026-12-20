@@ -3,7 +3,7 @@
 import { Activity, ArrowRight, RotateCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getAgentRunHome, getAgentRunTrajectory } from "@/lib/api";
-import type { AgentRunDiagnostics, AgentRunHomeCard, AgentRunHomeGroup } from "@/lib/types/agent-runs";
+import type { AgentRunDiagnostics, AgentRunHomeCard, AgentRunHomeGroup, AgentRunStep, AgentRunTrajectory } from "@/lib/types/agent-runs";
 import { HomeCardDialog } from "./HomeCardDialog";
 import styles from "./AgentRunHomePanel.module.css";
 
@@ -30,12 +30,99 @@ function compactCount(value: number, label: string) {
   return value > 0 ? `${value} ${label}` : null;
 }
 
+function activityLabel(eventType: string) {
+  if (eventType === "model.requested") return "开始理解目标";
+  if (eventType === "model.completed") return "完成理解与规划";
+  if (eventType === "tool.started") return "开始处理素材";
+  if (eventType === "tool.completed") return "完成一次处理";
+  if (eventType === "tool.failed") return "处理遇到问题";
+  if (eventType === "run.waiting") return "等待设备资源";
+  if (eventType === "run.resumed") return "继续处理";
+  if (eventType === "output.observed") return "已记录结果";
+  if (eventType === "evaluation.recorded") return "正在核对结果";
+  return "更新运行状态";
+}
+
+function statusLabel(status: string | null) {
+  return {
+    requested: "准备中",
+    completed: "已完成",
+    succeeded: "已完成",
+    failed: "未完成",
+    waiting: "等待处理",
+    running: "进行中",
+    unknown: "待核对",
+  }[status ?? ""] ?? "已记录";
+}
+
+function stepLabel(step: AgentRunStep) {
+  if (step.kind === "tool_call" || step.tool) return "处理素材";
+  if (step.kind === "job") return "制作作业";
+  if (step.kind === "timeline_edit") return "更新作品版本";
+  if (step.kind === "output_observation") return "核对输出";
+  return step.title || "助手处理";
+}
+
+function formatTime(value: string | null) {
+  if (!value) return "";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function StepTree({ steps, depth = 0 }: { steps: AgentRunStep[]; depth?: number }) {
+  return <>
+    {steps.map(step => <div className={styles.stepRow} key={step.step_id} style={{ marginLeft: `${Math.min(depth, 3) * 14}px` }}>
+      <span className={styles.stepDot} aria-hidden />
+      <div className={styles.stepBody}>
+        <div className={styles.stepHeading}><strong>{stepLabel(step)}</strong><span>{statusLabel(step.status)}</span></div>
+        {step.tool?.failure_reason ? <p>{step.tool.failure_reason}</p> : null}
+        {step.duration_ms != null ? <small>{step.duration_ms} 毫秒</small> : null}
+      </div>
+      {step.children.length ? <div className={styles.stepChildren}><StepTree steps={step.children} depth={depth + 1} /></div> : null}
+    </div>)}
+  </>;
+}
+
+function TrajectoryDetail({ trajectory }: { trajectory: AgentRunTrajectory }) {
+  const events = [...trajectory.events].sort((left, right) => left.sequence - right.sequence);
+  return <div className={styles.trajectory}>
+    <section>
+      <h3>执行过程</h3>
+      {events.length ? <div className={styles.eventList} aria-label="执行过程">
+        {events.map(event => <div className={styles.eventRow} key={event.event_id}>
+          <time>{formatTime(event.occurred_at)}</time>
+          <span className={styles.eventDot} aria-hidden />
+          <div><strong>{activityLabel(event.event_type)}</strong><span>{statusLabel(event.status)}</span></div>
+        </div>)}
+      </div> : <p className={styles.emptyDetail}>当前还没有可展示的过程记录。</p>}
+    </section>
+    {trajectory.attempts.length ? <section>
+      <h3>处理轮次</h3>
+      <div className={styles.attemptList}>
+        {trajectory.attempts.map(attempt => <div className={styles.attempt} key={attempt.attempt_id}>
+          <div className={styles.stepHeading}><strong>第 {attempt.attempt_number} 轮</strong><span>{statusLabel(attempt.status)}</span></div>
+          {attempt.steps.length ? <StepTree steps={attempt.steps} /> : <p className={styles.emptyDetail}>这一轮暂时没有可展开的步骤。</p>}
+        </div>)}
+      </div>
+    </section> : null}
+    {trajectory.jobs.length ? <section>
+      <h3>后台制作</h3>
+      <div className={styles.jobList}>
+        {trajectory.jobs.map(job => <div className={styles.jobRow} key={job.job_id}><strong>制作作业</strong><span>{job.progress != null ? `${job.progress}%` : statusLabel(job.status)}</span></div>)}
+      </div>
+    </section> : null}
+    <p className={styles.subtle}>{trajectory.consistency.reason ?? trajectory.consistency.label}</p>
+  </div>;
+}
+
 export function AgentRunHomePanel({ enabled = true }: { enabled?: boolean }) {
   const [groups, setGroups] = useState<Record<AgentRunHomeGroup, AgentRunHomeCard[]> | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [selected, setSelected] = useState<AgentRunHomeCard | null>(null);
   const [diagnostics, setDiagnostics] = useState<AgentRunDiagnostics | null>(null);
+  const [trajectory, setTrajectory] = useState<AgentRunTrajectory | null>(null);
+  const [detailTab, setDetailTab] = useState<"overview" | "trajectory">("overview");
   const [detailLoading, setDetailLoading] = useState(false);
 
   const load = useCallback(async () => {
@@ -60,10 +147,13 @@ export function AgentRunHomePanel({ enabled = true }: { enabled?: boolean }) {
   async function openDetails(card: AgentRunHomeCard) {
     setSelected(card);
     setDiagnostics(null);
+    setTrajectory(null);
+    setDetailTab("overview");
     setDetailLoading(true);
     try {
       const response = await getAgentRunTrajectory(card.run_id);
       setDiagnostics(response.diagnostics);
+      setTrajectory(response);
     } catch {
       setDiagnostics(null);
     } finally {
@@ -96,10 +186,14 @@ export function AgentRunHomePanel({ enabled = true }: { enabled?: boolean }) {
         </button>)}</div>
       </div>;
     })}</div> : null}
-    {selected ? <HomeCardDialog kind="detail" title={selected.title} onClose={() => { setSelected(null); setDiagnostics(null); }}>
+    {selected ? <HomeCardDialog kind="detail" title={selected.title} onClose={() => { setSelected(null); setDiagnostics(null); setTrajectory(null); }}>
       <div className={styles.detail}>
         <div className={styles.detailState}><span className={styles.state} data-state={selected.state}>{selected.display_state}</span>{selected.waiting_reason ? <span>{selected.waiting_reason}</span> : null}</div>
-        {detailLoading ? <p role="status">正在读取这次运行的详情…</p> : diagnostics ? <>
+        {!detailLoading && trajectory ? <div className={styles.detailTabs} role="tablist" aria-label="运行详情视图">
+          <button type="button" role="tab" aria-selected={detailTab === "overview"} onClick={() => setDetailTab("overview")}>概览</button>
+          <button type="button" role="tab" aria-selected={detailTab === "trajectory"} onClick={() => setDetailTab("trajectory")}>轨迹</button>
+        </div> : null}
+        {detailLoading ? <p role="status">正在读取这次运行的详情…</p> : diagnostics && trajectory && detailTab === "trajectory" ? <TrajectoryDetail trajectory={trajectory} /> : diagnostics ? <>
           <dl className={styles.facts}>
             <div><dt>执行轮次</dt><dd>{diagnostics.attempt_count}</dd></div>
             <div><dt>恢复次数</dt><dd>{diagnostics.recovery_count}</dd></div>
