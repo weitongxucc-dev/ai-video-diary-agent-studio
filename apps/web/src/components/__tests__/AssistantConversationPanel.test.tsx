@@ -190,6 +190,35 @@ it("keeps the existing conversation unchanged when AgentRun loading fails", asyn
   expect(screen.queryByText("需要核对")).not.toBeInTheDocument();
 });
 
+it("waits for a persisted AgentRun receipt before loading trajectory details", async () => {
+  const saved = conversation();
+  const running = { ...saved.turns[0], status: "running" as const, result: null, updated_at: "2026-10-09T00:00:02Z" };
+  saved.turns = [running];
+  const view = render(<AssistantConversationPanel state={state({ conversation: saved })} input="" onInput={vi.fn()}
+    onSend={vi.fn()} busy configured scopeLabel="当前任务" />);
+
+  expect(api.getAgentRunTrajectory).not.toHaveBeenCalled();
+  api.getAgentRunTrajectory.mockResolvedValue({
+    run: { state: "running", stage: "internal-stage", progress: 42, waiting_reason: null },
+    attempts: [], events: [], jobs: [], consistency: { status: "ready", label: "已核对", reason: null },
+    diagnostics: {
+      run_id: "run-after-refresh", status: "partial", attempt_count: 1, recovery_count: 0,
+      current_attempt_id: null, current_attempt_number: 1, resource_wait: null,
+      usage_status_counts: {}, model_request_count: 0, model_retry_count: 0, model_names: [],
+      tool_call_count: 0, tool_failure_count: 0, job_count: 0, job_succeeded_count: 0,
+      job_failed_or_unknown_count: 0, output_observed_count: 0, timeline_version_count: 0,
+      failure_reasons: [], attempts: [],
+    },
+  });
+  view.rerender(<AssistantConversationPanel state={state({ conversation: {
+    ...saved,
+    turns: [{ ...running, status: "completed", result: { kind: "task_turn", agent_run_id: "run-after-refresh" }, updated_at: "2026-10-09T00:00:03Z" }],
+  } })} input="" onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="当前任务" />);
+
+  expect(await screen.findByRole("status")).toHaveTextContent("正在处理");
+  expect(api.getAgentRunTrajectory).toHaveBeenCalledWith("run-after-refresh");
+});
+
 it("shows a completed referenced turn without claiming the promised candidate exists", () => {
   const saved = conversation("task");
   saved.turns = [{ ...saved.turns[0], assistant_text: "候选已生成。",
