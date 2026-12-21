@@ -96,6 +96,6 @@ it("keeps a job-status retry available without opening the details dialog", asyn
         selectedRefs={[]} restoreBusy={false} onRestoreMedia={vi.fn()} recoveredMedia={null} />);
     expect(await screen.findByText("暂时无法更新作业状态。")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "重新读取作业状态" }));
-    expect(await screen.findByText("后台有步骤需要处理")).toBeVisible();
+    expect(await screen.findByText("制作未完成，可打开运行详情查看。")).toBeVisible();
     expect(screen.queryByRole("dialog", { name: "运行详情" })).not.toBeInTheDocument();
 });

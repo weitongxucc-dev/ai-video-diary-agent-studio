@@ -7187,7 +7187,7 @@ it("previews only the selected historical output on demand and clears it on swit
     mocks.getJobProgress.mockResolvedValue({ task_id: "task-1", total_count: 1, current, items: [current] });
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={workspaceWithCover()} />);
     const progress = await screen.findByRole("region", { name: "作业进度" });
-    await within(progress).findByText("后台有步骤需要处理");
+    await within(progress).findByText("制作未完成，可打开运行详情查看。");
     expect(progress).not.toHaveTextContent("JSON");
     fireEvent.click(within(progress).getByRole("button", { name: "运行详情" }));
     const details = await screen.findByRole("dialog", { name: "运行详情" });
