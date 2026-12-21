@@ -3,10 +3,12 @@ from uuid import uuid4
 import pytest
 
 from app.assistant import script_generation_runner as runner
+from app.agent_runs.runtime import run_with_agent_run
 from app.assistant.turn_control import AssistantProcessReleaseError
 from app.creation.script_generation_intent import (
     ScriptGenerationAgentFailed, ScriptGenerationAgentStopped, ScriptGenerationAgentUnknown,
 )
+from app.production import ProductionRepository
 
 
 @pytest.mark.parametrize("kind", ["early_stop", "sdk_stop", "unknown_release", "unknown_write", "known_failure", "success"])
@@ -47,3 +49,35 @@ def test_generation_runner_keeps_original_action_and_releases_control_without_gr
         assert "private" not in str(result.value)
     assert len(calls) == (0 if kind == "early_stop" else 1)
     assert controls == [("register", record["turn_id"]), ("forget", record["turn_id"])]
+
+
+def test_generation_runner_can_use_agent_run_adapter_for_runtime_receipt(tmp_path, monkeypatch):
+    record = {"turn_id": str(uuid4()), "conversation_id": str(uuid4()), "task_id": "task",
+              "request_id": str(uuid4()), "frozen_input": {"goal": "original requirement"}}
+    repository = ProductionRepository(tmp_path / "runtime.sqlite3", tmp_path / "library")
+
+    def execute(settings, **values):
+        assert settings == "settings"
+        assert values["turn_id"] == record["turn_id"]
+        values["on_event"]({"type": "turn_start"})
+        return "reply", {"kind": "runtime_receipt", "usage_status": "unknown"}
+
+    monkeypatch.setattr(runner, "run_task_turn", execute)
+    result = runner.run_generation_agent(
+        "settings", workspace_id="ws", member_id="member", record=record,
+        business=object(), read_request=lambda: {"stop_requested": False},
+        on_event=lambda _event: None,
+        run_task=lambda settings, **values: run_with_agent_run(
+            runner.run_task_turn,
+            store=repository.agent_run_records,
+            kind="creation",
+            runner_args=(settings,),
+            runner_kwargs=values,
+        ),
+    )
+
+    run = repository.agent_run_records.find_agent_run_by_idempotency_key(
+        f"assistant-turn:{record['turn_id']}"
+    )
+    assert run is not None
+    assert result[1]["agent_run_id"] == run.id

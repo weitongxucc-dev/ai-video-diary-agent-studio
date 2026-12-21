@@ -3949,10 +3949,18 @@ def _run_script_generation_agent(workspace_id, member_id, case, record):
             return
         if safe is not None:
             conversation_repo.append_event(record["turn_id"], safe)
+    def run_task(settings, **values):
+        return run_with_agent_run(
+            run_task_turn,
+            store=production_repo.agent_run_records,
+            kind="creation",
+            runner_args=(settings,),
+            runner_kwargs=values,
+        )
     return run_generation_agent(_workspace_settings_for(workspace_id), workspace_id=workspace_id,
         member_id=member_id, record=record, business=_task_business(generation_case=case),
         read_request=lambda: case.read(workspace_id, record["task_id"], record["request_id"], member_id),
-        on_event=on_event)
+        on_event=on_event, run_task=run_task)
 
 
 app.include_router(build_script_generation_router(

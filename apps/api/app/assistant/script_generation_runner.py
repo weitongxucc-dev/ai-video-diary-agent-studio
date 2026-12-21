@@ -12,7 +12,8 @@ from app.creation.script_generation_intent import (
 )
 
 
-def run_generation_agent(settings, *, workspace_id, member_id, record, business, read_request, on_event):
+def run_generation_agent(settings, *, workspace_id, member_id, record, business, read_request, on_event,
+                         run_task=None):
     turn_id = record["turn_id"]
     binding = {"workspace_id": workspace_id, "member_id": member_id, "task_id": record["task_id"],
                "conversation_id": record["conversation_id"], "turn_id": turn_id,
@@ -22,7 +23,8 @@ def run_generation_agent(settings, *, workspace_id, member_id, record, business,
         # Stop may have been requested before the SDK registered its control.
         if read_request()["stop_requested"]:
             raise ScriptGenerationAgentStopped()
-        return run_task_turn(settings, workspace_id=workspace_id, task_id=record["task_id"],
+        execute_task = run_task or run_task_turn
+        return execute_task(settings, workspace_id=workspace_id, task_id=record["task_id"],
             conversation_id=record["conversation_id"], caller_user_id=member_id, turn_id=turn_id,
             message=json.dumps({"action": "generate_script_draft", "input": record["frozen_input"]},
                                ensure_ascii=False),
