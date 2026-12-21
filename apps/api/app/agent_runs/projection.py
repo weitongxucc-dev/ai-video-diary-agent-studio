@@ -292,6 +292,7 @@ class TrajectoryProjectionResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     projection_version: int = 1
+    reconcile_available: bool = False
     run: TrajectoryRunSummary
     attempts: list[TrajectoryAttemptProjection]
     events: list[TrajectoryEventProjection]
@@ -514,9 +515,10 @@ def _cursor_decode(value: str | None) -> tuple[datetime, str] | None:
 class AgentRunProjection:
     """Projection reader backed by AgentRunRecordStore and optional production records."""
 
-    def __init__(self, records, *, production=None):
+    def __init__(self, records, *, production=None, reconcile_available_for=None):
         self.records = records
         self.production = production
+        self.reconcile_available_for = reconcile_available_for
 
     @staticmethod
     def _attempt_diagnostics(
@@ -1127,6 +1129,10 @@ class AgentRunProjection:
             revision=run.revision,
         )
         return TrajectoryProjectionResponse(
+            reconcile_available=(
+                bool(self.reconcile_available_for(run, viewer_user_id, local_diagnostic))
+                if self.reconcile_available_for is not None else False
+            ),
             run=summary,
             attempts=attempt_projections,
             events=[self._event_projection(event) for event in page_events],

@@ -17,6 +17,24 @@ class AgentRunReconciler:
         self.conversations = conversations
         self.finalize_for = finalize_for
 
+    def available(self, run: AgentRun, *, viewer_user_id: str | None, local_diagnostic: bool) -> bool:
+        if run.state != "running" or not AgentRunProjection.can_view(
+            run, viewer_user_id=viewer_user_id, local_diagnostic=local_diagnostic
+        ):
+            return False
+        prefix = "assistant-turn:"
+        if not isinstance(run.idempotency_key, str) or not run.idempotency_key.startswith(prefix):
+            return False
+        turn_id = run.idempotency_key.removeprefix(prefix)
+        turn = self.conversations.get_turn(turn_id)
+        result = turn.get("result") if isinstance(turn and turn.get("result"), dict) else {}
+        return bool(
+            turn
+            and turn.get("conversation_id") == run.conversation_id
+            and turn.get("status") == "completed"
+            and result.get("agent_run_id") == run.id
+        )
+
     def reconcile(
         self,
         workspace_id: str,

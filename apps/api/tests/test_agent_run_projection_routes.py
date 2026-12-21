@@ -99,7 +99,13 @@ def test_reconcile_route_finalizes_matching_completed_turn_and_is_idempotent(tmp
     )
     app = FastAPI()
     app.include_router(build_agent_run_projection_router(
-        projection_for=lambda: AgentRunProjection(repository.agent_run_records, production=repository),
+        projection_for=lambda: AgentRunProjection(
+            repository.agent_run_records,
+            production=repository,
+            reconcile_available_for=lambda current, viewer, diagnostic: reconciler.available(
+                current, viewer_user_id=viewer, local_diagnostic=diagnostic,
+            ),
+        ),
         workspace_for=lambda: (lambda _request: "workspace-a"),
         reader_for=lambda: (lambda _request, _workspace: ("member-a", False)),
         reconcile_for=lambda: reconciler,
