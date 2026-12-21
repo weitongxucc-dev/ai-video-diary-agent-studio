@@ -217,7 +217,7 @@ function LlmServiceBadge({ settings }: { settings: RuntimeSettingItem[] }) {
 function LlmServiceDetail({ settings }: { settings: RuntimeSettingItem[] }) {
   const view = llmServiceView(settings);
   return (
-    <details className={own.help}><summary>状态依据与修复</summary><p className={styles.detail} data-testid="llm-service-detail">
+    <details className={own.help}><summary>连接状态说明</summary><p className={styles.detail} data-testid="llm-service-detail">
       {view.detail} {view.nextStep}
     </p></details>
   );
@@ -469,7 +469,7 @@ export default async function SettingsPage({
   const activeGuidance: SettingGuidance = (() => {
     switch (activeCategory) {
       case "model":
-        return { impact: retryConnection ? "此连接用于聊天、选题和写稿。" : "此连接影响聊天、选题和写稿。更换服务商并保存会替换当前连接。", actionHref: "/health", actionLabel: "查看运行情况" };
+        return { impact: retryConnection ? "此连接用于聊天、选题和写稿。" : "此连接影响聊天、选题和写稿。更换后，新任务会使用新的服务，正在进行的任务不受影响。", actionHref: "/health", actionLabel: "查看运行情况" };
       case "production":
         return { status: profile ? "已设置" : "尚未设置", impact: "成片时长可在单个任务调整。要采用品牌样式或字幕模板，请在新作品中选择视频模板。", actionHref: "/templates?mode=manage", actionLabel: "查看视频模板" };
       case "voices":
@@ -581,7 +581,7 @@ export default async function SettingsPage({
               <input name="expected_connection_revision" type="hidden" value={runtime?.connection_revision ?? ""} />
               <div className="settings-section-header">
                 <div>
-                  <h2>默认对话连接</h2>
+                  <h2>当前对话服务</h2>
                   <p>仅发送相关文字，不发送原视频。</p>
                 </div>
 
