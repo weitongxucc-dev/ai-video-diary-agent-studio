@@ -451,6 +451,8 @@
 .traceDetails summary:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
 .jobProgress { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .jobProgress > span { flex: 1; }
+.jobProgress .jobRetry { margin-left: 4px; padding: 0; border: 0; background: transparent; color: var(--accent); cursor: pointer; font: inherit; }
+.jobProgress .jobRetry:hover { text-decoration: underline; }
 .jobProgress > button { background: transparent; border: 0; border-radius: 6px; padding: 0 8px; min-height: 28px; color: var(--text-2); }
 .jobProgress > button:hover { background: var(--surface-2); }
 .jobProgress p { margin: 0; color: var(--text-2); line-height: 1.5; }

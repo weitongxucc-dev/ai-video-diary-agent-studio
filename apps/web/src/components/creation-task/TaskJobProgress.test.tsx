@@ -78,3 +78,24 @@ it("rereads the exact original job while keeping its identifiers out of the ordi
     expect(await within(details).findByRole("alert")).toHaveTextContent("这次的原作业已找不到，或你已无权查看。");
     expect(within(details).queryByText(/进度 27%/)).not.toBeInTheDocument();
 });
+
+it("keeps a job-status retry available without opening the details dialog", async () => {
+    const task = { id: "work", current_timeline_version_id: "current", timeline_sequence: 12,
+        updated_at: "2026-12-16T00:02:00Z" } as CreationTask;
+    const job: JobProgress = {
+        id: "job-1", kind: "creation_task_montage_render", status: "failed", progress: 40, attempt: 1,
+        started_at: "2026-12-16T00:01:00Z", finished_at: task.updated_at, updated_at: task.updated_at,
+        elapsed_seconds: 60, since_created_seconds: 120, failure_reason: null, impact: null,
+        repair_action: null, wait_estimate_seconds: null, processing_estimate_seconds: null, estimate_basis: null,
+    };
+    vi.mocked(getTaskJobProgress).mockRejectedValueOnce(new Error("temporary read failure")).mockResolvedValue({
+        task_id: task.id, current: job, items: [job], total_count: 1,
+    });
+    render(<JobProgressPanel task={task} taskId={task.id} refreshToken="saved" showLiveStatus
+        pendingEditJobId={null} onEditSettled={vi.fn()} graphicEditor={null} mediaJob={null} onCancelMedia={vi.fn()}
+        selectedRefs={[]} restoreBusy={false} onRestoreMedia={vi.fn()} recoveredMedia={null} />);
+    expect(await screen.findByText("暂时无法更新作业状态。")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "重新读取作业状态" }));
+    expect(await screen.findByText("后台有步骤需要处理")).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: "运行详情" })).not.toBeInTheDocument();
+});
