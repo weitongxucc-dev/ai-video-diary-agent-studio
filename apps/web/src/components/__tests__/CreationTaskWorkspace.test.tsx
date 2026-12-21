@@ -2106,6 +2106,9 @@ describe("CreationTaskWorkspace", () => {
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
     const failure = await screen.findByRole("button", { name: "人物口型，失败" });
     expect(failure).toBeVisible();
+    expect(await screen.findByRole("region", { name: "制作状态" })).toBeVisible();
+    expect(mocks.resumeExecution).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "收起制作与检查" }));
     expect(screen.queryByRole("region", { name: "制作状态" })).not.toBeInTheDocument();
     failure.focus();
     await userEvent.keyboard("{Enter}");
@@ -2384,9 +2387,9 @@ describe("CreationTaskWorkspace", () => {
       expect(await screen.findByText(narration ? status === "cancelled" ? "配音修改已取消，当前版本和音频保持不变；请查看作业原因。" : "配音修改未完成，当前版本和音频保持不变；请查看作业原因。" : "人物修改未完成，当前版本保持不变；请查看作业原因。")).toBeInTheDocument();
       openEditingStatusTray();
       fireEvent.click(within(screen.getByLabelText("作业进度")).getByRole("button", { name: "运行详情" }));
-      const details = await screen.findByRole("dialog", { name: "运行详情" });
+      const details = await screen.findByRole(narration ? "dialog" : "region", { name: "运行详情" });
       expect(details).toHaveTextContent(narration ? "配音来源已失效" : "人物授权已失效");
-      fireEvent.click(within(details).getByRole("button", { name: "关闭卡片" }));
+      fireEvent.click(within(details).getByRole("button", { name: narration ? "关闭卡片" : "收起运行详情" }));
       expect(screen.queryByText(/(?:人物|配音)修改已完成/)).not.toBeInTheDocument();
     }
     if (narration) {
@@ -7424,10 +7427,10 @@ function savedMediaJob(initial: ReturnType<typeof recoveryWorkspace>, jobId: str
     base_version_id: initial.task.current_timeline_version_id, result: { audio_url: `/${jobId}.wav` }, failure_reason: null, repair_action: null };
 }
 
-async function openMediaRecoveryDetails() {
+async function openMediaRecoveryDetails(role: "dialog" | "region" = "dialog") {
   openEditingStatusTray();
   await clickAndSettle(screen.getByRole("button", { name: "运行详情" }));
-  return within(screen.getByRole("dialog", { name: "运行详情" }));
+  return within(screen.getByRole(role, { name: "运行详情" }));
 }
 
 it("preserves the unsent draft and rereads the original proposal after an opaque service failure", async () => {
@@ -7642,6 +7645,7 @@ it("offers bounded recovery after remount and reads only the explicitly chosen o
 it("returns from the original recovered proposal to the same run details and restore button", async () => {
   const initial = recoveryWorkspace();
   const preview = exactPreview(initial.task, "EditCompoundTimeline");
+  Object.assign(preview.proposal.preview.after, { video_url: "/preview/after.mp4" });
   const job = { ...savedMediaJob(initial, "edit-job"), operation: "command_edit_preview",
     result_kind: "edit_preview", result: preview };
   const listUrl = `/api/creation-tasks/${initial.task.id}/media-jobs?limit=20`;
@@ -7658,23 +7662,27 @@ it("returns from the original recovered proposal to the same run details and res
     <CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />
   </WorkspacePageContext.Provider>);
 
-  const details = await openMediaRecoveryDetails();
-  const sheet = screen.getByRole("dialog", { name: "运行详情" });
+  const details = await openMediaRecoveryDetails("region");
+  const sheet = screen.getByRole("region", { name: "运行详情" });
   const history = details.getByText("任务版本与时间").closest("details")!;
-  const body = history.parentElement!.parentElement!;
+  const body = screen.getByRole("button", { name: "收起制作与检查" }).parentElement!.parentElement!;
   history.open = true;
   const restore = await details.findByRole("button", { name: "恢复这次预览" });
   restore.focus();
   body.scrollTop = 48;
   await clickAndSettle(restore);
   expect(fetch.mock.calls.filter(([url]) => url === job.result_url)).toHaveLength(1);
-  expect(screen.getAllByRole("dialog")).toEqual([sheet]);
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   expect(sheet).toHaveAccessibleName("修改提案");
   expect(within(sheet).getByLabelText("变更预览")).toBeVisible();
   expect(body.scrollTop).toBe(0);
   expect(within(sheet).getByRole("button", { name: "应用到草稿" })).toBeEnabled();
   expect(mocks.confirmEdit).not.toHaveBeenCalled();
 
+  const video = within(sheet).getByLabelText("修改后画面");
+  (document.activeElement as HTMLElement).blur();
+  fireEvent.play(video);
+  expect(within(sheet).getByLabelText("修改提案")).toHaveFocus();
   fireEvent.keyDown(document.activeElement!, { key: "Escape" });
   await waitFor(() => expect(sheet).toHaveAccessibleName("运行详情"));
   expect(history).toHaveAttribute("open");
@@ -7683,12 +7691,12 @@ it("returns from the original recovered proposal to the same run details and res
   expect(within(sheet).queryByLabelText("变更预览")).not.toBeInTheDocument();
 
   fireEvent.keyDown(restore, { key: "Escape" });
-  await waitFor(() => expect(screen.queryByRole("dialog", { name: "运行详情" })).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.queryByRole("region", { name: "运行详情" })).not.toBeInTheDocument());
   await waitFor(() => expect(screen.getByRole("button", { name: "运行详情" })).toHaveFocus());
 
-  const reopened = await openMediaRecoveryDetails();
+  const reopened = await openMediaRecoveryDetails("region");
   await clickAndSettle(await reopened.findByRole("button", { name: "恢复这次预览" }));
-  await clickAndSettle(within(screen.getByRole("dialog", { name: "修改提案" })).getByRole("button", { name: "应用到草稿" }));
+  await clickAndSettle(within(screen.getByRole("region", { name: "修改提案" })).getByRole("button", { name: "应用到草稿" }));
   expect(mocks.confirmEdit).toHaveBeenCalledExactlyOnceWith(initial.task.id, preview.proposal.id);
   expect(mocks.startExecution).not.toHaveBeenCalled();
 });
@@ -7791,12 +7799,12 @@ it.each(["closing details", "changing the selection"])("discards a recovering ed
   const firstClip = openStoryboardClip(1);
   await clickAndSettle(firstClip);
   expect(firstClip).toHaveAttribute("aria-pressed", "true");
-  const details = await openMediaRecoveryDetails();
+  const details = await openMediaRecoveryDetails("region");
   const recover = await details.findByRole("button", { name: "恢复这次预览" });
   expect(fetch).toHaveBeenCalledWith(listUrl, expect.anything());
   await clickAndSettle(recover);
   expect(fetch).toHaveBeenCalledWith(candidate.result_url, expect.anything());
-  await clickAndSettle(details.getByRole("button", { name: "关闭卡片" }));
+  await clickAndSettle(details.getByRole("button", { name: "收起运行详情" }));
   if (exit === "changing the selection") {
     const secondClip = openStoryboardClip(2);
     await clickAndSettle(secondClip);
@@ -7804,7 +7812,7 @@ it.each(["closing details", "changing the selection"])("discards a recovering ed
   }
   await act(async () => finish(new Response(JSON.stringify(candidate))));
   expect(screen.queryByLabelText("变更预览")).not.toBeInTheDocument();
-  const reopened = await openMediaRecoveryDetails();
+  const reopened = await openMediaRecoveryDetails("region");
   if (exit === "changing the selection") {
     expect(await reopened.findByText("这一页没有符合当前版本与选择的预览记录。")).toBeVisible();
     expect(reopened.queryByRole("button", { name: "恢复这次预览" })).not.toBeInTheDocument();

@@ -3,7 +3,7 @@ import { WorkspaceAudio, WorkspaceVideo } from "../workbench/WorkspaceMedia";
 import { useWorkspacePage } from "../workbench/context";
 import type { TaskMediaJob, TaskMediaJobPage, TaskMediaResultMap } from "@/lib/types";
 import NextImage from "next/image";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type MouseEvent, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type MouseEvent, type RefObject } from "react";
 import { HomeCardDialog } from "@/components/HomeCardDialog";
 import { apiUrl, ApiRequestError, CreationPlanApiError, getAssistantConversation, listCreationTaskMediaJobs, taskMediaJobMatchesContext, cancelCreationTaskMediaJob, taskMediaJobLabel, getTaskJobProgress } from "@/lib/api";
 import type { CreationTask, JobProgress, TaskJobProgress } from "@/lib/types";
@@ -15,6 +15,7 @@ import { Button } from '../ui/button';
 import { Activity } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { useActiveEditorDock } from '../workbench/EditorDock';
+import { PreviewResourceWait } from './PreviewResourceWait';
 import { InlineEditingDetails } from './EditingStatusTray';
 import { readCreationTaskNativeOperations, readCreationTaskNativeArtifact, type SourceClipCutResult } from '@/lib/api/task-media';
 import { CutOutput } from "./SourceClipCut";
@@ -229,6 +230,11 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
     const [mediaCursor, setMediaCursor] = useState<string | null>(null);
     const [mediaRetry, setMediaRetry] = useState(0);
     const [mediaLoading, setMediaLoading] = useState(false);
+    const detailsScrollBody = useCallback(() => {
+        return inlineDetailsContainer === undefined
+            ? detailsContent.current?.parentElement
+            : inlineDetailsContainer?.closest<HTMLElement>("[data-editing-status-scroll]");
+    }, [inlineDetailsContainer]);
     function restore(item: TaskMediaJob, event: MouseEvent<HTMLButtonElement>) {
         if (item.result_kind !== "edit_preview") {
             onRestoreMedia(item);
@@ -237,7 +243,7 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
         recoveryRead.current?.abort();
         const controller = new AbortController();
         recoveryRead.current = controller;
-        recoveryPosition.current = { button: event.currentTarget, scrollTop: detailsContent.current?.parentElement?.scrollTop ?? 0 };
+        recoveryPosition.current = { button: event.currentTarget, scrollTop: detailsScrollBody()?.scrollTop ?? 0 };
         onRestoreMedia(item, controller.signal);
     }
     useLayoutEffect(() => {
@@ -246,9 +252,17 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
     }, [viewActive, detailsOpen, originalJob]);
     useLayoutEffect(() => {
         if (!viewActive || !detailsOpen || originalJob) return;
-        const scrollBody = detailsContent.current?.parentElement;
+        const scrollBody = detailsScrollBody();
         if (showsProposal && !proposalWasVisible.current) {
-            if (scrollBody) scrollBody.scrollTop = 0;
+            if (scrollBody) {
+                scrollBody.scrollTop = 0;
+                const section = proposalContent.current?.parentElement;
+                if (inlineDetailsContainer && section) {
+                    const header = scrollBody.querySelector(":scope > header");
+                    scrollBody.scrollTop = Math.max(0, section.getBoundingClientRect().top
+                        - scrollBody.getBoundingClientRect().top - (header?.getBoundingClientRect().height ?? 0));
+                }
+            }
             proposalContent.current?.focus({ preventScroll: true });
         } else if (!showsProposal && proposalWasVisible.current && !restoreBusy) {
             const position = recoveryPosition.current;
@@ -260,7 +274,7 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
             return;
         }
         proposalWasVisible.current = showsProposal;
-    }, [viewActive, detailsOpen, originalJob, showsProposal, restoreBusy]);
+    }, [viewActive, detailsOpen, originalJob, showsProposal, restoreBusy, inlineDetailsContainer, detailsScrollBody]);
     useEffect(() => {
         if (!originalJob) return;
         setDetailsOpen(false);
@@ -381,6 +395,8 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
       <section className={styles.runStatusCard} aria-label="当前后台状态">
         <h3>当前状态</h3>
         {mediaJob ? <p>{taskMediaJobLabel(mediaJob)}</p> : null}
+        {mediaJob?.resource_wait ? <PreviewResourceWait key={mediaJob.resource_wait.observation_id}
+          receipt={mediaJob.resource_wait} /> : null}
         {current ? <p>{jobKindLabel(current.kind)} · {jobStatus(current)}{!current.missing_device_request ? ` · 进度 ${current.progress}%` : ""}</p> :
           !readError ? <p>{!progress ? "正在读取后台记录…" : progress.items.length ? "当前没有可追踪的后台作业。" : "这个任务还没有后台作业记录。"}</p> : null}
         {current ? <p className={styles.runEstimate}>{formatJobTimes(current)} · 更新于 <time dateTime={current.updated_at}>{new Date(current.updated_at).toLocaleString("zh-CN")}</time></p> : null}
@@ -395,10 +411,19 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
       <details className={styles.traceDetails}><summary>任务版本与时间</summary><p>版本 {task.timeline_sequence}</p><p>最近更新：<time dateTime={task.updated_at}>{new Date(task.updated_at).toLocaleString("zh-CN")}</time></p></details>
       </MediaVisibilityContext.Provider>
       </div>
-      {showsProposal ? <div ref={proposalContent} tabIndex={-1} aria-label="修改提案">{restoredProposal}</div> : null}
+      {showsProposal ? <div ref={proposalContent} tabIndex={-1} aria-label="修改提案"
+        onPlayCapture={event => {
+          // Native playback controls can leave Escape targeting the document.
+          const media = event.target;
+          if (inlineDetails && media instanceof HTMLMediaElement &&
+              (document.activeElement === document.body || document.activeElement === document.documentElement)) {
+            event.currentTarget.focus({ preventScroll: true });
+          }
+        }}>{restoredProposal}</div> : null}
     </>;
     const details = inlineDetails && !originalJob
-      ? <InlineEditingDetails title="运行详情" actionLabel="运行详情" closeLabel="收起运行详情" open={detailsOpen && !originalJob}
+      ? <InlineEditingDetails title={showsProposal ? "修改提案" : "运行详情"} actionLabel="运行详情"
+        closeLabel={showsProposal ? "返回运行详情" : "收起运行详情"} open={detailsOpen && !originalJob}
         onOpenChange={open => open ? setDetailsOpen(true) : closeDetails()} detailsContainer={inlineDetailsContainer}>
         {() => detailsBody}
       </InlineEditingDetails>

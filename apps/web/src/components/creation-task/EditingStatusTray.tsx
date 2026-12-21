@@ -54,7 +54,7 @@ export function EditingStatusTray({ compact, status, attention, revealReason, ch
       <span className={styles.statusDot} data-attention={attention || undefined} aria-hidden />
       <span>{status}</span><span className={styles.statusAction}>{actionLabel}<ChevronUp size={14}/></span>
     </Button>
-    <div className={compact ? styles.statusContents : styles.statusFlow} hidden={compact && !expanded}
+    <div data-editing-status-scroll={compact || undefined} className={compact ? styles.statusContents : styles.statusFlow} hidden={compact && !expanded}
       onClickCapture={compact && expanded && !open ? () => setOpen(true) : undefined}
       onKeyDown={event => {
         if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) { event.stopPropagation(); close(); }
