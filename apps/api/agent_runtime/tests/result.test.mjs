@@ -153,6 +153,33 @@ test("failure, cancellation and retry preserve receipts without inventing missin
     output_tokens:null, latency_ms:null, estimated_cost:null});
 });
 
+test("provider-reported cost does not become an SDK estimate at either receipt level", async () => {
+  const result = createSessionResult("provider-cost", "minimax", "MiniMax-M3");
+  const model = {id:"MiniMax-M3", api:"openai-completions", baseUrl:"https://example.test/v1"};
+  let finish;
+  const done = new Promise(resolve => {finish = resolve;});
+  const runtime = {streamSimple(_model, _context, options) {
+    const receipt = options.fetch(model.baseUrl).then(() => done);
+    return {result:() => receipt};
+  }};
+  result.instrumentRuntime(runtime);
+  const stream = runtime.streamSimple(model, {}, {fetch:async () => new Response(null, {status:200})});
+  result.observe({type:"message_start", message:{role:"assistant"}});
+  const message = {role:"assistant", stopReason:"stop", content:[],
+    usage:{input:6, output:1, cacheRead:2, totalTokens:9, cost:{total:0.02, totalFromProvider:true}}};
+  result.observe({type:"message_end", message});
+  finish(message);
+  await stream.result();
+
+  const settled = result.value();
+  assert.equal(settled.usage_status, "known");
+  assert.equal(settled.provider_usage.totalTokens, 9);
+  assert.equal(settled.usage_details.estimated_cost, null);
+  const [attempt] = settled.model_attempts;
+  assert.equal(attempt.status, "succeeded");
+  assert.equal(attempt.estimated_usd, null);
+});
+
 test("Anthropic Messages stream events use the same redacted usage receipt", () => {
   const result = createSessionResult("anthropic-stream", "anthropic", "claude-sonnet-4-5");
   result.observe({type:"message_start", timestamp:1000, message:{role:"assistant"}});
