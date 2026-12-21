@@ -124,6 +124,7 @@ export function AgentRunHomePanel({ enabled = true }: { enabled?: boolean }) {
   const [trajectory, setTrajectory] = useState<AgentRunTrajectory | null>(null);
   const [detailTab, setDetailTab] = useState<"overview" | "trajectory">("overview");
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -148,6 +149,7 @@ export function AgentRunHomePanel({ enabled = true }: { enabled?: boolean }) {
     setSelected(card);
     setDiagnostics(null);
     setTrajectory(null);
+    setDetailError(false);
     setDetailTab("overview");
     setDetailLoading(true);
     try {
@@ -156,6 +158,7 @@ export function AgentRunHomePanel({ enabled = true }: { enabled?: boolean }) {
       setTrajectory(response);
     } catch {
       setDiagnostics(null);
+      setDetailError(true);
     } finally {
       setDetailLoading(false);
     }
@@ -186,7 +189,7 @@ export function AgentRunHomePanel({ enabled = true }: { enabled?: boolean }) {
         </button>)}</div>
       </div>;
     })}</div> : null}
-    {selected ? <HomeCardDialog kind="detail" title={selected.title} onClose={() => { setSelected(null); setDiagnostics(null); setTrajectory(null); }}>
+    {selected ? <HomeCardDialog kind="detail" title={selected.title} onClose={() => { setSelected(null); setDiagnostics(null); setTrajectory(null); setDetailError(false); }}>
       <div className={styles.detail}>
         <div className={styles.detailState}><span className={styles.state} data-state={selected.state}>{selected.display_state}</span>{selected.waiting_reason ? <span>{selected.waiting_reason}</span> : null}</div>
         {!detailLoading && trajectory ? <div className={styles.detailTabs} role="tablist" aria-label="运行详情视图">
@@ -209,7 +212,7 @@ export function AgentRunHomePanel({ enabled = true }: { enabled?: boolean }) {
           {diagnostics.model_request_count ? <p className={styles.subtle}>用量记录：已确认 {diagnostics.usage_status_counts.known ?? 0} 次，估算 {diagnostics.usage_status_counts.estimated ?? 0} 次，待核对 {diagnostics.usage_status_counts.unknown ?? 0} 次。</p> : null}
           {diagnostics.model_names.length ? <p className={styles.subtle}>使用的模型：{diagnostics.model_names.join("、")}</p> : null}
           {selected.parent_run_id ? <p className={styles.subtle}>这是上一轮运行完成后的自动接续。</p> : null}
-        </> : <p role="status">暂时无法读取这次运行的详情，请稍后重试。</p>}
+        </> : <div className={styles.message} role="alert"><span>{detailError ? "暂时无法读取这次运行的详情。" : "暂时无法确认这次运行的详情。"}</span><button type="button" onClick={() => void openDetails(selected)} disabled={detailLoading}>{detailLoading ? "正在读取…" : "重新读取详情"}</button></div>}
       </div>
     </HomeCardDialog> : null}
   </section>;

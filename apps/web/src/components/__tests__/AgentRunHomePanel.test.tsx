@@ -73,4 +73,16 @@ describe("AgentRunHomePanel", () => {
     expect(screen.queryByRole("region", { name: "智能运行概览" })).not.toBeInTheDocument();
     expect(getAgentRunHome).not.toHaveBeenCalled();
   });
+
+  it("offers a detail retry without losing the selected run", async () => {
+    getAgentRunTrajectory.mockRejectedValueOnce(new Error("temporary read failure"));
+    render(<AgentRunHomePanel />);
+    fireEvent.click(await screen.findByRole("button", { name: /整理访谈片段/ }));
+    const dialog = await screen.findByRole("dialog", { name: "整理访谈片段" });
+    expect(await within(dialog).findByText("暂时无法读取这次运行的详情。")).toBeVisible();
+    fireEvent.click(within(dialog).getByRole("button", { name: "重新读取详情" }));
+    await waitFor(() => expect(within(dialog).getByText("使用的模型：local-4B")).toBeVisible());
+    expect(getAgentRunTrajectory).toHaveBeenCalledTimes(2);
+    expect(getAgentRunTrajectory).toHaveBeenLastCalledWith("run-1");
+  });
 });
