@@ -53,6 +53,8 @@ class HomePlanTurnHTTPAdapter:
             settings_for_replay = self.workspace_settings_for_for()(workspace_id)
             response = self.task_turn_http_adapter_for()().replay(turn_id, self.workspace_assistant_plan_turn_response_type_for(), provider=settings_for_replay.effective_llm_provider, model=settings_for_replay.effective_llm_model, draft_version=payload.expected_draft_version + 1)
             self.register_adopted_creation_goals_for()(request, turn_id, response.creation_request)
+            if self.agent_run_finalize_for is not None:
+                self.agent_run_finalize_for()(turn_id)
             return response
         case = self.home_plan_turn_use_case_for()()
         steps = case.execute(turn_id, payload.message, material_selection=material_selection)

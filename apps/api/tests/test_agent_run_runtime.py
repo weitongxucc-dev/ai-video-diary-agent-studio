@@ -485,3 +485,41 @@ def test_task_turn_json_and_sse_paths_finalize_after_completed_turn(stream: bool
 
     assert result.turn_status == "completed"
     assert observed == [("turn-1", "completed")]
+
+
+def test_home_replay_path_finalizes_existing_turn(
+    monkeypatch,
+) -> None:
+    from app.assistant.home_plan_http_adapter import HomePlanTurnHTTPAdapter
+
+    calls: list[tuple[str, object]] = []
+    fake_response = SimpleNamespace(creation_request=None, turn_id="turn-replay")
+
+    class FakeTaskAdapter:
+        def begin(self, *args, **kwargs):
+            return "turn-replay", False, {"status": "completed"}
+
+        def replay(self, turn_id, *_args, **_kwargs):
+            calls.append(("replay", turn_id))
+            return fake_response
+
+    adapter = object.__new__(HomePlanTurnHTTPAdapter)
+    adapter.current_workspace_id_for = lambda: (lambda _request: "workspace-a")
+    adapter.workspace_settings_for_for = lambda: (lambda _workspace: SimpleNamespace(
+        effective_llm_provider="minimax", effective_llm_model="MiniMax-M3",
+    ))
+    adapter.content_reader_for = lambda: (lambda _request, _workspace: ("member-a", False))
+    adapter.task_turn_http_adapter_for = lambda: (lambda: FakeTaskAdapter())
+    adapter.workspace_assistant_plan_turn_response_type_for = lambda: object
+    adapter.register_adopted_creation_goals_for = lambda: (lambda *_args: None)
+    adapter.agent_run_finalize_for = lambda: (lambda turn_id: calls.append(("finalize", turn_id)))
+
+    payload = SimpleNamespace(
+        conversation_id="conversation-a", message="只回复 OK", client_request_id="request-a",
+        expected_draft_version=1, expected_reference_version=None,
+        selected_profile_reference=None, selected_knowledge_reference=None,
+    )
+    response = adapter.execute(SimpleNamespace(headers={}), payload, None)
+
+    assert response is fake_response
+    assert calls == [("replay", "turn-replay"), ("finalize", "turn-replay")]
