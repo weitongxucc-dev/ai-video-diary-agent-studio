@@ -82,14 +82,12 @@ def build_agent_run_projection_router(*, projection_for, workspace_for, reader_f
         def reconcile_run(
             run_id: str,
             request: Request,
-            turn_id: str = Query(..., min_length=1, max_length=128),
         ) -> TrajectoryProjectionResponse:
             workspace_id, viewer_user_id, local_diagnostic = identity(request)
             try:
                 reconcile_for().reconcile(
                     workspace_id,
                     run_id,
-                    turn_id,
                     viewer_user_id=viewer_user_id,
                     local_diagnostic=local_diagnostic,
                 )

@@ -5083,7 +5083,6 @@ app.include_router(build_agent_run_projection_router(
     reconcile_for=lambda: AgentRunReconciler(
         records=production_repo.agent_run_records,
         conversations=conversation_repo,
-        projection_for=lambda: AgentRunProjection(production_repo.agent_run_records, production=production_repo),
         finalize_for=_finalize_agent_run_for_turn,
     ),
 ))

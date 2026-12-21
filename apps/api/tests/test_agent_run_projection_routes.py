@@ -95,7 +95,6 @@ def test_reconcile_route_finalizes_matching_completed_turn_and_is_idempotent(tmp
     reconciler = AgentRunReconciler(
         records=repository.agent_run_records,
         conversations=conversations,
-        projection_for=lambda: AgentRunProjection(repository.agent_run_records, production=repository),
         finalize_for=lambda turn_id: bridge.finish("succeeded") if turn_id == "turn-reconcile" else None,
     )
     app = FastAPI()
@@ -107,12 +106,23 @@ def test_reconcile_route_finalizes_matching_completed_turn_and_is_idempotent(tmp
     ))
     client = TestClient(app)
 
-    first = client.post(f"/api/agent-runs/{run.id}/reconcile?turn_id=turn-reconcile")
-    second = client.post(f"/api/agent-runs/{run.id}/reconcile?turn_id=turn-reconcile")
+    first = client.post(f"/api/agent-runs/{run.id}/reconcile")
+    second = client.post(f"/api/agent-runs/{run.id}/reconcile")
 
     assert first.status_code == second.status_code == 200
     assert first.json()["run"]["state"] == second.json()["run"]["state"] == "succeeded"
     assert [event.event_type for event in repository.agent_run_records.list_events("workspace-a", run.id)].count("run.succeeded") == 1
+
+    forbidden = FastAPI()
+    forbidden.include_router(build_agent_run_projection_router(
+        projection_for=lambda: AgentRunProjection(repository.agent_run_records, production=repository),
+        workspace_for=lambda: (lambda _request: "workspace-a"),
+        reader_for=lambda: (lambda _request, _workspace: ("member-b", False)),
+        reconcile_for=lambda: reconciler,
+    ))
+    forbidden_client = TestClient(forbidden)
+    assert forbidden_client.post(f"/api/agent-runs/{run.id}/reconcile").status_code == 404
+    assert client.post("/api/agent-runs/missing/reconcile").status_code == 404
 
 
 def test_reconcile_rejects_mismatched_turn_incomplete_turn_and_nonrunning_failure(tmp_path: Path) -> None:
@@ -127,15 +137,14 @@ def test_reconcile_rejects_mismatched_turn_incomplete_turn_and_nonrunning_failur
                "result": {"agent_run_id": run.id}}
     conversations = type("Conversations", (), {"get_turn": lambda self, _turn_id: current})()
     reconciler = AgentRunReconciler(records=repository.agent_run_records, conversations=conversations,
-                                    projection_for=lambda: AgentRunProjection(repository.agent_run_records),
                                     finalize_for=lambda _turn_id: None)
     with pytest.raises(AgentRunReconciliationError, match="尚未完成"):
-        reconciler.reconcile("workspace-a", run.id, "turn-check", viewer_user_id="member-a", local_diagnostic=False)
+        reconciler.reconcile("workspace-a", run.id, viewer_user_id="member-a", local_diagnostic=False)
     current["status"] = "completed"
     current["result"] = {"agent_run_id": "other-run"}
     with pytest.raises(AgentRunReconciliationError, match="不匹配"):
-        reconciler.reconcile("workspace-a", run.id, "turn-check", viewer_user_id="member-a", local_diagnostic=False)
+        reconciler.reconcile("workspace-a", run.id, viewer_user_id="member-a", local_diagnostic=False)
     bridge.finish("failed", failure={"cause": "fixture_failure"})
     current["result"] = {"agent_run_id": run.id}
     with pytest.raises(AgentRunReconciliationError, match="不支持"):
-        reconciler.reconcile("workspace-a", run.id, "turn-check", viewer_user_id="member-a", local_diagnostic=False)
+        reconciler.reconcile("workspace-a", run.id, viewer_user_id="member-a", local_diagnostic=False)

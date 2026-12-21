@@ -1,8 +1,6 @@
 """Idempotent reconciliation for completed assistant turns."""
 from __future__ import annotations
 
-from collections.abc import Callable
-
 from .contracts import AgentRun
 from .projection import AgentRunProjection
 
@@ -14,17 +12,15 @@ class AgentRunReconciliationError(ValueError):
 
 
 class AgentRunReconciler:
-    def __init__(self, *, records, conversations, projection_for: Callable[[], AgentRunProjection], finalize_for):
+    def __init__(self, *, records, conversations, finalize_for):
         self.records = records
         self.conversations = conversations
-        self.projection_for = projection_for
         self.finalize_for = finalize_for
 
     def reconcile(
         self,
         workspace_id: str,
         run_id: str,
-        turn_id: str,
         *,
         viewer_user_id: str | None,
         local_diagnostic: bool,
@@ -37,8 +33,12 @@ class AgentRunReconciler:
             run, viewer_user_id=viewer_user_id, local_diagnostic=local_diagnostic
         ):
             raise AgentRunReconciliationError("未找到这次运行，或当前成员无权查看。", status_code=404)
-        if run.idempotency_key != f"assistant-turn:{turn_id}":
-            raise AgentRunReconciliationError("这次运行与对话轮次不匹配。")
+        prefix = "assistant-turn:"
+        if not isinstance(run.idempotency_key, str) or not run.idempotency_key.startswith(prefix):
+            raise AgentRunReconciliationError("这次运行没有可核对的对话轮次。")
+        turn_id = run.idempotency_key.removeprefix(prefix)
+        if not turn_id:
+            raise AgentRunReconciliationError("这次运行没有可核对的对话轮次。")
         turn = self.conversations.get_turn(turn_id)
         if turn is None or turn.get("conversation_id") != run.conversation_id:
             raise AgentRunReconciliationError("这次对话轮次不存在或不属于当前运行。", status_code=404)
