@@ -7680,8 +7680,13 @@ it("returns from the original recovered proposal to the same run details and res
   expect(mocks.confirmEdit).not.toHaveBeenCalled();
 
   const video = within(sheet).getByLabelText("修改后画面");
-  (document.activeElement as HTMLElement).blur();
   fireEvent.play(video);
+  const confirm = within(sheet).getByRole("button", { name: "应用到草稿" });
+  confirm.focus();
+  fireEvent.ended(video);
+  expect(confirm).toHaveFocus();
+  confirm.blur();
+  fireEvent.ended(video);
   expect(within(sheet).getByLabelText("修改提案")).toHaveFocus();
   fireEvent.keyDown(document.activeElement!, { key: "Escape" });
   await waitFor(() => expect(sheet).toHaveAccessibleName("运行详情"));

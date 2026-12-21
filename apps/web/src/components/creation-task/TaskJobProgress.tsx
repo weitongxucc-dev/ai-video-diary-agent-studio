@@ -412,8 +412,8 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
       </MediaVisibilityContext.Provider>
       </div>
       {showsProposal ? <div ref={proposalContent} tabIndex={-1} aria-label="修改提案"
-        onPlayCapture={event => {
-          // Native playback controls can leave Escape targeting the document.
+        onEndedCapture={event => {
+          // Chromium can release native control focus at the end of playback.
           const media = event.target;
           if (inlineDetails && media instanceof HTMLMediaElement &&
               (document.activeElement === document.body || document.activeElement === document.documentElement)) {
