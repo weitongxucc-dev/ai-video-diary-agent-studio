@@ -75,6 +75,7 @@ def test_runtime_bridge_replays_tool_facts_and_usage_without_duplicates(tmp_path
     }
     assert len(steps) == 1
     assert steps[0].status == "succeeded"
+    assert steps[0].tool_receipt_id == receipt.id
     assert receipt.status == "succeeded"
     assert receipt.output_summary == {"summary": "已读取 2 个片段"}
     assert [event.event_type for event in events] == [

@@ -774,6 +774,7 @@ class AgentRunRuntimeBridge:
                 status="running",
                 progress=0,
                 summary={"label": label},
+                tool_receipt_id=receipt_id,
                 started_at=_event_time(event),
                 created_at=utc_now(),
                 updated_at=utc_now(),
