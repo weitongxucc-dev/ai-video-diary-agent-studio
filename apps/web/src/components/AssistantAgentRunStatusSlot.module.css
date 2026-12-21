@@ -19,12 +19,14 @@
 }
 
 .slot[data-state="running"],
-.slot[data-state="planning"] {
+.slot[data-state="planning"],
+.slot[data-state="retrying"] {
   color: var(--text-1);
 }
 
 .slot[data-state="running"] .dot,
-.slot[data-state="planning"] .dot {
+.slot[data-state="planning"] .dot,
+.slot[data-state="retrying"] .dot {
   background: var(--focus);
 }
 

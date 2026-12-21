@@ -22,9 +22,11 @@ function trajectory(state: string, progress = 0): AgentRunTrajectory {
 describe("AssistantAgentRunStatusSlot", () => {
   it.each([
     ["running", "正在处理"],
+    ["retrying", "正在重试"],
     ["waiting_user", "等你决定"],
+    ["waiting_resource", "等待资源"],
     ["succeeded", "已完成"],
-    ["failed", "需要核对"],
+    ["failed", "本轮未完成"],
     ["cancelled", "已停止"],
   ])("maps %s to a public label", (state, label) => {
     expect(publicAgentRunStatus(trajectory(state)).label).toBe(label);
@@ -36,6 +38,12 @@ describe("AssistantAgentRunStatusSlot", () => {
     expect(screen.getByRole("status")).toHaveTextContent("42%");
     expect(screen.queryByText("internal-stage")).not.toBeInTheDocument();
     expect(screen.queryByText("internal-reason")).not.toBeInTheDocument();
+  });
+
+  it("shows progress while a real retry state is active", () => {
+    render(<AssistantAgentRunStatusSlot trajectory={trajectory("retrying", 58)} />);
+    expect(screen.getByRole("status")).toHaveTextContent("正在重试");
+    expect(screen.getByRole("status")).toHaveTextContent("58%");
   });
 
   it("does not render when the run projection is unavailable", () => {

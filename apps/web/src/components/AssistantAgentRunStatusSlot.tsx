@@ -13,21 +13,22 @@ const labels: Record<string, string> = {
   created: "准备开始",
   planning: "正在准备",
   running: "正在处理",
+  retrying: "正在重试",
   waiting_user: "等你决定",
-  waiting_resource: "等待处理",
+  waiting_resource: "等待资源",
   interrupted: "等待恢复",
   succeeded: "已完成",
-  failed: "需要核对",
+  failed: "本轮未完成",
   cancelled: "已停止",
-  unknown: "正在核对",
+  unknown: "正在核对结果",
 };
 
 export function publicAgentRunStatus(trajectory: AgentRunTrajectory): PublicStatus {
   const state = trajectory.run.state;
-  const progress = state === "running" || state === "planning" || state === "waiting_resource"
+  const progress = state === "running" || state === "planning" || state === "retrying" || state === "waiting_resource"
     ? trajectory.run.progress > 0 && trajectory.run.progress < 100 ? trajectory.run.progress : null
     : null;
-  return { state, label: labels[state] ?? "正在核对", progress };
+  return { state, label: labels[state] ?? "正在核对结果", progress };
 }
 
 export function AssistantAgentRunStatusSlot({
