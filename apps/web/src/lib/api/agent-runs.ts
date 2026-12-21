@@ -8,3 +8,7 @@ export function getAgentRunHome(limit = 8): Promise<AgentRunHomeProjection> {
 export function getAgentRunTrajectory(runId: string): Promise<AgentRunTrajectory> {
   return request<AgentRunTrajectory>(`/api/agent-runs/${encodeURIComponent(runId)}/trajectory`);
 }
+
+export function reconcileAgentRun(runId: string): Promise<AgentRunTrajectory> {
+  return request<AgentRunTrajectory>(`/api/agent-runs/${encodeURIComponent(runId)}/reconcile`, { method: "POST" });
+}

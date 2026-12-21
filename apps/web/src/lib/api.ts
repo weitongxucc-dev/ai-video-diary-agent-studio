@@ -11,7 +11,7 @@ export { setVideoTemplateVisibility, getContentTemplates, listVideoTemplates, sa
 export { updateProductionProfile, getVoiceProfiles, createVoiceProfile, updateVoiceProfile } from './api/profiles';
 export { getCurrentAssistantConversation, createAssistantConversation, listAssistantConversations, getAssistantConversation, getAssistantTurnTrace, resumeAssistantConversation, updateAssistantConversation, restoreUnpersistedAssistantTurnDraft, stopAssistantConversationTurn, getAssistantCapabilities, getAssistantConversationReference, saveAssistantConversationReference, sendWorkspaceAssistantPlanTurn, sendMaterialAssistantTurn } from './api/assistant';
 export { getHomeDashboard } from './api/home';
-export { getAgentRunHome, getAgentRunTrajectory } from './api/agent-runs';
+export { getAgentRunHome, getAgentRunTrajectory, reconcileAgentRun } from './api/agent-runs';
 export { listPublishingPlatforms, listPublishingAccounts, connectPublishingAccount, verifyPublishingAccount, listPlatformPublishJobs, createPlatformPublishJob } from './api/publishing';
 export { getSourceItems, getSourcesStatus, syncSourceItems, retrySourceSync, ingestManualLink } from './api/sources';
 export { getFeedbackSummary, getPreferences, getPreferenceCards, getPreferenceEvidence, disablePreferenceCard, restorePreferenceCard } from './api/preferences';

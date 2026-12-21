@@ -2,7 +2,7 @@
 
 import { Activity, ArrowRight, RotateCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { getAgentRunHome, getAgentRunTrajectory } from "@/lib/api";
+import { ApiRequestError, getAgentRunHome, getAgentRunTrajectory, reconcileAgentRun } from "@/lib/api";
 import type { AgentRunDiagnostics, AgentRunHomeCard, AgentRunHomeGroup, AgentRunStep, AgentRunTrajectory } from "@/lib/types/agent-runs";
 import { HomeCardDialog } from "./HomeCardDialog";
 import styles from "./AgentRunHomePanel.module.css";
@@ -55,6 +55,21 @@ function statusLabel(status: string | null) {
   }[status ?? ""] ?? "已记录";
 }
 
+function runDisplayState(state: string) {
+  return {
+    created: "等待开始",
+    planning: "正在准备",
+    running: "进行中",
+    waiting_user: "等待你的决定",
+    waiting_resource: "等待处理",
+    interrupted: "等待恢复",
+    unknown: "结果未知",
+    succeeded: "已完成",
+    failed: "未完成",
+    cancelled: "已停止",
+  }[state] ?? "正在核对";
+}
+
 function stepLabel(step: AgentRunStep) {
   if (step.kind === "tool_call" || step.tool) return "处理素材";
   if (step.kind === "job") return "制作作业";
@@ -67,6 +82,12 @@ function formatTime(value: string | null) {
   if (!value) return "";
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? "" : date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function reconciliationErrorMessage(error: unknown) {
+  if (error instanceof ApiRequestError && error.status === 404) return "这次运行已经无法读取，请刷新运行列表后再查看。";
+  if (error instanceof ApiRequestError && error.status === 409) return "这次运行还不能核对，当前结果尚未准备好，请稍后重新读取。";
+  return "暂时无法核对这次运行，请稍后再试。";
 }
 
 function StepTree({ steps, depth = 0 }: { steps: AgentRunStep[]; depth?: number }) {
@@ -144,6 +165,8 @@ export function AgentRunHomePanel({ enabled = true }: { enabled?: boolean }) {
   const [detailTab, setDetailTab] = useState<"overview" | "trajectory">("overview");
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState(false);
+  const [reconcileLoading, setReconcileLoading] = useState(false);
+  const [reconcileError, setReconcileError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -151,8 +174,10 @@ export function AgentRunHomePanel({ enabled = true }: { enabled?: boolean }) {
     try {
       const response = await getAgentRunHome();
       setGroups(response.groups);
+      return response;
     } catch {
       setError(true);
+      return null;
     } finally {
       setLoading(false);
     }
@@ -169,6 +194,7 @@ export function AgentRunHomePanel({ enabled = true }: { enabled?: boolean }) {
     setDiagnostics(null);
     setTrajectory(null);
     setDetailError(false);
+    setReconcileError(null);
     setDetailTab("overview");
     setDetailLoading(true);
     try {
@@ -180,6 +206,32 @@ export function AgentRunHomePanel({ enabled = true }: { enabled?: boolean }) {
       setDetailError(true);
     } finally {
       setDetailLoading(false);
+    }
+  }
+
+  async function reconcileSelectedRun() {
+    if (!selected || !trajectory?.reconcile_available || reconcileLoading) return;
+    setReconcileLoading(true);
+    setReconcileError(null);
+    try {
+      const response = await reconcileAgentRun(selected.run_id);
+      setTrajectory(response);
+      setDiagnostics(response.diagnostics);
+      const refreshed = await load();
+      const refreshedCard = refreshed && groupLabels.flatMap(([group, label]) =>
+        (refreshed.groups[group] ?? []).map(card => ({ group, label, card }))
+      ).find(item => item.card.run_id === selected.run_id)?.card;
+      setSelected(current => current ? refreshedCard ?? {
+        ...current,
+        state: response.run.state,
+        display_state: runDisplayState(response.run.state),
+        progress: response.run.progress,
+        waiting_reason: response.run.waiting_reason,
+      } : current);
+    } catch (error) {
+      setReconcileError(reconciliationErrorMessage(error));
+    } finally {
+      setReconcileLoading(false);
     }
   }
 
@@ -208,7 +260,7 @@ export function AgentRunHomePanel({ enabled = true }: { enabled?: boolean }) {
         </button>)}</div>
       </div>;
     })}</div> : null}
-    {selected ? <HomeCardDialog kind="detail" title={selected.title} onClose={() => { setSelected(null); setDiagnostics(null); setTrajectory(null); setDetailError(false); }}>
+    {selected ? <HomeCardDialog kind="detail" title={selected.title} onClose={() => { setSelected(null); setDiagnostics(null); setTrajectory(null); setDetailError(false); setReconcileError(null); }}>
       <div className={styles.detail}>
         <div className={styles.detailState}><span className={styles.state} data-state={selected.state}>{selected.display_state}</span>{selected.waiting_reason ? <span>{selected.waiting_reason}</span> : null}</div>
         {!detailLoading && trajectory ? <div className={styles.detailTabs} role="tablist" aria-label="运行详情视图">
@@ -216,6 +268,11 @@ export function AgentRunHomePanel({ enabled = true }: { enabled?: boolean }) {
           <button type="button" role="tab" aria-selected={detailTab === "trajectory"} onClick={() => setDetailTab("trajectory")}>轨迹</button>
         </div> : null}
         {detailLoading ? <p role="status">正在读取这次运行的详情…</p> : diagnostics && trajectory && detailTab === "trajectory" ? <TrajectoryDetail trajectory={trajectory} /> : diagnostics ? <>
+          {trajectory?.reconcile_available ? <div className={styles.reconcileNotice} role="status">
+            <span>结果还需要再核对。</span>
+            <button type="button" onClick={() => void reconcileSelectedRun()} disabled={reconcileLoading}>{reconcileLoading ? "正在核对…" : "重新核对结果"}</button>
+            {reconcileError ? <p role="alert">{reconcileError}</p> : null}
+          </div> : null}
           {diagnostics.failure_reasons.length ? <div className={styles.notice}><strong>需要核对</strong><p>{diagnostics.failure_reasons.join("；")}</p></div> : null}
           {diagnostics.resource_wait ? <div className={styles.notice}><strong>{resourceWaitLabel(diagnostics.resource_wait.state)}</strong><p>{diagnostics.resource_wait.wait_reason ?? "这次运行正在等待本机资源满足制作条件。"}</p></div> : null}
           {selected.parent_run_id ? <p className={styles.subtle}>这是上一轮运行完成后的自动接续。</p> : null}

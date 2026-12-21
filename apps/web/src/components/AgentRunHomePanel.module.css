@@ -32,6 +32,11 @@
 .notice { padding:10px 11px; border:1px solid color-mix(in srgb, var(--warning) 25%, var(--border-1)); border-radius:8px; background:color-mix(in srgb, var(--warning) 7%, var(--surface-1)); color:var(--text-1); font-size:12px; }
 .notice strong { font-weight:600; }
 .notice p { margin:5px 0 0; line-height:1.5; }
+.reconcileNotice { display:flex; flex-wrap:wrap; align-items:center; gap:8px; color:var(--text-2); font-size:12px; }
+.reconcileNotice button { border:1px solid var(--border-1); border-radius:var(--control-radius); background:var(--surface-1); color:var(--accent); cursor:pointer; font:inherit; padding:5px 9px; }
+.reconcileNotice button:hover:not(:disabled) { background:var(--surface-2); }
+.reconcileNotice button:disabled { cursor:default; opacity:.6; }
+.reconcileNotice p { flex-basis:100%; margin:0; color:var(--danger); line-height:1.5; }
 .subtle { margin:0; color:var(--text-2); font-size:12px; }
 .technicalDetails { display:grid; gap:10px; border-top:1px solid var(--border-1); padding-top:10px; }
 .technicalDetails summary { color:var(--text-2); cursor:pointer; font-size:12px; }

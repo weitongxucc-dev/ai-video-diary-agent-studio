@@ -162,6 +162,7 @@ export type AgentRunDiagnostics = {
 };
 
 export type AgentRunTrajectory = {
+  reconcile_available: boolean;
   run: {
     state: string;
     stage: string;

@@ -3,11 +3,17 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { AgentRunHomePanel } from "@/components/AgentRunHomePanel";
 
-const { getAgentRunHome, getAgentRunTrajectory } = vi.hoisted(() => ({
+const { getAgentRunHome, getAgentRunTrajectory, reconcileAgentRun } = vi.hoisted(() => ({
   getAgentRunHome: vi.fn(),
   getAgentRunTrajectory: vi.fn(),
+  reconcileAgentRun: vi.fn(),
 }));
-vi.mock("@/lib/api", () => ({ getAgentRunHome, getAgentRunTrajectory }));
+vi.mock("@/lib/api", () => ({
+  getAgentRunHome,
+  getAgentRunTrajectory,
+  reconcileAgentRun,
+  ApiRequestError: class ApiRequestError extends Error { status: number; constructor(status: number) { super(); this.status = status; } },
+}));
 vi.mock("@/components/HomeCardDialog", () => ({
   HomeCardDialog: ({ title, children }: { title: string; children: ReactNode }) => <div role="dialog" aria-label={title}>{children}</div>,
 }));
@@ -26,6 +32,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   getAgentRunHome.mockResolvedValue({ groups: { needs_user_decision: [], pending: [], running: [card], recent_completed: [], automation_results: [], failed_unknown: [] } });
   getAgentRunTrajectory.mockResolvedValue({
+    reconcile_available: false,
     run: { state: "running", stage: "running", progress: 42, waiting_reason: null },
     attempts: [],
     events: [
@@ -91,5 +98,46 @@ describe("AgentRunHomePanel", () => {
     expect(within(dialog).getByText("使用的模型：local-4B")).toBeVisible();
     expect(getAgentRunTrajectory).toHaveBeenCalledTimes(2);
     expect(getAgentRunTrajectory).toHaveBeenLastCalledWith("run-1");
+  });
+
+  it("shows reconciliation only when the trajectory allows it and refreshes both views after success", async () => {
+    getAgentRunHome.mockResolvedValueOnce({ groups: { needs_user_decision: [], pending: [], running: [card], recent_completed: [], automation_results: [], failed_unknown: [] } });
+    getAgentRunHome.mockResolvedValueOnce({ groups: { needs_user_decision: [], pending: [], running: [], recent_completed: [{ ...card, state: "succeeded", display_state: "已完成", stage: "done", progress: 100 }], automation_results: [], failed_unknown: [] } });
+    getAgentRunTrajectory.mockResolvedValueOnce({
+      reconcile_available: true,
+      run: { state: "running", stage: "running", progress: 42, waiting_reason: null },
+      attempts: [], events: [], jobs: [], consistency: { status: "ready", label: "进行中", reason: null },
+      diagnostics: { run_id: "run-1", status: "partial", attempt_count: 1, recovery_count: 0, current_attempt_id: "attempt-1", current_attempt_number: 1, resource_wait: null, usage_status_counts: {}, model_request_count: 0, model_retry_count: 0, model_names: [], tool_call_count: 0, tool_failure_count: 0, job_count: 0, job_succeeded_count: 0, job_failed_or_unknown_count: 0, output_observed_count: 0, timeline_version_count: 0, failure_reasons: [], attempts: [] },
+    });
+    reconcileAgentRun.mockResolvedValueOnce({
+      reconcile_available: false,
+      run: { state: "succeeded", stage: "done", progress: 100, waiting_reason: null },
+      attempts: [], events: [], jobs: [], consistency: { status: "ready", label: "已完成", reason: null },
+      diagnostics: { run_id: "run-1", status: "complete", attempt_count: 1, recovery_count: 0, current_attempt_id: null, current_attempt_number: 1, resource_wait: null, usage_status_counts: {}, model_request_count: 0, model_retry_count: 0, model_names: [], tool_call_count: 0, tool_failure_count: 0, job_count: 0, job_succeeded_count: 0, job_failed_or_unknown_count: 0, output_observed_count: 0, timeline_version_count: 0, failure_reasons: [], attempts: [] },
+    });
+    render(<AgentRunHomePanel />);
+    fireEvent.click(await screen.findByRole("button", { name: /整理访谈片段/ }));
+    const dialog = await screen.findByRole("dialog", { name: "整理访谈片段" });
+    fireEvent.click(await within(dialog).findByRole("button", { name: "重新核对结果" }));
+    await waitFor(() => expect(reconcileAgentRun).toHaveBeenCalledWith("run-1"));
+    await waitFor(() => expect(within(dialog).queryByRole("button", { name: "重新核对结果" })).not.toBeInTheDocument());
+    expect(within(dialog).getByText("已完成")).toBeVisible();
+    expect(getAgentRunHome).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps reconciliation failure in ordinary language and leaves the action available", async () => {
+    getAgentRunTrajectory.mockResolvedValueOnce({
+      reconcile_available: true,
+      run: { state: "running", stage: "running", progress: 42, waiting_reason: null },
+      attempts: [], events: [], jobs: [], consistency: { status: "ready", label: "进行中", reason: null },
+      diagnostics: { run_id: "run-1", status: "partial", attempt_count: 1, recovery_count: 0, current_attempt_id: "attempt-1", current_attempt_number: 1, resource_wait: null, usage_status_counts: {}, model_request_count: 0, model_retry_count: 0, model_names: [], tool_call_count: 0, tool_failure_count: 0, job_count: 0, job_succeeded_count: 0, job_failed_or_unknown_count: 0, output_observed_count: 0, timeline_version_count: 0, failure_reasons: [], attempts: [] },
+    });
+    reconcileAgentRun.mockRejectedValueOnce(new Error("raw backend failure"));
+    render(<AgentRunHomePanel />);
+    fireEvent.click(await screen.findByRole("button", { name: /整理访谈片段/ }));
+    const dialog = await screen.findByRole("dialog", { name: "整理访谈片段" });
+    fireEvent.click(await within(dialog).findByRole("button", { name: "重新核对结果" }));
+    expect(await within(dialog).findByText("暂时无法核对这次运行，请稍后再试。")).toBeVisible();
+    expect(within(dialog).getByRole("button", { name: "重新核对结果" })).toBeEnabled();
   });
 });

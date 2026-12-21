@@ -5,6 +5,7 @@ import type { AgentRunTrajectory } from "@/lib/types/agent-runs";
 
 function trajectory(state: string, progress = 0): AgentRunTrajectory {
   return {
+    reconcile_available: false,
     run: { state, stage: "internal-stage", progress, waiting_reason: "internal-reason" },
     attempts: [], events: [], jobs: [],
     consistency: { status: "ready", label: "已核对", reason: null },
