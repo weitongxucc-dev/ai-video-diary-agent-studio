@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from app.agent_runs.runtime import AgentRunRuntimeBridge, run_with_agent_run
 from app.assistant.trace import runtime_receipt_fields
 from app.automation_runtime import AutomationRuntime
+from app.conversation_repository import ConversationRepository
 from app.creation.contracts import JobRun
 from app.production import ProductionRepository
 
@@ -347,3 +348,37 @@ def test_continuation_run_can_link_to_parent_run_without_changing_runner_contrac
     assert child.trace_group_id != parent.trace_group_id
     assert observed[0]["type"] == "agent_run_attached"
     assert observed[1:] == [{"type": "text_end"}]
+
+
+def test_terminal_turn_finalization_is_idempotent_and_request_receipt_reads_completed_status(tmp_path: Path) -> None:
+    repository = _repository(tmp_path)
+    conversations = ConversationRepository(repository.database_path)
+    conversation = conversations.create("workspace-a", "member-a", "task", "task-1", "测试作品")
+    draft = conversations.save_draft(
+        conversation["id"], "workspace-a", "member-a", "只回复 OK", 0,
+    )
+    turn, created = conversations.create_turn_idempotent(
+        conversation["id"], "workspace-a", "member-a", "只回复 OK", "request-1",
+        draft["draft_version"], request_context={"kind": "task", "task_id": "task-1"},
+    )
+    assert created is True
+    bridge = AgentRunRuntimeBridge(
+        repository.agent_run_records,
+        workspace_id="workspace-a",
+        turn_id=turn["id"],
+        message=turn["user_message"],
+        kind="conversation",
+        conversation_id=conversation["id"],
+        creation_task_id="task-1",
+    )
+    bridge.ensure_started()
+    conversations.finish_turn(turn["id"], "completed", "OK", {"kind": "conversation"})
+
+    first = bridge.finish("succeeded")
+    second = bridge.finish("succeeded")
+    receipt = conversations.get_request_receipt("request-1", conversation["id"], "workspace-a", "member-a")
+    events = repository.agent_run_records.list_events("workspace-a", first.id)
+
+    assert first.state == second.state == "succeeded"
+    assert receipt["turn_status"] == "completed"
+    assert [event.event_type for event in events].count("run.succeeded") == 1
