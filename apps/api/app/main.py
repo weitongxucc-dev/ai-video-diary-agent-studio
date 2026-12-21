@@ -5077,6 +5077,11 @@ app.include_router(build_agent_run_projection_router(
     projection_for=lambda: AgentRunProjection(
         production_repo.agent_run_records,
         production=production_repo,
+        reconcile_available_for=lambda run, viewer_user_id, local_diagnostic: AgentRunReconciler(
+            records=production_repo.agent_run_records,
+            conversations=conversation_repo,
+            finalize_for=_finalize_agent_run_for_turn,
+        ).available(run, viewer_user_id=viewer_user_id, local_diagnostic=local_diagnostic),
     ),
     workspace_for=lambda: current_workspace_id,
     reader_for=lambda: _content_identity_http_adapter().reader,

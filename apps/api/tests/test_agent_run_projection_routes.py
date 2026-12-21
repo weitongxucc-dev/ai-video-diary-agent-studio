@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.requests import Request
 
 from app.agent_runs.projection import AgentRunProjection
 from app.agent_runs.recovery import AgentRunReconciliationError, AgentRunReconciler
@@ -154,3 +156,40 @@ def test_reconcile_rejects_mismatched_turn_incomplete_turn_and_nonrunning_failur
     current["result"] = {"agent_run_id": run.id}
     with pytest.raises(AgentRunReconciliationError, match="不支持"):
         reconciler.reconcile("workspace-a", run.id, viewer_user_id="member-a", local_diagnostic=False)
+
+
+def test_main_projection_wiring_exposes_reconcile_availability_for_eligible_stale_run(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    import app.main as main
+
+    repository = _repository(tmp_path)
+    bridge = AgentRunRuntimeBridge(
+        repository.agent_run_records,
+        workspace_id="workspace-a",
+        turn_id="turn-main-wiring",
+        message="只回复 OK",
+        kind="conversation",
+        conversation_id="conversation-a",
+        caller_user_id="member-a",
+    )
+    bridge.ensure_started()
+    run = bridge.run
+    assert run is not None
+    turn = {"id": "turn-main-wiring", "conversation_id": "conversation-a", "status": "completed",
+            "result": {"agent_run_id": run.id}}
+    monkeypatch.setattr(main, "production_repo", repository)
+    monkeypatch.setattr(main, "conversation_repo", SimpleNamespace(get_turn=lambda _turn_id: turn))
+    monkeypatch.setattr(main, "active_workspace_id", lambda: "workspace-a")
+    monkeypatch.setattr(main, "_content_identity_http_adapter", lambda: SimpleNamespace(
+        reader=lambda _request, _workspace: ("member-a", False),
+    ))
+    route = next(route for route in main.app.routes if getattr(route, "path", None) == "/api/agent-runs/{run_id}/trajectory")
+    request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1)})
+
+    response = route.endpoint(run.id, request, after_sequence=0, limit=200, search=None)
+    assert response.reconcile_available is True
+
+    turn["status"] = "running"
+    response = route.endpoint(run.id, request, after_sequence=0, limit=200, search=None)
+    assert response.reconcile_available is False
