@@ -6,6 +6,7 @@ Only explicit owner/access ports are assembled by the application host.
 from __future__ import annotations
 
 from contextlib import nullcontext
+import logging
 
 from app.assistant.failures import AssistantUnavailable
 from app.llm_connections import LlmConnectionSelectionError
@@ -30,6 +31,8 @@ from app.schemas import (
     CreationTaskScriptResponse, CreationTaskTopicsResponse,
     CreationTaskEditPreviewResponse, AssistantScriptWindowRequestResponse,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def task_access_unavailable_detail():
@@ -202,7 +205,18 @@ class TaskTurnHTTPAdapter:
             value = done.value
             turn_id = getattr(value, "turn_id", None)
             if self._agent_run_finalize is not None and isinstance(turn_id, str):
-                self._agent_run_finalize(turn_id)
+                logger.info("assistant_agent_run_finalize_call turn_id=%s", turn_id)
+                try:
+                    finalized = self._agent_run_finalize(turn_id)
+                except Exception:
+                    logger.exception("assistant_agent_run_finalize_failed turn_id=%s", turn_id)
+                    raise
+                logger.info(
+                    "assistant_agent_run_finalize_result turn_id=%s run_id=%s state=%s",
+                    turn_id,
+                    getattr(finalized, "id", None),
+                    getattr(finalized, "state", None),
+                )
             return value
         except admission.TurnRejected as exc:
             raise HTTPException(exc.status_code, exc.detail) from exc

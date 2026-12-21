@@ -409,3 +409,53 @@ def test_task_turn_drive_calls_finalizer_after_operation_returns_and_propagates_
     failed._agent_run_finalize = lambda _turn_id: (_ for _ in ()).throw(RuntimeError("finalizer failed"))
     with pytest.raises(RuntimeError, match="finalizer failed"):
         failed._drive(operation(), None)
+
+
+def test_finalizer_observation_records_turn_run_and_result_without_changing_state(
+    monkeypatch, caplog,
+) -> None:
+    import app.main as main
+
+    run = SimpleNamespace(
+        id="agent_run_fixture",
+        state="running",
+        workspace_id="workspace-a",
+        kind="conversation",
+        source="conversation",
+        conversation_id="conversation-a",
+        creation_task_id=None,
+        creation_request_id=None,
+        created_by="member-a",
+        goal_summary="只回复 OK",
+    )
+
+    class Store:
+        def find_agent_run_by_idempotency_key(self, key):
+            assert key == "assistant-turn:turn-1"
+            return run
+
+    class Conversations:
+        def get_turn(self, turn_id):
+            assert turn_id == "turn-1"
+            return {"id": turn_id, "status": "completed", "user_message": "只回复 OK", "result": {}}
+
+    class Bridge:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def ensure_started(self):
+            return None
+
+        def finish(self, status, **_kwargs):
+            return SimpleNamespace(id=run.id, state=status)
+
+    monkeypatch.setattr(main, "production_repo", SimpleNamespace(agent_run_records=Store()))
+    monkeypatch.setattr(main, "conversation_repo", Conversations())
+    monkeypatch.setattr(main, "AgentRunRuntimeBridge", Bridge)
+
+    with caplog.at_level("INFO", logger="app.main"):
+        finalized = main._finalize_agent_run_for_turn("turn-1")
+
+    assert finalized.state == "succeeded"
+    assert "assistant_agent_run_finalize_start" in caplog.text
+    assert "run_id=agent_run_fixture" in caplog.text

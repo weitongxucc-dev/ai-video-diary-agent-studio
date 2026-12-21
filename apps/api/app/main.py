@@ -3557,10 +3557,16 @@ def _finalize_agent_run_for_turn(turn_id: str):
     store = production_repo.agent_run_records
     run = store.find_agent_run_by_idempotency_key(f"assistant-turn:{turn_id}")
     if run is None:
+        logger.warning("assistant_agent_run_finalize_missing turn_id=%s", turn_id)
         return None
     turn = conversation_repo.get_turn(turn_id)
     if not turn:
+        logger.warning("assistant_agent_run_finalize_turn_missing turn_id=%s run_id=%s", turn_id, run.id)
         return None
+    logger.info(
+        "assistant_agent_run_finalize_start turn_id=%s run_id=%s run_state=%s turn_status=%s",
+        turn_id, run.id, run.state, turn.get("status"),
+    )
     bridge = AgentRunRuntimeBridge(
         store,
         workspace_id=run.workspace_id,
