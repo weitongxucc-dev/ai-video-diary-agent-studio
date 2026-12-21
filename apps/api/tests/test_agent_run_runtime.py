@@ -4,8 +4,11 @@ import hashlib
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from app.agent_runs.runtime import AgentRunRuntimeBridge, run_with_agent_run
 from app.assistant.trace import runtime_receipt_fields
+from app.assistant.task_turn_routes import TaskTurnHTTPAdapter
 from app.automation_runtime import AutomationRuntime
 from app.conversation_repository import ConversationRepository
 from app.creation.contracts import JobRun
@@ -382,3 +385,27 @@ def test_terminal_turn_finalization_is_idempotent_and_request_receipt_reads_comp
     assert first.state == second.state == "succeeded"
     assert receipt["turn_status"] == "completed"
     assert [event.event_type for event in events].count("run.succeeded") == 1
+
+
+def test_task_turn_drive_calls_finalizer_after_operation_returns_and_propagates_finalizer_failure() -> None:
+    calls: list[tuple[str, str]] = []
+
+    def operation():
+        answer = yield "turn-stage"
+        calls.append(("operation", answer))
+        return type("TurnResult", (), {"turn_id": "turn-1"})()
+
+    adapter = object.__new__(TaskTurnHTTPAdapter)
+    adapter._answer = lambda stage, request, on_event, response_model: calls.append(("answer", stage)) or "answer"
+    adapter._agent_run_finalize = lambda turn_id: calls.append(("finalize", turn_id))
+
+    result = adapter._drive(operation(), None)
+
+    assert result.turn_id == "turn-1"
+    assert calls == [("answer", "turn-stage"), ("operation", "answer"), ("finalize", "turn-1")]
+
+    failed = object.__new__(TaskTurnHTTPAdapter)
+    failed._answer = adapter._answer
+    failed._agent_run_finalize = lambda _turn_id: (_ for _ in ()).throw(RuntimeError("finalizer failed"))
+    with pytest.raises(RuntimeError, match="finalizer failed"):
+        failed._drive(operation(), None)
