@@ -52,8 +52,9 @@ describe("AgentRunHomePanel", () => {
     expect(item).toHaveTextContent("进行中");
     fireEvent.click(item);
     const dialog = await screen.findByRole("dialog", { name: "整理访谈片段" });
-    await waitFor(() => expect(within(dialog).getByText("使用的模型：local-4B")).toBeVisible());
-    expect(within(dialog).getByText("工具调用").parentElement).toHaveTextContent("2");
+    await waitFor(() => expect(within(dialog).getByText("进行中")).toBeVisible());
+    expect(within(dialog).queryByText("使用的模型：local-4B")).not.toBeInTheDocument();
+    expect(within(dialog).queryByText("工具调用")).not.toBeInTheDocument();
     expect(getAgentRunTrajectory).toHaveBeenCalledWith("run-1");
   });
 
@@ -65,6 +66,9 @@ describe("AgentRunHomePanel", () => {
     fireEvent.click(within(dialog).getByRole("tab", { name: "轨迹" }));
     expect(within(dialog).getByText("开始理解目标")).toBeVisible();
     expect(within(dialog).getByText("完成一次处理")).toBeVisible();
+    fireEvent.click(within(dialog).getByText("技术细节"));
+    expect(within(dialog).getByText("使用的模型：local-4B")).toBeVisible();
+    expect(within(dialog).getByText("工具调用").parentElement).toHaveTextContent("2");
     expect(within(dialog).queryByText("event-1")).not.toBeInTheDocument();
   });
 
@@ -81,7 +85,10 @@ describe("AgentRunHomePanel", () => {
     const dialog = await screen.findByRole("dialog", { name: "整理访谈片段" });
     expect(await within(dialog).findByText("暂时无法读取这次运行的详情。")).toBeVisible();
     fireEvent.click(within(dialog).getByRole("button", { name: "重新读取详情" }));
-    await waitFor(() => expect(within(dialog).getByText("使用的模型：local-4B")).toBeVisible());
+    await waitFor(() => expect(within(dialog).getByText("进行中")).toBeVisible());
+    fireEvent.click(within(dialog).getByRole("tab", { name: "轨迹" }));
+    fireEvent.click(within(dialog).getByText("技术细节"));
+    expect(within(dialog).getByText("使用的模型：local-4B")).toBeVisible();
     expect(getAgentRunTrajectory).toHaveBeenCalledTimes(2);
     expect(getAgentRunTrajectory).toHaveBeenLastCalledWith("run-1");
   });

@@ -33,6 +33,9 @@
 .notice strong { font-weight:600; }
 .notice p { margin:5px 0 0; line-height:1.5; }
 .subtle { margin:0; color:var(--text-2); font-size:12px; }
+.technicalDetails { display:grid; gap:10px; border-top:1px solid var(--border-1); padding-top:10px; }
+.technicalDetails summary { color:var(--text-2); cursor:pointer; font-size:12px; }
+.technicalDetails[open] summary { color:var(--text-1); font-weight:600; }
 .detailTabs { display:flex; gap:4px; padding-bottom:2px; border-bottom:1px solid var(--rule); }
 .detailTabs button { min-height:28px; padding:0 10px; border:0; border-radius:6px; background:transparent; color:var(--text-3); font-size:12px; cursor:pointer; }
 .detailTabs button[aria-selected="true"] { background:var(--surface-2); color:var(--text-1); font-weight:600; }
