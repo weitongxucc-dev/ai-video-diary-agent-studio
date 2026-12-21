@@ -459,3 +459,29 @@ def test_finalizer_observation_records_turn_run_and_result_without_changing_stat
     assert finalized.state == "succeeded"
     assert "assistant_agent_run_finalize_start" in caplog.text
     assert "run_id=agent_run_fixture" in caplog.text
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "sse"])
+def test_task_turn_json_and_sse_paths_finalize_after_completed_turn(stream: bool) -> None:
+    from app.assistant.task_turn_routes import TaskTurnHTTPAdapter
+
+    state = {"status": "running"}
+    observed: list[tuple[str, str]] = []
+
+    def operation():
+        yield "stage"
+        state["status"] = "completed"
+        return SimpleNamespace(turn_id="turn-1", turn_status="completed", model_dump=lambda **_: {})
+
+    adapter = object.__new__(TaskTurnHTTPAdapter)
+    adapter._workspace_for = lambda _request: "workspace-a"
+    adapter._answer = lambda *_args, **_kwargs: "answer"
+    adapter._agent_run_finalize = lambda turn_id: observed.append((turn_id, state["status"]))
+    adapter._stream_for = lambda: SimpleNamespace(response=lambda execute, **_: execute(lambda _event: None))
+    adapter.execute = lambda *_args, **_kwargs: adapter._drive(operation(), None)
+    request = SimpleNamespace(headers={"accept": "text/event-stream" if stream else "application/json"})
+
+    result = adapter.task_turn("task-1", request, SimpleNamespace())
+
+    assert result.turn_status == "completed"
+    assert observed == [("turn-1", "completed")]
