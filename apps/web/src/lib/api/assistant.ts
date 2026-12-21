@@ -93,10 +93,11 @@ export function stopAssistantConversationTurn(conversationId: string, turnId: st
         method: "POST", body: JSON.stringify({ turn_id: turnId }),
     });
 }
-export async function getAssistantCapabilities(): Promise<AssistantCapabilities> {
+export async function getAssistantCapabilities(signal?: AbortSignal): Promise<AssistantCapabilities> {
     if (typeof window !== "undefined" && isLocalAuthMode() && !readLocalMemberToken())
         await ensureLocalMemberIdentity();
-    return creationPlanRequest("/api/assistant/capabilities");
+    signal?.throwIfAborted();
+    return creationPlanRequest("/api/assistant/capabilities", { signal });
 }
 export function getAssistantConversationReference(conversationId: string): Promise<import("../types").AssistantConversationReferenceState> {
     return creationPlanRequest(`/api/assistant/conversations/${encodeURIComponent(conversationId)}/reference`);

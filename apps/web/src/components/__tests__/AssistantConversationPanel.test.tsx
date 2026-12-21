@@ -10,6 +10,7 @@ import { referenceAssistantKnowledge, referenceAssistantMaterial, referenceAssis
 import { AssistantConversationProvider } from "../AssistantConversationProvider";
 import { useAssistantConversation, assistantTaskTurnResult, assistantTurnHasUnknownRequest, assistantTurnNeedsResultRefresh } from "../useAssistantConversation";
 import { CreationPlanApiError } from "@/lib/api";
+import { getAssistantCapabilities } from "@/lib/api/assistant";
 import { storeLocalMemberToken } from "@/lib/local-member-auth";
 import type { AssistantInputReceipt, AssistantScriptWindowRequest } from "@/lib/types/assistant";
 import type { AssistantConversation, AssistantConversationTurn, AssistantStreamEvent, ResourceAdmissionReceipt } from "@/lib/types";
@@ -2683,6 +2684,78 @@ describe("AssistantConversationPanel", () => {
     expect(draft).toHaveFocus();
     expect(onInput).not.toHaveBeenCalled();
     expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("ends a stalled command read after 30 seconds and ignores its result after a manual retry", async () => {
+    const capabilities = await api.getAssistantCapabilities();
+    api.getAssistantCapabilities.mockClear();
+    let finishOldRead!: (value: typeof capabilities) => void;
+    api.getAssistantCapabilities.mockImplementationOnce(() => new Promise(resolve => { finishOldRead = resolve; }));
+    const onInput = vi.fn();
+    const onSend = vi.fn();
+    const createNew = vi.fn();
+    vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout"]});
+    try {
+      render(<AssistantConversationPanel state={state({ createNew })} input="/new" onInput={onInput} onSend={onSend}
+        busy={false} configured scopeLabel="首页创作"/>);
+      const draft = screen.getByRole("textbox", {name: "对话要求"});
+      act(() => vi.advanceTimersByTime(29_999));
+      expect(screen.getByRole("button", {name: "发送"})).toHaveAccessibleDescription("正在读取可用命令");
+      const oldSignal = api.getAssistantCapabilities.mock.calls[0][0] as AbortSignal;
+      expect(oldSignal.aborted).toBe(false);
+
+      act(() => vi.advanceTimersByTime(1));
+      expect(oldSignal.aborted).toBe(true);
+      expect(screen.getByText("暂时无法读取可用命令，草稿仍保留。")).toBeVisible();
+      expect(api.getAssistantCapabilities).toHaveBeenCalledTimes(1);
+
+      await act(async () => { fireEvent.click(screen.getByRole("button", {name: "重新读取可用命令"})); });
+      expect(api.getAssistantCapabilities).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole("option", {name: /新对话/})).toBeVisible();
+
+      await act(async () => { finishOldRead({ ...capabilities, application_commands: [] }); });
+      expect(screen.getByRole("option", {name: /新对话/})).toBeVisible();
+      expect(draft).toHaveValue("/new");
+      expect(draft).toHaveFocus();
+      expect(onInput).not.toHaveBeenCalled();
+      expect(onSend).not.toHaveBeenCalled();
+      expect(createNew).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["timeout", "unmount"])("skips the obsolete capability read when local identity resolves after %s", async boundary => {
+    let finishIdentityRead!: (value: Response) => void;
+    const fetchMock = vi.fn(() => new Promise<Response>(resolve => { finishIdentityRead = resolve; }));
+    vi.stubEnv("NEXT_PUBLIC_AUTH_MODE", "local");
+    vi.stubGlobal("fetch", fetchMock);
+    vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout"]});
+    api.getAssistantCapabilities.mockImplementationOnce(getAssistantCapabilities);
+    try {
+      const view = render(<AssistantConversationPanel state={state()} input="/name" onInput={vi.fn()} onSend={vi.fn()}
+        busy={false} configured scopeLabel="首页创作"/>);
+      expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/\/api\/members\/whoami$/), expect.objectContaining({ method: "GET" }));
+      const signal = api.getAssistantCapabilities.mock.calls[0][0] as AbortSignal;
+      const read = api.getAssistantCapabilities.mock.results[0].value;
+      if (boundary === "timeout") {
+        act(() => vi.advanceTimersByTime(30_000));
+        expect(screen.getByText("暂时无法读取可用命令，草稿仍保留。")).toBeVisible();
+      } else {
+        view.unmount();
+      }
+      expect(signal.aborted).toBe(true);
+
+      finishIdentityRead(Response.json({ member_token: "local-member", role: "owner" }));
+      await expect(read).rejects.toMatchObject({ name: "AbortError" });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 
   it.each(["/new", "/resume conversation-two"]) ("loads the returned draft after %s instead of the previous selection", async (command) => {

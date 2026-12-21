@@ -54,6 +54,7 @@ const conversationActionFeedback = {
 } as const;
 type ReadingState = TurnReadingState;
 const historyAnchoringRestoreLimitMs = 120;
+const commandReadTimeoutMs = 30_000;
 const isNearBottom = (node: HTMLDivElement) => node.scrollHeight - node.clientHeight - node.scrollTop <= 48;
 
 function assistantTurnAgentRunId(turn: AssistantConversationTurn | null | undefined): string | null {
@@ -1248,13 +1249,20 @@ export function AssistantConversationPanel({
   }
 
   useEffect(() => {
-    let active = true;
-    void getAssistantCapabilities().then(capabilities => {
-      if (active) setCapabilityRead({status: "ready", capabilities});
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => {
+      controller.abort();
+      setCapabilityRead({status: "unavailable"});
+    }, commandReadTimeoutMs);
+    void getAssistantCapabilities(controller.signal).then(capabilities => {
+      if (!controller.signal.aborted) setCapabilityRead({status: "ready", capabilities});
     }, () => {
-      if (active) setCapabilityRead({status: "unavailable"});
-    });
-    return () => { active = false; };
+      if (!controller.signal.aborted) setCapabilityRead({status: "unavailable"});
+    }).finally(() => window.clearTimeout(timeout));
+    return () => {
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
   }, [capabilityAttempt]);
 
   function retryCommandRead() {
