@@ -2732,9 +2732,14 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   } : null);
   const workspaceIssue = error?.topicGeneration ? topicError : error;
   const automaticDetailsReason = workspaceIssue ?? executionError ?? pendingMetadataSave ?? pendingTimelineRestore;
+  const failureDetailsReason = useMemo(() => {
+    const status = execution?.job?.status;
+    if (!taskFailure && !["failed", "cancelled", "interrupted"].includes(status ?? "")) return null;
+    return { kind: "execution_failure", taskId: task.id, jobId: execution?.job?.id ?? null };
+  }, [execution?.job?.id, execution?.job?.status, task.id, taskFailure]);
   const detailsRevealReason = useMemo(() => stageDetailsRequest
-    ? { request: stageDetailsRequest, reason: automaticDetailsReason }
-    : automaticDetailsReason, [stageDetailsRequest, automaticDetailsReason]);
+    ? { request: stageDetailsRequest, reason: automaticDetailsReason ?? failureDetailsReason }
+    : automaticDetailsReason ?? failureDetailsReason, [stageDetailsRequest, automaticDetailsReason, failureDetailsReason]);
   function openCurrentStage() {
     openEditingView(task.stage);
     if (task.stage === "montage" && hasTimeline) setStageDetailsRequest({});
