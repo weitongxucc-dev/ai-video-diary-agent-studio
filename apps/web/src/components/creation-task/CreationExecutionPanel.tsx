@@ -382,7 +382,9 @@ export function CreationExecutionPanel({ taskReason, sourceMedia, voice, availab
       </InlineEditingDetails> : <button className={editorUi.button} type="button" aria-expanded={detailsOpen} aria-haspopup="dialog"
         onClick={() => setDialogOpen(true)}>{detailsAction}</button>}
       {awaitingMontageConfirmation && !detailsOpen ? <Button variant="outline" className={editorUi.button} disabled={busy || visualBusy} onClick={onOpenMontage} type="button">审核镜头</Button> : null}
-      {resumeWaiting && !detailsOpen ? <Button className={editorUi.button} disabled={busy || visualBusy || previewStale} onClick={onResume} type="button">继续制作</Button> : null}
+      {resumable && !detailsOpen ? <Button className={editorUi.button} disabled={busy || visualBusy || previewStale || !preview?.requirements.can_continue} onClick={onResume} type="button">
+        {sourceMedia ? needsOutput ? "重新输出当前剪辑" : "继续原片制作" : resumeWaiting ? "继续制作" : needsOutput ? "确认以上文案和要求，仅重新输出当前剪辑" : "确认以上文案和要求，继续制作"}
+      </Button> : null}
       {hasInitialExecutionControls && active && job?.status !== "interrupted" && !detailsOpen ? <button className={editorUi.button} type="button" disabled={busy || visualBusy} onClick={onCancel}>停止制作</button> : null}
     </section>
     {storyboard?.requestId && !storyboard.receipt && !storyboardProblem ? <span role="status">原画面安排结果待核对</span> : null}

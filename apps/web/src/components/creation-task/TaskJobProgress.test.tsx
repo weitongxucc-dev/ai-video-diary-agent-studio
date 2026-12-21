@@ -99,3 +99,26 @@ it("keeps a job-status retry available without opening the details dialog", asyn
     expect(await screen.findByText("制作未完成，可打开运行详情查看。")).toBeVisible();
     expect(screen.queryByRole("dialog", { name: "运行详情" })).not.toBeInTheDocument();
 });
+
+it("renders editor job details inline instead of covering the work area", async () => {
+    const task = { id: "work", current_timeline_version_id: "current", timeline_sequence: 12,
+        updated_at: "2026-12-16T00:02:00Z" } as CreationTask;
+    const job: JobProgress = {
+        id: "job-1", kind: "creation_task_montage_render", status: "failed", progress: 0, attempt: 1,
+        started_at: "2026-12-16T00:01:00Z", finished_at: task.updated_at, updated_at: task.updated_at,
+        elapsed_seconds: 60, since_created_seconds: 120, failure_reason: null, impact: null, repair_action: null,
+        wait_estimate_seconds: null, processing_estimate_seconds: null, estimate_basis: null,
+    };
+    const inlineHost = document.createElement("div");
+    document.body.appendChild(inlineHost);
+    vi.mocked(getTaskJobProgress).mockResolvedValue({ task_id: task.id, current: job, items: [job], total_count: 1 });
+
+    render(<JobProgressPanel task={task} taskId={task.id} refreshToken="saved" showLiveStatus
+        pendingEditJobId={null} onEditSettled={vi.fn()} graphicEditor={null} mediaJob={null} onCancelMedia={vi.fn()}
+        selectedRefs={[]} restoreBusy={false} onRestoreMedia={vi.fn()} recoveredMedia={null}
+        inlineDetailsContainer={inlineHost} />);
+    fireEvent.click(await screen.findByRole("button", { name: "运行详情" }));
+    expect(screen.queryByRole("dialog", { name: "运行详情" })).not.toBeInTheDocument();
+    expect(await within(inlineHost).findByRole("region", { name: "当前后台状态" })).toBeVisible();
+    inlineHost.remove();
+});

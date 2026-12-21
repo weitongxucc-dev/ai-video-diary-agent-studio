@@ -15,6 +15,7 @@ import { Button } from '../ui/button';
 import { Activity } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { useActiveEditorDock } from '../workbench/EditorDock';
+import { InlineEditingDetails } from './EditingStatusTray';
 import { readCreationTaskNativeOperations, readCreationTaskNativeArtifact, type SourceClipCutResult } from '@/lib/api/task-media';
 import { CutOutput } from "./SourceClipCut";
 import { MediaVisibilityContext } from "../ui/media-visibility";
@@ -167,7 +168,7 @@ export function OriginalJobDetails({ target, diagnostics = false }: { target: Or
  * 作业还在排队或执行时按固定间隔重新读取，结束后停止；切换任务时丢弃旧结果。
  * 读不到就明说并给出重试，不静默当成没有作业。
  */
-export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pendingEditJobId, onEditSettled, showLiveStatus, mediaJob, onCancelMedia, selectedRefs, appliedGraphicRefs = [], restoreBusy, onRestoreMedia, restoredProposal, onCloseRestoredProposal, recoveredMedia, originalJob, onCloseOriginalJob, detailsAnchor }: {
+export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pendingEditJobId, onEditSettled, showLiveStatus, mediaJob, onCancelMedia, selectedRefs, appliedGraphicRefs = [], restoreBusy, onRestoreMedia, restoredProposal, onCloseRestoredProposal, recoveredMedia, originalJob, onCloseOriginalJob, detailsAnchor, inlineDetailsContainer }: {
     selectedRefs: string[];
     originalJob?: OriginalProductionJob | null;
     onCloseOriginalJob?: () => void;
@@ -190,6 +191,7 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
     refreshToken: string;
     pendingEditJobId: string | null;
     onEditSettled: (jobId: string, status: string) => Promise<void>;
+    inlineDetailsContainer?: HTMLElement | null;
 }) {
     const viewActive = useWorkspacePage()?.active ?? true;
     const toolsHost = useActiveEditorDock("tools");
@@ -336,16 +338,11 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
     const recoveredInList = !mediaLoading && !mediaReadError && recoveredMedia?.job.result_kind === "graphic_source"
       && recoveryCandidates.some(item => item.job_id === recoveredMedia.job.job_id && item.status === "succeeded" && item.result);
     const current = progress?.current ?? null;
+    const inlineDetails = inlineDetailsContainer !== undefined;
     const editHelp = current && editRecovery(current);
     const history = progress?.items.filter(item => item.id !== current?.id) ?? [];
     const live = !current?.missing_device_request && (current?.status === "running" || current?.status === "queued");
-    return <section aria-label="作业进度" className={styles.jobProgress}>
-    {mediaJob && mediaJob.status !== "succeeded" ? <span role="status">{taskMediaJobLabel(mediaJob)}{["queued", "running", "interrupted"].includes(mediaJob.status) ? <button type="button" onClick={onCancelMedia}>取消预览</button> : null}</span> : null}
-    {showLiveStatus && live ? <span>{jobKindLabel(current.kind)} · {jobStatus(current)} · 进度 {current.progress}%</span> : showLiveStatus && (current?.status === "failed" || current?.status === "interrupted") ? <span>{current.status === "failed" ? "制作未完成" : "制作已中断"}，可打开运行详情查看。</span> : null}
-    {readError && !detailsOpen ? <span role="status">{readError} <button className={styles.jobRetry} type="button" onClick={() => setRetryTick(value => value + 1)}>重新读取作业状态</button></span> : null}
-    {toolsHost && viewActive ? createPortal(<Button variant="ghost" aria-label="运行详情" aria-haspopup="dialog" aria-expanded={detailsOpen && !originalJob} onClick={openDetails}><Activity size={14} aria-hidden /><span>运行详情</span></Button>, toolsHost) : <button type="button" aria-haspopup="dialog" aria-expanded={detailsOpen && !originalJob} onClick={openDetails}>运行详情</button>}
-    <HomeCardDialog kind="detail" title={showsProposal ? "修改提案" : "运行详情"} anchor={anchor} open={detailsOpen || Boolean(originalJob)} onClose={closeDetails}>
-      {originalJob ? <OriginalJobDetails target={originalJob}/> : <>
+    const detailsBody = <>
       <div ref={detailsContent} hidden={showsProposal}>
       <MediaVisibilityContext.Provider value={viewActive && detailsOpen && !showsProposal}>
       {readError && detailsOpen ? <p role="alert" className={styles.jobRefreshError}>{readError} <button onClick={() => setRetryTick(value => value + 1)} type="button">重读作业状态</button></p> : null}
@@ -399,8 +396,20 @@ export function JobProgressPanel({ graphicEditor, task, taskId, refreshToken, pe
       </MediaVisibilityContext.Provider>
       </div>
       {showsProposal ? <div ref={proposalContent} tabIndex={-1} aria-label="修改提案">{restoredProposal}</div> : null}
-      </>}
-    </HomeCardDialog>
+    </>;
+    const details = inlineDetails && !originalJob
+      ? <InlineEditingDetails title="运行详情" actionLabel="运行详情" closeLabel="收起运行详情" open={detailsOpen && !originalJob}
+        onOpenChange={open => open ? setDetailsOpen(true) : closeDetails()} detailsContainer={inlineDetailsContainer}>
+        {() => detailsBody}
+      </InlineEditingDetails>
+      : <HomeCardDialog kind="detail" title={showsProposal ? "修改提案" : "运行详情"} anchor={anchor} open={detailsOpen || Boolean(originalJob)} onClose={closeDetails}>
+        {originalJob ? <OriginalJobDetails target={originalJob}/> : detailsBody}
+      </HomeCardDialog>;
+    return <section aria-label="作业进度" className={styles.jobProgress}>
+    {mediaJob && mediaJob.status !== "succeeded" ? <span role="status">{taskMediaJobLabel(mediaJob)}{["queued", "running", "interrupted"].includes(mediaJob.status) ? <button type="button" onClick={onCancelMedia}>取消预览</button> : null}</span> : null}
+    {showLiveStatus && live ? <span>{jobKindLabel(current.kind)} · {jobStatus(current)} · 进度 {current.progress}%</span> : showLiveStatus && (current?.status === "failed" || current?.status === "interrupted") ? <span>{current.status === "failed" ? "制作未完成" : "制作已中断"}，可打开运行详情查看。</span> : null}
+    {readError && !detailsOpen ? <span role="status">{readError} <button className={styles.jobRetry} type="button" onClick={() => setRetryTick(value => value + 1)}>重新读取作业状态</button></span> : null}
+    {inlineDetails ? details : <>{toolsHost && viewActive ? createPortal(<Button variant="ghost" aria-label="运行详情" aria-haspopup="dialog" aria-expanded={detailsOpen && !originalJob} onClick={openDetails}><Activity size={14} aria-hidden /><span>运行详情</span></Button>, toolsHost) : <button type="button" aria-haspopup="dialog" aria-expanded={detailsOpen && !originalJob} onClick={openDetails}>运行详情</button>}{details}</>}
   </section>;
 }
 export function RecoveredMediaResult({ taskId, graphicEditor, job, result, appliedGraphicRefs = [] }: {

@@ -2921,6 +2921,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     onOpenChange: (open: boolean) => setEditingDetails(open ? { taskId: task.id, pane } : null),
   });
   const [requirementsDetailsContainer, setRequirementsDetailsContainer] = useState<HTMLDivElement | null>(null);
+  const [jobDetailsContainer, setJobDetailsContainer] = useState<HTMLDivElement | null>(null);
   const renderQualityCheck = () => <FinalVideoQualityCheck
     taskId={task.id} versionId={task.current_timeline_version_id} outputUrl={workspace.montage?.output_url ?? null}
     onLocate={locateQualityFinding}
@@ -3080,10 +3081,11 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
             onCloseOriginalJob={() => setOriginalJob(null)}
             appliedGraphicRefs={(workspace.montage?.graphic_overlays ?? []).flatMap(item => item.kind === "image" ? [item.source_ref] : [])}
             restoreBusy={busy !== null} onRestoreMedia={(candidate, signal) => void restoreMediaPreview(candidate, signal)}
-            restoredProposal={inRunDetails ? editConfirmationCard : null} onCloseRestoredProposal={invalidateEditPreview} recoveredMedia={recoveredMedia?.taskId === task.id
+            restoredProposal={inRunDetails ? editConfirmationCard : null} onCloseRestoredProposal={invalidateEditPreview} inlineDetailsContainer={inlineTray ? jobDetailsContainer : undefined} recoveredMedia={recoveredMedia?.taskId === task.id
               && taskMediaJobMatchesContext(recoveredMedia.job, task.current_timeline_version_id, selectedCommandRefs)
               ? recoveredMedia : null} mediaJob={pendingMediaJob?.taskId === task.id ? pendingMediaJob.value : null} onCancelMedia={() => void cancelMediaPreview()} showLiveStatus={!execution?.job || !["queued", "running"].includes(execution.job.status)} key={task.id} task={task} taskId={task.id} pendingEditJobId={pendingLocalEdit?.taskId === task.id ? pendingLocalEdit.jobId : null} onEditSettled={localEditSettled} refreshToken={`${execution?.job?.id ?? "none"}:${execution?.job?.status ?? "none"}:${execution?.stages.length ?? 0}:${sourceCutJobKey}:${assistantJobReadKey ?? ""}`} />
         </header>
+        {inlineTray && <div className={styles.flowContents} ref={setJobDetailsContainer} />}
         {!hasReviewOutput && (isEditor || activeView === "review") && duration?.status === "mismatch" ? (
           <p className={styles.durationWarning} role="status"><strong>时长说明：</strong>{durationDetails(null)}</p>
         ) : null}
