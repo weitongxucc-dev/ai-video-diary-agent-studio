@@ -17,7 +17,7 @@ from .projection import (
 )
 
 
-def build_agent_run_projection_router(*, projection_for, workspace_for, reader_for) -> APIRouter:
+def build_agent_run_projection_router(*, projection_for, workspace_for, reader_for, reconcile_for=None) -> APIRouter:
     router = APIRouter(prefix="/api/agent-runs", tags=["agent-runs"])
 
     def identity(request: Request) -> tuple[str, str | None, bool]:
@@ -76,6 +76,34 @@ def build_agent_run_projection_router(*, projection_for, workspace_for, reader_f
             raise HTTPException(status_code=404, detail="未找到这次运行，或当前成员无权查看。") from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if reconcile_for is not None:
+        @router.post("/{run_id}/reconcile", response_model=TrajectoryProjectionResponse)
+        def reconcile_run(
+            run_id: str,
+            request: Request,
+            turn_id: str = Query(..., min_length=1, max_length=128),
+        ) -> TrajectoryProjectionResponse:
+            workspace_id, viewer_user_id, local_diagnostic = identity(request)
+            try:
+                reconcile_for().reconcile(
+                    workspace_id,
+                    run_id,
+                    turn_id,
+                    viewer_user_id=viewer_user_id,
+                    local_diagnostic=local_diagnostic,
+                )
+                return projection_for().trajectory(
+                    workspace_id,
+                    run_id,
+                    viewer_user_id=viewer_user_id,
+                    local_diagnostic=local_diagnostic,
+                )
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail="未找到这次运行，或当前成员无权查看。") from exc
+            except ValueError as exc:
+                status_code = getattr(exc, "status_code", 409)
+                raise HTTPException(status_code=status_code, detail=str(exc)) from exc
 
     return router
 

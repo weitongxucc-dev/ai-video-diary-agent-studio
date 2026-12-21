@@ -85,6 +85,7 @@ from app.assistant.projection import _safe_compaction_event, public_tool_event
 from app.agent_runs.projection import AgentRunProjection
 from app.agent_runs.routes import build_agent_run_projection_router
 from app.agent_runs.runtime import AgentRunRuntimeBridge, run_with_agent_run
+from app.agent_runs.recovery import AgentRunReconciler
 from app.assistant_goal_continuation import GoalContinuationService, GoalResultProjection, GoalProjectionRejected
 
 from app.compound_edits import compile_compound_edit as compile_compound_edit
@@ -5079,6 +5080,12 @@ app.include_router(build_agent_run_projection_router(
     ),
     workspace_for=lambda: current_workspace_id,
     reader_for=lambda: _content_identity_http_adapter().reader,
+    reconcile_for=lambda: AgentRunReconciler(
+        records=production_repo.agent_run_records,
+        conversations=conversation_repo,
+        projection_for=lambda: AgentRunProjection(production_repo.agent_run_records, production=production_repo),
+        finalize_for=_finalize_agent_run_for_turn,
+    ),
 ))
 
 
