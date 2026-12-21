@@ -1,10 +1,8 @@
 "use client";
 
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from "react";
-import { taskMediaResourceCheckLabel } from "@/lib/api/task-media";
 import { CreationPlanApiError } from "@/lib/api/creation-transport";
 import type { ClipPreviewPreparationShape } from "@/lib/api/device-preparation";
-import type { ResourceAdmissionReceipt } from "@/lib/types/task-edits";
 import {
   cancelTimelineCandidatePreview, confirmTimelineCandidateAdoption, forkTimelineCandidate, listTimelineCandidates,
   prepareTimelineCandidateAdoption, readLatestTimelineCandidatePreview,
@@ -17,6 +15,7 @@ import { Button } from "../ui/button";
 import { ClipPreviewPreparationPanel } from "../ClipPreviewPreparationPanel";
 import { MediaVisibility, MediaVisibilityContext } from "../ui/media-visibility";
 import { WorkspaceVideo } from "../workbench/WorkspaceMedia";
+import { PreviewResourceWait } from "./PreviewResourceWait";
 import styles from "./TimelineCandidateComparison.module.css";
 
 export type CandidateComparisonTarget = {
@@ -68,24 +67,6 @@ function previewStatus(preview: TimelineCandidatePreview) {
     case "stale": return "此预览已过期，请读取候选当前版本。";
     case "failed": return preview.failure_reason === "result_invalid" ? "原预览文件已失效。" : "短预览生成失败。";
   }
-}
-
-function CandidateResourceWait({ receipt }: { receipt: ResourceAdmissionReceipt }) {
-  const historical = receipt.context === "history";
-  const checked = new Date(receipt.checked_at);
-  return <details className={styles.meta} open={!historical}>
-    <summary>{historical ? "历史资源检查" : "本次预览的首次资源检查"}</summary>
-    <p>首次检查时间 {Number.isFinite(checked.getTime())
-      ? <time dateTime={receipt.checked_at}>{checked.toLocaleString("zh-CN", { timeZone: "UTC", hour12: false })} UTC</time>
-      : "未知"}</p>
-    <p>采样窗口 {receipt.observed_interval_seconds == null
-      ? "未知" : `${receipt.observed_interval_seconds.toLocaleString("zh-CN", { maximumFractionDigits: 3 })} 秒`}</p>
-    <p>{receipt.summary}</p>
-    {receipt.checks.length ? <ul aria-label="预览资源检查数值">
-      {receipt.checks.map(check => <li key={check.metric}>{taskMediaResourceCheckLabel(check)}</li>)}
-    </ul> : null}
-    {!historical ? <p>{receipt.repair_action}</p> : null}
-  </details>;
 }
 
 type PreviewPosition = { current: { range: string; seconds: number } | null };
@@ -417,8 +398,8 @@ function CandidateEdit({ side, position, taskId, candidateId, initialClipId, ope
         </Button> : null}
       </div>
       {preview ? <p className={styles.meta} role="status">{previewStatus(preview)}</p> : null}
-      {preview?.resource_wait ? <CandidateResourceWait key={preview.resource_wait.observation_id}
-        receipt={preview.resource_wait} /> : null}
+      {preview?.resource_wait ? <PreviewResourceWait key={preview.resource_wait.observation_id}
+        receipt={preview.resource_wait} className={styles.meta} /> : null}
       {preview?.status === "succeeded" && openJobId === preview.job_id
         ? <CandidateVideo key={preview.job_id} side={side} target={target} preview={preview} position={position} baseVersionId={detail.base_version_id} /> : null}
       {detail.adoption ? <p role="status" className={styles.meta}>
