@@ -34,7 +34,7 @@ import type { AssistantGoalContinuation, AssistantInputReceipt, AssistantStorybo
 import { completedLocalEditReplyMatchesReceipt, originalProductionJob, savedAssistantResultLocation, timelineEditTargetLabel } from "./creation-task/assistant-result-location";
 import { completedAudioReplyMatchesReceipt } from "./creation-task/assistant-result-audio";
 import type { useAssistantConversation } from "@/components/useAssistantConversation";
-import { assistantTaskTurnResult, assistantTurnNeedsResultRefresh, assistantTurnHasUnknownRequest, assistantTurnMediaEditAuthorizationRefused, assistantConversationGoal, assistantTurnScriptWindowRequest, assistantScriptWindowReadKey, assistantTurnGoalRefreshState, assistantSavedEditDeviceState } from "./useAssistantConversation";
+import { assistantTaskTurnResult, assistantTurnNeedsResultRefresh, assistantTurnHasUnknownRequest, assistantTurnBudgetBlocked, assistantTurnMediaEditAuthorizationRefused, assistantConversationGoal, assistantTurnScriptWindowRequest, assistantScriptWindowReadKey, assistantTurnGoalRefreshState, assistantSavedEditDeviceState } from "./useAssistantConversation";
 import { AssistantAgentRunStatusSlot } from "./AssistantAgentRunStatusSlot";
 
 const commandDescriptions: Record<string, { title: string; description: string; icon: typeof Plus }> = {
@@ -682,7 +682,9 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
   const restore=taskResult?.response?.timeline_restore;
   const appliedEdit = taskResult?.response?.timeline_action === 'apply' && request?.phase === 'apply'
     && request.status === 'recorded' ? request.result : null;
-  const unknownRequest = assistantTurnHasUnknownRequest(turn, taskScopeId);
+  const budgetBlocked = assistantTurnBudgetBlocked(turn);
+  const unknownRequest = assistantTurnHasUnknownRequest(turn, taskScopeId)
+    || (budgetBlocked && result?.submission_effect === "unknown");
   const editDeviceState = taskConversation && assistantSavedEditDeviceState(taskConversation, turn);
   const earlierDeviceReply = Boolean(editDeviceState && (!unknownRequest || editDeviceState === "stopped"));
   const originalGoal = result?.awaiting_device_for_edit ? assistantTurnGoalRefreshState(turn) : null;
@@ -758,6 +760,8 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
     && !result.goal_business_actions && !result.goal_continuation && !result.response
     && !unknownRequest && !waitingForOriginal && !turn.events.some(event => event.type === "unknown")
     ? "模型服务因账户计费问题拒绝了这次请求。请到服务商平台核对余额和付费状态。" : null;
+  const budgetFailureSummary = budgetBlocked
+    ? "本次费用上限不足或暂时无法核实费用，付费步骤已暂停。请核对费用设置和用量后再继续。" : null;
   const mediaAuthorizationFailure = taskScopeId && !waitingForOriginal && assistantTurnMediaEditAuthorizationRefused(turn)
     ? "无法访问原素材，这次修改未保存。请到设置核对素材目录后再试。" : null;
   const knownFailureSummary = mediaAuthorizationFailure ?? billingFailureSummary;
@@ -779,7 +783,8 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
           typeof result.execution_action === "string" ? `已提交${result.execution_action === "start" ? "开始制作" : result.execution_action === "resume" ? "继续制作" : "取消制作"}${typeof result.execution_status === "string" ? `（作业${executionStatusLabels[result.execution_status] ?? "状态待核实"}）` : ""}` : null,
           result.edit_preview === true ? "已生成待确认修改提案" : noRegisteredCandidate ? "本轮可确认的修改候选有 0 个。" : null].filter(Boolean).join("；") || null
         : result?.kind === "failure" && !productionRecovered && !outputRecovered
-          ? confirmedDeviceRefusal ? "电脑还未准备好，制作没有提交。" : knownFailureSummary ?? "这轮回复未能完成。可在本轮查看已完成的操作。"
+          ? confirmedDeviceRefusal ? "电脑还未准备好，制作没有提交。"
+            : knownFailureSummary ?? (budgetBlocked ? null : "这轮回复未能完成。可在本轮查看已完成的操作。")
           : null);
   const showKnownFailure = knownFailureSummary !== null && knownFailureSummary === resultSummary;
   const otherResultNeedsAttention = pendingResult || unknownRequest || Boolean(windowReadError
@@ -812,7 +817,7 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
   const readinessAlreadyVisible = Boolean(readinessMessage && savedReply.includes(readinessMessage));
   const readingTurn = {...turn, assistant_text: savedReply};
   const blocks = publicConversationBlocks(readingTurn, continuation?.event_id, businessContinuation)
-    .filter(block => (!showKnownFailure || block.kind !== "notice" || block.state !== "error")
+    .filter(block => (!(showKnownFailure || budgetBlocked) || block.kind !== "notice" || block.state !== "error")
       && (!(noCandidate || showDeviceReplyAsHistory || unconfirmedDeviceReply) || block.kind !== "text"));
   const tools = blocks.flatMap(block => block.kind === "tools" ? block.tools : []);
   const unknownTool = tools.find(tool => tool.failure?.submission_effect === "unknown" || tool.state === "unreturned");
@@ -834,6 +839,7 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
   const visibleResultNotes = recoveryToolId === undefined
     ? [showResultSummary ? resultSummary : null, readinessMessage].filter(Boolean).join("\n") : "";
   const receipt = <>
+    {budgetFailureSummary ? <TurnResult summary={budgetFailureSummary} readingKey={`${turn.id}:budget`} showDetails={false} announceFailure>{null}</TurnResult> : null}
     {windowInputMismatch ? <p role="alert">这次文案结果与当前作品或要求不符，未更新本轮结果。</p> : null}
     {noCandidate ? <>
       <p role="status">本轮未生成可确认的修改候选。</p>
@@ -903,7 +909,7 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
     {inputReceipts.length ? <div className="assistant-turn-inputs" aria-label="本轮补充要求">{inputReceipts.map(item => <InputReceipt key={item.input_id} item={item} reading={reading}/>)}</div> : null}
     <TurnContent turn={turn} blocks={blocks} reading={reading} latest={latest} continuation={businessContinuation}
       visibleResultNotes={visibleResultNotes} recoveryToolId={recoveryToolId} recovery={recovery} receipt={receipt}/>
-    {turn.status === "failed" && !showKnownFailure && (outputRecovered || productionRecovered || !blocks.some(block => block.kind === "notice")) ? <p role="status">{outputRecovered ? "本轮回复曾中断。成片已生成，助手抽查已完成。"
+    {turn.status === "failed" && !showKnownFailure && (outputRecovered || productionRecovered || !budgetBlocked && !blocks.some(block => block.kind === "notice")) ? <p role="status">{outputRecovered ? "本轮回复曾中断。成片已生成，助手抽查已完成。"
       : productionRecovered ? "本轮回复曾中断。成片已生成，本轮尚无完整的助手抽查结论。"
       : businessContinuation ? "接续未完成；原要求和实际结果保留在记录中。" : "本轮未完成；本条要求保留在记录中。"}</p> : null}
     {turn.status === "stopped" ? <p role="status">本轮已停止；先前的业务动作不会因此撤销。</p> : null}

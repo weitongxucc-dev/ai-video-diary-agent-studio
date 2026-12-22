@@ -163,6 +163,10 @@ export function assistantTurnMediaEditAuthorizationRefused(turn: AssistantConver
     && !turn.events.some(event => event.type === "unknown" || event.type === "tool_end" && event.failure?.submission_effect === "unknown");
 }
 
+export function assistantTurnBudgetBlocked(turn: AssistantConversationTurn) {
+  return turn.status === "failed" && turn.result?.kind === "failure" && turn.result.failure_cause === "model_budget_blocked";
+}
+
 function blocksTaskDraftRestoration(turn: AssistantConversationTurn, taskId: string) {
   const result = turn.result;
   const actions = result?.goal_business_actions;
@@ -945,7 +949,7 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
         const index = mergedTurns.findIndex((candidate) => candidate.id === turn.id);
         if (index < 0) mergedTurns.push(turn);
         else if (streamAdvanced && !(turn.id === recovery.persistedTurnId
-          && assistantTurnMediaEditAuthorizationRefused(mergedTurns[index]))) mergedTurns[index] = turn;
+          && (assistantTurnMediaEditAuthorizationRefused(mergedTurns[index]) || assistantTurnBudgetBlocked(mergedTurns[index])))) mergedTurns[index] = turn;
       }
       const knownDraftVersion = Math.max(
         fresh.draft_version,

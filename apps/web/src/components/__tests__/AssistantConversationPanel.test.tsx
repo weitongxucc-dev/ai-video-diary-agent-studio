@@ -2420,6 +2420,29 @@ describe("AssistantConversationPanel", () => {
     expect(document.body).not.toHaveTextContent(/核对余额|402|provider claims/);
   });
 
+  it.each([false, true])("explains the confirmed budget pause and keeps the matching recovery action (unknown result %s)", unknown => {
+    const saved = conversation("task");
+    const raw = "QZX internal spending rule";
+    const partialReply = "上一段文案已保存。";
+    saved.turns = [{...saved.turns[0], status: "failed", assistant_text: partialReply, events: [{type: "error", message: raw}],
+      result: {kind: "failure", failure_cause: "model_budget_blocked", message: raw,
+        ...(unknown ? {submission_effect: "unknown"} : {})}}];
+    const onInput = vi.fn();
+    const onSend = vi.fn();
+    render(<AssistantConversationPanel state={state({conversation:saved})} input="" onInput={onInput} onSend={onSend} busy={false} configured scopeLabel="当前作品"/>);
+    expect(screen.getByRole("alert")).toHaveTextContent("本次费用上限不足或暂时无法核实费用，付费步骤已暂停。请核对费用设置和用量后再继续。");
+    expect(screen.getByText(partialReply)).toBeVisible();
+    expect(document.body).not.toHaveTextContent(/核对余额|这轮回复未能完成|这次修改未保存|model_budget_blocked|QZX internal spending rule/);
+    if (unknown) {
+      expect(screen.getByRole("button", {name: "先查询原请求"})).toBeVisible();
+      expect(screen.queryByRole("button", {name: "继续编辑本条要求"})).not.toBeInTheDocument();
+    } else {
+      fireEvent.click(screen.getByRole("button", {name: "继续编辑本条要求"}));
+      expect(onInput).toHaveBeenCalledWith(saved.turns[0].user_message);
+    }
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
   it("keeps an unresolved media edit separate from a confirmed authorization refusal", () => {
     const saved = conversation("task");
     saved.turns = [{...saved.turns[0], status: "failed", assistant_text: "", events: [{type: "unknown", message: "Raw unknown edit"}],

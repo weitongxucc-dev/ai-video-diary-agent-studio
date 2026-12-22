@@ -1502,27 +1502,32 @@ describe("CreationTaskWorkspace", () => {
     expect(request).toHaveBeenCalledExactlyOnceWith(initial.task.id, expect.objectContaining({message}), expect.any(Function));
   });
 
-  it.each(["workbench", "context"])("uses the persisted media authorization refusal in the %s conversation", async entry => {
+  it.each([
+    {cause: "edit_media_authorization_rejected", configured: false, status: 409,
+      feedback: "无法访问原素材，这次修改未保存。请到设置核对素材目录后再试。"},
+    {cause: "model_budget_blocked", configured: true, status: 503,
+      feedback: "本次费用上限不足或暂时无法核实费用，付费步骤已暂停。请核对费用设置和用量后再继续。"},
+  ].flatMap(failure => ["workbench", "context"].map(entry => ({...failure, entry}))))(
+  "uses the persisted $cause failure in the $entry conversation", async ({entry, cause, configured, status, feedback}) => {
     const initial = recoveryWorkspace();
     initial.task = {...initial.task, stage: "montage"};
     mocks.getWorkspace.mockResolvedValue(initial);
-    mocks.getRuntimeSettings.mockResolvedValue({status: {llm: {configured: false}}});
+    mocks.getRuntimeSettings.mockResolvedValue({status: {llm: {configured}}});
     const request = vi.mocked(sendCreationTaskAssistantTurn);
     const draftRestore = vi.mocked(restoreUnpersistedAssistantTurnDraft);
-    const message = "锁定第1个镜头";
-    const feedback = "无法访问原素材，这次修改未保存。请到设置核对素材目录后再试。";
-    const raw = "QZX raw authorization failure";
+    const message = configured ? "请根据作品内容再给一版剪辑方案" : "锁定第1个镜头";
+    const raw = "QZX raw failure";
     request.mockImplementationOnce(async (_id, submitted, onEvent) => {
       const current = mocks.assistantConversations.get(submitted.conversation_id)!;
       const turn = {id: "failed-local-edit", sequence: 1, user_message: submitted.message, assistant_text: "", status: "failed" as const,
         events: [{type: "error" as const, message: raw}],
-        result: {kind: "failure", failure_cause: "edit_media_authorization_rejected", message: raw},
+        result: {kind: "failure", failure_cause: cause, message: raw},
         created_at: current.created_at, updated_at: current.updated_at};
       const persisted = {...current, draft_text: "", draft_version: current.draft_version + 1, turns: [...current.turns, turn]};
       mocks.assistantConversations.set(current.id, persisted);
       draftRestore.mockResolvedValueOnce({status: "already_persisted", conversation: persisted});
       onEvent?.({type: "turn_started", turn_id: turn.id, turn_state: "running", draft_version: persisted.draft_version});
-      throw new TransportError(409, null, raw);
+      throw new TransportError(status, null, raw);
     });
     if (entry === "workbench") renderWorkbenchTask(initial);
     else renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
@@ -1536,8 +1541,10 @@ describe("CreationTaskWorkspace", () => {
     await waitFor(() => expect(input).toHaveValue(message));
     expect(screen.getByText(message, {selector: ".assistant-message-content"})).toBeVisible();
     expect(screen.getByRole("button", {name: "继续编辑本条要求"})).toBeVisible();
-    expect(screen.queryByText(/暂时无法确认|这轮回复未能完成|本轮未完成|QZX raw|edit_media_authorization_rejected/)).not.toBeInTheDocument();
-    expect(request).toHaveBeenCalledExactlyOnceWith(initial.task.id, expect.objectContaining({message, local_only: true}), expect.any(Function));
+    expect(screen.queryByText(/暂时无法确认|这轮回复未能完成|本轮未完成|QZX raw|edit_media_authorization_rejected|model_budget_blocked/)).not.toBeInTheDocument();
+    expect(request).toHaveBeenCalledExactlyOnceWith(initial.task.id, expect.objectContaining({message}), expect.any(Function));
+    if (configured) expect(request.mock.calls[0][1]).not.toHaveProperty("local_only");
+    else expect(request.mock.calls[0][1]).toHaveProperty("local_only", true);
   });
 
   it("keeps an unsaved timeline behind the existing model gate", async () => {
@@ -1552,23 +1559,28 @@ describe("CreationTaskWorkspace", () => {
     expect(sendCreationTaskAssistantTurn).not.toHaveBeenCalled();
   });
 
-  it.each(["montage", "subtitle_cover"] as const)("sends a quoted subtitle edit from the workbench composer in %s", async stage => {
+  it.each([
+    {entry: "workbench", stage: "montage", message: "把第2条字幕改成「让我们从一个小目标开始。」"},
+    {entry: "workbench", stage: "subtitle_cover", message: "把第2条字幕改成「让我们从一个小目标开始。」"},
+    {entry: "workbench", stage: "montage", message: "锁定原声音轨"},
+    {entry: "context", stage: "montage", message: "锁定原声音轨"},
+  ])("sends the original local-only edit from $entry in $stage ($message)", async ({entry, stage, message}) => {
     const initial = recoveryWorkspace();
     initial.task = { ...initial.task, stage: "montage" };
     mocks.getWorkspace.mockResolvedValue(initial);
     mocks.getRuntimeSettings.mockResolvedValue({ status: { llm: { configured: false } } });
-    mocks.askAssistant.mockResolvedValueOnce({ reply: "字幕已保存。", provider: "local", model: "本地编辑",
+    mocks.askAssistant.mockResolvedValueOnce({ reply: "修改已保存。", provider: "local", model: "本地编辑",
       timeline_action: "apply", edit_preview: null });
-    renderWorkbenchTask(initial);
-    const input = await readyInput("任务对话要求");
+    if (entry === "workbench") renderWorkbenchTask(initial);
+    else renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+    const input = await readyInput(entry === "workbench" ? "任务对话要求" : "局部修改要求");
     if (stage === "subtitle_cover") fireEvent.click(getWorkspaceViewControl(/^字幕与封面：/));
-    const message = "把第2条字幕改成「让我们从一个小目标开始。」";
     fireEvent.change(input, { target: { value: message } });
     await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeEnabled());
     expect(screen.getByRole("link", { name: /可在本机编辑.*连接文字模型/ })).toHaveAttribute("href", "/settings");
     expect(screen.queryByText("对话未连接")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
-    expect(await screen.findByText("字幕已保存。")).toBeVisible();
+    expect(await screen.findByText("修改已保存。")).toBeVisible();
     expect(mocks.askAssistant).toHaveBeenCalledExactlyOnceWith(initial.task.id, expect.objectContaining({
       message, local_only: true, context_stage: stage, selected_object_refs: [], playhead_ms: null,
       expected_timeline_version_id: initial.task.current_timeline_version_id, expected_timeline_sequence: initial.task.timeline_sequence,

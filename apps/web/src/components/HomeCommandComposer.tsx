@@ -17,7 +17,7 @@ import { CreationRequestPanel } from "@/components/CreationRequestPanel";
 import { PresenterShareSlider, type PresenterShare } from "@/components/PresenterShareSlider";
 import { LipSyncQualitySelect, type LipSyncQuality } from "@/components/LipSyncQualitySelect";
 import { useAssistantSelection, useAssistantKnowledgeReference, useAssistantMaterialReference, useAssistantProfileReference } from "./AssistantConversationProvider";
-import { assistantConversationGoal, assistantTaskTurnResult, assistantTurnMediaEditAuthorizationRefused, assistantTurnScriptWindowRequest, useAssistantConversation } from "@/components/useAssistantConversation";
+import { assistantConversationGoal, assistantTaskTurnResult, assistantTurnBudgetBlocked, assistantTurnMediaEditAuthorizationRefused, assistantTurnScriptWindowRequest, useAssistantConversation } from "@/components/useAssistantConversation";
 import { AssistantConversationPanel, AssistantFailureMessage } from "@/components/AssistantConversationPanel";
 import { editExecutionReadinessMessage } from './creation-task/stage-labels';
 import { assistantSavedEdit, persistedTitleReplayInput, titleReplayIntent, type TitleReplayInput, type TitleReplayIntent } from "./creation-task/assistant-result-location";
@@ -169,8 +169,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
   const undoAvailable = task?.can_undo === true && !awaitingTaskRead && !restoreRequest;
   const ownSendAccess = useAssistantSendAccess(sendAccess ? null : task?.workspace_id ?? persistedConversation?.workspace_id ?? null);
   const modelAccess = sendAccess ?? ownSendAccess;
-  const localEditAvailable = Boolean(task && taskContext?.localEditAvailable && !modelAccess.configured
-    && !taskContext.selectedObjectRefs.length && !materialContext?.selection && !profileReference && !knowledgeReference);
+  const localEditAvailable = Boolean(task && taskContext?.localEditAvailable && !materialContext?.selection);
   const latestLocalEditAvailable = useRef(localEditAvailable);
   latestLocalEditAvailable.current = localEditAvailable;
   const [pending, setPending] = useState<"chat" | "confirm" | "undo" | null>(null);
@@ -370,11 +369,11 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
         ? taskLlmRefusal(cause, turnStarted) : null;
       const needsReadback = taskModel && sendOutcome === "dispatched" && !responseReceived && !rejected;
       let draftRecovered = false;
-      let mediaAuthorizationRefused = false;
+      let failureConfirmed = false;
       if (requestConversationId && requestLocalTurnId) {
         if (needsReadback) assistant.forgetUnconfirmedLocalTurn(requestConversationId, requestLocalTurnId);
         else draftRecovered = await assistant.failUnpersistedTurn(requestConversationId, requestLocalTurnId, feedback, turn => {
-          mediaAuthorizationRefused = Boolean(task) && assistantTurnMediaEditAuthorizationRefused(turn);
+          failureConfirmed = assistantTurnBudgetBlocked(turn) || Boolean(task && assistantTurnMediaEditAuthorizationRefused(turn));
         });
       }
       if (!needsReadback && !responseReceived) taskModel?.settle(refusal ?? "rejected");
@@ -384,7 +383,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
           return;
         }
         if (localOnly && !turnStarted && draftRecovered && isLocalEditNotResolved(cause)) throw cause;
-        if (mediaAuthorizationRefused) return;
+        if (failureConfirmed) return;
         if (versionConflict) {
           setTaskVersionConflict(latestTaskFacts.current);
           setError(null);

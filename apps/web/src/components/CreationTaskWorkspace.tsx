@@ -51,7 +51,7 @@ import { CheckCircle2, Clapperboard, FileText, LoaderCircle } from "lucide-react
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { HomeCardDialog } from "@/components/HomeCardDialog";
 import { useAssistantSelection, useAssistantReferenceStatus, useAssistantKnowledgeReference, useAssistantMaterialReference, useAssistantProfileReference } from "./AssistantConversationProvider";
-import { assistantTurnMediaEditAuthorizationRefused, useAssistantConversation } from "@/components/useAssistantConversation";
+import { assistantTurnBudgetBlocked, assistantTurnMediaEditAuthorizationRefused, useAssistantConversation } from "@/components/useAssistantConversation";
 import { AppShell } from "@/components/AppShell";
 import { taskLlmRefusal, taskLlmRejectedBeforeTurn, type TaskLlmSendAttempt } from "./useTaskLlmConnection";
 import { HomeCommandComposer, type HomeCommandComposerProps } from "@/components/HomeCommandComposer";
@@ -1383,6 +1383,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     && Boolean(editorMemberTaskScope) && editRequestRecoveryReady
     && !manualDraftEditBlock && !pendingMetadataSave && !pendingTimelineRestore && !editorDraft
     && !selectedMaterialReference?.selection && !selectedKnowledgeReference && !selectedProfileReference;
+  const latestLocalAssistantEditAvailable = useRef(localAssistantEditAvailable);
+  latestLocalAssistantEditAvailable.current = localAssistantEditAvailable;
 
   async function askAssistant(text = editCommand, taskModel?: TaskLlmSendAttempt, localOnly = false) {
     const message = text.trim();
@@ -1450,7 +1452,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       // The reference CAS and original workspace version own this request even
       // when browsing has moved the selection or playhead.
       if (attempt?.isCurrent() === false || taskModel?.isCurrent() === false || !ownsRequest()
-        || (localOnly && revision !== editContextRevision.current)
+        || (localOnly && (!latestLocalAssistantEditAvailable.current || revision !== editContextRevision.current))
         || referenceSnapshot !== latestSelectionSnapshot.current || !assistantConversation.isCurrentConversation(turn.conversationId)) {
         await assistantConversation.failUnpersistedTurn(turn.conversationId, turn.localTurnId,
           "编辑范围已切换；本轮没有发送，原要求已保留为草稿。");
@@ -1540,14 +1542,14 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       const needsReadback = taskModel && sendOutcome === "dispatched" && !responseReceived
         && !taskLlmRejectedBeforeTurn(cause, turnStarted);
       let draftRecovered = false;
-      let mediaAuthorizationRefused = false;
+      let failureConfirmed = false;
       if (needsReadback && requestConversationId && requestLocalTurnId) {
         assistantConversation.forgetUnconfirmedLocalTurn(requestConversationId, requestLocalTurnId);
       } else if (requestConversationId && requestLocalTurnId && !(cause instanceof DOMException && cause.name === "AbortError") && !(cause instanceof TaskMediaJobError && ["cancelled", "stale"].includes(cause.job.status))) {
         const failure = errorDetails(cause);
         draftRecovered = await assistantConversation.failUnpersistedTurn(requestConversationId, requestLocalTurnId,
           [failure.message, failure.impact, failure.repairAction].filter(Boolean).join(" "), turn => {
-            mediaAuthorizationRefused = assistantTurnMediaEditAuthorizationRefused(turn);
+            failureConfirmed = assistantTurnBudgetBlocked(turn) || assistantTurnMediaEditAuthorizationRefused(turn);
           });
       }
       if (!needsReadback && !responseReceived) taskModel?.settle(refusal ?? "rejected");
@@ -1557,7 +1559,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
           return;
         }
         if (localOnly && !turnStarted && draftRecovered && isLocalEditNotResolved(cause)) throw cause;
-        if (!mediaAuthorizationRefused) setError(errorDetails(cause));
+        if (!failureConfirmed) setError(errorDetails(cause));
         if (activeView === "script") {
           await refresh(false, () => ownsRequest() && revision === editContextRevision.current && (!requestConversationId || assistantConversation.isCurrentConversation(requestConversationId))).catch(() => undefined);
         }
