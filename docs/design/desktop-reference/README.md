@@ -12,7 +12,7 @@
 | 助手活动与结果 | [OpenFilm 规格](../../reference/openfilm-chat/SPEC.md)、[参考帧](../../reference/openfilm-chat/frames/)、[回放](../../reference/openfilm-chat/replay-fixture.json) | 查看过程折叠、活动顺序和恢复 | 将录屏观察、设计决定与产品实装混为一谈 |
 | 素材导入 | [结构原则](../../../DESIGN.md#52-素材与知识库)及下方样例 | 比较常用入口、来源切换、退回位置 | 用原型未展示为由省去原有功能 |
 | 服务与模型 | [设置交互](../../../DESIGN.md#56-设置首启与独立入口)与当前版本服务能力 | 从配置走到日常选择，复查失败如何恢复 | 要求所有人抄写能直接列出的模型名，或用保存成功暗示连接成功 |
-| Agent 输入器与运行控制 | [Affect UI Chat Composer](https://www.affectui.com/components/chat-composer)、[AI Chat UI Components](https://www.affectui.com/guides/ai-chat-ui-components)、[Model Picker UI](https://www.affectui.com/guides/model-picker-ui) | 研究多行输入、附件/语音、模型选择、连接器、审批动作，以及工具调用的可展开反馈 | 只借鉴交互机制，不复制其皮肤、商业组件依赖或未核实的能力；曜核的审批、范围与连接器必须绑定真实 AgentRun 和授权 |
+| Agent 输入器与运行控制 | [Affect UI Chat Composer](https://www.affectui.com/components/chat-composer)、[AI Chat UI Components](https://www.affectui.com/guides/ai-chat-ui-components)、[Model Picker UI](https://www.affectui.com/guides/model-picker-ui) | 研究多行输入、附件/语音、模型选择、连接器、审批动作，以及工具调用的可展开反馈 | 只借鉴交互机制，不复制其皮肤、商业组件依赖或未核实的能力；曜核的审批、范围与连接器必须绑定真实 TaskRun 和授权 |
 
 **导入样例。** 2026-12-15，桌面离线原型第二版，单文件 SHA-256 `e2da06ef2478dcb69ebfbec4e69c3592d5d586e771772de43a18f84117da36ec`。该原型由设计交付方保留，凭摘要核对。即使没有原文件，也可按以下情景复验。
 
@@ -121,7 +121,7 @@
 
 | 来源 | 仓库落点 |
 | --- | --- |
-| `00` 设计任务交接、`01` DESIGN 修订提案 | [设计原则和三栏职责](../../../DESIGN.md#2-全局外壳与三栏职责)，对话参考冲突在 [OpenFilm 规格](../../reference/openfilm-chat/SPEC.md)原位澄清 |
+| `00` 设计任务交接、`01` DESIGN 修订提案 | [设计原则和双视图共编](../../../DESIGN.md#2-双视图共编与全局外壳)，对话参考冲突在 [OpenFilm 规格](../../reference/openfilm-chat/SPEC.md)原位澄清 |
 | `02` 工作台与全项目交互 | [导航和上下文](../../../DESIGN.md#21-导航与上下文保持)、[页面特有设计](../../../DESIGN.md#5-页面特有设计)及[完整流程验收](../../../DESIGN.md#62-完整流程) |
 | `03` 设计系统、组件及验收 | [视觉语义](../../../DESIGN.md#3-视觉系统)、[公共组件](../../../DESIGN.md#4-公共组件与交互状态)与本页已有组件映射。输入器专项继续从[输入工作台](../assistant-composer-scope.md)进入 |
 | `yaohe_color_compare.html` | 输入器、活动、修改审阅、播放器、时间线及素材条目的 A 蓝橙与 B 暖橙原型。默认及用户切换遵循 [DESIGN §3.1](../../../DESIGN.md#31-语义颜色)与 [§3.4](../../../DESIGN.md#34-主题与桌面适配)。原件尺寸、色值、图标、样片与演示结果用于审阅 |

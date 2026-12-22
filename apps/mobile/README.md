@@ -1,5 +1,7 @@
 # 曜核 Flutter 手机伴侣
 
+> **Wave 4（Day 15–21）联调**。手机用于业务采集、下单和审片。Apple Silicon 桌面核心闭环通过后，于 Windows 独显盒子验收手机真机连接、并发、恢复与成片播放。见[活动合同](../../.project-control/active-contract.md#波次与交付)。
+
 Android 与 iOS 共用 `lib/` 中的 Dart 界面、连接及状态逻辑。平台目录只放系统配置；Flutter Web 是本地渲染和交互检查入口，不是原生手机验收。
 
 产品范围见[产品需求 §1.1](../../docs/product-requirements.md#11-版本交付边界)，权限见[认证边界](../../docs/auth-workspace-boundary.md)。跨端验收见[手机联动 #138](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/138)，本应用不另行定义版本承诺，也不以本地功能存在代替跨端验收。声音采样的电脑/手机同文、跳过及主机接收语义见[首次使用](../../docs/product-requirements.md#41-首次使用与按需设置)；这是目标行为，下面的代码入口和实际运行才证明接通情况。手机布局不直接套用桌面 [DESIGN.md](../../DESIGN.md) 的栏位与控件尺寸。

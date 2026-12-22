@@ -1,35 +1,20 @@
-# 曜核 · AI 视频日记
+# 曜核 · Yaohe Studio
 
-面向非专业销售人员和个人内容创作者的本地视频工作台：整理已有素材，按目标自主创作或共同定稿，在同一剪辑台查看粗剪并通过多轮对话与专业控件精修、输出视频。
+面向企业一线业务、销售、客服和专业运营的私有化 AI 视频工作室，支持自主制作与专业剪辑接管。长期产品形态及当前主线见[产品需求](docs/product-requirements.md)。
 
 ## 当前开发入口
 
-当前先完成 **0.11 电脑端 AI 自动剪辑完整闭环**。0.12 [手机与电脑同步创作对话 #138](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/138) 提供传素材、在同一对话下达任务、查看进度与成片的快捷入口。电脑可独立完成创作与交付，执行与验收优先保障桌面端。两端按[产品交付边界](docs/product-requirements.md#11-版本交付边界)独立验收。
-
 | 要了解什么 | 入口 |
 | --- | --- |
-| 产品范围、工作空间、共享与验收 | [产品需求](docs/product-requirements.md) |
-| 桌面连续创作回归样本 | [桌面连续创作 #117](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/117) |
-| 对话回放与场景索引 | [验收场景](.project-control/1.5.2-execution-board.md) |
-| Windows、手机和安装交付 | [产品交付边界](docs/product-requirements.md#11-版本交付边界) 与对应 GitHub Issue/PR |
-| 本轮任务、接手与写入边界 | [活动合同](.project-control/active-contract.md)及所列工单 |
-| 需求覆盖、验收样本与未决事项 | [版本开发清单](.project-control/0.11-development-plan.md) |
-| 界面布局、中文命名和已认可原型 | [设计规范](DESIGN.md) |
-| 实施跟踪、审查与自动检查 | [GitHub Issues](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues)、[PR](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/pulls)、[CI](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/actions) |
-| Pi、业务内核与存储的分工 | [系统架构](docs/system-architecture.md#315-pi-复用与视频创作-agent) |
+| 波次、平台顺序与冻结范围 | [活动合同](.project-control/active-contract.md) |
+| 产品流程、模式 A/B 和设备交付 | [产品需求](docs/product-requirements.md) |
+| 版本、运行、媒体作业和产物 | [领域模型](docs/domain-model.md) |
+| 双视图共编与用户可见状态 | [设计规范](DESIGN.md) |
+| Pi、业务用例、模型和媒体存储 | [系统架构](docs/system-architecture.md) |
+| 黑盒验收与文档权威 | [开发流程](docs/development-workflow.md)、[权威地图](docs/README.md#权威地图) |
+| 实施跟踪、审查和自动检查 | [GitHub Issues](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues)、[PR](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/pulls)、[CI](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/actions) |
 
-开发分支、main 和安装包是不同交付对象。README 不维护完成率、测试次数或最新提交号；判断交付以对应提交、审核证据和运行结果为准。
-
-## 目标使用流程与边界
-
-以下为产品目标，不表示全部能力已实现或通过真实验收；当前施工授权见活动合同，运行结果查对应候选证据。
-
-1. 首次个性化设置均可跳过。按需电脑/手机采样声音、设置人物，或主动扫描电脑并选择候选素材入库；后台分析已接收内容。
-2. 给出制作目标让Agent在授权范围自主完成，或通过对话确定最终文案后开始；先获得同一作品的真实粗剪。
-3. 通过工作台引用选中对象，通过多轮对话或精确控件修改、试听/播放并撤销。独立业务任务有各自对话，浏览资源与切换任务分别处理。
-4. 检查与输出，发布前由用户确认，按实际平台能力记录结果。
-
-知识、人物、声音和模板用于复用；成员私有内容与团队共享内容分开。CLI/MCP及飞书、钉钉的指挥能力属于交付目标，实际可用命令和缺口见[CLI说明](docs/cli.md)，接入规则见[架构](docs/system-architecture.md#316-climcp与平台消息适配)。具体范围由产品需求拥有。本机后台分析与视频制作共用资源，调度模块的局部通过不代表所有媒体入口已接通，更不代表五人体验验收完成。
+开发工作树、主分支与安装包各自按实际提交和候选证据核对。
 
 ## 仓库结构
 
