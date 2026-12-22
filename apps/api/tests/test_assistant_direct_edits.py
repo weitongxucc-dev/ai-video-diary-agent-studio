@@ -33,6 +33,7 @@ def edit_result_native_guards(request, monkeypatch):
     selected = {'test_rejected_direct_request_replays_original_error_without_business_writes',
                 'test_stale_canvas_save_records_definitive_refusal_for_original_request',
                 'test_saved_subtitle_with_unproven_scope_retains_goal',
+                'test_saved_track_only_subtitle_settles_without_a_background_turn',
                 'test_http_exact_journal_source_is_readable_from_business_after_head_advances'}
     if request.node.originalname not in selected:
         return
@@ -617,6 +618,10 @@ def test_real_sdk_rejects_pending_subtitle_and_cold_read_cannot_adopt(metadata_h
 
 
 @pytest.mark.parametrize('message,text,multi_cue', [
+    ('把底部字幕改为「新字幕」并保存。保留 0 至 3 秒时段。', '新字幕', False),
+    ('把字幕改为「新字幕」并保存。保留 2 个镜头。', '新字幕', False),
+    ('把顶部中文字幕改为「新字幕」并保存。', '新字幕', False),
+    ('把字幕改为「新字幕」并保存。不制作，继续调整音乐。', '新字幕', False),
     ('把当前字幕改为：“新字幕”，然后导出成片。', '新字幕', False),
     ('把当前字幕改为：“新字幕”然后回放“原片”', '新字幕”然后回放“原片', False),
     ('把当前字幕改为：新字幕给我生成成片', '新字幕给我生成成片', False),
@@ -628,10 +633,7 @@ def test_real_sdk_rejects_pending_subtitle_and_cold_read_cannot_adopt(metadata_h
     ('把当前字幕改为：“新字幕”', '新字幕', True),
 ])
 def test_saved_subtitle_with_unproven_scope_retains_goal(metadata_http_state, monkeypatch, message, text, multi_cue):
-    from app.creation_execution import CreationExecutionActor
-
     state = metadata_http_state
-    workspace, task_id, member_id = state.task.workspace_id, state.task.id, state.member.member_id
     if multi_cue:
         cue = state.track.cues[0]
         state.base = state.repo.timeline_records.create_timeline_version(replace(state.base, id='two-cues', sequence=2,
@@ -639,6 +641,16 @@ def test_saved_subtitle_with_unproven_scope_retains_goal(metadata_http_state, mo
         state.repo.subtitle_records.create_subtitle_track(replace(state.track, id='two-cues-track',
             timeline_version_id=state.base.id, cues=[replace(cue, end_seconds=2),
                 replace(cue, id='second-cue', start_seconds=2, text='第二条旧字幕')]))
+    conversations, turn, receipt = save_one_subtitle(state, monkeypatch, message, text)
+    assert conversations.completed_local_edit(turn['id'], receipt) is None
+    conversations.finish_turn(turn['id'], 'completed', '字幕已保存', result={
+        'response': {'edit_request': receipt}, 'goal_business_actions': [{'kind': 'edit_request', 'id': receipt['request_id']}]})
+    assert conversations.register_task_goal(turn['id'])['status'] == 'waiting_result'
+
+
+def save_one_subtitle(state, monkeypatch, message, text):
+    from app.creation_execution import CreationExecutionActor
+    workspace, task_id, member_id = state.task.workspace_id, state.task.id, state.member.member_id
     conversations = ConversationRepository(state.repo.database_path)
     monkeypatch.setattr(main, 'conversation_repo', conversations)
     chat = conversations.create(workspace, member_id, 'task', task_id)
@@ -655,10 +667,30 @@ def test_saved_subtitle_with_unproven_scope_retains_goal(metadata_http_state, mo
     main._task_business().execute('apply_task_edit', {'payload': payload}, actor, task, {}, origin, {}, lambda conn: None)
     receipt = main._exact_preview_use_case().read_request_receipt(task, member_id, request_id, 'apply')
     assert receipt['status'] == 'recorded' and receipt['result']['operation']['status'] == 'applied'
-    assert conversations.completed_local_edit(turn['id'], receipt) is None
+    return conversations, turn, receipt
+
+
+def test_saved_track_only_subtitle_settles_without_a_background_turn(metadata_http_state, monkeypatch):
+    from app.audio_timeline import AudioTimeline
+    from app.montage import creation_task_montage_plan_to_payload
+
+    state = metadata_http_state
+    montage = creation_task_montage_plan_to_payload(replace(
+        state.plan, script_id=None, cues=[], narration_audio_path=None, audio_timeline=AudioTimeline()))
+    state.repo.montage_plan_adoption.save_creation_task_montage_plan(
+        state.task.workspace_id, state.task.id, montage['id'], montage)
+    state.base = state.repo.timeline_records.create_timeline_version(replace(state.base, id='track-only', sequence=2,
+        parent_version_id=state.base.id, snapshot={'montage': montage, 'subtitle_track_ids': ['current-track']}))
+    state.repo.subtitle_records.create_subtitle_track(replace(state.track, id='current-track',
+        timeline_version_id=state.base.id, style={**state.track.style, 'position': 'top'}))
+    message = '把当前作品顶部那条新增中文字幕的文字改回「新的开头。」并直接保存。只改这条字幕的文字，保留顶部位置、0 至 4 秒时段、1 个镜头。不制作、不预览、不发布。'
+    conversations, turn, receipt = save_one_subtitle(state, monkeypatch, message, '新的开头。')
+    completion = conversations.completed_local_edit(turn['id'], receipt)
+    assert completion and completion['result_version_id'] == receipt['result']['operation']['result_version_id']
     conversations.finish_turn(turn['id'], 'completed', '字幕已保存', result={
-        'response': {'edit_request': receipt}, 'goal_business_actions': [{'kind': 'edit_request', 'id': request_id}]})
-    assert conversations.register_task_goal(turn['id'])['status'] == 'waiting_result'
+        'completed_local_edit': completion, 'response': {'edit_request': receipt},
+        'goal_business_actions': [{'kind': 'edit_request', 'id': receipt['request_id']}]})
+    assert conversations.register_task_goal(turn['id']) is None
 
 
 def test_rejected_direct_request_replays_original_error_without_business_writes(metadata_http_state):

@@ -6,10 +6,47 @@ import re
 # Recognize a complete request, never guess where unquoted text stops and
 # another action starts. The literal may itself contain a command.
 _REPLACEMENT = re.compile(
-    r'(?:请|帮我)?再?(?:把|将)?(?P<target>当前字幕|这句字幕|字幕|刚才那句|这句)'
-    r'(?:改为|改成|换成)[ ：:]*'
-    r'(?P<literal>“[^“”\r\n]+”|「[^「」\r\n]+」|"[^"\r\n]+")[。！!]?'
+    r'(?:请|帮我)?再?(?:把|将)?(?:当前作品)?(?P<position>顶部|底部)?'
+    r'(?P<target>(?:当前|这句|这条|那条)?(?:新增)?(?P<language>中文|英文)?字幕|刚才那句|这句)(?:的?文字)?'
+    r'(?:改为|改成|换成|改回)[ ：:]*'
+    r'(?P<literal>“[^“”\r\n]+”|「[^「」\r\n]+」|"[^"\r\n]+")'
+    r'(?:(?:并)?(?:直接)?保存(?:到草稿)?)?(?P<limits>[。！!，,；;].*)?'
 )
+
+
+def _matches_saved_scope(match, track, montage):
+    """Only settle preservation clauses we can verify, never a subsequent action."""
+    positions = {'顶部': 'top', '底部': 'bottom'}
+    position = track['style'].get('position')
+    if match['position'] and positions[match['position']] != position:
+        return False
+    if match['language'] and track['language'] != {'中文': 'zh-CN', '英文': 'en-US'}[match['language']]:
+        return False
+    cue = track['cues'][0]
+    for clause in re.split(r'[。！!，,；;]', match['limits'] or ''):
+        clause = clause.strip()
+        if not clause or re.fullmatch(r'只改(?:这条|这句)?字幕的?文字|(?:直接)?保存(?:到草稿)?', clause):
+            continue
+        if all(re.fullmatch(r'不(?:制作|预览|发布|出片|读取(?:原片(?:或音频)?|音频))', part.strip())
+               for part in clause.split('、')):
+            continue
+        if not clause.startswith('保留'):
+            return False
+        for item in re.split('[、和]', clause.removeprefix('保留')):
+            item = item.strip()
+            if item in ('顶部位置', '底部位置') and positions[item[:2]] == position:
+                continue
+            interval = re.fullmatch(r'(\d+(?:\.\d+)?)\s*(?:至|到|–|-)\s*(\d+(?:\.\d+)?)\s*秒时段', item)
+            if interval and (float(interval[1]), float(interval[2])) == (cue['start_seconds'], cue['end_seconds']):
+                continue
+            clips = re.fullmatch(r'(\d+)\s*个镜头', item)
+            if clips and clips[1] == str(len(montage['clips'])):
+                continue
+            if item == '原声' and any(t['role'] == 'original' and not t['muted'] and t['clips']
+                                     for t in (montage.get('audio_timeline') or {}).get('tracks', [])):
+                continue
+            return False
+    return True
 
 
 def completed_subtitle_text_edit(connection, turn_id, locator):
@@ -99,7 +136,7 @@ def completed_subtitle_text_edit(connection, turn_id, locator):
     before_text, saved_track_id = payload.get('expected_text'), payload.get('track_id')
     if ((payload.get('base_version_id'), payload.get('cue_id'), payload.get('text')) != (base_id, cue_id, text)
             or (track_id is not None and track_id != saved_track_id) or not before_text or before_text == text
-            or not single_subtitle_text_delta(connection, base, after, saved_track_id, cue_id, before_text, text)):
+            or not single_subtitle_text_delta(connection, base, after, saved_track_id, cue_id, before_text, text, match)):
         return None
     if match['target'] in ('刚才那句', '这句') and not follows_saved_subtitle(connection, turn, task, base, cue_id, before_text):
         return None
@@ -117,7 +154,7 @@ def follows_saved_subtitle(connection, turn, task, base, cue_id, before_text):
                 'single_subtitle_text_edit', task, base['created_by_operation_id'], base['id'], cue_id, before_text)
 
 
-def single_subtitle_text_delta(connection, base, result, track_id, cue_id, before_text, text):
+def single_subtitle_text_delta(connection, base, result, track_id, cue_id, before_text, text, match):
     snapshots = [json.loads(version['snapshot_json']) for version in (base, result)]
     tracks = connection.execute('SELECT id,timeline_version_id,payload_json FROM subtitle_tracks '
         'WHERE workspace_id=? AND task_id=? AND timeline_version_id IN (?,?)',
@@ -178,5 +215,9 @@ def single_subtitle_text_delta(connection, base, result, track_id, cue_id, befor
         if payloads[0] != payloads[1]:
             return False
     snapshot_metadata = {'edit_operation_id', 'invalidated_refs'}
+    # Original footage can carry a separate subtitle track without narration
+    # cues. In that case the entire normalized montage must remain identical.
+    track_only = before.get('script_id') is None and before.get('cues') == [] and before == saved
     return (omit(snapshots[0], snapshot_metadata) == omit(snapshots[1], snapshot_metadata)
-            and only_text_changed(*subtitle_tracks) and only_text_changed(*montage))
+            and only_text_changed(*subtitle_tracks) and (track_only or only_text_changed(*montage))
+            and _matches_saved_scope(match, subtitle_tracks[1], saved))
