@@ -69,13 +69,13 @@ function ReadingDetails({ reading, readingKey, defaultOpen = false, className, c
     onToggle={event => reading?.save(readingKey, event.currentTarget.open)}>{children}</details>;
 }
 
-function TurnResult({ summary, reading, readingKey, showDetails, children }: {
-  summary: string | null; reading?: ReadingState; readingKey: string; showDetails: boolean; children: ReactNode;
+function TurnResult({ summary, reading, readingKey, showDetails, announceFailure, children }: {
+  summary: string | null; reading?: ReadingState; readingKey: string; showDetails: boolean; announceFailure?: boolean; children: ReactNode;
 }) {
   const details = Children.toArray(children);
   if (!summary && !details.length) return null;
   return <div className="assistant-turn-result">
-    {summary ? <div className="assistant-result-summary">{summary}</div> : null}
+    {summary ? <div className="assistant-result-summary" role={announceFailure ? "alert" : undefined}>{summary}</div> : null}
     {details.length ? <ReadingDetails reading={reading} readingKey={readingKey} defaultOpen={showDetails} className="assistant-result-disclosure">
       <summary>处理详情</summary><div className="assistant-result-details">{details}</div>
     </ReadingDetails> : null}
@@ -752,6 +752,11 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
     queued: "已排队", running: "后台处理中", succeeded: "已完成", failed: "失败",
     cancelled: "已取消", interrupted: "中断等待继续",
   };
+  const billingFailureSummary = turn.status === "failed" && result?.failure_cause === "model_billing_required"
+    && !turn.assistant_text.trim() && !result.submission_effect && !result.request_id && !result.error
+    && !result.goal_business_actions && !result.goal_continuation && !result.response
+    && !unknownRequest && !waitingForOriginal && !turn.events.some(event => event.type === "unknown")
+    ? "模型服务因账户计费问题拒绝了这次请求。请到服务商平台核对余额和付费状态。" : null;
   const resultSummary = windowInputMismatch ? null : windowSummary ?? restoreSummary ?? segmentSummary ?? businessSummary ?? storyboardSummary ?? toolSummary ?? (result?.kind === "plan_preview"
     ? (result.plan_preview as Record<string, unknown> | undefined)?.confirmable === true
       ? "方案已检查，可查看页面中的方案卡后决定是否创建。"
@@ -770,8 +775,9 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
           typeof result.execution_action === "string" ? `已提交${result.execution_action === "start" ? "开始制作" : result.execution_action === "resume" ? "继续制作" : "取消制作"}${typeof result.execution_status === "string" ? `（作业${executionStatusLabels[result.execution_status] ?? "状态待核实"}）` : ""}` : null,
           result.edit_preview === true ? "已生成待确认修改提案" : noRegisteredCandidate ? "本轮可确认的修改候选有 0 个。" : null].filter(Boolean).join("；") || null
         : result?.kind === "failure" && !productionRecovered && !outputRecovered
-          ? confirmedDeviceRefusal ? "电脑还未准备好，制作没有提交。" : "这轮回复未能完成。可在本轮查看已完成的操作。"
+          ? confirmedDeviceRefusal ? "电脑还未准备好，制作没有提交。" : billingFailureSummary ?? "这轮回复未能完成。可在本轮查看已完成的操作。"
           : null);
+  const showBillingFailure = billingFailureSummary !== null && billingFailureSummary === resultSummary;
   const otherResultNeedsAttention = pendingResult || unknownRequest || Boolean(windowReadError
     || segment?.failure || segment?.revision?.adoption?.reason || restore?.failure || restore?.receipt?.failure || storyboardFailure
     || scriptWindow?.failure || job?.failure_reason && job.status !== "cancelled" || job?.repair_action
@@ -802,7 +808,8 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
   const readinessAlreadyVisible = Boolean(readinessMessage && savedReply.includes(readinessMessage));
   const readingTurn = {...turn, assistant_text: savedReply};
   const blocks = publicConversationBlocks(readingTurn, continuation?.event_id, businessContinuation)
-    .filter(block => !(noCandidate || showDeviceReplyAsHistory || unconfirmedDeviceReply) || block.kind !== "text");
+    .filter(block => (!showBillingFailure || block.kind !== "notice" || block.state !== "error")
+      && (!(noCandidate || showDeviceReplyAsHistory || unconfirmedDeviceReply) || block.kind !== "text"));
   const tools = blocks.flatMap(block => block.kind === "tools" ? block.tools : []);
   const unknownTool = tools.find(tool => tool.failure?.submission_effect === "unknown" || tool.state === "unreturned");
   const lastTool = tools.at(-1);
@@ -832,6 +839,7 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
     </> : null}
     {resultSummary && !completedEditReply && !(unknownRequest && recoveryToolId !== undefined) ? <TurnResult
       summary={showResultSummary ? resultSummary : null} reading={reading} readingKey={`${turn.id}:result`}
+      announceFailure={showBillingFailure}
       showDetails={(otherResultNeedsAttention || readinessBlocked && !readinessAlreadyVisible) && recoveryToolId === undefined}>
       {toolSummary && toolSummary !== resultSummary ? <p>{toolSummary}</p> : null}
       {storyboardSummary && storyboardSummary !== resultSummary ? <p>{storyboardSummary}</p> : null}
@@ -890,7 +898,7 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
     {inputReceipts.length ? <div className="assistant-turn-inputs" aria-label="本轮补充要求">{inputReceipts.map(item => <InputReceipt key={item.input_id} item={item} reading={reading}/>)}</div> : null}
     <TurnContent turn={turn} blocks={blocks} reading={reading} latest={latest} continuation={businessContinuation}
       visibleResultNotes={visibleResultNotes} recoveryToolId={recoveryToolId} recovery={recovery} receipt={receipt}/>
-    {turn.status === "failed" && (outputRecovered || productionRecovered || !blocks.some(block => block.kind === "notice")) ? <p role="status">{outputRecovered ? "本轮回复曾中断。成片已生成，助手抽查已完成。"
+    {turn.status === "failed" && !showBillingFailure && (outputRecovered || productionRecovered || !blocks.some(block => block.kind === "notice")) ? <p role="status">{outputRecovered ? "本轮回复曾中断。成片已生成，助手抽查已完成。"
       : productionRecovered ? "本轮回复曾中断。成片已生成，本轮尚无完整的助手抽查结论。"
       : businessContinuation ? "接续未完成；原要求和实际结果保留在记录中。" : "本轮未完成；本条要求保留在记录中。"}</p> : null}
     {turn.status === "stopped" ? <p role="status">本轮已停止；先前的业务动作不会因此撤销。</p> : null}

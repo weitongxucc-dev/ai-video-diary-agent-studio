@@ -2361,6 +2361,38 @@ describe("AssistantConversationPanel", () => {
     expect(screen.queryByRole("button", {name: "复制回复"})).not.toBeInTheDocument();
   });
 
+  it.each([false, true])("explains the original turn's confirmed model billing refusal once (error event %s)", (hasError) => {
+    const saved = conversation();
+    const onInput = vi.fn();
+    const onSend = vi.fn();
+    const raw = "QZX provider response";
+    saved.turns = [{ ...saved.turns[0], status: "failed", assistant_text: "",
+      events: hasError ? [{ type: "error", message: raw }] : [],
+      result: { kind: "failure", failure_cause: "model_billing_required", message: raw } }];
+    render(<AssistantConversationPanel state={state({ conversation: saved })}
+      input="" onInput={onInput} onSend={onSend} busy={false} configured scopeLabel="首页"/>);
+    expect(screen.getAllByText(/模型服务因账户计费问题拒绝了这次请求/)).toHaveLength(1);
+    expect(screen.getByRole("alert")).toHaveTextContent(/到服务商平台核对余额和付费状态/);
+    expect(document.body).not.toHaveTextContent(/这轮回复未能完成|本轮未完成|扣费|model_billing_required|QZX provider response/);
+    fireEvent.click(screen.getByRole("button", {name: "继续编辑本条要求"}));
+    expect(onInput).toHaveBeenCalledWith(saved.turns[0].user_message);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { failure_cause: "unknown" },
+    { failure_cause: "model_billing_required", submission_effect: "unknown" },
+    { failure_cause: "model_billing_required", goal_business_actions: [{ kind: "execution_status", id: "job-one" }] },
+  ])("does not offer billing guidance without a settled billing refusal (%j)", (facts) => {
+    const saved = conversation();
+    saved.turns = [{ ...saved.turns[0], status: "failed", assistant_text: "", events: [],
+      result: { kind: "failure", ...facts, message: "provider claims payment is required (402)" } }];
+    render(<AssistantConversationPanel state={state({ conversation: saved })}
+      input="" onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="首页"/>);
+    expect(screen.getByText(/这轮回复未能完成/)).toBeVisible();
+    expect(document.body).not.toHaveTextContent(/核对余额|402|provider claims/);
+  });
+
   it("keeps a public reply readable through an unrelated operation failure", () => {
     const saved = conversation();
     saved.turns = [{ ...saved.turns[0], assistant_text: "可以讨论 JSON 作为创作示例。", events: [], result: { kind: "conversation" } }];
