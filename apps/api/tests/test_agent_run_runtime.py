@@ -170,6 +170,65 @@ def test_run_with_agent_run_links_runtime_receipt_and_replays_same_run(tmp_path:
     assert len(repository.agent_run_records.list_agent_runs("workspace-a")) == 1
 
 
+@pytest.mark.parametrize("second_pass_fails", [False, True])
+def test_planning_passes_keep_every_model_receipt_on_the_same_attempt(
+    tmp_path: Path, second_pass_fails: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.agent_runs.projection import AgentRunProjection
+    from app.assistant.failures import AssistantUnavailable, FAILURE_BILLING_REQUIRED, _fail
+
+    store = _repository(tmp_path).agent_run_records
+    emitted_usage = []
+    monkeypatch.setattr("app.agent_runs.runtime.record_telemetry_usage",
+                        lambda _telemetry, *, usage, **_kwargs: emitted_usage.append(usage))
+    common = {"workspace_id": "workspace-a", "turn_id": "turn-usage-chain", "message": "准备作品",
+              "caller_user_id": "member-a"}
+    usage = {"input": 4, "output": 2, "cacheRead": 6, "totalTokens": 12}
+    initial = [{"id": f"a298e097-1d38-462d-9b24-27d532446ff0:{index}", "provider": "deepseek",
+                "model": "deepseek-flash", "status": "succeeded", "usage_status": "known",
+                "provider_usage": usage} for index in range(1, 4)]
+    rejected = {"id": "bb5f4ac7-c4fd-4d81-9294-8d9ea33a7252:1", "provider": "deepseek",
+                "model": "deepseek-flash", "status": "failed", "usage_status": "unknown", "http_status": 402}
+
+    def run_pass(receipt, *, fail=False):
+        def runner(*, on_event, **_kwargs):
+            on_event({"type": "turn_start"})
+            if fail:
+                exc = _fail(FAILURE_BILLING_REQUIRED)
+                exc.runtime_receipt = receipt
+                raise exc
+            return "已有结果", receipt
+
+        return run_with_agent_run(runner, store=store, kind="creation", runner_args=(), runner_kwargs=common)
+
+    run_id = run_pass({"model_attempts": initial, "usage_status": "known",
+                       "provider_usage": {field: amount * 3 for field, amount in usage.items()}})[1]["agent_run_id"]
+    projection = AgentRunProjection(store)
+    first = projection.trajectory("workspace-a", run_id, viewer_user_id="member-a")
+    assert first.diagnostics.model_request_count == 3
+    assert sum(event.event_type == "model.requested" for event in store.list_events("workspace-a", run_id)) == 1
+
+    receipt = {"model_attempts": [rejected], "usage_status": "unknown", "provider_usage": None}
+    if second_pass_fails:
+        with pytest.raises(AssistantUnavailable):
+            run_pass(receipt, fail=True)
+    else:
+        run_pass(receipt)
+        run_pass(receipt)
+        run_pass({**receipt, "model_attempts": [{**rejected, "latency_ms": 25}]})
+
+    reopened = _repository(tmp_path).agent_run_records
+    attempt, = reopened.list_run_attempts("workspace-a", run_id)
+    assert [row["id"] for row in attempt.usage["model_attempts"]] == [*(row["id"] for row in initial), rejected["id"]]
+    assert attempt.usage["model_attempts"][0]["provider_usage"]["cacheRead"] == 6
+    assert attempt.usage["provider_usage"] is None
+    assert [len(usage["model_attempts"]) for usage in emitted_usage] == [3, 1]
+    final = AgentRunProjection(reopened).trajectory("workspace-a", run_id, viewer_user_id="member-a")
+    assert final.diagnostics.model_request_count == 4
+    assert final.diagnostics.model_retry_count == 0
+    assert final.diagnostics.usage_status_counts == {"known": 3, "estimated": 0, "unknown": 1}
+
+
 def test_wait_for_resource_binds_the_exact_device_request(tmp_path: Path) -> None:
     repository = _repository(tmp_path)
     bridge = AgentRunRuntimeBridge(

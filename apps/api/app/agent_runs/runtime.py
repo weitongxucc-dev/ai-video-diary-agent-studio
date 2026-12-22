@@ -26,6 +26,7 @@ from app.agent_runs.telemetry import (
     get_default_telemetry,
     record_usage as record_telemetry_usage,
 )
+from app.assistant.trace import append_runtime_receipt, runtime_receipt_fields
 from app.models import utc_now
 
 
@@ -65,6 +66,25 @@ def _runtime_usage(value: object) -> dict[str, object] | None:
     allowed = {"provider", "model", "usage_status", "provider_usage", "usage_details", "model_attempts"}
     usage = {key: value[key] for key in allowed if key in value}
     return usage or None
+
+
+def _merge_runtime_usage(previous, incoming):
+    """Keep attempt receipts and emit metrics only for a disjoint invocation."""
+    if not incoming or incoming == previous:
+        return previous, None
+    if not previous:
+        return incoming, incoming
+    saved = runtime_receipt_fields(previous)
+    received = runtime_receipt_fields(incoming)
+    merged = append_runtime_receipt(saved, received)
+    if merged == saved:
+        return previous, None
+    saved_ids = {row["id"] for row in saved.get("model_attempts", [])}
+    if any(row["id"] in saved_ids for row in received.get("model_attempts", [])):
+        # A changed or overlapping receipt cannot prove an additive total.
+        merged.update(provider_usage=None, usage_status="unknown", usage_details=None)
+        return merged, None
+    return merged, incoming
 
 
 class AgentRunRuntimeBridge:
@@ -985,12 +1005,14 @@ class AgentRunRuntimeBridge:
         run, attempt = self.ensure_started()
         preview = result[1] if isinstance(result, tuple) and len(result) > 1 else None
         usage = _runtime_usage(preview)
+        usage_delta = None
         with self.store.transaction() as connection:
             current = self.store.get_run_attempt(self.workspace_id, attempt.id, connection=connection)
             if current.status not in _TERMINAL_ATTEMPT_STATES and usage:
-                # Usage belongs to the current attempt even when its state is
-                # unchanged. The store advances the revision for this fact.
-                self.store.transition_run_attempt(self.workspace_id, attempt.id, "running", usage=usage, now=utc_now(), connection=connection)
+                merged, usage_delta = _merge_runtime_usage(current.usage, usage)
+                if merged != current.usage:
+                    self.store.transition_run_attempt(self.workspace_id, attempt.id, "running", usage=merged,
+                        now=utc_now(), connection=connection)
             if self._model_completed_event_count == 0:
                 self._append_in_tx(
                     connection,
@@ -1001,12 +1023,12 @@ class AgentRunRuntimeBridge:
                     status="completed",
                 )
             self._append_in_tx(connection, "output.observed", "output.observed:runtime-result", attempt=attempt, payload={"kind": "assistant_result"}, status="observed")
-        if usage:
+        if usage_delta:
             record_telemetry_usage(
                 self.telemetry,
                 run_id=run.id,
                 attempt_id=attempt.id,
-                usage=usage,
+                usage=usage_delta,
             )
         for key, span in list(self._telemetry_models.items()):
             record = span.finish("ok")
@@ -1364,8 +1386,9 @@ class AgentRunRuntimeBridge:
             if current_attempt.status == "waiting" and target != "cancelled":
                 current_attempt = self.store.transition_run_attempt(self.workspace_id, attempt.id, "running", now=utc_now(), connection=connection)
             attempt_updates = {"failure": failure} if failure is not None else {}
+            usage_delta = None
             if usage is not None:
-                attempt_updates["usage"] = usage
+                attempt_updates["usage"], usage_delta = _merge_runtime_usage(current_attempt.usage, usage)
             current_attempt = self.store.transition_run_attempt(
                 self.workspace_id,
                 attempt.id,
@@ -1391,12 +1414,12 @@ class AgentRunRuntimeBridge:
             self._append_in_tx(connection, event_type, f"run.terminal:{target}", attempt=current_attempt, payload={"state": target, **({"failure": failure} if failure else {}), **({"unknown": unknown_result} if unknown_result else {})}, status=target)
             self.run = current
             self.attempt = current_attempt
-            if usage is not None:
+            if usage_delta is not None:
                 record_telemetry_usage(
                     self.telemetry,
                     run_id=current.id,
                     attempt_id=current_attempt.id,
-                    usage=usage,
+                    usage=usage_delta,
                     occurred_at=current.finished_at,
                 )
             self._telemetry_event(
@@ -1468,7 +1491,8 @@ def run_with_agent_run(
         if name == "AssistantStopped":
             bridge.finish("cancelled")
         elif name == "AssistantUnavailable":
-            bridge.finish("failed", failure={"cause": str(getattr(exc, "cause", "unknown"))})
+            usage = None if local_execution else _runtime_usage(getattr(exc, "runtime_receipt", None))
+            bridge.finish("failed", failure={"cause": str(getattr(exc, "cause", "unknown"))}, usage=usage)
         else:
             bridge.finish("unknown", unknown_result={"reason": "runtime_exception", "exception": name})
         raise

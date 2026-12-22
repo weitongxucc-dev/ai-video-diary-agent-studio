@@ -67,6 +67,8 @@ def test_trajectory_projection_contains_attempt_tree_tool_receipt_and_event_page
     assert response.page.next_after == response.events[-1].sequence
     assert all("payload" not in event.model_dump() for event in response.events)
     assert response.consistency.status == "ready"
+    assert response.diagnostics.model_request_count == 0
+    assert response.diagnostics.usage_status_counts == {"known": 0, "estimated": 0, "unknown": 0}
 
     next_page = projection.trajectory(
         "workspace-a",
@@ -170,7 +172,8 @@ def test_trajectory_diagnostics_summarizes_recovery_without_replaying_facts(tmp_
         caller_user_id="member-a",
     )
     first.ensure_started()
-    first.finish("unknown", unknown_result={"reason": "处理过程被中断"})
+    first.finish("unknown", unknown_result={"reason": "处理过程被中断"},
+                 usage={"model_attempts": [], "usage_status": "unknown"})
 
     recovered = AgentRunRuntimeBridge(
         repository.agent_run_records,
@@ -188,6 +191,7 @@ def test_trajectory_diagnostics_summarizes_recovery_without_replaying_facts(tmp_
             "model": "local-4B",
             "usage_status": "known",
             "model_attempts": [
+                {"id": "request-a:1", "request_id": "request-a", "usage_status": "unknown"},
                 {
                     "id": "request-a:1",
                     "request_id": "request-a",

@@ -428,9 +428,11 @@ def _attempt_usage_facts(
     retry_count = 0
     counts = {status: 0 for status in _USAGE_STATUSES}
     if isinstance(rows, list):
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
+        unique_rows = {
+            _safe_ref(row.get("id")) or index: row
+            for index, row in enumerate(rows) if isinstance(row, dict)
+        }
+        for row in unique_rows.values():
             request_count += 1
             status = _usage_status(row.get("usage_status"), provider_usage=row.get("provider_usage"))
             statuses.append(status)
@@ -443,8 +445,8 @@ def _attempt_usage_facts(
                 model = _safe_text(row["model"], limit=120)
     if not statuses:
         status = _usage_status(usage.get("usage_status"), provider_usage=usage.get("provider_usage"))
-        statuses = [status]
-        counts[status] += 1
+        if not isinstance(rows, list) or status != "unknown":
+            counts[status] += 1
     elif len(set(statuses)) == 1:
         status = statuses[0]
     else:
