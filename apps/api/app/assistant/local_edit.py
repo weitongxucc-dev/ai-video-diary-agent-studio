@@ -77,9 +77,12 @@ def resolve_local_edit(message, context, version, *, read_tracks):
                              unchanged=style_matches(track.style, style_patch))
         text = replacement['literal'][1:-1]
         index = subtitle_index(replacement, len(track.cues))
-        if (index is None or not text.strip() or text != text.strip()
-                or len(text) > 96 or not matches_saved_scope(replacement, asdict(track), montage)):
+        if index is None and replacement['number'] and replacement['target'].endswith('字幕'):
+            raise invalid_edit()
+        if index is None or not matches_saved_scope(replacement, asdict(track), montage):
             return None
+        if not text.strip() or text != text.strip() or len(text) > 96:
+            raise invalid_edit()
         cue = track.cues[index]
         if cue.text != text and (cue.line_breaks or cue.emphasis):
             return None
@@ -137,6 +140,12 @@ def apply_local_edit(*, stage, task, actor, exact, conversations, stopped, on_ev
             turn_id, None, kind='effective_modification', summary=edit.description, target_refs=[edit.target])
         result = exact.apply(task, actor, payload, identity={'member_id':stage.member_id, 'local_diagnostic':False})
     except (EditPreviewRejected, AudioEditRejected, ValueError) as exc:
+        # Only the journal's explicit refusal proves that the accepted turn made no edit.
+        if (isinstance(exc, EditPreviewRejected) and exc.status_code == 422 and isinstance(exc.detail, dict)
+                and exc.detail.get('error') == 'edit_media_authorization_rejected'
+                and exc.detail.get('submission_effect') == 'rejected'):
+            raise AssistantUnavailable('这次修改未保存。请在素材库重新授权原素材后再试。',
+                                       cause='edit_media_authorization_rejected') from exc
         raise AssistantUnavailable('这次修改未能确认。请先查看作品的当前版本，再决定是否重试。',
                                    cause=FAILURE_TOOL_FAILED) from exc
     if result.status_code != 200:

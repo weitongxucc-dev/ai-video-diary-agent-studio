@@ -9,7 +9,7 @@ from app.subtitle_style import compile_subtitle_style_command, style_matches
 # another action starts. The literal may itself contain a command.
 SUBTITLE_REPLACEMENT = re.compile(
     r'(?:请|帮我)?再?(?:把|将)?(?:当前作品)?(?P<position>顶部|底部)?'
-    r'(?:第\s*(?P<number>[1-9][0-9]{0,5})\s*(?:条|句)\s*)?'
+    r'(?:第\s*(?P<number>[0-9]+)\s*(?:条|句)\s*)?'
     r'(?P<target>(?:当前|这句|这条|那条)?(?:新增)?(?P<language>中文|英文)?字幕|刚才那句|这句)(?:的?文字)?'
     r'(?:改为|改成|换成|改回)[ ：:]*'
     r'(?P<literal>“[^“”\r\n]+”|「[^「」\r\n]+」|"[^"\r\n]+")'
@@ -21,8 +21,8 @@ def subtitle_index(match, count):
     """Only a unique cue or an explicit one-based row can be addressed without guessing."""
     if not match['number']:
         return 0 if count == 1 else None
-    index = int(match['number']) - 1
-    return index if index < count and match['target'].endswith('字幕') else None
+    index = int(match['number'].lstrip('0')[:10] or '0') - 1
+    return index if 0 <= index < count and match['target'].endswith('字幕') else None
 
 
 def matches_saved_scope(match, track, montage):

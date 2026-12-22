@@ -1329,7 +1329,7 @@ def test_local_command_requires_number_for_two_cues(metadata_http_state, tmp_pat
     chat_repo = seed_direct_editor(state, tmp_path, monkeypatch, True)
     chat = chat_repo.create('local', state.member.member_id, 'task', state.task.id)
     url = state.url + '/assistant/turn'
-    for target in ('当前字幕', '第3条字幕', '第2条字幕'):
+    for target in ('当前字幕', '第0条字幕', '第3条字幕', '第2条字幕'):
         msg = f'把{target}改为「第二句新文字」，其他不变。'
         chat = chat_repo.save_draft(chat['id'], 'local', state.member.member_id, msg, chat['draft_version'])
         res = state.client.post(url, json=dict(conversation_id=chat['id'], client_request_id=str(uuid4()),
@@ -1337,7 +1337,9 @@ def test_local_command_requires_number_for_two_cues(metadata_http_state, tmp_pat
             expected_timeline_version_id=state.base.id, expected_timeline_sequence=2,
             context_stage='subtitle_cover', local_only=True))
         if target != '第2条字幕':
-            assert res.status_code == 422 and res.json()['detail']['error'] == 'local_edit_not_resolved', res.text
+            error = 'local_edit_not_resolved' if target == '当前字幕' else 'local_edit_invalid_parameters'
+            assert res.status_code == 422 and res.json()['detail']['error'] == error, res.text
+            assert res.json()['detail']['submission_effect'] == 'not_submitted'
     assert res.status_code == 200, res.text
     saved = chat_repo.get_turn(res.json()['turn_id'])['result']['completed_local_edit']
     assert saved['target_id'] == 'second-cue'
@@ -1486,4 +1488,23 @@ def test_fixed_commands_use_one_edit_journal_without_pi(metadata_http_state, tmp
         assert not any(e['type'] == 'turn_started' for e in events)
         assert events[-1]['failure'] == {'code': 'local_edit_invalid_parameters', 'submission_effect': 'not_submitted'}
         assert chat.get(chat_id, 'local', member)['draft_text'] == message
+    assert state.repo.task_records.get_creation_task('local', state.task.id).current_timeline_version_id == version.id
+
+    # An actual root refusal has already consumed a turn. It must neither
+    # masquerade as an unsent prompt nor invite automatic replay.
+    from app.creation.editing.exact_preview_use_case import ExactPreviewUseCase
+    from app.creation.editing.metadata_use_case import EditPreviewRejected
+
+    def deny(*args, **kwargs):
+        raise EditPreviewRejected(422, {'error': 'edit_media_authorization_rejected',
+                                         'submission_effect': 'rejected', 'reason': 'private-path'})
+
+    monkeypatch.setattr(ExactPreviewUseCase, 'apply', deny)
+    payload = prepare('锁定第1个镜头')
+    response = state.client.post(url, json=payload, headers={'Accept': 'text/event-stream'})
+    receipt = chat.get_request_receipt(payload['client_request_id'], chat_id, 'local', member)
+    turn = chat.get_turn(receipt['turn_id'])
+    assert turn['status'] == 'failed' and receipt['outcome'] == 'consumed'
+    assert turn['result']['failure_cause'] == 'edit_media_authorization_rejected'
+    assert '未保存' in turn['result']['message'] and 'private-path' not in response.text
     assert state.repo.task_records.get_creation_task('local', state.task.id).current_timeline_version_id == version.id
