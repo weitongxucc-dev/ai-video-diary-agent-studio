@@ -466,8 +466,9 @@ class GoalContinuationService:
                 "read_completed_source_and_continue" if event.get("result_kind") == "graphic_source" else
                 "read_observed_result_and_continue" if event.get("result_kind") == "observation" else
                 "read_actual_output_and_continue" if event.get("phase") == "execution" else "evaluate_actual_result")
-            self.repo.update_goal_checkpoint(root["id"], status="waiting_result", waiting_reason=checkpoint,
-                next_checkpoint=checkpoint, expected_goal=goal)
+            if goal.get("waiting_reason") not in {"await_source_delivery_input", "await_source_delivery_quality"}:
+                self.repo.update_goal_checkpoint(root["id"], status="waiting_result", waiting_reason=checkpoint,
+                    next_checkpoint=checkpoint, expected_goal=goal)
             if self.stop_event.is_set() or self._paused.is_set():
                 break
             if not self._execution_available():
@@ -475,6 +476,9 @@ class GoalContinuationService:
             claim = self.repo.claim_goal_event(candidate, fresh["task_version"], max_rounds=self.max_rounds,
                 selection_context=fresh.get("selection_context"))
             if claim is None:
+                continue
+            if claim.get("source_delivery_settled"):
+                advanced += 1
                 continue
             self._dispatch_claim(claim,fresh)
             advanced += 1

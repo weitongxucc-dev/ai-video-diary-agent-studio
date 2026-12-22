@@ -1981,7 +1981,8 @@ class ConversationRepository:
                 goal.pop("completed_output_checkpoint", None)
             if production_result is not None:
                 goal["production_result"] = production_result
-            self._write_goal(conn, root, goal)
+            if goal != root["goal"]:
+                self._write_goal(conn, root, goal)
         return True
 
     @staticmethod
@@ -2009,7 +2010,9 @@ class ConversationRepository:
             root = self._goal_root(conn, turn_id)
             if not self._goal_revision_matches(root, expected_goal) or root["goal"]["status"] in GOAL_TERMINAL_STATUSES:
                 return False
-            self._write_goal(conn, root, {**root["goal"], "completed_source_slots": list(completed.values())})
+            completed_slots = list(completed.values())
+            if root["goal"].get("completed_source_slots") != completed_slots:
+                self._write_goal(conn, root, {**root["goal"], "completed_source_slots": completed_slots})
         return True
 
     def completed_goal_source(self, turn_id: str, *, requested_outputs: list[dict], input_refs: list[dict]) -> dict | None:
@@ -2176,7 +2179,7 @@ class ConversationRepository:
         return True
 
     def claim_goal_event(self, candidate: dict, task_version: dict, *, max_rounds: int, selection_context: dict | None = None) -> dict | None:
-        """Consume a business event and establish one empty-human-message turn.
+        """Settle a bounded source delivery or claim one continuation turn.
 
         The event is consumed before any model/HTTP side effect. An interrupted
         claim is not replayed; only a new actual business result can advance it.
@@ -2203,16 +2206,19 @@ class ConversationRepository:
             if conn.execute("SELECT 1 FROM assistant_conversation_turns WHERE conversation_id=? AND status='running'",
                             (root["conversation_id"],)).fetchone():
                 return None
-            if goal["round_count"] >= max_rounds:
-                self._write_goal(conn, root, {**goal, "status": "limit_reached", "waiting_reason": "bounded_model_rounds"})
-                return None
-            event_source = conn.execute("SELECT events_json FROM assistant_conversation_turns WHERE id=? AND conversation_id=?",
+            event_source = conn.execute("SELECT events_json,result_json FROM assistant_conversation_turns WHERE id=? AND conversation_id=?",
                                         (candidate["source_turn_id"], root["conversation_id"])).fetchone()
             source_root = self._goal_root(conn, candidate["source_turn_id"])
             if (event_source is None or source_root is None or source_root["id"] != root_id
                     or (source_root["workspace_id"], source_root["member_id"]) != (root["workspace_id"], root["member_id"])
                     or event not in json.loads(event_source["events_json"])):
                 raise ValueError("接续只能消费已经核实并持久化的业务事件")
+            source_delivery = self._source_delivery_settlement(conn, root, event, event_source, task_version)
+            if source_delivery is False:
+                return None
+            if source_delivery is None and goal["round_count"] >= max_rounds:
+                self._write_goal(conn, root, {**goal, "status": "limit_reached", "waiting_reason": "bounded_model_rounds"})
+                return None
             turn_id = str(uuid5(NAMESPACE_URL, f"yaohe-goal:{root_id}:{goal['revision']}:{event['event_id']}" if goal.get("source_input_id") else f"yaohe-goal:{root_id}:{event['event_id']}"))
             bound_context=goal['request_context'] if goal.get('creation_resume') else root['context']
             context = {**bound_context, **(selection_context or {}),
@@ -2228,19 +2234,34 @@ class ConversationRepository:
             now = _now()
             source_event = {"type": "goal_continuation_started", "source_kind": "business_event",
                             "original_turn_id": root_id, "source_turn_id": candidate["source_turn_id"], "event_id": event["event_id"]}
+            reply, turn_status, result = "", "running", None
+            if source_delivery is not None:
+                reply, turn_status = source_delivery["reply"], "completed"
+                response = {"reply": reply, "turn_id": turn_id, "provider": "local", "model": "本机处理"}
+                result = {"kind": "task_turn", "response": response, "goal_business_actions": []}
+                if source_delivery["execution"] is not None:
+                    response["execution_status"] = source_delivery["execution"]
+                if source_delivery["status"] == "production_completed":
+                    result["source_delivery_quality_ref"] = {"workspace_id": goal["workspace_id"], "task_id": goal["task_id"],
+                        "result_version_id": event["result_version_id"]}
             conn.execute("INSERT INTO assistant_conversation_turns "
                          "(id,conversation_id,sequence,user_message,assistant_text,status,events_json,result_json,created_at,updated_at) "
-                         "VALUES(?,?,?,'','','running',?,NULL,?,?)",
-                         (turn_id, root["conversation_id"], sequence, json.dumps([source_event]), now, now))
+                         "VALUES(?,?,?,'',?,?,?,?,?,?)",
+                         (turn_id, root["conversation_id"], sequence, reply, turn_status, json.dumps([source_event]),
+                          json.dumps(result, ensure_ascii=False) if result is not None else None, now, now))
             conn.execute("INSERT INTO assistant_conversation_request_receipts "
                          "(client_request_id,conversation_id,workspace_id,member_id,scope_kind,scope_id,user_message,"
                          "expected_draft_version,request_context_json,outcome,turn_id,created_at) VALUES(?,?,?,?,?,?,'',0,?,'consumed',?,?)",
                          (turn_id, root["conversation_id"], root["workspace_id"], root["member_id"], "task", root["context"]["task_id"],
                           json.dumps(context, ensure_ascii=False), turn_id, now))
-            goal = {**goal, "status": "running", "round_count": goal["round_count"] + 1,
+            goal = {**goal, "status": "running", "round_count": goal["round_count"] + (source_delivery is None),
                     "target_snapshot": {**goal["target_snapshot"], **task_version}, "current_turn_id": turn_id,
                     "handled_event_ids": [*goal["handled_event_ids"], event["event_id"]],
                     "unfinished_steps": [goal.get("next_checkpoint", "evaluate_actual_result"), "complete_original_instruction"]}
+            if source_delivery is not None:
+                goal.update(status=source_delivery["status"], waiting_reason=source_delivery["reason"],
+                    unfinished_steps=source_delivery["steps"],
+                    next_checkpoint=next(iter(source_delivery["steps"]), None))
             checkpoint = goal.get("completed_output_checkpoint")
             if checkpoint and checkpoint.get("timeline_version_id") != goal["target_snapshot"].get("timeline_version_id"):
                 goal.pop("completed_output_checkpoint")
@@ -2248,8 +2269,77 @@ class ConversationRepository:
             if production and production.get("timeline_version_id") != goal["target_snapshot"].get("timeline_version_id"):
                 goal.pop("production_result")
             self._write_goal(conn, root, goal)
+        if source_delivery is not None:
+            return {"turn_id": turn_id, "source_delivery_settled": True}
         return {"turn_id": turn_id, "conversation_id": root["conversation_id"], "goal": goal,
                 "request_context": context, "event": event, "source_turn_id": candidate["source_turn_id"]}
+
+    def _source_delivery_settlement(self, conn, root, event, event_source, task_version):
+        from app.assistant.adopted_source_delivery import (has_pending_source_delivery_input,
+            source_delivery_action_in_transaction, source_delivery_execution_matches, source_delivery_quality,
+            source_delivery_reply)
+
+        goal = root["goal"]
+        action = source_delivery_action_in_transaction(self, goal, event, connection=conn)
+        if action not in {"save_only", "render_adopted"}:
+            return None
+        creation = event["phase"] == "creation"
+        if action == "save_only" and not creation:
+            return None
+
+        def wait(status, reason):
+            if (goal["status"], goal.get("waiting_reason")) != (status, reason):
+                self._write_goal(conn, root, {**goal, "status": status, "waiting_reason": reason})
+            return False
+
+        if has_pending_source_delivery_input(self, goal, connection=conn):
+            return wait("waiting_result", "await_source_delivery_input")
+        if creation and action == "render_adopted":
+            return None  # Submission still uses the guarded creation owner.
+        if self.task_goal_input_authorized is None or not self.task_goal_input_authorized(goal, connection=conn):
+            return wait("waiting_identity", "interactive_identity_not_available")
+        version = conn.execute("""SELECT v.id,v.sequence FROM creation_tasks t JOIN timeline_versions v
+            ON v.id=json_extract(t.payload,'$.current_timeline_version_id') AND v.workspace_id=t.workspace_id AND v.task_id=t.id
+            WHERE t.workspace_id=? AND t.id=?""", (goal["workspace_id"], goal["task_id"])).fetchone()
+        if (version is None or tuple(version) != (event.get("result_version_id"), task_version["timeline_sequence"])
+                or version["id"] != task_version["timeline_version_id"]):
+            return wait("invalidated", "unrelated_timeline_change")
+        result = json.loads(event_source["result_json"] or "{}")
+        response = result.get("response") or {}
+        steps = []
+        execution = None
+        if creation:
+            reply, status, reason = "选段已采用，可以在作品中继续编辑。", "no_progress", "no_new_business_action"
+        else:
+            job = conn.execute("""SELECT id,status,input_digest,output_refs_json FROM job_runs WHERE workspace_id=? AND task_id=?
+                AND kind='creation_task_execution' ORDER BY created_at DESC,id DESC LIMIT 1""",
+                (goal["workspace_id"], goal["task_id"])).fetchone()
+            execution = response.get("execution_status") or {}
+            if (job is None or (job["id"], job["status"]) != (event["job_id"], event["status"])
+                    or not source_delivery_execution_matches(event, execution, current_version_id=version["id"])
+                    or execution["job"].get("input_digest") != job["input_digest"]):
+                return wait("waiting_unknown", "read_original_request_result")
+            if job["status"] == "succeeded":
+                artifact = conn.execute("""SELECT 1 FROM timeline_versions v JOIN artifact_records a
+                    ON a.workspace_id=v.workspace_id AND a.task_id=v.task_id AND a.kind='rendered_video'
+                    AND a.logical_ref=json_extract(v.snapshot_json,'$.montage.output_path')
+                    WHERE v.workspace_id=? AND v.task_id=? AND v.id=? AND v.parent_version_id=?
+                    AND a.logical_ref IN (SELECT value FROM json_each(v.snapshot_json,'$.output_refs'))
+                    AND a.logical_ref IN (SELECT value FROM json_each(?))""",
+                    (goal["workspace_id"], goal["task_id"], version["id"], event["base_version_id"], job["output_refs_json"])).fetchone()
+                if artifact is None:
+                    return wait("waiting_unknown", "read_original_request_result")
+                quality = source_delivery_quality(conn, goal["workspace_id"], goal["task_id"], event["result_version_id"])
+                if quality == "checking":
+                    return wait("waiting_result", "await_source_delivery_quality")
+                reply = source_delivery_reply(quality)
+                status, reason = "production_completed", "output_not_checked"
+            else:
+                reply = "原制作未完成，请在作品中查看原因。"
+                status, reason = "production_failed", "production_failed"
+                steps = ["resolve_production_failure", "complete_original_instruction"]
+
+        return {"reply": reply, "status": status, "reason": reason, "steps": steps, "execution": execution}
 
     def _should_wait_for_explicit_render(self, conn, root, claim, turn, result) -> bool:
         failure = result.get("business_failure") or {}
@@ -2466,6 +2556,13 @@ class ConversationRepository:
                   "result": json.loads(row["result_json"]) if row["result_json"] else None}
                  for row in rows]
         cls._prefer_execution_locators(conn, {turn["id"]: turn["result"] for turn in turns})
+        for turn in turns:
+            result = turn["result"] or {}
+            reference = result.pop("source_delivery_quality_ref", None)
+            if reference is not None:
+                from app.assistant.adopted_source_delivery import source_delivery_quality, source_delivery_reply
+                reply = source_delivery_reply(source_delivery_quality(conn, **reference))
+                turn["assistant_text"] = result["response"]["reply"] = reply
         return turns
 
     def get_turn(self, turn_id: str) -> dict | None:
