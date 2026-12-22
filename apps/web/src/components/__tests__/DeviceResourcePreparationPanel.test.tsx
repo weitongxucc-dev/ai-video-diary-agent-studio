@@ -308,6 +308,53 @@ it('rechecks original audio count even when the byte total stays unchanged', asy
     shape: { ...payload.shape, duration_seconds: 30, source_bytes: sourceBytes, audio_input_count: 2 } }, scope, requestSignal);
 });
 
+it.each([
+  { typed: null, expected: 120.033 },
+  { typed: '120', expected: 120.033 },
+  { typed: '145.25', expected: 145.25 },
+])('prepares at least the full original source duration and preserves larger values ($typed)', async ({ typed, expected }) => {
+  const preview = verifiedPreview('task-a');
+  api.preview.mockResolvedValue({ ...preview, source_audio_input: { ...preview.source_audio_input, source_duration_seconds: 120.033 } });
+  api.prepare.mockRejectedValueOnce(new Error('lost response')).mockResolvedValueOnce(queued);
+  render(<DeviceResourcePreparationPanel sourceTaskId="task-a"/>);
+  await screen.findByText(/最长原声原片 120\.033 秒/);
+  const duration = screen.getByRole('spinbutton', { name: '处理时长（秒）' });
+  expect(duration).toHaveValue(120.033);
+  if (typed !== null) {
+    fireEvent.change(duration, { target: { value: typed } });
+    fireEvent.blur(duration);
+    expect(duration).toHaveValue(expected);
+  }
+  fireEvent.click(screen.getByRole('button', { name: '开始准备基础媒体' }));
+  await screen.findByRole('alert');
+  const submitted = { ...payload, shape: { ...payload.shape, duration_seconds: expected, source_bytes: sourceBytes } };
+  expect(api.prepare).toHaveBeenCalledExactlyOnceWith(submitted, scope, requestSignal);
+  expect(duration).toHaveValue(expected);
+
+  fireEvent.click(screen.getByRole('button', { name: '继续这次准备' }));
+  await screen.findByText('已排队，等待设备');
+  expect(api.prepare).toHaveBeenNthCalledWith(2, submitted, scope, requestSignal);
+  expect(api.preview).toHaveBeenCalledTimes(2);
+});
+
+it('requires fresh confirmation when source duration changes before preparation even with unchanged bytes and track count', async () => {
+  const preview = verifiedPreview('task-a');
+  const withDuration = (seconds: number) => ({ ...preview,
+    source_audio_input: { ...preview.source_audio_input, source_duration_seconds: seconds } });
+  api.preview.mockResolvedValueOnce(withDuration(120.033)).mockResolvedValue(withDuration(128.125));
+  render(<DeviceResourcePreparationPanel sourceTaskId="task-a"/>);
+  await screen.findByText(/最长原声原片 120\.033 秒/);
+  fireEvent.click(screen.getByRole('button', { name: '开始准备基础媒体' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('本作品的原声输入已变化');
+  expect(api.prepare).not.toHaveBeenCalled();
+  expect(localStorage.getItem(key())).toBeNull();
+  expect(screen.getByRole('spinbutton', { name: '处理时长（秒）' })).toHaveValue(128.125);
+  fireEvent.click(screen.getByRole('button', { name: '开始准备基础媒体' }));
+  await screen.findByText('已排队，等待设备');
+  expect(api.prepare).toHaveBeenCalledExactlyOnceWith({ ...payload,
+    shape: { ...payload.shape, duration_seconds: 128.125, source_bytes: sourceBytes } }, scope, requestSignal);
+});
+
 it.each(['verified', 'unknown'])('uses verified input bytes when the audio limit is %s', async limit => {
   api.preview.mockImplementation(async (taskId: string) => limit === 'verified' ? verifiedPreview(taskId)
     : { task_id: taskId, source_audio_input: { status: 'unknown', source_bytes: sourceBytes, input_count: 1 } });

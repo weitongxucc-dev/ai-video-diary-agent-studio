@@ -35,6 +35,7 @@ const defaultSpec = { ratio: '9:16', resolution: '1080', fps: '30', duration: '3
 type SourceInput = { bytes: number; count: number };
 type WorkPreparation = {
   audio: SourceInput | null;
+  sourceDuration: number | null;
   hasAudioInput: boolean;
   picture: { version: string; layers: number } | null;
   pictureUnreadable: boolean;
@@ -45,6 +46,7 @@ async function readWorkPreparation(taskId: string): Promise<WorkPreparation | nu
     const preview = await previewCreationExecution(taskId);
     if (preview.task_id !== taskId) return null;
     const input = preview.source_audio_input;
+    const sourceDuration = input?.source_duration_seconds;
     const picture = preview.picture_preparation;
     const pictureInput = typeof picture?.timeline_version_id === 'string' && picture.timeline_version_id.trim()
       && Number.isSafeInteger(picture.overlay_count) && picture.overlay_count > 0
@@ -53,6 +55,8 @@ async function readWorkPreparation(taskId: string): Promise<WorkPreparation | nu
       audio: input?.source_bytes != null && isPreparationSourceBytes(input.source_bytes)
         && input.input_count != null && Number.isSafeInteger(input.input_count) && input.input_count > 0
         ? { bytes: input.source_bytes, count: input.input_count } : null,
+      sourceDuration: typeof sourceDuration === 'number' && Number.isFinite(sourceDuration) && sourceDuration > 0
+        ? sourceDuration : null,
       hasAudioInput: input !== undefined,
       picture: pictureInput,
       pictureUnreadable: picture !== undefined && pictureInput === null,
@@ -81,6 +85,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
   const [resolution, setResolution] = useState(defaultSpec.resolution);
   const [fps, setFps] = useState(defaultSpec.fps);
   const [duration, setDuration] = useState(defaultSpec.duration);
+  const [durationDraft, setDurationDraft] = useState<string | null>(null);
   const [clips, setClips] = useState(defaultSpec.clips);
   const [audioInputsOverride, setAudioInputs] = useState<string | null>(null);
   const [layerDraft, setLayerDraft] = useState<LayerDraft | null>(null);
@@ -101,6 +106,12 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
   const activeSourceContext = useRef(sourceContext);
   const displayedSource = sourcePreview?.context === sourceContext ? sourcePreview : null;
   const sourceInput = displayedSource?.input?.audio;
+  const sourceDuration = displayedSource?.input?.sourceDuration;
+  const requestedDuration = Number(durationDraft ?? duration);
+  const needsLongerDuration = sourceDuration != null && requestedDuration > 0 && requestedDuration < sourceDuration;
+  const preparationDuration = needsLongerDuration ? sourceDuration : requestedDuration;
+  const durationValue = hasOpenAttempt && attempt ? String(attempt.payload.shape.duration_seconds)
+    : durationDraft ?? (needsLongerDuration ? String(sourceDuration) : duration);
   const pictureInput = displayedSource?.input?.picture;
   const currentLayerDraft = layerDraft?.taskId === sourceTaskId && layerDraft?.actorScope === actorScope ? layerDraft : null;
   const savedLayerShape = attempt && (hasOpenAttempt || !sourceTaskId) ? attempt.payload.shape : null;
@@ -145,6 +156,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     setBusy(false);
     setMeasureMp4Cut(false);
     setLayerDraft(null);
+    setDurationDraft(null);
     if (hadSavedSpecs) {
       setRatio(defaultSpec.ratio); setResolution(defaultSpec.resolution); setFps(defaultSpec.fps);
       setDuration(defaultSpec.duration); setClips(defaultSpec.clips); setAudioInputs(null);
@@ -189,6 +201,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
         setRatio(shape.width_px === shape.height_px ? '1:1' : shape.width_px < shape.height_px ? '9:16' : '16:9');
         setResolution(String(Math.min(shape.width_px, shape.height_px)));
         setFps(String(shape.frame_rate)); setDuration(String(shape.duration_seconds));
+        setDurationDraft(null);
         setClips(String(shape.clip_count)); setAudioInputs(String(shape.audio_input_count));
         setNativeCommand(shape.native_command??false);
       }
@@ -313,7 +326,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
       const short = Number(resolution), long = Math.round(short * 16 / 9);
       const dimensions = ratio === '1:1' ? [short, short] : ratio === '9:16' ? [short, long] : [long, short];
       const shape: CpuPreparationShape = { width_px: dimensions[0], height_px: dimensions[1], frame_rate: Number(fps),
-        duration_seconds: Number(duration), clip_count: Number(clips), audio_input_count: Number(audioInputs), sample_rate: 48000, channels: 2 };
+        duration_seconds: preparationDuration, clip_count: Number(clips), audio_input_count: Number(audioInputs), sample_rate: 48000, channels: 2 };
       if (Object.values(shape).some(value => typeof value!=='number' || !Number.isFinite(value) || value <= 0)
           || !Number.isInteger(shape.clip_count) || !Number.isInteger(shape.audio_input_count)) {
         throw new PreparationNotice('请填写大于零的时长、镜头数量和声音数量，数量须为整数。');
@@ -347,7 +360,8 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
           setSourcePreview({ context: sourceContext, input });
           throw new PreparationNotice('暂时无法核对本作品的原声输入，本次准备尚未开始。请重新读取状态后再试。');
         }
-        if (input.audio?.bytes !== sourceInput?.bytes || input.audio?.count !== sourceInput?.count) {
+        if (input.audio?.bytes !== sourceInput?.bytes || input.audio?.count !== sourceInput?.count
+            || input.sourceDuration !== (sourceDuration ?? null)) {
           setSourcePreview({ context: sourceContext, input });
           throw new PreparationNotice('本作品的原声输入已变化，请检查准备设置后再开始。');
         }
@@ -436,6 +450,8 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     requireStoredAttempt(attempt.scope, null);
     if (!cleared) return;
     const shape = attempt.payload.shape;
+    setDuration(String(shape.duration_seconds));
+    setDurationDraft(null);
     setMeasureMp4Cut(shape.measure_mp4_cut === true);
     if (attempt.sourceTaskId === sourceTaskId) {
       updateLayers({ overlays: String(shape.overlay_count ?? 0), templates: String(shape.template_count ?? 0) });
@@ -451,7 +467,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
   const closed = attempt?.finalized;
   const cutRequested = attempt?.payload.shape.measure_mp4_cut === true;
   const measureCutChecked = attempt && !closed ? cutRequested : measureMp4Cut;
-  const cutDurationTooShort = !locked && measureCutChecked && Number(duration) < 1;
+  const cutDurationTooShort = !locked && measureCutChecked && preparationDuration < 1;
   const cutMeasurementRecorded = cutRequested && receipt?.state === 'done' && receipt.mp4_cut_measurement === 'recorded'
     && receipt.id === attempt?.workId && /^[0-9a-f]{32}$/.test(receipt.id);
   const cutMeasurementMessage = cutMeasurementRecorded ? 'MP4 截取测量已记录。'
@@ -481,7 +497,14 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
       <label><span>帧率</span><AppSelect aria-label="帧率" value={fps} onValueChange={setFps}>
         <AppSelectOption value="24">24 帧/秒</AppSelectOption><AppSelectOption value="25">25 帧/秒</AppSelectOption><AppSelectOption value="30">30 帧/秒</AppSelectOption>
       </AppSelect></label>
-      <label><span>处理时长（秒）</span><input aria-label="处理时长（秒）" type="number" min={measureCutChecked ? 1 : 0} step="any" value={duration} onChange={event => setDuration(event.target.value)}/></label>
+      <label><span>处理时长（秒）</span><input aria-label="处理时长（秒）" type="number"
+        min={Math.max(sourceDuration ?? 0, measureCutChecked ? 1 : 0)} step="any" value={durationValue}
+        onChange={event => setDurationDraft(event.target.value)} onBlur={() => {
+          if (durationDraft !== null) {
+            setDuration(durationDraft);
+            setDurationDraft(null);
+          }
+        }}/></label>
     </fieldset>
     <details className={styles.workload}>
       <summary>镜头、声音与图层<span>{clips} 个镜头 · {audioInputs} 路声音 · {overlays} 层图文{Number(templates) ? ` · ${templates} 层动画` : ''}{nativeCommand ? ' · 程序化制作' : ''}</span></summary>
@@ -510,6 +533,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
         : displayedSource.input.hasAudioInput || (!pictureInput && !displayedSource.input.pictureUnreadable)
           ? '暂未核实本作品的原声输入大小，可使用你填写的条件准备。' : null}
       {pictureInput ? <span> 本作品需要准备 {pictureInput.layers} 层图文与字幕。</span> : null}
+      {sourceDuration != null ? <span> 最长原声原片 {sourceDuration} 秒，按至少这个时长准备。</span> : null}
       {displayedSource?.input?.pictureUnreadable ? <span> 暂时无法核对本作品的图文与字幕层数，请重新读取状态。</span> : null}
     </p> : null}
     {attempt && !closed ? <p role="status">{attempt.inputRejected ? '准备还未开始。请调整准备设置后再试。' : receipt ? receiptLabel(receipt) : '暂时无法确认设备是否已开始。继续时会沿用这次准备的设置。'}</p> : null}

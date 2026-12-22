@@ -95,11 +95,21 @@ function templateSettingsSummary(settings: Record<string, unknown>) {
 function SourceAudioInput({ input }: {
     input: NonNullable<CreationExecutionPreview["source_audio_input"]>;
 }) {
+    const sourceDuration = input.source_duration_seconds;
+    const durationLimit = input.max_source_duration_seconds;
+    const exceedsDuration = sourceDuration != null && durationLimit != null && sourceDuration > durationLimit;
+    const durationDetails = <>
+        {sourceDuration != null ? <p>最长原声原片 {sourceDuration} 秒。</p> : null}
+        {durationLimit != null ? <p>设备已验证的原声原片时长上限为 {durationLimit} 秒。</p> : null}
+        {exceedsDuration ? <p>原声原片超出设备已准备的时长。请按完整原片时长重新准备设备。</p>
+            : sourceDuration == null || durationLimit == null ? <p>暂不能确认原声原片时长是否在设备上限内。</p> : null}
+    </>;
     if (input.status === "unknown") {
-        if (input.source_bytes != null) {
-            return <p>已核实原声输入 {input.source_bytes.toLocaleString("zh-CN")} 字节，需完成设备准备才能核对上限。</p>;
-        }
-        return <p>暂不能核实原声完整源文件的大小或当前音频输入上限。</p>;
+        return <>
+            {input.source_bytes != null ? <p>已核实原声输入 {input.source_bytes.toLocaleString("zh-CN")} 字节，需完成设备准备才能核对上限。</p>
+                : <p>暂不能核实原声完整源文件的大小或当前音频输入上限。</p>}
+            {durationDetails}
+        </>;
     }
     const { source_bytes: bytes, max_input_bytes: limit, input_count: count, max_input_count: maxCount } = input;
     const exceedsBytes = (input.peak_batch_bytes ?? bytes) > limit;
@@ -109,7 +119,8 @@ function SourceAudioInput({ input }: {
         {input.peak_batch_bytes != null && <p>分批处理原声，最大一批 {input.peak_batch_bytes.toLocaleString("zh-CN")} 字节。</p>}
         {exceedsBytes && <p>原声输入超出上限。缩短所选区间仍按整文件计量。可换用更小的源文件，或重新准备设备。</p>}
         {exceedsCount && <p>原声路数超出上限，请至少准备 2 路声音。</p>}
-        {!exceedsBytes && !exceedsCount && <p>原声输入在已核实的上限内。</p>}
+        {!exceedsBytes && !exceedsCount && !exceedsDuration && <p>原声输入大小和路数在已核实的上限内。</p>}
+        {durationDetails}
     </>;
 }
 

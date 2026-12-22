@@ -545,9 +545,10 @@ export type CreationExecutionPreview = {
             | { status: "missing" | "stale" | "unknown" };
     };
     picture_preparation?: { timeline_version_id: string; overlay_count: number };
-    source_audio_input?:
+    source_audio_input?: (
         | { status: "verified"; source_bytes: number; input_count: number; peak_batch_bytes?: number; max_input_bytes: number; max_input_count: number }
-        | { status: "unknown"; source_bytes?: number; input_count?: number };
+        | { status: "unknown"; source_bytes?: number; input_count?: number }
+    ) & { source_duration_seconds?: number; max_source_duration_seconds?: number };
     narration_source: {
         source_kind: "generated" | "recorded";
         source_artifact_ref: string | null;
