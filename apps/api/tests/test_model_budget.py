@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import pytest
 
-from test_source_task_goal_continuation import bind, complete, goal_case, register  # noqa: F401
+from test_source_task_goal_continuation import bind, complete, goal_case as goal_case, register
 from test_source_task_use_case import source_case  # noqa: F401
 
 from app.assistant.model_budget import ModelAdmission
