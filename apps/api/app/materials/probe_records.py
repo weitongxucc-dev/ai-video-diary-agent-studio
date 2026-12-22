@@ -5,6 +5,8 @@ import hashlib
 import re
 import sqlite3
 from contextlib import nullcontext
+from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import Literal
 
@@ -14,6 +16,27 @@ from app.material_probe import (
     material_probe_unit_key, probe_checkpoint_needs_rate_refresh,
 )
 from app.models import utc_now
+
+
+@dataclass(frozen=True)
+class MaterialDisplayGeometry:
+    width: Fraction
+    height: Fraction
+    stream_index: int
+    rotation_degrees: int
+    sample_aspect_ratio: tuple[int, int]
+    source_sha256: str
+    provisional_revision: str
+    checkpoint_ref: str
+
+
+def _verified_checkpoint_json(row, unit_key: str) -> str | None:
+    if row is not None and isinstance(row["result_json"], str):
+        result_json = row["result_json"]
+        if (row["stage_input_digest"] == unit_key.rsplit(":", 1)[-1]
+                and row["result_ref"] == "sha256:" + hashlib.sha256(result_json.encode()).hexdigest()):
+            return result_json
+    return None
 
 
 class MaterialProbeRecordStore:
@@ -71,6 +94,50 @@ class MaterialProbeRecordStore:
                 dependency.source_sha256, dependency.provisional_revision,
             )
 
+    def read_material_display_geometry(
+        self, workspace_id: str, asset_id: str, *, connection: sqlite3.Connection | None = None,
+    ) -> MaterialDisplayGeometry | None:
+        """Read current single-video-track display evidence for an already authorized source."""
+        if connection is None:
+            with self._connect() as conn:
+                conn.execute("BEGIN")
+                return self.read_material_display_geometry(workspace_id, asset_id, connection=conn)
+
+        source = connection.execute(
+            """SELECT f.attempted_digest, f.provisional_revision FROM material_ingestion_files f
+               JOIN material_assets a ON a.workspace_id=f.workspace_id AND a.file_path=f.file_path
+               WHERE a.workspace_id=? AND a.id=?""", (workspace_id, asset_id),
+        ).fetchone()
+        digest = source["attempted_digest"] if source else None
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            return None
+        keys = (material_probe_unit_key(digest), material_probe_unit_key(digest, version=2))
+        row = connection.execute(
+            """SELECT unit_key, stage_input_digest, result_json, result_ref
+               FROM material_analysis_checkpoints WHERE workspace_id=? AND asset_id=?
+                 AND source_sha256=? AND provisional_revision=? AND unit_key IN (?, ?)
+               ORDER BY unit_key DESC LIMIT 1""",
+            (workspace_id, asset_id, digest, source["provisional_revision"], *keys),
+        ).fetchone()
+        if row is None or (result_json := _verified_checkpoint_json(row, row["unit_key"])) is None:
+            return None
+        try:
+            facts = MaterialProbeFacts.from_checkpoint_json(result_json)
+        except ValueError:
+            return None
+        videos = [stream for stream in facts.streams if stream.kind == "video"]
+        if len(videos) != 1:
+            return None
+        video = videos[0]
+        size = video.display_size
+        if (size is None or video.rotation_degrees is None or video.sample_aspect_ratio is None
+                or self.material_probe_source_verdict(workspace_id, asset_id, digest, row["unit_key"], connection) != "ready"):
+            return None
+        return MaterialDisplayGeometry(
+            *size, video.index, video.rotation_degrees, video.sample_aspect_ratio,
+            digest, source["provisional_revision"], row["result_ref"],
+        )
+
     def _preferred_material_probe_key(
         self, conn: sqlite3.Connection, workspace_id: str, asset_id: str,
         source_sha256: str, provisional_revision: str,
@@ -82,11 +149,7 @@ class MaterialProbeRecordStore:
                  AND source_sha256=? AND provisional_revision=? AND unit_key=?""",
             (workspace_id, asset_id, source_sha256, provisional_revision, v1_key),
         ).fetchone()
-        if row is None or not isinstance(row["result_json"], str):
-            return v1_key
-        result_json = row["result_json"]
-        if (row["stage_input_digest"] != v1_key.rsplit(":", 1)[-1]
-                or row["result_ref"] != "sha256:" + hashlib.sha256(result_json.encode()).hexdigest()):
+        if (result_json := _verified_checkpoint_json(row, v1_key)) is None:
             return v1_key
         try:
             legacy = probe_checkpoint_needs_rate_refresh(result_json)

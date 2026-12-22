@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -35,6 +36,7 @@ def probe_payload(*, duration: str = "3.250", video: bool = True) -> bytes:
     streams = [{
         "index": 0, "codec_type": "video", "codec_name": "h264",
         "width": 640, "height": 360, "duration": "3.25",
+        "sample_aspect_ratio": "1:1",
         "avg_frame_rate": "30000/1001", "r_frame_rate": "30000/1001",
     }] if video else []
     streams.append({
@@ -78,6 +80,27 @@ def test_probe_parser_marks_unknown_or_variable_reported_rate_unavailable() -> N
     assert not probe_checkpoint_needs_rate_refresh(
         parse_ffprobe_output(json.dumps(payload).encode()).checkpoint_json()
     )
+
+
+def test_probe_display_preserves_exact_sar_and_unknown_orientation() -> None:
+    payload = json.loads(probe_payload())
+    stream = payload["streams"][0]
+    stream["sample_aspect_ratio"] = "2:3"
+    parsed = parse_ffprobe_output(json.dumps(payload).encode()).streams[0]
+    assert parsed.display_size == (Fraction(1280, 3), 360)
+    for orientation in (
+        {"tags": {"rotate": "90"}},
+        {"side_data_list": [{"side_data_type": "Display Matrix", "rotation": 90}]},
+        {"side_data_list": [{"side_data_type": "Display Matrix", "rotation": 90,
+                            "displaymatrix": "00000000: 0 -65536 0\n00000001: 32768 0 0\n00000002: 0 0 1073741824"}]},
+    ):
+        modified = {**payload, "streams": [{**stream, **orientation}]}
+        parsed = parse_ffprobe_output(json.dumps(modified).encode()).streams[0]
+        assert parsed.sample_aspect_ratio == (2, 3)
+        assert parsed.rotation_degrees is None and parsed.display_size is None
+    stream["sample_aspect_ratio"] = "0:1"
+    parsed = parse_ffprobe_output(json.dumps(payload).encode()).streams[0]
+    assert parsed.rotation_degrees == 0 and parsed.display_size is None
 
 
 def test_probe_parser_rejects_malformed_unbounded_or_invalid_duration() -> None:
@@ -180,6 +203,13 @@ def test_old_probe_checkpoint_replays_only_a_v2_probe_for_same_source(tmp_path: 
         )
         legacy_payload = json.loads(facts.checkpoint_json())
         for stream in legacy_payload["streams"]:
+            stream.pop("rotation_degrees")
+            stream.pop("sample_aspect_ratio")
+        rate_only_json = json.dumps(legacy_payload, sort_keys=True, separators=(",", ":"))
+        assert not probe_checkpoint_needs_rate_refresh(rate_only_json)
+        rate_only_video = MaterialProbeFacts.from_checkpoint_json(rate_only_json).streams[0]
+        assert rate_only_video.avg_frame_rate_fps == 29.97 and rate_only_video.display_size is None
+        for stream in legacy_payload["streams"]:
             stream.pop("avg_frame_rate_fps")
             stream.pop("r_frame_rate_fps")
         legacy_json = json.dumps(legacy_payload, sort_keys=True, separators=(",", ":"))
@@ -191,6 +221,7 @@ def test_old_probe_checkpoint_replays_only_a_v2_probe_for_same_source(tmp_path: 
                 (legacy_json, "sha256:" + hashlib.sha256(legacy_json.encode()).hexdigest(),
                  probe_grant.unit_key),
             )
+        assert repo.probe_records.read_material_display_geometry("one", asset_id) is None
         dependency = MaterialProbeDependency(
             "one", asset_id, source_sha, hash_grant.input_digest,
         )
@@ -283,11 +314,24 @@ def test_probe_checkpoint_preserves_manual_tags_and_restart_pending_marker(tmp_p
         assert restarted.scene_records.pending_material_scene_dependencies() == [
             MaterialProbeDependency("one", asset_id, source_sha, hash_grant.input_digest),
         ]
+        geometry = restarted.probe_records.read_material_display_geometry("one", asset_id)
+        assert geometry is not None and (geometry.width, geometry.height) == (640, 360)
+        multiple_tracks = json.loads(facts.checkpoint_json())
+        multiple_tracks["streams"].append({**multiple_tracks["streams"][0], "index": 2})
+        multiple_tracks_json = json.dumps(multiple_tracks, sort_keys=True, separators=(",", ":"))
         with sqlite3.connect(repo.database_path) as conn:
             conn.execute(
-                "UPDATE material_analysis_checkpoints SET result_ref='sha256:bad' "
-                "WHERE unit_key LIKE 'probe-meta:v1:%'"
+                "UPDATE material_analysis_checkpoints SET result_json=?, result_ref=? WHERE unit_key=?",
+                (multiple_tracks_json, "sha256:" + hashlib.sha256(multiple_tracks_json.encode()).hexdigest(),
+                 probe_grant.unit_key),
             )
+        assert restarted.probe_records.read_material_display_geometry("one", asset_id) is None
+        with sqlite3.connect(repo.database_path) as conn:
+            conn.execute(
+                "UPDATE material_analysis_checkpoints SET result_json=?, result_ref='sha256:bad' WHERE unit_key=?",
+                (facts.checkpoint_json(), probe_grant.unit_key),
+            )
+        assert restarted.probe_records.read_material_display_geometry("one", asset_id) is None
         assert restarted.scene_records.pending_material_scene_dependencies() == []
     finally:
         scheduler.close()
@@ -344,8 +388,15 @@ def test_probe_terminal_failure_is_persisted_and_not_auto_retried(tmp_path: Path
         scheduler.close()
 
 
-@pytest.mark.parametrize("supplement", [False, True])
-def test_real_short_video_ffprobe_uses_grant(tmp_path: Path, supplement) -> None:
+@pytest.mark.parametrize("supplement,coded_size,sar,rotation,display_size", [
+    (False, "96x54", "1:1", 0, (96, 54)),
+    (False, "96x54", "1:1", 90, (54, 96)),
+    (False, "54x96", "2:1", 0, (108, 96)),
+    (True, "64x64", "1:1", 0, (64, 64)),
+])
+def test_real_short_video_ffprobe_uses_grant(
+    tmp_path: Path, supplement, coded_size, sar, rotation, display_size,
+) -> None:
     pytest.importorskip("app.granted_subprocess")
     host = pytest.importorskip("app.host_resource_probes")
     ffmpeg = shutil.which("ffmpeg")
@@ -354,13 +405,29 @@ def test_real_short_video_ffprobe_uses_grant(tmp_path: Path, supplement) -> None
     library = tmp_path / "library"
     library.mkdir()
     source = library / "short.mp4"
+    encoded = tmp_path / "unrotated.mp4" if rotation else source
     subprocess.run(
         [ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi",
-         "-i", "color=c=blue:s=64x64:r=30", "-f", "lavfi",
-         "-i", "anullsrc=r=48000:cl=stereo", "-t", "1", "-c:v", "libx264",
-         "-threads", "1", "-c:a", "aac", "-pix_fmt", "yuv420p", "-y", str(source)],
+         "-i", f"color=c=blue:s={coded_size}:r=30", "-f", "lavfi",
+         "-i", "anullsrc=r=48000:cl=stereo", "-vf", f"setsar={sar.replace(':', '/')}",
+         "-t", "1", "-c:v", "libx264", "-threads", "1", "-c:a", "aac",
+         "-pix_fmt", "yuv420p", "-y", str(encoded)],
         check=True, capture_output=True, timeout=10,
     )
+    if rotation:
+        remux = subprocess.run(
+            [ffmpeg, "-v", "error", "-display_rotation:v:0", str(rotation),
+             "-i", str(encoded), "-c", "copy", str(source)],
+            capture_output=True, timeout=10,
+        )
+        if b"Unrecognized option 'display_rotation" in remux.stderr:
+            subprocess.run(
+                [ffmpeg, "-v", "error", "-i", str(encoded), "-c", "copy",
+                 "-metadata:s:v:0", f"rotate={rotation}", str(source)],
+                check=True, capture_output=True, timeout=10,
+            )
+        else:
+            remux.check_returncode()
     repo = ProductionRepository(tmp_path / "production.sqlite", library)
     repo.material_source_files.bind_material_ingestion("one", expected_directory=str(library))
     resources = host.HostResourceProbe(
@@ -426,6 +493,16 @@ def test_real_short_video_ffprobe_uses_grant(tmp_path: Path, supplement) -> None
         scheduler.assert_released(probe_grant)
         asset = repo.list_assets("one")[0]
         assert asset.duration_seconds is not None and asset.duration_seconds > 0
+        restarted = ProductionRepository(repo.database_path, library)
+        geometry = restarted.probe_records.read_material_display_geometry("one", asset.id)
+        assert geometry is not None
+        assert (geometry.width, geometry.height) == display_size
+        assert geometry.rotation_degrees == rotation
+        assert geometry.sample_aspect_ratio == tuple(map(int, sar.split(":")))
+        assert geometry.stream_index == 0
+        assert geometry.source_sha256 == probe_grant.input_digest
+        assert geometry.provisional_revision == hash_grant.input_digest
+        assert restarted.probe_records.read_material_display_geometry("different_workspace", asset.id) is None
         if supplement:
             assert asset.analysis_status == "ready" and asset.segments == original.segments
             assert asset.updated_at == original.updated_at
@@ -442,15 +519,19 @@ def test_real_short_video_ffprobe_uses_grant(tmp_path: Path, supplement) -> None
             ]
         with sqlite3.connect(repo.database_path) as conn:
             result = conn.execute(
-                "SELECT result_json FROM material_analysis_checkpoints "
+                "SELECT result_json, result_ref FROM material_analysis_checkpoints "
                 "WHERE unit_key LIKE 'probe-meta:v1:%'"
             ).fetchone()
             assert result is not None
             facts = MaterialProbeFacts.from_checkpoint_json(result[0])
             assert facts.streams[0].kind == "video"
+            assert geometry.checkpoint_ref == result[1]
             assert conn.execute(
                 "SELECT state FROM device_work_requests WHERE id=?", (probe_grant.request_id,)
             ).fetchone() == ("done",)
+        with source.open("ab") as output:
+            output.write(bytes.fromhex("0000000866726565"))
+        assert restarted.probe_records.read_material_display_geometry("one", asset.id) is None
     finally:
         scheduler.close()
 

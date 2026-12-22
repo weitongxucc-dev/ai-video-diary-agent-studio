@@ -7,6 +7,7 @@ import hashlib
 import re
 import math
 from dataclasses import asdict, dataclass
+from fractions import Fraction
 from typing import Literal
 
 
@@ -24,6 +25,18 @@ class MaterialMediaStream:
     sample_rate: int | None = None
     avg_frame_rate_fps: float | None = None
     r_frame_rate_fps: float | None = None
+    rotation_degrees: int | None = None
+    sample_aspect_ratio: tuple[int, int] | None = None
+
+    @property
+    def display_size(self) -> tuple[Fraction, Fraction] | None:
+        if (self.width is None or self.height is None or self.rotation_degrees is None
+                or self.sample_aspect_ratio is None):
+            return None
+        numerator, denominator = self.sample_aspect_ratio
+        width = Fraction(self.width * numerator, denominator)
+        height = Fraction(self.height)
+        return (height, width) if self.rotation_degrees in {90, 270} else (width, height)
 
 
 @dataclass(frozen=True)
@@ -55,22 +68,18 @@ class MaterialProbeFacts:
             raise ValueError("媒体检查点事实无效")
         streams: list[MaterialMediaStream] = []
         indices: set[int] = set()
-        old_stream_fields = {"index", "kind", "codec", "width", "height", "sample_rate"}
-        new_stream_fields = old_stream_fields | {"avg_frame_rate_fps", "r_frame_rate_fps"}
-        legacy: bool | None = None
+        base_fields = {"index", "kind", "codec", "width", "height", "sample_rate"}
+        rate_fields = {"avg_frame_rate_fps", "r_frame_rate_fps"}
+        display_fields = {"rotation_degrees", "sample_aspect_ratio"}
+        stream_shapes = (base_fields, base_fields | rate_fields, base_fields | rate_fields | display_fields)
+        fields: set[str] = set()
         for item in raw_streams:
-            if not isinstance(item, dict) or frozenset(item) not in {
-                frozenset(old_stream_fields), frozenset(new_stream_fields),
-            }:
+            if not isinstance(item, dict) or set(item) not in stream_shapes:
                 raise ValueError("媒体检查点流结构无效")
-            item_is_legacy = set(item) == old_stream_fields
-            if legacy is not None and legacy != item_is_legacy:
+            if fields and fields != set(item):
                 raise ValueError("媒体检查点流版本混用")
-            legacy = item_is_legacy
-            item = dict(item)
-            if item_is_legacy:
-                item["avg_frame_rate_fps"] = None
-                item["r_frame_rate_fps"] = None
+            fields = set(item)
+            item = {**dict.fromkeys(rate_fields | display_fields), **item}
             index, kind = item["index"], item["kind"]
             if (isinstance(index, bool) or not isinstance(index, int) or index < 0
                     or index in indices or not isinstance(kind, str)
@@ -78,17 +87,23 @@ class MaterialProbeFacts:
                     or not _bounded_text(item["codec"])):
                 raise ValueError("媒体检查点流事实无效")
             indices.add(index)
+            rotation, raw_sar = item["rotation_degrees"], item["sample_aspect_ratio"]
+            sar = _sample_aspect_ratio(*raw_sar) if isinstance(raw_sar, list) and len(raw_sar) == 2 else None
             if kind == "video":
                 if (_positive_int(item["width"]) != item["width"]
                         or _positive_int(item["height"]) != item["height"]
                         or item["sample_rate"] is not None
                         or any(rate is not None and _frame_rate(rate) != rate for rate in (
                             item["avg_frame_rate_fps"], item["r_frame_rate_fps"]
-                        ))):
+                        )) or (rotation is not None and (
+                            type(rotation) is not int or rotation not in {0, 90, 180, 270}
+                        )) or (raw_sar is not None and sar is None)):
                     raise ValueError("媒体检查点视频流无效")
+                item["sample_aspect_ratio"] = sar
             elif (item["width"] is not None or item["height"] is not None
                   or item["avg_frame_rate_fps"] is not None
                   or item["r_frame_rate_fps"] is not None
+                  or rotation is not None or raw_sar is not None
                   or (item["sample_rate"] is not None
                       and _positive_int(item["sample_rate"]) != item["sample_rate"])):
                 raise ValueError("媒体检查点音频流无效")
@@ -97,10 +112,9 @@ class MaterialProbeFacts:
             raise ValueError("媒体检查点缺少视频流")
         facts = cls(duration, format_name, tuple(streams))
         canonical = asdict(facts)
-        if legacy:
-            for stream in canonical["streams"]:
-                stream.pop("avg_frame_rate_fps")
-                stream.pop("r_frame_rate_fps")
+        for stream in canonical["streams"]:
+            for absent in (rate_fields | display_fields) - fields:
+                stream.pop(absent)
         if json.dumps(canonical, sort_keys=True, separators=(",", ":")) != value:
             raise ValueError("媒体检查点不是规范编码")
         return facts
@@ -152,8 +166,53 @@ def _frame_rate(value: object) -> float | None:
     return round(rate, 3) if math.isfinite(rate) and 0 < rate <= 240 else None
 
 
+def _sample_aspect_ratio(numerator: object, denominator: object) -> tuple[int, int] | None:
+    if (type(numerator) is not int or type(denominator) is not int
+            or not 0 < numerator <= 2**31 - 1 or not 0 < denominator <= 2**31 - 1):
+        return None
+    divisor = math.gcd(numerator, denominator)
+    return numerator // divisor, denominator // divisor
+
+
+def _read_sample_aspect_ratio(value: object) -> tuple[int, int] | None:
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,10}:[0-9]{1,10}", value):
+        return None
+    numerator, denominator = map(int, value.split(":"))
+    return _sample_aspect_ratio(numerator, denominator)
+
+
+def _display_rotation(stream: dict) -> int | None:
+    side_data = stream.get("side_data_list", [])
+    if not isinstance(side_data, list) or any(not isinstance(item, dict) for item in side_data):
+        return None
+    matrices = [item for item in side_data if item.get("side_data_type") == "Display Matrix"]
+    if not matrices:
+        tags = stream.get("tags", {})
+        # Legacy rotate tags alone do not establish the player's display transform.
+        return 0 if isinstance(tags, dict) and not any(key.lower() == "rotate" for key in tags) else None
+    if len(matrices) != 1:
+        return None
+    matrix = matrices[0]
+    rotation = matrix.get("rotation")
+    raw = matrix.get("displaymatrix")
+    if type(rotation) is not int or rotation % 90 != 0 or not isinstance(raw, str):
+        return None
+    # A reported angle alone loses scale, skew and perspective from the matrix.
+    match = re.fullmatch(
+        r"\s*00000000:\s+(-?\d{1,10})\s+(-?\d{1,10})\s+0\s+"
+        r"00000001:\s+(-?\d{1,10})\s+(-?\d{1,10})\s+0\s+"
+        r"00000002:\s+-?\d{1,10}\s+-?\d{1,10}\s+1073741824\s*", raw,
+    )
+    if match is None:
+        return None
+    a, b, c, d = map(int, match.groups())
+    rotation %= 360
+    expected = (0, 65536, 65536, 0) if rotation in {90, 270} else (65536, 0, 0, 65536)
+    return rotation if (abs(a), abs(b), abs(c), abs(d)) == expected else None
+
+
 def parse_ffprobe_output(output: bytes) -> MaterialProbeFacts:
-    """Keep only bounded, typed facts needed before scene analysis."""
+    """Keep only bounded, typed material stream facts."""
     if not output or len(output) > MAX_PROBE_OUTPUT_BYTES:
         raise ValueError("媒体探测输出为空或超出上限")
     try:
@@ -201,6 +260,8 @@ def parse_ffprobe_output(output: bytes) -> MaterialProbeFacts:
                 index, "video", codec, width=width, height=height,
                 avg_frame_rate_fps=_frame_rate(item.get("avg_frame_rate")),
                 r_frame_rate_fps=_frame_rate(item.get("r_frame_rate")),
+                rotation_degrees=_display_rotation(item),
+                sample_aspect_ratio=_read_sample_aspect_ratio(item.get("sample_aspect_ratio")),
             ))
         else:
             sample_rate = _positive_int(item.get("sample_rate"))
