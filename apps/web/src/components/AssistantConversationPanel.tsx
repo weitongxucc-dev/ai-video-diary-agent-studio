@@ -9,7 +9,7 @@ import { Tooltip } from "./ui/tooltip";
 import { segmentRevisionStatus, segmentAdoptionReason, displaySavedReadiness, editExecutionReadinessMessage } from './creation-task/stage-labels';
 
 import { ConversationMessage } from "./ui/conversation-message";
-import { TurnActivity, TurnToolActivity, hasPrivateExecutionText, publicExecutionText, turnBlocks, type TurnReadingState } from "./AssistantTurnExecutionRecord";
+import { TurnActivity, TurnToolActivity, hasPrivateExecutionText, isLocalAssistantTurn, publicExecutionText, turnBlocks, type TurnReadingState } from "./AssistantTurnExecutionRecord";
 import { ReferencePicker } from "./ui/reference-picker";
 import type { MaterialUsageContext } from "./ui/material-usage";
 import { CatalogResourceReferenceDetails, ReferenceChips } from "./ui/reference-chips";
@@ -816,7 +816,8 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
   const failedTool = unknownRequest ? unknownTool ?? lastTool : lastTool;
   const recoveryToolId = failedTool && (failedTool.state === "failed" || failedTool.state === "unreturned")
     && !outputRecovered && !productionRecovered ? failedTool.id : undefined;
-  const model = publicExecutionText(taskResult?.response?.model ?? (typeof result?.model === "string" ? result.model : null));
+  const model = isLocalAssistantTurn(turn) ? null
+    : publicExecutionText(taskResult?.response?.model ?? (typeof result?.model === "string" ? result.model : null));
   const canContinue = (turn.status === "failed" || turn.status === "stopped")
     && Boolean(turn.user_message.trim()) && !waitingForOriginal && !unknownRequest && !unknownTool
     && !blocks.some(block => block.kind === "notice" && block.state === "unknown") && !savedStage && !productionRecovered && !outputRecovered;

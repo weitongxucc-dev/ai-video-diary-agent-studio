@@ -593,6 +593,20 @@ it("retries an unreadable execution record locally and exposes measured usage wi
   expect(send).not.toHaveBeenCalled();
 });
 
+it("keeps local edit timing without presenting missing model usage as unknown", async () => {
+  const saved = conversation("task");
+  saved.turns[0].result = { kind: "task_turn", timeline_action: "apply",
+    response: { provider: "local", model: "本地编辑" } };
+  api.getAssistantTurnTrace.mockResolvedValueOnce({
+    turn_id: saved.turns[0].id, conversation_id: saved.id, usage_status: "unknown", model_attempts: [],
+    duration_ms: 87, events: [],
+  });
+  const {record} = await selectSettingsRecord(saved);
+  expect(await within(record).findByText("本轮未调用模型。")).toBeVisible();
+  expect(record).toHaveTextContent("87 毫秒");
+  expect(record).not.toHaveTextContent(/本地编辑|费用|模型首段文字等待|Token/);
+});
+
 it("separates first model text from overlapping tool durations and leaves missing clocks unknown", async () => {
   const saved = conversation();
   const timestamp = (ms: number) => new Date(Date.UTC(2026, 11, 11, 7, 0, 0, ms)).toISOString();
@@ -4400,13 +4414,15 @@ it("shows one concrete saved subtitle reply only when it matches the applied edi
     operation_id: operation.id, base_version_id: "before", result_version_id: "after", target_id: "cue",
     text_after: operation.payload.text, summary };
   turn.result = { kind: "task_turn", timeline_action: "apply", completed_local_edit: completion,
-    response: { timeline_action: "apply", edit_request: { task_id: "task-one", request_id: completion.request_id,
+    response: { provider: "local", model: "本地编辑", timeline_action: "apply", edit_request: { task_id: "task-one", request_id: completion.request_id,
       phase: "apply", status: "recorded", result: { operation } } } };
   const open = vi.fn();
   const panel = () => <AssistantConversationPanel state={state({conversation:saved})} input="" onInput={vi.fn()}
     onSend={vi.fn()} onOpenResultStage={open} busy={false} configured scopeLabel="当前作品"/>;
   const view = render(panel());
   expect(screen.getAllByText(summary)).toHaveLength(1);
+  expect(screen.queryByText("本地编辑")).not.toBeInTheDocument();
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
   expect(screen.queryByText("修改已保存，可撤销；成片尚未重新生成")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", {name: "定位修改的字幕"}));
   expect(open).toHaveBeenCalledExactlyOnceWith("montage", turn);

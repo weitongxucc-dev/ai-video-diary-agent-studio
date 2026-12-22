@@ -137,6 +137,12 @@ export function publicExecutionText(value?: string | null) {
     && !/(?:https?:\/\/|file:\/\/|Traceback|ECONNREFUSED|ENOTFOUND|\/(?:Users|Volumes|private|tmp|home|var)\/|[a-z]:\\|^[{[])/i.test(text) ? text : null;
 }
 
+export function isLocalAssistantTurn(turn: AssistantConversationTurn) {
+  const response = turn.result?.response;
+  return turn.result?.kind === "task_turn" && response !== null && typeof response === "object"
+    && "provider" in response && response.provider === "local";
+}
+
 function ElapsedTime({ at }: { at?: string }) {
   const start = at ? Date.parse(at) : NaN;
   const [now, setNow] = useState(Date.now);
@@ -480,15 +486,18 @@ function JobTiming({ job }: { job: OriginalProductionJob }) {
   </>;
 }
 
-function TurnTiming({ trace, hasPublicTools, originalJob }: {
-  trace: AssistantTurnTrace; hasPublicTools: boolean; originalJob: OriginalProductionJob | null;
+function TurnTiming({ trace, hasPublicTools, originalJob, localExecution }: {
+  trace: AssistantTurnTrace; hasPublicTools: boolean; originalJob: OriginalProductionJob | null; localExecution: boolean;
 }) {
   const attempts = trace.model_attempts ?? [];
   const tools = toolTimings(trace.events);
   const hasJob = trace.associations?.some(item => item.kind === "job");
+  const localDuration = localExecution ? elapsed(trace.duration_ms) : null;
+  if (localExecution && !localDuration && !tools.length && !originalJob && !hasJob) return null;
   return <section aria-label="阶段耗时">
     <h3>阶段耗时</h3>
-    {attempts.length ? <>
+    {localDuration ? <p>整轮耗时 {localDuration}</p> : null}
+    {!localExecution && (attempts.length ? <>
       <p>首段文字等待从每次模型请求发出算到收到首段文字。</p>
       <ol className="assistant-trace-events" aria-label="模型请求耗时">
         {attempts.map((attempt, index) => {
@@ -503,7 +512,7 @@ function TurnTiming({ trace, hasPublicTools, originalJob }: {
           </li>;
         })}
       </ol>
-    </> : <p>模型首段文字等待：未知（没有模型请求计时记录）。</p>}
+    </> : <p>模型首段文字等待：未知（没有模型请求计时记录）。</p>)}
     {tools.length ? <ol className="assistant-trace-events" aria-label="工具执行耗时">
       {tools.map((tool, index) => {
         const { key, start, end } = tool;
@@ -520,7 +529,7 @@ function TurnTiming({ trace, hasPublicTools, originalJob }: {
           <small>执行耗时 {duration ?? "未知"}</small>
         </li>;
       })}
-    </ol> : <p>工具执行耗时：未知（没有工具计时记录）。</p>}
+    </ol> : !localExecution ? <p>工具执行耗时：未知（没有工具计时记录）。</p> : null}
     {originalJob ? <JobTiming key={JSON.stringify([originalJob.workspaceId, originalJob.taskId, originalJob.jobId])} job={originalJob}/>
       : hasJob ? <p>设备排队耗时：未知。媒体执行耗时：未知。缺少可核对的原作业阶段记录。</p> : null}
   </section>;
@@ -594,12 +603,13 @@ export function AssistantTurnDiagnostics({ turn, hasPublicTools, model, conversa
   const events = trace?.events.filter(event => Object.hasOwn(eventLabels, event.type)
     && event.type !== "tool_start" && event.type !== "tool_end"
     && (!hasPublicTools || event.type !== "nested_tool")) ?? [];
+  const localExecution = isLocalAssistantTurn(turn) && !trace?.model_attempts?.length && !trace?.provider_usage;
   return <section className="assistant-trace" aria-label="轮次诊断详情"><div className="assistant-trace-body">
-      {running ? <p>本轮结束后可查看用量和技术详情。</p>
+      {running ? <p>{localExecution ? "本轮结束后可查看执行详情。" : "本轮结束后可查看用量和技术详情。"}</p>
         : error ? <div role="alert"><p>执行记录暂时无法读取。</p><Button variant="ghost" type="button" onClick={() => setRetry(value => value + 1)}>重试读取记录</Button></div>
           : trace ? <>
-            <TurnUsage trace={trace} model={model}/>
-            <TurnTiming trace={trace} hasPublicTools={hasPublicTools} originalJob={originalJob}/>
+            {localExecution ? <p>本轮未调用模型。</p> : <TurnUsage trace={trace} model={model}/>}
+            <TurnTiming trace={trace} hasPublicTools={hasPublicTools} originalJob={originalJob} localExecution={localExecution}/>
             {trace.failure_class ? <p>运行记录包含{failureLabels[trace.failure_class] ?? "一次失败"}。</p> : null}
             {trace.retry_count ? <p>内部重试 {trace.retry_count} 次</p> : null}
             {events.length ? <ol className="assistant-trace-events" aria-label="技术事件">
