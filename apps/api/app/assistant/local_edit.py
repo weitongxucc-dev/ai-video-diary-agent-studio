@@ -18,6 +18,14 @@ from app.schemas import CreationTaskExactEditRequest
 from app.subtitle_style import compile_subtitle_style_command, style_matches
 
 
+MEDIA_EDIT_REFUSED = '无法访问原素材，这次修改未保存。请到设置核对素材目录后再试。'
+
+
+def is_media_edit_refusal(detail):
+    return (isinstance(detail, dict) and detail.get('error') == 'edit_media_authorization_rejected'
+            and detail.get('submission_effect') == 'rejected')
+
+
 @dataclass(frozen=True)
 class LocalEdit:
     action: dict
@@ -141,11 +149,8 @@ def apply_local_edit(*, stage, task, actor, exact, conversations, stopped, on_ev
         result = exact.apply(task, actor, payload, identity={'member_id':stage.member_id, 'local_diagnostic':False})
     except (EditPreviewRejected, AudioEditRejected, ValueError) as exc:
         # Only the journal's explicit refusal proves that the accepted turn made no edit.
-        if (isinstance(exc, EditPreviewRejected) and exc.status_code in (409, 422) and isinstance(exc.detail, dict)
-                and exc.detail.get('error') == 'edit_media_authorization_rejected'
-                and exc.detail.get('submission_effect') == 'rejected'):
-            raise AssistantUnavailable('这次修改未保存。请在素材库重新授权原素材后再试。',
-                                       cause='edit_media_authorization_rejected') from exc
+        if isinstance(exc, EditPreviewRejected) and is_media_edit_refusal(exc.detail):
+            raise AssistantUnavailable(MEDIA_EDIT_REFUSED, cause=exc.detail['error']) from exc
         raise AssistantUnavailable('这次修改未能确认。请先查看作品的当前版本，再决定是否重试。',
                                    cause=FAILURE_TOOL_FAILED) from exc
     if result.status_code != 200:

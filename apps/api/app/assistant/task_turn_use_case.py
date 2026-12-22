@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from app.assistant.execution_binding import execution_locator_id
 from app.assistant.failures import AssistantUnavailable
 from app.assistant.adopted_source_delivery import adopted_source_delivery_action, continue_adopted_source
-from app.assistant.local_edit import LocalEdit, resolve_local_edit
+from app.assistant.local_edit import MEDIA_EDIT_REFUSED, LocalEdit, is_media_edit_refusal, resolve_local_edit
 from app.assistant.inputs import latest_consumed_input
 from app.assistant.model_context import final_output_continuation
 from app.assistant.section_revision_evidence import has_referenced_shot
@@ -863,16 +863,11 @@ class TaskAssistantTurnUseCase:
                 media_job = (yield RelatedMedia(task_id, turn_id, str(payload.conversation_id), preview['related_media_job']))
             edit_preview = None
             detail = (edit_request.result or {}).get('detail')
-            media_authorization_refused = (
-                edit_request.phase == 'apply' and isinstance(detail, dict)
-                and detail.get('error') == 'edit_media_authorization_rejected'
-                and detail.get('submission_effect') == 'rejected'
-            )
+            media_authorization_refused = edit_request.phase == 'apply' and is_media_edit_refusal(detail)
             refused_observation = edit_request.phase == 'observation' and (edit_request.status in {'rejected', 'not_submitted'}
                 or edit_request.result_status_code is not None and edit_request.result_status_code >= 400)
             if media_authorization_refused:
-                reply = (yield SafeText(
-                    f"{detail['reason']}{detail['impact']} 下一步：{detail['repair_action']}", workspace_id))
+                reply = (yield SafeText(MEDIA_EDIT_REFUSED, workspace_id))
             elif refused_observation:
                 if not (media_job is not None and media_job.result_kind == 'observation' and media_job.status == 'succeeded'):
                     detail = (edit_request.result or {}).get('detail') or (preview.get('failure') or {}).get('reason')
