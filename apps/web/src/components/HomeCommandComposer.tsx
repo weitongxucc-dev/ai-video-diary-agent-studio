@@ -8,7 +8,7 @@ import { Button } from "./ui/button";
 import Image from "next/image";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { apiUrl, confirmCreationPlan, confirmCreationTaskEdit, previewCreationPlan, sendCreationTaskAssistantTurn, sendMaterialAssistantTurn, sendWorkspaceAssistantPlanTurn, undoCreationTaskTimeline, updateAssistantPlanPreview } from "@/lib/api";
-import { CreationPlanApiError } from "@/lib/api/creation-transport";
+import { CreationPlanApiError, isLocalEditNotResolved } from "@/lib/api/creation-transport";
 import { readCreationTaskTimelineRestore } from '@/lib/api';
 import type { AssistantConversation, AssistantConversationTurn, CreationPlanPreview, CreationTask, CreationTaskEditConfirmResponse, CreationTaskEditPreviewResponse, MaterialAssistantResult, MaterialAssistantSelection, WorkspaceAssistantPlanTurnResponse } from "@/lib/types";
 import { PreflightFacts } from "@/components/CreateProductionTaskForm";
@@ -39,6 +39,7 @@ export type HomeCommandComposerProps = {
     materialUsage?: MaterialUsageContext;
     onReplaceClipFromMaterial?: (source: { assetId: string; segmentId: string; startSeconds: number; clipId: string; versionId: string }) => Promise<boolean>;
     timelinePresent?: boolean;
+    localEditAvailable?: boolean;
     editConfirmationBlocked?: string;
     selectedObjectRefs: string[];
     getPlayheadMs: () => number | null;
@@ -168,6 +169,10 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
   const undoAvailable = task?.can_undo === true && !awaitingTaskRead && !restoreRequest;
   const ownSendAccess = useAssistantSendAccess(sendAccess ? null : task?.workspace_id ?? persistedConversation?.workspace_id ?? null);
   const modelAccess = sendAccess ?? ownSendAccess;
+  const localEditAvailable = Boolean(task && taskContext?.localEditAvailable && !modelAccess.configured
+    && !taskContext.selectedObjectRefs.length && !materialContext?.selection && !profileReference && !knowledgeReference);
+  const latestLocalEditAvailable = useRef(localEditAvailable);
+  latestLocalEditAvailable.current = localEditAvailable;
   const [pending, setPending] = useState<"chat" | "confirm" | "undo" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [taskActionStatus, setTaskActionStatus] = useState<string | null>(null);
@@ -223,14 +228,15 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
     setShareValue(restored?.presenter_share_target ?? 20);
     setQualityValue(restored?.lipsync_quality ?? "high");
   }, [assistant.conversation, scopeId, scopeKind, pageContext?.pathname]);
-  async function sendToAssistant(rawMessage: string, taskModel?: TaskLlmSendAttempt) {
+  async function sendToAssistant(rawMessage: string, taskModel?: TaskLlmSendAttempt, localOnly = false) {
     const command = rawMessage.trim();
     if (!command || pending || awaitingVersionRead) return;
     const replayIntent = task ? titleReplayIntent(command) : undefined;
     const localReplay = localReplayDraft && replayIntent === "last-title-edit";
     if (taskModel && (!task || !taskModel.isCurrent())) return;
-    const attempt = localReplay || taskModel ? null : modelAccess.reserve();
-    if (!localReplay && !taskModel && !attempt) return;
+    if (localOnly && (!localEditAvailable || taskModel)) return;
+    const attempt = localReplay || localOnly || taskModel ? null : modelAccess.reserve();
+    if (!localReplay && !localOnly && !taskModel && !attempt) return;
     const referenceSnapshot = latestSelectionSnapshot.current;
     const timelineReferences = selectionState?.items.filter(item => "task_id" in item) ?? [];
     const pinned = timelineReferences.length === 1 ? timelineReferences[0] : null;
@@ -267,7 +273,8 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
         if (event.type === "turn_started") turnStarted = true;
       };
       const expectedDraftVersion = await turn.draftCheckpoint;
-      if (attempt?.isCurrent() === false || taskModel?.isCurrent() === false || !assistant.isCurrentConversation(turn.conversationId) || referenceSnapshot !== latestSelectionSnapshot.current) {
+      if (attempt?.isCurrent() === false || taskModel?.isCurrent() === false || !assistant.isCurrentConversation(turn.conversationId)
+        || (localOnly && !latestLocalEditAvailable.current) || referenceSnapshot !== latestSelectionSnapshot.current) {
         const message = "会话或引用已切换；本轮没有发送，原要求已保留为草稿。";
         await assistant.failUnpersistedTurn(turn.conversationId, turn.localTurnId,
           message);
@@ -287,6 +294,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
           context_stage: pinned?.kind === "shot" ? "montage" : pinned?.kind === "subtitle" ? "subtitle_cover" : taskContext?.stage ?? task.stage,
           client_request_id: turn.clientRequestId,
           ...(taskModel ? { llm_connection: taskModel.connection } : {}),
+          ...(localOnly ? { local_only: true } : {}),
           expected_draft_version: expectedDraftVersion,
           expected_reference_version: selectionState?.version,
           ...(taskContext?.editConfirmationBlocked ? { protect_manual_timeline_draft: true } : {}),
@@ -297,7 +305,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
           // Removing a chip must not resurrect a page's previous local selection.
           ...(editorSelection ?? {
             selected_object_refs: selectionState ? [] : taskContext?.selectedObjectRefs ?? [],
-            playhead_ms: timelineReferences.length ? pinned?.kind === "shot" ? pinned.start_ms ?? null : null : taskContext?.getPlayheadMs() ?? null,
+            playhead_ms: localOnly ? null : timelineReferences.length ? pinned?.kind === "shot" ? pinned.start_ms ?? null : null : taskContext?.getPlayheadMs() ?? null,
           }),
         }, onStreamEvent);
         responseReceived = true;
@@ -361,12 +369,14 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
       const refusal = taskModel && sendOutcome === "dispatched" && !responseReceived
         ? taskLlmRefusal(cause, turnStarted) : null;
       const needsReadback = taskModel && sendOutcome === "dispatched" && !responseReceived && !rejected;
+      let draftRecovered = false;
       if (requestConversationId && requestLocalTurnId) {
         if (needsReadback) assistant.forgetUnconfirmedLocalTurn(requestConversationId, requestLocalTurnId);
-        else await assistant.failUnpersistedTurn(requestConversationId, requestLocalTurnId, feedback);
+        else draftRecovered = await assistant.failUnpersistedTurn(requestConversationId, requestLocalTurnId, feedback);
       }
       if (!needsReadback && !responseReceived) taskModel?.settle(refusal ?? "rejected");
       if (revision === scopeRevision.current && (!requestConversationId || assistant.isCurrentConversation(requestConversationId))) {
+        if (localOnly && !turnStarted && draftRecovered && isLocalEditNotResolved(cause)) throw cause;
         if (versionConflict) {
           setTaskVersionConflict(latestTaskFacts.current);
           setError(null);
@@ -610,6 +620,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
         onInput={(value) => { assistant.setDraftText(value); setPreview(null); setPreviewOpen(false); }}
         onConversationChange={() => { scopeRevision.current += 1; shareRevision.current += 1; setRequestBinding(null); setRequestOpen(false); setPending(null); setShareUpdating(false); setError(null); setTaskVersionConflict(null); }}
         onSend={sendToAssistant}
+        onSendLocalEdit={localEditAvailable ? text => sendToAssistant(text, undefined, true) : undefined}
         onTransferReply={taskContext?.onTransferReply}
         transferDraftState={taskContext?.transferDraftState}
         onOpenResultStage={taskContext?.onOpenResultStage}

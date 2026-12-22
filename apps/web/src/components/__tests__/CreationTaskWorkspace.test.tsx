@@ -1167,6 +1167,16 @@ describe("CreationTaskWorkspace", () => {
     return input;
   }
 
+  function renderWorkbenchTask(initial: WorkspaceState) {
+    mocks.realShell = true;
+    vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
+    return render(<WorkbenchTargetProvider><AssistantConversationProvider><Workbench>
+      <WorkspaceRoute label={initial.task.name}>
+        <CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />
+      </WorkspaceRoute>
+    </Workbench></AssistantConversationProvider></WorkbenchTargetProvider>);
+  }
+
   async function startWorkspaceSaveTurn(initial = recoveryWorkspace()) {
     mocks.getWorkspace.mockResolvedValue(initial);
     let emit!: (event: unknown) => void;
@@ -1446,6 +1456,44 @@ describe("CreationTaskWorkspace", () => {
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
     fireEvent.change(await readyInput("局部修改要求"), { target: { value: "请调整字幕" } });
     expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+    expect(sendCreationTaskAssistantTurn).not.toHaveBeenCalled();
+  });
+
+  it.each(["montage", "subtitle_cover"] as const)("sends a quoted subtitle edit from the workbench composer in %s", async stage => {
+    const initial = recoveryWorkspace();
+    initial.task = { ...initial.task, stage: "montage" };
+    mocks.getWorkspace.mockResolvedValue(initial);
+    mocks.getRuntimeSettings.mockResolvedValue({ status: { llm: { configured: false } } });
+    mocks.askAssistant.mockResolvedValueOnce({ reply: "字幕已保存。", provider: "local", model: "本地编辑",
+      timeline_action: "apply", edit_preview: null });
+    renderWorkbenchTask(initial);
+    const input = await readyInput("任务对话要求");
+    if (stage === "subtitle_cover") fireEvent.click(getWorkspaceViewControl(/^字幕与封面：/));
+    const message = "把第2条字幕改成「让我们从一个小目标开始。」";
+    fireEvent.change(input, { target: { value: message } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByText("字幕已保存。")).toBeVisible();
+    expect(mocks.askAssistant).toHaveBeenCalledExactlyOnceWith(initial.task.id, expect.objectContaining({
+      message, local_only: true, context_stage: stage, selected_object_refs: [], playhead_ms: null,
+      expected_timeline_version_id: initial.task.current_timeline_version_id, expected_timeline_sequence: initial.task.timeline_sequence,
+    }), expect.any(Function));
+    expect(mocks.askAssistant.mock.calls[0][1]).not.toHaveProperty("use_current_editor_selection");
+  });
+
+  it.each(["montage", "review"] as const)("leaves local sends blocked for a selected clip in %s", async stage => {
+    const initial = recoveryWorkspace();
+    initial.task = { ...initial.task, stage: "montage" };
+    mocks.getWorkspace.mockResolvedValue(initial);
+    mocks.getRuntimeSettings.mockResolvedValue({ status: { llm: { configured: false } } });
+    renderWorkbenchTask(initial);
+    const input = await readyInput("任务对话要求");
+    fireEvent.change(input, { target: { value: "把第2条字幕改成「新文字」" } });
+    const send = screen.getByRole("button", { name: "发送" });
+    await waitFor(() => expect(send).toBeEnabled());
+    fireEvent.click(openStoryboardClip(1));
+    if (stage === "review") fireEvent.click(getWorkspaceViewControl(/^检查与输出：/));
+    expect(send).toBeDisabled();
     expect(sendCreationTaskAssistantTurn).not.toHaveBeenCalled();
   });
 

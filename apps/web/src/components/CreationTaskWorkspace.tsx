@@ -1378,8 +1378,9 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   }
 
   const localAssistantEditAvailable = modelAccess.connectionUnavailable
-    && (selectedCommandStage === "montage" || selectedCommandStage === "review")
-    && hasSavedTimeline(workspace) && Boolean(editorMemberTaskScope) && editRequestRecoveryReady
+    && (activeView === "montage" || activeView === "review" || activeView === "subtitle_cover")
+    && !selectedEditContext && hasSavedTimeline(workspace) && task.timeline_sequence >= 1
+    && Boolean(editorMemberTaskScope) && editRequestRecoveryReady
     && !manualDraftEditBlock && !pendingMetadataSave && !pendingTimelineRestore && !editorDraft
     && !selectedMaterialReference?.selection && !selectedKnowledgeReference && !selectedProfileReference;
 
@@ -1448,7 +1449,9 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       const expectedDraftVersion = await turn.draftCheckpoint;
       // The reference CAS and original workspace version own this request even
       // when browsing has moved the selection or playhead.
-      if (attempt?.isCurrent() === false || taskModel?.isCurrent() === false || !ownsRequest() || referenceSnapshot !== latestSelectionSnapshot.current || !assistantConversation.isCurrentConversation(turn.conversationId)) {
+      if (attempt?.isCurrent() === false || taskModel?.isCurrent() === false || !ownsRequest()
+        || (localOnly && revision !== editContextRevision.current)
+        || referenceSnapshot !== latestSelectionSnapshot.current || !assistantConversation.isCurrentConversation(turn.conversationId)) {
         await assistantConversation.failUnpersistedTurn(turn.conversationId, turn.localTurnId,
           "编辑范围已切换；本轮没有发送，原要求已保留为草稿。");
         releaseBusy();
@@ -2498,6 +2501,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     ? (JSON.parse(editorMemberTaskScope) as [string, string, string])[2] : null;
   const taskAssistantProps: HomeCommandComposerProps = { task, legacyHistory, sendAccess: modelAccess, taskModelMember, onTaskUpdated: () => refresh(true), taskContext: {
       timelinePresent: hasTimeline,
+      localEditAvailable: localAssistantEditAvailable,
       editConfirmationBlocked: manualDraftEditBlock,
       materialUsage,
       onReplaceClipFromMaterial: selectedEditContext?.kind === "clip" ? async source => {
