@@ -137,7 +137,7 @@ def test_preparation_checks_authorized_audio_while_semantic_analysis_is_pending(
     control = CreationExecutionControl(repo, None, SimpleNamespace(metadata=SimpleNamespace(audio_service=audio)), None)
     assert control.source_audio_needs_preparation(task, actor, lambda: {"status": "missing"})
     assert not control.source_audio_needs_preparation(task, actor, lambda: {
-        "status": "verified", "max_input_bytes": path.stat().st_size, "max_input_count": 1})
+        "status": "verified", "max_input_bytes": path.stat().st_size, "max_input_count": 1, "max_source_duration_seconds": 120})
 
 
 def test_picture_and_derived_audio_require_the_original_manual_source(analysed_source, tmp_path, monkeypatch):

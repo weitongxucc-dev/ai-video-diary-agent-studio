@@ -23,6 +23,7 @@ from app.device_resource_configuration import backend_identity, current_device_i
 from app.host_resource_probes import CpuAudioBudget
 from app.model_runtime import ModelCatalog
 from test_device_resource_profile import profile_document, write_profile
+from app.creation.render_specification import OriginalAudioInput
 from test_source_execution_requirements import database_snapshot, prepared_source
 from test_source_task_use_case import source_case as source_case
 
@@ -194,7 +195,7 @@ def test_preview_releases_its_snapshot_without_waiting_on_a_draft_commit(source_
             pending_observed.set()
         response, saved = preview.result(timeout=10), draft.result(timeout=10)
     assert response.status_code == 200, response.text
-    assert response.json()["source_audio_input"] == {"status": "unknown", "source_bytes": case.path.stat().st_size, "input_count": 1}
+    assert response.json()["source_audio_input"] == {"status": "unknown", "source_bytes": case.path.stat().st_size, "input_count": 1, "source_duration_seconds": case.asset.duration_seconds}
     assert saved.status_code == 200, saved.text
     resumed = client.post("/api/assistant/conversations/current", json=scope).json()
     assert resumed["id"] == current_response.json()["id"]
@@ -231,6 +232,7 @@ def test_preview_consults_identity_only_for_applicable_original_audio(
 @pytest.mark.parametrize(("source_bytes", "condition", "verified"), [
     (25_290_553, "current", True),
     (1_162_731, "current", True),
+    (1_162_731, "long_original", True),
     (25_290_553, "stale_audio_profile", False),
     (25_290_553, "unrecorded_audio_profile", False),
     (1_162_731, "unrecorded_audio_profile", False),
@@ -247,7 +249,7 @@ def test_execution_preview_compares_the_complete_authorized_original_audio_sourc
     with case.path.open("r+b") as source:
         source.truncate(source_bytes)
     asset = case.repo._save_asset(replace(case.asset, size_bytes=source_bytes,
-        modified_at=datetime.fromtimestamp(case.path.stat().st_mtime, timezone.utc), duration_seconds=30))
+        modified_at=datetime.fromtimestamp(case.path.stat().st_mtime, timezone.utc), duration_seconds=30.033 if condition == "long_original" else 30))
     case.command = replace(case.command, source_end_seconds=6, expected_asset_updated_at=asset.updated_at,
         preserve_audio=condition != "no_original_audio")
     task, plan = prepared_source(case)
@@ -306,9 +308,10 @@ def test_execution_preview_compares_the_complete_authorized_original_audio_sourc
     assert data["render_specification"]["profile"]["status"] == "verified"
     if verified:
         assert data["source_audio_input"] == {"status": "verified", "source_bytes": source_bytes,
-                                               "input_count": 1, "max_input_bytes": cap, "max_input_count": 2}
+                                               "input_count": 1, "max_input_bytes": cap, "max_input_count": 2,
+                                               "source_duration_seconds": asset.duration_seconds, "max_source_duration_seconds": 30}
     elif condition in {"stale_audio_profile", "unrecorded_audio_profile", "no_audio_profile", "lost_audio_receipt"}:
-        assert data["source_audio_input"] == {"status": "unknown", "source_bytes": source_bytes, "input_count": 1}
+        assert data["source_audio_input"] == {"status": "unknown", "source_bytes": source_bytes, "input_count": 1, "source_duration_seconds": asset.duration_seconds}
     elif condition == "no_original_audio":
         assert "source_audio_input" not in data
     else:
@@ -317,7 +320,7 @@ def test_execution_preview_compares_the_complete_authorized_original_audio_sourc
         monkeypatch.setattr(main, "device_runtime", None)
         waiting = main._render_preparation_required(main._creation_execution_control(), task, case.actor)
         assert waiting is (condition != "no_original_audio" and (
-            condition in {"no_audio_profile", "lost_audio_receipt", "stale_audio_profile"} or source_bytes > cap))
+            condition in {"no_audio_profile", "lost_audio_receipt", "stale_audio_profile"} or condition == "long_original" or source_bytes > cap))
     assert database_snapshot(case.repo) == db_before
     assert {file.relative_to(tmp_path): file.read_bytes() for file in tmp_path.rglob("*.json")} == archives_before
 
@@ -418,14 +421,14 @@ def test_preflight_uses_largest_actual_original_mix_batch(monkeypatch):
     unit = 1024 * 1024
     task = SimpleNamespace(workspace_id="local", id="three-originals")
     control = execution_control.CreationExecutionControl(None, None, None, None)
-    sizes = [8 * unit] * 3
-    monkeypatch.setattr(control, "_preview_facts", lambda *a, **kw: (None, None, None, True, False, sizes, None))
-    capacity = {"status": "verified", "max_input_count": 2, "max_input_bytes": 20 * unit}
+    sources = [OriginalAudioInput(8 * unit, 30)] * 3
+    monkeypatch.setattr(control, "_preview_facts", lambda *a, **kw: (None, None, None, True, False, sources, None))
+    capacity = {"status": "verified", "max_input_count": 2, "max_input_bytes": 20 * unit, "max_source_duration_seconds": 30}
     assert not control.source_audio_needs_preparation(task, None, lambda: capacity)
-    assert execution_control.original_audio_load(sizes, capacity)["peak_batch_bytes"] == 16 * unit
-    sizes[:] = [8 * unit, 13 * unit, 3 * unit]
+    assert execution_control.original_audio_load(sources, capacity)["peak_batch_bytes"] == 16 * unit
+    sources[:] = [OriginalAudioInput(n * unit, 30) for n in (8, 13, 3)]
     assert control.source_audio_needs_preparation(task, None, lambda: capacity)
-    sizes.reverse()
+    sources.reverse()
     assert not control.source_audio_needs_preparation(task, None, lambda: capacity)
     capacity["max_input_count"] = 1
     assert control.source_audio_needs_preparation(task, None, lambda: capacity)

@@ -1,6 +1,7 @@
 """Saved canvas and device-profile facts for the production preview."""
 from pathlib import Path
 from stat import S_ISREG
+from typing import NamedTuple
 
 from app.canvas import canvas_size
 from app.device_resource_configuration import backend_identity, current_device_identity
@@ -31,7 +32,12 @@ def render_target(repository, task, plan, *, connection):
     return size, "presenter_cpu_render" if presenter else "cpu_render", montage
 
 
-def source_audio_bytes(repository, task, source, *, plan, timeline, audio, actor, connection):
+class OriginalAudioInput(NamedTuple):
+    size_bytes: int
+    duration_seconds: float
+
+
+def source_audio_facts(repository, task, source, *, plan, timeline, audio, actor, connection):
     """Stat the registered original through the same source reader used at sealing."""
     if actor is None or actor.workspace_id != task.workspace_id or task.owner_user_id != (actor.user_id or actor.member_id):
         return None
@@ -50,16 +56,19 @@ def source_audio_bytes(repository, task, source, *, plan, timeline, audio, actor
         observed = path.stat()
         if (S_ISREG(observed.st_mode) and observed.st_size > 0
                 and repository.material_source_files.material_copy_revision(observed) == source["file_signature"]):
-            return observed.st_size
+            return OriginalAudioInput(observed.st_size, asset.duration_seconds)
     except (KeyError, ValueError, OSError):
         return None
     return None
 
 
-def original_audio_load(sizes, capacity):
+def original_audio_load(inputs: list[OriginalAudioInput], capacity):
     """Original media only. Later reduction units seal their own intermediate files."""
     from app.creation.assembly_manifest import audio_input_batches
-    load = {"source_bytes": sum(sizes), "input_count": len(sizes)}
+    sizes = [item.size_bytes for item in inputs]
+    # Decoding is bounded per complete original, even when only a short excerpt is used.
+    load = {"source_bytes": sum(sizes), "input_count": len(sizes),
+            "source_duration_seconds": max(item.duration_seconds for item in inputs)}
     if capacity["status"] == "verified" and 2 <= capacity["max_input_count"] < len(sizes):
         load["peak_batch_bytes"] = max(map(sum, audio_input_batches(sizes, capacity["max_input_count"])))
     return load
@@ -68,7 +77,8 @@ def original_audio_load(sizes, capacity):
 def audio_input_capacity(budget):
     if budget is None:
         return {"status": "missing"}
-    return {"status": "verified", "max_input_bytes": budget.max_input_bytes, "max_input_count": budget.max_input_count}
+    return {"status": "verified", "max_input_bytes": budget.max_input_bytes, "max_input_count": budget.max_input_count,
+            "max_source_duration_seconds": budget.max_source_duration_seconds}
 
 
 def saved_render_capacity(settings, environment, operation, *, for_admission=False):
