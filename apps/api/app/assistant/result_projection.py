@@ -112,6 +112,28 @@ def execution_readiness_message(readiness: dict | None) -> str:
     return ''
 
 
+def committed_edit_version(result: dict, task_id: str) -> str | None:
+    """Project only a write proved by this turn, never a read of the current head."""
+    if result.get('kind') != 'task_turn':
+        return None
+    saved = result.get('completed_local_edit')
+    if saved and saved.get('task_id') == task_id:
+        return saved['result_version_id']
+    response = result.get('response') or {}
+    if result.get('timeline_action') == 'apply':
+        edit = response.get('edit_request') or {}
+        if edit.get('task_id') == task_id and edit.get('phase') == 'apply' and edit.get('status') == 'recorded':
+            operation = (edit.get('result') or {}).get('operation') or {}
+            if operation.get('status') == 'applied':
+                return operation.get('result_version_id')
+    restore = response.get('timeline_restore') or {}
+    receipt = restore.get('receipt') or {}
+    if (restore.get('action') in ('undo', 'redo') and receipt.get('task_id') == task_id
+            and receipt.get('status') == 'applied'):
+        return receipt['result_version_id']
+    return None
+
+
 def timeline_restore_message(value: dict) -> str:
     receipt = value.get('receipt') or {}
     if receipt.get('status') == 'applied':

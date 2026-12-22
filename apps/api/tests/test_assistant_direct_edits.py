@@ -367,6 +367,12 @@ def test_real_sdk_subtitle_rounds_canvas_replay_restore_and_undo(metadata_http_s
             if len(replies) == 4:
                 assert response.json()["timeline_action"] == "apply"
                 assert state.repo.get_creation_task_montage_plan(workspace_id,task.id)["aspect_ratio"] == "16:9"
+            if response.json().get('timeline_action') == 'apply' or message == "撤销上一步修改":
+                runs = state.repo.agent_run_records
+                run = runs.find_agent_run_by_idempotency_key(f"assistant-turn:{response.json()['turn_id']}")
+                assert [e.refs['timeline_version_id'] for e in runs.list_events(workspace_id, run.id)
+                        if e.event_type == 'timeline.committed'] == [
+                    state.repo.task_records.get_creation_task(workspace_id, task.id).current_timeline_version_id]
             if message == "撤销上一步修改":
                 restored = response.json()['timeline_restore']
                 assert restored['action'] == restored['receipt']['action'] == 'undo'
@@ -1385,12 +1391,23 @@ def test_local_command_subtitle_style_preserves_content_and_skips_repeated_edits
     track, = state.repo.subtitle_records.list_subtitle_tracks('local', state.task.id, timeline_version_id=after.id)
     assert track.cues == state.track.cues and track.style == {**state.track.style, **patch}
     assert state.client.post(url, json=original).json() == result
+
+    def committed_versions(turn_id):
+        store = state.repo.agent_run_records
+        run = store.find_agent_run_by_idempotency_key(f'assistant-turn:{turn_id}')
+        assert run.state == 'succeeded' and run.current_timeline_version_id == after.id
+        events = store.list_events('local', run.id)
+        assert not any(event.event_type.startswith('model.') for event in events)
+        return [event.refs['timeline_version_id'] for event in events if event.event_type == 'timeline.committed']
+
+    assert committed_versions(result['turn_id']) == [after.id]
     for message in (command, f'把字幕改成「{track.cues[0].text}」'):
         repeated, _ = send(message, after)
         assert repeated.status_code == 200, repeated.text
         same = repeated.json()
         assert same['provider'] == 'local' and not same['timeline_action'] and not same['edit_request']
         assert repo.get_turn(same['turn_id'])['result']['local_unchanged']['timeline_version_id'] == after.id
+        assert committed_versions(same['turn_id']) == []
     mixed, _ = send('把字幕移到底部，然后出片', after, local_only=True)
     assert mixed.status_code == 422 and mixed.json()['detail']['submission_effect'] == 'not_submitted'
     invalid, rejected = send('字幕描边宽度设为13', after)

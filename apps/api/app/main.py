@@ -2,6 +2,7 @@ from __future__ import annotations
 from app.creation.task_input_reads import creation_task_from_payload
 from app.creation.media_result_use_case import MediaResultUseCase, MediaResultRejected
 from app.assistant.media_result_binding import AssistantMediaResultBinding
+from app.assistant.result_projection import committed_edit_version
 from app.assistant.execution_binding import AssistantExecutionBinding, ExecutionBindingRejected
 from app.assistant import home_plan_turn_use_case as home_plan
 from app.assistant.stream_response import AssistantStreamTransport
@@ -3618,9 +3619,13 @@ def _finalize_agent_run_for_turn(turn_id: str):
             task = production_repo.task_records.get_creation_task(run.workspace_id, run.creation_task_id)
         except KeyError:
             task = None
-        if task is not None and task.current_timeline_version_id:
-            timeline_version_id = task.current_timeline_version_id
-            bridge.bind_business_facts(timeline_version_id=timeline_version_id)
+        if task is not None:
+            # Keep the version link for navigation even when this turn made no edit.
+            committed = committed_edit_version(result, run.creation_task_id)
+            observed = (result.get("local_unchanged") or {}).get("timeline_version_id")
+            timeline_version_id = committed or observed or task.current_timeline_version_id
+            if committed:
+                bridge.bind_business_facts(timeline_version_id=committed)
     if turn["status"] == "stopped":
         return bridge.finish("cancelled", job_id=job_id, timeline_version_id=timeline_version_id)
     if turn["status"] == "failed":
