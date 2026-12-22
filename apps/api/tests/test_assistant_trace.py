@@ -16,6 +16,34 @@ def test_project_usage_ledger_keeps_measured_estimated_and_unknown_separate():
         'estimated_usage': {'input': 9, 'totalTokens': 9}}
 
 
+def test_confirmed_local_save_contributes_no_model_usage_to_the_ledger():
+    local = {
+        'kind': 'task_turn',
+        'response': {'provider': 'local', 'model': '本地编辑'},
+        'completed_local_edit': {'operation_id': 'edit-1', 'result_version_id': 'version-2'},
+    }
+    turn = {'id': 'turn-local', 'conversation_id': 'conversation-1', 'status': 'completed',
+            'sequence': 1, 'created_at': 'now', 'updated_at': 'now', 'result': local}
+    trace = project_turn_trace(turn)
+    assert trace['model_attempts'] == []
+    assert trace['provider'] is None and trace['model'] is None
+    assert trace['provider_usage'] is None and trace['estimated_cost'] is None
+
+    historical = [
+        {**local, 'response': {'provider': 'deepseek'}, 'usage_status': 'known',
+         'provider_usage': {'totalTokens': 12}},
+        {**local, 'completed_local_edit': {}},
+        {**local, 'model_attempts': [{'id': 'e3a3e884-638c-43ec-bb48-582076b64495:1'}]},
+        {**local, 'usage_status': 'unknown'},
+        {**local, 'response': {}},
+    ]
+    ledger = project_usage_ledger([turn, {'result': {**local, 'model_attempts': []}},
+                                   *({'result': result} for result in historical)])
+    assert ledger == {'turn_count': 7,
+                      'usage_status_counts': {'known': 1, 'estimated': 0, 'unknown': 4},
+                      'measured_usage': {'totalTokens': 12}, 'estimated_usage': None}
+
+
 def test_persisted_success_failure_cancel_and_retry_receipts_are_read_back(tmp_path):
     repo = ConversationRepository(tmp_path / 'usage.sqlite3')
     chat = repo.create('w', 'm', 'home', 'home')

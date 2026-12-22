@@ -179,6 +179,17 @@ def project_usage_ledger(turns: list[dict]) -> dict:
     counts = {'known': 0, 'estimated': 0, 'unknown': 0}
     for turn in turns:
         result = turn.get('result') if isinstance(turn.get('result'), dict) else {}
+        response = result.get('response')
+        saved_edit = result.get('completed_local_edit')
+        # A verified local save still counts as a conversation turn. Preserve
+        # any original model receipt, including one with unknown usage.
+        if (result.get('kind') == 'task_turn'
+                and isinstance(response, dict) and response.get('provider') == 'local'
+                and isinstance(saved_edit, dict) and saved_edit
+                and result.get('model_attempts') in (None, [])
+                and all(result.get(key) is None for key in
+                        ('session_id', 'provider', 'model', 'usage_status', 'provider_usage', 'usage_details'))):
+            continue
         status = result.get('usage_status')
         usage = result.get('provider_usage') if isinstance(result.get('provider_usage'), dict) else None
         values = {key: value for key, value in (usage or {}).items()
