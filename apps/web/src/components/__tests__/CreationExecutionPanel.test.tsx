@@ -34,6 +34,42 @@ function panel(compact: boolean, status: JobStatus, failureReason: string) {
     onCancel={vi.fn()} onOpenMontage={vi.fn()} />;
 }
 
+it("shows the verified subtitle preparation in the tray and production details", async () => {
+  const user = userEvent.setup();
+  const waiting: CreationExecutionStatus = { ...execution("interrupted", "当前作品需要准备 1 层图文与字幕，准备好后可继续制作。"),
+    current_stage: "render" };
+  const preview: CreationExecutionPreview = {
+    task_id: "task-1", script_id: "script-1", script_title: "已确认文案",
+    script_updated_at: "2026-10-26T00:00:00Z", script_sections_total_count: 0, script_sections_loaded: false,
+    plan_id: "plan-1", narration_source: null, input_digest: "digest-1",
+    render_specification: { width_px: 1920, height_px: 1080, profile: { status: "unknown" } },
+    picture_preparation: { timeline_version_id: `timeline-${internal}`, overlay_count: 1 },
+    requirements: { aspect_ratio: "16:9", duration_target_seconds: 30, presenter_share_target: 0,
+      lipsync_quality: "fast", selected_voice: null, can_continue: true, continuation_blocker: null, template_settings: {} },
+  };
+  const view = (status: CreationExecutionStatus) => <CreationExecutionPanel taskStage="montage" taskReason={null}
+    voice={null} availableVoices={[]} preview={preview} execution={status} busy={false} compact
+    onStart={vi.fn()} onResume={vi.fn()} onCancel={vi.fn()} onOpenMontage={vi.fn()} />;
+  const { rerender } = render(view(waiting));
+  const summary = screen.getByRole("region", { name: "制作状态" });
+  expect(summary).toHaveTextContent("等待设备准备");
+  expect(summary).toHaveTextContent("请先完成 1 层图文与字幕的设备准备，再继续制作。");
+  await user.click(within(summary).getByRole("button", { name: "查看制作详情" }));
+  const details = await screen.findByRole("dialog", { name: "制作文案与要求" });
+  expect(within(details).getByRole("link", { name: "查看设备准备" }))
+    .toHaveAttribute("href", "/settings?section=runtime&task_id=task-1");
+  await user.click(within(details).getByText("步骤与后台记录"));
+  const queue = within(details).getByLabelText("制作安排状态");
+  expect(queue).toHaveTextContent("请先完成 1 层图文与字幕的设备准备，再继续制作。");
+  expect(details).not.toHaveTextContent("暂未提供等待原因");
+  expect(document.body).not.toHaveTextContent(internal);
+  expect(document.body).not.toHaveTextContent(waiting.job!.failure_reason!);
+
+  rerender(view({ ...waiting, waiting_reason: "当前任务授权已变化，请核对权限。" }));
+  expect(queue).toHaveTextContent("当前任务授权已变化，请核对权限。");
+  expect(queue).not.toHaveTextContent("图文与字幕");
+});
+
 it("uses the saved edit length with the pinned template in finished work without an execution preview", () => {
   const settings: VideoTemplateSettings = {
     kind: "composition", language: "en-US", aspect_ratio: "16:9", duration_target_seconds: 6, voice: null,

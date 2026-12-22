@@ -298,18 +298,24 @@ export function CreationExecutionPanel({ taskReason, sourceMedia, voice, availab
         : null;
     const hasInitialExecutionControls = !job || job.kind === "creation_task_execution";
     const failedOrInterrupted = job?.status === "failed" || job?.status === "interrupted";
-    const failureMessage = failedOrInterrupted
+    const currentStage = execution?.current_stage;
+    const picturePreparation = job?.status === "interrupted" && hasInitialExecutionControls
+        && currentStage === "render" && !execution?.waiting_reason && !previewStale
+        && preview?.task_id === execution?.task_id ? preview?.picture_preparation : null;
+    const picturePreparationMessage = picturePreparation
+        ? `请先完成 ${picturePreparation.overlay_count} 层图文与字幕的设备准备，再继续制作。`
+        : null;
+    const failureMessage = failedOrInterrupted && !picturePreparationMessage
         ? failureMessages.get(job.failure_reason ?? "")
             ?? (job.failure_reason?.startsWith("固定输入超出当前执行档：")
                 ? "本次制作超出设备已准备的范围。请调整制作要求或重新准备设备后再核对。"
                 : job.status === "interrupted" ? "制作中断，请核对上次处理结果。" : "这一步未完成，请核对制作要求和上次处理结果。")
         : job?.status === "cancelled" ? "制作已停止。" : null;
-    const failureImpact = failureMessage && job?.impact ? failureImpacts.get(job.impact) : null;
-    const currentStage = execution?.current_stage;
+    const failureImpact = (failureMessage || picturePreparationMessage) && job?.impact ? failureImpacts.get(job.impact) : null;
     const currentStageLabel = currentStage && Object.hasOwn(stageLabels, currentStage) ? stageLabels[currentStage] : null;
     const waitingMessage = execution?.waiting_reason
         ? waitingMessages.get(execution.waiting_reason) ?? "暂不能确认等待原因。"
-        : null;
+        : picturePreparationMessage;
     const continuationBlocker = preview && !preview.requirements.can_continue
         ? blockerMessages.get(preview.requirements.continuation_blocker ?? "")
             ?? (sourceMedia ? "暂不能开始制作，请重新核对原片和制作要求。" : "暂不能开始制作，请重新核对文案和制作要求。")
@@ -322,7 +328,8 @@ export function CreationExecutionPanel({ taskReason, sourceMedia, voice, availab
     const resumable = hasInitialExecutionControls && (resumeWaiting || needsOutput || job?.status === "failed" || job?.status === "cancelled" || job?.status === "interrupted");
     const statusText = locators?.items.some(item => !item.adopted) ? "等待画面确认" : locators?.items.some(item => item.adopted) ? "采用已保存，待继续原作业" : job?.status === "queued" ? "已排队" : job?.status === "running" ? "后台制作中"
         : job?.status === "failed" ? "制作停在失败步骤" : job?.status === "cancelled" ? "已在安全边界停止"
-            : job?.status === "interrupted" ? "应用中断，等待继续" : job?.status === "succeeded" ? execution?.video_ready ? "成片已生成，等待检查" : "成片产物需要检查" : "等待开始";
+            : picturePreparationMessage ? "等待设备准备" : job?.status === "interrupted" ? "应用中断，等待继续"
+                : job?.status === "succeeded" ? execution?.video_ready ? "成片已生成，等待检查" : "成片产物需要检查" : "等待开始";
     const resumeAction = resumable ? <Button className="modern-primary-button" disabled={busy || previewStale || !preview?.requirements.can_continue} onClick={onResume} type="button">
         {sourceMedia ? needsOutput ? "重新输出当前剪辑" : "继续原片制作" : needsOutput ? "确认以上文案和要求，仅重新输出当前剪辑" : "确认以上文案和要求，继续制作"}
     </Button> : null;
