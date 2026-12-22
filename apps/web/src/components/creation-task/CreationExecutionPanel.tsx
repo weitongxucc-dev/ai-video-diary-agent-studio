@@ -124,10 +124,11 @@ function SourceAudioInput({ input }: {
     </>;
 }
 
-function RenderSpecification({ taskId, specification, sourceAudioInput }: {
+function RenderSpecification({ taskId, specification, sourceAudioInput, presenterRendering }: {
     taskId: string;
     specification: NonNullable<CreationExecutionPreview["render_specification"]>;
     sourceAudioInput: CreationExecutionPreview["source_audio_input"];
+    presenterRendering: boolean;
 }) {
     const { width_px: width, height_px: height, profile } = specification;
     const profileMessage = {
@@ -135,14 +136,27 @@ function RenderSpecification({ taskId, specification, sourceAudioInput }: {
         stale: "已保存设备档与当前设备或画面工具不再匹配，或工具暂不可核对。",
         unknown: "暂不能核实适用于这次制作的画幅上限。",
     };
-    return <>
-        <p>目标成片画幅 {width} × {height} 像素</p>
-        {profile.status === "verified" ? <>
-            <p>已核对的画幅上限 {profile.max_width_px} × {profile.max_height_px} 像素</p>
-            <p>{width > profile.max_width_px || height > profile.max_height_px
+    let capacity;
+    if (profile.status === "verified") {
+        const { max_width_px: maxWidth, max_height_px: maxHeight } = profile;
+        const longEdge = Math.max(maxWidth, maxHeight);
+        const shortEdge = Math.min(maxWidth, maxHeight);
+        const limit = presenterRendering ? `宽 ${maxWidth}、高 ${maxHeight}` : `长边 ${longEdge}、短边 ${shortEdge}`;
+        const withinLimit = Math.min(width, height) > 0 && (presenterRendering
+            ? width <= maxWidth && height <= maxHeight
+            : Math.max(width, height) <= longEdge && Math.min(width, height) <= shortEdge);
+        capacity = <>
+            <p>已核对的画幅上限 {limit} 像素</p>
+            <p>{!withinLimit
                 ? "目标画幅超出已保存的设备档上限。"
                 : "目标画幅在已保存的设备档上限内。"}制作仍需核对其他资源与执行条件。</p>
-        </> : <p>{profileMessage[profile.status]}</p>}
+        </>;
+    } else {
+        capacity = <p>{profileMessage[profile.status]}</p>;
+    }
+    return <>
+        <p>目标成片画幅 {width} × {height} 像素</p>
+        {capacity}
         {sourceAudioInput && <SourceAudioInput input={sourceAudioInput} />}
         <p><Link href={`/settings?section=runtime&task_id=${encodeURIComponent(taskId)}`}>查看设备准备</Link></p>
     </>;
@@ -354,7 +368,7 @@ export function CreationExecutionPanel({ taskReason, sourceMedia, voice, availab
       {previewStale ? <p role="status">制作前览已过期，请重新核对文案和制作要求。{onRefreshPreview ? <Button variant="outline" disabled={busy} onClick={onRefreshPreview}>重新核对文案和制作要求</Button> : null}</p> : null}
       <section className={styles.executionRequirements} aria-label="这次制作要求">
         <p>画幅 {preview.requirements.aspect_ratio} · 目标时长 {preview.requirements.duration_target_seconds} 秒 · {preview.requirements.presenter_selection ? "指定单段出镜" : `露脸目标 ${preview.requirements.presenter_share_target}%`}</p>
-        {!previewStale && preview.render_specification ? <RenderSpecification taskId={preview.task_id} specification={preview.render_specification} sourceAudioInput={preview.source_audio_input} /> : null}
+        {!previewStale && preview.render_specification ? <RenderSpecification taskId={preview.task_id} specification={preview.render_specification} sourceAudioInput={preview.source_audio_input} presenterRendering={preview.requirements.presenter_share_target > 0} /> : null}
         {sourceMedia ? <p>{mixedSourceAudio ? "部分片段保留原声" : sourceMedia.preserve_audio ? "保留原声" : "不使用原声音轨"}</p> : <p>口型：{preview.requirements.lipsync_quality === "high" ? "高精度" : "较快档"} · {preview.narration_source?.source_kind === "recorded"
                 ? `配音来源：本人录音 · 已采用 · ${preview.narration_source.duration_seconds.toFixed(1)} 秒`
                 : preview.narration_source?.source_kind === "generated"
