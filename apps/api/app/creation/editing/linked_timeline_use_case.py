@@ -8,7 +8,7 @@ from datetime import UTC
 from app.audio_timeline import bounded_audio_context
 from datetime import datetime
 from app.visual_effects import fade_filters
-from app.linked_timeline import remove_time_ranges
+from app.linked_timeline import LINKED_EDIT_OPERATIONS, PLAYHEAD_OPERATIONS, remove_time_ranges
 from app.creation.editing.edit_scope import edit_scope_blocker
 from dataclasses import dataclass, field, replace
 import subprocess
@@ -32,18 +32,9 @@ from app.production import material_segment_eligible, effective_segment_usage_ro
 from uuid import uuid4
 from app.task_audio import media_digest
 
-PLAYHEAD_OPERATIONS = frozenset({'InsertClipAtPlayhead', 'OverwriteClipAtPlayhead'})
-
-
 def playhead_rejected(status, reason):
     return EditPreviewRejected(status, {'error': 'playhead_edit_rejected', 'reason': str(reason),
                                        'submission_effect': 'not_applied'})
-
-
-LINKED_EDIT_OPERATIONS = frozenset({
-    'ChangeLinkedSpeed', 'DeleteClip', 'DuplicateClip', 'InsertClip',
-    *PLAYHEAD_OPERATIONS, 'RemoveTimelineRanges',
-})
 
 
 @dataclass(frozen=True)

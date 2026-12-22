@@ -47,7 +47,7 @@ from app.graphic_sources import resolve_graphic_source
 from app.graphic_overlays import validate_overlays
 from app.media.video_track_picture import track_picture_spans
 from app.visual_effects import fade_filters, clip_playback_rate
-from app.linked_timeline import reorder_linked_group
+from app.linked_timeline import LINKED_EDIT_OPERATIONS, PLAYHEAD_OPERATIONS, reorder_linked_group
 from app.subtitle_edits import normalize_subtitle_text_and_breaks
 from app.subtitle_schedule import narration_schedule, retime_subtitle_tracks
 from app.subtitle_tracks import (SubtitleTrack as SubtitleExecutionTrack,
@@ -749,13 +749,18 @@ class MetadataEditUseCase:
         audio_edit = operation_payload.get('edit') if operation_type == 'EditAudioTimeline' else None
         if isinstance(audio_edit, dict) and audio_edit.get('action') == 'replace_narration':
             carried_tracks = [replace(track, status='unavailable', artifact_ref=None, transform_id=None, failure_reason='整条旁白已更换，旧字幕时间尚未复核。', impact='原字幕文字已保留，但旧字幕轨不能作为新旁白的有效字幕输出。', repair_action='逐条检查字幕文字和时间，确认后重新生成字幕与成片。') for track in carried_tracks]
-        if operation_type in {'RegenerateNarrationSegment', 'DeleteClip', 'DuplicateClip', 'InsertClip', 'ChangeLinkedSpeed', 'EditCompoundTimeline', 'RemoveSilence', 'RemoveTimelineRanges', 'AlignSubtitleTiming', 'ReorderClip', 'ReorderTimelineItems'}:
+        if operation_type in LINKED_EDIT_OPERATIONS | {
+            'RegenerateNarrationSegment', 'EditCompoundTimeline', 'RemoveSilence', 'AlignSubtitleTiming',
+            'ReorderClip', 'ReorderTimelineItems',
+        }:
             try:
                 if operation_type == 'RegenerateNarrationSegment':
                     carried_tracks = retime_subtitle_tracks(carried_tracks, source_plan.cues, updated_plan.cues)
                     carried_tracks = [replace(track, status='unavailable', artifact_ref=None, transform_id=None, failure_reason='局部配音已更新，字幕时间尚未复核。', impact='原字幕文字已保留，旧字幕产物不能作为新旁白的有效输出。', repair_action='核对字幕文字和时间后重新生成字幕与成片。') if track.status == 'valid' else track for track in carried_tracks]
                 for index, track in enumerate(carried_tracks):
                     if operation_type == 'RegenerateNarrationSegment' or track.artifact_ref is not None:
+                        continue
+                    if operation_type in PLAYHEAD_OPERATIONS and track.status != 'valid':
                         continue
                     artifact_ref, transform_id = self.publish_subtitle_text(workspace_id=workspace_id, task_id=task.id, proposal_id=proposal.id, kind='subtitle_compound' if operation_type == 'EditCompoundTimeline' else 'subtitle_retime', input_refs=[f'timeline:{source_version.id}', updated_plan.narration_audio_path, *([operation_payload['source_audio_ref']] if operation_type == 'AlignSubtitleTiming' else [])], content=render_srt(execution_subtitle_track(track)), engine='subtitle-srt/v1' if operation_type in {'EditCompoundTimeline', 'AlignSubtitleTiming'} else 'timeline-clock-v1', parameters={'language': track.language, 'operation': operation_type})
                     carried_tracks[index] = clone_subtitle_track(track, timeline_version_id=result_version_id, artifact_ref=artifact_ref, transform_id=transform_id)

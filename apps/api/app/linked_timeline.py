@@ -10,6 +10,13 @@ from app.graphic_overlays import splice_overlays
 from app.creation.visual_template_contracts import retime_template_motion
 
 
+PLAYHEAD_OPERATIONS = frozenset({'InsertClipAtPlayhead', 'OverwriteClipAtPlayhead'})
+LINKED_EDIT_OPERATIONS = frozenset({
+    'ChangeLinkedSpeed', 'DeleteClip', 'DuplicateClip', 'InsertClip',
+    *PLAYHEAD_OPERATIONS, 'RemoveTimelineRanges',
+})
+
+
 def splice_intervals(duration_ms: int, start_ms: int, end_ms: int, action: str):
     """Return (old start, old end, new start) for retained/copied time ranges."""
     if not 0 <= start_ms < end_ms <= duration_ms:

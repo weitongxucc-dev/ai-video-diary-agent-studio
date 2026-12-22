@@ -7,6 +7,7 @@ import pytest
 
 import app.main as main
 from app.audio_timeline import TimelineAudioTrack
+from app.creation.transactions import clone_subtitle_track
 from app.montage import creation_task_montage_plan_from_payload, creation_task_montage_plan_to_payload
 from app.schemas import CreationTaskExactEditRequest
 from app.visual_effects import VisualEffects
@@ -14,6 +15,7 @@ from _media_preview_test_fixtures import configure_synthetic_media_budgets
 from test_material_edit_qualification import material_edit_state as material_edit_state  # noqa: F401
 from test_montage_pipeline import person_render_edit_state as person_render_edit_state  # noqa: F401
 from test_montage_pipeline import _granted_domain_preview_adapter
+from test_typed_assistant_edits_api import linked_speed_http_state as linked_speed_http_state  # noqa: F401
 
 
 @pytest.fixture
@@ -76,6 +78,9 @@ def test_catalog_exposes_shared_schema_units_and_true_nested_targets(fine_state)
     actions = {item["operation_type"]: item for item in cap["operations"]}
     assert actions["EditAudioTimeline"]["required_fields"] == ["audio_edit"]
     assert actions["AdjustVisualEffects"]["required_fields"] == ["clip_ids", "effects"]
+    direct = {item['operation_type']: item for item in cap['direct_apply']['operations']}
+    assert direct['InsertClip']['required_fields'] == ['asset_id', 'clip_id', 'segment_id']
+    assert direct['ChangeLinkedSpeed']['required_fields'] == ['clip_id', 'playback_rate']
     assert actions["EditAudioTimeline"]["available"] and actions["AdjustVisualEffects"]["available"]
     assert "毫秒" in cap["units"]["audio_edit.values.fade_out_ms"]
     assert "仅music" in cap["units"]["audio_edit.values.duck_under_voice"]
@@ -364,3 +369,118 @@ def test_fixed_audio_compiler_distinguishes_duplicate_and_missing_roles(fine_sta
         update={'tracks': [t for t in fine_state.plan.audio_timeline.tracks if t.role != 'music']}))
     with pytest.raises(EditConflict):
         compile_fixed_audio('把音乐音轨静音', creation_task_montage_plan_to_payload(plan))
+
+
+def test_exact_picture_speed_and_linked_multiplier_have_distinct_clock_effects(linked_speed_http_state, monkeypatch):
+    state = linked_speed_http_state
+    scope = state.task.workspace_id, state.task.id
+    repo = state.repo
+    exact = state.url + '/edits/exact'
+    initial = repo.get_creation_task_montage_plan(*scope)
+    initial_jobs = repo.job_records.list_job_runs(*scope)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('exact draft speed changes cannot start a media runtime or a model turn')
+
+    monkeypatch.setattr(main, '_creation_runtime', forbidden)
+    monkeypatch.setattr(main, 'run_task_turn', forbidden)
+
+    def request(operation, rate, version):
+        return {'operation_type': operation, 'clip_id': 'clip', 'playback_rate': rate,
+                'request_id': str(uuid4()), 'expected_timeline_version_id': version.id,
+                'expected_timeline_sequence': version.sequence}
+
+    picture = state.client.post(exact, json=request('ChangeClipSpeed', .5, state.base))
+    assert picture.status_code == 200, picture.text
+    picture_id = picture.json()['operation']['result_version_id']
+    picture_version = repo.timeline_records.get_timeline_version(scope[0], picture_id)
+    slowed = picture_version.snapshot['montage']
+    assert (slowed['clips'][0]['source_end_seconds'], slowed['clips'][0]['timeline_end_seconds']) == (1, 2)
+    assert slowed['clips'][1:] == initial['clips'][1:]
+    assert slowed['duration_seconds'] == initial['duration_seconds']
+    assert slowed['audio_timeline'] == initial['audio_timeline']
+    assert repo.job_records.list_job_runs(*scope) == initial_jobs
+
+    payload = request('ChangeLinkedSpeed', 2, picture_version)
+    linked = state.client.post(exact, json=payload)
+    assert linked.status_code == 200, linked.text
+    linked_id = linked.json()['operation']['result_version_id']
+    linked_version = repo.timeline_records.get_timeline_version(scope[0], linked_id)
+    assert linked_version.parent_version_id == picture_id
+    montage = linked_version.snapshot['montage']
+    assert (montage['clips'][0]['source_end_seconds'], montage['clips'][0]['timeline_end_seconds']) == (1, 1)
+    assert (montage['clips'][1]['timeline_start_seconds'], montage['duration_seconds']) == (1, 3)
+    track, = repo.subtitle_records.list_subtitle_tracks(*scope, timeline_version_id=linked_id)
+    assert [(cue.start_seconds, cue.end_seconds) for cue in track.cues] == [(0, 1), (1, 3)]
+    assert montage['audio_timeline']['tracks'][0]['clips'][0]['playback_rate'] == 2
+    saved_jobs = repo.job_records.list_job_runs(*scope)
+    subtitle_job, = [job for job in saved_jobs if job not in initial_jobs]
+    assert (subtitle_job.kind, subtitle_job.status) == ('subtitle_retime', 'succeeded')
+    assert subtitle_job.output_refs and all(ref.endswith('.srt') for ref in subtitle_job.output_refs)
+    assert state.client.post(exact, json=payload).json()['operation'] == linked.json()['operation']
+    assert len(repo.edit_records.list_edit_operations(*scope)) == 2
+    assert repo.task_records.get_creation_task(*scope).current_timeline_version_id == linked_id
+    assert repo.job_records.list_job_runs(*scope) == saved_jobs
+
+
+@pytest.mark.parametrize(('operation', 'bounds', 'subtitle_times'), [
+    ('InsertClipAtPlayhead', {}, [(0, 1), (2, 3), (3, 5)]),
+    ('OverwriteClipAtPlayhead', {'overwrite_end_seconds': 2}, [(0, 1), (2, 4)]),
+])
+def test_exact_playhead_save_keeps_a_valid_retimed_subtitle_track(linked_speed_http_state, operation, bounds, subtitle_times):
+    state = linked_speed_http_state
+    scope = state.task.workspace_id, state.task.id
+    # The original audio here is an adopted workspace track, with no generated narration to restore.
+    snapshot = {key: value for key, value in state.base.snapshot.items() if key != 'narration_cache_key'}
+    original = clone_subtitle_track(state.track, timeline_version_id='playhead-base')
+    assert original.status == 'valid' and original.artifact_ref and original.transform_id
+    waiting_track = replace(original, id='waiting-en', language='en-US', source_language='zh-CN',
+                            generation_method='translation', status='unavailable', artifact_ref=None, transform_id=None,
+                            failure_reason='配音已修改', impact='旧翻译尚未复核', repair_action='请检查英文字幕')
+    baseline = replace(state.base, id=original.timeline_version_id, parent_version_id=state.base.id,
+        sequence=state.base.sequence + 1, snapshot={**snapshot, 'subtitle_track_ids': [original.id, waiting_track.id]})
+    state.repo.timeline_records.create_timeline_version(baseline)
+    state.repo.subtitle_records.create_subtitle_track(original)
+    state.repo.subtitle_records.create_subtitle_track(waiting_track)
+    exact = state.url + '/edits/exact'
+    payload = {
+        'operation_type': operation, 'request_id': str(uuid4()),
+        'expected_timeline_version_id': baseline.id, 'expected_timeline_sequence': baseline.sequence,
+        'asset_id': state.asset.id, 'segment_id': state.asset.segments[0].id,
+        'source_start_seconds': 2, 'source_end_seconds': 3, 'playhead_seconds': 1, **bounds,
+    }
+    response = state.client.post(exact, json=payload)
+    current = state.repo.task_records.get_creation_task(*scope).current_timeline_version_id
+    assert response.status_code == 200, (response.text, current, baseline.id)
+    saved = response.json()['operation']
+    version_id = saved['result_version_id']
+    assert current == version_id
+    tracks = {track.language: track for track in state.repo.subtitle_records.list_subtitle_tracks(*scope, timeline_version_id=version_id)}
+    track = tracks['zh-CN']
+    unavailable = tracks['en-US']
+    assert track.status == 'valid' and track.artifact_ref and track.transform_id
+    assert (unavailable.status, unavailable.artifact_ref, unavailable.transform_id) == ('unavailable', None, None)
+    assert track.artifact_ref != original.artifact_ref
+    assert [(cue.start_seconds, cue.end_seconds) for cue in track.cues] == subtitle_times
+    transform = state.repo.lineage_records.get_transform_run(scope[0], track.transform_id)
+    assert transform.transform_type == 'subtitle_retime' and transform.status == 'succeeded'
+    assert transform.parameters == {'language': track.language, 'operation': operation}
+    assert transform.output_refs == [track.artifact_ref]
+    srt = state.store.resolve_file(track.artifact_ref).read_text(encoding='utf-8')
+    assert [line for line in srt.splitlines() if ' --> ' in line] == [
+        f'00:00:{start:02d},000 --> 00:00:{end:02d},000' for start, end in subtitle_times
+    ]
+
+    undo = state.client.post(state.url + '/timeline/undo', json={'request_id': str(uuid4())})
+    assert undo.status_code == 200, undo.text
+    undo_id = undo.json()['operation']['result_version_id']
+    restored = next(track for track in state.repo.subtitle_records.list_subtitle_tracks(*scope, timeline_version_id=undo_id)
+                    if track.language == 'zh-CN')
+    assert restored.cues == original.cues
+    assert (restored.artifact_ref, restored.transform_id) == (original.artifact_ref, original.transform_id)
+
+    jobs = state.repo.job_records.list_job_runs(*scope)
+    replay = state.client.post(exact, json=payload)
+    assert replay.status_code == 200 and replay.json()['operation'] == saved
+    assert state.repo.task_records.get_creation_task(*scope).current_timeline_version_id == undo_id
+    assert state.repo.job_records.list_job_runs(*scope) == jobs
