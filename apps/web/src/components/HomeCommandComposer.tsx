@@ -8,7 +8,7 @@ import { Button } from "./ui/button";
 import Image from "next/image";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { apiUrl, confirmCreationPlan, confirmCreationTaskEdit, previewCreationPlan, sendCreationTaskAssistantTurn, sendMaterialAssistantTurn, sendWorkspaceAssistantPlanTurn, undoCreationTaskTimeline, updateAssistantPlanPreview } from "@/lib/api";
-import { CreationPlanApiError, isLocalEditNotResolved } from "@/lib/api/creation-transport";
+import { CreationPlanApiError, isLocalEditInvalidStyle, isLocalEditNotResolved } from "@/lib/api/creation-transport";
 import { readCreationTaskTimelineRestore } from '@/lib/api';
 import type { AssistantConversation, AssistantConversationTurn, CreationPlanPreview, CreationTask, CreationTaskEditConfirmResponse, CreationTaskEditPreviewResponse, MaterialAssistantResult, MaterialAssistantSelection, WorkspaceAssistantPlanTurnResponse } from "@/lib/types";
 import { PreflightFacts } from "@/components/CreateProductionTaskForm";
@@ -376,6 +376,10 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
       }
       if (!needsReadback && !responseReceived) taskModel?.settle(refusal ?? "rejected");
       if (revision === scopeRevision.current && (!requestConversationId || assistant.isCurrentConversation(requestConversationId))) {
+        if (!turnStarted && !responseReceived && isLocalEditInvalidStyle(cause)) {
+          if (draftRecovered) throw cause;
+          return;
+        }
         if (localOnly && !turnStarted && draftRecovered && isLocalEditNotResolved(cause)) throw cause;
         if (versionConflict) {
           setTaskVersionConflict(latestTaskFacts.current);

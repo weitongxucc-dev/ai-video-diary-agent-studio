@@ -27,7 +27,7 @@ import { createPortal } from "react-dom";
 import remarkGfm from "remark-gfm";
 import Link from "next/link";
 import { getAgentRunTrajectory, getAssistantCapabilities, taskMediaJobLabel, taskMediaResourceCheckLabel } from "@/lib/api";
-import { isLocalEditNotResolved, localEditNotResolvedMessage } from "@/lib/api/creation-transport";
+import { isLocalEditInvalidStyle, isLocalEditNotResolved, localEditInvalidStyleMessage, localEditNotResolvedMessage } from "@/lib/api/creation-transport";
 import type { AssistantConversation, AssistantConversationTurn, AssistantScriptToolReceipt, ResourceAdmissionReceipt } from "@/lib/types";
 import type { AgentRunTrajectory } from "@/lib/types/agent-runs";
 import type { AssistantGoalContinuation, AssistantInputReceipt, AssistantStoryboardRegeneration, AssistantScriptWindowRequest, AssistantResultStage, OpenAssistantResult } from "@/lib/types/assistant";
@@ -1377,8 +1377,13 @@ export function AssistantConversationPanel({
       else await onSend(text);
       focus?.focus();
     } catch (cause) {
-      if (canSendLocally && isLocalEditNotResolved(cause)) {
-        if (conversationId && state.isCurrentConversation(conversationId)) setError(localEditNotResolvedMessage);
+      const refusal = isLocalEditInvalidStyle(cause) ? localEditInvalidStyleMessage
+        : canSendLocally && isLocalEditNotResolved(cause) ? localEditNotResolvedMessage : null;
+      if (refusal) {
+        if (conversationId && state.isCurrentConversation(conversationId)) {
+          setError(refusal);
+          focus?.focus();
+        }
       } else setError("暂时无法确认本次发送。请先查看当前对话中的结果。");
     }
     finally { setSendingInput(false); }

@@ -4446,6 +4446,36 @@ it.each(["text", "position"] as const)("shows one concrete saved subtitle %s rep
   expect(screen.getByText("修改已保存，可撤销；成片尚未重新生成")).toBeVisible();
 });
 
+it.each([
+  [{font_size: 64}, {font_size: 64}, true],
+  [{primary_color: "#FFD54F"}, {primary_color: "#FFD54F"}, true],
+  [{font_size: 64}, {font_size: 65}, false],
+  [{font_size: 64}, {font_size: 64, stroke_width: 2}, false],
+] as const)("deduplicates a subtitle style reply only for the matching single applied field (%j, %j)", (style, savedStyle, matches) => {
+  const saved = conversation("task");
+  const turn = saved.turns[0];
+  const summary = "字幕样式已保存，可以撤销。成片尚未更新。";
+  turn.assistant_text = summary;
+  turn.status = "completed";
+  const operation = { id: "subtitle-style-1", task_id: "task-one", workspace_id: saved.workspace_id, status: "applied",
+    operation_type: "ConfigureSubtitleTrack", base_version_id: "before", result_version_id: "after",
+    payload: { base_version_id: "before", style: savedStyle } };
+  turn.result = { kind: "task_turn", timeline_action: "apply",
+    completed_local_edit: { scope: "subtitle_style", task_id: "task-one", request_id: "request-1",
+      operation_id: operation.id, base_version_id: "before", result_version_id: "after", summary, style },
+    response: { provider: "local", model: "本地编辑", timeline_action: "apply", edit_request: { task_id: "task-one", request_id: "request-1",
+      phase: "apply", status: "recorded", result: { operation } } } };
+  const open = vi.fn();
+  render(<AssistantConversationPanel state={state({conversation:saved})} input="" onInput={vi.fn()}
+    onSend={vi.fn()} onOpenResultStage={open} busy={false} configured scopeLabel="当前作品"/>);
+  expect(screen.getAllByText(summary)).toHaveLength(1);
+  const generic = screen.queryByText("修改已保存，可撤销；成片尚未重新生成");
+  if (matches) expect(generic).not.toBeInTheDocument();
+  else expect(generic).toBeVisible();
+  fireEvent.click(screen.getByRole("button", {name: "查看当前剪辑"}));
+  expect(open).toHaveBeenCalledExactlyOnceWith("montage", turn);
+});
+
 it("keeps the concrete saved gain reply and folds supplementary admission facts", () => {
   const saved = conversation("task");
   const turn = saved.turns[0];

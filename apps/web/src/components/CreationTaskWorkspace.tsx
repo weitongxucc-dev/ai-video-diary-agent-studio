@@ -24,7 +24,7 @@ import { isLocalAuthMode } from "@/lib/auth/routing";
 import { ensureLocalMemberIdentity } from "@/lib/local-member-auth";
 import { createClient } from "@/lib/supabase/client";
 import { CreationPlanApiError } from "@/lib/api";
-import { isLocalEditNotResolved } from "@/lib/api/creation-transport";
+import { isLocalEditInvalidStyle, isLocalEditNotResolved } from "@/lib/api/creation-transport";
 import { Tabs, TabsContent } from "./ui/tabs";
 import { Button } from "./ui/button";
 import { MediaVisibility } from "./ui/media-visibility";
@@ -1549,6 +1549,10 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       }
       if (!needsReadback && !responseReceived) taskModel?.settle(refusal ?? "rejected");
       if (!needsReadback && !refusal && ownsRequest() && revision === editContextRevision.current && !mediaController.current?.signal.aborted && !(cause instanceof TaskMediaJobError && ["cancelled", "stale"].includes(cause.job.status)) && (!requestConversationId || assistantConversation.isCurrentConversation(requestConversationId))) {
+        if (!turnStarted && !responseReceived && isLocalEditInvalidStyle(cause)) {
+          if (draftRecovered) throw cause;
+          return;
+        }
         if (localOnly && !turnStarted && draftRecovered && isLocalEditNotResolved(cause)) throw cause;
         setError(errorDetails(cause));
         if (activeView === "script") {

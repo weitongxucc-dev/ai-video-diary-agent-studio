@@ -123,6 +123,20 @@ export function completedSubtitleReplyMatchesReceipt(turn: AssistantConversation
       && "position" in proof && (proof.position === "top" || proof.position === "middle" || proof.position === "bottom")
       && "style" in payload && payload.style?.position === proof.position;
   }
+  if (proof.scope === "subtitle_style") {
+    if (response.provider !== "local" || op.operation_type !== "ConfigureSubtitleTrack"
+      || !("style" in proof) || !proof.style || typeof proof.style !== "object"
+      || !("style" in payload) || !payload.style || typeof payload.style !== "object") return false;
+    const requested = Object.entries(proof.style);
+    const saved = Object.entries(payload.style);
+    if (requested.length !== 1 || saved.length !== 1) return false;
+    const [[field, value]] = requested;
+    const [[savedField, savedValue]] = saved;
+    if (field !== savedField || value !== savedValue) return false;
+    if (field === "font_size" || field === "stroke_width" || field === "background_opacity") return typeof value === "number";
+    return (field === "primary_color" || field === "stroke_color" || field === "background_color" || field === "emphasis_color")
+      && typeof value === "string";
+  }
   return proof.scope === "single_subtitle_text_edit" && op.operation_type === "UpdateSubtitleCue"
     && "cue_id" in payload && "text" in payload
     && "target_id" in proof && proof.target_id === payload.cue_id

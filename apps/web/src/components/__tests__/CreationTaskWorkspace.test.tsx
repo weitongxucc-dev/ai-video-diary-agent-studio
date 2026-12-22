@@ -1451,6 +1451,35 @@ describe("CreationTaskWorkspace", () => {
     else expect(mocks.askAssistant.mock.calls[0][1]).toHaveProperty("local_only", true);
   });
 
+  it.each([
+    {entry: "workbench", configured: false}, {entry: "workbench", configured: true},
+    {entry: "context", configured: false}, {entry: "context", configured: true},
+  ])("keeps an invalid subtitle value editable in $entry with model configured $configured", async ({entry, configured}) => {
+    const initial = recoveryWorkspace();
+    initial.task = { ...initial.task, stage: "montage" };
+    mocks.getWorkspace.mockResolvedValue(initial);
+    mocks.getRuntimeSettings.mockResolvedValue({ status: { llm: { configured } } });
+    const request = vi.mocked(sendCreationTaskAssistantTurn);
+    request.mockRejectedValueOnce(new TransportError(422, "local_edit_invalid_style", "Raw value error", null, null, null, "not_submitted"));
+    if (entry === "workbench") renderWorkbenchTask(initial);
+    else renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+    const input = await readyInput(entry === "workbench" ? "任务对话要求" : "局部修改要求");
+    const message = "字幕字号改成9999";
+    fireEvent.change(input, { target: { value: message } });
+    const send = screen.getByRole("button", {name: "发送"});
+    await waitFor(() => expect(send).toBeEnabled());
+    send.focus();
+    fireEvent.click(send);
+
+    expect(await screen.findByText("请检查字幕字号、描边宽度或透明度的取值，原要求已保留。")).toBeVisible();
+    expect(input).toHaveValue(message);
+    expect(input).toHaveFocus();
+    expect(screen.queryByText(/local_edit_invalid_style|Raw value error|暂时无法确认本次发送/)).not.toBeInTheDocument();
+    expect(request).toHaveBeenCalledExactlyOnceWith(initial.task.id, expect.objectContaining({message}), expect.any(Function));
+    if (configured) expect(request.mock.calls[0][1]).not.toHaveProperty("local_only");
+    else expect(request.mock.calls[0][1]).toHaveProperty("local_only", true);
+  });
+
   it("keeps an unsaved timeline behind the existing model gate", async () => {
     const initial = recoveryWorkspace();
     initial.task = { ...initial.task, stage: "montage", current_timeline_version_id: null, timeline_sequence: 0 };
