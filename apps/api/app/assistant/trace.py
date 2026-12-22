@@ -323,6 +323,7 @@ def project_turn_trace(turn: dict, *, before: int | None = None, limit: int = 20
     events = turn.get('events') or []
     result = turn.get('result') if isinstance(turn.get('result'), dict) else {}
     requested_usage_status = result.get('usage_status')
+    legacy_compaction_usage = requested_usage_status is None and 'model_attempts' not in result
     projected = []
     tool_counts = {}
     provider_usage = {}
@@ -354,9 +355,9 @@ def project_turn_trace(turn: dict, *, before: int | None = None, limit: int = 20
             continue
         if event_type == 'context_compaction':
             compactions += 1
-            # Compaction-only usage is a legacy fallback, not a measured
-            # receipt for a turn explicitly marked unknown. Ignore zero defaults.
-            if requested_usage_status is None and isinstance(event.get('provider_usage'), dict):
+            # Attempt receipts may survive a stop without a final usage receipt.
+            # Keep their counts separate from compaction samples.
+            if legacy_compaction_usage and isinstance(event.get('provider_usage'), dict):
                 sample = {key: value for key, value in event['provider_usage'].items()
                           if key in {'input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens'}
                           and type(value) is int and value >= 0}

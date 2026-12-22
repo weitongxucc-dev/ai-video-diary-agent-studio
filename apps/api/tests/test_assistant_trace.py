@@ -124,6 +124,30 @@ def test_compaction_usage_is_only_a_nonzero_legacy_fallback():
         assert trace["events"] == [{**compaction, "failure_origin": None}] * len(usage_samples)
 
 
+def test_stopped_turn_with_attempt_receipts_never_uses_compaction_as_turn_usage():
+    usage = {"input": 8, "output": 2, "cacheRead": 10, "totalTokens": 20}
+    completed = {"id": "e3a3e884-638c-43ec-bb48-582076b64495:1", "status": "succeeded",
+                 "provider_usage": usage}
+    pending = {"id": "e3a3e884-638c-43ec-bb48-582076b64495:2", "status": "unknown"}
+    turn = {"id": "turn-partial", "conversation_id": "conversation-1", "status": "stopped",
+            "sequence": 1, "created_at": "now", "updated_at": "now", "events": [
+                {"type": "context_compaction", "status": "started"},
+                {"type": "context_compaction", "status": "completed", "provider_usage": {"totalTokens": 5}},
+            ]}
+    trace = project_turn_trace({**turn, "result": {"model_attempts": [completed, completed, pending]}})
+    assert (trace["usage_status"], trace["usage_source"], trace["provider_usage"]) == ("unknown", None, None)
+    assert trace["compaction_count"] == 2
+    assert [event["status"] for event in trace["events"]] == ["started", "completed"]
+    assert [row["provider_usage"] for row in trace["model_attempts"]] == [usage, None]
+
+    settled = project_turn_trace({**turn, "status": "completed", "result": {
+        "model_attempts": [completed], "usage_status": "known", "provider_usage": usage,
+    }})
+    assert (settled["usage_status"], settled["usage_source"], settled["provider_usage"]) == (
+        "known", "provider", usage,
+    )
+
+
 def test_project_turn_trace_exposes_structured_usage_without_inventing_cost_or_latency():
     trace = project_turn_trace({
         "id": "turn-details", "conversation_id": "conversation-1", "status": "failed", "sequence": 1,
