@@ -28,6 +28,7 @@ def fine_state(material_edit_state, monkeypatch):
     voice.source_end_ms = min(voice.source_end_ms, round(duration * 1000))
     music = voice.model_copy(update={"id": "fine-music-clip", "name": "合成音乐", "gain_db": -2,
         "fade_in_ms": 100, "loudness_target_lufs": -20})
+    graph.tracks = [track for track in graph.tracks if track.role != 'music' or track.clips]
     graph.tracks.append(TimelineAudioTrack(id="fine-music", name="音乐", role="music", gain_db=-3, clips=[music]))
     plan.audio_timeline = graph
     plan.clips[0].visual_effects = VisualEffects(zoom=1.2, exposure=.4, fade_out_seconds=.2).model_dump()
@@ -245,3 +246,119 @@ def test_local_gain_command_only_updates_music_track(fine_state, monkeypatch):
     assert saved['target_id'] == 'fine-music' and saved['gain_before_db'] == -3 and saved['gain_after_db'] == -6
     assert repo.get_task_goal(result['turn_id']) is None
     assert state.production.job_records.list_job_runs(state.workspace_id, state.task.id) == state.initial_jobs
+
+
+@pytest.fixture
+def fine_audio_turn(fine_state, monkeypatch):
+    from app.conversation_repository import ConversationRepository
+
+    state = fine_state
+    repo = ConversationRepository(state.production.database_path)
+    monkeypatch.setattr(main, 'conversation_repo', repo)
+    monkeypatch.setattr(main, '_goal_continuation_service', None)
+    monkeypatch.setattr(main, '_wake_assistant_continuations', lambda: None)
+
+    def unexpected_model(*args, **kwargs):
+        pytest.fail('A fixed track edit must not resolve or invoke a model')
+
+    monkeypatch.setattr(main, 'resolve_llm_connection', unexpected_model)
+    monkeypatch.setattr(main, 'run_task_turn', unexpected_model)
+    chat_id = repo.create(state.workspace_id, state.member.member_id, 'task', state.task.id)['id']
+    url = state.base_url + '/assistant/turn'
+
+    def submit(message, *, local_only=False):
+        current = repo.get(chat_id, state.workspace_id, state.member.member_id)
+        draft = repo.save_draft(chat_id, state.workspace_id, state.member.member_id, message, current['draft_version'])
+        request = bound(state)
+        payload = dict(conversation_id=chat_id, message=message, expected_draft_version=draft['draft_version'],
+            expected_reference_version=0, client_request_id=request.pop('request_id'), **request,
+            context_stage='montage', local_only=local_only)
+        return state.client.post(url, json=payload), payload
+
+    return state, repo, chat_id, submit
+
+
+def test_fixed_audio_turn_preserves_other_edits_and_replays(fine_audio_turn):
+    state, repo, _, submit = fine_audio_turn
+    task_key = state.workspace_id, state.task.id
+    store = state.production.agent_run_records
+    operations_before = state.production.edit_records.list_edit_operations(*task_key)
+    versions_before = state.production.timeline_records.list_timeline_versions(*task_key)
+    timeline = deepcopy(state.before['montage']['audio_timeline'])
+    original = next(track for track in timeline['tracks'] if track['role'] == 'original')
+    for index, (message, track_id, patch) in enumerate([
+        ('把背景音乐音轨的音量降到 −8 dB。', 'fine-music', {'gain_db': -8}),
+        ('静音原声音轨', original['id'], {'muted': True}),
+        ('取消原声静音', original['id'], {'muted': False}),
+        ('请锁定音乐音轨', 'fine-music', {'locked': True}),
+        ('把音乐音轨解锁', 'fine-music', {'locked': False}),
+    ], start=1):
+        response, payload = submit(message)
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result['provider'] == 'local' and result['timeline_action'] == 'apply'
+        turn_id = result['turn_id']
+        saved = repo.get_turn(turn_id)['result']['completed_local_edit']
+        assert saved['action'] == audio_action(action='track', target=track_id, values=patch)
+        assert repo.get_task_goal(turn_id) is None
+        run = store.find_agent_run_by_idempotency_key(f'assistant-turn:{turn_id}')
+        assert run.state == 'succeeded'
+        assert not any(event.event_type.startswith('model.') for event in store.list_events(state.workspace_id, run.id))
+        assert state.client.post(state.base_url + '/assistant/turn', json=payload).json() == result
+
+        next(track for track in timeline['tracks'] if track['id'] == track_id).update(patch)
+        after = state.client.get(state.base_url).json()
+        assert after['montage']['audio_timeline'] == timeline
+        assert after['montage']['clips'] == state.before['montage']['clips']
+        assert after['task']['current_timeline_version_id'] == saved['result_version_id']
+        assert len(state.production.edit_records.list_edit_operations(*task_key)) == len(operations_before) + index
+        assert len(state.production.timeline_records.list_timeline_versions(*task_key)) == len(versions_before) + index
+
+    response, _ = submit('把背景音乐音量设为 -8 dB')
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result['provider'] == 'local'
+    assert repo.get_turn(result['turn_id'])['result']['local_unchanged']['timeline_version_id'] == saved['result_version_id']
+    assert len(state.production.edit_records.list_edit_operations(*task_key)) == len(operations_before) + index
+    assert len(state.production.timeline_records.list_timeline_versions(*task_key)) == len(versions_before) + index
+    assert state.production.job_records.list_job_runs(*task_key) == state.initial_jobs
+
+
+def test_fixed_audio_turn_keeps_draft_on_invalid_or_compound_input(fine_audio_turn):
+    state, repo, chat_id, submit = fine_audio_turn
+    task_key = state.workspace_id, state.task.id
+    operations = state.production.edit_records.list_edit_operations(*task_key)
+    versions = state.production.timeline_records.list_timeline_versions(*task_key)
+    for message, error in [
+        ('把音乐音量设为 +13dB', 'local_edit_invalid_parameters'),
+        ('把音乐音量降低到 0 分贝', 'local_edit_invalid_parameters'),
+        ('把音乐音量提高到 -8 分贝', 'local_edit_invalid_parameters'),
+        ('把音乐静音，再把原声静音', 'local_edit_not_resolved'),
+        ('把音轨静音', 'local_edit_not_resolved'),
+    ]:
+        response, payload = submit(message, local_only=True)
+        assert response.status_code == 422, response.text
+        detail = response.json()['detail']
+        assert detail['error'] == error and detail['submission_effect'] == 'not_submitted'
+        draft = repo.get(chat_id, state.workspace_id, state.member.member_id)
+        assert draft['draft_text'] == message and draft['draft_version'] == payload['expected_draft_version']
+
+    assert repo.list_turns(chat_id) == []
+    assert state.production.timeline_records.list_timeline_versions(*task_key) == versions
+    assert state.production.edit_records.list_edit_operations(*task_key) == operations
+    assert state.production.job_records.list_job_runs(*task_key) == state.initial_jobs
+
+
+def test_fixed_audio_compiler_leaves_duplicate_or_missing_roles_and_relative_gain_to_existing_paths(fine_state):
+    from app.creation.editing.fixed_audio import compile_fixed_audio
+
+    montage = creation_task_montage_plan_to_payload(fine_state.plan)
+    assert compile_fixed_audio('把背景音乐降低6分贝', montage) is None
+    tracks = montage['audio_timeline']['tracks']
+    music = next(track for track in tracks if track['id'] == 'fine-music')
+    tracks.append({**music, 'id': 'another-music', 'clips': []})
+    assert compile_fixed_audio('把音乐音轨静音', montage) is None
+
+    plan = replace(fine_state.plan, script_id='script', audio_timeline=fine_state.plan.audio_timeline.model_copy(
+        update={'tracks': [t for t in fine_state.plan.audio_timeline.tracks if t.role != 'music']}))
+    assert compile_fixed_audio('把音乐音轨静音', creation_task_montage_plan_to_payload(plan)) is None

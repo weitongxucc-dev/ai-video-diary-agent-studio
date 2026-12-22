@@ -1,24 +1,14 @@
 """Closed commands with one possible edit. Planning never submits a preview or a job."""
 from copy import deepcopy
-from dataclasses import dataclass
 import re
 
 from app.creation.editing.clips import ClipPreviewConflict, reorder_picture
-from app.creation.editing.command_compile import canvas_request, display_request, indexed_reorder_command
+from app.creation.editing.command_compile import FixedCommand, canvas_request, display_request, indexed_reorder_command
+from app.creation.editing.fixed_audio import compile_fixed_audio
 from app.creation.editing.picture import EditConflict
 from app.creation.editing.subtitles import subtitle_display_selection
 from app.montage import creation_task_montage_plan_from_payload, creation_task_montage_plan_to_payload
 from app.schemas import CreationTaskExactEditRequest
-
-
-@dataclass(frozen=True)
-class FixedCommand:
-    request: CreationTaskExactEditRequest
-    description: str
-    expected: dict
-    unchanged: bool
-    target: str | None = None
-    visibility: dict[str, bool] | None = None
 
 
 # The full message must name one shot. A question, proposal or second action
@@ -42,6 +32,9 @@ def compile_fixed_command(stage, message, montage, read_tracks):
         return FixedCommand(action, message.rstrip('！。'), montage, unchanged, visibility=selected)
     if stage not in ('montage', 'review'):
         return None
+    audio = compile_fixed_audio(message, montage)
+    if audio:
+        return audio
     clips = montage['clips']
     action = canvas_request(stage, message)
     if action:

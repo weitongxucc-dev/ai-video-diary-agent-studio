@@ -7,6 +7,16 @@ from dataclasses import dataclass
 from app.creation.editing.clips import ClipPreviewCommand
 from app.schemas import CreationTaskExactEditRequest
 
+@dataclass(frozen=True)
+class FixedCommand:
+    request: CreationTaskExactEditRequest
+    description: str
+    expected: dict
+    unchanged: bool
+    target: str | None = None
+    visibility: dict[str, bool] | None = None
+
+
 class CommandParseRejected(Exception):
     def __init__(self,status_code,detail):
         super().__init__(str(detail))
