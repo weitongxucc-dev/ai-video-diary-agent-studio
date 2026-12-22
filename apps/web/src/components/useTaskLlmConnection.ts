@@ -19,7 +19,7 @@ export type TaskLlmSendAttempt = {
   connection: TaskLlmConnectionBinding;
   isCurrent: () => boolean;
   dispatch: (requestId: string, draftVersion: number) => boolean;
-  settle: (outcome: "accepted" | "rejected" | ConnectionRefusal) => void;
+  settle: (outcome: "accepted" | "rejected" | "model-not-used" | ConnectionRefusal) => void;
 };
 
 export function taskLlmRejectedBeforeTurn(error: unknown, started: boolean) {
@@ -266,7 +266,7 @@ export function useTaskLlmConnection(conversation: AssistantConversation | null,
         }
         if (isCurrent(scope)) setPending(value =>
           value?.scope === scope && value.turn.requestId === requestId ? null : value);
-        if (!ownsAttempt()) return;
+        if (!ownsAttempt() || outcome === "model-not-used") return;
         if (outcome === "accepted") setChoice(null);
         else if (outcome !== "rejected") setRefusal({ scope, kind: outcome });
         else setCatalog(value => value?.scope === scope ? { ...value, status: "unavailable" } : value);

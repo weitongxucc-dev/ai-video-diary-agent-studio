@@ -1415,6 +1415,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     let requestLocalTurnId: string | null = null;
     let responseReceived = false;
     let turnStarted = false;
+    let handledWithoutModel = false;
     let sendOutcome: AssistantSendOutcome = "not-dispatched";
     setBusy("assistant");
     setError(null);
@@ -1498,7 +1499,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         void readSavedWorkspace();
       });
       responseReceived = true;
-      taskModel?.settle("accepted");
+      handledWithoutModel = result.provider === "local";
+      taskModel?.settle(handledWithoutModel ? "model-not-used" : "accepted");
       if (assistantConversation.isCurrentConversation(turn.conversationId)) await assistantConversation.refresh();
       if (!ownsTurn()) return;
       // Some saved effects are reported only in the final result.
@@ -1533,6 +1535,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         if (preview) setAssistantPreview(true);
       }
     } catch (cause) {
+      const validationFeedback = !turnStarted && !responseReceived ? localEditValidationFeedback(cause) : null;
+      if (sendOutcome === "dispatched" && validationFeedback) handledWithoutModel = true;
       if (!turnStarted && sendOutcome === "dispatched" && !materialSnapshot && cause instanceof CreationPlanApiError
         && cause.status === 409 && cause.code === "creation_task_timeline_version_conflict") {
         sendOutcome = "rejected-before-credential";
@@ -1552,9 +1556,9 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
             failureConfirmed = assistantTurnBudgetBlocked(turn) || assistantTurnMediaEditAuthorizationRefused(turn);
           });
       }
-      if (!needsReadback && !responseReceived) taskModel?.settle(refusal ?? "rejected");
+      if (!needsReadback && !responseReceived) taskModel?.settle(refusal ?? (handledWithoutModel ? "model-not-used" : "rejected"));
       if (!needsReadback && !refusal && ownsRequest() && revision === editContextRevision.current && !mediaController.current?.signal.aborted && !(cause instanceof TaskMediaJobError && ["cancelled", "stale"].includes(cause.job.status)) && (!requestConversationId || assistantConversation.isCurrentConversation(requestConversationId))) {
-        if (!turnStarted && !responseReceived && localEditValidationFeedback(cause)) {
+        if (validationFeedback) {
           if (draftRecovered) throw cause;
           return;
         }
@@ -1565,7 +1569,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         }
       }
     } finally {
-      attempt?.finish(sendOutcome);
+      attempt?.finish(handledWithoutModel ? "not-dispatched" : sendOutcome);
       releaseBusy();
     }
   }

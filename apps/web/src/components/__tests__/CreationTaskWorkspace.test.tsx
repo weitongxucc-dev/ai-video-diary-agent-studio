@@ -1649,6 +1649,47 @@ describe("CreationTaskWorkspace", () => {
     }
   });
 
+  it("keeps the selected model for the next request after a local edit in the workspace conversation", async () => {
+    vi.stubEnv("NEXT_PUBLIC_AUTH_MODE", "local");
+    const initial = recoveryWorkspace();
+    initial.task = { ...initial.task, stage: "montage" };
+    mocks.getWorkspace.mockResolvedValue(initial);
+    mocks.getRuntimeSettings.mockResolvedValue({ status: { llm: { configured: false } } });
+    const binding = { connection_id: "minimax", model: "MiniMax-M3", revision: "saved-choice" };
+    listConnections.mockResolvedValueOnce({ items: [
+      { ...binding, provider: "minimax", base_url: "https://api.minimax.io", configured: null },
+    ] });
+    const request = vi.mocked(sendCreationTaskAssistantTurn);
+    request.mockRejectedValueOnce(new TransportError(
+      422, "local_edit_invalid_style", "内部错误原文", null, null, null, "not_submitted",
+    ));
+    mocks.askAssistant.mockResolvedValueOnce({ reply: "字幕字号已调整。", provider: "local", model: "本地编辑", edit_preview: null });
+    try {
+      renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+      const input = await readyInput("局部修改要求");
+      const send = () => screen.getByRole("button", { name: "发送" });
+      fireEvent.click(await screen.findByRole("button", { name: "本轮模型：默认连接" }));
+      fireEvent.click(await screen.findByRole("button", { name: /MiniMax.*发送时核对/ }));
+      fireEvent.change(input, { target: { value: "字幕字号改成9999" } });
+      fireEvent.click(send());
+      expect(await screen.findByText("请检查字幕字号、描边宽度或透明度的取值，原要求已保留。")).toBeVisible();
+      expect(input).toHaveValue("字幕字号改成9999");
+      expect(input).toHaveFocus();
+      expect(send()).toBeEnabled();
+
+      fireEvent.change(input, { target: { value: "字幕字号改成42" } });
+      fireEvent.click(send());
+      expect(await screen.findByText("字幕字号已调整。")).toBeVisible();
+      expect(screen.getByRole("button", { name: "本轮模型：MiniMax-M3" })).toBeVisible();
+      expect(request.mock.calls.map(([, payload]) => [payload.message, payload.llm_connection]))
+        .toEqual([["字幕字号改成9999", binding], ["字幕字号改成42", binding]]);
+    } finally {
+      listConnections.mockReset();
+      vi.unstubAllEnvs();
+      localStorage.clear();
+    }
+  });
+
   it("shows task script dialogue and refreshes the saved draft after the assistant reply", async () => {
     const task = { ...baseTask, stage: "script" as const, stage_status: "not_started" as const,
       status: "running" as const, confirmed_script_id: null };

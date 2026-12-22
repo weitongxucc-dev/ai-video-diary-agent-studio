@@ -447,6 +447,59 @@ describe("HomeCommandComposer", () => {
     }
   });
 
+  it("keeps the selected connection usable through a local save and validation refusal", async () => {
+    vi.stubEnv("NEXT_PUBLIC_AUTH_MODE", "local");
+    const identity = vi.spyOn(localMemberAuth, "ensureLocalMemberIdentity").mockResolvedValue({
+      member_id: "member-local", member_token: "qa-member", role: "owner", name: "QA", created_at: "", onboarding_complete: true,
+    });
+    const task = { id: "task-local-choice", workspace_id: "local", stage: "montage", name: "当前作品" } as CreationTask;
+    const binding = { connection_id: "deepseek", revision: "saved-revision", model: "deepseek-flash" };
+    listConnections.mockResolvedValueOnce({ items: [
+      { ...binding, provider: "deepseek", base_url: "https://api.deepseek.com", configured: null, thinking_levels: ["low"] },
+    ] });
+    mocks.settings.mockResolvedValue({ status: { llm: { configured: false } } });
+    mocks.editAsk.mockResolvedValueOnce({ reply: "字幕字号已改成42。", provider: "local", model: "本地编辑", edit_preview: null });
+    try {
+      render(<HomeCommandComposer task={task} />);
+      const input = await readyInput("任务对话要求");
+      const send = () => screen.getByRole("button", { name: "发送" });
+      const chosen = () => screen.getByRole("button", { name: "本轮模型：deepseek-flash" });
+      fireEvent.click(await screen.findByRole("button", { name: "本轮模型：默认连接" }));
+      fireEvent.click(await screen.findByRole("button", { name: /DeepSeek · deepseek-flash/ }));
+      fireEvent.change(screen.getByRole("combobox", { name: "本轮思考强度" }), { target: { value: "low" } });
+      fireEvent.change(input, { target: { value: "字幕字号改成42" } });
+      fireEvent.click(send());
+      expect(await screen.findByText("字幕字号已改成42。")).toBeVisible();
+      await waitFor(() => expect(chosen()).toBeEnabled());
+
+      mocks.sendTaskTurn.mockRejectedValueOnce(new CreationPlanApiError(
+        422, "local_edit_invalid_style", "内部错误原文", null, null, null, "not_submitted",
+      ));
+      fireEvent.change(input, { target: { value: "字幕字号改成9999" } });
+      fireEvent.click(send());
+      expect(await screen.findByText("请检查字幕字号、描边宽度或透明度的取值，原要求已保留。")).toBeVisible();
+      expect(input).toHaveValue("字幕字号改成9999");
+      expect(input).toHaveFocus();
+      expect(chosen()).toBeEnabled();
+      expect(send()).toBeEnabled();
+
+      mocks.editAsk.mockResolvedValueOnce({ reply: "字幕字号已改成44。", provider: "local", model: "本地编辑", edit_preview: null });
+      fireEvent.change(input, { target: { value: "字幕字号改成44" } });
+      fireEvent.click(send());
+      expect(await screen.findByText("字幕字号已改成44。")).toBeVisible();
+      expect(chosen()).toBeEnabled();
+      expect(mocks.sendTaskTurn.mock.calls.map(([, request]) => [request.message, request.llm_connection]))
+        .toEqual(["字幕字号改成42", "字幕字号改成9999", "字幕字号改成44"].map(message =>
+          [message, { ...binding, thinking_level: "low" }]));
+      expect(listConnections).toHaveBeenCalledOnce();
+    } finally {
+      listConnections.mockReset();
+      identity.mockRestore();
+      vi.unstubAllEnvs();
+      localStorage.clear();
+    }
+  });
+
   it.each([
     {status:403, code:null, effect:null},
     {status:503, code:"llm_device_access_unavailable", effect:"not_submitted" as const},

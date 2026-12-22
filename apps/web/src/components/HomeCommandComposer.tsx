@@ -310,7 +310,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
         }, onStreamEvent);
         responseReceived = true;
         handledWithoutModel = result.provider === "local";
-        taskModel?.settle("accepted");
+        taskModel?.settle(handledWithoutModel ? "model-not-used" : "accepted");
         const fresh = assistant.isCurrentConversation(turn.conversationId) ? await assistant.refresh() : null;
         const isCurrent = () => revision === scopeRevision.current && assistant.isCurrentConversation(turn.conversationId);
         if (!isCurrent()) return;
@@ -380,7 +380,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
           failureConfirmed = assistantTurnBudgetBlocked(turn) || Boolean(task && assistantTurnMediaEditAuthorizationRefused(turn));
         });
       }
-      if (!needsReadback && !responseReceived) taskModel?.settle(refusal ?? "rejected");
+      if (!needsReadback && !responseReceived) taskModel?.settle(refusal ?? (handledWithoutModel ? "model-not-used" : "rejected"));
       if (revision === scopeRevision.current && (!requestConversationId || assistant.isCurrentConversation(requestConversationId))) {
         if (validationFeedback) {
           if (draftRecovered) throw cause;
