@@ -183,6 +183,83 @@ def test_exact_retry_rejects_replayed_attempt_after_lost_response_and_failure(tm
         runtime.stop(0)
 
 
+def test_exact_preview_keeps_original_request_through_resource_wait_cancel_and_retry(tmp_path, monkeypatch):
+    from app.host_resource_probes import HostResourceDecision
+    from app.media.clip_preview import ClipPreviewExecutor
+    from test_task_media_grants import _visual_scope_case
+
+    _, repo, _, _, runtime, client, original, _, _ = _visual_scope_case(tmp_path, monkeypatch)
+    admit = False
+    executions = []
+
+    def decision(request):
+        return HostResourceDecision(admit, request.resources, {
+            'available_memory_bytes': {'actual': 2_000_000_000 if admit else 100_000_000,
+                                       'minimum': 1_000_000_000, 'passed': admit},
+        })
+
+    def fail_before_encoding(self, job, event, actor, context):
+        executions.append((context.grant.request_id, context.grant.attempt_number, job.id))
+        raise ValueError('isolated failure before short preview encoding')
+
+    monkeypatch.setattr(runtime.scheduler.resources, 'admit', decision)
+    monkeypatch.setattr(ClipPreviewExecutor, 'execute', fail_before_encoding)
+    try:
+        submitted = client.post('/api/creation-tasks/task/edits/exact/preview', json={
+            'operation_type': 'AdjustVisualEffects', 'clip_ids': ['clip_1'], 'effects': {'exposure': .15},
+            'request_id': str(uuid4()), 'expected_timeline_version_id': 'timeline', 'expected_timeline_sequence': 1,
+        })
+        assert submitted.status_code == 202, submitted.text
+        receipt = submitted.json()
+        url = receipt['result_url']
+        job_id = receipt['job_id']
+        request_id = receipt['device_request_id']
+        assert request_id
+        assert not runtime.run_once()
+        waiting = client.get(url).json()
+        first_wait = waiting['resource_wait']
+        assert (waiting['status'], waiting['attempt_number'], waiting['waiting_reason']) == (
+            'queued', 1, 'resource_busy')
+        assert (first_wait['context'], first_wait['device_request_id']) == ('pending_request', request_id)
+        assert first_wait['last_grant_generation'] is None and not executions
+
+        cancelled = client.post(url + '/cancel').json()
+        assert (cancelled['status'], cancelled['device_request_id']) == ('cancelled', request_id)
+        assert cancelled['resource_wait'] == {**first_wait, 'context': 'history'}
+        admit = True
+        assert not runtime.run_once() and not executions
+
+        admit = False
+        retry = client.post(url + '/retry', params={'expected_attempt_number': waiting['attempt_number']})
+        assert retry.status_code == 202, retry.text
+        retried = retry.json()
+        assert retried['attempt_number'] == 2
+        assert all(retried[key] == receipt[key] for key in ('job_id', 'device_request_id', 'input_digest'))
+        assert not runtime.run_once()
+        second_wait = client.get(url).json()['resource_wait']
+        assert (second_wait['context'], second_wait['device_request_id'], second_wait['attempt_number']) == (
+            'pending_request', request_id, 2)
+        assert second_wait['observation_id'] != first_wait['observation_id'] and not executions
+
+        admit = True
+        assert runtime.run_once()
+        failed = client.get(url).json()
+        assert executions == [(request_id, 2, job_id)], failed
+        assert failed['status'] == 'failed' and failed['result'] is None
+        assert failed['resource_wait'] == {**second_wait, 'context': 'history'}
+        with repo.connection_factory() as conn:
+            requests = conn.execute('SELECT id, state, attempt_number FROM device_work_requests WHERE owner_id=?',
+                (job_id,)).fetchall()
+            assert [tuple(row) for row in requests] == [(request_id, 'failed', 2)]
+            permit = conn.execute('SELECT state, request_id, children_json FROM device_permit WHERE id=1').fetchone()
+            assert tuple(permit) == ('free', None, '[]')
+        assert repo.get_creation_task_montage_plan('local', 'task') == original
+        assert not [record for record in repo.execution_records.list_artifact_records('local', 'task')
+                    if record.producer_job_id == job_id]
+    finally:
+        runtime.stop(0)
+
+
 def test_exact_retry_compares_attempt_in_write_transaction(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
