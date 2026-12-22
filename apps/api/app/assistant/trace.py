@@ -11,6 +11,7 @@ from typing import Literal, TypedDict
 
 REVIEWER_KINDS = ('evidence_scout', 'script_reviewer', 'visual_reviewer', 'audio_reviewer')
 RUNTIME_RECEIPT_FIELDS = ('session_id', 'provider', 'model', 'provider_usage', 'usage_status', 'usage_details', 'trace_events', 'agent_run_id')
+MODEL_ATTEMPT_EVIDENCE_MISSING = '_model_attempt_evidence_missing'
 _RUNTIME_EVENT_TYPES = {
     'agent_start', 'agent_end', 'agent_settled', 'turn_start', 'turn_end',
     'tool_start', 'tool_progress', 'tool_end', 'nested_tool', 'compaction_start', 'compaction_end', 'retry',
@@ -120,6 +121,33 @@ def project_usage_details(result: dict) -> UsageDetails:
             'latency_ms': latency, 'estimated_cost': cost}
 
 
+def _attempt_evidence_missing(receipt, attempts):
+    events = receipt.get('trace_events')
+    if isinstance(events, list) and any(isinstance(event, dict) and event.get('type') == MODEL_ATTEMPT_EVIDENCE_MISSING
+                                       for event in events):
+        return True
+    has_usage = receipt.get('provider_usage') is not None or receipt.get('usage_status') in ('known', 'estimated')
+    if 'model_attempts' not in receipt:
+        response = receipt.get('response')
+        provider = _identity(receipt.get('provider')) or (_identity(response.get('provider')) if isinstance(response, dict) else None)
+        return has_usage or bool(provider and provider not in ('local', 'ollama', 'lmstudio'))
+    raw = receipt['model_attempts']
+    if not isinstance(raw, list):
+        return True
+    if not raw:
+        return has_usage
+    identities = {row['id'] for row in attempts}
+    return any(not isinstance(row, dict) or not isinstance(row.get('id'), str) or row['id'] not in identities
+               for row in raw)
+
+
+def _mark_attempt_evidence_missing(receipt):
+    events = receipt.get('trace_events')
+    events = events if isinstance(events, list) else []
+    if not any(isinstance(event, dict) and event.get('type') == MODEL_ATTEMPT_EVIDENCE_MISSING for event in events):
+        receipt['trace_events'] = [*events, {'type': MODEL_ATTEMPT_EVIDENCE_MISSING}]
+
+
 def runtime_receipt_fields(value: object, *, keep_attempt_evidence=False, legacy_attempt_ids=False) -> dict:
     if not isinstance(value, dict):
         return {}
@@ -127,9 +155,17 @@ def runtime_receipt_fields(value: object, *, keep_attempt_evidence=False, legacy
     for key in ('provider', 'model'):
         if not _identity(fields.get(key)):
             fields.pop(key, None)
-    if 'model_attempts' in value:
-        fields['model_attempts'] = public_attempts(value['model_attempts'], keep_evidence=keep_attempt_evidence,
-                                                 legacy_ids=legacy_attempt_ids)
+    attempts = public_attempts(value.get('model_attempts'), keep_evidence=keep_attempt_evidence,
+                              legacy_ids=legacy_attempt_ids)
+    incomplete = _attempt_evidence_missing(value, attempts)
+    if 'trace_events' in fields:
+        fields['trace_events'] = safe_runtime_trace_events(fields['trace_events'])
+        if not fields['trace_events']:
+            fields.pop('trace_events')
+    if incomplete:
+        _mark_attempt_evidence_missing(fields)
+    if attempts or (value.get('model_attempts') == [] and not incomplete):
+        fields['model_attempts'] = attempts
     if 'usage_details' in fields:
         fields['usage_details'] = project_usage_details(fields)
     return fields
@@ -137,25 +173,43 @@ def runtime_receipt_fields(value: object, *, keep_attempt_evidence=False, legacy
 
 def append_runtime_receipt(first: dict, following: dict, *, legacy_attempt_ids=False) -> dict:
     if first.get('session_id') and following.get('session_id') and first['session_id'] != following['session_id']:
-        return {**first, 'provider_usage': None, 'usage_status': 'unknown', 'usage_details': None}
+        merged = {**first, 'provider_usage': None, 'usage_status': 'unknown', 'usage_details': None}
+        _mark_attempt_evidence_missing(merged)
+        return merged
     saved = public_attempts(first.get('model_attempts'), keep_evidence=True, legacy_ids=legacy_attempt_ids)
     incoming = public_attempts(following.get('model_attempts'), keep_evidence=True, legacy_ids=legacy_attempt_ids)
+    left_missing = _attempt_evidence_missing(first, saved)
+    right_missing = _attempt_evidence_missing(following, incoming)
+    incomplete = left_missing or right_missing
     attempts = public_attempts(saved + incoming, keep_evidence=True, legacy_ids=legacy_attempt_ids)
     overlap = not {row['id'] for row in saved}.isdisjoint(row['id'] for row in incoming)
     conflict = any(row.get('_usage_conflict') for row in attempts)
-    if overlap and not conflict:
+    if overlap and not conflict and not incomplete:
         def accounting(rows):
             return [(row['id'], row['usage_status'], row['provider_usage'], row['estimated_usd']) for row in rows]
 
         if accounting(attempts) == accounting(saved):
             return first if attempts == saved else {**first, 'model_attempts': attempts}
     merged = {**first, **following}
-    if 'model_attempts' in merged:
+    if attempts or ('model_attempts' in merged and not incomplete):
         merged['model_attempts'] = attempts
+    else:
+        merged.pop('model_attempts', None)
     left, right = first.get('provider_usage'), following.get('provider_usage')
     status = first.get('usage_status')
+    observed = None
+    if first.get('model_attempts') == [] and not left_missing:
+        observed = following
+    elif following.get('model_attempts') == [] and not right_missing:
+        observed = first
     if overlap or conflict:
         merged.update(provider_usage=None, usage_status='unknown', usage_details=None)
+    elif observed is not None:
+        for key in ('provider_usage', 'usage_status', 'usage_details'):
+            if key in observed:
+                merged[key] = observed[key]
+            else:
+                merged.pop(key, None)
     elif status in {'known', 'estimated'} and status == following.get('usage_status') and left and right:
         merged['provider_usage'] = {key: left[key] + right[key] for key in left.keys() & right.keys()}
         if not merged['provider_usage']:
@@ -164,8 +218,8 @@ def append_runtime_receipt(first: dict, following: dict, *, legacy_attempt_ids=F
         merged.update(provider_usage=None, usage_status='unknown')
     # Mixed-model chains cannot be attributed to the final model alone.
     for key in ('provider', 'model'):
-        merged[key] = first.get(key) if first.get(key) == following.get(key) else None
-    if not overlap and not conflict and ('usage_details' in first or 'usage_details' in following):
+        merged[key] = observed.get(key) if observed is not None else (first.get(key) if first.get(key) == following.get(key) else None)
+    if observed is None and not overlap and not conflict and ('usage_details' in first or 'usage_details' in following):
         ld, rd = project_usage_details(first), project_usage_details(following)
         latency = (ld['latency_ms'] + rd['latency_ms']
                    if ld['latency_ms'] is not None and rd['latency_ms'] is not None else None)
@@ -173,9 +227,13 @@ def append_runtime_receipt(first: dict, following: dict, *, legacy_attempt_ids=F
         cost = {**lc, 'amount': lc['amount'] + rc['amount']} if lc and rc else None
         merged['usage_details'] = {'latency_ms': latency, 'estimated_cost': cost}
         merged['usage_details'] = project_usage_details(merged)
-    events = [*first.get('trace_events', []), *following.get('trace_events', [])]
+    events = [*safe_runtime_trace_events(first.get('trace_events')), *safe_runtime_trace_events(following.get('trace_events'))]
     if events:
         merged['trace_events'] = [{**event, 'step': index} for index, event in enumerate(events, 1)]
+    else:
+        merged.pop('trace_events', None)
+    if incomplete:
+        _mark_attempt_evidence_missing(merged)
     return merged
 
 

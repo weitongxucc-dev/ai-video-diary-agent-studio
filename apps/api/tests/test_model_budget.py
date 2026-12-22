@@ -256,6 +256,74 @@ def test_no_attempt_terminal_receipt_does_not_infer_charge_from_selected_provide
     assert repo.reserve_model_attempt(*child, admission, request(admission)) is can_continue
 
 
+def sdk_receipt(**fields):
+    from app.assistant.result_projection import read_sdk_result
+
+    payload = dict(type='creation_session_result', protocol=1, owner='pi-coding-agent-sdk', status='settled',
+                   answer='fixture', tool_results=[], provider='deepseek', model='example', session_id='fixture',
+                   usage_status='unknown', provider_usage=None)
+    return read_sdk_result(json.dumps({**payload, **fields}))[1]
+
+
+@pytest.mark.parametrize('raw_attempts', [None, [{'id':'legacy-request:1', 'http_status':200}]])
+def test_unreadable_sdk_attempt_evidence_stays_unknown_at_next_reservation(tmp_path, raw_attempts):
+    from app.assistant.trace import MODEL_ATTEMPT_EVIDENCE_MISSING, project_turn_trace
+
+    repo = ConversationRepository(tmp_path / 'budget.db')
+    origin = start(repo)
+    receipt = sdk_receipt(model_attempts=raw_attempts)
+    repo.finish_turn(origin[-1], 'completed', result=receipt)
+    saved = repo.get_turn(origin[-1])
+    assert 'model_attempts' not in saved['result']
+    assert {'type':MODEL_ATTEMPT_EVIDENCE_MISSING} in saved['result']['trace_events']
+    assert MODEL_ATTEMPT_EVIDENCE_MISSING not in json.dumps(project_turn_trace(saved))
+
+    child = start(repo, origin[2], source_kind='business_event', original_turn_id=origin[-1])
+    admission = ModelAdmission.from_settings(settings(240))
+    assert not repo.reserve_model_attempt(*child, admission, request(admission))
+
+
+@pytest.mark.parametrize('legacy_usage', [None, {'totalTokens':11}])
+def test_explicit_zero_followup_does_not_erase_legacy_receipt(tmp_path, legacy_usage):
+    from app.assistant.trace import append_runtime_receipt
+
+    status = 'known' if legacy_usage else 'unknown'
+    receipt = append_runtime_receipt(sdk_receipt(provider_usage=legacy_usage, usage_status=status),
+                                     sdk_receipt(model_attempts=[]))
+    repo = ConversationRepository(tmp_path / 'budget.db')
+    origin = start(repo)
+    repo.finish_turn(origin[-1], 'completed', result=receipt)
+    assert repo.get_turn(origin[-1])['result'].get('provider_usage') == legacy_usage
+    child = start(repo, origin[2], source_kind='business_event', original_turn_id=origin[-1])
+    admission = ModelAdmission.from_settings(settings(240))
+    assert not repo.reserve_model_attempt(*child, admission, request(admission))
+
+
+@pytest.mark.parametrize('previous_part', ['zero', 'legacy', 'malformed'])
+def test_paid_receipt_does_not_hide_unmatched_attempt_evidence(tmp_path, previous_part):
+    from app.assistant.trace import append_runtime_receipt
+
+    repo = ConversationRepository(tmp_path / 'budget.db')
+    origin = start(repo)
+    admission = ModelAdmission.from_settings(settings(240))
+    event = request(admission)
+    assert repo.reserve_model_attempt(*origin, admission, event)
+    usage = {'input':2, 'output':1, 'totalTokens':3}
+    row = dict(event['attempt'], status='succeeded', http_status=200, usage_source='provider', provider_usage=usage)
+    repo.record_model_attempt(*origin, row)
+    raw = [row, {'id':'legacy-request:1', 'http_status':200}] if previous_part == 'malformed' else [row]
+    paid = sdk_receipt(model_attempts=raw, usage_status='known', provider_usage=usage)
+    if previous_part != 'malformed':
+        earlier = sdk_receipt(model_attempts=[]) if previous_part == 'zero' else sdk_receipt()
+        paid = append_runtime_receipt(earlier, paid)
+    repo.finish_turn(origin[-1], 'completed', result=paid)
+    saved, = repo.get_turn(origin[-1])['result']['model_attempts']
+    assert saved['id'] == row['id'] and saved['provider_usage'] == usage
+
+    child = start(repo, origin[2], source_kind='business_event', original_turn_id=origin[-1])
+    assert repo.reserve_model_attempt(*child, admission, request(admission)) is (previous_part == 'zero')
+
+
 def test_authority_and_goal_are_read_from_original_receipts(tmp_path):
     repo = ConversationRepository(tmp_path / "budget.db")
     scope = start(repo)

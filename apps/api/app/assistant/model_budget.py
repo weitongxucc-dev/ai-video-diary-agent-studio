@@ -9,6 +9,7 @@ from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.assistant.model_usage import TOKEN_FIELDS, public_attempts
+from app.assistant.trace import MODEL_ATTEMPT_EVIDENCE_MISSING
 
 _MAX = (1 << 53) - 1  # Must also round-trip through the Web usage report.
 Price = Annotated[int, Field(gt=0, le=_MAX)]
@@ -97,10 +98,14 @@ def _prior_unpriced_usage(conn, conversation, root):
         )
         SELECT 1 FROM linked JOIN assistant_conversation_turns t USING(id)
         WHERE EXISTS (
+            SELECT 1 FROM json_each(t.result_json,'$.trace_events') e
+            WHERE CASE WHEN e.type='object' THEN json_extract(e.value,'$.type') END=?
+        ) OR EXISTS (
             SELECT 1 FROM json_each(t.result_json,'$.model_attempts') a
             WHERE NOT EXISTS (
                 SELECT 1 FROM assistant_model_reservations b
-                WHERE b.attempt_id=json_extract(a.value,'$.id') AND b.turn_id=t.id AND b.goal_id=?
+                WHERE b.attempt_id=CASE WHEN a.type='object' THEN json_extract(a.value,'$.id') END
+                    AND b.turn_id=t.id AND b.goal_id=?
             )
         ) OR (COALESCE(json_array_length(t.result_json,'$.model_attempts'), 0)=0 AND (
             json_extract(t.result_json,'$.provider_usage') IS NOT NULL
@@ -111,7 +116,7 @@ def _prior_unpriced_usage(conn, conversation, root):
                 AND NOT EXISTS (SELECT 1 FROM assistant_model_reservations b WHERE b.turn_id=t.id AND b.goal_id=?))
         ))
         LIMIT 1
-    """, (root, conversation, root, root)).fetchone() is not None
+    """, (root, conversation, MODEL_ATTEMPT_EVIDENCE_MISSING, root, root)).fetchone() is not None
 
 
 @dataclass(frozen=True)
