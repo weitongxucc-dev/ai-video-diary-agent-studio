@@ -4516,6 +4516,43 @@ it.each([
   expect(open).toHaveBeenCalledExactlyOnceWith("montage", turn);
 });
 
+it.each([
+  {label: "gain", values: {gain_db: -3}},
+  {label: "unmute", values: {muted: false}},
+  {label: "lock", values: {locked: true}},
+  {label: "different saved edit value", values: {muted: false}, savedValues: {muted: true}, mismatch: true},
+  {label: "different saved edit target", values: {gain_db: -3}, savedTarget: "another-track", mismatch: true},
+  {label: "different resulting track value", values: {gain_db: -3}, tracks: [{id: "music", gain_db: 0}], mismatch: true},
+  {label: "duplicate target tracks", values: {locked: true}, tracks: [{id: "music", locked: true}, {id: "music", locked: true}], mismatch: true},
+  {label: "multiple values", values: {muted: false, locked: true}, mismatch: true},
+])("deduplicates a local audio track reply only when the saved edit and actual track agree for $label", ({values, savedValues, savedTarget, tracks, mismatch}) => {
+  const saved = conversation("task");
+  const turn = saved.turns[0];
+  const summary = "音轨设置已保存，可以撤销。成片尚未更新。";
+  turn.assistant_text = summary;
+  turn.status = "completed";
+  const audioEdit = {action: "track", target_id: "music", values};
+  const operation = {id: "audio-edit-1", task_id: "task-one", workspace_id: saved.workspace_id, status: "applied",
+    operation_type: "EditAudioTimeline", base_version_id: "before", result_version_id: "after",
+    payload: {base_version_id: "before",
+      edit: {...audioEdit, base_version_id: "before", target_id: savedTarget ?? audioEdit.target_id, values: savedValues ?? values},
+      audio_timeline: {format_version: 1, tracks: tracks ?? [{id: "music", ...values}]}}};
+  turn.result = {kind: "task_turn", timeline_action: "apply",
+    completed_local_edit: {scope: "exact_edit", task_id: "task-one", request_id: "request-1", operation_id: operation.id,
+      base_version_id: "before", result_version_id: "after", summary, action: {operation_type: "EditAudioTimeline", audio_edit: audioEdit}},
+    response: {provider: "local", timeline_action: "apply", edit_request: {task_id: "task-one", request_id: "request-1",
+      phase: "apply", status: "recorded", result: {operation}}}};
+  const open = vi.fn();
+  render(<AssistantConversationPanel state={state({conversation:saved})} input="" onInput={vi.fn()}
+    onSend={vi.fn()} onOpenResultStage={open} busy={false} configured scopeLabel="当前作品"/>);
+  expect(screen.getAllByText(summary)).toHaveLength(1);
+  const generic = screen.queryByText("修改已保存，可撤销；成片尚未重新生成");
+  if (mismatch) expect(generic).toBeVisible();
+  else expect(generic).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", {name: "查看当前剪辑"}));
+  expect(open).toHaveBeenCalledExactlyOnceWith("montage", turn);
+});
+
 it("keeps the concrete saved gain reply and folds supplementary admission facts", () => {
   const saved = conversation("task");
   const turn = saved.turns[0];

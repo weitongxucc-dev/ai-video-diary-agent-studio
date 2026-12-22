@@ -1,5 +1,6 @@
 import type { AssistantConversation, AssistantConversationTurn, CreationExecutionStatus, CreationTask, CreationTaskAssistantTurnResponse,
   CreationTaskEditConfirmResponse, CreationTaskEditOperation, CreationTaskTimelineVersionDetail, CreationTaskWorkspace } from "@/lib/types";
+import type { AudioEditInput, AudioTimeline } from "@/lib/types/timeline";
 import { assistantConversationGoal, assistantTaskTurnResult, assistantTurnGoalRefreshState, assistantTurnHasUnknownRequest,
   assistantTurnScriptWindowRequest } from "../useAssistantConversation";
 
@@ -113,6 +114,25 @@ const exactEditRequiredParameters: Readonly<Record<string, readonly string[]>> =
   ReorderClip: ["clip_id", "position"],
 };
 
+function matchesSavedAudioTrackEdit(proposed: unknown, payload: object, baseVersionId: string | null) {
+  if (!proposed || typeof proposed !== "object" || !baseVersionId) return false;
+  const {action, target_id: targetId, values} = proposed as Partial<AudioEditInput>;
+  const saved = payload as {base_version_id?: string; edit?: Partial<AudioEditInput>; audio_timeline?: Partial<AudioTimeline>};
+  const {edit, audio_timeline: timeline} = saved;
+  if (action !== "track" || typeof targetId !== "string" || !targetId || !values || typeof values !== "object"
+    || saved.base_version_id !== baseVersionId || edit?.action !== action || edit.target_id !== targetId
+    || (edit.base_version_id !== undefined && edit.base_version_id !== baseVersionId)
+    || !edit.values || typeof edit.values !== "object" || !Array.isArray(timeline?.tracks)) return false;
+
+  const parameters = Object.entries(values);
+  if (parameters.length !== 1 || Object.keys(edit.values).length !== 1) return false;
+  const [[field, value]] = parameters;
+  if (field !== "gain_db" && field !== "muted" && field !== "locked") return false;
+  if (field === "gain_db" ? typeof value !== "number" || !Number.isFinite(value) : typeof value !== "boolean") return false;
+  const matchingTracks = timeline.tracks.filter(track => track?.id === targetId);
+  return edit.values[field] === value && matchingTracks.length === 1 && matchingTracks[0][field] === value;
+}
+
 export function completedLocalEditReplyMatchesReceipt(turn: AssistantConversationTurn, taskId: string) {
   const proof = turn.result?.completed_local_edit;
   const response = assistantTaskTurnResult(turn)?.response;
@@ -131,8 +151,12 @@ export function completedLocalEditReplyMatchesReceipt(turn: AssistantConversatio
     if (response.provider !== "local" || !("action" in proof) || !proof.action || typeof proof.action !== "object"
       || !("operation_type" in proof.action)) return false;
     const { operation_type: operationType, ...parameters } = proof.action;
-    if (typeof operationType !== "string" || operationType !== op.operation_type
-      || !Object.prototype.hasOwnProperty.call(exactEditRequiredParameters, operationType)) return false;
+    if (typeof operationType !== "string" || operationType !== op.operation_type) return false;
+    if (operationType === "EditAudioTimeline") {
+      return Object.keys(parameters).length === 1 && "audio_edit" in parameters
+        && matchesSavedAudioTrackEdit(parameters.audio_edit, payload, op.base_version_id);
+    }
+    if (!Object.prototype.hasOwnProperty.call(exactEditRequiredParameters, operationType)) return false;
     const savedParameters = new Map<string, unknown>(Object.entries(payload));
     return exactEditRequiredParameters[operationType].every(key => Object.prototype.hasOwnProperty.call(parameters, key))
       && Object.entries(parameters).every(([key, value]) => (typeof value === "string" || typeof value === "boolean" || typeof value === "number")
