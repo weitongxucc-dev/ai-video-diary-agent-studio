@@ -10,6 +10,19 @@ export function measuredTokens(usage) {
   return pairs.some(([, value]) => value > 0) ? Object.fromEntries(pairs) : null;
 }
 
+export function catalogEstimate(sdkUsage, reportedUsage) {
+  const cost = sdkUsage?.cost;
+  if (!Number.isFinite(cost?.total) || cost.total <= 0 || cost.totalFromProvider === true) return null;
+  const reported = measuredTokens(reportedUsage);
+  const priced = measuredTokens(sdkUsage);
+  if (!reported || !priced || reported.input === undefined || reported.output === undefined) return null;
+  // The SDK can fill missing counters with zero or price a different cache split.
+  // Omitted cache counters only balance when all tokens are already accounted for.
+  const count = tokenComponents.reduce((sum, key) => sum + (reported[key] ?? 0), 0);
+  if (count !== reported.totalTokens || count !== priced.totalTokens) return null;
+  return tokenComponents.every(key => (reported[key] ?? 0) === (priced[key] ?? 0)) ? cost.total : null;
+}
+
 // Provider usage chunks update cumulative counters. Keep the inclusive prompt
 // count until the cache split arrives, so later chunks can revise the input.
 function providerCounters(api, chunk) {
@@ -126,9 +139,7 @@ export function modelAttempts(invocationId, provider, publish = () => {}, connec
         // defaults for missing counters. It is a fallback when no raw usage arrived.
         if (!counters) current.provider_usage = measuredTokens(message.usage);
         else if (succeeded && anthropicStopped) current.provider_usage = normalizeProviderCounters(counters, true);
-        const cost = message.usage?.cost;
-        if (Number.isFinite(cost?.total) && cost.total > 0 && cost.totalFromProvider !== true)
-          current.estimated_usd = cost.total;
+        current.estimated_usd = catalogEstimate(message.usage, current.provider_usage);
         if (reason === "aborted") current.status = "interrupted";
         else if (reason === "error") current.status = current.http_status >= 200 && current.http_status < 300 ? "interrupted" : "failed";
         else if (succeeded) current.status = "succeeded";

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { measuredTokens, modelAttempts } from "./model-attempts.mjs";
+import { catalogEstimate, measuredTokens, modelAttempts } from "./model-attempts.mjs";
 
 const QUEUE_STATUSES = new Set(["queued", "dequeued", "consumed", "cancelled", "pending", "running", "completed"]);
 
@@ -142,18 +142,17 @@ export function createSessionResult(sessionId, provider = null, model = null, pu
       if (event.type === "message_end" && event.message.role === "assistant") {
         if (!usageSeen.has(event.message)) {
           usageSeen.add(event.message);
-          result.provider_usage = addUsage(result.provider_usage, measuredTokens(event.message.usage));
+          const usage = measuredTokens(event.message.usage);
+          result.provider_usage = addUsage(result.provider_usage, usage);
           messageCount += 1;
           if (messageStarted !== null) {
             latency += Math.max(0, Math.round(eventTime(event) - messageStarted));
             timedMessages += 1;
             messageStarted = null;
           }
-          const cost = event.message.usage?.cost;
-          // Pi's zero defaults are not proof of free usage; provider-billed
-          // totals are deliberately not relabelled as catalog estimates.
-          if (Number.isFinite(cost?.total) && cost.total > 0 && cost.totalFromProvider !== true) {
-            estimatedAmount += cost.total;
+          const estimate = catalogEstimate(event.message.usage, usage);
+          if (estimate !== null) {
+            estimatedAmount += estimate;
             estimatedMessages += 1;
           }
         }

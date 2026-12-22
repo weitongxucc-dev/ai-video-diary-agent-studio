@@ -331,7 +331,7 @@ test("mixed receipts in one turn only sum fields known for every accepted attemp
       const done = (async () => {
         await options.fetch(model.baseUrl);
         await options.onProviderStreamEvent({usage:options.receipt}, model);
-        return {stopReason:"stop"};
+        return {stopReason:"stop", usage:options.sdkUsage};
       })();
       return {result:() => done};
     },
@@ -339,15 +339,22 @@ test("mixed receipts in one turn only sum fields known for every accepted attemp
   result.instrumentRuntime(runtime);
   const fetch = async () => new Response(null, {status:200});
   const full = {prompt_tokens:10, completion_tokens:4, total_tokens:14, prompt_cache_hit_tokens:3};
-  await runtime.streamSimple(model, {}, {fetch, receipt:full}).result();
-  await runtime.streamSimple(model, {}, {fetch, receipt:{prompt_tokens:6, prompt_cache_hit_tokens:2}}).result();
+  await runtime.streamSimple(model, {}, {fetch, receipt:full,
+    sdkUsage:{input:7, output:4, cacheRead:3, totalTokens:14, cost:{total:0.02}}}).result();
+  await runtime.streamSimple(model, {}, {fetch, receipt:{prompt_tokens:6, prompt_cache_hit_tokens:2},
+    sdkUsage:{input:4, output:0, cacheRead:2, totalTokens:6, cost:{total:0.006}}}).result();
+  await runtime.streamSimple(model, {}, {fetch, receipt:full,
+    sdkUsage:{input:10, output:4, cacheRead:0, totalTokens:14, cost:{total:0.03}}}).result();
   const settled = result.value();
   assert.deepEqual(settled.model_attempts.map(row => row.provider_usage), [
     {input:7, output:4, cacheRead:3, totalTokens:14}, {input:4, cacheRead:2},
+    {input:7, output:4, cacheRead:3, totalTokens:14},
   ]);
-  assert.deepEqual(settled.provider_usage, {input:11, cacheRead:5});
+  assert.deepEqual(settled.provider_usage, {input:18, cacheRead:8});
   assert.equal(settled.usage_status, "unknown");
   assert.equal(settled.usage_details.output_tokens, null);
+  assert.deepEqual(settled.model_attempts.map(row => row.estimated_usd), [0.02, null, null]);
+  assert.equal(settled.usage_details.estimated_cost, null);
 });
 
 
