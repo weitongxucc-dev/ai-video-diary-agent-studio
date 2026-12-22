@@ -131,8 +131,15 @@ def verified_change(connection, turn_id, locator):
             return None
         if any(projection[key] != montage[key] for key in ('id', 'task_id', 'duration_seconds', 'status')):
             return None
-        if [(c['id'], c['timeline_start_seconds'], c['timeline_end_seconds']) for c in projection['clips']] != [
-                (c['id'], c['timeline_start_seconds'], c['timeline_end_seconds']) for c in montage['clips']]:
+        # Compare the approved clip data, not just IDs and timeline positions.
+        # The public projection calls source_path source_reference.
+        from app.schemas import CreationTaskMontageClipResponse
+        clips = [CreationTaskMontageClipResponse.model_validate(
+            {**clip, 'source_reference': clip['source_path']}).model_dump(mode='json')
+            for clip in montage['clips']]
+        if clips != projection['clips']:
+            return None
+        if any(projection[key] != montage[key] for key in ('video_tracks', 'graphic_overlays') if key in montage):
             return None
     return VerifiedChange(turn, context, action, operation, base, after, request_id)
 
@@ -147,16 +154,17 @@ def _tracks(connection, version, ids):
     return [by_id[key] for key in ids]
 
 
-def stage_changes_match(old, new, tracks, changed, operation_id):
+def _decode_tracks(rows):
     from app.creation.contracts import SubtitleCue, SubtitleTrack
-    from app.creation.transactions import stage_invalidations_for_edit
+    return [SubtitleTrack(**{**row, 'cues': [SubtitleCue(**item) for item in row['cues']]}) for row in rows]
 
-    def decoded(rows):
-        return [SubtitleTrack(**{**row, 'cues': [SubtitleCue(**item) for item in row['cues']]}) for row in rows]
+
+def stage_changes_match(old, new, tracks, changed, operation_id):
+    from app.creation.transactions import stage_invalidations_for_edit
 
     if not old.get('stage_segments'):
         return old.get('stage_segment_invalidations') == new.get('stage_segment_invalidations')
-    expected = stage_invalidations_for_edit(old, new.get('montage'), decoded(tracks), decoded(changed), operation_id)
+    expected = stage_invalidations_for_edit(old, new.get('montage'), _decode_tracks(tracks), _decode_tracks(changed), operation_id)
     return expected == new.get('stage_segment_invalidations', {})
 
 
@@ -263,21 +271,16 @@ def completed_fixed_edit(connection, change):
 
 def _completed_bound_edit(change, old, new, tracks, changed):
     from types import SimpleNamespace
-    from app.creation.contracts import SubtitleCue, SubtitleTrack
     from app.creation.editing.bound_commands import bind_command
     from app.creation.editing.picture import EditConflict
-    from app.creation.editing.subtitle_changes import calculate_subtitle_content
-
-    def decode():
-        return [SubtitleTrack(**{**t, 'cues': [SubtitleCue(**c) for c in t['cues']]}) for t in tracks]
 
     version = SimpleNamespace(id=change.base['id'], snapshot=old)
     try:
-        command = bind_command(change.turn['user_message'], version, decode,
+        command = bind_command(change.turn['user_message'], version, lambda: _decode_tracks(tracks),
                                recorded_revision=change.action.get('expected_replacement_asset_updated_at'))
     except (EditConflict, ValueError, KeyError):
         return None
-    if not command or command.confirm or command.action != change.action:
+    if not command or command.confirm or command.unchanged or command.action != change.action:
         return None
     action = command.action
     before, saved = old['montage'], new['montage']
@@ -287,13 +290,24 @@ def _completed_bound_edit(change, old, new, tracks, changed):
         return None
     if any(t.get('timeline_version_id') != change.after['id'] for t in changed):
         return None
+    if action['operation_type'] in ('EditVideoTrack', 'AdjustVisualEffects'):
+        from app.creation.editing.timeline_bindings import timeline_satisfied
+        if not timeline_satisfied(action, saved):
+            return None
+        if action['operation_type'] == 'AdjustVisualEffects':
+            if ([c['id'] for c in before['clips']] != [c['id'] for c in saved['clips']]
+                    or any(c != d for c, d in zip(before['clips'], saved['clips'])
+                           if c['id'] not in action['clip_ids'])):
+                return None
+        elif before['clips'] != saved['clips']:
+            return None
     if 'track_id' in action or action['operation_type'] == 'AddFirstSubtitleCue':
         if before['clips'] != saved['clips'] or before.get('audio_timeline') != saved.get('audio_timeline'):
             return None
         def lines(items):
             return [(c['text'], c['start_seconds'], c['end_seconds']) for c in items]
         if 'track_id' in action:
-            edit = calculate_subtitle_content(decode(), action['operation_type'], action, before['duration_seconds'])
+            edit = command.subtitles
             expected = sorted((t.language, [(c.text, c.start_seconds, c.end_seconds) for c in t.cues])
                               for t in edit.changed_tracks + edit.retained_tracks if t.cues)
         else:

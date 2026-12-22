@@ -11,7 +11,7 @@ from app.assistant.turn_admission_use_case import TurnRejected
 from app.assistant.turn_control import AssistantStopped
 from app.creation.editing.fixed_command import compile_fixed_command
 from app.creation.editing.fixed_edit_policy import EXACT_EDIT_POLICY, fixed_edit_rule
-from app.creation.editing.bound_commands import bind_command
+from app.creation.editing.bound_commands import bind_command, needs_edit_details
 from app.creation.editing.command_compile import CommandParseRejected
 from app.creation.editing.picture import EditConflict
 from app.creation.editing.clips import PictureSpeedSyncConflict, SourceWindowOutOfRange, check_source_window
@@ -92,10 +92,12 @@ def resolve_local_edit(message, context, version, *, read_tracks, read_asset=Non
         raise invalid_edit() from exc
     if bound:
         policy = EXACT_EDIT_POLICY[bound.action['operation_type']]
-        edit = LocalEdit(bound.action, bound.target, bound.description,
+        edit = LocalEdit(bound.action, bound.target, bound.description, unchanged=bound.unchanged,
                          proposal_only=not policy.direct or bound.confirm)
     else:
         edit = _compile_local_edit(message, context['stage'], montage, version, current_tracks)
+    if not edit and needs_edit_details(message):
+        raise invalid_edit('local_edit_not_resolved')
     if edit and (fixed_edit_rule(edit.action, admission=True) is None or (not edit.unchanged and montage['status'] == 'rendering')):
         raise invalid_edit()
     return edit
@@ -115,6 +117,8 @@ def _compile_local_edit(message, stage, montage, version, current_tracks):
         if not ids and (style_patch or bare_ordinal):
             raise invalid_edit()
         if len(ids) != 1:
+            if style_patch or not limits:
+                raise invalid_edit('local_edit_not_resolved')
             return None
         tracks = current_tracks()
         if len(tracks) != 1:
@@ -132,6 +136,8 @@ def _compile_local_edit(message, stage, montage, version, current_tracks):
         index = subtitle_index(replacement, len(track.cues))
         if index is None and bare_ordinal:
             raise invalid_edit()
+        if index is None and not limits:
+            raise invalid_edit('local_edit_not_resolved')
         if index is None or not matches_saved_scope(replacement, asdict(track), montage):
             return None
         if not text.strip() or text != text.strip() or len(text) > 96:

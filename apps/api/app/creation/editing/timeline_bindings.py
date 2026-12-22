@@ -10,7 +10,7 @@ from math import isfinite, isclose
 
 from app.creation.editing.command_compile import ORDINAL_NUMBER, edit_index
 from app.creation.editing.picture import EditConflict
-from app.linked_timeline import splice_intervals
+from app.linked_timeline import playhead_anchor_index, splice_intervals
 from app.video_tracks import default_video_tracks
 from app.visual_effects import VisualEffects
 
@@ -72,10 +72,71 @@ def _donor(fields, montage):
     return asset_id, segment_id, start, end
 
 
+def _tracks(montage):
+    if montage.get('video_tracks') is None:
+        return [asdict(track) for track in default_video_tracks()]
+    return montage['video_tracks']
+
+
+def timeline_satisfied(action, montage):
+    # Repetition of a property assignment is safe. Structural edits (such as
+    # duplication and relative speed changes) deliberately remain repeatable.
+    if action['operation_type'] == 'EditVideoTrack':
+        edit = action['video_track_edit']
+        tracks = _tracks(montage)
+        track = next((t for t in tracks if t['id'] == edit['track_id']), None)
+        if not track:
+            return False
+        if edit['action'] == 'reorder':
+            return tracks.index(track) == edit['position']
+        key = 'locked' if edit['action'] == 'lock' else 'visible'
+        return track[key] == edit[key]
+    if action['operation_type'] == 'AdjustVisualEffects':
+        clip = next((c for c in montage['clips'] if c['id'] == action['clip_ids'][0]), None)
+        if not clip:
+            return False
+        values = VisualEffects.model_validate(clip.get('visual_effects', {})).model_dump()
+        return all(values[k] == v for k, v in action['effects'].items())
+    return False
+
+
+def _picture_window(clip):
+    return _milliseconds(clip.get('timeline_start_seconds')), _milliseconds(clip.get('timeline_end_seconds'))
+
+
+def _protect_linked_scope(montage, start, end, *, selected_clip_id=None):
+    """Moving later content is part of ripple; cutting or scaling extra layers is not."""
+    def affected(left, right):
+        if start == end:
+            return left < start < right
+        return left < end and start < right
+
+    for overlay in montage.get('graphic_overlays', []):
+        if affected(_milliseconds(overlay.get('start_seconds')), _milliseconds(overlay.get('end_seconds'))):
+            raise EditConflict('这个范围内还有图文，请先核对要一起修改的内容。')
+
+    spans = []
+    for clip in montage.get('clips', []):
+        if clip['id'] == selected_clip_id:
+            continue
+        left, right = _picture_window(clip)
+        if affected(left, right):
+            spans.append((left, right))
+    if selected_clip_id is not None and spans:
+        raise EditConflict('这个范围内还有其他镜头，请先核对要一起修改的内容。')
+    if start == end:
+        if len(spans) > 1:
+            raise EditConflict('这个位置有重叠镜头，请先核对要一起修改的内容。')
+        return
+    previous_end = start
+    for left, right in sorted(spans):
+        if max(left, start) < previous_end:
+            raise EditConflict('这个范围内有重叠镜头，请先核对要一起修改的内容。')
+        previous_end = min(right, end)
+
+
 def _video_track(fields, montage):
-    tracks = montage.get('video_tracks')
-    if tracks is None:
-        tracks = [asdict(track) for track in default_video_tracks()]
+    tracks = _tracks(montage)
     track = _object(tracks, fields.get('track'), '视频轨')
     action = fields.get('track_action')
     if action in {'锁定', '解锁'}:
@@ -97,6 +158,7 @@ def _remove_ranges(fields, montage):
         splice_intervals(_milliseconds(montage.get('duration_seconds')), start, end, 'delete')
     except ValueError as exc:
         raise EditConflict(str(exc)) from exc
+    _protect_linked_scope(montage, start, end)
     return {'range_edit': {'removed_ranges_ms': [[start, end]], 'reason': '按明确指定的成片区间同步删除画面、声音和字幕。'}}
 
 
@@ -120,6 +182,8 @@ def _replace(fields, montage):
 
 def _split(fields, montage):
     clip = _target(fields, montage)
+    if clip.get('linked_audio_clip_ids'):
+        raise EditConflict('请先确定关联声音的拆分方式。')
     at = _milliseconds(fields.get('at'))
     start, end = (_milliseconds(clip.get(key)) for key in ('timeline_start_seconds', 'timeline_end_seconds'))
     if min(at - start, end - at) < 40:
@@ -128,18 +192,21 @@ def _split(fields, montage):
 
 
 def _splice_shot(fields, montage):
-    return {'clip_id': _target(fields, montage)['id']}
+    clip = _target(fields, montage)
+    _protect_linked_scope(montage, *_picture_window(clip), selected_clip_id=clip['id'])
+    return {'clip_id': clip['id']}
 
 
 def _delete(fields, montage):
-    clip = _target(fields, montage)
-    if len(montage['clips']) <= 1:
+    if len(montage.get('clips', [])) <= 1:
         raise EditConflict('不能删除成片的全部内容。')
-    return {'clip_id': clip['id']}
+    return _splice_shot(fields, montage)
 
 
 def _insert(fields, montage):
     anchor = _target(fields, montage, allow_locked=True)
+    _, at = _picture_window(anchor)
+    _protect_linked_scope(montage, at, at, selected_clip_id=anchor['id'])
     asset_id, segment_id, start, end = _donor(fields, montage)
     if end - start < 40:
         raise EditConflict('插入的镜头至少需要0.04秒素材。')
@@ -155,6 +222,11 @@ def _playhead(fields, montage):
         raise EditConflict('请检查成片位置和素材区间。')
     result = {'asset_id': asset_id, 'segment_id': segment_id, 'source_start_seconds': start / 1000,
               'source_end_seconds': end / 1000, 'playhead_seconds': at / 1000}
+    stop = at
+    try:
+        playhead_anchor_index([_picture_window(c) for c in montage['clips']], at, duration)
+    except ValueError as exc:
+        raise EditConflict(str(exc)) from exc
     if overwrite:
         stop = _milliseconds(fields.get('end'))
         if not at < stop <= duration:
@@ -162,6 +234,7 @@ def _playhead(fields, montage):
         if stop - at != end - start and not fields.get('ripple'):
             raise EditConflict('素材时长与覆盖区间不同，请明确是否同步移动后续内容。')
         result['overwrite_end_seconds'] = stop / 1000
+    _protect_linked_scope(montage, at, stop)
     return result
 
 
@@ -170,9 +243,10 @@ def _linked_speed(fields, montage):
     rate = _number(fields.get('rate'))
     if not .25 <= rate <= 4 or rate == 1:
         raise EditConflict('关联倍速须为0.25至4且不同于1。')
-    start, end = (_milliseconds(clip.get(key)) for key in ('timeline_start_seconds', 'timeline_end_seconds'))
+    start, end = _picture_window(clip)
     if round((end - start) / rate) < 40:
         raise EditConflict('变速后镜头至少保留0.04秒。')
+    _protect_linked_scope(montage, start, end, selected_clip_id=clip['id'])
     return {'clip_id': clip['id'], 'playback_rate': rate}
 
 

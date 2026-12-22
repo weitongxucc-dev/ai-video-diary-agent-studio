@@ -314,7 +314,14 @@ def test_local_editor_binds_whole_commands_saves_and_replays_without_pi(subtitle
 
     for message in ('第99条字幕与下一条合并', '在3秒到1秒添加标题“倒序”', '把所有字幕中的“没有”替换为“新”'):
         send(message, rejected=True)
+    for message in ('删除第1个镜头', '第1个镜头加速', '拆分第1条中文字幕', '从成片第1秒的画面生成封面'):
+        send(message, rejected=True)
     send('第1个镜头曝光设为0.5EV并出片', local_only=True, rejected=True)
+    for message in ('解锁第1条视频轨', '第1个镜头曝光设为0.5EV'):
+        current = head()
+        repeated = send(message)
+        assert not repeated['edit_request'] and not repeated['timeline_action']
+        assert current.id == head().id
     base = head()
     proposal = send('删除第1条中文字幕')
     assert proposal['edit_preview']['proposal']['status'] == 'proposed'

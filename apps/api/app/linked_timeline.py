@@ -150,14 +150,19 @@ def insert_clip(plan, tracks, audio, clip_id: str, new_clip):
     return result, moved
 
 
+def playhead_anchor_index(windows, at_ms, duration_ms):
+    for index, (start, end) in enumerate(windows):
+        if start <= at_ms < end:
+            return index
+    if at_ms == duration_ms and windows:
+        return len(windows) - 1
+    raise ValueError("播放头必须位于已有镜头区间内")
+
+
 def _playhead_anchor(plan, at_ms: int):
-    selected = next((clip for clip in plan.clips
-        if round(clip.timeline_start_seconds * 1000) <= at_ms < round(clip.timeline_end_seconds * 1000)), None)
-    if selected is None and at_ms == round(plan.duration_seconds * 1000) and plan.clips:
-        selected = plan.clips[-1]
-    if selected is None:
-        raise ValueError("播放头必须位于已有镜头区间内")
-    return selected
+    windows = [(round(clip.timeline_start_seconds * 1000), round(clip.timeline_end_seconds * 1000))
+               for clip in plan.clips]
+    return plan.clips[playhead_anchor_index(windows, at_ms, round(plan.duration_seconds * 1000))]
 
 
 def insert_clip_at_playhead(plan, tracks, audio, playhead_seconds: float, new_clip):
