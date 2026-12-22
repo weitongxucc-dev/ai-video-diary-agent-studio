@@ -1114,7 +1114,7 @@ class MetadataEditUseCase:
         target_refs = [montage.output_path]
         operation_payload = {'source_video_ref': montage.output_path, 'aspect_ratio': montage.aspect_ratio, 'frame_time_seconds': payload.frame_time_seconds, 'title': payload.title, 'title_position': payload.title_position, 'base_version_id': base_version.id}
         preview = {'before': {'ref': montage.output_path, 'label': '当前成片画面', 'detail': f'{payload.frame_time_seconds:.1f} 秒'}, 'after': {'ref': 'cover:preview', 'label': '封面标题', 'detail': f'{position_label} · {payload.title}'}}
-        effects = ['确认后只运行一次本机 FFmpeg 与图片排版；不会调用 AI 生图模型。']
+        effects = ['确认后将在本机从成片截取画面并排版标题，不会重新制作视频。']
         return (summary, target_refs, operation_payload, preview, effects)
 
 

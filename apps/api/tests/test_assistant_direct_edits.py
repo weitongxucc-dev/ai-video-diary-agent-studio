@@ -1557,7 +1557,11 @@ def test_fixed_operations_cover_exact_edit_schema():
     from app.creation.editing.fixed_edit_policy import EXACT_EDIT_POLICY, fixed_edit_rule
     from app.schemas import EXACT_EDIT_FIELDS
 
+    from app.creation.editing.bound_commands import BOUND_FORMS
+
     assert set(EXACT_EDIT_POLICY) == set(EXACT_EDIT_FIELDS)
+    assert BOUND_FORMS.keys() == {op for op, policy in EXACT_EDIT_POLICY.items()
+                                  if any(rule.journal == 'bound' for rule in policy.forms)}
     for operation, policy in EXACT_EDIT_POLICY.items():
         assert policy.required <= EXACT_EDIT_FIELDS[operation]
         if not policy.forms:
@@ -1569,3 +1573,35 @@ def test_fixed_operations_cover_exact_edit_schema():
             assert fixed_edit_rule(action) is rule
             assert fixed_edit_rule(action, admission=True) is (None if rule.readback_only else rule)
             assert fixed_edit_rule({**action, 'unexpected': None}) is None
+
+
+@pytest.mark.parametrize("metadata_http_state", ["local"], indirect=True)
+def test_local_cover_needs_confirmation_before_any_media(metadata_http_state, tmp_path, monkeypatch):
+    state = metadata_http_state
+    repo = seed_direct_editor(state, tmp_path, monkeypatch, True)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('a cover proposal must not use a model, create a continuation or start media')
+
+    monkeypatch.setattr(main, 'run_task_turn', forbidden)
+    monkeypatch.setattr(main, '_workspace_settings_for', forbidden)
+    monkeypatch.setattr(main, '_creation_runtime', forbidden)
+    monkeypatch.setattr(repo, 'register_task_goal', forbidden)
+    scope = ('local', state.member.member_id)
+    chat = repo.create(*scope, 'task', state.task.id)
+    message = '从成片第1秒的画面生成封面，标题为“第一天”，标题在中部'
+    draft = repo.save_draft(chat['id'], *scope, message, chat['draft_version'])
+    payload = dict(conversation_id=chat['id'], client_request_id=str(uuid4()), message=message,
+                   expected_draft_version=draft['draft_version'], expected_reference_version=0,
+                   expected_timeline_version_id=state.base.id, expected_timeline_sequence=state.base.sequence,
+                   context_stage='montage')
+    url = state.url + '/assistant/turn'
+    response = state.client.post(url, json=payload)
+    assert response.status_code == 200, response.text[:500]
+    result = response.json()
+    proposal = result['edit_preview']['proposal']
+    assert result['provider'] == 'local' and proposal['status'] == 'proposed'
+    assert proposal['operation']['operation_type'] == 'GenerateCoverFromFrame'
+    assert state.client.post(url, json=payload).json() == result
+    assert state.repo.task_records.get_creation_task('local', state.task.id).current_timeline_version_id == state.base.id
+    assert not state.repo.job_records.list_job_runs('local', state.task.id)

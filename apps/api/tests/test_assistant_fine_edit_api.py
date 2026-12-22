@@ -484,3 +484,140 @@ def test_exact_playhead_save_keeps_a_valid_retimed_subtitle_track(linked_speed_h
     assert replay.status_code == 200 and replay.json()['operation'] == saved
     assert state.repo.task_records.get_creation_task(*scope).current_timeline_version_id == undo_id
     assert state.repo.job_records.list_job_runs(*scope) == jobs
+
+
+@pytest.fixture
+def timeline_assistant_turn(linked_speed_http_state, monkeypatch):
+    from dataclasses import asdict
+    import json
+
+    from app.creation.script_contracts import CreationTaskScript, CreationTaskScriptSection
+    from app.conversation_repository import ConversationRepository
+    from script_seed_fixtures import script_seed_payload
+
+    state = linked_speed_http_state
+    member = state.member.member_id
+    workspace = state.task.workspace_id
+    script = CreationTaskScript(state.plan.script_id, workspace, state.task.id, 'fixture-run', 'fixture-topic',
+        '既有文案', 'zh-CN', [CreationTaskScriptSection('section', '开头', '原字幕', '既有画面', ['fixture-evidence'])],
+        selection_status='confirmed')
+    with state.repo._connect() as connection:
+        connection.execute('BEGIN')
+        connection.execute('INSERT INTO creation_task_scripts(id,workspace_id,task_id,run_id,payload,updated_at) VALUES(?,?,?,?,?,?)',
+            (script.id, workspace, state.task.id, script.run_id, script_seed_payload(state.repo, connection, script),
+             script.updated_at.isoformat()))
+        connection.execute('UPDATE creation_tasks SET payload=? WHERE id=?',
+            (json.dumps(asdict(replace(state.task, confirmed_script_id=script.id)), default=str), state.task.id))
+    conversations = ConversationRepository(state.repo.database_path)
+    monkeypatch.setattr(main, 'conversation_repo', conversations)
+    monkeypatch.setattr(main, '_goal_continuation_service', None)
+    monkeypatch.setattr(main, '_wake_assistant_continuations', lambda: None)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('a complete timeline edit must not start a model turn or a media runtime')
+
+    monkeypatch.setattr(main, 'resolve_llm_connection', forbidden)
+    monkeypatch.setattr(main, 'run_task_turn', forbidden)
+    monkeypatch.setattr(main, '_creation_runtime', forbidden)
+    chat = conversations.create(workspace, member, 'task', state.task.id)
+
+    def submit(message):
+        draft = conversations.get(chat['id'], workspace, member)
+        draft = conversations.save_draft(chat['id'], workspace, member, message, draft['draft_version'])
+        version_id = state.repo.task_records.get_creation_task(workspace, state.task.id).current_timeline_version_id
+        version = state.repo.timeline_records.get_timeline_version(workspace, version_id)
+        payload = {'conversation_id': chat['id'], 'client_request_id': str(uuid4()), 'message': message,
+                   'expected_draft_version': draft['draft_version'], 'expected_reference_version': 0,
+                   'expected_timeline_version_id': version.id, 'expected_timeline_sequence': version.sequence,
+                   'context_stage': 'montage', 'local_only': True}
+        return state.client.post(state.url + '/assistant/turn', json=payload), payload
+
+    return state, conversations, submit
+
+
+@pytest.mark.parametrize(('operation', 'message', 'duration', 'shot_count'), [
+    ('EditVideoTrack', '锁定第2条视频轨', 4, 2),
+    ('RemoveTimelineRanges', '联动删除成片从1秒到1.5秒', 3.5, 3),
+    ('AdjustVisualEffects', '第1个镜头的曝光设为-0.5 EV', 4, 2),
+    ('ReplaceClip', '用第2个镜头已采用的素材替换第1个镜头', 4, 2),
+    ('SplitClip', '第1个镜头在成片第1秒切开', 4, 3),
+    ('DeleteClip', '确认删除第1个镜头及该时段的声音和字幕', 2, 1),
+    ('DuplicateClip', '复制第1个镜头及该时段的声音和字幕', 6, 3),
+    ('InsertClip', '在第1个镜头后插入第2个镜头已采用的素材', 6, 3),
+    ('InsertClipAtPlayhead', '在成片第1秒插入第2个镜头已采用的素材', 6, 4),
+    ('OverwriteClipAtPlayhead', '用第2个镜头已采用的素材覆盖成片第1秒到第3秒', 4, 3),
+    ('ChangeLinkedSpeed', '第1个镜头连同声音和字幕按当前速度再变速2倍', 3, 2),
+])
+def test_timeline_assistant_turn_commits_one_version_and_replays(timeline_assistant_turn, operation, message, duration, shot_count):
+    state, conversations, submit = timeline_assistant_turn
+    scope = state.task.workspace_id, state.task.id
+    if operation == 'InsertClip':
+        # Anchor insertion takes the complete remainder of the registered segment.
+        segment, = state.neighbour.segments
+        state.repo._save_asset(replace(state.neighbour, segments=[replace(segment, end_seconds=2)]))
+
+    response, payload = submit(message)
+    assert response.status_code == 200, (operation, response.text)
+    result = response.json()
+    assert result['provider'] == 'local' and result['timeline_action'] == 'apply'
+    proof = conversations.get_turn(result['turn_id'])['result']['completed_local_edit']
+    assert proof['action']['operation_type'] == operation
+    assert proof['base_version_id'] == state.base.id
+    assert conversations.get_task_goal(result['turn_id']) is None
+    head = state.repo.task_records.get_creation_task(*scope).current_timeline_version_id
+    version = state.repo.timeline_records.get_timeline_version(scope[0], head)
+    assert (version.id, version.parent_version_id, version.sequence) == (
+        proof['result_version_id'], state.base.id, state.base.sequence + 1)
+    montage = version.snapshot['montage']
+    assert (montage['duration_seconds'], len(montage['clips'])) == (duration, shot_count)
+    if operation in {'ReplaceClip', 'InsertClip', 'InsertClipAtPlayhead', 'OverwriteClipAtPlayhead'}:
+        expected_start = {'ReplaceClip': 0, 'InsertClip': 2, 'InsertClipAtPlayhead': 1, 'OverwriteClipAtPlayhead': 1}[operation]
+        assert any(clip['asset_id'] == state.neighbour.id and clip['timeline_start_seconds'] == expected_start
+                   and clip['source_start_seconds'] == 0 and clip['source_end_seconds'] == 2 for clip in montage['clips'])
+    if operation == 'SplitClip':
+        assert montage['clips'][0]['timeline_end_seconds'] == montage['clips'][1]['timeline_start_seconds'] == 1
+    if operation == 'ChangeLinkedSpeed':
+        assert montage['audio_timeline']['tracks'][0]['clips'][0]['playback_rate'] == 2
+    if operation == 'EditVideoTrack':
+        assert montage['video_tracks'][1]['locked'] is True
+    if operation == 'AdjustVisualEffects':
+        assert montage['clips'][0]['visual_effects']['exposure'] == -.5
+    if operation == 'DeleteClip':
+        assert [clip['id'] for clip in montage['clips']] == ['neighbour-clip']
+
+    jobs = state.repo.job_records.list_job_runs(*scope)
+    operations = state.repo.edit_records.list_edit_operations(*scope)
+    assert len(operations) == 1 and operations[0].id == proof['operation_id']
+    if operation == 'ReplaceClip':
+        state.repo.material_assets.update_segment(scope[0], state.neighbour.id, state.neighbour.segments[0].id,
+                                                  transcript='修改保存后的素材说明')
+    assert state.client.post(state.url + '/assistant/turn', json=payload).json() == result
+    assert state.repo.job_records.list_job_runs(*scope) == jobs
+    assert state.repo.edit_records.list_edit_operations(*scope) == operations
+
+
+def test_timeline_assistant_turn_keeps_linked_deletion_pending_without_confirmation(timeline_assistant_turn):
+    state, _, submit = timeline_assistant_turn
+    scope = state.task.workspace_id, state.task.id
+    response, payload = submit('删除第1个镜头及该时段的声音和字幕')
+    assert response.status_code == 200, response.text
+    value = response.json()
+    proposal = value['edit_preview']['proposal']
+    assert value['provider'] == 'local' and proposal['status'] == 'proposed'
+    assert proposal['operation']['operation_type'] == 'DeleteClip'
+    assert state.client.post(state.url + '/assistant/turn', json=payload).json() == value
+    assert state.repo.task_records.get_creation_task(*scope).current_timeline_version_id == state.base.id
+    assert state.repo.edit_records.list_edit_operations(*scope) == []
+
+
+def test_timeline_assistant_turn_refuses_unadopted_segment_tail(timeline_assistant_turn):
+    state, conversations, submit = timeline_assistant_turn
+    scope = state.task.workspace_id, state.task.id
+    message = '在第1个镜头后插入第2个镜头已采用的素材'
+    response, payload = submit(message)
+    assert response.status_code == 422, response.text
+    detail = response.json()['detail']
+    assert detail['error'] == 'local_edit_invalid_parameters' and detail['submission_effect'] == 'not_submitted'
+    assert conversations.get(payload['conversation_id'], scope[0], state.member.member_id)['draft_text'] == message
+    assert state.repo.task_records.get_creation_task(*scope).current_timeline_version_id == state.base.id
+    assert state.repo.edit_records.list_edit_operations(*scope) == []

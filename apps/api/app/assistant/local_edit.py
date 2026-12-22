@@ -2,16 +2,16 @@
 from dataclasses import asdict, dataclass
 from math import isclose
 from urllib.parse import quote
-from uuid import NAMESPACE_URL, uuid5
 
-from app.assistant.edit_evidence import has_local_edit_scope
+from app.assistant.edit_evidence import has_local_edit_scope, local_request_id
 from app.assistant.failures import AssistantUnavailable, FAILURE_TOOL_FAILED, LOCAL_EDIT_REFUSALS
 from app.assistant.local_edit_completion import parse_gain_change
 from app.assistant.subtitle_completion import SUBTITLE_REPLACEMENT, matches_saved_scope, subtitle_index
 from app.assistant.turn_admission_use_case import TurnRejected
 from app.assistant.turn_control import AssistantStopped
 from app.creation.editing.fixed_command import compile_fixed_command
-from app.creation.editing.fixed_edit_policy import fixed_edit_rule
+from app.creation.editing.fixed_edit_policy import EXACT_EDIT_POLICY, fixed_edit_rule
+from app.creation.editing.bound_commands import bind_command
 from app.creation.editing.command_compile import CommandParseRejected
 from app.creation.editing.picture import EditConflict
 from app.creation.editing.clips import PictureSpeedSyncConflict, SourceWindowOutOfRange, check_source_window
@@ -37,6 +37,7 @@ class LocalEdit:
     target: str
     description: str
     unchanged: bool = False
+    proposal_only: bool = False
 
 
 def invalid_edit(code='local_edit_invalid_parameters'):
@@ -65,7 +66,7 @@ def validate_source_timing(edit, version, resolve_source):
         raise invalid_edit() from exc
 
 
-def resolve_local_edit(message, context, version, *, read_tracks):
+def resolve_local_edit(message, context, version, *, read_tracks, read_asset=None):
     """Return a single typed operation or leave the entire instruction to the agent."""
     snapshot = context.get('target_snapshot') or {}
     if (not version or context.get('stage') not in ('montage', 'review', 'subtitle_cover')
@@ -85,7 +86,16 @@ def resolve_local_edit(message, context, version, *, read_tracks):
             raise invalid_edit()
         return tracks
 
-    edit = _compile_local_edit(message, context['stage'], montage, version, current_tracks)
+    try:
+        bound = bind_command(message, version, current_tracks, read_asset=read_asset)
+    except (EditConflict, ValueError, KeyError) as exc:
+        raise invalid_edit() from exc
+    if bound:
+        policy = EXACT_EDIT_POLICY[bound.action['operation_type']]
+        edit = LocalEdit(bound.action, bound.target, bound.description,
+                         proposal_only=not policy.direct or bound.confirm)
+    else:
+        edit = _compile_local_edit(message, context['stage'], montage, version, current_tracks)
     if edit and (fixed_edit_rule(edit.action, admission=True) is None or (not edit.unchanged and montage['status'] == 'rendering')):
         raise invalid_edit()
     return edit
@@ -176,14 +186,22 @@ def apply_local_edit(*, stage, task, actor, exact, conversations, stopped, on_ev
             raise AssistantUnavailable('作品已经更新，请查看当前版本后再试。', cause=FAILURE_TOOL_FAILED)
         subject = '字幕' if edit.action['operation_type'] in {'ConfigureSubtitleTrack', 'UpdateSubtitleCue'} else '剪辑'
         return f'当前{subject}已符合要求，未做修改。', None
-    request_id = uuid5(NAMESPACE_URL, f'yaohe:local-edit:{turn_id}')
+    request_id = local_request_id(turn_id)
     payload = CreationTaskExactEditRequest(**edit.action, request_id=request_id, assistant_turn_id=turn_id,
         expected_timeline_version_id=stage.task_version['timeline_version_id'],
         expected_timeline_sequence=stage.task_version['timeline_sequence'])
     try:
         conversations.record_input_understanding(stage.conversation_id, stage.workspace_id, stage.member_id,
             turn_id, None, kind='effective_modification', summary=edit.description, target_refs=[edit.target])
-        result = exact.apply(task, actor, payload, identity={'member_id':stage.member_id, 'local_diagnostic':False})
+        member = {'member_id': stage.member_id, 'local_diagnostic': False}
+        if edit.proposal_only:
+            # Only draft proposals. The existing confirmation route owns media work.
+            result = exact.submit_preview(None, actor, task, payload, identity=member,
+                                          project_media=None, draft_only=True)
+            if result.status_code != 200:
+                raise AssistantUnavailable('请先查看当前作品中的修改提案。', cause=FAILURE_TOOL_FAILED)
+            return '请核对提案，确认后再执行。', result.value
+        result = exact.apply(task, actor, payload, identity=member)
     except (EditPreviewRejected, AudioEditRejected, ValueError) as exc:
         # Only the journal's explicit refusal proves that the accepted turn made no edit.
         if isinstance(exc, EditPreviewRejected) and is_media_edit_refusal(exc.detail):

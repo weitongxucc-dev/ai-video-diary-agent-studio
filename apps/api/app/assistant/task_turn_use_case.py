@@ -457,7 +457,8 @@ class RunGoalTask:
 
 
 class TaskAssistantTurnUseCase:
-    def __init__(self, *, conversations_for, window_case_for, read_event, read_intent, list_events, read_current_tracks=None, read_clip_source=None):
+    def __init__(self, *, conversations_for, window_case_for, read_event, read_intent, list_events, read_current_tracks=None, read_clip_source=None, read_edit_asset=None):
+        self._read_edit_asset = read_edit_asset
         self._read_clip_source = read_clip_source
         self._read_current_tracks = read_current_tracks
         self._conversations_for = conversations_for
@@ -630,7 +631,8 @@ class TaskAssistantTurnUseCase:
         local_edit = None
         if previous_context is None and current_version is not None:
             local_edit = resolve_local_edit(message, request_context, current_version,
-                read_tracks=lambda: self._read_current_tracks(workspace_id, task_id, current_version.id))
+                read_tracks=lambda: self._read_current_tracks(workspace_id, task_id, current_version.id),
+                read_asset=lambda asset_id: self._read_edit_asset(workspace_id, asset_id))
             if local_edit:
                 ws, owner, conversation = yield ReadConversationOwner(str(payload.conversation_id))
                 if ((ws, owner, conversation['scope_kind'], conversation['scope_id']) !=
@@ -996,7 +998,11 @@ class TaskAssistantTurnUseCase:
                 completed_local_edit = self._conversations_for().completed_local_edit(turn_id, edit_request.model_dump(mode='json'))
             if completed_local_edit is not None:
                 reply = (yield SafeText(completed_local_edit['summary'], workspace_id))
-        if local and not local.unchanged and not completed_local_edit:
+        if local and local.proposal_only:
+            if (not edit_preview or edit_preview.proposal.operation.operation_type != local.action['operation_type']
+                    or edit_preview.proposal.status != 'proposed'):
+                raise TurnRejected(409, '请核对当前作品中的提案。')
+        elif local and not local.unchanged and not completed_local_edit:
             raise TurnRejected(409, '暂时无法核实修改结果，请先核对作品中的最新版本。')
         reference_outcome = None
         rejected_preview = (edit_request is not None and edit_request.phase == 'preview'

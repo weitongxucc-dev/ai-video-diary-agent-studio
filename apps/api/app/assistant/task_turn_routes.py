@@ -118,6 +118,8 @@ class TaskTurnHTTPAdapter:
                                              window_case_for=self._window_case_for, read_event=self._read_event,
                                              read_intent=self._read_intent, list_events=self._list_events,
                                              read_current_tracks=self._read_subtitles,
+                                             read_edit_asset=lambda workspace, asset_id:
+                                                 self._exact_case_for().repository.get_asset(workspace, asset_id),
                                              read_clip_source=lambda task, identity, clip:
                                                  self._exact_case_for().metadata.resolve_edit_clip_source(task, identity, clip, {}))
 

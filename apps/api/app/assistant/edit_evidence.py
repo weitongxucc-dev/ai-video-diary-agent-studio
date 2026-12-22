@@ -1,9 +1,15 @@
 """Bind an assistant edit to one request, its recorded operation and adjacent versions."""
 from dataclasses import dataclass
+from datetime import datetime
+from uuid import NAMESPACE_URL, uuid5
 import json
 from sqlite3 import Row
 
 from app.creation.editing.fixed_edit_policy import fixed_edit_rule
+
+
+def local_request_id(turn_id):
+    return uuid5(NAMESPACE_URL, f'yaohe:local-edit:{turn_id}')
 
 
 def has_local_edit_scope(context):
@@ -85,10 +91,18 @@ def verified_change(connection, turn_id, locator):
         return None
     result_id, operation_id = operation['result_version_id'], operation['id']
     origin = json.loads(operation['constraints_json']).get('request_source') or {}
+    recorded_action = dict(action)
+    if 'expected_replacement_asset_updated_at' in recorded_action:
+        revision = recorded_action.pop('expected_replacement_asset_updated_at')
+        try:
+            if datetime.fromisoformat(revision) != datetime.fromisoformat(origin['expected_replacement_asset_updated_at']):
+                return None
+        except (KeyError, TypeError, ValueError):
+            return None
     if ((origin.get('workspace_id'), origin.get('task_id'), origin.get('member_id'), origin.get('conversation_id'),
             origin.get('assistant_turn_id'), origin.get('request_id'), origin.get('raw_command'), origin.get('action'),
             origin.get('expected_timeline_version_id'), origin.get('expected_timeline_sequence')) != (
-                workspace, task, member, turn['conversation_id'], turn_id, request_id, turn['user_message'].strip(), action, base_id, sequence)
+                workspace, task, member, turn['conversation_id'], turn_id, request_id, turn['user_message'].strip(), recorded_action, base_id, sequence)
             or origin.get('input_id') or origin.get('input_turn_id')
             or (operation['base_version_id'], receipt_operation.get('result_version_id')) != (base_id, result_id)):
         return None
@@ -104,6 +118,22 @@ def verified_change(connection, turn_id, locator):
             != (base_id, sequence, result_id, base_id, sequence + 1, operation_id)):
         return None
 
+    if fixed_edit_rule(action).journal == 'bound':
+        # A tool call alone cannot settle a compound instruction. Only the
+        # local executor creates this request, and the full text is rebound below.
+        if (request_id != str(local_request_id(turn_id))
+                or receipt_operation.get('payload') != json.loads(operation['payload_json'])):
+            return None
+        projection = result['response'].get('montage')
+        snapshot = json.loads(after['snapshot_json'])
+        montage = snapshot.get('montage')
+        if not projection or not montage or snapshot.get('edit_operation_id') != operation_id:
+            return None
+        if any(projection[key] != montage[key] for key in ('id', 'task_id', 'duration_seconds', 'status')):
+            return None
+        if [(c['id'], c['timeline_start_seconds'], c['timeline_end_seconds']) for c in projection['clips']] != [
+                (c['id'], c['timeline_start_seconds'], c['timeline_end_seconds']) for c in montage['clips']]:
+            return None
     return VerifiedChange(turn, context, action, operation, base, after, request_id)
 
 
@@ -174,7 +204,11 @@ def completed_fixed_edit(connection, change):
         return None
     tracks = _tracks(connection, base, old.get('subtitle_track_ids', []))
     changed = _tracks(connection, after, new.get('subtitle_track_ids', []))
-    if tracks is None or changed is None or len(tracks) != len(changed):
+    if tracks is None or changed is None:
+        return None
+    if rule.journal == 'bound':
+        return _completed_bound_edit(change, old, new, tracks, changed)
+    if len(tracks) != len(changed):
         return None
     try:
         plan = compile_fixed_command(change.context.get('stage'), change.turn['user_message'].strip(),
@@ -225,3 +259,51 @@ def completed_fixed_edit(connection, change):
             return None
     return {**change.identity, 'scope': 'exact_edit', 'action': change.action,
             'summary': f'{plan.description}。修改已保存，可以撤销。成片尚未更新。'}
+
+
+def _completed_bound_edit(change, old, new, tracks, changed):
+    from types import SimpleNamespace
+    from app.creation.contracts import SubtitleCue, SubtitleTrack
+    from app.creation.editing.bound_commands import bind_command
+    from app.creation.editing.picture import EditConflict
+    from app.creation.editing.subtitle_changes import calculate_subtitle_content
+
+    def decode():
+        return [SubtitleTrack(**{**t, 'cues': [SubtitleCue(**c) for c in t['cues']]}) for t in tracks]
+
+    version = SimpleNamespace(id=change.base['id'], snapshot=old)
+    try:
+        command = bind_command(change.turn['user_message'], version, decode,
+                               recorded_revision=change.action.get('expected_replacement_asset_updated_at'))
+    except (EditConflict, ValueError, KeyError):
+        return None
+    if not command or command.confirm or command.action != change.action:
+        return None
+    action = command.action
+    before, saved = old['montage'], new['montage']
+    if not stage_changes_match(old, new, tracks, changed, change.operation['id']):
+        return None
+    if saved.get('output_path') or saved.get('subtitle_path'):
+        return None
+    if any(t.get('timeline_version_id') != change.after['id'] for t in changed):
+        return None
+    if 'track_id' in action or action['operation_type'] == 'AddFirstSubtitleCue':
+        if before['clips'] != saved['clips'] or before.get('audio_timeline') != saved.get('audio_timeline'):
+            return None
+        def lines(items):
+            return [(c['text'], c['start_seconds'], c['end_seconds']) for c in items]
+        if 'track_id' in action:
+            edit = calculate_subtitle_content(decode(), action['operation_type'], action, before['duration_seconds'])
+            expected = sorted((t.language, [(c.text, c.start_seconds, c.end_seconds) for c in t.cues])
+                              for t in edit.changed_tracks + edit.retained_tracks if t.cues)
+        else:
+            expected = [(action['language'], lines([action]))]
+        if sorted((t['language'], lines(t['cues'])) for t in changed) != expected:
+            return None
+        summary = '字幕已保存，可以撤销。成片尚未更新。'
+    else:
+        keys = ('clips', 'duration_seconds', 'video_tracks', 'graphic_overlays', 'audio_timeline')
+        if all(before.get(k) == saved.get(k) for k in keys):
+            return None
+        summary = '剪辑已保存，可以撤销。成片尚未更新。'
+    return {**change.identity, 'scope': 'exact_edit', 'action': action, 'summary': summary}
