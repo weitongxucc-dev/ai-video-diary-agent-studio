@@ -77,7 +77,7 @@ async function runHost({message, initialCreate = false, referenceIntent = null, 
           details: {candidates: [{evidence_ref: "cut-camera-a"}, {evidence_ref: "cut-camera-b"}]},
         }),
       };
-      const create = {
+      let create = {
         name: "create_evidence_source_task", label: "按证据选片建作品",
         description: "synthetic source task creation",
         parameters: {type: "object", properties: {}, additionalProperties: false},
@@ -89,6 +89,21 @@ async function runHost({message, initialCreate = false, referenceIntent = null, 
           };
         },
       };
+      if (initialCreate === "adopted") {
+        const {registerSourceTasks} = await import(${JSON.stringify(new URL("../../agent_tools/diary/source-tasks.ts", import.meta.url).href)});
+        const {createToolCallScope} = await import(${JSON.stringify(new URL("../../agent_tools/diary/registration.ts", import.meta.url).href)});
+        const readActionSource = () => ({turnId:process.env.AI_VIDEO_DIARY_AGENT_TURN_ID});
+        const registry = createToolCallScope(readActionSource).bind({registerTool(tool) {
+          if (tool.name === "create_source_task") create = tool;
+        }});
+        registerSourceTasks(registry, {readActionSource, request:async (path, init) => {
+          if (path.endsWith("/input")) return null;
+          if (!init) return {media_type:"video",duration_seconds:120,updated_at:"2026-12-20T12:00:00Z"};
+          const payload = JSON.parse(init.body);
+          return {status:"created",request_id:payload.request_id,delivery_intent:payload.delivery_intent,
+            task_id:"task",timeline_version_id:"version",plan_id:"plan"};
+        }});
+      }
       const understand = {name:"record_input_understanding", label:"记录要求", description:"Synthetic input understanding",
         parameters:{type:"object",properties:{kind:{type:"string",enum:["candidate","query"]}},required:["kind"],additionalProperties:false},
         execute: async (_id, args) => ({content:[{type:"text",text:args.kind}],details:{understanding:args}})};
@@ -159,7 +174,8 @@ async function runHost({message, initialCreate = false, referenceIntent = null, 
         }
         let content;
         if (initialCreate && !hasCustom && index === 1) {
-          content = [{type: "toolCall", id: "source-initial", name: create.name, arguments: {}}];
+          content = [{type: "toolCall", id: "source-initial", name: create.name, arguments: initialCreate === "adopted"
+            ? {asset_id:"video",name:"演示",aspect_ratio:"16:9",preserve_audio:true,delivery_intent:"render_adopted"} : {}}];
         } else if (!hasCustom && index === 0) {
           content = [{type: "toolCall", id: "evidence-read", name: find.name, arguments: {query: "两个机位"}}];
         } else if (!initialCreate && hasCustom && !consultation && index === 2) {
@@ -226,7 +242,8 @@ async function runHost({message, initialCreate = false, referenceIntent = null, 
     modulePath: join(dist, "index.js"), cwd: root, sessionDir: join(root, "sessions"),
     sessionId: "11111111-1111-4111-8111-111111111111", modelId: "synthetic",
     systemPrompt: "synthetic home evidence continuation",
-    tools: reviewIntent ? ["observe_task_output", "apply_typed_edit"] : ["find_evidence_cuts", "create_evidence_source_task"],
+    tools: reviewIntent ? ["observe_task_output", "apply_typed_edit"] : ["find_evidence_cuts",
+      initialCreate === "adopted" ? "create_source_task" : "create_evidence_source_task"],
     ...(reviewIntent ? {extensionPath} : {}),
     message, inputEnabled: true, controlEnabled: true, businessEnabled: Boolean(reviewIntent),
     continuationPolicy: {kind: reviewIntent ? "final_output_review" : "home_evidence_source_task", maxTurns: 1,
@@ -294,6 +311,15 @@ test("an existing source creation receipt prevents a duplicate continuation", as
   assert.equal(events.filter(event => event.type === "message_start"
     && event.message?.role === "custom"
     && event.message?.customType === "home_evidence_continuation").length, 0);
+});
+
+test("a saved source with direct delivery settles in Pi without a model recap", async () => {
+  const {events, result} = await runHost({message:"采用原片直接出片", initialCreate:"adopted"});
+  assert.equal(result.status, "settled");
+  assert.equal(result.answer, "");
+  assert.equal(result.tool_results.at(-1).result.terminate, true);
+  assert.equal(result.tool_results.at(-1).result.details.invocation_input_id, result.input_id);
+  assert.equal(events.filter(event => event.type === "message_end" && event.message?.role === "assistant").length, 2);
 });
 
 test("continuation guard requires verified evidence and rejects unknown writes", () => {

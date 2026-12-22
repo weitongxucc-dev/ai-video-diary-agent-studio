@@ -498,6 +498,23 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
             raise _fail(FAILURE_TOOL_FAILED, explanation="本机渲染尚未完成配置，本轮未生成新成片；当前修改已保留。",
                         repair_action="查看本轮工具诊断中的资源标定原因，请设备管理员完成运行配置后再制作。")
         raise _fail(FAILURE_TOOL_FAILED)
+    if (settled and not answer and source_create_returned and source_creation_failure is None
+            and preview is None and material_write_result is None):
+        # The SDK may settle directly on a successful tool batch. Only the
+        # conversation owner can verify that this input actually saved a task.
+        final = result["tool_results"][-1]
+        tool_result = final.get("result") or {}
+        details = tool_result.get("details") or {}
+        receipt = details.get("receipt") or {}
+        if (final.get("toolName") in SOURCE_TASK_CREATE_TOOLS and final.get("isError") is False
+                and tool_result.get("terminate") is True and details.get("kind") == "source_task_created"
+                and details.get("invocation_input_id") == result.get("input_id") and result.get("input_id")
+                and receipt.get("status") == "created" and receipt.get("request_id")
+                and receipt.get("delivery_intent") in ("render_adopted", "save_only")):
+            return source_task_failure_message({}), {
+                "kind": "source_task_attempt", "failure": {"request_id": receipt["request_id"]},
+                "input_id": result["input_id"],
+            }
     if settled and source_creation_failure is not None and preview is None and material_write_result is None:
         # Only the home owner can establish that a retry or lost response produced
         # an adoption for this input. A successful tool return alone cannot do so.

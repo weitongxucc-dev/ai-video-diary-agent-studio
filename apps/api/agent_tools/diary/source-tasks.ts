@@ -79,8 +79,19 @@ export function registerSourceTasks(pi: ToolRegistrar, {request, readActionSourc
     if (locator().input !== original.input) throw new Error('用户输入已变化，没有提交旧原片请求');
     try {
       markPreview();
-      return render(await request(`/api/source-tasks?assistant_turn_id=${encodeURIComponent(original.turnId)}`,
-        {method: 'POST', body: JSON.stringify(payload)}));
+      const receipt = await request(`/api/source-tasks?assistant_turn_id=${encodeURIComponent(original.turnId)}`,
+        {method: 'POST', body: JSON.stringify(payload)});
+      const result = render(receipt);
+      // Pi stops only if every tool in this batch can finish. The host still
+      // verifies the adoption and owns any subsequent render, not this tool.
+      if (receipt.status === 'created' && receipt.request_id === original.requestId
+          && receipt.task_id && receipt.timeline_version_id && receipt.plan_id
+          && receipt.delivery_intent === payload.delivery_intent
+          && (receipt.delivery_intent === 'render_adopted' || receipt.delivery_intent === 'save_only')
+          && locator().input === original.input) {
+        return {...result, terminate: true};
+      }
+      return result;
     } catch (error) {
       if (error instanceof BusinessRequestError || error instanceof RequestNotSubmitted) throw error;
       throw new BusinessResultUnknown({error: 'source_task_result_unknown', stage: 'source_creation',

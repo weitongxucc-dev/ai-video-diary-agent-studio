@@ -36,6 +36,23 @@ test('source request keeps actual fractional duration and fixed input identity a
   assert.deepEqual(writes[1], writes[0]);
 });
 
+test('only a matching created receipt with a settled delivery choice ends the tool batch', async () => {
+  for (const [intent, mismatch, terminal] of [
+    ['render_adopted', false, true], ['save_only', false, true], ['pending_edits', false, false],
+    [undefined, false, false], ['render_adopted', true, false],
+  ]) {
+    const {tools} = setup(async (path, init) => {
+      if (path.endsWith('/input')) return null;
+      if (!init) return asset;
+      const payload = JSON.parse(init.body);
+      return {request_id: mismatch ? 'other' : payload.request_id, status:'created',
+        task_id:'task', timeline_version_id:'timeline', plan_id:'plan', delivery_intent:intent};
+    });
+    const result = await tools.create_source_task.execute('create', {...params, delivery_intent:intent});
+    assert.equal(result.terminate === true, terminal);
+  }
+});
+
 test('lost source response exposes original query, and reads the committed result', async () => {
   let receipt;
   const {tools} = setup(async (path, init) => {

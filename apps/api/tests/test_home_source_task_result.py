@@ -15,8 +15,9 @@ from app.materials.contracts import MaterialAsset
 from test_creation_request_api import client_state as client_state
 
 
-@pytest.mark.parametrize("outcome", ["not_submitted", "retry_created", "response_lost"])
+@pytest.mark.parametrize("outcome", ["not_submitted", "retry_created", "response_lost", "direct_delivery", "unverified"])
 def test_home_reports_the_source_owners_outcome_across_stream_reopen_and_replay(client_state, tmp_path, monkeypatch, outcome):
+    direct = outcome in {"direct_delivery", "unverified"}
     state = client_state
     repo = state.repository
     settings = replace(main.settings, database_path=str(repo.database_path))
@@ -34,7 +35,7 @@ def test_home_reports_the_source_owners_outcome_across_stream_reopen_and_replay(
                 "message": message, "expected_draft_version": draft["draft_version"]}
     request_id = str(uuid4())
     reason = "自动缩短只能用于静音镜头，最早结束点须在原建议内并至少保留一帧。"
-    model_reply = "已提交任务，等待人工确认导出。"
+    model_reply = "" if direct else "已提交任务，等待人工确认导出。"
     calls = []
     submitted = []
     if outcome != "not_submitted":
@@ -68,21 +69,30 @@ def test_home_reports_the_source_owners_outcome_across_stream_reopen_and_replay(
             emit({"type": "tool_execution_end", "toolCallId": call, "toolName": name, "isError": failed,
                   "result": {"details": {"invocation_input_id": turn_id, **details}}})
 
-        tool("create_evidence_source_task", {"failure": {"request_id": request_id, "error": "source_duration_mismatch",
-             "stage": "source_creation", "submission_effect": "not_submitted", "reason": reason}}, failed=True)
+        if not direct:
+            tool("create_evidence_source_task", {"failure": {"request_id": request_id, "error": "source_duration_mismatch",
+                 "stage": "source_creation", "submission_effect": "not_submitted", "reason": reason}}, failed=True)
         if outcome != "not_submitted":
             saved = client.post("/api/source-tasks", params={"assistant_turn_id": turn_id}, json={
                 "request_id": request_id, "name": "活动回顾", "asset_id": asset.id, "aspect_ratio": "9:16",
                 "expected_asset_updated_at": asset.updated_at.isoformat(), "source_start_seconds": 0,
-                "source_end_seconds": 4, "preserve_audio": True})
+                "source_end_seconds": 4, "preserve_audio": True,
+                **({"delivery_intent": "render_adopted"} if direct else {})})
             submitted.append(saved)
-            if outcome == "retry_created":
+            if direct:
+                receipt = saved.json()
+                if outcome == "unverified":
+                    receipt["request_id"] = str(uuid4())
+                tool("create_source_task", {"kind":"source_task_created", "receipt":receipt}, failed=False)
+                tool_results[-1]["result"]["terminate"] = True
+            elif outcome == "retry_created":
                 tool("create_source_task", {"kind": "source_task_created", "receipt": saved.json()}, failed=False)
             else:
                 tool("create_source_task", {"failure": {"request_id": request_id, "submission_effect": "unknown",
                      "reason": "创建请求的响应已中断。"}}, failed=True)
-        emit({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": model_reply}})
-        emit({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": model_reply}]}})
+        if not direct:
+            emit({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": model_reply}})
+            emit({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": model_reply}]}})
         return read_sdk_result(json.dumps({"type": "creation_session_result", "owner": "pi-coding-agent-sdk",
             "protocol": 1, "status": "settled", "input_id": turn_id, "answer": model_reply, "tool_results": tool_results,
             "usage_status": "known", "provider_usage": {"input": 25, "output": 10}}), "plan_preview")
@@ -93,20 +103,25 @@ def test_home_reports_the_source_owners_outcome_across_stream_reopen_and_replay(
         assert response.status_code == 201, response.text
     assert stream.status_code == 200
     events = [json.loads(line[6:]) for line in stream.text.splitlines() if line.startswith("data: ")]
-    assert model_reply not in stream.text
-    assert any(event.get("failure", {}).get("reason") == reason for event in events)
+    if not direct:
+        assert model_reply not in stream.text
+        assert any(event.get("failure", {}).get("reason") == reason for event in events)
 
     monkeypatch.setattr(main, "conversation_repo", ConversationRepository(repo.database_path))
     history = client.get(f"/api/assistant/conversations/{chat['id']}").json()
     turn = next(item for item in history["turns"] if item["id"] == calls[0])
     replay = client.post("/api/assistant/plan/turn", json=original)
     assert calls == [turn["id"]]
-    assert model_reply not in json.dumps(turn, ensure_ascii=False)
+    if not direct:
+        assert model_reply not in json.dumps(turn, ensure_ascii=False)
     assert turn["result"]["provider_usage"] == {"input": 25, "output": 10}
     with repo._connect() as conn:
         assert conn.execute("SELECT count(*) FROM job_runs").fetchone()[0] == 0
         assert conn.execute("SELECT count(*) FROM creation_tasks").fetchone()[0] == (outcome != "not_submitted")
-    if outcome == "not_submitted":
+    if outcome == "unverified":
+        assert events[-1]["type"] == "error" and events[-1]["status"] == replay.status_code == 503
+        assert turn["status"] == "failed" and "待核实" in turn["assistant_text"]
+    elif outcome == "not_submitted":
         assert events[-1]["type"] == "error" and events[-1]["status"] == replay.status_code == 409
         assert events[-1]["message"] == replay.json()["detail"] == turn["assistant_text"]
         assert "未提交" in turn["assistant_text"] and reason in turn["assistant_text"]
