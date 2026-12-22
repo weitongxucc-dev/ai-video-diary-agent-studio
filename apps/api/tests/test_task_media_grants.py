@@ -244,6 +244,14 @@ def test_resource_unknown_then_refused_is_scoped_bounded_and_not_resampled_on_re
         for receipt in (unknown, refused):
             assert 'PRIVATE' not in json.dumps(receipt) and str(tmp_path) not in json.dumps(receipt)
         assert media.resource_admission_receipt(job, start, replace(actor, member_id='other'), request, 'queued') is None
+        values['unknown'] = True
+        assert not runtime.run_once()
+        queue_view = runtime.scheduler.view_for(request.id, actor)
+        assert queue_view['wait_reason'] == 'resource_unknown'
+        assert queue_view['resource_wait'] == unknown
+        run_view = runtime.scheduler.resource_wait_for_creation_job('local', 'task', job.id, request.id)
+        assert run_view['resource_wait'] == unknown
+        values['unknown'] = False
         values['available'] = 4*1024**3
         assert values['swap'] > runtime.scheduler.resources.budget.max_swap_used_bytes
         grant = runtime.scheduler.pick_and_grant()

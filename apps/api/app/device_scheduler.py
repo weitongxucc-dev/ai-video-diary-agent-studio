@@ -491,9 +491,8 @@ class DeviceRequestReadAccess:
         ).fetchall()
         if not rows:
             return None
-        pending = request.state in {"waiting", "blocked"} and request.wait_reason in {
-            "resource_busy", "resource_unknown"
-        }
+        pending_kind = ({"resource_busy": "first_refused", "resource_unknown": "first_unknown"}.get(request.wait_reason)
+                        if request.state in {"waiting", "blocked"} else None)
         from app.schemas import ResourceAdmissionReceipt
         for row in rows:
             try:
@@ -513,15 +512,16 @@ class DeviceRequestReadAccess:
                     or payload.get("input_digest") != request.input_digest
                     or payload.get("unit_key") != request.unit_key):
                 continue
-            if pending and (payload.get("attempt_number") != request.attempt_number
-                            or payload.get("last_grant_generation") != request.last_grant_generation):
-                # A pending request may only show the observation made for its
-                # current attempt and permit generation. Older observations
-                # remain available after the request becomes terminal.
+            if pending_kind is not None and (payload.get("attempt_number") != request.attempt_number
+                    or payload.get("last_grant_generation") != request.last_grant_generation
+                    or payload.get("observation_kind") != pending_kind):
+                # First observations are retained per verdict. If this attempt
+                # returns to an earlier verdict, the newest event can describe
+                # a different reason from the one currently blocking it.
                 continue
             values = {key: value for key, value in payload.items()
                       if key in ResourceAdmissionReceipt.model_fields}
-            values["context"] = "pending_request" if pending else "history"
+            values["context"] = "pending_request" if pending_kind is not None else "history"
             try:
                 return ResourceAdmissionReceipt.model_validate(values).model_dump(mode="json")
             except (TypeError, ValueError):
