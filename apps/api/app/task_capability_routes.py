@@ -3,7 +3,8 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Request
 from app.audio_timeline import AFFTDN_MIN_REDUCTION_DB
-from app.schemas import CreationTaskExactEditRequest, EXACT_EDIT_FIELDS, EXACT_MONTAGE_REQUIRED_FIELDS
+from app.creation.editing.fixed_edit_policy import EXACT_EDIT_POLICY
+from app.schemas import CreationTaskExactEditRequest, EXACT_EDIT_FIELDS
 
 class TaskEditCapabilityResponseAdapter:
     def __init__(self, *, reader_for):
@@ -20,13 +21,15 @@ class TaskEditCapabilityResponseAdapter:
             "no_visual_clip": "当前任务没有可调整画面的镜头",
             "no_audio_track": "当前任务没有音轨，先导入音频或采用当前作品的声音",
             "no_subtitle_tracks": "当前版本没有字幕轨",
+            "existing_subtitles": "当前作品已有字幕，请在字幕轨中修改。",
+            "no_rendered_output": "请先生成当前版本的成片，再选择画面制作封面。",
         }
         operations = []
         for operation, fields in EXACT_EDIT_FIELDS.items():
             reason_code = reader.reason_for(facts, operation, requires_clip="clip_id" in fields)
             reason = reason_text[reason_code] if reason_code is not None else None
             operations.append({"operation_type": operation, "available": reason is None, "reason": reason,
-                "parameter_fields": sorted(fields), "required_fields": sorted(EXACT_MONTAGE_REQUIRED_FIELDS.get(operation, set()) | ({"clip_id"} if "clip_id" in fields else set())),
+                "parameter_fields": sorted(fields), "required_fields": sorted(EXACT_EDIT_POLICY[operation].required),
                 "requires_target_validation": True})
         return {"task_id": task.id, "timeline_version_id": task.current_timeline_version_id,
             "timeline_sequence": version.sequence if version else 0,
@@ -45,7 +48,7 @@ class TaskEditCapabilityResponseAdapter:
                         ["cue_id"] if item["operation_type"] == "UpdateSubtitleCue" else
                         ["subtitle_display"] if item["operation_type"] == "ConfigureSubtitleTrack" else
                         item["required_fields"])}
-                    for item in operations if item["operation_type"] != "GenerateCoverFromFrame"
+                    for item in operations if EXACT_EDIT_POLICY[item["operation_type"]].direct
                 ],
             },
             "units": {"source_start_seconds": "源片段起点，秒；TrimClip 只调整起点，保留镜头时间槽、旁白与字幕，不支持单独裁短镜头末尾。",

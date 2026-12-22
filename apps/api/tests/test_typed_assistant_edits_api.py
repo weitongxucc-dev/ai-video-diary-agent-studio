@@ -867,6 +867,17 @@ def test_capabilities_are_real_schema_and_exclude_unmigrated_actions(capability_
     assert state.client.get("/api/creation-tasks/missing/assistant/edit-capabilities").status_code == 404
     direct = {item["operation_type"]: item for item in value["direct_apply"]["operations"]}
     assert "GenerateCoverFromFrame" not in direct
+    operations = {item["operation_type"]: item for item in value["operations"]}
+    assert direct.keys() == operations.keys() - {"GenerateCoverFromFrame"}
+    assert set(operations["GenerateCoverFromFrame"]["required_fields"]) == {"title", "frame_time_seconds"}
+    assert not direct["AddFirstSubtitleCue"]["available"]
+    assert set(direct["AddFirstSubtitleCue"]["required_fields"]) == {"text", "start_seconds", "end_seconds", "language"}
+    assert set(direct["ReplaceClip"]["required_fields"]) == {
+        "asset_id", "segment_id", "clip_id", "expected_replacement_asset_updated_at"}
+    assert set(direct["ReplaceSubtitleText"]["required_fields"]) == {"track_id", "find_text", "replacement_text"}
+    assert set(direct["SplitSubtitleCue"]["required_fields"]) == {"track_id", "cue_id", "split_offset", "split_time_seconds"}
+    for op in ("MergeSubtitleCue", "DeleteSubtitleCue"):
+        assert set(direct[op]["required_fields"]) == {"track_id", "cue_id"}
     assert set(direct["UpdateSubtitleCue"]["parameter_fields"]) == {
         "cue_id", "text", "track_id", "start_seconds", "end_seconds"}
     assert direct["UpdateSubtitleCue"]["required_fields"] == ["cue_id"]

@@ -15,7 +15,7 @@ from app.montage import creation_task_montage_plan_from_payload
 
 EditCapabilityReason = Literal[
     "no_storyboard", "no_timeline_version", "no_clip", "no_visual_clip",
-    "no_audio_track", "no_subtitle_tracks",
+    "no_audio_track", "no_subtitle_tracks", "existing_subtitles", "no_rendered_output",
 ]
 
 
@@ -50,6 +50,11 @@ class EditCapabilityReadUseCase:
             reason = "no_timeline_version"
         elif requires_clip and not clips:
             reason = "no_clip"
+        elif operation == "AddFirstSubtitleCue" and (tracks or payload.get("cues")):
+            reason = "existing_subtitles"
+        elif operation == "GenerateCoverFromFrame" and (
+                payload.get("status") != "rendered" or not payload.get("output_path")):
+            reason = "no_rendered_output"
         elif operation == "AdjustVisualEffects" and not clips:
             reason = "no_visual_clip"
         elif operation == "EditAudioTimeline" and not effective_audio_timeline(
