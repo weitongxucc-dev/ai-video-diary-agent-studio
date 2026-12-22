@@ -12,7 +12,8 @@ from pydantic import ValidationError
 from app.assistant.execution_binding import execution_locator_id
 from app.assistant.failures import AssistantUnavailable
 from app.assistant.adopted_source_delivery import adopted_source_delivery_action, continue_adopted_source
-from app.assistant.local_edit import MEDIA_EDIT_REFUSED, LocalEdit, is_media_edit_refusal, resolve_local_edit
+from app.assistant.local_edit import (MEDIA_EDIT_REFUSED, LocalEdit, invalid_edit, is_media_edit_refusal,
+                                      resolve_local_edit, validate_source_timing)
 from app.assistant.inputs import latest_consumed_input
 from app.assistant.model_context import final_output_continuation
 from app.assistant.section_revision_evidence import has_referenced_shot
@@ -456,7 +457,8 @@ class RunGoalTask:
 
 
 class TaskAssistantTurnUseCase:
-    def __init__(self, *, conversations_for, window_case_for, read_event, read_intent, list_events, read_current_tracks=None):
+    def __init__(self, *, conversations_for, window_case_for, read_event, read_intent, list_events, read_current_tracks=None, read_clip_source=None):
+        self._read_clip_source = read_clip_source
         self._read_current_tracks = read_current_tracks
         self._conversations_for = conversations_for
         self._window_case_for = window_case_for
@@ -634,9 +636,11 @@ class TaskAssistantTurnUseCase:
                 if ((ws, owner, conversation['scope_kind'], conversation['scope_id']) !=
                         (workspace_id, member_id, 'task', task_id) or conversation.get('selected_reference')):
                     local_edit = None
+                else:
+                    validate_source_timing(local_edit, current_version, lambda clip: self._read_clip_source(
+                        task, {'member_id': member_id, 'local_diagnostic': local_diagnostic}, clip))
         if previous_context is None and payload.local_only and not local_edit:
-            raise TurnRejected(422, {'error':'local_edit_not_resolved', 'submission_effect':'not_submitted',
-                'message':'这条要求需要模型理解。请先选择可用模型，原要求已保留。'})
+            raise invalid_edit('local_edit_not_resolved')
         if previous_context is None and selected is not None and not local_edit:
             owner_workspace, owner_member, chat = yield ReadConversationOwner(str(payload.conversation_id))
             if (owner_workspace, owner_member, chat['scope_kind'], chat['scope_id']) != (

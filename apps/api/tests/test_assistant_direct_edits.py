@@ -1461,6 +1461,8 @@ def test_fixed_commands_use_one_edit_journal_without_pi(metadata_http_state, tmp
                           ('解锁第1个镜头', 'SetClipLock'), ('镜头1改为填充画面', 'ChangeCrop'),
                           ('把第一个镜头改为填充画面，水平30%，垂直70%', 'ChangeCrop'),
                           ('把第一个镜头标记为已确认', 'ConfirmClip'), ('第二个镜头入场改为硬切', 'SetClipTransition'),
+                          ('把第一个镜头的画面速度设为0.5倍', 'ChangeClipSpeed'),
+                          ('把第一个镜头的原片起点设为1秒', 'TrimClip'),
                           ('关闭字幕', 'ConfigureSubtitleTrack'), ('只显示中文字幕', 'ConfigureSubtitleTrack')]:
         original = prepare(message)
         response = state.client.post(url, json=original)
@@ -1470,7 +1472,7 @@ def test_fixed_commands_use_one_edit_journal_without_pi(metadata_http_state, tmp
         proof = chat.get_turn(result['turn_id'])['result']['completed_local_edit']
         assert proof['base_version_id'] == version.id and proof['action']['operation_type'] == kind
         assert proof['summary'] == result['reply']
-        if kind in ('ConfirmClip', 'SetClipTransition'):
+        if kind in ('ConfirmClip', 'SetClipTransition', 'ChangeClipSpeed', 'TrimClip'):
             cold = ConversationRepository(state.repo.database_path)
             assert cold.get_turn(result['turn_id'])['result']['completed_local_edit'] == proof
         assert state.client.post(url, json=original).json() == result
@@ -1484,6 +1486,10 @@ def test_fixed_commands_use_one_edit_journal_without_pi(metadata_http_state, tmp
             assert (clip['fit_mode'], clip['crop_x'], clip['crop_y']) == ('fill', .3, .7)
         if kind == 'ConfirmClip':
             assert not clip['needs_confirmation'] and not version.snapshot['montage']['low_confidence_clip_count']
+        if kind in ('ChangeClipSpeed', 'TrimClip'):
+            assert (clip['timeline_start_seconds'], clip['timeline_end_seconds']) == (0, 2)
+            assert (clip['source_start_seconds'], clip['source_end_seconds']) == (
+                (0, 1) if kind == 'ChangeClipSpeed' else (1, 2))
         if kind == 'SetClipTransition':
             assert (clip['timeline_end_seconds'], second['timeline_start_seconds'], second['transition_in_seconds']) == (2, 2, 0)
         if kind == 'ConfigureSubtitleTrack':
@@ -1498,8 +1504,16 @@ def test_fixed_commands_use_one_edit_journal_without_pi(metadata_http_state, tmp
             events = [e.event_type for e in runs.list_events('local', run.id)]
             assert 'model.requested' not in events and events.count('timeline.committed') == commits
 
+    out_of_range = '把第一个镜头的原片起点设为99999秒'
+    response = state.client.post(url, json=prepare(out_of_range), headers={'Accept': 'text/event-stream'})
+    events = [json.loads(line[5:]) for line in response.text.splitlines() if line.startswith('data:')]
+    assert events[-1]['failure'] == {'code': 'local_edit_source_range', 'submission_effect': 'not_submitted'}
+    assert not any(e['type'] == 'turn_started' for e in events)
+    assert chat.get(chat_id, 'local', member)['draft_text'] == out_of_range
+
     for message in ('改成竖版，先导出，保留完整画面', '锁定第1个镜头并制作', '先预览改成横版', '改得自然一点',
                     '请确认第1个镜头', '把第一个镜头标记为已确认并出片', '先预览第二个镜头入场改为硬切',
+                    '把第一个镜头的画面速度设为2倍，随后出片', '把第一个镜头加速', '先预览第一个镜头的原片起点设为2秒',
                     '把第九条字幕改成“测试”，然后制作',
                     '把背景音乐降低 6 分贝，告诉我调整前后的配音音量'):
         response = state.client.post(url, json=prepare(message, local_only=True))
@@ -1508,7 +1522,7 @@ def test_fixed_commands_use_one_edit_journal_without_pi(metadata_http_state, tmp
     jobs = state.repo.job_records.list_job_runs('local', state.task.id)
     for message in ('锁定第999个镜头', '只显示英文字幕', '改成 2:1', '锁定第1000000个镜头', '第1个镜头和第99个镜头交换',
                     '把第一个镜头改为填充画面，水平110%，垂直70%', '第九个镜头标记为已确认', '第一个镜头入场改为硬切',
-                    '把背景音乐降低 6 分贝'):
+                    '第一个镜头的画面速度设为5倍', '第一个镜头的原片起点设为-1秒', '把背景音乐降低 6 分贝'):
         payload = prepare(message)
         response = state.client.post(url, json=payload, headers={'Accept': 'text/event-stream'})
         events = [json.loads(line[5:]) for line in response.text.splitlines() if line.startswith('data:')]
@@ -1540,15 +1554,16 @@ def test_fixed_commands_use_one_edit_journal_without_pi(metadata_http_state, tmp
 
 
 def test_fixed_operations_cover_exact_edit_schema():
-    from app.creation.editing.fixed_edit_policy import EXACT_EDIT_POLICY, RequiredContext, fixed_edit_rule
+    from app.creation.editing.fixed_edit_policy import EXACT_EDIT_POLICY, fixed_edit_rule
     from app.schemas import EXACT_EDIT_FIELDS
 
     assert set(EXACT_EDIT_POLICY) == set(EXACT_EDIT_FIELDS)
     for operation, policy in EXACT_EDIT_POLICY.items():
-        if isinstance(policy, RequiredContext):
+        assert policy.required <= EXACT_EDIT_FIELDS[operation]
+        if not policy.forms:
             assert fixed_edit_rule({'operation_type': operation, **dict.fromkeys(EXACT_EDIT_FIELDS[operation])}) is None
             continue
-        for rule in policy:
+        for rule in policy.forms:
             assert rule.fields <= EXACT_EDIT_FIELDS[operation]
             action = {'operation_type': operation, **dict.fromkeys(rule.fields)}
             assert fixed_edit_rule(action) is rule

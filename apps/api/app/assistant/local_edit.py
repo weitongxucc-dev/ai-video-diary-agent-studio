@@ -5,7 +5,7 @@ from urllib.parse import quote
 from uuid import NAMESPACE_URL, uuid5
 
 from app.assistant.edit_evidence import has_local_edit_scope
-from app.assistant.failures import AssistantUnavailable, FAILURE_TOOL_FAILED
+from app.assistant.failures import AssistantUnavailable, FAILURE_TOOL_FAILED, LOCAL_EDIT_REFUSALS
 from app.assistant.local_edit_completion import parse_gain_change
 from app.assistant.subtitle_completion import SUBTITLE_REPLACEMENT, matches_saved_scope, subtitle_index
 from app.assistant.turn_admission_use_case import TurnRejected
@@ -14,6 +14,9 @@ from app.creation.editing.fixed_command import compile_fixed_command
 from app.creation.editing.fixed_edit_policy import fixed_edit_rule
 from app.creation.editing.command_compile import CommandParseRejected
 from app.creation.editing.picture import EditConflict
+from app.creation.editing.clips import PictureSpeedSyncConflict, SourceWindowOutOfRange, check_source_window
+from app.montage import creation_task_montage_plan_from_payload
+from app.visual_effects import clip_playback_rate
 from app.creation.editing.audio_edit_use_case import AudioEditRejected
 from app.creation.editing.metadata_use_case import EditPreviewRejected
 from app.schemas import CreationTaskExactEditRequest
@@ -36,9 +39,30 @@ class LocalEdit:
     unchanged: bool = False
 
 
-def invalid_edit():
-    return TurnRejected(422, {'error': 'local_edit_invalid_parameters', 'submission_effect': 'not_submitted',
-        'message': '请检查修改对象和参数，原要求已保留。'})
+def invalid_edit(code='local_edit_invalid_parameters'):
+    return TurnRejected(422, {'error': code, 'submission_effect': 'not_submitted', 'message': LOCAL_EDIT_REFUSALS[code]})
+
+
+def validate_source_timing(edit, version, resolve_source):
+    # Admission reads the caller's original source. Save validates it again under
+    # the editor's existing guards; readback never needs to reopen a media file.
+    if edit.unchanged or edit.action['operation_type'] not in {'ChangeClipSpeed', 'TrimClip'}:
+        return
+    plan = creation_task_montage_plan_from_payload(version.snapshot['montage'])
+    clip = next(c for c in plan.clips if c.id == edit.action['clip_id'])
+    try:
+        source = resolve_source(clip)
+        if source.source_adoption_id != clip.source_adoption_id:
+            raise invalid_edit()
+        start = edit.action.get('source_start_seconds', clip.source_start_seconds)
+        rate = edit.action.get('playback_rate', clip_playback_rate(clip))
+        check_source_window(clip, source, start, rate)
+    except PictureSpeedSyncConflict as exc:
+        raise invalid_edit('local_edit_speed_sync') from exc
+    except SourceWindowOutOfRange as exc:
+        raise invalid_edit('local_edit_source_range') from exc
+    except (ValueError, KeyError, OSError) as exc:
+        raise invalid_edit() from exc
 
 
 def resolve_local_edit(message, context, version, *, read_tracks):
@@ -72,8 +96,7 @@ def _compile_local_edit(message, stage, montage, version, current_tracks):
     try:
         style_patch = compile_subtitle_style_command(message, single_track_edit=True)
     except ValueError as exc:
-        raise TurnRejected(422, {'error': 'local_edit_invalid_style', 'submission_effect': 'not_submitted',
-            'message': '请检查字幕字号、描边宽度或透明度的取值，原要求已保留。'}) from exc
+        raise invalid_edit('local_edit_invalid_style') from exc
     if style_patch or (replacement and replacement['target'] not in ('刚才那句', '这句')):
         limits = ((replacement['limits'] or '').strip('。！!，,；; \t') if replacement else '')
         bare_ordinal = (replacement and replacement['number'] and replacement['target'].endswith('字幕')

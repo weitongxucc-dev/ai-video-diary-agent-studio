@@ -3,6 +3,14 @@ from __future__ import annotations
 import json
 import re
 
+LOCAL_EDIT_REFUSALS = {
+    "local_edit_not_resolved": "未能直接修改，原要求已保留。请说明要改的对象和具体改法，或在剪辑区手动调整。",
+    "local_edit_invalid_parameters": "请检查修改对象和参数，原要求已保留。",
+    "local_edit_invalid_style": "请检查字幕字号、描边宽度或透明度的取值，原要求已保留。",
+    "local_edit_speed_sync": "这个镜头需要保持声画同步，不能只改画面速度。原要求已保留，请改选其他镜头。",
+    "local_edit_source_range": "原片可用范围不足，镜头未修改。请调整原片起点或画面速度，原要求已保留。",
+}
+
 FAILURE_KEY_REJECTED = "key_rejected"              # 服务认证未通过
 FAILURE_ADDRESS_UNREACHABLE = "address_unreachable"  # 服务地址不通
 FAILURE_TIMEOUT = "timeout"                        # 超时

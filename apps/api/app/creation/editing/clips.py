@@ -115,6 +115,29 @@ def reorder_picture(plan, new_order):
     return edited
 
 
+class PictureSpeedSyncConflict(ClipPreviewConflict):
+    """The picture cannot be retimed independently of its sound."""
+
+
+class SourceWindowOutOfRange(ValueError):
+    """The requested source window does not fit the authorized segment."""
+
+
+def clip_source_window(clip, start, rate):
+    """Keep the timeline slot fixed. Source eligibility is checked separately."""
+    return start, start + (clip.timeline_end_seconds - clip.timeline_start_seconds) * rate
+
+
+def check_source_window(clip, source, start, rate):
+    start, end = clip_source_window(clip, start, rate)
+    if abs(rate-1) > .001 and (clip.person_render_id or source.is_speech):
+        raise PictureSpeedSyncConflict('人物口型镜头不能只改变画面速度；请调整配音后重新对口型。')
+    if start < source.start_seconds-1e-6 or end > source.end_seconds+1e-6:
+        duration = clip.timeline_end_seconds-clip.timeline_start_seconds
+        raise SourceWindowOutOfRange(f'当前镜头需保留 {duration:.1f} 秒，裁剪起点须在 {source.start_seconds:.1f}–{max(source.start_seconds,source.end_seconds-duration*rate):.1f} 秒之间。')
+    return round(start, 3), round(end, 3)
+
+
 def apply_clip_patch(plan, clip_id, values, *, resolve_source, link_reordered):
     """One shot edit; source authority and optional cross-track linkage are explicit ports."""
     if plan.status == 'rendering':
@@ -130,17 +153,11 @@ def apply_clip_patch(plan, clip_id, values, *, resolve_source, link_reordered):
         raise ClipPreviewConflict('请先解锁镜头，再修改素材、裁剪或位置。')
     replacing = values.get('asset_id') is not None or values.get('segment_id') is not None
     source = resolve_source(clip, values)
-    duration = clip.timeline_end_seconds-clip.timeline_start_seconds
     start = values.get('source_start_seconds')
     if start is None:
         start = source.start_seconds if replacing else max(source.start_seconds, clip.source_start_seconds)
     rate = values.get('playback_rate') if values.get('playback_rate') is not None else clip_playback_rate(clip)
-    if abs(rate-1) > .001 and (clip.person_render_id or source.is_speech):
-        raise ClipPreviewConflict('人物口型镜头不能只改变画面速度；请调整配音后重新对口型。')
-    end = start+duration*rate
-    if start < source.start_seconds-1e-6 or end > source.end_seconds+1e-6:
-        raise ValueError(f'当前镜头需保留 {duration:.1f} 秒，裁剪起点须在 {source.start_seconds:.1f}–{max(source.start_seconds,source.end_seconds-duration*rate):.1f} 秒之间。')
-    source_window = round(start, 3), round(end, 3)
+    source_window = check_source_window(clip, source, start, rate)
     if replacing:
         clip.asset_id, clip.segment_id, clip.source_path = source.asset_id, source.segment_id, source.reference
         clip.role, clip.match_reasons, clip.match_score = source.role, ['由用户替换', '当前工作区可用素材'], 1.
