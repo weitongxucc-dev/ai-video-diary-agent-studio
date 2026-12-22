@@ -38,6 +38,8 @@ def compile_fixed_audio(message: str, montage: dict) -> FixedCommand | None:
     plan = creation_task_montage_plan_from_payload(montage)
     timeline = effective_audio_timeline(plan)
     tracks = [track for track in timeline.tracks if track.role == _ROLES[match['role']]]
+    if not tracks:
+        raise EditConflict('当前没有这个音轨。')
     if len(tracks) != 1:
         return None
     track = tracks[0]

@@ -4,12 +4,14 @@ from math import isclose
 from urllib.parse import quote
 from uuid import NAMESPACE_URL, uuid5
 
+from app.assistant.edit_evidence import has_local_edit_scope
 from app.assistant.failures import AssistantUnavailable, FAILURE_TOOL_FAILED
 from app.assistant.local_edit_completion import parse_gain_change
 from app.assistant.subtitle_completion import SUBTITLE_REPLACEMENT, matches_saved_scope, subtitle_index
 from app.assistant.turn_admission_use_case import TurnRejected
 from app.assistant.turn_control import AssistantStopped
 from app.creation.editing.fixed_command import compile_fixed_command
+from app.creation.editing.fixed_edit_policy import fixed_edit_rule
 from app.creation.editing.command_compile import CommandParseRejected
 from app.creation.editing.picture import EditConflict
 from app.creation.editing.audio_edit_use_case import AudioEditRejected
@@ -47,9 +49,7 @@ def resolve_local_edit(message, context, version, *, read_tracks):
             or context.get('expected_timeline_sequence') != version.sequence
             or context.get('task_id') != version.task_id or snapshot.get('timeline_version_id') != version.id
             or snapshot.get('timeline_sequence') != version.sequence
-            or any(context.get(key) for key in ('source_kind', 'source_input_id', 'source_input_turn_id',
-                'selected_reference', 'selected_object_refs', 'profile_reference', 'knowledge_reference',
-                'protect_manual_timeline_draft')) or snapshot.get('selected_references')):
+            or not has_local_edit_scope(context)):
         return None
     montage = version.snapshot.get('montage')
     if not montage:
@@ -61,6 +61,13 @@ def resolve_local_edit(message, context, version, *, read_tracks):
             raise invalid_edit()
         return tracks
 
+    edit = _compile_local_edit(message, context['stage'], montage, version, current_tracks)
+    if edit and (fixed_edit_rule(edit.action, admission=True) is None or (not edit.unchanged and montage['status'] == 'rendering')):
+        raise invalid_edit()
+    return edit
+
+
+def _compile_local_edit(message, stage, montage, version, current_tracks):
     replacement = SUBTITLE_REPLACEMENT.fullmatch(message)
     try:
         style_patch = compile_subtitle_style_command(message, single_track_edit=True)
@@ -68,7 +75,12 @@ def resolve_local_edit(message, context, version, *, read_tracks):
         raise TurnRejected(422, {'error': 'local_edit_invalid_style', 'submission_effect': 'not_submitted',
             'message': '请检查字幕字号、描边宽度或透明度的取值，原要求已保留。'}) from exc
     if style_patch or (replacement and replacement['target'] not in ('刚才那句', '这句')):
+        limits = ((replacement['limits'] or '').strip('。！!，,；; \t') if replacement else '')
+        bare_ordinal = (replacement and replacement['number'] and replacement['target'].endswith('字幕')
+                        and limits in ('', '其他不变'))
         ids = version.snapshot.get('subtitle_track_ids') or []
+        if not ids and (style_patch or bare_ordinal):
+            raise invalid_edit()
         if len(ids) != 1:
             return None
         tracks = current_tracks()
@@ -85,7 +97,7 @@ def resolve_local_edit(message, context, version, *, read_tracks):
                              unchanged=style_matches(track.style, style_patch))
         text = replacement['literal'][1:-1]
         index = subtitle_index(replacement, len(track.cues))
-        if index is None and replacement['number'] and replacement['target'].endswith('字幕'):
+        if index is None and bare_ordinal:
             raise invalid_edit()
         if index is None or not matches_saved_scope(replacement, asdict(track), montage):
             return None
@@ -97,13 +109,13 @@ def resolve_local_edit(message, context, version, *, read_tracks):
         return LocalEdit(dict(operation_type='UpdateSubtitleCue', track_id=track.id, cue_id=cue.id, text=text),
                          f'cue:{cue.id}', '只替换当前字幕文字，保留时段和样式', unchanged=cue.text == text)
     try:
-        command = compile_fixed_command(context['stage'], message, montage, current_tracks)
+        command = compile_fixed_command(stage, message, montage, current_tracks)
     except (EditConflict, CommandParseRejected) as exc:
         raise invalid_edit() from exc
     if command:
         return LocalEdit(command.request.action_values(), command.target or f'timeline:{version.id}',
                          command.description, command.unchanged)
-    if context['stage'] == 'subtitle_cover':
+    if stage == 'subtitle_cover':
         return None
     gain = parse_gain_change(message)
     if not gain:
@@ -113,6 +125,8 @@ def resolve_local_edit(message, context, version, *, read_tracks):
     if narration or match['target'] != '音乐':
         return None
     tracks = [t for t in (montage.get('audio_timeline') or {}).get('tracks', []) if t['role'] == 'music' and t['clips']]
+    if not tracks:
+        raise invalid_edit()
     if len(tracks) != 1:
         return None
     track = tracks[0]

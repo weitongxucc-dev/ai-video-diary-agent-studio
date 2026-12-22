@@ -3,6 +3,14 @@ from dataclasses import dataclass
 import json
 from sqlite3 import Row
 
+from app.creation.editing.fixed_edit_policy import fixed_edit_rule
+
+
+def has_local_edit_scope(context):
+    return not (any(context.get(key) for key in ('source_kind', 'source_input_id', 'source_input_turn_id',
+                'selected_reference', 'selected_object_refs', 'profile_reference', 'knowledge_reference',
+                'protect_manual_timeline_draft')) or (context.get('target_snapshot') or {}).get('selected_references'))
+
 
 @dataclass(frozen=True)
 class VerifiedChange:
@@ -40,8 +48,7 @@ def verified_change(connection, turn_id, locator):
     if (turn['scope_kind'], context.get('kind'), context.get('task_id'), locator.get('task_id')) != ('task', 'task', task, task):
         return None
     snapshot = context.get('target_snapshot') or {}
-    if (context.get('source_kind') or context.get('source_input_id') or context.get('source_input_turn_id')
-            or context.get('selected_reference') or context.get('selected_object_refs') or snapshot.get('selected_references')):
+    if not has_local_edit_scope(context):
         return None
 
     claims = connection.execute("SELECT id,payload_json FROM task_events WHERE workspace_id=? AND task_id=? "
@@ -60,7 +67,7 @@ def verified_change(connection, turn_id, locator):
     metadata = {'assistant_turn_id', 'request_id', 'expected_timeline_version_id', 'expected_timeline_sequence'}
     action = {key: value for key, value in inputs.items() if key not in metadata}
     if (inputs.get('request_id') != request_id or inputs.get('assistant_turn_id') != turn_id
-            or not base_id or not isinstance(sequence, int)
+            or not base_id or not isinstance(sequence, int) or fixed_edit_rule(action) is None
             or (base_id, sequence) != (snapshot.get('timeline_version_id'), snapshot.get('timeline_sequence'))):
         return None
     saved = connection.execute("SELECT payload_json FROM task_events WHERE workspace_id=? AND task_id=? AND id=? "
@@ -157,6 +164,9 @@ def completed_fixed_edit(connection, change):
     from app.creation.editing.fixed_command import compile_fixed_command
     from app.creation.editing.picture import EditConflict
 
+    rule = fixed_edit_rule(change.action)
+    if rule is None or rule.journal == 'subtitle':
+        return None
     base, after = change.base, change.after
     old, new = (json.loads(v['snapshot_json']) for v in (base, after))
     before, saved = old.get('montage'), new.get('montage')
@@ -174,7 +184,7 @@ def completed_fixed_edit(connection, change):
     if not plan or plan.unchanged or plan.request.action_values() != change.action:
         return None
     payload = json.loads(change.operation['payload_json'])
-    if change.action['operation_type'] == 'EditAudioTimeline':
+    if rule.journal == 'audio':
         edit = payload.get('edit') or {}
         if (edit.get('base_version_id') != base['id'] or payload.get('audio_timeline') != saved.get('audio_timeline')
                 or any(edit.get(k) != v for k, v in change.action['audio_edit'].items())):
@@ -183,7 +193,7 @@ def completed_fixed_edit(connection, change):
         return None
 
     outputs = [before[k] for k in ('output_path', 'subtitle_path') if before.get(k)]
-    if change.action['operation_type'] == 'ChangeCanvas':
+    if rule.clears_cover:
         if new.get('cover_asset_id'):
             return None
         if old.get('cover_asset_id'):

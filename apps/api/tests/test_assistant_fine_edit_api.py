@@ -349,8 +349,9 @@ def test_fixed_audio_turn_keeps_draft_on_invalid_or_compound_input(fine_audio_tu
     assert state.production.job_records.list_job_runs(*task_key) == state.initial_jobs
 
 
-def test_fixed_audio_compiler_leaves_duplicate_or_missing_roles_and_relative_gain_to_existing_paths(fine_state):
+def test_fixed_audio_compiler_distinguishes_duplicate_and_missing_roles(fine_state):
     from app.creation.editing.fixed_audio import compile_fixed_audio
+    from app.creation.editing.picture import EditConflict
 
     montage = creation_task_montage_plan_to_payload(fine_state.plan)
     assert compile_fixed_audio('把背景音乐降低6分贝', montage) is None
@@ -361,4 +362,5 @@ def test_fixed_audio_compiler_leaves_duplicate_or_missing_roles_and_relative_gai
 
     plan = replace(fine_state.plan, script_id='script', audio_timeline=fine_state.plan.audio_timeline.model_copy(
         update={'tracks': [t for t in fine_state.plan.audio_timeline.tracks if t.role != 'music']}))
-    assert compile_fixed_audio('把音乐音轨静音', creation_task_montage_plan_to_payload(plan)) is None
+    with pytest.raises(EditConflict):
+        compile_fixed_audio('把音乐音轨静音', creation_task_montage_plan_to_payload(plan))

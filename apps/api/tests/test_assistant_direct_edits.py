@@ -1426,6 +1426,14 @@ def test_local_command_subtitle_style_preserves_content_and_skips_repeated_edits
 @pytest.mark.parametrize("metadata_http_state", ["local"], indirect=True)
 def test_fixed_commands_use_one_edit_journal_without_pi(metadata_http_state, tmp_path, monkeypatch):
     state = metadata_http_state
+    montage = state.base.snapshot['montage']
+    first, = montage['clips']
+    state.base = replace(state.base, snapshot={**state.base.snapshot, 'montage': {
+        **montage, 'low_confidence_clip_count': 1, 'clips': [
+            dict(first, source_end_seconds=2, timeline_end_seconds=2, needs_confirmation=True),
+            dict(first, id='second', source_start_seconds=2, timeline_start_seconds=2, transition_in_seconds=.3),
+        ],
+    }})
     chat = seed_direct_editor(state, tmp_path, monkeypatch, True)
     member = state.member.member_id
     chat_id = chat.create('local', member, 'task', state.task.id)['id']
@@ -1438,6 +1446,7 @@ def test_fixed_commands_use_one_edit_journal_without_pi(metadata_http_state, tmp
     monkeypatch.setattr(main, '_workspace_settings_for', forbidden)
     monkeypatch.setattr(main, 'run_task_turn', forbidden)
     monkeypatch.setattr(chat, 'register_task_goal', forbidden)
+    monkeypatch.setattr(subprocess, 'Popen', forbidden)
     url = state.url + '/assistant/turn'
 
     def prepare(message, *, local_only=False):
@@ -1450,6 +1459,8 @@ def test_fixed_commands_use_one_edit_journal_without_pi(metadata_http_state, tmp
 
     for message, kind in [('改成横版，保留完整画面', 'ChangeCanvas'), ('锁定第1个镜头', 'SetClipLock'),
                           ('解锁第1个镜头', 'SetClipLock'), ('镜头1改为填充画面', 'ChangeCrop'),
+                          ('把第一个镜头改为填充画面，水平30%，垂直70%', 'ChangeCrop'),
+                          ('把第一个镜头标记为已确认', 'ConfirmClip'), ('第二个镜头入场改为硬切', 'SetClipTransition'),
                           ('关闭字幕', 'ConfigureSubtitleTrack'), ('只显示中文字幕', 'ConfigureSubtitleTrack')]:
         original = prepare(message)
         response = state.client.post(url, json=original)
@@ -1459,13 +1470,22 @@ def test_fixed_commands_use_one_edit_journal_without_pi(metadata_http_state, tmp
         proof = chat.get_turn(result['turn_id'])['result']['completed_local_edit']
         assert proof['base_version_id'] == version.id and proof['action']['operation_type'] == kind
         assert proof['summary'] == result['reply']
+        if kind in ('ConfirmClip', 'SetClipTransition'):
+            cold = ConversationRepository(state.repo.database_path)
+            assert cold.get_turn(result['turn_id'])['result']['completed_local_edit'] == proof
         assert state.client.post(url, json=original).json() == result
         head = state.repo.task_records.get_creation_task('local', state.task.id).current_timeline_version_id
         version = state.repo.timeline_records.get_timeline_version('local', head)
         assert (version.parent_version_id, version.id) == (proof['base_version_id'], proof['result_version_id'])
-        clip, = version.snapshot['montage']['clips']
+        clip, second = version.snapshot['montage']['clips']
         assert version.snapshot['montage']['aspect_ratio'] == '16:9'
         assert clip['locked'] == message.startswith('锁定')
+        if message.startswith('把第一个镜头改为填充'):
+            assert (clip['fit_mode'], clip['crop_x'], clip['crop_y']) == ('fill', .3, .7)
+        if kind == 'ConfirmClip':
+            assert not clip['needs_confirmation'] and not version.snapshot['montage']['low_confidence_clip_count']
+        if kind == 'SetClipTransition':
+            assert (clip['timeline_end_seconds'], second['timeline_start_seconds'], second['transition_in_seconds']) == (2, 2, 0)
         if kind == 'ConfigureSubtitleTrack':
             track, = state.repo.subtitle_records.list_subtitle_tracks('local', state.task.id, timeline_version_id=head)
             assert track.style['enabled'] == (message != '关闭字幕')
@@ -1479,17 +1499,25 @@ def test_fixed_commands_use_one_edit_journal_without_pi(metadata_http_state, tmp
             assert 'model.requested' not in events and events.count('timeline.committed') == commits
 
     for message in ('改成竖版，先导出，保留完整画面', '锁定第1个镜头并制作', '先预览改成横版', '改得自然一点',
-                    '请确认第1个镜头', '把背景音乐降低 6 分贝，告诉我调整前后的配音音量'):
+                    '请确认第1个镜头', '把第一个镜头标记为已确认并出片', '先预览第二个镜头入场改为硬切',
+                    '把第九条字幕改成“测试”，然后制作',
+                    '把背景音乐降低 6 分贝，告诉我调整前后的配音音量'):
         response = state.client.post(url, json=prepare(message, local_only=True))
         assert response.status_code == 422 and response.json()['detail']['error'] == 'local_edit_not_resolved'
-    for message in ('锁定第999个镜头', '只显示英文字幕', '改成 2:1', '锁定第1000000个镜头', '第1个镜头和第99个镜头交换'):
+    operations = state.repo.edit_records.list_edit_operations('local', state.task.id)
+    jobs = state.repo.job_records.list_job_runs('local', state.task.id)
+    for message in ('锁定第999个镜头', '只显示英文字幕', '改成 2:1', '锁定第1000000个镜头', '第1个镜头和第99个镜头交换',
+                    '把第一个镜头改为填充画面，水平110%，垂直70%', '第九个镜头标记为已确认', '第一个镜头入场改为硬切',
+                    '把背景音乐降低 6 分贝'):
         payload = prepare(message)
         response = state.client.post(url, json=payload, headers={'Accept': 'text/event-stream'})
         events = [json.loads(line[5:]) for line in response.text.splitlines() if line.startswith('data:')]
-        assert not any(e['type'] == 'turn_started' for e in events)
-        assert events[-1]['failure'] == {'code': 'local_edit_invalid_parameters', 'submission_effect': 'not_submitted'}
+        assert not any(e['type'] == 'turn_started' for e in events), message
+        assert events[-1]['failure'] == {'code': 'local_edit_invalid_parameters', 'submission_effect': 'not_submitted'}, message
         assert chat.get(chat_id, 'local', member)['draft_text'] == message
     assert state.repo.task_records.get_creation_task('local', state.task.id).current_timeline_version_id == version.id
+    assert state.repo.edit_records.list_edit_operations('local', state.task.id) == operations
+    assert state.repo.job_records.list_job_runs('local', state.task.id) == jobs
 
     # An actual root refusal has already consumed a turn. It must neither
     # masquerade as an unsent prompt nor invite automatic replay.
@@ -1509,3 +1537,20 @@ def test_fixed_commands_use_one_edit_journal_without_pi(metadata_http_state, tmp
     assert turn['result']['failure_cause'] == 'edit_media_authorization_rejected'
     assert '未保存' in turn['result']['message'] and 'private-path' not in response.text
     assert state.repo.task_records.get_creation_task('local', state.task.id).current_timeline_version_id == version.id
+
+
+def test_fixed_operations_cover_exact_edit_schema():
+    from app.creation.editing.fixed_edit_policy import EXACT_EDIT_POLICY, RequiredContext, fixed_edit_rule
+    from app.schemas import EXACT_EDIT_FIELDS
+
+    assert set(EXACT_EDIT_POLICY) == set(EXACT_EDIT_FIELDS)
+    for operation, policy in EXACT_EDIT_POLICY.items():
+        if isinstance(policy, RequiredContext):
+            assert fixed_edit_rule({'operation_type': operation, **dict.fromkeys(EXACT_EDIT_FIELDS[operation])}) is None
+            continue
+        for rule in policy:
+            assert rule.fields <= EXACT_EDIT_FIELDS[operation]
+            action = {'operation_type': operation, **dict.fromkeys(rule.fields)}
+            assert fixed_edit_rule(action) is rule
+            assert fixed_edit_rule(action, admission=True) is (None if rule.readback_only else rule)
+            assert fixed_edit_rule({**action, 'unexpected': None}) is None
