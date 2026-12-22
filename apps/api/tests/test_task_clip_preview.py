@@ -184,6 +184,11 @@ def test_exact_retry_rejects_replayed_attempt_after_lost_response_and_failure(tm
 
 
 def test_exact_preview_keeps_original_request_through_resource_wait_cancel_and_retry(tmp_path, monkeypatch):
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from app import granted_subprocess
     from app.host_resource_probes import HostResourceDecision
     from app.media.clip_preview import ClipPreviewExecutor
     from test_task_media_grants import _visual_scope_case
@@ -191,6 +196,11 @@ def test_exact_preview_keeps_original_request_through_resource_wait_cancel_and_r
     _, repo, _, _, runtime, client, original, _, _ = _visual_scope_case(tmp_path, monkeypatch)
     admit = False
     executions = []
+    child_started = Event()
+    release_entered = Event()
+    allow_release = Event()
+    registered_children = []
+    terminate_and_verify = granted_subprocess._terminate_and_verify
 
     def decision(request):
         return HostResourceDecision(admit, request.resources, {
@@ -198,12 +208,32 @@ def test_exact_preview_keeps_original_request_through_resource_wait_cancel_and_r
                                        'minimum': 1_000_000_000, 'passed': admit},
         })
 
-    def fail_before_encoding(self, job, event, actor, context):
+    def observe_release(process, child, probe, observations):
+        registered_children.append(child)
+        release_entered.set()
+        try:
+            assert allow_release.wait(8)
+        finally:
+            terminate_and_verify(process, child, probe, observations)
+
+    def execute_without_encoding(self, job, event, actor, context):
         executions.append((context.grant.request_id, context.grant.attempt_number, job.id))
+        if context.grant.attempt_number == 2:
+            def on_output(stream, data):
+                if stream == 'stdout' and data == b'ready\n':
+                    child_started.set()
+
+            granted_subprocess.run_granted_command(context.scheduler, context.grant,
+                [sys.executable, '-c', "import time; print('ready', flush=True); time.sleep(15)"],
+                timeout_seconds=12, deadline_monotonic=context.command_deadline_monotonic,
+                max_stdout_bytes=128, max_stderr_bytes=1024, cancel_event=context.cancel_event,
+                cwd=tmp_path, env={'HOME': str(tmp_path), 'TMPDIR': str(tmp_path)}, on_output=on_output)
+            pytest.fail('The cancelled preview worker must not return an execution result')
         raise ValueError('isolated failure before short preview encoding')
 
     monkeypatch.setattr(runtime.scheduler.resources, 'admit', decision)
-    monkeypatch.setattr(ClipPreviewExecutor, 'execute', fail_before_encoding)
+    monkeypatch.setattr(granted_subprocess, '_terminate_and_verify', observe_release)
+    monkeypatch.setattr(ClipPreviewExecutor, 'execute', execute_without_encoding)
     try:
         submitted = client.post('/api/creation-tasks/task/edits/exact/preview', json={
             'operation_type': 'AdjustVisualEffects', 'clip_ids': ['clip_1'], 'effects': {'exposure': .15},
@@ -242,15 +272,43 @@ def test_exact_preview_keeps_original_request_through_resource_wait_cancel_and_r
         assert second_wait['observation_id'] != first_wait['observation_id'] and not executions
 
         admit = True
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            running = worker.submit(runtime.run_once)
+            try:
+                assert child_started.wait(8)
+                cancelled = client.post(url + '/cancel')
+                assert cancelled.status_code == 200, cancelled.text
+                assert cancelled.json()['status'] == 'cancelled'
+                assert release_entered.wait(8)
+                child = registered_children[0]
+                assert runtime.scheduler.processes.children_released((child,)) is False
+                with repo.connection_factory() as conn:
+                    held = conn.execute('SELECT state, request_id, children_json FROM device_permit WHERE id=1').fetchone()
+                    assert tuple(held)[:2] == ('held', request_id)
+                    assert [entry['pid'] for entry in json.loads(held['children_json'])] == [child.pid]
+                too_early = client.post(url + '/retry', params={'expected_attempt_number': 2})
+                assert too_early.status_code == 409, too_early.text
+            finally:
+                allow_release.set()
+            assert running.result(timeout=8)
+        assert runtime.scheduler.processes.children_released((child,)) is True
+        assert client.get(url).json()['resource_wait'] == {**second_wait, 'context': 'history'}
+        with repo.connection_factory() as conn:
+            permit = conn.execute('SELECT state, request_id, children_json FROM device_permit WHERE id=1').fetchone()
+            assert tuple(permit) == ('free', None, '[]')
+
+        after_release = client.post(url + '/retry', params={'expected_attempt_number': 2})
+        assert after_release.status_code == 202, after_release.text
+        assert (after_release.json()['attempt_number'], after_release.json()['device_request_id']) == (3, request_id)
         assert runtime.run_once()
         failed = client.get(url).json()
-        assert executions == [(request_id, 2, job_id)], failed
+        assert executions == [(request_id, attempt, job_id) for attempt in (2, 3)], failed
         assert failed['status'] == 'failed' and failed['result'] is None
         assert failed['resource_wait'] == {**second_wait, 'context': 'history'}
         with repo.connection_factory() as conn:
             requests = conn.execute('SELECT id, state, attempt_number FROM device_work_requests WHERE owner_id=?',
                 (job_id,)).fetchall()
-            assert [tuple(row) for row in requests] == [(request_id, 'failed', 2)]
+            assert [tuple(row) for row in requests] == [(request_id, 'failed', 3)]
             permit = conn.execute('SELECT state, request_id, children_json FROM device_permit WHERE id=1').fetchone()
             assert tuple(permit) == ('free', None, '[]')
         assert repo.get_creation_task_montage_plan('local', 'task') == original
