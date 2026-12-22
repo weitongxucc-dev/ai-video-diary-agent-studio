@@ -261,6 +261,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
     let sendOutcome: AssistantSendOutcome = "not-dispatched";
     let responseReceived = false;
     let turnStarted = false;
+    let handledWithoutModel = false;
     try {
       if (!assistant.conversation) await assistant.createNew();
       const turn = assistant.beginTurn(command);
@@ -308,6 +309,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
           }),
         }, onStreamEvent);
         responseReceived = true;
+        handledWithoutModel = result.provider === "local";
         taskModel?.settle("accepted");
         const fresh = assistant.isCurrentConversation(turn.conversationId) ? await assistant.refresh() : null;
         const isCurrent = () => revision === scopeRevision.current && assistant.isCurrentConversation(turn.conversationId);
@@ -354,6 +356,8 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
       }
       if (assistant.isCurrentConversation(turn.conversationId)) await assistant.refresh();
     } catch (cause) {
+      const validationFeedback = !turnStarted && !responseReceived ? localEditValidationFeedback(cause) : null;
+      if (sendOutcome === "dispatched" && validationFeedback) handledWithoutModel = true;
       const versionConflict = !responseReceived && task && cause instanceof CreationPlanApiError
         && cause.status === 409 && cause.code === "creation_task_timeline_version_conflict";
       if (versionConflict && sendOutcome === "dispatched" && !turnStarted) sendOutcome = "rejected-before-credential";
@@ -378,7 +382,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
       }
       if (!needsReadback && !responseReceived) taskModel?.settle(refusal ?? "rejected");
       if (revision === scopeRevision.current && (!requestConversationId || assistant.isCurrentConversation(requestConversationId))) {
-        if (!turnStarted && !responseReceived && localEditValidationFeedback(cause)) {
+        if (validationFeedback) {
           if (draftRecovered) throw cause;
           return;
         }
@@ -393,7 +397,8 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
         }
       }
     } finally {
-      attempt?.finish(sendOutcome);
+      // The task endpoint can finish or refuse a precise edit before using a model connection.
+      attempt?.finish(handledWithoutModel ? "not-dispatched" : sendOutcome);
       if (!requestConversationId || assistant.isCurrentConversation(requestConversationId)) setPending(null);
     }
   }

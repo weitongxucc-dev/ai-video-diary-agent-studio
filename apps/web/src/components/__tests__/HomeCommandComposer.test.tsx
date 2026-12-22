@@ -818,6 +818,47 @@ describe("HomeCommandComposer", () => {
     },
   );
 
+  it.each(["saved", "refused"])("keeps a second task request available after a local edit was %s", async outcome => {
+    mocks.settings.mockResolvedValue(observedCredential("credential_unknown"));
+    const task = { id: "task-1", workspace_id: "local", stage: "montage", name: "当前作品",
+      current_timeline_version_id: "v1", timeline_sequence: 1 } as CreationTask;
+    const message = outcome === "saved" ? "字幕移到底部" : "把第99个镜头锁定";
+    if (outcome === "saved") {
+      mocks.editAsk.mockResolvedValueOnce({
+        reply: "字幕已移到底部。", provider: "local", model: "本地编辑", timeline_action: "apply", edit_preview: null,
+      });
+    } else {
+      mocks.sendTaskTurn.mockRejectedValueOnce(new CreationPlanApiError(
+        422, "local_edit_invalid_parameters", "内部错误原文", null, null, null, "not_submitted",
+      ));
+    }
+    render(<HomeCommandComposer task={task} />);
+    const input = await readyInput("任务对话要求");
+    const send = () => screen.getByRole("button", { name: "发送" });
+    fireEvent.change(input, { target: { value: message } });
+    await waitFor(() => expect(send()).toBeEnabled());
+    fireEvent.click(send());
+    if (outcome === "saved") {
+      expect(await screen.findByText("字幕已移到底部。")).toBeVisible();
+    } else {
+      expect(await screen.findByText("请检查修改对象和参数，原要求已保留。")).toBeVisible();
+      expect(input).toHaveValue(message);
+      expect(input).toHaveFocus();
+      expect(screen.queryByText("内部错误原文")).not.toBeInTheDocument();
+    }
+    fireEvent.change(input, { target: { value: "字幕字号改到42" } });
+    await waitFor(() => expect(send()).toBeEnabled());
+    expect(mocks.sendTaskTurn).toHaveBeenCalledExactlyOnceWith(task.id, expect.objectContaining({ message }), expect.any(Function));
+    expect(mocks.sendTaskTurn.mock.calls[0][1]).not.toHaveProperty("local_only");
+    mocks.editAsk.mockResolvedValueOnce({
+      reply: "字幕字号已调整。", provider: "local", model: "本地编辑", timeline_action: "apply", edit_preview: null,
+    });
+    fireEvent.click(send());
+    expect(await screen.findByText("字幕字号已调整。")).toBeVisible();
+    expect(mocks.sendTaskTurn).toHaveBeenCalledTimes(2);
+    expect(mocks.settings).toHaveBeenCalledOnce();
+  });
+
   it("ignores an old workspace status read after switching the work target", async () => {
     let finishOldRead!: (runtime: ReturnType<typeof observedCredential>) => void;
     mocks.settings.mockReturnValueOnce(new Promise(resolve => { finishOldRead = resolve; }))
