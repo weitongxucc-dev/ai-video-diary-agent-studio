@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 import logging
+from uuid import UUID
 
 from app.assistant.failures import AssistantUnavailable
 from app.llm_connections import LlmConnectionSelectionError
@@ -130,10 +131,11 @@ class TaskTurnHTTPAdapter:
         return task.TaskTurnCommand(task_id=task_id, **values)
 
     def run_goal(self, claim, fresh):
-        return self._drive(self.case().run_goal(claim, fresh), None)
+        return self._drive(self.case().run_goal(claim, fresh), None, claimed_turn_id=claim["turn_id"])
 
     def finish_goal(self, business, claim, reply, preview):
-        return self._drive(self.case().finish_goal(business, claim, reply, preview), None)
+        return self._drive(self.case().finish_goal(business, claim, reply, preview), None,
+                           claimed_turn_id=claim["turn_id"])
 
     def execute(self, task_id, request, payload, on_event=None):
         return self._drive(self.case().turn(self.command(task_id, payload)), request, on_event=on_event)
@@ -184,7 +186,8 @@ class TaskTurnHTTPAdapter:
                 lambda on_event: self.execute(task_id, request, payload, on_event), workspace_id=workspace_id)
         return self.execute(task_id, request, payload, None)
 
-    def _drive(self, operation, request, *, on_event=None, response_model=CreationTaskAssistantTurnResponse):
+    def _drive(self, operation, request, *, on_event=None, response_model=CreationTaskAssistantTurnResponse,
+               claimed_turn_id=None):
         try:
             stage = next(operation)
             while True:
@@ -203,8 +206,10 @@ class TaskTurnHTTPAdapter:
                     stage = operation.send(result)
         except StopIteration as done:
             value = done.value
-            turn_id = getattr(value, "turn_id", None)
-            if self._agent_run_finalize is not None and isinstance(turn_id, str):
+            # Background continuations commit their own turn without returning an HTTP response.
+            turn_id = claimed_turn_id if claimed_turn_id is not None else getattr(value, "turn_id", None)
+            if self._agent_run_finalize is not None and isinstance(turn_id, (UUID, str)):
+                turn_id = str(turn_id)
                 logger.info("assistant_agent_run_finalize_call turn_id=%s", turn_id)
                 try:
                     finalized = self._agent_run_finalize(turn_id)

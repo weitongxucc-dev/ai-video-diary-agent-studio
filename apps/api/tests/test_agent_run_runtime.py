@@ -465,13 +465,17 @@ def test_finalizer_observation_records_turn_run_and_result_without_changing_stat
 def test_task_turn_json_and_sse_paths_finalize_after_completed_turn(stream: bool) -> None:
     from app.assistant.task_turn_routes import TaskTurnHTTPAdapter
 
+    from app.schemas import CreationTaskAssistantTurnResponse
+    from uuid import uuid4
+
+    turn_id = str(uuid4())
     state = {"status": "running"}
     observed: list[tuple[str, str]] = []
 
     def operation():
         yield "stage"
         state["status"] = "completed"
-        return SimpleNamespace(turn_id="turn-1", turn_status="completed", model_dump=lambda **_: {})
+        return CreationTaskAssistantTurnResponse(turn_id=turn_id, reply="已保存", model="test", provider="local")
 
     adapter = object.__new__(TaskTurnHTTPAdapter)
     adapter._workspace_for = lambda _request: "workspace-a"
@@ -484,7 +488,43 @@ def test_task_turn_json_and_sse_paths_finalize_after_completed_turn(stream: bool
     result = adapter.task_turn("task-1", request, SimpleNamespace())
 
     assert result.turn_status == "completed"
-    assert observed == [("turn-1", "completed")]
+    assert observed == [(turn_id, "completed")]
+
+
+def test_background_goal_finalizes_its_claim_after_the_turn_has_been_saved():
+    observed = []
+
+    def run_goal(claim, fresh):
+        yield "save"
+        observed.append("saved")
+        # No HTTP response is returned by the goal runner.
+
+    adapter = object.__new__(TaskTurnHTTPAdapter)
+    adapter.case = lambda: SimpleNamespace(run_goal=run_goal)
+    adapter._answer = lambda *_: None
+    adapter._agent_run_finalize = observed.append
+    adapter.run_goal({"turn_id": "follow-up", "goal": {"original_turn_id": "original"}}, {})
+    assert observed == ["saved", "follow-up"]
+
+
+def test_projected_job_rechecks_only_its_waiting_run_even_without_another_model_turn(monkeypatch):
+    import app.main as main
+
+    run = SimpleNamespace(state="waiting_resource", creation_task_id="task", current_job_id="job")
+    records = SimpleNamespace(find_agent_run_by_idempotency_key=lambda key: (
+        run if key == "assistant-turn:original" else None))
+    monkeypatch.setattr(main, "production_repo", SimpleNamespace(agent_run_records=records))
+    monkeypatch.setattr(main, "_goal_service", lambda: SimpleNamespace(observe_business_result=lambda *_: False))
+    finalized = []
+    monkeypatch.setattr(main, "_finalize_agent_run_for_turn", finalized.append)
+    event = {"task_id": "task", "job_id": "job", "status": "succeeded"}
+    for change in ({"task_id": "other"}, {"job_id": "previous"}, {"status": "running"}):
+        main._observe_assistant_job_result("original", {**event, **change})
+    assert finalized == []
+    assert not main._observe_assistant_job_result("original", event)
+    run.state = "succeeded"
+    main._observe_assistant_job_result("original", event)
+    assert finalized == ["original"]
 
 
 def test_home_replay_path_finalizes_existing_turn(

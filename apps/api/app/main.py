@@ -7086,11 +7086,23 @@ def _read_authorized_assistant_execution(goal, job_id):
     return jsonable_encoder(business.read_execution(goal, actor, job_id=job_id))
 
 
+def _observe_assistant_job_result(turn_id, event):
+    observed = _goal_service().observe_business_result(turn_id, event)
+    # A submitted job can outlive the response. Only its own persisted result
+    # can release that turn's wait, regardless of whether a follow-up is due.
+    if event.get("job_id") and event.get("status") in {"succeeded", "failed", "cancelled"}:
+        run = production_repo.agent_run_records.find_agent_run_by_idempotency_key(f"assistant-turn:{turn_id}")
+        if (run and run.state == "waiting_resource" and run.creation_task_id == event.get("task_id")
+                and run.current_job_id == event["job_id"]):
+            _finalize_agent_run_for_turn(turn_id)
+    return observed
+
+
 def _assistant_execution_projector():
     from functools import partial
     return partial(_goal_projection().project_execution_results,
         read_authorized_execution=_read_authorized_assistant_execution,
-        observe=lambda turn_id, event: _goal_service().observe_business_result(turn_id, event))
+        observe=_observe_assistant_job_result)
 
 
 def _wake_assistant_continuations():
@@ -7133,7 +7145,7 @@ def _assistant_business_projector():
         encode_media=_assistant_business_media_receipt,
         encode_request_job=lambda job, actor: _media_result_receipt(
             device_runtime.registrations["creation_job"].owner.task_media, job, actor, device_runtime),
-        observe=lambda turn_id, event: _goal_service().observe_business_result(turn_id, event),
+        observe=_observe_assistant_job_result,
         wake=_wake_assistant_continuations)
 
 
