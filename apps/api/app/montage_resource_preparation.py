@@ -37,6 +37,17 @@ POLICY_ID = 'metadata-storyboard-preparation/v1'
 CHECKPOINT_PREFIX = 'montage-resource-preparation:'
 
 
+class MontagePreparationNotApplicable(DeviceProfileUnavailable):
+    """A new preparation was refused before a plan or device request existed."""
+
+    def __init__(self, task_id):
+        reason = '当前作品已采用原片，无需准备故事板。'
+        super().__init__(reason)
+        self.detail = {'error': 'device_preparation_not_applicable', 'stage': 'device_preparation_preflight',
+            'task_id': task_id, 'submission_effect': 'not_submitted', 'reason': reason,
+            'repair_action': '查看原制作的画幅和图层要求，完成所需的基础媒体准备后继续原作业。'}
+
+
 @dataclass(frozen=True)
 class MontagePreparationShape:
     task_id: str
@@ -156,14 +167,24 @@ class MontageResourcePreparation(DeviceResourcePreparation):
     def _identity(self):
         return backend_identity('montage', None, settings=self.settings)
 
-    def _inputs(self, shape, actor):
+    def _inputs(self, shape, actor, *, new_plan_id=None):
         if self.verify_identity(actor) != 'ready':
             raise PermissionError('当前成员身份不可用于故事板准备')
         if self.task_authorizations.verdict(actor, shape.task_id, 'montage_plan') != 'ready':
             raise PermissionError('原任务的故事板授权尚未就绪')
         asset_ids = sorted(self.task_authorizations.material_asset_ids(actor.workspace_id, shape.task_id))
-        task = self.repository.task_records.get_creation_task(actor.workspace_id, shape.task_id)
         with self.repository.execution_inputs.creation_execution_read() as conn:
+            task = self.repository.task_records.get_creation_task(actor.workspace_id, shape.task_id, connection=conn)
+            if new_plan_id is not None:
+                plan = self.repository.plan_records.read_creation_plan(conn, actor.workspace_id, task.plan_id)
+                if plan.source_media is not None:
+                    if task.owner_user_id != (actor.user_id or actor.member_id):
+                        raise PermissionError('只有作品所有者可准备此作品')
+                    previous = conn.execute('SELECT 1 FROM device_work_requests WHERE workspace_id=? AND owner_type=? AND owner_id=?',
+                        (actor.workspace_id, OWNER_TYPE, new_plan_id)).fetchone()
+                    if previous is not None:
+                        raise RecoveryBlocked('原设备准备已有队列记录，请核对原请求。')
+                    raise MontagePreparationNotApplicable(task.id)
             snapshot, dependency = montage_dependency(self.repository, task, connection=conn)
             task, header = snapshot.task, snapshot.script_header
             _, fields = self.repository.script_records.read_execution_script_metadata(conn, task.workspace_id, header.id)
@@ -189,10 +210,10 @@ class MontageResourcePreparation(DeviceResourcePreparation):
             backend_identities=lambda name, operation: backend_identity(name, operation, settings=self.settings))
 
     def _prepare_new(self, shape, actor, *, plan_id, request_binding):
+        inputs = self._inputs(shape, actor, new_plan_id=plan_id)
         identity = self._identity()
         if identity is None:
             raise DeviceProfileUnavailable('故事板元数据实现身份不可读取，请先修复应用')
-        inputs = self._inputs(shape, actor)
         if not inputs['section_count']:
             raise DeviceProfileUnavailable('当前任务缺少定稿段落，未开始故事板准备')
         with _profile_lock(self.profile_path):

@@ -754,6 +754,7 @@ class TaskBusiness:
             from app.device_resource_profile import DeviceProfileUnavailable
             from app.device_preparation_application import DevicePreparationConflict
             from app.device_scheduler import RecoveryBlocked
+            from app.montage_resource_preparation import MontagePreparationNotApplicable
             try:
                 if operation=='prepare_device_resources':
                     payload=DevicePreparationRequest.model_validate(args['payload'])
@@ -787,6 +788,8 @@ class TaskBusiness:
                 raise TaskOperationRejected(kind='invalid_input',detail=str(exc)) from exc
             except KeyError as exc:
                 raise TaskOperationRejected(kind='not_found',detail='设备准备请求不存在') from exc
+            except MontagePreparationNotApplicable as exc:
+                raise TaskOperationRejected(kind='conflict',detail=exc.detail) from exc
             except (DevicePreparationConflict,DeviceProfileUnavailable,RecoveryBlocked,ValueError) as exc:
                 raise TaskOperationRejected(kind='conflict',detail=str(exc)) from exc
             except RuntimeError as exc:

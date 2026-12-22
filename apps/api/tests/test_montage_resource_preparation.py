@@ -44,7 +44,7 @@ def prepared(tmp_path, monkeypatch):
     service = MontageResourcePreparation(repository=repository, montage_stage=stage, task_authorizations=authorization,
         profile_path=cpu.profile_path, device=cpu.device, settings=cpu.settings, write_paths=paths,
         verify_identity=access.verify_identity)
-    monkeypatch.setattr(service, '_inputs', lambda shape, selected: deepcopy(facts))
+    monkeypatch.setattr(service, '_inputs', lambda shape, selected, **kwargs: deepcopy(facts))
     monkeypatch.setattr(module, 'sample_host_memory', lambda: SimpleNamespace(pressure='normal', available_bytes=4 * 1024**3))
     monkeypatch.setattr(module, 'creation_task_montage_plan_to_payload', lambda candidate: candidate)
     observed = {'scope': 'whole_api_process_rss_not_incremental_allocation',
@@ -302,7 +302,7 @@ def test_server_shape_counts_complete_manifest_but_filters_candidate_material_sc
     snapshot = SimpleNamespace(task=task, script_header=header)
     repository = case.repository
     monkeypatch.setattr(module, 'montage_dependency', lambda *args, **kwargs: (snapshot, 'real-dependency'))
-    monkeypatch.setattr(repository.task_records, 'get_creation_task', lambda *args: task)
+    monkeypatch.setattr(repository.task_records, 'get_creation_task', lambda *args, **kwargs: task)
     monkeypatch.setattr(repository.script_records, 'read_execution_script_metadata', lambda *args: (header, {'id': 'script'}))
     monkeypatch.setattr(repository.script_records, 'iter_execution_script_sections', lambda *args: iter(sections))
     monkeypatch.setattr(repository.narration_artifacts, 'get_narration_artifact', lambda *args, **kwargs: Row('narration'))

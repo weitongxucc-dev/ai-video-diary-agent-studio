@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException, Request
 from app.device_preparation_application import DevicePreparationConflict
 from app.device_resource_profile import DeviceProfileUnavailable
 from app.device_scheduler import RecoveryBlocked
+from app.montage_resource_preparation import MontagePreparationNotApplicable
 from app.schemas import DevicePreparationRequest
 
 
@@ -14,6 +15,8 @@ def _respond(action):
         raise HTTPException(403, str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(404, '设备准备请求不存在') from exc
+    except MontagePreparationNotApplicable as exc:
+        raise HTTPException(409, exc.detail) from exc
     except (DeviceProfileUnavailable, DevicePreparationConflict, ValueError, RecoveryBlocked) as exc:
         raise HTTPException(409, str(exc)) from exc
     except RuntimeError as exc:
