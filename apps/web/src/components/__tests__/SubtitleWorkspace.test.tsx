@@ -125,6 +125,20 @@ describe("compact subtitle workspace real callbacks",()=>{
   const w=fixture();w.subtitle_tracks=[w.subtitle_tracks[0]];const c=mount(w);fireEvent.click(screen.getByRole("button",{name:"生成英文字幕"}));expect(c.onSelectTrack).toHaveBeenCalledWith("zh");expect(c.onPreviewExact).toHaveBeenCalledWith({operation_type:"ConfigureSubtitleTrack",track_id:"zh",target_language:"en-US"});c.unmount();
   w.cover_frame_capability.available=false;mount(w,w.subtitle_tracks[0],true);expect(screen.getByRole("button",{name:"保存字幕"})).toBeDisabled();fireEvent.click(screen.getByRole("tab",{name:"封面"}));expect(screen.getByRole("button",{name:"从画面生成封面"})).toBeDisabled();
  });
+ it.each([false, true])("explains unavailable cover generation only when there is no output (has output %s)", hasOutput => {
+  const w=fixture();
+  w.cover_frame_capability.available=false;
+  if (!hasOutput) w.montage!.output_url=null;
+  const c=mount(w);
+  fireEvent.click(screen.getByRole("tab",{name:"封面"}));
+  const button=screen.getByRole("button",{name:"从画面生成封面"});
+  const hint="当前没有可用成片。请先生成成片，再选择封面画面。";
+  expect(button).toBeDisabled();
+  expect(screen.getByLabelText("封面标题")).toHaveValue("自建封面");
+  if (hasOutput) expect(screen.queryByText(hint)).not.toBeInTheDocument();
+  else expect(button).toHaveAccessibleDescription(hint);
+  expect(c.onPreviewExact).not.toHaveBeenCalled();
+ });
  it("keeps focused cue and style drafts when the same saved projection is reread as new objects",()=>{
   const w=fixture();const c=mount(w);const input=screen.getByLabelText("字幕 1 文本");input.focus();fireEvent.change(input,{target:{value:"未提交文字"}});
   const next=JSON.parse(JSON.stringify(w)) as WorkspaceState;

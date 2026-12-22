@@ -1591,7 +1591,7 @@ export function AssistantConversationPanel({
           {acceptsQueuedInput ? <label className="assistant-input-mode"><span className="assistant-visually-hidden">追加要求</span><select aria-label="追加要求处理方式" title="补充当前要求，或等本轮结束后再处理" value={inputMode} onChange={event=>setInputMode(event.target.value as "steer"|"follow_up")}><option value="steer">补充当前要求</option><option value="follow_up">完成后处理</option></select></label> : null}
           {!configured && !model.selected && !model.original ? <a className="assistant-input-status" href="/settings"
             aria-label={showLocalEditStatus ? "可在本机编辑。打开设置连接文字模型" : "连接文字模型"}
-            title={showLocalEditStatus ? "可发送明确的修改要求。复杂要求需要连接模型。" : "在设置中连接对话服务"}>
+            title={showLocalEditStatus ? "请说明要改的对象和具体改法。" : "在设置中连接对话服务"}>
             <CircleHelp size={14}/>{showLocalEditStatus ? "可在本机编辑" : "对话未连接"}
           </a> : referenceStatus.pending ? <span className="assistant-input-status" role="status">正在核验引用</span> : null}
           {conversation && state.draftText !== conversation.draft_text ? <span className="assistant-input-status">草稿尚未保存</span> : null}

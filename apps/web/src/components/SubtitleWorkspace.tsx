@@ -236,8 +236,10 @@ export function SubtitleWorkspace({
   const currentCue = activeTrack.cues[currentCueIndex];
   const cueLanguage = activeTrack.language === "zh-CN" ? "中文" : "英文";
   const cueListId = useId();
+  const coverOutputHintId = useId();
   const cueListRef = useRef<HTMLUListElement>(null);
   const coverChanged = coverTitle !== (cover?.title ?? "") || frameTime !== (cover?.frame_time_seconds ?? 0) || titlePosition !== (cover?.layout.title_position ?? "bottom");
+  const coverNeedsOutput = !frameCapability.available && montage !== null && !montage.output_url;
 
   function seekFrame(next: number) {
     const bounded = Math.max(0, Math.min(duration, next));
@@ -353,7 +355,8 @@ export function SubtitleWorkspace({
                   <label className={styles.field}><span>封面标题</span><input aria-label="封面标题" disabled={busy} onChange={event=>{onDraftChange();setCoverTitle(event.target.value);}} value={coverTitle}/></label>
                   <div className={styles.field}><span>标题位置</span><div className={styles.segmentedControl} role="group" aria-label="封面标题位置"><button aria-pressed={titlePosition === "center"} disabled={busy} onClick={()=>{onDraftChange();setTitlePosition("center");}} type="button">中部</button><button aria-pressed={titlePosition === "bottom"} disabled={busy} onClick={()=>{onDraftChange();setTitlePosition("bottom");}} type="button">底部</button></div></div>
                   {coverChanged ? <small className={styles.coverDraft}>选帧、标题或构图待生成{cover?.status === "valid" ? "；保存使用已生成的封面" : ""}</small> : null}
-                  <div className={styles.coverActions}>{cover?.status === "valid" && cover.artifact_ref ? <button className={styles.secondaryButton} disabled={busy} onClick={onSaveCover} type="button"><Save size={15}/>保存封面</button> : null}<button className={styles.secondaryButton} disabled={busy || !frameCapability.available || !coverTitle.trim() || duration<=0} onClick={()=>{onSelectCover();onPreviewExact({operation_type:"GenerateCoverFromFrame",frame_time_seconds:frameTime,title:coverTitle.trim(),title_position:titlePosition});}} type="button">从画面生成封面</button></div>
+                  <div className={styles.coverActions}>{cover?.status === "valid" && cover.artifact_ref ? <button className={styles.secondaryButton} disabled={busy} onClick={onSaveCover} type="button"><Save size={15}/>保存封面</button> : null}<button className={styles.secondaryButton} aria-describedby={coverNeedsOutput ? coverOutputHintId : undefined} disabled={busy || !frameCapability.available || !coverTitle.trim() || duration<=0} onClick={()=>{onSelectCover();onPreviewExact({operation_type:"GenerateCoverFromFrame",frame_time_seconds:frameTime,title:coverTitle.trim(),title_position:titlePosition});}} type="button">从画面生成封面</button></div>
+                  {coverNeedsOutput ? <small className={styles.coverDraft} id={coverOutputHintId}>当前没有可用成片。请先生成成片，再选择封面画面。</small> : null}
                 </div>
               </section>
             </Tabs.Panel>
