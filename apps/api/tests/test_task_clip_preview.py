@@ -318,6 +318,140 @@ def test_exact_preview_keeps_original_request_through_resource_wait_cancel_and_r
         runtime.stop(0)
 
 
+@pytest.mark.skipif(not shutil.which('ffmpeg') or not shutil.which('ffprobe'), reason='FFmpeg required for clip encoding')
+def test_exact_preview_retries_after_cancelling_active_ffmpeg(tmp_path, monkeypatch, record_property):
+    from concurrent.futures import ThreadPoolExecutor
+    import os
+    from pathlib import Path
+    import re
+    from threading import Event
+
+    import psutil
+
+    from app import granted_subprocess
+    from app.host_resource_probes import HostResourceDecision
+    from test_task_media_grants import _visual_scope_case
+
+    _, repo, _, _, runtime, client, original, _, store = _visual_scope_case(tmp_path, monkeypatch)
+    encoding = Event()
+    terminating = Event()
+    allow_termination = Event()
+    observed = {}
+    ffmpeg = Path(shutil.which('ffmpeg')).resolve()
+    run_command = granted_subprocess.run_granted_command
+    terminate = granted_subprocess._terminate_and_verify
+
+    def observe_encoding(scheduler, grant, command, **options):
+        if grant.attempt_number != 1 or command[0] != 'ffmpeg' or 'libx264' not in command:
+            return run_command(scheduler, grant, command, **options)
+        # Pace only the cancelled input so a short clip cannot finish before the test can cancel it.
+        input_index = command.index('-i')
+        command = [command[0], '-progress', 'pipe:1', '-stats_period', '0.1', '-nostats',
+                   *command[1:input_index], '-readrate', '1', *command[input_index:]]
+        progress = bytearray()
+
+        def on_output(stream, data):
+            if stream != 'stdout' or encoding.is_set():
+                return
+            progress.extend(data)
+            for match in re.finditer(rb'^frame=[ \t]*([0-9]+)[ \t]*\r?\n', progress, re.M):
+                frame = int(match[1])
+                if 0 < frame < 150:
+                    observed['frame'] = frame
+                    encoding.set()
+                    return
+
+        return run_command(scheduler, grant, command, **options, on_output=on_output)
+
+    def observe_termination(process, child, probe, observations):
+        observed.update(process=process, child=child)
+        terminating.set()
+        try:
+            assert allow_termination.wait(8)
+        finally:
+            terminate(process, child, probe, observations)
+        observed['signal'] = observations.get('signal_phase')
+
+    monkeypatch.setattr(granted_subprocess, 'run_granted_command', observe_encoding)
+    monkeypatch.setattr(granted_subprocess, '_terminate_and_verify', observe_termination)
+    try:
+        submitted = client.post('/api/creation-tasks/task/edits/exact/preview', json={
+            'operation_type': 'AdjustVisualEffects', 'clip_ids': ['clip_1'], 'effects': {'exposure': .15},
+            'request_id': str(uuid4()), 'expected_timeline_version_id': 'timeline', 'expected_timeline_sequence': 1,
+        })
+        assert submitted.status_code == 202, submitted.text
+        receipt = submitted.json()
+        url, request_id, job_id = (receipt[key] for key in ('result_url', 'device_request_id', 'job_id'))
+        with monkeypatch.context() as controlled_pressure:
+            controlled_pressure.setattr(runtime.scheduler.resources, 'admit', lambda request: HostResourceDecision(
+                False, request.resources, {'available_memory_bytes': {'actual': 100_000_000,
+                    'minimum': 1_000_000_000, 'passed': False}}))
+            assert not runtime.run_once()
+            waiting = client.get(url).json()
+            assert (waiting['status'], waiting['waiting_reason'], waiting['device_request_id']) == (
+                'queued', 'resource_busy', request_id)
+
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            running = worker.submit(runtime.run_once)
+            try:
+                assert encoding.wait(8), client.get(url).json()
+                cancelled = client.post(url + '/cancel')
+                assert cancelled.status_code == 200, cancelled.text
+                assert cancelled.json()['status'] == 'cancelled'
+                assert terminating.wait(8)
+                child, process = observed['child'], observed['process']
+                assert child.pid == process.pid == os.getpgid(process.pid)
+                assert Path(psutil.Process(child.pid).exe()).resolve() == ffmpeg
+                assert runtime.scheduler.processes.children_released((child,)) is False
+                early = client.post(url + '/retry', params={'expected_attempt_number': 1})
+                assert early.status_code == 409, early.text
+            finally:
+                allow_termination.set()
+            assert running.result(timeout=8)
+        assert process.returncode is not None
+        assert runtime.scheduler.processes.children_released((child,)) is True
+        assert not list((tmp_path / 'temp').glob('task-media-*'))
+        assert not [record for record in repo.execution_records.list_artifact_records('local', 'task')
+                    if record.producer_job_id == job_id]
+
+        retry = client.post(url + '/retry', params={'expected_attempt_number': 1})
+        assert retry.status_code == 202, retry.text
+        retried = retry.json()
+        assert retried['attempt_number'] == 2
+        assert all(retried[key] == receipt[key] for key in ('job_id', 'device_request_id', 'input_digest'))
+        assert runtime.run_once()
+        done = client.get(url).json()
+        assert done['status'] == 'succeeded', done
+        assert repo.get_creation_task_montage_plan('local', 'task') == original
+        with repo.connection_factory() as conn:
+            requests = conn.execute('SELECT id, state, attempt_number FROM device_work_requests WHERE owner_id=?',
+                                    (job_id,)).fetchall()
+            assert [tuple(row) for row in requests] == [(request_id, 'done', 2)]
+            permit = conn.execute('SELECT state, request_id, children_json FROM device_permit WHERE id=1').fetchone()
+            assert tuple(permit) == ('free', None, '[]')
+
+        artifacts = [record for record in repo.execution_records.list_artifact_records('local', 'task')
+                     if record.producer_job_id == job_id]
+        assert len(artifacts) == 2
+        durations = []
+        for artifact in artifacts:
+            probe = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_type:format=duration',
+                '-of', 'json', str(store.resolve_file(artifact.logical_ref))],
+                check=True, capture_output=True, text=True, timeout=5)
+            metadata = json.loads(probe.stdout)
+            assert metadata['streams'] == [{'codec_type': 'video'}]
+            duration = float(metadata['format']['duration'])
+            assert duration == pytest.approx(5, abs=.1)
+            durations.append(duration)
+        record_property('clip_preview_ffmpeg', json.dumps({'job_id': job_id, 'request_id': request_id,
+            'encoded_frame': observed['frame'], 'pid': child.pid, 'pgid': child.pid, 'signal': observed['signal'],
+            'returncode': process.returncode, 'released': True, 'retry_while_live': early.status_code,
+            'retry_after_release': retry.status_code, 'final_attempt': done['attempt_number'],
+            'durations_seconds': durations}))
+    finally:
+        runtime.stop(0)
+
+
 def test_exact_retry_compares_attempt_in_write_transaction(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
