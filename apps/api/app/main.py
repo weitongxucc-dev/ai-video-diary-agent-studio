@@ -77,7 +77,7 @@ import httpx
 
 from app.assistant_pi import (
     ASSISTANT_BUSINESS_TOOLS, AssistantStopped as AssistantStopped, AssistantUnavailable as AssistantUnavailable, forget_turn_control,
-    pi_runtime_checks, register_turn_control,
+    pi_runtime_checks, register_turn_control, turn_stopped,
     request_stop_turn, run_material_turn as run_material_turn, run_plan_turn, run_task_turn,
     stop_all_assistant_turns,
 )
@@ -3525,7 +3525,7 @@ def _assistant_agent_run_kind(values: dict[str, object], *, planning: bool = Fal
     return "creation" if values.get("creation_request") else "conversation"
 
 
-def _agent_run_task_turn(*args, **values):
+def _agent_run_task_turn(*args, runner=None, **values):
     continuation = values.get("continuation_context")
     if isinstance(continuation, dict):
         original_turn_id = continuation.get("original_turn_id")
@@ -3536,9 +3536,10 @@ def _agent_run_task_turn(*args, **values):
             if parent is not None:
                 values["_agent_parent_run_id"] = parent.id
     return run_with_agent_run(
-        run_task_turn,
+        runner or run_task_turn,
         store=production_repo.agent_run_records,
-        kind=_assistant_agent_run_kind(values),
+        kind="edit" if runner else _assistant_agent_run_kind(values),
+        local_execution=runner is not None,
         runner_args=args,
         runner_kwargs=values,
     )
@@ -3663,7 +3664,7 @@ def _task_turn_http_adapter():
         profile_snapshot=_assistant_profile_snapshot,
         knowledge_snapshot=_assistant_knowledge_snapshot,
         access_task=_exact_edit_access,
-        read_subtitles=lambda ws, task_id: production_repo.subtitle_records.list_subtitle_tracks(ws, task_id),
+        read_subtitles=lambda ws, task_id, version=None: production_repo.subtitle_records.list_subtitle_tracks(ws, task_id, timeline_version_id=version),
         resolve_scope=_assistant_turn_scope,
         read_timeline=lambda ws, version_id: production_repo.timeline_records.get_timeline_version(ws, version_id),
         timeline_for_task=_timeline_version_or_404,
@@ -3681,6 +3682,7 @@ def _task_turn_http_adapter():
         require_actor=_require_permit_actor,
         native_handler=_ordinary_native_handler,
         run_task=lambda *args, **values: _agent_run_task_turn(*args, **values),
+        exact_case_for=_exact_preview_use_case, stopped=turn_stopped,
         agent_run_finalize=lambda turn_id: _finalize_agent_run_for_turn(turn_id),
         register_control=lambda turn_id: register_turn_control(turn_id),
         forget_control=lambda turn_id: forget_turn_control(turn_id),

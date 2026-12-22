@@ -220,3 +220,28 @@ def test_nonzero_face_effect_is_explicitly_unavailable_before_media_submission(f
         operation_type="AdjustVisualEffects", clip_ids=[state.clip.id], effects={"beauty_strength": .2}))
     assert response.status_code == 422 and "受许可执行路径" in response.text
     assert state.production.job_records.list_job_runs(state.workspace_id, state.task.id) == jobs
+
+
+def test_local_gain_command_only_updates_music_track(fine_state, monkeypatch):
+    from app.conversation_repository import ConversationRepository
+
+    state = fine_state
+    repo = ConversationRepository(state.production.database_path)
+    monkeypatch.setattr(main, "conversation_repo", repo)
+    monkeypatch.setattr(main, "_goal_continuation_service", None)
+    monkeypatch.setattr(main, "_wake_assistant_continuations", lambda: None)
+    monkeypatch.setattr(main, "run_task_turn", lambda *a, **kw: pytest.fail("unexpected model invocation"))
+    chat = repo.create(state.workspace_id, state.member.member_id, 'task', state.task.id)
+    msg = '把背景音乐音量降低 3 分贝，原声不变。'
+    draft = repo.save_draft(chat['id'], state.workspace_id, state.member.member_id, msg, 0)
+    request = bound(state)
+    payload = dict(conversation_id=chat['id'], message=msg, expected_draft_version=draft['draft_version'],
+        expected_reference_version=0, client_request_id=request.pop('request_id'), **request, context_stage='montage')
+    response = state.client.post(state.base_url + '/assistant/turn', json=payload)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result['provider'] == 'local'
+    saved = repo.get_turn(result['turn_id'])['result']['completed_local_edit']
+    assert saved['target_id'] == 'fine-music' and saved['gain_before_db'] == -3 and saved['gain_after_db'] == -6
+    assert repo.get_task_goal(result['turn_id']) is None
+    assert state.production.job_records.list_job_runs(state.workspace_id, state.task.id) == state.initial_jobs

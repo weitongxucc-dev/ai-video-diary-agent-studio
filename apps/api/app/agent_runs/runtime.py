@@ -1425,6 +1425,7 @@ def run_with_agent_run(
     kind: str,
     runner_args: tuple[object, ...],
     runner_kwargs: dict[str, object],
+    local_execution: bool = False,
 ) -> object:
     """Run an assistant entry point while preserving its legacy callback."""
     turn_id = runner_kwargs.get("turn_id")
@@ -1471,7 +1472,10 @@ def run_with_agent_run(
         else:
             bridge.finish("unknown", unknown_result={"reason": "runtime_exception", "exception": name})
         raise
-    bridge.record_runtime_result(result)
+    # A deterministic application call has no model response or provider usage.
+    # Its actual version and terminal state are bound by turn finalization.
+    if not local_execution:
+        bridge.record_runtime_result(result)
     # Assistant task/home runners return ``(reply, preview)``. Keep the
     # business preview shape intact while carrying the runtime identity in
     # the existing receipt path. Leave a missing preview untouched so the

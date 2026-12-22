@@ -36,6 +36,10 @@ _session_control = SessionLocks()
 # Existing diagnostic readers can inspect markers; all writes stay with owner.
 _turn_stop_events = _turn_control.stop_events
 
+def turn_stopped(turn_id: str) -> bool:
+    return _turn_control.is_stopped(turn_id)
+
+
 def request_stop_turn(turn_id: str) -> bool:
     return _turn_control.request_stop(turn_id)
 

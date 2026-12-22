@@ -124,10 +124,7 @@ try{await current.session.prompt(input.message,{source:'rpc'});
 """
 
 
-@pytest.mark.parametrize("metadata_http_state", ["local"], indirect=True)
-@pytest.mark.parametrize("quoted", [False, True], ids=["legacy-home", "explicit-task"])
-def test_real_sdk_subtitle_rounds_canvas_replay_restore_and_undo(metadata_http_state, tmp_path, monkeypatch, quoted):
-    state = metadata_http_state
+def seed_direct_editor(state, tmp_path, monkeypatch, quoted):
     workspace_id = state.task.workspace_id
     assert workspace_id == "local"
     # Fixed confirmed editorial input, not evidence of script generation.
@@ -192,6 +189,18 @@ def test_real_sdk_subtitle_rounds_canvas_replay_restore_and_undo(metadata_http_s
     monkeypatch.setattr(main, "_workspace_settings_for", lambda _: SimpleNamespace(
         effective_llm_provider="synthetic", effective_llm_model="synthetic-edit", effective_llm_api_key=None))
     monkeypatch.setattr(main, "_wake_assistant_continuations", lambda: None)
+    return conversations
+
+
+@pytest.mark.parametrize("metadata_http_state", ["local"], indirect=True)
+@pytest.mark.parametrize("quoted", [False, True], ids=["legacy-home", "explicit-task"])
+def test_real_sdk_subtitle_rounds_canvas_replay_restore_and_undo(metadata_http_state, tmp_path, monkeypatch, quoted):
+    state = metadata_http_state
+    workspace_id = state.task.workspace_id
+    task = state.task
+    conversations = seed_direct_editor(state, tmp_path, monkeypatch, quoted)
+    # Exercise the installed SDK path independently of the deterministic router.
+    monkeypatch.setattr("app.assistant.task_turn_use_case.resolve_local_edit", lambda *args, **kwargs: None)
     requests = []
     input_headers = []
     delivery = {}
@@ -1243,3 +1252,54 @@ def test_standalone_subtitle_context_is_bounded_to_exact_current_input():
     assert not standalone_subtitle_context(request, facts, {**version, "timeline_sequence": 1})
     for overrides in ({"subtitle_track_count": 2}, {"selected_refs": ["clip:1"]}, {"_edit_capabilities": {}}):
         assert not standalone_subtitle_context(request, {**facts, **overrides}, version)
+
+
+@pytest.mark.parametrize("metadata_http_state", ["local"], indirect=True)
+def test_local_command_turn_saves_replays_without_provider(metadata_http_state, tmp_path, monkeypatch):
+    state = metadata_http_state
+    chat_repo = seed_direct_editor(state, tmp_path, monkeypatch, True)
+    def forbidden(*args, **kwargs):
+        pytest.fail("a complete local edit must not launch the model or its continuation")
+
+    monkeypatch.setattr(main, 'run_task_turn', forbidden)
+    monkeypatch.setattr(main, '_workspace_settings_for', forbidden)
+    chat_id = chat_repo.create('local', state.member.member_id, 'task', state.task.id)['id']
+    url = state.url + '/assistant/turn'
+    for i, text in enumerate(['第一轮文字', '第二轮文字，准备出片']):
+        msg = f'把当前字幕改为「{text}」并直接保存。其他不变。'
+        task = state.repo.task_records.get_creation_task('local', state.task.id)
+        draft = chat_repo.get(chat_id, 'local', state.member.member_id)
+        draft = chat_repo.save_draft(chat_id, 'local', state.member.member_id, msg, draft['draft_version'])
+        payload = dict(conversation_id=chat_id, client_request_id=str(uuid4()), message=msg,
+                       expected_draft_version=draft['draft_version'], expected_reference_version=0,
+                       expected_timeline_version_id=task.current_timeline_version_id,
+                       expected_timeline_sequence=2+i, context_stage='montage', local_only=bool(i))
+        response = state.client.post(url, json=payload)
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result['provider'] == 'local' and result['timeline_action'] == 'apply'
+        turn_id = result['turn_id']
+        saved = chat_repo.get_turn(turn_id)['result']['completed_local_edit']
+        assert saved['text_after'] == text
+        assert saved['base_version_id'] == task.current_timeline_version_id
+        assert chat_repo.get_task_goal(turn_id) is None
+        store = state.repo.agent_run_records
+        run = store.find_agent_run_by_idempotency_key(f'assistant-turn:{turn_id}')
+        assert run.state == 'succeeded'
+        assert not any(e.event_type.startswith('model.') for e in store.list_events('local', run.id))
+        assert state.client.post(url, json=payload).json() == result
+        assert state.repo.task_records.get_creation_task('local', state.task.id).current_timeline_version_id == saved['result_version_id']
+    main._reconcile_assistant_business_results()
+    assert main._goal_service().reconcile() == 0
+    msg = '把字幕改为「第三句」，然后导出成片'
+    draft = chat_repo.get(chat_id, 'local', state.member.member_id)
+    draft = chat_repo.save_draft(chat_id, 'local', state.member.member_id, msg, draft['draft_version'])
+    payload.update(client_request_id=str(uuid4()), message=msg, expected_draft_version=draft['draft_version'],
+                   expected_timeline_version_id=saved['result_version_id'], expected_timeline_sequence=4)
+    rejected = state.client.post(url, json=payload)
+    assert rejected.status_code == 422 and rejected.json()['detail']['submission_effect'] == 'not_submitted'
+    stream = state.client.post(url, headers={'Accept': 'text/event-stream'}, json=payload)
+    events = [json.loads(line[5:]) for line in stream.text.splitlines() if line.startswith('data:')]
+    assert not any(event['type'] == 'turn_started' for event in events)
+    assert events[-1]['failure'] == {'code': 'local_edit_not_resolved', 'submission_effect': 'not_submitted'}
+    assert chat_repo.get(chat_id, 'local', state.member.member_id)['draft_version'] == draft['draft_version']

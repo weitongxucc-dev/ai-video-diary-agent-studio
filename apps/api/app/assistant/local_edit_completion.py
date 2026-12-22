@@ -17,18 +17,8 @@ def completed_local_edit(connection, turn_id, locator):
     return completed_audio_gain_edit(connection, turn_id, locator)
 
 
-def completed_audio_gain_edit(connection, turn_id, locator):
-    if not locator or locator.get('phase') != 'apply' or locator.get('status') != 'recorded':
-        return None
-    row = connection.execute('SELECT t.*, r.workspace_id,r.member_id,r.request_context_json '
-        'FROM assistant_conversation_turns t JOIN assistant_conversation_request_receipts r ON r.turn_id=t.id '
-        "WHERE t.id=? AND r.outcome='consumed'", (turn_id,)).fetchone()
-    if row is None or latest_consumed_input(json.loads(row['events_json'])):
-        return None
-    context = json.loads(row['request_context_json'])
-    if context.get('kind') != 'task' or context.get('source_kind'):
-        return None
-    clauses = [part.strip() for part in re.split('[，,。；;！!\n]', row['user_message']) if part.strip()]
+def parse_gain_change(message):
+    clauses = [part.strip() for part in re.split('[，,。；;！!\n]', message) if part.strip()]
     if not clauses:
         return None
     change = re.fullmatch(
@@ -54,6 +44,24 @@ def completed_audio_gain_edit(connection, turn_id, locator):
     if not math.isfinite(amount) or amount <= 0:
         return None
     delta = -amount if change['direction'] in {'调小', '调低', '降低', '减小'} else amount
+    return change, narration, delta
+
+
+def completed_audio_gain_edit(connection, turn_id, locator):
+    if not locator or locator.get('phase') != 'apply' or locator.get('status') != 'recorded':
+        return None
+    row = connection.execute('SELECT t.*, r.workspace_id,r.member_id,r.request_context_json '
+        'FROM assistant_conversation_turns t JOIN assistant_conversation_request_receipts r ON r.turn_id=t.id '
+        "WHERE t.id=? AND r.outcome='consumed'", (turn_id,)).fetchone()
+    if row is None or latest_consumed_input(json.loads(row['events_json'])):
+        return None
+    context = json.loads(row['request_context_json'])
+    if context.get('kind') != 'task' or context.get('source_kind'):
+        return None
+    parsed = parse_gain_change(row['user_message'])
+    if parsed is None:
+        return None
+    change, narration, delta = parsed
     task_id, workspace_id = context['task_id'], row['workspace_id']
     if locator.get('task_id') != task_id:
         return None

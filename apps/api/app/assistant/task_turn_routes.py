@@ -10,6 +10,7 @@ import logging
 from uuid import UUID
 
 from app.assistant.failures import AssistantUnavailable
+from app.assistant.local_edit import apply_local_edit
 from app.llm_connections import LlmConnectionSelectionError
 
 from fastapi import APIRouter, HTTPException, Request
@@ -44,7 +45,7 @@ def task_access_unavailable_detail():
 
 
 class TaskTurnHTTPAdapter:
-    def __init__(self, *, conversations_for, window_case_for, workspace_for, read_task, read_task_record, read_caller, content_visible, read_member, conversation_owner, member_scope, clean_text, safe_text, validate_reference, profile_snapshot, knowledge_snapshot, access_task, read_subtitles, resolve_scope, read_timeline, timeline_for_task, clip_material, material_snapshot, settings_for, connection_access, continuation_access, selected_settings_for, read_goal_plan, goal_shutting_down, runtime_for, local_token, request_actor, require_actor, native_handler, run_task, register_control, forget_control, stop_control, stream_for, applied_edit, storyboard, script_tool, related_media, edit_request, media_binding, completed_media, read_media, read_script, bound_execution, bind_observation, bind_execution, read_proposal, read_intent, render_edit_preview, read_event, list_events, goal_for, bind_goal_scope, wake, read_quality, read_window, read_segment, read_restore, generation_for, agent_run_finalize=None):
+    def __init__(self, *, conversations_for, window_case_for, workspace_for, read_task, read_task_record, read_caller, content_visible, read_member, conversation_owner, member_scope, clean_text, safe_text, validate_reference, profile_snapshot, knowledge_snapshot, access_task, read_subtitles, resolve_scope, read_timeline, timeline_for_task, clip_material, material_snapshot, settings_for, connection_access, continuation_access, selected_settings_for, read_goal_plan, goal_shutting_down, runtime_for, local_token, request_actor, require_actor, native_handler, run_task, exact_case_for, stopped, register_control, forget_control, stop_control, stream_for, applied_edit, storyboard, script_tool, related_media, edit_request, media_binding, completed_media, read_media, read_script, bound_execution, bind_observation, bind_execution, read_proposal, read_intent, render_edit_preview, read_event, list_events, goal_for, bind_goal_scope, wake, read_quality, read_window, read_segment, read_restore, generation_for, agent_run_finalize=None):
         self._conversations_for = conversations_for
         self._window_case_for = window_case_for
         self._workspace_for = workspace_for
@@ -78,6 +79,8 @@ class TaskTurnHTTPAdapter:
         self._request_actor = request_actor
         self._require_actor = require_actor
         self._native_handler = native_handler
+        self._exact_case_for = exact_case_for
+        self._stopped = stopped
         self._run_task = run_task
         self._register_control = register_control
         self._forget_control = forget_control
@@ -113,7 +116,8 @@ class TaskTurnHTTPAdapter:
     def case(self):
         return task.TaskAssistantTurnUseCase(conversations_for=self._conversations_for,
                                              window_case_for=self._window_case_for, read_event=self._read_event,
-                                             read_intent=self._read_intent, list_events=self._list_events)
+                                             read_intent=self._read_intent, list_events=self._list_events,
+                                             read_current_tracks=self._read_subtitles)
 
     def _admission(self):
         return admission.TurnAdmissionUseCase(conversations_for=self._conversations_for)
@@ -282,6 +286,19 @@ class TaskTurnHTTPAdapter:
                 if safe is not None:
                     self._conversations_for().append_event(stage.turn_id, safe)
 
+        if stage.local_edit is not None:
+            try:
+                current, member = self._access_task(stage.task_id, request, write=True)
+                actor = self._request_actor(request, stage.workspace_id)
+            except HTTPException as exc:
+                raise AssistantUnavailable('暂时无法核实编辑权限，请重新打开作品。') from exc
+            if (actor is None or current.workspace_id != stage.workspace_id or member != stage.member_id
+                    or (actor.user_id or actor.member_id) != member):
+                raise AssistantUnavailable('当前作品的编辑权限已变化，请重新打开作品。')
+            return self._run_task(runner=apply_local_edit, stage=stage, task=current, actor=actor,
+                exact=self._exact_case_for(), conversations=self._conversations_for(), stopped=self._stopped,
+                workspace_id=stage.workspace_id, turn_id=stage.turn_id, conversation_id=stage.conversation_id,
+                task_id=stage.task_id, message=stage.message, caller_user_id=stage.caller_user_id, on_event=record_event)
         native_actor = self._request_actor(request, stage.workspace_id)
         native_binding = {'workspace_id':stage.workspace_id, 'member_id':stage.member_id,
             'task_id':stage.task_id, 'conversation_id':stage.conversation_id,

@@ -2937,6 +2937,7 @@ class CreationTaskAssistantTurnRequest(BaseModel):
     expected_reference_version: int | None = Field(default=None, ge=0)
     expected_timeline_version_id: str | None = None
     expected_timeline_sequence: int | None = Field(default=None, ge=0)
+    local_only: bool = False
     protect_manual_timeline_draft: bool = False
     use_current_editor_selection: bool = False
     llm_connection: TaskLlmConnectionSelection | None = None
