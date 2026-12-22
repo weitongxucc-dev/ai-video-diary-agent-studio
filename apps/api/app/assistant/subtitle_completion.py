@@ -10,7 +10,7 @@ _REPLACEMENT = re.compile(
     r'(?P<target>(?:当前|这句|这条|那条)?(?:新增)?(?P<language>中文|英文)?字幕|刚才那句|这句)(?:的?文字)?'
     r'(?:改为|改成|换成|改回)[ ：:]*'
     r'(?P<literal>“[^“”\r\n]+”|「[^「」\r\n]+」|"[^"\r\n]+")'
-    r'(?:(?:并)?(?:直接)?保存(?:到草稿)?)?(?P<limits>[。！!，,；;].*)?'
+    r'(?:(?:并)?(?:直接)?保存(?:到(?:当前)?草稿)?)?(?P<limits>[。！!，,；;].*)?'
 )
 
 
@@ -25,9 +25,9 @@ def _matches_saved_scope(match, track, montage):
     cue = track['cues'][0]
     for clause in re.split(r'[。！!，,；;]', match['limits'] or ''):
         clause = clause.strip()
-        if not clause or re.fullmatch(r'只改(?:这条|这句)?字幕的?文字|(?:直接)?保存(?:到草稿)?', clause):
+        if not clause or re.fullmatch(r'只改(?:这条|这句)?字幕的?文字|其他不变|(?:直接)?保存(?:到(?:当前)?草稿)?', clause):
             continue
-        if all(re.fullmatch(r'不(?:制作|预览|发布|出片|读取(?:原片(?:或音频)?|音频))', part.strip())
+        if all(re.fullmatch(r'不要?(?:重新)?(?:制作|预览|发布|出片|读取(?:原片(?:或音频)?|音频))', part.strip())
                for part in clause.split('、')):
             continue
         if not clause.startswith('保留'):
@@ -47,6 +47,33 @@ def _matches_saved_scope(match, track, montage):
                 continue
             return False
     return True
+
+
+def standalone_subtitle_context(message, facts, version):
+    """Select a smaller model view, never authorize or execute an edit."""
+    match = _REPLACEMENT.fullmatch(message.strip())
+    if not match or match['target'] in ('刚才那句', '这句') or not version:
+        return False
+    tracks = facts.get('subtitle_tracks', [])
+    if (facts.get('selected_refs') or facts.get('subtitle_track_count') != 1 or len(tracks) != 1
+            or facts.get('subtitle_tracks_truncated') or facts.get('audio_tracks_truncated')
+            or facts.get('clips_truncated') or not facts.get('current_timeline_version_id')):
+        return False
+    track = tracks[0]
+    current = facts['current_timeline_version_id'], facts.get('timeline_sequence')
+    capabilities = facts.get('_edit_capabilities') or {}
+    if (current != (version.get('timeline_version_id'), version.get('timeline_sequence'))
+            or current != (capabilities.get('timeline_version_id'), capabilities.get('timeline_sequence'))
+            or capabilities.get('task_id') != facts.get('task_id')
+            or track.get('timeline_version_id') != current[0] or track.get('status') != 'valid'
+            or track.get('cue_count') != 1 or track.get('cues_truncated') or len(track.get('cues', [])) != 1
+            or track['cues'][0].get('text_truncated') or track['cues'][0].get('text') == match['literal'][1:-1]):
+        return False
+    direct = capabilities.get('direct_apply') or {}
+    return (any(op.get('operation_type') == 'UpdateSubtitleCue' and op.get('available') is True
+                for op in direct.get('operations', []))
+            and _matches_saved_scope(match, track, {'clips': facts['clips'],
+                                                    'audio_timeline': {'tracks': facts['audio_tracks']}}))
 
 
 def completed_subtitle_text_edit(connection, turn_id, locator):

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {withCurrentTaskContext, withUniqueMaterialEvidence} from '../context-policy.mjs';
+import {withCurrentTaskContext, withUniqueMaterialEvidence, subtitleEditView} from '../context-policy.mjs';
 
 const text = value => ({type:'text',text:value});
 const user = value => ({role:'user',content:[text(value)]});
@@ -156,4 +156,44 @@ test('retains a new complete anchor when the earliest receipt was compacted', ()
   assert.equal(projected[2],messages[2]);
   assert.equal(projected[4],firstAvailable[1]);
   assert.match(projected[6].content[0].text,/上一份相同参数的完整素材证据/);
+});
+
+test('common shot fields round-trip without changing Pi history or unrelated receipts', () => {
+  const clips = Array.from({length:5}, (_,i)=>({id:String(i),locked:false,units:{time:'seconds'},
+    start:i*3,effects:{gain:1}, ...(i===4 ? {} : {rate:1})}));
+  const task = {...snapshot,clips};
+  const applied = {task_id:task.task_id,kind:'edit_applied',result:{operation:{status:'applied'},montage:{clips}}};
+  const result = {...toolResult('edit','apply_typed_edit',JSON.stringify(applied)),
+    details:{...applied,invocation_input_id:'turn',input_id:null,input_turn_id:null}};
+  const input = [result,user('继续')];
+  const before = structuredClone(input);
+  const [receipt,host] = withCurrentTaskContext(input,task);
+  const unpack = body => body.clips.map(clip=>({...body.shared_clip_fields,...clip}));
+  assert.deepEqual(unpack(JSON.parse(host.content[0].text.split('\n').at(-1))),clips);
+  assert.deepEqual(unpack(JSON.parse(receipt.content[0].text).result.montage),clips);
+  assert.ok(receipt.content[0].text.length < result.content[0].text.length);
+  assert.deepEqual(input,before);
+  for (const other of [{...result,isError:true},{...result,content:[text('另有核对要求')]},
+    {...result,details:{...result.details,task_id:'another'}}]) {
+    assert.equal(withCurrentTaskContext([other,user('继续')],task)[0],other);
+  }
+});
+
+test('a scoped subtitle view preserves unresolved writes, interrupted history and new inputs', () => {
+  const names = ['record_input_understanding', 'read_current_task', 'read_task_object', 'read_task_edit_capabilities',
+    'read_typed_edit_request', 'codemode', 'undo_last_edit'];
+  const system = {role:'system',toolsAdded:[...names.map(name=>({name})), {name:'apply_typed_edit',
+    parameters:{properties:{operation_type:{enum:['UpdateSubtitleCue']},cue_id:{},text:{},track_id:{}}}}]};
+  const task = {...snapshot,audio_tracks:[]};
+  const input = '把字幕改为“新文字”';
+  const unknown = {...toolResult('edit','apply_typed_edit'),isError:true,details:{failure:{submission_effect:'unknown'}}};
+  const complete = {role:'assistant',stopReason:'stop',content:[text('完成')]};
+  const view = previous => withCurrentTaskContext([system,...previous,user(input)],task);
+  const readFailure = view([{...unknown,toolName:'read_task_object'},complete]);
+  assert.equal(subtitleEditView(readFailure,input,task)[0].toolsAdded.length,7);
+  assert.equal(subtitleEditView(readFailure,'其他输入',task),readFailure);
+  for (const history of [[unknown,complete],[{...complete,stopReason:'aborted'}]]) {
+    const messages = view(history);
+    assert.equal(subtitleEditView(messages,input,task),messages);
+  }
 });

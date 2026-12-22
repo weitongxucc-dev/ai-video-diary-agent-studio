@@ -2,7 +2,7 @@ import type {BusinessRequest, ToolRegistrar, TaskVersion, ActionSource} from './
 import {typedEditSchema, isHostEditField} from './schemas.ts';
 import {BusinessRequestError, RequestNotSubmitted} from './transport.ts';
 import {closingTitleAction} from './edit-controls.ts';
-import {boundedText} from '../task_facts.ts';
+import {boundedText, subtitleFacts} from '../task_facts.ts';
 
 export function registerDirectEdit(pi: ToolRegistrar, {request, taskId, selectedTaskVersion, isTaskRead,
   readActionSource, typedRequestId, getEditCapabilities, getDeclaredCapabilities, hasCreationAction,
@@ -67,6 +67,7 @@ export function registerDirectEdit(pi: ToolRegistrar, {request, taskId, selected
         return {isError:true,content:[{type:"text",text:JSON.stringify(details)}],details};
       }
       let continuationBlocker:string|undefined;
+      let verifiedSubtitle: ReturnType<typeof subtitleFacts> | undefined;
       try {
         // Only the acknowledged original journal may advance this invocation's
         // CAS fence. A lost/rejected reply keeps the direct attempt locked.
@@ -89,13 +90,28 @@ export function registerDirectEdit(pi: ToolRegistrar, {request, taskId, selected
         selectedTaskVersion.timeline_version_id=operation.result_version_id;
         selectedTaskVersion.timeline_sequence=current.task.timeline_sequence;
         verifyDirectEdit();
+        // Track IDs change on save. Return the new, already-read cue instead
+        // of inviting a second lookup with the superseded parent ID.
+        if (operation.operation_type === 'UpdateSubtitleCue' && params.operation_type === 'UpdateSubtitleCue' && params.text != null) {
+          const matching = (current.subtitle_tracks ?? []).filter((track:any) =>
+            track.timeline_version_id === operation.result_version_id && track.status === 'valid'
+            && track.cues?.length === 1 && track.cues[0].id === params.cue_id && track.cues[0].text === params.text);
+          if (matching.length === 1) {
+            const track = subtitleFacts(matching[0]);
+            if (!track.cues[0].text_truncated) verifiedSubtitle = track;
+          }
+        }
       } catch (error) {
         continuationBlocker=boundedText(error instanceof Error ? error.message : String(error),500).text;
       }
       // The host re-reads the original journal and validates operation/target/version.
       const details={kind:"edit_applied",phase:"apply",task_id:taskId,request_id:requestId,query_url:query,
-        assistant_turn_id:source.turnId,tool_call_id:callId,result, ...(continuationBlocker ? {continuation_blocker:continuationBlocker} : {})};
-      return {content:[{type:"text",text:JSON.stringify(details)}],details};
+        assistant_turn_id:source.turnId,tool_call_id:callId,result,
+        ...(verifiedSubtitle ? {verified_subtitle:verifiedSubtitle, verified_sequence:selectedTaskVersion.timeline_sequence} : {}),
+        ...(continuationBlocker ? {continuation_blocker:continuationBlocker} : {})};
+      const view = verifiedSubtitle ? {...details,
+        result:{...result, montage:undefined}, montage_read_tool:'read_current_task'} : details;
+      return {content:[{type:"text",text:JSON.stringify(view)}],details};
     },
   });
 }

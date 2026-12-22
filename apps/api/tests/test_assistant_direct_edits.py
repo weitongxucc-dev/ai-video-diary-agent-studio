@@ -52,6 +52,7 @@ def edit_result_native_guards(request, monkeypatch):
 
 
 SDK_RUNNER = r"""
+import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
 import {findPackageJSON} from 'node:module';
 import {join,dirname} from 'node:path';
@@ -77,13 +78,35 @@ const inputExtension=creationInputExtension({getSession:()=>current.session,
     if(!response.ok)throw new Error(await response.text());
     return response.json();
   }});
+if(input.subtitleOnly) {
+  const {readCurrentTaskFacts}=await import(pathToFileURL(input.extensionPath));
+  input.taskContext=await readCurrentTaskFacts();
+}
 current=await openCreationSession({...input,modelId:'synthetic-edit',systemPrompt:'按工具真实回执回答。',
   extensionFactories:input.inputBridge?[inputExtension]:[]});
 const result=createSessionResult(input.sessionId);const events=[];
 current.session.subscribe(event=>{result.observe(event);events.push(event);});
 let index=0;
-current.session.agent.streamFunction=()=>{
+current.session.agent.streamFunction=(_model,context)=>{
   const stream=new AssistantMessageEventStream();const step=input.steps[index++];
+  if(input.subtitleOnly) {
+    const tools=context.messages[0].toolsAdded;
+    const edit=tools.find(tool=>tool.name==='apply_typed_edit');
+    assert.deepEqual(edit.parameters.properties.operation_type.enum,['UpdateSubtitleCue']);
+    assert.ok(tools.some(tool=>tool.name==='codemode'));
+    assert.ok(!tools.some(tool=>tool.name==='undo_last_edit'));
+    assert.ok(current.session.getActiveToolNames().includes('undo_last_edit'));
+    if(!step) {
+      const view=JSON.parse(context.messages.at(-1).content[0].text);
+      assert.equal(view.verified_subtitle.cues[0].text,input.steps.at(-1).args.text);
+      assert.equal(view.verified_subtitle.timeline_version_id,view.result.operation.result_version_id);
+      const currentFacts = JSON.parse(context.messages[1].content[0].text.split('\n').at(-1));
+      assert.equal(currentFacts.current_timeline_version_id,view.result.operation.result_version_id);
+      assert.deepEqual(currentFacts.subtitle_tracks,[view.verified_subtitle]);
+      assert.ok(!view.result.montage);
+      assert.ok(current.session.messages.at(-1).details.result.montage);
+    }
+  }
   queueMicrotask(()=>{
     const content=step?[{type:'toolCall',id:'actual-call-'+index,name:step.name,arguments:step.args}]
       :[{type:'text',text:'已取得本轮业务回执。'}];
@@ -223,6 +246,7 @@ def test_real_sdk_subtitle_rounds_canvas_replay_restore_and_undo(metadata_http_s
     cwd.mkdir()
     outputs = []
     controls = ["read_current_task", "read_task_edit_capabilities", "apply_typed_edit",
+                "read_task_object", "read_typed_edit_request", "codemode",
                 "read_edit_control_context", "undo_last_edit", "record_input_understanding"]
 
     def run_sdk(_settings, **kwargs):
@@ -267,6 +291,7 @@ def test_real_sdk_subtitle_rounds_canvas_replay_restore_and_undo(metadata_http_s
                 "inputModule": str(api_root / "agent_runtime/input-delivery.mjs"), "inputBridge":bridge,
                 "extensionPath": str(api_root / "agent_tools/diary_tools.ts"),
                 "sessionDir": str(cwd / "sessions"), "sessionId": session_id,
+                "subtitleOnly": quoted and kwargs["message"] == next(iter(replacements)),
                 "tools": controls, "message": kwargs["message"], "steps": steps}))
         assert result.returncode == 0, result.stderr
         output = json.loads(result.stdout)
@@ -1199,3 +1224,22 @@ def test_http_bootstrap_without_write_guard_checks_existing_authority(metadata_h
         with s.repo._connect() as conn:
             assert [tuple(row) for row in conn.execute('SELECT * FROM timeline_versions ORDER BY id')]==before
         assert current.current_timeline_version_id is None
+
+
+def test_standalone_subtitle_context_is_bounded_to_exact_current_input():
+    from app.assistant.subtitle_completion import standalone_subtitle_context
+
+    version = dict(timeline_version_id="v2", timeline_sequence=2)
+    track = dict(timeline_version_id="v2", status="valid", style={"position": "top"}, cue_count=1,
+                 cues=[{"text": "旧文字"}])
+    facts = dict(task_id="t", current_timeline_version_id="v2", timeline_sequence=2, clips=[], audio_tracks=[],
+                 subtitle_tracks=[track], subtitle_track_count=1, _edit_capabilities=dict(
+                     **version, task_id="t", direct_apply={"operations": [
+                         {"operation_type": "UpdateSubtitleCue", "available": True}]}))
+    request = "把顶部字幕改成「新文字」，其他不变。"
+    assert standalone_subtitle_context(request, facts, version)
+    for other in [request + "然后导出", "把刚才那句改成「新文字」", "把字幕改成新文字", "把底部字幕改成「新文字」"]:
+        assert not standalone_subtitle_context(other, facts, version)
+    assert not standalone_subtitle_context(request, facts, {**version, "timeline_sequence": 1})
+    for overrides in ({"subtitle_track_count": 2}, {"selected_refs": ["clip:1"]}, {"_edit_capabilities": {}}):
+        assert not standalone_subtitle_context(request, {**facts, **overrides}, version)

@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {createNativeTaskTools} from './native-tools.mjs';
-import {configureContextCompaction, withCurrentTaskContext, withUniqueMaterialEvidence} from './context-policy.mjs';
+import {configureContextCompaction, withCurrentTaskContext, withUniqueMaterialEvidence, subtitleEditView} from './context-policy.mjs';
 import {loadSkillManifests} from './skills/manifest.mjs';
 import {readPackagedCreationSkill} from './skills/read-packaged-skill.mjs';
 
@@ -88,6 +88,7 @@ function withUniqueTaskObjectPages(messages, taskId) {
  * definitions are installed only with task-bound host operations, never local defaults.
  */
 export async function openCreationSession({ modulePath, cwd, sessionDir, sessionId,
+  subtitleOnly = false, message: originalInput,
   modelId, modelProvider, thinkingLevel, taskContext, systemPrompt, extensionPath, tools, customTools = [], extensionFactories = [], businessCall, nativeCall, instrumentRuntime, nativeEnabled=false }) {
   const packageRoot = dirname(dirname(modulePath));
   const installed = JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8"));
@@ -121,10 +122,16 @@ export async function openCreationSession({ modulePath, cwd, sessionDir, session
   const taskId = process.env.AI_VIDEO_DIARY_AGENT_TASK_ID;
   const homePlanning = taskId === "" && process.env.AI_VIDEO_DIARY_AGENT_STAGE === "";
   const modelContextExtension = agent => agent.on('context', event => {
-    const scoped = currentTaskContext ? withCurrentTaskContext(event.messages, currentTaskContext) : event.messages;
+    const scoped = currentTaskContext ? withCurrentTaskContext(event.messages, currentTaskContext, {keepTaskReads:subtitleOnly}) : event.messages;
     const evidence = taskId || (homePlanning && !currentTaskContext) ? withUniqueMaterialEvidence(scoped) : scoped;
     const messages = taskId ? withUniqueTaskObjectPages(evidence, taskId) : evidence;
     if (messages !== event.messages) return {messages};
+  });
+  // Pi folds prompt/tool deltas after the context handler inserts our snapshot.
+  const subtitleExtension = agent => agent.on('context_with_system', ({messages}) => {
+    if (taskId && currentTaskContext?.task_id === taskId && originalInput) {
+      return {messages:subtitleEditView(messages, originalInput, currentTaskContext)};
+    }
   });
   const taskDiscoveryGuidance = discoverTaskTools
     ? "Codemode 按本轮授权列出工具。先找名称，只返回名称列表："
@@ -151,7 +158,8 @@ export async function openCreationSession({ modulePath, cwd, sessionDir, session
     additionalSkillPaths: [join(resources, "skills")],
     additionalPromptTemplatePaths: [join(resources, "prompts")],
     extensionFactories: [...(productExtension ? [productExtension.extension] : []),
-      ...compactCodemode, ...extensionFactories, ...cloudPrompt, modelContextExtension],
+      ...compactCodemode, ...extensionFactories, ...cloudPrompt, modelContextExtension,
+      ...(subtitleOnly ? [subtitleExtension] : [])],
     systemPrompt: `${systemPrompt}
 创作方法按需用 read_creation_skill 读取：原声口播 source-speech、旁白配素材 narration-materials、局部修改 local-edit、动画模板与程序化制作 visual-template、受控粗剪适配 cut-as-code-video-cut、参考视频复刻适配 openfilm-replicate。
 ${await readFile(join(resources,"prompts/action-selection.md"),"utf8")}
