@@ -6,7 +6,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from app.assistant.failures import AssistantUnavailable, FAILURE_TOOL_FAILED
 from app.assistant.local_edit_completion import parse_gain_change
-from app.assistant.subtitle_completion import _REPLACEMENT, _matches_saved_scope
+from app.assistant.subtitle_completion import SUBTITLE_REPLACEMENT, matches_saved_scope, subtitle_index
 from app.assistant.turn_control import AssistantStopped
 from app.creation.editing.audio_edit_use_case import AudioEditRejected
 from app.creation.editing.metadata_use_case import EditPreviewRejected
@@ -23,7 +23,7 @@ class LocalEdit:
 def resolve_local_edit(message, context, version, *, read_tracks):
     """Return a single typed operation or leave the entire instruction to the agent."""
     snapshot = context.get('target_snapshot') or {}
-    if (not version or context.get('stage') not in ('montage', 'review')
+    if (not version or context.get('stage') not in ('montage', 'review', 'subtitle_cover')
             or context.get('expected_timeline_version_id') != version.id
             or context.get('expected_timeline_sequence') != version.sequence
             or context.get('task_id') != version.task_id or snapshot.get('timeline_version_id') != version.id
@@ -35,7 +35,7 @@ def resolve_local_edit(message, context, version, *, read_tracks):
     montage = version.snapshot.get('montage')
     if not montage:
         return None
-    replacement = _REPLACEMENT.fullmatch(message)
+    replacement = SUBTITLE_REPLACEMENT.fullmatch(message)
     if replacement and replacement['target'] not in ('刚才那句', '这句'):
         ids = version.snapshot.get('subtitle_track_ids') or []
         if len(ids) != 1:
@@ -45,15 +45,18 @@ def resolve_local_edit(message, context, version, *, read_tracks):
             return None
         track = tracks[0]
         text = replacement['literal'][1:-1]
+        index = subtitle_index(replacement, len(track.cues))
         if (track.id != ids[0] or track.task_id != version.task_id or track.workspace_id != version.workspace_id
-                or track.status != 'valid' or len(track.cues) != 1 or not text.strip() or text != text.strip()
-                or len(text) > 96 or not _matches_saved_scope(replacement, asdict(track), montage)):
+                or track.status != 'valid' or index is None or not text.strip() or text != text.strip()
+                or len(text) > 96 or not matches_saved_scope(replacement, asdict(track), montage)):
             return None
-        cue = track.cues[0]
+        cue = track.cues[index]
         if cue.text == text or cue.line_breaks or cue.emphasis:
             return None
         return LocalEdit(dict(operation_type='UpdateSubtitleCue', track_id=track.id, cue_id=cue.id, text=text),
                          f'cue:{cue.id}', '只替换当前字幕文字，保留时段和样式')
+    if context['stage'] == 'subtitle_cover':
+        return None
     gain = parse_gain_change(message)
     if not gain:
         return None

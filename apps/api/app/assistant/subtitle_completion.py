@@ -5,8 +5,9 @@ import re
 
 # Recognize a complete request, never guess where unquoted text stops and
 # another action starts. The literal may itself contain a command.
-_REPLACEMENT = re.compile(
+SUBTITLE_REPLACEMENT = re.compile(
     r'(?:请|帮我)?再?(?:把|将)?(?:当前作品)?(?P<position>顶部|底部)?'
+    r'(?:第\s*(?P<number>[1-9][0-9]{0,5})\s*(?:条|句)\s*)?'
     r'(?P<target>(?:当前|这句|这条|那条)?(?:新增)?(?P<language>中文|英文)?字幕|刚才那句|这句)(?:的?文字)?'
     r'(?:改为|改成|换成|改回)[ ：:]*'
     r'(?P<literal>“[^“”\r\n]+”|「[^「」\r\n]+」|"[^"\r\n]+")'
@@ -14,7 +15,15 @@ _REPLACEMENT = re.compile(
 )
 
 
-def _matches_saved_scope(match, track, montage):
+def subtitle_index(match, count):
+    """Only a unique cue or an explicit one-based row can be addressed without guessing."""
+    if not match['number']:
+        return 0 if count == 1 else None
+    index = int(match['number']) - 1
+    return index if index < count and match['target'].endswith('字幕') else None
+
+
+def matches_saved_scope(match, track, montage):
     """Only settle preservation clauses we can verify, never a subsequent action."""
     positions = {'顶部': 'top', '底部': 'bottom'}
     position = track['style'].get('position')
@@ -22,7 +31,10 @@ def _matches_saved_scope(match, track, montage):
         return False
     if match['language'] and track['language'] != {'中文': 'zh-CN', '英文': 'en-US'}[match['language']]:
         return False
-    cue = track['cues'][0]
+    index = subtitle_index(match, len(track['cues']))
+    if index is None:
+        return False
+    cue = track['cues'][index]
     for clause in re.split(r'[。！!，,；;]', match['limits'] or ''):
         clause = clause.strip()
         if not clause or re.fullmatch(r'只改(?:这条|这句)?字幕的?文字|其他不变|(?:直接)?保存(?:到(?:当前)?草稿)?', clause):
@@ -51,7 +63,7 @@ def _matches_saved_scope(match, track, montage):
 
 def standalone_subtitle_context(message, facts, version):
     """Select a smaller model view, never authorize or execute an edit."""
-    match = _REPLACEMENT.fullmatch(message.strip())
+    match = SUBTITLE_REPLACEMENT.fullmatch(message.strip())
     if not match or match['target'] in ('刚才那句', '这句') or not version:
         return False
     tracks = facts.get('subtitle_tracks', [])
@@ -72,7 +84,7 @@ def standalone_subtitle_context(message, facts, version):
     direct = capabilities.get('direct_apply') or {}
     return (any(op.get('operation_type') == 'UpdateSubtitleCue' and op.get('available') is True
                 for op in direct.get('operations', []))
-            and _matches_saved_scope(match, track, {'clips': facts['clips'],
+            and matches_saved_scope(match, track, {'clips': facts['clips'],
                                                     'audio_timeline': {'tracks': facts['audio_tracks']}}))
 
 
@@ -100,7 +112,7 @@ def completed_subtitle_text_edit(connection, turn_id, locator):
         return None
 
     instruction = turn['user_message'].strip()
-    match = _REPLACEMENT.fullmatch(instruction)
+    match = SUBTITLE_REPLACEMENT.fullmatch(instruction)
     if not match:
         return None
     text = match['literal'][1:-1]
@@ -198,11 +210,14 @@ def single_subtitle_text_delta(connection, base, result, track_id, cue_id, befor
 
     def only_text_changed(before, after):
         old_cues, new_cues = before.get('cues', []), after.get('cues', [])
-        if len(old_cues) != 1 or len(new_cues) != 1:
+        index = subtitle_index(match, len(old_cues))
+        if index is None or len(new_cues) != len(old_cues):
             return False
-        cue = old_cues[0]
+        cue = old_cues[index]
+        expected = list(old_cues)
+        expected[index] = {**cue, 'text': text}
         return ((cue.get('id'), cue.get('text')) == (cue_id, before_text)
-                and {**before, 'cues': [{**cue, 'text': text}]} == after)
+                and {**before, 'cues': expected} == after)
 
     def omit(mapping, keys):
         return {key: value for key, value in mapping.items() if key not in keys}
@@ -247,4 +262,4 @@ def single_subtitle_text_delta(connection, base, result, track_id, cue_id, befor
     track_only = before.get('script_id') is None and before.get('cues') == [] and before == saved
     return (omit(snapshots[0], snapshot_metadata) == omit(snapshots[1], snapshot_metadata)
             and only_text_changed(*subtitle_tracks) and (track_only or only_text_changed(*montage))
-            and _matches_saved_scope(match, subtitle_tracks[1], saved))
+            and matches_saved_scope(match, subtitle_tracks[1], saved))

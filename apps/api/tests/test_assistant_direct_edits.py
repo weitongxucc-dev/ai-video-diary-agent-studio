@@ -1274,6 +1274,9 @@ def test_local_command_turn_saves_replays_without_provider(metadata_http_state, 
                        expected_draft_version=draft['draft_version'], expected_reference_version=0,
                        expected_timeline_version_id=task.current_timeline_version_id,
                        expected_timeline_sequence=2+i, context_stage='montage', local_only=bool(i))
+        if i == 0:
+            payload['llm_connection'] = {'connection_id': 'deepseek', 'model': 'deepseek-flash', 'revision': 'a'*64}
+            monkeypatch.setattr(main, 'resolve_llm_connection', forbidden)
         response = state.client.post(url, json=payload)
         assert response.status_code == 200, response.text
         result = response.json()
@@ -1303,3 +1306,34 @@ def test_local_command_turn_saves_replays_without_provider(metadata_http_state, 
     assert not any(event['type'] == 'turn_started' for event in events)
     assert events[-1]['failure'] == {'code': 'local_edit_not_resolved', 'submission_effect': 'not_submitted'}
     assert chat_repo.get(chat_id, 'local', state.member.member_id)['draft_version'] == draft['draft_version']
+
+
+@pytest.mark.parametrize("metadata_http_state", ["local"], indirect=True)
+def test_local_command_requires_number_for_two_cues(metadata_http_state, tmp_path, monkeypatch):
+    state = metadata_http_state
+    cue = state.track.cues[0]
+    state.track = replace(state.track, cues=[replace(cue, end_seconds=2),
+        replace(cue, id='second-cue', start_seconds=2, text='第二条旧字幕')])
+    montage = state.base.snapshot['montage']
+    original, = montage['cues']
+    cues = [dict(original, id=item.id, text=item.text,
+                 duration_seconds=item.end_seconds - item.start_seconds) for item in state.track.cues]
+    state.base = replace(state.base, snapshot={**state.base.snapshot, 'montage': dict(montage, cues=cues)})
+    chat_repo = seed_direct_editor(state, tmp_path, monkeypatch, True)
+    chat = chat_repo.create('local', state.member.member_id, 'task', state.task.id)
+    url = state.url + '/assistant/turn'
+    for target in ('当前字幕', '第3条字幕', '第2条字幕'):
+        msg = f'把{target}改为「第二句新文字」，其他不变。'
+        chat = chat_repo.save_draft(chat['id'], 'local', state.member.member_id, msg, chat['draft_version'])
+        res = state.client.post(url, json=dict(conversation_id=chat['id'], client_request_id=str(uuid4()),
+            message=msg, expected_draft_version=chat['draft_version'], expected_reference_version=0,
+            expected_timeline_version_id=state.base.id, expected_timeline_sequence=2,
+            context_stage='subtitle_cover', local_only=True))
+        if target != '第2条字幕':
+            assert res.status_code == 422 and res.json()['detail']['error'] == 'local_edit_not_resolved', res.text
+    assert res.status_code == 200, res.text
+    saved = chat_repo.get_turn(res.json()['turn_id'])['result']['completed_local_edit']
+    assert saved['target_id'] == 'second-cue'
+    track, = state.repo.subtitle_records.list_subtitle_tracks('local', state.task.id,
+        timeline_version_id=saved['result_version_id'])
+    assert track.cues == [state.track.cues[0], replace(state.track.cues[1], text='第二句新文字')]
