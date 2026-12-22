@@ -213,6 +213,25 @@ def test_real_result_starts_one_empty_human_turn_preserves_instruction_and_new_d
     assert restarted.reconcile() == 0 and restart_calls == []
 
 
+@pytest.mark.parametrize("phase", ["preview", "observation", "execution"])
+def test_same_verified_job_cannot_wake_another_round_after_redelivery_or_restart(repo, phase):
+    chat, turn, _, _ = original(repo)
+    receipt = dict(phase=phase, job_id="first", base_version_id="version:one", result_version_id="version:two")
+    emit(repo, turn, **receipt)
+    emit(repo, turn, **receipt, waiting_reason="重复通知")
+    assert len([e for e in repo.list_turns(chat["id"])[0]["events"] if e["type"] == "business_result"]) == 1
+    svc, calls = service(repo, response={"media_job": {"job_id": "next", "status": "queued"}})
+    assert svc.reconcile() == 1 and len(calls) == 1
+    child = {"id": calls[0][0]["turn_id"]}
+    emit(repo, child, **receipt)
+    restarted, resumed = service(ConversationRepository(repo.database_path))
+    assert restarted.reconcile() == 0 and not resumed
+    assert repo.get_task_goal(turn["id"])["round_count"] == 1
+    # A distinct result under the same root still owns its continuation.
+    changed = emit(repo, child, **{**receipt, "job_id": "next"})
+    assert restarted.reconcile() == 1 and resumed[0][0]["event"] == changed
+
+
 def test_old_completed_history_and_media_events_do_not_infer_a_goal(repo):
     chat, turn, _, _ = original(repo, register=False)
     emit(repo, turn)
@@ -659,6 +678,10 @@ def test_interrupted_claim_is_not_replayed_but_new_actual_result_can_continue(re
     emit(repo, turn)
     candidate = repo.goal_event_candidates()[0]
     claimed = repo.claim_goal_event(candidate, {"timeline_version_id": "version:one", "timeline_sequence": 1}, max_rounds=6)
+    # A competing scan must not put an already claimed goal back into waiting.
+    assert not repo.update_goal_checkpoint(turn["id"], status="waiting_result",
+        waiting_reason="read_original_request_result", expected_goal=candidate["root"]["goal"])
+    assert repo.get_task_goal(turn["id"])["status"] == "running"
     assert repo.fail_interrupted_turns() == 1
     svc, calls = service(ConversationRepository(repo.database_path))
     assert svc.reconcile() == 0 and calls == []

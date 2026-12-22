@@ -1049,12 +1049,42 @@ def test_continuation_input_preserves_authorization_without_replaying_its_first_
     raw = "先创建图片，提交后本轮结束；成功后观察并准备修改，等我采用。"
     context = {"next_checkpoint": "read_completed_source_and_continue", "unfinished_steps": ["read_completed_source_and_continue"],
                "completed_source_slots": [{"name": "title.png", "source_ref": "artifacts/actual/title.png"}]}
+    event = {"event_id": "event-unique", "video_ready": True}
+    context.update(business_event=event, goal_checkpoint={"unfinished_steps": context["unfinished_steps"]},
+                   current_facts={"business_event": dict(event), "completed_source_slots": context["completed_source_slots"],
+                                  "partial_output_observation": {"job_id": "new"}},
+                   completed_output_checkpoint={"job_id": "old"})
+    before = json.dumps(context)
     run_task_turn(settings, workspace_id="local", task_id="task", message=raw, stage="montage", selected_refs=[],
         playhead_ms=None, continuation_context=context)
     payload = json.loads(json.loads(captured["message"])["message"].split("本轮输入（JSON）：\n", 1)[1])
     assert payload["original_authorization_context"] == raw and "original_user_instruction" not in payload
-    assert payload["trusted_continuation_checkpoint"] == context
+    assert payload["trusted_continuation_checkpoint"] == {
+        **context, "goal_checkpoint": {}, "current_facts": {"partial_output_observation": {"job_id": "new"}}}
+    assert json.dumps(context) == before
+    envelope = json.loads(captured["message"])
+    for marker in ("event-unique", "artifacts/actual/title.png"):
+        assert (envelope["systemPrompt"] + envelope["message"]).count(marker) == 1
     assert captured["env"]["AI_VIDEO_DIARY_AGENT_USER_INSTRUCTION"] == raw
+
+
+def test_saved_creation_data_occurs_only_in_current_message(controlled_pi_runtime, monkeypatch):
+    settings, _ = controlled_pi_runtime
+    captured = {}
+
+    def completed(cmd, **kwargs):
+        captured.update(json.loads(kwargs["message"]))
+        return _stream_completed(cmd, on_event=kwargs["on_event"], stdout=json.dumps({
+            "type": "message_end", "message": {"role": "assistant", "stopReason": "stop",
+                "content": [{"type": "text", "text": "继续准备方案。"}]}}) + '\n{"type":"agent_settled"}', stderr="")
+
+    monkeypatch.setattr(pi_module, "_run_pi_streaming", completed)
+    request = {"id": "saved", "goal": "拍摄山谷薄雾", "target_count": 2, "output_relation": "independent",
+               "requirements": [], "clarification_questions": [], "expanded_count": 0, "confirmed_count": 0}
+    run_plan_turn(settings, workspace_id="local", conversation_id="plan", message="继续上一批", creation_request=request)
+    assert request["goal"] not in captured["systemPrompt"]
+    assert captured["message"].count(request["goal"]) == 1 and "继续上一批" in captured["message"]
+    assert "prepare_creation_window" in captured["tools"] and "preview_creation_plan" not in captured["tools"]
 
 
 def test_current_output_continuation_keeps_verified_receipts_in_one_model_message(controlled_pi_runtime, monkeypatch):

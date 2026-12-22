@@ -1448,8 +1448,8 @@ class ConversationRepository:
     @staticmethod
     def _goal_revision_matches(root: dict | None, expected: dict | None) -> bool:
         return bool(root and (expected is None or
-            (root["goal"].get("revision",0),root["goal"].get("source_input_id")) ==
-            (expected.get("revision",0),expected.get("source_input_id"))))
+            (root["goal"].get("revision", 0), root["goal"].get("source_input_id"), root["goal"].get("handled_event_ids")) ==
+            (expected.get("revision", 0), expected.get("source_input_id"), expected.get("handled_event_ids"))))
 
     @staticmethod
     def _goal_root(conn: sqlite3.Connection, turn_id: str) -> dict | None:
@@ -2233,11 +2233,12 @@ class ConversationRepository:
             if goal.get("waiting_reason") == _EXPLICIT_RENDER_WAIT:
                 return None
             expected=candidate["root"]["goal"]
-            if ((goal.get("revision",0),goal.get("source_input_id")) != (expected.get("revision",0),expected.get("source_input_id"))
-                    or event.get("input_id") != goal.get("source_input_id") and not any(
-                        event.get('input_id')==source['input_id'] for source in goal.get('retained_business_sources',[]))):
+            # A second worker may have consumed another projection of this
+            # result since the candidate scan. Re-scan before scheduling AI.
+            if not self._goal_revision_matches(root, expected) or event["event_id"] in goal["handled_event_ids"]:
                 return None
-            if event["event_id"] in goal["handled_event_ids"]:
+            if event.get("input_id") != goal.get("source_input_id") and not any(
+                    event.get("input_id") == source["input_id"] for source in goal.get("retained_business_sources", [])):
                 return None
             if not self._goal_origin_current(conn, root):
                 self._write_goal(conn, root, {**goal, "status": "invalidated", "waiting_reason": "new_user_instruction"})
@@ -2657,6 +2658,13 @@ class ConversationRepository:
     def _business_effect_key(event: dict):
         if event.get("type") != "business_result":
             return None
+        if (event.get("phase") in {"preview", "observation", "execution"}
+                and event.get("status") == "succeeded" and event.get("job_id")
+                and event.get("task_id") and event.get("base_version_id")):
+            # Delivery ids and explanatory copy can differ across publishers.
+            # Preserve every fact including input, output version and attempt.
+            facts = {k: v for k, v in event.items() if k not in {"event_id", "waiting_reason"}}
+            return ("job_result", json.dumps(facts, sort_keys=True, separators=(",", ":")))
         identity = event.get("operation_id") if event.get("phase") == "apply" else event.get("request_id") if event.get("phase") == "request" else None
         if not identity:
             return None
@@ -2708,6 +2716,8 @@ class ConversationRepository:
                 return True
             effect = self._business_effect_key(event)
             duplicate = effect is not None and any(self._business_effect_key(item) == effect for item in events)
+            if duplicate and event["phase"] in {"preview", "observation", "execution"}:
+                return True  # A late duplicate must not overwrite a newer response.
             if not duplicate:
                 events.append(event)
             result = json.loads(row["result_json"]) if row["result_json"] else {}

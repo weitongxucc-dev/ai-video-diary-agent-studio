@@ -357,6 +357,8 @@ def test_completed_script_slot_is_reused_after_real_adoption_without_new_job_and
         child_id = models[-1]["turn_id"]
         preview = wait_until(lambda: (state.conversations.get_turn(child_id)["result"] or {}).get("response", {}).get("edit_preview"))
         assert state.production.edit_records.get_edit_proposal(state.workspace_id, preview["proposal"]["id"]).status == "proposed"
+        # Child completion and goal settlement are separate durable commits.
+        wait_until(lambda: state.conversations.get_task_goal(root_id)["status"] != "running")
         pending_goal = state.conversations.get_task_goal(root_id)
         assert pending_goal["status"] == "waiting_adoption", {
             "goal":pending_goal, "turn":state.conversations.get_turn(child_id)}

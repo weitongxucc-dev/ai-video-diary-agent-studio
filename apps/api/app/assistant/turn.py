@@ -217,9 +217,8 @@ def run_turn(
             task_context = {**(task_context or {}), "fixed_knowledge_note": inline_knowledge}
         model_message = memory_message(model_message, memory_facts)
         if creation_request is not None:
-            context = creation_goal_context(creation_request)
-            prompt += "\n" + context
-            model_message = context + "\n" + model_message
+            prompt += "\n制作目标已实际保存。此回合只接续当前至多8条具体方案，调用prepare_creation_window；不能再次新建总目标或开始制作。"
+            model_message = creation_goal_context(creation_request) + "\n" + model_message
         model_message = json.dumps({
             "modulePath": env["AI_VIDEO_DIARY_AGENT_PI_MODULE"], "cwd": str(runtime_root),
             "sessionDir": str(root / "sessions"), "sessionId": str(session_id),
