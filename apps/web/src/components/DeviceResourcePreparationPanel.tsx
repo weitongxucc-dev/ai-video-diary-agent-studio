@@ -401,9 +401,6 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
           setSourcePreview({ context: sourceContext, input });
           throw new PreparationNotice('作品版本或制作规格已变化，请核对准备设置后再开始。');
         }
-        if (input.timeline && shape.clip_count < input.timeline.clips) {
-          throw new PreparationNotice(`本作品至少需要准备 ${input.timeline.clips} 个镜头，请调整镜头数量后再开始。`);
-        }
         if (layerCount < requiredLayers) {
           throw new PreparationNotice(`本作品至少需要 ${requiredLayers} 层图文与字幕，请调整层数后再开始。`);
         }
@@ -563,7 +560,7 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     <details className={styles.workload}>
       <summary>镜头、声音与图层<span>{clips} 个镜头 · {audioInputs} 路声音 · {overlays} 层图文{Number(templates) ? ` · ${templates} 层动画` : ''}{nativeCommand ? ' · 程序化制作' : ''}</span></summary>
       <fieldset className={styles.fields} disabled={locked}><legend>按作品的实际复杂度准备</legend>
-      <label><span>镜头数量</span><input aria-label="镜头数量" type="number" min={timeline?.clips ?? 1} step="1" value={clips} onChange={event => updatePreparation({ clips: event.target.value })}/></label>
+      <label><span>镜头数量</span><input aria-label="镜头数量" type="number" min="1" step="1" value={clips} onChange={event => updatePreparation({ clips: event.target.value })}/></label>
       <label><span>同时使用的声音</span><input aria-label="同时使用的声音" type="number" min="1" step="1" value={audioInputs} onChange={event => setAudioInputs(event.target.value)}/></label>
       <label><span>图文与字幕总层数</span><input aria-label="图文与字幕总层数" type="number" min={requiredLayers} step="1" value={overlays} onChange={e => updatePreparation({ overlays: e.target.value })}/></label>
       <label><span>其中的动画模板层数</span><input aria-label="动画模板层数" type="number" min="0" step="1" value={templates} onChange={e => updatePreparation({ templates: e.target.value })}/></label>

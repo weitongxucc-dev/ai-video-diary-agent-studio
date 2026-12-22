@@ -342,6 +342,23 @@ it('applies the exact saved canvas, 21 clips, one subtitle layer and the longer 
       duration_seconds: 120.033, clip_count: 21, overlay_count: 1, source_bytes: sourceBytes } }, scope, requestSignal);
 });
 
+it('lets a long work use a smaller manually chosen clip count for preparation', async () => {
+  const preview = timelinePreview();
+  preview.render_specification.timeline_input.clip_count = 84;
+  api.preview.mockResolvedValue(preview);
+  render(<DeviceResourcePreparationPanel sourceTaskId="task-a"/>);
+  await screen.findByText(/84 个镜头、1 层图文与字幕/);
+  const clips = screen.getByRole('spinbutton', { name: '镜头数量' });
+  expect(clips).toHaveValue(84);
+  fireEvent.change(clips, { target: { value: '12' } });
+  expect(clips).toBeValid();
+  fireEvent.click(screen.getByRole('button', { name: '开始准备基础媒体' }));
+  await screen.findByText('已排队，等待设备');
+  expect(api.prepare).toHaveBeenCalledExactlyOnceWith({ ...payload,
+    shape: { ...payload.shape, width_px: 1920, height_px: 1080, duration_seconds: 120.033,
+      clip_count: 12, overlay_count: 1, source_bytes: sourceBytes } }, scope, requestSignal);
+});
+
 it('rechecks version and canvas while preserving larger edits for the same work', async () => {
   const changed = timelinePreview('task-a', 'saved-v29', 130);
   changed.render_specification.width_px = 1280;
