@@ -156,6 +156,13 @@ export function assistantTurnHasUnknownRequest(turn: AssistantConversationTurn, 
     || result?.response?.script_tool?.status === "unknown";
 }
 
+export function assistantTurnMediaEditAuthorizationRefused(turn: AssistantConversationTurn) {
+  const result = turn.result;
+  return turn.status === "failed" && result?.kind === "failure" && result.failure_cause === "edit_media_authorization_rejected"
+    && (result.submission_effect == null || result.submission_effect === "rejected")
+    && !turn.events.some(event => event.type === "unknown" || event.type === "tool_end" && event.failure?.submission_effect === "unknown");
+}
+
 function blocksTaskDraftRestoration(turn: AssistantConversationTurn, taskId: string) {
   const result = turn.result;
   const actions = result?.goal_business_actions;
@@ -907,7 +914,8 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
     replace({ ...current, turns: current.turns.filter(turn => turn.id !== localTurnId) });
   }, [isCurrentConversation, replace]);
 
-  const failUnpersistedTurn = useCallback(async (conversationId: string, localTurnId: string, _message: string) => {
+  const failUnpersistedTurn = useCallback(async (conversationId: string, localTurnId: string, _message: string,
+    onPersistedTurn?: (turn: AssistantConversationTurn) => void) => {
     const recovery = localTurnRecovery.current.get(localTurnId);
     if (recovery?.conversationId !== conversationId) return false;
     const observedRevision = revision.current;
@@ -936,7 +944,8 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
       for (const turn of currentTurns) {
         const index = mergedTurns.findIndex((candidate) => candidate.id === turn.id);
         if (index < 0) mergedTurns.push(turn);
-        else if (streamAdvanced) mergedTurns[index] = turn;
+        else if (streamAdvanced && !(turn.id === recovery.persistedTurnId
+          && assistantTurnMediaEditAuthorizationRefused(mergedTurns[index]))) mergedTurns[index] = turn;
       }
       const knownDraftVersion = Math.max(
         fresh.draft_version,
@@ -974,6 +983,8 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
           const refreshed = await getAssistantConversation(conversationId);
           if (isActiveHere()) {
             mergeRead(refreshed, canReplaceDraft() && refreshed.draft_text !== "");
+            const persisted = refreshed.turns.find(turn => turn.id === recovery.persistedTurnId);
+            if (persisted) onPersistedTurn?.(persisted);
             for (const turn of refreshed.turns) {
               if (turn.status === "failed" || turn.status === "stopped") void restoreSubmittedDraft(conversationId, turn.id, refreshed);
             }

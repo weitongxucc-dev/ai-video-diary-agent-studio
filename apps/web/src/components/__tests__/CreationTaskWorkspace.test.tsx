@@ -6,7 +6,7 @@ import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@te
 import { beforeEach, afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { CreationTaskWorkspace as ActualCreationTaskWorkspace, FinalVideoQualityCheck, PreviewVideo } from "../CreationTaskWorkspace";
 import type { CreationExecutionPreview, CreationExecutionStatus, CreationTask, CreationTaskTopicsResponse, CreationTaskWorkspace as WorkspaceState } from "@/lib/types";
-import { CreationPlanApiError, sendCreationTaskAssistantTurn, getCreationTaskScriptGenerationRequest, stopAssistantConversationTurn, confirmCreationTaskTopic, generateCreationTaskTopics, generateCreationTaskScript, setCreationTaskVisibility, getCreationTaskGraphicSources, getAssistantConversation } from "@/lib/api";
+import { CreationPlanApiError, sendCreationTaskAssistantTurn, getCreationTaskScriptGenerationRequest, stopAssistantConversationTurn, confirmCreationTaskTopic, generateCreationTaskTopics, generateCreationTaskScript, setCreationTaskVisibility, getCreationTaskGraphicSources, getAssistantConversation, restoreUnpersistedAssistantTurnDraft } from "@/lib/api";
 import { CreationPlanApiError as TransportError } from "@/lib/api/creation-transport";
 import { ApiRequestError } from "@/lib/api/transport";
 import { AssistantConversationProvider } from "../AssistantConversationProvider";
@@ -1500,6 +1500,44 @@ describe("CreationTaskWorkspace", () => {
     expect(await screen.findByText("暂时无法确认这条要求是否送达。请先查看当前对话中的结果。")).toBeVisible();
     expect(screen.queryByText("请检查修改对象和参数，原要求已保留。")).not.toBeInTheDocument();
     expect(request).toHaveBeenCalledExactlyOnceWith(initial.task.id, expect.objectContaining({message}), expect.any(Function));
+  });
+
+  it.each(["workbench", "context"])("uses the persisted media authorization refusal in the %s conversation", async entry => {
+    const initial = recoveryWorkspace();
+    initial.task = {...initial.task, stage: "montage"};
+    mocks.getWorkspace.mockResolvedValue(initial);
+    mocks.getRuntimeSettings.mockResolvedValue({status: {llm: {configured: false}}});
+    const request = vi.mocked(sendCreationTaskAssistantTurn);
+    const draftRestore = vi.mocked(restoreUnpersistedAssistantTurnDraft);
+    const message = "锁定第1个镜头";
+    const feedback = "无法访问原素材，这次修改未保存。请到设置核对素材目录后再试。";
+    const raw = "QZX raw authorization failure";
+    request.mockImplementationOnce(async (_id, submitted, onEvent) => {
+      const current = mocks.assistantConversations.get(submitted.conversation_id)!;
+      const turn = {id: "failed-local-edit", sequence: 1, user_message: submitted.message, assistant_text: "", status: "failed" as const,
+        events: [{type: "error" as const, message: raw}],
+        result: {kind: "failure", failure_cause: "edit_media_authorization_rejected", message: raw},
+        created_at: current.created_at, updated_at: current.updated_at};
+      const persisted = {...current, draft_text: "", draft_version: current.draft_version + 1, turns: [...current.turns, turn]};
+      mocks.assistantConversations.set(current.id, persisted);
+      draftRestore.mockResolvedValueOnce({status: "already_persisted", conversation: persisted});
+      onEvent?.({type: "turn_started", turn_id: turn.id, turn_state: "running", draft_version: persisted.draft_version});
+      throw new TransportError(409, null, raw);
+    });
+    if (entry === "workbench") renderWorkbenchTask(initial);
+    else renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+    const input = await readyInput(entry === "workbench" ? "任务对话要求" : "局部修改要求");
+    fireEvent.change(input, {target: {value: message}});
+    const send = screen.getByRole("button", {name: "发送"});
+    await waitFor(() => expect(send).toBeEnabled());
+    fireEvent.click(send);
+
+    expect(await screen.findByText(feedback)).toBeVisible();
+    await waitFor(() => expect(input).toHaveValue(message));
+    expect(screen.getByText(message, {selector: ".assistant-message-content"})).toBeVisible();
+    expect(screen.getByRole("button", {name: "继续编辑本条要求"})).toBeVisible();
+    expect(screen.queryByText(/暂时无法确认|这轮回复未能完成|本轮未完成|QZX raw|edit_media_authorization_rejected/)).not.toBeInTheDocument();
+    expect(request).toHaveBeenCalledExactlyOnceWith(initial.task.id, expect.objectContaining({message, local_only: true}), expect.any(Function));
   });
 
   it("keeps an unsaved timeline behind the existing model gate", async () => {

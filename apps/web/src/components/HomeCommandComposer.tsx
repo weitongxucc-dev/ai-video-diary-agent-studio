@@ -17,7 +17,7 @@ import { CreationRequestPanel } from "@/components/CreationRequestPanel";
 import { PresenterShareSlider, type PresenterShare } from "@/components/PresenterShareSlider";
 import { LipSyncQualitySelect, type LipSyncQuality } from "@/components/LipSyncQualitySelect";
 import { useAssistantSelection, useAssistantKnowledgeReference, useAssistantMaterialReference, useAssistantProfileReference } from "./AssistantConversationProvider";
-import { assistantConversationGoal, assistantTaskTurnResult, assistantTurnScriptWindowRequest, useAssistantConversation } from "@/components/useAssistantConversation";
+import { assistantConversationGoal, assistantTaskTurnResult, assistantTurnMediaEditAuthorizationRefused, assistantTurnScriptWindowRequest, useAssistantConversation } from "@/components/useAssistantConversation";
 import { AssistantConversationPanel, AssistantFailureMessage } from "@/components/AssistantConversationPanel";
 import { editExecutionReadinessMessage } from './creation-task/stage-labels';
 import { assistantSavedEdit, persistedTitleReplayInput, titleReplayIntent, type TitleReplayInput, type TitleReplayIntent } from "./creation-task/assistant-result-location";
@@ -370,9 +370,12 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
         ? taskLlmRefusal(cause, turnStarted) : null;
       const needsReadback = taskModel && sendOutcome === "dispatched" && !responseReceived && !rejected;
       let draftRecovered = false;
+      let mediaAuthorizationRefused = false;
       if (requestConversationId && requestLocalTurnId) {
         if (needsReadback) assistant.forgetUnconfirmedLocalTurn(requestConversationId, requestLocalTurnId);
-        else draftRecovered = await assistant.failUnpersistedTurn(requestConversationId, requestLocalTurnId, feedback);
+        else draftRecovered = await assistant.failUnpersistedTurn(requestConversationId, requestLocalTurnId, feedback, turn => {
+          mediaAuthorizationRefused = Boolean(task) && assistantTurnMediaEditAuthorizationRefused(turn);
+        });
       }
       if (!needsReadback && !responseReceived) taskModel?.settle(refusal ?? "rejected");
       if (revision === scopeRevision.current && (!requestConversationId || assistant.isCurrentConversation(requestConversationId))) {
@@ -381,6 +384,7 @@ export function HomeCommandComposer({ assignLocation = assignDocumentLocation, a
           return;
         }
         if (localOnly && !turnStarted && draftRecovered && isLocalEditNotResolved(cause)) throw cause;
+        if (mediaAuthorizationRefused) return;
         if (versionConflict) {
           setTaskVersionConflict(latestTaskFacts.current);
           setError(null);

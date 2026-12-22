@@ -2420,6 +2420,16 @@ describe("AssistantConversationPanel", () => {
     expect(document.body).not.toHaveTextContent(/核对余额|402|provider claims/);
   });
 
+  it("keeps an unresolved media edit separate from a confirmed authorization refusal", () => {
+    const saved = conversation("task");
+    saved.turns = [{...saved.turns[0], status: "failed", assistant_text: "", events: [{type: "unknown", message: "Raw unknown edit"}],
+      result: {kind: "failure", failure_cause: "edit_media_authorization_rejected", submission_effect: "unknown", message: "Raw reason"}}];
+    render(<AssistantConversationPanel state={state({conversation:saved})} input="" onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="当前作品"/>);
+    expect(screen.getByText("这次请求的结果仍待核实。")).toBeVisible();
+    expect(screen.queryByText(/到设置核对素材目录|Raw unknown edit|Raw reason/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", {name: "继续编辑本条要求"})).not.toBeInTheDocument();
+  });
+
   it("keeps a public reply readable through an unrelated operation failure", () => {
     const saved = conversation();
     saved.turns = [{ ...saved.turns[0], assistant_text: "可以讨论 JSON 作为创作示例。", events: [], result: { kind: "conversation" } }];

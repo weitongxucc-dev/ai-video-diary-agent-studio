@@ -51,7 +51,7 @@ import { CheckCircle2, Clapperboard, FileText, LoaderCircle } from "lucide-react
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { HomeCardDialog } from "@/components/HomeCardDialog";
 import { useAssistantSelection, useAssistantReferenceStatus, useAssistantKnowledgeReference, useAssistantMaterialReference, useAssistantProfileReference } from "./AssistantConversationProvider";
-import { useAssistantConversation } from "@/components/useAssistantConversation";
+import { assistantTurnMediaEditAuthorizationRefused, useAssistantConversation } from "@/components/useAssistantConversation";
 import { AppShell } from "@/components/AppShell";
 import { taskLlmRefusal, taskLlmRejectedBeforeTurn, type TaskLlmSendAttempt } from "./useTaskLlmConnection";
 import { HomeCommandComposer, type HomeCommandComposerProps } from "@/components/HomeCommandComposer";
@@ -1540,12 +1540,15 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       const needsReadback = taskModel && sendOutcome === "dispatched" && !responseReceived
         && !taskLlmRejectedBeforeTurn(cause, turnStarted);
       let draftRecovered = false;
+      let mediaAuthorizationRefused = false;
       if (needsReadback && requestConversationId && requestLocalTurnId) {
         assistantConversation.forgetUnconfirmedLocalTurn(requestConversationId, requestLocalTurnId);
       } else if (requestConversationId && requestLocalTurnId && !(cause instanceof DOMException && cause.name === "AbortError") && !(cause instanceof TaskMediaJobError && ["cancelled", "stale"].includes(cause.job.status))) {
         const failure = errorDetails(cause);
         draftRecovered = await assistantConversation.failUnpersistedTurn(requestConversationId, requestLocalTurnId,
-          [failure.message, failure.impact, failure.repairAction].filter(Boolean).join(" "));
+          [failure.message, failure.impact, failure.repairAction].filter(Boolean).join(" "), turn => {
+            mediaAuthorizationRefused = assistantTurnMediaEditAuthorizationRefused(turn);
+          });
       }
       if (!needsReadback && !responseReceived) taskModel?.settle(refusal ?? "rejected");
       if (!needsReadback && !refusal && ownsRequest() && revision === editContextRevision.current && !mediaController.current?.signal.aborted && !(cause instanceof TaskMediaJobError && ["cancelled", "stale"].includes(cause.job.status)) && (!requestConversationId || assistantConversation.isCurrentConversation(requestConversationId))) {
@@ -1554,7 +1557,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
           return;
         }
         if (localOnly && !turnStarted && draftRecovered && isLocalEditNotResolved(cause)) throw cause;
-        setError(errorDetails(cause));
+        if (!mediaAuthorizationRefused) setError(errorDetails(cause));
         if (activeView === "script") {
           await refresh(false, () => ownsRequest() && revision === editContextRevision.current && (!requestConversationId || assistantConversation.isCurrentConversation(requestConversationId))).catch(() => undefined);
         }
