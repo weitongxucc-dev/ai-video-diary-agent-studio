@@ -2,8 +2,7 @@
 import json
 import re
 
-from app.subtitle_style import subtitle_position_command
-from app.subtitle_tracks import SubtitleStyle
+from app.subtitle_style import compile_subtitle_style_command, style_matches
 
 
 # Recognize a complete request, never guess where unquoted text stops and
@@ -116,10 +115,14 @@ def completed_subtitle_edit(connection, turn_id, locator):
 
     instruction = turn['user_message'].strip()
     match = SUBTITLE_REPLACEMENT.fullmatch(instruction)
-    position = subtitle_position_command(instruction)
-    if not match and not position:
+    try:
+        patch = compile_subtitle_style_command(instruction, single_track_edit=True)
+    except ValueError:
+        # Historical or model-driven turns can contain invalid parameters.
         return None
-    operation_type = 'ConfigureSubtitleTrack' if position else 'UpdateSubtitleCue'
+    if not match and not patch:
+        return None
+    operation_type = 'ConfigureSubtitleTrack' if patch else 'UpdateSubtitleCue'
 
     claims = connection.execute("SELECT id,payload_json FROM task_events WHERE workspace_id=? AND task_id=? "
         "AND event_type='edit_request_claimed' AND json_extract(payload_json,'$.inputs.assistant_turn_id')=? LIMIT 2",
@@ -140,8 +143,8 @@ def completed_subtitle_edit(connection, turn_id, locator):
             or not base_id or not isinstance(sequence, int)
             or (base_id, sequence) != (snapshot.get('timeline_version_id'), snapshot.get('timeline_sequence'))):
         return None
-    if position:
-        if action != {'operation_type': operation_type, 'style': {'position': position}}:
+    if patch:
+        if action != {'operation_type': operation_type, 'style': patch}:
             return None
     else:
         text = match['literal'][1:-1]
@@ -183,14 +186,23 @@ def completed_subtitle_edit(connection, turn_id, locator):
         return None
 
     payload = json.loads(operation['payload_json'])
-    if position:
-        if (payload != {'base_version_id': base_id, 'style': {'position': position}}
-                or not subtitle_delta(connection, base, after, position=position)):
+    if patch:
+        if (payload != {'base_version_id': base_id, 'style': patch}
+                or not subtitle_delta(connection, base, after, style_patch=patch)):
             return None
-        label = {'top': '顶部', 'middle': '中间', 'bottom': '底部'}[position]
-        return {'scope': 'subtitle_position', 'task_id': task, 'request_id': request_id,
-                'operation_id': operation_id, 'base_version_id': base_id, 'result_version_id': result_id,
-                'position': position, 'summary': f'字幕已移到画面{label}，可以撤销。成片尚未更新。'}
+        proof = {'task_id': task, 'request_id': request_id, 'operation_id': operation_id,
+                 'base_version_id': base_id, 'result_version_id': result_id}
+        if position := patch.get('position'):
+            label = {'top': '顶部', 'middle': '中间', 'bottom': '底部'}[position]
+            return {**proof, 'scope': 'subtitle_position', 'position': position,
+                    'summary': f'字幕已移到画面{label}，可以撤销。成片尚未更新。'}
+        field, value = next(iter(patch.items()))
+        label = {'font_size':'字号', 'stroke_width':'描边宽度', 'background_opacity':'背景不透明度',
+                 'primary_color':'文字颜色', 'stroke_color':'描边颜色', 'background_color':'背景颜色',
+                 'emphasis_color':'强调颜色'}[field]
+        shown = f'{value * 100:g}%' if field == 'background_opacity' else value
+        return {**proof, 'scope': 'subtitle_style', 'style': patch,
+                'summary': f'字幕{label}已设为 {shown}，可以撤销。成片尚未更新。'}
     before_text, saved_track_id = payload.get('expected_text'), payload.get('track_id')
     if ((payload.get('base_version_id'), payload.get('cue_id'), payload.get('text')) != (base_id, cue_id, text)
             or (track_id is not None and track_id != saved_track_id) or not before_text or before_text == text
@@ -213,7 +225,7 @@ def follows_saved_subtitle(connection, turn, task, base, cue_id, before_text):
                 'single_subtitle_text_edit', task, base['created_by_operation_id'], base['id'], cue_id, before_text)
 
 
-def subtitle_delta(connection, base, result, *, position=None, track_id=None, cue_id=None,
+def subtitle_delta(connection, base, result, *, style_patch=None, track_id=None, cue_id=None,
                    before_text=None, text=None, match=None):
     snapshots = [json.loads(version['snapshot_json']) for version in (base, result)]
     tracks = connection.execute('SELECT id,timeline_version_id,payload_json FROM subtitle_tracks '
@@ -223,7 +235,7 @@ def subtitle_delta(connection, base, result, *, position=None, track_id=None, cu
         return False
     tracks_by_version = {track['timeline_version_id']: track for track in tracks}
     before_track, after_track = [tracks_by_version[version['id']] for version in (base, result)]
-    if not position and before_track['id'] != track_id:
+    if not style_patch and before_track['id'] != track_id:
         return False
     for index, track in enumerate((before_track, after_track)):
         if snapshots[index].pop('subtitle_track_ids', None) != [track['id']]:
@@ -280,12 +292,12 @@ def subtitle_delta(connection, base, result, *, position=None, track_id=None, cu
     snapshot_metadata = {'edit_operation_id', 'invalidated_refs'}
     if omit(snapshots[0], snapshot_metadata) != omit(snapshots[1], snapshot_metadata):
         return False
-    if position:
+    if style_patch:
         old, new = subtitle_tracks
         style = old['style']
         return (before == saved and old.get('status') == 'valid' and bool(old['cues'])
-                and style.get('enabled', True) and style.get('position', SubtitleStyle().position) != position
-                and {**old, 'style': {**style, 'position': position}} == new)
+                and style.get('enabled', True) and not style_matches(style, style_patch)
+                and {**old, 'style': {**style, **style_patch}} == new)
     # Original footage can carry a separate subtitle track without narration
     # cues. In that case the entire normalized montage must remain identical.
     track_only = before.get('script_id') is None and before.get('cues') == [] and before == saved

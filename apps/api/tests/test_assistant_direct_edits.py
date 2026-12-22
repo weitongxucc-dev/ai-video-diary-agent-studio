@@ -1341,15 +1341,22 @@ def test_local_command_requires_number_for_two_cues(metadata_http_state, tmp_pat
 
 
 @pytest.mark.parametrize("metadata_http_state", ["local"], indirect=True)
-def test_local_command_subtitle_position_preserves_content_and_skips_repeated_edits(
-        metadata_http_state, tmp_path, monkeypatch):
+@pytest.mark.parametrize("command,patch", [
+    ("把字幕移到顶部", {"position": "top"}),
+    ("字幕字号改为36", {"font_size": 36}),
+    ("把字幕文字颜色改为蓝色", {"primary_color": "#3388FF"}),
+    ("字幕背景透明度设为80%", {"background_opacity": 0.2}),
+    ("去掉字幕描边", {"stroke_width": 0}),
+])
+def test_local_command_subtitle_style_preserves_content_and_skips_repeated_edits(
+        metadata_http_state, tmp_path, monkeypatch, command, patch):
     state = metadata_http_state
     state.track = replace(state.track, style={**state.track.style, 'position': 'bottom'})
     repo = seed_direct_editor(state, tmp_path, monkeypatch, True)
     chat_id = repo.create('local', state.member.member_id, 'task', state.task.id)['id']
 
     def forbidden(*args, **kwargs):
-        pytest.fail('a complete subtitle position command must not start a model or a continuation')
+        pytest.fail('a precise subtitle change must not start a model or a continuation')
 
     monkeypatch.setattr(main, 'run_task_turn', forbidden)
     monkeypatch.setattr(main, '_workspace_settings_for', forbidden)
@@ -1365,17 +1372,20 @@ def test_local_command_subtitle_position_preserves_content_and_skips_repeated_ed
                        context_stage='montage', local_only=local_only)
         return state.client.post(url, json=payload), payload
 
-    response, original = send('把字幕移到顶部', state.base)
+    response, original = send(command, state.base)
     assert response.status_code == 200, response.text
     result = response.json()
     assert result['provider'] == 'local' and result['timeline_action'] == 'apply'
     saved = repo.get_turn(result['turn_id'])['result']['completed_local_edit']
-    assert saved['position'] == 'top'
+    if 'position' in patch:
+        assert saved['position'] == 'top'
+    else:
+        assert saved['scope'] == 'subtitle_style' and saved['style'] == patch
     after = state.repo.timeline_records.get_timeline_version('local', saved['result_version_id'])
     track, = state.repo.subtitle_records.list_subtitle_tracks('local', state.task.id, timeline_version_id=after.id)
-    assert track.cues == state.track.cues and track.style == {**state.track.style, 'position': 'top'}
+    assert track.cues == state.track.cues and track.style == {**state.track.style, **patch}
     assert state.client.post(url, json=original).json() == result
-    for message in ('把字幕移到顶部', f'把字幕改成「{track.cues[0].text}」'):
+    for message in (command, f'把字幕改成「{track.cues[0].text}」'):
         repeated, _ = send(message, after)
         assert repeated.status_code == 200, repeated.text
         same = repeated.json()
@@ -1383,4 +1393,12 @@ def test_local_command_subtitle_position_preserves_content_and_skips_repeated_ed
         assert repo.get_turn(same['turn_id'])['result']['local_unchanged']['timeline_version_id'] == after.id
     mixed, _ = send('把字幕移到底部，然后出片', after, local_only=True)
     assert mixed.status_code == 422 and mixed.json()['detail']['submission_effect'] == 'not_submitted'
+    invalid, rejected = send('字幕描边宽度设为13', after)
+    assert invalid.status_code == 422 and invalid.json()['detail']['error'] == 'local_edit_invalid_style'
+    if 'stroke_width' in patch:
+        stream = state.client.post(url, headers={'Accept': 'text/event-stream'}, json=rejected)
+        events = [json.loads(line[5:]) for line in stream.text.splitlines() if line.startswith('data:')]
+        assert not any(event['type'] == 'turn_started' for event in events)
+        assert events[-1]['failure'] == {'code': 'local_edit_invalid_style', 'submission_effect': 'not_submitted'}
+    assert repo.get(chat_id, 'local', state.member.member_id)['draft_text'] == '字幕描边宽度设为13'
     assert state.repo.task_records.get_creation_task('local', state.task.id).current_timeline_version_id == after.id

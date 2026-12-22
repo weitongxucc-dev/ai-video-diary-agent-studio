@@ -7,12 +7,12 @@ from uuid import NAMESPACE_URL, uuid5
 from app.assistant.failures import AssistantUnavailable, FAILURE_TOOL_FAILED
 from app.assistant.local_edit_completion import parse_gain_change
 from app.assistant.subtitle_completion import SUBTITLE_REPLACEMENT, matches_saved_scope, subtitle_index
+from app.assistant.turn_admission_use_case import TurnRejected
 from app.assistant.turn_control import AssistantStopped
 from app.creation.editing.audio_edit_use_case import AudioEditRejected
 from app.creation.editing.metadata_use_case import EditPreviewRejected
 from app.schemas import CreationTaskExactEditRequest
-from app.subtitle_style import subtitle_position_command
-from app.subtitle_tracks import SubtitleStyle
+from app.subtitle_style import compile_subtitle_style_command, style_matches
 
 
 @dataclass(frozen=True)
@@ -39,8 +39,12 @@ def resolve_local_edit(message, context, version, *, read_tracks):
     if not montage:
         return None
     replacement = SUBTITLE_REPLACEMENT.fullmatch(message)
-    position = subtitle_position_command(message)
-    if position or (replacement and replacement['target'] not in ('刚才那句', '这句')):
+    try:
+        style_patch = compile_subtitle_style_command(message, single_track_edit=True)
+    except ValueError as exc:
+        raise TurnRejected(422, {'error': 'local_edit_invalid_style', 'submission_effect': 'not_submitted',
+            'message': '请检查字幕字号、描边宽度或透明度的取值，原要求已保留。'}) from exc
+    if style_patch or (replacement and replacement['target'] not in ('刚才那句', '这句')):
         ids = version.snapshot.get('subtitle_track_ids') or []
         if len(ids) != 1:
             return None
@@ -51,12 +55,12 @@ def resolve_local_edit(message, context, version, *, read_tracks):
         if (track.id != ids[0] or track.task_id != version.task_id or track.workspace_id != version.workspace_id
                 or track.status != 'valid' or not track.cues):
             return None
-        if position:
+        if style_patch:
             if not track.style.get('enabled', True):
                 return None
-            current = track.style.get('position', SubtitleStyle().position)
-            return LocalEdit(dict(operation_type='ConfigureSubtitleTrack', style={'position': position}),
-                             f'subtitle-track:{track.id}', '只调整字幕位置', unchanged=current == position)
+            return LocalEdit(dict(operation_type='ConfigureSubtitleTrack', style=style_patch),
+                             f'subtitle-track:{track.id}', '只调整字幕样式',
+                             unchanged=style_matches(track.style, style_patch))
         text = replacement['literal'][1:-1]
         index = subtitle_index(replacement, len(track.cues))
         if (index is None or not text.strip() or text != text.strip()

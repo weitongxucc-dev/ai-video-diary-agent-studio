@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
@@ -12,8 +12,7 @@ from app.creation.editing.metadata import check_command
 from app.creation.editing.picture import EditConflict
 from app.subtitle_edits import merge_linked_subtitle_tracks, replace_subtitle_text, restructure_subtitle
 from app.subtitle_schedule import subtitle_schedule
-from app.subtitle_style import validate_style_patch
-from app.subtitle_tracks import SubtitleStyle
+from app.subtitle_style import style_matches, validate_style_patch
 from app.models import utc_now
 
 if TYPE_CHECKING:
@@ -143,8 +142,7 @@ def calculate_subtitle_style(
     valid = [track for track in tracks if track.status == "valid"]
     if not valid:
         raise EditConflict("当前没有可编辑字幕，请先生成字幕")
-    defaults = asdict(SubtitleStyle())
-    if all(all(track.style.get(key, defaults[key]) == value for key, value in patch.items()) for track in valid):
+    if all(style_matches(track.style, patch) for track in valid):
         raise EditConflict("字幕样式没有变化")
     changed = [replace(track, style={**track.style, **patch}) for track in valid]
     before = subtitle_schedule([replace(track, style={**track.style, "enabled": True}) for track in valid], duration_seconds)

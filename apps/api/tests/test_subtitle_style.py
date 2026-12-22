@@ -17,6 +17,19 @@ def test_style_language_compiles_to_precise_local_parameters():
     assert compile_subtitle_style_command("把字幕改成你好") is None
 
 
+def test_direct_save_accepts_only_complete_bounded_style_values():
+    for command in ("去掉字幕背景", "字幕背景颜色改为#5533aa", "字幕强调颜色设为红色",
+                    "字幕描边颜色设为黑色", "字幕描边宽度改为2", "字幕背景不透明度改为25%"):
+        patch = compile_subtitle_style_command(command, single_track_edit=True)
+        assert patch and patch == compile_subtitle_style_command(command)
+    for command in ("字幕颜色设为蓝色，并出片", "字幕颜色改成温柔一点的颜色", "字幕字体改成宋体然后发布",
+                    "英文放在中文下面", "把字幕字号改成42，给我预览", "不要去掉字幕描边"):
+        assert compile_subtitle_style_command(command, single_track_edit=True) is None
+    for command in ("字幕背景透明度设为-1%", "字幕描边宽度改成13", "字幕字号设为0"):
+        with pytest.raises(ValueError):
+            compile_subtitle_style_command(command, single_track_edit=True)
+
+
 @pytest.mark.parametrize("patch", [{"stroke_width":-1},{"stroke_width":True},{"background_opacity":2},{"background_opacity":float('nan')},
     {"primary_color":"red"},{"font_family":""},{"position":[]},{"enabled":False},{"shadow":4}])
 def test_style_rejects_unsupported_or_invalid_parameters(patch):
