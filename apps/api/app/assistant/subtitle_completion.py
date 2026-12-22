@@ -90,30 +90,12 @@ def standalone_subtitle_context(message, facts, version):
                                                     'audio_timeline': {'tracks': facts['audio_tracks']}}))
 
 
-def completed_subtitle_edit(connection, turn_id, locator):
-    if locator.get('phase') != 'apply' or locator.get('status') != 'recorded':
-        return None
-    turns = connection.execute('SELECT t.*, r.workspace_id,r.member_id,r.scope_kind,r.scope_id,r.request_context_json '
-        'FROM assistant_conversation_turns t JOIN assistant_conversations c ON c.id=t.conversation_id '
-        'JOIN assistant_conversation_request_receipts r ON r.turn_id=t.id AND r.conversation_id=c.id '
-        'AND r.workspace_id=c.workspace_id AND r.member_id=c.member_id AND r.scope_kind=c.scope_kind AND r.scope_id=c.scope_id '
-        "WHERE t.id=? AND r.outcome='consumed' LIMIT 2", (turn_id,)).fetchall()
-    if len(turns) != 1:
-        return None
-    turn = turns[0]
-    events = json.loads(turn['events_json'])
-    if any(event.get('type') == 'assistant_input' for event in events):
-        return None
-    context = json.loads(turn['request_context_json'])
-    workspace, task, member = turn['workspace_id'], turn['scope_id'], turn['member_id']
-    if (turn['scope_kind'], context.get('kind'), context.get('task_id'), locator.get('task_id')) != ('task', 'task', task, task):
-        return None
-    snapshot = context.get('target_snapshot') or {}
-    if (context.get('source_kind') or context.get('source_input_id') or context.get('source_input_turn_id')
-            or context.get('selected_reference') or context.get('selected_object_refs') or snapshot.get('selected_references')):
-        return None
-
+def completed_subtitle_edit(connection, change):
+    turn, action, operation = change.turn, change.action, change.operation
+    base, after = change.base, change.after
+    base_id, task = base['id'], base['task_id']
     instruction = turn['user_message'].strip()
+    track_id, cue_id = action.get('track_id'), action.get('cue_id')
     match = SUBTITLE_REPLACEMENT.fullmatch(instruction)
     try:
         patch = compile_subtitle_style_command(instruction, single_track_edit=True)
@@ -124,24 +106,7 @@ def completed_subtitle_edit(connection, turn_id, locator):
         return None
     operation_type = 'ConfigureSubtitleTrack' if patch else 'UpdateSubtitleCue'
 
-    claims = connection.execute("SELECT id,payload_json FROM task_events WHERE workspace_id=? AND task_id=? "
-        "AND event_type='edit_request_claimed' AND json_extract(payload_json,'$.inputs.assistant_turn_id')=? LIMIT 2",
-        (workspace, task, turn_id)).fetchall()
-    if len(claims) != 1:
-        return None
-    claim = json.loads(claims[0]['payload_json'])
-    request_id = str(locator.get('request_id'))
-    if (claim.get('member_id'), claim.get('request_id'), claim.get('phase'), claim.get('input_digest')) != (
-            member, request_id, 'apply', locator.get('input_digest')):
-        return None
-    inputs = claim['inputs']
-    track_id, cue_id = inputs.get('track_id'), inputs.get('cue_id')
-    base_id, sequence = inputs.get('expected_timeline_version_id'), inputs.get('expected_timeline_sequence')
-    metadata = {'assistant_turn_id', 'request_id', 'expected_timeline_version_id', 'expected_timeline_sequence'}
-    action = {key: value for key, value in inputs.items() if key not in metadata}
-    if (inputs.get('request_id') != request_id or inputs.get('assistant_turn_id') != turn_id
-            or not base_id or not isinstance(sequence, int)
-            or (base_id, sequence) != (snapshot.get('timeline_version_id'), snapshot.get('timeline_sequence'))):
+    if operation['operation_type'] != operation_type:
         return None
     if patch:
         if action != {'operation_type': operation_type, 'style': patch}:
@@ -151,57 +116,21 @@ def completed_subtitle_edit(connection, turn_id, locator):
         if (not cue_id or set(action) - {'operation_type', 'text', 'cue_id', 'track_id'}
                 or action.get('operation_type') != operation_type or action.get('text') != text):
             return None
-    saved = connection.execute("SELECT payload_json FROM task_events WHERE workspace_id=? AND task_id=? AND id=? "
-        "AND event_type='edit_request_result'", (workspace, task, claims[0]['id'] + '_result')).fetchone()
-    result = json.loads(saved['payload_json']) if saved else {}
-    receipt_operation = (result.get('response') or {}).get('operation') or {}
-    if result.get('status_code') != 200 or receipt_operation != locator['result']['operation']:
-        return None
-    operation = connection.execute("SELECT o.*, i.constraints_json FROM edit_operations o "
-        "JOIN edit_proposals p ON p.id=o.proposal_id AND p.workspace_id=o.workspace_id AND p.task_id=o.task_id "
-        "JOIN edit_intents i ON i.id=p.intent_id AND i.workspace_id=o.workspace_id AND i.task_id=o.task_id "
-        "WHERE o.workspace_id=? AND o.task_id=? AND o.id=? AND o.operation_type=? AND o.status='applied'",
-        (workspace, task, receipt_operation.get('id'), operation_type)).fetchone()
-    if operation is None:
-        return None
-    result_id, operation_id = operation['result_version_id'], operation['id']
-    origin = json.loads(operation['constraints_json']).get('request_source') or {}
-    if ((origin.get('workspace_id'), origin.get('task_id'), origin.get('member_id'), origin.get('conversation_id'),
-            origin.get('assistant_turn_id'), origin.get('request_id'), origin.get('raw_command'), origin.get('action'),
-            origin.get('expected_timeline_version_id'), origin.get('expected_timeline_sequence')) != (
-                workspace, task, member, turn['conversation_id'], turn_id, request_id, instruction, action, base_id, sequence)
-            or origin.get('input_id') or origin.get('input_turn_id')
-            or (operation['base_version_id'], receipt_operation.get('result_version_id')) != (base_id, result_id)):
-        return None
-    task_row = connection.execute('SELECT payload FROM creation_tasks WHERE workspace_id=? AND id=?', (workspace, task)).fetchone()
-    if task_row is None or json.loads(task_row['payload']).get('current_timeline_version_id') != result_id:
-        return None
-    versions = connection.execute('SELECT * FROM timeline_versions WHERE workspace_id=? AND task_id=? '
-        'AND id IN (?,?) AND candidate_id IS NULL ORDER BY sequence', (workspace, task, base_id, result_id)).fetchall()
-    if len(versions) != 2:
-        return None
-    base, after = versions
-    if ((base['id'], base['sequence'], after['id'], after['parent_version_id'], after['sequence'], after['created_by_operation_id'])
-            != (base_id, sequence, result_id, base_id, sequence + 1, operation_id)):
-        return None
-
     payload = json.loads(operation['payload_json'])
     if patch:
         if (payload != {'base_version_id': base_id, 'style': patch}
                 or not subtitle_delta(connection, base, after, style_patch=patch)):
             return None
-        proof = {'task_id': task, 'request_id': request_id, 'operation_id': operation_id,
-                 'base_version_id': base_id, 'result_version_id': result_id}
         if position := patch.get('position'):
             label = {'top': '顶部', 'middle': '中间', 'bottom': '底部'}[position]
-            return {**proof, 'scope': 'subtitle_position', 'position': position,
+            return {**change.identity, 'scope': 'subtitle_position', 'position': position,
                     'summary': f'字幕已移到画面{label}，可以撤销。成片尚未更新。'}
         field, value = next(iter(patch.items()))
         label = {'font_size':'字号', 'stroke_width':'描边宽度', 'background_opacity':'背景不透明度',
                  'primary_color':'文字颜色', 'stroke_color':'描边颜色', 'background_color':'背景颜色',
                  'emphasis_color':'强调颜色'}[field]
         shown = f'{value * 100:g}%' if field == 'background_opacity' else value
-        return {**proof, 'scope': 'subtitle_style', 'style': patch,
+        return {**change.identity, 'scope': 'subtitle_style', 'style': patch,
                 'summary': f'字幕{label}已设为 {shown}，可以撤销。成片尚未更新。'}
     before_text, saved_track_id = payload.get('expected_text'), payload.get('track_id')
     if ((payload.get('base_version_id'), payload.get('cue_id'), payload.get('text')) != (base_id, cue_id, text)
@@ -211,8 +140,7 @@ def completed_subtitle_edit(connection, turn_id, locator):
         return None
     if match['target'] in ('刚才那句', '这句') and not follows_saved_subtitle(connection, turn, task, base, cue_id, before_text):
         return None
-    return {'scope': 'single_subtitle_text_edit', 'task_id': task, 'request_id': request_id, 'operation_id': operation_id,
-        'target_id': cue_id, 'base_version_id': base_id, 'result_version_id': result_id,
+    return {**change.identity, 'scope': 'single_subtitle_text_edit', 'target_id': cue_id,
         'text_after': text, 'summary': '字幕已保存，可以撤销。成片尚未更新。'}
 
 
@@ -270,26 +198,10 @@ def subtitle_delta(connection, base, result, *, style_patch=None, track_id=None,
         before.update(output_path=None, subtitle_path=None, status='ready')
     if saved.get('output_path') or saved.get('subtitle_path'):
         return False
-    covers = [item.pop('cover_asset_id', None) for item in snapshots]
-    if any(covers):
-        # A carried cover receives a fresh ID. Its source, frame, layout,
-        # artifact and transform must all remain identical.
-        if not all(covers):
-            return False
-        payloads = []
-        for version, cover_id in zip((base, result), covers, strict=True):
-            row = connection.execute(
-                'SELECT payload_json FROM cover_assets WHERE workspace_id=? AND task_id=? AND timeline_version_id=? AND id=?',
-                (version['workspace_id'], version['task_id'], version['id'], cover_id)).fetchone()
-            if row is None:
-                return False
-            cover = json.loads(row['payload_json'])
-            if (cover.get('id'), cover.get('timeline_version_id')) != (cover_id, version['id']):
-                return False
-            payloads.append(omit(cover, {'id', 'timeline_version_id', 'created_at', 'updated_at'}))
-        if payloads[0] != payloads[1]:
-            return False
-    snapshot_metadata = {'edit_operation_id', 'invalidated_refs'}
+    from app.assistant.edit_evidence import unchanged_cover
+    if not unchanged_cover(connection, base, result, snapshots):
+        return False
+    snapshot_metadata = {'edit_operation_id', 'invalidated_refs', 'cover_asset_id'}
     if omit(snapshots[0], snapshot_metadata) != omit(snapshots[1], snapshot_metadata):
         return False
     if style_patch:

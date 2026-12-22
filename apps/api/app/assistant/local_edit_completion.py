@@ -6,15 +6,25 @@ import re
 
 from app.audio_timeline import AudioTimeline, effective_audio_timeline
 from app.montage import creation_task_montage_plan_from_payload
+from app.assistant.edit_evidence import verified_change, completed_fixed_edit
 from app.assistant.inputs import latest_consumed_input
 from app.assistant.subtitle_completion import completed_subtitle_edit
 
 
 def completed_local_edit(connection, turn_id, locator):
     operation = ((locator or {}).get('result') or {}).get('operation') or {}
-    if operation.get('operation_type') in {'UpdateSubtitleCue', 'ConfigureSubtitleTrack'}:
-        return completed_subtitle_edit(connection, turn_id, locator)
-    return completed_audio_gain_edit(connection, turn_id, locator)
+    if operation.get('operation_type') == 'EditAudioTimeline':
+        gain = completed_audio_gain_edit(connection, turn_id, locator)
+        if gain:
+            return gain
+    if not operation:
+        return None
+    change = verified_change(connection, turn_id, locator)
+    if not change:
+        return None
+    if change.action['operation_type'] == 'UpdateSubtitleCue' or 'style' in change.action:
+        return completed_subtitle_edit(connection, change)
+    return completed_fixed_edit(connection, change)
 
 
 def parse_gain_change(message):
@@ -38,7 +48,8 @@ def parse_gain_change(message):
         if clause in {'直接保存到当前草稿', '保存到草稿', '不生成预览', '不重新出片',
                       '原声保持不变', '原声不变', '保持原声不变', '其他不变', '保存修改'}:
             continue
-        if not re.fullmatch(r'(?:保存(?:修改)?后)?(?:请)?告诉我(?:调整|修改)前后的(?:音乐|配音)?音量', clause):
+        subject = '配音' if narration else '音乐'
+        if not re.fullmatch(rf'(?:保存(?:修改)?后)?(?:请)?告诉我(?:调整|修改)前后的(?:{subject})?音量', clause):
             return None  # A second action, render or observation must stay open.
     amount = float(change['amount'])
     if not math.isfinite(amount) or amount <= 0:

@@ -188,10 +188,10 @@ class CommandPreviewUseCase:
             combined = self.preview_compound(task, payload, identity=identity, request_source=request_source, draft_only=draft_only, execution=execution, actor=actor)
             if combined is not None:
                 return combined
-        action = canvas_request(payload, command)
+        action = canvas_request(payload.context_stage, command)
         if action is not None:
             return self.exact_action(task, action, identity=identity, reader_identity=reader_identity, request_source=request_source, draft_only=draft_only, execution=execution, actor=actor)
-        action = display_request(payload, command)
+        action = display_request(payload.context_stage, command)
         if action is not None:
             return self.exact_action(task, action, identity=identity, reader_identity=reader_identity, request_source=request_source, draft_only=draft_only, execution=execution, actor=actor)
         if payload.context_stage in {'montage', 'review', 'subtitle_cover'}:

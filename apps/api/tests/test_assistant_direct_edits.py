@@ -1419,3 +1419,71 @@ def test_local_command_subtitle_style_preserves_content_and_skips_repeated_edits
         assert events[-1]['failure'] == {'code': 'local_edit_invalid_style', 'submission_effect': 'not_submitted'}
     assert repo.get(chat_id, 'local', state.member.member_id)['draft_text'] == '字幕描边宽度设为13'
     assert state.repo.task_records.get_creation_task('local', state.task.id).current_timeline_version_id == after.id
+
+
+@pytest.mark.parametrize("metadata_http_state", ["local"], indirect=True)
+def test_fixed_commands_use_one_edit_journal_without_pi(metadata_http_state, tmp_path, monkeypatch):
+    state = metadata_http_state
+    chat = seed_direct_editor(state, tmp_path, monkeypatch, True)
+    member = state.member.member_id
+    chat_id = chat.create('local', member, 'task', state.task.id)['id']
+    runs = state.repo.agent_run_records
+    version = state.base
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('fixed commands must not read model settings, invoke Pi or register a goal')
+
+    monkeypatch.setattr(main, '_workspace_settings_for', forbidden)
+    monkeypatch.setattr(main, 'run_task_turn', forbidden)
+    monkeypatch.setattr(chat, 'register_task_goal', forbidden)
+    url = state.url + '/assistant/turn'
+
+    def prepare(message, *, local_only=False):
+        draft = chat.get(chat_id, 'local', member)
+        draft = chat.save_draft(chat_id, 'local', member, message, draft['draft_version'])
+        return dict(message=message, conversation_id=chat_id, client_request_id=str(uuid4()),
+                    expected_draft_version=draft['draft_version'], expected_reference_version=0,
+                    expected_timeline_version_id=version.id, expected_timeline_sequence=version.sequence,
+                    context_stage='montage', local_only=local_only)
+
+    for message, kind in [('改成横版，保留完整画面', 'ChangeCanvas'), ('锁定第1个镜头', 'SetClipLock'),
+                          ('解锁第1个镜头', 'SetClipLock'), ('镜头1改为填充画面', 'ChangeCrop'),
+                          ('关闭字幕', 'ConfigureSubtitleTrack'), ('只显示中文字幕', 'ConfigureSubtitleTrack')]:
+        original = prepare(message)
+        response = state.client.post(url, json=original)
+        assert response.status_code == 200, (message, response.text[:300])
+        result = response.json()
+        assert result['provider'] == 'local' and result['timeline_action'] == 'apply'
+        proof = chat.get_turn(result['turn_id'])['result']['completed_local_edit']
+        assert proof['base_version_id'] == version.id and proof['action']['operation_type'] == kind
+        assert proof['summary'] == result['reply']
+        assert state.client.post(url, json=original).json() == result
+        head = state.repo.task_records.get_creation_task('local', state.task.id).current_timeline_version_id
+        version = state.repo.timeline_records.get_timeline_version('local', head)
+        assert (version.parent_version_id, version.id) == (proof['base_version_id'], proof['result_version_id'])
+        clip, = version.snapshot['montage']['clips']
+        assert version.snapshot['montage']['aspect_ratio'] == '16:9'
+        assert clip['locked'] == message.startswith('锁定')
+        if kind == 'ConfigureSubtitleTrack':
+            track, = state.repo.subtitle_records.list_subtitle_tracks('local', state.task.id, timeline_version_id=head)
+            assert track.style['enabled'] == (message != '关闭字幕')
+        repeat = state.client.post(url, json=prepare(message, local_only=True)).json()
+        assert not repeat['timeline_action'] and not repeat['edit_request']
+        for turn, commits in ((result, 1), (repeat, 0)):
+            run = runs.find_agent_run_by_idempotency_key('assistant-turn:' + turn['turn_id'])
+            assert run.state == 'succeeded' and not run.current_job_id
+            events = [e.event_type for e in runs.list_events('local', run.id)]
+            assert 'model.requested' not in events and events.count('timeline.committed') == commits
+
+    for message in ('改成竖版，先导出，保留完整画面', '锁定第1个镜头并制作', '先预览改成横版', '改得自然一点',
+                    '请确认第1个镜头', '把背景音乐降低 6 分贝，告诉我调整前后的配音音量'):
+        response = state.client.post(url, json=prepare(message, local_only=True))
+        assert response.status_code == 422 and response.json()['detail']['error'] == 'local_edit_not_resolved'
+    for message in ('锁定第999个镜头', '只显示英文字幕', '改成 2:1', '锁定第1000000个镜头', '第1个镜头和第99个镜头交换'):
+        payload = prepare(message)
+        response = state.client.post(url, json=payload, headers={'Accept': 'text/event-stream'})
+        events = [json.loads(line[5:]) for line in response.text.splitlines() if line.startswith('data:')]
+        assert not any(e['type'] == 'turn_started' for e in events)
+        assert events[-1]['failure'] == {'code': 'local_edit_invalid_parameters', 'submission_effect': 'not_submitted'}
+        assert chat.get(chat_id, 'local', member)['draft_text'] == message
+    assert state.repo.task_records.get_creation_task('local', state.task.id).current_timeline_version_id == version.id

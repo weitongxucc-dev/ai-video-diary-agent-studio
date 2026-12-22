@@ -9,6 +9,9 @@ from app.assistant.local_edit_completion import parse_gain_change
 from app.assistant.subtitle_completion import SUBTITLE_REPLACEMENT, matches_saved_scope, subtitle_index
 from app.assistant.turn_admission_use_case import TurnRejected
 from app.assistant.turn_control import AssistantStopped
+from app.creation.editing.fixed_command import compile_fixed_command
+from app.creation.editing.command_compile import CommandParseRejected
+from app.creation.editing.picture import EditConflict
 from app.creation.editing.audio_edit_use_case import AudioEditRejected
 from app.creation.editing.metadata_use_case import EditPreviewRejected
 from app.schemas import CreationTaskExactEditRequest
@@ -21,6 +24,11 @@ class LocalEdit:
     target: str
     description: str
     unchanged: bool = False
+
+
+def invalid_edit():
+    return TurnRejected(422, {'error': 'local_edit_invalid_parameters', 'submission_effect': 'not_submitted',
+        'message': '请检查修改对象和参数，原要求已保留。'})
 
 
 def resolve_local_edit(message, context, version, *, read_tracks):
@@ -38,6 +46,13 @@ def resolve_local_edit(message, context, version, *, read_tracks):
     montage = version.snapshot.get('montage')
     if not montage:
         return None
+    def current_tracks():
+        tracks = [t for t in read_tracks() if t.timeline_version_id == version.id
+                  and t.task_id == version.task_id and t.workspace_id == version.workspace_id]
+        if sorted(t.id for t in tracks) != sorted(version.snapshot.get('subtitle_track_ids') or []):
+            raise invalid_edit()
+        return tracks
+
     replacement = SUBTITLE_REPLACEMENT.fullmatch(message)
     try:
         style_patch = compile_subtitle_style_command(message, single_track_edit=True)
@@ -48,12 +63,11 @@ def resolve_local_edit(message, context, version, *, read_tracks):
         ids = version.snapshot.get('subtitle_track_ids') or []
         if len(ids) != 1:
             return None
-        tracks = [track for track in read_tracks() if track.timeline_version_id == version.id]
+        tracks = current_tracks()
         if len(tracks) != 1:
             return None
         track = tracks[0]
-        if (track.id != ids[0] or track.task_id != version.task_id or track.workspace_id != version.workspace_id
-                or track.status != 'valid' or not track.cues):
+        if track.status != 'valid' or not track.cues:
             return None
         if style_patch:
             if not track.style.get('enabled', True):
@@ -71,6 +85,13 @@ def resolve_local_edit(message, context, version, *, read_tracks):
             return None
         return LocalEdit(dict(operation_type='UpdateSubtitleCue', track_id=track.id, cue_id=cue.id, text=text),
                          f'cue:{cue.id}', '只替换当前字幕文字，保留时段和样式', unchanged=cue.text == text)
+    try:
+        command = compile_fixed_command(context['stage'], message, montage, current_tracks)
+    except (EditConflict, CommandParseRejected) as exc:
+        raise invalid_edit() from exc
+    if command:
+        return LocalEdit(command.request.action_values(), command.target or f'timeline:{version.id}',
+                         command.description, command.unchanged)
     if context['stage'] == 'subtitle_cover':
         return None
     gain = parse_gain_change(message)
@@ -87,10 +108,10 @@ def resolve_local_edit(message, context, version, *, read_tracks):
     before = track['gain_db']
     after = round(before + delta, 9)
     if not -60 <= after <= 12 or before == after:
-        return None
+        raise invalid_edit()
     for key, value in [('before', before), ('after', after)]:
         if match[key] and not isclose(float(match[key].replace('−', '-')), value, abs_tol=1e-9):
-            return None
+            raise invalid_edit()
     action = dict(operation_type='EditAudioTimeline', audio_edit=dict(
         action='track', target_id=track['id'], values={'gain_db': after}))
     return LocalEdit(action, f"audio-track:{track['id']}", '只调整背景音乐的音量')
@@ -105,7 +126,8 @@ def apply_local_edit(*, stage, task, actor, exact, conversations, stopped, on_ev
     if edit.unchanged:
         if task.current_timeline_version_id != stage.task_version['timeline_version_id']:
             raise AssistantUnavailable('作品已经更新，请查看当前版本后再试。', cause=FAILURE_TOOL_FAILED)
-        return '当前字幕已符合要求，未做修改。', None
+        subject = '字幕' if edit.action['operation_type'] in {'ConfigureSubtitleTrack', 'UpdateSubtitleCue'} else '剪辑'
+        return f'当前{subject}已符合要求，未做修改。', None
     request_id = uuid5(NAMESPACE_URL, f'yaohe:local-edit:{turn_id}')
     payload = CreationTaskExactEditRequest(**edit.action, request_id=request_id, assistant_turn_id=turn_id,
         expected_timeline_version_id=stage.task_version['timeline_version_id'],

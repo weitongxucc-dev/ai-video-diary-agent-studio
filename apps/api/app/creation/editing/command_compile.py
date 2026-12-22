@@ -13,28 +13,29 @@ class CommandParseRejected(Exception):
         self.status_code,self.detail=status_code,detail
 
 
-def indexed_reorder_command(command: str) -> tuple[str, int, int] | None:
+def indexed_reorder_command(command: str, *, direct: bool = False) -> tuple[str, int, int] | None:
     number = '(?:\\d+|[一二三四五六七八九十]+)'
     ordinal = f'(?:镜头\\s*|第?)({number})(?:个)?(?:镜头)?'
     prefix = '(?:(?:那|你|现在|就|请|帮我|麻烦你|把|将)\\s*)*'
     suffix = '(?:一下)?(?:吧)?'
     text = command.strip().rstrip('。！')
-    text = re.sub('[，,。]\\s*(?:(?:只)?生成(?:修改)?(?:提案|方案|预览)|其他不变|保持(?:总)?时长(?:、配音和字幕)?不变)[。！]?', '', text)
+    if not direct:
+        text = re.sub('[，,。]\\s*(?:(?:只)?生成(?:修改)?(?:提案|方案|预览)|其他不变|保持(?:总)?时长(?:、配音和字幕)?不变)[。！]?', '', text)
     swap = re.fullmatch(f'{prefix}{ordinal}(?:和|与|、){ordinal}(?:的?(?:位置|顺序))?(?:交换|互换|对调|换位|调换)(?:位置|顺序)?{suffix}', text)
     if swap is None:
         swap = re.fullmatch(f'{prefix}(?:交换|互换|对调)(?:一下)?{ordinal}(?:和|与|、){ordinal}(?:的?(?:位置|顺序))?{suffix}', text)
     if swap is None:
         swap = re.fullmatch(f'{prefix}{ordinal}\\s*↔\\s*{ordinal}(?:交换|互换|对调)?{suffix}', text)
-    move = re.fullmatch(f'{prefix}{ordinal}(?:移到|移动到|调到|放到){ordinal}(?:的?位置)?{suffix}', text)
+    move = re.fullmatch(f'{prefix}{ordinal}(?:移到|移动到|调到|放到){ordinal}(?:的?位置|位)?{suffix}', text)
     match = swap or move
     if match is None:
-        if any((word in text for word in ('交换', '互换', '对调', '↔', '移到', '移动到'))):
+        if not direct and any((word in text for word in ('交换', '互换', '对调', '↔', '移到', '移动到'))):
             raise CommandParseRejected(status_code=422, detail='请明确要交换的两个镜头序号，或镜头要移动到第几个位置；未生成修改。')
         return None
 
     def integer(value):
         if value.isdecimal():
-            return int(value)
+            return int(value.lstrip('0')[:10] or '0')
         digits = {'一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
         if value in digits:
             return digits[value]
@@ -81,20 +82,26 @@ class AudioCommandPreview:
     original_clip: bool = False
 
 
-def canvas_request(payload, command):
+def canvas_request(stage, command):
     canvas_commands = {'改横版': '16:9', '改成横版': '16:9', '改成16:9': '16:9', '改成竖版': '9:16', '改竖版': '9:16', '改成9:16': '9:16', '改成方形': '1:1', '改成1:1': '1:1'}
     canvas_command = command.rstrip('。！')
     keep_picture = canvas_command.endswith('，别裁掉人物') or canvas_command.endswith('，保留完整画面')
     if keep_picture:
-        canvas_command = canvas_command.split('，')[0]
-    if payload.context_stage in {'montage', 'review'} and canvas_command in canvas_commands:
+        canvas_command = canvas_command.rsplit('，', 1)[0]
+    if stage in {'montage', 'review'}:
+        ratio = re.fullmatch(r'(?:请)?(?:把|将)?(?:画幅|画面比例)?(?:改成|改为|设为)\s*([0-9]+)\s*[:：]\s*([0-9]+)', canvas_command)
+        if ratio:
+            canvas_command = f'改成{ratio[1]}:{ratio[2]}'
+            if canvas_command not in canvas_commands:
+                raise CommandParseRejected(422, '请选择支持的画幅。')
+    if stage in {'montage', 'review'} and canvas_command in canvas_commands:
         return CreationTaskExactEditRequest(operation_type='ChangeCanvas', aspect_ratio=canvas_commands[canvas_command], **{'fit_mode': 'fit'} if keep_picture else {})
     return None
 
 
-def display_request(payload, command):
+def display_request(stage, command):
     display_commands = {'关闭字幕': 'none', '不显示字幕': 'none', '只显示中文字幕': 'zh', '只显示英文字幕': 'en', '显示中英双语字幕': 'zh-en'}
-    if payload.context_stage in {'montage', 'review', 'subtitle_cover'} and command.rstrip('。！') in display_commands:
+    if stage in {'montage', 'review', 'subtitle_cover'} and command.rstrip('。！') in display_commands:
         return CreationTaskExactEditRequest(operation_type='ConfigureSubtitleTrack', subtitle_display=display_commands[command.rstrip('。！')])
     return None
 
