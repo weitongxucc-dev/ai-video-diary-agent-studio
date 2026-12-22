@@ -29,7 +29,7 @@ from app.task_audio import TaskAudio
 from test_creation_execution import _narration_units_case
 
 
-def _leaf_case(tmp_path, monkeypatch):
+def _leaf_case(tmp_path, monkeypatch, *, aspect_ratio='16:9'):
     case = _narration_units_case(tmp_path, local_policy=True, duration_seconds=2)
     import app.creation_execution as execution_module
     original_next = execution_module.next_creation_intent
@@ -62,7 +62,7 @@ def _leaf_case(tmp_path, monkeypatch):
         cues=[NarrationCue('cue', 'section_1', '窗口字幕', 2, subtitle_style={'font_family': 'PingFang SC' if sys.platform == 'darwin' else 'Noto Sans CJK SC'})], clips=[MontageClip(id='clip', cue_id='cue', asset_id=asset.id,
             segment_id='segment', source_path=reference, source_start_seconds=0, source_end_seconds=1,
             timeline_start_seconds=0, timeline_end_seconds=2, match_score=1, match_reasons=['explicit slow picture'],
-            needs_confirmation=False)], duration_seconds=2, low_confidence_clip_count=0, aspect_ratio='16:9',
+            needs_confirmation=False)], duration_seconds=2, low_confidence_clip_count=0, aspect_ratio=aspect_ratio,
         narration_audio_path=case.repo.narration_artifacts.narration_artifact_reference(case.repo.task_records.get_creation_task('local', case.task_id).narration_cache_key))
     montage.graphic_overlays = [{'kind': 'text', 'id': 'title', 'text': '原图层', 'start_seconds': .4,
         'end_seconds': 1.8, 'font_family': 'PingFang SC' if sys.platform == 'darwin' else 'Noto Sans CJK SC', 'x': .5, 'y': .15, 'width': .8}]
@@ -83,6 +83,30 @@ def _leaf_case(tmp_path, monkeypatch):
         render_budget=budget, packet_copy_assembly=packet)
     metadata.picture_renderer = renderer
     return case, service, packet, store, metadata, renderer, budget, montage
+
+
+@pytest.mark.parametrize(('aspect_ratio', 'prepared_size', 'output_size'), [
+    ('16:9', (1080, 1920), (1920, 1080)), ('9:16', (1920, 1080), (1080, 1920)),
+    ('16:9', (1080, 1280), None),
+])
+def test_picture_fragment_preflight_preserves_actual_canvas_under_transposed_profile(
+        tmp_path, monkeypatch, aspect_ratio, prepared_size, output_size):
+    case, service, _packet, _store, _metadata, _renderer, budget, _montage = _leaf_case(
+        tmp_path, monkeypatch, aspect_ratio=aspect_ratio)
+    service.budget = replace(budget, max_width_px=prepared_size[0], max_height_px=prepared_size[1])
+    job = case.repo.job_records.get_job_run('local', case.job.id)
+    try:
+        if output_size is None:
+            with pytest.raises(ValueError, match='成片需要 1920×1080'):
+                service.prepare(job, actor=case.actor, write_guard=lambda _connection: None)
+            assert service.manifest(job, actor=case.actor) is None
+        else:
+            manifest = service.prepare(job, actor=case.actor, write_guard=lambda _connection: None)
+            assert all(unit['window']['aspect_ratio'] == aspect_ratio for unit in manifest['units'])
+            _key, resources = service._next_from_manifest(job, manifest, connection=None)
+            assert (resources['width_px'], resources['height_px']) == output_size
+    finally:
+        case.scheduler.close()
 
 
 def test_picture_preparation_reads_shared_recipe_once_and_rechecks_after_guard(tmp_path, monkeypatch):

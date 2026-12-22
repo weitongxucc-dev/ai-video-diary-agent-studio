@@ -112,6 +112,9 @@ class PictureFragmentAssembly:
         scope = render_generation_fields(current_render_generation(self.repository, job, connection=connection))
         task, montage, captions, graphics, sources, images, files, subtitle_text = self._inputs(job, actor, connection=connection)
         width, height = canvas_size(montage.aspect_ratio)
+        if not self.budget.allows_picture_size(width, height):
+            raise ValueError(f'当前设备准备覆盖 {self.budget.max_width_px}×{self.budget.max_height_px}，'
+                f'成片需要 {width}×{height}；请在设备设置按所需尺寸完成准备后继续。')
         max_seconds = min(self.budget.max_duration_seconds, self.budget.max_pixel_seconds/(width*height))
         max_frames = int(Fraction(str(max_seconds))*30)
         if max_frames <= 0:
@@ -139,9 +142,6 @@ class PictureFragmentAssembly:
             if template_count > self.budget.max_template_count:
                 raise ValueError(f'当前单元含 {template_count} 个HTML动画图层；请按真实动画图层数准备媒体能力')
             input_bytes = (source['file_identity']['size_bytes'] if source else 0) + sum(facts['size_bytes'] for facts in images.values())
-            if width > self.budget.max_width_px or height > self.budget.max_height_px:
-                raise ValueError(f'当前设备准备覆盖 {self.budget.max_width_px}×{self.budget.max_height_px}，'
-                    f'成片需要 {width}×{height}；请在设备设置按目标画幅重新准备 1080p 成片。')
             required_overlay_count = max(required_overlay_count, overlay_count)
             if (decode_seconds > max_seconds
                     or input_bytes > self.budget.max_input_bytes

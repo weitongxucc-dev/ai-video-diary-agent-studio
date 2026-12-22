@@ -458,10 +458,16 @@ class PicturePreviewRenderer:
             operation="picture_preview", media_input=media_input, execution=execution)
 
     def picture_resources(self, plan, payload, picture_candidates, facts, budget):
-        width, height = canvas_size(plan.aspect_ratio)
-        changed_width, changed_height = canvas_size(payload.get('aspect_ratio') or plan.aspect_ratio)
-        width, height = max(width, changed_width), max(height, changed_height)
-        resources = {'kind': 'creation_presenter_render' if any(clip.person_render_id for clip in plan.clips) else 'creation_render',
+        before = canvas_size(plan.aspect_ratio)
+        after = canvas_size(payload.get('aspect_ratio') or plan.aspect_ratio)
+        presenter = any(clip.person_render_id for clip in plan.clips)
+        if presenter:
+            width, height = max(before[0], after[0]), max(before[1], after[1])
+        else:
+            # All supported canvases share a short edge. Either side of a
+            # transpose is one actual frame; their combined axes are not.
+            width, height = max((before, after), key=lambda size: size[0] * size[1])
+        resources = {'kind': 'creation_presenter_render' if presenter else 'creation_render',
             'execution_mode': 'cpu_ffmpeg', 'duration_seconds': plan.duration_seconds, 'width_px': width, 'height_px': height,
             'input_bytes': sum(item[1] for item in facts['files']),
             'clip_count': max(render_picture_count(candidate) for candidate in picture_candidates),

@@ -46,14 +46,7 @@ def _seal_picture(case, task, actor, preview, facts, *, connection, subtitle_sou
     files, _ = renderer.qualified_picture_sources(task.workspace_id, task, preview, [preview], actor,
         connection=connection)
     resources = renderer.picture_resources(preview, {}, [preview], {"files": files}, render_budget)
-    if "whole_candidate" in facts and (
-        resources["duration_seconds"] > render_budget.max_duration_seconds
-        or resources["width_px"] > render_budget.max_width_px
-        or resources["height_px"] > render_budget.max_height_px
-        or resources["width_px"] * resources["height_px"] * preview.duration_seconds > render_budget.max_pixel_seconds
-        or resources["input_bytes"] > render_budget.max_input_bytes
-        or resources["clip_count"] > render_budget.max_clip_count
-    ):
+    if "whole_candidate" in facts and render_budget.exceeds_picture_limits(resources, resources["timeout_seconds"]):
         raise ClipPreviewConflict("整段候选超出本机已准备的预览范围，可逐个预览镜头。")
     mix = renderer.audio.mix_facts(task.workspace_id, task.id, preview.audio_timeline,
         preview.duration_seconds, actor=actor,

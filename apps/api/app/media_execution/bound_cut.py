@@ -50,7 +50,7 @@ def bound_cut_resource_refusal(resources, budget):
     pixel_seconds = (resources["width_px"] * resources["height_px"]
                      * (2 * resources["source_seconds"] + 2 * resources["duration_seconds"]))
     if (resources["source_seconds"] > budget.max_duration_seconds
-            or resources["width_px"] > budget.max_width_px or resources["height_px"] > budget.max_height_px
+            or not budget.allows_picture_size(resources["width_px"], resources["height_px"])
             or pixel_seconds > budget.max_pixel_seconds or resources["input_bytes"] > budget.max_input_bytes
             or resources["threads"] > budget.max_threads or resources["timeout_seconds"] > budget.max_timeout_seconds
             or resources["work_bytes"] > budget.additional_disk_bytes

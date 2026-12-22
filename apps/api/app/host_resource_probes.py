@@ -125,13 +125,19 @@ class CpuRenderBudget:
     def allows_template_count(self, count):
         return type(count) is int and 0 <= count <= self.max_template_count
 
-    def exceeds_picture_limits(self, resources, picture_timeout, *, preview=False):
+    def allows_picture_size(self, width, height, *, prepared_orientation_only=False):
+        """Compare the two calibrated edges while preserving the measured width and height."""
+        if prepared_orientation_only:
+            return 0 < width <= self.max_width_px and 0 < height <= self.max_height_px
+        return (0 < min(width, height) <= min(self.max_width_px, self.max_height_px)
+                and max(width, height) <= max(self.max_width_px, self.max_height_px))
+
+    def exceeds_picture_limits(self, resources, picture_timeout, *, preview=False, prepared_orientation_only=False):
         """Use the same calibrated picture bounds for path selection and admission."""
+        width, height = resources["width_px"], resources["height_px"]
         return (resources["duration_seconds"] > self.max_duration_seconds
-                or resources["width_px"] > self.max_width_px
-                or resources["height_px"] > self.max_height_px
-                or (resources["width_px"] * resources["height_px"]
-                    * resources["duration_seconds"] * (2 if preview else 1) > self.max_pixel_seconds)
+                or not self.allows_picture_size(width, height, prepared_orientation_only=prepared_orientation_only)
+                or width * height * resources["duration_seconds"] * (2 if preview else 1) > self.max_pixel_seconds
                 or resources["input_bytes"] > self.max_input_bytes
                 or resources["clip_count"] > self.max_clip_count
                 or resources["overlay_count"] > self.max_overlay_count
@@ -1574,7 +1580,8 @@ class HostResourceProbe:
                         or picture_timeout >= resources["timeout_seconds"]
                         or resources["timeout_seconds"] != presenter_render_total_timeout(picture_timeout, audio_timeout)):
                     return decision(False, "render_phase_timeout_contract_invalid")
-            if render.exceeds_picture_limits(resources, picture_timeout, preview=kind == "task_clip_preview"):
+            if render.exceeds_picture_limits(resources, picture_timeout, preview=kind == "task_clip_preview",
+                    prepared_orientation_only=kind != "creation_render"):
                 return decision(False, "declared_resources_exceed_budget")
             required_memory = self.budget.min_available_memory_bytes + (0 if running_render else render.additional_memory_bytes)
             required_disk = (self.budget.min_free_disk_bytes + render.additional_disk_bytes

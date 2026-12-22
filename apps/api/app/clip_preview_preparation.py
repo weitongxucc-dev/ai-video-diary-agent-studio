@@ -122,7 +122,7 @@ class ClipPreviewPreparation(DeviceResourcePreparation):
             raise DeviceProfileUnavailable("请先完成同设备 CPU 准备，再测量静音双侧预览")
         width, height, duration = (resources[key] for key in ("width_px", "height_px", "duration_seconds"))
         pixels = width * height * duration * 2
-        if (not 0 < duration <= 5 or width > ceiling.max_width_px or height > ceiling.max_height_px
+        if (not 0 < duration <= 5 or not ceiling.allows_picture_size(width, height)
                 or duration > ceiling.max_duration_seconds or pixels > ceiling.max_pixel_seconds * 2
                 or not 0 < resources["input_bytes"] <= min(ceiling.max_input_bytes, current.budget.max_unit_input_bytes)):
             raise DeviceProfileUnavailable("该原片或预览范围超出当前设备允许的准备范围")

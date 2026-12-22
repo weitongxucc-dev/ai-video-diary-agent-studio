@@ -295,6 +295,71 @@ def test_cpu_render_requires_explicit_budget_and_complete_bounded_contract(tmp_p
     assert measured.admit(SimpleNamespace(id="fixture-request", resources={**resources, "overlay_count": 5})).verdict is False
 
 
+@pytest.mark.parametrize('calibrated_size', [(1080, 1920), (1920, 1080)])
+def test_cpu_render_transpose_preserves_edge_pixel_and_workload_limits(tmp_path, render_metadata_host, calibrated_size):
+    width, height = calibrated_size
+    budget = replace(_render_budget(), max_width_px=width, max_height_px=height,
+                     max_duration_seconds=2, max_pixel_seconds=width * height)
+    host = HostResourceProbe(tmp_path / 'db.sqlite', disk_paths=(tmp_path,), budget=HostBudget(
+        100, 0, 2**63, 0, 2**63, 10_000, sample_seconds=.02, cpu_render=budget,
+        presenter_cpu_render=budget, clip_preview=budget))
+    transposed = {**_render_resources(), 'width_px': height, 'height_px': width, 'duration_seconds': 1}
+    assert host.admit(SimpleNamespace(id='transpose', resources=transposed)).verdict is True
+
+    for over_limit in (
+        {'width_px': 1440, 'height_px': 1440},  # Exactly equal area, longer short edge.
+        {'width_px': 2000, 'height_px': 1000},  # Lower area, longer long edge.
+        {'duration_seconds': 1.01},  # Both edges and duration pass, pixel-seconds do not.
+        {'duration_seconds': 2.01, 'width_px': 1080, 'height_px': 1080},
+        {'input_bytes': 10_001}, {'clip_count': 3}, {'overlay_count': 5},
+        {'max_output_bytes': 1_000_001}, {'threads': 2}, {'timeout_seconds': 5.01},
+    ):
+        declaration = {**transposed, **over_limit}
+        refused = host.admit(SimpleNamespace(id='over-limit', resources=declaration))
+        assert (refused.verdict, refused.reason) == (False, 'declared_resources_exceed_budget'), over_limit
+
+    presenter = host.admit(SimpleNamespace(id='presenter', resources={**transposed, 'kind': 'creation_presenter_render'}))
+    assert (presenter.verdict, presenter.reason) == (False, 'declared_resources_exceed_budget')
+    preview = {**transposed, 'kind': 'task_clip_preview', 'clip_preview': True, 'silent': True,
+               'output_count': 2, 'preview_window_limit_seconds': 5., 'duration_seconds': .5}
+    scoped = host.admit(SimpleNamespace(id='known-preview', resources={**preview, 'width_px': width, 'height_px': height}))
+    refused = host.admit(SimpleNamespace(id='different-preview-shape', resources=preview))
+    assert scoped.verdict is True
+    assert (refused.verdict, refused.reason) == (False, 'declared_resources_exceed_budget')
+
+
+def test_bound_cut_transposed_input_keeps_cpu_area_and_receipt_checks():
+    from dataclasses import asdict
+    from app.media_execution.bound_cut import bound_cut_resource_refusal
+    from app.quality_worker_runtime import budget_identity
+
+    budget = replace(_render_budget(), max_width_px=1920, max_height_px=1080, max_pixel_seconds=1920 * 1080 * 3)
+    resources = {**_render_resources(), 'width_px': 1080, 'height_px': 1920, 'kind': 'task_video_cut',
+                 'source_seconds': 1, 'duration_seconds': .5, 'work_bytes': 1_001_600,
+                 'cpu_policy': asdict(budget.running_cpu_policy), 'budget_digest': budget_identity(budget),
+                 'preparation_checkpoint': 'device-resource-preparation:' + 'a' * 64}
+    assert bound_cut_resource_refusal(resources, budget) is None
+    for invalid in ({'width_px': 1440, 'height_px': 1440}, {'duration_seconds': .51}):
+        assert bound_cut_resource_refusal({**resources, **invalid}, budget) == 'declared_resources_exceed_budget'
+    assert bound_cut_resource_refusal({**resources, 'preparation_checkpoint': None}, budget) == 'cut_resource_fields_invalid'
+
+
+@pytest.mark.parametrize(('before', 'after', 'size'), [
+    ('9:16', '16:9', (1080, 1920)), ('16:9', '9:16', (1920, 1080)),
+    ('1:1', '16:9', (1920, 1080)),
+])
+def test_canvas_pair_declares_one_actual_largest_cpu_frame(before, after, size):
+    from app.media.picture_preview import PicturePreviewRenderer
+
+    renderer = object.__new__(PicturePreviewRenderer)
+    plan = SimpleNamespace(aspect_ratio=before, clips=[SimpleNamespace(person_render_id=None)],
+                           graphic_overlays=[], duration_seconds=1)
+    budget = replace(_render_budget(), max_width_px=1920, max_height_px=1080, max_pixel_seconds=1920 * 1080)
+    resources = renderer.picture_resources(plan, {'aspect_ratio': after}, [plan], {'files': []}, budget)
+    assert (resources['width_px'], resources['height_px']) == size
+    assert not budget.exceeds_picture_limits(resources, resources['timeout_seconds'])
+
+
 @pytest.mark.parametrize("running", [False, True])
 def test_render_running_memory_is_host_headroom_with_explicit_own_process_limits(tmp_path, monkeypatch, running, render_metadata_host):
     render = replace(_render_budget(), additional_memory_bytes=2*1024**3, max_process_threads=16)

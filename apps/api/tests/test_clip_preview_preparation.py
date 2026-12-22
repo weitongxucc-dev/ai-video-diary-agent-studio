@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 
 from app import clip_preview_preparation
+from app.canvas import preview_size
 from app.clip_preview_resource_contract import CLIP_PREVIEW_MEASUREMENT
 from app.device_resource_profile import load_device_resource_profile
 from app.device_runtime import DeviceRuntime, build_device_runtime
@@ -19,22 +20,27 @@ from test_device_scheduler import Processes, Resources
 from test_task_media_grants import _visual_scope_case
 
 
-@pytest.mark.parametrize(("failure", "operation"), [
-    (None, "candidate"),
-    ("second_side_sampling", "candidate"),
-    ("revoked_before_execution", "candidate"),
-    (None, "AdjustVisualEffects"),
-    (None, "ChangeCrop"),
-    (None, "ChangeClipSpeed"),
+@pytest.mark.parametrize(("failure", "operation", "aspect_ratio"), [
+    (None, "candidate", "1:1"),
+    ("second_side_sampling", "candidate", "1:1"),
+    ("revoked_before_execution", "candidate", "1:1"),
+    (None, "AdjustVisualEffects", "1:1"),
+    (None, "ChangeCrop", "1:1"),
+    (None, "ChangeClipSpeed", "1:1"),
+    (None, "candidate", "16:9"),
+    (None, "candidate", "9:16"),
 ])
-def test_prepare_silent_pair_through_original_http_and_permit(tmp_path, monkeypatch, failure, operation):
+def test_prepare_silent_pair_through_original_http_and_permit(tmp_path, monkeypatch, failure, operation, aspect_ratio):
     main, repository, actor, _media, original_runtime, client, original_plan, _, _ = _visual_scope_case(
-        tmp_path, monkeypatch, short_candidate=True)
+        tmp_path, monkeypatch, short_candidate=True, aspect_ratio=aspect_ratio)
     profile_dir = tmp_path / "device"
     temp_dir = tmp_path / "prep-temp"
     profile_dir.mkdir()
     temp_dir.mkdir()
     profile = profile_document()
+    width, height = preview_size(aspect_ratio)
+    if width != height:
+        profile["budget"]["cpu_render"].update(max_width_px=height, max_height_px=width)
     profile["budget"]["clip_preview"] = profile["budget"]["cpu_render"].copy()
     backends = {**BACKENDS, "clip_preview": "actual-tool-identity-fixture"}
     profile["backends"] = backends
@@ -81,16 +87,17 @@ def test_prepare_silent_pair_through_original_http_and_permit(tmp_path, monkeypa
     measured = []
     rendered_clips = []
 
+    actual_aspect_ratio = aspect_ratio
     def render(clip, source, output, context, *, aspect_ratio, record_resources):
         context.check()
         measured.append((output.stem, context.grant.request_id, context.grant.generation, context.deadline_monotonic))
         rendered_clips.append(clip)
-        assert source.is_file() and aspect_ratio == "1:1"
+        assert source.is_file() and aspect_ratio == actual_aspect_ratio
         incomplete = failure == "second_side_sampling" and output.stem == "after"
         for _ in range(2):
             record_resources(ObservedCommandResources(100_000_000, 5, not incomplete, True))
         output.write_bytes(output.stem.encode() * 1000)
-        return {"silent": True, "duration_seconds": 2, "width_px": 640, "height_px": 640}
+        return {"silent": True, "duration_seconds": 2, "width_px": width, "height_px": height}
 
     monkeypatch.setattr(clip_preview_preparation, "render_granted_clip_preview", render)
     root = "/api/creation-tasks/task/timeline/candidates"
@@ -156,6 +163,7 @@ def test_prepare_silent_pair_through_original_http_and_permit(tmp_path, monkeypa
         assert status["state"] == "done" and finalized.json()["profile_published"]
         current = load()
         assert current.budget.cpu_render == cpu_before
+        assert (current.budget.clip_preview.max_width_px, current.budget.clip_preview.max_height_px) == (width, height)
         assert current.budget.clip_preview.max_output_bytes == 22_000
         assert current.budget.clip_preview.additional_memory_bytes == 200_000_000
         evidence_path = profile_dir / "resource-profile-evidence" / f'{current.evidence["clip_preview"]["reference"]}.json'

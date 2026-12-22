@@ -525,7 +525,7 @@ def test_picture_preview_uses_parent_grant_and_real_media_renderer(tmp_path, mon
 
 
 def _visual_scope_case(tmp_path, monkeypatch, *, fade_out=0, lock_first=True,
-                       source_filter="color=blue:s=64x64:r=30:d=6", short_candidate=False):
+                       source_filter="color=blue:s=64x64:r=30:d=6", short_candidate=False, aspect_ratio='1:1'):
     import json
     import subprocess
     from dataclasses import asdict
@@ -573,7 +573,7 @@ def _visual_scope_case(tmp_path, monkeypatch, *, fade_out=0, lock_first=True,
             source_end_ms=8000, timeline_start_ms=0, locked=True, fade_in_ms=400, fade_out_ms=400)])])
     plan = CreationTaskMontagePlan('montage', 'local', 'task', 'script', 'scope fixture', 'ready',
         [NarrationCue(f'cue_{index}', f'section_{index}', '', clip.timeline_end_seconds-clip.timeline_start_seconds)
-         for index, clip in enumerate(clips)], clips, at, 0, aspect_ratio='1:1', audio_timeline=graph, narration_audio_path=references[1],
+         for index, clip in enumerate(clips)], clips, at, 0, aspect_ratio=aspect_ratio, audio_timeline=graph, narration_audio_path=references[1],
         graphic_overlays=[] if short_candidate else [
                           {'kind':'text', 'id':'in-window', 'text':'fixture', 'start_seconds':2, 'end_seconds':3, 'font_family':'Arial'},
                           {'kind':'text', 'id':'outside', 'text':'outside', 'start_seconds':9, 'end_seconds':10, 'font_family':'Arial'}])
