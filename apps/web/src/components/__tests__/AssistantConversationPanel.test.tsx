@@ -984,6 +984,8 @@ it.each([
 
 it.each(["await_render_device_preparation", "await_explicit_render_after_device_refusal"])("keeps the original request lookup ahead of %s with an unknown result", waitingReason => {
   const saved = savedEditWaitingForDevice(waitingReason);
+  const saveTimeReply = "字幕已保存，可撤销。保存时未能确认制作权限。继续制作前，请核对作品权限。";
+  saved.turns[0].assistant_text = saveTimeReply;
   saved.turns[0].result!.response = { edit_request: { task_id: "task-one", request_id: "original-request",
     phase: "apply", status: "unknown", query_url: "/api/creation-tasks/task-one/assistant/edit-requests/original-request" }};
   render(<AssistantConversationPanel state={state({conversation: saved})} input="" onInput={vi.fn()} onSend={vi.fn()}
@@ -992,6 +994,9 @@ it.each(["await_render_device_preparation", "await_explicit_render_after_device_
   expect(screen.queryByText("设备准备完成后将继续制作。")).not.toBeInTheDocument();
   expect(screen.queryByText(/再在这里发送「继续制作」/)).not.toBeInTheDocument();
   expect(screen.queryByRole("link", {name: "查看设备准备"})).not.toBeInTheDocument();
+  expect(screen.getByText(saveTimeReply)).not.toBeVisible();
+  fireEvent.click(screen.getByText("查看保存时的回复"));
+  expect(screen.getByText(saveTimeReply)).toBeVisible();
 });
 
 function savedEditWithDeviceRefusal() {

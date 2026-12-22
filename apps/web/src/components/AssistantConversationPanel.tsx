@@ -689,7 +689,9 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
     && originalGoal.conversation_id === taskConversation.id && originalGoal.workspace_id === taskConversation.workspace_id
     && originalGoal.task_id === taskScopeId && taskConversation.turns.some(child =>
       child.id === originalGoal.current_turn_id && settledDeviceRefusalOrigin(child, taskScopeId) === turn.id);
-  const showDeviceReplyAsHistory = earlierDeviceReply || checkingDeviceRefusal;
+  // An unknown result stops the current device guidance, but cannot make
+  // the saved reply's earlier readiness assessment current again.
+  const showDeviceReplyAsHistory = Boolean(editDeviceState || checkingDeviceRefusal);
   const editReadiness = appliedEdit && "execution_readiness" in appliedEdit ? appliedEdit.execution_readiness : null;
   const savedReadiness = restore?.receipt?.status === 'applied' ? restore.receipt.execution_readiness : editReadiness;
   const savedReadinessMessage = editExecutionReadinessMessage(savedReadiness);
