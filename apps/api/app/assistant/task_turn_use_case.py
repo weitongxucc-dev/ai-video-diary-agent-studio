@@ -1032,7 +1032,9 @@ class TaskAssistantTurnUseCase:
             result['reply_only'] = True
         result.update(runtime_receipt_fields(runtime_receipt))
         self._conversations_for().finish_turn(turn_id, 'completed', reply, result)
-        if media_authorization_refused or saved_with_authorization_block:
+        # A complete local command was proved against the saved version above.
+        # Never reinterpret it as an open goal if the head advances after finish_turn.
+        if local or media_authorization_refused or saved_with_authorization_block:
             return response
         registered_goal = (yield RegisterGoal(turn_id))
         if registered_goal is not None:

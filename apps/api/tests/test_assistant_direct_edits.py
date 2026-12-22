@@ -1263,6 +1263,7 @@ def test_local_command_turn_saves_replays_without_provider(metadata_http_state, 
 
     monkeypatch.setattr(main, 'run_task_turn', forbidden)
     monkeypatch.setattr(main, '_workspace_settings_for', forbidden)
+    monkeypatch.setattr(chat_repo, 'register_task_goal', forbidden)
     chat_id = chat_repo.create('local', state.member.member_id, 'task', state.task.id)['id']
     url = state.url + '/assistant/turn'
     for i, text in enumerate(['第一轮文字', '第二轮文字，准备出片']):
