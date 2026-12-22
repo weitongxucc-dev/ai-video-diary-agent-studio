@@ -1,10 +1,11 @@
 """Task-media job HTTP adapters; persistence and scheduling remain with their original owners."""
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
-from app.creation.media_result_use_case import MediaResultRejected
+from app.creation.media_result_use_case import MediaResultRejected, is_exact_clip_preview
 from app.device_resource_status import preparation_error_detail
 from app.task_media_submission_use_case import TaskMediaSubmissionRejected, TaskMediaSubmissionUseCase, read_bound_media_submission
 
@@ -16,7 +17,7 @@ def _public_job(media, task_id, job_id, actor):
         raise HTTPException(status_code=404, detail='任务媒体作业不存在') from exc
     if job.task_id != task_id or media.actor_for_media(job, event) != actor:
         raise HTTPException(status_code=404, detail='任务媒体作业不存在')
-    return job
+    return job, event
 
 
 def build_task_media_router(*, workspace_for, actor_for, task_for, list_for, read_for, read_components_for, runtime_for, repository_for, receipt_for, observations_for, output_for=None, file_response_for=None, submit_for=None, route_names) -> APIRouter:
@@ -119,23 +120,26 @@ def build_task_media_router(*, workspace_for, actor_for, task_for, list_for, rea
     def cancel_task_media_job(task_id: str, job_id: str, request: Request):
         actor = actor_for()(request, workspace_for()(request))
         observed_media, _requests = read_components_for()()
-        observed_job = _public_job(observed_media, task_id, job_id, actor)
+        observed_job, _ = _public_job(observed_media, task_id, job_id, actor)
         if not observed_media.cancellation_pending(observed_job):
             return read_for()(task_id, job_id, request)
         runtime = runtime_for()()
         media = runtime.registrations['creation_job'].owner.task_media
-        job = _public_job(media, task_id, job_id, actor)
+        job, _ = _public_job(media, task_id, job_id, actor)
         media.cancel(runtime, job, actor)
         return receipt_for()(media, job, actor, runtime)
 
     @router.post('/api/creation-tasks/{task_id}/media-jobs/{job_id}/retry')
-    def retry_task_media_job(task_id: str, job_id: str, request: Request):
+    def retry_task_media_job(task_id: str, job_id: str, request: Request,
+                             expected_attempt_number: Annotated[int | None, Query(ge=1)] = None):
         actor = actor_for()(request, workspace_for()(request))
         observed_media, _requests = read_components_for()()
-        _public_job(observed_media, task_id, job_id, actor)
+        _, event = _public_job(observed_media, task_id, job_id, actor)
+        if expected_attempt_number is not None and not is_exact_clip_preview(event):
+            raise HTTPException(status_code=422, detail='这项作业不支持按原处理记录重试。')
         runtime = runtime_for()()
         media = runtime.registrations['creation_job'].owner.task_media
-        job = _public_job(media, task_id, job_id, actor)
+        job, _ = _public_job(media, task_id, job_id, actor)
         reason = 'result_invalid' if job.status == 'succeeded' and (not observations_for()().published_outputs_current(job)) else job.status
         if reason not in {'failed', 'cancelled', 'result_invalid'}:
             raise HTTPException(status_code=409, detail='只有失败或已取消的媒体作业可以显式重试')
@@ -143,8 +147,15 @@ def build_task_media_router(*, workspace_for, actor_for, task_for, list_for, rea
             saved = conn.execute("SELECT id FROM device_work_requests WHERE workspace_id=? AND owner_id=? AND owner_type='creation_job'", (job.workspace_id, job.id)).fetchone()
         if saved is None:
             raise HTTPException(status_code=409, detail='媒体作业没有可核验的原设备请求')
+
+        def require_expected_attempt(conn):
+            current = conn.execute('SELECT attempt_number FROM device_work_requests WHERE id=?', (saved['id'],)).fetchone()
+            if current is None or current['attempt_number'] != expected_attempt_number:
+                raise ValueError('原预览的处理记录已变化，请重新查看当前进度。')
+
         try:
-            runtime.scheduler.retry_existing(saved['id'], actor, reason=reason)
+            runtime.scheduler.retry_existing(saved['id'], actor, reason=reason,
+                write_guard=require_expected_attempt if expected_attempt_number is not None else None)
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except ValueError as exc:

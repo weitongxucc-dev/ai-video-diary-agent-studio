@@ -11,6 +11,10 @@ from app.task_audio import media_digest
 from app.task_media_submission_use_case import read_bound_cut_asset
 
 
+def is_exact_clip_preview(event):
+    return event['operation'] == 'exact_edit_preview' and '_clip_preview' in event['arguments']
+
+
 class MediaResultRejected(ValueError):
     def __init__(self, status_code, detail):
         super().__init__(detail)
@@ -263,6 +267,8 @@ class MediaResultUseCase:
             resource_wait=media.resource_admission_receipt(current, event, actor, device_request, status),
             failure_reason="result_invalid" if result_invalid else current.failure_reason,
             repair_action=repair).model_dump(mode="json")
+        if device_request is not None and is_exact_clip_preview(event):
+            receipt['attempt_number'] = device_request.attempt_number
         if (status == "failed" and event["result_kind"] == "graphic_source"
                 and event["arguments"].get("_media_kind") == "media_script"
                 and device_request is not None and device_request.last_grant_generation is not None):

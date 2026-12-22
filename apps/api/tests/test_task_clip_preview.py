@@ -118,6 +118,120 @@ def test_short_preview_replay_cancel_and_changed_base_do_not_execute(tmp_path, m
         runtime.stop(0)
 
 
+def test_exact_retry_rejects_replayed_attempt_after_lost_response_and_failure(tmp_path, monkeypatch):
+    from httpx import ReadTimeout
+    from app.device_runtime import build_device_runtime
+    from app.local_members import LocalMemberService
+    from app.media.clip_preview import ClipPreviewExecutor
+    from app.member_permits import MemberDeviceAccess
+    from test_task_media_grants import _visual_scope_case
+
+    main, repo, actor, media, runtime, client, _, _, _ = _visual_scope_case(tmp_path, monkeypatch)
+    attempts = []
+
+    def fail_before_render(self, job, event, actor, context):
+        attempts.append(context.grant.attempt_number)
+        raise ValueError('isolated failure before rendering')
+
+    monkeypatch.setattr(ClipPreviewExecutor, 'execute', fail_before_render)
+    try:
+        submitted = client.post('/api/creation-tasks/task/edits/exact/preview', json={
+            'operation_type':'AdjustVisualEffects', 'clip_ids':['clip_1'], 'effects':{'exposure':.15},
+            'request_id':str(uuid4()), 'expected_timeline_version_id':'timeline', 'expected_timeline_sequence':1})
+        assert submitted.status_code == 202, submitted.text
+        original = submitted.json()
+        url = original['result_url']
+        assert original['attempt_number'] == 1
+        assert runtime.run_once()
+        first = client.get(url).json()
+        assert first['status'] == 'failed' and first['attempt_number'] == 1 and attempts == [1]
+
+        def drop_response():
+            raise ReadTimeout('response lost after retry committed')
+
+        retry = {'expected_attempt_number':first['attempt_number']}
+        with monkeypatch.context() as scoped:
+            scoped.setattr(runtime, 'wake', drop_response)
+            with pytest.raises(ReadTimeout):
+                client.post(url + '/retry', params=retry)
+        assert runtime.run_once()
+        assert runtime.stop(0)
+        runtime = build_device_runtime(database_path=repo.database_path, device_lock_path=tmp_path/'device.lock',
+            registrations=runtime.registrations, device_access=MemberDeviceAccess(LocalMemberService(repo.database_path)),
+            resources=runtime.scheduler.resources, processes=HostProcessProbe(), admission_recorder=media.record_admission)
+        monkeypatch.setattr(main, '_creation_runtime', lambda:runtime)
+        monkeypatch.setattr(main, 'device_runtime', runtime)
+        second = client.get(url).json()
+        assert second == {**first, 'attempt_number':2} and attempts == [1, 2]
+
+        replay = client.post(url + '/retry', params=retry)
+        assert replay.status_code == 409, replay.text
+        assert client.get(url).json() == second
+        accepted = client.post(url + '/retry', params={'expected_attempt_number':second['attempt_number']})
+        assert accepted.status_code == 202, accepted.text
+        third = accepted.json()
+        assert third['attempt_number'] == 3
+        assert all(third[key] == first[key] for key in ('job_id', 'device_request_id', 'input_digest'))
+
+        assert client.post(url + '/cancel').json()['status'] == 'cancelled'
+        legacy = client.post(url + '/retry')
+        assert legacy.status_code == 202 and legacy.json()['attempt_number'] == 4, legacy.text
+        assert attempts == [1, 2]
+        assert not [record for record in repo.execution_records.list_artifact_records('local', 'task')
+                    if record.producer_job_id == original['job_id']]
+    finally:
+        runtime.stop(0)
+
+
+def test_exact_retry_compares_attempt_in_write_transaction(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from test_task_media_grants import _visual_scope_case
+
+    _, repo, _, _, runtime, client, original, _, _ = _visual_scope_case(tmp_path, monkeypatch)
+    try:
+        submitted = client.post('/api/creation-tasks/task/edits/exact/preview', json={
+            'operation_type':'AdjustVisualEffects', 'clip_ids':['clip_1'], 'effects':{'exposure':.15},
+            'request_id':str(uuid4()), 'expected_timeline_version_id':'timeline', 'expected_timeline_sequence':1})
+        assert submitted.status_code == 202, submitted.text
+        url = submitted.json()['result_url']
+        assert client.post(url + '/cancel').json()['status'] == 'cancelled'
+        retry = {'expected_attempt_number':1}
+
+        checked, continue_write = Event(), Event()
+        check_current = runtime.scheduler.owners.check_current
+
+        def pause_after_observation(request, conn):
+            verdict = check_current(request, conn)
+            if not checked.is_set():
+                checked.set()
+                assert continue_write.wait(10)
+            return verdict
+
+        monkeypatch.setattr(runtime.scheduler.owners, 'check_current', pause_after_observation)
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            delayed = executor.submit(client.post, url + '/retry', params=retry)
+            try:
+                assert checked.wait(10)
+                accepted = client.post(url + '/retry', params=retry)
+                assert accepted.status_code == 202 and accepted.json()['attempt_number'] == 2, accepted.text
+                cancelled_again = client.post(url + '/cancel').json()
+                assert cancelled_again['status'] == 'cancelled' and cancelled_again['attempt_number'] == 2
+            finally:
+                continue_write.set()
+            rejected = delayed.result(timeout=10)
+        assert rejected.status_code == 409, rejected.text
+        assert client.get(url).json() == cancelled_again
+
+        repo.timeline_records.create_timeline_version(TimelineVersion(
+            'next', 'local', 'task', 'timeline', 2, {'montage':original}, None))
+        stale = client.post(url + '/retry', params={'expected_attempt_number':2})
+        assert stale.status_code == 403, stale.text
+        assert client.get(url).json() == cancelled_again
+    finally:
+        runtime.stop(0)
+
+
 def test_missing_profile_or_base_never_changes_draft_or_submits_work(tmp_path, monkeypatch):
     from test_task_media_grants import _visual_scope_case
     main, repo, actor, media, runtime, client, original, track, store = _visual_scope_case(tmp_path, monkeypatch)
