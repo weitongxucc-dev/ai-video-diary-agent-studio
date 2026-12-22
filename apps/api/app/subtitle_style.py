@@ -29,9 +29,25 @@ def validate_style_patch(patch: dict) -> dict:
     return dict(patch)
 
 
+def subtitle_position_command(command: str) -> str | None:
+    """Match a complete track positioning instruction, never a prefix of a larger request."""
+    match = re.fullmatch(
+        r"(?:请|帮我)?(?:把|将)?(?:全部|所有)?字幕"
+        r"(?:(?:的?位置)?(?:放|放在|放到|移到|移至|挪到|调到)|的?位置(?:改为|改成|设为))(?:画面)?"
+        r"(顶部|上面|上方|中间|居中|底部|下面|下方)(?:并(?:直接)?保存)?[。！!]?",
+        command.strip(),
+    )
+    if not match:
+        return None
+    return {"顶部": "top", "上面": "top", "上方": "top", "中间": "middle", "居中": "middle",
+            "底部": "bottom", "下面": "bottom", "下方": "bottom"}[match[1]]
+
+
 def compile_subtitle_style_command(command: str) -> dict | None:
     text = command.strip().rstrip("。！")
-    choices = {"字幕放上面":{"position":"top"}, "字幕放中间":{"position":"middle"}, "字幕放下面":{"position":"bottom"},
+    if position := subtitle_position_command(text):
+        return {"position": position}
+    choices = {
         "英文放在中文下面":{"bilingual_order":"source_then_translation"}, "英文放在中文上面":{"bilingual_order":"translation_then_source"},
         "去掉字幕背景":{"background_opacity":0}, "去掉字幕描边":{"stroke_width":0}}
     if text in choices:

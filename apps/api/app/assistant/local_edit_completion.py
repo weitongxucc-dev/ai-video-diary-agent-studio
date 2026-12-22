@@ -7,13 +7,13 @@ import re
 from app.audio_timeline import AudioTimeline, effective_audio_timeline
 from app.montage import creation_task_montage_plan_from_payload
 from app.assistant.inputs import latest_consumed_input
-from app.assistant.subtitle_completion import completed_subtitle_text_edit
+from app.assistant.subtitle_completion import completed_subtitle_edit
 
 
 def completed_local_edit(connection, turn_id, locator):
     operation = ((locator or {}).get('result') or {}).get('operation') or {}
-    if operation.get('operation_type') == 'UpdateSubtitleCue':
-        return completed_subtitle_text_edit(connection, turn_id, locator)
+    if operation.get('operation_type') in {'UpdateSubtitleCue', 'ConfigureSubtitleTrack'}:
+        return completed_subtitle_edit(connection, turn_id, locator)
     return completed_audio_gain_edit(connection, turn_id, locator)
 
 

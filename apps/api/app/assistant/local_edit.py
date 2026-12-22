@@ -11,6 +11,8 @@ from app.assistant.turn_control import AssistantStopped
 from app.creation.editing.audio_edit_use_case import AudioEditRejected
 from app.creation.editing.metadata_use_case import EditPreviewRejected
 from app.schemas import CreationTaskExactEditRequest
+from app.subtitle_style import subtitle_position_command
+from app.subtitle_tracks import SubtitleStyle
 
 
 @dataclass(frozen=True)
@@ -18,6 +20,7 @@ class LocalEdit:
     action: dict
     target: str
     description: str
+    unchanged: bool = False
 
 
 def resolve_local_edit(message, context, version, *, read_tracks):
@@ -36,7 +39,8 @@ def resolve_local_edit(message, context, version, *, read_tracks):
     if not montage:
         return None
     replacement = SUBTITLE_REPLACEMENT.fullmatch(message)
-    if replacement and replacement['target'] not in ('刚才那句', '这句'):
+    position = subtitle_position_command(message)
+    if position or (replacement and replacement['target'] not in ('刚才那句', '这句')):
         ids = version.snapshot.get('subtitle_track_ids') or []
         if len(ids) != 1:
             return None
@@ -44,17 +48,25 @@ def resolve_local_edit(message, context, version, *, read_tracks):
         if len(tracks) != 1:
             return None
         track = tracks[0]
+        if (track.id != ids[0] or track.task_id != version.task_id or track.workspace_id != version.workspace_id
+                or track.status != 'valid' or not track.cues):
+            return None
+        if position:
+            if not track.style.get('enabled', True):
+                return None
+            current = track.style.get('position', SubtitleStyle().position)
+            return LocalEdit(dict(operation_type='ConfigureSubtitleTrack', style={'position': position}),
+                             f'subtitle-track:{track.id}', '只调整字幕位置', unchanged=current == position)
         text = replacement['literal'][1:-1]
         index = subtitle_index(replacement, len(track.cues))
-        if (track.id != ids[0] or track.task_id != version.task_id or track.workspace_id != version.workspace_id
-                or track.status != 'valid' or index is None or not text.strip() or text != text.strip()
+        if (index is None or not text.strip() or text != text.strip()
                 or len(text) > 96 or not matches_saved_scope(replacement, asdict(track), montage)):
             return None
         cue = track.cues[index]
-        if cue.text == text or cue.line_breaks or cue.emphasis:
+        if cue.text != text and (cue.line_breaks or cue.emphasis):
             return None
         return LocalEdit(dict(operation_type='UpdateSubtitleCue', track_id=track.id, cue_id=cue.id, text=text),
-                         f'cue:{cue.id}', '只替换当前字幕文字，保留时段和样式')
+                         f'cue:{cue.id}', '只替换当前字幕文字，保留时段和样式', unchanged=cue.text == text)
     if context['stage'] == 'subtitle_cover':
         return None
     gain = parse_gain_change(message)
@@ -84,12 +96,16 @@ def apply_local_edit(*, stage, task, actor, exact, conversations, stopped, on_ev
     """The same edit journal, CAS, access and readback as a manual exact edit."""
     edit = stage.local_edit
     turn_id = stage.turn_id
+    if stopped(turn_id):
+        raise AssistantStopped('本次编辑已停止。')
+    if edit.unchanged:
+        if task.current_timeline_version_id != stage.task_version['timeline_version_id']:
+            raise AssistantUnavailable('作品已经更新，请查看当前版本后再试。', cause=FAILURE_TOOL_FAILED)
+        return '当前字幕已符合要求，未做修改。', None
     request_id = uuid5(NAMESPACE_URL, f'yaohe:local-edit:{turn_id}')
     payload = CreationTaskExactEditRequest(**edit.action, request_id=request_id, assistant_turn_id=turn_id,
         expected_timeline_version_id=stage.task_version['timeline_version_id'],
         expected_timeline_sequence=stage.task_version['timeline_sequence'])
-    if stopped(turn_id):
-        raise AssistantStopped('本次编辑已停止。')
     try:
         conversations.record_input_understanding(stage.conversation_id, stage.workspace_id, stage.member_id,
             turn_id, None, kind='effective_modification', summary=edit.description, target_refs=[edit.target])

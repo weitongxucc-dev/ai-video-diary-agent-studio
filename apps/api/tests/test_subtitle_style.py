@@ -6,6 +6,10 @@ from app.montage import _write_subtitle_image
 
 
 def test_style_language_compiles_to_precise_local_parameters():
+    assert compile_subtitle_style_command("把字幕移到底部") == {"position": "bottom"}
+    assert compile_subtitle_style_command("字幕位置设为中间") == {"position": "middle"}
+    assert compile_subtitle_style_command("把字幕改成顶部") is None
+    assert compile_subtitle_style_command("把字幕移到顶部，再导出") is None
     assert compile_subtitle_style_command("字幕背景透明度改成75%") == {"background_opacity":.25}
     assert compile_subtitle_style_command("字幕字号改成64") == {"font_size":64}
     assert compile_subtitle_style_command("字幕文字颜色改成黄色") == {"primary_color":"#FFD54F"}

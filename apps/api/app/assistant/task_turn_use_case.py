@@ -702,7 +702,7 @@ class TaskAssistantTurnUseCase:
         referenced_shot = (has_referenced_shot(references)
                            and settings.effective_llm_provider == 'lmstudio')
         return (yield from self.finish(task_id, payload, turn_id, reply, None if runtime_receipt else preview, trusted_stage,
-            runtime_receipt=runtime_receipt, referenced_shot=referenced_shot, settings=settings, local=local_edit is not None))
+            runtime_receipt=runtime_receipt, referenced_shot=referenced_shot, settings=settings, local=local_edit))
 
     def has_accepted_execution(self, workspace_id, task_id, member_id, conversation_id, turn_id, input_id):
         try:
@@ -754,7 +754,7 @@ class TaskAssistantTurnUseCase:
             # Only access to the saved asset/segment matters when reading old work.
             yield ReadMaterialSnapshot({**selection, 'expected_updated_at': None, 'expected_segment_updated_at': None})
 
-    def finish(self, task_id, payload, turn_id, reply, preview, trusted_stage, *, runtime_receipt=None, referenced_shot=False, settings=None, local=False):
+    def finish(self, task_id, payload, turn_id, reply, preview, trusted_stage, *, runtime_receipt=None, referenced_shot=False, settings=None, local: LocalEdit | None = None):
         # SDK evidence belongs to the invocation even when its business receipt
         # fails the final ownership check. Mixed business/runtime receipts carry
         # the same evidence as runtime-only replies.
@@ -791,7 +791,7 @@ class TaskAssistantTurnUseCase:
             raise TurnRejected(getattr(exc, 'status_code', 502), message) from exc
 
     def _finish(self, task_id, payload, turn_id, reply, preview, trusted_stage, *, runtime_receipt=None,
-                referenced_shot=False, reply_only=False, settings=None, local=False):
+                referenced_shot=False, reply_only=False, settings=None, local: LocalEdit | None = None):
         workspace_id = (yield ReadWorkspace())
         reply = (yield CleanText(reply, workspace_id))
         script_draft = None
@@ -997,7 +997,7 @@ class TaskAssistantTurnUseCase:
                 completed_local_edit = self._conversations_for().completed_local_edit(turn_id, edit_request.model_dump(mode='json'))
             if completed_local_edit is not None:
                 reply = (yield SafeText(completed_local_edit['summary'], workspace_id))
-        if local and not completed_local_edit:
+        if local and not local.unchanged and not completed_local_edit:
             raise TurnRejected(409, '暂时无法核实修改结果，请先核对作品中的最新版本。')
         reference_outcome = None
         rejected_preview = (edit_request is not None and edit_request.phase == 'preview'
@@ -1020,6 +1020,8 @@ class TaskAssistantTurnUseCase:
         response = (yield BuildTaskResponse({'quality_continuation': quality_continuation, 'script_window_request': script_window_request, 'storyboard_regeneration': storyboard_regeneration, 'segment_revision': segment_revision, 'timeline_restore': timeline_restore, 'script_tool': script_tool, 'edit_request': edit_request, 'reply': reply, 'provider': 'local' if local else settings.effective_llm_provider, 'model': '本地编辑' if local else settings.effective_llm_model, 'edit_preview': edit_preview, 'script_draft': script_draft, 'execution_action': execution_action, 'execution_status': execution_status, 'topic_candidates': topic_candidates, 'timeline_action': timeline_action, 'media_job': media_job, 'turn_id': turn_id, 'draft_version': payload.expected_draft_version + 1}))
         yield ForgetControl(turn_id)
         result = {'kind': 'task_turn', 'goal_business_actions': self.action_proofs(workspace_id, task_id, turn_id, media_job=media_job, edit_preview=edit_preview, edit_request=edit_request, execution_status=execution_status), 'edit_preview': bool(edit_preview), 'script_draft': script_draft.id if script_draft else None, 'execution_action': execution_action, 'execution_status': execution_status.get('job', {}).get('status') if isinstance(execution_status, dict) and isinstance(execution_status.get('job'), dict) else None, 'topic_candidates': bool(topic_candidates), 'timeline_action': timeline_action, 'storyboard_regeneration': (yield SerializeView(storyboard_regeneration, 'json')) if storyboard_regeneration else None, 'response': (yield SerializeView(response, 'json'))}
+        if local and local.unchanged:
+            result['local_unchanged'] = {'timeline_version_id': payload.expected_timeline_version_id, 'target': local.target}
         if completed_local_edit is not None:
             result['completed_local_edit'] = completed_local_edit
         if awaiting_device_for_edit and edit_request.status == 'recorded':
