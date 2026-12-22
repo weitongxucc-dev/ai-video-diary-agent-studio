@@ -12,27 +12,34 @@ export class CreationPlanApiError extends Error {
     }
 }
 const localEditNotResolvedCode = "local_edit_not_resolved";
-const localEditInvalidStyleCode = "local_edit_invalid_style";
 export const localEditNotResolvedMessage = "这条要求需要模型理解。请先选择可用模型，原要求已保留。";
-export const localEditInvalidStyleMessage = "请检查字幕字号、描边宽度或透明度的取值，原要求已保留。";
+const localEditValidationMessages = {
+    local_edit_invalid_style: "请检查字幕字号、描边宽度或透明度的取值，原要求已保留。",
+    local_edit_invalid_parameters: "请检查修改对象和参数，原要求已保留。",
+};
 
 export function isLocalEditNotResolved(cause: unknown): cause is CreationPlanApiError {
     return cause instanceof CreationPlanApiError && cause.status === 422 && cause.code === localEditNotResolvedCode
         && cause.submissionEffect === "not_submitted";
 }
 
-export function isLocalEditInvalidStyle(cause: unknown): cause is CreationPlanApiError {
-    return cause instanceof CreationPlanApiError && cause.status === 422 && cause.code === localEditInvalidStyleCode
-        && cause.submissionEffect === "not_submitted";
+function isLocalEditValidationCode(code: unknown): code is keyof typeof localEditValidationMessages {
+    return typeof code === "string" && Object.prototype.hasOwnProperty.call(localEditValidationMessages, code);
+}
+
+export function localEditValidationFeedback(cause: unknown) {
+    return cause instanceof CreationPlanApiError && cause.status === 422 && cause.submissionEffect === "not_submitted"
+        && isLocalEditValidationCode(cause.code) ? localEditValidationMessages[cause.code] : null;
 }
 
 function localEditRefusal(status: number, code: unknown, effect: unknown) {
-    if (status !== 422 || effect !== "not_submitted") return null;
-    if (code === localEditNotResolvedCode) {
+    const notSubmitted = status === 422 && effect === "not_submitted";
+    if (notSubmitted && code === localEditNotResolvedCode) {
         return new CreationPlanApiError(status, code, localEditNotResolvedMessage, null, null, null, effect);
     }
-    if (code === localEditInvalidStyleCode) {
-        return new CreationPlanApiError(status, code, localEditInvalidStyleMessage, null, null, null, effect);
+    if (isLocalEditValidationCode(code)) {
+        const message = notSubmitted ? localEditValidationMessages[code] : "暂时无法确认本次发送。请先查看当前对话中的结果。";
+        return new CreationPlanApiError(status, code, message, null, null, null, notSubmitted ? "not_submitted" : "unknown");
     }
     return null;
 }
@@ -151,6 +158,7 @@ export async function assistantStreamRequest<T>(path: string, body: unknown, onE
     const decoder = new TextDecoder();
     let buffer = "";
     let result: T | undefined;
+    let turnStarted = false;
     const processFrame = (frame: string) => {
         const data = frame.split(/\r?\n/).filter(line => line.startsWith("data:"))
             .map(line => line.slice(5).replace(/^ /, "")).join("\n");
@@ -166,7 +174,7 @@ export async function assistantStreamRequest<T>(path: string, body: unknown, onE
         }
         if (value.type === "error" && typeof value.status === "number") {
             const failure = value.failure && typeof value.failure === "object" ? value.failure as Record<string, unknown> : null;
-            const localRefusal = localEditRefusal(value.status, failure?.code, failure?.submission_effect);
+            const localRefusal = localEditRefusal(value.status, failure?.code, turnStarted ? "unknown" : failure?.submission_effect);
             if (localRefusal) throw localRefusal;
             if (failure?.code === "llm_device_access_unavailable" && failure.submission_effect === "not_submitted") {
                 throw new CreationPlanApiError(value.status, failure.code, "暂时无法核实设备权限，要求未发送。请稍后再试。",
@@ -180,6 +188,7 @@ export async function assistantStreamRequest<T>(path: string, body: unknown, onE
             throw new CreationPlanApiError(typeof value.status === "number" ? value.status : 0, code, typeof value.message === "string" ? value.message : "对话没有完成，请检查任务状态。");
         }
         if (value.type === "turn_started" && typeof value.turn_id === "string") {
+            turnStarted = true;
             const turnState = value.turn_state === "completed" || value.turn_state === "failed" || value.turn_state === "stopped"
                 ? value.turn_state : "running";
             const draftVersion = typeof value.draft_version === "number" && Number.isInteger(value.draft_version)

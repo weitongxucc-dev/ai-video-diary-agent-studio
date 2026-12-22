@@ -104,7 +104,16 @@ export function assistantSavedEdit(taskId: string, result: CreationTaskAssistant
   }
 }
 
-export function completedSubtitleReplyMatchesReceipt(turn: AssistantConversationTurn, taskId: string) {
+const exactEditRequiredParameters: Readonly<Record<string, readonly string[]>> = {
+  ChangeCanvas: ["aspect_ratio"],
+  ConfigureSubtitleTrack: ["subtitle_display"],
+  SetClipLock: ["clip_id", "locked"],
+  ConfirmClip: ["clip_id"],
+  ChangeCrop: ["clip_id", "fit_mode"],
+  ReorderClip: ["clip_id", "position"],
+};
+
+export function completedLocalEditReplyMatchesReceipt(turn: AssistantConversationTurn, taskId: string) {
   const proof = turn.result?.completed_local_edit;
   const response = assistantTaskTurnResult(turn)?.response;
   if (!response || turn.status !== "completed" || !proof || typeof proof !== "object"
@@ -118,6 +127,17 @@ export function completedSubtitleReplyMatchesReceipt(turn: AssistantConversation
     || !("result_version_id" in proof) || proof.result_version_id !== op.result_version_id
     || !("summary" in proof) || proof.summary !== turn.assistant_text || !turn.assistant_text.trim()) return false;
 
+  if (proof.scope === "exact_edit") {
+    if (response.provider !== "local" || !("action" in proof) || !proof.action || typeof proof.action !== "object"
+      || !("operation_type" in proof.action)) return false;
+    const { operation_type: operationType, ...parameters } = proof.action;
+    if (typeof operationType !== "string" || operationType !== op.operation_type
+      || !Object.prototype.hasOwnProperty.call(exactEditRequiredParameters, operationType)) return false;
+    const savedParameters = new Map<string, unknown>(Object.entries(payload));
+    return exactEditRequiredParameters[operationType].every(key => Object.prototype.hasOwnProperty.call(parameters, key))
+      && Object.entries(parameters).every(([key, value]) => (typeof value === "string" || typeof value === "boolean" || typeof value === "number")
+        && savedParameters.get(key) === value);
+  }
   if (proof.scope === "subtitle_position") {
     return response.provider === "local" && op.operation_type === "ConfigureSubtitleTrack"
       && "position" in proof && (proof.position === "top" || proof.position === "middle" || proof.position === "bottom")

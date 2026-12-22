@@ -1452,32 +1452,54 @@ describe("CreationTaskWorkspace", () => {
   });
 
   it.each([
-    {entry: "workbench", configured: false}, {entry: "workbench", configured: true},
-    {entry: "context", configured: false}, {entry: "context", configured: true},
-  ])("keeps an invalid subtitle value editable in $entry with model configured $configured", async ({entry, configured}) => {
+    {code: "local_edit_invalid_parameters", feedback: "请检查修改对象和参数，原要求已保留。", message: "把第99个镜头移到第2个"},
+    {code: "local_edit_invalid_style", feedback: "请检查字幕字号、描边宽度或透明度的取值，原要求已保留。", message: "字幕字号改成9999"},
+  ].flatMap(validation => [
+    {...validation, entry: "workbench", configured: false}, {...validation, entry: "workbench", configured: true},
+    {...validation, entry: "context", configured: false}, {...validation, entry: "context", configured: true},
+  ]))("keeps $code editable in $entry with model configured $configured", async ({entry, configured, code, feedback, message}) => {
     const initial = recoveryWorkspace();
     initial.task = { ...initial.task, stage: "montage" };
     mocks.getWorkspace.mockResolvedValue(initial);
     mocks.getRuntimeSettings.mockResolvedValue({ status: { llm: { configured } } });
     const request = vi.mocked(sendCreationTaskAssistantTurn);
-    request.mockRejectedValueOnce(new TransportError(422, "local_edit_invalid_style", "Raw value error", null, null, null, "not_submitted"));
+    request.mockRejectedValueOnce(new TransportError(422, code, "Raw value error", null, null, null, "not_submitted"));
     if (entry === "workbench") renderWorkbenchTask(initial);
     else renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
     const input = await readyInput(entry === "workbench" ? "任务对话要求" : "局部修改要求");
-    const message = "字幕字号改成9999";
     fireEvent.change(input, { target: { value: message } });
     const send = screen.getByRole("button", {name: "发送"});
     await waitFor(() => expect(send).toBeEnabled());
     send.focus();
     fireEvent.click(send);
 
-    expect(await screen.findByText("请检查字幕字号、描边宽度或透明度的取值，原要求已保留。")).toBeVisible();
+    expect(await screen.findByText(feedback)).toBeVisible();
     expect(input).toHaveValue(message);
     expect(input).toHaveFocus();
-    expect(screen.queryByText(/local_edit_invalid_style|Raw value error|暂时无法确认本次发送/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/local_edit_invalid_|Raw value error|暂时无法确认本次发送/)).not.toBeInTheDocument();
     expect(request).toHaveBeenCalledExactlyOnceWith(initial.task.id, expect.objectContaining({message}), expect.any(Function));
     if (configured) expect(request.mock.calls[0][1]).not.toHaveProperty("local_only");
     else expect(request.mock.calls[0][1]).toHaveProperty("local_only", true);
+  });
+
+  it("keeps an unconfirmed workbench send separate from a known local edit rejection", async () => {
+    const initial = recoveryWorkspace();
+    initial.task = { ...initial.task, stage: "montage" };
+    mocks.getWorkspace.mockResolvedValue(initial);
+    mocks.getRuntimeSettings.mockResolvedValue({ status: { llm: { configured: true } } });
+    const request = vi.mocked(sendCreationTaskAssistantTurn);
+    request.mockRejectedValueOnce(new TransportError(422, "local_edit_invalid_parameters", "暂时无法确认本次发送。请先查看当前对话中的结果。", null, null, null, "unknown"));
+    renderWorkbenchTask(initial);
+    const input = await readyInput("任务对话要求");
+    const message = "把第99个镜头移到第2个";
+    fireEvent.change(input, {target: {value: message}});
+    const send = screen.getByRole("button", {name: "发送"});
+    await waitFor(() => expect(send).toBeEnabled());
+    fireEvent.click(send);
+
+    expect(await screen.findByText("暂时无法确认这条要求是否送达。请先查看当前对话中的结果。")).toBeVisible();
+    expect(screen.queryByText("请检查修改对象和参数，原要求已保留。")).not.toBeInTheDocument();
+    expect(request).toHaveBeenCalledExactlyOnceWith(initial.task.id, expect.objectContaining({message}), expect.any(Function));
   });
 
   it("keeps an unsaved timeline behind the existing model gate", async () => {

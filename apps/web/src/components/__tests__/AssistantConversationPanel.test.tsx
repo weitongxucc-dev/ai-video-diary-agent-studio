@@ -4476,6 +4476,46 @@ it.each([
   expect(open).toHaveBeenCalledExactlyOnceWith("montage", turn);
 });
 
+it.each([
+  {label: "canvas", action: {operation_type: "ChangeCanvas", aspect_ratio: "16:9"}, payload: {aspect_ratio: "16:9", fit_mode: null}},
+  {label: "subtitle display", action: {operation_type: "ConfigureSubtitleTrack", subtitle_display: "none"}},
+  {label: "unlocked clip", action: {operation_type: "SetClipLock", clip_id: "clip-1", locked: false}, target: "定位修改的镜头"},
+  {label: "confirmed clip", action: {operation_type: "ConfirmClip", clip_id: "clip-1"}},
+  {label: "crop", action: {operation_type: "ChangeCrop", clip_id: "clip-1", fit_mode: "fill", crop_x: 0, crop_y: 0.5}, target: "定位修改的镜头"},
+  {label: "reorder", action: {operation_type: "ReorderClip", clip_id: "clip-1", position: 1}},
+  {label: "different crop parameter", action: {operation_type: "ChangeCrop", clip_id: "clip-1", fit_mode: "fill", crop_x: 0},
+    payload: {clip_id: "clip-1", fit_mode: "fill", crop_x: 0.5}, target: "定位修改的镜头", mismatch: true},
+  {label: "missing operation parameter", action: {operation_type: "ChangeCanvas"}, payload: {aspect_ratio: "16:9"}, mismatch: true},
+  {label: "different operation type", action: {operation_type: "SetClipLock", clip_id: "clip-1", locked: true},
+    savedType: "ConfirmClip", mismatch: true},
+  {label: "different request", action: {operation_type: "ConfirmClip", clip_id: "clip-1"}, requestId: "another-request", mismatch: true},
+  {label: "non-local result", action: {operation_type: "ConfirmClip", clip_id: "clip-1"}, provider: "deepseek", mismatch: true},
+])("keeps the result location and verifies the saved local edit for $label", ({action, payload, savedType, target, requestId, provider, mismatch}) => {
+  const saved = conversation("task");
+  const turn = saved.turns[0];
+  const summary = "这项修改已保存，可以撤销。成片尚未更新。";
+  turn.assistant_text = summary;
+  turn.status = "completed";
+  const {operation_type: operationType, ...parameters} = action;
+  const operation = {id: "exact-1", task_id: "task-one", workspace_id: saved.workspace_id, status: "applied",
+    operation_type: savedType ?? operationType, base_version_id: "before", result_version_id: "after",
+    payload: {base_version_id: "before", ...(payload ?? parameters)}};
+  turn.result = {kind: "task_turn", timeline_action: "apply",
+    completed_local_edit: {scope: "exact_edit", task_id: "task-one", request_id: requestId ?? "request-1",
+      operation_id: operation.id, base_version_id: "before", result_version_id: "after", summary, action},
+    response: {provider: provider ?? "local", timeline_action: "apply", edit_request: {task_id: "task-one", request_id: "request-1",
+      phase: "apply", status: "recorded", result: {operation}}}};
+  const open = vi.fn();
+  render(<AssistantConversationPanel state={state({conversation:saved})} input="" onInput={vi.fn()}
+    onSend={vi.fn()} onOpenResultStage={open} busy={false} configured scopeLabel="当前作品"/>);
+  expect(screen.getAllByText(summary)).toHaveLength(1);
+  const generic = screen.queryByText("修改已保存，可撤销；成片尚未重新生成");
+  if (mismatch) expect(generic).toBeVisible();
+  else expect(generic).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", {name: target ?? "查看当前剪辑"}));
+  expect(open).toHaveBeenCalledExactlyOnceWith("montage", turn);
+});
+
 it("keeps the concrete saved gain reply and folds supplementary admission facts", () => {
   const saved = conversation("task");
   const turn = saved.turns[0];

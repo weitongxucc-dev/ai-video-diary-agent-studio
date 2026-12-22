@@ -27,11 +27,11 @@ import { createPortal } from "react-dom";
 import remarkGfm from "remark-gfm";
 import Link from "next/link";
 import { getAgentRunTrajectory, getAssistantCapabilities, taskMediaJobLabel, taskMediaResourceCheckLabel } from "@/lib/api";
-import { isLocalEditInvalidStyle, isLocalEditNotResolved, localEditInvalidStyleMessage, localEditNotResolvedMessage } from "@/lib/api/creation-transport";
+import { isLocalEditNotResolved, localEditNotResolvedMessage, localEditValidationFeedback } from "@/lib/api/creation-transport";
 import type { AssistantConversation, AssistantConversationTurn, AssistantScriptToolReceipt, ResourceAdmissionReceipt } from "@/lib/types";
 import type { AgentRunTrajectory } from "@/lib/types/agent-runs";
 import type { AssistantGoalContinuation, AssistantInputReceipt, AssistantStoryboardRegeneration, AssistantScriptWindowRequest, AssistantResultStage, OpenAssistantResult } from "@/lib/types/assistant";
-import { completedSubtitleReplyMatchesReceipt, originalProductionJob, savedAssistantResultLocation, timelineEditTargetLabel } from "./creation-task/assistant-result-location";
+import { completedLocalEditReplyMatchesReceipt, originalProductionJob, savedAssistantResultLocation, timelineEditTargetLabel } from "./creation-task/assistant-result-location";
 import { completedAudioReplyMatchesReceipt } from "./creation-task/assistant-result-audio";
 import type { useAssistantConversation } from "@/components/useAssistantConversation";
 import { assistantTaskTurnResult, assistantTurnNeedsResultRefresh, assistantTurnHasUnknownRequest, assistantConversationGoal, assistantTurnScriptWindowRequest, assistantScriptWindowReadKey, assistantTurnGoalRefreshState, assistantSavedEditDeviceState } from "./useAssistantConversation";
@@ -786,7 +786,7 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
     || ["failed", "interrupted", "rejected"].includes(outcomeStatus ?? "");
   const resultNeedsAttention = otherResultNeedsAttention || readinessBlocked;
   const completedEditReply = !otherResultNeedsAttention && !businessSummary
-    && (completedAudioReplyMatchesReceipt(turn) || (taskScopeId && completedSubtitleReplyMatchesReceipt(turn, taskScopeId)));
+    && (completedAudioReplyMatchesReceipt(turn) || (taskScopeId && completedLocalEditReplyMatchesReceipt(turn, taskScopeId)));
   const resultSummaryRepeated = Boolean(resultSummary && turn.assistant_text.includes(resultSummary));
   const repeatedTimelineSave = continuation?.status === "confirmed" && Boolean(continuation.result_version_id)
     && /(?:已保存|已落到当前时间线)/.test(turn.assistant_text) && !resultNeedsAttention;
@@ -1377,8 +1377,8 @@ export function AssistantConversationPanel({
       else await onSend(text);
       focus?.focus();
     } catch (cause) {
-      const refusal = isLocalEditInvalidStyle(cause) ? localEditInvalidStyleMessage
-        : canSendLocally && isLocalEditNotResolved(cause) ? localEditNotResolvedMessage : null;
+      const refusal = localEditValidationFeedback(cause)
+        ?? (canSendLocally && isLocalEditNotResolved(cause) ? localEditNotResolvedMessage : null);
       if (refusal) {
         if (conversationId && state.isCurrentConversation(conversationId)) {
           setError(refusal);

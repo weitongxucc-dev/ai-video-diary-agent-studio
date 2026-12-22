@@ -124,18 +124,39 @@ it('preserves the original protocol failure reason and recovery in JSON and stre
 it.each(['JSON', 'stream', 'SSE error'].flatMap(mode => [
   {mode, code: 'local_edit_not_resolved', feedback: '这条要求需要模型理解。请先选择可用模型，原要求已保留。'},
   {mode, code: 'local_edit_invalid_style', feedback: '请检查字幕字号、描边宽度或透明度的取值，原要求已保留。'},
+  {mode, code: 'local_edit_invalid_parameters', feedback: '请检查修改对象和参数，原要求已保留。'},
 ]))('recognizes $code in the $mode response without exposing its raw message', async ({mode, code, feedback}) => {
   const submission_effect = 'not_submitted';
   const message = 'raw transport text';
   vi.stubGlobal('fetch', vi.fn(async () => mode === 'SSE error' ? new Response(`data: ${JSON.stringify({
     type: 'error', status: 422, failure: {code, submission_effect}, message,
   })}\n\n`) : Response.json({detail: {error: code, submission_effect, message}}, {status: 422})));
-  const {creationPlanRequest, assistantStreamRequest, isLocalEditNotResolved, isLocalEditInvalidStyle} = await import('../api/creation-transport');
+  const {creationPlanRequest, assistantStreamRequest, isLocalEditNotResolved, localEditValidationFeedback} = await import('../api/creation-transport');
   const failure = await (mode === 'JSON' ? creationPlanRequest('/api/task')
     : assistantStreamRequest('/api/task', {local_only: true}, vi.fn())).catch(cause => cause);
   expect(isLocalEditNotResolved(failure)).toBe(code === 'local_edit_not_resolved');
-  expect(isLocalEditInvalidStyle(failure)).toBe(code === 'local_edit_invalid_style');
+  expect(localEditValidationFeedback(failure)).toBe(code === 'local_edit_not_resolved' ? null : feedback);
   expect(failure).toMatchObject({status: 422, code, submissionEffect: submission_effect, message: feedback});
+});
+
+it.each(['unknown HTTP result', 'SSE without submission evidence', 'SSE after turn started'])('keeps %s unconfirmed even with the validation reason', async mode => {
+  const code = 'local_edit_invalid_parameters';
+  const message = 'raw transport text';
+  const started = {type: 'turn_started', turn_id: 'turn-a'};
+  const error = {type: 'error', status: 422, failure: {code}, message};
+  const frame = (event: unknown) => `data: ${JSON.stringify(event)}\n\n`;
+  vi.stubGlobal('fetch', vi.fn(async () => mode === 'unknown HTTP result'
+    ? Response.json({detail: {error: code, submission_effect: 'unknown', reason: message}}, {status: 422})
+    : new Response(mode === 'SSE after turn started'
+      ? frame(started) + frame({...error, failure: {code, submission_effect: 'not_submitted'}})
+      : frame(error))));
+  const {assistantStreamRequest, localEditValidationFeedback} = await import('../api/creation-transport');
+  const onEvent = vi.fn();
+  const failure = await assistantStreamRequest('/api/task', {}, onEvent).catch(cause => cause);
+  expect(localEditValidationFeedback(failure)).toBeNull();
+  expect(failure).toMatchObject({status: 422, submissionEffect: 'unknown',
+    message: '暂时无法确认本次发送。请先查看当前对话中的结果。'});
+  if (mode === 'SSE after turn started') expect(onEvent).toHaveBeenCalledWith(expect.objectContaining(started));
 });
 
 it.each([null, 'another_conflict'])('leaves an ordinary SSE error unchanged for failure code %s', async code => {
