@@ -113,18 +113,20 @@ def report_usage(turns, scope_visible, group_by, selected, offset, limit, failur
         task = turn['scope_id'] if turn['scope_kind'] == 'task' else turn['adopted_task']
         if task and not allowed('task', task):
             continue
-        rows = public_attempts(json.loads(turn['attempts'] or '[]'))
+        attempts = json.loads(turn['attempts'] or '[]')
+        rows = public_attempts(attempts)
         interruption = json.loads(turn['production_interruption']) if turn.get('production_interruption') else None
         reasons = diagnostic_reasons(turn, rows, interruption)
         if failure_reason and failure_reason not in reasons:
             continue
         dimensions = {'day': turn['created_at'][:10], 'task': task, 'conversation': turn['conversation_id']}
-        if not rows and (turn['attempts'] is None or failure_reason):
+        if not rows:
             historical = measured_tokens(json.loads(turn['provider_usage'] or 'null')) if turn['usage_status'] == 'known' else None
-            rows = [{'id': None, 'provider': _model(turn['provider']), 'model': _model(turn['model']),
-                     'request_id': None, 'attempt_number': None,
-                     'usage_status': turn.get('usage_status') if turn.get('usage_status') in USAGE_STATUSES else 'unknown',
-                     'provider_usage': historical, 'diagnostic_only': historical is None}]
+            if turn['attempts'] is None or failure_reason or (attempts == [] and historical is not None):
+                rows = [{'id': None, 'provider': _model(turn['provider']), 'model': _model(turn['model']),
+                         'request_id': None, 'attempt_number': None,
+                         'usage_status': turn.get('usage_status') if turn.get('usage_status') in USAGE_STATUSES else 'unknown',
+                         'provider_usage': historical, 'diagnostic_only': historical is None}]
         for row in reversed(rows):
             identity = row['id']
             if identity:

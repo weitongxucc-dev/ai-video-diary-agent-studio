@@ -409,6 +409,56 @@ def test_usage_report_scopes_replay_historical_and_partial_usage(tmp_path):
     assert report['count']==2 and len(report['details'])==1 and 'private message' not in str(report)
 
 
+def test_provider_usage_report_preserves_mixed_receipts_after_a_local_save(tmp_path):
+    from app.assistant.model_usage import report_usage
+
+    repo, _ = _usage_repositories(tmp_path)
+    conversation = repo.create('w', 'm', 'task', 'work')
+
+    def save(request_id, result):
+        current = repo.get(conversation['id'], 'w', 'm')
+        draft = repo.save_draft(conversation['id'], 'w', 'm', request_id, current['draft_version'])
+        turn, created = repo.create_turn_idempotent(conversation['id'], 'w', 'm', request_id,
+                                                    request_id, draft['draft_version'])
+        assert created
+        repo.finish_turn(turn['id'], 'completed', result=result)
+
+    def report(selected=None):
+        rows = repo.usage_turns('w', 'm', '2000', '2100')
+        return report_usage(rows, lambda kind, scope: (kind, scope) == ('task', 'work'),
+                            'provider', selected, 0, 20)
+
+    measured = {'id': 'e3a3e884-638c-43ec-bb48-582076b64495:1', 'provider': 'deepseek',
+                'status': 'succeeded', 'provider_usage': {'totalTokens': 12}, 'estimated_usd': 0.003}
+    pending = {'id': 'e3a3e884-638c-43ec-bb48-582076b64495:2', 'provider': 'minimax',
+               'status': 'unknown', 'http_status': 200, 'usage_status': 'unknown'}
+    save('historical-deepseek', {'provider': 'deepseek', 'usage_status': 'known',
+                               'provider_usage': {'totalTokens': 20}, 'model_attempts': []})
+    save('measured-deepseek', {'model_attempts': [measured, measured]})
+    save('pending-minimax', {'model_attempts': [pending], 'usage_status': 'unknown'})
+    save('historical-minimax', {'provider': 'minimax', 'usage_status': 'known',
+                               'provider_usage': {'totalTokens': 9}})
+    before_save = report()
+    save('local-edit', {'kind': 'task_turn', 'response': {'provider': 'local'},
+                       'completed_local_edit': {'operation_id': 'edit-1', 'result_version_id': 'version-2'}})
+
+    assert report() == before_save
+    groups = {group['key']: group for group in before_save['groups']}
+    assert set(groups) == {'deepseek', 'minimax'}
+    assert (groups['deepseek']['attempts'], groups['deepseek']['historical_turns']) == (1, 1)
+    assert groups['deepseek']['tokens'] == {'totalTokens': 12}
+    assert groups['deepseek']['historical_tokens'] == {'totalTokens': 20}
+    assert (groups['minimax']['attempts'], groups['minimax']['historical_turns']) == (1, 1)
+    assert groups['minimax']['historical_tokens'] == {'totalTokens': 9}
+    assert groups['minimax']['usage_status_counts'] == {'known': 0, 'estimated': 0, 'unknown': 1}
+    assert before_save['count'] == 4
+    records = {row['id']: row for row in before_save['details'] if row['id']}
+    assert records[measured['id']]['estimated_usd'] == 0.003
+    assert records[pending['id']]['estimated_usd'] is None
+    assert records[pending['id']]['provider_usage'] is None
+    assert report('deepseek')['count'] == 2
+
+
 def test_usage_report_keeps_attempt_request_and_unknown_usage_attribution():
     from app.assistant.model_usage import report_usage
 
