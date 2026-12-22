@@ -1329,14 +1329,14 @@ def test_local_command_requires_number_for_two_cues(metadata_http_state, tmp_pat
     chat_repo = seed_direct_editor(state, tmp_path, monkeypatch, True)
     chat = chat_repo.create('local', state.member.member_id, 'task', state.task.id)
     url = state.url + '/assistant/turn'
-    for target in ('当前字幕', '第0条字幕', '第3条字幕', '第2条字幕'):
+    for target in ('当前字幕', '第0条字幕', '第3条字幕', '第二条字幕'):
         msg = f'把{target}改为「第二句新文字」，其他不变。'
         chat = chat_repo.save_draft(chat['id'], 'local', state.member.member_id, msg, chat['draft_version'])
         res = state.client.post(url, json=dict(conversation_id=chat['id'], client_request_id=str(uuid4()),
             message=msg, expected_draft_version=chat['draft_version'], expected_reference_version=0,
             expected_timeline_version_id=state.base.id, expected_timeline_sequence=2,
             context_stage='subtitle_cover', local_only=True))
-        if target != '第2条字幕':
+        if target != '第二条字幕':
             error = 'local_edit_not_resolved' if target == '当前字幕' else 'local_edit_invalid_parameters'
             assert res.status_code == 422 and res.json()['detail']['error'] == error, res.text
             assert res.json()['detail']['submission_effect'] == 'not_submitted'
@@ -1469,7 +1469,8 @@ def test_fixed_commands_use_one_edit_journal_without_pi(metadata_http_state, tmp
         if kind == 'ConfigureSubtitleTrack':
             track, = state.repo.subtitle_records.list_subtitle_tracks('local', state.task.id, timeline_version_id=head)
             assert track.style['enabled'] == (message != '关闭字幕')
-        repeat = state.client.post(url, json=prepare(message, local_only=True)).json()
+        equivalent = message.replace('第1个镜头', '第一个镜头').replace('镜头1', '镜头一')
+        repeat = state.client.post(url, json=prepare(equivalent, local_only=True)).json()
         assert not repeat['timeline_action'] and not repeat['edit_request']
         for turn, commits in ((result, 1), (repeat, 0)):
             run = runs.find_agent_run_by_idempotency_key('assistant-turn:' + turn['turn_id'])

@@ -3,7 +3,9 @@ from copy import deepcopy
 import re
 
 from app.creation.editing.clips import ClipPreviewConflict, reorder_picture
-from app.creation.editing.command_compile import FixedCommand, canvas_request, display_request, indexed_reorder_command
+from app.creation.editing.command_compile import (
+    ORDINAL_NUMBER, FixedCommand, canvas_request, display_request, edit_index, indexed_reorder_command,
+)
 from app.creation.editing.fixed_audio import compile_fixed_audio
 from app.creation.editing.picture import EditConflict
 from app.creation.editing.subtitles import subtitle_display_selection
@@ -15,7 +17,7 @@ from app.schemas import CreationTaskExactEditRequest
 # must not be mistaken for consent to apply the first action.
 _SHOT = re.compile(
     r'(?:请|帮我)?(?:(?P<verb>锁定|解锁)|(?:把|将)?)'
-    r'(?:第\s*(?P<ordinal>[0-9]+)\s*个?镜头|镜头\s*(?P<number>[0-9]+))'
+    rf'(?:第\s*(?P<ordinal>{ORDINAL_NUMBER})\s*个?镜头|镜头\s*(?P<number>{ORDINAL_NUMBER}))'
     r'(?P<suffix>锁定|解锁|(?:改为|改成|设为)(?:完整显示|填充画面))?[。！!]?'
 )
 
@@ -49,8 +51,8 @@ def compile_fixed_command(stage, message, montage, read_tracks):
 
     shot = _SHOT.fullmatch(message)
     if shot and bool(shot['verb']) != bool(shot['suffix']):
-        index = int((shot['ordinal'] or shot['number']).lstrip('0')[:10] or '0') - 1
-        if not 0 <= index < len(clips):
+        index = edit_index(shot['ordinal'] or shot['number'])
+        if index is None or not 0 <= index < len(clips):
             raise EditConflict('镜头序号超出范围。')
         clip = clips[index]
         expected = deepcopy(montage)

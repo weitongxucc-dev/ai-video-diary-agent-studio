@@ -636,3 +636,36 @@ def test_parallel_tasks_keep_their_own_selected_model_and_readback(
 
     with ThreadPoolExecutor(max_workers=2) as workers:
         list(workers.map(send, jobs))
+
+
+def test_move_by_ordinal_is_local_but_preview_and_swaps_stay_distinct(storyboard, monkeypatch, request):
+    state = storyboard
+    isolate_assistant_turn_control(monkeypatch, request)
+    monkeypatch.setattr(main, 'settings', replace(main.settings, database_path=str(state.production.database_path)))
+    monkeypatch.setattr(main, 'run_task_turn', lambda *a, **kw: pytest.fail('unexpected model call'))
+    repo, member = main.conversation_repo, state.member.member_id
+    chat = repo.create(state.workspace_id, member, 'task', state.task.id)
+    before = current(state)
+    url = state.base_url + '/assistant/turn'
+
+    def submit(command, *, local_only=False):
+        draft = repo.get(chat['id'], state.workspace_id, member)
+        draft = repo.save_draft(chat['id'], state.workspace_id, member, command, draft['draft_version'])
+        return state.client.post(url, json=dict(conversation_id=chat['id'], client_request_id=str(uuid4()),
+            expected_draft_version=draft['draft_version'], expected_reference_version=0, message=command,
+            context_stage='montage', local_only=local_only,
+            expected_timeline_version_id=state.task.current_timeline_version_id,
+            expected_timeline_sequence=before['task']['timeline_sequence']))
+
+    for command in ('把第一个镜头移到第三位，只生成修改提案', '把第一个镜头和第三个镜头交换'):
+        rejected = submit(command, local_only=True)
+        assert rejected.status_code == 422 and rejected.json()['detail']['error'] == 'local_edit_not_resolved'
+        assert _plan(current(state)) == _plan(before)
+    moved = submit('把第一个镜头移到第三位')
+    assert moved.status_code == 200, moved.text
+    assert moved.json()['provider'] == 'local' and moved.json()['timeline_action'] == 'apply'
+    after = current(state)
+    assert [clip['id'] for clip in _plan(after)['clips']] == ['clip-2', 'clip-3', 'clip-1']
+    assert _plan(after)['audio_timeline'] == _plan(before)['audio_timeline']
+    assert after['task']['timeline_sequence'] == before['task']['timeline_sequence'] + 1
+    assert repo.get_task_goal(moved.json()['turn_id']) is None

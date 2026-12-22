@@ -23,8 +23,27 @@ class CommandParseRejected(Exception):
         self.status_code,self.detail=status_code,detail
 
 
+ORDINAL_NUMBER = r'(?:\d+|[一二三四五六七八九十]+)'
+
+
+def edit_index(value: str) -> int | None:
+    """Convert a spoken or written one-based ordinal to a zero-based index."""
+    if value.isdecimal():
+        digits = value.lstrip('0') or '0'
+        return int(digits) - 1 if len(digits) <= 9 else None
+    units = '一二三四五六七八九'
+    if len(value) == 1 and value in units:
+        return units.index(value)
+    tens = re.fullmatch(r'([一二三四五六七八九]?)十([一二三四五六七八九]?)', value)
+    if not tens:
+        return None
+    high = units.index(tens[1]) + 1 if tens[1] else 1
+    low = units.index(tens[2]) + 1 if tens[2] else 0
+    return high * 10 + low - 1
+
+
 def indexed_reorder_command(command: str, *, direct: bool = False) -> tuple[str, int, int] | None:
-    number = '(?:\\d+|[一二三四五六七八九十]+)'
+    number = ORDINAL_NUMBER
     ordinal = f'(?:镜头\\s*|第?)({number})(?:个)?(?:镜头)?'
     prefix = '(?:(?:那|你|现在|就|请|帮我|麻烦你|把|将)\\s*)*'
     suffix = '(?:一下)?(?:吧)?'
@@ -43,17 +62,10 @@ def indexed_reorder_command(command: str, *, direct: bool = False) -> tuple[str,
             raise CommandParseRejected(status_code=422, detail='请明确要交换的两个镜头序号，或镜头要移动到第几个位置；未生成修改。')
         return None
 
-    def integer(value):
-        if value.isdecimal():
-            return int(value.lstrip('0')[:10] or '0')
-        digits = {'一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
-        if value in digits:
-            return digits[value]
-        tens = re.fullmatch('([一二三四五六七八九]?)十([一二三四五六七八九]?)', value)
-        if tens is None:
-            raise CommandParseRejected(status_code=422, detail='镜头序号无法识别，请使用阿拉伯数字。')
-        return digits.get(tens[1], 1) * 10 + digits.get(tens[2], 0)
-    return ('swap' if swap else 'move', integer(match[1]) - 1, integer(match[2]) - 1)
+    first, second = edit_index(match[1]), edit_index(match[2])
+    if first is None or second is None:
+        raise CommandParseRejected(status_code=422, detail='镜头序号无法识别，请使用阿拉伯数字。')
+    return ('swap' if swap else 'move', first, second)
 
 
 def subtitle_text_from_command(command: str) -> str | None:
