@@ -18,7 +18,7 @@ from app.assistant.trace import runtime_receipt_fields
 from app.assistant.sessions import SessionLocks
 from app.assistant.runtime_context import prepare_runtime
 from app.assistant.runtime_checks import runtime_bundle
-from app.assistant.final_output_review import bind_review_observation
+from app.assistant.final_output_review import bind_review_observation, output_request
 from app.assistant.model_context import (
     REFERENCED_SHOT_PROMPT, bind_task_capabilities, capability_envelope, creation_goal_context,
     enrich_prompt, final_output_continuation, memory_message, output_continuation_context, task_message, task_stage_guidance,
@@ -73,6 +73,10 @@ def run_turn(
         business_handler = bind_review_observation(business_handler, source_binding, review)
         if continuation_context["business_event"]["phase"] == "execution" and review["state"] == "no_receipt":
             continuation_policy = {"kind": "final_output_review", "maxTurns": 1, "output": review["target"]}
+            if (output_request(message) == "sample" and not source_binding.get("input_id")
+                    and source_binding.get("goal_revision", "0") in ("0", 0)
+                    and not continuation_context.get("source_delivery_intent")):
+                continuation_policy["finishOnSample"] = True
     checks = check_runtime()
     for check in checks:
         if check["status"] != "ready":

@@ -2,12 +2,68 @@
 
 import json
 import math
+import re
 
 from app.creation_execution import CreationExecutionActor
 
 
 OUTPUT_IDENTITY = ("producer_job_id", "artifact_id", "sha256")
 FILE_REVISION = ("mtime_ns", "ctime_ns")
+
+
+# Classify the entire original request, never a tool name or a fragment of
+# assistant text. Named sample points, repairs, judgements and follow-ups
+# need more than a receipt for bounded frames.
+_EXPORT = r"(?:重新)?(?:(?:导出|输出)(?:当前剪辑|当前版本|这版成片|成片|视频)?|(?:生成|制作)(?:成片|视频))"
+_SAMPLE = r"(?:(?:导出|输出|生成|制作)(?:成片|视频)?(?:并|后|再|并且))?(?:实际)?抽查(?:当前)?成片(?:的?画面)?"
+
+
+def output_request(message):
+    text = message.strip()
+    for kind, pattern in (("export", _EXPORT), ("sample", _SAMPLE)):
+        if re.fullmatch(r"(?:请)?(?:帮我)?(?:只)?(?:实际)?" + pattern + r"[。！!]?", text):
+            return kind
+    return None
+
+
+def verified_output_report(goal, event, version, review):
+    """Only the host's current read and a matching persisted proof can end a goal."""
+    if (not review or goal.get("revision", 0) or goal.get("source_input_id") or goal.get("creation_adoption")
+            or event.get("status") != "succeeded" or event.get("task_id") != goal["task_id"]):
+        return None
+    target = review.get("target") or {}
+    if (not target.get("sha256") or not target.get("artifact_id") or not target.get("producer_job_id")
+            or event.get("result_version_id", version["timeline_version_id"]) != version["timeline_version_id"]
+            or target.get("task_id") != goal["task_id"]
+            or any(target.get(key) != version[key] for key in ("timeline_version_id", "timeline_sequence"))):
+        return None
+    intent = output_request(goal["original_instruction"])
+    if intent == "export" and event.get("phase") == "execution" and review["state"] == "no_receipt":
+        job = goal.get("production_result") or {}
+        if (job.get("video_ready") is True and job.get("status") == "succeeded"
+                and job.get("job_id") == target["producer_job_id"] == event.get("job_id")
+                and job.get("timeline_version_id") == target["timeline_version_id"]):
+            return {"status": "production_completed", "reason": "output_not_checked",
+                    "reply": "成片已生成，可以查看或保存。", "steps": [], "execution": None}
+    if intent != "sample" or review["state"] != "sampled":
+        return None
+    checkpoint = goal.get("completed_output_checkpoint") or {}
+    if (checkpoint.get("status") != "completed" or checkpoint.get("scope") != "production_and_output_observation"
+            or checkpoint.get("job_id") != target["producer_job_id"]
+            or checkpoint.get("timeline_version_id") != target["timeline_version_id"]
+            or checkpoint.get("sha256") != target["sha256"]):
+        return None
+    sample = review["receipts"][0]
+    if (sample.get("status") != "succeeded" or sample["job_id"] != checkpoint.get("observation_job_id")
+            or not confirmed_samples(sample.get("result"), target, sample["job_id"])):
+        return None
+    if (event.get("phase") == "observation" and event.get("result_kind") == "observation"
+            and event.get("job_id") == sample["job_id"] or event.get("phase") == "execution"
+            and event.get("job_id") == target["producer_job_id"]):
+        return {"status": "output_checked", "reason": "bounded_output_checkpoint_completed",
+                "reply": "成片已生成，实际画面抽查已完成。请在作品中查看采样结果和未检查的范围。",
+                "steps": [], "execution": None}
+    return None
 
 
 def review_facts(owner, goal, task, version, output, actor):

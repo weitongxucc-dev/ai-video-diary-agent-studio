@@ -2221,7 +2221,8 @@ class ConversationRepository:
                                         "unfinished_steps": []})
         return True
 
-    def claim_goal_event(self, candidate: dict, task_version: dict, *, max_rounds: int, selection_context: dict | None = None) -> dict | None:
+    def claim_goal_event(self, candidate: dict, task_version: dict, *, max_rounds: int,
+                         selection_context: dict | None = None, output_review: dict | None = None) -> dict | None:
         """Settle a bounded source delivery or claim one continuation turn.
 
         The event is consumed before any model/HTTP side effect. An interrupted
@@ -2257,7 +2258,7 @@ class ConversationRepository:
                     or (source_root["workspace_id"], source_root["member_id"]) != (root["workspace_id"], root["member_id"])
                     or event not in json.loads(event_source["events_json"])):
                 raise ValueError("接续只能消费已经核实并持久化的业务事件")
-            source_delivery = self._source_delivery_settlement(conn, root, event, event_source, task_version)
+            source_delivery = self._source_delivery_settlement(conn, root, event, event_source, task_version, output_review)
             if source_delivery is False:
                 return None
             if source_delivery is None and goal["round_count"] >= max_rounds:
@@ -2285,7 +2286,7 @@ class ConversationRepository:
                 result = {"kind": "task_turn", "response": response, "goal_business_actions": []}
                 if source_delivery["execution"] is not None:
                     response["execution_status"] = source_delivery["execution"]
-                if source_delivery["status"] == "production_completed":
+                if source_delivery["status"] == "production_completed" and source_delivery["execution"] is not None:
                     result["source_delivery_quality_ref"] = {"workspace_id": goal["workspace_id"], "task_id": goal["task_id"],
                         "result_version_id": event["result_version_id"]}
             conn.execute("INSERT INTO assistant_conversation_turns "
@@ -2318,14 +2319,16 @@ class ConversationRepository:
         return {"turn_id": turn_id, "conversation_id": root["conversation_id"], "goal": goal,
                 "request_context": context, "event": event, "source_turn_id": candidate["source_turn_id"]}
 
-    def _source_delivery_settlement(self, conn, root, event, event_source, task_version):
+    def _source_delivery_settlement(self, conn, root, event, event_source, task_version, output_review):
+        from app.assistant.final_output_review import verified_output_report
         from app.assistant.adopted_source_delivery import (has_pending_source_delivery_input,
             source_delivery_action_in_transaction, source_delivery_execution_matches, source_delivery_quality,
             source_delivery_reply)
 
         goal = root["goal"]
         action = source_delivery_action_in_transaction(self, goal, event, connection=conn)
-        if action not in {"save_only", "render_adopted"}:
+        report = verified_output_report(goal, event, task_version, output_review)
+        if report is None and action not in {"save_only", "render_adopted"}:
             return None
         creation = event["phase"] == "creation"
         if action == "save_only" and not creation:
@@ -2345,9 +2348,11 @@ class ConversationRepository:
         version = conn.execute("""SELECT v.id,v.sequence FROM creation_tasks t JOIN timeline_versions v
             ON v.id=json_extract(t.payload,'$.current_timeline_version_id') AND v.workspace_id=t.workspace_id AND v.task_id=t.id
             WHERE t.workspace_id=? AND t.id=?""", (goal["workspace_id"], goal["task_id"])).fetchone()
-        if (version is None or tuple(version) != (event.get("result_version_id"), task_version["timeline_sequence"])
-                or version["id"] != task_version["timeline_version_id"]):
+        if (version is None or tuple(version) != (task_version["timeline_version_id"], task_version["timeline_sequence"])
+                or report is None and version["id"] != event.get("result_version_id")):
             return wait("invalidated", "unrelated_timeline_change")
+        if report is not None:
+            return report
         result = json.loads(event_source["result_json"] or "{}")
         response = result.get("response") or {}
         steps = []

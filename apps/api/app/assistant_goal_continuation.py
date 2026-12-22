@@ -474,7 +474,8 @@ class GoalContinuationService:
             if not self._execution_available():
                 continue
             claim = self.repo.claim_goal_event(candidate, fresh["task_version"], max_rounds=self.max_rounds,
-                selection_context=fresh.get("selection_context"))
+                selection_context=fresh.get("selection_context"),
+                output_review=(fresh.get("facts") or {}).get("final_output_review"))
             if claim is None:
                 continue
             if claim.get("source_delivery_settled"):

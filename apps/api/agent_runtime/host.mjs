@@ -128,7 +128,7 @@ function callBusiness(operation, arguments_, {callId, toolCallId, signal}) {
     };
     businessResponses.set(callId, {
       abort,
-      complete: result => { cleanup(); boundary?.record(operation, result); resolve(result); },
+      complete: result => { cleanup(); boundary?.record(operation, result, toolCallId); resolve(result); },
       fail: error => { cleanup(); reject(error); },
     });
     signal.addEventListener('abort', abort, {once: true});
@@ -183,15 +183,33 @@ const inputExtension = creationInputExtension({
 });
 ({ session, rebindTools } = await openCreationSession({ ...input, businessCall,
   nativeCall:input.nativeEnabled?callBusiness:undefined,instrumentRuntime:result.instrumentRuntime, extensionFactories:input.inputEnabled ? [inputExtension] : [] }));
+let reviewSettled = false;
+if (input.continuationPolicy?.kind === "final_output_review" && input.continuationPolicy.finishOnSample === true) {
+  const afterToolCall = session.agent.afterToolCall;
+  session.agent.afterToolCall = async (call, signal) => {
+    const after = await afterToolCall?.(call, signal);
+    if (!abortRequested && !signal?.aborted && outputReviewBoundary?.canFinish({...call,
+      result: {...call.result, details: after?.details ?? call.result.details}, isError: after?.isError ?? call.isError})
+        && !result.value().tool_results.some(event => event.isError !== false)) {
+      reviewSettled = true;
+      return {...after, terminate:true};
+    }
+    return after;
+  };
+}
 let authorizationRefusal = false;
 function finalResult() {
   const collected = result.value();
-  return authorizationRefusal ? {...collected, status:"settled",
-    answer:"服务端核实素材路径超出本次授权范围，未保存这次修改。请选择已授权素材，或完成授权并重新扫描后再继续。"}
-    : collected;
+  if (authorizationRefusal) return {...collected, status:"settled",
+    answer:"服务端核实素材路径超出本次授权范围，未保存这次修改。请选择已授权素材，或完成授权并重新扫描后再继续。"};
+  if (reviewSettled && outputReviewBoundary && collected.status === "settled" && !abortRequested) {
+    return {...collected, answer:"已抽查当前成片的实际画面。请在作品中查看采样结果和检查范围。"};
+  }
+  return collected;
 }
 session.subscribe(event => {
   const observed = Number.isFinite(event.timestamp) ? event : {...event,timestamp:Date.now()};
+  if (observed.type === "turn_start") reviewSettled = false;
   result.observe(observed);
   // The original turn's intent receipt is recorded by the business handler.
   // Keep this internal tool row out of the conversation without delaying assistant text.

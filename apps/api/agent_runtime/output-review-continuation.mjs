@@ -19,7 +19,19 @@ export function outputReviewContinuationMessage({policy, inputEnabled, abortRequ
 // The model sees the original tools. Only the original final output and its
 // receipt are reachable through the business pipe during the internal reply.
 export function createOutputReviewBoundary(frozen) {
-  let requestId, observationJobId;
+  let requestId, observationJobId, confirmedRead;
+
+  function confirmed(job) {
+    const observed = job?.result;
+    return observationJobId && job?.job_id === observationJobId && job.status === "succeeded" && job.result_kind === "observation"
+      && observed?.observation_id === observationJobId && observed.output_role === "composed_output"
+      && observed.target?.kind === "final" && observed.measurement_scope === "actual_output_bounded_frames"
+      && ["task_id", "timeline_version_id", "timeline_sequence"].every(key => observed[key] === frozen[key])
+      && ["artifact_id", "sha256", "producer_job_id"].every(key => observed.output?.[key] === frozen[key])
+      && Array.isArray(observed.samples) && observed.samples.some(sample =>
+        Number.isFinite(sample?.frame_timestamp_seconds) && sample.frame_timestamp_seconds >= 0);
+  }
+
   return {
     arguments(operation, args) {
       if (args.task_id !== frozen.task_id) return null;
@@ -35,13 +47,24 @@ export function createOutputReviewBoundary(frozen) {
       const {artifact_id, sha256, producer_job_id} = frozen;
       return {...args, frozen_output: {artifact_id, sha256, producer_job_id}};
     },
-    record(operation, receipt) {
+    record(operation, receipt, toolCallId) {
       if (receipt.ok !== true) return;
-      if (operation === "observe_task_output") observationJobId = receipt.value?.job_id;
+      if (operation === "observe_task_output" && receipt.value?.result_kind === "observation") {
+        observationJobId = receipt.value.job_id;
+      }
       if (operation === "read_task_observation_request" && receipt.value?.request_id === requestId
           && receipt.value.status === "recorded" && receipt.value.result?.result_kind === "observation") {
         observationJobId = receipt.value.result.job_id;
       }
+      // Only the verified host response for this particular read can end the
+      // internal review. An accepted or still-running job is not a sample.
+      if (operation === "read_task_media_job" && toolCallId && confirmed(receipt.value)) confirmedRead = toolCallId;
+    },
+    canFinish({assistantMessage, toolCall, args, result, isError}) {
+      const calls = assistantMessage.content.filter(block => block.type === "toolCall");
+      return assistantMessage.stopReason === "toolUse" && calls.length === 1 && isError === false
+        && toolCall.name === "read_task_media_job" && toolCall.id === confirmedRead && args.job_id === observationJobId
+        && result.details?.kind === "task_media_job" && confirmed(result.details.media_job);
     },
   };
 }

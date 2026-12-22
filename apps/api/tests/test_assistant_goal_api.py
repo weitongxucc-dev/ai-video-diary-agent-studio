@@ -526,6 +526,61 @@ def test_original_request_correction_requires_actual_422_no_side_effect(edit_res
         assert verified["no_side_effect"] is True
 
 
+@pytest.mark.parametrize("phase,raw,expected", [
+    ("execution", "请重新输出当前剪辑。", "production_completed"),
+    ("observation", "导出并抽查成片画面。", "output_checked"),
+    ("observation", "导出并抽查成片画面，然后替换第三个镜头", None),
+    ("observation", "抽查成片开头、中间和结尾", None),
+    ("execution", "导出并抽查成片", None),
+])
+def test_only_fully_satisfied_output_request_settles_without_model_round(state, phase, raw, expected):
+    # Persist a real task request and event. Only the registered output reader
+    # and bounded sample facts are fixtures; no provider or render is needed.
+    state.finish()
+    repo = state.conversations
+    ws, member, task = state.workspace_id, state.member.member_id, state.task.id
+    chat = repo.create(ws, member, "task", task)
+    draft = repo.save_draft(chat["id"], ws, member, raw, chat["draft_version"])
+    version = {"timeline_version_id": state.version.id, "timeline_sequence": state.version.sequence}
+    turn, _ = repo.create_turn_idempotent(chat["id"], ws, member, raw, str(uuid4()), draft["draft_version"],
+        request_context={"kind": "task", "task_id": task, "stage": "montage", "selected_object_refs": [],
+                         "playhead_ms": None, "target_snapshot": version})
+    scan = phase == "observation"
+    kind, job_id = ("media_job", "scan") if scan else ("execution_status", "render")
+    response = {"media_job": {"job_id": "scan", "status": "queued"}} if scan else {
+        "execution_status": {"job": {"id": "render", "status": "queued"}}}
+    repo.finish_turn(turn["id"], "completed", "已安排", result={"kind": "task_turn", "response": response,
+        "goal_business_actions": [{"kind": kind, "id": job_id}]})
+    goal = repo.register_task_goal(turn["id"])
+    main._bind_goal_business_scope(state.request, goal)
+    repo.task_goal_input_authorized = main._task_authorizations_for_goal().adopted_goal_input_valid
+    event = {"type": "business_result", "event_id": "completed-output", "task_id": task, "phase": phase,
+             "status": "succeeded", "job_id": job_id,
+             **({"result_kind": "observation"} if scan else {})}
+    assert repo.project_business_result(turn["id"], ws, member, event, response_patch={}, message="制作结果已更新")
+    target = {**version, "task_id": task, "artifact_id": "file", "sha256": "a" * 64, "producer_job_id": "render"}
+    sample = {"job_id": "scan", "status": "succeeded", "result": {**version, "task_id": task,
+        "observation_id": "scan", "target": {"kind": "final"}, "output_role": "composed_output",
+        "measurement_scope": "actual_output_bounded_frames", "output": target, "samples": [{"frame_timestamp_seconds": 1}]}}
+    review = {"target": target, "state": "sampled" if scan else "no_receipt", "receipts": [sample] if scan else []}
+    checkpoint = {"timeline_version_id": state.version.id, "sha256": target["sha256"], "status": "completed",
+                  "scope": "production_and_output_observation", "job_id": "render", "observation_job_id": "scan"}
+    production = {"scope": "production", "timeline_version_id": state.version.id, "status": "succeeded",
+                  "job_id": "render", "video_ready": True}
+    assert repo.record_goal_output_checkpoint(turn["id"], checkpoint if scan else None, production_result=production)
+    candidate = next(item for item in repo.goal_event_candidates() if item["event"] == event)
+    claim = repo.claim_goal_event(candidate, version, max_rounds=3, output_review=review)
+    assert claim is not None
+    current = repo.get_task_goal(turn["id"])
+    if expected:
+        child = repo.get_turn(claim["turn_id"])
+        assert child["status"] == "completed" and child["result"]["response"]["provider"] == "local"
+        assert current["status"] == expected and current["round_count"] == 0
+        assert repo.claim_goal_event(candidate, version, max_rounds=3, output_review=review) is None
+    else:
+        assert current["round_count"] == 1 and current["status"] == "running"
+
+
 def test_background_partial_output_review_reports_measured_duration_without_certifying_goal(state, monkeypatch):
     from app.assistant_goal_continuation import GoalResultProjection
     from app.creation.duration_requirement import DurationRequirement

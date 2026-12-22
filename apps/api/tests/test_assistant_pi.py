@@ -1167,6 +1167,11 @@ def test_current_output_continuation_keeps_verified_receipts_in_one_model_messag
             assert 'target={"kind":"final"}' in payload["systemPrompt"]
             assert "final_output_review" in payload["systemPrompt"] and "no_receipt" in payload["systemPrompt"]
     assert len({payload["sessionId"] for payload in captured}) == 5
+    for instruction, enabled in [("导出并抽查成片", True), ("导出并抽查成片，然后调整音量", False)]:
+        run_task_turn(settings, workspace_id="local", task_id="task", conversation_id="conversation", message=instruction,
+            stage="montage", selected_refs=[], playhead_ms=None, turn_id="verify", task_version=scope,
+            source_binding={"turn_id": "verify"}, business_handler=object(), continuation_context=execution)
+        assert captured[-1]["continuationPolicy"].get("finishOnSample", False) is enabled
 
 
 def test_pi_events_keep_thinking_outside_answer_without_rewriting_text():

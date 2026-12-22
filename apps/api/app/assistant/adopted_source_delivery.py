@@ -147,7 +147,7 @@ def source_delivery_reply(quality):
 
 def has_pending_source_delivery_input(conversations, goal, *, connection):
     """An accepted append can precede the revision change at consumption."""
-    source_turn = goal["creation_adoption"]["turn_id"]
+    source_turn = (goal.get("creation_adoption") or {}).get("turn_id") or goal["original_turn_id"]
     inputs = list_inputs(connection, goal["conversation_id"], goal["workspace_id"], goal["member_id"])
     for item in inputs:
         if item["status"] != "accepted":
