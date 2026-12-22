@@ -241,6 +241,21 @@ def test_new_cap_cannot_assume_zero_for_an_interrupted_legacy_turn(tmp_path):
     assert repo.reserve_model_attempt(*fresh, admission, request(admission))
 
 
+@pytest.mark.parametrize(('prior_result', 'can_continue'), [
+    ({'provider':'deepseek', 'usage_status':'unknown', 'provider_usage':None, 'model_attempts':[]}, True),
+    ({'provider':'deepseek', 'usage_status':'unknown', 'provider_usage':None}, False),
+    ({'provider':'deepseek', 'provider_usage':{'totalTokens':7}, 'model_attempts':[]}, False),
+])
+def test_no_attempt_terminal_receipt_does_not_infer_charge_from_selected_provider(tmp_path, prior_result, can_continue):
+    repo = ConversationRepository(tmp_path / 'budget.db')
+    origin = start(repo)
+    repo.finish_turn(origin[-1], 'completed', result=prior_result)
+
+    child = start(repo, origin[2], source_kind='business_event', original_turn_id=origin[-1])
+    admission = ModelAdmission.from_settings(settings())
+    assert repo.reserve_model_attempt(*child, admission, request(admission)) is can_continue
+
+
 def test_authority_and_goal_are_read_from_original_receipts(tmp_path):
     repo = ConversationRepository(tmp_path / "budget.db")
     scope = start(repo)
@@ -331,3 +346,23 @@ def test_adoption_shares_the_home_allowance_and_rechecks_revocation(goal_case):
     records.save_task_authorization(replace(authority, revision=authority.revision+1,
         revoked_at=case.authorizations.clock()), expected_revision=authority.revision)
     assert not repo.reserve_model_attempt(*child, raised, request(raised))
+
+
+def test_unbounded_continuation_still_rechecks_task_revocation_before_dispatch(goal_case):
+    case = goal_case
+    repo = case.conversations
+    complete(case)
+    roots = register(case)
+    bind(case, roots)
+    candidate, = repo.goal_event_candidates()
+    goal = repo.get_task_goal(roots[0])
+    claim = repo.claim_goal_event(candidate, goal['target_snapshot'], max_rounds=8)
+    child = ('local', case.actor.member_id, case.chat['id'], claim['turn_id'])
+    unbounded = ModelAdmission.from_settings(replace(settings(), llm_goal_budget=None))
+    assert repo.reserve_model_attempt(*child, unbounded, request(unbounded))
+
+    records = case.repo.task_authorization_records
+    authority = records.get_task_authorization('local', case.task.id)
+    records.save_task_authorization(replace(authority, revision=authority.revision + 1,
+        revoked_at=case.authorizations.clock()), expected_revision=authority.revision)
+    assert not repo.reserve_model_attempt(*child, unbounded, request(unbounded))

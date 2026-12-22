@@ -104,8 +104,9 @@ def _prior_unpriced_usage(conn, conversation, root):
             )
         ) OR (COALESCE(json_array_length(t.result_json,'$.model_attempts'), 0)=0 AND (
             json_extract(t.result_json,'$.provider_usage') IS NOT NULL
-            OR COALESCE(json_extract(t.result_json,'$.provider'), json_extract(t.result_json,'$.response.provider'))
-                NOT IN ('local','ollama','lmstudio')
+            OR (COALESCE(json_type(t.result_json,'$.model_attempts'), '')<>'array'
+                AND COALESCE(json_extract(t.result_json,'$.provider'), json_extract(t.result_json,'$.response.provider'))
+                    NOT IN ('local','ollama','lmstudio'))
             OR (json_extract(t.result_json,'$.reason') IN ('api_restarted','api_shutdown','goal_runner_interrupted')
                 AND NOT EXISTS (SELECT 1 FROM assistant_model_reservations b WHERE b.turn_id=t.id AND b.goal_id=?))
         ))
@@ -148,6 +149,12 @@ class ModelAdmission:
             return False
         root, task = goal
         workspace, _, conversation, turn = scope
+        if task and conn.execute("""
+            SELECT 1 FROM task_authorizations WHERE workspace_id=? AND task_id=? AND
+              (revoked_at IS NOT NULL OR (expires_at IS NOT NULL AND
+                   COALESCE(julianday(expires_at),0)<=julianday('now')))
+        """, (workspace, task)).fetchone():
+            return False
         prior = conn.execute("""
             SELECT currency, SUM(CASE WHEN inconsistent=0 THEN COALESCE(accounted_micros, reserved_micros) END) AS used,
                    MAX(inconsistent) AS blocked FROM assistant_model_reservations
@@ -163,12 +170,6 @@ class ModelAdmission:
             if prior[0]["currency"] != self.policy.currency or prior[0]["blocked"]:
                 return False
             used = prior[0]["used"]
-        if task and conn.execute("""
-            SELECT 1 FROM task_authorizations WHERE workspace_id=? AND task_id=? AND
-              (revoked_at IS NOT NULL OR (expires_at IS NOT NULL AND
-                   COALESCE(julianday(expires_at),0)<=julianday('now')))
-        """, (workspace, task)).fetchone():
-            return False
         attempts = public_attempts([event.get("attempt")])
         if not attempts:
             return False
