@@ -230,3 +230,25 @@ def test_silent_subtitle_timing_preserves_prior_text_and_undoes_only_original_ti
     assert restored_track['cues'] == text_track['cues']
     assert restored['task']['timeline_sequence'] == after_timing['task']['timeline_sequence'] + 1
     assert restored['montage']['audio_timeline'] == before['montage']['audio_timeline']
+
+
+def test_move_caption_preserves_unspecified_style_and_describes_position(subtitle_http):
+    case, client, _ = subtitle_http
+    created = create_source(case, client)
+    base = f"/api/creation-tasks/{created['task_id']}"
+    first = {**first_cue(created['timeline_version_id']), 'language': 'zh-CN', 'text': '开场'}
+    assert client.post(base + '/edits/exact', json=first).status_code == 200
+    before = client.get(base).json()
+    track, = before['subtitle_tracks']
+    cue, = track['cues']
+    command = {**binding(before['task']['current_timeline_version_id'], before['task']['timeline_sequence']),
+               'operation_type': 'UpdateSubtitleCue', 'track_id': track['id'], 'cue_id': cue['id'],
+               'style': {'position': 'top'}}
+    saved = client.post(base + '/edits/exact', json=command)
+    assert saved.status_code == 200, saved.text
+    updated, = client.get(base).json()['subtitle_tracks']
+    assert updated['style'] == {**track['style'], 'position': 'top'}
+    assert updated['cues'] == [cue]
+    proposal = case.repo.edit_records.get_edit_proposal('local', saved.json()['operation']['proposal_id'])
+    assert '底部' in proposal.preview['before']['detail']
+    assert '顶部' in proposal.preview['after']['detail']

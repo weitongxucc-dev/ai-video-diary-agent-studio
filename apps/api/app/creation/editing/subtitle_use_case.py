@@ -406,10 +406,11 @@ class SubtitleEditUseCase:
         start = values.get('start_seconds') if values.get('start_seconds') is not None else cue.start_seconds
         end = values.get('end_seconds') if values.get('end_seconds') is not None else cue.end_seconds
         candidate = replace(cue, text=normalized_text, start_seconds=start, end_seconds=end)
-        candidate_track = replace(track, cues=[candidate if item.id == cue.id else item for item in track.cues])
+        style = {**track.style, **(values.get('style') or {})}
+        candidate_track = replace(track, style=style, cues=[candidate if item.id == cue.id else item for item in track.cues])
         try:
-            subtitle_schedule([replace(track, status="valid", style={**track.style, "enabled": True},
-                cues=[candidate if item.id == cue.id else item for item in track.cues])], montage.duration_seconds)
+            subtitle_schedule([replace(candidate_track, status="valid", style={**style, "enabled": True})],
+                              montage.duration_seconds)
             changed_tracks = synchronize_linked_subtitle_cue(tracks, track, candidate_track, cue.id, montage.duration_seconds,
                                             invalidate_all_english_on_text_change=True)
         except ValueError as exc:
@@ -421,7 +422,7 @@ class SubtitleEditUseCase:
             normalized_text != cue.text
             or normalized_line_breaks != cue.line_breaks
             or values.get('emphasis') is not None
-            or values.get('style') is not None
+            or style != track.style
         )
         if not changed:
             raise SubtitleNoChange(True)
@@ -435,7 +436,7 @@ class SubtitleEditUseCase:
             "end_seconds": end,
             "line_breaks": normalized_line_breaks,
             "emphasis": values.get('emphasis') if values.get('emphasis') is not None else cue.emphasis,
-            "style": values.get('style') if values.get('style') is not None else track.style,
+            "style": style,
             "expected_text": cue.text,
             "base_version_id": base_version.id,
         }
@@ -443,6 +444,12 @@ class SubtitleEditUseCase:
             "before": {"ref": target_refs[0], "label": "当前字幕", "detail": f"{cue.start_seconds:.2f}–{cue.end_seconds:.2f} 秒 · {cue.text}"},
             "after": {"ref": target_refs[0], "label": "修改后字幕", "detail": f"{start:.2f}–{end:.2f} 秒 · {normalized_text}"},
         }
+        positions = {"top": "顶部", "middle": "居中", "bottom": "底部"}
+        before = track.style.get("position", "bottom")
+        after = style.get("position", "bottom")
+        if before != after and before in positions and after in positions:
+            preview["before"]["detail"] = f"{positions[before]} · {preview['before']['detail']}"
+            preview["after"]["detail"] = f"{positions[after]} · {preview['after']['detail']}"
         effects = ["确认后只重建字幕产物并使当前视频输出失效；不会重新生成配音或镜头。"]
         effects.extend(
             f"{'中文' if before.language == 'zh-CN' else '英文'}字幕新增无字幕时段：{start:.2f}–{end:.2f} 秒。"
