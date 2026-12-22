@@ -137,13 +137,16 @@ function SubtitleCueEditor({
 
 function SubtitleStyleEditor({ style, cacheKey, busy, onDraftChange, onPreview }: {
   cacheKey: string;
-  style: CreationTaskSubtitleTrack["style"]; busy: boolean; onDraftChange: () => void;
+  style: Partial<CreationTaskSubtitleTrack["style"]>; busy: boolean; onDraftChange: () => void;
   onPreview: (input: CreationTaskExactEditInput) => void;
 }) {
+  // Saved tracks can contain only explicit overrides. Use the renderer's defaults
+  // for the controls and compare against the same baseline when saving a patch.
   const initial = useMemo(() => ({
-    name: style.name, font_family: style.font_family, font_size: style.font_size,
-    primary_color: style.primary_color, emphasis_color: style.emphasis_color,
-    position: style.position, bilingual_order: style.bilingual_order, enabled: style.enabled,
+    name: style.name, font_family: style.font_family ?? "", font_size: style.font_size ?? 40,
+    primary_color: style.primary_color ?? "#FFFFFF", emphasis_color: style.emphasis_color ?? "#FFD54F",
+    position: style.position ?? "bottom", bilingual_order: style.bilingual_order ?? "source_then_translation",
+    enabled: style.enabled,
     stroke_width: style.stroke_width ?? 3, stroke_color: style.stroke_color ?? "#000000",
     background_color: style.background_color ?? "#000000", background_opacity: style.background_opacity ?? 158 / 255,
   }), [style.name, style.font_family, style.font_size, style.primary_color, style.emphasis_color,
@@ -151,15 +154,16 @@ function SubtitleStyleEditor({ style, cacheKey, busy, onDraftChange, onPreview }
     style.background_color, style.background_opacity]);
   const [draft, setDraft] = useWorkspaceViewState(`subtitle.style:${cacheKey}:${JSON.stringify(initial)}`, initial);
   const changed = JSON.stringify(draft) !== JSON.stringify(initial);
+  const invalidFont = (value: typeof draft) => value.font_family !== initial.font_family && !value.font_family.trim();
   const save=(value=draft)=>{
-    if(busy||!value.font_family.trim())return;
+    if(busy||invalidFont(value))return;
     const patch=Object.fromEntries(Object.entries(value).filter(([key,v])=>key!=="enabled"&&initial[key as keyof typeof initial]!==v));
     if(Object.keys(patch).length)onPreview({operation_type:"ConfigureSubtitleTrack",style:patch});
   };
   const change=(patch:Partial<typeof draft>,apply=false)=>{onDraftChange();const next={...draft,...patch};setDraft(next);if(apply)save(next);};
   return <section className={styles.styleEditor} aria-label="全部字幕样式">
     <div className={styles.cueFields} onBlur={event=>{if(event.target instanceof HTMLInputElement&&event.target.validity.valid)save();}}>
-      <label><span>本机字体</span><input aria-label="字幕字体" disabled={busy} value={draft.font_family} onChange={event => change({font_family:event.target.value})} /></label>
+      <label><span>本机字体</span><input aria-label="字幕字体" placeholder="默认字体" disabled={busy} value={draft.font_family} onChange={event => change({font_family:event.target.value})} /></label>
       <label><span>字号</span><input aria-label="字幕字号" required type="number" min="1" max="1920" disabled={busy} value={draft.font_size} onChange={event => change({font_size:Number(event.target.value)})} /></label>
       <label><span>位置</span><AppSelect aria-label="字幕位置" disabled={busy} value={draft.position} onValueChange={newValue => change({position:newValue as typeof draft.position},true)}><AppSelectOption value="top">顶部</AppSelectOption><AppSelectOption value="middle">居中</AppSelectOption><AppSelectOption value="bottom">底部</AppSelectOption></AppSelect></label>
       <label><span>双语顺序</span><AppSelect aria-label="字幕双语顺序" disabled={busy} value={draft.bilingual_order} onValueChange={newValue => change({bilingual_order:newValue as typeof draft.bilingual_order},true)}><AppSelectOption value="source_then_translation">原文在上</AppSelectOption><AppSelectOption value="translation_then_source">译文在上</AppSelectOption></AppSelect></label>
@@ -167,7 +171,7 @@ function SubtitleStyleEditor({ style, cacheKey, busy, onDraftChange, onPreview }
       <label><span>描边宽度</span><input aria-label="字幕描边宽度" required type="number" min="0" max="12" disabled={busy} value={draft.stroke_width} onChange={event => change({stroke_width:Number(event.target.value)})} /></label>
       <label><span>背景不透明度 {Math.round(draft.background_opacity*100)}%</span><input aria-label="字幕背景不透明度" type="range" min="0" max="100" disabled={busy} value={Math.round(draft.background_opacity*100)} onChange={event => change({background_opacity:Number(event.target.value)/100})} onPointerUp={()=>save()} onKeyUp={()=>save()} /></label>
     </div>
-    <button className={styles.secondaryButton} type="button" disabled={busy || !changed || !draft.font_family.trim()} onClick={()=>save()}>保存字幕样式</button>
+    <button className={styles.secondaryButton} type="button" disabled={busy || !changed || invalidFont(draft)} onClick={()=>save()}>保存字幕样式</button>
   </section>;
 }
 

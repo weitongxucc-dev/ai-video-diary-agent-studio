@@ -114,6 +114,22 @@ describe("compact subtitle workspace real callbacks",()=>{
  it("applies one selected real color through the existing global-style operation",async()=>{
   const c=mount();const user=userEvent.setup();await user.click(screen.getByRole("tab",{name:"样式"}));await user.click(screen.getByRole("button",{name:"字幕文字颜色"}));await user.click(await screen.findByRole("button",{name:"字幕文字颜色 #4F8BFF"}));expect(c.onPreviewExact).toHaveBeenLastCalledWith({operation_type:"ConfigureSubtitleTrack",style:{primary_color:"#4F8BFF"}});
  });
+ it("opens an existing subtitle with only its position saved and submits only the chosen color", async () => {
+  const workspace = fixture();
+  const activeTrack = workspace.subtitle_tracks[0];
+  activeTrack.style = {position:"top"} as CreationTaskSubtitleTrack["style"];
+  const {onPreviewExact} = mount(workspace);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("tab", {name:"样式"}));
+  expect(screen.getByLabelText("字幕位置")).toHaveAttribute("data-selected-value", "top");
+  await user.click(screen.getByRole("button", {name:"字幕文字颜色"}));
+  expect(await screen.findByRole("button", {name:"字幕文字颜色 #FFFFFF"})).toHaveAttribute("aria-pressed", "true");
+  expect(onPreviewExact).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", {name:"字幕文字颜色 #4F8BFF"}));
+  expect(onPreviewExact).toHaveBeenCalledExactlyOnceWith({
+   operation_type:"ConfigureSubtitleTrack", style:{primary_color:"#4F8BFF"},
+  });
+ });
  it("keeps subtitle export language in its nearby settings popup and closes to the same trigger",async()=>{
   const w=fixture();const c=mount(w,w.subtitle_tracks[1]);const user=userEvent.setup();expect(screen.queryByLabelText("保存字幕语言")).not.toBeInTheDocument();await user.click(screen.getByRole("button",{name:"保存字幕"}));expect(c.onSaveSubtitle).toHaveBeenCalledWith("en");
   const trigger=screen.getByRole("button",{name:"字幕导出设置"});await user.click(trigger);expect(await screen.findByLabelText("保存字幕语言")).toHaveAttribute("data-selected-value","en");await user.keyboard("{Escape}");await waitFor(()=>expect(trigger).toHaveFocus());
