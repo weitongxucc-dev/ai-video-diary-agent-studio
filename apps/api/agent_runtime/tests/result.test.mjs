@@ -360,7 +360,10 @@ test("a retryable 500 without usage leaves the turn total unknown after a measur
         await options.fetch(model.baseUrl);
         await options.fetch(model.baseUrl);
         await options.onProviderStreamEvent({usage:{prompt_tokens:10, completion_tokens:4, total_tokens:14}}, model);
-        return {stopReason:"stop"};
+        const success = {role:"assistant", stopReason:"stop", content:[],
+          usage:{input:10, output:4, totalTokens:14, cost:{total:0.02}}};
+        result.observe({type:"message_end", message:success});
+        return success;
       })();
       return {result:() => done};
     },
@@ -375,11 +378,38 @@ test("a retryable 500 without usage leaves the turn total unknown after a measur
   assert.equal(requests, 2);
   assert.equal(failed.http_status, 500);
   assert.equal(failed.provider_usage, null);
+  assert.equal(failed.estimated_usd, null);
   assert.equal(success.retry_of, failed.id);
   assert.equal(success.status, "succeeded");
   assert.equal(success.provider_usage.totalTokens, 14);
+  assert.equal(success.estimated_usd, 0.02);
   assert.equal(settled.usage_status, "unknown");
   assert.equal(settled.provider_usage, null);
+  assert.equal(settled.usage_details.estimated_cost, null);
+});
+
+test("turn cost sums each model attempt when all SDK estimates are known", async () => {
+  const result = createSessionResult("all-costs-known", "deepseek", "deepseek-flash");
+  const model = {id:"deepseek-flash", api:"openai-completions", baseUrl:"https://example.test"};
+  const runtime = {streamSimple(_model, context, options) {
+    const done = (async () => {
+      await options.fetch(model.baseUrl);
+      const message = {role:"assistant", stopReason:context.stopReason, content:[],
+        usage:{input:3, output:1, totalTokens:4, cost:{total:context.estimate}}};
+      result.observe({type:"message_end", message});
+      return message;
+    })();
+    return {result:() => done};
+  }};
+  result.instrumentRuntime(runtime);
+  const fetch = async () => new Response(null, {status:200});
+  await runtime.streamSimple(model, {stopReason:"toolUse", estimate:0.01}, {fetch}).result();
+  await runtime.streamSimple(model, {stopReason:"stop", estimate:0.02}, {fetch}).result();
+
+  const settled = result.value();
+  assert.deepEqual(settled.model_attempts.map(row => row.estimated_usd), [0.01, 0.02]);
+  assert.deepEqual(settled.usage_details.estimated_cost,
+    {amount:0.03, currency:"USD", source:"sdk_catalog", status:"estimated"});
 });
 
 test("an unacknowledged model request cannot send a second paid request", async () => {

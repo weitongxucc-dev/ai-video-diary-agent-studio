@@ -68,8 +68,18 @@ export function createSessionResult(sessionId, provider = null, model = null, pu
       latency_ms: null, estimated_cost: null};
     // SDK message boundaries exclude tools, compaction and retry backoff.
     if (messageStarted === null && messageCount && timedMessages === messageCount) details.latency_ms = latency;
-    if (messageCount && estimatedMessages === messageCount) details.estimated_cost = {
-      amount: estimatedAmount, currency: "USD", source: "sdk_catalog", status: "estimated"};
+    // A single SDK message can summarize a retry. When transport was observed,
+    // every attempt must have an estimate before the turn can show a total.
+    let estimate = null;
+    if (attempts.rows.length) {
+      if (attempts.rows.every(row => row.estimated_usd !== null)) {
+        estimate = attempts.rows.reduce((total, row) => total + row.estimated_usd, 0);
+      }
+    } else if (messageCount && estimatedMessages === messageCount) {
+      estimate = estimatedAmount;
+    }
+    if (Number.isFinite(estimate)) details.estimated_cost = {
+      amount: estimate, currency: "USD", source: "sdk_catalog", status: "estimated"};
     return details;
   }
   return {

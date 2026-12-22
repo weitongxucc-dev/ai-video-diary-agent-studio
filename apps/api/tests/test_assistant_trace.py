@@ -415,6 +415,50 @@ def test_stopped_turn_preserves_scoped_attempt_through_late_receipt(tmp_path):
         receipt['id'], 'interrupted', 200, None)
 
 
+def test_restart_replays_original_request_without_claiming_an_unsettled_model_attempt(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    repo, _ = _usage_repositories(tmp_path)
+    chat = repo.create('w', 'm', 'home', 'home')
+    draft = repo.save_draft(chat['id'], 'w', 'm', '核对原请求', 0)
+    request_id = 'original-request'
+    args = (chat['id'], 'w', 'm', draft['draft_text'], request_id, draft['draft_version'])
+    turn, created = repo.create_turn_idempotent(*args)
+    assert created
+    attempt_id = 'e3a3e884-638c-43ec-bb48-582076b64495:1'
+    repo.record_model_attempt('w', 'm', chat['id'], turn['id'], {
+        'id': attempt_id, 'provider': 'deepseek', 'model': 'deepseek-flash',
+        'status': 'unknown', 'usage_status': 'unknown', 'http_status': 200,
+        'provider_usage': {'input': 3, 'cacheRead': 2},
+    })
+
+    reopened = ConversationRepository(repo.database_path)
+    assert reopened.fail_interrupted_turns() == 1
+    ready = Barrier(2)
+
+    def replay():
+        owner = ConversationRepository(repo.database_path, initialize=False)
+        ready.wait(timeout=5)
+        original, claimed = owner.create_turn_idempotent(*args)
+        return original['id'], claimed
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        replies = [workers.submit(replay) for _ in range(2)]
+        assert [reply.result(timeout=10) for reply in replies] == [(turn['id'], False)] * 2
+
+    receipt = reopened.get_request_receipt(request_id, chat['id'], 'w', 'm')
+    assert (receipt['turn_id'], receipt['turn_status']) == (turn['id'], 'failed')
+    [saved] = reopened.list_turns(chat['id'])
+    trace = project_turn_trace(saved)
+    [attempt] = trace['model_attempts']
+    assert (attempt['id'], attempt['usage_status'], attempt['provider_usage']) == (
+        attempt_id, 'unknown', {'input': 3, 'cacheRead': 2},
+    )
+    assert trace['usage_status'] == 'unknown'
+    assert trace['estimated_cost'] is None
+
+
 def test_usage_route_reads_connection_attribution_after_reopen(tmp_path):
     from uuid import uuid4
 
