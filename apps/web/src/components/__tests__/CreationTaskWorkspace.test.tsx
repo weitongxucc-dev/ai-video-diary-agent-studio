@@ -1441,6 +1441,9 @@ describe("CreationTaskWorkspace", () => {
     expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
     await act(async () => resolveSettings({ status: { llm: { configured } } }));
     await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeEnabled());
+    if (configured) expect(screen.queryByText("可在本机编辑")).not.toBeInTheDocument();
+    else expect(screen.getByRole("link", { name: /可在本机编辑.*连接文字模型/ })).toHaveTextContent("可在本机编辑");
+    expect(screen.queryByText("对话未连接")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     expect(await screen.findByText("字幕已保存。")).toBeVisible();
     expect(mocks.askAssistant).toHaveBeenCalledOnce();
@@ -1456,6 +1459,7 @@ describe("CreationTaskWorkspace", () => {
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
     fireEvent.change(await readyInput("局部修改要求"), { target: { value: "请调整字幕" } });
     expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+    expect(screen.getByRole("link", { name: "连接文字模型" })).toHaveTextContent("对话未连接");
     expect(sendCreationTaskAssistantTurn).not.toHaveBeenCalled();
   });
 
@@ -1472,6 +1476,8 @@ describe("CreationTaskWorkspace", () => {
     const message = "把第2条字幕改成「让我们从一个小目标开始。」";
     fireEvent.change(input, { target: { value: message } });
     await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeEnabled());
+    expect(screen.getByRole("link", { name: /可在本机编辑.*连接文字模型/ })).toHaveAttribute("href", "/settings");
+    expect(screen.queryByText("对话未连接")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     expect(await screen.findByText("字幕已保存。")).toBeVisible();
     expect(mocks.askAssistant).toHaveBeenCalledExactlyOnceWith(initial.task.id, expect.objectContaining({
@@ -1494,6 +1500,7 @@ describe("CreationTaskWorkspace", () => {
     fireEvent.click(openStoryboardClip(1));
     if (stage === "review") fireEvent.click(getWorkspaceViewControl(/^检查与输出：/));
     expect(send).toBeDisabled();
+    expect(screen.getByRole("link", { name: "连接文字模型" })).toHaveTextContent("对话未连接");
     expect(sendCreationTaskAssistantTurn).not.toHaveBeenCalled();
   });
 

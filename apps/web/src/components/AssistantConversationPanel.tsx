@@ -1112,7 +1112,11 @@ export function AssistantConversationPanel({
   const canSendLocally = Boolean(onSendLocalEdit) && conversation?.scope_kind === "task" && !canSendWithModel
     && !model.selected && !currentRunning && !acceptsQueuedInput && referenceCount === 0;
   const canSendText = canSendWithModel || canSendLocally;
-  const sendDisabled = (isLocalCommand ? commandDisabled : Boolean(state.inputRecovery) || model.blocked || modelAwaitingRead || inputDisabled || composing || sendingInput || attachmentTurnRunning || (acceptsQueuedInput && selection !== null && selection.version === undefined) || (busy && !acceptsQueuedInput)) || !input.trim() || (!isLocalCommand && (referenceStatus.pending || Boolean(referenceStatus.reason) || staleTimelineReference || !canSendText));
+  const textSendBlocked = Boolean(state.inputRecovery) || model.blocked || modelAwaitingRead || inputDisabled
+    || composing || sendingInput || attachmentTurnRunning || (acceptsQueuedInput && selection !== null && selection.version === undefined)
+    || (busy && !acceptsQueuedInput) || referenceStatus.pending || Boolean(referenceStatus.reason) || staleTimelineReference;
+  const sendDisabled = !input.trim() || (isLocalCommand ? commandDisabled : textSendBlocked || !canSendText);
+  const showLocalEditStatus = canSendLocally && !textSendBlocked && !isLocalCommand;
   const sendReason = state.currentConversationLoadFailed ? "请先重新读取当前对话"
     : state.loading || !conversation ? "正在恢复对话"
     : state.inputRecovery && !isLocalCommand ? "请先查询上一条追加要求"
@@ -1571,7 +1575,11 @@ export function AssistantConversationPanel({
           {taskModel ? <TaskLlmConnectionPicker model={model} disabled={busy || Boolean(currentRunning) || acceptsQueuedInput || state.loading || Boolean(state.inputRecovery)}
             allowOverride={taskModelAvailable} /> : null}
           {acceptsQueuedInput ? <label className="assistant-input-mode"><span className="assistant-visually-hidden">追加要求</span><select aria-label="追加要求处理方式" title="补充当前要求，或等本轮结束后再处理" value={inputMode} onChange={event=>setInputMode(event.target.value as "steer"|"follow_up")}><option value="steer">补充当前要求</option><option value="follow_up">完成后处理</option></select></label> : null}
-          {!configured && !model.selected && !model.original ? <a className="assistant-input-status" href="/settings" aria-label="连接文字模型" title="在设置中连接对话服务"><CircleHelp size={14}/>对话未连接</a> : referenceStatus.pending ? <span className="assistant-input-status" role="status">正在核验引用</span> : null}
+          {!configured && !model.selected && !model.original ? <a className="assistant-input-status" href="/settings"
+            aria-label={showLocalEditStatus ? "可在本机编辑。打开设置连接文字模型" : "连接文字模型"}
+            title={showLocalEditStatus ? "可发送明确的修改要求。复杂要求需要连接模型。" : "在设置中连接对话服务"}>
+            <CircleHelp size={14}/>{showLocalEditStatus ? "可在本机编辑" : "对话未连接"}
+          </a> : referenceStatus.pending ? <span className="assistant-input-status" role="status">正在核验引用</span> : null}
           {conversation && state.draftText !== conversation.draft_text ? <span className="assistant-input-status">草稿尚未保存</span> : null}
         </div>
         {currentRunning && lastTurnId && !lastTurnId.startsWith("pending-") ? <Button variant="ghost" className="assistant-stop" type="button" aria-label={stopping ? "正在请求停止" : "停止本轮"} disabled={stopping} title="停止本轮回复；已提交的业务动作不撤销" onClick={() => void stopCurrentTurn()}><Square aria-hidden="true" size={14}/></Button>

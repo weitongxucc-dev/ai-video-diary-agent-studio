@@ -128,6 +128,19 @@ function state(overrides: Record<string, unknown> = {}) {
   } as never;
 }
 
+it("keeps the connection prompt when a pending request blocks local editing", () => {
+  const saved = conversation("task");
+  const props = { input: "调整字幕", onInput: vi.fn(), onSend: vi.fn(), onSendLocalEdit: vi.fn(),
+    busy: false, configured: false, scopeLabel: "当前作品" };
+  const view = render(<AssistantConversationPanel {...props} state={state({ conversation: saved })}/>);
+  expect(screen.getByText("可在本机编辑")).toBeVisible();
+
+  view.rerender(<AssistantConversationPanel {...props} state={state({ conversation: saved, inputRecovery: "pending" })}/>);
+  expect(screen.queryByText("可在本机编辑")).not.toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "连接文字模型" })).toHaveTextContent("对话未连接");
+  expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+});
+
 it("distinguishes a settled text reply from production without guessing from old messages", () => {
   const saved = conversation("task");
   const answer = "正在为您导出当前时间线成片。";
