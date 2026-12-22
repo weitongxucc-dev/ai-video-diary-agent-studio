@@ -237,16 +237,13 @@ def iter_picture_windows(plan, *, source_identities: dict[str, object], max_fram
     """Partition the existing output frame clock; never restart a cut's fade clock."""
     from dataclasses import asdict
     from app.canvas import canvas_size
-    from app.media.video_track_picture import PictureSpan, black_picture_input, picture_frame, track_picture_spans
+    from app.media.video_track_picture import black_picture_input, picture_frame, render_picture_spans
     from app.visual_effects import clip_video_filters
     if type(max_frames_per_unit) is not int or max_frames_per_unit <= 0:
         raise ValueError('画面窗口需要实际有限的输出帧上界')
     if not plan.clips:
         raise ValueError('画面组装缺少已确认镜头')
-    spans = track_picture_spans(plan)
-    if spans is None:
-        spans = [PictureSpan(clip, picture_frame(clip.timeline_start_seconds),
-                             picture_frame(clip.timeline_end_seconds)) for clip in plan.clips]
+    spans = render_picture_spans(plan)
     expected = 0
     width, height = canvas_size(plan.aspect_ratio)
     for span in spans:

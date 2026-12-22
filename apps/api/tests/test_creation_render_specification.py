@@ -130,6 +130,22 @@ def test_render_target_uses_adopted_montage_and_keeps_ambiguous_budget_unknown(s
         assert size == (1920, 1080) and operation is None
 
 
+def test_preparation_counts_the_busiest_shot_not_all_layers_in_the_video(source_case):
+    from app.creation.render_specification import timeline_preparation_input
+    from test_picture_assembly import clip
+
+    case = source_case
+    task, plan = prepared_source(case)
+    metadata = main._picture_preview_components(case.repo)[1]
+    with case.repo.execution_inputs.creation_execution_read() as connection:
+        _, _, montage = render_target(case.repo, task, plan, connection=connection)
+        montage = replace(montage, clips=[clip('a', 0, 1), clip('b', 1, 2)], duration_seconds=2,
+                          graphic_overlays=[{'start_seconds': start, 'end_seconds': end}
+                                            for start, end in [(0, 1), (1, 2), (.5, 1.5)]])
+        result = timeline_preparation_input(case.repo, metadata, task, montage, connection=connection)
+    assert (result["clip_count"], result["overlay_count"]) == (2, 2)
+
+
 def test_preview_releases_its_snapshot_without_waiting_on_a_draft_commit(source_case, tmp_path, monkeypatch):
     case = source_case
     task, _ = prepared_source(case)
@@ -306,6 +322,13 @@ def test_execution_preview_compares_the_complete_authorized_original_audio_sourc
     assert plan.source_media["source_end_seconds"] == 6
     assert data["requirements"]["can_continue"] is True
     assert data["render_specification"]["profile"]["status"] == "verified"
+    if condition == "other_actor":
+        assert "timeline_input" not in data["render_specification"]
+    else:
+        assert data["render_specification"]["timeline_input"] == {
+            "timeline_version_id": task.current_timeline_version_id, "duration_seconds": 6,
+            "clip_count": 1, "overlay_count": 0,
+        }
     if verified:
         assert data["source_audio_input"] == {"status": "verified", "source_bytes": source_bytes,
                                                "input_count": 1, "max_input_bytes": cap, "max_input_count": 2,
@@ -367,7 +390,7 @@ def test_fragment_subtitle_preparation_keeps_the_original_job(source_case, tmp_p
         picture_fragments=fragments, packet_copy_assembly=packet)
     execution = CreationExecution(case.repo, run_montage_plan=forbidden, run_render=forbidden, render_is_valid=lambda *_: False)
     job = execution.start('local', task.id, None, revision_digest(None, plan), actor=case.actor)
-    control = execution_control.CreationExecutionControl(case.repo, execution, None, case.verify)
+    control = execution_control.CreationExecutionControl(case.repo, execution, SimpleNamespace(metadata=metadata), case.verify)
     monkeypatch.setattr(main, 'production_repo', case.repo)
     monkeypatch.setattr(main, 'local_members_service', case.members)
     monkeypatch.setattr(main, 'auth_context', SimpleNamespace(enabled=False))
@@ -379,6 +402,9 @@ def test_fragment_subtitle_preparation_keeps_the_original_job(source_case, tmp_p
     empty = client.get(route)
     assert empty.status_code == 200, empty.text
     assert 'picture_preparation' not in empty.json()
+    assert empty.json()['render_specification']['timeline_input'] == {
+        'timeline_version_id': version_id, 'clip_count': 1, 'overlay_count': 2, 'duration_seconds': 2,
+    }
 
     scheduler = DeviceScheduler(case.repo.database_path, tmp_path/'isolated.lock', owners=owner,
         resources=SimpleNamespace(admit=forbidden), processes=HostProcessProbe())
@@ -413,6 +439,9 @@ def test_fragment_subtitle_preparation_keeps_the_original_job(source_case, tmp_p
         after_edit = client.get(route)
         assert after_edit.status_code == 200, after_edit.text
         assert 'picture_preparation' not in after_edit.json()
+        assert after_edit.json()['render_specification']['timeline_input'] == {
+            'timeline_version_id': 'different-head', 'clip_count': 1, 'overlay_count': 0, 'duration_seconds': 2,
+        }
     finally:
         scheduler.close()
 

@@ -5,6 +5,7 @@ import hashlib
 import json
 
 from app.montage import _subtitle_frame_boundary
+from app.subtitle_schedule import narration_schedule, subtitle_schedule
 
 PICTURE_LAYER_CONTRACT = 'picture-burnin-global-frames/v1'
 
@@ -17,19 +18,32 @@ class PictureFrameLayer:
     last_frame: int
 
 
+def picture_captions(metadata, task, version, montage, *, connection):
+    tracks = metadata.current_subtitle_tracks(task.workspace_id, task, current_version=version,
+        montage=montage, connection=connection)
+    if tracks or (version is not None and 'subtitle_track_ids' in version.snapshot):
+        return tracks, subtitle_schedule(tracks, montage.duration_seconds)
+    return None, narration_schedule(montage.cues, montage.duration_seconds)
+
+
+def picture_layer_ranges(captions, graphic_overlays):
+    for overlay in graphic_overlays:
+        yield ('graphic', overlay, _subtitle_frame_boundary(overlay['start_seconds']),
+               _subtitle_frame_boundary(overlay['end_seconds']))
+    for caption in captions:
+        yield ('subtitle', caption, _subtitle_frame_boundary(caption.start_seconds),
+               _subtitle_frame_boundary(caption.end_seconds))
+
+
 def picture_window_layers(window, *, captions, graphic_overlays):
     window.validate()
     layers = []
-    def include(kind, value, start, end):
-        first = max(window.timeline_start_frame, _subtitle_frame_boundary(start))
-        last = min(window.timeline_end_frame, _subtitle_frame_boundary(end))
+    for kind, value, start, end in picture_layer_ranges(captions, graphic_overlays):
+        first = max(window.timeline_start_frame, start)
+        last = min(window.timeline_end_frame, end)
         if first < last:
             layers.append(PictureFrameLayer(kind, value,
                 first - window.timeline_start_frame, last - window.timeline_start_frame))
-    for overlay in graphic_overlays:
-        include('graphic', overlay, overlay['start_seconds'], overlay['end_seconds'])
-    for caption in captions:
-        include('subtitle', caption, caption.start_seconds, caption.end_seconds)
     return tuple(layers)
 
 

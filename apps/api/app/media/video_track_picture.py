@@ -112,6 +112,15 @@ def render_picture_count(plan):
     return len(spans) if spans is not None else len(plan.clips)
 
 
+def render_picture_spans(plan):
+    """Visible picture units before the device splits them into smaller windows."""
+    spans = track_picture_spans(plan)
+    if spans is not None:
+        return spans
+    return [PictureSpan(clip, picture_frame(clip.timeline_start_seconds),
+                        picture_frame(clip.timeline_end_seconds)) for clip in plan.clips]
+
+
 def black_picture_input(size):
     width, height = size
     return ['-f', 'lavfi', '-i', f'color=c=black:s={width}x{height}:r=30']

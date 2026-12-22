@@ -11,7 +11,7 @@ import stat
 from app.canvas import canvas_size
 from app.creation.assembly_manifest import PictureAssemblyWindow, iter_picture_windows
 from app.creation.contracts import ArtifactRecord, DependencyEdge, TaskEvent, TransformRun
-from app.creation.picture_fragment_layers import PictureFrameLayer, picture_fragment_recipe, picture_window_layers
+from app.creation.picture_fragment_layers import PictureFrameLayer, picture_captions, picture_fragment_recipe, picture_window_layers
 from app.creation.picture_leaf_reuse import file_identity as _identity, picture_basis, picture_history, picture_leaf_reader
 from app.creation.source_task_use_case import resolve_adopted_manual_source
 from app.creation.staged_publication import StagedPublication
@@ -20,7 +20,7 @@ from app.graphic_overlays import validate_overlays
 from app.graphic_sources import graphic_source_facts
 from app.models import utc_now
 from app.montage import creation_task_montage_plan_from_payload, render_granted_picture_fragment
-from app.subtitle_schedule import TimedCaption, narration_schedule, subtitle_schedule, schedule_srt
+from app.subtitle_schedule import TimedCaption, subtitle_schedule, schedule_srt
 from app.task_audio import media_digest
 from app.creation.render_generation import current_render_generation, latest_adopted_render, render_namespace, render_generation_fields, stored_render_scope
 
@@ -73,12 +73,7 @@ class PictureFragmentAssembly:
             connection=connection, **options)
         current_version = self.repository.timeline_records.get_timeline_version(job.workspace_id,
             task.current_timeline_version_id, connection=connection) if task.current_timeline_version_id else None
-        tracks = self.metadata.current_subtitle_tracks(job.workspace_id, task, current_version=current_version,
-            montage=montage, connection=connection)
-        explicit_subtitles = current_version is not None and 'subtitle_track_ids' in current_version.snapshot
-        tracks = tracks if tracks or explicit_subtitles else None
-        captions = (subtitle_schedule(tracks, montage.duration_seconds) if tracks is not None
-            else narration_schedule(montage.cues, montage.duration_seconds))
+        tracks, captions = picture_captions(self.metadata, task, current_version, montage, connection=connection)
         graphics = [item.model_dump() for item in validate_overlays(montage.graphic_overlays, montage.duration_seconds)]
         image_facts = {}
         for graphic in graphics:

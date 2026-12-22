@@ -17,7 +17,7 @@ from app.creation_execution import (CreationExecutionActor, CreationJobUnitExecu
     migrate_creation_narration_request, picture_layer_preparation_wait, resume_original_narration)
 from app.creation.render_stage_use_case import RenderRejected
 from app.creation.duration_requirement import DurationRequirement
-from app.creation.render_specification import original_audio_load, render_target, source_audio_facts
+from app.creation.render_specification import original_audio_load, render_target, source_audio_facts, timeline_preparation_input
 from app.creation.source_task_use_case import source_selections
 from app.creation.render_reopen import continue_failed_presenter_render
 from app.creation.contracts import TaskEvent, JobRun
@@ -199,6 +199,7 @@ class CreationExecutionControl:
         self.repository = repository
         self.execution = execution
         self.render_stage = render_stage
+        self.timeline_metadata = getattr(render_stage, "metadata", None)
         self.verify_identity = verify_identity
         self.segments = segments
         self.render_capacity = render_capacity
@@ -227,8 +228,13 @@ class CreationExecutionControl:
                     for binding in original_inputs]
                 if all(value is not None for value in sources):
                     inputs = sources
+            specification = {"width_px": dimensions[0], "height_px": dimensions[1]}
             picture_preparation = None
             if include_picture_preparation and operation == "cpu_render" and task.current_timeline_version_id:
+                if (actor is not None and actor.workspace_id == workspace_id
+                        and task.owner_user_id == (actor.user_id or actor.member_id) and self.timeline_metadata is not None):
+                    specification["timeline_input"] = timeline_preparation_input(
+                        self.repository, self.timeline_metadata, task, montage, connection=connection)
                 row = connection.execute("SELECT * FROM job_runs WHERE workspace_id=? AND task_id=? AND kind=? "
                     "ORDER BY created_at DESC,id DESC LIMIT 1", (workspace_id, task_id, KIND)).fetchone()
                 if row is not None:
@@ -241,7 +247,7 @@ class CreationExecutionControl:
                                 or start.task_id != task_id or start.job_id != latest.id
                                 or actor != CreationExecutionActor.from_event(workspace_id, start.payload)):
                             picture_preparation = None
-        return snapshot, dimensions, operation, has_original, original_unknown, inputs, picture_preparation
+        return snapshot, specification, operation, has_original, original_unknown, inputs, picture_preparation
 
     def source_audio_needs_preparation(self, task, actor, capacity):
         """Check only verified original inputs. Actual sealing still verifies every source and limit."""
@@ -260,9 +266,11 @@ class CreationExecutionControl:
         actor = None
         try:
             facts = self._preview_facts(workspace_id, task_id, include_picture_preparation=True)
-            _, _, operation, has_original, _, _, picture_preparation = facts
-            needs_source_check = has_original and operation == "cpu_render" and self.render_stage is not None
-            if actor_for is not None and (needs_source_check or picture_preparation is not None):
+            snapshot, _, operation, has_original, _, _, picture_preparation = facts
+            needs_inputs = operation == "cpu_render" and (
+                (has_original and self.render_stage is not None)
+                or (snapshot.task.current_timeline_version_id and self.timeline_metadata is not None))
+            if actor_for is not None and (needs_inputs or picture_preparation is not None):
                 # The actor lookup can read the same database on another connection.
                 # Resolve it after releasing the first snapshot, then re-read all
                 # preview facts together before checking the source.
@@ -273,7 +281,7 @@ class CreationExecutionControl:
             raise ExecutionControlRejected(status_code=404, detail="创作任务或确认对象不存在") from exc
         except ValueError as exc:
             raise ExecutionControlRejected(status_code=409, detail=str(exc)) from exc
-        snapshot, (width, height), operation, has_original, original_unknown, inputs, picture_preparation = facts
+        snapshot, specification, operation, has_original, original_unknown, inputs, picture_preparation = facts
         task, plan, script = snapshot.task, snapshot.plan, snapshot.script_header
         narration_artifact = (
             self.repository.narration_artifacts.get_narration_artifact(workspace_id, task.narration_cache_key)
@@ -322,8 +330,7 @@ class CreationExecutionControl:
             "script_sections_loaded": False,
             "plan_id": plan.id,
             "render_specification": {
-                "width_px": width,
-                "height_px": height,
+                **specification,
                 "profile": self.render_capacity(operation) if operation and self.render_capacity else {"status": "unknown"},
             },
             **({"source_audio_input": source_audio_input} if source_audio_input is not None else {}),

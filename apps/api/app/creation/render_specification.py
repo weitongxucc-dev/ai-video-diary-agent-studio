@@ -1,12 +1,15 @@
 """Saved canvas and device-profile facts for the production preview."""
+from bisect import bisect_left, bisect_right
 from pathlib import Path
 from stat import S_ISREG
 from typing import NamedTuple
 
 from app.canvas import canvas_size
+from app.creation.picture_fragment_layers import picture_captions, picture_layer_ranges
 from app.device_resource_configuration import backend_identity, current_device_identity
 from app.device_resource_profile import DeviceProfileUnavailable, load_device_resource_profile
 from app.montage import creation_task_montage_plan_from_payload
+from app.media.video_track_picture import render_picture_spans
 
 
 def render_target(repository, task, plan, *, connection):
@@ -30,6 +33,28 @@ def render_target(repository, task, plan, *, connection):
             or presenter != bool(plan.presenter_share_target) or (presenter and plan.source_media is not None)):
         return size, None, montage
     return size, "presenter_cpu_render" if presenter else "cpu_render", montage
+
+
+def timeline_preparation_input(repository, metadata, task, montage, *, connection):
+    """Read the adopted picture and subtitle schedule in the preview's snapshot."""
+    version = repository.timeline_records.get_timeline_version(
+        task.workspace_id, task.current_timeline_version_id, connection=connection)
+    if version.task_id != task.id:
+        raise ValueError("无法核对当前作品的剪辑版本，请重新打开作品。")
+    spans = render_picture_spans(montage)
+    _, captions = picture_captions(metadata, task, version, montage, connection=connection)
+    # Preparation covers each complete shot. Count every intersecting layer
+    # once per shot, including sequential captions but excluding edge touches.
+    starts, ends = [], []
+    for _, _, first, last in picture_layer_ranges(captions, montage.graphic_overlays):
+        if first < last:
+            starts.append(first)
+            ends.append(last)
+    starts.sort()
+    ends.sort()
+    layers = max(bisect_left(starts, span.end) - bisect_right(ends, span.start) for span in spans)
+    return {"timeline_version_id": version.id, "duration_seconds": montage.duration_seconds,
+            "clip_count": len(spans), "overlay_count": layers}
 
 
 class OriginalAudioInput(NamedTuple):
