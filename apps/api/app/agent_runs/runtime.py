@@ -26,6 +26,7 @@ from app.agent_runs.telemetry import (
     get_default_telemetry,
     record_usage as record_telemetry_usage,
 )
+from app.assistant.model_usage import public_attempts
 from app.assistant.trace import append_runtime_receipt, runtime_receipt_fields
 from app.models import utc_now
 
@@ -72,19 +73,22 @@ def _merge_runtime_usage(previous, incoming):
     """Keep attempt receipts and emit metrics only for a disjoint invocation."""
     if not incoming or incoming == previous:
         return previous, None
+    # Older AgentRun receipts used provider request-derived identifiers.
+    observed = public_attempts(incoming.get("model_attempts"), keep_evidence=True, legacy_ids=True)
+    if "model_attempts" in incoming:
+        incoming = {**incoming, "model_attempts": observed}
+        if any(row.get("_usage_conflict") for row in observed):
+            incoming.update(provider_usage=None, usage_status="unknown", usage_details=None)
     if not previous:
-        return incoming, incoming
-    saved = runtime_receipt_fields(previous)
-    received = runtime_receipt_fields(incoming)
-    merged = append_runtime_receipt(saved, received)
+        return incoming, runtime_receipt_fields(incoming, legacy_attempt_ids=True)
+    saved = runtime_receipt_fields(previous, keep_attempt_evidence=True, legacy_attempt_ids=True)
+    received = runtime_receipt_fields(incoming, keep_attempt_evidence=True, legacy_attempt_ids=True)
+    merged = append_runtime_receipt(saved, received, legacy_attempt_ids=True)
     if merged == saved:
         return previous, None
     saved_ids = {row["id"] for row in saved.get("model_attempts", [])}
-    if any(row["id"] in saved_ids for row in received.get("model_attempts", [])):
-        # A changed or overlapping receipt cannot prove an additive total.
-        merged.update(provider_usage=None, usage_status="unknown", usage_details=None)
-        return merged, None
-    return merged, incoming
+    overlap = any(row["id"] in saved_ids for row in observed)
+    return merged, None if overlap else runtime_receipt_fields(incoming, legacy_attempt_ids=True)
 
 
 class AgentRunRuntimeBridge:
@@ -1008,10 +1012,17 @@ class AgentRunRuntimeBridge:
         usage_delta = None
         with self.store.transaction() as connection:
             current = self.store.get_run_attempt(self.workspace_id, attempt.id, connection=connection)
-            if current.status not in _TERMINAL_ATTEMPT_STATES and usage:
+            terminal = current.status in _TERMINAL_ATTEMPT_STATES
+            same_attempt_receipts = False
+            if terminal and usage:
+                saved_ids = {row["id"] for row in public_attempts((current.usage or {}).get("model_attempts"), legacy_ids=True)}
+                observed_ids = {row["id"] for row in public_attempts(usage.get("model_attempts"), legacy_ids=True)}
+                same_attempt_receipts = bool(observed_ids) and observed_ids <= saved_ids
+            if usage and (not terminal or same_attempt_receipts):
                 merged, usage_delta = _merge_runtime_usage(current.usage, usage)
                 if merged != current.usage:
-                    self.store.transition_run_attempt(self.workspace_id, attempt.id, "running", usage=merged,
+                    self.store.transition_run_attempt(self.workspace_id, attempt.id,
+                        current.status if terminal else "running", usage=merged,
                         now=utc_now(), connection=connection)
             if self._model_completed_event_count == 0:
                 self._append_in_tx(

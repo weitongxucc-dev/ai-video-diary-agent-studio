@@ -67,10 +67,52 @@ def measured_tokens(value):
     return None
 
 
-def public_attempts(raw):
+def public_attempts(raw, *, keep_evidence=False, legacy_ids=False):
+    usage_fields = ('provider_usage', 'usage_status', 'estimated_usd')
+    attempt_id = _model if legacy_ids else _attempt_id
+
+    def complete(usage):
+        return usage is not None and {'input', 'output', 'totalTokens'} <= usage.keys()
+
+    def rank(row):
+        usage = row['provider_usage'] or {}
+        terminal = row['status'] != 'unknown'
+        return (bool(usage), terminal, complete(usage), row.get('_provider_counts', False),
+                row['usage_status'] == 'known', row['usage_status'] == 'estimated', len(usage))
+
+    def conflicts(saved, incoming):
+        for key in ('provider', 'model', 'connection'):
+            if saved[key] and incoming[key] and saved[key] != incoming[key]:
+                return True
+        if (any(row['status'] == 'unknown' or row['usage_status'] != 'known' for row in (saved, incoming))
+                or bool(saved.get('_provider_counts')) != bool(incoming.get('_provider_counts'))):
+            return False
+        left, right = saved['provider_usage'] or {}, incoming['provider_usage'] or {}
+        if complete(left) and complete(right):
+            return any(left.get(key, 0) != right.get(key, 0) for key in TOKEN_FIELDS)
+        if complete(left) != complete(right):
+            return False
+        return any(left[key] != right[key] for key in left.keys() & right.keys())
+
+    def merged(saved, incoming):
+        terminal_changed = saved['status'] != 'unknown' and incoming['status'] not in ('unknown', saved['status'])
+        preferred, other = (incoming, saved) if saved['status'] == 'unknown' else (saved, incoming)
+        if terminal_changed:
+            other = saved
+        row = {key: value if value is not None else other[key]
+               for key, value in preferred.items() if not key.startswith('_')}
+        if saved.get('_usage_conflict') or incoming.get('_usage_conflict') or conflicts(saved, incoming):
+            return {**row, 'provider_usage': None, 'usage_status': 'unknown', 'estimated_usd': None,
+                    '_usage_conflict': True}
+        measured = incoming if not terminal_changed and rank(incoming) > rank(saved) else saved
+        row.update({key: measured[key] for key in usage_fields})
+        if measured.get('_provider_counts'):
+            row['_provider_counts'] = True
+        return row
+
     rows = {}
     for item in raw if isinstance(raw, list) else []:
-        if not isinstance(item, dict) or not (identity := _attempt_id(item.get('id'))):
+        if not isinstance(item, dict) or not (identity := attempt_id(item.get('id'))):
             continue
         usage = measured_tokens(item.get('provider_usage'))
         cost = item.get('estimated_usd')
@@ -79,10 +121,10 @@ def public_attempts(raw):
             'known' if usage is not None else 'unknown'
         )
         try:
-            attempt_number = int(identity.rsplit(':', 1)[1])
-        except (TypeError, ValueError):
+            attempt_number = int(identity.rpartition(':')[2])
+        except ValueError:
             attempt_number = None
-        rows[identity] = {'id': identity, 'retry_of': _attempt_id(item.get('retry_of')),
+        row = {'id': identity, 'retry_of': attempt_id(item.get('retry_of')),
             'attempt_number': attempt_number,
             'request_id': _request_id(item.get('request_id') or item.get('provider_request_id')),
             'connection': _model(item.get('connection')), 'provider': _model(item.get('provider')), 'model': _model(item.get('model')),
@@ -93,7 +135,17 @@ def public_attempts(raw):
             'estimated_usd': cost if type(cost) in (int, float) and math.isfinite(cost) and cost > 0 else None,
             'http_status': status if type(status) is int and 100 <= status <= 599 else None,
             **{key: _natural(item.get(key)) for key in ('started_at_ms', 'first_text_ms', 'latency_ms')}}
-    return list(rows.values())
+        if item.get('_usage_conflict') is True:
+            row.update(provider_usage=None, usage_status='unknown', estimated_usd=None, _usage_conflict=True)
+        elif complete(usage) and sum(usage.get(key, 0) for key in TOKEN_FIELDS[:-1]) != usage['totalTokens']:
+            row.update(provider_usage=None, usage_status='unknown', estimated_usd=None)
+        elif (row['status'] == 'succeeded' and 200 <= (row['http_status'] or 0) < 300 and complete(usage)
+                and (item.get('usage_source') == 'provider' or item.get('_provider_counts') is True)):
+            row['_provider_counts'] = True
+        rows[identity] = merged(rows[identity], row) if identity in rows else row
+    if keep_evidence:
+        return list(rows.values())
+    return [{key: value for key, value in row.items() if not key.startswith('_')} for row in rows.values()]
 
 
 def report_usage(turns, scope_visible, group_by, selected, offset, limit, failure_reason: DiagnosticReason | None = None):

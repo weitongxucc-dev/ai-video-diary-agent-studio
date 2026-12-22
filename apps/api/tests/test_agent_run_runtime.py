@@ -229,6 +229,49 @@ def test_planning_passes_keep_every_model_receipt_on_the_same_attempt(
     assert final.diagnostics.usage_status_counts == {"known": 3, "estimated": 0, "unknown": 1}
 
 
+def test_agent_run_keeps_terminal_counts_until_conflicting_receipt_and_redacts_evidence(tmp_path, monkeypatch):
+    from app.agent_runs.projection import AgentRunProjection
+
+    store = _repository(tmp_path).agent_run_records
+    emitted_usage = []
+    monkeypatch.setattr('app.agent_runs.runtime.record_telemetry_usage',
+                        lambda _telemetry, *, usage, **_kwargs: emitted_usage.append(usage))
+    bridge = AgentRunRuntimeBridge(store, workspace_id='workspace-a', turn_id='turn-receipt-conflict',
+        message='核对原用量', kind='conversation', caller_user_id='member-a')
+    run, attempt = bridge.ensure_started()
+    provider_usage = dict(input=4, output=2, totalTokens=6)
+    complete = dict(id='a298e097-1d38-462d-9b24-27d532446ff0:1', provider='deepseek', model='deepseek-flash',
+                    status='succeeded', usage_status='known', usage_source='provider',
+                    provider_usage=provider_usage, http_status=200)
+
+    def save(receipt, usage=None):
+        bridge.record_runtime_result(('', dict(model_attempts=[receipt], provider_usage=usage,
+            usage_status='known' if usage else 'unknown')))
+        return store.get_run_attempt('workspace-a', attempt.id).usage
+
+    save(complete, provider_usage)
+    saved = save(dict(complete, status='unknown', usage_status='unknown', provider_usage={'input':4}))
+    assert saved['provider_usage'] == provider_usage and saved['usage_status'] == 'known'
+    assert saved['model_attempts'][0]['status'] == 'succeeded'
+    assert '_provider_counts' not in AgentRunProjection(store).trajectory(
+        'workspace-a', run.id, viewer_user_id='member-a').model_dump_json()
+
+    bridge.finish('succeeded')
+    conflicting = dict(input=4, output=3, totalTokens=7)
+    save(dict(complete, provider_usage=conflicting), conflicting)
+    saved = save(complete, provider_usage)
+    assert saved['provider_usage'] is None and saved['usage_status'] == 'unknown'
+    assert saved['model_attempts'][0]['provider_usage'] is None
+    assert len(emitted_usage) == 1
+
+    reopened = _repository(tmp_path).agent_run_records
+    assert reopened.get_run_attempt('workspace-a', attempt.id).status == 'succeeded'
+    projection = AgentRunProjection(reopened).trajectory('workspace-a', run.id, viewer_user_id='member-a')
+    assert projection.diagnostics.model_request_count == 1
+    assert projection.diagnostics.usage_status_counts == {'known':0, 'estimated':0, 'unknown':1}
+    assert '_usage_conflict' not in projection.model_dump_json()
+
+
 def test_wait_for_resource_binds_the_exact_device_request(tmp_path: Path) -> None:
     repository = _repository(tmp_path)
     bridge = AgentRunRuntimeBridge(

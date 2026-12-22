@@ -266,7 +266,7 @@ class ConversationRepository:
     def record_model_attempt(self, workspace_id, member_id, conversation_id, turn_id, receipt):
         from app.assistant.model_budget import settle_attempt
         from app.assistant.model_usage import public_attempts
-        incoming = public_attempts([receipt])
+        incoming = public_attempts([receipt], keep_evidence=True)
         if not incoming:
             return
         with self._connect() as conn:
@@ -278,8 +278,13 @@ class ConversationRepository:
             if row is None:
                 return
             result = json.loads(row['result_json'] or '{}')
-            settle_attempt(conn, turn_id, incoming[0], receipt.get("usage_source"))
-            result['model_attempts'] = public_attempts([*result.get('model_attempts', []), *incoming])
+            saved = result.get('model_attempts') or []
+            previous = next((attempt for attempt in saved if attempt['id'] == incoming[0]['id']), None)
+            settle_attempt(conn, turn_id, incoming[0], receipt.get("usage_source"), previous=previous)
+            attempts = public_attempts([*saved, *incoming], keep_evidence=True)
+            result['model_attempts'] = attempts
+            if any(attempt.get('_usage_conflict') for attempt in attempts):
+                result.update(provider_usage=None, usage_status='unknown', usage_details=None)
             conn.execute("UPDATE assistant_conversation_turns SET result_json=? WHERE id=?",
                          (json.dumps(result, ensure_ascii=False), turn_id))
 
@@ -2765,9 +2770,13 @@ class ConversationRepository:
     @staticmethod
     def _preserve_execution_result(previous: dict, incoming: dict, *, input_id: str | None = None) -> dict:
         result = dict(incoming)
-        if previous.get('model_attempts'):
+        if previous.get('model_attempts') or 'model_attempts' in result:
             from app.assistant.model_usage import public_attempts
-            result['model_attempts'] = public_attempts(previous['model_attempts'] + result.get('model_attempts', []))
+            attempts = public_attempts([*(previous.get('model_attempts') or []), *(result.get('model_attempts') or [])],
+                                       keep_evidence=True)
+            result['model_attempts'] = attempts
+            if any(attempt.get('_usage_conflict') for attempt in attempts):
+                result.update(provider_usage=None, usage_status='unknown', usage_details=None)
         window = previous.get('response', {}).get('script_window_request')
         if window and window.get('input_id') == input_id:
             response = result.get('response', {})

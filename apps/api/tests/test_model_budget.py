@@ -105,6 +105,142 @@ def test_incomplete_or_unknown_receipts_keep_the_hold(tmp_path, changes):
     assert not repo.reserve_model_attempt(*scope, admission, retry)
 
 
+def test_late_partial_receipt_keeps_known_charge_but_conflicting_totals_restore_hold(tmp_path):
+    from app.assistant.model_usage import report_usage
+    from app.assistant.projection import public_history_turn
+    from app.assistant.trace import project_turn_trace
+    from app.production import ProductionRepository
+    from app.schemas import AssistantConversationTurnResponse
+
+    db = tmp_path / 'usage.db'
+    ProductionRepository(db, tmp_path / 'media')
+    repo = ConversationRepository(db)
+    scope = start(repo)
+    admission = ModelAdmission.from_settings(settings(240))
+    event = request(admission)
+    assert repo.reserve_model_attempt(*scope, admission, event)
+    usage = dict(input=2, output=1, totalTokens=3)
+    complete_receipt = dict(event['attempt'], status='succeeded', http_status=200, usage_source='provider',
+                            provider_usage=usage, latency_ms=17)
+    repo.record_model_attempt(*scope, complete_receipt)
+    repo.finish_turn(scope[-1], 'completed', result={
+        'model_attempts': [{**complete_receipt, 'status':'unknown', 'provider_usage':None}],
+        'usage_status':'known', 'provider_usage':usage,
+    })
+
+    def hold():
+        turn, = repo.usage_turns('w', 'm', '2000', '2100')
+        return json.loads(turn['budgets'])[event['attempt']['id']]
+
+    def receipt():
+        turn = ConversationRepository(db).get_turn(scope[-1])
+        history = AssistantConversationTurnResponse.model_validate(public_history_turn(turn, str)).model_dump_json()
+        assert '_provider_counts' not in history and '_usage_conflict' not in history
+        trace = project_turn_trace(turn)
+        detail, = report_usage(repo.usage_turns('w', 'm', '2000', '2100'), lambda *_: True,
+                               'provider', None, 0, 10)['details']
+        row, = trace['model_attempts']
+        assert detail['provider_usage'] == row['provider_usage']
+        assert detail['usage_status'] == row['usage_status']
+        assert not any(key.startswith('_') or key == 'usage_source' for key in row)
+        return trace, row
+
+    repo.record_model_attempt(*scope, {**complete_receipt, 'status':'interrupted', 'provider_usage':{'input':2}})
+    trace, row = receipt()
+    assert (trace['status'], row['status'], row['provider_usage'], row['latency_ms']) == (
+        'completed', 'succeeded', usage, 17)
+    assert hold()['accounted_micros'] == 4 and not hold()['inconsistent']
+    repo.record_model_attempt(*scope, {**complete_receipt, 'provider_usage':dict(input=3, output=1, totalTokens=4)})
+    assert hold() == dict(currency='CNY', limit_micros=240, reserved_micros=120, accounted_micros=None,
+                          inconsistent=True)
+    repo.record_model_attempt(*scope, complete_receipt)
+    trace, row = receipt()
+    assert (trace['status'], row['status'], row['usage_status'], row['provider_usage']) == (
+        'completed', 'succeeded', 'unknown', None)
+    assert trace['provider_usage'] is None and trace['usage_status'] == 'unknown'
+    assert hold()['accounted_micros'] is None and hold()['inconsistent']
+    retry = start(repo, scope[2], source_kind='business_event', original_turn_id=scope[-1])
+    assert not repo.reserve_model_attempt(*retry, admission, request(admission))
+
+
+@pytest.mark.parametrize('rounds_to_same_amount', [False, True])
+def test_complete_provider_conflict_blocks_even_when_amount_is_equal(tmp_path, rounds_to_same_amount):
+    repo = ConversationRepository(tmp_path / 'budget.db')
+    scope = start(repo)
+    rate, = json.loads(settings().llm_goal_budget)['rates']
+    if rounds_to_same_amount:
+        rate.update(input_micros_per_million=1, output_micros_per_million=1)
+    admission = ModelAdmission.from_settings(settings(240, rates=[rate]))
+    event = request(admission)
+    assert repo.reserve_model_attempt(*scope, admission, event)
+    original = dict(event['attempt'], status='succeeded', http_status=200, usage_source='provider',
+                    provider_usage={'input':2, 'output':1, 'totalTokens':3})
+    repo.record_model_attempt(*scope, original)
+    replacement = ({'input':3, 'output':1, 'totalTokens':4} if rounds_to_same_amount
+                   else {'input':1, 'cacheRead':1, 'output':1, 'totalTokens':3})
+    repo.record_model_attempt(*scope, {**original, 'provider_usage':replacement})
+    assert not repo.reserve_model_attempt(*scope, admission, request(admission))
+
+
+def test_terminal_failure_and_distinct_retry_keep_independent_receipts(tmp_path):
+    from app.assistant.trace import project_turn_trace
+
+    repo = ConversationRepository(tmp_path / 'budget.db')
+    scope = start(repo)
+    admission = ModelAdmission.from_settings(settings())
+    first, second = request(admission)['attempt'], request(admission)['attempt']
+    failure = dict(first, status='failed', http_status=429, request_id='rate-limited')
+    repo.record_model_attempt(*scope, failure)
+    repo.record_model_attempt(*scope, dict(second, status='unknown', retry_of=first['id'],
+                                          provider_usage={'input':5}))
+    repo.record_model_attempt(*scope, dict(second, status='succeeded', retry_of=first['id'],
+                                          http_status=200, provider_usage={'output':2}))
+    repo.finish_turn(scope[-1], 'failed', result={'model_attempts': [first, failure]})
+    repo.record_model_attempt(*scope, first)
+
+    trace = project_turn_trace(repo.get_turn(scope[-1]))
+    failed, retried = trace['model_attempts']
+    assert trace['status'] == 'failed'
+    assert (failed['status'], failed['http_status'], failed['request_id'], failed['provider_usage']) == (
+        'failed', 429, 'rate-limited', None)
+    assert (retried['id'], retried['retry_of'], retried['status'], retried['provider_usage']) == (
+        second['id'], first['id'], 'succeeded', {'output':2})
+
+
+def test_late_unpriced_origin_attempt_blocks_later_bounded_continuation(tmp_path):
+    db = tmp_path / 'budget.db'
+    repo = ConversationRepository(db)
+    origin = start(repo)
+    unbounded = ModelAdmission.from_settings(replace(settings(), llm_goal_budget=None))
+    earlier = request(unbounded)
+    assert repo.reserve_model_attempt(*origin, unbounded, earlier)
+    repo.finish_turn(origin[-1], 'completed')
+
+    child = start(repo, origin[2], source_kind='business_event', original_turn_id=origin[-1])
+    admission = ModelAdmission.from_settings(settings(240))
+    assert repo.reserve_model_attempt(*child, admission, request(admission))
+    repo.record_model_attempt(*origin, dict(earlier['attempt'], status='interrupted', http_status=200,
+                                            usage_source='provider', provider_usage={'input':2}))
+
+    reopened = ConversationRepository(db)
+    assert not reopened.reserve_model_attempt(*child, admission, request(admission))
+
+
+def test_new_cap_cannot_assume_zero_for_an_interrupted_legacy_turn(tmp_path):
+    db = tmp_path / 'budget.db'
+    repo = ConversationRepository(db)
+    origin = start(repo)
+    unbounded = ModelAdmission.from_settings(replace(settings(), llm_goal_budget=None))
+    assert repo.reserve_model_attempt(*origin, unbounded, request(unbounded))
+    assert ConversationRepository(db).fail_interrupted_turns() == 1
+
+    child = start(repo, origin[2], source_kind='business_event', original_turn_id=origin[-1])
+    admission = ModelAdmission.from_settings(settings(240))
+    assert not repo.reserve_model_attempt(*child, admission, request(admission))
+    fresh = start(repo)
+    assert repo.reserve_model_attempt(*fresh, admission, request(admission))
+
+
 def test_authority_and_goal_are_read_from_original_receipts(tmp_path):
     repo = ConversationRepository(tmp_path / "budget.db")
     scope = start(repo)

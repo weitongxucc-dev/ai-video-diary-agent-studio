@@ -120,7 +120,7 @@ def project_usage_details(result: dict) -> UsageDetails:
             'latency_ms': latency, 'estimated_cost': cost}
 
 
-def runtime_receipt_fields(value: object) -> dict:
+def runtime_receipt_fields(value: object, *, keep_attempt_evidence=False, legacy_attempt_ids=False) -> dict:
     if not isinstance(value, dict):
         return {}
     fields = {key: value[key] for key in RUNTIME_RECEIPT_FIELDS if key in value}
@@ -128,25 +128,35 @@ def runtime_receipt_fields(value: object) -> dict:
         if not _identity(fields.get(key)):
             fields.pop(key, None)
     if 'model_attempts' in value:
-        fields['model_attempts'] = public_attempts(value['model_attempts'])
+        fields['model_attempts'] = public_attempts(value['model_attempts'], keep_evidence=keep_attempt_evidence,
+                                                 legacy_ids=legacy_attempt_ids)
     if 'usage_details' in fields:
         fields['usage_details'] = project_usage_details(fields)
     return fields
 
 
-def append_runtime_receipt(first: dict, following: dict) -> dict:
+def append_runtime_receipt(first: dict, following: dict, *, legacy_attempt_ids=False) -> dict:
     if first.get('session_id') and following.get('session_id') and first['session_id'] != following['session_id']:
         return {**first, 'provider_usage': None, 'usage_status': 'unknown', 'usage_details': None}
-    saved = {row['id']: row for row in first.get('model_attempts', [])}
-    incoming = following.get('model_attempts', [])
-    if incoming and all(saved.get(row['id']) == row for row in incoming):
-        return first
+    saved = public_attempts(first.get('model_attempts'), keep_evidence=True, legacy_ids=legacy_attempt_ids)
+    incoming = public_attempts(following.get('model_attempts'), keep_evidence=True, legacy_ids=legacy_attempt_ids)
+    attempts = public_attempts(saved + incoming, keep_evidence=True, legacy_ids=legacy_attempt_ids)
+    overlap = not {row['id'] for row in saved}.isdisjoint(row['id'] for row in incoming)
+    conflict = any(row.get('_usage_conflict') for row in attempts)
+    if overlap and not conflict:
+        def accounting(rows):
+            return [(row['id'], row['usage_status'], row['provider_usage'], row['estimated_usd']) for row in rows]
+
+        if accounting(attempts) == accounting(saved):
+            return first if attempts == saved else {**first, 'model_attempts': attempts}
     merged = {**first, **following}
     if 'model_attempts' in merged:
-        merged['model_attempts'] = public_attempts(first.get('model_attempts', []) + following.get('model_attempts', []))
+        merged['model_attempts'] = attempts
     left, right = first.get('provider_usage'), following.get('provider_usage')
     status = first.get('usage_status')
-    if status in {'known', 'estimated'} and status == following.get('usage_status') and left and right:
+    if overlap or conflict:
+        merged.update(provider_usage=None, usage_status='unknown', usage_details=None)
+    elif status in {'known', 'estimated'} and status == following.get('usage_status') and left and right:
         merged['provider_usage'] = {key: left[key] + right[key] for key in left.keys() & right.keys()}
         if not merged['provider_usage']:
             merged['usage_status'] = 'unknown'
@@ -155,7 +165,7 @@ def append_runtime_receipt(first: dict, following: dict) -> dict:
     # Mixed-model chains cannot be attributed to the final model alone.
     for key in ('provider', 'model'):
         merged[key] = first.get(key) if first.get(key) == following.get(key) else None
-    if 'usage_details' in first or 'usage_details' in following:
+    if not overlap and not conflict and ('usage_details' in first or 'usage_details' in following):
         ld, rd = project_usage_details(first), project_usage_details(following)
         latency = (ld['latency_ms'] + rd['latency_ms']
                    if ld['latency_ms'] is not None and rd['latency_ms'] is not None else None)

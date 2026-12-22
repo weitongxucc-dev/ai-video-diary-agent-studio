@@ -8,7 +8,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from app.assistant.model_usage import public_attempts
+from app.assistant.model_usage import TOKEN_FIELDS, public_attempts
 
 _MAX = (1 << 53) - 1  # Must also round-trip through the Web usage report.
 Price = Annotated[int, Field(gt=0, le=_MAX)]
@@ -80,8 +80,8 @@ def _goal(conn, scope):
 
 
 def _prior_unpriced_usage(conn, conversation, root):
-    # Policy first enabled halfway through an older goal. Include siblings,
-    # even if the current attempt is a different language or adopted task.
+    # An older attempt can arrive after this goal's first priced reservation.
+    # Reconcile each owned attempt with its hold, including adopted siblings.
     return conn.execute("""
         WITH RECURSIVE linked(id) AS (
           SELECT ?
@@ -89,17 +89,28 @@ def _prior_unpriced_usage(conn, conversation, root):
           SELECT t.id FROM linked l
           JOIN assistant_conversation_turns t ON t.conversation_id=?
           JOIN assistant_conversation_request_receipts r ON r.turn_id=t.id
+            AND r.conversation_id=t.conversation_id AND r.outcome='consumed'
           WHERE (json_extract(r.request_context_json,'$.source_kind')='business_event'
                    AND json_extract(r.request_context_json,'$.original_turn_id')=l.id)
              OR (json_extract(t.result_json,'$.kind')='creation_task_adopted'
                    AND json_extract(t.result_json,'$.goal_continuation.creation_adoption.turn_id')=l.id)
         )
         SELECT 1 FROM linked JOIN assistant_conversation_turns t USING(id)
-        WHERE json_array_length(t.result_json,'$.model_attempts')>0
-           OR json_extract(t.result_json,'$.provider_usage') IS NOT NULL
-           OR json_extract(t.result_json,'$.provider') NOT IN ('local','ollama','lmstudio')
+        WHERE EXISTS (
+            SELECT 1 FROM json_each(t.result_json,'$.model_attempts') a
+            WHERE NOT EXISTS (
+                SELECT 1 FROM assistant_model_reservations b
+                WHERE b.attempt_id=json_extract(a.value,'$.id') AND b.turn_id=t.id AND b.goal_id=?
+            )
+        ) OR (COALESCE(json_array_length(t.result_json,'$.model_attempts'), 0)=0 AND (
+            json_extract(t.result_json,'$.provider_usage') IS NOT NULL
+            OR COALESCE(json_extract(t.result_json,'$.provider'), json_extract(t.result_json,'$.response.provider'))
+                NOT IN ('local','ollama','lmstudio')
+            OR (json_extract(t.result_json,'$.reason') IN ('api_restarted','api_shutdown','goal_runner_interrupted')
+                AND NOT EXISTS (SELECT 1 FROM assistant_model_reservations b WHERE b.turn_id=t.id AND b.goal_id=?))
+        ))
         LIMIT 1
-    """, (root, conversation)).fetchone() is not None
+    """, (root, conversation, root, root)).fetchone() is not None
 
 
 @dataclass(frozen=True)
@@ -138,22 +149,20 @@ class ModelAdmission:
         root, task = goal
         workspace, _, conversation, turn = scope
         prior = conn.execute("""
-            SELECT currency, SUM(COALESCE(accounted_micros, reserved_micros)) AS used,
+            SELECT currency, SUM(CASE WHEN inconsistent=0 THEN COALESCE(accounted_micros, reserved_micros) END) AS used,
                    MAX(inconsistent) AS blocked FROM assistant_model_reservations
             WHERE goal_id=? GROUP BY currency
         """, (root,)).fetchall()
         if not self.policy:
             # Removing local configuration must not erase a previously sealed cap.
             return not prior
-        if not self.rate or len(prior) > 1:
+        if not self.rate or len(prior) > 1 or _prior_unpriced_usage(conn, conversation, root):
             return False
         used = 0
         if prior:
             if prior[0]["currency"] != self.policy.currency or prior[0]["blocked"]:
                 return False
             used = prior[0]["used"]
-        elif _prior_unpriced_usage(conn, conversation, root):
-            return False
         if task and conn.execute("""
             SELECT 1 FROM task_authorizations WHERE workspace_id=? AND task_id=? AND
               (revoked_at IS NOT NULL OR (expires_at IS NOT NULL AND
@@ -187,14 +196,14 @@ class ModelAdmission:
               ceiling, rate_in, rate_out, self.provider, self.model, self.connection)).rowcount == 1
 
 
-def settle_attempt(conn, turn, attempt, source):
+def settle_attempt(conn, turn, attempt, source, *, previous=None):
     """Only authoritative, complete counters can reduce a hold. This is not a bill."""
     if (source != "provider" or attempt["status"] != "succeeded"
             or not 200 <= (attempt["http_status"] or 0) < 300):
         return
     row = conn.execute("""SELECT * FROM assistant_model_reservations
         WHERE attempt_id=? AND turn_id=?""", (attempt["id"], turn)).fetchone()
-    if not row:
+    if not row or row["inconsistent"]:
         return
     usage = attempt["provider_usage"] or {}
     if not {"input", "output", "totalTokens"} <= usage.keys():
@@ -203,11 +212,15 @@ def settle_attempt(conn, turn, attempt, source):
     if inputs + usage["output"] != usage["totalTokens"]:
         return
     cost = _cost(inputs, row["rate_in"]) + _cost(usage["output"], row["rate_out"])
+    earlier_usage = previous['provider_usage'] if previous and previous.get('_provider_counts') else None
+    contradictory_usage = earlier_usage is not None and any(
+        earlier_usage.get(key, 0) != usage.get(key, 0) for key in TOKEN_FIELDS)
     if (any(attempt[k] != row[k] for k in ("provider", "model", "connection"))
             or attempt["response_model"] not in (None, row["model"]) or cost > row["reserved_micros"]
-            or row["accounted_micros"] not in (None, cost)):
+            or row["accounted_micros"] not in (None, cost) or contradictory_usage):
         # Inconsistent observations require reconciliation before further paid work.
-        conn.execute("UPDATE assistant_model_reservations SET inconsistent=1 WHERE attempt_id=?", (attempt["id"],))
+        conn.execute("UPDATE assistant_model_reservations SET inconsistent=1, accounted_micros=NULL WHERE attempt_id=?",
+                     (attempt["id"],))
         return
     conn.execute("""UPDATE assistant_model_reservations SET accounted_micros=?
         WHERE attempt_id=? AND accounted_micros IS NULL""", (cost, attempt["id"]))

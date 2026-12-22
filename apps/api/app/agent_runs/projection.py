@@ -402,6 +402,17 @@ def _safe_summary(value: object) -> dict[str, object]:
     return _safe_object(value)  # type: ignore[return-value]
 
 
+def _public_attempt_usage(usage: dict[str, object] | None) -> dict[str, object] | None:
+    if not usage:
+        return None
+    attempts = usage.get("model_attempts")
+    if isinstance(attempts, list):
+        usage = {**usage, "model_attempts": [
+            {key: value for key, value in row.items() if key not in ("_provider_counts", "_usage_conflict")}
+            if isinstance(row, dict) else row for row in attempts]}
+    return _safe_summary(usage)
+
+
 def _usage_status(value: object, *, provider_usage: object = None) -> str:
     if value in _USAGE_STATUSES:
         return str(value)
@@ -1031,7 +1042,7 @@ class AgentRunProjection:
                     runtime_version=attempt.runtime_version,
                     output_digest=attempt.output_digest,
                     current_step_id=attempt.current_step_id,
-                    usage=_safe_summary(attempt.usage) if attempt.usage else None,
+                    usage=_public_attempt_usage(attempt.usage),
                     failure=_safe_summary(attempt.failure) if attempt.failure else None,
                     created_at=attempt.created_at,
                     started_at=attempt.started_at,

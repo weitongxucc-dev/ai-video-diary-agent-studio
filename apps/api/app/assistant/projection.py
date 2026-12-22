@@ -9,6 +9,7 @@ from app.assistant.catalogue import _PI_TOOL_LABELS, SCRIPT_WINDOW_TOOL_OPERATIO
 
 
 from app.assistant.business_failure import _safe_business_failure
+from app.assistant.model_usage import public_attempts
 from app.assistant.script_window_receipts import project_script_window_request
 from app.assistant.source_task_result import SOURCE_TASK_CREATE_TOOLS, source_task_failure_message
 
@@ -496,6 +497,8 @@ def public_history_turn(turn: dict, safe_text) -> dict:
     result = turn.get("result")
     if isinstance(result, dict):
         result = dict(result)
+        if "model_attempts" in result:
+            result["model_attempts"] = public_attempts(result["model_attempts"])
         response = result.get("response")
         if isinstance(response, dict):
             response = dict(response)
