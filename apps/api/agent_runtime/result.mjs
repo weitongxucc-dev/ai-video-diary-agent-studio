@@ -18,13 +18,13 @@ function aggregateAttemptUsage(rows) {
 }
 
 /** This invocation's results only; restoring SDK history never replays receipts. */
-export function createSessionResult(sessionId, provider = null, model = null, publishAttempt, connectionOrigin) {
+export function createSessionResult(sessionId, provider = null, model = null, publishAttempt, connectionOrigin, reserve) {
   const result = {type:"creation_session_result", protocol:1, owner:"pi-coding-agent-sdk",
     session_id:sessionId, provider, model, status:"failed", answer:"", tool_results:[],
     provider_usage:null, trace_events:[]};
   const usageSeen = new WeakSet();
   const invocationId = randomUUID();
-  const attempts = modelAttempts(invocationId, provider, publishAttempt, connectionOrigin);
+  const attempts = modelAttempts(invocationId, provider, publishAttempt, connectionOrigin, reserve);
   const eventIds = new Map();
   let traceStep = 0;
   let messageStarted = null;

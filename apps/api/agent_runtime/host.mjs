@@ -22,6 +22,10 @@ process.env.AI_VIDEO_DIARY_AGENT_HOST_PROTOCOL = "phase-v1";
 const responses = new Map();
 const businessResponses = new Map();
 const cancelledCalls = new Set();
+const modelDecisions = new Map();
+const cancelledReservations = new Set();
+const modelBudgetEnabled = input.modelBudgetEnabled === true;
+let invalidModelDecisions = false;
 let checkpoint = 0;
 let inputClosed = false;
 let session;
@@ -29,8 +33,34 @@ let abortRequested = false;
 let abortRun;
 let continuationAttempted = false;
 let outputReviewBoundary;
+function closeModelDecisions() {
+  for (const decide of modelDecisions.values()) decide(false);
+  cancelledReservations.clear();
+}
+
+async function reserveModel(reservation, signal) {
+  if (abortRequested || inputClosed || invalidModelDecisions || signal?.aborted) return false;
+  const id = reservation.attempt.id;
+  const allowed = await new Promise(resolve => {
+    const abort = () => {
+      cancelledReservations.add(id);
+      decide(false);
+    };
+    const decide = allow => {
+      modelDecisions.delete(id);
+      signal?.removeEventListener("abort", abort);
+      resolve(allow);
+    };
+    modelDecisions.set(id, decide);
+    signal?.addEventListener("abort", abort, {once: true});
+    emit({type: "diary_model_reserve", ...reservation});
+  });
+  return allowed && !abortRequested && !inputClosed && !invalidModelDecisions;
+}
+
 function abortSession() {
   abortRequested = true;
+  closeModelDecisions();
   // Release an input checkpoint that cannot complete during cancellation.
   // A late response may resolve the same rejected promise, never consume anew.
   for (const callback of responses.values()) callback.reject(new Error("本轮已取消，追加输入未执行。"));
@@ -47,6 +77,17 @@ void (async () => {
       await abortSession();
       continue;
     }
+    if (modelBudgetEnabled && response.type === "diary_model_decision") {
+      if (abortRequested || cancelledReservations.delete(response.attempt_id)) continue;
+      const decide = modelDecisions.get(response.attempt_id);
+      if (!decide || typeof response.allowed !== "boolean") {
+        invalidModelDecisions = true;
+        closeModelDecisions();
+      } else {
+        decide(response.allowed);
+      }
+      continue;
+    }
     if (response.type === 'diary_business_result') {
       const callback = businessResponses.get(response.call_id);
       if (!callback && cancelledCalls.has(response.call_id)) continue;
@@ -61,9 +102,11 @@ void (async () => {
     callback.resolve(response.result);
   }
   inputClosed = true;
+  closeModelDecisions();
   if (responses.size || businessResponses.size) throw new Error("宿主在调用核验完成前关闭了会话。");
 })().catch(error => {
   inputClosed = true;
+  closeModelDecisions();
   for (const callback of responses.values()) callback.reject(error);
   responses.clear();
   for (const callback of businessResponses.values()) callback.fail(error);
@@ -128,7 +171,9 @@ if (input.factMode) {
   } finally { lines.close(); }
 } else {
 const result = createSessionResult(input.sessionId, input.modelProvider, input.modelId,
-  attempt => emit({type:"diary_model_attempt", attempt}), input.modelConnectionOrigin);
+  (attempt, usageSource) => emit({type:"diary_model_attempt",
+    attempt: modelBudgetEnabled && usageSource ? {...attempt, usage_source: usageSource} : attempt}),
+  input.modelConnectionOrigin, modelBudgetEnabled ? reserveModel : undefined);
 let rebindTools;
 const inputExtension = creationInputExtension({
   ask, getSession: () => session, rebind: async environment => {

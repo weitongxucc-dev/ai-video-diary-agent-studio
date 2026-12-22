@@ -434,3 +434,35 @@ test("an unacknowledged model request cannot send a second paid request", async 
   assert.equal(calls, 1);
   assert.equal(result.value().model_attempts.length, 1);
 });
+
+test("parallel streams wait for different reservations and SDK-only usage is unmarked", async () => {
+  const reservations = [];
+  const receipts = [];
+  const result = createSessionResult("parallel-reservations", "deepseek", "requested",
+    (row, source) => receipts.push({row:structuredClone(row), source}), "extra",
+    reservation => new Promise(resolve => reservations.push({reservation, resolve})));
+  const model = {id:"requested", api:"openai-completions", baseUrl:"https://example.test/v1"};
+  const calls = [];
+  const runtime = {streamSimple(_model, _context, options) {
+    return {result: () => options.fetch(model.baseUrl, {body:'{"max_tokens":10}'}).then(() => ({
+      stopReason:"stop", usage:{input:3, output:2, totalTokens:5},
+    }))};
+  }};
+  result.instrumentRuntime(runtime, () => 2048);
+  const send = label => runtime.streamSimple(model, {}, {fetch:async () => {
+    calls.push(label);
+    return new Response(null);
+  }});
+  send("first");
+  send("second");
+  assert.deepEqual(calls, []);
+  const [{reservation:first, resolve:deny}, {reservation:second, resolve:allow}] = reservations;
+  assert.notEqual(first.attempt.id, second.attempt.id);
+  assert.equal(first.max_output, 10);
+  deny(false);
+  allow(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ["second"]);
+  assert.ok(receipts.every(({row, source}) => row.id === second.attempt.id && source === undefined));
+  assert.equal(result.value().model_attempts[0].provider_usage.totalTokens, 5);
+});

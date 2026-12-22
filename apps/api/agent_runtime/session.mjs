@@ -88,7 +88,7 @@ function withUniqueTaskObjectPages(messages, taskId) {
  * definitions are installed only with task-bound host operations, never local defaults.
  */
 export async function openCreationSession({ modulePath, cwd, sessionDir, sessionId,
-  subtitleOnly = false, message: originalInput,
+  subtitleOnly = false, message: originalInput, modelBudgetEnabled = false,
   modelId, modelProvider, thinkingLevel, taskContext, systemPrompt, extensionPath, tools, customTools = [], extensionFactories = [], businessCall, nativeCall, instrumentRuntime, nativeEnabled=false }) {
   const packageRoot = dirname(dirname(modulePath));
   const installed = JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8"));
@@ -174,7 +174,6 @@ ${taskDiscoveryGuidance}${nativeEnabled?'原生工具通过当前任务宿主执
     authPath: join(cwd, "auth.json"), modelsPath: join(cwd, "models.json"),
     allowModelNetwork: false,
   });
-  instrumentRuntime?.(modelRuntime);
   const runtimeProvider = modelProvider === "anthropic" ? "anthropic" : "ai-video-diary";
   let model = modelRuntime.getModel(runtimeProvider, modelId);
   if (!model) throw new Error("当前视频创作模型没有加载；未选择其他服务。");
@@ -183,13 +182,18 @@ ${taskDiscoveryGuidance}${nativeEnabled?'原生工具通过当前任务宿主执
   const knownEndpoint = known?.api === model.api && known.baseUrl.replace(/\/+$/,'') === endpoint;
   const minimaxOpenAI = modelProvider === 'minimax'
     && ['https://api.minimax.cn/v1','https://api.minimax.io/v1'].includes(endpoint);
-  if (known && model.api === 'openai-completions' && (knownEndpoint || minimaxOpenAI)) {
+  const matchingCatalog = knownEndpoint || minimaxOpenAI ? known : undefined;
+  let budgetContextWindow = null;
+  if (model.api === 'openai-completions' && (matchingCatalog || modelBudgetEnabled === true)) {
     const configured = JSON.parse(await readFile(join(cwd,'models.json'),'utf8'))
       .providers['ai-video-diary'].models.find(value => value.id === modelId);
+    budgetContextWindow = configured.contextWindow ?? matchingCatalog?.contextWindow ?? null;
     // Preserve the selected protocol's output cap, API and endpoint. Only
     // model-level capabilities come from the SDK's existing model catalog.
-    model = {...model,contextWindow:configured.contextWindow ?? known.contextWindow,
-      reasoning:configured.reasoning ?? known.reasoning};
+    if (matchingCatalog) model = {...model,contextWindow:budgetContextWindow,
+      reasoning:configured.reasoning ?? matchingCatalog.reasoning};
+  } else if (matchingCatalog) {
+    budgetContextWindow = matchingCatalog.contextWindow;
   }
   if (thinkingLevel !== undefined) {
     // The saved connection has already checked the model's supported levels.
@@ -200,6 +204,9 @@ ${taskDiscoveryGuidance}${nativeEnabled?'原生工具通过当前任务宿主执
     }
     model = {...model, reasoning: true, thinkingLevelMap: {...model.thinkingLevelMap, max: "max"}};
   }
+  instrumentRuntime?.(modelRuntime, requestModel =>
+    requestModel.id === model.id && requestModel.provider === model.provider && requestModel.api === model.api
+    && requestModel.baseUrl.replace(/\/+$/,'') === endpoint ? budgetContextWindow : null);
   if (process.env.AI_VIDEO_DIARY_LLM_ANONYMOUS_LOCAL === "1") {
     model = { ...model, headers: { ...model.headers, Authorization: null } };
     const stream = modelRuntime.streamSimple.bind(modelRuntime);

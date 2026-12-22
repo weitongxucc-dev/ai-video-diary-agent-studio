@@ -58,14 +58,33 @@ function normalizeProviderCounters(counters, completedAnthropic = false) {
   return measuredTokens(usage);
 }
 
+function positiveInteger(value) {
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+function outputLimit(init) {
+  // Pi's pinned OpenAI-compatible transport serializes the final request here.
+  // A generic SDK model default is not evidence of a limit sent to the provider.
+  if (typeof init?.body !== "string") return null;
+  let payload;
+  try {
+    payload = JSON.parse(init.body);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return null;
+  }
+  const limits = [payload?.max_tokens, payload?.max_completion_tokens].filter(value => value !== undefined);
+  return limits.length && limits.every(value => positiveInteger(value) !== null) ? Math.max(...limits) : null;
+}
+
 // Instrument only this invocation's ModelRuntime. Each logical stream owns its
 // transport retries and final receipt, including parallel SDK summary calls.
-export function modelAttempts(invocationId, provider, publish = () => {}, connectionOrigin) {
+export function modelAttempts(invocationId, provider, publish = () => {}, connectionOrigin, reserve) {
   const hasConnectionOrigin = provider && (connectionOrigin === "default" || connectionOrigin === "extra");
   const rows = [];
-  function instrument(runtime) {
-    const streamSimple = runtime.streamSimple.bind(runtime);
-    runtime.streamSimple = (model, context, options = {}) => {
+  let sequence = 0;
+  function instrument(runtime, contextWindowFor) {
+    const track = streamModel => (model, context, options = {}) => {
       const target = new URL(model.baseUrl);
       const addressDigest = createHash("sha256").update(target.origin + target.pathname.replace(/\/+$/, "")).digest("hex").slice(0, 20);
       const connection = hasConnectionOrigin ? `${connectionOrigin}:${provider}:${addressDigest}` : addressDigest;
@@ -74,25 +93,40 @@ export function modelAttempts(invocationId, provider, publish = () => {}, connec
       let counters;
       let anthropicStopped = false;
       let retryAllowed = false;
-      const stream = streamSimple(model, context, {...options,
+      let requested = false;
+      let denied = false;
+      const stream = streamModel(model, context, {...options,
         fetch: async (request, init) => {
           // Without an explicit retryable rejection the provider may already
           // have accepted a paid request. Preserve its sole attempt for lookup.
-          if (current && !retryAllowed) throw new Error("上次模型请求缺少可重试的拒绝回执，未自动重发。");
+          if (requested && !retryAllowed) throw new Error("上次模型请求缺少可重试的拒绝回执，未自动重发。");
+          requested = true;
           retryAllowed = false;
+          const identity = {id: `${invocationId}:${++sequence}`, provider, model: model.id,
+            connection, retry_of: current?.id ?? null};
+          if (reserve) {
+            const signals = [options.signal, init?.signal, request?.signal].filter(Boolean);
+            const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
+            const allowed = !signal?.aborted && await reserve({attempt: identity,
+              context_window: positiveInteger(contextWindowFor?.(model)), max_output: outputLimit(init)}, signal);
+            if (allowed !== true || signal?.aborted) {
+              denied = true;
+              throw new Error("模型请求未提交。");
+            }
+          }
           const now = Date.now();
-          const previous = current;
           counters = null;
           anthropicStopped = false;
-          current = {id: `${invocationId}:${rows.length + 1}`, provider, model: model.id,
-            connection, started_at_ms: now, retry_of: previous?.id ?? null, status: "unknown",
+          current = {...identity, started_at_ms: now, status: "unknown",
             response_model: null, latency_ms: null, first_text_ms: null, provider_usage: null,
             estimated_usd: null, http_status: null};
           rows.push(current);
           publish(current);
           const attempt = current;
           try {
-            const response = await transport(request, init);
+            // Fetch can otherwise follow a 307/308 and resend the paid POST
+            // inside one transport call without another reservation.
+            const response = await transport(request, reserve ? {...init, redirect: "error"} : init);
             attempt.http_status = response.status;
             if (!response.ok) {
               retryAllowed = response.status === 429 || response.headers.get("x-should-retry") === "true";
@@ -124,13 +158,13 @@ export function modelAttempts(invocationId, provider, publish = () => {}, connec
             const tokens = counters ? normalizeProviderCounters(counters) : null;
             const usageChanged = tokenFields.some(key => tokens?.[key] !== current.provider_usage?.[key]);
             if (usageChanged) current.provider_usage = tokens;
-            if (firstModel || firstText || usageChanged) publish(current);
+            if (firstModel || firstText || usageChanged) publish(current, tokens ? "provider" : undefined);
           }
           await options.onProviderStreamEvent?.(chunk, actualModel);
         },
       });
       void stream.result().then(message => {
-        if (!current) return;
+        if (!current || denied) return;
         const reason = message.stopReason;
         const succeeded = ["stop","toolUse","length"].includes(reason);
         current.latency_ms ??= Date.now() - current.started_at_ms;
@@ -143,15 +177,17 @@ export function modelAttempts(invocationId, provider, publish = () => {}, connec
         if (reason === "aborted") current.status = "interrupted";
         else if (reason === "error") current.status = current.http_status >= 200 && current.http_status < 300 ? "interrupted" : "failed";
         else if (succeeded) current.status = "succeeded";
-        publish(current);
+        publish(current, counters && current.provider_usage ? "provider" : undefined);
       }, () => {
         if (current && current.status === "unknown") {
           current.status = "interrupted";
-          publish(current);
+          publish(current, counters && current.provider_usage ? "provider" : undefined);
         }
       });
       return stream;
     };
+    runtime.streamSimple = track(runtime.streamSimple.bind(runtime));
+    if (reserve && typeof runtime.stream === "function") runtime.stream = track(runtime.stream.bind(runtime));
   }
   return {instrument, rows};
 }
