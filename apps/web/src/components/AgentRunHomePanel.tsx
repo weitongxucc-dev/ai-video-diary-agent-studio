@@ -255,7 +255,7 @@ export function AgentRunHomePanel({ enabled = true }: { enabled?: boolean }) {
           <span className={styles.meta}>
             {card.progress > 0 && card.progress < 100 ? `${card.progress}%` : null}
             {compactCount(card.recovery_count, "次恢复")}
-            {card.parent_run_id ? "接续自上一轮" : null}
+            {card.parent_run_id ? "自动接续" : null}
           </span>
         </button>)}</div>
       </div>;
@@ -275,7 +275,7 @@ export function AgentRunHomePanel({ enabled = true }: { enabled?: boolean }) {
           </div> : null}
           {diagnostics.failure_reasons.length ? <div className={styles.notice}><strong>需要核对</strong><p>{diagnostics.failure_reasons.join("；")}</p></div> : null}
           {diagnostics.resource_wait ? <div className={styles.notice}><strong>{resourceWaitLabel(diagnostics.resource_wait.state)}</strong><p>{diagnostics.resource_wait.wait_reason ?? "这次运行正在等待本机资源满足制作条件。"}</p></div> : null}
-          {selected.parent_run_id ? <p className={styles.subtle}>这是上一轮运行完成后的自动接续。</p> : null}
+          {selected.parent_run_id ? <p className={styles.subtle}>这是原要求的自动接续。</p> : null}
         </> : <div className={styles.message} role="alert"><span>{detailError ? "暂时无法读取这次运行的详情。" : "暂时无法确认这次运行的详情。"}</span><button type="button" onClick={() => void openDetails(selected)} disabled={detailLoading}>{detailLoading ? "正在读取…" : "重新读取详情"}</button></div>}
       </div>
     </HomeCardDialog> : null}

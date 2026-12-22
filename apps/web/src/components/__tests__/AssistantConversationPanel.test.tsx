@@ -529,6 +529,7 @@ it("loads earlier persisted trace events and keeps the newest page visible", asy
     turn_id: "turn-one", conversation_id: "conversation-one", session_id: null, status: "completed",
     sequence: 1, created_at: "2026-10-09T00:00:00Z", updated_at: "2026-10-09T00:00:01Z",
     events: before == null ? [
+      { type: "business_result", event_id: "same-receipt", status: "confirmed" },
       { type: "tool_start", step: 5, label: "事件5" },
       { type: "tool_start", step: 6, label: "事件6" },
       { type: "tool_end", step: 7, parent_event_id: "clock-reversed", tool_call_ref: "reversed",
@@ -537,11 +538,13 @@ it("loads earlier persisted trace events and keeps the newest page visible", asy
         label: "同刻计时", at: sameTime, duration_ms: 0 },
     ] : [
       { type: "tool_start", step: 1, label: "事件1" },
+      { type: "business_result", event_id: "earlier-receipt", status: "confirmed" },
+      { type: "business_result", event_id: "same-receipt", status: "confirmed" },
       { type: "tool_start", step: 2, label: "事件2" },
       { type: "tool_start", step: 3, event_id: "clock-reversed", tool_call_ref: "reversed", label: "倒序计时", at: sameTime },
       { type: "tool_start", step: 4, event_id: "clock-zero", tool_call_ref: "zero", label: "同刻计时", at: sameTime },
     ],
-    event_count: 8, events_returned: 4, next_before: before == null ? 4 : null,
+    event_count: 11, events_returned: before == null ? 5 : 6, next_before: before == null ? 6 : null,
     tool_counts: {}, compaction_count: 0, provider_usage: null, usage_status: "unknown", usage_source: null,
     associations: [], business_status: null, evidence_candidates: [], started_at: null, ended_at: null,
     duration_ms: null, failure_class: null, retry_count: 0,
@@ -566,7 +569,8 @@ it("loads earlier persisted trace events and keeps the newest page visible", asy
   expect(within(record).getByText("工具调用：同刻计时").closest("li")).toHaveTextContent("执行耗时 0 毫秒");
   expect(within(record).getByText("开始工具调用：事件5")).toBeVisible();
   expect(within(record).getByText("开始工具调用：事件6")).toBeVisible();
-  expect(api.getAssistantTurnTrace).toHaveBeenNthCalledWith(2, "turn-one", 4);
+  expect(within(record).getAllByText("收到业务回执")).toHaveLength(2);
+  expect(api.getAssistantTurnTrace).toHaveBeenNthCalledWith(2, "turn-one", 6);
 });
 
 it("retries an unreadable execution record locally and exposes measured usage without rendering raw tool data", async () => {
@@ -4742,7 +4746,7 @@ it("replays the OpenFilm reference at C0–C8 and C6b with the production readin
   }
 });
 
-it("places the persisted result and its right-side action at the business event before the final answer", () => {
+it("places a repeated saved receipt and its action once, at the first event before the final answer", () => {
   const saved = projectedTaskConversation("confirmed");
   const turn = saved.turns[0];
   const action = vi.fn();
@@ -4756,6 +4760,7 @@ it("places the persisted result and its right-side action at the business event 
     {type:"tool_end",tool_id:1,label:"保存明确修改",ok:true,summary:"已帮你保存了修改。"},
     confirmed,
     {type:"text_delta",delta:"已帮你保存了修改。"},
+    { ...confirmed },
   ];
   turn.result!.continuation = confirmed;
   const view = render(<AssistantConversationPanel state={state({conversation:saved})} input="" onInput={vi.fn()} onSend={vi.fn()}

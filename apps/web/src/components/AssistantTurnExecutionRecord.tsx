@@ -31,6 +31,7 @@ export function turnBlocks(turn: AssistantConversationTurn, resultEventId?: stri
   const tools = new Map<number, TurnTool>();
   let text = "";
   let textStart = 0;
+  let placedResult = false;
 
   function flushText() {
     if (text.trim()) blocks.push({kind: "text", key: `text:${textStart}`, text});
@@ -73,6 +74,8 @@ export function turnBlocks(turn: AssistantConversationTurn, resultEventId?: stri
       continue;
     }
     if (event.type === "business_result" && event.event_id === resultEventId) {
+      if (placedResult) continue;
+      placedResult = true;
       flushText();
       blocks.push({ kind: "result", key: `result:${event.event_id}` });
       continue;
@@ -600,9 +603,15 @@ export function AssistantTurnDiagnostics({ turn, hasPublicTools, model, conversa
     } catch { setEarlier("error"); }
   }
 
-  const events = trace?.events.filter(event => Object.hasOwn(eventLabels, event.type)
-    && event.type !== "tool_start" && event.type !== "tool_end"
-    && (!hasPublicTools || event.type !== "nested_tool")) ?? [];
+  const businessEventIds = new Set<string>();
+  const events = trace?.events.filter(event => {
+    if (event.type === "business_result" && event.event_id) {
+      if (businessEventIds.has(event.event_id)) return false;
+      businessEventIds.add(event.event_id);
+    }
+    return Object.hasOwn(eventLabels, event.type) && event.type !== "tool_start" && event.type !== "tool_end"
+      && (!hasPublicTools || event.type !== "nested_tool");
+  }) ?? [];
   const localExecution = isLocalAssistantTurn(turn) && !trace?.model_attempts?.length && !trace?.provider_usage;
   return <section className="assistant-trace" aria-label="轮次诊断详情"><div className="assistant-trace-body">
       {running ? <p>{localExecution ? "本轮结束后可查看执行详情。" : "本轮结束后可查看用量和技术详情。"}</p>

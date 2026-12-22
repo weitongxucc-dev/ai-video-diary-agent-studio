@@ -79,6 +79,19 @@ describe("AgentRunHomePanel", () => {
     expect(within(dialog).queryByText("event-1")).not.toBeInTheDocument();
   });
 
+  it("identifies a related run as an automatic continuation without guessing the parent outcome", async () => {
+    getAgentRunHome.mockResolvedValueOnce({ groups: { pending: [], running: [{ ...card, parent_run_id: "parent-run" }] } });
+    render(<AgentRunHomePanel />);
+    const item = await screen.findByRole("button", { name: /整理访谈片段/ });
+    expect(item).toHaveTextContent("自动接续");
+    fireEvent.click(item);
+    const dialog = await screen.findByRole("dialog", { name: "整理访谈片段" });
+    expect(await within(dialog).findByText("这是原要求的自动接续。")).toBeVisible();
+    expect(within(dialog).queryByText(/上一轮运行完成/)).not.toBeInTheDocument();
+    expect(getAgentRunTrajectory).toHaveBeenCalledExactlyOnceWith("run-1");
+    expect(reconcileAgentRun).not.toHaveBeenCalled();
+  });
+
   it("does not render before the authenticated home data container is enabled", () => {
     render(<AgentRunHomePanel enabled={false} />);
     expect(screen.queryByRole("region", { name: "智能运行概览" })).not.toBeInTheDocument();
