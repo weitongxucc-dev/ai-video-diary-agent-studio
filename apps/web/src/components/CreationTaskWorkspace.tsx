@@ -24,6 +24,7 @@ import { isLocalAuthMode } from "@/lib/auth/routing";
 import { ensureLocalMemberIdentity } from "@/lib/local-member-auth";
 import { createClient } from "@/lib/supabase/client";
 import { CreationPlanApiError } from "@/lib/api";
+import { isLocalEditNotResolved } from "@/lib/api/creation-transport";
 import { Tabs, TabsContent } from "./ui/tabs";
 import { Button } from "./ui/button";
 import { MediaVisibility } from "./ui/media-visibility";
@@ -1376,7 +1377,13 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     }
   }
 
-  async function askAssistant(text = editCommand, taskModel?: TaskLlmSendAttempt) {
+  const localAssistantEditAvailable = modelAccess.connectionUnavailable
+    && (selectedCommandStage === "montage" || selectedCommandStage === "review")
+    && hasSavedTimeline(workspace) && Boolean(editorMemberTaskScope) && editRequestRecoveryReady
+    && !manualDraftEditBlock && !pendingMetadataSave && !pendingTimelineRestore && !editorDraft
+    && !selectedMaterialReference?.selection && !selectedKnowledgeReference && !selectedProfileReference;
+
+  async function askAssistant(text = editCommand, taskModel?: TaskLlmSendAttempt, localOnly = false) {
     const message = text.trim();
     if (!message || taskModel?.isCurrent() === false) return;
     const base = currentWorkspace.current;
@@ -1384,8 +1391,9 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     const taskReferences = selectionState?.items.filter(item => "task_id" in item) ?? [];
     const materialSnapshot = taskReferences.length ? null : selectedMaterialReference?.selection ?? null;
     if (taskModel && materialSnapshot) return;
-    const attempt = taskModel ? null : modelAccess.reserve();
-    if (!taskModel && !attempt) return;
+    if (localOnly && (!localAssistantEditAvailable || taskModel || materialSnapshot)) return;
+    const attempt = taskModel || localOnly ? null : modelAccess.reserve();
+    if (!taskModel && !localOnly && !attempt) return;
     const snapshotPlayhead = taskReferences.length === 1 && taskReferences[0].kind === "shot" ? taskReferences[0].start_ms ?? null : null;
     const editorSelection = selectionState?.version === 0 && selectionState.items.length === 0
       && task.current_timeline_version_id && selectedEditContext?.kind === "clip"
@@ -1461,6 +1469,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         conversation_id: turn.conversationId,
         client_request_id: turn.clientRequestId,
         ...(taskModel ? { llm_connection: taskModel.connection } : {}),
+        ...(localOnly ? { local_only: true } : {}),
         ...(manualDraftEditBlock ? { protect_manual_timeline_draft: true } : {}),
         expected_draft_version: expectedDraftVersion,
         expected_reference_version: selectionState?.version,
@@ -1527,15 +1536,17 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         ? taskLlmRefusal(cause, turnStarted) : null;
       const needsReadback = taskModel && sendOutcome === "dispatched" && !responseReceived
         && !taskLlmRejectedBeforeTurn(cause, turnStarted);
+      let draftRecovered = false;
       if (needsReadback && requestConversationId && requestLocalTurnId) {
         assistantConversation.forgetUnconfirmedLocalTurn(requestConversationId, requestLocalTurnId);
       } else if (requestConversationId && requestLocalTurnId && !(cause instanceof DOMException && cause.name === "AbortError") && !(cause instanceof TaskMediaJobError && ["cancelled", "stale"].includes(cause.job.status))) {
         const failure = errorDetails(cause);
-        await assistantConversation.failUnpersistedTurn(requestConversationId, requestLocalTurnId,
+        draftRecovered = await assistantConversation.failUnpersistedTurn(requestConversationId, requestLocalTurnId,
           [failure.message, failure.impact, failure.repairAction].filter(Boolean).join(" "));
       }
       if (!needsReadback && !responseReceived) taskModel?.settle(refusal ?? "rejected");
       if (!needsReadback && !refusal && ownsRequest() && revision === editContextRevision.current && !mediaController.current?.signal.aborted && !(cause instanceof TaskMediaJobError && ["cancelled", "stale"].includes(cause.job.status)) && (!requestConversationId || assistantConversation.isCurrentConversation(requestConversationId))) {
+        if (localOnly && !turnStarted && draftRecovered && isLocalEditNotResolved(cause)) throw cause;
         setError(errorDetails(cause));
         if (activeView === "script") {
           await refresh(false, () => ownsRequest() && revision === editContextRevision.current && (!requestConversationId || assistantConversation.isCurrentConversation(requestConversationId))).catch(() => undefined);
@@ -2526,6 +2537,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       taskModelAvailable={Boolean(selectionState?.items.some(item => "task_id" in item)) || !selectedMaterialReference?.selection}
       taskModelMember={taskModelMember}
       onAssistantSend={askAssistant} onOpenEditProposal={turn => void openSavedEditProposal(turn)} onOpenResultStage={openAssistantResult}
+      onAssistantSendLocalEdit={localAssistantEditAvailable ? text => askAssistant(text, undefined, true) : undefined}
       onTransferReply={activeView === "script" ? transferReplyToDraft : undefined}
       transferDraftState={latestScript?.selection_status === "confirmed" ? "confirmed" : latestScript?.selection_status === "draft" ? "draft" : "none"}
       onConversationChange={() => {

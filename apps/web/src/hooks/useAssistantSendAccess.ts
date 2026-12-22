@@ -6,7 +6,7 @@ import { assistantSendAccess, type AssistantSendAccess } from "@/lib/llm-provide
 
 export type AssistantSendOutcome = "not-dispatched" | "dispatched" | "rejected-before-credential";
 
-type Snapshot = { workspace: string; access: AssistantSendAccess };
+type Snapshot = { workspace: string; access: AssistantSendAccess; connectionUnavailable: boolean };
 
 export function useAssistantSendAccess(workspace: string | null) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -26,9 +26,9 @@ export function useAssistantSendAccess(workspace: string | null) {
           if (current.current !== scope) return;
           const access = assistantSendAccess(runtime);
           scope.access = !allowFirstSend && access === "first-send" ? "blocked" : access;
-          setSnapshot({ workspace, access: scope.access });
+          setSnapshot({ workspace, access: scope.access, connectionUnavailable: access === "blocked" });
         }).catch(() => {
-          if (current.current === scope) setSnapshot({ workspace, access: "blocked" });
+          if (current.current === scope) setSnapshot({ workspace, access: "blocked", connectionUnavailable: false });
         });
       },
     };
@@ -51,11 +51,12 @@ export function useAssistantSendAccess(workspace: string | null) {
         scope.reserved = false;
         if (outcome === "not-dispatched") return;
         scope.access = "blocked";
-        setSnapshot({ workspace: scope.workspace, access: "blocked" });
+        setSnapshot({ workspace: scope.workspace, access: "blocked", connectionUnavailable: false });
         scope.read(outcome === "rejected-before-credential");
       },
     };
   }
 
-  return { configured: snapshot?.workspace === workspace && snapshot.access !== "blocked", reserve };
+  return { configured: snapshot?.workspace === workspace && snapshot.access !== "blocked",
+    connectionUnavailable: snapshot?.workspace === workspace && snapshot.connectionUnavailable, reserve };
 }

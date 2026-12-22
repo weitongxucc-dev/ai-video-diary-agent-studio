@@ -11,6 +11,19 @@ export class CreationPlanApiError extends Error {
         this.name = "CreationPlanApiError";
     }
 }
+const localEditNotResolvedCode = "local_edit_not_resolved";
+export const localEditNotResolvedMessage = "这条要求需要模型理解。请先选择可用模型，原要求已保留。";
+
+export function isLocalEditNotResolved(cause: unknown): cause is CreationPlanApiError {
+    return cause instanceof CreationPlanApiError && cause.status === 422 && cause.code === localEditNotResolvedCode
+        && cause.submissionEffect === "not_submitted";
+}
+
+function localEditNotResolved(status: number, code: unknown, effect: unknown) {
+    return status === 422 && code === localEditNotResolvedCode && effect === "not_submitted"
+        ? new CreationPlanApiError(status, code, localEditNotResolvedMessage, null, null, null, effect) : null;
+}
+
 const creationPlanErrorTitles: Record<string, string> = {
     creation_plan_preflight_stale: "预检结果已变化",
     creation_plan_confirmation_rejected: "无法确认创建创作任务",
@@ -61,6 +74,8 @@ export async function creationPlanRequest<T>(path: string, init?: RequestInit): 
             }).detail
             : payload;
         const details = detail && typeof detail === "object" ? detail as Record<string, unknown> : {};
+        const localRefusal = localEditNotResolved(response.status, details.error, details.submission_effect);
+        if (localRefusal) throw localRefusal;
         const preparation = response.status === 503 ? parseClipPreviewPreparationDetail(detail) : null;
         const code = typeof details.error === "string" ? details.error : preparation ? "clip_preview_preparation_required" : null;
         const reason = typeof details.reason === "string" ? details.reason : preparation?.message ?? null;
@@ -108,6 +123,8 @@ export async function assistantStreamRequest<T>(path: string, body: unknown, onE
             }).detail
             : payload;
         const details = detail && typeof detail === "object" ? detail as Record<string, unknown> : {};
+        const localRefusal = localEditNotResolved(response.status, details.error, details.submission_effect);
+        if (localRefusal) throw localRefusal;
         throw new CreationPlanApiError(response.status, typeof details.error === "string" ? details.error : null, typeof details.reason === "string" ? details.reason : typeof detail === "string" ? detail
             : typeof details.detail === "string" ? details.detail
                 : details.error === "creation_task_timeline_version_conflict" && typeof details.message === "string" ? details.message
@@ -136,6 +153,8 @@ export async function assistantStreamRequest<T>(path: string, body: unknown, onE
         }
         if (value.type === "error" && typeof value.status === "number") {
             const failure = value.failure && typeof value.failure === "object" ? value.failure as Record<string, unknown> : null;
+            const localRefusal = localEditNotResolved(value.status, failure?.code, failure?.submission_effect);
+            if (localRefusal) throw localRefusal;
             if (failure?.code === "llm_device_access_unavailable" && failure.submission_effect === "not_submitted") {
                 throw new CreationPlanApiError(value.status, failure.code, "暂时无法核实设备权限，要求未发送。请稍后再试。",
                     null, null, null, "not_submitted");

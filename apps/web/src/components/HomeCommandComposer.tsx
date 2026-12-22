@@ -31,7 +31,7 @@ export type HomeCommandComposerProps = {
   task?: CreationTask | null;
   onTaskUpdated?: () => void | Promise<void>;
   legacyHistory?: ReactNode;
-  sendAccess?: ReturnType<typeof useAssistantSendAccess>;
+  sendAccess?: Pick<ReturnType<typeof useAssistantSendAccess>, "configured" | "reserve">;
   taskModelMember?: string | null;
   pageContext?: { pathname: string };
   taskContext?: {

@@ -27,6 +27,7 @@ import { createPortal } from "react-dom";
 import remarkGfm from "remark-gfm";
 import Link from "next/link";
 import { getAgentRunTrajectory, getAssistantCapabilities, taskMediaJobLabel, taskMediaResourceCheckLabel } from "@/lib/api";
+import { isLocalEditNotResolved, localEditNotResolvedMessage } from "@/lib/api/creation-transport";
 import type { AssistantConversation, AssistantConversationTurn, AssistantScriptToolReceipt, ResourceAdmissionReceipt } from "@/lib/types";
 import type { AgentRunTrajectory } from "@/lib/types/agent-runs";
 import type { AssistantGoalContinuation, AssistantInputReceipt, AssistantStoryboardRegeneration, AssistantScriptWindowRequest, AssistantResultStage, OpenAssistantResult } from "@/lib/types/assistant";
@@ -914,12 +915,13 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
 }
 
 export function AssistantConversationPanel({
-  state, input, onInput, onSend, onConversationChange, onTransferReply, onCreatePlanFromReply, onOpenEditProposal, onOpenCreationRequest, onOpenResultStage, transferDraftState = "none", busy, configured, scopeLabel, inputLabel = "对话要求", placeholder, compact = false, autoFocus = false, legacyHistory, composerActions, materialUsage, taskModel = false, taskModelAvailable = true, taskModelMember,
+  state, input, onInput, onSend, onSendLocalEdit, onConversationChange, onTransferReply, onCreatePlanFromReply, onOpenEditProposal, onOpenCreationRequest, onOpenResultStage, transferDraftState = "none", busy, configured, scopeLabel, inputLabel = "对话要求", placeholder, compact = false, autoFocus = false, legacyHistory, composerActions, materialUsage, taskModel = false, taskModelAvailable = true, taskModelMember,
 }: {
   state: Conversation;
   input: string;
   onInput: (value: string) => void;
   onSend: (text: string, model?: TaskLlmSendAttempt) => Promise<void>;
+  onSendLocalEdit?: (text: string) => Promise<void>;
   onConversationChange?: () => void;
   onTransferReply?: (turn: AssistantConversationTurn, replace: boolean) => void;
   onCreatePlanFromReply?: (turn: AssistantConversationTurn) => void;
@@ -1107,7 +1109,10 @@ export function AssistantConversationPanel({
   const modelAwaitingRead = Boolean(model.original) && (!busy || !acceptsQueuedInput);
   const canSendWithModel = acceptsQueuedInput ? configured || model.ready || Boolean(model.original)
     : model.selected ? model.ready && taskModelAvailable : configured;
-  const sendDisabled = (isLocalCommand ? commandDisabled : Boolean(state.inputRecovery) || model.blocked || modelAwaitingRead || inputDisabled || composing || sendingInput || attachmentTurnRunning || (acceptsQueuedInput && selection !== null && selection.version === undefined) || (busy && !acceptsQueuedInput)) || !input.trim() || (!isLocalCommand && (referenceStatus.pending || Boolean(referenceStatus.reason) || staleTimelineReference || !canSendWithModel));
+  const canSendLocally = Boolean(onSendLocalEdit) && conversation?.scope_kind === "task" && !canSendWithModel
+    && !model.selected && !currentRunning && !acceptsQueuedInput && referenceCount === 0;
+  const canSendText = canSendWithModel || canSendLocally;
+  const sendDisabled = (isLocalCommand ? commandDisabled : Boolean(state.inputRecovery) || model.blocked || modelAwaitingRead || inputDisabled || composing || sendingInput || attachmentTurnRunning || (acceptsQueuedInput && selection !== null && selection.version === undefined) || (busy && !acceptsQueuedInput)) || !input.trim() || (!isLocalCommand && (referenceStatus.pending || Boolean(referenceStatus.reason) || staleTimelineReference || !canSendText));
   const sendReason = state.currentConversationLoadFailed ? "请先重新读取当前对话"
     : state.loading || !conversation ? "正在恢复对话"
     : state.inputRecovery && !isLocalCommand ? "请先查询上一条追加要求"
@@ -1125,7 +1130,7 @@ export function AssistantConversationPanel({
             : !capabilities ? "正在读取可用命令" : "Enter 执行本地会话操作；无效命令不会发送给模型"
             : referenceStatus.pending ? "正在保存或核验引用"
               : referenceStatus.reason ? "引用当前不可用，请重新查看或取消引用"
-                : !canSendWithModel ? "请先配置对话服务"
+                : !canSendText ? "请先配置对话服务"
               : "Enter 发送，Shift+Enter 换行";
   const commandHelp = useMemo(() => capabilities?.application_commands ?? [], [capabilities]);
   const commands = useMemo(() => commandHelp.map(syntax => ({ syntax, name: syntax.split(/\s/)[0], ...commandDescriptions[syntax.split(/\s/)[0]] })).filter(item => item.title), [commandHelp]);
@@ -1313,7 +1318,7 @@ export function AssistantConversationPanel({
     if (localCommand && !capabilities) { setMenuClosedFor(null); return; }
     if (state.loading || !conversation || sendingInput || attachmentTurnRunning || (busy && !acceptsQueuedInput)) { setError(sendReason); return; }
     if (!localCommand && (state.inputRecovery || modelAwaitingRead || model.blocked)) return;
-    if (!localCommand && !canSendWithModel) { setError(sendReason); return; }
+    if (!localCommand && !canSendText) { setError(sendReason); return; }
     if (localCommand && (busy || currentRunning)) { setError(localCommand ? "本轮运行中，可继续编辑草稿；停止后再执行。" : sendReason); return; }
     if (localCommand) {
       const [command, ...rest] = text.split(/\s+/);
@@ -1364,9 +1369,14 @@ export function AssistantConversationPanel({
         const attempt = model.attempt();
         if (!attempt) { setError(sendReason); return; }
         await onSend(text, attempt);
-      } else await onSend(text);
+      } else if (canSendLocally && onSendLocalEdit) await onSendLocalEdit(text);
+      else await onSend(text);
       focus?.focus();
-    } catch { setError("暂时无法确认本次发送。请先查看当前对话中的结果。"); }
+    } catch (cause) {
+      if (canSendLocally && isLocalEditNotResolved(cause)) {
+        if (conversationId && state.isCurrentConversation(conversationId)) setError(localEditNotResolvedMessage);
+      } else setError("暂时无法确认本次发送。请先查看当前对话中的结果。");
+    }
     finally { setSendingInput(false); }
   }
 

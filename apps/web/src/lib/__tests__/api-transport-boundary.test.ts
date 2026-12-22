@@ -121,6 +121,21 @@ it('preserves the original protocol failure reason and recovery in JSON and stre
   }
 });
 
+it.each(['JSON', 'stream', 'SSE error'])('recognizes a declined local edit from the %s response without exposing its raw message', async mode => {
+  const code = 'local_edit_not_resolved';
+  const submission_effect = 'not_submitted';
+  const message = 'raw transport text';
+  vi.stubGlobal('fetch', vi.fn(async () => mode === 'SSE error' ? new Response(`data: ${JSON.stringify({
+    type: 'error', status: 422, failure: {code, submission_effect}, message,
+  })}\n\n`) : Response.json({detail: {error: code, submission_effect, message}}, {status: 422})));
+  const {creationPlanRequest, assistantStreamRequest, isLocalEditNotResolved} = await import('../api/creation-transport');
+  const failure = await (mode === 'JSON' ? creationPlanRequest('/api/task')
+    : assistantStreamRequest('/api/task', {local_only: true}, vi.fn())).catch(cause => cause);
+  expect(isLocalEditNotResolved(failure)).toBe(true);
+  expect(failure).toMatchObject({status: 422, code, submissionEffect: submission_effect,
+    message: '这条要求需要模型理解。请先选择可用模型，原要求已保留。'});
+});
+
 it.each([null, 'another_conflict'])('leaves an ordinary SSE error unchanged for failure code %s', async code => {
   const fetchMock = vi.fn(async () => new Response(`data: ${JSON.stringify({
     type: 'error', status: 409, message: '原错误提示', ...(code ? {failure: {code}} : {}),

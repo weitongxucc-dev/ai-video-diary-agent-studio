@@ -1393,6 +1393,62 @@ describe("CreationTaskWorkspace", () => {
     expect(sendTurn).toHaveBeenCalledTimes(canRetry ? 2 : 1);
   });
 
+  it("sends an existing saved edit locally with no model and restores the draft if local editing declines", async () => {
+    const initial = recoveryWorkspace();
+    initial.task = { ...initial.task, stage: "montage" };
+    mocks.getWorkspace.mockResolvedValue(initial);
+    mocks.getRuntimeSettings.mockResolvedValue({ status: { llm: { configured: false } } });
+    const message = "这条要求需要模型理解。请先选择可用模型，原要求已保留。";
+    const request = vi.mocked(sendCreationTaskAssistantTurn);
+    request.mockRejectedValueOnce(new TransportError(422, "local_edit_not_resolved", "QZX fixture failure", null, null, null, "not_submitted"));
+    renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+    const input = await readyInput("局部修改要求");
+    fireEvent.change(input, { target: { value: "请按目前情况再改一版" } });
+    const send = screen.getByRole("button", { name: "发送" });
+    await waitFor(() => expect(send).toBeEnabled());
+    fireEvent.click(send);
+    expect(await screen.findByText(message)).toBeVisible();
+    expect(input).toHaveValue("请按目前情况再改一版");
+    expect(request).toHaveBeenCalledExactlyOnceWith(initial.task.id, expect.objectContaining({
+      local_only: true, message: "请按目前情况再改一版", expected_timeline_version_id: initial.task.current_timeline_version_id,
+      expected_timeline_sequence: initial.task.timeline_sequence,
+    }), expect.any(Function));
+    expect(request.mock.calls[0][1]).not.toHaveProperty("llm_connection");
+    expect(screen.queryByText(/local_edit_not_resolved|QZX fixture failure|暂时无法确认本次发送/)).not.toBeInTheDocument();
+  });
+
+  it.each([false, true])("keeps the saved edit on the original send path with model configured %s", async configured => {
+    const initial = recoveryWorkspace();
+    initial.task = { ...initial.task, stage: "montage" };
+    mocks.getWorkspace.mockResolvedValue(initial);
+    let resolveSettings!: (settings: { status: { llm: { configured: boolean } } }) => void;
+    mocks.getRuntimeSettings.mockReturnValueOnce(new Promise(resolve => { resolveSettings = resolve; }));
+    mocks.askAssistant.mockResolvedValueOnce({ reply: "字幕已保存。", provider: configured ? "deepseek" : "local",
+      model: configured ? "deepseek-flash" : "本地编辑", timeline_action: "apply", edit_preview: null });
+    renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+    const input = await readyInput("局部修改要求");
+    fireEvent.change(input, { target: { value: "把字幕改成‘本地回归’" } });
+    expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+    await act(async () => resolveSettings({ status: { llm: { configured } } }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByText("字幕已保存。")).toBeVisible();
+    expect(mocks.askAssistant).toHaveBeenCalledOnce();
+    if (configured) expect(mocks.askAssistant.mock.calls[0][1]).not.toHaveProperty("local_only");
+    else expect(mocks.askAssistant.mock.calls[0][1]).toHaveProperty("local_only", true);
+  });
+
+  it("keeps an unsaved timeline behind the existing model gate", async () => {
+    const initial = recoveryWorkspace();
+    initial.task = { ...initial.task, stage: "montage", current_timeline_version_id: null, timeline_sequence: 0 };
+    mocks.getWorkspace.mockResolvedValue(initial);
+    mocks.getRuntimeSettings.mockResolvedValue({ status: { llm: { configured: false } } });
+    renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+    fireEvent.change(await readyInput("局部修改要求"), { target: { value: "请调整字幕" } });
+    expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+    expect(sendCreationTaskAssistantTurn).not.toHaveBeenCalled();
+  });
+
   it.each([null, 503])("handles a one-turn connection from the script workspace (%s)", async status => {
     vi.stubEnv("NEXT_PUBLIC_AUTH_MODE", "local");
     const task = {...baseTask,stage:"script" as const,confirmed_script_id:null};
