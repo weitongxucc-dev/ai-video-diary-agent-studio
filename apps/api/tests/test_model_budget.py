@@ -143,6 +143,19 @@ def test_unpriced_or_unauthorized_model_never_dispatches_under_a_cap(tmp_path):
     assert not repo.reserve_model_attempt(*scope, admission, request(admission))
 
 
+def test_alias_ceiling_never_reduces_a_known_context_window(tmp_path):
+    repo = ConversationRepository(tmp_path / "budget.db")
+    scope = start(repo)
+    rate = json.loads(settings().llm_goal_budget)["rates"][0]
+    rate["input_token_ceiling"] = 100
+    admission = ModelAdmission.from_settings(settings(rates=[rate]))
+    # A 120 micro limit covers 100 input and 10 output, not a larger SDK window.
+    assert not repo.reserve_model_attempt(*scope, admission, request(admission, context_window=101))
+    assert not repo.reserve_model_attempt(*scope, admission, request(admission, context_window=None, max_output=None))
+    assert repo.reserve_model_attempt(*scope, admission, request(admission, context_window=None))
+    assert not repo.reserve_model_attempt(*scope, admission, request(admission, context_window=1))
+
+
 def test_unbound_legacy_cloud_entry_points_do_not_spend_from_a_capped_goal():
     from app import main
     from app.llm import LLMConfigurationError, script_generator_from_settings
