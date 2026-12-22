@@ -4414,18 +4414,20 @@ describe("conversation panel width changes", () => {
   });
 });
 
-it("shows one concrete saved subtitle reply only when it matches the applied edit", () => {
+it.each(["text", "position"] as const)("shows one concrete saved subtitle %s reply only when it matches the applied edit", kind => {
   const saved = conversation("task");
   const turn = saved.turns[0];
-  const summary = "字幕已保存，可以撤销。成片尚未更新。";
+  const summary = kind === "text" ? "字幕已保存，可以撤销。成片尚未更新。" : "字幕已移到画面底部，可以撤销。成片尚未更新。";
   turn.assistant_text = summary;
   turn.status = "completed";
   const operation = { id: "subtitle-1", task_id: "task-one", workspace_id: saved.workspace_id, status: "applied",
-    operation_type: "UpdateSubtitleCue", base_version_id: "before", result_version_id: "after",
-    payload: { cue_id: "cue", text: "新的一句" } };
-  const completion = { scope: "single_subtitle_text_edit", task_id: operation.task_id, request_id: "request-1",
-    operation_id: operation.id, base_version_id: "before", result_version_id: "after", target_id: "cue",
-    text_after: operation.payload.text, summary };
+    base_version_id: "before", result_version_id: "after",
+    ...(kind === "text" ? { operation_type: "UpdateSubtitleCue", payload: { cue_id: "cue", text: "新的一句" } }
+      : { operation_type: "ConfigureSubtitleTrack", payload: { base_version_id: "before", style: { position: "bottom" } } }) };
+  const completion = { task_id: operation.task_id, request_id: "request-1",
+    operation_id: operation.id, base_version_id: "before", result_version_id: "after", summary,
+    ...(kind === "text" ? { scope: "single_subtitle_text_edit", target_id: "cue", text_after: "新的一句" }
+      : { scope: "subtitle_position", position: "bottom" }) };
   turn.result = { kind: "task_turn", timeline_action: "apply", completed_local_edit: completion,
     response: { provider: "local", model: "本地编辑", timeline_action: "apply", edit_request: { task_id: "task-one", request_id: completion.request_id,
       phase: "apply", status: "recorded", result: { operation } } } };
@@ -4437,7 +4439,7 @@ it("shows one concrete saved subtitle reply only when it matches the applied edi
   expect(screen.queryByText("本地编辑")).not.toBeInTheDocument();
   expect(screen.queryByRole("status")).not.toBeInTheDocument();
   expect(screen.queryByText("修改已保存，可撤销；成片尚未重新生成")).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", {name: "定位修改的字幕"}));
+  fireEvent.click(screen.getByRole("button", {name: kind === "text" ? "定位修改的字幕" : "查看当前剪辑"}));
   expect(open).toHaveBeenCalledExactlyOnceWith("montage", turn);
   completion.result_version_id = "unrelated";
   view.rerender(panel());

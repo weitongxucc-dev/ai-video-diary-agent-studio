@@ -108,18 +108,25 @@ export function completedSubtitleReplyMatchesReceipt(turn: AssistantConversation
   const proof = turn.result?.completed_local_edit;
   const response = assistantTaskTurnResult(turn)?.response;
   if (!response || turn.status !== "completed" || !proof || typeof proof !== "object"
-    || !("scope" in proof) || proof.scope !== "single_subtitle_text_edit") return false;
+    || !("scope" in proof)) return false;
   const op = assistantSavedEdit(taskId, response)?.operation;
   const payload = op?.payload;
-  return Boolean(op?.operation_type === "UpdateSubtitleCue" && payload && "cue_id" in payload && "text" in payload
-    && "task_id" in proof && proof.task_id === taskId
-    && "request_id" in proof && proof.request_id === response.edit_request?.request_id
-    && "operation_id" in proof && proof.operation_id === op.id
-    && "base_version_id" in proof && proof.base_version_id === op.base_version_id
-    && "result_version_id" in proof && proof.result_version_id === op.result_version_id
+  if (!op || !payload || !("task_id" in proof) || proof.task_id !== taskId
+    || !("request_id" in proof) || proof.request_id !== response.edit_request?.request_id
+    || !("operation_id" in proof) || proof.operation_id !== op.id
+    || !("base_version_id" in proof) || proof.base_version_id !== op.base_version_id
+    || !("result_version_id" in proof) || proof.result_version_id !== op.result_version_id
+    || !("summary" in proof) || proof.summary !== turn.assistant_text || !turn.assistant_text.trim()) return false;
+
+  if (proof.scope === "subtitle_position") {
+    return response.provider === "local" && op.operation_type === "ConfigureSubtitleTrack"
+      && "position" in proof && (proof.position === "top" || proof.position === "middle" || proof.position === "bottom")
+      && "style" in payload && payload.style?.position === proof.position;
+  }
+  return proof.scope === "single_subtitle_text_edit" && op.operation_type === "UpdateSubtitleCue"
+    && "cue_id" in payload && "text" in payload
     && "target_id" in proof && proof.target_id === payload.cue_id
-    && "text_after" in proof && proof.text_after === payload.text
-    && "summary" in proof && proof.summary === turn.assistant_text && turn.assistant_text.trim());
+    && "text_after" in proof && proof.text_after === payload.text;
 }
 
 type RenderVersion = { timeline_version_id: string; timeline_sequence: number };
