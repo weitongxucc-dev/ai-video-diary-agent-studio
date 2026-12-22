@@ -7,6 +7,30 @@ const read = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/api/creation-transport", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/api/creation-transport")>(), creationPlanRequest: read }));
 afterEach(cleanup);
 
+it.each([
+  {label: "accounted ceiling", accounted: 17, expected: "调用时目标上限 12.5 CNY · 本次预算占用上界 0.000017 CNY"},
+  {label: "accounted zero", accounted: 0, expected: "调用时目标上限 12.5 CNY · 本次预算占用上界 0 CNY"},
+  {label: "unsettled reservation", accounted: null, expected: "调用时目标上限 12.5 CNY · 本次未结清预留 0.03 CNY"},
+  {label: "inconsistent amount", accounted: 17, inconsistent: true, expected: "调用时目标上限 12.5 CNY · 本次预算占用待核对"},
+  {label: "amount outside exact number range", accounted: null, limit: Number.MAX_SAFE_INTEGER + 1,
+    expected: "调用时目标上限 待核对 · 本次未结清预留 0.03 CNY"},
+  {label: "older row", accounted: undefined, expected: ""},
+])("shows $label separately from the estimate and billed amount", async ({accounted, inconsistent, limit, expected}) => {
+  read.mockResolvedValueOnce({count: 1,
+    groups: [{key: "2026-12-16", attempts: 1, measured: 1, succeeded: 1, latency_samples: 0, tokens: {totalTokens: 97}}],
+    details: [{id: "attempt", model: "Flash", sequence: 1, status: "succeeded", provider_usage: {totalTokens: 97},
+      estimated_usd: accounted === null ? null : 0.01,
+      ...(accounted !== undefined ? {budget: {currency: "CNY", limit_micros: limit ?? 12_500_000,
+        reserved_micros: 30_000, accounted_micros: accounted, inconsistent: inconsistent ?? false}} : {})}],
+  });
+  render(<ModelUsageOverview/>);
+  fireEvent.click(await screen.findByText(/模型请求成功/));
+  const row = screen.getByText(/价目估算/);
+  const estimate = accounted === null ? "未提供" : "0.01 USD";
+  expect(row).toHaveTextContent(`价目估算 ${estimate} · 账单实收未提供`);
+  expect(row.textContent?.split("账单实收未提供")[1]).toBe(expected ? ` · ${expected}` : "");
+});
+
 it("finds text-only replies across saved turns without treating the model call as failed", async () => {
   read.mockImplementation(async (url: string) => {
     const filter = new URL(url, "http://localhost").searchParams.get("failure_reason");

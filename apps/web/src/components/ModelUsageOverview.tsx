@@ -9,9 +9,12 @@ import { taskTurnDiagnosticHref } from "./creation-task/task-turn-diagnostic-loc
 type Tokens = Partial<Record<"totalTokens" | "input" | "output" | "cacheRead" | "cacheWrite", number>>;
 type Group = {key: string | null; attempts: number; measured: number; succeeded: number; historical_turns: number;
   latency_samples: number; latency_sum_ms: number; tokens: Tokens; historical_tokens: Tokens};
+type AttemptBudget = {currency: string; limit_micros: number; reserved_micros: number;
+  accounted_micros: number | null; inconsistent: boolean};
 type Attempt = {id: string | null; sequence: number; turn_id: string; day: string; provider: string | null; model: string | null;
   conversation: string; task: string | null; status?: string; response_model?: string | null; provider_usage: Tokens | null;
   connection?: string | null; http_status?: number | null; first_text_ms: number | null; latency_ms: number | null; retry_of?: string | null; estimated_usd?: number | null;
+  budget?: AttemptBudget;
   production_interruption?: {job_id: string; version: number | null};
   task_conversation?: boolean; turn_status?: string | null; diagnostic_only?: boolean; diagnostic_reasons?: DiagnosticReason[]};
 type Report = {groups: Group[]; details: Attempt[]; count: number};
@@ -33,6 +36,22 @@ const turnStates: Record<string, string> = {completed:"已结束", failed:"未�
 const states: Record<string,string> = {succeeded:"成功",failed:"失败",interrupted:"已中断",unknown:"结果未知"};
 const number = (value: number | undefined | null) => value == null ? "未提供" : value.toLocaleString("zh-CN");
 const day = (time: number) => new Date(time).toISOString().slice(0,10);
+
+function budgetAmount(micros: number, currency: string) {
+  if (!Number.isSafeInteger(micros) || micros < 0 || !/^[A-Z]{3}$/.test(currency)) return "待核对";
+  const remainder = micros % 1_000_000;
+  const units = (micros - remainder) / 1_000_000;
+  const fraction = remainder ? `.${String(remainder).padStart(6, "0").replace(/0+$/, "")}` : "";
+  return `${number(units)}${fraction} ${currency}`;
+}
+
+function budgetSummary(budget: AttemptBudget) {
+  const limit = budgetAmount(budget.limit_micros, budget.currency);
+  const occupancy = budget.inconsistent ? "本次预算占用待核对"
+    : budget.accounted_micros === null ? `本次未结清预留 ${budgetAmount(budget.reserved_micros, budget.currency)}`
+    : `本次预算占用上界 ${budgetAmount(budget.accounted_micros, budget.currency)}`;
+  return ` · 调用时目标上限 ${limit} · ${occupancy}`;
+}
 
 function connectionName(key?: string | null) {
   if (!key) return "未记录连接";
@@ -120,7 +139,7 @@ export function ModelUsageOverview() {
         <p>服务商 {row.provider ?? "未提供"} · 响应声明模型 {row.response_model ?? "未提供"}</p>
         <p>连接 {labels?.get(row.connection ?? null) ?? connectionName(row.connection)}</p>
         <p>输入 {number(row.provider_usage?.input)} · 输出 {number(row.provider_usage?.output)} · 缓存读取 {number(row.provider_usage?.cacheRead)} · 缓存写入 {number(row.provider_usage?.cacheWrite)}</p>
-        <p>首段文字 {number(row.first_text_ms)} ms · 耗时 {number(row.latency_ms)} ms · 价目估算 {row.estimated_usd == null ? "未提供" : row.estimated_usd+" USD"} · 账单实收未提供</p>
+        <p>首段文字 {number(row.first_text_ms)} ms · 耗时 {number(row.latency_ms)} ms · 价目估算 {row.estimated_usd == null ? "未提供" : row.estimated_usd+" USD"} · 账单实收未提供{row.budget ? budgetSummary(row.budget) : null}</p>
         {row.turn_status && <p>回合{turnStates[row.turn_status] ?? "状态未知"}{row.diagnostic_reasons?.map(reason => ` · ${diagnosticReasons[reason]}`)}</p>}
         {row.production_interruption && <p>{row.production_interruption.version != null
           ? `恢复后交付第 ${row.production_interruption.version} 版` : "尚未核实这次制作的交付版本"}</p>}
