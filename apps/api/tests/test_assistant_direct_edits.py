@@ -1496,7 +1496,7 @@ def test_fixed_commands_use_one_edit_journal_without_pi(metadata_http_state, tmp
     from app.creation.editing.metadata_use_case import EditPreviewRejected
 
     def deny(*args, **kwargs):
-        raise EditPreviewRejected(422, {'error': 'edit_media_authorization_rejected',
+        raise EditPreviewRejected(409, {'error': 'edit_media_authorization_rejected',
                                          'submission_effect': 'rejected', 'reason': 'private-path'})
 
     monkeypatch.setattr(ExactPreviewUseCase, 'apply', deny)

@@ -110,6 +110,19 @@ def _tracks(connection, version, ids):
     return [by_id[key] for key in ids]
 
 
+def stage_changes_match(old, new, tracks, changed, operation_id):
+    from app.creation.contracts import SubtitleCue, SubtitleTrack
+    from app.creation.transactions import stage_invalidations_for_edit
+
+    def decoded(rows):
+        return [SubtitleTrack(**{**row, 'cues': [SubtitleCue(**item) for item in row['cues']]}) for row in rows]
+
+    if not old.get('stage_segments'):
+        return old.get('stage_segment_invalidations') == new.get('stage_segment_invalidations')
+    expected = stage_invalidations_for_edit(old, new.get('montage'), decoded(tracks), decoded(changed), operation_id)
+    return expected == new.get('stage_segment_invalidations', {})
+
+
 def content(data, derived):
     return {key: value for key, value in data.items() if key not in derived}
 
@@ -184,7 +197,9 @@ def completed_fixed_edit(connection, change):
                 outputs.append(artifact)
     elif not unchanged_cover(connection, base, after, (old, new)):
         return None
-    derived_snapshot = {'montage', 'subtitle_track_ids', 'edit_operation_id', 'cover_asset_id', 'invalidated_refs'}
+    if not stage_changes_match(old, new, tracks, changed, change.operation['id']):
+        return None
+    derived_snapshot = {'stage_segment_invalidations', 'montage', 'subtitle_track_ids', 'edit_operation_id', 'cover_asset_id', 'invalidated_refs'}
     if new.get('invalidated_refs') != outputs or content(old, derived_snapshot) != content(new, derived_snapshot):
         return None
     pending = sum(c['needs_confirmation'] for c in plan.expected['clips'])

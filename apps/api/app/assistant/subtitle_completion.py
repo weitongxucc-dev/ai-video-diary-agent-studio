@@ -2,6 +2,7 @@
 import json
 import re
 
+from app.assistant.edit_evidence import stage_changes_match, unchanged_cover
 from app.subtitle_style import compile_subtitle_style_command, style_matches
 
 
@@ -184,7 +185,10 @@ def subtitle_delta(connection, base, result, *, style_patch=None, track_id=None,
         return {key: value for key, value in mapping.items() if key not in keys}
 
     track_metadata = {'id', 'timeline_version_id', 'artifact_ref', 'transform_id', 'created_at', 'updated_at'}
-    subtitle_tracks = [omit(json.loads(track['payload_json']), track_metadata) for track in (before_track, after_track)]
+    subtitle_tracks = [json.loads(track['payload_json']) for track in (before_track, after_track)]
+    if not stage_changes_match(*snapshots, subtitle_tracks[:1], subtitle_tracks[1:], result['created_by_operation_id']):
+        return False
+    subtitle_tracks = [omit(track, track_metadata) for track in subtitle_tracks]
     montage = [omit(item.pop('montage', {}), {'updated_at', 'message'}) for item in snapshots]
     # Saving a subtitle invalidates previous output. Prove that the references
     # removed are exactly those from the base, with no replacement delivery.
@@ -198,10 +202,9 @@ def subtitle_delta(connection, base, result, *, style_patch=None, track_id=None,
         before.update(output_path=None, subtitle_path=None, status='ready')
     if saved.get('output_path') or saved.get('subtitle_path'):
         return False
-    from app.assistant.edit_evidence import unchanged_cover
     if not unchanged_cover(connection, base, result, snapshots):
         return False
-    snapshot_metadata = {'edit_operation_id', 'invalidated_refs', 'cover_asset_id'}
+    snapshot_metadata = {'stage_segment_invalidations', 'edit_operation_id', 'invalidated_refs', 'cover_asset_id'}
     if omit(snapshots[0], snapshot_metadata) != omit(snapshots[1], snapshot_metadata):
         return False
     if style_patch:

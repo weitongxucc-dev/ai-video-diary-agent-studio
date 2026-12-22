@@ -56,6 +56,15 @@ def changed_stage_sections(snapshot, montage, before_tracks, after_tracks):
     return changed
 
 
+def stage_invalidations_for_edit(snapshot, montage, before_tracks, after_tracks, operation_id):
+    """Derive exactly which published sections become stale on this version."""
+    invalidations = dict(snapshot.get('stage_segment_invalidations', {}))
+    for section_id in changed_stage_sections(snapshot, montage, before_tracks, after_tracks):
+        invalidations[section_id] = {'publication_id': snapshot['stage_segments'][section_id],
+            'operation_id': operation_id, 'reason': 'section_render_inputs_changed'}
+    return invalidations
+
+
 @dataclass(frozen=True)
 class EditChangeSet:
     operation: EditOperation
@@ -110,10 +119,8 @@ def prepare_change_set(*, proposal: EditProposal, base_version: TimelineVersion,
         payload=operation_payload, base_version_id=base_version.id, result_version_id=result_version_id,
         status="applied", created_at=now, applied_at=now)
     snapshot = dict(base_version.snapshot if snapshot_source is None else snapshot_source)
-    invalidations = dict(snapshot.get('stage_segment_invalidations', {}))
-    for section_id in changed_stage_sections(snapshot, montage_payload or snapshot.get('montage'), source_subtitle_tracks, subtitle_tracks):
-        invalidations[section_id] = {'publication_id': snapshot['stage_segments'][section_id],
-            'operation_id': operation.id, 'reason': 'section_render_inputs_changed'}
+    invalidations = stage_invalidations_for_edit(snapshot, montage_payload or snapshot.get('montage'),
+                                                 source_subtitle_tracks, subtitle_tracks, operation.id)
     if operation_type in {'UndoTimelineVersion', 'RedoTimelineVersion'}:
         for section_id, value in operation_payload.get('stage_adoption_restore', {}).items():
             if value is None:

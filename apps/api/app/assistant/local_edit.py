@@ -141,7 +141,7 @@ def apply_local_edit(*, stage, task, actor, exact, conversations, stopped, on_ev
         result = exact.apply(task, actor, payload, identity={'member_id':stage.member_id, 'local_diagnostic':False})
     except (EditPreviewRejected, AudioEditRejected, ValueError) as exc:
         # Only the journal's explicit refusal proves that the accepted turn made no edit.
-        if (isinstance(exc, EditPreviewRejected) and exc.status_code == 422 and isinstance(exc.detail, dict)
+        if (isinstance(exc, EditPreviewRejected) and exc.status_code in (409, 422) and isinstance(exc.detail, dict)
                 and exc.detail.get('error') == 'edit_media_authorization_rejected'
                 and exc.detail.get('submission_effect') == 'rejected'):
             raise AssistantUnavailable('这次修改未保存。请在素材库重新授权原素材后再试。',
