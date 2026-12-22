@@ -122,9 +122,11 @@ it('preserves the original protocol failure reason and recovery in JSON and stre
 });
 
 it.each(['JSON', 'stream', 'SSE error'].flatMap(mode => [
-  {mode, code: 'local_edit_not_resolved', feedback: '这条要求需要模型理解。请先选择可用模型，原要求已保留。'},
+  {mode, code: 'local_edit_not_resolved', feedback: '未能直接修改，原要求已保留。请说明要改的对象和具体改法，或在剪辑区手动调整。'},
   {mode, code: 'local_edit_invalid_style', feedback: '请检查字幕字号、描边宽度或透明度的取值，原要求已保留。'},
   {mode, code: 'local_edit_invalid_parameters', feedback: '请检查修改对象和参数，原要求已保留。'},
+  {mode, code: 'local_edit_speed_sync', feedback: '这个镜头需要保持声画同步，不能只改画面速度。原要求已保留，请改选其他镜头。'},
+  {mode, code: 'local_edit_source_range', feedback: '原片可用范围不足，镜头未修改。请调整原片起点或画面速度，原要求已保留。'},
 ]))('recognizes $code in the $mode response without exposing its raw message', async ({mode, code, feedback}) => {
   const submission_effect = 'not_submitted';
   const message = 'raw transport text';

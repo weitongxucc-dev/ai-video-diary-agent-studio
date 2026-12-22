@@ -1408,7 +1408,7 @@ describe("CreationTaskWorkspace", () => {
     initial.task = { ...initial.task, stage: "montage" };
     mocks.getWorkspace.mockResolvedValue(initial);
     mocks.getRuntimeSettings.mockResolvedValue({ status: { llm: { configured: false } } });
-    const message = "这条要求需要模型理解。请先选择可用模型，原要求已保留。";
+    const message = "未能直接修改，原要求已保留。请说明要改的对象和具体改法，或在剪辑区手动调整。";
     const request = vi.mocked(sendCreationTaskAssistantTurn);
     request.mockRejectedValueOnce(new TransportError(422, "local_edit_not_resolved", "QZX fixture failure", null, null, null, "not_submitted"));
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
@@ -1416,15 +1416,17 @@ describe("CreationTaskWorkspace", () => {
     fireEvent.change(input, { target: { value: "请按目前情况再改一版" } });
     const send = screen.getByRole("button", { name: "发送" });
     await waitFor(() => expect(send).toBeEnabled());
+    send.focus();
     fireEvent.click(send);
     expect(await screen.findByText(message)).toBeVisible();
     expect(input).toHaveValue("请按目前情况再改一版");
+    expect(input).toHaveFocus();
     expect(request).toHaveBeenCalledExactlyOnceWith(initial.task.id, expect.objectContaining({
       local_only: true, message: "请按目前情况再改一版", expected_timeline_version_id: initial.task.current_timeline_version_id,
       expected_timeline_sequence: initial.task.timeline_sequence,
     }), expect.any(Function));
     expect(request.mock.calls[0][1]).not.toHaveProperty("llm_connection");
-    expect(screen.queryByText(/local_edit_not_resolved|QZX fixture failure|暂时无法确认本次发送/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/需要模型理解|请先选择可用模型|local_edit_not_resolved|QZX fixture failure|暂时无法确认本次发送/)).not.toBeInTheDocument();
   });
 
   it.each([false, true])("keeps the saved edit on the original send path with model configured %s", async configured => {
@@ -1454,6 +1456,8 @@ describe("CreationTaskWorkspace", () => {
   it.each([
     {code: "local_edit_invalid_parameters", feedback: "请检查修改对象和参数，原要求已保留。", message: "把第99个镜头移到第2个"},
     {code: "local_edit_invalid_style", feedback: "请检查字幕字号、描边宽度或透明度的取值，原要求已保留。", message: "字幕字号改成9999"},
+    {code: "local_edit_speed_sync", feedback: "这个镜头需要保持声画同步，不能只改画面速度。原要求已保留，请改选其他镜头。", message: "把第1个镜头的画面速度调到2倍"},
+    {code: "local_edit_source_range", feedback: "原片可用范围不足，镜头未修改。请调整原片起点或画面速度，原要求已保留。", message: "把第1个镜头的原片起点改到80秒"},
   ].flatMap(validation => [
     {...validation, entry: "workbench", configured: false}, {...validation, entry: "workbench", configured: true},
     {...validation, entry: "context", configured: false}, {...validation, entry: "context", configured: true},
@@ -1476,7 +1480,7 @@ describe("CreationTaskWorkspace", () => {
     expect(await screen.findByText(feedback)).toBeVisible();
     expect(input).toHaveValue(message);
     expect(input).toHaveFocus();
-    expect(screen.queryByText(/local_edit_invalid_|Raw value error|暂时无法确认本次发送/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/local_edit_|Raw value error|暂时无法确认本次发送/)).not.toBeInTheDocument();
     expect(request).toHaveBeenCalledExactlyOnceWith(initial.task.id, expect.objectContaining({message}), expect.any(Function));
     if (configured) expect(request.mock.calls[0][1]).not.toHaveProperty("local_only");
     else expect(request.mock.calls[0][1]).toHaveProperty("local_only", true);
