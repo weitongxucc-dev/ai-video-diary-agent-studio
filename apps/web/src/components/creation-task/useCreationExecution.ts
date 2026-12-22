@@ -81,7 +81,29 @@ export function useCreationExecution({ taskId, confirmedScriptId, sourceMedia = 
         let snapshot = "";
         let pollRequest = 0;
         let workspaceRequest = 0;
+        let previewRequest = 0;
+        let renderInterruption: string | null = null;
         let readError: { kind: "execution" | "workspace"; detail: ExecutionProblem } | null = null;
+        let previewError: ExecutionProblem | null = null;
+        function readPreview() {
+            const request = ++previewRequest;
+            const command = commandRequest.current;
+            const owns = () => active && request === previewRequest && command === commandRequest.current;
+            void previewCreationExecution(taskId).then((preview) => {
+                if (!owns()) return;
+                setExecutionPreview(preview);
+                if (previewError) {
+                    const previous = previewError;
+                    previewError = null;
+                    setExecutionError(current => current === previous ? null : current);
+                }
+            }).catch((cause) => {
+                if (owns()) {
+                    previewError = readProblem(cause, "暂时无法读取制作要求，请重新核对。");
+                    setExecutionError(previewError);
+                }
+            });
+        }
         function clearReadError(kind?: "execution") {
             const previous = readError;
             if (!previous || (kind && previous.kind !== kind)) return;
@@ -116,15 +138,7 @@ export function useCreationExecution({ taskId, confirmedScriptId, sourceMedia = 
         setExecution(null);
         setExecutionPreview(null);
         setExecutionError(null);
-        if (confirmedScriptId || sourceMedia) {
-            const command = commandRequest.current;
-            void previewCreationExecution(taskId).then((preview) => {
-                if (active && command === commandRequest.current) setExecutionPreview(preview);
-            }).catch((cause) => {
-                if (active && command === commandRequest.current)
-                    setExecutionError(readProblem(cause, "暂时无法读取制作要求，请重新核对。"));
-            });
-        }
+        if (confirmedScriptId || sourceMedia) readPreview();
         async function poll() {
             const request = ++pollRequest;
             const command = commandRequest.current;
@@ -138,6 +152,18 @@ export function useCreationExecution({ taskId, confirmedScriptId, sourceMedia = 
                     nextDelay = 2500;
                 if (command === commandRequest.current) {
                     setExecution(current);
+                    // The verified picture preparation wait is only projected by the requirements read.
+                    const interruption = current.job?.kind === "creation_task_execution" && current.job.status === "interrupted"
+                        && current.current_stage === "render" && !current.waiting_reason
+                        ? `${current.job.id}:${current.status_updated_at}` : null;
+                    if (interruption !== renderInterruption) {
+                        renderInterruption = interruption;
+                        if (interruption && (confirmedScriptId || sourceMedia)) {
+                            setExecutionPreview(previous => previous?.picture_preparation
+                                ? { ...previous, picture_preparation: undefined } : previous);
+                            readPreview();
+                        }
+                    }
                     const attempt = storyboardAttempts.current.get(taskId);
                     if (attempt?.receipt && !attempt.inFlight && attempt.receipt.job_id === current.job?.id
                         && attempt.receipt.status !== current.job.status) {

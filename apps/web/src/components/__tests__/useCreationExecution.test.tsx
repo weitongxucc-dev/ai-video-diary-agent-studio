@@ -32,6 +32,48 @@ it("reads source-media execution requirements without a confirmed script", async
   await waitFor(() => expect(api.preview).toHaveBeenCalledWith("source-task"));
   await waitFor(() => expect(result.current.executionPreview).toEqual(preview));
 });
+
+it("refreshes verified preparation requirements when an open work stops rendering", async () => {
+  const initial = { task_id: "task-a", input_digest: "digest-a" };
+  const prepared = { ...initial, picture_preparation: { timeline_version_id: "version-1", overlay_count: 1 } };
+  const running: CreationExecutionStatus = { ...execution("task-a"), current_stage: "render", job: {
+    id: "job-a", kind: "creation_task_execution", status: "running", progress: 66,
+    failure_reason: null, impact: null, repair_action: null,
+  } };
+  const interrupted: CreationExecutionStatus = { ...running, status_updated_at: "2026-12-22T02:34:00Z", job: {
+    ...running.job!, status: "interrupted", failure_reason: "当前作品需要准备 1 层图文与字幕，准备好后可继续制作。",
+  } };
+  api.preview.mockResolvedValueOnce(initial).mockResolvedValue(prepared);
+  api.readExecution.mockResolvedValueOnce(running).mockResolvedValue(interrupted);
+  api.readWorkspace.mockResolvedValue(readback("当前作品"));
+  const { result } = mountReadback(vi.fn(() => true), "script-a");
+  await waitFor(() => expect(result.current.executionPreview).toEqual(initial));
+  expect(result.current.execution?.job?.status).toBe("running");
+
+  await act(async () => { result.current.pollExecution(); });
+  expect(result.current.execution).toEqual(interrupted);
+  expect(result.current.executionPreview).toEqual(prepared);
+
+  await act(async () => { result.current.pollExecution(); });
+  expect(api.preview).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the verified render wait when an earlier requirements read returns late", async () => {
+  const initial = { task_id: "task-a", input_digest: "digest-a" };
+  const prepared = { ...initial, picture_preparation: { timeline_version_id: "version-1", overlay_count: 1 } };
+  let finishInitialRead!: (preview: typeof initial) => void;
+  const initialRead = new Promise<typeof initial>(resolve => { finishInitialRead = resolve; });
+  api.preview.mockReturnValueOnce(initialRead).mockResolvedValueOnce(prepared);
+  api.readExecution.mockResolvedValue({ ...execution("task-a"), current_stage: "render", job: {
+    id: "job-a", kind: "creation_task_execution", status: "interrupted", progress: 66,
+    failure_reason: null, impact: null, repair_action: null,
+  } } satisfies CreationExecutionStatus);
+  api.readWorkspace.mockResolvedValue(readback("当前作品"));
+  const { result } = mountReadback(vi.fn(() => true), "script-a");
+  await waitFor(() => expect(result.current.executionPreview).toEqual(prepared));
+  await act(async () => { finishInitialRead(initial); });
+  expect(result.current.executionPreview).toEqual(prepared);
+});
 afterEach(() => vi.useRealTimers());
 
 it("keeps a late execution command from replacing the task entered afterwards", async () => {
