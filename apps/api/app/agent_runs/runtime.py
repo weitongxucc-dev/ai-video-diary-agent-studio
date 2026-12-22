@@ -7,7 +7,6 @@ envelope described by ``docs/domain-model.md``.
 """
 from __future__ import annotations
 
-from dataclasses import replace
 from datetime import datetime
 import hashlib
 import re
@@ -1452,6 +1451,14 @@ class AgentRunRuntimeBridge:
             return current
 
 
+def assistant_run_failure(cause: object, budget_block_reason: object) -> dict[str, object]:
+    """Record the same bounded host decision on live failure and durable reconciliation."""
+    failure: dict[str, object] = {"cause": cause}
+    if cause == "model_budget_blocked" and budget_block_reason in ("limit_exceeded", "rate_unavailable"):
+        failure["budget_block_reason"] = budget_block_reason
+    return failure
+
+
 def run_with_agent_run(
     runner: Callable[..., object],
     *,
@@ -1503,7 +1510,8 @@ def run_with_agent_run(
             bridge.finish("cancelled")
         elif name == "AssistantUnavailable":
             usage = None if local_execution else _runtime_usage(getattr(exc, "runtime_receipt", None))
-            bridge.finish("failed", failure={"cause": str(getattr(exc, "cause", "unknown"))}, usage=usage)
+            failure = assistant_run_failure(str(getattr(exc, "cause", "unknown")), getattr(exc, "budget_block_reason", None))
+            bridge.finish("failed", failure=failure, usage=usage)
         else:
             bridge.finish("unknown", unknown_result={"reason": "runtime_exception", "exception": name})
         raise

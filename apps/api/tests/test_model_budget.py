@@ -362,6 +362,28 @@ def test_unpriced_or_unauthorized_model_never_dispatches_under_a_cap(tmp_path):
     assert not repo.reserve_model_attempt(*scope, admission, request(admission))
 
 
+def test_reservation_reports_only_reliable_denial_reasons_without_replacing_boolean_default(tmp_path):
+    repo = ConversationRepository(tmp_path / 'budget.db')
+    scope = start(repo)
+    admission = ModelAdmission.from_settings(settings())
+    payload = request(admission)
+
+    def detailed(policy, event=payload):
+        return repo.reserve_model_attempt(*scope, policy, event, detailed=True)
+
+    no_rate = ModelAdmission.from_settings(settings(rates=[]))
+    too_low = ModelAdmission.from_settings(settings(119))
+    assert not detailed(no_rate).allowed and detailed(no_rate).reason == 'rate_unavailable'
+    assert not detailed(too_low).allowed and detailed(too_low).reason == 'limit_exceeded'
+    assert not detailed(None).allowed and detailed(None).reason is None
+    unknown_bound = detailed(too_low, {**payload, 'max_output':None})
+    assert not unknown_bound.allowed and unknown_bound.reason is None
+    assert repo.reserve_model_attempt(*scope, too_low, payload) is False
+    assert repo.reserve_model_attempt(*scope, admission, payload) is True
+    duplicate = detailed(too_low)
+    assert not duplicate.allowed and duplicate.reason is None
+
+
 def test_alias_ceiling_never_reduces_a_known_context_window(tmp_path):
     repo = ConversationRepository(tmp_path / "budget.db")
     scope = start(repo)

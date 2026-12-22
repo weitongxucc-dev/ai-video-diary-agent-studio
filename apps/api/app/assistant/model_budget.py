@@ -8,6 +8,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from app.assistant.failures import BudgetBlockReason
 from app.assistant.model_usage import TOKEN_FIELDS, public_attempts
 from app.assistant.trace import MODEL_ATTEMPT_EVIDENCE_MISSING
 
@@ -120,6 +121,15 @@ def _prior_unpriced_usage(conn, conversation, root):
 
 
 @dataclass(frozen=True)
+class ModelReservationDecision:
+    allowed: bool
+    reason: BudgetBlockReason | None = None
+
+    def __bool__(self) -> bool:
+        raise TypeError("Use the explicit model reservation decision's allowed field")
+
+
+@dataclass(frozen=True)
 class ModelAdmission:
     provider: str
     model: str
@@ -148,10 +158,11 @@ class ModelAdmission:
                 rate = matches[0]
         return cls(provider, model, connection, policy, rate)
 
-    def reserve(self, conn, scope, event):
+    def reserve(self, conn, scope, event) -> ModelReservationDecision:
+        denied = ModelReservationDecision(False)
         goal = _goal(conn, scope)
         if not goal:
-            return False
+            return denied
         root, task = goal
         workspace, _, conversation, turn = scope
         if task and conn.execute("""
@@ -159,7 +170,7 @@ class ModelAdmission:
               (revoked_at IS NOT NULL OR (expires_at IS NOT NULL AND
                    COALESCE(julianday(expires_at),0)<=julianday('now')))
         """, (workspace, task)).fetchone():
-            return False
+            return denied
         prior = conn.execute("""
             SELECT currency, SUM(CASE WHEN inconsistent=0 THEN COALESCE(accounted_micros, reserved_micros) END) AS used,
                    MAX(inconsistent) AS blocked FROM assistant_model_reservations
@@ -167,39 +178,44 @@ class ModelAdmission:
         """, (root,)).fetchall()
         if not self.policy:
             # Removing local configuration must not erase a previously sealed cap.
-            return not prior
-        if not self.rate or len(prior) > 1 or _prior_unpriced_usage(conn, conversation, root):
-            return False
+            return ModelReservationDecision(not prior)
+        if len(prior) > 1 or _prior_unpriced_usage(conn, conversation, root):
+            return denied
         used = 0
         if prior:
             if prior[0]["currency"] != self.policy.currency or prior[0]["blocked"]:
-                return False
+                return denied
             used = prior[0]["used"]
         attempts = public_attempts([event.get("attempt")])
         if not attempts:
-            return False
+            return denied
         attempt = attempts[0]
         if (attempt["provider"], attempt["model"], attempt["connection"]) != (
                 self.provider, self.model, self.connection):
-            return False
+            return denied
+        if conn.execute("SELECT 1 FROM assistant_model_reservations WHERE attempt_id=?", (attempt["id"],)).fetchone():
+            return denied
+        if not self.rate:
+            return ModelReservationDecision(False, "rate_unavailable")
         window, output = event.get("context_window"), event.get("max_output")
         if window is None:
             window = self.rate.input_token_ceiling
         if any(type(v) is not int or not 0 < v <= _MAX for v in (window, output)):
-            return False
+            return denied
         window = max(window, self.rate.input_token_ceiling or 0)
         rate_in, rate_out = self.rate.input_micros_per_million, self.rate.output_micros_per_million
         ceiling = _cost(window, rate_in) + _cost(output, rate_out)
         if used + ceiling > self.policy.limit_micros:
-            return False
+            return ModelReservationDecision(False, "limit_exceeded")
         # The unique attempt grants at most one transport, including across restarts.
-        return conn.execute("""
+        accepted = conn.execute("""
             INSERT INTO assistant_model_reservations
                 (attempt_id,goal_id,turn_id,currency,limit_micros,reserved_micros,
                  rate_in,rate_out,provider,model,connection)
             VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(attempt_id) DO NOTHING
         """, (attempt["id"], root, turn, self.policy.currency, self.policy.limit_micros,
               ceiling, rate_in, rate_out, self.provider, self.model, self.connection)).rowcount == 1
+        return ModelReservationDecision(accepted)
 
 
 def settle_attempt(conn, turn, attempt, source, *, previous=None):

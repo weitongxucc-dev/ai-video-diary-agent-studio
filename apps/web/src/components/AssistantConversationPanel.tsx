@@ -761,7 +761,12 @@ function TurnView({ latest = false, turn, conversationId, reading, onTransferRep
     && !unknownRequest && !waitingForOriginal && !turn.events.some(event => event.type === "unknown")
     ? "模型服务因账户计费问题拒绝了这次请求。请到服务商平台核对余额和付费状态。" : null;
   const budgetFailureSummary = budgetBlocked
-    ? "本次费用上限不足或暂时无法核实费用，付费步骤已暂停。请核对费用设置和用量后再继续。" : null;
+    ? result?.budget_block_reason === "rate_unavailable"
+      ? "暂时无法核对当前模型的价格，付费步骤已暂停。请核对模型价格，或选择价格可核对的模型后再继续。"
+      : result?.budget_block_reason === "limit_exceeded"
+        ? "本次创作的剩余额度不足以覆盖这一步，付费步骤已暂停。请核对本次创作的费用上限和用量后再继续。"
+        : "本次费用上限不足或暂时无法核实费用，付费步骤已暂停。请核对费用设置和用量后再继续。"
+    : null;
   const mediaAuthorizationFailure = taskScopeId && !waitingForOriginal && assistantTurnMediaEditAuthorizationRefused(turn)
     ? "无法访问原素材，这次修改未保存。请到设置核对素材目录后再试。" : null;
   const knownFailureSummary = mediaAuthorizationFailure ?? billingFailureSummary;

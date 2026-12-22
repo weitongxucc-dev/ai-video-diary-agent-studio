@@ -553,7 +553,7 @@ class TaskAssistantTurnUseCase:
                     'business_failure': _safe_business_failure(getattr(exc, 'business_failure', None)),
                     **({'settled_device_refusal': True}
                        if getattr(exc, 'settled_device_refusal', False) and not stopped.is_set() else {}),
-                    **exc.runtime_receipt,
+                    **exc.runtime_receipt, **exc.failure_fields(),
                 })
                 return
             except AssistantStopped:
@@ -699,7 +699,7 @@ class TaskAssistantTurnUseCase:
             message = ('制作请求已受理。请在作品中查看本次制作进度，无需重复提交。'
                        if accepted else (yield SafeText(str(exc), workspace_id)))
             self._conversations_for().finish_turn(turn_id, 'failed', assistant_text=message if accepted else None,
-                result={'kind': 'failure', 'message': message, **exc.runtime_receipt, "failure_cause": exc.cause})
+                result={'kind': 'failure', 'message': message, **exc.runtime_receipt, **exc.failure_fields()})
             if accepted:
                 yield WakeContinuations()
             raise TurnRejected(status_code=503, detail=message) from exc

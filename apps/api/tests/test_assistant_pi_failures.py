@@ -9,6 +9,7 @@ from assistant_sdk_fixtures import project_event_fixture, sdk_completed, install
 import json
 from subprocess import CompletedProcess
 from pathlib import Path
+import sys
 
 import pytest
 
@@ -17,6 +18,7 @@ from app.assistant.failures import FAILURE_PROVIDER_UNAVAILABLE
 from app.assistant.result_projection import read_sdk_result
 from app.assistant.process_runner import AssistantPhaseTimeout
 from app.assistant.projection import _PiStreamProjector, _business_event_lines
+from app.assistant.trace import MODEL_ATTEMPT_EVIDENCE_MISSING, safe_runtime_trace_events
 from app.assistant_pi import (
     FAILURE_ADDRESS_UNREACHABLE,
     FAILURE_KEY_REJECTED,
@@ -273,6 +275,40 @@ def test_unknown_failure_admits_it_cannot_tell():
     assert "下一步" in text
 
 
+@pytest.mark.parametrize(('decision', 'reason', 'copy'), [
+    ('rate_unavailable', 'rate_unavailable', '计费价格'),
+    ('limit_exceeded', 'limit_exceeded', '超过本次创作的剩余额度'),
+    (False, None, '暂时无法核实费用'),
+    ({'allowed':True}, None, '暂时无法核实费用'),
+])
+def test_budget_refusal_carries_only_verified_reason_and_sends_boolean_denial(tmp_path, decision, reason, copy):
+    from app.assistant.failures import FAILURE_BUDGET_BLOCKED
+    from app.assistant.model_budget import ModelReservationDecision
+    from app.assistant_pi import _run_pi_streaming
+
+    received = tmp_path / 'decision.json'
+    child = '''
+import json, pathlib, sys
+initial = json.loads(sys.stdin.readline())
+assert initial['modelBudgetEnabled'] is True
+print(json.dumps({'type':'diary_model_reserve','attempt':{'id':'first'}}), flush=True)
+pathlib.Path(sys.argv[1]).write_text(sys.stdin.readline())
+'''
+    def reserve(_event):
+        return ModelReservationDecision(False, decision) if isinstance(decision, str) else decision
+
+    with pytest.raises(AssistantUnavailable) as caught:
+        _run_pi_streaming([sys.executable, '-c', child, str(received)], message='{"controlEnabled":true}\n',
+                          env={}, cwd=tmp_path, timeout_seconds=10, on_event=lambda _: None,
+                          reserve_model=reserve)
+    assert json.loads(received.read_text()) == {'type':'diary_model_decision', 'attempt_id':'first', 'allowed':False}
+    error = caught.value
+    assert error.cause == FAILURE_BUDGET_BLOCKED and error.runtime_receipt == {}
+    assert copy in str(error) and error.budget_block_reason == reason
+    assert error.failure_fields() == {'failure_cause':FAILURE_BUDGET_BLOCKED,
+                                      **({'budget_block_reason':reason} if reason else {})}
+
+
 def test_incomplete_reply_without_a_reason_still_honours_the_old_wording():
     with pytest.raises(AssistantUnavailable) as caught:
         project_event_fixture('{"type":"agent_settled"}')
@@ -315,7 +351,7 @@ def test_runtime_usage_without_business_preview_is_a_runtime_receipt():
         "kind": "runtime_receipt",
         "provider_usage": {"input": 12, "output": 4, "totalTokens": 16},
         "usage_status": "known",
-        "trace_events": [{"type": "model_end", "at_ms": 10}],
+        "trace_events": [{"type": "model_end", "at_ms": 10}, {"type": MODEL_ATTEMPT_EVIDENCE_MISSING}],
     }
 
 
@@ -333,7 +369,8 @@ def test_failed_sdk_completion_keeps_measured_runtime_receipt(monkeypatch, tmp_p
     receipt = failure.value.runtime_receipt
     assert receipt["session_id"] != "untrusted-process-value"
     assert receipt["provider_usage"]["totalTokens"] == 10
-    assert receipt["trace_events"] == [{"type": "turn_end", "at_ms": 12}]
+    assert receipt["trace_events"] == [{"type": "turn_end", "at_ms": 12}, {"type": MODEL_ATTEMPT_EVIDENCE_MISSING}]
+    assert safe_runtime_trace_events(receipt["trace_events"]) == [{"type": "turn_end", "at_ms": 12}]
 
 
 @pytest.mark.parametrize("stdout,stderr", [

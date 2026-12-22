@@ -657,8 +657,9 @@ def test_normal_execution_locator_terminal_event_is_consumed_once_and_fences_ver
                 if job.kind == "creation_task_execution"]) == 1
 
 
-@pytest.mark.parametrize("streaming", [False, True])
-@pytest.mark.parametrize("continuation_failure", [False, True])
+@pytest.mark.parametrize("streaming,continuation_failure", [
+    (False, None), (True, None), (False, "tool_failed"), (True, "tool_failed"), (True, "model_budget_blocked"),
+])
 def test_actual_start_is_persisted_before_model_failure_then_original_job_continues(state, monkeypatch, streaming, continuation_failure):
     state.finish()
     material_execution_input(state)
@@ -674,6 +675,9 @@ def test_actual_start_is_persisted_before_model_failure_then_original_job_contin
         calls.append(kwargs)
         if kwargs.get("continuation_context"):
             assert kwargs["continuation_context"]["current_facts"]["execution_status"]["job"]["id"] == job_ids[0]
+            if continuation_failure == "model_budget_blocked":
+                raise pi.AssistantUnavailable("剩余额度不足，付费步骤已暂停。", cause=continuation_failure,
+                                              budget_block_reason="limit_exceeded")
             if continuation_failure:
                 raise pi.AssistantUnavailable("业务回执 script_goal_conflict；同步核查后模型等待超时。来源 /Volumes/private/source.wav",
                     cause="tool_failed", service_contacted=False)
@@ -737,7 +741,13 @@ def test_actual_start_is_persisted_before_model_failure_then_original_job_contin
     if continuation_failure:
         child = state.conversations.get_turn(calls[-1]["turn_id"])
         assert child["status"] == "failed" and child["result"]["kind"] == "failure"
-        assert "script_goal_conflict" in child["result"]["message"]
+        assert child["result"]["failure_cause"] == continuation_failure
+        if continuation_failure == "model_budget_blocked":
+            assert child["result"]["budget_block_reason"] == "limit_exceeded"
+            assert not child["result"].get("model_attempts")
+        else:
+            assert "script_goal_conflict" in child["result"]["message"]
+            assert "budget_block_reason" not in child["result"]
         assert child["assistant_text"] == child["result"]["message"]
         assert "/Volumes/" not in child["assistant_text"]
         assert child["result"].get("reason") != "goal_runner_interrupted"

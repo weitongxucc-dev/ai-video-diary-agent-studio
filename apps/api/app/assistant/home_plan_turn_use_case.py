@@ -139,6 +139,7 @@ class HomePlanTurnUseCase:
     def execute(self, turn_id: str, message: str, *, material_selection: dict | None = None):
         preview = None
         runtime_receipt = {}
+        planning_failure = None
         try:
             reply, preview = yield RunPlanning()
             runtime_receipt = runtime_receipt_fields(preview)
@@ -158,6 +159,7 @@ class HomePlanTurnUseCase:
                             reply, preview = next_reply, next_preview
                     except AssistantUnavailable as exc:
                         runtime_receipt = append_runtime_receipt(runtime_receipt, exc.runtime_receipt)
+                        planning_failure = exc.failure_fields()
                         reply = "制作目标已保存，当前这组方案尚未完成。" + (yield SafeFailureText(str(exc)))
         except AssistantStopped:
             saved = self.get_turn(turn_id)
@@ -173,7 +175,7 @@ class HomePlanTurnUseCase:
         except AssistantUnavailable as exc:
             yield ForgetTurnControl()
             safe_message = yield SafeFailureText(str(exc))
-            self.finish_turn(turn_id, "failed", result={"kind": "failure", "message": safe_message, **exc.runtime_receipt, "failure_cause": exc.cause})
+            self.finish_turn(turn_id, "failed", result={"kind": "failure", "message": safe_message, **exc.runtime_receipt, **exc.failure_fields()})
             raise HomePlanTurnRejected(503, str(exc)) from exc
 
         if isinstance(preview, dict) and preview.get("kind") == "source_task_attempt":
@@ -221,5 +223,7 @@ class HomePlanTurnUseCase:
             "response": facts,
         }
         result.update(runtime_receipt)
+        if planning_failure:
+            result["planning_failure"] = planning_failure
         self.finish_turn(turn_id, "completed", facts["reply"], result)
         return HomeTurnResult(rendered, completed=True)

@@ -85,7 +85,7 @@ from app.assistant_pi import (
 from app.assistant.projection import _safe_compaction_event, public_tool_event
 from app.agent_runs.projection import AgentRunProjection
 from app.agent_runs.routes import build_agent_run_projection_router
-from app.agent_runs.runtime import AgentRunRuntimeBridge, run_with_agent_run
+from app.agent_runs.runtime import AgentRunRuntimeBridge, assistant_run_failure, run_with_agent_run
 from app.agent_runs.recovery import AgentRunReconciler
 from app.assistant_goal_continuation import GoalContinuationService, GoalResultProjection, GoalProjectionRejected
 
@@ -3639,7 +3639,8 @@ def _finalize_agent_run_for_turn(turn_id: str):
     if turn["status"] == "stopped":
         return bridge.finish("cancelled", job_id=job_id, timeline_version_id=timeline_version_id)
     if turn["status"] == "failed":
-        failure = {"cause": result.get("failure_cause") or result.get("reason") or "assistant_turn_failed"}
+        failure = assistant_run_failure(result.get("failure_cause") or result.get("reason") or "assistant_turn_failed",
+                                        result.get("budget_block_reason"))
         return bridge.finish("failed", failure=failure, job_id=job_id, timeline_version_id=timeline_version_id)
     if turn["status"] == "running":
         return run

@@ -8,6 +8,8 @@ import json
 import copy
 from collections import deque
 from pathlib import Path
+from app.assistant.failures import FAILURE_BUDGET_BLOCKED, _fail
+from app.assistant.model_budget import ModelReservationDecision
 from app.assistant.turn_control import AssistantStopped, AssistantProcessReleaseError, TurnControl, _capture_process_group, _process_group_released, _require_process_group_platform
 
 
@@ -165,6 +167,7 @@ def run_pi_streaming(
         initial = None
     control_enabled = isinstance(initial, dict) and initial.get("controlEnabled") is True
     budget_denied = False
+    budget_block_reason = None
     pending_start = None
     if reserve_model is not None:
         message = json.dumps({**initial, "modelBudgetEnabled": True}, ensure_ascii=False) + "\n"
@@ -252,13 +255,20 @@ def run_pi_streaming(
         return event if isinstance(event, dict) else None
 
     def consume(line: str, *, cancelling: bool = False) -> None:
-        nonlocal current_binding, budget_denied, pending_start
+        nonlocal current_binding, budget_denied, budget_block_reason, pending_start
         event = decode(line)
         if event is not None and event.get("type") == "diary_model_reserve":
             if cancelling:
                 return
-            allowed = (not budget_denied and reserve_model is not None and
-                       not (stop_event and stop_event.is_set()) and reserve_model(event))
+            allowed = False
+            if not budget_denied and reserve_model is not None and not (stop_event and stop_event.is_set()):
+                decision = reserve_model(event)
+                if isinstance(decision, ModelReservationDecision):
+                    allowed = decision.allowed is True
+                    if not allowed:
+                        budget_block_reason = decision.reason
+                else:
+                    allowed = decision is True
             budget_denied = not allowed
             write_input({"type": "diary_model_decision", "attempt_id": event["attempt"]["id"],
                          "allowed": allowed})
@@ -417,8 +427,7 @@ def run_pi_streaming(
         if stop_event is not None and stop_event.is_set():
             raise AssistantStopped("assistant turn stopped")
         if budget_denied:
-            from app.assistant.failures import FAILURE_BUDGET_BLOCKED, _fail
-            raise _fail(FAILURE_BUDGET_BLOCKED)
+            raise _fail(FAILURE_BUDGET_BLOCKED, budget_block_reason=budget_block_reason)
         return subprocess.CompletedProcess(cmd, return_code, "".join(output_lines), "".join(error_lines))
     except OSError as exc:
         # Keep the acknowledged stop semantics before finally releases its marker.

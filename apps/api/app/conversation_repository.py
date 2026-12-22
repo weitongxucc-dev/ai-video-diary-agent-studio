@@ -255,13 +255,17 @@ class ConversationRepository:
                 return self._conversation(row)
             return self._insert_current(conn, workspace_id, member_id, scope_kind, scope_id)
 
-    def reserve_model_attempt(self, workspace_id, member_id, conversation_id, turn_id, admission, event):
+    def reserve_model_attempt(self, workspace_id, member_id, conversation_id, turn_id, admission, event, *, detailed=False):
         # The transport cannot start until this transaction durably commits.
         if admission is None:
+            if detailed:
+                from app.assistant.model_budget import ModelReservationDecision
+                return ModelReservationDecision(False)
             return False
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            return admission.reserve(conn, (workspace_id, member_id, conversation_id, turn_id), event)
+            decision = admission.reserve(conn, (workspace_id, member_id, conversation_id, turn_id), event)
+        return decision if detailed else decision.allowed
 
     def record_model_attempt(self, workspace_id, member_id, conversation_id, turn_id, receipt):
         from app.assistant.model_budget import settle_attempt

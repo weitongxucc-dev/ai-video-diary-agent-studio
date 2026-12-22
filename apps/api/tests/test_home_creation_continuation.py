@@ -184,7 +184,7 @@ def test_home_saved_request_planning_keeps_save_only_and_second_unavailable(clie
             assert len(calls) == 2 and kwargs["turn_id"] == calls[0]["turn_id"]
             assert kwargs["creation_request"]["id"] == original[0]["id"]
             if mode == "second_unavailable":
-                raise AssistantUnavailable("声明的第二轮不可用，未执行模型")
+                raise AssistantUnavailable("声明的第二轮不可用，未执行模型", cause="runtime_missing")
             response = c.client.post("/api/creation-requests/" + original[0]["id"] + "/windows", headers=c.alice,
                 json={"expected_revision": original[0]["revision"], "goals": [{"goal": "玉米介绍"}]})
             assert response.status_code == 200, response.text
@@ -200,6 +200,11 @@ def test_home_saved_request_planning_keeps_save_only_and_second_unavailable(clie
         assert saved["status"] == "completed"
         assert saved["result"]["response"] == response.model_dump(mode="json")
         assert saved["result"]["creation_request_id"] == original[0]["id"]
+        if mode == "second_unavailable":
+            assert saved["result"]["planning_failure"] == {"failure_cause": "runtime_missing"}
+            assert "failure_cause" not in saved["result"]
+        else:
+            assert "planning_failure" not in saved["result"]
         if mode == "continue":
             assert response.creation_request.current_window.status == "proposed"
             assert response.reply == "已准备原目标的方案。"

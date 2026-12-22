@@ -2425,19 +2425,25 @@ describe("AssistantConversationPanel", () => {
     expect(document.body).not.toHaveTextContent(/核对余额|402|provider claims/);
   });
 
-  it.each([false, true])("explains the confirmed budget pause and keeps the matching recovery action (unknown result %s)", unknown => {
+  it.each([
+    { reason: undefined, unknown: false, feedback: "本次费用上限不足或暂时无法核实费用，付费步骤已暂停。请核对费用设置和用量后再继续。" },
+    { reason: "unrecognized_reason", unknown: true, feedback: "本次费用上限不足或暂时无法核实费用，付费步骤已暂停。请核对费用设置和用量后再继续。" },
+    { reason: "rate_unavailable", unknown: false, feedback: "暂时无法核对当前模型的价格，付费步骤已暂停。请核对模型价格，或选择价格可核对的模型后再继续。" },
+    { reason: "limit_exceeded", unknown: true, feedback: "本次创作的剩余额度不足以覆盖这一步，付费步骤已暂停。请核对本次创作的费用上限和用量后再继续。" },
+  ])("explains the confirmed budget pause for $reason and preserves the recovery action", ({ reason, unknown, feedback }) => {
     const saved = conversation("task");
     const raw = "QZX internal spending rule";
     const partialReply = "上一段文案已保存。";
     saved.turns = [{...saved.turns[0], status: "failed", assistant_text: partialReply, events: [{type: "error", message: raw}],
       result: {kind: "failure", failure_cause: "model_budget_blocked", message: raw,
+        ...(reason ? {budget_block_reason: reason} : {}),
         ...(unknown ? {submission_effect: "unknown"} : {})}}];
     const onInput = vi.fn();
     const onSend = vi.fn();
     render(<AssistantConversationPanel state={state({conversation:saved})} input="" onInput={onInput} onSend={onSend} busy={false} configured scopeLabel="当前作品"/>);
-    expect(screen.getByRole("alert")).toHaveTextContent("本次费用上限不足或暂时无法核实费用，付费步骤已暂停。请核对费用设置和用量后再继续。");
+    expect(screen.getByRole("alert")).toHaveTextContent(feedback);
     expect(screen.getByText(partialReply)).toBeVisible();
-    expect(document.body).not.toHaveTextContent(/核对余额|这轮回复未能完成|这次修改未保存|model_budget_blocked|QZX internal spending rule/);
+    expect(document.body).not.toHaveTextContent(/核对余额|欠费|这轮回复未能完成|这次修改未保存|model_budget_blocked|rate_unavailable|limit_exceeded|unrecognized_reason|QZX internal spending rule/);
     if (unknown) {
       expect(screen.getByRole("button", {name: "先查询原请求"})).toBeVisible();
       expect(screen.queryByRole("button", {name: "继续编辑本条要求"})).not.toBeInTheDocument();

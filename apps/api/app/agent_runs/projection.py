@@ -13,7 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .contracts import AgentRun, AgentStep, DecisionRequest, RunAttempt, ToolReceipt
+from .contracts import AgentRun, AgentStep, DecisionRequest, RunAttempt
 from app.models import utc_now
 
 
@@ -487,6 +487,12 @@ def _reason_from_object(value: object) -> str | None:
     """Return a user-safe reason without exposing provider codes or payloads."""
     if not isinstance(value, dict):
         return None
+    if value.get("cause") == "model_budget_blocked":
+        if value.get("budget_block_reason") == "limit_exceeded":
+            return "本次创作剩余额度不足，已暂停付费步骤。请核对费用上限和已用额度。"
+        if value.get("budget_block_reason") == "rate_unavailable":
+            return "暂时无法核对当前模型的价格，已暂停付费步骤。请核对费用设置。"
+        return "已暂停付费步骤，请核对本次创作的费用设置和用量。"
     for key in ("reason", "cause", "message", "failure_reason"):
         candidate = value.get(key)
         if isinstance(candidate, str) and candidate.strip():

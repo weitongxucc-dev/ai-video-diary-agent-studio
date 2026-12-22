@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from typing import Literal
 
 LOCAL_EDIT_REFUSALS = {
     "local_edit_not_resolved": "未能直接修改，原要求已保留。请说明要改的对象和具体改法，或在剪辑区手动调整。",
@@ -20,6 +21,7 @@ FAILURE_OVERLOADED = "overloaded"
 FAILURE_PROVIDER_UNAVAILABLE = "provider_unavailable"
 FAILURE_BILLING_REQUIRED = "model_billing_required"
 FAILURE_BUDGET_BLOCKED = "model_budget_blocked"
+BudgetBlockReason = Literal["rate_unavailable", "limit_exceeded"]
 FAILURE_QUOTA_EXHAUSTED = "quota_exhausted"
 FAILURE_RATE_LIMITED = "rate_limited"
 FAILURE_UNKNOWN = "unknown"                        # 拿不到更具体的原因
@@ -118,15 +120,25 @@ class AssistantUnavailable(RuntimeError):
         *,
         cause: str = FAILURE_UNKNOWN,
         service_contacted: bool = False,
+        budget_block_reason: BudgetBlockReason | None = None,
     ) -> None:
         super().__init__(message)
         self.cause = cause
         self.service_contacted = service_contacted
+        self.budget_block_reason = (budget_block_reason if cause == FAILURE_BUDGET_BLOCKED
+                                    and budget_block_reason in ("rate_unavailable", "limit_exceeded") else None)
         self.runtime_receipt: dict = {}
+
+    def failure_fields(self) -> dict[str, str]:
+        fields = {"failure_cause": self.cause}
+        if self.budget_block_reason is not None:
+            fields["budget_block_reason"] = self.budget_block_reason
+        return fields
 
 
 def _fail(
     cause: str, *, explanation: str | None = None, repair_action: str | None = None,
+    budget_block_reason: BudgetBlockReason | None = None,
 ) -> AssistantUnavailable:
     """Build the user-facing failure text: what happened, then what to do.
 
@@ -134,11 +146,19 @@ def _fail(
     which can hold the key or the whole session.
     """
     copy = _FAILURES[cause]
+    if cause == FAILURE_BUDGET_BLOCKED and budget_block_reason is not None:
+        if budget_block_reason == "rate_unavailable":
+            explanation = "暂时无法核实当前文字服务的计费价格，已暂停后续付费步骤。已保存的修改仍在。"
+            repair_action = "请核对当前文字服务的费用设置，再继续这次创作。"
+        elif budget_block_reason == "limit_exceeded":
+            explanation = "下一次调用所需额度超过本次创作的剩余额度，已暂停后续付费步骤。已保存的修改仍在。"
+            repair_action = "请核对本次创作的剩余额度和费用上限，再决定是否继续。"
     headline = explanation or str(copy["explanation"])
     return AssistantUnavailable(
         f"{headline} 下一步：{repair_action or copy['next_step']}",
         cause=cause,
         service_contacted=bool(copy["service_contacted"]),
+        budget_block_reason=budget_block_reason,
     )
 
 

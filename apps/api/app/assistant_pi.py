@@ -260,7 +260,7 @@ def _run_turn(
         process = partial(process, attempt_sink=partial(owner.record_model_attempt, *scope))
         if not settings.llm_allows_anonymous_local:
             process = partial(process, reserve_model=partial(owner.reserve_model_attempt, *scope,
-                                                             ModelAdmission.from_settings(settings)))
+                                                             ModelAdmission.from_settings(settings), detailed=True))
     elif requires_goal(settings):
         # Unbound diagnostics cannot consume an unidentified paid goal.
         raise _fail(_owner_app_assistant_failures.FAILURE_BUDGET_BLOCKED)

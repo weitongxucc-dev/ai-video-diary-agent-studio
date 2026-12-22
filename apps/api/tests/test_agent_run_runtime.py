@@ -170,6 +170,29 @@ def test_run_with_agent_run_links_runtime_receipt_and_replays_same_run(tmp_path:
     assert len(repository.agent_run_records.list_agent_runs("workspace-a")) == 1
 
 
+@pytest.mark.parametrize("reason,visible", [
+    ("limit_exceeded", "剩余额度不足"), ("rate_unavailable", "模型的价格"), (None, "费用设置和用量"),
+])
+def test_budget_refusal_preserves_host_decision_without_creating_model_usage(tmp_path, reason, visible):
+    from app.agent_runs.projection import AgentRunProjection
+    from app.assistant.failures import AssistantUnavailable, FAILURE_BUDGET_BLOCKED, _fail
+
+    store = _repository(tmp_path).agent_run_records
+
+    def blocked(**kwargs):
+        raise _fail(FAILURE_BUDGET_BLOCKED, budget_block_reason=reason)
+
+    with pytest.raises(AssistantUnavailable):
+        run_with_agent_run(blocked, store=store, kind="creation", runner_args=(), runner_kwargs={
+            "workspace_id": "workspace-a", "turn_id": "budget", "message": "继续", "caller_user_id": "member-a"})
+    run, = store.list_agent_runs("workspace-a")
+    assert run.state == "failed" and run.failure.get("budget_block_reason") == reason
+    trajectory = AgentRunProjection(store).trajectory("workspace-a", run.id, viewer_user_id="member-a")
+    assert trajectory.diagnostics.model_request_count == 0
+    feedback, = trajectory.diagnostics.failure_reasons
+    assert visible in feedback and "model_budget_blocked" not in feedback
+
+
 @pytest.mark.parametrize("second_pass_fails", [False, True])
 def test_planning_passes_keep_every_model_receipt_on_the_same_attempt(
     tmp_path: Path, second_pass_fails: bool, monkeypatch: pytest.MonkeyPatch,
