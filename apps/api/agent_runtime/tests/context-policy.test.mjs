@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {withCurrentTaskContext, withUniqueMaterialEvidence, subtitleEditView} from '../context-policy.mjs';
+import {withCurrentTaskContext, withUniqueMaterialEvidence, withUniqueTaskReads, subtitleEditView} from '../context-policy.mjs';
 
 const text = value => ({type:'text',text:value});
 const user = value => ({role:'user',content:[text(value)]});
@@ -122,7 +122,6 @@ test('keeps the original material body without a complete, successful, unambiguo
     [firstCall,firstResult,lastCall,{...lastResult,details:{...lastResult.details,invocation_input_id:null}}],
     [firstCall,firstResult,...materialRead('material-b',materialArgs,materialEvidence,'input-b')],
     [firstCall,firstResult,coldSummary,lastCall,lastResult],
-    [firstCall,firstResult,user('另一条用户输入'),lastCall,lastResult],
     [firstCall,firstResult,...materialRead('material-b',{...materialArgs,end_seconds:9})],
     [firstCall,firstResult,...materialRead('material-b',{...materialArgs,expected_updated_at:undefined})],
     [firstCall,firstResult,...materialRead('material-b',{...materialArgs,expected_updated_at:'older'})],
@@ -144,6 +143,42 @@ test('keeps the original material body without a complete, successful, unambiguo
     const input = [user('读当时素材'),...messages];
     assert.equal(withUniqueMaterialEvidence(input),input);
   }
+});
+
+test('a later user turn can refer to a full authorized read of the same source revision', () => {
+  const initial = materialRead('source-original');
+  const repeat = materialRead('source-again', materialArgs, materialEvidence, 'input-b');
+  const messages = [user('核对原片'), ...initial, user('再核对并交付'), ...repeat];
+  const view = withUniqueMaterialEvidence(messages);
+  assert.deepEqual(view.slice(0, -1), messages.slice(0, -1));
+  assert.match(view.at(-1).content[0].text, /工具调用 source-original/);
+  assert.equal(view.at(-1).toolCallId, 'source-again');
+  assert.equal(messages.at(-1).content[0].text, initial[1].content[0].text);
+  assert.equal(withUniqueMaterialEvidence(messages, {acrossInputs:false}), messages);
+});
+
+test('versioned task reads fold across separate turns alongside a different tool result', () => {
+  const facts = {...snapshot, current_timeline_version_id:'v4', note:'现有作品资料。'.repeat(80)};
+  const read = (id, data = facts, inputId = id) => [toolCall(id), {
+    ...toolResult(id, 'read_current_task', JSON.stringify(data)), details:{...data, invocation_input_id:inputId},
+  }];
+  const initial = read('task-first');
+  const repeat = read('task-repeat');
+  const other = toolCall('different', 'another_tool');
+  const otherResult = toolResult('different', 'another_tool', '独立且必须保留的回执');
+  const batch = {...repeat[0], content:[...repeat[0].content, ...other.content]};
+  const messages = [user('读作品'), ...initial, user('核查后继续交付'), batch, otherResult, repeat[1]];
+  const view = withUniqueTaskReads(messages, 'task-a');
+  assert.deepEqual(view.slice(0, -1), messages.slice(0, -1));
+  assert.equal(view.at(-1).toolCallId, 'task-repeat');
+  assert.match(view.at(-1).content[0].text, /工具调用 task-first/);
+  for (const candidate of [
+    [...messages.slice(0, -1), {...repeat[1], isError:true}],
+    [...messages.slice(0, -2), repeat[1]],
+    [...messages.slice(0, -1), {...repeat[1], toolCallId:'mismatched'}],
+    [...messages.slice(0, -3), ...read('changed', {...facts,current_timeline_version_id:'v5',timeline_sequence:5})],
+  ]) assert.equal(withUniqueTaskReads(candidate, 'task-a'), candidate);
+  assert.equal(withUniqueTaskReads(messages, 'task-a', {keepTaskReads:true}), messages);
 });
 
 test('retains a new complete anchor when the earliest receipt was compacted', () => {
@@ -196,4 +231,24 @@ test('a scoped subtitle view preserves unresolved writes, interrupted history an
     const messages = view(history);
     assert.equal(subtitleEditView(messages,input,task),messages);
   }
+  const args = {kind:'subtitle_cues', offset:0, limit:1};
+  const facts = {task_id:'task-a', timeline_version_id:'v4', timeline_sequence:4, ...args,
+    items:[{text:'这条字幕需要在当前输入中完整保留。'.repeat(15)}]};
+  function read(id) {
+    const call = toolCall(id,'read_task_object');
+    call.content[0].arguments = args;
+    return [call, {...toolResult(id,'read_task_object',JSON.stringify(facts)),
+      details:{...facts, invocation_input_id:id}}];
+  }
+  const current = read('current-cue');
+  const messages = [system,user('上一轮读字幕'),...read('earlier-cue'),complete,user(input),...current];
+  assert.match(withCurrentTaskContext(messages,task).at(-1).content[0].text,/工具调用 earlier-cue/);
+  const withSnapshotRead = [...messages.slice(0,-2),toolCall('snapshot'),
+    toolResult('snapshot','read_current_task',JSON.stringify(task)),...current];
+  const projected = withCurrentTaskContext(withSnapshotRead,task);
+  assert.match(projected.at(-3).content[0].text,/宿主本轮读取/);
+  assert.match(projected.at(-1).content[0].text,/工具调用 earlier-cue/);
+  const scoped = subtitleEditView(withCurrentTaskContext(messages,task,{keepTaskReads:true}), input, task);
+  assert.equal(scoped.at(-1),current[1]);
+  assert.equal(scoped.some(row=>row.toolCallId === 'earlier-cue'), false);
 });

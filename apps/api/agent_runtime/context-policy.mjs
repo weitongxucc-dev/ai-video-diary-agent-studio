@@ -84,75 +84,133 @@ export function withCurrentTaskContext(messages, taskContext, {keepTaskReads = f
   const userIndex = messages.findLastIndex(message => message.role === 'user');
   // A scoped snapshot does not replace an explicit request for the whole task.
   const identical = keepTaskReads ? new Set() : identicalTaskReadResults(messages, userIndex, snapshot);
-  const projected = messages.map((message, index) => identical.has(index)
-    ? {...message,content:[{type:'text',text:TASK_CONTEXT_REFERENCE}]} : projectClipReceipt(message,taskContext.task_id));
+  const projected = withUniqueTaskReads(messages, taskContext.task_id, {keepTaskReads, snapshotAliases:identical})
+    .map((message, index) => identical.has(index)
+      ? {...message,content:[{type:'text',text:TASK_CONTEXT_REFERENCE}]} : projectClipReceipt(message, taskContext.task_id));
   projected.splice(userIndex < 0 ? projected.length : userIndex, 0,
     {role:'user',timestamp:Date.now(),content:[{type:'text',text:TASK_CONTEXT_PREFIX + JSON.stringify(shareClipFields(taskContext))}]});
   return projected;
 }
 
 const MATERIAL_EVIDENCE = 'read_material_evidence';
+const MATERIAL_READS = new Set([MATERIAL_EVIDENCE]);
 const MATERIAL_EVIDENCE_REFERENCE = '读取成功。正文与同一次输入中上一份相同参数的完整素材证据逐字一致，请使用那份完整回执。';
+const TASK_READS = new Set(['read_task_object', 'read_current_task']);
 
-function rememberToolEntry(entries, id, entry) {
-  // Ambiguous IDs cannot prove a call and result are paired.
-  entries.set(id, entries.has(id) ? null : entry);
+function readEvidence(message) {
+  const {content, details} = message;
+  if (!details || content?.length !== 1 || content[0].type !== 'text') return null;
+  const {invocation_input_id:inputId, ...facts} = details;
+  const body = content[0].text;
+  if (typeof inputId !== 'string' || !inputId || body !== JSON.stringify(facts)) return null;
+  return {inputId, facts, body};
 }
 
-export function withUniqueMaterialEvidence(messages) {
+function projectRepeatedReads(messages, tools, evidenceFor, sameInputReference, acrossInputs, snapshotAliases) {
   const calls = new Map();
   const results = new Map();
-  let section = 0;
-  let assistantIndex = -1;
-  for (const [index,message] of messages.entries()) {
-    if (message.role === 'user' || message.role === 'compactionSummary' || message.role === 'branchSummary') {
-      section++;
-      assistantIndex = -1;
-    } else if (message.role === 'assistant') {
-      assistantIndex = index;
-      for (const call of message.content ?? []) {
-        if (call.type === 'toolCall' && call.id) {
-          rememberToolEntry(calls, call.id, {call,index,stopReason:message.stopReason});
-        }
-      }
-    } else if (message.role === 'toolResult' && message.toolCallId) {
-      rememberToolEntry(results, message.toolCallId, {message,index,section,assistantIndex});
-    }
+  const count = (entries, id) => entries.set(id, (entries.get(id) ?? 0) + 1);
+  for (const message of messages) {
+    if (message.role === 'assistant') {
+      for (const call of message.content ?? []) if (call.type === 'toolCall') count(calls, call.id);
+    } else if (message.role === 'toolResult') count(results, message.toolCallId);
   }
 
-  const complete = new Map();
-  const references = new Set();
-  for (const [id,result] of results) {
-    const entry = calls.get(id);
-    if (!entry || !result || entry.index !== result.assistantIndex
-      || entry.stopReason !== 'toolUse' || entry.call.name !== MATERIAL_EVIDENCE) continue;
-
-    const {toolName,isError,details,content} = result.message;
-    if (toolName !== MATERIAL_EVIDENCE || isError !== false || !details
-      || content?.length !== 1 || content[0].type !== 'text') continue;
-
-    const {invocation_input_id: inputId,...evidence} = details;
-    const args = entry.call.arguments;
-    const body = content[0].text;
-    // The product tool adds the verified input ID to details, not to the body.
-    // An earlier shortened result or an unversioned read cannot anchor a reference.
-    if (typeof inputId !== 'string' || !inputId
-      || typeof args?.expected_updated_at !== 'string' || !args.expected_updated_at
-      || typeof args.asset_id !== 'string' || !args.asset_id || args.asset_id !== evidence.asset_id
-      || args.expected_updated_at !== evidence.updated_at || !Array.isArray(evidence.items)
-      || body !== JSON.stringify(evidence)) continue;
-
-    const key = JSON.stringify([result.section,JSON.stringify(args,Object.keys(args).sort())]);
-    const previous = complete.get(key);
-    if (previous?.inputId === inputId && previous.body === body
-      && Buffer.byteLength(body) > Buffer.byteLength(MATERIAL_EVIDENCE_REFERENCE)) {
-      references.add(result.index);
-    } else {
-      complete.set(key,{inputId,body});
+  const anchors = new Map();
+  const references = new Map();
+  let section = 0;
+  let inputId;
+  let revision;
+  const readNumbers = new Map();
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index];
+    if (message.role === 'user') {
+      section++;
+      inputId = undefined;
+      if (!acrossInputs) anchors.clear();
+    } else if (message.role === 'compactionSummary' || message.role === 'branchSummary' || message.role === 'toolResult') {
+      anchors.clear();
+    } else if (message.role === 'assistant') {
+      const batch = (message.content ?? []).filter(block => block.type === 'toolCall');
+      if (!batch.length) continue;
+      const paired = new Map(batch.map(call => [call.id, call]));
+      const start = index + 1;
+      while (messages[index + 1]?.role === 'toolResult') index++;
+      const receipts = messages.slice(start, index + 1);
+      if (message.stopReason !== 'toolUse' || receipts.length !== batch.length || paired.size !== batch.length
+          || receipts.some(row => !row.toolCallId || calls.get(row.toolCallId) !== 1 || results.get(row.toolCallId) !== 1
+            || paired.get(row.toolCallId)?.name !== row.toolName || row.isError !== false)) {
+        anchors.clear();
+        continue;
+      }
+      for (const [offset, row] of receipts.entries()) {
+        if (!tools.has(row.toolName) || snapshotAliases?.has(start + offset)) continue;
+        const call = paired.get(row.toolCallId);
+        const evidence = evidenceFor(row, call.arguments);
+        if (!evidence) {
+          anchors.clear();
+          continue;
+        }
+        if ((inputId !== undefined && inputId !== evidence.inputId) || revision !== evidence.revision) anchors.clear();
+        inputId = evidence.inputId;
+        revision = evidence.revision;
+        const number = (readNumbers.get(row.toolName) ?? 0) + 1;
+        readNumbers.set(row.toolName, number);
+        const anchor = anchors.get(evidence.key);
+        if (anchor?.body === evidence.body && /^[A-Za-z0-9_.:-]{1,160}$/.test(anchor.id)) {
+          const reference = (anchor.section === section && sameInputReference(number - anchor.number, row.toolName))
+            || `读取成功。与同一会话中工具调用 ${anchor.id} 的同参数完整回执一致，请使用那份资料。`;
+          if (Buffer.byteLength(reference) < Buffer.byteLength(evidence.body)) {
+            references.set(start + offset, reference);
+            continue;
+          }
+        }
+        anchors.set(evidence.key, {...evidence, section, number, id:call.id});
+      }
     }
   }
   return references.size ? messages.map((message,index) => references.has(index)
-    ? {...message,content:[{type:'text',text:MATERIAL_EVIDENCE_REFERENCE}]} : message) : messages;
+    ? {...message,content:[{type:'text',text:references.get(index)}]} : message) : messages;
+}
+
+// Both read APIs only accept flat scalar arguments. Compare their entire
+// selection, including the page bounds, rather than just the object name.
+function readKey(tool, args) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)
+      || Object.values(args).some(value => typeof value === 'object')) return null;
+  return JSON.stringify([tool, Object.entries(args).sort(([left], [right]) => left.localeCompare(right))]);
+}
+
+export function withUniqueMaterialEvidence(messages, {acrossInputs = true} = {}) {
+  return projectRepeatedReads(messages, MATERIAL_READS, (message, args) => {
+    const evidence = readEvidence(message);
+    // The product tool adds the verified input ID to details, not to the body.
+    // An earlier shortened result or an unversioned read cannot anchor a reference.
+    const key = readKey(MATERIAL_EVIDENCE, args);
+    if (!evidence || !key || typeof args.expected_updated_at !== 'string' || !args.expected_updated_at
+        || typeof args.asset_id !== 'string' || !args.asset_id || args.asset_id !== evidence.facts.asset_id
+        || args.expected_updated_at !== evidence.facts.updated_at || !Array.isArray(evidence.facts.items)) return null;
+    return {...evidence, key};
+  }, () => MATERIAL_EVIDENCE_REFERENCE, acrossInputs);
+}
+
+export function withUniqueTaskReads(messages, taskId, {keepTaskReads = false, snapshotAliases} = {}) {
+  return projectRepeatedReads(messages, TASK_READS, (message, args) => {
+    const evidence = readEvidence(message);
+    const key = readKey(message.toolName, args);
+    if (!evidence || !key || evidence.facts.task_id !== taskId) return null;
+    const {facts} = evidence;
+    const wholeTask = message.toolName === 'read_current_task';
+    const version = wholeTask ? facts.current_timeline_version_id : facts.timeline_version_id;
+    if (typeof version !== 'string' || !version || !Number.isSafeInteger(facts.timeline_sequence)
+        || facts.timeline_sequence < 0) return null;
+    if (wholeTask ? keepTaskReads || Object.keys(args).length
+      : facts.kind !== args.kind || !Array.isArray(facts.items)
+        || (args.offset !== undefined && facts.offset !== args.offset)
+        || (args.limit !== undefined && facts.limit !== args.limit)) return null;
+    return {...evidence, key, revision:JSON.stringify([version,facts.timeline_sequence])};
+  }, (distance, tool) => tool === 'read_task_object'
+    && `读取成功。资料与本次输入中往前数第 ${distance} 条任务对象回执一致，请使用那条同参数回执。`, !keepTaskReads, snapshotAliases);
 }
 
 // This is an outbound view only. Pi retains the complete branch, original tool

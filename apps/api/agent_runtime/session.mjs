@@ -2,85 +2,12 @@ import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {createNativeTaskTools} from './native-tools.mjs';
-import {configureContextCompaction, withCurrentTaskContext, withUniqueMaterialEvidence, subtitleEditView} from './context-policy.mjs';
+import {configureContextCompaction, withCurrentTaskContext, withUniqueMaterialEvidence, withUniqueTaskReads, subtitleEditView} from './context-policy.mjs';
 import {loadSkillManifests} from './skills/manifest.mjs';
 import {readPackagedCreationSkill} from './skills/read-packaged-skill.mjs';
 
 export const PI_VERSION = "1.10.0";
 const resources = dirname(fileURLToPath(import.meta.url));
-const TASK_OBJECT_TOOL = "read_task_object";
-
-function withUniqueTaskObjectPages(messages, taskId) {
-  // Match only consecutive reads in one input. Other tools and missing receipts
-  // break the chain. The SDK keeps each complete original in session history.
-  const callIds = new Set();
-  const receiptIds = new Set();
-  const ambiguous = new Set();
-  for (const message of messages) {
-    if (message.role === "assistant") {
-      for (const call of message.content) {
-        if (call.type !== "toolCall" || !call.id) continue;
-        if (callIds.has(call.id)) ambiguous.add(call.id);
-        callIds.add(call.id);
-      }
-    } else if (message.role === "toolResult" && message.toolCallId) {
-      if (receiptIds.has(message.toolCallId)) ambiguous.add(message.toolCallId);
-      receiptIds.add(message.toolCallId);
-    }
-  }
-
-  const pending = new Map();
-  const pages = new Map();
-  const references = new Map();
-  let pageReadNumber = 0;
-  let scope;
-  for (const [index, message] of messages.entries()) {
-    if (message.role === "assistant" && message.stopReason === "toolUse") {
-      if (pending.size) pages.clear();
-      pending.clear();
-      const calls = message.content.filter(block => block.type === "toolCall");
-      if (calls.length && calls.every(call => call.name === TASK_OBJECT_TOOL && call.id && !ambiguous.has(call.id))) {
-        for (const call of calls) pending.set(call.id, call.arguments);
-      } else {
-        pages.clear();
-      }
-      continue;
-    }
-    const args = pending.get(message.toolCallId);
-    if (message.role !== "toolResult" || message.toolName !== TASK_OBJECT_TOOL || !args) {
-      pending.clear();
-      pages.clear();
-      continue;
-    }
-    pending.delete(message.toolCallId);
-    const {invocation_input_id: inputId, ...page} = message.details ?? {};
-    const body = message.content?.length === 1 && message.content[0].type === "text" && message.content[0].text;
-    if (message.isError !== false || typeof inputId !== "string" || !inputId
-        || page.task_id !== taskId || typeof page.timeline_version_id !== "string" || !page.timeline_version_id
-        || !Number.isSafeInteger(page.timeline_sequence)
-        || page.kind !== args.kind || !Array.isArray(page.items) || body !== JSON.stringify(page)) {
-      pages.clear();
-      continue;
-    }
-    const currentScope = JSON.stringify([inputId, page.timeline_version_id, page.timeline_sequence]);
-    if (scope !== currentScope) pages.clear();
-    scope = currentScope;
-    const key = JSON.stringify(args);
-    const readNumber = ++pageReadNumber;
-    const anchor = pages.get(key);
-    if (anchor?.body === body) {
-      // Point to the exact earlier full receipt, even after a change on the same page.
-      const reference = `读取成功。正文与本次输入中往前数第 ${readNumber - anchor.readNumber} 条任务对象回执的完整正文逐字一致，请使用那条同参数回执。`;
-      if (Buffer.byteLength(body) > Buffer.byteLength(reference)) {
-        references.set(index, reference);
-        continue;
-      }
-    }
-    pages.set(key, {body, readNumber});
-  }
-  return references.size ? messages.map((message, index) => references.has(index)
-    ? {...message, content: [{type: "text", text: references.get(index)}]} : message) : messages;
-}
 
 /** One SDK session owns the model loop, history, compaction and input queues.
  * Product repositories retain authorization, draft CAS and operation receipts.
@@ -122,9 +49,11 @@ export async function openCreationSession({ modulePath, cwd, sessionDir, session
   const taskId = process.env.AI_VIDEO_DIARY_AGENT_TASK_ID;
   const homePlanning = taskId === "" && process.env.AI_VIDEO_DIARY_AGENT_STAGE === "";
   const modelContextExtension = agent => agent.on('context', event => {
-    const scoped = currentTaskContext ? withCurrentTaskContext(event.messages, currentTaskContext, {keepTaskReads:subtitleOnly}) : event.messages;
-    const evidence = taskId || (homePlanning && !currentTaskContext) ? withUniqueMaterialEvidence(scoped) : scoped;
-    const messages = taskId ? withUniqueTaskObjectPages(evidence, taskId) : evidence;
+    const scoped = currentTaskContext ? withCurrentTaskContext(event.messages, currentTaskContext, {keepTaskReads:subtitleOnly})
+      : taskId ? withUniqueTaskReads(event.messages, taskId) : event.messages;
+    // A subsequent subtitle-only view can discard earlier user turns.
+    const messages = taskId || (homePlanning && !currentTaskContext)
+      ? withUniqueMaterialEvidence(scoped, {acrossInputs:!subtitleOnly}) : scoped;
     if (messages !== event.messages) return {messages};
   });
   // Pi folds prompt/tool deltas after the context handler inserts our snapshot.

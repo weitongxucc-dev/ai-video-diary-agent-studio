@@ -457,7 +457,7 @@ test("a task sends one full copy of identical evidence while Pi keeps both recei
   assert.deepEqual(outgoing(requests[3]),live);
 });
 
-test("Pi shares only identical task-object pages from the same input and keeps the full receipts on reopen", async t => {
+test("Pi shares identical versioned object pages across turns and keeps full receipts on reopen", async t => {
   const options = await fixture();
   const taskId = "task-object";
   const env = {AI_VIDEO_DIARY_AGENT_TASK_ID:taskId, AI_VIDEO_DIARY_AGENT_TURN_ID:"task-object-turn",
@@ -476,6 +476,7 @@ test("Pi shares only identical task-object pages from the same input and keeps t
   const workspace = {task:{id:taskId,workspace_id:"workspace-a",current_timeline_version_id:"v1",timeline_sequence:1},
     montage:{clips:[{id:"clip-a",match_reasons:["合成证据。".repeat(40)]},{id:"clip-b"}]}};
   const requests = [];
+  let sentBytes = 0;
   const firstPage = {kind:"clips",offset:0,limit:1};
   let script = [firstPage,{...firstPage,offset:1},firstPage];
   let reads = 0;
@@ -495,7 +496,9 @@ test("Pi shares only identical task-object pages from the same input and keeps t
       const stream = runtime.streamSimple.bind(runtime);
       runtime.streamSimple = (model,context,settings) => stream(model,context,{...settings,fetch:async (input,init) => {
         const args = script.shift();
-        requests.push(await new Request(input,init).json());
+        const body = await new Request(input,init).text();
+        sentBytes += Buffer.byteLength(body);
+        requests.push(JSON.parse(body));
         const delta = args ? {role:"assistant",tool_calls:[{index:0,id:`object-${requests.length}`,type:"function",
           function:{name:"read_task_object",arguments:JSON.stringify(args)}}]} : {role:"assistant",content:"已完成回读。"};
         const chunk = {id:"synthetic",model:"synthetic",choices:[{index:0,delta,finish_reason:args?"tool_calls":"stop"}]};
@@ -523,13 +526,13 @@ test("Pi shares only identical task-object pages from the same input and keeps t
   await current.session.prompt("新要求，重新读取原页。",{source:"rpc"});
   assert.equal(reads,4);
   assert.deepEqual(outgoing().slice(0,3),wire);
-  assert.equal(outgoing().at(-1).content, originals[0]);
+  assert.match(outgoing().at(-1).content, /工具调用 object-1/);
 
   script = [firstPage,firstPage,firstPage,firstPage];
   await current.session.prompt("核对权限拒绝以及后续作品版本。",{source:"rpc"});
   assert.equal(reads,8);
   const [before, refused, after, changed] = outgoing().slice(-4);
-  assert.equal(before.content, originals[0]);
+  assert.match(before.content,/工具调用 object-1/);
   assert.match(refused.content,/合成访问拒绝/);
   assert.equal(after.content, originals[0]);
   assert.equal(JSON.parse(changed.content).timeline_version_id, "v2");
@@ -546,6 +549,21 @@ test("Pi shares only identical task-object pages from the same input and keeps t
   assert.deepEqual(updated,[newPage.content,newPage.content,newPage.content]);
   assert.match(newRepeat.content,/往前数第 1 条任务对象回执/);
   assert.match(nextRepeat.content,/往前数第 2 条任务对象回执/);
+
+  // This fixture's former projection reset at each user turn. Restore only
+  // those cross-turn copies to compare the same model calls and wire format.
+  const bodies = new Map(current.session.messages.filter(row => row.role === 'toolResult')
+    .map(row => [row.toolCallId, row.content[0].text]));
+  let savedBytes = 0;
+  for (const request of requests) {
+    const before = request.messages.map(row => row.role === 'tool' && row.content.includes('同一会话中工具调用')
+      ? {...row,content:bodies.get(row.tool_call_id)} : row);
+    savedBytes += Buffer.byteLength(JSON.stringify({...request,messages:before}))
+      - Buffer.byteLength(JSON.stringify(request));
+  }
+  assert.equal(requests.length,16);
+  assert.ok(savedBytes > 0);
+  t.diagnostic(`same 16 model requests, prior ${sentBytes + savedBytes} bytes, projected ${sentBytes} bytes`);
 });
 
 test("Pi accounts for the actual default and extra connections at the same address", {timeout: 15000}, async t => {
