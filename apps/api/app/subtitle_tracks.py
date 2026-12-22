@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import httpx
 
+from app.assistant.model_budget import UNBOUND_GOAL, requires_goal
 from app.config import structured_completion_options
 
 if TYPE_CHECKING:
@@ -367,11 +368,12 @@ def subtitle_translation_provider_from_settings(
     transport: httpx.BaseTransport | None = None,
     timeout: float = 60.0,
 ) -> SubtitleTranslationProvider:
-    if not settings.llm_configured:
+    limited = requires_goal(settings)
+    if limited or not settings.llm_configured:
         return UnavailableSubtitleTranslationProvider(
             provider_name=settings.effective_llm_provider,
             model_id=settings.effective_llm_model,
-            message="配置可用的文字模型与凭据后重试字幕翻译。",
+            message=UNBOUND_GOAL if limited else "配置可用的文字模型与凭据后重试字幕翻译。",
         )
     return OpenAICompatibleSubtitleTranslationProvider(
         provider_name=settings.effective_llm_provider,

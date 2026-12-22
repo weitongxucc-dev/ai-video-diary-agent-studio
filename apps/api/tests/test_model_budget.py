@@ -1,0 +1,184 @@
+"""Offline budget checks use invented prices and isolated conversation stores."""
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+import json
+from uuid import uuid4
+
+import pytest
+
+from test_source_task_goal_continuation import bind, complete, goal_case, register  # noqa: F401
+from test_source_task_use_case import source_case  # noqa: F401
+
+from app.assistant.model_budget import ModelAdmission
+from app.config import Settings
+from app.conversation_repository import ConversationRepository
+
+
+def settings(limit=120, *, url="https://example.invalid/v1", **changes):
+    policy = dict(currency="CNY", limit_micros=limit, rates=[dict(
+        provider="deepseek", model="example", base_url=url,
+        input_micros_per_million=1_000_000, output_micros_per_million=2_000_000)])
+    return Settings.from_env({"LLM_GOAL_BUDGET": json.dumps({**policy, **changes}),
+                              "LLM_PROVIDER": "deepseek", "LLM_MODEL": "example", "LLM_BASE_URL": url})
+
+
+def start(repo, conversation=None, **context):
+    if not conversation:
+        conversation = repo.create("w", "m", "home", "home")["id"]
+    current = repo.get(conversation, "w", "m")
+    draft = repo.save_draft(conversation, "w", "m", "要求", current["draft_version"])
+    turn, created = repo.create_turn_idempotent(conversation, "w", "m", "要求", str(uuid4()),
+                                               draft["draft_version"], context)
+    assert created
+    return "w", "m", conversation, turn["id"]
+
+
+def request(admission, **kwargs):
+    return dict(attempt=dict(id=f"{uuid4()}:1", provider=admission.provider, model=admission.model,
+                             connection=admission.connection), **{"context_window": 100, "max_output": 10, **kwargs})
+
+
+def test_concurrent_reservations_and_restarts_share_one_cap(tmp_path):
+    repo = ConversationRepository(tmp_path / "budget.db")
+    scope = start(repo)
+    admission = ModelAdmission.from_settings(settings())
+    events = [request(admission), request(admission)]
+    with ThreadPoolExecutor(2) as workers:
+        accepted = list(workers.map(lambda e: repo.reserve_model_attempt(*scope, admission, e), events))
+    assert sorted(accepted) == [False, True]
+    first = events[accepted.index(True)]
+    reopened = ConversationRepository(repo.database_path)
+    for policy in [settings(), settings(999, currency="USD"), replace(settings(), llm_goal_budget=None)]:
+        assert not reopened.reserve_model_attempt(*scope, ModelAdmission.from_settings(policy), request(admission))
+    higher = ModelAdmission.from_settings(settings(240))
+    assert not reopened.reserve_model_attempt(*scope, higher, first)
+    assert reopened.reserve_model_attempt(*scope, higher, request(higher))
+    assert not reopened.reserve_model_attempt(*scope, higher, request(higher))
+    assert not reopened.reserve_model_attempt("w", "other", *scope[2:], higher, request(higher))
+    assert not reopened.reserve_model_attempt("other", *scope[1:], higher, request(higher))
+
+
+def test_charged_usage_is_not_paid_amount_or_a_second_reservation(tmp_path):
+    from app.assistant.model_usage import report_usage
+    from app.production import ProductionRepository
+
+    ProductionRepository(tmp_path / "usage.db", tmp_path / "media")
+    repo = ConversationRepository(tmp_path / "usage.db")
+    scope = start(repo)
+    admission = ModelAdmission.from_settings(settings(130))
+    original = request(admission)
+    assert repo.reserve_model_attempt(*scope, admission, original)
+    # 2 + 1 + 3 input tokens and 2 output at double price = 10 micros.
+    usage = dict(input=2, cacheRead=1, cacheWrite=3, output=2, totalTokens=8)
+    row = dict(original["attempt"], status="succeeded", provider_usage=usage, usage_source="provider",
+               response_model="example", http_status=200)
+    for _ in range(2):
+        repo.record_model_attempt(*scope, row)
+    assert len(repo.get_turn(scope[-1])["result"]["model_attempts"]) == 1
+    turns = repo.usage_turns("w", "m", "2000", "2100")
+    assert repo.usage_turns("w", "other", "2000", "2100") == []
+    detail, = report_usage(turns, lambda *_: True, "provider", None, 0, 10)["details"]
+    assert detail["budget"] == dict(currency="CNY", limit_micros=130, reserved_micros=120,
+                                    accounted_micros=10, inconsistent=False)
+    assert detail["estimated_usd"] is None
+    assert not repo.reserve_model_attempt(*scope, ModelAdmission.from_settings(settings(129)), request(admission))
+    assert repo.reserve_model_attempt(*scope, admission, request(admission))
+    assert not repo.reserve_model_attempt(*scope, admission, request(admission))
+
+
+@pytest.mark.parametrize("changes", [
+    {"status":"failed", "http_status":429}, {"status":"interrupted"}, {"usage_source":"sdk"},
+    {"provider_usage":{"input":2, "output":1}}, {"provider_usage":{"input":2, "output":1, "totalTokens":6}},
+    {"response_model":"unapproved-model"},
+])
+def test_incomplete_or_unknown_receipts_keep_the_hold(tmp_path, changes):
+    repo = ConversationRepository(tmp_path / "budget.db")
+    scope = start(repo)
+    admission = ModelAdmission.from_settings(settings(150))
+    event = request(admission)
+    assert repo.reserve_model_attempt(*scope, admission, event)
+    row = dict(event["attempt"], status="succeeded", usage_source="provider", http_status=200,
+               provider_usage={"input":2,"output":1,"totalTokens":3})
+    repo.record_model_attempt(*scope, {**row, **changes})
+    retry = request(admission)
+    retry["attempt"]["retry_of"] = row["id"]
+    assert not repo.reserve_model_attempt(*scope, admission, retry)
+
+
+def test_authority_and_goal_are_read_from_original_receipts(tmp_path):
+    repo = ConversationRepository(tmp_path / "budget.db")
+    scope = start(repo)
+    admission = ModelAdmission.from_settings(settings())
+    assert repo.reserve_model_attempt(*scope, admission, request(admission))
+    repo.finish_turn(scope[-1], "completed")
+    assert not repo.reserve_model_attempt(*scope, admission, request(admission))
+    adopted = start(repo, scope[2])
+    repo.finish_turn(adopted[-1], "completed", result={
+        "kind":"creation_task_adopted", "goal_continuation":{"original_turn_id":adopted[-1],
+        "creation_adoption":{"turn_id":scope[-1]}}})
+    child = start(repo, scope[2], source_kind="business_event", original_turn_id=adopted[-1])
+    assert not repo.reserve_model_attempt(*child, admission, request(admission))
+    repo.finish_turn(child[-1], "completed")
+    new_goal = start(repo, scope[2])
+    assert repo.reserve_model_attempt(*new_goal, admission, request(admission))
+    unrelated = start(repo, source_kind="business_event", original_turn_id=scope[-1])
+    assert not repo.reserve_model_attempt(*unrelated, admission, request(admission))
+
+
+def test_unpriced_or_unauthorized_model_never_dispatches_under_a_cap(tmp_path):
+    repo = ConversationRepository(tmp_path / "budget.db")
+    scope = start(repo)
+    admission = ModelAdmission.from_settings(settings())
+    for policy in (settings(119), settings(rates=[]), replace(settings(), llm_goal_budget="bad"),
+                   replace(settings(), llm_base_url="https://other.invalid/v1")):
+        assert not repo.reserve_model_attempt(*scope, ModelAdmission.from_settings(policy), request(admission))
+    for field in ["context_window", "max_output"]:
+        assert not repo.reserve_model_attempt(*scope, admission, request(admission, **{field:None}))
+    event = request(admission)
+    event["attempt"]["model"] = "other"
+    assert not repo.reserve_model_attempt(*scope, admission, event)
+    unbounded = ModelAdmission.from_settings(replace(settings(), llm_goal_budget=None))
+    assert repo.reserve_model_attempt(*scope, unbounded, request(admission, max_output=None))
+    repo.record_model_attempt(*scope, {**request(admission)["attempt"], "status":"unknown"})
+    assert not repo.reserve_model_attempt(*scope, admission, request(admission))
+
+
+def test_unbound_legacy_cloud_entry_points_do_not_spend_from_a_capped_goal():
+    from app import main
+    from app.llm import LLMConfigurationError, script_generator_from_settings
+    from app.subtitle_tracks import subtitle_translation_provider_from_settings
+    from app.topics import CreationTaskScriptGenerationError, CreationTaskTopicGenerationError
+    configured = replace(settings(), llm_api_key="fixture", llm_api_key_provider="deepseek")
+    assert not subtitle_translation_provider_from_settings(configured).ready
+    with pytest.raises(LLMConfigurationError, match="费用"):
+        script_generator_from_settings(configured).generate(None, 1)
+    for factory, error in [(main._creation_task_topic_generator_for, CreationTaskTopicGenerationError),
+                           (main._creation_task_script_generator_for, CreationTaskScriptGenerationError)]:
+        with pytest.raises(error, match="费用"):
+            factory(configured)
+    local = replace(configured, llm_base_url="http://127.0.0.1:1234/v1", llm_provider="lmstudio",
+                    llm_api_key_provider=None, llm_api_key=None)
+    assert subtitle_translation_provider_from_settings(local).ready
+
+
+def test_adoption_shares_the_home_allowance_and_rechecks_revocation(goal_case):
+    case = goal_case
+    repo = case.conversations
+    origin = ("local", case.actor.member_id, case.chat["id"], case.turn["id"])
+    first = ModelAdmission.from_settings(settings())
+    assert repo.reserve_model_attempt(*origin, first, request(first))
+    complete(case)
+    roots = register(case)
+    bind(case, roots)
+    candidate, = repo.goal_event_candidates()
+    goal = repo.get_task_goal(roots[0])
+    claim = repo.claim_goal_event(candidate, goal["target_snapshot"], max_rounds=8)
+    child = (*origin[:3], claim["turn_id"])
+    assert not repo.reserve_model_attempt(*child, first, request(first))
+    raised = ModelAdmission.from_settings(settings(360))
+    assert repo.reserve_model_attempt(*child, raised, request(raised))
+    records = case.repo.task_authorization_records
+    authority = records.get_task_authorization("local", case.task.id)
+    records.save_task_authorization(replace(authority, revision=authority.revision+1,
+        revoked_at=case.authorizations.clock()), expected_revision=authority.revision)
+    assert not repo.reserve_model_attempt(*child, raised, request(raised))

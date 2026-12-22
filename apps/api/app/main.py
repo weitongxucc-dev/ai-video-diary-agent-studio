@@ -310,7 +310,9 @@ from app.sources import ObsidianVault as ObsidianVault
 from app.source_types import SourceConnector, SourceItem
 from app.source_sync import SourceBoundaryError, SourceSyncFailedError, sync_source_connector
 
+from app.assistant.model_budget import UNBOUND_GOAL, requires_goal
 from app.topics import (
+    CreationTaskTopicGenerationError,
     CreationTaskScriptGenerationError,
     OpenAICompatibleCreationTaskTopicGenerator,
     OpenAICompatibleCreationTaskScriptGenerator,
@@ -1582,6 +1584,10 @@ def _source_inputs_use_case() -> CreationSourceInputs:
 
 
 def _creation_task_topic_generator_for(settings_for_workspace: Settings) -> OpenAICompatibleCreationTaskTopicGenerator:
+    if requires_goal(settings_for_workspace):
+        raise CreationTaskTopicGenerationError(
+            code="model_budget_blocked", reason=UNBOUND_GOAL,
+            impact="未向模型服务发送选题请求。", repair_action="核对费用设置和本次创作的用量。", retryable=False)
     return OpenAICompatibleCreationTaskTopicGenerator(
         base_url=settings_for_workspace.effective_llm_base_url,
         model=settings_for_workspace.effective_llm_model,
@@ -1590,6 +1596,10 @@ def _creation_task_topic_generator_for(settings_for_workspace: Settings) -> Open
 
 
 def _creation_task_script_generator_for(settings_for_workspace: Settings) -> OpenAICompatibleCreationTaskScriptGenerator:
+    if requires_goal(settings_for_workspace):
+        raise CreationTaskScriptGenerationError(
+            code="model_budget_blocked", reason=UNBOUND_GOAL,
+            impact="未向模型服务发送文案请求。", repair_action="核对费用设置和本次创作的用量。", retryable=False)
     if not settings_for_workspace.llm_configured:
         raise CreationTaskScriptGenerationError(
             code="route_configuration_invalid",

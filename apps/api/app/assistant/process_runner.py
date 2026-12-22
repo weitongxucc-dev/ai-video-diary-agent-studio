@@ -104,7 +104,7 @@ class _PhaseDeadlines:
 def run_pi_streaming(
     cmd: list[str], *, message: str, env: dict[str, str], cwd: Path,
     timeout_seconds: int, on_event, control: TurnControl, terminate, projector_factory, business_event_lines, turn_id: str | None = None, keep_turn_control: bool = False, input_handler=None,
-    business_handler=None, native_handler=None, source_binding=None, attempt_sink=None,
+    business_handler=None, native_handler=None, source_binding=None, attempt_sink=None, reserve_model=None,
 ) -> subprocess.CompletedProcess[str]:
     business_bridge=business_handler is not None
     if native_handler is not None:
@@ -164,6 +164,10 @@ def run_pi_streaming(
     except json.JSONDecodeError:
         initial = None
     control_enabled = isinstance(initial, dict) and initial.get("controlEnabled") is True
+    budget_denied = False
+    pending_start = None
+    if reserve_model is not None:
+        message = json.dumps({**initial, "modelBudgetEnabled": True}, ensure_ascii=False) + "\n"
     current_binding = copy.deepcopy(source_binding)
     tool_bindings = {}
     # Code Mode already admits at most eight calls. One worker preserves the
@@ -248,9 +252,21 @@ def run_pi_streaming(
         return event if isinstance(event, dict) else None
 
     def consume(line: str, *, cancelling: bool = False) -> None:
-        nonlocal current_binding
+        nonlocal current_binding, budget_denied, pending_start
         event = decode(line)
+        if event is not None and event.get("type") == "diary_model_reserve":
+            if cancelling:
+                return
+            allowed = (not budget_denied and reserve_model is not None and
+                       not (stop_event and stop_event.is_set()) and reserve_model(event))
+            budget_denied = not allowed
+            write_input({"type": "diary_model_decision", "attempt_id": event["attempt"]["id"],
+                         "allowed": allowed})
+            return
         if event is not None and event.get("type") == "diary_model_attempt":
+            if pending_start and not cancelling:
+                on_event(pending_start)
+                pending_start = None
             if attempt_sink is not None:
                 attempt_sink(event.get("attempt"))
             return
@@ -311,6 +327,14 @@ def run_pi_streaming(
             return
         for business_line in business_event_lines(line, seen_business_calls):
             projected = projector.project(business_line)
+            # AgentRun historically maps agent_start to model.requested.
+            # Don't publish that until we see a real, admitted transport.
+            if reserve_model and projected and projected.get("type") == "agent_start":
+                pending_start = projected
+                continue
+            if pending_start and projected and projected.get("type") == "agent_end":
+                pending_start = None
+                continue
             if projected is not None and (not cancelling or projected.get("type") == "tool_end"
                     or projected.get('type') == 'context_compaction' and projected.get('status') != 'started'):
                 on_event(projected)
@@ -392,6 +416,9 @@ def run_pi_streaming(
         stderr_thread.join(timeout=1)
         if stop_event is not None and stop_event.is_set():
             raise AssistantStopped("assistant turn stopped")
+        if budget_denied:
+            from app.assistant.failures import FAILURE_BUDGET_BLOCKED, _fail
+            raise _fail(FAILURE_BUDGET_BLOCKED)
         return subprocess.CompletedProcess(cmd, return_code, "".join(output_lines), "".join(error_lines))
     except OSError as exc:
         # Keep the acknowledged stop semantics before finally releases its marker.

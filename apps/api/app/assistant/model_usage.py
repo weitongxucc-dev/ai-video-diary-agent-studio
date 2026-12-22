@@ -114,6 +114,7 @@ def report_usage(turns, scope_visible, group_by, selected, offset, limit, failur
         if task and not allowed('task', task):
             continue
         attempts = json.loads(turn['attempts'] or '[]')
+        budgets = json.loads(turn.get('budgets') or '{}')
         rows = public_attempts(attempts)
         interruption = json.loads(turn['production_interruption']) if turn.get('production_interruption') else None
         reasons = diagnostic_reasons(turn, rows, interruption)
@@ -157,6 +158,7 @@ def report_usage(turns, scope_visible, group_by, selected, offset, limit, failur
             if selected is None or (selected or None) == key:
                 if offset <= count < offset + limit:
                     details.append({**row, **dimensions, 'turn_id': turn['turn_id'], 'sequence': turn['sequence'],
+                                    **({'budget': budgets[identity]} if identity in budgets else {}),
                                     'task_conversation': turn['scope_kind'] == 'task',
                                     **({'production_interruption': interruption} if interruption else {}),
                                     'turn_status': turn.get('turn_status'), 'diagnostic_reasons': reasons})

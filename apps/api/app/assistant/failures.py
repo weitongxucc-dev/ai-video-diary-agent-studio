@@ -11,6 +11,7 @@ FAILURE_TOOL_FAILED = "tool_failed"                # 业务工具失败
 FAILURE_OVERLOADED = "overloaded"
 FAILURE_PROVIDER_UNAVAILABLE = "provider_unavailable"
 FAILURE_BILLING_REQUIRED = "model_billing_required"
+FAILURE_BUDGET_BLOCKED = "model_budget_blocked"
 FAILURE_QUOTA_EXHAUSTED = "quota_exhausted"
 FAILURE_RATE_LIMITED = "rate_limited"
 FAILURE_UNKNOWN = "unknown"                        # 拿不到更具体的原因
@@ -53,6 +54,11 @@ _FAILURES: dict[str, dict[str, object]] = {
         "service_contacted": True,
         "explanation": "模型服务已返回服务端错误，这次没有拿到完整回复。",
         "next_step": "稍后重试；若已有编辑或制作回执，先查询其结果，不要重复提交。",
+    },
+    FAILURE_BUDGET_BLOCKED: {
+        "service_contacted": False,
+        "explanation": "剩余额度不足或暂时无法核实费用，已暂停后续付费步骤。已保存的修改仍在。",
+        "next_step": "请核对费用上限和用量，再继续这次创作。",
     },
     FAILURE_BILLING_REQUIRED: {
         "service_contacted": True,

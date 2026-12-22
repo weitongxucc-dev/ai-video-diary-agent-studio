@@ -13,6 +13,7 @@ from uuid import uuid4
 
 import httpx
 
+from app.assistant.model_budget import UNBOUND_GOAL, requires_goal
 from app.config import Settings, structured_completion_options
 from app.content_templates import ContentTemplate
 from app.external_sources import ExternalSourceResponseError, HtmlPageSourceClient
@@ -1855,6 +1856,8 @@ class DeepSeekTopicGenerator:
         feedback_events: list[FeedbackEvent] | None = None,
         template: ContentTemplate | None = None,
     ) -> list[TopicCandidate]:
+        if requires_goal(self._settings):
+            raise TopicGenerationConfigurationError(UNBOUND_GOAL)
         if not self._settings.llm_configured:
             raise TopicGenerationConfigurationError("LLM provider is not configured")
         notes = self._vault.recent_notes(limit=16)

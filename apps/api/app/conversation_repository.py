@@ -109,6 +109,25 @@ class ConversationRepository:
                     ON assistant_conversation_turns(created_at, id)
                     WHERE json_extract(result_json,'$.goal_continuation.status') IN
                         ('running','waiting_result','waiting_adoption','waiting_identity','waiting_unknown');
+                CREATE TABLE IF NOT EXISTS assistant_model_reservations (
+                    attempt_id TEXT PRIMARY KEY,
+                    goal_id TEXT NOT NULL REFERENCES assistant_conversation_turns(id) ON DELETE CASCADE,
+                    turn_id TEXT NOT NULL REFERENCES assistant_conversation_turns(id) ON DELETE CASCADE,
+                    currency TEXT NOT NULL,
+                    limit_micros INTEGER NOT NULL,
+                    reserved_micros INTEGER NOT NULL,
+                    accounted_micros INTEGER,
+                    rate_in INTEGER NOT NULL,
+                    rate_out INTEGER NOT NULL,
+                    provider TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    connection TEXT NOT NULL,
+                    inconsistent INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_assistant_reservations_turn
+                    ON assistant_model_reservations(turn_id);
+                CREATE INDEX IF NOT EXISTS idx_assistant_reservations_goal
+                    ON assistant_model_reservations(goal_id);
                 CREATE TABLE IF NOT EXISTS assistant_conversation_request_receipts (
                     client_request_id TEXT PRIMARY KEY,
                     conversation_id TEXT NOT NULL REFERENCES assistant_conversations(id) ON DELETE CASCADE,
@@ -236,7 +255,16 @@ class ConversationRepository:
                 return self._conversation(row)
             return self._insert_current(conn, workspace_id, member_id, scope_kind, scope_id)
 
+    def reserve_model_attempt(self, workspace_id, member_id, conversation_id, turn_id, admission, event):
+        # The transport cannot start until this transaction durably commits.
+        if admission is None:
+            return False
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            return admission.reserve(conn, (workspace_id, member_id, conversation_id, turn_id), event)
+
     def record_model_attempt(self, workspace_id, member_id, conversation_id, turn_id, receipt):
+        from app.assistant.model_budget import settle_attempt
         from app.assistant.model_usage import public_attempts
         incoming = public_attempts([receipt])
         if not incoming:
@@ -250,6 +278,7 @@ class ConversationRepository:
             if row is None:
                 return
             result = json.loads(row['result_json'] or '{}')
+            settle_attempt(conn, turn_id, incoming[0], receipt.get("usage_source"))
             result['model_attempts'] = public_attempts([*result.get('model_attempts', []), *incoming])
             conn.execute("UPDATE assistant_conversation_turns SET result_json=? WHERE id=?",
                          (json.dumps(result, ensure_ascii=False), turn_id))
@@ -265,6 +294,11 @@ class ConversationRepository:
                        json_extract(t.result_json,'$.model') model, json_extract(t.result_json,'$.usage_status') usage_status,
                        json_extract(t.result_json,'$.provider_usage') provider_usage,
                        json_extract(t.result_json,'$.model_attempts') attempts,
+                       (SELECT json_group_object(b.attempt_id,json_object(
+                           'currency',b.currency,'limit_micros',b.limit_micros,
+                           'reserved_micros',b.reserved_micros,'accounted_micros',b.accounted_micros,
+                           'inconsistent',json(CASE WHEN b.inconsistent THEN 'true' ELSE 'false' END)))
+                        FROM assistant_model_reservations b WHERE b.turn_id=t.id) budgets,
                        t.status turn_status,
                        (c.scope_kind='task' AND t.status='completed'
                          AND json_extract(t.result_json,'$.kind')='task_turn'

@@ -1,0 +1,213 @@
+"""Host-owned limits on a creation goal. Never accept scope or prices from Pi."""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from typing import Annotated
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from app.assistant.model_usage import public_attempts
+
+_MAX = (1 << 53) - 1  # Must also round-trip through the Web usage report.
+Price = Annotated[int, Field(gt=0, le=_MAX)]
+
+
+def requires_goal(settings):
+    return settings.llm_goal_budget is not None and not settings.llm_allows_anonymous_local
+
+
+UNBOUND_GOAL = "无法核对这次创作的费用上限，已暂停付费步骤。请先核对本次创作的用量和费用设置。"
+
+
+class Rate(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    provider: str
+    model: str
+    base_url: str
+    # Administrator-supplied ceilings, including any cache read/write premium.
+    input_micros_per_million: Price
+    output_micros_per_million: Price
+    # Only for provider aliases absent from the pinned catalog. This must
+    # be the service's contractual maximum, never a prompt length estimate.
+    input_token_ceiling: Price | None = None
+
+
+class GoalBudget(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    currency: str = Field(pattern=r"^[A-Z]{3}$")
+    limit_micros: int = Field(ge=0, le=_MAX)
+    rates: list[Rate]
+
+
+def _cost(count, rate):
+    # Round each class up separately, never round through a binary float.
+    return (count * rate + 999_999) // 1_000_000
+
+
+def _goal(conn, scope):
+    """Link only persisted, owned receipts. A child may itself be an adopted goal."""
+    workspace, member, conversation, turn = scope
+    seen = set()
+    while turn and turn not in seen:
+        row = conn.execute("""
+            SELECT t.status,t.result_json,r.scope_kind,r.scope_id,r.request_context_json
+            FROM assistant_conversation_turns t
+            JOIN assistant_conversations c ON c.id=t.conversation_id
+            JOIN assistant_conversation_request_receipts r ON r.turn_id=t.id AND r.conversation_id=c.id
+            WHERE c.workspace_id=? AND c.member_id=? AND c.id=? AND t.id=?
+              AND r.workspace_id=c.workspace_id AND r.member_id=c.member_id AND r.outcome='consumed'
+        """, (workspace, member, conversation, turn)).fetchone()
+        if row is None or (not seen and row["status"] != "running") or row["status"] == "stopped":
+            return None
+        if not seen:
+            task = row["scope_id"] if row["scope_kind"] == "task" else None
+        seen.add(turn)
+        context = json.loads(row["request_context_json"])
+        if context.get("source_kind") == "business_event":
+            turn = context.get("original_turn_id")
+            continue
+        result = json.loads(row["result_json"] or "{}")
+        if result.get("kind") == "creation_task_adopted":
+            goal = result.get("goal_continuation") or {}
+            if goal.get("original_turn_id") != turn:
+                return None
+            turn = (goal.get("creation_adoption") or {}).get("turn_id")
+            continue
+        return turn, task
+    return None
+
+
+def _prior_unpriced_usage(conn, conversation, root):
+    # Policy first enabled halfway through an older goal. Include siblings,
+    # even if the current attempt is a different language or adopted task.
+    return conn.execute("""
+        WITH RECURSIVE linked(id) AS (
+          SELECT ?
+          UNION
+          SELECT t.id FROM linked l
+          JOIN assistant_conversation_turns t ON t.conversation_id=?
+          JOIN assistant_conversation_request_receipts r ON r.turn_id=t.id
+          WHERE (json_extract(r.request_context_json,'$.source_kind')='business_event'
+                   AND json_extract(r.request_context_json,'$.original_turn_id')=l.id)
+             OR (json_extract(t.result_json,'$.kind')='creation_task_adopted'
+                   AND json_extract(t.result_json,'$.goal_continuation.creation_adoption.turn_id')=l.id)
+        )
+        SELECT 1 FROM linked JOIN assistant_conversation_turns t USING(id)
+        WHERE json_array_length(t.result_json,'$.model_attempts')>0
+           OR json_extract(t.result_json,'$.provider_usage') IS NOT NULL
+           OR json_extract(t.result_json,'$.provider') NOT IN ('local','ollama','lmstudio')
+        LIMIT 1
+    """, (root, conversation)).fetchone() is not None
+
+
+@dataclass(frozen=True)
+class ModelAdmission:
+    provider: str
+    model: str
+    connection: str
+    policy: GoalBudget | None
+    rate: Rate | None
+
+    @classmethod
+    def from_settings(cls, settings):
+        provider = settings.effective_llm_provider
+        model = settings.effective_llm_model.strip()
+        endpoint = settings.effective_llm_base_url
+        connection = hashlib.sha256(endpoint.encode()).hexdigest()[:20]
+        if settings.llm_connection_origin:
+            connection = f"{settings.llm_connection_origin}:{provider}:{connection}"
+        policy = rate = None
+        if settings.llm_goal_budget is not None:
+            try:
+                policy = GoalBudget.model_validate_json(settings.llm_goal_budget)
+            except ValidationError:
+                # A malformed hard limit must not silently turn into unlimited use.
+                return None
+            matches = [r for r in policy.rates if (r.provider, r.model, r.base_url.rstrip("/"))
+                       == (provider, model, endpoint)]
+            if len(matches) == 1:
+                rate = matches[0]
+        return cls(provider, model, connection, policy, rate)
+
+    def reserve(self, conn, scope, event):
+        goal = _goal(conn, scope)
+        if not goal:
+            return False
+        root, task = goal
+        workspace, _, conversation, turn = scope
+        prior = conn.execute("""
+            SELECT currency, SUM(COALESCE(accounted_micros, reserved_micros)) AS used,
+                   MAX(inconsistent) AS blocked FROM assistant_model_reservations
+            WHERE goal_id=? GROUP BY currency
+        """, (root,)).fetchall()
+        if not self.policy:
+            # Removing local configuration must not erase a previously sealed cap.
+            return not prior
+        if not self.rate or len(prior) > 1:
+            return False
+        used = 0
+        if prior:
+            if prior[0]["currency"] != self.policy.currency or prior[0]["blocked"]:
+                return False
+            used = prior[0]["used"]
+        elif _prior_unpriced_usage(conn, conversation, root):
+            return False
+        if task and conn.execute("""
+            SELECT 1 FROM task_authorizations WHERE workspace_id=? AND task_id=? AND
+              (revoked_at IS NOT NULL OR (expires_at IS NOT NULL AND
+                   COALESCE(julianday(expires_at),0)<=julianday('now')))
+        """, (workspace, task)).fetchone():
+            return False
+        attempts = public_attempts([event.get("attempt")])
+        if not attempts:
+            return False
+        attempt = attempts[0]
+        if (attempt["provider"], attempt["model"], attempt["connection"]) != (
+                self.provider, self.model, self.connection):
+            return False
+        window, output = event.get("context_window"), event.get("max_output")
+        if window is None:
+            window = self.rate.input_token_ceiling
+        if any(type(v) is not int or not 0 < v <= _MAX for v in (window, output)):
+            return False
+        window = max(window, self.rate.input_token_ceiling or 0)
+        rate_in, rate_out = self.rate.input_micros_per_million, self.rate.output_micros_per_million
+        ceiling = _cost(window, rate_in) + _cost(output, rate_out)
+        if used + ceiling > self.policy.limit_micros:
+            return False
+        # The unique attempt grants at most one transport, including across restarts.
+        return conn.execute("""
+            INSERT INTO assistant_model_reservations
+                (attempt_id,goal_id,turn_id,currency,limit_micros,reserved_micros,
+                 rate_in,rate_out,provider,model,connection)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(attempt_id) DO NOTHING
+        """, (attempt["id"], root, turn, self.policy.currency, self.policy.limit_micros,
+              ceiling, rate_in, rate_out, self.provider, self.model, self.connection)).rowcount == 1
+
+
+def settle_attempt(conn, turn, attempt, source):
+    """Only authoritative, complete counters can reduce a hold. This is not a bill."""
+    if (source != "provider" or attempt["status"] != "succeeded"
+            or not 200 <= (attempt["http_status"] or 0) < 300):
+        return
+    row = conn.execute("""SELECT * FROM assistant_model_reservations
+        WHERE attempt_id=? AND turn_id=?""", (attempt["id"], turn)).fetchone()
+    if not row:
+        return
+    usage = attempt["provider_usage"] or {}
+    if not {"input", "output", "totalTokens"} <= usage.keys():
+        return
+    inputs = usage["input"] + usage.get("cacheRead", 0) + usage.get("cacheWrite", 0)
+    if inputs + usage["output"] != usage["totalTokens"]:
+        return
+    cost = _cost(inputs, row["rate_in"]) + _cost(usage["output"], row["rate_out"])
+    if (any(attempt[k] != row[k] for k in ("provider", "model", "connection"))
+            or attempt["response_model"] not in (None, row["model"]) or cost > row["reserved_micros"]
+            or row["accounted_micros"] not in (None, cost)):
+        # Inconsistent observations require reconciliation before further paid work.
+        conn.execute("UPDATE assistant_model_reservations SET inconsistent=1 WHERE attempt_id=?", (attempt["id"],))
+        return
+    conn.execute("""UPDATE assistant_model_reservations SET accounted_micros=?
+        WHERE attempt_id=? AND accounted_micros IS NULL""", (cost, attempt["id"]))

@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import httpx
 
+from app.assistant.model_budget import UNBOUND_GOAL, requires_goal
 from app.config import Settings, structured_completion_options
 from app.content_templates import ContentTemplate
 from app.creator_profile import get_creator_profile
@@ -176,6 +177,8 @@ class DeepSeekScriptGenerator:
         template: ContentTemplate | None = None,
         target_duration_seconds: int | None = None,
     ) -> ScriptPackage:
+        if requires_goal(self._settings):
+            raise LLMConfigurationError(UNBOUND_GOAL)
         if not self._settings.llm_configured:
             raise LLMConfigurationError("LLM provider is not configured")
 
@@ -235,6 +238,8 @@ class DeepSeekScriptGenerator:
         feedback_events: list[FeedbackEvent] | None = None,
         template: ContentTemplate | None = None,
     ) -> ScriptSection:
+        if requires_goal(self._settings):
+            raise LLMConfigurationError(UNBOUND_GOAL)
         if not self._settings.llm_configured:
             raise LLMConfigurationError("LLM provider is not configured")
 

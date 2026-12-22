@@ -380,6 +380,7 @@ class Settings:
     workspace_llm_service_observation: tuple[str, dict[str, Any]] | None = dataclass_field(default=None, repr=False)
     llm_base_url: str | None = None
     llm_model: str | None = None
+    llm_goal_budget: str | None = dataclass_field(default=None, repr=False, kw_only=True)
     llm_thinking_level: str | None = None
     llm_connection_origin: Literal["default", "extra"] | None = dataclass_field(default=None, kw_only=True)
     deepseek_api_key: str | None = None
@@ -586,6 +587,7 @@ class Settings:
             llm_api_key_provider=values.get("LLM_API_KEY_PROVIDER"),
             llm_base_url=values.get("LLM_BASE_URL"),
             llm_model=values.get("LLM_MODEL"),
+            llm_goal_budget=values.get("LLM_GOAL_BUDGET"),
             deepseek_api_key=values.get("DEEPSEEK_API_KEY"),
             deepseek_base_url=values.get("DEEPSEEK_BASE_URL", cls.deepseek_base_url),
             deepseek_model=values.get("DEEPSEEK_MODEL", cls.deepseek_model),
