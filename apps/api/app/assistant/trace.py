@@ -181,11 +181,16 @@ def project_usage_ledger(turns: list[dict]) -> dict:
         result = turn.get('result') if isinstance(turn.get('result'), dict) else {}
         response = result.get('response')
         saved_edit = result.get('completed_local_edit')
-        # A verified local save still counts as a conversation turn. Preserve
+        unchanged = result.get('local_unchanged')
+        verified_local_target = isinstance(unchanged, dict) and all(
+            isinstance(value := unchanged.get(key), str) and value.strip()
+            for key in ('timeline_version_id', 'target')
+        )
+        # A verified local result still counts as a conversation turn. Preserve
         # any original model receipt, including one with unknown usage.
         if (result.get('kind') == 'task_turn'
                 and isinstance(response, dict) and response.get('provider') == 'local'
-                and isinstance(saved_edit, dict) and saved_edit
+                and ((isinstance(saved_edit, dict) and saved_edit) or verified_local_target)
                 and result.get('model_attempts') in (None, [])
                 and all(result.get(key) is None for key in
                         ('session_id', 'provider', 'model', 'usage_status', 'provider_usage', 'usage_details'))):

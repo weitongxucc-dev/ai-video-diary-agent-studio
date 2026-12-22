@@ -44,6 +44,29 @@ def test_confirmed_local_save_contributes_no_model_usage_to_the_ledger():
                       'measured_usage': {'totalTokens': 12}, 'estimated_usage': None}
 
 
+def test_verified_already_satisfied_local_edit_has_no_model_usage():
+    unchanged = {
+        'kind': 'task_turn', 'response': {'provider': 'local'},
+        'local_unchanged': {'timeline_version_id': 'version-2', 'target': 'subtitle-track'},
+    }
+    turn = {'id': 'turn-unchanged', 'conversation_id': 'conversation-1', 'status': 'completed',
+            'sequence': 1, 'created_at': 'now', 'updated_at': 'now', 'result': unchanged}
+    trace = project_turn_trace(turn)
+    assert trace['model_attempts'] == [] and trace['provider_usage'] is None
+    assert trace['estimated_cost'] is None
+
+    ledger = project_usage_ledger([
+        turn,
+        {'result': {**unchanged, 'local_unchanged': {'timeline_version_id': 'version-2', 'target': ' '}}},
+        {'result': {**unchanged, 'local_unchanged': {'timeline_version_id': None, 'target': 'subtitle-track'}}},
+        {'result': {**unchanged, 'model_attempts': [{'id': 'e3a3e884-638c-43ec-bb48-582076b64495:1'}]}},
+        {'result': {**unchanged, 'usage_status': 'known', 'provider_usage': {'totalTokens': 12}}},
+    ])
+    assert ledger == {'turn_count': 5,
+                      'usage_status_counts': {'known': 1, 'estimated': 0, 'unknown': 3},
+                      'measured_usage': {'totalTokens': 12}, 'estimated_usage': None}
+
+
 def test_persisted_success_failure_cancel_and_retry_receipts_are_read_back(tmp_path):
     repo = ConversationRepository(tmp_path / 'usage.sqlite3')
     chat = repo.create('w', 'm', 'home', 'home')
