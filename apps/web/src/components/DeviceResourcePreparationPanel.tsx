@@ -22,9 +22,13 @@ import {
 } from './cpu-preparation-attempt';
 
 type SourceContext = { taskId: string; actorScope: string };
-type LayerDraft = {
+type PreparationDraft = {
   taskId: string | undefined;
   actorScope: string | undefined;
+  ratio?: string;
+  resolution?: string;
+  duration?: string;
+  clips?: string;
   overlays?: string;
   templates?: string;
 };
@@ -37,9 +41,20 @@ type WorkPreparation = {
   audio: SourceInput | null;
   sourceDuration: number | null;
   hasAudioInput: boolean;
+  canvas: { width: number; height: number } | null;
+  timeline: { version: string; clips: number; layers: number; duration: number } | null;
   picture: { version: string; layers: number } | null;
   pictureUnreadable: boolean;
 };
+
+function preparationRatio(width: number, height: number) {
+  return width === height ? '1:1' : width < height ? '9:16' : '16:9';
+}
+
+function preparationDimensions(ratio: string, short: number) {
+  const long = Math.round(short * 16 / 9);
+  return ratio === '1:1' ? [short, short] : ratio === '9:16' ? [short, long] : [long, short];
+}
 
 async function readWorkPreparation(taskId: string): Promise<WorkPreparation | null> {
   try {
@@ -47,6 +62,8 @@ async function readWorkPreparation(taskId: string): Promise<WorkPreparation | nu
     if (preview.task_id !== taskId) return null;
     const input = preview.source_audio_input;
     const sourceDuration = input?.source_duration_seconds;
+    const render = preview.render_specification;
+    const timeline = render?.timeline_input;
     const picture = preview.picture_preparation;
     const pictureInput = typeof picture?.timeline_version_id === 'string' && picture.timeline_version_id.trim()
       && Number.isSafeInteger(picture.overlay_count) && picture.overlay_count > 0
@@ -58,6 +75,15 @@ async function readWorkPreparation(taskId: string): Promise<WorkPreparation | nu
       sourceDuration: typeof sourceDuration === 'number' && Number.isFinite(sourceDuration) && sourceDuration > 0
         ? sourceDuration : null,
       hasAudioInput: input !== undefined,
+      canvas: render && Number.isSafeInteger(render.width_px) && render.width_px > 0
+        && Number.isSafeInteger(render.height_px) && render.height_px > 0
+        ? { width: render.width_px, height: render.height_px } : null,
+      timeline: typeof timeline?.timeline_version_id === 'string' && timeline.timeline_version_id.trim()
+        && Number.isSafeInteger(timeline.clip_count) && timeline.clip_count > 0
+        && Number.isSafeInteger(timeline.overlay_count) && timeline.overlay_count >= 0
+        && Number.isFinite(timeline.duration_seconds) && timeline.duration_seconds > 0
+        ? { version: timeline.timeline_version_id, clips: timeline.clip_count,
+          layers: timeline.overlay_count, duration: timeline.duration_seconds } : null,
       picture: pictureInput,
       pictureUnreadable: picture !== undefined && pictureInput === null,
     };
@@ -81,14 +107,10 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [storageError, setStorageError] = useState(false);
-  const [ratio, setRatio] = useState(defaultSpec.ratio);
-  const [resolution, setResolution] = useState(defaultSpec.resolution);
   const [fps, setFps] = useState(defaultSpec.fps);
-  const [duration, setDuration] = useState(defaultSpec.duration);
   const [durationDraft, setDurationDraft] = useState<string | null>(null);
-  const [clips, setClips] = useState(defaultSpec.clips);
   const [audioInputsOverride, setAudioInputs] = useState<string | null>(null);
-  const [layerDraft, setLayerDraft] = useState<LayerDraft | null>(null);
+  const [preparationDraft, setPreparationDraft] = useState<PreparationDraft | null>(null);
   const [nativeCommand,setNativeCommand]=useState(false);
   const [measureMp4Cut, setMeasureMp4Cut] = useState(false);
   const [sourcePreview, setSourcePreview] = useState<{ context: SourceContext; input: WorkPreparation | null } | null>(null);
@@ -107,23 +129,42 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
   const displayedSource = sourcePreview?.context === sourceContext ? sourcePreview : null;
   const sourceInput = displayedSource?.input?.audio;
   const sourceDuration = displayedSource?.input?.sourceDuration;
-  const requestedDuration = Number(durationDraft ?? duration);
-  const needsLongerDuration = sourceDuration != null && requestedDuration > 0 && requestedDuration < sourceDuration;
-  const preparationDuration = needsLongerDuration ? sourceDuration : requestedDuration;
-  const durationValue = hasOpenAttempt && attempt ? String(attempt.payload.shape.duration_seconds)
-    : durationDraft ?? (needsLongerDuration ? String(sourceDuration) : duration);
+  const canvas = displayedSource?.input?.canvas;
+  const timeline = displayedSource?.input?.timeline;
   const pictureInput = displayedSource?.input?.picture;
-  const currentLayerDraft = layerDraft?.taskId === sourceTaskId && layerDraft?.actorScope === actorScope ? layerDraft : null;
-  const savedLayerShape = attempt && (hasOpenAttempt || !sourceTaskId) ? attempt.payload.shape : null;
-  const overlays = hasOpenAttempt ? String(savedLayerShape?.overlay_count ?? 0)
-    : currentLayerDraft?.overlays ?? String(pictureInput?.layers ?? savedLayerShape?.overlay_count ?? 0);
-  const templates = hasOpenAttempt ? String(savedLayerShape?.template_count ?? 0)
-    : currentLayerDraft?.templates ?? String(savedLayerShape?.template_count ?? 0);
+  const currentDraft = preparationDraft?.taskId === sourceTaskId && preparationDraft?.actorScope === actorScope
+    ? preparationDraft : null;
+  const savedShape = attempt && (hasOpenAttempt || !sourceTaskId || !attempt.sourceTaskId
+    || attempt.sourceTaskId === sourceTaskId) ? attempt.payload.shape : null;
+  const savedRatio = savedShape && preparationRatio(savedShape.width_px, savedShape.height_px);
+  const savedResolution = savedShape && String(Math.min(savedShape.width_px, savedShape.height_px));
+  const canvasRatio = canvas && preparationRatio(canvas.width, canvas.height);
+  const canvasResolution = canvas && Math.min(canvas.width, canvas.height);
+  const exactCanvas = canvas && canvasRatio && (canvasResolution === 720 || canvasResolution === 1080)
+    && preparationDimensions(canvasRatio, canvasResolution).every((size, index) => size === (index === 0 ? canvas.width : canvas.height));
+  const ratio = (hasOpenAttempt ? savedRatio : currentDraft?.ratio ?? (exactCanvas ? canvasRatio : savedRatio)) ?? defaultSpec.ratio;
+  const resolution = (hasOpenAttempt ? savedResolution : currentDraft?.resolution ?? (exactCanvas ? String(canvasResolution) : savedResolution)) ?? defaultSpec.resolution;
+  const clips = hasOpenAttempt && savedShape ? String(savedShape.clip_count)
+    : currentDraft?.clips ?? (timeline ? String(timeline.clips) : savedShape ? String(savedShape.clip_count) : defaultSpec.clips);
+  const durationFloor = Math.max(sourceDuration ?? 0, timeline?.duration ?? 0);
+  const duration = currentDraft?.duration ?? (timeline ? String(durationFloor)
+    : savedShape ? String(savedShape.duration_seconds) : defaultSpec.duration);
+  const requestedDuration = Number(durationDraft ?? duration);
+  const needsLongerDuration = requestedDuration > 0 && requestedDuration < durationFloor;
+  const preparationDuration = needsLongerDuration ? durationFloor : requestedDuration;
+  const durationValue = hasOpenAttempt && attempt ? String(attempt.payload.shape.duration_seconds)
+    : durationDraft ?? (needsLongerDuration ? String(durationFloor) : duration);
+  const requiredLayers = Math.max(timeline?.layers ?? 0, pictureInput?.layers ?? 0);
+  const savedLayerShape = hasOpenAttempt || !sourceTaskId ? savedShape : null;
+  const overlays = hasOpenAttempt ? String(savedShape?.overlay_count ?? 0)
+    : currentDraft?.overlays ?? String(timeline || pictureInput ? requiredLayers : savedLayerShape?.overlay_count ?? 0);
+  const templates = hasOpenAttempt ? String(savedShape?.template_count ?? 0)
+    : currentDraft?.templates ?? String(savedLayerShape?.template_count ?? 0);
   const audioInputs = audioInputsOverride ?? defaultSpec.audioInputs;
   const sourceLoading = Boolean(sourceContext && !displayedSource);
 
-  function updateLayers(values: Pick<LayerDraft, 'overlays' | 'templates'>) {
-    setLayerDraft(current => ({
+  function updatePreparation(values: Omit<PreparationDraft, 'taskId' | 'actorScope'>) {
+    setPreparationDraft(current => ({
       ...(current?.taskId === sourceTaskId && current?.actorScope === actorScope ? current : null),
       taskId: sourceTaskId, actorScope, ...values,
     }));
@@ -132,6 +173,10 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
   useLayoutEffect(() => {
     activeSourceContext.current = sourceContext;
   }, [sourceContext]);
+
+  useLayoutEffect(() => {
+    setDurationDraft(null);
+  }, [sourceTaskId, actorScope]);
 
   const rememberAttempt = useCallback((value: CpuPreparationAttempt | null) => {
     attemptRef.current = value;
@@ -155,11 +200,10 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     setError('');
     setBusy(false);
     setMeasureMp4Cut(false);
-    setLayerDraft(null);
+    setPreparationDraft(null);
     setDurationDraft(null);
     if (hadSavedSpecs) {
-      setRatio(defaultSpec.ratio); setResolution(defaultSpec.resolution); setFps(defaultSpec.fps);
-      setDuration(defaultSpec.duration); setClips(defaultSpec.clips); setAudioInputs(null);
+      setFps(defaultSpec.fps); setAudioInputs(null);
       setNativeCommand(false);
     }
   }, [rememberAttempt]);
@@ -198,11 +242,9 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
       setMeasureMp4Cut(false);
       if (saved) {
         const shape = saved.payload.shape;
-        setRatio(shape.width_px === shape.height_px ? '1:1' : shape.width_px < shape.height_px ? '9:16' : '16:9');
-        setResolution(String(Math.min(shape.width_px, shape.height_px)));
-        setFps(String(shape.frame_rate)); setDuration(String(shape.duration_seconds));
+        setFps(String(shape.frame_rate));
         setDurationDraft(null);
-        setClips(String(shape.clip_count)); setAudioInputs(String(shape.audio_input_count));
+        setAudioInputs(String(shape.audio_input_count));
         setNativeCommand(shape.native_command??false);
       }
     }
@@ -323,9 +365,8 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
       };
       verifyPreparationContext();
       if (sourceLoading) return;
-      const short = Number(resolution), long = Math.round(short * 16 / 9);
-      const dimensions = ratio === '1:1' ? [short, short] : ratio === '9:16' ? [short, long] : [long, short];
-      const shape: CpuPreparationShape = { width_px: dimensions[0], height_px: dimensions[1], frame_rate: Number(fps),
+      const [width, height] = preparationDimensions(ratio, Number(resolution));
+      const shape: CpuPreparationShape = { width_px: width, height_px: height, frame_rate: Number(fps),
         duration_seconds: preparationDuration, clip_count: Number(clips), audio_input_count: Number(audioInputs), sample_rate: 48000, channels: 2 };
       if (Object.values(shape).some(value => typeof value!=='number' || !Number.isFinite(value) || value <= 0)
           || !Number.isInteger(shape.clip_count) || !Number.isInteger(shape.audio_input_count)) {
@@ -344,7 +385,8 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
       if (sourceContext) {
         const input = await readWorkPreparation(sourceContext.taskId);
         verifyPreparationContext();
-        if (!input || input.pictureUnreadable || (pictureInput && !input.picture)) {
+        if (!input || input.pictureUnreadable || (pictureInput && !input.picture)
+            || (timeline && !input.timeline) || (canvas && !input.canvas)) {
           setSourcePreview({ context: sourceContext, input });
           throw new PreparationNotice('暂时无法核对本作品的准备要求，本次准备尚未开始。请重新读取状态后再试。');
         }
@@ -353,8 +395,17 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
           throw new PreparationNotice(pictureInput ? '作品版本或所需的图文与字幕层数有变化，请核对后再开始。'
             : '已核对本作品需要的图文与字幕层数，请确认后再开始。');
         }
-        if (input.picture && layerCount < input.picture.layers) {
-          throw new PreparationNotice(`本作品至少需要 ${input.picture.layers} 层图文与字幕，请调整层数后再开始。`);
+        if (input.timeline?.version !== timeline?.version || input.timeline?.clips !== timeline?.clips
+            || input.timeline?.layers !== timeline?.layers || input.timeline?.duration !== timeline?.duration
+            || input.canvas?.width !== canvas?.width || input.canvas?.height !== canvas?.height) {
+          setSourcePreview({ context: sourceContext, input });
+          throw new PreparationNotice('作品版本或制作规格已变化，请核对准备设置后再开始。');
+        }
+        if (input.timeline && shape.clip_count < input.timeline.clips) {
+          throw new PreparationNotice(`本作品至少需要准备 ${input.timeline.clips} 个镜头，请调整镜头数量后再开始。`);
+        }
+        if (layerCount < requiredLayers) {
+          throw new PreparationNotice(`本作品至少需要 ${requiredLayers} 层图文与字幕，请调整层数后再开始。`);
         }
         if (sourceInput && !input.audio) {
           setSourcePreview({ context: sourceContext, input });
@@ -450,11 +501,12 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     requireStoredAttempt(attempt.scope, null);
     if (!cleared) return;
     const shape = attempt.payload.shape;
-    setDuration(String(shape.duration_seconds));
     setDurationDraft(null);
     setMeasureMp4Cut(shape.measure_mp4_cut === true);
     if (attempt.sourceTaskId === sourceTaskId) {
-      updateLayers({ overlays: String(shape.overlay_count ?? 0), templates: String(shape.template_count ?? 0) });
+      updatePreparation({ ratio: preparationRatio(shape.width_px, shape.height_px),
+        resolution: String(Math.min(shape.width_px, shape.height_px)), duration: String(shape.duration_seconds),
+        clips: String(shape.clip_count), overlays: String(shape.overlay_count ?? 0), templates: String(shape.template_count ?? 0) });
     }
     rememberAttempt(null);
     setReceipt(null);
@@ -488,20 +540,22 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
       : status && !status.cpu_preparation_supported ? <p>当前系统尚不支持基础媒体准备；请使用已适配的 macOS 桌面版本。</p> : null}
     <fieldset className={styles.fields} disabled={locked}>
       <legend>本次准备的画面与时长</legend>
-      <label><span>画面比例</span><AppSelect aria-label="画面比例" value={ratio} onValueChange={setRatio}>
+      <label><span>画面比例</span><AppSelect aria-label="画面比例" value={ratio}
+        onValueChange={value => { if (value) updatePreparation({ ratio: value }); }}>
         <AppSelectOption value="9:16">竖屏 9:16</AppSelectOption><AppSelectOption value="16:9">横屏 16:9</AppSelectOption><AppSelectOption value="1:1">方形 1:1</AppSelectOption>
       </AppSelect></label>
-      <label><span>分辨率</span><AppSelect aria-label="分辨率" value={resolution} onValueChange={setResolution}>
+      <label><span>分辨率</span><AppSelect aria-label="分辨率" value={resolution}
+        onValueChange={value => { if (value) updatePreparation({ resolution: value }); }}>
         <AppSelectOption value="720">720p 预览</AppSelectOption><AppSelectOption value="1080">1080p 成片</AppSelectOption>
       </AppSelect></label>
       <label><span>帧率</span><AppSelect aria-label="帧率" value={fps} onValueChange={setFps}>
         <AppSelectOption value="24">24 帧/秒</AppSelectOption><AppSelectOption value="25">25 帧/秒</AppSelectOption><AppSelectOption value="30">30 帧/秒</AppSelectOption>
       </AppSelect></label>
       <label><span>处理时长（秒）</span><input aria-label="处理时长（秒）" type="number"
-        min={Math.max(sourceDuration ?? 0, measureCutChecked ? 1 : 0)} step="any" value={durationValue}
+        min={Math.max(durationFloor, measureCutChecked ? 1 : 0)} step="any" value={durationValue}
         onChange={event => setDurationDraft(event.target.value)} onBlur={() => {
           if (durationDraft !== null) {
-            setDuration(durationDraft);
+            updatePreparation({ duration: durationDraft });
             setDurationDraft(null);
           }
         }}/></label>
@@ -509,10 +563,10 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
     <details className={styles.workload}>
       <summary>镜头、声音与图层<span>{clips} 个镜头 · {audioInputs} 路声音 · {overlays} 层图文{Number(templates) ? ` · ${templates} 层动画` : ''}{nativeCommand ? ' · 程序化制作' : ''}</span></summary>
       <fieldset className={styles.fields} disabled={locked}><legend>按作品的实际复杂度准备</legend>
-      <label><span>镜头数量</span><input aria-label="镜头数量" type="number" min="1" step="1" value={clips} onChange={event => setClips(event.target.value)}/></label>
+      <label><span>镜头数量</span><input aria-label="镜头数量" type="number" min={timeline?.clips ?? 1} step="1" value={clips} onChange={event => updatePreparation({ clips: event.target.value })}/></label>
       <label><span>同时使用的声音</span><input aria-label="同时使用的声音" type="number" min="1" step="1" value={audioInputs} onChange={event => setAudioInputs(event.target.value)}/></label>
-      <label><span>图文与字幕总层数</span><input aria-label="图文与字幕总层数" type="number" min="0" step="1" value={overlays} onChange={e => updateLayers({ overlays: e.target.value })}/></label>
-      <label><span>其中的动画模板层数</span><input aria-label="动画模板层数" type="number" min="0" step="1" value={templates} onChange={e => updateLayers({ templates: e.target.value })}/></label>
+      <label><span>图文与字幕总层数</span><input aria-label="图文与字幕总层数" type="number" min={requiredLayers} step="1" value={overlays} onChange={e => updatePreparation({ overlays: e.target.value })}/></label>
+      <label><span>其中的动画模板层数</span><input aria-label="动画模板层数" type="number" min="0" step="1" value={templates} onChange={e => updatePreparation({ templates: e.target.value })}/></label>
       <label className={styles.nativeChoice}><input type="checkbox" checked={nativeCommand} onChange={e=>setNativeCommand(e.target.checked)}/>同时准备程序化制作</label>
       </fieldset>
     </details>
@@ -533,6 +587,9 @@ export function DeviceResourcePreparationPanel({ sourceTaskId }: { sourceTaskId?
         : displayedSource.input.hasAudioInput || (!pictureInput && !displayedSource.input.pictureUnreadable)
           ? '暂未核实本作品的原声输入大小，可使用你填写的条件准备。' : null}
       {pictureInput ? <span> 本作品需要准备 {pictureInput.layers} 层图文与字幕。</span> : null}
+      {canvas ? <span> 制作画幅 {canvas.width} × {canvas.height} 像素。{!exactCanvas ? '当前准备选项没有这个尺寸，请手动核对画幅和分辨率。' : ''}</span> : null}
+      {timeline ? <span> 当前剪辑 {timeline.duration} 秒、{timeline.clips} 个镜头、{timeline.layers} 层图文与字幕。</span>
+        : displayedSource?.input ? <span> 未核实剪辑规格，未带入的项目使用通用设置，请核对后再准备。</span> : null}
       {sourceDuration != null ? <span> 最长原声原片 {sourceDuration} 秒，按至少这个时长准备。</span> : null}
       {displayedSource?.input?.pictureUnreadable ? <span> 暂时无法核对本作品的图文与字幕层数，请重新读取状态。</span> : null}
     </p> : null}

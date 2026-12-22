@@ -540,6 +540,12 @@ export type CreationExecutionPreview = {
     render_specification?: {
         width_px: number;
         height_px: number;
+        timeline_input?: {
+            timeline_version_id: string;
+            clip_count: number;
+            overlay_count: number;
+            duration_seconds: number;
+        };
         profile:
             | { status: "verified"; max_width_px: number; max_height_px: number }
             | { status: "missing" | "stale" | "unknown" };

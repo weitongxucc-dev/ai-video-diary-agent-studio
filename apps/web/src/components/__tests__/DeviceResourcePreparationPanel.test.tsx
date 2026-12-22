@@ -25,6 +25,12 @@ const cutQueued = { ...queued, id: cutId, mp4_cut_measurement: 'unknown' };
 const sourceBytes = 260_204_973;
 const verifiedPreview = (taskId: string, bytes = sourceBytes) => ({ task_id: taskId,
   source_audio_input: { status: 'verified', source_bytes: bytes, input_count: 1, max_input_count: 2, max_input_bytes: 46_913_536 } });
+const timelinePreview = (taskId = 'task-a', version = 'saved-v28', duration = 120) => ({
+  task_id: taskId,
+  render_specification: { width_px: 1920, height_px: 1080, profile: { status: 'unknown' },
+    timeline_input: { timeline_version_id: version, clip_count: 21, overlay_count: 1, duration_seconds: duration } },
+  source_audio_input: { ...verifiedPreview(taskId).source_audio_input, source_duration_seconds: 120.033 },
+});
 const requestSignal = expect.any(AbortSignal);
 const newerAttempt = { scope, payload: { ...payload, request_id: 'd5f4c852-b615-485e-91f4-005ac9b74e23' } };
 
@@ -306,6 +312,72 @@ it('rechecks original audio count even when the byte total stays unchanged', asy
   await screen.findByText('已排队，等待设备');
   expect(api.prepare).toHaveBeenCalledExactlyOnceWith({ ...payload,
     shape: { ...payload.shape, duration_seconds: 30, source_bytes: sourceBytes, audio_input_count: 2 } }, scope, requestSignal);
+});
+
+it.each(['missing', 'unsupported'])('keeps generic settings distinct from known work specifications when the canvas is %s', async kind => {
+  const renderSpec = kind === 'unsupported' ? { width_px: 2048, height_px: 1080, profile: { status: 'unknown' } } : undefined;
+  api.preview.mockResolvedValue({ task_id: 'task-a', render_specification: renderSpec });
+  render(<DeviceResourcePreparationPanel sourceTaskId="task-a"/>);
+  expect(await screen.findByText(/未核实剪辑规格.*通用设置/)).toBeVisible();
+  expect(screen.getByRole('combobox', { name: '画面比例' })).toHaveTextContent('竖屏 9:16');
+  expect(screen.getByRole('spinbutton', { name: '镜头数量' })).toHaveValue(6);
+  if (kind === 'unsupported') {
+    expect(screen.getByText(/2048 × 1080 像素.*没有这个尺寸/)).toBeVisible();
+  }
+});
+
+it('applies the exact saved canvas, 21 clips, one subtitle layer and the longer audio duration', async () => {
+  api.preview.mockResolvedValue(timelinePreview());
+  render(<DeviceResourcePreparationPanel sourceTaskId="task-a"/>);
+  expect(await screen.findByText(/当前剪辑 120 秒、21 个镜头、1 层图文与字幕/)).toBeVisible();
+  expect(screen.getByRole('combobox', { name: '画面比例' })).toHaveTextContent('横屏 16:9');
+  expect(screen.getByRole('combobox', { name: '分辨率' })).toHaveTextContent('1080p 成片');
+  expect(screen.getByRole('spinbutton', { name: '处理时长（秒）' })).toHaveValue(120.033);
+  expect(screen.getByRole('spinbutton', { name: '镜头数量' })).toHaveValue(21);
+  expect(screen.getByRole('spinbutton', { name: '图文与字幕总层数' })).toHaveValue(1);
+  fireEvent.click(screen.getByRole('button', { name: '开始准备基础媒体' }));
+  await screen.findByText('已排队，等待设备');
+  expect(api.prepare).toHaveBeenCalledExactlyOnceWith({ ...payload,
+    shape: { ...payload.shape, width_px: 1920, height_px: 1080,
+      duration_seconds: 120.033, clip_count: 21, overlay_count: 1, source_bytes: sourceBytes } }, scope, requestSignal);
+});
+
+it('rechecks version and canvas while preserving larger edits for the same work', async () => {
+  const changed = timelinePreview('task-a', 'saved-v29', 130);
+  changed.render_specification.width_px = 1280;
+  changed.render_specification.height_px = 720;
+  api.preview.mockResolvedValueOnce(timelinePreview()).mockResolvedValue(changed);
+  render(<DeviceResourcePreparationPanel sourceTaskId="task-a"/>);
+  await screen.findByText(/当前剪辑 120 秒/);
+  const clips = screen.getByRole('spinbutton', { name: '镜头数量' });
+  fireEvent.change(clips, { target: { value: '25' } });
+  fireEvent.click(screen.getByRole('button', { name: '开始准备基础媒体' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('作品版本或制作规格已变化');
+  expect(api.prepare).not.toHaveBeenCalled();
+  expect(localStorage.getItem(key())).toBeNull();
+  expect(screen.getByRole('combobox', { name: '分辨率' })).toHaveTextContent('720p 预览');
+  expect(clips).toHaveValue(25);
+  expect(screen.getByRole('spinbutton', { name: '处理时长（秒）' })).toHaveValue(130);
+  fireEvent.click(screen.getByRole('button', { name: '开始准备基础媒体' }));
+  await screen.findByText('已排队，等待设备');
+  expect(api.prepare).toHaveBeenCalledExactlyOnceWith({ ...payload,
+    shape: { ...payload.shape, width_px: 1280, height_px: 720, duration_seconds: 130,
+      clip_count: 25, overlay_count: 1, source_bytes: sourceBytes } }, scope, requestSignal);
+});
+
+it('does not carry work-specific edits across a work switch', async () => {
+  const next = timelinePreview('task-b', 'saved-b', 45);
+  next.render_specification.timeline_input.clip_count = 8;
+  api.preview.mockResolvedValueOnce(timelinePreview()).mockResolvedValue(next);
+  const view = render(<DeviceResourcePreparationPanel sourceTaskId="task-a"/>);
+  await screen.findByText(/当前剪辑 120 秒/);
+  fireEvent.change(screen.getByRole('spinbutton', { name: '镜头数量' }), { target: { value: '25' } });
+  fireEvent.change(screen.getByRole('spinbutton', { name: '处理时长（秒）' }), { target: { value: '150' } });
+  view.rerender(<DeviceResourcePreparationPanel sourceTaskId="task-b"/>);
+  await screen.findByText(/当前剪辑 45 秒、8 个镜头/);
+  expect(screen.getByRole('spinbutton', { name: '镜头数量' })).toHaveValue(8);
+  expect(screen.getByRole('spinbutton', { name: '处理时长（秒）' })).toHaveValue(120.033);
+  expect(api.prepare).not.toHaveBeenCalled();
 });
 
 it.each([
