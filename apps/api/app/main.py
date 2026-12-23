@@ -2865,16 +2865,16 @@ def _read_task_progress(
     if target_turn_id:
         candidate = production_repo.agent_run_records.find_agent_run_by_idempotency_key(f"assistant-turn:{target_turn_id}")
         if (candidate is not None and candidate.workspace_id == workspace_id
-                and candidate.member_id == member_id and candidate.conversation_id == conversation_id
+                and candidate.created_by == member_id and candidate.conversation_id == conversation_id
                 and candidate.creation_task_id == task_id):
             run = candidate
     if run is None:
-        run = next((item for item in production_repo.agent_run_records.list_agent_runs(workspace_id, limit=50)
-                    if item.member_id == member_id and item.conversation_id == conversation_id
+        run = next((item for item in production_repo.agent_run_records.list_agent_runs(workspace_id)
+                    if item.created_by == member_id and item.conversation_id == conversation_id
                     and item.creation_task_id == task_id), None)
     if run is None:
         return None
-    result_version_id = run.timeline_version_id
+    result_version_id = run.current_timeline_version_id
     verified_result = None
     if run.state == "succeeded" and result_version_id:
         try:
@@ -2888,7 +2888,8 @@ def _read_task_progress(
                         verified_result = "video"
                 except HTTPException:
                     verified_result = None
-            else:
+            elif any(op.result_version_id == result_version_id
+                     for op in production_repo.edit_records.list_edit_operations(workspace_id, task_id)):
                 verified_result = "draft"
     return TaskProgress(
         state=run.state,
@@ -3897,8 +3898,10 @@ app.include_router(build_semantic_trim_router(
     repository_for=lambda: production_repo,
     access_for=_exact_edit_access,
     actor_for=lambda request, workspace_id, member_id: _request_permit_actor(request, workspace_id) if auth_context.enabled else CreationExecutionActor(workspace_id, member_id),
-    settings_for=_workspace_settings_for,
+    settings_for=lambda workspace_id: _workspace_settings_for(workspace_id),
     exact_case_for=_exact_preview_use_case,
+    conversations_for=lambda: conversation_repo,
+    turn_settings_for=lambda goal: _task_turn_http_adapter()._goal_settings(goal),
 ))
 
 
@@ -4684,8 +4687,10 @@ def _save_direct_metadata_edit(task_id, request, payload):
         return CreationTaskEditConfirmResponse.model_validate(result.value)
     except EditPreviewRejected as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-    except (ValueError, KeyError, OSError) as exc:
+    except (ValueError, KeyError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail='保存修改时遇到存储异常，作品未改动。请检查磁盘空间后重试。') from exc
 
 
 def _logical_montage_output_refs(plan: CreationTaskMontagePlan) -> list[str]:

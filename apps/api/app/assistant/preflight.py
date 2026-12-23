@@ -27,7 +27,7 @@ def _read_host_facts(kind, extension, env, cwd, run_process, business_handler, s
             if event.get("ok") is False:
                 failure = _safe_business_failure(event.get("failure"))
                 error = _fail(FAILURE_TOOL_FAILED,
-                    explanation=f"发送前业务回执（{failure.get('error', 'preflight_failed')}）：{failure.get('reason', '宿主事实读取未完成。')}",
+                    explanation=failure.get("reason") or "发送前暂时无法读取当前作品信息，本轮助手尚未启动。",
                     repair_action=failure.get("repair_action"))
                 error.business_failure = {**failure, "status_code": event["failure"]["status_code"]}
                 raise error

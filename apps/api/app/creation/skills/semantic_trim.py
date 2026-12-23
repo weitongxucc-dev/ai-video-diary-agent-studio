@@ -25,6 +25,7 @@ class TrimRequest(BaseModel):
     request_id: UUID
     expected_timeline_version_id: str = Field(min_length=1, max_length=120)
     expected_timeline_sequence: int = Field(strict=True, ge=1)
+    assistant_turn_id: str | None = Field(default=None, min_length=1, max_length=120)
 
 
 class Deletion(BaseModel):

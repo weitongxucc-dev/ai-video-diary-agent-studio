@@ -9,7 +9,8 @@ from app.creation.editing.metadata_use_case import EditPreviewRejected
 from .semantic_trim import TrimRequest, read_speech_facts, run_semantic_trim, select_deletions
 
 
-def build_semantic_trim_router(*, repository_for, access_for, actor_for, settings_for, exact_case_for):
+def build_semantic_trim_router(*, repository_for, access_for, actor_for, settings_for, exact_case_for,
+                               conversations_for=None, turn_settings_for=None):
     router = APIRouter(prefix='/api/creation-tasks/{task_id}/skills')
 
     @router.get('/compact-speech-document')
@@ -35,19 +36,58 @@ def build_semantic_trim_router(*, repository_for, access_for, actor_for, setting
                 if current.owner_user_id and current.owner_user_id != member:
                     raise EditPreviewRejected(403, '当前成员不能修改此作品。')
 
+        instruction = '按目标时长精简口播。'
+        conversations = conversations_for() if conversations_for is not None else None
+        scope = None
+        selected_settings = None
+        origin = None
+        if conversations is not None:
+            conv = conversations.get_current(task.workspace_id, member, 'task', task.id)
+            turn = None
+            if payload.assistant_turn_id:
+                try:
+                    source = conversations.task_turn_source(payload.assistant_turn_id, task.workspace_id, member, task.id)
+                except ValueError:
+                    source = None
+                if source is not None:
+                    scope = (task.workspace_id, member, source['conversation_id'], payload.assistant_turn_id)
+                    if source.get('raw_command'):
+                        instruction = source['raw_command']
+                    origin = {**source, 'assistant_turn_id': payload.assistant_turn_id}
+                    if turn_settings_for is not None:
+                        goal = {
+                            'workspace_id': task.workspace_id,
+                            'member_id': member,
+                            'conversation_id': source['conversation_id'],
+                            'request_context': source.get('context') or {},
+                        }
+                        try:
+                            selected_settings = turn_settings_for(goal)
+                        except Exception:
+                            selected_settings = None
+            if scope is None and conv is not None:
+                turns = [t for t in conversations.list_turns(conv['id'])
+                         if (t.get('result') or {}).get('kind') != 'task_progress' and (t.get('user_message') or '').strip()]
+                if turns:
+                    turn = turns[-1]
+                    scope = (task.workspace_id, member, conv['id'], turn['id'])
+                    if turn.get('user_message'):
+                        instruction = turn['user_message']
+
         def submit(edit, verify_evidence):
             result = exact_case_for(write_guard=verify_evidence).submit_preview(
-                None, actor, task, edit, identity=identity, project_media=None, draft_only=True)
+                None, actor, task, edit, identity=identity, origin=origin, project_media=None, draft_only=True)
             if result.status_code >= 400:
                 raise EditPreviewRejected(result.status_code, result.value.get('detail', result.value))
             return result.value
 
-        instruction = '按目标时长精简口播。'
         try:
             return run_semantic_trim(repository, task, member, payload, instruction=instruction,
-                select=lambda document: select_deletions(settings_for(task.workspace_id), document,
-                    payload.target_duration_ms, instruction, payload.request_id),
-                submit=submit, write_guard=guard)
+                select=lambda document: select_deletions(
+                    selected_settings if selected_settings is not None else settings_for(task.workspace_id),
+                    document, payload.target_duration_ms, instruction, payload.request_id,
+                    conversations=conversations, scope=scope),
+                submit=submit, write_guard=guard, origin=origin)
         except EditPreviewRejected as exc:
             raise HTTPException(exc.status_code, exc.detail) from exc
 

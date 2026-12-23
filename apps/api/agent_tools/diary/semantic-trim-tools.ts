@@ -41,6 +41,7 @@ export function registerSemanticTrimTools(pi: ToolRegistrar, {request, taskId, s
         target_duration_ms, request_id: requestId,
         expected_timeline_version_id: selectedTaskVersion.timeline_version_id,
         expected_timeline_sequence: selectedTaskVersion.timeline_sequence,
+        assistant_turn_id: source.turnId,
       })});
       const review = result.semantic_trim;
       if (result.request_id !== requestId || !review || (result.preview !== null && !result.preview?.proposal?.id))

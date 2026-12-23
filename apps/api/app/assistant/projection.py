@@ -158,7 +158,11 @@ def _safe_tool_result_summary(tool_name: str, result: object, failed: bool) -> s
             "adoption": "已记录为采用要求，请查看后续采用回执。",
             "independent_goal": "已记录为独立目标，请查看后续任务保存回执。",
         }.get(understanding.get("kind"), "已记录本次要求，请查看后续操作回执。")
-    if tool_name in {"preview_typed_edit", "preview_referenced_text_overlay", "run_semantic_trim"}:
+    if tool_name == "run_semantic_trim":
+        if details.get("kind") == "edit_preview" and isinstance((details.get("preview") or {}).get("proposal"), dict):
+            return "口播精剪方案已生成；请先确认后再应用。"
+        return "已核对口播文稿，当前没有可安全删减的片段，作品未改动。"
+    if tool_name in {"preview_typed_edit", "preview_referenced_text_overlay"}:
         return "修改预览已生成；草稿尚未应用。"
     if tool_name in {"undo_last_edit", "redo_last_edit", "discard_edit_proposal"}:
         return "编辑控制已执行并返回持久记录；实际成片以当前有效产物为准。"

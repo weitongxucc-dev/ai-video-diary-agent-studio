@@ -707,13 +707,17 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
         operation_type = proposal["operation"]["operation_type"]
         trim = preview.get("semantic_trim") if operation_type == "RemoveTimelineRanges" else None
         if trim:
+            def _clean_trim(value: object, limit: int = 120) -> str:
+                text = " ".join(str(value or "").split()).strip()
+                return text[:limit] + ("…" if len(text) > limit else "")
+
             lines = [f"已准备口播精剪，预计从 {trim['original_duration_ms'] / 1000:g} 秒缩短到 "
                      f"{trim['retained_duration_ms'] / 1000:g} 秒。"]
             if not trim["within_target_range"]:
                 lines.append(f"目标是 {trim['target_duration_ms'] / 1000:g} 秒，当前方案与目标时长仍有差距。")
             if trim.get("retained_summary"):
-                lines.append(f"保留内容包括{trim['retained_summary']}。")
-            lines.extend(f"- 删除「{section['text']}」，{section['reason']}。"
+                lines.append(f"保留内容包括{_clean_trim(trim['retained_summary'], 120)}。")
+            lines.extend(f"- 删除「{_clean_trim(section['text'], 80)}」，{_clean_trim(section['reason'], 64)}。"
                          for cut in trim["deleted"] for section in cut["sections"])
         else:
             lines = [

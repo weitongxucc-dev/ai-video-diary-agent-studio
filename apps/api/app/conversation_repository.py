@@ -1356,8 +1356,12 @@ class ConversationRepository:
 
     @staticmethod
     def _goal_origin_current(conn: sqlite3.Connection, root: dict) -> bool:
-        latest = conn.execute("SELECT id FROM assistant_conversation_turns WHERE conversation_id=? "
-            "AND user_message!='' ORDER BY sequence DESC LIMIT 1", (root["conversation_id"],)).fetchone()
+        latest = conn.execute(
+            "SELECT id FROM assistant_conversation_turns WHERE conversation_id=? "
+            "AND user_message!='' AND COALESCE(json_extract(result_json, '$.kind'), '') != 'task_progress' "
+            "ORDER BY sequence DESC LIMIT 1",
+            (root["conversation_id"],),
+        ).fetchone()
         adoption = root["goal"].get("creation_adoption")
         if adoption and adoption.get('kind') == 'source_task' and not ConversationRepository._source_task_adoption_current(
                 conn, adoption, root['goal']['workspace_id'], root['goal']['member_id'], root['goal']['task_id']):
