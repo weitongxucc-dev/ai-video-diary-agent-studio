@@ -2888,9 +2888,18 @@ def _read_task_progress(
                         verified_result = "video"
                 except HTTPException:
                     verified_result = None
-            elif any(op.result_version_id == result_version_id
-                     for op in production_repo.edit_records.list_edit_operations(workspace_id, task_id)):
-                verified_result = "draft"
+            else:
+                turn_committed = None
+                if run.idempotency_key.startswith("assistant-turn:"):
+                    run_turn_id = run.idempotency_key.removeprefix("assistant-turn:")
+                    run_turn = conversation_repo.get_turn(run_turn_id)
+                    if run_turn is not None:
+                        turn_committed = committed_edit_version(run_turn.get("result") or {}, task_id)
+                if turn_committed == result_version_id and any(
+                    op.result_version_id == result_version_id and op.status == "applied"
+                    for op in production_repo.edit_records.list_edit_operations(workspace_id, task_id)
+                ):
+                    verified_result = "draft"
     return TaskProgress(
         state=run.state,
         current_version_id=task.current_timeline_version_id,
@@ -4687,10 +4696,14 @@ def _save_direct_metadata_edit(task_id, request, payload):
         return CreationTaskEditConfirmResponse.model_validate(result.value)
     except EditPreviewRejected as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except PermissionError as exc:
+        if exc.errno is not None:
+            raise HTTPException(status_code=500, detail='保存修改时遇到存储异常，作品未改动。请检查磁盘空间和目录权限后重试。') from exc
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except (ValueError, KeyError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except OSError as exc:
-        raise HTTPException(status_code=500, detail='保存修改时遇到存储异常，作品未改动。请检查磁盘空间后重试。') from exc
+        raise HTTPException(status_code=500, detail='保存修改时遇到存储异常，作品未改动。请检查磁盘空间和目录权限后重试。') from exc
 
 
 def _logical_montage_output_refs(plan: CreationTaskMontagePlan) -> list[str]:

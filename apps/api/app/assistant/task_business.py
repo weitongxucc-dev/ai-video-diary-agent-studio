@@ -977,9 +977,9 @@ class TaskBusiness:
             return select_deletions(settings, document, request.target_duration_ms, instruction, request.request_id,
                 conversations=self.conversations, scope=scope, timeout=min(10, max(0.1, deadline - time.monotonic())))
 
-        def submit(edit, verify_evidence):
+        def submit(edit, verify_evidence, on_commit=None):
             result = self.exact_case_for(write_guard=verify_evidence).submit_preview(self.runtime, actor, task, edit,
-                identity=identity, origin=origin, draft_only=True, project_media=None)
+                identity=identity, origin=origin, draft_only=True, project_media=None, on_commit=on_commit)
             if result.status_code >= 400:
                 raise EditPreviewRejected(result.status_code, result.value.get('detail', result.value))
             return result.value

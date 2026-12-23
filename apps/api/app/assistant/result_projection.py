@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from app.assistant.projection import PublicReasoningFilter, _business_event_lines, media_processing_state_message
 from app.assistant.business_failure import _safe_business_failure
 from app.assistant.catalogue import SCRIPT_WINDOW_TOOL_OPERATIONS
@@ -707,18 +708,28 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
         operation_type = proposal["operation"]["operation_type"]
         trim = preview.get("semantic_trim") if operation_type == "RemoveTimelineRanges" else None
         if trim:
-            def _clean_trim(value: object, limit: int = 120) -> str:
+            _TRIM_JARGON = re.compile(
+                r"(?i)(?:\bhttp\s*\d{3}\b|\b(?:internal|server|runtime|value|type|key|os|io|sql|http)error\b"
+                r"|\btraceback\b|\berrno\b|\bexception\b|\b[a-z][a-z0-9_]{2,}\s*=\s*\S+)"
+            )
+
+            def _clean_trim(value: object, limit: int = 120, fallback: str = "") -> str:
                 text = " ".join(str(value or "").split()).strip()
+                if not text or _TRIM_JARGON.search(text):
+                    return fallback
                 return text[:limit] + ("…" if len(text) > limit else "")
 
             lines = [f"已准备口播精剪，预计从 {trim['original_duration_ms'] / 1000:g} 秒缩短到 "
                      f"{trim['retained_duration_ms'] / 1000:g} 秒。"]
             if not trim["within_target_range"]:
                 lines.append(f"目标是 {trim['target_duration_ms'] / 1000:g} 秒，当前方案与目标时长仍有差距。")
-            if trim.get("retained_summary"):
-                lines.append(f"保留内容包括{_clean_trim(trim['retained_summary'], 120)}。")
-            lines.extend(f"- 删除「{_clean_trim(section['text'], 80)}」，{_clean_trim(section['reason'], 64)}。"
-                         for cut in trim["deleted"] for section in cut["sections"])
+            summary_text = _clean_trim(trim.get("retained_summary"), 120)
+            if summary_text:
+                lines.append(f"保留内容包括{summary_text}。")
+            lines.extend(
+                f"- 删除「{_clean_trim(section['text'], 80, '该句段')}」，{_clean_trim(section['reason'], 64, '去除重复或冗余表达')}。"
+                for cut in trim["deleted"] for section in cut["sections"]
+            )
         else:
             lines = [
                 proposal["summary"],

@@ -42,41 +42,58 @@ def build_semantic_trim_router(*, repository_for, access_for, actor_for, setting
         selected_settings = None
         origin = None
         if conversations is not None:
-            conv = conversations.get_current(task.workspace_id, member, 'task', task.id)
-            turn = None
             if payload.assistant_turn_id:
                 try:
                     source = conversations.task_turn_source(payload.assistant_turn_id, task.workspace_id, member, task.id)
-                except ValueError:
-                    source = None
-                if source is not None:
-                    scope = (task.workspace_id, member, source['conversation_id'], payload.assistant_turn_id)
-                    if source.get('raw_command'):
-                        instruction = source['raw_command']
-                    origin = {**source, 'assistant_turn_id': payload.assistant_turn_id}
-                    if turn_settings_for is not None:
-                        goal = {
-                            'workspace_id': task.workspace_id,
-                            'member_id': member,
-                            'conversation_id': source['conversation_id'],
-                            'request_context': source.get('context') or {},
-                        }
-                        try:
-                            selected_settings = turn_settings_for(goal)
-                        except Exception:
-                            selected_settings = None
-            if scope is None and conv is not None:
-                turns = [t for t in conversations.list_turns(conv['id'])
-                         if (t.get('result') or {}).get('kind') != 'task_progress' and (t.get('user_message') or '').strip()]
-                if turns:
-                    turn = turns[-1]
-                    scope = (task.workspace_id, member, conv['id'], turn['id'])
-                    if turn.get('user_message'):
-                        instruction = turn['user_message']
+                except ValueError as exc:
+                    raise HTTPException(409, '原对话轮次已失效，请打开作品重新发起精剪。') from exc
+                scope = (task.workspace_id, member, source['conversation_id'], payload.assistant_turn_id)
+                if source.get('raw_command'):
+                    instruction = source['raw_command']
+                origin = {**source, 'assistant_turn_id': payload.assistant_turn_id}
+                if turn_settings_for is not None:
+                    from app.assistant.failures import AssistantUnavailable
 
-        def submit(edit, verify_evidence):
+                    goal = {
+                        'original_turn_id': payload.assistant_turn_id,
+                        'workspace_id': task.workspace_id,
+                        'member_id': member,
+                        'conversation_id': source['conversation_id'],
+                        'request_context': source.get('context') or {},
+                    }
+                    try:
+                        selected_settings = turn_settings_for(goal)
+                    except AssistantUnavailable as exc:
+                        raise HTTPException(409, str(exc)) from exc
+            else:
+                conv = conversations.get_current(task.workspace_id, member, 'task', task.id)
+                if conv is not None:
+                    turns = [t for t in conversations.list_turns(conv['id'])
+                             if (t.get('result') or {}).get('kind') != 'task_progress' and (t.get('user_message') or '').strip()]
+                    if turns:
+                        turn = turns[-1]
+                        scope = (task.workspace_id, member, conv['id'], turn['id'])
+                        if turn.get('user_message'):
+                            instruction = turn['user_message']
+                        if turn_settings_for is not None:
+                            from app.assistant.failures import AssistantUnavailable
+
+                            goal = {
+                                'original_turn_id': turn['id'],
+                                'workspace_id': task.workspace_id,
+                                'member_id': member,
+                                'conversation_id': conv['id'],
+                                'request_context': {},
+                            }
+                            try:
+                                selected_settings = turn_settings_for(goal)
+                            except AssistantUnavailable as exc:
+                                raise HTTPException(409, str(exc)) from exc
+
+        def submit(edit, verify_evidence, on_commit=None):
             result = exact_case_for(write_guard=verify_evidence).submit_preview(
-                None, actor, task, edit, identity=identity, origin=origin, project_media=None, draft_only=True)
+                None, actor, task, edit, identity=identity, origin=origin, project_media=None,
+                draft_only=True, on_commit=on_commit)
             if result.status_code >= 400:
                 raise EditPreviewRejected(result.status_code, result.value.get('detail', result.value))
             return result.value

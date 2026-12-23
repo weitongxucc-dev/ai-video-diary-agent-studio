@@ -277,7 +277,18 @@ def run_semantic_trim(repository, task, member_id, request: TrimRequest, *, inst
             with repository._connect() as conn:
                 conn.execute('BEGIN')
                 verify_evidence(conn)
-            preview = submit(payload, verify_evidence)
+            committed_result = {}
+
+            def on_commit(conn, preview_value):
+                committed_result['value'] = {'request_id': str(request.request_id), 'semantic_trim': report, 'preview': preview_value}
+                records.save_edit_request_result(task, event_id, status_code=200, response=committed_result['value'], connection=conn)
+
+            try:
+                preview = submit(payload, verify_evidence, on_commit)
+            except TypeError:
+                preview = submit(payload, verify_evidence)
+            if 'value' in committed_result:
+                return committed_result['value']
         else:
             preview = None
         result = {'request_id': str(request.request_id), 'semantic_trim': report, 'preview': preview}

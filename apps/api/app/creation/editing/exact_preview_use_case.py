@@ -360,6 +360,8 @@ class ExactPreviewUseCase:
                 automatic_replacement=automatic_replacement,
                 expected_replacement_version=payload.expected_replacement_asset_updated_at if payload.operation_type == 'ReplaceClip' else None)
         except PermissionError as exc:
+            if exc.errno is not None:
+                raise EditPreviewRejected(status_code=500, detail='准备修改预览时遇到存储异常，作品未改动。请检查磁盘空间和目录权限后重试。') from exc
             raise EditPreviewRejected(status_code=403, detail=str(exc)) from exc
         except SourceRevisionRecoveryRequired as exc:
             raise EditPreviewRejected(status_code=409, detail={
@@ -380,6 +382,8 @@ class ExactPreviewUseCase:
         try:
             after = apply_montage_audio_edit(montage, graph, edit)
         except PermissionError as exc:
+            if exc.errno is not None:
+                raise EditPreviewRejected(status_code=500, detail='准备修改预览时遇到存储异常，作品未改动。请检查磁盘空间和目录权限后重试。') from exc
             raise EditPreviewRejected(status_code=403, detail=str(exc)) from exc
         except (KeyError, ValueError, OSError) as exc:
             raise EditPreviewRejected(status_code=422, detail=str(exc)) from exc
@@ -392,6 +396,8 @@ class ExactPreviewUseCase:
                 facts.append({'reference': reference, 'size': stat.st_size, 'mtime_ns': stat.st_mtime_ns, 'ctime_ns': stat.st_ctime_ns, 'inode': stat.st_ino, 'device': stat.st_dev})
             return facts
         except PermissionError as exc:
+            if exc.errno is not None:
+                raise EditPreviewRejected(status_code=500, detail='准备修改预览时遇到存储异常，作品未改动。请检查磁盘空间和目录权限后重试。') from exc
             raise EditPreviewRejected(status_code=403, detail=str(exc)) from exc
         except (KeyError, ValueError, OSError) as exc:
             raise EditPreviewRejected(status_code=422, detail=str(exc)) from exc
@@ -573,6 +579,8 @@ class ExactPreviewUseCase:
         except InsertSourceRangeError as exc:
             raise EditPreviewRejected(status_code=400, detail=str(exc)) from exc
         except PermissionError as exc:
+            if exc.errno is not None:
+                raise EditPreviewRejected(status_code=500, detail='准备修改预览时遇到存储异常，作品未改动。请检查磁盘空间和目录权限后重试。') from exc
             raise EditPreviewRejected(status_code=403, detail=str(exc)) from exc
         except (EditConflict, KeyError, TimelineVersionConflict) as exc:
             raise EditPreviewRejected(status_code=409, detail=str(exc)) from exc
@@ -867,6 +875,10 @@ class ExactPreviewUseCase:
         except SubtitlePreviewFailed as exc:
             return self._rolled_back_apply(task, event_id, connection, 422, str(exc.original), exc)
         except PermissionError as exc:
+            if exc.errno is not None:
+                connection.execute('ROLLBACK TO exact_apply')
+                connection.execute('RELEASE exact_apply')
+                raise EditPreviewRejected(500, '保存修改时遇到存储异常，作品未改动。请检查磁盘空间和目录权限后重试。') from exc
             return self._rolled_back_apply(task, event_id, connection, 403, str(exc), exc)
         except ValidationError as exc:
             return self._rolled_back_apply(task, event_id, connection, 409,
@@ -966,12 +978,10 @@ class ExactPreviewUseCase:
         status, value = self.edit_result(outcome)
         return ExactEditResult(status, value, not isinstance(outcome, MetadataEditReplay))
 
-    def submit_preview(self, runtime_for, actor, task, payload, *, identity, project_media, origin=None, expected_input_id=None, draft_only=False):
+    def submit_preview(self, runtime_for, actor, task, payload, *, identity, project_media, origin=None, expected_input_id=None, draft_only=False, on_commit=None):
         event_id = None
         inputs = {**payload.model_dump(mode='json', exclude_unset=True), '_draft':draft_only}
         if draft_only and payload.operation_type in LINKED_EDIT_OPERATIONS and payload.request_id is not None:
-            clean, source = self._source(task, payload, identity, actor, origin, expected_input_id)
-            provenance = self._request_origin(task, payload, identity, actor, origin, expected_input_id)
             with self.repository._connect() as conn:
                 conn.execute('BEGIN IMMEDIATE')
                 event_id, fresh = self.repository.execution_records.claim_edit_request(
@@ -984,7 +994,9 @@ class ExactPreviewUseCase:
                 if not fresh:
                     raise EditPreviewRejected(409, {'error': 'edit_request_result_unknown',
                         'reason': '原预览请求结果尚未确定，请查询原请求，不重复执行', 'submission_effect': 'unknown'})
+                provenance = self._request_origin(task, payload, identity, actor, origin, expected_input_id)
                 self._seal_request_origin(task, event_id, provenance, actor, connection=conn)
+                clean, source = self._source(task, payload, identity, actor, origin, expected_input_id)
                 linked_task, values = self.prepare_linked(task.workspace_id, task.id, clean)
                 command = self.linked_command(linked_task, identity, clean.operation_type,
                     {'base_version_id': linked_task.current_timeline_version_id, **values},
@@ -993,6 +1005,8 @@ class ExactPreviewUseCase:
                 result = ExactEditResult(200, self.preview_result(*outcome))
                 self.repository.execution_records.save_edit_request_result(
                     task, event_id, status_code=result.status_code, response=result.value, connection=conn)
+                if on_commit is not None:
+                    on_commit(conn, result.value)
             return result
         if payload.request_id is not None:
             event_id, fresh = self.claim_request(task, identity['member_id'], payload.request_id, 'preview', inputs)
@@ -1015,6 +1029,8 @@ class ExactPreviewUseCase:
         except ClipPreviewUnavailable as exc:
             raise self._failure(task,event_id,503,getattr(exc, "detail", str(exc))) from exc
         except PermissionError as exc:
+            if exc.errno is not None:
+                raise EditPreviewRejected(500, '准备修改预览时遇到存储异常，作品未改动。请检查磁盘空间和目录权限后重试。') from exc
             raise self._failure(task,event_id,403,str(exc)) from exc
         except OSError as exc:
             if refusal := _media_root_refusal(exc):
