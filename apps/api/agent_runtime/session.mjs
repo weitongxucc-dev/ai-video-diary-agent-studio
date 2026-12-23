@@ -24,7 +24,8 @@ export async function openCreationSession({ modulePath, cwd, sessionDir, session
   }
   const sdk = await import(pathToFileURL(modulePath).href);
   const productModule = extensionPath ? await import(pathToFileURL(extensionPath).href) : null;
-  const discoverEditTools = modelProvider === "lmstudio" && tools.includes("codemode")
+  // Codemode uses the OpenAI grammar variant.
+  const discoverEditTools = Boolean(modelProvider) && modelProvider !== "anthropic" && tools.includes("codemode")
     && tools.includes("preview_typed_edit") && tools.includes("apply_typed_edit");
   const discoverTaskTools = discoverEditTools && Boolean(process.env.AI_VIDEO_DIARY_AGENT_TASK_ID) && Boolean(productModule);
   const productExtension = productModule?.createDiaryExtension(
@@ -66,7 +67,7 @@ export async function openCreationSession({ modulePath, cwd, sessionDir, session
     ? "Codemode 按本轮授权列出工具。先找名称，只返回名称列表："
       + "return (await searchTools('要完成的动作', {limit: 6})).map(({name}) => name)。"
       + "选定名称后，一次只用 return await api('工具名') 读取一个签名及其约束。"
-      + "单个编辑签名过长时，调用 read_task_edit_capabilities，只返回当前操作所需的字段。"
+      + "单个编辑签名过长时，调用 read_task_edit_capabilities 并指定 operation_type，读取当前操作所需的字段。"
       + "发现工具不授予额外权限。\n"
     : "";
   const compactCodemode = discoverTaskTools

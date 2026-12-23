@@ -4,6 +4,7 @@ const directlyVisibleTools = new Set([
   "read_creation_execution",
   "observe_task_output",
   "read_task_observation_request",
+  "run_semantic_trim",
 ]);
 
 const taskBootstrapTools = new Set([
@@ -47,7 +48,7 @@ export function compactTaskCodemodePrompt(agent: any) {
     const direct = scoped.filter(tool => (tool.exposure ?? "direct") === "direct" && active.has(tool.name));
     const byName = scoped.filter(tool => tool.exposure === "codemode");
     sections.codemode = [
-      "脚本用 tools.NAME(args) 调用本轮授权工具。按名用 api 读取完整参数、约束和返回类型；未知结果沿原回执查询，不重放。",
+      "脚本用 tools.NAME(args) 调用本轮授权工具。按名用 api 读取调用方式；精确编辑的详细字段用 read_task_edit_capabilities 指定 operation_type。未知结果沿原回执查询，不重放。",
       ...direct.map(tool => `- ${tool.name}：${tool.description.trim().split(/[。！？\n]|[.!?](?=\s|$)/u, 1)[0]}`),
       ...(byName.length ? [`Tools scripts can call: ${byName.map(tool => tool.name).join(", ")}`] : []),
       ...direct.flatMap(tool => (tool.promptGuidelines ?? []).map(guideline => `- ${tool.name}：${guideline}`)),

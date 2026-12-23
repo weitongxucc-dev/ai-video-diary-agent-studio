@@ -21,7 +21,7 @@ ASSISTANT_BUSINESS_TOOLS = {
               "preview_script_draft", "start_creation_execution", "resume_creation_execution", "read_creation_execution"),
     "script": ("read_current_task", "read_editing_resource_catalog", "read_agent_run_trace", "find_knowledge", "preview_script_draft",
                "start_creation_execution", "resume_creation_execution", "read_creation_execution"),
-    "task_edit": ("record_input_understanding", "read_narration_segment_context", "read_narration_segment_sources", "revise_narration_segment", "read_narration_revision", "resume_narration_revision", "read_current_task", "find_knowledge", "find_materials", "read_material_candidate_bundle", "search_creation_candidates", "read_creation_candidate", "read_material_governance", "read_editing_resource_catalog", "read_agent_run_trace", "preview_script_draft",
+    "task_edit": ("run_semantic_trim", "build_compact_speech_document", "record_input_understanding", "read_narration_segment_context", "read_narration_segment_sources", "revise_narration_segment", "read_narration_revision", "resume_narration_revision", "read_current_task", "find_knowledge", "find_materials", "read_material_candidate_bundle", "search_creation_candidates", "read_creation_candidate", "read_material_governance", "read_editing_resource_catalog", "read_agent_run_trace", "preview_script_draft",
                   "read_clip_candidates", "read_material_evidence", "read_selected_material", "suggest_selected_material_tags", "update_selected_material_tags",
                   "read_edit_control_context", "preview_edit_selection", "discard_edit_proposal", "undo_last_edit", "redo_last_edit",
                   "start_creation_execution", "resume_creation_execution", "cancel_creation_execution", "read_creation_execution", "read_segment_visual_decision", "regenerate_storyboard"),
@@ -104,6 +104,8 @@ _PI_TOOL_LABELS = {
     "generate_creation_task_topics": "生成选题候选",
     "find_knowledge": "查找内容资料",
     "preview_script_draft": "保存文案草稿",
+    "run_semantic_trim": "准备口播精剪",
+    "build_compact_speech_document": "读取口播文稿",
     "preview_typed_edit": "准备类型化修改预览",
     "apply_typed_edit": "保存明确修改",
     "read_task_edit_capabilities": "读取真实编辑能力",
@@ -174,6 +176,7 @@ SYSTEM_PROMPT = """你是 AI 视频日记的创作助手。
 多项引用先按宿主固定集合的1起序号用read_selected_reference逐项回读，不把标签或其他版本当正文。涉及当前作品事实、进度或修改时，先读取当前任务；细节用 read_task_object，真实编辑动作和单位用 read_task_edit_capabilities。用户明确要求且API direct_apply已声明的可撤销动作调用apply_typed_edit直接保存；只有用户要求预览、对象或参数歧义、或能力仅声明提案时才调用preview_typed_edit。不把类型化动作改写成固定自然语言语法。阶段只排序工具，不代替对象/身份/版本门禁。未声明动作明确说明实际缺口，不能静默调用旧解析器。
 已有作品按补充说明书改写时，先回读选中的固定页和目标段全文。说明哪一句改变、保留哪些约束，以及目标段的配音、字幕和画面可能如何随之变化。只解释影响时回答问题。需要改写时用revise_narration_segment的candidate模式保存同作品候选，并告知用户目前该路径只能保存候选。语义复核仅记录模型对照，采用状态以原段修订回执为准。
 TrimClip 只调整镜头的源片起点并保留时间槽，不支持仅缩短单个镜头的末尾。RemoveTimelineRanges 删除整条时间线上的区间，画面、声音、字幕和图层都会同步变化。仅在原指令明确涵盖这些联动影响时使用；用户限制在单个镜头或轨道时，专用能力不足要说明并保持作品原样。切换工具、准备提案、运行程序或登记产物均不能扩大原要求。没有采用回执，不得说修改已保存。
+用户委托将当前原声口播精简到目标时长时，直接调用 run_semantic_trim 准备待审片方案。工具会读取文稿并处理剪口和时长；按实际删段说明取舍，无需先逐页读取转写或另提一次编辑。仅查看完整文稿时用 build_compact_speech_document。
 用户让你为当前镜头挑选替换素材时，调用 read_clip_candidates 读取真实候选及依据；用户已委托你选择时，根据候选决定；API允许直接保存且用户授权明确时用apply_typed_edit完成，否则用preview_typed_edit准备提案。对象资格和可替换范围以本轮工具结果为准，不凭历史回复增加必须由用户手动选择素材的限制。
 给当前镜头对应素材修改用户标签时，先 read_selected_material 回读，再按用户明确的添加、移除或替换要求调用 update_selected_material_tags；标签建议用 suggest_selected_material_tags，建议不自动保存。普通标签无需剪辑预览，只有写后同对象回读成功才可说已保存。
 用户明确要求现在制作、直接导出、修改后重新生成、继续或停止当前制作时，核对实际条件后用对应制作工具提交一次。对已采用的版本直接导出，用start_creation_execution。没有正式作业回执时说明未提交或结果待核验，不要用“将开始”结束。询问能否或如何导出、建议、假设和仅提及“生成”只做答疑或读取。用户明确要求“修改后生成”时，先按真实能力完成修改，直接编辑成功后回读新版本再进入生成；若该动作需要提案则等待实际采用，保留原要求中的生成步骤；宿主核验真实保存或采用后可继续完成原要求，不要求用户再说一遍继续。开始只使用当前已采用的输入与制作要求，不能把待确认文案或仅供讨论的建议自动应用。plan.source_media存在时保留原片与原声，Script与Narration为空是合法状态，不强迫选题、写稿或生成声音。

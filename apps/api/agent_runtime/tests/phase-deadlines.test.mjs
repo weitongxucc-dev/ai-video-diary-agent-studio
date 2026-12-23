@@ -108,7 +108,7 @@ for (const [provider, taskId, virtualPrompt] of [
   });
 }
 
-for (const provider of ['lmstudio', 'openai']) {
+for (const provider of ['lmstudio', 'openai', 'deepseek', 'minimax']) {
   test(`Pi exposes production and output receipt tools without forcing an action (${provider})`, async t => {
     const options = await fixture();
     const executionTools = ['start_creation_execution', 'read_creation_execution', 'observe_task_output',
@@ -154,23 +154,18 @@ for (const provider of ['lmstudio', 'openai']) {
       assert.ok(declarations.includes('codemode'));
       for (const tool of executionTools) assert.ok(declarations.includes(tool),JSON.stringify(declarations));
       assert.ok(!declarations.includes('preview_typed_edit'));
-      assert.equal(declarations.includes('sample_tool'), provider !== 'lmstudio', JSON.stringify(declarations));
+      assert.ok(!declarations.includes('sample_tool'), JSON.stringify(declarations));
       assert.ok(current.session.getCallableToolNames().includes('read_task_media_jobs'));
-      if (provider === 'lmstudio') {
-        assert.match(system, /Tools scripts can call:[^\n]*read_task_media_jobs/);
-        const codemodePrompt = system.match(/<codemode>\n([\s\S]*?)\n<\/codemode>/)?.[1] ?? '';
-        assert.match(codemodePrompt, /sample_tool：Sample direct tool/);
-        assert.match(codemodePrompt, /Read the original source before comparing\./);
-        assert.match(codemodePrompt, /沿原回执查询，不重放/);
-        assert.doesNotMatch(codemodePrompt, /codemode tool declaration:/);
-        assert.ok(!declarations.includes('read_task_media_jobs'));
-        assert.match(system, /searchTools.*map\(\(\{name\}\) => name\)/);
-        assert.match(system, /api\('工具名'\)/);
-        assert.doesNotMatch(system, /api\(\{query:/);
-      } else {
-        assert.ok(declarations.includes('read_task_media_jobs'));
-        assert.doesNotMatch(system, /先找名称，只返回名称列表/);
-      }
+      assert.match(system, /Tools scripts can call:[^\n]*read_task_media_jobs/);
+      const codemodePrompt = system.match(/<codemode>\n([\s\S]*?)\n<\/codemode>/)?.[1] ?? '';
+      assert.match(codemodePrompt, /sample_tool：Sample direct tool/);
+      assert.match(codemodePrompt, /Read the original source before comparing\./);
+      assert.match(codemodePrompt, /沿原回执查询，不重放/);
+      assert.doesNotMatch(codemodePrompt, /codemode tool declaration:/);
+      assert.ok(!declarations.includes('read_task_media_jobs'));
+      assert.match(system, /searchTools.*map\(\(\{name\}\) => name\)/);
+      assert.match(system, /api\('工具名'\)/);
+      assert.doesNotMatch(system, /api\(\{query:/);
     } finally { current.session.dispose(); }
   });
 }

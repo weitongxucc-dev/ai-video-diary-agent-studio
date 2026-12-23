@@ -192,6 +192,7 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
     output = json.dumps(result, ensure_ascii=False)
     preview = None
     referenced_preview_id = None
+    semantic_trim_without_proposal = False
     media_job = None
     submitted_media_jobs = set()
     observation_readbacks = {}
@@ -356,7 +357,7 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
             elif event.get("isError") is False and details.get("incomplete_calls") is False and details.get("business_receipts"):
                 unresolved_syntax_error = False
         if event.get("type") == "tool_execution_end" and event.get("toolName") in {
-            "preview_typed_edit", "preview_referenced_text_overlay", "read_task_media_job", "read_typed_edit_request", "preview_media_script", "preview_media_script_tool", "read_media_script_request", "observe_task_output", "read_task_observation_request", "preview_creation_plan", "prepare_creation_window", "preview_script_draft",
+            "run_semantic_trim", "preview_typed_edit", "preview_referenced_text_overlay", "read_task_media_job", "read_typed_edit_request", "preview_media_script", "preview_media_script_tool", "read_media_script_request", "observe_task_output", "read_task_observation_request", "preview_creation_plan", "prepare_creation_window", "preview_script_draft",
             "preview_edit_selection", "discard_edit_proposal", "undo_last_edit", "redo_last_edit",
             "generate_creation_task_topics", "adopt_creation_task_topic", "read_creation_execution", *action_tools,
             "read_selected_material", "update_selected_material_tags",
@@ -448,6 +449,10 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
                     script_result = details.get("preview")
             if not event.get("isError"):
                 details = (event.get("result") or {}).get("details") or {}
+                if event.get("toolName") == "run_semantic_trim":
+                    semantic_trim_without_proposal = details.get("kind") == "semantic_trim_review"
+                    if details.get("kind") == "edit_preview":
+                        kind = "edit_preview"
                 if event.get("toolName") in {"preview_typed_edit", "preview_referenced_text_overlay", "read_task_media_job", "read_typed_edit_request", "preview_media_script", "preview_media_script_tool", "read_media_script_request", "observe_task_output", "read_task_observation_request"}:
                     kind = "edit_preview"
                 if kind == "edit_preview" and details.get("kind") == "task_media_job":
@@ -700,12 +705,23 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
         # the Pi session as evidence and does not define confirmation effects.
         proposal = preview["proposal"]
         operation_type = proposal["operation"]["operation_type"]
-        lines = [
-            proposal["summary"],
-            "待确认，尚未应用修改。",
-            f"修改前：{proposal['preview']['before']['detail']}",
-            f"修改后：{proposal['preview']['after']['detail']}",
-        ]
+        trim = preview.get("semantic_trim") if operation_type == "RemoveTimelineRanges" else None
+        if trim:
+            lines = [f"已准备口播精剪，预计从 {trim['original_duration_ms'] / 1000:g} 秒缩短到 "
+                     f"{trim['retained_duration_ms'] / 1000:g} 秒。"]
+            if not trim["within_target_range"]:
+                lines.append(f"目标是 {trim['target_duration_ms'] / 1000:g} 秒，当前方案与目标时长仍有差距。")
+            if trim.get("retained_summary"):
+                lines.append(f"保留内容包括{trim['retained_summary']}。")
+            lines.extend(f"- 删除「{section['text']}」，{section['reason']}。"
+                         for cut in trim["deleted"] for section in cut["sections"])
+        else:
+            lines = [
+                proposal["summary"],
+                "待确认，尚未应用修改。",
+                f"修改前：{proposal['preview']['before']['detail']}",
+                f"修改后：{proposal['preview']['after']['detail']}",
+            ]
         if operation_type == "ChangeCrop":
             lines.append("水平/垂直百分比表示裁剪窗口位置，不是画面宽度或面积比例。")
         lines.extend(proposal["external_effects"])
@@ -715,6 +731,8 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
         if referenced_preview_id and proposal.get("id") == referenced_preview_id and answer:
             lines.extend(["", "资料判断（助手说明）", answer])
         answer = "\n".join(lines)
+    if semantic_trim_without_proposal and preview is None and media_job is None and settled:
+        answer = '这次没有可提交的精剪方案。现有建议无法在保留原声句段和完整切口的前提下删减。'
     if kind == "edit_preview" and material_write_result is not None:
         tags = "、".join(material_write_result["user_tags"]) or "暂无"
         object_label = "所选镜头对应的素材片段" if material_write_result["scope"] == "segment" else "所选素材"
