@@ -3,10 +3,10 @@ from functools import lru_cache
 import hashlib
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import stat
-import struct
 import sys
 
 from app.creation.render_generation import adopted_manifest, adopted_render, settled_render_producer
@@ -36,7 +36,8 @@ def _implementation(module):
 
 @lru_cache(maxsize=32)
 def _content_digest(path, revision):
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    with os.fdopen(os.open(path, flags), 'rb') as stream:
         if tuple(_regular_identity(os.fstat(stream.fileno())).values()) != revision:
             raise OSError('运行时文件在打开期间被替换')
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -51,112 +52,6 @@ def _verified_content(path):
     if file_identity(path) != identity:
         raise OSError('运行时文件已变化')
     return {'file_identity': identity, 'sha256': digest}
-
-
-@lru_cache(maxsize=4)
-def _packaged_pillow_libraries(executable, revision):
-    # Read only the PyInstaller 6 CArchive table of contents. The Mach-O code
-    # signature can follow the archive cookie, so search backwards for it.
-    magic = b'MEI\014\013\012\013\016'
-    cookie = struct.Struct('!8sIIII64s')
-    entry = struct.Struct('!IIIIBc')
-    with os.fdopen(os.open(executable, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
-        original = _regular_identity(os.fstat(stream.fileno()))
-        if tuple(original.values()) != revision:
-            raise OSError('原包已变化')
-        end = original['size_bytes']
-        while end >= len(magic):
-            start = max(0, end - 8192)
-            stream.seek(start)
-            offset = stream.read(end - start).rfind(magic)
-            if offset >= 0:
-                cookie_at = start + offset
-                break
-            end = start + len(magic) - 1
-        else:
-            raise OSError('缺少原包文件清单')
-        stream.seek(cookie_at)
-        _, archive_size, toc_offset, toc_size, _, _ = cookie.unpack(stream.read(cookie.size))
-        archive_at = cookie_at + cookie.size - archive_size
-        if (archive_at < 0 or not 0 < toc_size <= 16 * 1024**2
-                or archive_at + toc_offset + toc_size != cookie_at):
-            raise OSError('原包文件清单超出归档范围')
-        stream.seek(archive_at + toc_offset)
-        toc = stream.read(toc_size)
-        if len(toc) != toc_size or _regular_identity(os.fstat(stream.fileno())) != original:
-            raise OSError('原包文件清单不完整或已变化')
-
-    libraries = set()
-    cursor = 0
-    while cursor < len(toc):
-        length, _, _, _, _, kind = entry.unpack_from(toc, cursor)
-        if not entry.size < length <= len(toc) - cursor:
-            raise OSError('原包文件清单条目无效')
-        name = toc[cursor + entry.size:cursor + length].split(b'\0', 1)[0]
-        if kind in (b'b', b'x') and re.fullmatch(rb'PIL/\.dylibs/[^/]+\.dylib', name):
-            libraries.add(os.fsdecode(name))
-        cursor += length
-    return frozenset(libraries)
-
-
-def _frozen_pillow_identity(image_core, font_core):
-    """Identify the current macOS one-file bundle, including its Pillow dylib aliases."""
-    extraction = getattr(sys, '_MEIPASS', None)
-    if not isinstance(extraction, str) or not Path(extraction).is_absolute():
-        raise OSError('缺少受信解包目录')
-    extraction = Path(extraction)
-    root = extraction.resolve(strict=True)
-    original = root.stat()
-    if extraction.is_symlink() or not root.name.startswith('_MEI') or not stat.S_ISDIR(original.st_mode):
-        raise OSError('无法核对单文件包解包边界')
-    if any(value and name.startswith('DYLD_') for name, value in os.environ.items()):
-        raise OSError('无法核对被覆盖的原生库加载路径')
-    executable = Path(sys.executable).resolve(strict=True)
-    package = _verified_content(executable)
-
-    def bundled(path):
-        if path.resolve(strict=True) != path or not path.is_relative_to(root):
-            raise OSError('解包文件超出原包范围')
-        return _verified_content(path)['sha256']
-
-    contents = {}
-    for module, name in ((image_core, '_imaging'), (font_core, '_imagingft')):
-        origin = getattr(module, '__file__', None)
-        if not isinstance(origin, str):
-            raise OSError('Pillow 原生扩展来源不可核对')
-        path = Path(origin)
-        if path.is_relative_to(extraction):
-            relative = path.relative_to(extraction)
-        else:
-            relative = path.relative_to(root)
-        if relative.parent != Path('PIL') or not re.fullmatch(rf'{name}\.[^/]+\.so', relative.name):
-            raise OSError('Pillow 原生扩展不属于已知包布局')
-        contents[relative.as_posix()] = bundled(root / relative)
-
-    dylibs = root / 'PIL' / '.dylibs'
-    if dylibs.resolve(strict=True) != dylibs or not dylibs.is_dir():
-        raise OSError('缺少包内 Pillow 依赖')
-    expected = _packaged_pillow_libraries(executable, tuple(package['file_identity'].values()))
-    dependencies = sorted(dylibs.glob('*.dylib'))
-    if {library.relative_to(root).as_posix() for library in dependencies} != expected:
-        raise OSError('解包后的 Pillow 动态库与原包文件清单不一致')
-    if not all(any(library.name.startswith(stem) for library in dependencies)
-            for stem in ('libfreetype.', 'libharfbuzz.')):
-        raise OSError('缺少包内 Pillow 动态库')
-    for library in dependencies:
-        # Mach-O rpaths point to the extraction root. Only the aliases created
-        # by this archive may redirect into the packaged Pillow dependencies.
-        alias = root / library.name
-        if alias.readlink() != library.relative_to(root) or alias.resolve(strict=True) != library:
-            raise OSError('Pillow 动态库别名已变化')
-        contents[library.relative_to(root).as_posix()] = bundled(library)
-    if (not os.path.samestat(original, extraction.stat())
-            or Path(sys.executable).resolve(strict=True) != executable
-            or file_identity(executable) != package['file_identity']):
-        raise OSError('原包或解包目录在核对期间已被替换')
-
-    return {'kind': 'pyinstaller-macos-pillow-v2',
-        'package': {'path': str(executable), **package}, 'contents': contents}
 
 
 def picture_basis(window, layers, recipe, asset, *, threads, backend_identity):
@@ -176,6 +71,10 @@ def picture_basis(window, layers, recipe, asset, *, threads, backend_identity):
         if not isinstance(family, str) or not family.strip():
             return None
         families.add(family.strip())
+    # The one-file archive is not evidence of which native raster libraries
+    # were loaded after extraction. Regenerate captioned frames in that case.
+    if families and getattr(sys, 'frozen', False):
+        return None
     ffmpeg, ffprobe = shutil.which('ffmpeg'), shutil.which('ffprobe')
     if not ffmpeg or not ffprobe:
         return None
@@ -190,25 +89,16 @@ def picture_basis(window, layers, recipe, asset, *, threads, backend_identity):
         for family in sorted(families):
             path, face = montage._resolve_subtitle_font(family)
             fonts[family] = {'file': _installed(path), 'face': face}
-        raster = [_implementation(module) for module in (Image, ImageDraw, ImageFont)] if fonts else []
-        if fonts:
-            if getattr(sys, 'frozen', False) and sys.platform == 'darwin':
-                try:
-                    raster.append(_frozen_pillow_identity(Image.core, ImageFont.core))
-                except (OSError, ValueError, RuntimeError, struct.error):
-                    return None
-            else:
-                raster.extend(_implementation(module) for module in (Image.core, ImageFont.core))
-        runtime = {'ffmpeg': _installed(ffmpeg), 'ffprobe': _installed(ffprobe),
-            'renderer': _implementation(montage),
-            'os': list(os.uname()) if hasattr(os, 'uname') else None,
-            'raster': raster,
-            'freetype': features.version_module('freetype2') if fonts else None,
-            'raqm': features.version_feature('raqm') if fonts else None,
-            'fonts': fonts}
-    except OSError:
-        return None
-    if not runtime['os']:
+        raster = [_implementation(module) for module in
+                  (Image, ImageDraw, ImageFont, Image.core, ImageFont.core)] if fonts else []
+        runtime = {"ffmpeg": _installed(ffmpeg), "ffprobe": _installed(ffprobe),
+            "renderer": _implementation(montage),
+            "os": list(os.uname()) if hasattr(os, "uname") else list(platform.uname()),
+            "raster": raster,
+            "freetype": features.version_module("freetype2") if fonts else None,
+            "raqm": features.version_feature("raqm") if fonts else None,
+            "fonts": fonts}
+    except (OSError, ValueError):
         return None
     return {'contract': PICTURE_FRAGMENT_CONTRACT, 'recipe': recipe, 'threads': threads,
         'backend_identity': backend_identity,
