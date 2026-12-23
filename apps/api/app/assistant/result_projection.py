@@ -708,7 +708,7 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
         operation_type = proposal["operation"]["operation_type"]
         trim = preview.get("semantic_trim") if operation_type == "RemoveTimelineRanges" else None
         if trim:
-            from app.creation.skills.semantic_trim import sanitize_trim_text
+            from app.creation.skills.semantic_trim import clip_speech_text, sanitize_trim_text
 
             orig_ms = trim.get("original_duration_ms")
             ret_ms = trim.get("retained_duration_ms")
@@ -724,7 +724,7 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
             if summary_text:
                 lines.append(f"保留内容包括{summary_text}。")
             deleted_lines = [
-                f"- 删除「{sanitize_trim_text(section['text'], limit=80, fallback='该句段')}」，"
+                f"- 删除「{clip_speech_text(section['text'], limit=80, fallback='该句段')}」，"
                 f"{sanitize_trim_text(section['reason'], limit=64, fallback='去除重复或冗余表达')}。"
                 for cut in (trim.get("deleted") or []) for section in (cut.get("sections") or [])
             ]

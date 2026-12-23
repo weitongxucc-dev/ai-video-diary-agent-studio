@@ -28,14 +28,24 @@ _TRIM_JARGON = re.compile(
     r"|(?<![A-Za-z0-9_])(?:traceback|errno|stacktrace|stack\s*trace|status\s*code|exit\s*code"
     r"|service\s+unavailable|internal\s+server|bad\s+gateway|gateway\s+timeout|timeout"
     r"|sqlite3?|nonetype|undefined|nan|jsondecode|pydantic|fastapi|uvicorn|0x[0-9a-f]+)(?![A-Za-z0-9_])"
-    r"|(?<![A-Za-z0-9_])[a-z][a-z0-9]*(?:_[a-z0-9]+)+(?![A-Za-z0-9_])"
+    r"|(?<![A-Za-z0-9_])(?:_+[a-z0-9][a-z0-9_]*|[a-z0-9]+_[a-z0-9_]+)(?![A-Za-z0-9_])"
     r"|(?<![A-Za-z0-9_])[a-z][a-z0-9_.-]+\s*[:：=＝]\s*\S+"
-    r"|(?:https?://|file://|\.(?:py|tsx?|mjs)(?::\d+)?(?![A-Za-z0-9_])))"
+    r"|(?:https?://|file://|(?<![A-Za-z0-9_])/[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+"
+    r"|[A-Za-z]:\\[A-Za-z0-9_.\-\\]+"
+    r"|\.(?:py|tsx?|mjs|log|json|db|sqlite|sh|env)(?::\d+)?(?![A-Za-z0-9_])))"
 )
 _PREVIEW_DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*秒")
 _DELETED_SECTION_RE = re.compile(r"「([^」]+)」([^；]+)")
 _IN_FLIGHT_TRIM_LOCK = threading.Lock()
 _IN_FLIGHT_TRIM_REQUESTS: set[str] = set()
+
+
+def clip_speech_text(value: object, *, limit: int = 80, fallback: str = "") -> str:
+    """Keep the user's own spoken transcript intact while normalizing whitespace and length."""
+    text = " ".join(str(value or "").split()).strip()
+    if not text:
+        return fallback
+    return text[:limit] + ("…" if len(text) > limit else "")
 
 
 def _parse_preview_duration_ms(preview_side: object) -> int | None:
@@ -48,12 +58,14 @@ def _parse_preview_duration_ms(preview_side: object) -> int | None:
 
 
 def _recover_trim_summary(repository, task, member_id: str, request: 'TrimRequest',
-                          preview_event_id: str, preview_response: dict) -> dict | None:
-    """Verify preview ownership and reconstruct truthful durations/deletions without fabrication."""
+                          preview_event_id: str, preview_response: dict,
+                          *, origin: dict | None = None) -> dict | None:
+    """Verify preview ownership against real repository records and reconstruct truthful durations/deletions."""
     if not isinstance(preview_response, dict):
         return None
     proposal = preview_response.get('proposal')
-    if not isinstance(proposal, dict):
+    resp_intent = preview_response.get('intent')
+    if not isinstance(proposal, dict) or not isinstance(resp_intent, dict):
         return None
     proposal_id = proposal.get('id')
     if (not isinstance(proposal_id, str) or not proposal_id
@@ -69,26 +81,54 @@ def _recover_trim_summary(repository, task, member_id: str, request: 'TrimReques
     claim_payload = preview_claim.payload if isinstance(preview_claim.payload, dict) else {}
     if (preview_claim.task_id != task.id
             or claim_payload.get('member_id') != member_id
-            or claim_payload.get('request_id') != str(request.request_id)):
+            or claim_payload.get('request_id') != str(request.request_id)
+            or claim_payload.get('phase') not in {None, 'preview'}):
         return None
+    claim_inputs = claim_payload.get('inputs') if isinstance(claim_payload.get('inputs'), dict) else {}
+    if ('expected_timeline_version_id' in claim_inputs
+            and claim_inputs.get('expected_timeline_version_id') != request.expected_timeline_version_id):
+        return None
+    if ('expected_timeline_sequence' in claim_inputs
+            and claim_inputs.get('expected_timeline_sequence') != request.expected_timeline_sequence):
+        return None
+    expected_turn_id = (origin or {}).get('assistant_turn_id') or request.assistant_turn_id
+    expected_input_id = (origin or {}).get('input_id')
+    if ('assistant_turn_id' in claim_inputs
+            and claim_inputs.get('assistant_turn_id') != expected_turn_id):
+        return None
+
     if (stored.task_id != task.id or stored.workspace_id != task.workspace_id
-            or stored.operation.operation_type != 'RemoveTimelineRanges'
-            or intent.task_id != task.id or intent.workspace_id != task.workspace_id):
+            or intent.task_id != task.id or intent.workspace_id != task.workspace_id
+            or proposal.get('intent_id') != stored.intent_id
+            or resp_intent.get('id') != stored.intent_id
+            or resp_intent.get('task_id') != task.id
+            or resp_intent.get('workspace_id') != task.workspace_id):
         return None
-    payload = stored.operation.payload if isinstance(stored.operation.payload, dict) else {}
+    operation = stored.operation if isinstance(stored.operation, dict) else {}
+    if operation.get('operation_type') != 'RemoveTimelineRanges':
+        return None
+    payload = operation.get('payload') if isinstance(operation.get('payload'), dict) else {}
     base_version_id = payload.get('base_version_id')
     if base_version_id != request.expected_timeline_version_id:
         return None
-    req_source = (intent.constraints or {}).get('request_source') or {}
-    if (request.assistant_turn_id and req_source.get('assistant_turn_id')
-            and req_source.get('assistant_turn_id') != request.assistant_turn_id):
+    raw_source = (intent.constraints or {}).get('request_source')
+    req_source = raw_source if isinstance(raw_source, dict) else {}
+    if expected_turn_id is not None:
+        if req_source.get('assistant_turn_id') != expected_turn_id:
+            return None
+    elif req_source.get('assistant_turn_id') is not None:
+        return None
+    if expected_input_id is not None and req_source.get('input_id') != expected_input_id:
+        return None
+    if req_source.get('member_id') is not None and req_source.get('member_id') != member_id:
         return None
 
     range_edit = payload.get('range_edit') if isinstance(payload.get('range_edit'), dict) else {}
     raw_ranges = range_edit.get('removed_ranges_ms') or []
     ranges = [
         (int(start), int(end)) for start, end in raw_ranges
-        if isinstance(start, int) and isinstance(end, int) and end > start
+        if isinstance(start, int) and not isinstance(start, bool)
+        and isinstance(end, int) and not isinstance(end, bool) and end > start
     ]
     removed_ms = sum(end - start for start, end in ranges)
 
@@ -116,7 +156,7 @@ def _recover_trim_summary(repository, task, member_id: str, request: 'TrimReques
     raw_reason = str(range_edit.get('reason') or '')
     parsed_sections = [
         {
-            'text': sanitize_trim_text(text, limit=80, fallback='该句段'),
+            'text': clip_speech_text(text, limit=80, fallback='该句段'),
             'reason': sanitize_trim_text(reason, limit=64, fallback='去除重复或冗余表达'),
         }
         for text, reason in _DELETED_SECTION_RE.findall(raw_reason)
@@ -379,7 +419,8 @@ def run_semantic_trim(repository, task, member_id, request: TrimRequest, *, inst
             preview_result = records.read_edit_request_result(task, preview_event_id)
             if preview_result and preview_result['status_code'] == 200:
                 recovered_summary = _recover_trim_summary(
-                    repository, task, member_id, request, preview_event_id, preview_result['response']
+                    repository, task, member_id, request, preview_event_id, preview_result['response'],
+                    origin=origin,
                 )
                 if recovered_summary is not None:
                     recovered = {
@@ -413,7 +454,7 @@ def run_semantic_trim(repository, task, member_id, request: TrimRequest, *, inst
                 raise EditPreviewRejected(502, str(exc)) from exc
             sections = {s.id: s for s in facts.document.sections}
             safe_texts = {
-                key: sanitize_trim_text(sections[key].text, limit=80, fallback=f'第{key}句')
+                key: clip_speech_text(sections[key].text, limit=80, fallback=f'第{key}句')
                 for key in sections
             }
             deleted = [{**asdict(cut), 'sections': [{'id': key, 'text': safe_texts[key], 'reason': reasons[key]}
