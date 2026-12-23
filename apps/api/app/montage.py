@@ -38,7 +38,7 @@ from app.host_resource_probes import (
     ResourceAdmission,
     ResourceAdmissionRejected,
     ResourceSamplingUnavailable,
-    admit_resource,
+    admit_resource, is_accelerated_export,
     sample_host_capacity,
 )
 from app.canvas import AspectRatio, canvas_size
@@ -51,7 +51,7 @@ from app.media.video_track_picture import (PictureSpan, black_picture_input, ext
     picture_frame, track_picture_spans, trim_picture_frames, visible_transition_frames)
 from app.subtitle_schedule import subtitle_schedule, schedule_srt, narration_schedule
 from app.material_speech import speech_text_for_range
-from app.media_encoder import (SOFTWARE_H264, VideoEncoder, hardware_initialization_failed,
+from app.media_encoder import (DIRECT_EXPORT, SOFTWARE_H264, VideoEncoder, hardware_initialization_failed,
                                select_video_encoder)
 from app.models import Episode, EpisodeStatus, ScriptPackage, utc_now
 from app.production import (
@@ -75,7 +75,6 @@ MontagePlanStatus = Literal[
 ]
 
 logger = logging.getLogger(__name__)
-DIRECT_EXPORT = "ffmpeg-direct/v1"
 
 
 class MontageRenderError(OSError):
@@ -896,7 +895,7 @@ def _voice_cut_fades(timeline: AudioTimeline | None) -> list[str]:
     return [f"aeval='val(ch)*{gain}':channel_layout=same"]
 
 
-def _compatible_video_copy(plan, size, *, run):
+def _compatible_video_copy(plan, size, *, run, resolved_source=None):
     if len(plan.clips) != 1 or track_picture_spans(plan) is not None:
         return None
     clip = plan.clips[0]
@@ -904,11 +903,14 @@ def _compatible_video_copy(plan, size, *, run):
             or clip.transition_in_seconds or clip.source_end_seconds != clip.timeline_end_seconds
             or clip.timeline_end_seconds != plan.duration_seconds or plan.graphic_overlays):
         return None
-    source = Path(clip.source_path).resolve()
+    source = Path(resolved_source or clip.source_path).resolve()
     if source.suffix.lower() not in {".mp4", ".mov"} or not source.is_file():
         return None
-    result = run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_streams", "-of", "json", str(source)])
-    streams = json.loads(result.stdout)["streams"]
+    result = run(["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-select_streams", "v",
+        "-show_entries", "stream=width,height,codec_name,pix_fmt,sample_aspect_ratio,avg_frame_rate,r_frame_rate,"
+        "start_pts,duration,duration_ts,time_base:stream_disposition=attached_pic:stream_side_data=rotation",
+        "-of", "json", str(source)])
+    streams = json.loads(result.stdout).get("streams", [])
     if len(streams) != 1:
         return None
     stream = streams[0]
@@ -921,6 +923,16 @@ def _compatible_video_copy(plan, size, *, run):
             and duration is not None and abs(duration - plan.duration_seconds) < 0.001):
         return source
     return None
+
+
+def probe_original_video_copy(plan, size, resolved_source) -> bool:
+    def run(command):
+        return subprocess.run(command, check=True, capture_output=True, timeout=3)
+
+    try:
+        return _compatible_video_copy(plan, size, run=run, resolved_source=resolved_source) is not None
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError):
+        return False
 
 
 class MontageRenderer:
@@ -1129,6 +1141,9 @@ class MontageRenderer:
                     can_copy=copy_source is not None) if direct else (SOFTWARE_H264, None))
 
                 def encode(selected):
+                    if (direct and selected == SOFTWARE_H264 and is_accelerated_export(resources)
+                            and budget.exceeds_picture_limits(resources, resources["timeout_seconds"])):
+                        raise OSError("当前无法使用加速导出，这段视频超出普通导出的设备上限。请检查设备后重试。")
                     command = self.build_command(plan, narration_path, staged_output, subtitle_overlays,
                         subtitle_intervals=intervals, overlay_positions=overlay_positions,
                         subtitle_sequence=subtitle_sequence, picture_sequence=picture_sequence,

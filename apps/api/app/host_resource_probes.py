@@ -132,18 +132,36 @@ class CpuRenderBudget:
         return (0 < min(width, height) <= min(self.max_width_px, self.max_height_px)
                 and max(width, height) <= max(self.max_width_px, self.max_height_px))
 
-    def exceeds_picture_limits(self, resources, picture_timeout, *, preview=False, prepared_orientation_only=False):
+    def exceeds_picture_limits(self, resources, picture_timeout, *, preview=False, prepared_orientation_only=False,
+                               accelerated=False):
         """Use the same calibrated picture bounds for path selection and admission."""
         width, height = resources["width_px"], resources["height_px"]
-        return (resources["duration_seconds"] > self.max_duration_seconds
+        # Extend the media clock only. The existing device calibration still
+        # owns all concurrent, process, disk and elapsed-time ceilings.
+        duration_limit = max(self.max_duration_seconds, 600) if accelerated else self.max_duration_seconds
+        pixel_limit = max(self.max_pixel_seconds, 1920 * 1080 * 600) if accelerated else self.max_pixel_seconds
+        return (resources["duration_seconds"] > duration_limit
                 or not self.allows_picture_size(width, height, prepared_orientation_only=prepared_orientation_only)
-                or width * height * resources["duration_seconds"] * (2 if preview else 1) > self.max_pixel_seconds
+                or width * height * resources["duration_seconds"] * (2 if preview else 1) > pixel_limit
                 or resources["input_bytes"] > self.max_input_bytes
                 or resources["clip_count"] > self.max_clip_count
                 or resources["overlay_count"] > self.max_overlay_count
                 or resources["max_output_bytes"] > self.max_output_bytes
                 or resources["threads"] > self.max_threads
                 or picture_timeout > self.max_timeout_seconds)
+
+
+def is_accelerated_export(resources) -> bool:
+    from app.media_encoder import DIRECT_EXPORT, hardware_encoder_name
+
+    encoder = resources.get("picture_encoder")
+    if (resources.get("kind") != "creation_render" or resources.get("picture_export") != DIRECT_EXPORT
+            or "picture_fragment_unit" in resources or encoder is None):
+        return False
+    if encoder == "copy":
+        return (resources.get("video_only") is True and "audio_mix" not in resources
+                and resources.get("clip_count") == 1 and resources.get("overlay_count") == 0)
+    return encoder == hardware_encoder_name()
 
 
 @dataclass(frozen=True)
@@ -1580,7 +1598,11 @@ class HostResourceProbe:
                         or picture_timeout >= resources["timeout_seconds"]
                         or resources["timeout_seconds"] != presenter_render_total_timeout(picture_timeout, audio_timeout)):
                     return decision(False, "render_phase_timeout_contract_invalid")
+            accelerated = is_accelerated_export(resources)
+            if "picture_encoder" in resources and not accelerated:
+                return decision(False, "direct_encoder_scope_invalid")
             if render.exceeds_picture_limits(resources, picture_timeout, preview=kind == "task_clip_preview",
+                    accelerated=accelerated,
                     prepared_orientation_only=kind != "creation_render"):
                 return decision(False, "declared_resources_exceed_budget")
             required_memory = self.budget.min_available_memory_bytes + (0 if running_render else render.additional_memory_bytes)
@@ -2039,6 +2061,11 @@ class HostResourceProbe:
         return resources
 
     def admit(self, request: WorkRequest) -> HostResourceDecision:
+        resources = request.resources
+        accelerated = is_accelerated_export(resources)
+        if accelerated:
+            if request.owner_type != "creation_job" or not request.unit_key.startswith("render:"):
+                return HostResourceDecision(False, dict(resources), {}, "direct_export_owner_invalid")
         if (request.resources.get("kind") == "material_scene_window"
                 and not self._scene_scope_matches(request, request.resources)):
             return HostResourceDecision(None, {}, {}, "scene_preparation_scope_mismatch")
@@ -2056,6 +2083,16 @@ class HostResourceProbe:
                 and (request.owner_type != 'device_preparation' or request.unit_key != 'narration-prepare:v1')):
             return HostResourceDecision(False, dict(request.resources), {}, 'narration_preparation_owner_invalid')
         decision = self._sample(self._effective_render_resources(request, request.resources))
+        if (decision.verdict is True and accelerated and decision.declared.get("kind") == "creation_render"
+                and resources["picture_encoder"] != "copy"
+                and self.budget.cpu_render.exceeds_picture_limits(resources, resources["timeout_seconds"])):
+            # Only the expanded envelope requires a live encoder. Under the
+            # same permit the renderer rechecks it before accepting any frames.
+            from app.media_encoder import probe_export_hardware
+
+            if probe_export_hardware(resources["width_px"], resources["height_px"], resources["threads"]) != resources["picture_encoder"]:
+                decision = HostResourceDecision(False, decision.declared, decision.checks,
+                                                "direct_encoder_unavailable", decision.observed_interval_seconds)
         if decision.verdict is not True:
             logger.warning("Device resource admission: %s", json.dumps({
                 "request_id": request.id,

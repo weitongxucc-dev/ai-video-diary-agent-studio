@@ -2,7 +2,15 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+import shutil
+import subprocess
 import sys
+import time
+
+
+DIRECT_EXPORT = "ffmpeg-direct/v1"
 
 
 @dataclass(frozen=True)
@@ -25,6 +33,42 @@ _HARDWARE = {
     "darwin": VideoEncoder("h264_videotoolbox", True, ("-allow_sw", "0", "-prio_speed", "1")),
     "win32": VideoEncoder("h264_nvenc", True, ("-preset", "p4", "-rc", "vbr")),
 }
+
+
+def hardware_encoder_name() -> str | None:
+    candidate = _HARDWARE.get(sys.platform)
+    return candidate.encoder_name if candidate is not None else None
+
+
+def probe_export_hardware(width: int, height: int, threads: int) -> str | None:
+    if hardware_encoder_name() is None:
+        return None
+    executable = shutil.which("ffmpeg")
+    if executable is None:
+        return None
+    executable = Path(executable).resolve()
+    try:
+        revision = executable.stat()
+    except OSError:
+        return None
+    return _probe_export_hardware(str(executable), revision.st_ino, revision.st_mtime_ns,
+                                  width, height, threads, int(time.monotonic() // 30))
+
+
+@lru_cache(maxsize=32)
+def _probe_export_hardware(executable, inode, mtime_ns, width, height, threads, observation_window):
+    def run(command):
+        # No user media or output files are involved in this capability check.
+        bounded = [executable, "-filter_threads", str(threads), "-filter_complex_threads", str(threads),
+                   *command[1:-1], "-threads:v", str(threads), command[-1]]
+        try:
+            return subprocess.run(bounded, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  timeout=3, check=False).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+
+    encoder, _ = select_video_encoder((width, height), run_probe=run)
+    return encoder.encoder_name if encoder.hardware_accelerated else None
 
 
 def select_video_encoder(size: tuple[int, int], *, run_probe: Callable[[list[str]], bool],
