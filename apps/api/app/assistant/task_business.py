@@ -455,10 +455,12 @@ class TaskBusiness:
             if event.get('phase') != 'execution' or event.get('job_id') != preview['job_id']:
                 raise TaskBusinessRejected('成片回读必须属于原制作结果', kind='conflict')
             return self.finish(claim, reply, original_execution_id=event['job_id'], runtime_receipt=runtime_receipt)
+        if isinstance(preview, dict) and preview.get('kind') == 'semantic_trim_without_proposal':
+            return self.finish(claim, reply, semantic_trim_without_proposal=True, runtime_receipt=runtime_receipt)
         return self.finish(claim, reply, runtime_receipt=runtime_receipt)
 
     def finish(self, claim, reply, *, script_window_request=None, quality_continuation=None, reported_media=None,
-               original_execution_id=None, runtime_receipt=None):
+               original_execution_id=None, semantic_trim_without_proposal=False, runtime_receipt=None):
         """Project real host receipts; a model's proposed result is never adopted here."""
         goal=self.conversations.get_task_goal(claim['turn_id'])
         if (goal is None or goal['current_turn_id']!=claim['turn_id'] or goal['status']!='running'
@@ -569,6 +571,8 @@ class TaskBusiness:
             'input_id':goal.get('source_input_id'),'input_turn_id':goal.get('source_input_turn_id')}
         from fastapi.encoders import jsonable_encoder
         result = {'kind':'task_turn','response':response,'goal_business_actions':proofs}
+        if semantic_trim_without_proposal:
+            result['semantic_trim_without_proposal'] = True
         from app.assistant.trace import runtime_receipt_fields
         result.update(runtime_receipt_fields(runtime_receipt))
         self.conversations.finish_turn(claim['turn_id'],'completed',reply,

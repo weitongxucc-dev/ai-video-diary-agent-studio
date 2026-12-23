@@ -23,31 +23,133 @@ from .cut_guard import guard_cuts
 
 
 _TRIM_JARGON = re.compile(
-    r"(?i)(?:(?<![A-Za-z0-9_])http(?:/\d(?:\.\d)?)?\s*\d{3}(?![A-Za-z0-9_])"
+    r"(?i)(?:(?<![A-Za-z0-9_])http(?:/\d(?:\.\d)?)?(?:\s*\d{3})?(?![A-Za-z0-9_])"
     r"|(?<![A-Za-z0-9_])[a-z0-9_]*(?:error|exception)(?![A-Za-z0-9_])"
-    r"|(?<![A-Za-z0-9_])(?:traceback|errno|stacktrace|service\s+unavailable|bad\s+gateway|gateway\s+timeout)(?![A-Za-z0-9_])"
-    r"|(?<![A-Za-z0-9_])[a-z][a-z0-9_]*(?:_[a-z0-9_]+)+\s*[:=]\s*\S+"
-    r"|(?<![A-Za-z0-9_])[a-z][a-z0-9_]{2,}\s*=\s*\S+)"
+    r"|(?<![A-Za-z0-9_])(?:traceback|errno|stacktrace|stack\s*trace|status\s*code|exit\s*code"
+    r"|service\s+unavailable|internal\s+server|bad\s+gateway|gateway\s+timeout|timeout"
+    r"|sqlite3?|nonetype|undefined|nan|jsondecode|pydantic|fastapi|uvicorn|0x[0-9a-f]+)(?![A-Za-z0-9_])"
+    r"|(?<![A-Za-z0-9_])[a-z][a-z0-9]*(?:_[a-z0-9]+)+(?![A-Za-z0-9_])"
+    r"|(?<![A-Za-z0-9_])[a-z][a-z0-9_.-]+\s*[:：=＝]\s*\S+"
+    r"|(?:https?://|file://|\.(?:py|tsx?|mjs)(?::\d+)?(?![A-Za-z0-9_])))"
 )
+_PREVIEW_DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*秒")
+_DELETED_SECTION_RE = re.compile(r"「([^」]+)」([^；]+)")
 _IN_FLIGHT_TRIM_LOCK = threading.Lock()
 _IN_FLIGHT_TRIM_REQUESTS: set[str] = set()
 
 
-def _recovered_trim_summary(preview_response: dict, target_ms: int) -> dict:
-    proposal = preview_response.get('proposal') if isinstance(preview_response, dict) else None
-    payload = ((proposal or {}).get('operation') or {}).get('payload') or {}
-    ranges = (payload.get('range_edit') or {}).get('removed_ranges_ms') or []
-    removed_ms = sum(int(end) - int(start) for start, end in ranges if isinstance(start, int) and isinstance(end, int) and end > start)
-    retained_ms = max(0, target_ms)
-    return {
-        'original_duration_ms': retained_ms + removed_ms,
-        'target_duration_ms': target_ms,
+def _parse_preview_duration_ms(preview_side: object) -> int | None:
+    if not isinstance(preview_side, dict):
+        return None
+    match = _PREVIEW_DURATION_RE.match(str(preview_side.get('detail') or ''))
+    if not match:
+        return None
+    return round(float(match.group(1)) * 1000)
+
+
+def _recover_trim_summary(repository, task, member_id: str, request: 'TrimRequest',
+                          preview_event_id: str, preview_response: dict) -> dict | None:
+    """Verify preview ownership and reconstruct truthful durations/deletions without fabrication."""
+    if not isinstance(preview_response, dict):
+        return None
+    proposal = preview_response.get('proposal')
+    if not isinstance(proposal, dict):
+        return None
+    proposal_id = proposal.get('id')
+    if (not isinstance(proposal_id, str) or not proposal_id
+            or proposal.get('task_id') != task.id
+            or proposal.get('workspace_id') != task.workspace_id):
+        return None
+    try:
+        preview_claim = repository.execution_records.get_task_event(task.workspace_id, preview_event_id)
+        stored = repository.edit_records.get_edit_proposal(task.workspace_id, proposal_id)
+        intent = repository.edit_records.get_edit_intent(task.workspace_id, stored.intent_id)
+    except KeyError:
+        return None
+    claim_payload = preview_claim.payload if isinstance(preview_claim.payload, dict) else {}
+    if (preview_claim.task_id != task.id
+            or claim_payload.get('member_id') != member_id
+            or claim_payload.get('request_id') != str(request.request_id)):
+        return None
+    if (stored.task_id != task.id or stored.workspace_id != task.workspace_id
+            or stored.operation.operation_type != 'RemoveTimelineRanges'
+            or intent.task_id != task.id or intent.workspace_id != task.workspace_id):
+        return None
+    payload = stored.operation.payload if isinstance(stored.operation.payload, dict) else {}
+    base_version_id = payload.get('base_version_id')
+    if base_version_id != request.expected_timeline_version_id:
+        return None
+    req_source = (intent.constraints or {}).get('request_source') or {}
+    if (request.assistant_turn_id and req_source.get('assistant_turn_id')
+            and req_source.get('assistant_turn_id') != request.assistant_turn_id):
+        return None
+
+    range_edit = payload.get('range_edit') if isinstance(payload.get('range_edit'), dict) else {}
+    raw_ranges = range_edit.get('removed_ranges_ms') or []
+    ranges = [
+        (int(start), int(end)) for start, end in raw_ranges
+        if isinstance(start, int) and isinstance(end, int) and end > start
+    ]
+    removed_ms = sum(end - start for start, end in ranges)
+
+    stored_preview = stored.preview if isinstance(stored.preview, dict) else {}
+    original_ms = _parse_preview_duration_ms(stored_preview.get('before'))
+    retained_ms = _parse_preview_duration_ms(stored_preview.get('after'))
+    if original_ms is None or retained_ms is None:
+        try:
+            base_version = repository.timeline_records.get_timeline_version(task.workspace_id, base_version_id)
+            raw_plan = (base_version.snapshot or {}).get('montage')
+            if raw_plan:
+                plan_ms = round(creation_task_montage_plan_from_payload(raw_plan).duration_seconds * 1000)
+                if original_ms is None:
+                    original_ms = plan_ms
+                if retained_ms is None and ranges:
+                    retained_ms = max(0, original_ms - removed_ms)
+        except (KeyError, ValueError, TypeError):
+            pass
+
+    within_target: bool | None = None
+    if isinstance(retained_ms, int):
+        tolerance = min(5000, max(500, request.target_duration_ms // 10))
+        within_target = abs(retained_ms - request.target_duration_ms) <= tolerance
+
+    raw_reason = str(range_edit.get('reason') or '')
+    parsed_sections = [
+        {
+            'text': sanitize_trim_text(text, limit=80, fallback='该句段'),
+            'reason': sanitize_trim_text(reason, limit=64, fallback='去除重复或冗余表达'),
+        }
+        for text, reason in _DELETED_SECTION_RE.findall(raw_reason)
+    ]
+    deleted: list[dict] = []
+    if ranges:
+        if len(parsed_sections) == len(ranges):
+            for (start, end), section in zip(ranges, parsed_sections):
+                deleted.append({'start_ms': start, 'end_ms': end, 'sections': [section]})
+        else:
+            for idx, (start, end) in enumerate(ranges):
+                deleted.append({
+                    'start_ms': start,
+                    'end_ms': end,
+                    'sections': parsed_sections if idx == 0 else [],
+                })
+    elif parsed_sections:
+        deleted.append({'sections': parsed_sections})
+
+    summary = {
+        'original_duration_ms': original_ms,
+        'target_duration_ms': request.target_duration_ms,
         'retained_duration_ms': retained_ms,
-        'within_target_range': True,
-        'retained_summary': '已生成的口播精剪方案',
-        'deleted': [],
+        'within_target_range': within_target,
+        'retained_summary': '',
+        'deleted': deleted,
         'retained_segments': [],
     }
+    if not parsed_sections and raw_reason:
+        safe_reason = sanitize_trim_text(raw_reason, limit=160)
+        if safe_reason:
+            summary['deleted_reason'] = safe_reason
+    return summary
 
 
 def sanitize_trim_text(value: object, *, limit: int = 120, fallback: str = "") -> str:
@@ -276,13 +378,17 @@ def run_semantic_trim(repository, task, member_id, request: TrimRequest, *, inst
             preview_event_id = records.edit_request_event_id(task.workspace_id, member_id, request.request_id, 'preview')
             preview_result = records.read_edit_request_result(task, preview_event_id)
             if preview_result and preview_result['status_code'] == 200:
-                recovered = {
-                    'request_id': str(request.request_id),
-                    'semantic_trim': _recovered_trim_summary(preview_result['response'], request.target_duration_ms),
-                    'preview': preview_result['response'],
-                }
-                records.save_edit_request_result(task, event_id, status_code=200, response=recovered)
-                return recovered
+                recovered_summary = _recover_trim_summary(
+                    repository, task, member_id, request, preview_event_id, preview_result['response']
+                )
+                if recovered_summary is not None:
+                    recovered = {
+                        'request_id': str(request.request_id),
+                        'semantic_trim': recovered_summary,
+                        'preview': preview_result['response'],
+                    }
+                    records.save_edit_request_result(task, event_id, status_code=200, response=recovered)
+                    return recovered
             failed_msg = '上次精剪未能完成保存，作品未改动。请重新发起精剪。'
             records.save_edit_request_result(task, event_id, status_code=500, response={'message': failed_msg})
             raise EditPreviewRejected(500, failed_msg)

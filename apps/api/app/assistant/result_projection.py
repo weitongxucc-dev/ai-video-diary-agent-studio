@@ -710,18 +710,28 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
         if trim:
             from app.creation.skills.semantic_trim import sanitize_trim_text
 
-            lines = [f"已准备口播精剪，预计从 {trim['original_duration_ms'] / 1000:g} 秒缩短到 "
-                     f"{trim['retained_duration_ms'] / 1000:g} 秒。"]
-            if not trim["within_target_range"]:
-                lines.append(f"目标是 {trim['target_duration_ms'] / 1000:g} 秒，当前方案与目标时长仍有差距。")
+            orig_ms = trim.get("original_duration_ms")
+            ret_ms = trim.get("retained_duration_ms")
+            target_ms = trim.get("target_duration_ms")
+            if isinstance(orig_ms, int) and isinstance(ret_ms, int):
+                lines = [f"已准备口播精剪，预计从 {orig_ms / 1000:g} 秒缩短到 "
+                         f"{ret_ms / 1000:g} 秒。"]
+                if trim.get("within_target_range") is False and isinstance(target_ms, int):
+                    lines.append(f"目标是 {target_ms / 1000:g} 秒，当前方案与目标时长仍有差距。")
+            else:
+                lines = ["已准备口播精剪方案，详细时长请以工作台预览卡为准。"]
             summary_text = sanitize_trim_text(trim.get("retained_summary"), limit=120)
             if summary_text:
                 lines.append(f"保留内容包括{summary_text}。")
-            lines.extend(
+            deleted_lines = [
                 f"- 删除「{sanitize_trim_text(section['text'], limit=80, fallback='该句段')}」，"
                 f"{sanitize_trim_text(section['reason'], limit=64, fallback='去除重复或冗余表达')}。"
-                for cut in trim["deleted"] for section in cut["sections"]
-            )
+                for cut in (trim.get("deleted") or []) for section in (cut.get("sections") or [])
+            ]
+            if deleted_lines:
+                lines.extend(deleted_lines)
+            elif fallback_reason := sanitize_trim_text(trim.get("deleted_reason"), limit=160):
+                lines.append(f"删减说明：{fallback_reason}。")
         else:
             lines = [
                 proposal["summary"],
