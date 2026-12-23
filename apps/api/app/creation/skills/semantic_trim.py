@@ -74,27 +74,30 @@ def _recover_trim_summary(repository, task, member_id: str, request: 'TrimReques
         return None
     try:
         preview_claim = repository.execution_records.get_task_event(task.workspace_id, preview_event_id)
+        preview_result_event = repository.execution_records.get_task_event(task.workspace_id, preview_event_id + '_result')
         stored = repository.edit_records.get_edit_proposal(task.workspace_id, proposal_id)
         intent = repository.edit_records.get_edit_intent(task.workspace_id, stored.intent_id)
     except KeyError:
         return None
-    claim_payload = preview_claim.payload if isinstance(preview_claim.payload, dict) else {}
-    if (preview_claim.task_id != task.id
-            or claim_payload.get('member_id') != member_id
-            or claim_payload.get('request_id') != str(request.request_id)
-            or claim_payload.get('phase') not in {None, 'preview'}):
-        return None
-    claim_inputs = claim_payload.get('inputs') if isinstance(claim_payload.get('inputs'), dict) else {}
-    if ('expected_timeline_version_id' in claim_inputs
-            and claim_inputs.get('expected_timeline_version_id') != request.expected_timeline_version_id):
-        return None
-    if ('expected_timeline_sequence' in claim_inputs
-            and claim_inputs.get('expected_timeline_sequence') != request.expected_timeline_sequence):
-        return None
+
     expected_turn_id = (origin or {}).get('assistant_turn_id') or request.assistant_turn_id
     expected_input_id = (origin or {}).get('input_id')
-    if ('assistant_turn_id' in claim_inputs
-            and claim_inputs.get('assistant_turn_id') != expected_turn_id):
+
+    claim_payload = preview_claim.payload if isinstance(preview_claim.payload, dict) else {}
+    if (preview_claim.event_type != 'edit_request_claimed'
+            or preview_claim.task_id != task.id
+            or preview_result_event.task_id != task.id
+            or claim_payload.get('member_id') != member_id
+            or claim_payload.get('request_id') != str(request.request_id)
+            or claim_payload.get('phase') != 'preview'):
+        return None
+    claim_inputs = claim_payload.get('inputs')
+    if (not isinstance(claim_inputs, dict)
+            or claim_inputs.get('operation_type') != 'RemoveTimelineRanges'
+            or claim_inputs.get('expected_timeline_version_id') != request.expected_timeline_version_id
+            or claim_inputs.get('expected_timeline_sequence') != request.expected_timeline_sequence
+            or claim_inputs.get('request_id') != str(request.request_id)
+            or claim_inputs.get('assistant_turn_id') != expected_turn_id):
         return None
 
     if (stored.task_id != task.id or stored.workspace_id != task.workspace_id
@@ -105,22 +108,35 @@ def _recover_trim_summary(repository, task, member_id: str, request: 'TrimReques
             or resp_intent.get('workspace_id') != task.workspace_id):
         return None
     operation = stored.operation if isinstance(stored.operation, dict) else {}
-    if operation.get('operation_type') != 'RemoveTimelineRanges':
+    resp_operation = proposal.get('operation') if isinstance(proposal.get('operation'), dict) else {}
+    if (operation.get('operation_type') != 'RemoveTimelineRanges'
+            or resp_operation.get('operation_type') != 'RemoveTimelineRanges'):
         return None
     payload = operation.get('payload') if isinstance(operation.get('payload'), dict) else {}
+    resp_payload = resp_operation.get('payload') if isinstance(resp_operation.get('payload'), dict) else {}
     base_version_id = payload.get('base_version_id')
-    if base_version_id != request.expected_timeline_version_id:
+    if (base_version_id != request.expected_timeline_version_id
+            or resp_payload.get('base_version_id') != request.expected_timeline_version_id
+            or resp_payload != payload):
         return None
+
     raw_source = (intent.constraints or {}).get('request_source')
-    req_source = raw_source if isinstance(raw_source, dict) else {}
-    if expected_turn_id is not None:
-        if req_source.get('assistant_turn_id') != expected_turn_id:
-            return None
-    elif req_source.get('assistant_turn_id') is not None:
+    if not isinstance(raw_source, dict):
         return None
-    if expected_input_id is not None and req_source.get('input_id') != expected_input_id:
+    if (raw_source.get('member_id') != member_id
+            or raw_source.get('request_id') != str(request.request_id)
+            or raw_source.get('assistant_turn_id') != expected_turn_id
+            or raw_source.get('input_id') != expected_input_id):
         return None
-    if req_source.get('member_id') is not None and req_source.get('member_id') != member_id:
+    if 'workspace_id' in raw_source and raw_source.get('workspace_id') != task.workspace_id:
+        return None
+    if 'task_id' in raw_source and raw_source.get('task_id') != task.id:
+        return None
+    if ('expected_timeline_version_id' in raw_source
+            and raw_source.get('expected_timeline_version_id') != request.expected_timeline_version_id):
+        return None
+    if ('expected_timeline_sequence' in raw_source
+            and raw_source.get('expected_timeline_sequence') != request.expected_timeline_sequence):
         return None
 
     range_edit = payload.get('range_edit') if isinstance(payload.get('range_edit'), dict) else {}
