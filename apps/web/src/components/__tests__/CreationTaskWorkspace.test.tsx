@@ -1544,7 +1544,7 @@ describe("CreationTaskWorkspace", () => {
     expect(await screen.findByText(feedback)).toBeVisible();
     await waitFor(() => expect(input).toHaveValue(message));
     expect(screen.getByText(message, {selector: ".assistant-message-content"})).toBeVisible();
-    expect(screen.getByRole("button", {name: "继续编辑本条要求"})).toBeVisible();
+    expect(screen.getByRole("button", {name: "查看原要求"})).toBeEnabled();
     expect(screen.queryByText(/暂时无法确认|这轮回复未能完成|本轮未完成|QZX raw|edit_media_authorization_rejected|model_budget_blocked/)).not.toBeInTheDocument();
     expect(request).toHaveBeenCalledExactlyOnceWith(initial.task.id, expect.objectContaining({message}), expect.any(Function));
     if (configured) expect(request.mock.calls[0][1]).not.toHaveProperty("local_only");
@@ -1624,16 +1624,16 @@ describe("CreationTaskWorkspace", () => {
       renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial}/>);
       const input=await readyInput("文案要求");
       fireEvent.change(input,{target:{value:"核对当前文案"}});
-      fireEvent.click(await screen.findByRole("button",{name:"本轮模型：默认连接"}));
+      fireEvent.click(await screen.findByRole("button",{name:"本轮模型：默认模型"}));
       fireEvent.click(await screen.findByRole("button",{name:/MiniMax.*发送时核对/}));
       fireEvent.click(screen.getByRole("button",{name:"发送"}));
       await waitFor(() => expect(sendTurn).toHaveBeenCalledWith(task.id,expect.objectContaining({
         context_stage:"script", message:"核对当前文案", llm_connection:binding,
       }),expect.any(Function)));
       if (status) {
-        expect(await screen.findByText(/本次所选连接不可用，要求未发送/)).toBeVisible();
-        expect(screen.getAllByText(/本次所选连接不可用，要求未发送/)).toHaveLength(1);
-        expect(screen.getByRole("link",{name:"到设置核对连接"})).toHaveAttribute("href","/settings");
+        expect(await screen.findByText(/本轮模型不可用，要求未发送/)).toBeVisible();
+        expect(screen.getAllByText(/本轮模型不可用，要求未发送/)).toHaveLength(1);
+        expect(screen.getByRole("link",{name:"打开服务设置"})).toHaveAttribute("href","/settings?section=model");
         expect(input).toHaveValue("核对当前文案");
         expect(screen.getByRole("button",{name:"发送"})).toBeDisabled();
         expect(screen.queryByText(/内部服务信息|请重新核对本轮模型/)).not.toBeInTheDocument();
@@ -1668,7 +1668,7 @@ describe("CreationTaskWorkspace", () => {
       renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
       const input = await readyInput("局部修改要求");
       const send = () => screen.getByRole("button", { name: "发送" });
-      fireEvent.click(await screen.findByRole("button", { name: "本轮模型：默认连接" }));
+      fireEvent.click(await screen.findByRole("button", { name: "本轮模型：默认模型" }));
       fireEvent.click(await screen.findByRole("button", { name: /MiniMax.*发送时核对/ }));
       fireEvent.change(input, { target: { value: "字幕字号改成9999" } });
       fireEvent.click(send());
@@ -1680,7 +1680,7 @@ describe("CreationTaskWorkspace", () => {
       fireEvent.change(input, { target: { value: "字幕字号改成42" } });
       fireEvent.click(send());
       expect(await screen.findByText("字幕字号已调整。")).toBeVisible();
-      expect(screen.getByRole("button", { name: "本轮模型：MiniMax-M3" })).toBeVisible();
+      expect(screen.getByRole("button", { name: "本轮模型：MiniMax" })).toBeVisible();
       expect(request.mock.calls.map(([, payload]) => [payload.message, payload.llm_connection]))
         .toEqual([["字幕字号改成9999", binding], ["字幕字号改成42", binding]]);
     } finally {
@@ -7710,7 +7710,7 @@ it("preserves the unsent draft and rereads the original proposal after an opaque
 
   const user = userEvent.setup();
   renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
-  const action = await screen.findByRole("button", { name: "查看修改方案" });
+  const action = await screen.findByRole("button", { name: "查看并应用方案" });
   const input = screen.getByLabelText("局部修改要求");
   await waitFor(() => expect(input).toHaveValue(draft));
   await user.click(action);

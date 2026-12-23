@@ -52,13 +52,13 @@ it("keeps a first click made as soon as a newly identified member sees the picke
   function View() {
     const model = useTaskLlmConnection(task, true, async () => task);
     useLayoutEffect(() => {
-      if (model.scope) screen.getByRole("button", { name: "本轮模型：默认连接" }).click();
+      if (model.scope) screen.getByRole("button", { name: "本轮模型：默认模型" }).click();
     }, [model.scope]);
     return <TaskLlmConnectionPicker model={model} disabled={false} allowOverride />;
   }
   render(<View/>);
   expect(await screen.findByRole("button", {name:/MiniMax.*发送时核对/})).toBeEnabled();
-  expect(screen.getByRole("button", {name:"本轮模型：默认连接"})).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByRole("button", {name:"本轮模型：默认模型"})).toHaveAttribute("aria-expanded", "true");
 });
 
 it("reads the catalog only on request, preserves a choice across a failed read, and requires an explicit default", async () => {
@@ -67,22 +67,24 @@ it("reads the catalog only on request, preserves a choice across a failed read, 
     return <TaskLlmConnectionPicker model={model} disabled={false} allowOverride />;
   }
   render(<View/>);
-  const trigger = await screen.findByRole("button",{name:"本轮模型：默认连接"});
+  const trigger = await screen.findByRole("button",{name:"本轮模型：默认模型"});
   expect(mocks.list).not.toHaveBeenCalled();
   fireEvent.click(trigger);
-  expect(await screen.findByRole("button",{name:/DeepSeek.*连接未配置/})).toBeDisabled();
+  expect(await screen.findByRole("button",{name:/DeepSeek.*尚未连接/})).toBeDisabled();
   const needsCheck=screen.getByRole("button",{name:/MiniMax.*发送时核对/});
   expect(needsCheck).toBeEnabled();
   fireEvent.click(needsCheck);
-  const selected = screen.getByRole("button",{name:"本轮模型：MiniMax-M3"});
+  const selected = screen.getByRole("button",{name:"本轮模型：MiniMax"});
   mocks.list.mockRejectedValueOnce(new Error("offline"));
+  fireEvent.click(selected);
+  expect(selected).toHaveAttribute("aria-expanded", "false");
   fireEvent.click(selected);
   expect(await screen.findByRole("button",{name:"重新读取连接"})).toBeVisible();
   expect(screen.getByRole("button",{name:/MiniMax.*发送时核对/})).toBeDisabled();
   expect(selected).toBeVisible();
   expect(screen.queryByRole("combobox",{name:"本轮思考强度"})).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button",{name:"默认连接"}));
-  expect(screen.getByRole("button",{name:"本轮模型：默认连接"})).toBeVisible();
+  fireEvent.click(screen.getByRole("button",{name:"默认模型"}));
+  expect(screen.getByRole("button",{name:"本轮模型：默认模型"})).toBeVisible();
 });
 
 it("shows only advertised supported levels and clears the strength when switching connections", async () => {
@@ -97,7 +99,7 @@ it("shows only advertised supported levels and clears the strength when switchin
     </>;
   }
   render(<View/>);
-  fireEvent.click(await screen.findByRole("button",{name:"本轮模型：默认连接"}));
+  fireEvent.click(await screen.findByRole("button",{name:"本轮模型：默认模型"}));
   expect(screen.queryByRole("combobox",{name:"本轮思考强度"})).not.toBeInTheDocument();
   fireEvent.click(await screen.findByRole("button",{name:/MiniMax.*发送时核对/}));
   const chosen = () => JSON.parse(screen.getByLabelText("待发送连接").textContent!);
@@ -111,8 +113,9 @@ it("shows only advertised supported levels and clears the strength when switchin
   fireEvent.change(strengths,{target:{value:""}});
   expect(chosen()).not.toHaveProperty("thinking_level");
   fireEvent.change(strengths,{target:{value:"high"}});
-  fireEvent.click(screen.getByRole("button",{name:"本轮模型：MiniMax-M3"}));
-  fireEvent.click(await screen.findByRole("button",{name:/DeepSeek.*deepseek-v4-flash/}));
+  expect(screen.getByRole("button",{name:"本轮模型：MiniMax，思考高"})).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByRole("dialog")).not.toHaveTextContent(/MiniMax-M3|deepseek-v4-flash/);
+  fireEvent.click(screen.getByRole("button",{name:"DeepSeek"}));
   expect(screen.getByRole("combobox",{name:"本轮思考强度"})).toHaveValue("");
   expect(screen.getByRole("option",{name:"中"})).toBeVisible();
   expect(chosen()).toEqual({connection_id:"deepseek", revision:"r1", model:"deepseek-v4-flash"});
@@ -184,6 +187,25 @@ it("cold-reads the original UUID and exact connection, retaining the guard on 40
   expect(recovered.result.current.selected).toBeNull();
   expect(mocks.read.mock.calls.map(([conversationId, requestId])=>[conversationId,requestId]))
     .toEqual(Array(4).fill([task.id,"uuid-original"]));
+});
+
+it("clears only the original model lock when saved history proves its request ended", async () => {
+  const connection = { connection_id: "deepseek", model: "deepseek-v4-flash", revision: "r1" };
+  const key = 'ai-video-diary.task-llm-request.v1:["workspace-a","task-a","conversation-a"]';
+  localStorage.setItem(key, JSON.stringify({member: "member-a", requestId: "original", draftVersion: 3, connection}));
+  mocks.read.mockResolvedValue({conversation_id: task.id, client_request_id: "original", expected_draft_version: 3,
+    request_context: {kind: "task", task_id: task.scope_id, llm_connection: connection}, outcome: "consumed", turn_id: "original-turn"});
+  const failed = {id: "other-turn", status: "failed" as const, sequence: 1, user_message: "原要求", assistant_text: "",
+    result: null, events: [], created_at: "", updated_at: ""};
+  const refresh = vi.fn(async () => task);
+  const hook = renderHook(({saved}) => useTaskLlmConnection(saved, true, refresh, "member-a"),
+    {initialProps: {saved: {...task, turns: [failed]}}});
+  await waitFor(() => expect(mocks.read).toHaveBeenCalledWith(task.id, "original", expect.any(AbortSignal)));
+  expect(hook.result.current.original?.requestId).toBe("original");
+  hook.rerender({saved: {...task, turns: [failed, {...failed, id: "original-turn", sequence: 2}]}});
+  await waitFor(() => expect(hook.result.current.original).toBeNull());
+  expect(localStorage.getItem(key)).toBeNull();
+  expect(refresh).not.toHaveBeenCalled();
 });
 
 it("discards an old member's late directory response and never reuses their choice", async () => {
