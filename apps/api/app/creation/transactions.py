@@ -585,9 +585,10 @@ class EditAdoptionTransaction:
             self.read_task(workspace_id, task_id),
         )
 
-    def save_clip_preview_proposal(self, intent: EditIntent, proposal: EditProposal, *, expected_version_id: str, write_guard=None):
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+    def save_clip_preview_proposal(self, intent: EditIntent, proposal: EditProposal, *, expected_version_id: str, write_guard=None, connection=None):
+        with (self._connect() if connection is None else nullcontext(connection)) as conn:
+            if connection is None:
+                conn.execute("BEGIN IMMEDIATE")
             if write_guard is not None:
                 write_guard(conn)
             task = self.require_task(conn, intent.workspace_id, intent.task_id)

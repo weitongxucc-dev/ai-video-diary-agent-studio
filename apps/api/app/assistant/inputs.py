@@ -1,11 +1,61 @@
-"""User input receipts in the existing turn event log; no second runtime queue."""
+"""User input receipts and read-only progress replies in conversation storage."""
 from __future__ import annotations
 import json
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Literal
+from uuid import uuid4
 
 
 class AssistantInputConflict(ValueError):
     pass
+
+
+class AssistantInputTurnEnded(AssistantInputConflict):
+    pass
+
+
+@dataclass(frozen=True)
+class TaskProgress:
+    """Facts from the authorized TaskRun and its current work version."""
+
+    state: str
+    current_version_id: str | None
+    result_version_id: str | None = None
+    verified_result: Literal['draft', 'video'] | None = None
+
+
+def is_progress_question(message: str) -> bool:
+    text = message.strip().rstrip('。！？.!?').rstrip()
+    if text.endswith(('啊', '呀', '呢')):
+        text = text[:-1]
+    return text in {
+        '进展是什么', '进度怎么样', '现在进展如何', '现在怎么样了',
+        '做好了吗', '做完了吗', '处理好了吗', '完成了吗',
+        '现在做到哪里了', '现在做到哪一步了', '做到哪一步了', '进展如何',
+        '怎么还没好', '有进展吗', '只查进度', '目前进度如何',
+    }
+
+
+def progress_reply(progress: TaskProgress | None) -> str:
+    if progress is None:
+        return '暂时查不到这次制作的进展。可以打开作品查看当前保存的内容。'
+    if progress.state == 'running':
+        return '这次制作还在处理。可以在作品里查看已经保存的内容。'
+    if progress.state == 'needs_confirmation':
+        return '这次制作在等你确认。请先查看这次修改，再决定是否采用。'
+    if progress.state == 'failed':
+        return '这次制作未完成。请打开作品查看当前保存的内容，再决定下一步。'
+    if progress.state == 'cancelled':
+        return '这次制作已取消。可以打开作品查看已经保存的内容。'
+    if progress.state == 'succeeded' and progress.result_version_id:
+        if progress.result_version_id != progress.current_version_id:
+            return '这次制作的结果属于较早的版本。请打开作品查看当前版本。'
+        if progress.verified_result == 'draft':
+            return '这次修改已保存到当前草稿。可以打开作品查看。'
+        if progress.verified_result == 'video':
+            return '当前版本的成片已更新。可以打开作品播放。'
+    return '暂时无法核实这次制作的结果。可以打开作品查看当前保存的内容。'
 
 
 def _now():
@@ -34,7 +84,116 @@ def settle_inputs(events, reason, *, adopted_input_id=None):
 
 def list_inputs(conn, conversation_id, workspace_id, member_id):
     rows = conn.execute("SELECT t.events_json FROM assistant_conversation_turns t JOIN assistant_conversations c ON c.id=t.conversation_id WHERE c.id=? AND c.workspace_id=? AND c.member_id=? ORDER BY t.sequence", (conversation_id, workspace_id, member_id)).fetchall()
-    return [event for row in rows for event in json.loads(row["events_json"]) if event.get("type") == "assistant_input"]
+    inputs = [event for row in rows for event in json.loads(row["events_json"]) if event.get("type") == "assistant_input"]
+    inputs.extend(_routed_inputs(conn, conversation_id, workspace_id, member_id))
+    return sorted(inputs, key=lambda item: item['created_at'])
+
+
+def _routed_inputs(conn, conversation_id, workspace_id, member_id):
+    turns = conn.execute(
+        "SELECT r.request_context_json,t.id,t.status,t.updated_at,r.created_at "
+        "FROM assistant_conversation_request_receipts r JOIN assistant_conversation_turns t "
+        "ON t.id=r.turn_id AND t.conversation_id=r.conversation_id "
+        "WHERE r.conversation_id=? AND r.workspace_id=? AND r.member_id=? AND r.outcome='consumed' "
+        "AND json_type(r.request_context_json,'$.conversation_input')='object'",
+        (conversation_id, workspace_id, member_id),
+    )
+    for turn in turns:
+        binding = json.loads(turn['request_context_json'])['conversation_input']
+        status = {'running': 'consumed', 'completed': 'completed'}.get(turn['status'], 'interrupted')
+        yield {**binding, 'type': 'assistant_input', 'delivery_turn_id': turn['id'],
+               'status': status, 'reason': None, 'understanding': None, 'business_effect': None,
+               'created_at': turn['created_at'], 'updated_at': turn['updated_at']}
+
+
+def routed_input_locations(conversations, conversation_id, workspace_id, member_id):
+    with conversations._connect() as conn:
+        return {
+            item['delivery_turn_id']: {'input_id': item['input_id'], 'target_turn_id': item['target_turn_id']}
+            for item in _routed_inputs(conn, conversation_id, workspace_id, member_id)
+        }
+
+
+def record_progress_answer(conn, *, conversation_id, workspace_id, member_id, task_id,
+                           request_id, message, stage, draft_version, reference_version, reference,
+                           read_reply, input_binding=None):
+    """Consume the question and save its answer without touching the original run."""
+    chat = conn.execute(
+        "SELECT * FROM assistant_conversations WHERE id=? AND workspace_id=? AND member_id=?",
+        (conversation_id, workspace_id, member_id),
+    ).fetchone()
+    if chat is None or chat['scope_kind'] != 'task' or chat['scope_id'] != task_id:
+        raise KeyError(conversation_id)
+    context = {'kind': 'task_progress', 'task_id': task_id, 'stage': stage,
+               'expected_reference_version': reference_version}
+    if input_binding is not None:
+        context['conversation_input'] = input_binding
+    prior = conn.execute(
+        "SELECT r.*,t.assistant_text FROM assistant_conversation_request_receipts r "
+        "LEFT JOIN assistant_conversation_turns t ON t.id=r.turn_id WHERE r.client_request_id=?",
+        (request_id,),
+    ).fetchone()
+    if prior is not None:
+        if (prior['conversation_id'], prior['workspace_id'], prior['member_id'], prior['user_message'],
+                prior['expected_draft_version'], prior['outcome']) != (
+                conversation_id, workspace_id, member_id, message, draft_version, 'consumed'
+        ) or json.loads(prior['request_context_json']) != context:
+            raise AssistantInputConflict('这条消息的发送记录已用于其他内容。草稿已保留。')
+        return prior['turn_id'], prior['assistant_text']
+    if any(item['input_id'] == request_id for item in list_inputs(conn, conversation_id, workspace_id, member_id)):
+        raise AssistantInputConflict('这条消息已经发送。请查看对话。')
+    selected = json.loads(chat['selected_reference_json']) if chat['selected_reference_json'] else None
+    if reference_version != chat['reference_version'] or reference != selected:
+        raise AssistantInputConflict('选中的引用已变化。请重新查看后发送。草稿已保留。')
+    if chat['draft_version'] != draft_version or chat['draft_text'] != message:
+        raise AssistantInputConflict('草稿已更新。请重新查看后发送。')
+    if input_binding is not None and conn.execute(
+        "SELECT 1 FROM assistant_conversation_turns WHERE id=? AND conversation_id=?",
+        (input_binding['target_turn_id'], conversation_id),
+    ).fetchone() is None:
+        raise KeyError(input_binding['target_turn_id'])
+    reply = read_reply()
+    turn_id, now = str(uuid4()), _now()
+    sequence = conn.execute(
+        "SELECT COALESCE(MAX(sequence),0)+1 FROM assistant_conversation_turns WHERE conversation_id=?",
+        (conversation_id,),
+    ).fetchone()[0]
+    conn.execute(
+        "INSERT INTO assistant_conversation_turns "
+        "(id,conversation_id,sequence,user_message,assistant_text,status,events_json,result_json,created_at,updated_at) "
+        "VALUES(?,?,?,?,?,'completed','[]','{\"kind\":\"task_progress\"}',?,?)",
+        (turn_id, conversation_id, sequence, message, reply, now, now),
+    )
+    conn.execute(
+        "INSERT INTO assistant_conversation_request_receipts "
+        "(client_request_id,conversation_id,workspace_id,member_id,scope_kind,scope_id,user_message,"
+        "expected_draft_version,request_context_json,outcome,turn_id,created_at) "
+        "VALUES(?,?,?,?,'task',?,?,?,?,'consumed',?,?)",
+        (request_id, conversation_id, workspace_id, member_id, task_id, message, draft_version,
+         json.dumps(context, ensure_ascii=False), turn_id, now),
+    )
+    conn.execute(
+        "UPDATE assistant_conversations SET draft_text='',draft_version=draft_version+1,"
+        "draft_write_id=NULL,updated_at=? WHERE id=?",
+        (now, conversation_id),
+    )
+    return turn_id, reply
+
+
+def answer_progress(conversations, reader, request, *, conversation, task_id, request_id, message, stage,
+                    draft_version, reference_version, reference, input_binding=None):
+    workspace_id, member_id = conversation['workspace_id'], conversation['member_id']
+    target = input_binding['target_turn_id'] if input_binding else None
+    def read_reply():
+        facts = reader(request, workspace_id, member_id, conversation['id'], task_id, target) if reader else None
+        return progress_reply(facts)
+
+    with conversations._connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        return record_progress_answer(conn, conversation_id=conversation['id'], workspace_id=workspace_id,
+            member_id=member_id, task_id=task_id, request_id=request_id, message=message, stage=stage,
+            draft_version=draft_version, reference_version=reference_version, reference=reference,
+            read_reply=read_reply, input_binding=input_binding)
 
 
 def enqueue_input(conn, *, conversation_id, workspace_id, member_id, target_turn_id,
@@ -50,12 +209,14 @@ def enqueue_input(conn, *, conversation_id, workspace_id, member_id, target_turn
                "request_context": request_context}
     for previous in list_inputs(conn, conversation_id, workspace_id, member_id):
         if previous["input_id"] == client_request_id:
-            if any(previous[key] != value for key, value in binding.items()):
+            if any(previous.get(key) != value for key, value in binding.items()):
                 raise AssistantInputConflict("此追加请求身份已用于不同文字、目标或版本。")
             return previous, False
     turn = conn.execute("SELECT * FROM assistant_conversation_turns WHERE id=? AND conversation_id=?", (target_turn_id, conversation_id)).fetchone()
     if turn is None:
         raise AssistantInputConflict("目标轮次不可用；草稿仍保留。")
+    if turn["status"] != "running":
+        raise AssistantInputTurnEnded("上一轮已结束。可在同一作品发送新的要求。草稿已保留。")
     if chat["draft_version"] != expected_draft_version or chat["draft_text"] != message:
         raise AssistantInputConflict("追加输入草稿已变化，请重新读取后发送。")
     selected = json.loads(chat["selected_reference_json"]) if chat["selected_reference_json"] else None

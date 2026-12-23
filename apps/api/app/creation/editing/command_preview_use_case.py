@@ -303,6 +303,10 @@ class CommandPreviewUseCase:
         transient = {'status', 'message', 'output_path', 'subtitle_path', 'updated_at'}
         snapshot = {key: value for key, value in creation_task_montage_plan_to_payload(plan).items() if key not in transient} if plan else None
         payload = arguments.get('payload', {})
+        raw = payload.get('raw_command')
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError('缺少原始修改要求，请重新输入后发送。')
+        command_text = raw.strip()
         picture_candidates = [plan] if plan is not None else []
         if plan is not None and arguments.get('_media_kind') == 'picture_preview':
             command_payload, included = (payload, None)
@@ -314,7 +318,7 @@ class CommandPreviewUseCase:
             raise ValueError('时间线已变化，请重新安排当前要求')
         visual_scope = None
         audio_operations = {'audio_extract', 'audio_edit_preview'}
-        if arguments.get('_media_kind') in {'audio_mix', 'audio_probe', 'audio_stretch'} and (not re.fullmatch('(?:剪掉|删掉|删除)(?:当前镜头(?:的)?)?(?:停顿|静音)[。！]?', payload.get('raw_command', '').strip())):
+        if arguments.get('_media_kind') in {'audio_mix', 'audio_probe', 'audio_stretch'} and (not re.fullmatch('(?:剪掉|删掉|删除)(?:当前镜头(?:的)?)?(?:停顿|静音)[。！]?', command_text)):
             audio_operations.add('command_edit_preview')
         files, audio_inputs, audio_uses, graphics = ([], [], {}, [])
         audio_graphs = []
@@ -387,7 +391,8 @@ class CommandPreviewUseCase:
             resources = renderer.picture_resources(plan, payload, picture_candidates, facts, budget)
             audio_budget = budgets.cpu_audio
             facts, resources = renderer.seal_audio_resources(task, picture_candidates, facts, resources, audio_budget, actor=actor)
-            if re.fullmatch('(?:剪掉|删掉|删除)(?:当前镜头(?:的)?)?(?:停顿|静音)[。！]?', payload.get('raw_command', '').strip()):
+            raw = payload.get('raw_command')
+            if isinstance(raw, str) and re.fullmatch('(?:剪掉|删掉|删除)(?:当前镜头(?:的)?)?(?:停顿|静音)[。！]?', raw.strip()):
                 selected = payload.get('selected_object_refs', [])
                 if len(selected) != 1 or not selected[0].startswith('clip:'):
                     raise ValueError('静音检测必须绑定一个实际镜头')

@@ -97,7 +97,7 @@ class LinkedTimelineEditUseCase:
         return media_digest([task.id, proposal.id, proposal.operation, proposal.target_refs,
             source.get('source_facts') if source else None])
 
-    def preview(self, command: EditCommand):
+    def preview(self, command: EditCommand, *, connection=None):
         operation = command.operation_type
         if operation not in LINKED_EDIT_OPERATIONS:
             raise LinkedEditInputError('提案不是关联时轴编辑')
@@ -125,15 +125,15 @@ class LinkedTimelineEditUseCase:
                 raise LinkedEditInputError('播放头编辑需要候选源区间和明确的播放头位置')
             if operation == 'OverwriteClipAtPlayhead' and command.values.get('overwrite_end_seconds') is None:
                 raise LinkedEditInputError('覆盖播放头需要明确的覆盖结束位置')
-        task = self.repository.task_records.get_creation_task(command.workspace_id, command.task_id)
+        task = self.repository.task_records.get_creation_task(command.workspace_id, command.task_id, connection=connection)
         inserted = self._inserted_clip(command) if operation in {'InsertClip', 'InsertClipAtPlayhead', 'OverwriteClipAtPlayhead'} else None
         if operation == 'ChangeLinkedSpeed':
             check_command(task, command)
         plan = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(command.workspace_id, command.task_id))
-        base = self.montage_edits.ensure_montage_base(command.workspace_id, task, plan, source=command.source)
-        task = self.repository.task_records.get_creation_task(command.workspace_id, command.task_id)
+        base = self.montage_edits.ensure_montage_base(command.workspace_id, task, plan, source=command.source, connection=connection)
+        task = self.repository.task_records.get_creation_task(command.workspace_id, command.task_id, connection=connection)
         command = replace(command, base_version_id=base.id, values={**command.values, 'base_version_id': base.id})
-        tracks = self.montage_edits.current_subtitle_tracks(command.workspace_id, task, current_version=base, montage=plan)
+        tracks = self.montage_edits.current_subtitle_tracks(command.workspace_id, task, current_version=base, montage=plan, connection=connection)
         verifier = EditSourceVerifier(self.repository, identity=command.actor_identity)
         if operation == 'RemoveTimelineRanges':
             prepared = prepare_range_edit(task, plan, tracks, effective_audio_timeline(plan), command,
@@ -155,7 +155,7 @@ class LinkedTimelineEditUseCase:
         else:
             prepared = prepare_linked_overwrite_at_playhead(task, plan, tracks, effective_audio_timeline(plan), command, inserted,
                 verifier=verifier, output_refs=logical_montage_output_refs(plan))
-        return self.repository.edit_adoption.save_clip_preview_proposal(prepared.intent, prepared.proposal, expected_version_id=base.id)
+        return self.repository.edit_adoption.save_clip_preview_proposal(prepared.intent, prepared.proposal, expected_version_id=base.id, connection=connection)
 
     def _inserted_clip(self, command: EditCommand) -> MontageClip:
         values = command.values
@@ -187,16 +187,16 @@ class LinkedTimelineEditUseCase:
             match_reasons=['由用户插入', '当前工作区可用素材'], needs_confirmation=False,
             role='a_roll' if effective_segment_usage_role(asset, segment) == 'a_roll' else 'b_roll', manually_selected=True)
 
-    def _binding(self, command: LinkedEditApplyCommand):
-        task = self.repository.task_records.get_creation_task(command.workspace_id, command.task_id)
+    def _binding(self, command: LinkedEditApplyCommand, *, connection=None):
+        task = self.repository.task_records.get_creation_task(command.workspace_id, command.task_id, connection=connection)
         check_command(task, EditCommand(command.workspace_id, command.task_id, command.actor_identity,
             task.current_timeline_version_id, 'LinkedTimeline', {}))
-        proposal = self.repository.edit_records.get_edit_proposal(command.workspace_id, command.proposal_id)
+        proposal = self.repository.edit_records.get_edit_proposal(command.workspace_id, command.proposal_id, connection=connection)
         if proposal.task_id != command.task_id:
             raise KeyError(command.proposal_id)
         if proposal.operation.get('operation_type') not in LINKED_EDIT_OPERATIONS:
             raise EditConflict('提案不是关联时轴编辑')
-        intent = self.repository.edit_records.get_edit_intent(command.workspace_id, proposal.intent_id)
+        intent = self.repository.edit_records.get_edit_intent(command.workspace_id, proposal.intent_id, connection=connection)
         source = intent.constraints.get('request_source')
         if source != command.source:
             raise EditConflict('原提案来源已变化')
@@ -242,8 +242,8 @@ class LinkedTimelineEditUseCase:
         except (ValueError, OSError) as exc:
             raise EditPreviewRejected(status_code=409, detail=str(exc)) from exc
 
-    def confirm(self, control: LinkedEditApplyCommand) -> LinkedEditApplicationResult:
-        task, proposal, intent, source = self._binding(control)
+    def confirm(self, control: LinkedEditApplyCommand, *, connection=None, on_publish=None, prepared_material=None) -> LinkedEditApplicationResult:
+        task, proposal, intent, source = self._binding(control, connection=connection)
         payload = proposal.operation.get('payload')
         if not isinstance(payload, dict):
             raise EditConflict('creation task edit proposal is not confirmable')
@@ -258,7 +258,7 @@ class LinkedTimelineEditUseCase:
         if control.request_id is not None:
             try:
                 event_id, fresh = self.repository.execution_records.claim_edit_request(task, control.member_id, control.request_id, 'apply',
-                    {'proposal_id': proposal.id, 'base_version_id': base_id, 'input_digest': digest, 'request': control.request_fields})
+                    {'proposal_id': proposal.id, 'base_version_id': base_id, 'input_digest': digest, 'request': control.request_fields}, connection=connection)
             except ValueError as exc:
                 raise EditConflict(str(exc)) from exc
             saved = self._saved_result(task, proposal)
@@ -300,10 +300,10 @@ class LinkedTimelineEditUseCase:
         command = EditSourceVerifier.restore_scope(EditCommand(control.workspace_id, control.task_id,
             control.actor_identity, base_id, operation, payload, source), bound)
         verifier = EditSourceVerifier(self.repository, identity=command.actor_identity)
-        verifier.verify(command, None)
-        base = self.repository.timeline_records.get_timeline_version(control.workspace_id, base_id)
+        verifier.verify(command, connection)
+        base = self.repository.timeline_records.get_timeline_version(control.workspace_id, base_id, connection=connection)
         plan = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(control.workspace_id, control.task_id))
-        tracks = self.montage_edits.current_subtitle_tracks(control.workspace_id, task, current_version=base, montage=plan)
+        tracks = self.montage_edits.current_subtitle_tracks(control.workspace_id, task, current_version=base, montage=plan, connection=connection)
         if operation == 'RemoveTimelineRanges':
             updated, tracks = apply_range_edit(task, plan, tracks, effective_audio_timeline(plan), command)
             self.montage_edits.audio_service.validate(control.workspace_id, task.id, updated.audio_timeline,
@@ -329,13 +329,14 @@ class LinkedTimelineEditUseCase:
         prepare_changed_montage(updated, message=message)
         outcome = self.montage_edits.persist_montage_edit(workspace_id=control.workspace_id, task=task, proposal=proposal,
             base_version=base, updated_plan=updated, operation_type=operation, operation_payload=payload,
-            edited_subtitle_tracks=tracks, proposal_source_command=command, proposal_source_verifier=verifier)
+            edited_subtitle_tracks=tracks, proposal_source_command=command, proposal_source_verifier=verifier,
+            connection=connection, on_publish=on_publish, prepared_material=prepared_material)
         return LinkedEditApplicationResult(outcome, event_id, event_id is not None, True)
 
-    def _preview_bound_playhead(self, command):
+    def _preview_bound_playhead(self, command, *, connection=None):
         # A failed preview has not reached the timeline version transaction.
         try:
-            return self.preview(command)
+            return self.preview(command, connection=connection)
         except PermissionError as exc:
             raise playhead_rejected(403, exc) from exc
         except InsertMaterialMissing as exc:
@@ -347,12 +348,12 @@ class LinkedTimelineEditUseCase:
         except ValueError as exc:
             raise playhead_rejected(409, exc) from exc
 
-    def apply(self, command: EditCommand) -> MetadataEditResult:
+    def apply(self, command: EditCommand, *, connection=None, on_publish=None, prepared_material=None) -> MetadataEditResult:
         preview = self._preview_bound_playhead if (
             command.operation_type in PLAYHEAD_OPERATIONS and command.source and command.source.get('request_id')
         ) else self.preview
         try:
-            _intent, proposal = preview(command)
+            _intent, proposal = preview(command, connection=connection)
         except (PermissionError, EditConflict, LinkedEditInputError, InsertMaterialMissing, InsertSourceRangeError):
             raise
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
@@ -361,7 +362,8 @@ class LinkedTimelineEditUseCase:
             raise
         member = command.actor_identity.get('user_id') or command.actor_identity['member_id']
         return self.confirm(LinkedEditApplyCommand(command.workspace_id, command.task_id, proposal.id,
-            command.actor_identity, member, source=command.source)).outcome
+            command.actor_identity, member, source=command.source), connection=connection,
+            on_publish=on_publish, prepared_material=prepared_material).outcome
 
 
     def preview_remove_silence(self, task, payload, *, identity, request_source, draft_only, execution, actor):

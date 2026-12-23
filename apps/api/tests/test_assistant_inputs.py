@@ -1,6 +1,6 @@
 import pytest
 from app.conversation_repository import ConversationRepository
-from app.assistant.inputs import AssistantInputConflict
+from app.assistant.inputs import AssistantInputConflict, AssistantInputTurnEnded
 
 
 def test_section_business_defers_to_original_dependencies_after_unrelated_head_changes():
@@ -133,10 +133,17 @@ def test_finished_turn_input_claim_is_once_only_and_does_not_require_a_new_media
         'target_snapshot':{'timeline_version_id':'v1','timeline_sequence':1}}
     turn,_=repo.create_turn_idempotent(chat['id'],'w','m','制作视频','first',1,context)
     repo.record_task_execution(turn['id'],'w','m','t',{'task_id':'t','job':{'id':'original','status':'queued'}})
-    repo.finish_turn(turn['id'],'completed')
     repo.save_draft(chat['id'],'w','m','只查进度',2)
     repo.enqueue_input(chat['id'],'w','m',target_turn_id=turn['id'],client_request_id='query',message='只查进度',
         mode='steer',expected_draft_version=3,expected_reference_version=0,request_context=context)
+    repo.finish_turn(turn['id'],'completed')
+    repo.save_draft(chat['id'],'w','m','还有多少没完成',4)
+    with pytest.raises(AssistantInputTurnEnded):
+        repo.enqueue_input(chat['id'],'w','m',target_turn_id=turn['id'],client_request_id='late',
+            message='还有多少没完成', mode='steer',expected_draft_version=5,
+            expected_reference_version=0,request_context=context)
+    assert repo.get(chat['id'],'w','m')['draft_text']=='还有多少没完成'
+    assert [item['input_id'] for item in repo.list_inputs(chat['id'],'w','m')]==['query']
     candidate=repo.pending_input_candidates()[0]
     seals=[]
     claim=repo.claim_pending_goal_input(candidate,validate=lambda conn,item,goal:item['request_context'],
@@ -193,10 +200,10 @@ def test_restart_reconciles_original_input_request_without_replaying_it(tmp_path
         'target_snapshot':{'timeline_version_id':'v1','timeline_sequence':1}}
     turn,_=repo.create_turn_idempotent(chat['id'],'w','m','制作视频','first',1,context)
     repo.record_task_execution(turn['id'],'w','m','t',{'task_id':'t','job':{'id':'original','status':'queued'}})
-    repo.finish_turn(turn['id'],'completed')
     repo.save_draft(chat['id'],'w','m','第1段紧凑一点',2)
     repo.enqueue_input(chat['id'],'w','m',target_turn_id=turn['id'],client_request_id='edit',message='第1段紧凑一点',
         mode='steer',expected_draft_version=3,expected_reference_version=0,request_context=context)
+    repo.finish_turn(turn['id'],'completed')
     claim=repo.claim_pending_goal_input(repo.pending_input_candidates()[0],
         validate=lambda conn,item,goal:item['request_context'],seal=lambda *args:None)
     repo.record_input_understanding(chat['id'],'w','m',claim['turn_id'],'edit',

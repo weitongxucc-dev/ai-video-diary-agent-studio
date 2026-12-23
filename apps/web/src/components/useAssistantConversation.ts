@@ -30,6 +30,14 @@ import {
 import type { AssistantScriptWindowRequest } from "@/lib/types/assistant";
 import { subscribeLocalMemberTokenChanges } from "@/lib/local-member-auth";
 
+export function assistantRunningTurn(conversation?: AssistantConversation | null) {
+  return [...(conversation?.turns ?? [])].reverse().find(turn => turn.status === "running");
+}
+
+export function assistantLatestWorkTurn(conversation?: AssistantConversation | null) {
+  return [...(conversation?.turns ?? [])].reverse().find(turn => turn.result?.kind !== "task_progress");
+}
+
 export function assistantTaskTurnResult(turn: AssistantConversationTurn) {
   return turn.result?.kind === "task_turn" ? turn.result as AssistantTaskTurnResult : null;
 }
@@ -136,7 +144,7 @@ export function assistantSavedEditDeviceState(conversation: AssistantConversatio
 
 export function assistantConversationGoal(conversation: AssistantConversation | null) {
   if (!conversation) return null;
-  const root = [...conversation.turns].reverse().find(turn => turn.user_message.trim() !== "");
+  const root = [...conversation.turns].reverse().find(turn => turn.result?.kind !== "task_progress" && turn.user_message.trim() !== "");
   if (!root) return null;
   const goal = assistantTurnGoalRefreshState(root);
   if (!goal || goal.conversation_id !== conversation.id || goal.workspace_id !== conversation.workspace_id) return null;
@@ -205,7 +213,7 @@ export function assistantTurnNeedsResultRefresh(turn: AssistantConversationTurn,
 function assistantConversationRefreshTurns(conversation: AssistantConversation | null) {
   if (!conversation) return [];
   const taskId = conversation.scope_kind === "task" ? conversation.scope_id : undefined;
-  const latestUser = [...conversation.turns].reverse().find(turn => turn.user_message.trim() !== "");
+  const latestUser = [...conversation.turns].reverse().find(turn => turn.result?.kind !== "task_progress" && turn.user_message.trim() !== "");
   if (latestUser?.result?.goal_continuation) {
     const goal = assistantTurnGoalRefreshState(latestUser);
     if (!goal || goal.conversation_id !== conversation.id || goal.workspace_id !== conversation.workspace_id
@@ -215,7 +223,7 @@ function assistantConversationRefreshTurns(conversation: AssistantConversation |
     return conversation.turns.filter(turn => turn.id === latestUser.id || turn.id === goal.current_turn_id)
       .filter(turn => assistantTurnNeedsResultRefresh(turn, taskId));
   }
-  const latest = conversation.turns.at(-1);
+  const latest = assistantLatestWorkTurn(conversation);
   return latest && assistantTurnNeedsResultRefresh(latest, taskId) ? [latest] : [];
 }
 
@@ -729,7 +737,7 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
     const adoptionNavigation = navigationRevision.current;
     const ownsGoal = () => {
       const current = conversationRef.current;
-      const root = [...(current?.turns ?? [])].reverse().find(turn => turn.user_message.trim() !== "");
+      const root = [...(current?.turns ?? [])].reverse().find(turn => turn.result?.kind !== "task_progress" && turn.user_message.trim() !== "");
       const goal = root && assistantTurnGoalRefreshState(root);
       return activeScopeKey.current === scopeKey && loadEpoch.current === adoptionEpoch
         && navigationRevision.current === adoptionNavigation && current?.id === adoption.conversation_id
@@ -867,7 +875,7 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
     if (!matchesScope(current)) {
       throw new Error("对话范围正在切换，请等当前范围恢复后再发送。");
     }
-    if (current.turns.at(-1)?.status === "running") {
+    if (assistantRunningTurn(current)) {
       throw new Error("此对话已有正在运行的轮次；可停止它，或切换到另一段对话。草稿仍保留。");
     }
     if (draftTimer.current) {
@@ -1160,7 +1168,7 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
       }
       return;
     }
-    const running = current?.turns.at(-1);
+    const running = assistantRunningTurn(current);
     if (savedEditTurnId || !current || !running || running.status !== "running" || running.id.startsWith("pending-")) {
       throw new Error("助手进程尚未建立可停止的轮次连接。");
     }
@@ -1193,9 +1201,18 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
           clearPendingInput(key, pending.requestId);
           return;
         }
+        const routed = fresh.turns.some(turn => {
+          const input = turn.result?.conversation_input;
+          return input && typeof input === "object"
+            && "input_id" in input && input.input_id === pending.requestId
+            && "target_turn_id" in input && input.target_turn_id === pending.turnId;
+        });
+        if (routed) {
+          clearPendingInput(key, pending.requestId);
+          return;
+        }
         const originalTurn = fresh.turns.find(turn => turn.id === pending.turnId);
-        // A finished turn may still accept input for a later safe point. Only a newer
-        // server draft version fences off a late submission for the frozen request.
+        // A newer server draft fences off a delayed submission of this original request.
         if (!receipt && originalTurn && ["completed", "failed", "stopped"].includes(originalTurn.status)
             && pending.expectedDraftVersion !== undefined && Number.isSafeInteger(fresh.draft_version)
             && fresh.draft_version > pending.expectedDraftVersion) {
@@ -1210,7 +1227,7 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
   }, [refresh, clearPendingInput]);
   const sendInput = useCallback(async (message: string, mode: "steer" | "follow_up", referenceVersion: number) => {
     const current = conversationRef.current;
-    const target = current?.turns.at(-1);
+    const target = assistantRunningTurn(current) ?? assistantLatestWorkTurn(current);
     if (!current || !target || target.id.startsWith("pending-")) throw new Error("正在确认本轮归属，草稿已保留。");
     const key = assistantInputStorageKey(current);
     if (sendingInputs.current.has(current.id)) return;
@@ -1278,7 +1295,7 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
     await withdrawAssistantInput(id,inputId);
     await refresh();
   },[refresh]);
-  const running = conversation?.turns.at(-1)?.status === "running";
+  const running = Boolean(assistantRunningTurn(conversation));
   const pendingResults = assistantConversationRefreshTurns(conversation)
     .map(turn => [turn.id, assistantTurnGoalRefreshState(turn)?.status,
       assistantTurnGoalRefreshState(turn)?.current_turn_id, assistantTaskTurnResult(turn)?.continuation?.status,
