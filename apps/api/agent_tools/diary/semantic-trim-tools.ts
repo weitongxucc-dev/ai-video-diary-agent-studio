@@ -51,7 +51,20 @@ export function registerSemanticTrimTools(pi: ToolRegistrar, {request, taskId, s
         ? {kind: 'edit_preview', preview: {...result.preview, semantic_trim: review, request_id: requestId, request_query_url: query}}
         : {kind: 'semantic_trim_review', semantic_trim: review};
       const {retained_segments, ...summary} = review;
-      return {content: [{type: 'text', text: JSON.stringify({...summary, proposal_ready: details.kind === 'edit_preview'})}], details};
+      const proposalReady = details.kind === 'edit_preview';
+      return {
+        content: [{
+          type: 'text',
+          text: JSON.stringify({
+            ...summary,
+            proposal_ready: proposalReady,
+            ...(proposalReady ? {
+              next_action: '已生成待审片精剪提案，请立即结束本轮并用中文向用户汇报删减方案，等待用户在工作台确认，不要再调用 apply_typed_edit 或其他工具。',
+            } : {}),
+          }),
+        }],
+        details,
+      };
     },
   });
 }

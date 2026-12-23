@@ -5,11 +5,11 @@ import {closingTitleAction} from './edit-controls.ts';
 import {boundedText, subtitleFacts} from '../task_facts.ts';
 
 export function registerDirectEdit(pi: ToolRegistrar, {request, taskId, selectedTaskVersion, isTaskRead,
-  readActionSource, typedRequestId, getEditCapabilities, getDeclaredCapabilities, hasCreationAction,
+  readActionSource, typedRequestId, getEditCapabilities, getDeclaredCapabilities, hasPreview, hasCreationAction,
   hasEditControlWrite, markDirectEditAttempt, verifyDirectEdit}: {
   request:BusinessRequest; taskId:string|undefined; selectedTaskVersion:TaskVersion|null;
   isTaskRead:()=>boolean; readActionSource:()=>ActionSource; typedRequestId:(turn:string,call:string)=>string;
-  getEditCapabilities:()=>any; getDeclaredCapabilities:()=>any;
+  getEditCapabilities:()=>any; getDeclaredCapabilities:()=>any; hasPreview?:()=>boolean;
   hasCreationAction:()=>boolean; hasEditControlWrite:()=>boolean; markDirectEditAttempt:()=>void; verifyDirectEdit:()=>void;
 }) {
   const declaration=getDeclaredCapabilities();
@@ -21,6 +21,7 @@ export function registerDirectEdit(pi: ToolRegistrar, {request, taskId, selected
     parameters,
     execute:async (callId:string,params:Record<string,unknown>)=>{
       if (!isTaskRead() || !selectedTaskVersion) throw new Error("请先读取本次输入的可信任务与版本");
+      if (hasPreview?.()) throw new Error("本轮已生成待确认提案，请先等待用户确认，不要重复提交或直接修改。");
       if (hasCreationAction() || hasEditControlWrite()) throw new Error("本次输入已有执行或编辑动作，请先查询其真实结果");
       const capability=getEditCapabilities()?.direct_apply;
       const operation=capability?.operations.find((item:any)=>item.operation_type===params.operation_type);

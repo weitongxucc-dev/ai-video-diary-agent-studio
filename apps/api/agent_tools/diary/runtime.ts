@@ -123,7 +123,7 @@ export function createDiaryTools(environment: Record<string, string | undefined>
     if (taskId) {
       registerDirectEdit(pi,{request,taskId,selectedTaskVersion,isTaskRead,readActionSource,typedRequestId,
         getEditCapabilities,getDeclaredCapabilities:()=>declarations.initialEditCapabilities,
-        hasCreationAction,hasEditControlWrite,markDirectEditAttempt,verifyDirectEdit});
+        hasPreview,hasCreationAction,hasEditControlWrite,markDirectEditAttempt,verifyDirectEdit});
       const typedEdits = createTypedEditTools({request, taskId, selectedTaskVersion, isTaskRead, readActionSource,
         typedRequestId, getEditCapabilities, getDeclaredCapabilities: () => declarations.initialEditCapabilities, hasCreationAction, hasEditControlWrite, markPreview});
       registerObservationTools(pi, {request, taskId, verifyTaskVersion, readActionSource, typedRequestId});
